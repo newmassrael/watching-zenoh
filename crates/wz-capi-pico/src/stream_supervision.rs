@@ -141,21 +141,27 @@ impl zext_stream_loss_t {
     }
 }
 
+/// Where a supervisor's two gates stand.
+pub type zext_stream_phase_t = u8;
 /// No poll has had a clock yet.
-pub const ZEXT_STREAM_UNCLOCKED: u8 = 0;
+pub const ZEXT_STREAM_UNCLOCKED: zext_stream_phase_t = 0;
 /// The start delay runs.
-pub const ZEXT_STREAM_DELAYING: u8 = 1;
+pub const ZEXT_STREAM_DELAYING: zext_stream_phase_t = 1;
 /// The delay has passed and the condition does not hold: nothing is judged.
-pub const ZEXT_STREAM_INACTIVE: u8 = 2;
+pub const ZEXT_STREAM_INACTIVE: zext_stream_phase_t = 2;
 /// The delay has passed and the condition holds: every poll judges the streams.
-pub const ZEXT_STREAM_ACTIVE: u8 = 3;
-/// What `zext_stream_supervisor_phase` answers for a null supervisor or the gravestone.
-pub const ZEXT_STREAM_NO_SUPERVISOR: u8 = 255;
+pub const ZEXT_STREAM_ACTIVE: zext_stream_phase_t = 3;
+/// What `zext_stream_supervisor_get_phase` answers for a null supervisor or the gravestone.
+pub const ZEXT_STREAM_NO_SUPERVISOR: zext_stream_phase_t = 255;
 
+/// What a loss carries: the build's `e2e-supervision-notify` policy.
+pub type zext_stream_notify_t = u8;
 /// A loss tells the stream and its counts.
-pub const ZEXT_STREAM_NOTIFY_STATUS_ONLY: u8 = 0;
+pub const ZEXT_STREAM_NOTIFY_STATUS_ONLY: zext_stream_notify_t = 0;
 /// A loss also hands back the stream's last payload.
-pub const ZEXT_STREAM_NOTIFY_LAST_VALUE: u8 = 1;
+pub const ZEXT_STREAM_NOTIFY_LAST_VALUE: zext_stream_notify_t = 1;
+/// What `zext_stream_supervisor_get_notify` answers for a null supervisor or the gravestone.
+pub const ZEXT_STREAM_NOTIFY_NO_SUPERVISOR: zext_stream_notify_t = 255;
 
 /// An owned supervisor: the handle in its one word, null for the gravestone.
 #[repr(C)]
@@ -594,7 +600,7 @@ pub unsafe extern "C" fn zext_stream_supervisor_poll(
 /// # Safety
 /// `this_` is null or a loaned supervisor; `out` is null or writable.
 #[no_mangle]
-pub unsafe extern "C" fn zext_stream_supervisor_stream_errors(
+pub unsafe extern "C" fn zext_stream_supervisor_get_stream_errors(
     this_: *const zext_loaned_stream_supervisor_t,
     stream: u32,
     out: *mut u8,
@@ -625,7 +631,7 @@ pub unsafe extern "C" fn zext_stream_supervisor_stream_errors(
 /// # Safety
 /// `this_` is null or a loaned supervisor.
 #[no_mangle]
-pub unsafe extern "C" fn zext_stream_supervisor_node_errors(
+pub unsafe extern "C" fn zext_stream_supervisor_get_node_errors(
     this_: *const zext_loaned_stream_supervisor_t,
 ) -> u8 {
     guard_val(|| match handle_of(this_) {
@@ -640,9 +646,9 @@ pub unsafe extern "C" fn zext_stream_supervisor_node_errors(
 /// # Safety
 /// `this_` is null or a loaned supervisor.
 #[no_mangle]
-pub unsafe extern "C" fn zext_stream_supervisor_phase(
+pub unsafe extern "C" fn zext_stream_supervisor_get_phase(
     this_: *const zext_loaned_stream_supervisor_t,
-) -> u8 {
+) -> zext_stream_phase_t {
     guard_val(|| {
         let Some(handle) = handle_of(this_) else {
             return ZEXT_STREAM_NO_SUPERVISOR;
@@ -658,17 +664,17 @@ pub unsafe extern "C" fn zext_stream_supervisor_phase(
 
 /// What a loss of this supervisor carries: `ZEXT_STREAM_NOTIFY_STATUS_ONLY` or
 /// `_LAST_VALUE`, the build's `e2e-supervision-notify` policy when it was made, or
-/// `ZEXT_STREAM_NO_SUPERVISOR`.
+/// `ZEXT_STREAM_NOTIFY_NO_SUPERVISOR`.
 ///
 /// # Safety
 /// `this_` is null or a loaned supervisor.
 #[no_mangle]
-pub unsafe extern "C" fn zext_stream_supervisor_notify(
+pub unsafe extern "C" fn zext_stream_supervisor_get_notify(
     this_: *const zext_loaned_stream_supervisor_t,
-) -> u8 {
+) -> zext_stream_notify_t {
     guard_val(|| {
         let Some(handle) = handle_of(this_) else {
-            return ZEXT_STREAM_NO_SUPERVISOR;
+            return ZEXT_STREAM_NOTIFY_NO_SUPERVISOR;
         };
         match locked(&handle.state).supervisor.notify() {
             Notify::StatusOnly => ZEXT_STREAM_NOTIFY_STATUS_ONLY,
@@ -972,10 +978,14 @@ mod tests {
                 Z_ERR_NULL
             );
             assert_eq!(
-                zext_stream_supervisor_phase(core::ptr::null()),
+                zext_stream_supervisor_get_phase(core::ptr::null()),
                 ZEXT_STREAM_NO_SUPERVISOR
             );
-            assert_eq!(zext_stream_supervisor_node_errors(loaned), 0);
+            assert_eq!(
+                zext_stream_supervisor_get_notify(core::ptr::null()),
+                ZEXT_STREAM_NOTIFY_NO_SUPERVISOR
+            );
+            assert_eq!(zext_stream_supervisor_get_node_errors(loaned), 0);
             zext_stream_supervisor_drop(zext_stream_supervisor_move(&mut owned));
         }
     }
@@ -1180,7 +1190,7 @@ mod tests {
             let mut told = usize::MAX;
             assert_eq!(zext_stream_supervisor_poll(this, &mut told), Z_OK);
             assert_eq!(
-                (told, zext_stream_supervisor_phase(this)),
+                (told, zext_stream_supervisor_get_phase(this)),
                 (0, ZEXT_STREAM_ACTIVE)
             );
             program.now_ns.store(1_010_000_000, SeqCst);

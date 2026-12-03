@@ -230,8 +230,8 @@ stated (below); a declaration a closed key set refuses answers `ZEXT_ERR_KEY_OUT
 or `ZEXT_ERR_KEY_ROLE_UNDECLARED` (-34). A door that refuses a text
 it reads (a profile, a catalog) writes why into the `z_owned_string_t` it is handed, which the
 program drops. The message payload's doors answer a refused call with `ZEXT_ERR_PAYLOAD_PATH`
-(-41), `_TYPE` (-42), `_RANGE` (-43), `_ABSENT` (-44) or `_WIRE` (-45), and
-`zext_message_payload_refusal` gives the sentence of the last one.
+(-41), `_TYPE` (-42), `_RANGE` (-43), `_ABSENT` (-44) or `_WIRE` (-45), and write its sentence
+into the `z_owned_string_t *refusal` each takes last (NULL asks for none).
 
 ## Configuration
 

@@ -130,7 +130,7 @@ int main(void) {
     if (rc != Z_OK) return ex_finish();
     const zext_loaned_stream_supervisor_t *sv = zext_stream_supervisor_loan(&supervisor);
     zext_loaned_stream_supervisor_t *setup = zext_stream_supervisor_loan_mut(&supervisor);
-    CHECK(zext_stream_supervisor_notify(sv) == ZEXT_STREAM_NOTIFY_STATUS_ONLY,
+    CHECK(zext_stream_supervisor_get_notify(sv) == ZEXT_STREAM_NOTIFY_STATUS_ONLY,
           "the build's e2e-supervision-notify is not its default, status-only");
     zext_owned_closure_stream_loss_t told_of_loss;
     CHECK(zext_closure_stream_loss(&told_of_loss, on_loss, NULL, NULL) == Z_OK, "zext_closure_stream_loss");
@@ -146,12 +146,12 @@ int main(void) {
     CHECK(rc != Z_OK, "a reception of stream 99, which was never added, was not refused");
     CHECK(zext_stream_supervisor_add(setup, PERIOD_MS, FACTOR, SENDER, true, &stream) == Z_OK, "add");
 
-    CHECK(poll_once() == 0 && zext_stream_supervisor_phase(sv) == ZEXT_STREAM_DELAYING,
-          "the first clocked poll did not start the delay (phase %u)", (unsigned)zext_stream_supervisor_phase(sv));
+    CHECK(poll_once() == 0 && zext_stream_supervisor_get_phase(sv) == ZEXT_STREAM_DELAYING,
+          "the first clocked poll did not start the delay (phase %u)", (unsigned)zext_stream_supervisor_get_phase(sv));
     advance(20);
-    CHECK(poll_once() == 0 && zext_stream_supervisor_phase(sv) == ZEXT_STREAM_ACTIVE,
+    CHECK(poll_once() == 0 && zext_stream_supervisor_get_phase(sv) == ZEXT_STREAM_ACTIVE,
           "the supervisor is not active after its start delay (phase %u)",
-          (unsigned)zext_stream_supervisor_phase(sv));
+          (unsigned)zext_stream_supervisor_get_phase(sv));
 
     char locator[64];
     snprintf(locator, sizeof locator, "tcp/127.0.0.1:%u", ex_port());
@@ -210,9 +210,9 @@ int main(void) {
             advance(PERIOD_MS);
             CHECK(poll_once() == 0, "a stream received again was told lost");
             uint8_t errors = 0;
-            CHECK(zext_stream_supervisor_stream_errors(sv, stream, &errors) == Z_OK && errors == 1,
+            CHECK(zext_stream_supervisor_get_stream_errors(sv, stream, &errors) == Z_OK && errors == 1,
                   "the stream's error count is %u after it came back", (unsigned)errors);
-            CHECK(zext_stream_supervisor_node_errors(sv) == 1, "the node's error count moved");
+            CHECK(zext_stream_supervisor_get_node_errors(sv) == 1, "the node's error count moved");
             ex_close(&dialer);
         }
         z_subscriber_drop(z_subscriber_move(&subscriber));

@@ -51,14 +51,18 @@ pub const ZEXT_INTERFACE_MAJOR: u16 = 1;
 /// The minor version of this interface.
 pub const ZEXT_INTERFACE_MINOR: u16 = 5;
 
+/// What `replay_reply_shape` of the session facts says.
+pub type zext_replay_shape_kind_t = u8;
 /// `replay_reply_shape` of the session facts: one reply per frame, as it was sent.
-pub const ZEXT_REPLAY_SHAPE_FRAME_PER_SAMPLE: u8 = 0;
+pub const ZEXT_REPLAY_SHAPE_FRAME_PER_SAMPLE: zext_replay_shape_kind_t = 0;
 /// `replay_reply_shape` of the session facts: each frame as the pieces of its segment profile.
-pub const ZEXT_REPLAY_SHAPE_SEGMENTED: u8 = 1;
+pub const ZEXT_REPLAY_SHAPE_SEGMENTED: zext_replay_shape_kind_t = 1;
+/// What `replay_live_before_answer` of the session facts says.
+pub type zext_replay_live_t = u8;
 /// `replay_live_before_answer` of the session facts: a live sample is handed on as it arrives.
-pub const ZEXT_REPLAY_LIVE_DELIVER: u8 = 0;
+pub const ZEXT_REPLAY_LIVE_DELIVER: zext_replay_live_t = 0;
 /// `replay_live_before_answer` of the session facts: live samples wait for the first round.
-pub const ZEXT_REPLAY_LIVE_HOLD_BACK: u8 = 1;
+pub const ZEXT_REPLAY_LIVE_HOLD_BACK: zext_replay_live_t = 1;
 
 /// The version of this interface. 16 bytes on a 64-bit target, 12 on a 32-bit one.
 #[repr(C)]

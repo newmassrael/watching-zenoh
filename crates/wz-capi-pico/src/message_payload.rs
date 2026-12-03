@@ -24,8 +24,9 @@
 //! A call on a payload that is refused returns a named code (`ZEXT_ERR_PAYLOAD_PATH`, `_TYPE`,
 //! `_RANGE`, `_ABSENT`, `_WIRE`, or `Z_ERR_OVERFLOW` for a buffer too small or a storage with no
 //! room left) and changes nothing, except a decode whose values do not fit the storage, which
-//! leaves the payload empty; `zext_message_payload_refusal` gives the sentence of the last
-//! refused call on the payload.
+//! leaves the payload empty. Each door that can be refused takes a `refusal` last, which may be
+//! null: it holds the sentence of the call's own refusal, and the null state otherwise, so no
+//! call reads what another thread's call left.
 //!
 //! # Storage
 //!
@@ -63,14 +64,14 @@ use crate::e2e::{
 };
 use crate::ffi::{guard_val, guarded};
 use crate::message_catalog::{
-    zext_loaned_message_catalog_t, zext_message_catalog_entry, zext_message_entry_t,
+    zext_loaned_message_catalog_t, zext_message_catalog_get_entry, zext_message_entry_t,
 };
 #[cfg(feature = "proto-text")]
 use crate::proto_file::{proto_files, zext_proto_file_t};
 use crate::result::{
     ZResult, ZEXT_ERR_PAYLOAD_ABSENT, ZEXT_ERR_PAYLOAD_PATH, ZEXT_ERR_PAYLOAD_RANGE,
     ZEXT_ERR_PAYLOAD_TYPE, ZEXT_ERR_PAYLOAD_WIRE, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL,
-    Z_ERR_OVERFLOW, Z_OK,
+    Z_ERR_OVERFLOW, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
 };
 
 /// An owned schema: the handle in its one word, null for the gravestone.
@@ -117,9 +118,9 @@ pub struct zext_moved_message_payload_t {
 pub struct zext_message_payload_options_t {
     /// The bytes of the struct the program was compiled with (`crate::sized_options`).
     pub struct_size: usize,
-    /// `storage_len` bytes the payload keeps its values in, at least
-    /// `zext_message_payload_storage_size(fields, bytes)`. The PROGRAM's, and it must stay valid
-    /// and untouched until the payload is dropped. May be null when that size is 0.
+    /// `storage_len` bytes the payload keeps its values in, at least what
+    /// `zext_message_payload_storage_size` gives for `fields` and `bytes`. The PROGRAM's, and it
+    /// must stay valid and untouched until the payload is dropped. May be null when that size is 0.
     pub storage: *mut u8,
     /// How many bytes `storage` has.
     pub storage_len: usize,
@@ -269,7 +270,6 @@ impl Storage for ProgramStore {
 struct Held {
     payload: Payload<Arc<SchemaSet>, ProgramStore>,
     key_expr: CString,
-    refusal: Option<String>,
 }
 
 /// The schema behind a loaned handle; `None` for a null pointer or the gravestone.
@@ -305,17 +305,28 @@ fn code_of(why: &Refusal) -> ZResult {
     }
 }
 
-/// Record how a call on the payload ended, and the code it answers with.
-fn answer(held: &mut Held, outcome: Result<(), Refusal>) -> ZResult {
+/// The code a call on the payload answers with, and on a refusal its sentence in `refusal`.
+///
+/// # Safety
+/// `refusal` is null or writable for a `z_owned_string_t`.
+unsafe fn answer(refusal: *mut z_owned_string_t, outcome: Result<(), Refusal>) -> ZResult {
     match outcome {
-        Ok(()) => {
-            held.refusal = None;
-            Z_OK
-        }
+        Ok(()) => Z_OK,
         Err(why) => {
-            held.refusal = Some(why.to_string());
+            say(refusal, || why.to_string());
             code_of(&why)
         }
+    }
+}
+
+/// Write the sentence `why` gives as the caller's refusal, made only when the caller gave a slot
+/// for one, so a program that asks for none takes nothing from the heap for it.
+///
+/// # Safety
+/// `refusal` is null or writable for a `z_owned_string_t`.
+unsafe fn say(refusal: *mut z_owned_string_t, why: impl FnOnce() -> String) {
+    if !refusal.is_null() {
+        write_refusal(refusal, &why());
     }
 }
 
@@ -358,10 +369,11 @@ unsafe fn set_at(
     this_: *const zext_loaned_message_payload_t,
     path: *const c_char,
     value: Given<'_>,
+    refusal: *mut z_owned_string_t,
 ) -> ZResult {
     at_path(this_, path, |held, path| {
         let outcome = held.payload.set(path, value);
-        answer(held, outcome)
+        answer(refusal, outcome)
     })
 }
 
@@ -376,6 +388,7 @@ unsafe fn get_at<T: Copy>(
     wanted: Wanted,
     out: *mut T,
     take: impl Fn(Got<'_>) -> Option<T>,
+    refusal: *mut z_owned_string_t,
 ) -> ZResult {
     if out.is_null() {
         return Z_ERR_NULL;
@@ -387,7 +400,7 @@ unsafe fn get_at<T: Copy>(
             .and_then(|got| take(got).ok_or_else(|| other_kind(path)));
         // `out` is not null, and the caller's contract makes it writable.
         let outcome = read.map(|value| *out = value);
-        answer(held, outcome)
+        answer(refusal, outcome)
     })
 }
 
@@ -564,10 +577,34 @@ pub unsafe extern "C" fn zext_message_payload_options_default(
 }
 
 /// How many bytes of storage a payload of `fields` values and `bytes` bytes takes, wherever the
-/// storage begins; 0 for one whose size overflows, and for a payload of no value and no byte.
+/// storage begins, written to `out`: 0 for a payload of no value and no byte, and on every error.
+///
+/// Returns `Z_OK`; `Z_ERR_NULL` for a null `out`; `ZEXT_ERR_SYSTEM_OUT_OF_MEMORY` for a size past
+/// what an object may take.
+///
+/// # Safety
+/// `out` is null or writable.
 #[no_mangle]
-pub extern "C" fn zext_message_payload_storage_size(fields: usize, bytes: usize) -> usize {
-    storage_size(fields, bytes).unwrap_or(0)
+pub unsafe extern "C" fn zext_message_payload_storage_size(
+    fields: usize,
+    bytes: usize,
+    out: *mut usize,
+) -> ZResult {
+    guarded(|| {
+        if out.is_null() {
+            return Z_ERR_NULL;
+        }
+        match storage_size(fields, bytes) {
+            Some(size) => {
+                *out = size;
+                Z_OK
+            }
+            None => {
+                *out = 0;
+                Z_ERR_SYSTEM_OUT_OF_MEMORY
+            }
+        }
+    })
 }
 
 /// An empty payload of message `index` of `catalog`, of the message type `message` of `schema`
@@ -606,7 +643,7 @@ pub unsafe extern "C" fn zext_message_payload_new(
         }
         (*this_).handle = core::ptr::null_mut();
         let mut entry = zext_message_entry_t::default();
-        let found = zext_message_catalog_entry(catalog, index, &mut entry);
+        let found = zext_message_catalog_get_entry(catalog, index, &mut entry);
         if found != Z_OK {
             return found;
         }
@@ -647,7 +684,6 @@ pub unsafe extern "C" fn zext_message_payload_new(
         (*this_).handle = adopt(Held {
             payload: Payload::over(Arc::clone(schema), message, Narrowing::Type, store),
             key_expr,
-            refusal: None,
         });
         Z_OK
     })
@@ -659,7 +695,7 @@ pub unsafe extern "C" fn zext_message_payload_new(
 /// # Safety
 /// `this_` is null or a loaned payload.
 #[no_mangle]
-pub unsafe extern "C" fn zext_message_payload_key_expr(
+pub unsafe extern "C" fn zext_message_payload_get_key_expr(
     this_: *const zext_loaned_message_payload_t,
 ) -> *const c_char {
     guard_val(|| {
@@ -677,17 +713,24 @@ pub unsafe extern "C" fn zext_message_payload_key_expr(
 /// that holds no integer; `_RANGE` for a value the field cannot hold, a number a closed enum has
 /// not, or an index past the end of its list; `Z_ERR_OVERFLOW` when the payload's storage has no
 /// room for the value; `Z_EINVAL` for a path that is not UTF-8; `Z_ERR_NULL` for a null argument or
-/// the gravestone. A refused call changes nothing.
+/// the gravestone. A refused call changes nothing. `refusal` may be null; when it is not, it holds
+/// the sentence of a refusal the payload explains (a `ZEXT_ERR_PAYLOAD_*` code or
+/// `Z_ERR_OVERFLOW`), and the null state otherwise.
 ///
 /// # Safety
-/// `this_` is null or a mutably loaned payload; `path` is null or a C string.
+/// `this_` is null or a mutably loaned payload; `path` is null or a C string; `refusal` is null or
+/// writable.
 #[no_mangle]
 pub unsafe extern "C" fn zext_message_payload_set_int(
     this_: *mut zext_loaned_message_payload_t,
     path: *const c_char,
     value: i64,
+    refusal: *mut z_owned_string_t,
 ) -> ZResult {
-    guarded(|| set_at(this_, path, Given::Signed(value)))
+    guarded(|| {
+        clear_refusal(refusal);
+        set_at(this_, path, Given::Signed(value), refusal)
+    })
 }
 
 /// Set the integer or enum field `path` names to `value`; as `zext_message_payload_set_int`.
@@ -699,8 +742,12 @@ pub unsafe extern "C" fn zext_message_payload_set_uint(
     this_: *mut zext_loaned_message_payload_t,
     path: *const c_char,
     value: u64,
+    refusal: *mut z_owned_string_t,
 ) -> ZResult {
-    guarded(|| set_at(this_, path, Given::Unsigned(value)))
+    guarded(|| {
+        clear_refusal(refusal);
+        set_at(this_, path, Given::Unsigned(value), refusal)
+    })
 }
 
 /// Set the `float` or `double` field `path` names to `value`; `_RANGE` for a finite value a `float`
@@ -713,8 +760,12 @@ pub unsafe extern "C" fn zext_message_payload_set_double(
     this_: *mut zext_loaned_message_payload_t,
     path: *const c_char,
     value: f64,
+    refusal: *mut z_owned_string_t,
 ) -> ZResult {
-    guarded(|| set_at(this_, path, Given::Real(value)))
+    guarded(|| {
+        clear_refusal(refusal);
+        set_at(this_, path, Given::Real(value), refusal)
+    })
 }
 
 /// Set the `bool` field `path` names to `value`; as `zext_message_payload_set_int`.
@@ -726,8 +777,12 @@ pub unsafe extern "C" fn zext_message_payload_set_bool(
     this_: *mut zext_loaned_message_payload_t,
     path: *const c_char,
     value: bool,
+    refusal: *mut z_owned_string_t,
 ) -> ZResult {
-    guarded(|| set_at(this_, path, Given::Bool(value)))
+    guarded(|| {
+        clear_refusal(refusal);
+        set_at(this_, path, Given::Bool(value), refusal)
+    })
 }
 
 /// Set the `string` field `path` names to `value`, NUL-terminated UTF-8, or the enum field to its
@@ -741,15 +796,17 @@ pub unsafe extern "C" fn zext_message_payload_set_string(
     this_: *mut zext_loaned_message_payload_t,
     path: *const c_char,
     value: *const c_char,
+    refusal: *mut z_owned_string_t,
 ) -> ZResult {
     guarded(|| {
+        clear_refusal(refusal);
         if value.is_null() {
             return Z_ERR_NULL;
         }
         let Some(value) = utf8_arg(value) else {
             return Z_EINVAL;
         };
-        set_at(this_, path, Given::Text(value))
+        set_at(this_, path, Given::Text(value), refusal)
     })
 }
 
@@ -764,12 +821,14 @@ pub unsafe extern "C" fn zext_message_payload_set_bytes(
     path: *const c_char,
     data: *const u8,
     len: usize,
+    refusal: *mut z_owned_string_t,
 ) -> ZResult {
     guarded(|| {
+        clear_refusal(refusal);
         if data.is_null() && len != 0 {
             return Z_ERR_NULL;
         }
-        set_at(this_, path, Given::Bytes(bytes_arg(data, len)))
+        set_at(this_, path, Given::Bytes(bytes_arg(data, len)), refusal)
     })
 }
 
@@ -780,20 +839,31 @@ pub unsafe extern "C" fn zext_message_payload_set_bytes(
 /// list; `_ABSENT` for a field with presence that is not set, or a field of a message that is not
 /// there (a field without presence reads as its default); `Z_EINVAL` for a path that is not UTF-8;
 /// `Z_ERR_NULL` for a null argument or the gravestone. `out` is written only on `Z_OK`.
+/// `refusal` as for `zext_message_payload_set_int`.
 ///
 /// # Safety
-/// `this_` is null or a loaned payload; `path` is null or a C string; `out` is null or writable.
+/// `this_` is null or a loaned payload; `path` is null or a C string; `out` is null or writable;
+/// `refusal` is null or writable.
 #[no_mangle]
 pub unsafe extern "C" fn zext_message_payload_get_int(
     this_: *const zext_loaned_message_payload_t,
     path: *const c_char,
     out: *mut i64,
+    refusal: *mut z_owned_string_t,
 ) -> ZResult {
     guarded(|| {
-        get_at(this_, path, Wanted::Signed, out, |got| match got {
-            Got::Signed(v) => Some(v),
-            _ => None,
-        })
+        clear_refusal(refusal);
+        get_at(
+            this_,
+            path,
+            Wanted::Signed,
+            out,
+            |got| match got {
+                Got::Signed(v) => Some(v),
+                _ => None,
+            },
+            refusal,
+        )
     })
 }
 
@@ -807,12 +877,21 @@ pub unsafe extern "C" fn zext_message_payload_get_uint(
     this_: *const zext_loaned_message_payload_t,
     path: *const c_char,
     out: *mut u64,
+    refusal: *mut z_owned_string_t,
 ) -> ZResult {
     guarded(|| {
-        get_at(this_, path, Wanted::Unsigned, out, |got| match got {
-            Got::Unsigned(v) => Some(v),
-            _ => None,
-        })
+        clear_refusal(refusal);
+        get_at(
+            this_,
+            path,
+            Wanted::Unsigned,
+            out,
+            |got| match got {
+                Got::Unsigned(v) => Some(v),
+                _ => None,
+            },
+            refusal,
+        )
     })
 }
 
@@ -826,12 +905,21 @@ pub unsafe extern "C" fn zext_message_payload_get_double(
     this_: *const zext_loaned_message_payload_t,
     path: *const c_char,
     out: *mut f64,
+    refusal: *mut z_owned_string_t,
 ) -> ZResult {
     guarded(|| {
-        get_at(this_, path, Wanted::Real, out, |got| match got {
-            Got::Real(v) => Some(v),
-            _ => None,
-        })
+        clear_refusal(refusal);
+        get_at(
+            this_,
+            path,
+            Wanted::Real,
+            out,
+            |got| match got {
+                Got::Real(v) => Some(v),
+                _ => None,
+            },
+            refusal,
+        )
     })
 }
 
@@ -845,12 +933,21 @@ pub unsafe extern "C" fn zext_message_payload_get_bool(
     this_: *const zext_loaned_message_payload_t,
     path: *const c_char,
     out: *mut bool,
+    refusal: *mut z_owned_string_t,
 ) -> ZResult {
     guarded(|| {
-        get_at(this_, path, Wanted::Bool, out, |got| match got {
-            Got::Bool(v) => Some(v),
-            _ => None,
-        })
+        clear_refusal(refusal);
+        get_at(
+            this_,
+            path,
+            Wanted::Bool,
+            out,
+            |got| match got {
+                Got::Bool(v) => Some(v),
+                _ => None,
+            },
+            refusal,
+        )
     })
 }
 
@@ -860,7 +957,7 @@ pub unsafe extern "C" fn zext_message_payload_get_bool(
 /// # Safety
 /// `out` is null or writable for `capacity` bytes; `len` is writable.
 unsafe fn copy_out(
-    held: &mut Held,
+    refusal: *mut z_owned_string_t,
     path: &str,
     read: Result<&[u8], Refusal>,
     nul: bool,
@@ -886,13 +983,13 @@ unsafe fn copy_out(
     match outcome {
         Ok(Some((length, need))) => {
             *len = length;
-            held.refusal = Some(format!(
-                "`{path}`: the value needs {need} byte(s), and the buffer has {capacity}"
-            ));
+            say(refusal, || {
+                format!("`{path}`: the value needs {need} byte(s), and the buffer has {capacity}")
+            });
             Z_ERR_OVERFLOW
         }
-        Ok(None) => answer(held, Ok(())),
-        Err(why) => answer(held, Err(why)),
+        Ok(None) => Z_OK,
+        Err(why) => answer(refusal, Err(why)),
     }
 }
 
@@ -903,10 +1000,11 @@ unsafe fn copy_out(
 /// holding the length and `out` untouched (a `capacity` of 0 asks for the length alone); `_RANGE`
 /// for an enum value with no name; otherwise as `zext_message_payload_get_int`, `Z_ERR_NULL`
 /// also for a null `len`, and a null `out` with a capacity.
+/// `refusal` as for `zext_message_payload_set_int`.
 ///
 /// # Safety
 /// `this_` is null or a loaned payload; `path` is null or a C string; `out` is null or writable for
-/// `capacity` bytes; `len` is null or writable.
+/// `capacity` bytes; `len` is null or writable; `refusal` is null or writable.
 #[no_mangle]
 pub unsafe extern "C" fn zext_message_payload_get_string(
     this_: *const zext_loaned_message_payload_t,
@@ -914,29 +1012,20 @@ pub unsafe extern "C" fn zext_message_payload_get_string(
     out: *mut c_char,
     capacity: usize,
     len: *mut usize,
+    refusal: *mut z_owned_string_t,
 ) -> ZResult {
     guarded(|| {
+        clear_refusal(refusal);
         if len.is_null() || (out.is_null() && capacity != 0) {
             return Z_ERR_NULL;
         }
         at_path(this_, path, |held, path| {
             let read = match held.payload.get(path, Wanted::Text) {
-                Ok(Got::Text(text)) => Ok(String::from(text)),
+                Ok(Got::Text(text)) => Ok(text.as_bytes()),
                 Ok(_) => Err(other_kind(path)),
                 Err(why) => Err(why),
             };
-            match read {
-                Ok(text) => copy_out(
-                    held,
-                    path,
-                    Ok(text.as_bytes()),
-                    true,
-                    out.cast::<u8>(),
-                    capacity,
-                    len,
-                ),
-                Err(why) => copy_out(held, path, Err(why), true, out.cast::<u8>(), capacity, len),
-            }
+            copy_out(refusal, path, read, true, out.cast::<u8>(), capacity, len)
         })
     })
 }
@@ -957,21 +1046,20 @@ pub unsafe extern "C" fn zext_message_payload_get_bytes(
     out: *mut u8,
     capacity: usize,
     len: *mut usize,
+    refusal: *mut z_owned_string_t,
 ) -> ZResult {
     guarded(|| {
+        clear_refusal(refusal);
         if len.is_null() || (out.is_null() && capacity != 0) {
             return Z_ERR_NULL;
         }
         at_path(this_, path, |held, path| {
             let read = match held.payload.get(path, Wanted::Bytes) {
-                Ok(Got::Bytes(bytes)) => Ok(bytes.to_vec()),
+                Ok(Got::Bytes(bytes)) => Ok(bytes),
                 Ok(_) => Err(other_kind(path)),
                 Err(why) => Err(why),
             };
-            match read {
-                Ok(bytes) => copy_out(held, path, Ok(bytes.as_slice()), false, out, capacity, len),
-                Err(why) => copy_out(held, path, Err(why), false, out, capacity, len),
-            }
+            copy_out(refusal, path, read, false, out, capacity, len)
         })
     })
 }
@@ -982,16 +1070,20 @@ pub unsafe extern "C" fn zext_message_payload_get_bytes(
 /// Returns `Z_OK`; `ZEXT_ERR_PAYLOAD_PATH` for a path that names no repeated field, or names one
 /// element; `_RANGE` for an index along the path past the end of its list; `Z_EINVAL` for a path
 /// that is not UTF-8; `Z_ERR_NULL` for a null argument or the gravestone.
+/// `refusal` as for `zext_message_payload_set_int`.
 ///
 /// # Safety
-/// `this_` is null or a loaned payload; `path` is null or a C string; `out` is null or writable.
+/// `this_` is null or a loaned payload; `path` is null or a C string; `out` is null or writable;
+/// `refusal` is null or writable.
 #[no_mangle]
-pub unsafe extern "C" fn zext_message_payload_count(
+pub unsafe extern "C" fn zext_message_payload_get_count(
     this_: *const zext_loaned_message_payload_t,
     path: *const c_char,
     out: *mut usize,
+    refusal: *mut z_owned_string_t,
 ) -> ZResult {
     guarded(|| {
+        clear_refusal(refusal);
         if out.is_null() {
             return Z_ERR_NULL;
         }
@@ -999,7 +1091,7 @@ pub unsafe extern "C" fn zext_message_payload_count(
             let outcome = held.payload.count(path).map(|n| {
                 *out = n;
             });
-            answer(held, outcome)
+            answer(refusal, outcome)
         })
     })
 }
@@ -1011,18 +1103,22 @@ pub unsafe extern "C" fn zext_message_payload_count(
 /// Returns `Z_OK`; `ZEXT_ERR_PAYLOAD_PATH` for a path that names no field; `_RANGE` for an index
 /// past the end of its list; `Z_EINVAL` for a path that is not UTF-8; `Z_ERR_NULL` for a null
 /// argument or the gravestone.
+/// `refusal` as for `zext_message_payload_set_int`.
 ///
 /// # Safety
-/// `this_` is null or a mutably loaned payload; `path` is null or a C string.
+/// `this_` is null or a mutably loaned payload; `path` is null or a C string; `refusal` is null or
+/// writable.
 #[no_mangle]
 pub unsafe extern "C" fn zext_message_payload_clear(
     this_: *mut zext_loaned_message_payload_t,
     path: *const c_char,
+    refusal: *mut z_owned_string_t,
 ) -> ZResult {
     guarded(|| {
+        clear_refusal(refusal);
         at_path(this_, path, |held, path| {
             let outcome = held.payload.clear(path);
-            answer(held, outcome)
+            answer(refusal, outcome)
         })
     })
 }
@@ -1039,9 +1135,8 @@ pub unsafe extern "C" fn zext_message_payload_reset(
         let Some(held) = behind::<Held>(word(this_)) else {
             return Z_ERR_NULL;
         };
-        let mut held = locked(held);
-        held.payload.reset();
-        answer(&mut held, Ok(()))
+        locked(held).payload.reset();
+        Z_OK
     })
 }
 
@@ -1052,18 +1147,21 @@ pub unsafe extern "C" fn zext_message_payload_reset(
 /// `ZEXT_ERR_PAYLOAD_ABSENT` for a required field that is not set; `_Z_ERR_CONFIG_INVALID_VALUE`
 /// for a `packed` option of the schema the writer cannot act on; `Z_ERR_NULL` for a null payload or
 /// `written`, a null `out` with a capacity, or the gravestone.
+/// `refusal` as for `zext_message_payload_set_int`.
 ///
 /// # Safety
 /// `this_` is null or a loaned payload; `out` is null or writable for `capacity` bytes; `written`
-/// is null or writable.
+/// is null or writable; `refusal` is null or writable.
 #[no_mangle]
 pub unsafe extern "C" fn zext_message_payload_encode(
     this_: *const zext_loaned_message_payload_t,
     out: *mut u8,
     capacity: usize,
     written: *mut usize,
+    refusal: *mut z_owned_string_t,
 ) -> ZResult {
     guarded(|| {
+        clear_refusal(refusal);
         if written.is_null() || (out.is_null() && capacity != 0) {
             return Z_ERR_NULL;
         }
@@ -1071,30 +1169,32 @@ pub unsafe extern "C" fn zext_message_payload_encode(
         let Some(held) = behind::<Held>(word(this_)) else {
             return Z_ERR_NULL;
         };
-        let mut held = locked(held);
+        let held = locked(held);
         // Measured first and written where the program asked: nothing is built apart.
         let need = match held.payload.encoded_len() {
             Ok(need) => need,
-            Err(why) => return answer(&mut held, Err(why)),
+            Err(why) => return answer(refusal, Err(why)),
         };
         *written = need;
         if need > capacity {
-            held.refusal = Some(format!(
-                "`{}`: the value needs {need} byte(s), and the buffer has {capacity}",
-                held.payload.message_name()
-            ));
+            say(refusal, || {
+                format!(
+                    "`{}`: the value needs {need} byte(s), and the buffer has {capacity}",
+                    held.payload.message_name()
+                )
+            });
             return Z_ERR_OVERFLOW;
         }
         if need == 0 {
-            return answer(&mut held, Ok(()));
+            return Z_OK;
         }
         // `out` is not null with a capacity, and the caller's contract makes it writable for it.
         let room = core::slice::from_raw_parts_mut(out, capacity);
         match held.payload.encode_into(room) {
-            Ok(_) => answer(&mut held, Ok(())),
+            Ok(_) => Z_OK,
             Err(why) => {
                 *written = 0;
-                answer(&mut held, Err(why))
+                answer(refusal, Err(why))
             }
         }
     })
@@ -1107,50 +1207,28 @@ pub unsafe extern "C" fn zext_message_payload_encode(
 /// payload then as it was; `Z_ERR_OVERFLOW` for values the payload's storage has no room for, the
 /// payload then empty; `Z_ERR_NULL` for a null payload, a null `bytes` with a length, or the
 /// gravestone.
+/// `refusal` as for `zext_message_payload_set_int`.
 ///
 /// # Safety
-/// `this_` is null or a mutably loaned payload; `bytes` is readable for `len` bytes.
+/// `this_` is null or a mutably loaned payload; `bytes` is readable for `len` bytes; `refusal` is
+/// null or writable.
 #[no_mangle]
 pub unsafe extern "C" fn zext_message_payload_decode(
     this_: *mut zext_loaned_message_payload_t,
     bytes: *const u8,
     len: usize,
+    refusal: *mut z_owned_string_t,
 ) -> ZResult {
     guarded(|| {
+        clear_refusal(refusal);
         if bytes.is_null() && len != 0 {
             return Z_ERR_NULL;
         }
         let Some(held) = behind::<Held>(word(this_)) else {
             return Z_ERR_NULL;
         };
-        let mut held = locked(held);
-        let outcome = held.payload.decode(bytes_arg(bytes, len));
-        answer(&mut held, outcome)
-    })
-}
-
-/// Why the last call on the payload was refused, written to `out`; the gravestone when it was not
-/// refused. `Z_ERR_NULL` for a null argument or the gravestone.
-///
-/// # Safety
-/// `this_` is null or a loaned payload; `out` is null or writable.
-#[no_mangle]
-pub unsafe extern "C" fn zext_message_payload_refusal(
-    this_: *const zext_loaned_message_payload_t,
-    out: *mut z_owned_string_t,
-) -> ZResult {
-    guarded(|| {
-        if out.is_null() {
-            return Z_ERR_NULL;
-        }
-        clear_refusal(out);
-        let Some(held) = behind::<Held>(word(this_)) else {
-            return Z_ERR_NULL;
-        };
-        if let Some(text) = &locked(held).refusal {
-            write_refusal(out, text);
-        }
-        Z_OK
+        let outcome = locked(held).payload.decode(bytes_arg(bytes, len));
+        answer(refusal, outcome)
     })
 }
 

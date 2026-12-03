@@ -226,7 +226,7 @@ pub unsafe extern "C" fn zext_e2e_sender_new(
 /// # Safety
 /// `this_` is null or a loaned sender; `out` is null or writable.
 #[no_mangle]
-pub unsafe extern "C" fn zext_e2e_sender_frame_size(
+pub unsafe extern "C" fn zext_e2e_sender_get_frame_size(
     this_: *const zext_loaned_e2e_sender_t,
     payload_len: usize,
     out: *mut usize,
@@ -248,7 +248,7 @@ pub unsafe extern "C" fn zext_e2e_sender_frame_size(
 /// (which may be null). The stream's counter then moves on.
 ///
 /// Returns `Z_OK`; `Z_ERR_OVERFLOW` when `capacity` is less than the frame
-/// (`zext_e2e_sender_frame_size`); `Z_EINVAL` when the frame is refused (a stream the sender does
+/// (`zext_e2e_sender_get_frame_size`); `Z_EINVAL` when the frame is refused (a stream the sender does
 /// not have, a stream that sent its largest value and does not wrap, a payload longer than the
 /// length field describes), `refusal` saying why; `Z_ERR_NULL` for a null sender, `out` or
 /// `written`, the gravestone, or a null payload with a length. A call that does not return `Z_OK`
@@ -311,7 +311,7 @@ pub unsafe extern "C" fn zext_e2e_sender_protect(
 /// # Safety
 /// `this_` is null or a loaned sender; `out` is null or writable.
 #[no_mangle]
-pub unsafe extern "C" fn zext_e2e_sender_next(
+pub unsafe extern "C" fn zext_e2e_sender_get_next(
     this_: *const zext_loaned_e2e_sender_t,
     stream: usize,
     out: *mut u64,
@@ -339,7 +339,7 @@ pub unsafe extern "C" fn zext_e2e_sender_next(
 /// # Safety
 /// `this_` is null or a mutably loaned sender.
 #[no_mangle]
-pub unsafe extern "C" fn zext_e2e_sender_set(
+pub unsafe extern "C" fn zext_e2e_sender_set_next(
     this_: *mut zext_loaned_e2e_sender_t,
     stream: usize,
     value: u64,

@@ -377,7 +377,7 @@ static int protect_plan(const zext_loaned_e2e_sender_t *tx, size_t *longest) {
     *longest = 0;
     for (size_t i = 0; i < plan_count; i++) {
         size_t size = 0;
-        z_result_t rc = zext_e2e_sender_frame_size(tx, plan_len[i], &size);
+        z_result_t rc = zext_e2e_sender_get_frame_size(tx, plan_len[i], &size);
         if (rc != Z_OK) return refused("frame size", rc, NULL);
         frames[i] = malloc(size == 0 ? 1 : size);
         if (frames[i] == NULL) return refused("frame storage", _Z_ERR_GENERIC, NULL);
@@ -704,7 +704,7 @@ static int role_receive(const z_loaned_session_t *session, const char *key) {
         zext_replay_subscriber_counts_t counts;
         memset(&counts, 0, sizeof counts);
         counts.struct_size = sizeof counts;
-        zext_replay_subscriber_counts(zext_replay_subscriber_loan(&joiner), &counts);
+        zext_replay_subscriber_get_counts(zext_replay_subscriber_loan(&joiner), &counts);
         zext_replay_subscriber_drop(zext_replay_subscriber_move(&joiner));
         free(held_store);
         printf("counts given_up=%llu unjoined=%llu\n", (unsigned long long)counts.frames_given_up,
@@ -797,8 +797,9 @@ static int role_serve(const z_loaned_session_t *session, const char *key) {
     shape.frame_max = longest == 0 ? 1 : longest;
     shape.depth = (uint32_t)param_u64("depth", plan_count);
     shape.instances = 1;
-    size_t storage_len = zext_replay_publisher_storage_size(&shape);
-    uint8_t *storage = storage_len == 0 ? NULL : malloc(storage_len);
+    size_t storage_len = 0;
+    uint8_t *storage = NULL;
+    if (zext_replay_publisher_storage_size(&shape, &storage_len) == Z_OK) storage = malloc(storage_len);
     if (storage == NULL) {
         z_undeclare_publisher(z_publisher_move(&publisher));
         return refused("replay storage", _Z_ERR_GENERIC, NULL);
@@ -834,7 +835,7 @@ static int role_serve(const z_loaned_session_t *session, const char *key) {
         zext_replay_publisher_counts_t counts;
         memset(&counts, 0, sizeof counts);
         counts.struct_size = sizeof counts;
-        zext_replay_publisher_counts(loaned, &counts);
+        zext_replay_publisher_get_counts(loaned, &counts);
         printf("answers %llu\n", (unsigned long long)counts.answers);
         printf(stopped ? "done\n" : "timeout stop\n");
         status = stopped ? 0 : 1;
@@ -877,17 +878,17 @@ static int role_ask(const z_loaned_session_t *session, const char *key) {
     printf("ready\n");
 
     const zext_loaned_replay_subscriber_t *loaned = zext_replay_subscriber_loan(&subscriber);
-    uint8_t phase = ZEXT_REPLAY_ROUND_IDLE;
+    zext_replay_phase_t phase = ZEXT_REPLAY_ROUND_IDLE;
     for (int waited = 0; waited < WAIT_MS; waited += STEP_MS) {
         zext_replay_subscriber_poll(loaned);
-        phase = zext_replay_subscriber_phase(loaned);
+        phase = zext_replay_subscriber_get_phase(loaned);
         if (phase == ZEXT_REPLAY_ROUND_LIVE || phase == ZEXT_REPLAY_ROUND_ABANDONED) break;
         z_sleep_ms(STEP_MS);
     }
     zext_replay_subscriber_counts_t counts;
     memset(&counts, 0, sizeof counts);
     counts.struct_size = sizeof counts;
-    zext_replay_subscriber_counts(loaned, &counts);
+    zext_replay_subscriber_get_counts(loaned, &counts);
     zext_replay_subscriber_drop(zext_replay_subscriber_move(&subscriber));
     print_seen();
     printf("round %s\n", round_name(phase));

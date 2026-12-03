@@ -92,17 +92,17 @@ fuzz_target!(|data: &[u8]| {
         }
         let mut past = zext_message_entry_t::default();
         // SAFETY: `this` is a live loaned catalog; `past` is writable.
-        let rc = unsafe { zext_message_catalog_entry(this, len, &mut past) };
+        let rc = unsafe { zext_message_catalog_get_entry(this, len, &mut past) };
         assert_eq!(
             rc, Z_EINVAL,
-            "message_catalog_entry: one past the last answered {rc}"
+            "message_catalog_get_entry: one past the last answered {rc}"
         );
         assert!(
             past.key_expr.is_null() && past.has == 0,
             "a refused entry is not zeroed"
         );
         // SAFETY: as above.
-        let _ = unsafe { zext_message_catalog_supervision_start_delay(this) };
+        let _ = unsafe { zext_message_catalog_get_supervision_start_delay(this) };
     }
     for name in &names {
         ask(this, name, holds);
@@ -124,7 +124,7 @@ fuzz_target!(|data: &[u8]| {
         );
         let mut entry = zext_message_entry_t::default();
         assert_eq!(
-            zext_message_catalog_entry(this, 0, &mut entry),
+            zext_message_catalog_get_entry(this, 0, &mut entry),
             Z_ERR_NULL,
             "a dropped catalog gave an entry"
         );
@@ -135,10 +135,10 @@ fuzz_target!(|data: &[u8]| {
 fn entry_of(this: *const zext_loaned_message_catalog_t, index: usize) -> zext_message_entry_t {
     let mut entry = zext_message_entry_t::default();
     // SAFETY: `this` is a live loaned catalog; `entry` is writable.
-    let rc = unsafe { zext_message_catalog_entry(this, index, &mut entry) };
+    let rc = unsafe { zext_message_catalog_get_entry(this, index, &mut entry) };
     assert_eq!(
         rc, Z_OK,
-        "message_catalog_entry: entry {index} answered {rc}"
+        "message_catalog_get_entry: entry {index} answered {rc}"
     );
     assert!(!entry.key_expr.is_null(), "entry {index} has no key");
     // SAFETY: a key the entry points at, valid while the catalog lives.
@@ -210,10 +210,10 @@ fn entry_of(this: *const zext_loaned_message_catalog_t, index: usize) -> zext_me
 fn key_of(this: *const zext_loaned_message_catalog_t, index: usize) -> String {
     let mut entry = zext_message_entry_t::default();
     // SAFETY: `this` is a live loaned catalog; `entry` is writable.
-    let rc = unsafe { zext_message_catalog_entry(this, index, &mut entry) };
+    let rc = unsafe { zext_message_catalog_get_entry(this, index, &mut entry) };
     assert_eq!(
         rc, Z_OK,
-        "message_catalog_entry: a found entry {index} answered {rc}"
+        "message_catalog_get_entry: a found entry {index} answered {rc}"
     );
     // SAFETY: a key the entry points at, valid while the catalog lives.
     unsafe { CStr::from_ptr(entry.key_expr) }
@@ -229,7 +229,7 @@ fn made_for(
     entry: &zext_message_entry_t,
 ) {
     // SAFETY: `this` is a live loaned catalog.
-    let direction = unsafe { zext_message_catalog_direction(this, index, node) };
+    let direction = unsafe { zext_message_catalog_get_direction(this, index, node) };
     assert_eq!(
         direction & !(ZEXT_MESSAGE_PUBLISHES | ZEXT_MESSAGE_SUBSCRIBES),
         0,
@@ -242,18 +242,11 @@ fn made_for(
     let mut refusal = empty_string();
     // SAFETY: `this` is a live loaned catalog; the outs are writable.
     let rc = unsafe {
-        zext_message_catalog_e2e_sender_new(
-            this,
-            index,
-            node,
-            core::ptr::null(),
-            &mut tx,
-            &mut refusal,
-        )
+        zext_e2e_sender_from_catalog(&mut tx, this, index, node, core::ptr::null(), &mut refusal)
     };
-    let _ = unsafe { take_string("message_catalog_e2e_sender_new", &mut refusal) };
+    let _ = unsafe { take_string("e2e_sender_from_catalog", &mut refusal) };
     stated(
-        "message_catalog_e2e_sender_new",
+        "e2e_sender_from_catalog",
         rc,
         &[Z_OK, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE],
     );
@@ -271,18 +264,17 @@ fn made_for(
     let mut rx: zext_owned_e2e_receiver_t = unsafe { core::mem::zeroed() };
     let mut refusal = empty_string();
     // SAFETY: as above.
-    let rc =
-        unsafe { zext_message_catalog_e2e_receiver_new(this, index, node, &mut rx, &mut refusal) };
-    let _ = unsafe { take_string("message_catalog_e2e_receiver_new", &mut refusal) };
+    let rc = unsafe { zext_e2e_receiver_from_catalog(&mut rx, this, index, node, &mut refusal) };
+    let _ = unsafe { take_string("e2e_receiver_from_catalog", &mut refusal) };
     if cfg!(feature = "e2e-sender-demux") {
         stated(
-            "message_catalog_e2e_receiver_new",
+            "e2e_receiver_from_catalog",
             rc,
             &[Z_OK, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE],
         );
     } else {
         stated(
-            "message_catalog_e2e_receiver_new",
+            "e2e_receiver_from_catalog",
             rc,
             &[
                 Z_OK,
@@ -307,11 +299,11 @@ fn made_for(
     let mut refusal = empty_string();
     // SAFETY: as above.
     let rc = unsafe {
-        zext_message_catalog_supervision_rows(this, index, node, &mut rows, &mut refusal)
+        zext_message_catalog_get_supervision_rows(this, index, node, &mut rows, &mut refusal)
     };
-    let _ = unsafe { take_string("message_catalog_supervision_rows", &mut refusal) };
+    let _ = unsafe { take_string("message_catalog_get_supervision_rows", &mut refusal) };
     stated(
-        "message_catalog_supervision_rows",
+        "message_catalog_get_supervision_rows",
         rc,
         &[Z_OK, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE],
     );
@@ -325,7 +317,7 @@ fn made_for(
         assert_eq!(
             rows,
             listed.max(1),
-            "message_catalog_supervision_rows: {rows} for {listed} senders"
+            "message_catalog_get_supervision_rows: {rows} for {listed} senders"
         );
     }
 }
@@ -344,7 +336,7 @@ fn ask(this: *const zext_loaned_message_catalog_t, name: &CString, live: bool) {
     let answers = unsafe {
         [
             zext_message_catalog_find(this, name.as_ptr(), &mut out),
-            zext_message_catalog_node(this, name.as_ptr(), &mut out),
+            zext_message_catalog_find_node(this, name.as_ptr(), &mut out),
             zext_message_catalog_find_id(this, id, &mut out),
         ]
     };

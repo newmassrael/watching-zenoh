@@ -667,8 +667,8 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # whose public items are wz's own doors `zext_e2e_sender_*` and `zext_e2e_receiver_*`,
         # the types and constants they take, declared in `zext.h` (what both share is the
         # private `mod e2e`); `e2e-sender-demux` gates the receiver's two slot doors
-        # `zext_e2e_receiver_counts` and `_slot_sender` inside it. Off by default in this ABI,
-        # as upstream has no such doors.
+        # `zext_e2e_receiver_get_counts` and `_get_slot_sender` inside it. Off by default in
+        # this ABI, as upstream has no such doors.
         # `scout-mcu` gates `pub mod scout` beside the default `scout`: the same module, whose
         # public items are pico's `z_scout`, `z_hello_*` and `z_closure_hello*` doors, each
         # `#[no_mangle] extern "C"`, and the types they take; the feature only changes the window
@@ -680,8 +680,9 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # default as the observation plane's doors are.
         # `e2e-supervision` gates `pub mod stream_supervision`, whose public items are wz's own
         # doors `zext_stream_supervisor_new`, `_add`, `_received`, `_set_condition`,
-        # `_set_sender_present`, `_set_callback`, `_poll`, `_stream_errors`, `_node_errors`,
-        # `_phase`, `_notify`, `_start_task`, `_stop_task`, `_loan`, `_move`, `_drop` and the two
+        # `_set_sender_present`, `_set_callback`, `_poll`, `_get_stream_errors`,
+        # `_get_node_errors`, `_get_phase`, `_get_notify`, `_start_task`, `_stop_task`, `_loan`,
+        # `_loan_mut`, `_move`, `_drop` and the two
         # `zext_internal_*` doors, and the types and constants they take, declared in
         # `zext.h`; off by default, as upstream has no such doors.
         # `app-transport` gates `pub mod app_transport`, whose public items are wz's own doors
@@ -706,28 +707,29 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # zenoh-pico reads no document and the door links a JSON5 reader.
         # `replay-cache` gates `pub mod replay_publisher` and `pub mod replay_subscriber`, whose
         # public items are wz's own doors `zext_replay_publisher_storage_size`, `_new`,
-        # `_record`, `_put`, `_serve`, `_phase`, `_counts`, `_loan`, `_move`, `_drop`,
+        # `_record`, `_put`, `_serve`, `_get_phase`, `_get_counts`, `_loan`, `_move`, `_drop`,
         # `zext_replay_serve_options_default`, `zext_replay_subscriber_options_default`,
-        # `_new`, `_poll`, `_phase`, `_counts`, `_loan`, `_move`, `_drop` and the four
+        # `_new`, `_poll`, `_get_phase`, `_get_counts`, `_loan`, `_move`, `_drop` and the four
         # `zext_internal_replay_*` doors, and the types and constants they take, declared in
         # `zext.h`; off by default, as upstream has no such doors.
         # `message-catalog` gates `pub mod message_catalog`, whose public items are wz's own doors
-        # `zext_message_catalog_new`, `_len`, `_find`, `_find_id`, `_node`, `_entry`,
-        # `_direction`, `_supervision_start_delay`, `_loan`, `_move`, `_drop`, the two
+        # `zext_message_catalog_new`, `_len`, `_find`, `_find_id`, `_find_node`, `_get_entry`,
+        # `_get_direction`, `_get_supervision_start_delay`, `_loan`, `_move`, `_drop`, the two
         # `zext_internal_message_catalog_*` doors, and, beside `e2e-sender`, `e2e-receiver` and
-        # `e2e-supervision`, `_e2e_sender_new`, `_e2e_receiver_new`, `_supervision_rows` and
-        # `_supervise`, with the types and constants they take, declared in `zext.h`; off by
-        # default, as upstream has no such doors.
+        # `e2e-supervision`, `zext_e2e_sender_from_catalog`, `zext_e2e_receiver_from_catalog`,
+        # `_get_supervision_rows` and `_supervise`, with the types and constants they take,
+        # declared in `zext.h`; off by default, as upstream has no such doors.
         # `instance-key` gates `pub mod instance_key`, whose public items are wz's own doors
-        # `zext_instance_keyer_from_descriptor_set`, `_instances`, `_index`, `_flush`, `_counts`, `_last`,
-        # `_set_last`, `_loan`, `_move`, `_drop`, `zext_instance_keyer_options_default` and the
+        # `zext_instance_keyer_from_descriptor_set`, `_get_instances`, `_index`, `_flush`,
+        # `_get_counts`, `_get_last`, `_set_last`, `_loan`, `_move`, `_drop`,
+        # `zext_instance_keyer_options_default` and the
         # two `zext_internal_instance_keyer_*` doors, and the types and constants they take,
         # declared in `zext.h`; `e2e-receiver` and `e2e-sender` gate its `_judge` and `_protect`
         # doors inside it. Off by default, as upstream has no such doors.
         # `message-payload` gates `pub mod message_payload`, whose public items are wz's own doors
         # `zext_payload_schema_from_descriptor_set`, `_loan`, `_move`, `_drop`, `zext_message_payload_new`,
-        # `_options_default`, `_storage_size`, `_key_expr`, the six `_set_*` and six `_get_*` doors, `_count`, `_clear`, `_reset`,
-        # `_encode`, `_decode`, `_refusal`, `_loan`, `_move`, `_drop`, the four `zext_internal_*`
+        # `_options_default`, `_storage_size`, `_get_key_expr`, the six `_set_*` and six `_get_*`
+        # doors, `_get_count`, `_clear`, `_reset`, `_encode`, `_decode`, `_refusal`, `_loan`, `_move`, `_drop`, the four `zext_internal_*`
         # doors of the two handles, and the types they take, declared in `zext.h`; off by
         # default, as upstream has no such doors.
         # `proto-text` gates the doors `zext_payload_schema_new` (inside `message-payload`'s

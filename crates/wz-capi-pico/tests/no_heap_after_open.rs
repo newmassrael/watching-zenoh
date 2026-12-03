@@ -1024,9 +1024,15 @@ impl MessagePayload {
             Z_OK,
             "the synthetic schema reads"
         );
-        let size = wz_capi_pico::message_payload::zext_message_payload_storage_size(
-            PAYLOAD_FIELDS,
-            PAYLOAD_BYTES,
+        let mut size = 0usize;
+        assert_eq!(
+            wz_capi_pico::message_payload::zext_message_payload_storage_size(
+                PAYLOAD_FIELDS,
+                PAYLOAD_BYTES,
+                &mut size,
+            ),
+            Z_OK,
+            "the payload's storage has a size"
         );
         let mut storage = [vec![0u8; size], vec![0u8; size]];
         let [sending_at, receiving_at] = &mut storage;
@@ -1088,29 +1094,45 @@ impl MessagePayload {
         self.serial += 1;
         let sending = zext_message_payload_loan_mut(&mut self.sending);
         assert_eq!(
-            zext_message_payload_set_uint(sending, c"serial".as_ptr(), self.serial),
+            zext_message_payload_set_uint(
+                sending,
+                c"serial".as_ptr(),
+                self.serial,
+                std::ptr::null_mut()
+            ),
             Z_OK
         );
         assert_eq!(
-            zext_message_payload_set_int(sending, c"origin.x".as_ptr(), -3),
+            zext_message_payload_set_int(sending, c"origin.x".as_ptr(), -3, std::ptr::null_mut()),
             Z_OK
         );
         let mut bytes = [0u8; PAYLOAD_ROOM];
         let mut written = 0usize;
         assert_eq!(
-            zext_message_payload_encode(sending, bytes.as_mut_ptr(), bytes.len(), &mut written),
+            zext_message_payload_encode(
+                sending,
+                bytes.as_mut_ptr(),
+                bytes.len(),
+                &mut written,
+                std::ptr::null_mut()
+            ),
             Z_OK,
             "the payload encodes into the room"
         );
         let receiving = zext_message_payload_loan_mut(&mut self.receiving);
         assert_eq!(
-            zext_message_payload_decode(receiving, bytes.as_ptr(), written),
+            zext_message_payload_decode(receiving, bytes.as_ptr(), written, std::ptr::null_mut()),
             Z_OK,
             "the bytes decode"
         );
         let mut serial = 0u64;
         assert_eq!(
-            zext_message_payload_get_uint(receiving, c"serial".as_ptr(), &mut serial),
+            zext_message_payload_get_uint(
+                receiving,
+                c"serial".as_ptr(),
+                &mut serial,
+                std::ptr::null_mut()
+            ),
             Z_OK
         );
         assert_eq!(serial, self.serial, "the serial set is the serial read");
@@ -1249,8 +1271,13 @@ impl Replay {
             depth: 4,
             instances: 1,
         };
-        let size = zext_replay_publisher_storage_size(&shape);
-        assert!(size > 0, "a cache of {shape:?} has a size");
+        let mut size = 0usize;
+        assert_eq!(
+            zext_replay_publisher_storage_size(&shape, &mut size),
+            Z_OK,
+            "a cache of {shape:?} has a size"
+        );
+        assert!(size > 0);
         let mut replay = Self {
             publisher,
             cache: std::mem::zeroed(),

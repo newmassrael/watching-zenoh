@@ -215,25 +215,25 @@ fn a_stream_that_stops_is_told_once_after_the_start_delay_from_the_first_poll() 
     let stream = add(this, 15, 0xB0B);
 
     assert_eq!(
-        unsafe { zext_stream_supervisor_phase(this) },
+        unsafe { zext_stream_supervisor_get_phase(this) },
         ZEXT_STREAM_UNCLOCKED,
         "no poll yet"
     );
     assert_eq!(poll(this), 0);
     assert_eq!(
-        unsafe { zext_stream_supervisor_phase(this) },
+        unsafe { zext_stream_supervisor_get_phase(this) },
         ZEXT_STREAM_DELAYING
     );
     clock.set(5_099);
     assert_eq!(poll(this), 0);
     assert_eq!(
-        unsafe { zext_stream_supervisor_phase(this) },
+        unsafe { zext_stream_supervisor_get_phase(this) },
         ZEXT_STREAM_DELAYING
     );
     clock.set(5_100);
     assert_eq!(poll(this), 0);
     assert_eq!(
-        unsafe { zext_stream_supervisor_phase(this) },
+        unsafe { zext_stream_supervisor_get_phase(this) },
         ZEXT_STREAM_ACTIVE
     );
 
@@ -258,7 +258,7 @@ fn a_stream_that_stops_is_told_once_after_the_start_delay_from_the_first_poll() 
     assert_eq!(poll(this), 1);
     let seen = losses.take();
     assert_eq!(seen[0].errors, 2);
-    let notify = unsafe { zext_stream_supervisor_notify(this) };
+    let notify = unsafe { zext_stream_supervisor_get_notify(this) };
     match notify {
         ZEXT_STREAM_NOTIFY_LAST_VALUE => {
             assert_eq!(seen[0].value.as_deref(), Some(&payload[..]))
@@ -268,11 +268,11 @@ fn a_stream_that_stops_is_told_once_after_the_start_delay_from_the_first_poll() 
     }
     let mut errors = 0u8;
     assert_eq!(
-        unsafe { zext_stream_supervisor_stream_errors(this, stream, &mut errors) },
+        unsafe { zext_stream_supervisor_get_stream_errors(this, stream, &mut errors) },
         Z_OK
     );
     assert_eq!(errors, 2);
-    assert_eq!(unsafe { zext_stream_supervisor_node_errors(this) }, 2);
+    assert_eq!(unsafe { zext_stream_supervisor_get_node_errors(this) }, 2);
     drop_supervisor(&mut owned);
 }
 
@@ -326,7 +326,7 @@ fn an_absent_sender_is_not_judged_and_a_failing_condition_tells_nothing() {
         assert_eq!(poll(this), 0, "inactive at {now}");
     }
     assert_eq!(
-        unsafe { zext_stream_supervisor_phase(this) },
+        unsafe { zext_stream_supervisor_get_phase(this) },
         ZEXT_STREAM_INACTIVE
     );
     assert!(losses.take().is_empty());
@@ -336,7 +336,7 @@ fn an_absent_sender_is_not_judged_and_a_failing_condition_tells_nothing() {
     );
     clock.set(60_000);
     assert_eq!(poll(this), 0);
-    assert_eq!(unsafe { zext_stream_supervisor_node_errors(this) }, 0);
+    assert_eq!(unsafe { zext_stream_supervisor_get_node_errors(this) }, 0);
     clock.set(60_021);
     assert_eq!(poll(this), 2);
     let seen = losses.take();
@@ -363,12 +363,12 @@ fn a_supervisor_with_no_time_base_runs_on_the_library_s_clock() {
     );
     let this = unsafe { zext_stream_supervisor_loan(&owned) };
     assert_eq!(
-        unsafe { zext_stream_supervisor_phase(this) },
+        unsafe { zext_stream_supervisor_get_phase(this) },
         ZEXT_STREAM_UNCLOCKED
     );
     assert_eq!(poll(this), 0);
     assert_eq!(
-        unsafe { zext_stream_supervisor_phase(this) },
+        unsafe { zext_stream_supervisor_get_phase(this) },
         ZEXT_STREAM_ACTIVE
     );
     assert_eq!(
@@ -424,14 +424,14 @@ fn what_the_table_cannot_hold_is_refused_with_the_code_the_header_names() {
         );
         let mut errors = 0u8;
         assert_eq!(
-            zext_stream_supervisor_stream_errors(this, 4, &mut errors),
+            zext_stream_supervisor_get_stream_errors(this, 4, &mut errors),
             Z_EINVAL
         );
         assert_eq!(
-            zext_stream_supervisor_stream_errors(this, 0, std::ptr::null_mut()),
+            zext_stream_supervisor_get_stream_errors(this, 0, std::ptr::null_mut()),
             Z_ERR_NULL
         );
-        if zext_stream_supervisor_notify(this) == ZEXT_STREAM_NOTIFY_LAST_VALUE {
+        if zext_stream_supervisor_get_notify(this) == ZEXT_STREAM_NOTIFY_LAST_VALUE {
             let long = [0u8; 9];
             assert_eq!(
                 zext_stream_supervisor_received(this, 0, long.as_ptr(), long.len()),
@@ -448,8 +448,12 @@ fn what_the_table_cannot_hold_is_refused_with_the_code_the_header_names() {
         "the gravestone"
     );
     assert_eq!(
-        unsafe { zext_stream_supervisor_phase(this) },
+        unsafe { zext_stream_supervisor_get_phase(this) },
         ZEXT_STREAM_NO_SUPERVISOR
+    );
+    assert_eq!(
+        unsafe { zext_stream_supervisor_get_notify(this) },
+        ZEXT_STREAM_NOTIFY_NO_SUPERVISOR
     );
 }
 
@@ -477,7 +481,7 @@ fn a_task_of_the_library_polls_until_it_is_stopped() {
     }
     // Wait for the task to have activated the supervisor at time 0, then move past the deadline.
     let until = Instant::now() + Duration::from_secs(10);
-    while unsafe { zext_stream_supervisor_phase(this) } != ZEXT_STREAM_ACTIVE {
+    while unsafe { zext_stream_supervisor_get_phase(this) } != ZEXT_STREAM_ACTIVE {
         assert!(Instant::now() < until, "the task never polled");
         std::thread::sleep(Duration::from_millis(5));
     }

@@ -26,47 +26,54 @@ use crate::ffi::{guard_val, guarded};
 use crate::result::{ZResult, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_OK};
 use crate::sized::{Out, SizedOut};
 
+/// How a receiver's streams are chosen.
+pub type zext_e2e_keying_t = u8;
 /// The caller names the stream of every frame: one per message, or per instance of it.
-pub const ZEXT_E2E_KEYING_INDEXED: u8 = 0;
+pub const ZEXT_E2E_KEYING_INDEXED: zext_e2e_keying_t = 0;
 /// One stream per sender, slots taken in arrival order by intact frames (`e2e-sender-demux`).
-pub const ZEXT_E2E_KEYING_SENDERS_ARRIVAL: u8 = 1;
+pub const ZEXT_E2E_KEYING_SENDERS_ARRIVAL: zext_e2e_keying_t = 1;
 /// One stream per sender, slots bound to the listed senders (`e2e-sender-demux`).
-pub const ZEXT_E2E_KEYING_SENDERS_BOUND: u8 = 2;
+pub const ZEXT_E2E_KEYING_SENDERS_BOUND: zext_e2e_keying_t = 2;
 
+/// What a verdict's `status` says.
+pub type zext_e2e_status_t = u8;
 /// Intact, and the next frame of its stream.
-pub const ZEXT_E2E_OK: u8 = 0;
+pub const ZEXT_E2E_OK: zext_e2e_status_t = 0;
 /// Intact, and the first of its stream: the baseline.
-pub const ZEXT_E2E_FIRST: u8 = 1;
+pub const ZEXT_E2E_FIRST: zext_e2e_status_t = 1;
 /// Intact, and the same counter again.
-pub const ZEXT_E2E_REPEATED: u8 = 2;
+pub const ZEXT_E2E_REPEATED: zext_e2e_status_t = 2;
 /// Intact, and a step above the largest gap.
-pub const ZEXT_E2E_OUT_OF_RANGE: u8 = 3;
+pub const ZEXT_E2E_OUT_OF_RANGE: zext_e2e_status_t = 3;
 /// A repetition or a step out of range, under a profile that reports the two as one.
-pub const ZEXT_E2E_COUNTER_ERROR: u8 = 4;
+pub const ZEXT_E2E_COUNTER_ERROR: zext_e2e_status_t = 4;
 /// Not intact: `failed` says which check.
-pub const ZEXT_E2E_INTEGRITY: u8 = 5;
+pub const ZEXT_E2E_INTEGRITY: zext_e2e_status_t = 5;
 /// Of a sender no slot holds, so judged in no stream; `unslotted` says why.
-pub const ZEXT_E2E_UNSLOTTED: u8 = 6;
+pub const ZEXT_E2E_UNSLOTTED: zext_e2e_status_t = 6;
 
 /// The bits of `failed`.
-pub const ZEXT_E2E_FAILED_CRC: u8 = wz_app_frame::e2e_receiver::FAILED_CRC;
-pub const ZEXT_E2E_FAILED_IDENT: u8 = wz_app_frame::e2e_receiver::FAILED_IDENT;
-pub const ZEXT_E2E_FAILED_LENGTH: u8 = wz_app_frame::e2e_receiver::FAILED_LENGTH;
-pub const ZEXT_E2E_FAILED_SHORT: u8 = wz_app_frame::e2e_receiver::FAILED_SHORT;
+pub type zext_e2e_failed_t = u8;
+pub const ZEXT_E2E_FAILED_CRC: zext_e2e_failed_t = wz_app_frame::e2e_receiver::FAILED_CRC;
+pub const ZEXT_E2E_FAILED_IDENT: zext_e2e_failed_t = wz_app_frame::e2e_receiver::FAILED_IDENT;
+pub const ZEXT_E2E_FAILED_LENGTH: zext_e2e_failed_t = wz_app_frame::e2e_receiver::FAILED_LENGTH;
+pub const ZEXT_E2E_FAILED_SHORT: zext_e2e_failed_t = wz_app_frame::e2e_receiver::FAILED_SHORT;
 
 /// The values of `unslotted`.
-pub const ZEXT_E2E_SLOTTED: u8 = 0;
-pub const ZEXT_E2E_NOT_LISTED: u8 = 1;
-pub const ZEXT_E2E_SLOTS_FULL: u8 = 2;
+pub type zext_e2e_unslotted_t = u8;
+pub const ZEXT_E2E_SLOTTED: zext_e2e_unslotted_t = 0;
+pub const ZEXT_E2E_NOT_LISTED: zext_e2e_unslotted_t = 1;
+pub const ZEXT_E2E_SLOTS_FULL: zext_e2e_unslotted_t = 2;
 
 /// The bits of `has`: which of the optional numbers of a verdict hold a value.
-pub const ZEXT_E2E_HAS_COUNTER: u8 = 1;
-pub const ZEXT_E2E_HAS_STEP: u8 = 2;
-pub const ZEXT_E2E_HAS_KIND: u8 = 4;
-pub const ZEXT_E2E_HAS_RESULT: u8 = 8;
-pub const ZEXT_E2E_HAS_SENDER: u8 = 16;
-pub const ZEXT_E2E_HAS_STREAM: u8 = 32;
-pub const ZEXT_E2E_HAS_SILENCE: u8 = 64;
+pub type zext_e2e_has_t = u8;
+pub const ZEXT_E2E_HAS_COUNTER: zext_e2e_has_t = 1;
+pub const ZEXT_E2E_HAS_STEP: zext_e2e_has_t = 2;
+pub const ZEXT_E2E_HAS_KIND: zext_e2e_has_t = 4;
+pub const ZEXT_E2E_HAS_RESULT: zext_e2e_has_t = 8;
+pub const ZEXT_E2E_HAS_SENDER: zext_e2e_has_t = 16;
+pub const ZEXT_E2E_HAS_STREAM: zext_e2e_has_t = 32;
+pub const ZEXT_E2E_HAS_SILENCE: zext_e2e_has_t = 64;
 
 /// An owned receiver: the handle in its one word, null for the gravestone.
 #[repr(C)]
@@ -107,7 +114,7 @@ pub struct zext_e2e_receiver_options_t {
     /// is allocated once, here.
     pub streams: usize,
     /// A `ZEXT_E2E_KEYING_*` value.
-    pub keying: u8,
+    pub keying: zext_e2e_keying_t,
     /// Zero.
     pub reserved: [u8; core::mem::size_of::<usize>() - 1],
 }
@@ -158,16 +165,16 @@ pub struct zext_e2e_verdict_t {
     /// on every target.
     pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
     /// A `ZEXT_E2E_*` status.
-    pub status: u8,
+    pub status: zext_e2e_status_t,
     /// The `ZEXT_E2E_FAILED_*` bits of the integrity checks the frame failed.
-    pub failed: u8,
+    pub failed: zext_e2e_failed_t,
     /// The `ZEXT_E2E_HAS_*` bits.
-    pub has: u8,
-    /// 1 when the silence before the frame exceeded the profile's timeout; never under a profile
+    pub has: zext_e2e_has_t,
+    /// Whether the silence before the frame exceeded the profile's timeout; never under a profile
     /// whose `timeout_ms` is 0, which states no timeout.
-    pub timeout: u8,
+    pub timeout: bool,
     /// For `ZEXT_E2E_UNSLOTTED`, why: `ZEXT_E2E_NOT_LISTED` or `_SLOTS_FULL`.
-    pub unslotted: u8,
+    pub unslotted: zext_e2e_unslotted_t,
     pub reserved: [u8; 3],
     /// The counter the frame carries.
     pub counter: u64,
@@ -195,6 +202,9 @@ const _: () = {
     use core::mem::{offset_of, size_of};
     const W: usize = size_of::<usize>();
     assert!(offset_of!(zext_e2e_verdict_t, status) == 8);
+    assert!(offset_of!(zext_e2e_verdict_t, failed) == 9);
+    assert!(offset_of!(zext_e2e_verdict_t, has) == 10);
+    assert!(offset_of!(zext_e2e_verdict_t, timeout) == 11);
     assert!(offset_of!(zext_e2e_verdict_t, unslotted) == 12);
     assert!(offset_of!(zext_e2e_verdict_t, reserved) == 13);
     assert!(offset_of!(zext_e2e_verdict_t, counter) == 16);
@@ -216,7 +226,7 @@ impl Default for zext_e2e_verdict_t {
             status: 0,
             failed: 0,
             has: 0,
-            timeout: 0,
+            timeout: false,
             unslotted: 0,
             counter: 0,
             step: 0,
@@ -233,6 +243,48 @@ impl Default for zext_e2e_verdict_t {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
 unsafe impl SizedOut for zext_e2e_verdict_t {
+    const BASE: usize = core::mem::size_of::<Self>();
+}
+
+/// What a receiver judged in no slot, by reason, written into a struct the program sized
+/// (`crate::sized`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct zext_e2e_receiver_counts_t {
+    /// The bytes of the struct the program was compiled with; the door sets it to the bytes it
+    /// wrote.
+    pub struct_size: usize,
+    /// Zero: `struct_size` takes 8 bytes on every target, so the fields after it lie at one offset
+    /// on every target.
+    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
+    /// Frames of a sender a bound list does not name.
+    pub not_listed: u64,
+    /// Frames of a sender for whom every slot was taken.
+    pub full: u64,
+}
+
+// The C header's layout, with no padding, on every target.
+const _: () = {
+    use core::mem::{offset_of, size_of};
+    assert!(offset_of!(zext_e2e_receiver_counts_t, not_listed) == 8);
+    assert!(offset_of!(zext_e2e_receiver_counts_t, full) == 16);
+    assert!(size_of::<zext_e2e_receiver_counts_t>() == 24);
+};
+
+impl Default for zext_e2e_receiver_counts_t {
+    /// Nothing counted, in a struct of this build's size.
+    fn default() -> Self {
+        Self {
+            struct_size: core::mem::size_of::<Self>(),
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
+            not_listed: 0,
+            full: 0,
+        }
+    }
+}
+
+// SAFETY: `#[repr(C)]`, `struct_size` first.
+unsafe impl SizedOut for zext_e2e_receiver_counts_t {
     const BASE: usize = core::mem::size_of::<Self>();
 }
 
@@ -408,7 +460,7 @@ pub(crate) fn to_c(verdict: &Verdict) -> zext_e2e_verdict_t {
             Status::Unslotted => ZEXT_E2E_UNSLOTTED,
         },
         failed: verdict.failed,
-        timeout: u8::from(verdict.timeout),
+        timeout: verdict.timeout,
         unslotted: match verdict.unslotted {
             None => ZEXT_E2E_SLOTTED,
             Some(Unslotted::NotListed) => ZEXT_E2E_NOT_LISTED,
@@ -418,8 +470,8 @@ pub(crate) fn to_c(verdict: &Verdict) -> zext_e2e_verdict_t {
         payload_len: verdict.payload_bytes,
         ..zext_e2e_verdict_t::default()
     };
-    let mut has = 0u8;
-    let mut take = |bit: u8, value: Option<u64>| {
+    let mut has: zext_e2e_has_t = 0;
+    let mut take = |bit: zext_e2e_has_t, value: Option<u64>| {
         if value.is_some() {
             has |= bit;
         }
@@ -481,30 +533,34 @@ pub unsafe extern "C" fn zext_e2e_receiver_judge(
     })
 }
 
-/// How many frames were judged in no slot: of a sender a bound list does not name, and of a sender
-/// for whom every slot was taken. Either out may be null. `Z_ERR_NULL` for a null receiver or the
-/// gravestone.
+/// How many frames were judged in no slot, written to `out`: of a sender a bound list does not
+/// name, and of a sender for whom every slot was taken. `Z_ERR_NULL` for a null receiver, the
+/// gravestone or a null `out`; `Z_EINVAL` for a `struct_size` short of the struct, nothing
+/// written then.
 ///
 /// # Safety
-/// `this_` is null or a loaned receiver; `not_listed` and `full` are null or writable.
+/// `this_` is null or a loaned receiver; `out` is null or a struct of `struct_size` writable
+/// bytes.
 #[cfg(feature = "e2e-sender-demux")]
 #[no_mangle]
-pub unsafe extern "C" fn zext_e2e_receiver_counts(
+pub unsafe extern "C" fn zext_e2e_receiver_get_counts(
     this_: *const zext_loaned_e2e_receiver_t,
-    not_listed: *mut u64,
-    full: *mut u64,
+    out: *mut zext_e2e_receiver_counts_t,
 ) -> ZResult {
     guarded(|| {
+        let out = match Out::of(out) {
+            Ok(out) => out,
+            Err(code) => return code,
+        };
         let Some(receiver) = behind::<Receiver>(word(this_)) else {
             return Z_ERR_NULL;
         };
         let counts = locked(receiver).counts();
-        if !not_listed.is_null() {
-            *not_listed = counts.not_listed;
-        }
-        if !full.is_null() {
-            *full = counts.full;
-        }
+        out.put(&zext_e2e_receiver_counts_t {
+            not_listed: counts.not_listed,
+            full: counts.full,
+            ..zext_e2e_receiver_counts_t::default()
+        });
         Z_OK
     })
 }
@@ -516,7 +572,7 @@ pub unsafe extern "C" fn zext_e2e_receiver_counts(
 /// `this_` is null or a loaned receiver; `out` is null or writable.
 #[cfg(feature = "e2e-sender-demux")]
 #[no_mangle]
-pub unsafe extern "C" fn zext_e2e_receiver_slot_sender(
+pub unsafe extern "C" fn zext_e2e_receiver_get_slot_sender(
     this_: *const zext_loaned_e2e_receiver_t,
     slot: usize,
     out: *mut u64,
@@ -628,6 +684,20 @@ mod tests {
                 unsafe {
                     zext_e2e_receiver_judge(core::ptr::null(), 0, core::ptr::null(), 0, 0, out)
                 }
+            },
+            Z_EINVAL,
+        );
+    }
+
+    /// The counts are refused, untouched, to a struct a byte short of their own, before the
+    /// receiver is read. Turned red by a write before the size is read.
+    #[cfg(feature = "e2e-sender-demux")]
+    #[test]
+    fn counts_short_of_their_struct_are_refused_untouched() {
+        crate::sized::a_short_struct_is_refused_untouched::<zext_e2e_receiver_counts_t, _>(
+            |out| {
+                // SAFETY: `out` is a live struct of this build's size; no receiver is named.
+                unsafe { zext_e2e_receiver_get_counts(core::ptr::null(), out) }
             },
             Z_EINVAL,
         );

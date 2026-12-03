@@ -219,7 +219,7 @@ fn a_round_trip_through_the_doors_is_the_reference_frame_judged_in_order() {
 
         let mut size = 0usize;
         assert_eq!(
-            zext_e2e_sender_frame_size(zext_e2e_sender_loan(&tx), 5, &mut size),
+            zext_e2e_sender_get_frame_size(zext_e2e_sender_loan(&tx), 5, &mut size),
             Z_OK
         );
         assert_eq!(size, 2 + 3 + 2 + 4 + 2 + 5);
@@ -261,7 +261,7 @@ fn a_round_trip_through_the_doors_is_the_reference_frame_judged_in_order() {
         assert_eq!(judge(&rx, 1, &frame, 0).1.status, ZEXT_E2E_FIRST);
         // A repetition, then a step above the gap, each reported as itself.
         assert_eq!(judge(&rx, 1, &frame, 1).1.status, ZEXT_E2E_REPEATED);
-        zext_e2e_sender_set(zext_e2e_sender_loan_mut(&mut tx), 1, 3);
+        zext_e2e_sender_set_next(zext_e2e_sender_loan_mut(&mut tx), 1, 3);
         let (_, frame, _, _) = protect(&tx, 1, b"other", 64);
         let (_, v) = judge(&rx, 1, &frame, 2);
         assert_eq!((v.status, v.step), (ZEXT_E2E_OUT_OF_RANGE, 5));
@@ -338,7 +338,7 @@ fn a_refusal_is_a_code_and_a_reason_and_consumes_nothing() {
         let (rc, _, _, _) = protect(&tx, 0, b"abc", size - 1);
         assert_eq!(rc, Z_ERR_OVERFLOW);
         let mut next = u64::MAX;
-        assert!(zext_e2e_sender_next(
+        assert!(zext_e2e_sender_get_next(
             zext_e2e_sender_loan(&tx),
             0,
             &mut next
@@ -350,19 +350,19 @@ fn a_refusal_is_a_code_and_a_reason_and_consumes_nothing() {
         assert!(text.contains("stream 1"), "{text}");
         // A counter the two-byte field cannot hold.
         assert_eq!(
-            zext_e2e_sender_set(zext_e2e_sender_loan_mut(&mut tx), 0, 0x1_0000),
+            zext_e2e_sender_set_next(zext_e2e_sender_loan_mut(&mut tx), 0, 0x1_0000),
             Z_EINVAL
         );
         // The largest value, then refused under the default rollover.
         assert_eq!(
-            zext_e2e_sender_set(zext_e2e_sender_loan_mut(&mut tx), 0, 0xFFFF),
+            zext_e2e_sender_set_next(zext_e2e_sender_loan_mut(&mut tx), 0, 0xFFFF),
             Z_OK
         );
         assert_eq!(protect(&tx, 0, b"abc", 64).0, Z_OK);
         let (rc, _, _, text) = protect(&tx, 0, b"abc", 64);
         assert_eq!(rc, Z_EINVAL);
         assert!(text.contains("largest counter value"), "{text}");
-        assert!(!zext_e2e_sender_next(
+        assert!(!zext_e2e_sender_get_next(
             zext_e2e_sender_loan(&tx),
             0,
             &mut next
@@ -425,7 +425,7 @@ fn a_receiver_keyed_by_sender_keeps_a_slot_per_sender_and_counts_the_rest() {
         let (_, v) = judge(&rx, 0, &fa, 0);
         assert_eq!((v.status, v.stream), (ZEXT_E2E_FIRST, 0));
         let mut held = 0u64;
-        assert!(zext_e2e_receiver_slot_sender(
+        assert!(zext_e2e_receiver_get_slot_sender(
             zext_e2e_receiver_loan(&rx),
             0,
             &mut held
@@ -438,12 +438,24 @@ fn a_receiver_keyed_by_sender_keeps_a_slot_per_sender_and_counts_the_rest() {
             (ZEXT_E2E_UNSLOTTED, ZEXT_E2E_SLOTS_FULL, 1)
         );
         assert_eq!(v.has & ZEXT_E2E_HAS_STREAM, 0);
-        let (mut not_listed, mut full) = (u64::MAX, u64::MAX);
+        let mut counts = zext_e2e_receiver_counts_t {
+            not_listed: u64::MAX,
+            full: u64::MAX,
+            ..Default::default()
+        };
         assert_eq!(
-            zext_e2e_receiver_counts(zext_e2e_receiver_loan(&rx), &mut not_listed, &mut full),
+            zext_e2e_receiver_get_counts(zext_e2e_receiver_loan(&rx), &mut counts),
             Z_OK
         );
-        assert_eq!((not_listed, full), (0, 1));
+        assert_eq!((counts.not_listed, counts.full), (0, 1));
+        assert_eq!(
+            counts.struct_size,
+            std::mem::size_of::<zext_e2e_receiver_counts_t>()
+        );
+        assert_eq!(
+            zext_e2e_receiver_get_counts(zext_e2e_receiver_loan(&rx), std::ptr::null_mut()),
+            Z_ERR_NULL
+        );
         // The stream is the receiver's to choose.
         assert_eq!(judge(&rx, 1, &fa, 2).0, Z_EINVAL);
 
