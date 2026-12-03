@@ -152,6 +152,17 @@ To be measured one by one, and kept only where the reading falls:
 - `LiveCore`'s glue, 88 copies of 16 bytes on average, which is a call's size and is not a
   candidate.
 
+Out of this lane, and why (twin at `8c855be70c`):
+
+- `<alloc::raw_vec::RawVecInner>::finish_grow`, 7 copies, 926 bytes past the largest: one copy
+  per crate that grows a vector, which no code of wz merges. It goes to the link stage's
+  identical-code folding lane (which folds the byte-identical copies), and leaves with section 9's
+  growing vectors.
+- `<wz_codecs::ext_entry::ExtEntryWire>::write_source_in` (3, 286), `write_parts_in` (2, 187)
+  and `<wz_codecs::ext_entry::ExtEntryView>::read_with` (2, 209): codec bodies SCE's generator
+  prints, one per sink or admission they are written for. They are SCE's to make one body
+  (section 11).
+
 ## 9. What a no-heap image must not grow: the std vectors
 
 The twin's `RawVec::grow_one` (8 element types, 590 bytes past the largest) and
