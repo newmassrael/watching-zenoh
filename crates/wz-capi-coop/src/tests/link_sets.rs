@@ -436,6 +436,159 @@ fn a_publisher_on_a_set_names_its_key_and_asks_its_interest_on_its_set_alone() {
     }
 }
 
+/// A publisher's write filter on `keyexpr`, limited to `links`, counting the subscribers its
+/// Interest asks the peers for.
+#[cfg(feature = "link-sets")]
+fn publisher_on_set(
+    keyexpr: &'static str,
+    links: LinkRestriction,
+) -> wz_capi_port::FilteredRequest<'static> {
+    wz_capi_port::FilteredRequest {
+        keyexpr,
+        held: None,
+        plane: wz_capi_port::FilterPlane::Subscribers,
+        interest: wz_capi_port::InterestRule::Aggregated,
+        count_local: false,
+        schema: None,
+        links,
+        node: None,
+    }
+}
+
+/// The set an entity and a write filter's entity were declared on is read back off its row: the
+/// subscriber on slot 1 reads that set, the subscriber on no set reads every link (the CONTROL),
+/// the publisher on slots 0 and 1 reads both, and a retracted row reads none. Turned red by a read
+/// that answers the port's provided `None` (`entity_link_set`, `write_filter_link_set`), one that
+/// reads a set other than the row's, or one that reads a set off a row that stands no more.
+#[cfg(feature = "set-reads")]
+#[test]
+fn an_entitys_set_is_read_back_off_its_row() {
+    let router = Router::start(CatchAll::None);
+    let engine = open_on_sets(&router);
+    let (limited, _) = subscriber_on(&*engine, "demo/reads/limited", slots([1]));
+    let (every, _) = subscriber_on(&*engine, "demo/reads/every", LinkRestriction::Any);
+    assert_eq!(engine.entity_link_set(limited), Some(slots([1])));
+    assert_eq!(
+        engine.entity_link_set(every),
+        Some(LinkRestriction::Any),
+        "CONTROL: a subscriber declared on no set reads every link"
+    );
+    let publisher = engine
+        .declare_filtered(publisher_on_set("demo/reads/pub", slots([0, 1])))
+        .expect("declared on its set")
+        .filter;
+    assert_eq!(engine.write_filter_link_set(publisher), Some(slots([0, 1])));
+    #[cfg(not(wz_round))]
+    {
+        engine.undeclare_entity(limited);
+        assert_eq!(
+            engine.entity_link_set(limited),
+            None,
+            "a retracted subscriber reads no set"
+        );
+        engine.undeclare_write_filter(publisher);
+        assert_eq!(
+            engine.write_filter_link_set(publisher),
+            None,
+            "nor does a retracted publisher"
+        );
+    }
+}
+
+/// A build that keeps sets and reads none back answers no set for an entity or a write filter, as
+/// the port provides, though the session carries both sets. Turned red by a read of a row's set
+/// compiled into a build without `set-reads`.
+#[cfg(all(feature = "link-sets", not(feature = "set-reads")))]
+#[test]
+fn a_build_without_set_reads_reads_no_set_back() {
+    let router = Router::start(CatchAll::None);
+    let engine = open_on_sets(&router);
+    let (limited, _) = subscriber_on(&*engine, "demo/reads/limited", slots([1]));
+    let publisher = engine
+        .declare_filtered(publisher_on_set("demo/reads/pub", slots([0])))
+        .expect("declared on its set")
+        .filter;
+    assert_eq!(engine.entity_link_set(limited), None);
+    assert_eq!(engine.write_filter_link_set(publisher), None);
+}
+
+/// A write filter is answered link by link: once the router declares a subscriber on the dial
+/// role's face (slot 0), both publishers' filters count that face as declaring what they count,
+/// and a write goes to it only from the publisher whose set names slot 0; neither names a link no
+/// slot numbers. The CONTROL is the answer before the router declares anything, which counts no
+/// face. A filter the session holds no more is answered with none. Turned red by an answer that
+/// reads no set (`Reach::face` of the row's links), no peer's declaration
+/// (`FilterMatch::declared_on`), or the port's provided `None`.
+#[cfg(feature = "filter-links")]
+#[test]
+fn a_write_filter_is_answered_link_by_link() {
+    use super::Command;
+    use wz_capi_port::FilterLinks;
+
+    let router = Router::start(CatchAll::None);
+    let engine = open_on_sets(&router);
+    let away = engine
+        .declare_filtered(publisher_on_set("demo/pub/away", slots([1])))
+        .expect("declared on its set")
+        .filter;
+    let here = engine
+        .declare_filtered(publisher_on_set("demo/pub/here", slots([0])))
+        .expect("declared on its set")
+        .filter;
+    assert_eq!(
+        engine.write_filter_links(here).map(|links| links.matching),
+        Some(0),
+        "CONTROL: no face declared what the filter counts"
+    );
+    router.send(Command::DeclareSubscriber(7, "demo/pub/**"));
+    until(
+        &engine,
+        "the router's subscriber to open both filters",
+        || !engine.write_filter_active(away) && !engine.write_filter_active(here),
+    );
+    assert_eq!(
+        engine.write_filter_links(here),
+        Some(FilterLinks {
+            matching: 1,
+            routed: 1,
+            ..FilterLinks::default()
+        }),
+        "the dial role's face declared a match, and a write of slot 0 goes to it"
+    );
+    assert_eq!(
+        engine.write_filter_links(away),
+        Some(FilterLinks {
+            matching: 1,
+            ..FilterLinks::default()
+        }),
+        "the face declared a match, and a write of slot 1 does not go to it"
+    );
+    #[cfg(not(wz_round))]
+    {
+        engine.undeclare_write_filter(here);
+        assert_eq!(
+            engine.write_filter_links(here),
+            None,
+            "a filter the session holds no more"
+        );
+    }
+}
+
+/// A build that numbers its links and answers no filter link by link answers none, as the port
+/// provides, though the filter stands. Turned red by an answer compiled into a build without
+/// `filter-links`.
+#[cfg(all(feature = "link-sets", not(feature = "filter-links")))]
+#[test]
+fn a_build_without_filter_links_answers_no_filter_by_link() {
+    let router = Router::start(CatchAll::None);
+    let engine = open_on_sets(&router);
+    let publisher = engine
+        .declare_filtered(publisher_on_set("demo/pub/here", slots([0])))
+        .expect("declared on its set")
+        .filter;
+    assert_eq!(engine.write_filter_links(publisher), None);
+}
+
 /// A publish on a set goes to the dial role's face only when the set names slot 0. The CONTROL is
 /// the publish on every link, which reaches the router after the one on slot 1 was sent, so the
 /// one on slot 1 would have reached it first. Turned red by a fan-out that reads no set
