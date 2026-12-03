@@ -292,11 +292,14 @@ CEILING_CASES = {f"pico-release-windows-{arch}": arch for arch in ARCHES}
 LIKE_PROFILE = "host-peer-admin"
 # The profiles that are another arm of the header than a frozen profile: each is the frozen profile
 # it names with one layout switch more (a capability that changes the size of a struct a program
-# allocates, `crates/wz-capi-pico/src/revision.rs`) and nothing else. A combination of layout
+# allocates, `crates/wz-capi-pico/src/revision.rs`) and, at most, other numbers of zenoh-pico's
+# value switches (the limits `wz_config.limit_rows` anchors them to). A combination of layout
 # switches a frozen arm has not is another arm, never a change of the frozen one (owner's delegated
 # ruling, 2026-12-03): the C ABI froze `host-peer` and `host-peer-ext` on 2026-12-02 without the
 # admin space, whose `auto_start_admin_space` grows the open options, so the release and its twin
-# are those two and the admin space. The selftest holds each pair to that one difference.
+# are those two and the admin space, at the numbers zenoh-pico's build for a host states (owner's
+# delegated ruling, 2026-12-03; configs/profiles/host-peer-ext-admin.conf), where the frozen two
+# keep zenoh-pico's CMake defaults. The selftest holds each pair to those differences.
 LAYOUT_ARMS = {
     "host-peer-admin": ("host-peer", "admin-space"),
     "host-peer-ext-admin": ("host-peer-ext", "admin-space"),
@@ -1256,7 +1259,9 @@ def size_facts(manifest: dict, table: dict, decl: dict) -> dict:
     """What a reading of the package whose manifest is `manifest` measures, as this tree derives it:
     its ceiling case and width, and zenoh-pico built as the same build, every switch
     `wz_config.pico_reference` derives from the package's features (the size gate's and the host
-    performance matrix's derivation) with the CMake platform of the width and `REFERENCE_CMAKE`.
+    performance matrix's derivation) and every value switch its build statement's limits state
+    otherwise than zenoh-pico's default (`reference_facts`), with the CMake platform of the width
+    and `REFERENCE_CMAKE`.
     `table` is the feature table of wz-capi-pico, `decl` the declaration. A package of another form
     than the one a release ships, a preset's package, and one naming a feature the crate does not
     have, are refused."""
@@ -1271,13 +1276,28 @@ def size_facts(manifest: dict, table: dict, decl: dict) -> dict:
     features = manifest.get("features")
     if not isinstance(features, list) or not features or not all(isinstance(f, str) for f in features):
         raise Refusal("the package's manifest lists no features of its build")
-    return {"case": ceiling_case(arch), **reference_facts(arch, features, table, decl)}
+    limits = statement_limits(manifest.get("statement"), "the package's build statement")
+    return {"case": ceiling_case(arch), **reference_facts(arch, features, table, decl, limits)}
 
 
-def reference_facts(arch: str, features: list[str], table: dict, decl: dict) -> dict:
-    """The width `arch` of a DLL of `features` and zenoh-pico built as its same build: every
-    switch `wz_config.pico_reference` derives from the features for the width's target (a switch
-    zenoh-pico's Windows port has not is off), with the CMake platform of the width and
+def statement_limits(statement: object, said: str) -> dict[str, int]:
+    """The number of every limit a build statement (`wz_config.conformance_statement`) states, by
+    the limit's id. A statement that states none is refused (`said` names it): a build always
+    states every limit, so a reference derived without them would be silently at the defaults."""
+    rows = statement.get("limits") if isinstance(statement, dict) else None
+    if (not isinstance(rows, list) or not rows
+            or not all(isinstance(r, dict) and isinstance(r.get("id"), str) and isinstance(r.get("value"), int)
+                       for r in rows)):
+        raise Refusal(f"{said} states no limits of its build")
+    return {r["id"]: r["value"] for r in rows}
+
+
+def reference_facts(arch: str, features: list[str], table: dict, decl: dict, limits: dict[str, int]) -> dict:
+    """The width `arch` of a DLL of `features` and the limits `limits` (limit id to number), and
+    zenoh-pico built as its same build: every switch `wz_config.pico_reference` derives from the
+    features for the width's target (a switch zenoh-pico's Windows port has not is off) and every
+    value switch the limits state otherwise than zenoh-pico's default, at the build's number
+    (`wz_config.pico_reference_values`), with the CMake platform of the width and
     `REFERENCE_CMAKE`. `table` is the feature table of wz-capi-pico, `decl` the
     declaration. A feature the crate does not have is refused."""
     try:
@@ -1286,7 +1306,8 @@ def reference_facts(arch: str, features: list[str], table: dict, decl: dict) -> 
         raise Refusal(f"the build names a feature this tree's {CRATE} does not have: {err}") from None
     return {"arch": arch, "vcvars": ARCHES[arch][1], "cmake_platform": CMAKE_PLATFORMS[arch],
             "features": sorted(features),
-            "reference_switches": wz_config.pico_reference(decl, enabled, ARCHES[arch][0]),
+            "reference_switches": {**wz_config.pico_reference(decl, enabled, ARCHES[arch][0]),
+                                   **wz_config.pico_reference_values(decl, limits)},
             "reference_cmake": list(REFERENCE_CMAKE), "reference_config": REFERENCE_CONFIG}
 
 
@@ -1442,7 +1463,13 @@ def size_findings(facts: dict, wz_image: bytes, pico_image: bytes, header: str,
             findings.append(f"the reference's CMake cache holds {key}={cache.get(key)!r} where it was "
                             f"asked {value!r}")
     on, _ = wz_config.pico_flag_states(header)
-    refused = sorted(s for s, v in facts["reference_switches"].items() if (s in on) != bool(v))
+    asked = facts["reference_switches"]
+    refused = [s for s, v in asked.items() if s.startswith("Z_FEATURE_") and (s in on) != bool(v)]
+    values = {s: v for s, v in asked.items() if not s.startswith("Z_FEATURE_")}
+    if values:
+        macros = wz_config.pico_value_macros(wz_config.PICO_CONFIG_IN.read_text(encoding="utf-8"))
+        refused += wz_config.pico_unstated_values(values, header, macros)
+    refused = sorted(refused)
     if refused:
         notes.append(f"zenoh-pico built {', '.join(refused)} otherwise than asked, so the two builds "
                      f"differ there")
@@ -2189,10 +2216,11 @@ def size_features(reading_dir: pathlib.Path) -> int:
     texts: dict[tuple[str, ...], int] = {}
     remeasure = f"`pico_windows_package.py --size-features` on a reading of {arch}"
     failed = False
+    like_limits = statement_limits(like_plan["statement"], f"{LIKE_PROFILE}'s build statement")
     for library in feature_builds(bases):
         features = like + list(library)
         said = f"{where}: {library_name(library)}"
-        facts = reference_facts(arch, features, table, decl)
+        facts = reference_facts(arch, features, table, decl, like_limits)
         differ = reference_mismatch(plan, facts)
         if differ:
             say(f"{said}: FAIL: its zenoh-pico differs from the reading's in {', '.join(differ)}, so the "
@@ -3214,11 +3242,14 @@ def selftest() -> int:
         {"original": "zenoh-pico", "switch": "FRAG_MAX_SIZE", "class": "maps", "anchor": drop_in + "query"},
         {"original": "zenoh-pico", "switch": "Z_FEATURE_LINK_TLS", "class": "maps", "anchor": drop_in + "query",
          "upstream_absent_on": ["windows-x86_64-msvc", "windows-x86-msvc"]},
+        {"original": "zenoh-pico", "switch": "BATCH_UNICAST_SIZE", "class": "maps", "anchor": "limit:UNICAST"},
         {"original": "zenoh-c", "switch": "Z_FEATURE_SHARED_MEMORY", "class": "always"}],
+        "limits": [{"id": "UNICAST", "default": 2048}],
         "platforms": [{"id": "windows-x86_64-msvc", "triple": "x86_64-pc-windows-msvc"},
                       {"id": "windows-x86-msvc", "triple": "i686-pc-windows-msvc"}]}
+    at_defaults = {"limits": [{"id": "UNICAST", "value": 2048, "default": 2048}]}
     shipped = {"target": "x86_64-pc-windows-msvc", "stdlib": "nostd", "form": "single",
-               "features": ["query", "os-host"]}
+               "features": ["query", "os-host"], "statement": at_defaults}
     asked = {"Z_FEATURE_QUERY": 1, "Z_FEATURE_LINK_UDP_UNICAST": 0, "Z_FEATURE_LIVELINESS": 1,
              "Z_FEATURE_RAWETH_TRANSPORT": 0, "Z_FEATURE_LINK_TLS": 0}
     facts = size_facts(shipped, feature_table, switch_rows)
@@ -3228,6 +3259,11 @@ def selftest() -> int:
                      "cmake_platform": "x64", "features": ["os-host", "query"],
                      "reference_switches": asked, "reference_cmake": list(REFERENCE_CMAKE),
                      "reference_config": "Release"})
+    raised = {**shipped, "statement": {"limits": [{"id": "UNICAST", "value": 65535, "default": 2048}]}}
+    expect("a package whose statement states a value switch's limit otherwise than its default asks "
+           "zenoh-pico for that number beside its on/off switches",
+           size_facts(raised, feature_table, switch_rows)["reference_switches"]
+           == {**asked, "BATCH_UNICAST_SIZE": 65535})
     expect("the x86 package's reference is built for Win32 with the x86 compiler",
            size_facts({**shipped, "target": "i686-pc-windows-msvc"}, feature_table, switch_rows)
            ["cmake_platform"] == "Win32")
@@ -3239,6 +3275,8 @@ def selftest() -> int:
                            ({**shipped, "preset": "zenoh-pico"}, "preset"),
                            ({**shipped, "features": ["query", "absent"]}, "absent"),
                            ({**shipped, "features": []}, "features"),
+                           ({**shipped, "statement": {}}, "limits"),
+                           ({key: value for key, value in shipped.items() if key != "statement"}, "limits"),
                            ({**shipped, "target": "aarch64-pc-windows-msvc"}, "aarch64")):
         try:
             size_facts(manifest, feature_table, switch_rows)
@@ -3257,7 +3295,7 @@ def selftest() -> int:
            reference_mismatch(plan, {**facts, "reference_switches": {**asked, "Z_FEATURE_QUERY": 0},
                                      "cmake_platform": "Win32"}) == ["cmake_platform", "reference_switches"])
     expect("the reference of a DLL is derived from its features as the release package's is",
-           reference_facts("x64", ["query", "os-host"], feature_table, switch_rows)
+           reference_facts("x64", ["query", "os-host"], feature_table, switch_rows, {"UNICAST": 2048})
            == {key: value for key, value in facts.items() if key != "case"})
     built = "\n".join(f"#define {s} {v}" for s, v in asked.items()) + "\n"
     asked_cache = dict(a.removeprefix("-D").split("=", 1) for a in REFERENCE_CMAKE)
@@ -3312,6 +3350,14 @@ def selftest() -> int:
                                 asked_cache)
     expect("a switch pico built otherwise than asked is a note and no finding",
            found == [] and len(said) == 1 and "Z_FEATURE_QUERY" in said[0])
+    valued = {**facts, "reference_switches": {**asked, "BATCH_UNICAST_SIZE": 65535}}
+    found, said = size_findings(valued, wz_dll, pico_dll, built + "#define Z_BATCH_UNICAST_SIZE 2048\n",
+                                asked_cache)
+    expect("a value switch pico built at another number than asked is a note naming it",
+           found == [] and len(said) == 1 and "BATCH_UNICAST_SIZE" in said[0])
+    expect("a value switch pico built at the number asked is no note",
+           size_findings(valued, wz_dll, pico_dll, built + "#define Z_BATCH_UNICAST_SIZE 65535\n", asked_cache)
+           == ([], []))
     committed_rows = ceiling.ceiling_rows(ceiling.load_ceiling())
     expect("the committed ceiling table has a well-formed row for the release DLL of each width",
            all(case in committed_rows
@@ -3513,15 +3559,26 @@ def selftest() -> int:
         twin_table = wz_config.manifest_features(wz_config.MANIFESTS["pico"])
         twin = library_features(resolve_profile(twin_decl, LIKE_PROFILE)["features"], twin_table)
         # Each layout arm is its frozen profile and its one layout switch: the features differ by
-        # that switch and what it implies alone, and the limits and policies not at all.
+        # that switch and what it implies alone, the policies not at all, and the limits only where
+        # a value switch of zenoh-pico's is anchored, whose numbers its reference is built at.
+        symbols = {lim["id"]: lim["kconfig"] for lim in twin_decl["limits"]}
+        value_symbols = {symbols[lid] for _, lid in wz_config.limit_rows(twin_decl)}
+        arm_values = {}
         for arm, (frozen, switch) in LAYOUT_ARMS.items():
             arm_plan, frozen_plan = resolve_profile(twin_decl, arm), resolve_profile(twin_decl, frozen)
             added = set(arm_plan["features"]) - set(frozen_plan["features"])
-            expect(f"{arm} is {frozen} and {switch}, and nothing else",
+            differ = {key for key in set(arm_plan["env"]) | set(frozen_plan["env"])
+                      if arm_plan["env"].get(key) != frozen_plan["env"].get(key)}
+            arm_values[arm] = {key: arm_plan["env"].get(key) for key in value_symbols}
+            expect(f"{arm} is {frozen} and {switch}, and nothing else but the numbers of zenoh-pico's "
+                   f"value switches ({sorted(differ - value_symbols)} differ otherwise)",
                    switch in added
                    and added <= wz_config.closure(twin_decl["caps"], {switch})
                    and set(frozen_plan["features"]) <= set(arm_plan["features"])
-                   and arm_plan["env"] == frozen_plan["env"])
+                   and differ <= value_symbols)
+        expect("the release and its twin state zenoh-pico's value switches at the same numbers, so the "
+               "zenoh-pico each is compared with is one build",
+               arm_values[LIKE_PROFILE] == arm_values[wz_config.PACKAGE_PICO_PROFILE.stem])
         expect("the release and its twin are layout arms of the frozen pair",
                {LIKE_PROFILE, wz_config.PACKAGE_PICO_PROFILE.stem} <= set(LAYOUT_ARMS))
         release_plan = resolve_profile(twin_decl, wz_config.PACKAGE_PICO_PROFILE.stem)
