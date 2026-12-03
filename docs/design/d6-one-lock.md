@@ -261,6 +261,41 @@ image. `ManyThreads`, `HostMutex`, `cs::host_std` and `cs::host_sys`, the `host-
 are. The form of several threads with no value locks that exists only for their absence (`wz_round`)
 loses its reason; whether D6 deletes it is question Q1 (section 11).
 
+#### 4.3.1 D6.5a: what each lock keeps today, and the order
+
+Read before D6.5a (file @ needle):
+
+| what | where | held by today, in the threads form with value locks |
+|---|---|---|
+| each value lent to a link's session: the kernel's (`SessionCore`: facts, ext chains, auth, held answers, declaration cache) and the link's (`LinkState`, `LinkTx`: lease, priority range, shm slots, batch conduits) | `wz-session-core/src/session_actions.rs` @ `pub struct SessionCore<R: SessionRuntime, T: TimeSource> {`, @ `pub struct LinkState<R: SessionRuntime> {`; `transport_tx.rs` @ `conduits: [R::Mutex<BatchTx>; TX_CONDUITS],` | a `HostMutex` each (`wz-runtime-coop/src/sync.rs` @ `pub enum ManyThreads {}`), because three holders reach them: the reader's seat (the pump's step, `wz-capi-coop/src/engine/direct.rs` @ `// Such a read reaches a face's values with no session's lock held`), a face's send place alone (a publish's leg, @ `Alone {`) and the session's lock (dispatch, operations) |
+| a link's flags, words and counts (`R::Flag`, `R::Word`, `R::Count`: due times, stamps, the senders' flags) | the same files | atomics, read with no lock; they stay atomics |
+| a face's send place | `direct.rs` @ `type DirectLock = SessionLock;` | `FacePlace`'s `K::Mutex`, so a `HostMutex` |
+| the runtime's own cells: timers, gates, held gates, the drive's tables, the runtime's start | `timer.rs`, `gates.rs` @ `head: crate::cs::Mutex<RefCell<Option<ChunkPtr<W>>>>,`, `held_gates.rs`, `session_drive.rs`, `runtime_impl.rs` @ `let first = crate::cs::with(|cs| {` | the process's section (`cs::host_std`, `cs::host_sys`) |
+| the task table | `executor.rs` @ `crate::cs::with_unless(self.confined.load(Ordering::Relaxed), f)` | the session's lock (`engine.rs` @ `runtime.confine_tasks::<UnderCoreLock>()`), checked at run time |
+| the session's entropy source | `session_runtime.rs` @ `type SourceCell<S> = CellRc<crate::cs::HostMutex<S>, crate::link_cells::Atomic>;` | a `HostMutex` |
+| the TLS library's lock, a TLS stream's lock | `wz-tls-mbedtls/src/lock.rs` @ `static LIBRARY: HostMutex<()> = HostMutex::new(());`, `stream.rs` @ `lock: wz_runtime_coop::cs::HostMutex<T>,` | `HostMutex` (that crate's `host-lock`) |
+| a program's wait on an app link | `app_link.rs` @ `use wait_parked as wait;` | `wz-host-sync`'s lock and condition, chosen by `host-lock` |
+| the debug build's marks of held locks | `sync.rs` @ `rank: Option<HoldRank>,` | `std`'s thread-locals, chosen by `host-lock` without `host-lock-sys` |
+
+What the reading changes in 4.3: the kernel's values are reached by all three holders, so no one
+of `UnderSendPlace`, `UnderSeat` or `UnderCoreLock` is the holder of a whole half. Which holder
+each value has is not in its type (one `R::Mutex` family lends them all), and is not known from
+the source without walking every path to some 150 takes. It is measured first, then typed.
+
+The order, each step building in every form and carrying its tests:
+
+| step | change | tests (red when) |
+|---|---|---|
+| a1 | a face's place over a raw lock its kind names (`LockKind::PlaceLock: RawMutex`, the owner's for `Confined`): `Flag` for an owner of one thread, `HostLock` for the threads form; the place's `LentMark` goes, its work done by the flag's try | the place's tests restated over both bodies; `a_try_inside_a_lend_of_the_place_is_refused` (red when the try of a `Flag` place is answered) |
+| a2 | the lockset check (Eraser's, Savage et al. 1997) of an `OwnerHeld` in a debug build with `std`: each hold of the seat, a read slot, a send place and the session's lock marks the lock's address on its thread (`RankHeld`), each take of a value narrows the value's set of locks to those held at every take since a second thread first took it, and a take that narrows it to none fails; a runtime `std` feature names the thread-locals in place of `host-lock` | `a_value_taken_under_two_locks_with_none_in_common_fails`; `a_value_of_one_thread_needs_no_lock`; `a_value_always_taken_under_one_lock_passes` |
+| a3 | the threads form's `SessionLock` `Confined<UnderFaceLocks>`, whose contract is the check's discipline; the capi-coop suites run under the check, and each value it fails is moved under one holder or into an atomic; the holder of each value is written in a table here; `ManyThreads` goes | `each_form_lends_a_links_values_under_its_own_lock_kind` restated; `a_leg_is_written_while_the_reader_reads_the_same_link` (Miri, two threads, one link) |
+| a4 | the runtime's own cells under the engine's lock on a host, chosen at build and not at run time, so a host library links no section; the entropy source under the session's lock; the fuzz targets and the host test binaries take `critical-section`'s `std` section | the cells' tests unchanged; a host library's symbols carry no `_critical_section_1_0_` |
+| a5 | the TLS locks and the app link's wait over `wz-host-sync` directly (`in_place::Mutex`, `in_place::Condvar`), by the host target and not by a feature of the runtime | that crate's lock tests unchanged |
+| a6 | `HostMutex`, `cs::host_std`, `cs::host_sys`, `host-lock`, `host-lock-sys`, `wz_value_locks` and the `host-lock` units of `scripts/lib/verify_plan.py` deleted | builds of every form |
+
+Typing each value by its holder (three `R::Mutex` families in `wz-session-core`) follows a3's
+table, as its own step: the table is the evidence that each value has one.
+
 ### 4.4 Locks that stay
 
 | lock | why | zenoh-pico's |
