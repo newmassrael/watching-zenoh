@@ -514,6 +514,12 @@ pub extern "C" fn wz_dissect_abi_version() -> c_int {
     // oldest containers of its capture are gone lets go of what it kept from
     // them. The retention document moved to revision 7 on the same step
     // (`released_with_containers`), which moves no symbol.
+    // 69, for `wz_dissect_live_row_facts_since_flagged`, which leaves out the
+    // flow heads the caller holds, and `wz_dissect_live_session_table_since`,
+    // the session table rows that moved after a cursor. The field document
+    // moved to revision 97, the row-facts document to 37 (`head_unchanged`)
+    // and the session table to 18 on the same step; the memory rule does not
+    // move.
     WZ_DISSECT_ABI_REVISION
 }
 
@@ -531,7 +537,7 @@ pub extern "C" fn wz_dissect_abi_version() -> c_int {
 /// It lives AFTER the function rather than above it on purpose: an item placed
 /// between a doc comment and the item it documents takes that doc, which is
 /// the doc-ownership defect the C1bz budget records.
-pub const WZ_DISSECT_ABI_REVISION: c_int = 68;
+pub const WZ_DISSECT_ABI_REVISION: c_int = 69;
 
 /// R2108 (open-debt item 525) — THE RECORD'S LAYOUT, reported by the artifact.
 ///
@@ -5545,6 +5551,42 @@ pub unsafe extern "C" fn wz_dissect_live_session_table(
     write_string(unsafe { (*handle).session_table() }, out)
 }
 
+/// (ABI 69) — THE ROWS OF THE SESSION TABLE THAT MOVED AFTER `after_seq`.
+///
+/// [`wz_dissect_live_session_table`]'s rows, by the same writer, each behind
+/// its `row_id` (given the first time the row is seen, never given to another)
+/// and its `change_seq` (the change that last moved it, from one counter that
+/// only moves forward); only the rows whose `change_seq` is past `after_seq`
+/// are written. `window.through_seq` is the cursor to ask from next, and
+/// `gone` the rows that left the table after the cursor (a ceiling dropped
+/// their flows, their containers were released, or a lone flow now stands in
+/// its session's row), each as its `row_id` and `change_seq`.
+///
+/// `window.whole` is `true` when the rows are the whole table and the caller
+/// replaces what it holds: at a cursor of 0, where the rows are the full
+/// door's in its order, and at a cursor this handle cannot answer from (past
+/// the last it handed back, or below a gone row it has let go). The members
+/// after the rows are the full door's. Session table revision 18.
+///
+/// `handle` is `mut`, unlike the full door's: the handle's memory of what
+/// it has written moves with every call.
+///
+/// # Safety
+/// `handle` must be a live handle that has not been closed, and `out` a
+/// writable pointer to a `*mut c_char`. Neither may be null.
+#[no_mangle]
+pub unsafe extern "C" fn wz_dissect_live_session_table_since(
+    handle: *mut live::LiveDissection,
+    after_seq: u64,
+    out: *mut *mut c_char,
+) -> c_int {
+    if handle.is_null() || out.is_null() {
+        return WZ_DISSECT_ERR_INVALID_ARG;
+    }
+    // SAFETY: caller contract above.
+    write_string(unsafe { (*handle).session_table_since(after_seq) }, out)
+}
+
 /// (ABI 18) — THE FIELD DOCUMENT OVER A LIVE HANDLE, each row
 /// carrying the record coordinates of that handle.
 ///
@@ -6015,6 +6057,116 @@ pub unsafe extern "C" fn wz_dissect_live_row_facts_since(
     cap: usize,
     needed: *mut usize,
 ) -> c_int {
+    // SAFETY: the contract above is the shared body's.
+    unsafe {
+        row_facts_since_door(
+            handle,
+            bytes,
+            len,
+            declarations,
+            after_seq,
+            max_rows,
+            wz_capture::fields_json::Heads::Every,
+            out,
+            cap,
+            needed,
+        )
+    }
+}
+
+/// [`wz_dissect_live_row_facts_since_flagged`]'s flag: leave out the head of
+/// every flow whose head reads as the one the door last handed the caller for
+/// its `list_id` ([`wz_capture::fields_json::Heads::Changed`]).
+pub const WZ_DISSECT_ROW_FACTS_CHANGED_HEADS: u32 = 1;
+
+/// Every flag [`wz_dissect_live_row_facts_since_flagged`] knows.
+const ROW_FACTS_FLAGS: u32 = WZ_DISSECT_ROW_FACTS_CHANGED_HEADS;
+
+/// (ABI 69) — [`wz_dissect_live_row_facts_since`] WITH FLAGS: with `flags` 0
+/// it is that door, byte for byte, the older door being this one's body with
+/// none.
+///
+/// With [`WZ_DISSECT_ROW_FACTS_CHANGED_HEADS`], a flow whose head (every member
+/// but `messages` and the members that count them) reads as the head this door
+/// last handed the caller for the same `list_id` is written as that
+/// `list_id`, `"head_unchanged":true`, `messages` and the counts: the
+/// consumer puts the head it holds back around them. Every other flow is
+/// written whole. The heads held are the ones the consumer was given, so a
+/// document left in the handle and never taken (see
+/// [`wz_dissect_live_row_facts_take`]) makes the next call write every head;
+/// so does a stopped call, another declaration text, a cursor below the last
+/// document's ceiling and a move to the next container.
+///
+/// # Errors
+///
+/// [`wz_dissect_live_row_facts_since`]'s, and [`WZ_DISSECT_ERR_INVALID_ARG`] for
+/// a flag this library does not know: a caller compiled against a later
+/// header asked for something this library cannot do, and a document that
+/// quietly ignored it would be read as one that did.
+///
+/// # Safety
+/// [`wz_dissect_live_row_facts_since`]'s.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn wz_dissect_live_row_facts_since_flagged(
+    handle: *mut live::LiveDissection,
+    bytes: *const u8,
+    len: usize,
+    declarations: *const c_char,
+    after_seq: u64,
+    max_rows: u64,
+    flags: u32,
+    out: *mut u8,
+    cap: usize,
+    needed: *mut usize,
+) -> c_int {
+    if flags & !ROW_FACTS_FLAGS != 0 {
+        if !needed.is_null() {
+            // SAFETY: non-null; a writable `size_t` by the caller contract.
+            unsafe { *needed = 0 };
+        }
+        return WZ_DISSECT_ERR_INVALID_ARG;
+    }
+    let heads = if flags & WZ_DISSECT_ROW_FACTS_CHANGED_HEADS != 0 {
+        wz_capture::fields_json::Heads::Changed
+    } else {
+        wz_capture::fields_json::Heads::Every
+    };
+    // SAFETY: the contract above is the shared body's.
+    unsafe {
+        row_facts_since_door(
+            handle,
+            bytes,
+            len,
+            declarations,
+            after_seq,
+            max_rows,
+            heads,
+            out,
+            cap,
+            needed,
+        )
+    }
+}
+
+/// The body both row-facts since doors share, so a door with flags of 0 cannot
+/// differ from the door that takes none.
+///
+/// # Safety
+/// The contract of [`wz_dissect_live_row_facts_since`].
+#[allow(clippy::too_many_arguments)]
+unsafe fn row_facts_since_door(
+    handle: *mut live::LiveDissection,
+    bytes: *const u8,
+    len: usize,
+    declarations: *const c_char,
+    after_seq: u64,
+    max_rows: u64,
+    heads: wz_capture::fields_json::Heads,
+    out: *mut u8,
+    cap: usize,
+    needed: *mut usize,
+) -> c_int {
     if handle.is_null()
         || (bytes.is_null() && len != 0)
         || declarations.is_null()
@@ -6041,10 +6193,11 @@ pub unsafe extern "C" fn wz_dissect_live_row_facts_since(
     };
     // SAFETY: caller contract above.
     let handle = unsafe { &mut *handle };
-    let written = match handle.row_facts_since(capture, Some(&map), text, after_seq, max_rows) {
-        None => return WZ_DISSECT_ERR_CANCELLED,
-        Some(written) => written,
-    };
+    let written =
+        match handle.row_facts_since_heads(capture, Some(&map), text, after_seq, max_rows, heads) {
+            None => return WZ_DISSECT_ERR_CANCELLED,
+            Some(written) => written,
+        };
     // SAFETY: null-checked above.
     unsafe { *needed = written };
     if cap >= written {
@@ -11251,7 +11404,13 @@ mod tests {
         // 68, for `wz_dissect_live_release_containers`: one symbol, an integer
         // in and a `uint64_t` the caller owns out; it retains nothing and lets
         // go of the caller's containers below that number. No struct is new.
-        assert_eq!(wz_dissect_abi_version(), 68);
+        // 69, for `wz_dissect_live_row_facts_since_flagged` and
+        // `wz_dissect_live_session_table_since`: two symbols; the first is the
+        // row-facts door with a `uint32_t` of flags more in and the same buffer
+        // rule, the second a cursor in and a `char*` released by
+        // `wz_dissect_string_free` out. The handle keeps the heads it handed out
+        // and the session rows it wrote; no struct is new.
+        assert_eq!(wz_dissect_abi_version(), 69);
     }
 
     /// R311y913 (unregistered item 435) — THE LINKED SURFACE CAN SAY WHAT IT
@@ -13784,7 +13943,36 @@ mod tests {
                 unsafe { wz_dissect_live_close(handle) };
                 wz_capture::cbor_of_json::json_of_cbor(&bytes).expect("the bytes are one item")
             })
+            .chain([row_facts_with_an_unchanged_head()])
             .collect()
+    }
+
+    /// A row-facts document with flows written short: the flagged door asked
+    /// again after one more row, over flows the consumer already holds.
+    fn row_facts_with_an_unchanged_head() -> String {
+        let packets = many_flows_packets(4, 1);
+        let h = open_live(WZ_DISSECT_LIMITS_NONE).expect("a handle opens");
+        let mut cursor = 0u64;
+        let mut doc = String::new();
+        for upto in [4, 5] {
+            let file = pcap_prefix(&packets, upto);
+            assert_eq!(
+                unsafe { wz_dissect_live_follow(h, file.as_ptr(), file.len()) },
+                WZ_DISSECT_OK
+            );
+            let bytes = live_row_facts_flagged(
+                h,
+                &file,
+                cursor,
+                WZ_DISSECT_ROW_FACTS_CHANGED_HEADS,
+                1 << 20,
+            );
+            doc = wz_capture::cbor_of_json::json_of_cbor(&bytes).expect("one item");
+            cursor = through_of_json(&doc);
+        }
+        unsafe { wz_dissect_live_close(h) };
+        assert!(doc.contains("\"head_unchanged\":true"), "{doc}");
+        doc
     }
 
     fn field_values_documents() -> Vec<String> {
@@ -19500,6 +19688,482 @@ mod tests {
             wz_dissect_live_close(facts);
             wz_dissect_live_close(fields);
             wz_dissect_live_close(alone);
+        }
+    }
+
+    /// `wz_dissect_live_row_facts_since_flagged` from `after` under `flags`,
+    /// through a buffer of `cap` bytes and the take when it did not fit, as
+    /// [`live_row_facts`] drives the door without flags.
+    fn live_row_facts_flagged(
+        handle: *mut live::LiveDissection,
+        capture: &[u8],
+        after: u64,
+        flags: u32,
+        cap: usize,
+    ) -> Vec<u8> {
+        let declarations = std::ffi::CString::new("").expect("no NUL");
+        let mut buf = vec![0u8; cap];
+        let mut needed = 0usize;
+        let rc = unsafe {
+            wz_dissect_live_row_facts_since_flagged(
+                handle,
+                capture.as_ptr(),
+                capture.len(),
+                declarations.as_ptr(),
+                after,
+                0,
+                flags,
+                buf.as_mut_ptr(),
+                buf.len(),
+                &mut needed,
+            )
+        };
+        assert_eq!(rc, WZ_DISSECT_OK, "row_facts_since_flagged rc");
+        assert!(needed > 0, "a document is never empty");
+        if needed > cap {
+            buf = vec![0u8; needed];
+            let mut held = 0usize;
+            let rc = unsafe {
+                wz_dissect_live_row_facts_take(handle, buf.as_mut_ptr(), buf.len(), &mut held)
+            };
+            assert_eq!((rc, held), (WZ_DISSECT_OK, needed), "the take");
+        }
+        buf.truncate(needed);
+        buf
+    }
+
+    /// A capture of `flows` TCP flows, each opened by an Init, and then
+    /// `touches` keep-alives each on one flow, spread over them: a capture whose
+    /// steps give a few flows a row and leave the rest as they were.
+    fn many_flows_packets(flows: u16, touches: usize) -> Vec<Vec<u8>> {
+        let keepalive = [1u8, 0, 0x04];
+        let mut seq = vec![1000u32; usize::from(flows)];
+        let mut packets = Vec::new();
+        for flow in 0..flows {
+            let init = framed_init(&[1, 2, (flow >> 8) as u8, flow as u8]);
+            let mut packet = tcp_packet(seq[usize::from(flow)], &init);
+            wz_packet_fixtures::set_tcp_source_port(&mut packet, 20_000 + flow);
+            seq[usize::from(flow)] += init.len() as u32;
+            packets.push(packet);
+        }
+        for touch in 0..touches {
+            let flow = (touch * 7) % usize::from(flows);
+            let mut packet = tcp_packet(seq[flow], &keepalive);
+            wz_packet_fixtures::set_tcp_source_port(&mut packet, 20_000 + flow as u16);
+            seq[flow] += keepalive.len() as u32;
+            packets.push(packet);
+        }
+        packets
+    }
+
+    /// The `through_seq` of a document read back as JSON: the next cursor.
+    fn through_of_json(doc: &str) -> u64 {
+        doc.split("\"through_seq\":")
+            .nth(1)
+            .and_then(|rest| rest.split(['}', ',']).next())
+            .and_then(|n| n.parse::<u64>().ok())
+            .expect("the window says where it ends")
+    }
+
+    /// Where the JSON value that begins at `at` ends (exclusive), in text with
+    /// no white space between tokens, as the CBOR reading writes it.
+    fn json_value_end(s: &[u8], at: usize) -> usize {
+        match s[at] {
+            b'"' => {
+                let mut i = at + 1;
+                while s[i] != b'"' {
+                    if s[i] == b'\\' {
+                        i += 1;
+                    }
+                    i += 1;
+                }
+                i + 1
+            }
+            b'{' | b'[' => {
+                let mut depth = 0usize;
+                let mut i = at;
+                loop {
+                    match s[i] {
+                        b'"' => {
+                            i = json_value_end(s, i);
+                            continue;
+                        }
+                        b'{' | b'[' => depth += 1,
+                        b'}' | b']' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                return i + 1;
+                            }
+                        }
+                        _ => {}
+                    }
+                    i += 1;
+                }
+            }
+            _ => {
+                at + s[at..]
+                    .iter()
+                    .position(|c| matches!(c, b',' | b']' | b'}'))
+                    .expect("a scalar ends")
+            }
+        }
+    }
+
+    /// The spans of the elements of the array or object that opens at `open`;
+    /// an object's element is a whole member, `"key":value`.
+    fn json_elements(s: &str, open: usize) -> Vec<(usize, usize)> {
+        let b = s.as_bytes();
+        let mut out = Vec::new();
+        let mut i = open + 1;
+        if matches!(b[i], b']' | b'}') {
+            return out;
+        }
+        loop {
+            let start = i;
+            if b[open] == b'{' {
+                i = json_value_end(b, i) + 1;
+            }
+            i = json_value_end(b, i);
+            out.push((start, i));
+            if b[i] != b',' {
+                return out;
+            }
+            i += 1;
+        }
+    }
+
+    /// The key of a member `"key":value`.
+    fn member_key(member: &str) -> &str {
+        let end = member[1..].find('"').expect("a key") + 1;
+        &member[1..end]
+    }
+
+    /// The members of the object `obj`, as text.
+    fn members(obj: &str) -> Vec<&str> {
+        json_elements(obj, 0)
+            .into_iter()
+            .map(|(a, b)| &obj[a..b])
+            .collect()
+    }
+
+    /// THE CONSUMER of the flagged door: every flow written as an unchanged head
+    /// is given back the head `held` keeps for its `list_id`, around the
+    /// `messages` and the counts the short flow carries, and every flow written
+    /// whole replaces what is held. Returns the document as rebuilt and how
+    /// many flows were short.
+    fn rebuild_heads(
+        held: &mut std::collections::BTreeMap<u64, String>,
+        doc: &str,
+    ) -> (String, usize) {
+        let mut out = doc.to_string();
+        let mut short = 0usize;
+        for key in ["\"stream_flows\":[", "\"datagram_flows\":["] {
+            let Some(at) = out.find(key) else { continue };
+            let spans = json_elements(&out, at + key.len() - 1);
+            for (a, b) in spans.into_iter().rev() {
+                let flow = out[a..b].to_string();
+                let parts = members(&flow);
+                let list_id: u64 = parts
+                    .iter()
+                    .find(|m| member_key(m) == "list_id")
+                    .and_then(|m| m["\"list_id\":".len()..].parse().ok())
+                    .expect("every flow names its list_id");
+                let whole = if parts.contains(&"\"head_unchanged\":true") {
+                    short += 1;
+                    let head = held
+                        .get(&list_id)
+                        .unwrap_or_else(|| panic!("list {list_id}: a head the consumer never got"));
+                    let mut rebuilt: Vec<String> =
+                        members(head).into_iter().map(str::to_string).collect();
+                    for part in &parts {
+                        let k = member_key(part);
+                        if k == "list_id" || k == "head_unchanged" {
+                            continue;
+                        }
+                        let at = rebuilt
+                            .iter()
+                            .position(|m| member_key(m) == k)
+                            .unwrap_or_else(|| panic!("list {list_id}: the head has no {k}"));
+                        rebuilt[at] = (*part).to_string();
+                    }
+                    format!("{{{}}}", rebuilt.join(","))
+                } else {
+                    flow
+                };
+                held.insert(list_id, whole.clone());
+                out.replace_range(a..b, &whole);
+            }
+        }
+        (out, short)
+    }
+
+    /// (ABI 69) WITH NO FLAG THE FLAGGED DOOR IS THE ROW-FACTS DOOR, byte for
+    /// byte, step after step of a growing capture; a flag this build does not
+    /// know is refused with `needed` 0, as a null pointer is.
+    #[test]
+    fn the_flagged_door_with_no_flag_is_the_row_facts_door() {
+        let packets = interleaved_packets();
+        let (plain, flagged) = (
+            open_live(WZ_DISSECT_LIMITS_NONE).expect("a handle opens"),
+            open_live(WZ_DISSECT_LIMITS_NONE).expect("a handle opens"),
+        );
+        let mut cursor = 0u64;
+        for (step, upto) in [3, packets.len() / 2, packets.len()]
+            .into_iter()
+            .enumerate()
+        {
+            let file = pcap_prefix(&packets, upto);
+            for h in [plain, flagged] {
+                assert_eq!(
+                    unsafe { wz_dissect_live_follow(h, file.as_ptr(), file.len()) },
+                    WZ_DISSECT_OK
+                );
+            }
+            let cap = if step == 1 { 8 } else { 1 << 20 };
+            let doc = live_row_facts(plain, &file, cursor, cap);
+            assert_eq!(
+                live_row_facts_flagged(flagged, &file, cursor, 0, cap),
+                doc,
+                "step {step}"
+            );
+            let json = wz_capture::cbor_of_json::json_of_cbor(&doc).expect("one item");
+            assert!(!json.contains("head_unchanged"), "{json}");
+            cursor = through_of_json(&json);
+        }
+        let declarations = std::ffi::CString::new("").expect("no NUL");
+        for flags in [2u32, 1 << 31, u32::MAX] {
+            let mut needed = 999usize;
+            let rc = unsafe {
+                wz_dissect_live_row_facts_since_flagged(
+                    flagged,
+                    core::ptr::null(),
+                    0,
+                    declarations.as_ptr(),
+                    0,
+                    0,
+                    flags,
+                    core::ptr::null_mut(),
+                    0,
+                    &mut needed,
+                )
+            };
+            assert_eq!(
+                (rc, needed),
+                (WZ_DISSECT_ERR_INVALID_ARG, 0),
+                "flags {flags:#x}"
+            );
+        }
+        let mut needed = 999usize;
+        let rc = unsafe {
+            wz_dissect_live_row_facts_since_flagged(
+                core::ptr::null_mut(),
+                core::ptr::null(),
+                0,
+                declarations.as_ptr(),
+                0,
+                0,
+                WZ_DISSECT_ROW_FACTS_CHANGED_HEADS,
+                core::ptr::null_mut(),
+                0,
+                &mut needed,
+            )
+        };
+        assert_eq!(rc, WZ_DISSECT_ERR_INVALID_ARG, "a null handle");
+        unsafe {
+            wz_dissect_live_close(plain);
+            wz_dissect_live_close(flagged);
+        }
+    }
+
+    /// (ABI 69) THE FLAGGED DOOR LEAVES OUT ONLY THE HEADS THE CONSUMER HOLDS.
+    /// Two handles step one capture of many flows, a few of which gain a row at
+    /// each step: one asks with no flag, the other with
+    /// `WZ_DISSECT_ROW_FACTS_CHANGED_HEADS`, and a consumer that puts the
+    /// heads it holds back around every short flow must get the first one's
+    /// document, at every step, including one that asks again from 0.
+    #[test]
+    fn the_flagged_door_leaves_out_only_the_heads_the_consumer_holds() {
+        let flows = 12u16;
+        let packets = many_flows_packets(flows, 9);
+        let (every, changed) = (
+            open_live(WZ_DISSECT_LIMITS_NONE).expect("a handle opens"),
+            open_live(WZ_DISSECT_LIMITS_NONE).expect("a handle opens"),
+        );
+        let mut held = std::collections::BTreeMap::new();
+        let (mut cursor, mut short, mut bytes) = (0u64, 0usize, (0usize, 0usize));
+        let first = usize::from(flows);
+        for (step, upto) in (first..=packets.len()).step_by(2).enumerate() {
+            let file = pcap_prefix(&packets, upto);
+            for h in [every, changed] {
+                assert_eq!(
+                    unsafe { wz_dissect_live_follow(h, file.as_ptr(), file.len()) },
+                    WZ_DISSECT_OK
+                );
+            }
+            // Once, from the start again: every head is written.
+            let after = if step == 3 { 0 } else { cursor };
+            let whole = live_row_facts(every, &file, after, 1 << 20);
+            let left = live_row_facts_flagged(
+                changed,
+                &file,
+                after,
+                WZ_DISSECT_ROW_FACTS_CHANGED_HEADS,
+                1 << 20,
+            );
+            bytes.0 += whole.len();
+            bytes.1 += left.len();
+            let whole = wz_capture::cbor_of_json::json_of_cbor(&whole).expect("one item");
+            let left = wz_capture::cbor_of_json::json_of_cbor(&left).expect("one item");
+            let (rebuilt, shorts) = rebuild_heads(&mut held, &left);
+            assert_eq!(rebuilt, whole, "step {step}");
+            if after == 0 {
+                assert_eq!(shorts, 0, "step {step}: from 0 every head is written");
+            }
+            short += shorts;
+            cursor = through_of_json(&whole);
+        }
+        unsafe {
+            wz_dissect_live_close(every);
+            wz_dissect_live_close(changed);
+        }
+        assert!(short > 0, "no flow was ever written short");
+        assert!(bytes.1 < bytes.0, "the flag saved no byte: {bytes:?}");
+    }
+
+    /// (ABI 69) A DOCUMENT LEFT IN THE HANDLE never reached the consumer, so the
+    /// next call writes every head. The control is the same steps with the
+    /// document taken: the third call then leaves heads out.
+    #[test]
+    fn a_document_left_untaken_makes_the_next_call_write_every_head() {
+        let packets = many_flows_packets(6, 2);
+        let declarations = std::ffi::CString::new("").expect("no NUL");
+        let shorts_after = |take: bool| {
+            let h = open_live(WZ_DISSECT_LIMITS_NONE).expect("a handle opens");
+            let early = pcap_prefix(&packets, 6);
+            assert_eq!(
+                unsafe { wz_dissect_live_follow(h, early.as_ptr(), early.len()) },
+                WZ_DISSECT_OK
+            );
+            let first =
+                live_row_facts_flagged(h, &early, 0, WZ_DISSECT_ROW_FACTS_CHANGED_HEADS, 1 << 20);
+            let cursor =
+                through_of_json(&wz_capture::cbor_of_json::json_of_cbor(&first).expect("one item"));
+            // The same capture again from its cursor, sized and then taken or not.
+            let mut needed = 0usize;
+            let rc = unsafe {
+                wz_dissect_live_row_facts_since_flagged(
+                    h,
+                    early.as_ptr(),
+                    early.len(),
+                    declarations.as_ptr(),
+                    cursor,
+                    0,
+                    WZ_DISSECT_ROW_FACTS_CHANGED_HEADS,
+                    core::ptr::null_mut(),
+                    0,
+                    &mut needed,
+                )
+            };
+            assert!(rc == WZ_DISSECT_OK && needed > 0, "rc {rc}");
+            if take {
+                let mut buf = vec![0u8; needed];
+                let mut held = 0usize;
+                assert_eq!(
+                    unsafe {
+                        wz_dissect_live_row_facts_take(h, buf.as_mut_ptr(), buf.len(), &mut held)
+                    },
+                    WZ_DISSECT_OK
+                );
+                assert_eq!(held, needed);
+            }
+            let file = pcap_prefix(&packets, packets.len());
+            assert_eq!(
+                unsafe { wz_dissect_live_follow(h, file.as_ptr(), file.len()) },
+                WZ_DISSECT_OK
+            );
+            let last = live_row_facts_flagged(
+                h,
+                &file,
+                cursor,
+                WZ_DISSECT_ROW_FACTS_CHANGED_HEADS,
+                1 << 20,
+            );
+            unsafe { wz_dissect_live_close(h) };
+            wz_capture::cbor_of_json::json_of_cbor(&last)
+                .expect("one item")
+                .matches("\"head_unchanged\":true")
+                .count()
+        };
+        assert!(shorts_after(true) > 0, "the control leaves no head out");
+        assert_eq!(
+            shorts_after(false),
+            0,
+            "a head the consumer never got was left out"
+        );
+    }
+
+    /// (ABI 69) WHAT THE FLAG SAVES, on captures of many flows of which each step
+    /// gives two a row: the bytes of every document and the time of every call,
+    /// with no flag and with the flag, over the same steps. A measurement, not a
+    /// verdict: run with `--ignored --nocapture`, in release.
+    #[test]
+    #[ignore = "a measurement; run with --ignored --nocapture"]
+    fn what_leaving_out_the_unchanged_heads_saves() {
+        for flows in [64u16, 512] {
+            let packets = many_flows_packets(flows, 400);
+            let (every, changed) = (
+                open_live(WZ_DISSECT_LIMITS_NONE).expect("a handle opens"),
+                open_live(WZ_DISSECT_LIMITS_NONE).expect("a handle opens"),
+            );
+            let mut cursor = 0u64;
+            let mut steps = 0usize;
+            let mut cost = [(0usize, std::time::Duration::ZERO); 2];
+            for upto in (usize::from(flows)..=packets.len()).step_by(2) {
+                let file = pcap_prefix(&packets, upto);
+                for h in [every, changed] {
+                    assert_eq!(
+                        unsafe { wz_dissect_live_follow(h, file.as_ptr(), file.len()) },
+                        WZ_DISSECT_OK
+                    );
+                }
+                let started = std::time::Instant::now();
+                let whole = live_row_facts(every, &file, cursor, 1 << 24);
+                let whole_took = started.elapsed();
+                let started = std::time::Instant::now();
+                let left = live_row_facts_flagged(
+                    changed,
+                    &file,
+                    cursor,
+                    WZ_DISSECT_ROW_FACTS_CHANGED_HEADS,
+                    1 << 24,
+                );
+                let left_took = started.elapsed();
+                // The first document, which has every head either way, is not
+                // a step of the kind measured.
+                if upto > usize::from(flows) {
+                    cost[0].0 += whole.len();
+                    cost[0].1 += whole_took;
+                    cost[1].0 += left.len();
+                    cost[1].1 += left_took;
+                    steps += 1;
+                }
+                cursor = through_of_json(
+                    &wz_capture::cbor_of_json::json_of_cbor(&whole).expect("one item"),
+                );
+            }
+            unsafe {
+                wz_dissect_live_close(every);
+                wz_dissect_live_close(changed);
+            }
+            let per = |(bytes, time): (usize, std::time::Duration)| {
+                (bytes / steps, time.as_nanos() / steps as u128)
+            };
+            eprintln!(
+                "flows {flows}, {steps} steps of 2 new rows: no flag {:?} B/ns per step, \
+                 flag {:?} B/ns per step",
+                per(cost[0]),
+                per(cost[1])
+            );
         }
     }
 
