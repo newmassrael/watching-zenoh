@@ -20,6 +20,14 @@
 
 use crate::link::SessionRuntime;
 use crate::qos::Priority;
+// The keepalive reads and clears a link's `spoke` bit in one swap, which a core without
+// compare-and-swap (`thumbv6m`) does not have: there it is portable-atomic's, which the crate
+// depends on for every core with no 64-bit atomic, and so for that one. Chosen by the target, as
+// `session_tables` chooses its counter, so a core with compare-and-swap keeps core's.
+#[cfg(all(feature = "transport-keepalive", target_has_atomic = "8"))]
+use core::sync::atomic::AtomicBool;
+#[cfg(all(feature = "transport-keepalive", not(target_has_atomic = "8")))]
+use portable_atomic::AtomicBool;
 
 /// The transmit state of one transport.
 pub struct TransportTx<R: SessionRuntime> {
@@ -707,7 +715,7 @@ pub struct LinkTx<R: SessionRuntime> {
     /// stamp: zenoh-pico's `_transmitted` flag (`src/transport/common/tx.c`), so the send path
     /// writes one word and reads no clock.
     #[cfg(feature = "transport-keepalive")]
-    pub spoke: core::sync::atomic::AtomicBool,
+    pub spoke: AtomicBool,
     /// Whether this link's batches leave compressed and are read so: settled where the link is
     /// established, from the capability its session negotiated, and withdrawn by a reopen
     /// (`SessionLinkActions::compresses_batches`). The link's and not
@@ -788,7 +796,7 @@ impl<R: SessionRuntime> LinkTx<R> {
             transport_available: crate::send_gate::SendGate::new(false),
             writer_only: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
             #[cfg(feature = "transport-keepalive")]
-            spoke: core::sync::atomic::AtomicBool::new(false),
+            spoke: AtomicBool::new(false),
             #[cfg(feature = "transport-compression")]
             compresses: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
             #[cfg(feature = "transport-stats")]

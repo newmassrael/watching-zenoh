@@ -20834,7 +20834,7 @@ _g6_libclang_record() {
 # scripts and proc macros, which it cannot cache, are compiled and linked
 # once per triple, at the same time as the other triples' builds.
 
-# Every step of Layer G (G.1 ... G.17) for one target triple, with the
+# Every step of Layer G (G.1 ... G.18) for one target triple, with the
 # triple's verdict as the return code. A step runs whatever an earlier step
 # found (`fail=1`), so one red step does not hide the rest of the triple.
 # The caller sets `CARGO_TARGET_DIR` to the triple's own directory.
@@ -21253,6 +21253,35 @@ _layer_g_target() {
         echo "  G.17 wz-runtime-zephyr $t OK"
     else
         echo "  G.17 wz-runtime-zephyr $t FAIL" >&2
+        fail=1
+    fi
+    # G.18 the session core as the pico C ABI image builds it (deploy/zephyr-capi-pico, the
+    # features cargo resolves for wz-session-core there), on every Phase W triple. The image's
+    # keepalive reads and clears a link's spoke bit in one swap, which a core without
+    # compare-and-swap (thumbv6m) has only through portable-atomic: G.12 and G.13 name no
+    # keepalive, so a read-modify-write on core's atomics there was red only in the image.
+    local _pico_core="alloc,attachment-bytes,codec-close,codec-declare,codec-fragment,\
+codec-frame,codec-hello,codec-init-body,codec-keep-alive,codec-open-body,\
+codec-push,codec-request,codec-response,codec-response-final,codec-scout,\
+connect-endpoints,declare-final,declare-interest,declare-keyexpr,\
+declare-queryable,declare-subscriber,declare-token,declare-undeclare,\
+keyexpr-dollar-star,keyexpr-includes,keyexpr-wildcard-double,\
+keyexpr-wildcard-single,limits-lent-at-open,liveliness-subscriber,\
+liveliness-token,no_std,process-runtime,pubsub-attachment,\
+pubsub-congestion-control,pubsub-delete,pubsub-encoding,pubsub-express,\
+pubsub-priority,pubsub-put,pubsub-qos,pubsub-timestamp,query-attachment,\
+query-queryable,query-reply-err,query-selector-parameters,\
+query-source-info,query-value,reassembly,reply-source-info,\
+request-put-del,rx-control,rx-in-place,rx-lent-only,rx-push,\
+scouting-active,session-fixed-storage,session-keeps-keyexprs,\
+session-matching,session-unicast,session-unicast-open,storage-profile,\
+transport-batching,transport-fragmentation,transport-keepalive,\
+transport-tx-lend,tx-lend-only"
+    if (cd crates && cargo build -p wz-session-core \
+        --target "$t" --no-default-features --features "$_pico_core" --quiet); then
+        echo "  G.18 pico image session core $t OK"
+    else
+        echo "  G.18 pico image session core $t FAIL" >&2
         fail=1
     fi
     return "$fail"
