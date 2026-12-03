@@ -672,6 +672,29 @@ fn the_core_reports_a_session_s_facts_through_the_extension_interface() {
             facts.replay_depth_max,
             wz_session_core::caps::REPLAY_DEPTH_MAX
         );
+        assert_eq!(
+            facts.outbound_key_canon,
+            cfg!(feature = "outbound-key-canon") && policy.outbound_key_canon()
+        );
+
+        // A caller compiled with the struct of minor version 4, which ends at `replay_depth_max`:
+        // answered up to there, and the bytes past it, its own, are left as they were.
+        let minor_four = std::mem::offset_of!(zext_session_facts_t, outbound_key_canon);
+        let mut short: zext_session_facts_t = std::mem::zeroed();
+        short.struct_size = minor_four as u32;
+        short.outbound_key_canon = true;
+        short.reserved_tail = [0xA5; 7];
+        assert_eq!(
+            zext_interface_session_facts(z_session_loan(&session), &mut short),
+            Z_OK
+        );
+        assert_eq!(short.struct_size as usize, minor_four);
+        assert_eq!(short.replay_depth_max, facts.replay_depth_max);
+        assert!(
+            short.outbound_key_canon,
+            "no byte past the caller's struct is written"
+        );
+        assert_eq!(short.reserved_tail, [0xA5; 7]);
 
         z_close(z_session_loan_mut(&mut session), std::ptr::null());
         assert_eq!(

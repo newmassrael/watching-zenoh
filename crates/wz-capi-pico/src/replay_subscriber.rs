@@ -77,8 +77,8 @@ use crate::decl_watch::{
     ZEXT_DECL_DECLARED, ZEXT_DECL_LOST, ZEXT_DECL_QUERYABLE, ZEXT_DECL_UNDECLARED,
 };
 use crate::e2e::{
-    bytes_arg, keyexpr_text, locked, refused_by_the_key_gate, session_facts, unlocked, utf8_arg,
-    Mutex, ReplayPolicies,
+    bytes_arg, holds_keys_to_the_gate, keyexpr_text, locked, refused_by_the_key_gate,
+    session_facts, unlocked, utf8_arg, Mutex, ReplayPolicies,
 };
 use crate::e2e_receiver::{to_c, zext_e2e_verdict_t, zext_moved_e2e_receiver_t};
 use crate::ext_interface::{zext_interface_bytes_view, zext_interface_run_in_callback};
@@ -958,7 +958,7 @@ pub unsafe extern "C" fn zext_replay_subscriber_new(
             return refuse(Z_EINVAL);
         };
         let replay_key = format!("{key}{suffix}");
-        if refused_by_the_key_gate(facts.outbound_key_canon, &replay_key) {
+        if refused_by_the_key_gate(holds_keys_to_the_gate(&facts), &replay_key) {
             return refuse(Z_ERR_INVALID);
         }
         // Every round asks under this key: a text no view holds is refused now, as the round would

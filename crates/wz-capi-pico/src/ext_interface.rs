@@ -70,8 +70,8 @@ pub struct zext_interface_version_t {
     pub minor: u16,
 }
 
-/// What the core says of a session that a door of the additional features reads. 32 bytes on a
-/// 64-bit target, 24 on a 32-bit one.
+/// What the core says of a session that a door of the additional features reads. 40 bytes on a
+/// 64-bit target, 32 on a 32-bit one.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct zext_session_facts_t {
@@ -88,16 +88,52 @@ pub struct zext_session_facts_t {
     /// 1 when a get the session asks may be addressed to one node (`zext_get_to_peer`): the
     /// session's `targeted-query` is on, in a build whose domain of it holds on.
     pub targeted_query: u8,
-    /// Whether the session holds a key it declares, asks or sends to the outbound key gate: its
-    /// `outbound-key-canon` policy is on, in a build that has the gate. A door that judges a key
-    /// before it reaches the session judges it then, and only then. Added in minor version 5.
-    pub outbound_key_canon: bool,
-    pub reserved: [u8; 6],
+    pub reserved: [u8; 7],
     /// How many queries one querier of the session may have in flight at once, 0 for no bound.
     pub querier_max_pending_queries: usize,
     /// How many frames one instance's ring of a replay cache made on the session may keep
     /// (`REPLAY_DEPTH_MAX`), 0 for no bound. Added in minor version 1.
     pub replay_depth_max: usize,
+    /// Whether the session holds a key it declares, asks or sends to the outbound key gate: its
+    /// `outbound-key-canon` policy is on, in a build that has the gate. A door that judges a key
+    /// before it reaches the session judges it then, and only then. Added in minor version 5, and
+    /// written by `struct_size`: only into a struct that holds it, so a caller of an earlier minor
+    /// version is still answered, and read only where the `struct_size` written covers it.
+    pub outbound_key_canon: bool,
+    /// Zero: the struct's end, held to its alignment with no padding the compiler adds.
+    pub reserved_tail: [u8; 7],
+}
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(
+    core::mem::offset_of!(zext_session_facts_t, outbound_key_canon) == 32
+        && size_of::<zext_session_facts_t>() == 40
+);
+#[cfg(target_pointer_width = "32")]
+const _: () = assert!(
+    core::mem::offset_of!(zext_session_facts_t, outbound_key_canon) == 24
+        && size_of::<zext_session_facts_t>() == 32
+);
+
+/// The bytes of a [`zext_session_facts_t`] that end at `replay_depth_max`, the struct of minor
+/// version 4: the least a caller's struct holds, and what is written into one that holds no more.
+#[cfg(feature = "query")]
+const SESSION_FACTS_BEFORE_KEY_GATE: usize =
+    core::mem::offset_of!(zext_session_facts_t, outbound_key_canon);
+
+/// The bytes of the session facts written into a caller's struct of `stated` bytes: the whole
+/// struct of this version, or the struct of minor version 4 for a caller compiled with it; `None`
+/// for a struct short of that.
+#[cfg(feature = "query")]
+fn session_facts_written(stated: u32) -> Option<usize> {
+    let stated = usize::try_from(stated).ok()?;
+    if stated >= size_of::<zext_session_facts_t>() {
+        Some(size_of::<zext_session_facts_t>())
+    } else if stated >= SESSION_FACTS_BEFORE_KEY_GATE {
+        Some(SESSION_FACTS_BEFORE_KEY_GATE)
+    } else {
+        None
+    }
 }
 
 /// What the core says of the process's runtime that a door of the additional features reads: the
@@ -172,8 +208,9 @@ pub extern "C" fn zext_interface_major_1() -> u16 {
 /// query, which every door that reads it has.
 ///
 /// Returns `Z_OK`; `Z_ERR_NULL` for a null `out`, a null session or the gravestone; `Z_EINVAL`
-/// when `struct_size` is smaller than the struct of this version. Nothing is written on a
-/// refusal.
+/// when `struct_size` is short of the struct of minor version 4. Nothing is written on a refusal.
+/// A struct of minor version 4 is written without `outbound_key_canon`, its `struct_size` saying
+/// so.
 ///
 /// # Safety
 /// `session` is null or a loaned session of this library; `out` is null or valid and writable for
@@ -190,15 +227,16 @@ pub unsafe extern "C" fn zext_interface_session_facts(
         if out.is_null() {
             return Z_ERR_NULL;
         }
-        if !holds::<zext_session_facts_t>((*out).struct_size) {
+        let Some(written) = session_facts_written((*out).struct_size) else {
             return Z_EINVAL;
-        }
+        };
         let Some(handle) = session_handle(session) else {
             return Z_ERR_NULL;
         };
         let policy = &handle.ext.policy;
-        *out = zext_session_facts_t {
-            struct_size: written::<zext_session_facts_t>(),
+        let facts = zext_session_facts_t {
+            // A few dozen bytes.
+            struct_size: written as u32,
             closed: u8::from(handle.is_closed()),
             replay_reply_shape: match policy.replay_reply_shape() {
                 ReplayReplyShape::FramePerSample => ZEXT_REPLAY_SHAPE_FRAME_PER_SAMPLE,
@@ -210,13 +248,21 @@ pub unsafe extern "C" fn zext_interface_session_facts(
                 ReplayLiveBeforeAnswer::HoldBack => ZEXT_REPLAY_LIVE_HOLD_BACK,
             },
             targeted_query: u8::from(crate::get_to_peer::targeted_by(policy)),
-            outbound_key_canon: handle.ext.key_gate().judges(),
-            reserved: [0; 6],
+            reserved: [0; 7],
             querier_max_pending_queries: count_of_quota(
                 handle.ext.limits.querier_max_pending_queries(),
             ),
             replay_depth_max: count_of_quota(handle.ext.limits.replay_depth_max()),
+            outbound_key_canon: handle.ext.key_gate().judges(),
+            reserved_tail: [0; 7],
         };
+        // SAFETY: the caller's struct is writable for its `struct_size`, which holds `written`
+        // bytes, and the struct has no padding: every byte of `facts` is a field's.
+        core::ptr::copy_nonoverlapping(
+            (&facts as *const zext_session_facts_t).cast::<u8>(),
+            out.cast::<u8>(),
+            written,
+        );
         Z_OK
     })
 }
@@ -345,10 +391,7 @@ mod tests {
             core::mem::offset_of!(zext_session_facts_t, targeted_query),
             8
         );
-        assert_eq!(
-            core::mem::offset_of!(zext_session_facts_t, outbound_key_canon),
-            9
-        );
+        assert_eq!(core::mem::offset_of!(zext_session_facts_t, reserved), 9);
         assert_eq!(
             core::mem::offset_of!(zext_session_facts_t, querier_max_pending_queries),
             16
@@ -358,8 +401,16 @@ mod tests {
             16 + size_of::<usize>()
         );
         assert_eq!(
-            size_of::<zext_session_facts_t>(),
+            core::mem::offset_of!(zext_session_facts_t, outbound_key_canon),
             16 + 2 * size_of::<usize>()
+        );
+        assert_eq!(
+            core::mem::offset_of!(zext_session_facts_t, reserved_tail),
+            17 + 2 * size_of::<usize>()
+        );
+        assert_eq!(
+            size_of::<zext_session_facts_t>(),
+            24 + 2 * size_of::<usize>()
         );
         assert_eq!(
             core::mem::offset_of!(zext_runtime_facts_t, message_catalog_entries),
@@ -504,10 +555,11 @@ mod tests {
             replay_serve_holds_sends: 7,
             replay_live_before_answer: 7,
             targeted_query: 7,
-            outbound_key_canon: true,
-            reserved: [7; 6],
+            reserved: [7; 7],
             querier_max_pending_queries: 7,
             replay_depth_max: 7,
+            outbound_key_canon: true,
+            reserved_tail: [7; 7],
         };
         let mut facts = blank;
         // SAFETY: a local the doors may write, a null session and a gravestone's loan.
@@ -543,6 +595,34 @@ mod tests {
                 ..blank
             }
         );
+    }
+
+    /// A caller's struct of this version is written whole, and one of minor version 4, which ends
+    /// at `replay_depth_max`, is written up to there, so a program compiled before the key gate's
+    /// fact is still answered; a struct short of that is refused. Turned red by a door that asks
+    /// for the whole struct of this version (`holds`), or that writes the fact into a struct whose
+    /// size does not cover it.
+    #[cfg(feature = "query")]
+    #[test]
+    fn the_session_facts_are_written_as_far_as_the_caller_s_struct_holds_them() {
+        let whole = size_of::<zext_session_facts_t>();
+        let minor_four = 16 + 2 * size_of::<usize>();
+        assert_eq!(SESSION_FACTS_BEFORE_KEY_GATE, minor_four);
+        for (stated, written) in [
+            (0, None),
+            (4, None),
+            (minor_four - 1, None),
+            (minor_four, Some(minor_four)),
+            (whole - 1, Some(minor_four)),
+            (whole, Some(whole)),
+            (whole + 8, Some(whole)),
+        ] {
+            assert_eq!(
+                session_facts_written(stated as u32),
+                written,
+                "a struct of {stated} bytes"
+            );
+        }
     }
 
     #[cfg(feature = "query")]

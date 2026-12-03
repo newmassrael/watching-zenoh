@@ -222,10 +222,11 @@ pub mod ext_interface {
         pub replay_serve_holds_sends: u8,
         pub replay_live_before_answer: u8,
         pub targeted_query: u8,
-        pub outbound_key_canon: bool,
-        pub reserved: [u8; 6],
+        pub reserved: [u8; 7],
         pub querier_max_pending_queries: usize,
         pub replay_depth_max: usize,
+        pub outbound_key_canon: bool,
+        pub reserved_tail: [u8; 7],
     }
 
     /// What the core says of the process's runtime (`zext_runtime_facts_t`).

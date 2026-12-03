@@ -47,7 +47,9 @@ const char *zext_conformance_digest(void);
  * struct_size to the size of the struct it was compiled with; the library
  * refuses a struct smaller than its own version's with Z_EINVAL and writes
  * nothing, and otherwise writes the fields of its version and sets
- * struct_size to the bytes it wrote. The major version moves when a function
+ * struct_size to the bytes it wrote; a field its struct's paragraph names
+ * as written by struct_size is written only into a struct whose struct_size
+ * covers it, and read only where the struct_size written covers it. The major version moves when a function
  * or a field changes meaning or goes, the minor when one is added, a field
  * always at the end of its struct: a caller written against major M and
  * minor N runs over a library of major M and minor N or later. Nothing one
@@ -83,11 +85,14 @@ z_result_t zext_interface_version(zext_interface_version_t *out);
  * whether it holds a key it declares, asks or sends to the outbound key gate
  * (outbound-key-canon on, in a build that has the gate; a door that judges a
  * key before it reaches the session judges it then, and only then; added in
- * minor version 5, in the first byte reserved before). 32 bytes on a 64-bit
- * target, 24 on a 32-bit one.
+ * minor version 5). 40 bytes on a 64-bit target, 32 on a 32-bit one.
+ * outbound_key_canon is written by struct_size: a struct of the 32 or 24
+ * bytes that end at replay_depth_max is answered without it, its struct_size
+ * then those bytes, and a caller whose struct_size comes back short of it,
+ * a library of an earlier minor version included, reads the gate as off.
  *
  * Z_OK; ZEXT_ERR_NULL for a NULL out, a NULL session or the gravestone;
- * Z_EINVAL as above. */
+ * Z_EINVAL for a struct_size short of replay_depth_max's end. */
 typedef struct zext_session_facts_t {
     uint32_t struct_size;
     uint8_t closed;
@@ -95,10 +100,11 @@ typedef struct zext_session_facts_t {
     uint8_t replay_serve_holds_sends;
     uint8_t replay_live_before_answer;
     uint8_t targeted_query;
-    bool outbound_key_canon;
-    uint8_t reserved[6];
+    uint8_t reserved[7];
     size_t querier_max_pending_queries;
     size_t replay_depth_max;
+    bool outbound_key_canon;
+    uint8_t reserved_tail[7];
 } zext_session_facts_t;
 #if ((defined(WZ_FEATURE_E2E_SENDER) && WZ_FEATURE_E2E_SENDER == 1) || \
     (defined(WZ_FEATURE_E2E_RECEIVER) && WZ_FEATURE_E2E_RECEIVER == 1) || \

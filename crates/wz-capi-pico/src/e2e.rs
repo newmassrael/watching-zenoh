@@ -164,8 +164,22 @@ pub(crate) unsafe fn session_facts(
     }
 }
 
+/// Whether the session `facts` describe holds its keys to the outbound key gate: their
+/// `outbound_key_canon`, read only where the core wrote it. A core of a minor version before the
+/// fact writes a struct that ends ahead of it, and its `struct_size` says so: its sessions hold no
+/// key to the gate a door could read, so the doors read the gate as off.
+#[cfg(feature = "replay-cache")]
+pub(crate) fn holds_keys_to_the_gate(facts: &crate::ext_interface::zext_session_facts_t) -> bool {
+    // The fact is one byte, so a struct written past its offset holds it.
+    let at = core::mem::offset_of!(
+        crate::ext_interface::zext_session_facts_t,
+        outbound_key_canon
+    );
+    usize::try_from(facts.struct_size).is_ok_and(|written| written > at) && facts.outbound_key_canon
+}
+
 /// Whether the outbound key gate of a session refuses `key`, a key a door names before it reaches
-/// the session: `canon` is the session's fact (`zext_session_facts_t::outbound_key_canon`), and
+/// the session: `canon` is the session's fact ([`holds_keys_to_the_gate`]), and
 /// only a session that holds its keys to the gate refuses one, with the judgement its own session
 /// makes per face. A door refuses such a key up front, with the code it would answer whichever
 /// layer met it first.
@@ -266,6 +280,27 @@ mod tests {
         assert!(!super::refused_by_the_key_gate(false, "home/temp"));
     }
 
+    /// The gate's fact is read only where the core's `struct_size` covers it: a core of minor
+    /// version 4 wrote a struct that ends at `replay_depth_max`, and the bytes past it are the
+    /// caller's own, whatever they hold. Turned red by a door that reads `outbound_key_canon`
+    /// without asking the size written.
+    #[cfg(feature = "replay-cache")]
+    #[test]
+    fn the_gate_is_read_only_where_the_core_wrote_it() {
+        let mut facts = facts(0, 0, 0);
+        facts.outbound_key_canon = true;
+        assert!(super::holds_keys_to_the_gate(&facts));
+        facts.struct_size = (16 + 2 * core::mem::size_of::<usize>()) as u32;
+        assert!(
+            !super::holds_keys_to_the_gate(&facts),
+            "a core of minor version 4 wrote no gate"
+        );
+        facts.struct_size =
+            core::mem::size_of::<crate::ext_interface::zext_session_facts_t>() as u32;
+        facts.outbound_key_canon = false;
+        assert!(!super::holds_keys_to_the_gate(&facts));
+    }
+
     #[cfg(feature = "replay-cache")]
     fn facts(shape: u8, holds: u8, live: u8) -> crate::ext_interface::zext_session_facts_t {
         crate::ext_interface::zext_session_facts_t {
@@ -275,10 +310,11 @@ mod tests {
             replay_serve_holds_sends: holds,
             replay_live_before_answer: live,
             targeted_query: 0,
-            outbound_key_canon: false,
-            reserved: [0; 6],
+            reserved: [0; 7],
             querier_max_pending_queries: 0,
             replay_depth_max: 0,
+            outbound_key_canon: false,
+            reserved_tail: [0; 7],
         }
     }
 

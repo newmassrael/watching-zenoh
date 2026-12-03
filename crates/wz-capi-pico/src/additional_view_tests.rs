@@ -295,10 +295,11 @@ fn every_value_the_doors_allocate_has_the_core_s_layout() {
         replay_serve_holds_sends,
         replay_live_before_answer,
         targeted_query,
-        outbound_key_canon,
         reserved,
         querier_max_pending_queries,
         replay_depth_max,
+        outbound_key_canon,
+        reserved_tail,
     );
     same_size!(
         view::ext_interface::zext_runtime_facts_t,

@@ -53,8 +53,8 @@ use crate::abi::{
 };
 use crate::bytes::{z_bytes_copy_from_buf, z_bytes_move};
 use crate::e2e::{
-    bytes_arg, clear_refusal, keyexpr_text, locked, refused_by_the_key_gate, session_facts,
-    utf8_arg, write_refusal, Mutex, ReplayPolicies,
+    bytes_arg, clear_refusal, holds_keys_to_the_gate, keyexpr_text, locked,
+    refused_by_the_key_gate, session_facts, utf8_arg, write_refusal, Mutex, ReplayPolicies,
 };
 use crate::ext_interface::zext_interface_declare_history_queryable;
 use crate::ffi::{guard_val, guarded};
@@ -673,7 +673,7 @@ pub unsafe extern "C" fn zext_replay_publisher_new(
             shared,
             session: core::ptr::read(session),
             queryable: Mutex::new(None),
-            outbound_key_canon: facts.outbound_key_canon,
+            outbound_key_canon: holds_keys_to_the_gate(&facts),
         });
         (*this_).handle = Box::into_raw(handle).cast::<c_void>();
         Z_OK
