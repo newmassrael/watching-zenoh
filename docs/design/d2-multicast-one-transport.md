@@ -359,7 +359,7 @@ A2 is not moved.
 | **D2-4** | one write (2.4): the carrier's write is one leg; the send place holds the batch buffer, the SNs and one held datagram (MP6, MP7) | `publish_to_groups`, the groups' leg beside the face legs, `GroupTxStage`'s lanes and records outside `transport-qos` | `put_on_group_rows` 780; `group_leg_held` 646; `try_group_leg` 381; `GroupLinkDriver::tx_slot_send` 685; `group_drive::stage` 1,276 (job); `GroupTx::send_within` 374; `publish_to_groups` inlined into `put_on_faces` (5,116 whole) | -2,500 to -5,000 | M2: -150 to -400 | a put on a group session writes once with the session taken once and no face leg built; a refused datagram leaves first at the next write |
 | **D2-5** | one telling (MP9, U5-2, U5-3): a declaration, retraction, filter and ask reach the carrier's group by the one telling; a member's ask is the session's one Interest answer | `send_join_on_groups`' walk, `ask_groups_for_keyexprs`, the groups' arms of declare and retract, `GroupKeyexprAnswers`, `answer_asks` | `answer_asks` 2,203; `enqueue_reply` 790; `send_reply_parts` 776; `ask_liveliness` 514; `GroupKeyexprAnswers` 643; `drain_group_replies` 460 | -2,000 to -4,000 | 0 | a declaration reaches the group once (red if told twice or by a second walk) |
 | **D2-6** | the member rows (MP2, MP3, MP11), both forms | as `multicast-parity.md` names them | `multicast_dispatch` 7,636 (job); `multicast_member_scope` 1,426; `next_group_member` 1,384 | -6,100 to -8,500 | M1: -10 to -40 | MP2's, MP3's and MP11's tests |
-| **D2-7** | the group link opened from one plan (MP8, U3 TL3) | `open_group`'s locator and interface lines, `Plan::fill_unspecified` | `TransportState::open_group` 10,479; `wz_runtime_posix::multicast` 7,637 (job); `Plan::fill_unspecified` 815; against zenoh-pico's link, socket and transport files 5,271 | -5,500 to -6,300 | O: down | MP8's test |
+| **D2-7** | the group link opened from one plan (MP8, U3 TL3); its `wz-runtime-coop` half after group-face G5 (below) | `open_group`'s locator and interface lines, `Plan::fill_unspecified` | `TransportState::open_group` 10,479; `wz_runtime_posix::multicast` 7,637 (job); `Plan::fill_unspecified` 815; against zenoh-pico's link, socket and transport files 5,271 | -5,500 to -6,300 | O: down | MP8's test |
 | **D2-8** | one JOIN reader and writer (MP10) | the reader and writers past the codec's | `GroupTxCore::write_join` 974; `wz_codecs::join` 526; `read_join` 315; `join_decode` 213; against `_zp_multicast_send_join` 276 | -500 to -1,000 | 0 | MP10's test |
 | | **sum** | | | **-23,500 to -37,200** (-2,907 read, the rest estimated) | | |
 
@@ -375,9 +375,21 @@ separate.
 Order: U1 (`orw-s3-1130`) lands first and the lane merges it (section 10). Before it, the steps
 whose bodies U1 does not rewrite: D2-8, and D2-7's half in `wz-runtime-posix`. After it: D2-2b,
 D2-3 (with design D1's read: whichever lands first writes the read's carrier match), D2-4, D2-5
-(after D4's replay), D2-6, D2-7's half in `wz-runtime-coop`. With the switch on, the holder's move
-from the table of groups into the face rows is `group-face.md` G1, G4 and G5, unchanged by this
-note and not on the preset's path.
+(after D4's replay), D2-6, D2-7's half in `wz-runtime-coop` (after group-face G5). With the switch
+on, the holder's move from the table of groups into the face rows is `group-face.md` G1, G4 and G5,
+unchanged by this note and not on the preset's path.
+
+D2-7's half in `wz-runtime-coop` waits on group-face G5, which stands on G1 (decided 2026-12-03).
+The open reads a group's endpoint once already: `TransportState::open_group` reads it once for each
+join and hands the stack the read value, and no body of the open reads the text again. What MP8
+moves is where the read value and the link's parts lie: G5 makes a join the group row's open, with
+the stack's typed group and its parts placed in the row's send place, and MP8 writes that open from
+one plan. Done before G5, the step would move the reading from the join into the session's open and
+keep the value beside the table of groups, lines G5 writes again, for a few bytes; the posix half
+(`Plan::fill_unspecified`, the sockets laid per interface) carries most of the step's bytes and does
+not wait. Carrying the read value in the ABI's group join (`wz_capi_port::group::GroupJoin`), so
+that each ABI reads it where it reads its config, changes the contract of three ABIs and is not
+taken here.
 
 ## 9. Documents this design amends, with the step that amends them
 
