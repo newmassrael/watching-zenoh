@@ -410,6 +410,8 @@ pub fn serial_reading(endpoint: &str) -> EndpointReading {
 }
 
 /// What dialling or binding `endpoint` asks for.
+// One body for the binds and the dials an open reads, rather than a copy at each.
+#[inline(never)]
 fn needs_of(endpoint: Endpoint) -> EndpointNeeds {
     match endpoint {
         Endpoint::Ip { proto, named } => {
