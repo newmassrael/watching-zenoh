@@ -271,6 +271,13 @@ then Windows x64 by the same ratio as today.
     assertions, an i9-14900HX): the walk takes 229 ns for a client and 249 ns for a listener,
     where the admission by a region took 22 ns; an open pays about 0.2 us more, once, before its
     first dial.
+- **The lexer (`67083221c3`).** 28,344 over config-policy (-2,544). The skip of a value walks an
+  object and an array in one loop, an object's members read by name, each refusal still naming
+  its container; and each scan a walk runs at several places (`skip_trivia`, `keyword`,
+  `member_name`, `number`) is one body the walks call. Body by body: `skip_value` -1,410,
+  `DocumentRows::read` -831, `next_member` -495, `keyword` +186 (now a body of its own). A
+  string's text handed on between its escapes as one piece instead of a character at a time was
+  measured and not kept: `walk_string_body` +85, +166 with the run found by `position`.
 - **Confirmation.** Linux: section 5's reading, the door's library less config-policy's, after
   each step; Windows: the row, read by the main session on the tip of the last step.
 
@@ -522,7 +529,7 @@ the bytes that changed remain. A body new to the door is placed by its line tabl
 |---|---:|---:|---|
 | app-transport | 84,152 | | |
 | config-policy | 42,512 | 22,456 (A, B); 22,104 (CD1) | `5562a45eea`, `a52b7fef64`; `08609fde90` |
-| config-document | 29,724 (over config-policy) | 49,844 (over config-policy after A); 46,636 (CD1); 40,884 (CD2); 36,152 (CD3, CD2's ids, CD4); 30,888 (one walk, on `cfb52e6f13`) | `a52b7fef64`; `08609fde90`; `ab4697900f`, `9c2ae1ec7e`; `71eb8d309f`; `abac547319` |
+| config-document | 29,724 (over config-policy) | 49,844 (over config-policy after A); 46,636 (CD1); 40,884 (CD2); 36,152 (CD3, CD2's ids, CD4); 30,888 (one walk, on `cfb52e6f13`); 28,344 (the lexer) | `a52b7fef64`; `08609fde90`; `ab4697900f`, `9c2ae1ec7e`; `71eb8d309f`; `abac547319`; `67083221c3` |
 | shared-key-ids | 25,040 | 18,000 (A); 17,520 (A, B) | `a1febb2838`; `169bf353cd` |
 | time-base | 15,776 | 7,072 (TB1) | `13ab09437c` |
 | remote-declaration-watch | 10,784 | | |
