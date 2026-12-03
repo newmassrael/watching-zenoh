@@ -185,3 +185,31 @@ path = "fuzz_targets/pico_statements.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "pico_session"
+path = "fuzz_targets/pico_session.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pico_replies"
+path = "fuzz_targets/pico_replies.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pico_tls"
+path = "fuzz_targets/pico_tls.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pico_links"
+path = "fuzz_targets/pico_links.rs"
+test = false
+doc = false
+bench = false

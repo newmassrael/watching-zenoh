@@ -421,7 +421,7 @@ fn read(ring: &mut Ring, short: usize, capacity: usize) -> bool {
             capacity,
         )
     };
-    if short % (core::mem::size_of::<zext_event_t>() + 1) != 0 {
+    if !short.is_multiple_of(core::mem::size_of::<zext_event_t>() + 1) {
         assert_eq!(
             rc, Z_EINVAL,
             "event_read into a struct short of the event's"
