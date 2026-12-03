@@ -209,6 +209,8 @@ impl From<crate::session::LivelinessAliasError> for AdvancedSubscribeError {
     }
 }
 
+#[cfg(feature = "ext-pubsub-advanced-recovery")]
+use wz_ext_pubsub::advanced_contract::AdvancedContract;
 #[cfg(feature = "ext-pubsub-advanced-history")]
 pub use wz_ext_pubsub::advanced_subscriber::options::HistoryConfig;
 use wz_ext_pubsub::advanced_subscriber::options::Kept;
@@ -733,7 +735,7 @@ fn on_late_publisher_detected<R, T>(
         // retention sweep, is: see [`Retention`] for why that scope is the
         // configuration's and not an omission.
         #[cfg(feature = "ext-pubsub-advanced-recovery")]
-        if let Some(source) = parse_heartbeat_source(sample_keyexpr) {
+        if let Some(source) = parse_heartbeat_source(AdvancedContract::Zenoh, sample_keyexpr) {
             // `Unidentified` names no source, so there is no state to mark —
             // the same reason it is accounted globally on the Put side.
             if let Some((zid, eid)) = match source {
@@ -746,7 +748,7 @@ fn on_late_publisher_detected<R, T>(
         }
         return;
     }
-    match parse_heartbeat_source(sample_keyexpr) {
+    match parse_heartbeat_source(AdvancedContract::Zenoh, sample_keyexpr) {
         Some(AdvPublisherSource::Sequenced { zid, eid }) => {
             let asked = {
                 let mut states = lock_state(statesref);
@@ -1930,7 +1932,10 @@ impl<R: SessionRuntime, T: TimeSource> AdvancedSubscriber<R, T> {
                                 // publisher has none to send, so a `uhlc` token on this
                                 // path would be a beacon with nothing to beacon.
                                 let Some(AdvPublisherSource::Sequenced { zid, eid }) =
-                                    parse_heartbeat_source(hb_view.keyexpr())
+                                    parse_heartbeat_source(
+                                        AdvancedContract::Zenoh,
+                                        hb_view.keyexpr(),
+                                    )
                                 else {
                                     return;
                                 };

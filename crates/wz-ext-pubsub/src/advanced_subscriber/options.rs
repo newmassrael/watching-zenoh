@@ -20,6 +20,7 @@ pub use wz_capi_port::lodge::Kept;
 use wz_session_core::declare_form::RetractionKey;
 use wz_session_core::locality::Locality;
 
+use crate::advanced_contract::AdvancedContract;
 use crate::prelude::*;
 
 /// Retransmission (gap-recovery) configuration
@@ -276,6 +277,10 @@ pub struct AdvancedSubscriberOptions {
     /// (default) declares every entity on its literal key, which is what a
     /// runtime session does; see [`DeclarationForms`].
     pub forms: Option<FormsHandle>,
+    /// Which upstream's rules the subscriber follows where zenoh and zenoh-pico differ: the text
+    /// of a zid in the `@adv` keys it writes, and how it reads a publisher's. zenoh's by default;
+    /// the zenoh-pico ABI hands zenoh-pico's.
+    pub contract: AdvancedContract,
 }
 
 /// Detection configuration ([`AdvancedSubscriberOptions::with_subscriber_detection`]).
@@ -616,6 +621,7 @@ impl Default for AdvancedSubscriberOptions {
             query_timeout: Duration::from_secs(10),
             subscriber_detection: None,
             forms: None,
+            contract: AdvancedContract::Zenoh,
         }
     }
 }
@@ -639,6 +645,12 @@ impl AdvancedSubscriberOptions {
     /// Name each entity the way `forms` says — see [`DeclarationForms`].
     pub fn with_declaration_forms(mut self, forms: FormsHandle) -> Self {
         self.forms = Some(forms);
+        self
+    }
+
+    /// Follow `contract`'s rules where zenoh and zenoh-pico differ.
+    pub fn with_contract(mut self, contract: AdvancedContract) -> Self {
+        self.contract = contract;
         self
     }
 

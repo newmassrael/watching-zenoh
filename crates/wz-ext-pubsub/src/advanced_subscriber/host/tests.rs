@@ -1751,6 +1751,71 @@ fn an_adv_key_without_a_numbered_id_asks_nothing_in_either_arm() {
     assert_eq!(script.get_count(), asked + 2, "the token asks its cache");
 }
 
+/// A subscriber under zenoh-pico's contract reads a publisher's key in each arm as zenoh-pico
+/// does, and asks a source's cache on the key zenoh-pico writes: zenoh's text of the zid, the id 0
+/// and the zid of zero bytes ask nothing in either arm, and zenoh-pico's text asks in each, the
+/// get's key spelling the zid in 32 digits. Turned red by an arm that reads with zenoh's reader
+/// under this contract, or a get key written in zenoh's text.
+#[test]
+fn a_zenoh_pico_subscriber_reads_and_asks_in_zenoh_picos_text_in_each_arm() {
+    use crate::advanced_contract::AdvancedContract;
+    let script = Script::new(1);
+    let options = AdvancedSubscriberOptions::new()
+        .with_recovery(RecoveryConfig::new().with_heartbeat())
+        .with_history(HistoryConfig::new().detect_late_publishers())
+        .with_contract(AdvancedContract::ZenohPico);
+    let (_subscriber, _delivered, _misses) = recording(&script, options);
+    // The startup get ends with nothing.
+    script.end_leg(0, 0);
+    let asked = script.get_count();
+    let wide = String::from_utf8(wz_session_core::zid_hex::wide_hex(&[0x02]).to_vec())
+        .expect("hex digits");
+    let refused = [
+        format!("demo/data/@adv/pub/{}/7/_", publisher_hex()),
+        format!("demo/data/@adv/pub/{wide}/0/_"),
+        "demo/data/@adv/pub/00000000000000000000000000000000/7/_".to_owned(),
+    ];
+    let mut tokens = script.token_callback(0);
+    let mut heartbeat = script.callback(1);
+    for keyexpr in &refused {
+        tokens(LivelinessSample {
+            kind: LivelinessSampleKind::Put,
+            keyexpr: keyexpr.as_str(),
+            token_id: 1,
+        });
+        let mut beacon = Sample::new_put(keyexpr.clone(), z_serialize::<u32>(&4));
+        beacon.source_info = None;
+        heartbeat(&beacon);
+        assert_eq!(script.get_count(), asked, "{keyexpr} asks nothing");
+    }
+    let mut beacon = Sample::new_put(
+        format!("demo/data/@adv/pub/{wide}/7/_"),
+        z_serialize::<u32>(&4),
+    );
+    beacon.source_info = None;
+    heartbeat(&beacon);
+    assert_eq!(
+        script.get_count(),
+        asked + 1,
+        "the beacon asks for its range"
+    );
+    assert_eq!(
+        script.gets.lock().unwrap()[asked].keyexpr,
+        crate::advanced_ke::recovery_get_ke("demo/data", &wide, 7)
+    );
+    let numbered = format!("demo/data/@adv/pub/{wide}/8/_");
+    tokens(LivelinessSample {
+        kind: LivelinessSampleKind::Put,
+        keyexpr: &numbered,
+        token_id: 2,
+    });
+    assert_eq!(script.get_count(), asked + 2, "the token asks its cache");
+    assert_eq!(
+        script.gets.lock().unwrap()[asked + 1].keyexpr,
+        crate::advanced_ke::recovery_get_ke("demo/data", &wide, 8)
+    );
+}
+
 /// A subscriber of every entity holds one count of its engine, which it retracts all of them on,
 /// and gives it back when it goes: its entities and its jobs are rows of the engine's tables, which
 /// hold no count of their own.
@@ -2210,6 +2275,7 @@ fn shared_on_key(
             base_keyexpr,
             Locality::SessionLocal,
             1_000,
+            crate::advanced_contract::AdvancedContract::Zenoh,
             super::PlaceBack::Boxed,
         );
     }
@@ -2410,7 +2476,13 @@ fn a_gets_key_is_written_in_place_and_takes_no_memory() {
     let mut history = super::FixedKey::new();
     let mut recovery = super::FixedKey::new();
     super::history_key(&mut history, "demo/data");
-    super::recovery_key(&mut recovery, "demo/data", &[0x02], 7);
+    super::recovery_key(
+        &mut recovery,
+        crate::advanced_contract::AdvancedContract::Zenoh,
+        "demo/data",
+        &[0x02],
+        7,
+    );
     let during = allocations() - before;
 
     assert_eq!(during, 0, "writing a get's key allocates nothing");

@@ -1288,7 +1288,8 @@ impl AdvSubState {
 unsafe fn advanced_subscriber_options(
     options: *const ze_advanced_subscriber_options_t,
 ) -> AdvancedSubscriberOptions {
-    let mut out = AdvancedSubscriberOptions::default();
+    let mut out = AdvancedSubscriberOptions::default()
+        .with_contract(wz_ext_pubsub::advanced_contract::AdvancedContract::ZenohPico);
     if options.is_null() {
         return out;
     }
@@ -3122,6 +3123,28 @@ mod tests {
             .subscriber_detection
             .expect("subscriber_detection = true maps to a detection config");
         assert_eq!(detection.metadata.as_deref(), Some("room/kitchen"));
+    }
+
+    /// The door's subscriber follows zenoh-pico's rules, given options or none: its keys spell a
+    /// zid as zenoh-pico does and it reads a publisher's as zenoh-pico does. Turned red by
+    /// `advanced_subscriber_options` leaving zenoh's default, or setting it only past the null
+    /// check.
+    #[test]
+    fn the_doors_subscriber_follows_zenoh_picos_contract() {
+        use wz_ext_pubsub::advanced_contract::AdvancedContract;
+        // SAFETY: a zeroed struct is a valid writable target for the fill.
+        let mut options: ze_advanced_subscriber_options_t = unsafe { std::mem::zeroed() };
+        // SAFETY: a live, writable struct on this frame.
+        unsafe { ze_advanced_subscriber_options_default(&mut options) };
+        // SAFETY: `options` is live and fully initialised on this frame; null is no options.
+        let (given, none) = unsafe {
+            (
+                advanced_subscriber_options(&options),
+                advanced_subscriber_options(core::ptr::null()),
+            )
+        };
+        assert_eq!(given.contract, AdvancedContract::ZenohPico);
+        assert_eq!(none.contract, AdvancedContract::ZenohPico);
     }
 
     /// The DEFAULT a pico caller gets is pico's own — `Drop`, from

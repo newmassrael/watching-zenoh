@@ -87,6 +87,7 @@ use super::plans::{
 use super::state::{
     Delivery, Miss, OnSample, PendingSpan, RecoveryRequest, SampleMissListener, SourceTag, State,
 };
+use crate::advanced_contract::AdvancedContract;
 use crate::prelude::*;
 
 use wz_capi_port::ext_listeners::{ExtListener, ExtRow};
@@ -170,6 +171,8 @@ struct Shared<E: EngineHolder> {
     dest: Locality,
     /// The timeout of every get, in milliseconds.
     timeout_ms: u32,
+    /// Which upstream's `@adv` keys the subscriber writes and reads.
+    contract: AdvancedContract,
     /// The bounds of a detected late publisher's history get: its depth and its age.
     late: (Option<usize>, Option<core::time::Duration>),
     /// How long a source nobody hears from is kept, which the retention sweep reads each run.
@@ -219,6 +222,7 @@ impl<E: EngineHolder> Shared<E> {
         base_keyexpr: &str,
         dest: Locality,
         timeout_ms: u32,
+        contract: AdvancedContract,
         place_back: PlaceBack,
     ) {
         let at = place.as_ptr();
@@ -239,6 +243,7 @@ impl<E: EngineHolder> Shared<E> {
             let _ = (*key).write_str(base_keyexpr);
             addr_of_mut!((*at).dest).write(dest);
             addr_of_mut!((*at).timeout_ms).write(timeout_ms);
+            addr_of_mut!((*at).contract).write(contract);
             addr_of_mut!((*at).late).write((None, None));
             #[cfg(feature = "advanced-retention")]
             addr_of_mut!((*at).retention).write(core::time::Duration::ZERO);
@@ -1214,6 +1219,7 @@ unsafe fn write_shared_part<E: EngineHolder>(
             base_keyexpr,
             options.get_locality,
             recovery_query_timeout_ms(options.query_timeout),
+            options.contract,
             place_back,
         );
         (*place.as_ptr()).late = history
@@ -1243,6 +1249,7 @@ fn declare_detection_token<E: EngineHolder, D: Declarer<E>>(
     let mut key = FixedKey::new();
     crate::advanced_ke::write_entity_adv_ke(
         &mut key,
+        options.contract,
         keyexpr,
         crate::advanced_ke::KE_ADV_SUB,
         id.zid(),
@@ -1332,10 +1339,11 @@ fn history_key(key: &mut FixedKey, base: &str) {
     crate::advanced_ke::write_history_get_ke(key, base);
 }
 
-/// The key of a get of one source's cache, `<base>/@adv/*/<zid>/<eid>/**`, written in `key`.
-fn recovery_key(key: &mut FixedKey, base: &str, zid: &[u8], eid: u32) {
+/// The key of a get of one source's cache, `<base>/@adv/*/<zid>/<eid>/**`, the zid in
+/// `contract`'s text, written in `key`.
+fn recovery_key(key: &mut FixedKey, contract: AdvancedContract, base: &str, zid: &[u8], eid: u32) {
     key.clear();
-    crate::advanced_ke::write_recovery_get_ke(key, base, zid, eid);
+    crate::advanced_ke::write_recovery_get_ke(key, contract, base, zid, eid);
 }
 
 /// Where a get of the subscriber is asked, as data: the key every get's one path writes or
@@ -1371,7 +1379,7 @@ fn ask<E: EngineHolder>(
             key.finish()
         }
         GetOn::Source(zid, eid) => {
-            recovery_key(&mut key, shared.base(), zid, eid);
+            recovery_key(&mut key, shared.contract, shared.base(), zid, eid);
             key.finish()
         }
         GetOn::Token(keyexpr) => Ok(keyexpr),
@@ -1387,8 +1395,13 @@ fn ask<E: EngineHolder>(
 /// the one reader of the `@adv` key ([`parse_heartbeat_source`]), and a key it refuses asks
 /// nothing; the get goes to the source's cache for a numbered publisher and to the token's own key
 /// otherwise, which the machine keeps until the get is asked.
-fn walk_late_publisher(state: &mut State, token: &LivelinessSample<'_>, now: u64) {
-    let Some(source) = parse_heartbeat_source(token.keyexpr) else {
+fn walk_late_publisher(
+    state: &mut State,
+    contract: AdvancedContract,
+    token: &LivelinessSample<'_>,
+    now: u64,
+) {
+    let Some(source) = parse_heartbeat_source(contract, token.keyexpr) else {
         return;
     };
     let (zid, eid) = match &source {
@@ -1466,12 +1479,13 @@ fn ask_of_recovery(request: RecoveryRequest) -> Ask {
 
 /// The heartbeat `view` carries, walked: a publisher's last sequence number, which asks for what
 /// the subscriber has not seen of it.
-fn walk_heartbeat(state: &mut State, view: &SampleRef<'_>, now: u64) {
+fn walk_heartbeat(state: &mut State, contract: AdvancedContract, view: &SampleRef<'_>, now: u64) {
     if view.kind != SampleKind::Put {
         return;
     }
     // Sequenced only: a heartbeat's payload IS a sequence number.
-    let Some(AdvPublisherSource::Sequenced { zid, eid }) = parse_heartbeat_source(view.keyexpr)
+    let Some(AdvPublisherSource::Sequenced { zid, eid }) =
+        parse_heartbeat_source(contract, view.keyexpr)
     else {
         return;
     };
@@ -1517,9 +1531,9 @@ unsafe fn walk_machine<E: EngineHolder>(
                 stage_recovery(state, request);
             }
         }
-        Entry::Side(Side::Heartbeat, view) => walk_heartbeat(state, view, now),
+        Entry::Side(Side::Heartbeat, view) => walk_heartbeat(state, shared.contract, view, now),
         Entry::Side(Side::LatePublishers, _) => {}
-        Entry::Token(token) => walk_late_publisher(state, token, now),
+        Entry::Token(token) => walk_late_publisher(state, shared.contract, token, now),
         Entry::Reply { reply, .. } => {
             // `_anyke` opts out of the responder's reply-keyexpr guard, and this is the local half
             // upstream pairs it with. Recovered, not live: the get that produced this reply is the

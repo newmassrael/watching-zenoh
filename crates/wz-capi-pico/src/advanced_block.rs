@@ -500,6 +500,7 @@ impl Block {
             key.clear();
             wz_ext_pubsub::advanced_ke::write_entity_adv_ke(
                 key,
+                AdvancedContract::ZenohPico,
                 keyexpr,
                 wz_ext_pubsub::advanced_ke::KE_ADV_PUB,
                 zid.as_slice(),

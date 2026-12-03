@@ -95,6 +95,48 @@ pub fn write_zenoh_hex(zid: &[u8], out: &mut dyn TextOut) {
     out.push_hex_u128(id);
 }
 
+/// The text zenoh-pico writes a zid as (`z_id_to_string`): the same digits as
+/// [`write_zenoh_hex`]'s, always 32 of them, the leading zeros written
+/// (`vendor/zenoh-pico/src/collections/string.c` @ `_z_string_convert_bytes_le`,
+/// which fills its buffer from the last byte back). A zid shorter than sixteen
+/// bytes is padded with zero bytes at its end, which are the text's first digits.
+pub fn wide_hex(zid: &[u8]) -> [u8; 32] {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut text = [b'0'; 32];
+    let mut rest = u128::from_le_bytes(zid_to_le_array(zid));
+    // Written from the last digit back, stopping after the last nonzero one, the zeros before it
+    // being the buffer's own: the count is the id's, not a constant, so the loop stays one short
+    // body rather than one copy per digit.
+    for digit in text.iter_mut().rev() {
+        if rest == 0 {
+            break;
+        }
+        // A nibble is below sixteen, so it names one of the digits.
+        *digit = DIGITS.get((rest & 0xf) as usize).copied().unwrap_or(b'0');
+        rest >>= 4;
+    }
+    text
+}
+
+/// [`wide_hex`] written into `out`.
+pub fn write_wide_hex(zid: &[u8], out: &mut dyn TextOut) {
+    let text = wide_hex(zid);
+    out.push_str(core::str::from_utf8(&text).unwrap_or_default());
+}
+
+/// The inverse of [`wide_hex`], as zenoh-pico's `_z_id_from_string` reads a zid
+/// (`vendor/zenoh-pico/src/utils/uuid.c` @
+/// `// Expect exactly ZENOH_ID_SIZE * 2 lowercase hex characters`): exactly 32
+/// digits, `0`-`9` and `a`-`f` alone, the sixteen bytes of the id. Any other
+/// text is `None`. The id of zero bytes is read as it is; whether it names a
+/// node is the caller's question.
+pub fn zid_from_wide_text(text: &str) -> Option<[u8; 16]> {
+    if text.len() != 32 || !text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return None;
+    }
+    u128::from_str_radix(text, 16).ok().map(u128::to_le_bytes)
+}
+
 /// The inverse of [`zid_to_zenoh_hex`]: parse the lowercase hex back to the
 /// length-trimmed zid bytes ([`crate::sample::TimestampHint::zid`] form), or
 /// `None` if the text is not a zid a conforming implementation would accept.
@@ -322,5 +364,44 @@ mod tests {
         );
         assert_eq!(zenoh_hex_to_zid("4030201").as_deref(), Some(&wire[..]));
         assert_eq!(zenoh_hex_to_zid("01020304"), None, "a leading 0 is refused");
+    }
+
+    /// zenoh-pico's text: 32 digits whatever the id, the leading zeros written, the bytes
+    /// reversed; read back only from exactly that text. Turned red by a writer that drops the
+    /// leading zeros (zenoh's), or a reader that takes another length, uppercase or a sign.
+    #[test]
+    fn the_wide_text_is_32_digits_and_only_that_text_reads_back() {
+        let short = [0x01, 0xab];
+        let text = wide_hex(&short);
+        assert_eq!(&text, b"0000000000000000000000000000ab01");
+        let mut written = FixedText::<32>::new();
+        write_wide_hex(&short, &mut written);
+        assert_eq!(written.prefix(), "0000000000000000000000000000ab01");
+        let mut padded = [0u8; 16];
+        padded[..2].copy_from_slice(&short);
+        assert_eq!(
+            zid_from_wide_text("0000000000000000000000000000ab01"),
+            Some(padded)
+        );
+        let full: [u8; 16] = core::array::from_fn(|at| at as u8 + 0x10);
+        let text = wide_hex(&full);
+        assert_eq!(
+            zid_from_wide_text(core::str::from_utf8(&text).unwrap()),
+            Some(full)
+        );
+        assert_eq!(
+            zid_from_wide_text("00000000000000000000000000000000"),
+            Some([0u8; 16])
+        );
+        for refused in [
+            "ab01",
+            "000000000000000000000000000ab01",
+            "00000000000000000000000000000ab01",
+            "0000000000000000000000000000AB01",
+            "+000000000000000000000000000ab01",
+            "000000000000000000000000000xab01",
+        ] {
+            assert_eq!(zid_from_wide_text(refused), None, "{refused}");
+        }
     }
 }

@@ -545,7 +545,95 @@ fn token_zid(hex: &str) -> Option<TimestampZid> {
     TimestampZid::new(wz_session_core::zid_hex::canonical_zid(&id))
 }
 
-/// R311y84 — parse an `@adv` publisher token keyexpr
+/// The source an `@adv` publisher token's or a heartbeat's key names, read as `contract`'s
+/// subscriber reads it ([`parse_zenoh_adv_key`], [`parse_pico_adv_key`]): `None` for a key it
+/// drops. The late publisher's and the heartbeat's arms both read through this one reader.
+#[cfg(feature = "advanced-recovery")]
+pub fn parse_heartbeat_source(
+    contract: crate::advanced_contract::AdvancedContract,
+    keyexpr: &str,
+) -> Option<AdvPublisherSource> {
+    match contract {
+        crate::advanced_contract::AdvancedContract::Zenoh => parse_zenoh_adv_key(keyexpr),
+        crate::advanced_contract::AdvancedContract::ZenohPico => parse_pico_adv_key(keyexpr),
+    }
+}
+
+/// zenoh-pico's reading of an `@adv` key
+/// (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
+/// `static bool _ze_advanced_subscriber_parse_liveliness_keyexpr(const z_loaned_keyexpr_t *ke, _z_entity_global_id_t *id) {`):
+/// its last five chunks, from the back. The last is the metadata, one chunk, read past; then the
+/// id, `uhlc` or a number `strtoul` reads whole that is not 0; then the zid, exactly zenoh-pico's
+/// 32 digits ([`zid_from_wide_text`](wz_session_core::zid_hex::zid_from_wide_text)) and not
+/// all zero (`_z_id_check`); then the kind, not read; then `@adv`. Any other key is dropped:
+/// zenoh-pico has no arm for a zid it cannot read.
+#[cfg(feature = "advanced-recovery")]
+fn parse_pico_adv_key(keyexpr: &str) -> Option<AdvPublisherSource> {
+    let mut chunks = keyexpr.rsplit('/');
+    let _meta = chunks.next()?;
+    let discriminator = chunks.next()?;
+    let zid = chunks.next()?;
+    let _kind = chunks.next()?;
+    if chunks.next()? != crate::advanced_ke::KE_ADV_PREFIX {
+        return None;
+    }
+    let zid = wz_session_core::zid_hex::zid_from_wide_text(zid).filter(|id| *id != [0; 16])?;
+    let zid = TimestampZid::new(wz_session_core::zid_hex::canonical_zid(&zid))?;
+    if discriminator == crate::advanced_ke::KE_ADV_UHLC {
+        return Some(AdvPublisherSource::Timestamped { zid });
+    }
+    let eid = c_strtoul_u32(discriminator).filter(|eid| *eid != 0)?;
+    Some(AdvPublisherSource::Sequenced { zid, eid })
+}
+
+/// What C's `strtoul` in base 10 reads of `text` when it must read all of it, as zenoh-pico reads
+/// an `@adv` key's id (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
+/// `unsigned long val = strtoul(buf, &endptr, 10);`): at most ten characters, white space, a sign,
+/// at least one digit and nothing after; a number past `unsigned long` is its greatest, and a
+/// negative one is negated in `unsigned long`, so the target's width of it decides what a sign
+/// reads as. `None` for any other text or a value past a `u32`.
+#[cfg(feature = "advanced-recovery")]
+fn c_strtoul_u32(text: &str) -> Option<u32> {
+    if text.is_empty() || text.len() >= 11 {
+        return None;
+    }
+    let bytes = text.as_bytes();
+    let mut at = bytes
+        .iter()
+        .take_while(|b| matches!(b, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r'))
+        .count();
+    let negative = match bytes.get(at) {
+        Some(b'-') => {
+            at += 1;
+            true
+        }
+        Some(b'+') => {
+            at += 1;
+            false
+        }
+        _ => false,
+    };
+    let digits = bytes.get(at..)?;
+    if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    // At most ten digits, so the magnitude fits a `u64` whatever `unsigned long` is; its greatest
+    // is read off its width, which is the target's.
+    let greatest = u64::MAX >> (64 - 8 * core::mem::size_of::<core::ffi::c_ulong>());
+    let magnitude = digits
+        .iter()
+        .fold(0u64, |n, digit| n * 10 + u64::from(digit - b'0'));
+    let value = if magnitude > greatest {
+        greatest
+    } else if negative {
+        magnitude.wrapping_neg() & greatest
+    } else {
+        magnitude
+    };
+    u32::try_from(value).ok()
+}
+
+/// R311y84 — zenoh's reading of an `@adv` publisher token keyexpr
 /// `<base>/@adv/pub/<zid_hex>/<eid|uhlc>/_` back into its source shape, the wz
 /// analogue of zenoh's `ke_liveliness::parse`. Returns `None` only on a
 /// MALFORMED key expression (bad `@adv/pub` layout, un-decodable zid hex, or a
@@ -557,7 +645,7 @@ fn token_zid(hex: &str) -> Option<TimestampZid> {
 /// timestamp" with "this key expression is broken"; the two want opposite
 /// responses from a caller.
 #[cfg(feature = "advanced-recovery")]
-pub fn parse_heartbeat_source(keyexpr: &str) -> Option<AdvPublisherSource> {
+fn parse_zenoh_adv_key(keyexpr: &str) -> Option<AdvPublisherSource> {
     // The chunks are walked, not collected: the four after the first `@adv` are all it reads.
     const CHUNK_SEPARATOR: wz_session_core::ascii_split::AsciiSep<1> =
         wz_session_core::ascii_split::AsciiSep::of_char('/');
