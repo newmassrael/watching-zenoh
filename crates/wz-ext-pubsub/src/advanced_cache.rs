@@ -710,19 +710,23 @@ impl CacheStore {
         now: impl Fn() -> u64 + Send + Sync + 'static,
         read: wz_session_core::time_range::FloatRead,
     ) -> impl Fn(&dyn QueryView, &mut dyn ReplyOut) + Send + Sync + 'static {
+        self.query_handler_filtering(now, TimeGrammar(read))
+    }
+
+    /// [`Self::query_handler`], a query's `_time` range read by `filter`: zenoh's whole grammar
+    /// ([`TimeGrammar`]) or zenoh-pico's reading ([`PicoTimeReader`]), as the host's session
+    /// says.
+    pub fn query_handler_filtering<F: TimeFilter + Send + Sync + 'static>(
+        &self,
+        now: impl Fn() -> u64 + Send + Sync + 'static,
+        filter: F,
+    ) -> impl Fn(&dyn QueryView, &mut dyn ReplyOut) + Send + Sync + 'static {
         let samples = Arc::clone(&self.samples);
         let replies_config = self.replies_config;
         move |view: &dyn QueryView, out: &mut dyn ReplyOut| {
             let now_ntp64 = now();
             samples.with_held(&mut |held| {
-                answer_from_ring(
-                    held,
-                    view,
-                    &mut *out,
-                    now_ntp64,
-                    replies_config,
-                    &TimeGrammar(read),
-                );
+                answer_from_ring(held, view, &mut *out, now_ntp64, replies_config, &filter);
             });
         }
     }

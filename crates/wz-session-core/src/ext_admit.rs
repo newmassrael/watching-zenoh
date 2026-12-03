@@ -208,6 +208,17 @@ impl ScoutingExtRule {
         Self::Refuse
     };
 
+    /// The rule a session reads its scouting chains by: [`Self::ReadPast`] only where its
+    /// `scouting-ext-read-past` policy is on, which a build without the capability cannot turn on;
+    /// [`Self::Refuse`], zenoh-pico's, by default.
+    pub fn under(policy: &crate::policy::SessionPolicy) -> Self {
+        if cfg!(feature = "scouting-ext-read-past") && policy.scouting_ext_read_past() {
+            Self::ReadPast
+        } else {
+            Self::Refuse
+        }
+    }
+
     /// Whether a participant under this rule refuses a scouting message whose chain the
     /// admission rule judged `verdict`. Only an unknown mandatory entry is the rule's to read
     /// past: zenoh's reader of an unknown extension knows the unit, z64 and ZBuf shapes alone
@@ -3164,6 +3175,32 @@ mod tests {
             ScoutingExtRule::BUILD == ScoutingExtRule::ReadPast,
             cfg!(feature = "scouting-ext-read-past")
         );
+    }
+
+    /// A session reads its scouting chains past an unknown mandatory entry only under its
+    /// `scouting-ext-read-past` policy: off, as by default, it refuses the message as zenoh-pico
+    /// does; on, which only a build carrying the capability admits, it reads past. Turned red by a
+    /// rule read off the build rather than the policy (`ScoutingExtRule::under`).
+    #[test]
+    fn a_session_reads_past_a_scouting_chain_only_under_its_policy() {
+        use crate::policy::{ScoutingExtReadPast, SessionPolicy};
+        let mut policy = SessionPolicy::defaults();
+        policy
+            .select_scouting_ext_read_past(ScoutingExtReadPast::Off)
+            .expect("every build admits scouting-ext-read-past off");
+        assert_eq!(ScoutingExtRule::under(&policy), ScoutingExtRule::Refuse);
+        // A build without the capability refuses on, and has no other snapshot to read.
+        if policy
+            .select_scouting_ext_read_past(ScoutingExtReadPast::On)
+            .is_ok()
+        {
+            let past = if cfg!(feature = "scouting-ext-read-past") {
+                ScoutingExtRule::ReadPast
+            } else {
+                ScoutingExtRule::Refuse
+            };
+            assert_eq!(ScoutingExtRule::under(&policy), past);
+        }
     }
 
     /// The `Z` bit is not part of the identity: the offending extension is

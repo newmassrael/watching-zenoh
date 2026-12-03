@@ -2919,7 +2919,8 @@ mod tests {
         }
     }
 
-    /// Why the test socket refused a call: a send it had no room for now (`Full`), or any other.
+    /// Why the test socket refused a call: a send it had no room for at that moment
+    /// (`Full`), or any other.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum Refused {
         Failed,
@@ -3265,24 +3266,24 @@ mod tests {
             LinkSendOutcome::Sent,
             "CONTROL: a send the socket takes"
         );
-        link.socket.refusing.set(Some(Refused::Full));
+        link.looped().refusing.set(Some(Refused::Full));
         assert_eq!(
             link.send_blocking(b"full", Reliability::Reliable),
             LinkSendOutcome::Dropped(LinkDropCause::NoRoom)
         );
-        link.socket.refusing.set(None);
+        link.looped().refusing.set(None);
         assert_eq!(
             link.send_blocking(b"after", Reliability::Reliable),
             LinkSendOutcome::Sent,
             "the link goes on once the socket has room"
         );
-        link.socket.refusing.set(Some(Refused::Failed));
+        link.looped().refusing.set(Some(Refused::Failed));
         assert_eq!(
             link.send_blocking(b"failed", Reliability::Reliable),
             LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
         );
         let sent: Vec<Vec<u8>> = link
-            .socket
+            .looped()
             .sent
             .borrow()
             .iter()
@@ -3905,10 +3906,10 @@ mod tests {
     /// over a socket. Turned red by a provided `kept_by` that does not hand `keep` the socket.
     #[test]
     fn a_socket_is_handed_whole_to_what_keeps_it() {
-        let socket = Loop {
+        let socket = Loop::from(LoopState {
             local: Some(PEER),
-            ..Loop::default()
-        };
+            ..LoopState::default()
+        });
         assert_eq!(socket.kept_by(|kept| kept.local()), PEER);
     }
 

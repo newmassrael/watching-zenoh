@@ -153,7 +153,9 @@ struct ScriptRows(Box<wz_capi_port::ext_listeners::ExtListenerRows>);
 
 impl Default for ScriptRows {
     fn default() -> Self {
-        Self(wz_capi_port::ext_listeners::ExtListenerRows::boxed(true))
+        Self(wz_capi_port::ext_listeners::ExtListenerRows::boxed(
+            true, true,
+        ))
     }
 }
 
@@ -1720,6 +1722,63 @@ fn an_engine_without_periodic_jobs_refuses_a_periodic_subscriber() {
         script.events(),
         ["declare subscriber demo/data", "retract demo/data"]
     );
+}
+
+/// A subscriber whose host asks for no sweep of the sources that went away, as a pico session
+/// does unless its `advanced-source-retention` policy is on, starts no retention job and keeps
+/// a quiet source, so its next sample past a gap asks for what it missed; asked to sweep, the
+/// same subscriber starts the job, stops it with its teardown and lets the quiet source go.
+/// Turned red by a declaration that starts the job whatever its host asks
+/// (`sweeps_sources` in `EngineSubscriber::declare_entities`).
+#[cfg(feature = "advanced-retention")]
+#[test]
+fn a_subscriber_sweeps_its_sources_only_where_its_host_asks() {
+    assert!(
+        AdvancedSubscriberOptions::new().sweeps_sources,
+        "the default sweeps, as upstream zenoh's subscriber"
+    );
+    for sweep in [false, true] {
+        let script = Script::new(1);
+        let options = AdvancedSubscriberOptions::new()
+            .with_recovery(RecoveryConfig::new().with_retention_period(Duration::from_secs(60)))
+            .with_source_sweep(sweep);
+        let (subscriber, delivered, _misses) = recording(&script, options);
+        let mut declared = vec!["declare subscriber demo/data"];
+        if sweep {
+            declared.push("start ticker 60000");
+        }
+        assert_eq!(script.events(), declared, "sweep {sweep}");
+
+        let mut live = script.callback(0);
+        live(&sample(0, 10));
+        script.now.store(10 * 60 * 1000, Ordering::SeqCst);
+        if sweep {
+            assert!(script.tick(0), "the sweep goes on");
+        }
+        live(&sample(7, 17));
+        if sweep {
+            assert_eq!(
+                *delivered.lock().unwrap(),
+                [10, 17],
+                "the quiet source went"
+            );
+            assert_eq!(script.get_count(), 0);
+        } else {
+            assert_eq!(*delivered.lock().unwrap(), [10], "the kept source waits");
+            assert_eq!(script.get_count(), 1, "the kept source asks for its gap");
+        }
+
+        drop(subscriber);
+        assert_eq!(
+            script
+                .events()
+                .iter()
+                .filter(|e| *e == "stop ticker")
+                .count(),
+            usize::from(sweep),
+            "sweep {sweep}"
+        );
+    }
 }
 
 /// A subscriber given a period apart from any recovery runs its one job from the declaration and

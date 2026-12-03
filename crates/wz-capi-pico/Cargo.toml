@@ -301,6 +301,7 @@ multicast-declarations = [
     "multicast-transport",
     "wz-capi-core?/multicast-declarations",
     "wz-capi-coop?/multicast-declarations",
+    "wz-session-core/carries-multicast-declarations",
 ]
 # Open-debt item 911 — pico's `Z_FEATURE_RAWETH_TRANSPORT` (vendor default 0): `z_open` with a
 # `listen` endpoint `reth/<mac>#...` joins a group over raw Ethernet as the session's one
@@ -766,8 +767,16 @@ admin-space = [
 # structs gain the `allowed_origin` / `allowed_destination` fields those switches add, so a
 # program compiled with them links a build that has them; a publisher's and a querier's write
 # filter and matching status count the session's own entities.
-local-subscriber = ["wz-capi-core?/local-subscriber", "wz-capi-coop?/local-subscriber"]
-local-queryable = ["wz-capi-core?/local-queryable", "wz-capi-coop?/local-queryable"]
+local-subscriber = [
+    "wz-capi-core?/local-subscriber",
+    "wz-capi-coop?/local-subscriber",
+    "wz-session-core/carries-local-subscriber",
+]
+local-queryable = [
+    "wz-capi-core?/local-queryable",
+    "wz-capi-coop?/local-queryable",
+    "wz-session-core/carries-local-queryable",
+]
 # `unstable-api` (`Z_FEATURE_UNSTABLE_API`, on in the reference build and off in upstream's
 # default): the entity ids (`z_session_id`, `z_publisher_id`, ...), the sample's reliability and
 # source info, `z_reliability_default`, `z_bytes_get_contiguous_view`, `z_reply_replier_id`, the
@@ -823,40 +832,71 @@ device-requires = ["unstable-api", "wz-capi-core?/device-requires"]
 # `tx-probe`: a listening session whose links share fewer outbound slots than they are sends a
 # publish that may not be dropped to each face without waiting, and waits for a slot with nothing
 # of the session held. Off, each face is sent by the caller's own send, which waits for its slot.
-tx-probe = ["wz-capi-core?/tx-probe", "wz-capi-coop?/tx-probe"]
+# The cooperative engine's session probes only under its policy of that name, off by default as
+# zenoh-pico's peer.
+tx-probe = ["wz-capi-core?/tx-probe", "wz-capi-coop?/tx-probe", "wz-session-core/carries-tx-probe"]
 # `tx-expiry-run`: the run of expiries that closes a session the `tx-expiry-keeps-session` policy
 # keeps. Off, a kept expiry never closes it, and a statement of `TX_EXPIRY_CLOSE_AFTER` is refused.
 tx-expiry-run = ["wz-capi-core?/tx-expiry-run", "wz-capi-coop?/tx-expiry-run"]
 # `tx-fragment-credit`: the session's budget of fragments and the stop fragment of a chain cut
-# short. Off, a chain its link cuts ends where it was cut.
-tx-fragment-credit = ["wz-capi-core?/tx-fragment-credit", "wz-capi-coop?/tx-fragment-credit"]
-# `tx-held-wait`: a droppable message behind another send waits for room under zenoh's queue
-# profile. The sessions of this ABI open under pico's, which drops it at once, so off it links no
-# wait it never takes.
-tx-held-wait = ["wz-capi-core?/tx-held-wait", "wz-capi-coop?/tx-held-wait"]
+# short, which a session's chains take only under the policy of the same name. Off, or with the
+# policy off, a chain its link cuts ends where it was cut.
+tx-fragment-credit = [
+    "wz-capi-core?/tx-fragment-credit",
+    "wz-capi-coop?/tx-fragment-credit",
+    "wz-session-core/carries-tx-fragment-credit",
+]
+# `tx-held-wait`: a droppable message behind another send waits for room, as under zenoh's queue
+# profile, when the policy of the same name is on. The sessions of this ABI open under pico's,
+# which with the policy off drops it at once, so off the build links no wait it never takes.
+tx-held-wait = [
+    "wz-capi-core?/tx-held-wait",
+    "wz-capi-coop?/tx-held-wait",
+    "wz-session-core/carries-tx-held-wait",
+]
 # `tx-stream-owed`: a stream link's send that never waits for its stream; what the stream did not
 # take is owed and written by a later step, and the link answers a question of room from its
-# stream within the message's wait. Off, each frame is written whole by a send that waits for the
-# stream, as zenoh-pico's link write does, and the link has room whenever it has a slot.
-tx-stream-owed = ["wz-capi-core?/tx-stream-owed", "wz-capi-coop?/tx-stream-owed"]
+# stream within the message's wait, for a session whose policy of the same name is on. Off, or with
+# the policy off, each frame is written whole by a send that waits for the stream, as zenoh-pico's
+# link write does, and the link has room whenever it has a slot.
+tx-stream-owed = [
+    "wz-capi-core?/tx-stream-owed",
+    "wz-capi-coop?/tx-stream-owed",
+    "wz-session-core/carries-tx-stream-owed",
+]
 # `dial-in-flight`: a dial that does not hold the session; a stream's connect is begun without
-# waiting and asked at each step, and one refused once under way passes to its host's next address.
-# Off, a dial connects and waits in the call that begins it, walking the host's addresses there, as
-# zenoh-pico's open does, and the faces keep no address to pass to later.
-dial-in-flight = ["wz-capi-core?/dial-in-flight", "wz-capi-coop?/dial-in-flight"]
+# waiting and asked at each step, and one refused once under way passes to its host's next address,
+# for a session whose policy of the same name is on. Off, or with the policy off, a dial connects
+# and waits in the call that begins it, walking the host's addresses there, as zenoh-pico's open
+# does.
+dial-in-flight = [
+    "wz-capi-core?/dial-in-flight",
+    "wz-capi-coop?/dial-in-flight",
+    "wz-session-core/carries-dial-in-flight",
+]
 # `dial-address-reader`: a dial reads the address its endpoint writes by zenoh's grammar and hands
-# the host's resolver names alone. Off, every host a dial names is handed to the resolver, an
-# address as well as a name, as zenoh-pico hands it to `getaddrinfo`, so a dial links no reader of
-# addresses and reads one by the C library's grammar.
-dial-address-reader = ["wz-capi-core?/dial-address-reader", "wz-capi-coop?/dial-address-reader"]
+# the host's resolver names alone, for a session whose policy of the same name is on. Off, or with
+# the policy off, every host a dial names is handed to the resolver, an address as well as a name,
+# as zenoh-pico hands it to `getaddrinfo`, so an address is read by the C library's grammar; a
+# build without it links no reader of addresses for its dials.
+dial-address-reader = [
+    "wz-capi-core?/dial-address-reader",
+    "wz-capi-coop?/dial-address-reader",
+    "wz-session-core/carries-dial-address-reader",
+]
 # `handshake-regions`: the region extensions of the unicast establishment, which zenoh-pico's
 # transport does not have: the peer's region name and the bound it announces for this node read,
 # a malformed one refusing the handshake, and the bound this node announces for the peer decided
 # before its Open. Off, neither extension is read, each skipped as one the build does not know,
 # as zenoh-pico's decoder skips it, and no bound is announced. The session core's feature of the
-# same name, through the cooperative engine's; the tokio engine's runtime reads them whatever is
-# named, so it selects neither.
-handshake-regions = ["wz-capi-core?/handshake-regions", "wz-capi-coop?/handshake-regions"]
+# same name, through the cooperative engine's; the tokio engine's runtime has it whatever is named.
+# Either engine reads them only while the session's policy of the same name is on; off, the
+# default, it passes them over as zenoh-pico does.
+handshake-regions = [
+    "wz-capi-core?/handshake-regions",
+    "wz-capi-coop?/handshake-regions",
+    "wz-session-core/carries-handshake-regions",
+]
 # `ext-body-rules`: the rules of an extension chain's admission zenoh-pico's reader does not have
 # (contract switch C33): an entry of the reserved encoding refused, a timestamp stack read, a zid
 # held to an id, an undeclaration's suffix to UTF-8, a Query's schema to 255 bytes, and the bytes
@@ -864,15 +904,24 @@ handshake-regions = ["wz-capi-core?/handshake-regions", "wz-capi-coop?/handshake
 # preset. Off, a chain is read as zenoh-pico's reader reads it and those messages are admitted.
 # The session core's feature of the same name, through the cooperative engine's; the tokio
 # engine's runtime takes the session core with its defaults, so it applies them whatever is named.
-ext-body-rules = ["wz-capi-core?/ext-body-rules", "wz-capi-coop?/ext-body-rules"]
+ext-body-rules = [
+    "wz-capi-core?/ext-body-rules",
+    "wz-capi-coop?/ext-body-rules",
+    "wz-session-core/carries-ext-body-rules",
+]
 # `scouting-ext-read-past`: a Scout or a Hello whose extension chain carries a mandatory
 # extension, which neither message declares, is read past, as zenoh's reader does. On in a build
 # that names nothing and off in the zenoh-pico preset, whose scouting decode refuses such a message
 # (`vendor/zenoh-pico/src/protocol/codec/message.c` @ `ret |= _z_msg_ext_skip_non_mandatories(zbf, 0x06);`):
 # off, a scouting window does not take the Hello. The session core's feature of the same name,
-# through the cooperative engine's; the tokio engine's runtime takes the session core with its
-# defaults, so it reads past whatever is named.
-scouting-ext-read-past = ["wz-capi-core?/scouting-ext-read-past", "wz-capi-coop?/scouting-ext-read-past"]
+# through the cooperative engine's, whose window reads past only under the session's policy of
+# that name, off by default as zenoh-pico's scout; the tokio engine's runtime takes the session
+# core with its defaults, so it reads past whatever is named or stated.
+scouting-ext-read-past = [
+    "wz-capi-core?/scouting-ext-read-past",
+    "wz-capi-coop?/scouting-ext-read-past",
+    "wz-session-core/carries-scouting-ext-read-past",
+]
 # `outbound-key-canon`: the outbound key gate (contract switch C32): a key a door declares, asks
 # or sends is refused when it is not in canon form (`Z_EINVAL`), and one a door declares or asks
 # when a zenoh-pico peer's canonizer aborts on it (`Z_ERR_INVALID`), before anything is declared,
@@ -885,6 +934,7 @@ outbound-key-canon = [
     "wz-session-core/outbound-key-canon",
     "wz-capi-core?/outbound-key-canon",
     "wz-capi-coop?/outbound-key-canon",
+    "wz-session-core/carries-outbound-key-canon",
 ]
 # `declaration-refusal-excludes`: a peer whose link refuses a change of the session's
 # declarations leaves the view: its link is ended, no later change reaches it, and its return is a
@@ -922,49 +972,64 @@ multicast-locator-keys = [
 # and leave with the query's Final in one send, a behaviour of the query plane that zenoh-pico does
 # not have: on in a build that names nothing and off in the zenoh-pico preset, as the send's four
 # are. Off, each reply leaves as its callback makes it and the Final after them, possibly in a
-# later frame, as zenoh-pico's `_z_send_reply` sends each. The tokio engine holds them whatever is
-# named.
+# later frame, as zenoh-pico's `_z_send_reply` sends each. The cooperative engine holds them only
+# while the session's policy of the same name is on; off, the default, it sends them as zenoh-pico
+# does. The tokio engine holds them whatever is named.
 query-replies-with-final = [
     "wz-capi-core?/query-replies-with-final",
     "wz-capi-coop?/query-replies-with-final",
+    "wz-session-core/carries-query-replies-with-final",
 ]
 # `multicast-send-hold`: a group's send socket with no room for a datagram holds it in its slot and
 # the send returns, the next send offering it first and waiting for the socket within its own wait.
 # On in a build that names nothing and off in the zenoh-pico preset: there a send waits on the
 # socket until it takes the datagram, as zenoh-pico's group send blocks on its socket, and the
-# group's driver keeps no held slot. The tokio engine's group writes from a task of its own
-# whatever is named.
+# group's driver keeps no held slot. A session's group holds only while its policy of the same
+# name is on. The tokio engine's group writes from a task of its own whatever is named.
 multicast-send-hold = [
     "wz-capi-core?/multicast-send-hold",
     "wz-capi-coop?/multicast-send-hold",
+    "wz-session-core/carries-multicast-send-hold",
 ]
 # `advanced-source-retention`: the advanced subscriber's sweep of the sources that went away,
 # upstream zenoh's, which zenoh-pico's subscriber does not run (it keeps each source until the
 # subscriber goes). On in a build that names nothing, which has had it with `advanced`, and off in
 # the zenoh-pico preset, whose library then links no retention job and no bookkeeping per source.
-# The tokio engine's runtime runs it whatever is named; a build without `advanced` has no
-# subscriber to sweep, so the forward to the plane's rules is weak.
+# A session sweeps only under its policy of that name, off by default as zenoh-pico's subscriber
+# keeps its sources. The tokio engine's runtime compiles the sweep whatever is named, and its
+# session too sweeps only under the policy; a build without `advanced` has no subscriber to
+# sweep, so the forward to the plane's rules is weak.
 advanced-source-retention = [
     "wz-capi-core?/advanced-source-retention",
     "wz-ext-pubsub?/advanced-retention",
+    "wz-session-core/carries-advanced-source-retention",
 ]
 # `advanced-node-clock`: the node clock an advanced publisher stamps from, a hybrid logical clock
 # under the `clock-quality-stamping` policy, which zenoh-pico's publisher does not hold (it stamps
 # each sample with `z_timestamp_new`). On in a build that names nothing, which has had it with
 # `advanced`, and off in the zenoh-pico preset: there a session holds no clock, so a sample takes
 # the system clock's time ordered by the session's last time given, `trusted-only` withholds
-# nothing, and the library links neither the clock nor its standing. The tokio engine holds the
-# clock with `advanced` whatever is named; `clock-source` brings its own.
-advanced-node-clock = ["wz-capi-core?/advanced-node-clock", "wz-node-time?/time-hlc"]
+# nothing, and the library links neither the clock nor its standing. A session holds the clock
+# only under its policy of that name, off by default as zenoh-pico's publisher stamps from the
+# system clock. The tokio engine compiles the clock with `advanced` whatever is named, and its
+# session too holds it only under the policy; `clock-source` brings its own.
+advanced-node-clock = [
+    "wz-capi-core?/advanced-node-clock",
+    "wz-node-time?/time-hlc",
+    "wz-session-core/carries-advanced-node-clock",
+]
 # `advanced-time-grammar`: the advanced cache reads a query's `_time` range with zenoh's whole
 # grammar (RFC3339 instants, the `[t;d]` form, a duration's number read whole), which zenoh-pico's
 # cache does not (`vendor/zenoh-pico/src/utils/time_range.c` @
 # `bool _z_time_range_from_str(const char *str, size_t len, _z_time_range_t *range) {`: `now(...)`
 # bounds alone, the number `strtod` reads at a duration's head). On in a build that names nothing,
 # which has had it with `advanced`, and off in the zenoh-pico preset, whose cache then reads a range
-# as zenoh-pico's does and links none of the grammar. The tokio engine's cache reads the grammar
-# whatever is named.
-advanced-time-grammar = ["wz-capi-core?/advanced-time-grammar"]
+# as zenoh-pico's does and links none of the grammar. A session's cache reads the grammar only
+# under its policy of that name, off by default as zenoh-pico's cache, on either engine.
+advanced-time-grammar = [
+    "wz-capi-core?/advanced-time-grammar",
+    "wz-session-core/carries-advanced-time-grammar",
+]
 # `advanced-miss-self-retract`: a sample-miss listener may be undeclared from inside a callback,
 # its own included, which zenoh-pico's may not: zenoh-pico calls its miss handlers with its
 # subscriber's lock held and its undeclare takes that lock
@@ -972,10 +1037,12 @@ advanced-time-grammar = ["wz-capi-core?/advanced-time-grammar"]
 # `_ze_closure_miss_intmap_remove(&state->_miss_handlers, listener->_id);`). On in a build that names
 # nothing, which has had it with `advanced`, and off in the zenoh-pico preset, whose listener rows
 # are then called with their lock held and count no call (`wz-capi-port`'s
-# `ext-listeners-reentrant`).
+# `ext-listeners-reentrant`). A session's rows are called with their lock released only under its
+# policy of that name, off by default as zenoh-pico's miss handlers, on either engine.
 advanced-miss-self-retract = [
     "wz-capi-core?/advanced-miss-self-retract",
     "wz-capi-port/ext-listeners-reentrant",
+    "wz-session-core/carries-advanced-miss-self-retract",
 ]
 # `advanced-number-after-time`: an advanced publisher takes a sample's sequence number after its
 # time, so a sample refused its time takes no number and no subscriber reads a miss for it, which
@@ -1003,7 +1070,11 @@ advanced-periodic-at-declare = ["wz-capi-core?/advanced-periodic-at-declare"]
 # fails with no link. A behaviour of the window's sockets (`wz-capi-coop`'s feature of the same
 # name, over `wz-runtime-posix`'s); the tokio engine scouts on the group whatever is named. A
 # build without `scout` has no window, so the forwards are weak.
-scout-group-socket = ["wz-capi-core?/scout-group-socket", "wz-capi-coop?/scout-group-socket"]
+scout-group-socket = [
+    "wz-capi-core?/scout-group-socket",
+    "wz-capi-coop?/scout-group-socket",
+    "wz-session-core/carries-scout-group-socket",
+]
 # `scout-rx-verdicts`: a scouting window's verdict on each datagram it does not take as a Hello
 # (its own Scout looped back, another node's Scout, a Hello with no locator, an unknown MID, bytes
 # that do not decode), counted by verdict and logged at the verdict's severity, which zenoh-pico's
@@ -1011,7 +1082,11 @@ scout-group-socket = ["wz-capi-core?/scout-group-socket", "wz-capi-coop?/scout-g
 # zenoh-pico preset, where a window counts them in one count and classifies none. A behaviour of
 # the window (`wz-session-core`'s feature, through `wz-capi-coop`'s); the tokio engine
 # classifies whatever is named.
-scout-rx-verdicts = ["wz-capi-core?/scout-rx-verdicts", "wz-capi-coop?/scout-rx-verdicts"]
+scout-rx-verdicts = [
+    "wz-capi-core?/scout-rx-verdicts",
+    "wz-capi-coop?/scout-rx-verdicts",
+    "wz-session-core/carries-scout-rx-verdicts",
+]
 # The peer's behaviours that zenoh-pico's peer does not have, each on in a build that names nothing
 # and off in the zenoh-pico preset (deploy/wz-config.toml), as the send's above.
 #
@@ -1029,29 +1104,44 @@ udp-listen = ["peer", "wz-capi-core?/udp-listen", "wz-capi-coop?/udp-listen"]
 # once, ended by the `DeclareFinal` of interest 0, as zenoh-pico's push to a new peer is. A build
 # that joins a group (`multicast-transport`) told in zenoh-pico's dialects answers its members
 # whatever is named, from the session's tables, as zenoh-pico answers on its multicast transport.
-# A link's answer keeps what it is asked (`interest-future`).
+# A link's answer keeps what it is asked (`interest-future`). The cooperative engine answers on a
+# unicast face only while the session's policy of the same name is on, which keeps the rows
+# `interest-future` keeps; off, the default, it answers none, as a build without it.
 # The tokio engine's runtime answers whatever is named.
 interest-answer = [
     "peer",
     "interest-future",
     "wz-capi-core?/interest-answer",
     "wz-capi-coop?/interest-answer",
+    "wz-session-core/carries-interest-answer",
 ]
 # `interest-future`: what the answer to a peer's subscriber Interest keeps, a row through which a
 # subscription declared later is announced to that peer and an aggregate Interest is answered under
 # its own key (`wz-capi-coop`'s `interest-future`). `interest-answer` turns it on for the links.
 # A group's member keeps nothing of its Interest either way, as zenoh-pico's multicast answer
-# keeps nothing: a later declaration reaches the group as every declaration does. The tokio
-# engine's runtime keeps whatever is named.
-interest-future = ["peer", "wz-capi-core?/interest-future", "wz-capi-coop?/interest-future"]
+# keeps nothing: a later declaration reaches the group as every declaration does. The session
+# keeps a link's row only while its policy of the same name or its `interest-answer` policy is
+# on. The tokio engine's runtime keeps whatever is named.
+interest-future = [
+    "peer",
+    "wz-capi-core?/interest-future",
+    "wz-capi-coop?/interest-future",
+    "wz-session-core/carries-interest-future",
+]
 # `link-admission`: one link to a remote node when both dial, or one dials twice, the link the
 # node with the lower zid dialled being the one both ends keep, decided in the links' handshakes
 # (`wz-capi-coop`'s `link-admission`). Off, each link that ends its handshake is a face of its
 # own, as each link zenoh-pico's peer accepts or dials is a peer of its own, so two nodes that dial
 # each other hold two faces and are each told a sample over both; the library links no admission
-# and its arena lays out none. The tokio engine's runtime admits its links whatever is named, so
-# it selects neither engine.
-link-admission = ["peer", "wz-capi-core?/link-admission", "wz-capi-coop?/link-admission"]
+# and its arena lays out none. A session admits its links only while its policy of the same name
+# is on. The tokio engine's runtime admits its links whatever is named, so it selects neither
+# engine.
+link-admission = [
+    "peer",
+    "wz-capi-core?/link-admission",
+    "wz-capi-coop?/link-admission",
+    "wz-session-core/carries-link-admission",
+]
 # `accept-cookie`: the stateless acceptor, upstream zenoh's: the InitAck carries what the handshake
 # negotiated, sealed under a key drawn for each attempt (HMAC-SHA256), the acceptor holds nothing
 # of the accept until the OpenSyn, and only an OpenSyn that echoes that cookie is admitted

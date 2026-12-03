@@ -1301,6 +1301,50 @@ fn a_peer_passes_over_a_face_whose_link_ended_and_a_client_is_refused() {
     }
 }
 
+/// A get's leg whose send a link refuses takes that link's face out of the view at the refusal,
+/// before the get returns, in every form of the session: sent under the session's lock
+/// (`Core::exclude_refused_now`) as written from a plan after it (`CoopEngine::leg_refused`),
+/// so how the session takes its locks does not decide what a later operation finds. The link's
+/// writer is lost (`Sim::lose_writes_to`): the first get's write is dropped, which closes the
+/// face's gate, and the second get's leg is refused at it, a client's as the link's refusal and
+/// a peer's as a link that ended. The CONTROL is the first get, issued with no face out of the
+/// view. Turned red by a form whose refused leg leaves its face in the view.
+#[cfg(feature = "declaration-refusal-excludes")]
+#[test]
+fn a_get_leg_a_link_refuses_takes_its_face_out_of_the_view_in_every_form() {
+    for whatami in [WhatAmI::Client, WhatAmI::Peer] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (_router, engine) = opened(
+                &sim,
+                CoopConfig {
+                    whatami,
+                    ..sim.config()
+                },
+                Command::Silence,
+            );
+            sim.lose_writes_to(STAND_IN_AT);
+            let (issued, _first) = ask(&engine, "demo/x/a", &remote_get(), None, None);
+            assert_eq!(
+                issued,
+                Ok(1),
+                "CONTROL: {whatami:?}: the first get's leg is written"
+            );
+            assert_eq!(
+                engine.excluded_faces(),
+                0,
+                "CONTROL: {whatami:?}: no face is out of the view"
+            );
+            let _ = ask(&engine, "demo/x/b", &remote_get(), None, None);
+            assert_eq!(
+                engine.excluded_faces(),
+                1,
+                "{whatami:?}: the refusing link's face left the view at the refusal"
+            );
+        });
+    }
+}
+
 /// A get of either kind enters by the session's one get, its kind read as data: a build with no
 /// liveliness get refuses the tokens' kind with `Refusal::NotBuilt`, its callback dropped once in
 /// the call, and asks no query in its place. Turned red by a get of the tokens issued as a query,

@@ -7,24 +7,54 @@
 //! (two nodes that dialled each other at once) the one the node with the lower zid dialled, which
 //! both ends read the same, so neither closes the link the other kept. The sessions are the engine
 //! against itself in the simulated world (`tests::sim`), each handed to the world and stepped by
-//! its turns, under each seed of its list: the seed draws the order the links complete in.
+//! its turns, under each seed of its list: the seed draws the order the links complete in. Each
+//! session runs under its `link-admission` policy on, which upstream leaves off; a build whose
+//! domain holds no such value runs none of them.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 
 use wz_capi_port::{Refusal, SessionEngine, SubscriberSink, WireKey};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
 use wz_session_core::locality::Locality;
+use wz_session_core::policy::SessionPolicy;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleView;
 
-use super::config_zid;
-use super::listen::{host, world_client, world_listening, world_listening_on};
-use super::sim::{each_seed, IpEngine, Sim};
+use super::listen::{host, world_listener_under};
+use super::sim::{each_seed, HandedSession, IpEngine, Sim, SESSION_HOST};
+use super::{admitting, client_config, config_zid};
+use crate::CoopConfig;
 
 /// How long both sessions are watched to keep their one face, on the session's clock.
 const KEPT_US: u64 = 300_000;
+
+/// A session of the world listening on the host `at` under `policy`, tuned by `tune`, handed to
+/// the world, and the endpoint it is bound to.
+fn listening_on(
+    sim: &Sim,
+    at: IpAddr,
+    policy: SessionPolicy,
+    tune: impl FnOnce(&mut CoopConfig),
+) -> (HandedSession, String) {
+    let (engine, endpoint) = world_listener_under(sim, at, tune, |_| policy);
+    (sim.hand(engine), endpoint)
+}
+
+/// A client of the world on the host `10.0.0.{last}`, the node `id`, that dials `endpoint`
+/// under `policy`.
+fn client(sim: &Sim, endpoint: &str, last: u8, id: u8, policy: SessionPolicy) -> HandedSession {
+    sim.open_handed_under(
+        host(last),
+        CoopConfig {
+            endpoints: vec![endpoint.to_owned()],
+            zid: config_zid(id),
+            ..client_config()
+        },
+        policy,
+    )
+}
 
 /// A subscriber on `demo/one/**` of `session`, and what it has heard.
 fn hearing(session: &IpEngine) -> Arc<Mutex<Vec<Vec<u8>>>> {
@@ -123,15 +153,18 @@ fn settle_on_one_face(sim: &Sim, a: &IpEngine, b: &IpEngine) {
 /// the seeds; the lower zid is the first node's and then the second's under each seed.
 #[test]
 fn two_nodes_that_dial_each_other_at_once_keep_one_link() {
+    let policy = admitting();
     each_seed(|seed| {
         for first_low in [true, false] {
             let (low, high) = (0x10, 0xa0);
             let (first_id, second_id) = if first_low { (low, high) } else { (high, low) };
             let sim = Sim::new(seed);
-            let (first, first_at) =
-                world_listening_on(&sim, host(3), |config| config.zid = config_zid(first_id));
-            let (second, second_at) =
-                world_listening_on(&sim, host(4), |config| config.zid = config_zid(second_id));
+            let (first, first_at) = listening_on(&sim, host(3), policy, |config| {
+                config.zid = config_zid(first_id)
+            });
+            let (second, second_at) = listening_on(&sim, host(4), policy, |config| {
+                config.zid = config_zid(second_id)
+            });
             let first_heard = hearing(&first);
             let second_heard = hearing(&second);
             let first_faces = counting_faces(&first);
@@ -181,10 +214,11 @@ fn two_nodes_that_dial_each_other_at_once_keep_one_link() {
 /// already the one face each.
 #[test]
 fn a_second_dial_to_a_node_the_session_holds_is_refused() {
+    let policy = admitting();
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (listener, endpoint) = world_listening(&sim, |_| {});
-        let dialler = world_client(&sim, &endpoint, 3, 0xc1);
+        let (listener, endpoint) = listening_on(&sim, SESSION_HOST, policy, |_| {});
+        let dialler = client(&sim, &endpoint, 3, 0xc1, policy);
         sim.turns_until("the first link", || {
             listener.faces_up() == 1 && dialler.faces_up() == 1
         });
@@ -212,15 +246,16 @@ fn a_second_dial_to_a_node_the_session_holds_is_refused() {
 /// on the session's clock, moved 10 ms a turn.
 #[test]
 fn the_dial_role_stands_by_for_a_held_node_and_dials_again_when_it_is_lost() {
+    let policy = admitting();
     each_seed(|seed| {
         let sim = Sim::new(seed);
         // The port the lower node listens on is fixed so that a node can come back to it.
         let low_at = format!("tcp/{}", SocketAddr::new(host(3), 7447));
-        let (low, _) = world_listening_on(&sim, host(3), |config| {
+        let (low, _) = listening_on(&sim, host(3), policy, |config| {
             config.zid = config_zid(0x11);
             config.listen = vec![low_at.clone()];
         });
-        let (high, high_at) = world_listening_on(&sim, host(4), |config| {
+        let (high, high_at) = listening_on(&sim, host(4), policy, |config| {
             config.zid = config_zid(0x99);
             config.endpoints = vec![low_at.clone()];
             config.redial_ms = Some(50);
@@ -234,7 +269,7 @@ fn the_dial_role_stands_by_for_a_held_node_and_dials_again_when_it_is_lost() {
         // dialled again, and finds the node when it is back.
         drop(low);
         sim.turns_until("the high node to lose its face", || high.faces_up() == 0);
-        let (back, _) = world_listening_on(&sim, host(3), |config| {
+        let (back, _) = listening_on(&sim, host(3), policy, |config| {
             config.zid = config_zid(0x11);
             config.listen = vec![low_at.clone()];
         });

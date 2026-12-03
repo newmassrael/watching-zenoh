@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use wz_capi_port::{QueryHolder, QueryableSink, ReplyCallback, SessionEngine, WireKey};
 use wz_session_core::locality::Locality;
 use wz_session_core::query_options::QueryOptions;
-use wz_session_core::query_sink::{QueryView, ReplyOut};
+use wz_session_core::query_sink::{AnswerParts, QueryView, ReplyOut};
 use wz_session_core::reply_sink::ReplyView;
 
 use super::listen::{world_client, world_listening};
@@ -31,7 +31,7 @@ fn answering(session: &dyn SessionEngine, key: &'static str) {
                     move |_query: &dyn QueryView,
                           out: &mut dyn ReplyOut,
                           _holder: &dyn QueryHolder| {
-                        out.reply_keyed(key, b"answer")
+                        out.send(AnswerParts::keyed(key, b"answer"))
                             .expect("a reply on a key under the query's");
                     },
                 ),
@@ -125,7 +125,7 @@ fn an_addressed_get_asks_the_face_of_its_node_alone() {
 fn an_addressed_get_asks_none_of_the_sessions_own_queryables() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (listener, at) = world_listening(&sim, |_| {});
+        let (listener, at) = super::listen::world_listening_delivering(&sim, |_| {});
         let peer = world_client(&sim, &at, 3, 0xc1);
         sim.turns_until("the node to hold the face", || listener.faces_up() == 1);
         answering(&*peer, "demo/t/peer");
