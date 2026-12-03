@@ -114,7 +114,9 @@ pub struct TransportTx<R: SessionRuntime> {
     /// The shape the transport's links' queues took when it was established
     /// (`SessionInitParams::tx_queue`'s `shape`), which a sender that may not wait asks before it
     /// begins a fragment chain: a chain longer than its lane holds is not begun. `None` until the
-    /// transport's send limits are settled, when no data frame is sent.
+    /// transport's send limits are settled, when no data frame is sent. A lock of its own
+    /// ([`crate::link::OwnLocked`]): the session settles it where the link is established, and a
+    /// send of any thread reads it with only that send's locks held.
     #[cfg(all(
         feature = "tx-probe",
         feature = "transport-fragmentation",
@@ -131,7 +133,7 @@ pub struct TransportTx<R: SessionRuntime> {
             feature = "liveliness-token",
         )
     ))]
-    lanes: R::Mutex<Option<crate::link::TxQueueShape>>,
+    lanes: R::OwnLock<Option<crate::link::TxQueueShape>>,
 }
 
 impl<R: SessionRuntime> TransportTx<R> {
@@ -188,7 +190,7 @@ impl<R: SessionRuntime> TransportTx<R> {
                     feature = "liveliness-token",
                 )
             ))]
-            lanes: R::new_mutex(None),
+            lanes: R::own_lock(None),
         }
     }
 
@@ -276,7 +278,7 @@ impl<R: SessionRuntime> TransportTx<R> {
         )
     ))]
     pub(crate) fn shape_lanes(&self, shape: crate::link::TxQueueShape) {
-        R::with_mutex_mut(&self.lanes, |lanes| *lanes = Some(shape));
+        R::with_own_lock(&self.lanes, |lanes| *lanes = Some(shape));
     }
 
     /// The bytes the queue a frame of `priority` goes to holds before it refuses one
@@ -298,7 +300,7 @@ impl<R: SessionRuntime> TransportTx<R> {
         )
     ))]
     pub(crate) fn lane_bytes(&self, priority: crate::qos::Priority) -> usize {
-        R::with_mutex_mut(&self.lanes, |lanes| {
+        R::with_own_lock(&self.lanes, |lanes| {
             lanes.map_or(usize::MAX, |shape| shape.lane_bytes(priority))
         })
     }

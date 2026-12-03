@@ -389,6 +389,55 @@ The table states that a common lock exists for each value over what the suites r
 yet name, value by value, which of the three it is. That is a7's work, which types each value by
 its holder and so turns this measurement into the compiler's.
 
+#### 4.3.2a The holder of each value, read from the source
+
+The measurement above reached only the suites' features: `transport-stats` was not among them,
+and its partition of the registry was found reached with no lock in common by the bridge's
+16-feature suite. So each value `R::Mutex` lends in `wz-session-core` is read here from its
+takers, not from a run. The paths of the threads form, and the locks each holds:
+
+| path | where | locks held |
+|---|---|---|
+| the read's step | the pump (`wz-session-core/src/drive.rs`, `engine/direct.rs` @ `// Such a read reaches a face's values with no session's lock held`) | the seat, the face's read slot |
+| the life's look | `engine/direct.rs` @ `fn life_turn(` | the seat, the read slot, the session's lock |
+| the open, the close | the dial's row, its slot held by the open | the seat, the read slot, the session's lock |
+| a publish's leg | `engine.rs` @ `fn send_leg_alone(` (`Held::Alone`) | the face's send place |
+| an operation | `engine/direct.rs` @ `fn hold_faces` (`Held::Every`) | the session's lock, the send places it holds |
+| the deciding take | `engine.rs` @ `fn put_on_faces` (`Held::Deciding`) | the session's lock |
+
+Every send of a network message (`dispatch_network_message_in`) is made under the face's send
+place: a leg, an operation's hold, a replay's leg; neither `drive.rs` nor `direct.rs` sends one
+outside them. The read's step writes controls (a keep-alive, a handshake's answer) without it.
+
+| value (`R::Mutex` field) | takers | paths | holder |
+|---|---|---|---|
+| a transmit conduit (`BatchTx`) | a send; the read's flush | a leg, an operation, the read's step | a lock of its own |
+| `TransportMetrics` (`transport_tx.rs` @ `metrics:`) | `record_on_link` (a send, `drive.rs` `note_rx_transport_message`, `account_bytes_in_place`); `stats_metrics`, a link's open and close | a leg, the read's step, an operation | a lock of its own |
+| `SessionFacts` (`session_actions.rs` @ `facts:`) | the handshake's `admit_*`, `peer_session_zid` in the read's tell of its facts, `negotiated_batch_mtu` in the read's decompression (`drive.rs`); `key_wire_on_link`, `named_by_shared_key` (a leg's `named_on_link`, `shared-key-ids`); `append_own_mapping`, `send_declare_keyexpr`, `send_reply_parts`, `send_response_final` | the read's step, a leg, an operation | a lock of its own |
+| a transport's queue shape (`transport_tx.rs` @ `lanes:`) | `settle_tx_limits` where the link is established; `lane_bytes` before a fragment chain | the read's step or the life's look, a leg | a lock of its own |
+| `held_answer` | `write_control`'s Init and Open arms, `hold_if_answer`; `replay_held_answer`; `enter_established`, `reset_for_reopen` | the read's step, the life's look, the open | the read slot |
+| the four ext chains | the handshake's `stage_*`, `encode_*_with_role`, `write_control`'s Init and Open arms, `advertised_patch` | the read's step, the life's look, the open | the read slot |
+| `auth` | `draw_auth_challenges`, `stage_auth_send`, `install_negotiated`, `negotiated_extensions`; `with_auth` (`drive.rs`) | the read's step, the life's look, the open | the read slot |
+| `declared_reliability`, `priority_range` | `apply_negotiated_qos_to_link`; `select_link` under `transport-multilink`, which no build of `wz-capi-coop` has | the read's step | the read slot |
+| `link_lease` (`link-admission`) | `install_placed_link_admission` at the placement; `decide_admitted`; `link_admission_node` in the read's tell and the look's `read_node` | the open or the look, the read's step | the read slot |
+| `transport_deletion_taken` | `peer_deleted_transport`, `check_out_of_band`; the pump's `owes_out_of_band` (`direct.rs`); `reset_for_reopen` | the read's step, the life's look | the read slot |
+| `declaration_cache`, `declaration_sync` | `record_and_send`, `retract_and_send`, `note_interest_sent`; `replay_one`, `replay_turn`; `note_declare_finals_in`; `reset_for_reopen` | an operation, the life's look and the replay's turn under the session | the session's lock |
+| `node_ids` | `alloc_next_token_id`, `alloc_next_entity_id`, `alloc_next_interest_id` (`share_node_ids` has no caller) | an operation | the session's lock |
+| `egress_reply_gate` | `reply_egress_verdict`, `send_declare`, `send_declare_from_parts` (`set_egress_reply_gate` has no caller in the build) | a send | the face's send place |
+| `block_first_handoff` | `schedule_block_first` (`install_block_first_handoff` has no caller in the build) | a send | the face's send place |
+| `fragment_credit` | `take_fragment_credit` in a chain (the host's budget calls have no caller in the build) | a send | the face's send place |
+| `deferred_sends` (`deferral`, `queue`, `order`) | taken only once a deferral is installed (`engaged`, an atomic), which no build of `wz-capi-coop` does | none | none taken |
+| `shm_auth`, `shm_rx`, `shm_tx` | the shm extension | none: no build of `wz-capi-coop` has `shm` | none taken |
+| `LinkBook` (`link_admission.rs` @ `book:`) | the node's admission | every face's handshake | not a session's value: `LinkRegistry<CoopRuntime<C>>`, the `Shared` kind's lock |
+| `deferred_fire`'s `jobs`, `batches`, `state` | the tokio runtime's fire queue | none in `wz-capi-coop` | none taken |
+
+A value whose takers hold no lock in common keeps a lock of its own, listed in `OwnLocked`: the
+conduit, `SessionFacts`, the queue shape and `TransportMetrics`. Each other value's takers share
+the lock in its last column. Where a build gains a taker (a host that installs a block-first
+hand-off, a deferral or a fragment budget, a `wz-capi-coop` with `shm` or
+`transport-multilink`), its row is read again before the build lands. a7 makes the last column
+the value's type.
+
 #### 4.3.3 a4: who reaches the runtime's cells, measured
 
 Measured on the same capi-coop suites (the default features, `listen,group`, the round form with
