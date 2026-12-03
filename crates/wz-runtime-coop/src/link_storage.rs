@@ -15,21 +15,13 @@
 
 use core::cell::Cell;
 
-// The heap profile's forms exist only in the heap profile: under `session-slot` the
-// crate does not link `alloc` at all, which `lib.rs` keeps so that a use creeping back into the
-// slot profile is a compile error and not a silent allocation.
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-use alloc::vec::Vec;
-
-use wz_session_core::byte_cells::{
-    CellFlag, CountCell, CountedBuf, CountedByteCells, LentByteCells,
-};
+use wz_session_core::byte_cells::{CellFlag, CountCell, CountedByteCells, LentByteCells};
 use wz_session_core::link::{BoxedLinkDriver, LinkDropCause, LinkSendOutcome, TxSlot, TxSlotGrant};
 
 #[cfg(feature = "session-unicast-accept")]
 use crate::link_region::PoolClaim;
-pub use crate::link_region::TxRegion;
 use crate::link_region::{held_bytes, prefixed_bytes, SlotBook};
+pub use crate::link_region::{RxRegion, TxRegion};
 use wz_session_core::qos::Priority;
 use wz_session_core::reliability::Reliability;
 
@@ -43,8 +35,8 @@ use crate::session_drive::SessionDatagramLink;
 use wz_session_core::link::RxFrame;
 
 /// Where a driver receives into: its own buffer, which it holds for its life, or a buffer of its
-/// session's pool ([`PooledRx`]), which it holds only while the buffer holds something of the
-/// link's own.
+/// session's pool ([`RxRegion::pooled`]), which it holds only while the buffer holds something
+/// of the link's own. Every link of this crate receives into an [`RxRegion`].
 ///
 /// Every buffer a type has as its own (`AsMut<[u8]>`: a `Vec<u8>`, a buffer of an image's table)
 /// is one, always there and never given back.
@@ -89,7 +81,9 @@ pub trait RxStore {
 
     /// Whether the buffer is a pool's, given back when idle: what a driver reads to leave out the
     /// bookkeeping of giving it back for a buffer of the link's own.
-    const POOLED: bool = false;
+    fn pooled(&self) -> bool {
+        false
+    }
 }
 
 impl<B: AsMut<[u8]>> RxStore for B {
@@ -103,91 +97,6 @@ impl<B: AsMut<[u8]>> RxStore for B {
     fn bytes(&mut self) -> Option<&mut [u8]> {
         Some(self.as_mut())
     }
-}
-
-/// A link's receive buffer taken from its session's pool ([`LinkTables`]) for as long as the link
-/// holds something of its own in it: a stream's partial length or batch, or a batch or datagram it
-/// was asked to keep, as zenoh-pico keeps a stream peer's partial batch in a buffer of the peer's
-/// (`vendor/zenoh-pico/src/transport/unicast/read.c` @
-/// `static z_result_t _z_unicast_handle_remaining_data(_z_transport_unicast_t *ztu, _z_transport_peer_unicast_t *peer,`)
-/// and reads every peer into the transport's one buffer otherwise. The facts about what the bytes
-/// are stay the link's (`StreamDriver`'s `held` and `spent`); only the bytes come from the pool.
-pub struct PooledRx<F: CellFlag = Cell<bool>> {
-    pool: CountedByteCells<F>,
-    held: Option<CountedBuf<F>>,
-    starved: bool,
-}
-
-impl<F: CellFlag> PooledRx<F> {
-    /// A link's place in `pool`, holding no buffer yet.
-    pub const fn of(pool: CountedByteCells<F>) -> Self {
-        Self {
-            pool,
-            held: None,
-            starved: false,
-        }
-    }
-
-    /// Whether the link holds a buffer of the pool now.
-    pub fn holds(&self) -> bool {
-        self.held.is_some()
-    }
-}
-
-impl<F: CellFlag> RxStore for PooledRx<F> {
-    type Count = F::Count;
-
-    fn capacity(&mut self) -> usize {
-        self.pool.size()
-    }
-
-    fn bytes(&mut self) -> Option<&mut [u8]> {
-        if self.held.is_none() {
-            self.held = self.pool.claim();
-        }
-        self.starved = self.held.is_none();
-        self.held.as_mut().map(CountedBuf::as_mut_slice)
-    }
-
-    fn idle(&mut self) {
-        self.held = None;
-    }
-
-    fn starved(&self) -> bool {
-        self.starved && self.pool.in_use() >= self.pool.capacity()
-    }
-
-    fn bytes_watched(&mut self) -> Option<(&mut [u8], Option<&F::Count>)> {
-        if self.held.is_none() {
-            self.held = self.pool.claim();
-        }
-        self.starved = self.held.is_none();
-        self.held.as_mut().map(|held| {
-            let (bytes, count) = held.split();
-            (bytes, Some(count))
-        })
-    }
-
-    fn leave(&mut self, from: usize, to: usize) -> bool {
-        let Some(mut next) = self.pool.claim() else {
-            self.starved = true;
-            return false;
-        };
-        if let Some(part) = self
-            .held
-            .as_ref()
-            .and_then(|held| held.as_slice().get(from..to))
-        {
-            if let Some(front) = next.as_mut_slice().get_mut(..part.len()) {
-                front.copy_from_slice(part);
-            }
-        }
-        // The shared buffer is let go of here, to its other holders.
-        self.held = Some(next);
-        true
-    }
-
-    const POOLED: bool = true;
 }
 
 /// Where a driver's outbound frames are built: memory of its own that it lends the session to
@@ -253,16 +162,6 @@ pub trait TxStore {
     }
 }
 
-/// A link's receive storage of its session's tables: in a build that accepts links
-/// (`session-unicast-accept`), whose sessions hold many, a place in the pool they share
-/// ([`PooledRx`]); in one that only dials, whose session holds its dial and the faces it
-/// attaches, a buffer of its own, with none of a pool's bookkeeping.
-#[cfg(feature = "session-unicast-accept")]
-pub type LinkRx<F = Cell<bool>> = PooledRx<F>;
-/// A link's receive storage of its session's tables (see the twin above): a buffer of its own.
-#[cfg(not(feature = "session-unicast-accept"))]
-pub type LinkRx<F = Cell<bool>> = CountedBuf<F>;
-
 /// The buffers a session's links take from the memory the session reserved when it opened: a pool
 /// of receive buffers the links share, and outbound storage, either a buffer for every link the
 /// session may hold at once, cut into slots of `slot_len` bytes, or a pool of slots the links
@@ -270,7 +169,7 @@ pub type LinkRx<F = Cell<bool>> = CountedBuf<F>;
 /// outbound buffer, or its place, when it opens and gives it back when it is dropped, so a link
 /// the tables have none left for is not opened, and the stack answers that it is exhausted; it
 /// takes a receive buffer of the pool only while that buffer holds something of its own
-/// ([`PooledRx`]). The session's links take what its arena holds and no link allocates a buffer.
+/// ([`RxRegion::pooled`]). The session's links take what its arena holds and no link allocates a buffer.
 ///
 /// A handle, as the tables are: copies name the same buffers. The tables' memory is the session's
 /// arena, which is given back once every link of the session is gone.
@@ -324,27 +223,30 @@ impl<F: CellFlag> LinkTables<F> {
         }
     }
 
-    /// The receive and the outbound storage of one link ([`LinkRx`], [`TxRegion`]), or `None`
-    /// when the tables have none left for another link.
+    /// The receive and the outbound storage of one link, or `None` when the tables have none
+    /// left for another link: in a build that accepts links, whose sessions hold many, a place in
+    /// the receive pool they share ([`RxRegion::pooled`]).
     #[cfg(feature = "session-unicast-accept")]
-    pub fn claim(&self) -> Option<(LinkRx<F>, TxRegion<F>)> {
+    pub fn claim(&self) -> Option<(RxRegion<F>, TxRegion<F>)> {
         let tx = match self.places {
             Some(places) => {
                 TxRegion::pooled(PoolClaim::over(self.tx, places.capacity()), places.claim()?)
             }
             None => TxRegion::slotted(self.tx.claim()?, self.slot_len),
         };
-        Some((PooledRx::of(self.rx), tx))
+        Some((RxRegion::pooled(self.rx), tx))
     }
 
     /// The receive buffer and the outbound storage of one link, or `None` when either table has
     /// none left; a receive buffer claimed for a link the other table could not serve is back in
-    /// its table when this returns.
+    /// its table when this returns. In a build that only dials, whose session holds its dial and
+    /// the faces it attaches, the receive buffer is the link's own for its life, with none of a
+    /// pool's bookkeeping.
     #[cfg(not(feature = "session-unicast-accept"))]
-    pub fn claim(&self) -> Option<(LinkRx<F>, TxRegion<F>)> {
+    pub fn claim(&self) -> Option<(RxRegion<F>, TxRegion<F>)> {
         let rx = self.rx.claim()?;
         let tx = self.tx.claim()?;
-        Some((rx, TxRegion::slotted(tx, self.slot_len)))
+        Some((RxRegion::counted(rx), TxRegion::slotted(tx, self.slot_len)))
     }
 
     /// How many links the tables hold storage for: the session's link places.
@@ -382,73 +284,12 @@ impl<F: CellFlag> LinkTables<F> {
     }
 }
 
-/// A link's receive buffer on the heap profile: allocated when the link opens, or taken from its
-/// session's pool while it holds something ([`LinkTables`]).
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-pub enum RxBuffer<F: CellFlag = Cell<bool>> {
-    /// The link's own allocation.
-    Owned(Vec<u8>),
-    /// Storage of the session's tables.
-    Lent(LinkRx<F>),
-}
-
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-impl<F: CellFlag> RxStore for RxBuffer<F> {
-    type Count = <LinkRx<F> as RxStore>::Count;
-
-    fn capacity(&mut self) -> usize {
-        match self {
-            Self::Owned(bytes) => bytes.len(),
-            Self::Lent(lent) => lent.capacity(),
-        }
-    }
-
-    fn bytes(&mut self) -> Option<&mut [u8]> {
-        match self {
-            Self::Owned(bytes) => Some(bytes.as_mut_slice()),
-            Self::Lent(lent) => lent.bytes(),
-        }
-    }
-
-    fn idle(&mut self) {
-        if let Self::Lent(lent) = self {
-            lent.idle();
-        }
-    }
-
-    fn starved(&self) -> bool {
-        match self {
-            Self::Owned(_) => false,
-            Self::Lent(lent) => lent.starved(),
-        }
-    }
-
-    fn bytes_watched(&mut self) -> Option<(&mut [u8], Option<&Self::Count>)> {
-        match self {
-            Self::Owned(bytes) => Some((bytes.as_mut_slice(), None)),
-            Self::Lent(lent) => lent.bytes_watched(),
-        }
-    }
-
-    fn leave(&mut self, from: usize, to: usize) -> bool {
-        match self {
-            Self::Owned(_) => false,
-            Self::Lent(lent) => lent.leave(from, to),
-        }
-    }
-
-    const POOLED: bool = <LinkRx<F> as RxStore>::POOLED;
-}
-
 /// Where the buffers of a heap profile's link come from ([`CountKind::Buffers`]), as what opens
 /// a link holds it: the tables a session lent, claimed a link at a time, or the heap. A type, not
 /// only a value, so a kind whose sessions never lend their links tables opens each over buffers
 /// of its own ([`HeapBuffers`]), and its links' drivers hold those and name no store of a table.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 pub trait BufferSource<F: CellFlag>: Copy + Default {
-    /// What a link opened through this source receives into.
-    type Rx: RxStore + 'static;
-
     /// The tables a link's buffers are claimed of now: `None` for buffers of the heap.
     fn tables(&self) -> Option<&LinkTables<F>>;
 
@@ -460,7 +301,7 @@ pub trait BufferSource<F: CellFlag>: Copy + Default {
         rx: usize,
         tx_slots: usize,
         tx_len: usize,
-    ) -> Result<(Self::Rx, TxRegion<F>), LinkOpenError>;
+    ) -> Result<(RxRegion<F>, TxRegion<F>), LinkOpenError>;
 }
 
 /// The tables a session lent, while it lent some: a link claims its buffers there, and one they
@@ -469,8 +310,6 @@ pub trait BufferSource<F: CellFlag>: Copy + Default {
 /// tables, and after.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 impl<F: CellFlag> BufferSource<F> for Option<LinkTables<F>> {
-    type Rx = RxBuffer<F>;
-
     #[inline(always)]
     fn tables(&self) -> Option<&LinkTables<F>> {
         self.as_ref()
@@ -482,15 +321,14 @@ impl<F: CellFlag> BufferSource<F> for Option<LinkTables<F>> {
         rx: usize,
         tx_slots: usize,
         tx_len: usize,
-    ) -> Result<(RxBuffer<F>, TxRegion<F>), LinkOpenError> {
+    ) -> Result<(RxRegion<F>, TxRegion<F>), LinkOpenError> {
         heap_link_buffers(self.as_ref(), rx, tx_slots, tx_len)
     }
 }
 
 /// The tables a session lent and nothing else: a link claims its buffers there, and one opened
 /// before a lend or past the tables is refused [`LinkOpenError::Exhausted`], none allocated. Its
-/// links hold the tables' storage typed so ([`LinkRx`], [`TxRegion`]), with no arm of a
-/// link's own buffers. The source of a kind whose sessions lend their links every table at their
+/// links hold the tables' storage alone, never a buffer of their own. The source of a kind whose sessions lend their links every table at their
 /// open, before any link opens ([`OnLent`](crate::link_cells::OnLent)).
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 #[derive(Debug)]
@@ -525,8 +363,6 @@ impl<F: CellFlag> LentBuffers<F> {
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 impl<F: CellFlag> BufferSource<F> for LentBuffers<F> {
-    type Rx = LinkRx<F>;
-
     #[inline(always)]
     fn tables(&self) -> Option<&LinkTables<F>> {
         self.0.as_ref()
@@ -538,7 +374,7 @@ impl<F: CellFlag> BufferSource<F> for LentBuffers<F> {
         _rx: usize,
         _tx_slots: usize,
         _tx_len: usize,
-    ) -> Result<(LinkRx<F>, TxRegion<F>), LinkOpenError> {
+    ) -> Result<(RxRegion<F>, TxRegion<F>), LinkOpenError> {
         self.0
             .as_ref()
             .and_then(LinkTables::claim)
@@ -665,8 +501,6 @@ impl<F: CellFlag> HeapBuffers<F> {
     feature = "session-unicast-accept"
 ))]
 impl<F: CellFlag> BufferSource<F> for HeapBuffers<F> {
-    type Rx = Vec<u8>;
-
     #[inline(always)]
     fn tables(&self) -> Option<&LinkTables<F>> {
         None
@@ -678,10 +512,10 @@ impl<F: CellFlag> BufferSource<F> for HeapBuffers<F> {
         rx: usize,
         tx_slots: usize,
         tx_len: usize,
-    ) -> Result<(Vec<u8>, TxRegion<F>), LinkOpenError> {
+    ) -> Result<(RxRegion<F>, TxRegion<F>), LinkOpenError> {
         let exhausted = LinkOpenError::Exhausted;
         let (rx_len, slots, slot_len) = self.shape(rx, tx_slots, tx_len);
-        let rx = zeroed_bytes(rx_len).ok_or(exhausted)?;
+        let rx = RxRegion::try_heap(rx_len).ok_or(exhausted)?;
         let tx = match self.bound {
             Some((count, links)) => {
                 TxRegion::counted(slot_len, PoolClaim::over(count, links)).ok_or(exhausted)?
@@ -699,8 +533,6 @@ impl<F: CellFlag> BufferSource<F> for HeapBuffers<F> {
     not(feature = "session-unicast-accept")
 ))]
 impl<F: CellFlag> BufferSource<F> for HeapBuffers<F> {
-    type Rx = Vec<u8>;
-
     #[inline(always)]
     fn tables(&self) -> Option<&LinkTables<F>> {
         None
@@ -712,18 +544,18 @@ impl<F: CellFlag> BufferSource<F> for HeapBuffers<F> {
         rx: usize,
         tx_slots: usize,
         tx_len: usize,
-    ) -> Result<(Vec<u8>, TxRegion<F>), LinkOpenError> {
+    ) -> Result<(RxRegion<F>, TxRegion<F>), LinkOpenError> {
         let exhausted = LinkOpenError::Exhausted;
         let (rx_len, slots, slot_len) = self.shape(rx, tx_slots, tx_len);
-        let rx = zeroed_bytes(rx_len).ok_or(exhausted)?;
+        let rx = RxRegion::try_heap(rx_len).ok_or(exhausted)?;
         let tx = TxRegion::try_heap(slots, slot_len).ok_or(exhausted)?;
         Ok((rx, tx))
     }
 }
 
-/// What a link of the kind `N` receives into: its kind's source's ([`BufferSource::Rx`]).
+/// What a link of the kind `N` receives into: a region of its kind's flags.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-pub type RxOf<N> = <<N as CountKind>::Buffers as BufferSource<<N as CountKind>::Flag>>::Rx;
+pub type RxOf<N> = RxRegion<<N as CountKind>::Flag>;
 
 /// What a link of the kind `N` encodes its frames into: a region of its kind's flags.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -743,13 +575,10 @@ fn heap_link_buffers<F: CellFlag>(
     rx: usize,
     tx_slots: usize,
     tx_len: usize,
-) -> Result<(RxBuffer<F>, TxRegion<F>), LinkOpenError> {
+) -> Result<(RxRegion<F>, TxRegion<F>), LinkOpenError> {
     match lent {
-        Some(tables) => {
-            let (rx, tx) = tables.claim().ok_or(LinkOpenError::Exhausted)?;
-            Ok((RxBuffer::Lent(rx), tx))
-        }
-        None => own_link_buffers(rx, tx_slots, tx_len).map(|(rx, tx)| (RxBuffer::Owned(rx), tx)),
+        Some(tables) => tables.claim().ok_or(LinkOpenError::Exhausted),
+        None => own_link_buffers(rx, tx_slots, tx_len),
     }
 }
 
@@ -761,9 +590,9 @@ fn own_link_buffers<F: CellFlag>(
     rx: usize,
     tx_slots: usize,
     tx_len: usize,
-) -> Result<(Vec<u8>, TxRegion<F>), LinkOpenError> {
+) -> Result<(RxRegion<F>, TxRegion<F>), LinkOpenError> {
     let exhausted = LinkOpenError::Exhausted;
-    let rx_bytes = zeroed_bytes(rx).ok_or(exhausted)?;
+    let rx_bytes = RxRegion::try_heap(rx).ok_or(exhausted)?;
     let tx = TxRegion::try_for_link(tx_slots, tx_len, rx).ok_or(exhausted)?;
     Ok((rx_bytes, tx))
 }
@@ -1117,7 +946,7 @@ pub(crate) mod tests {
         assert_eq!(rx.capacity(), 16);
         assert_eq!(
             one.rx_in_use(),
-            usize::from(!<LinkRx as RxStore>::POOLED),
+            usize::from(!rx.pooled()),
             "a pool's place takes no buffer before a read; a buffer of its own is the link's"
         );
         assert_eq!((tx.slots(), tx.slot_len()), (2, 8));
@@ -1251,19 +1080,20 @@ pub(crate) mod tests {
     fn a_heap_links_buffers_are_its_own_or_its_sessions() {
         let lent = tables(1, 16, 1, 2, 8);
         let (rx, tx) = lent.claim().expect("the link's buffers");
-        let mut rx = RxBuffer::Lent(rx);
+        let mut rx = rx;
         assert_eq!(rx.capacity(), 16);
         assert_eq!(rx.bytes().map(|bytes| bytes.len()), Some(16));
         assert_eq!(lent.rx_in_use(), 1);
         rx.idle();
         assert_eq!(
             lent.rx_in_use(),
-            usize::from(!RxBuffer::<Cell<bool>>::POOLED),
+            usize::from(!rx.pooled()),
             "a pool's buffer goes back when idle; one of its own stays"
         );
         assert_eq!((tx.slots(), tx.slot_len()), (2, 8));
 
-        let mut own = RxBuffer::<Cell<bool>>::Owned(std::vec![0u8; 4]);
+        let mut own = RxRegion::<Cell<bool>>::own(std::vec![0u8; 4]);
+        assert!(!own.pooled());
         let none = TxRegion::<Cell<bool>>::heap(0, 0);
         assert_eq!(own.capacity(), 4);
         own.idle();
@@ -1303,8 +1133,8 @@ pub(crate) mod tests {
             SESSION_TX_SLOTS + 1,
             "more when asked for more"
         );
-        let (rx, tx) = heap_link_buffers::<Cell<bool>>(None, 48, 0, 0).expect("allocated");
-        assert!(matches!(rx, RxBuffer::Owned(_)));
+        let (mut rx, tx) = heap_link_buffers::<Cell<bool>>(None, 48, 0, 0).expect("allocated");
+        assert_eq!(rx.capacity(), 48, "the link's own, of the length asked");
         assert_eq!((tx.slots(), tx.slot_len()), (SESSION_TX_SLOTS, 48));
     }
 
@@ -1343,8 +1173,8 @@ pub(crate) mod tests {
     #[test]
     fn each_buffer_source_opens_a_link_where_it_says() {
         let lent = Some(tables(1, 16, 1, 2, 8));
-        let (rx, _tx) = lent.buffers(48, 0, 0).expect("the tables' buffers");
-        assert!(matches!(rx, RxBuffer::Lent(_)), "claimed of the tables");
+        let (mut rx, _tx) = lent.buffers(48, 0, 0).expect("the tables' buffers");
+        assert_eq!(rx.capacity(), 16, "claimed of the tables, of their length");
         assert!(
             matches!(
                 lent.buffers(48, 0, 0),
@@ -1353,19 +1183,20 @@ pub(crate) mod tests {
             "none past the tables, and none allocated"
         );
         let none: Option<LinkTables> = None;
-        let (rx, _tx) = none.buffers(48, 0, 0).expect("the link's own");
-        assert!(
-            matches!(rx, RxBuffer::Owned(_)),
+        let (mut rx, _tx) = none.buffers(48, 0, 0).expect("the link's own");
+        assert_eq!(
+            rx.capacity(),
+            48,
             "CONTROL: lent no tables, a link's buffers are its own"
         );
 
         let heap = HeapBuffers::default();
         assert!(<HeapBuffers as BufferSource<Cell<bool>>>::tables(&heap).is_none());
         // The heap's links hold a buffer and slots of their own, typed so: no store of a table.
-        let (rx, tx): (Vec<u8>, TxRegion) =
-            <HeapBuffers as BufferSource<Cell<bool>>>::buffers(&heap, 48, 0, 0)
-                .expect("the link's own");
-        assert_eq!(rx.len(), 48);
+        let (mut rx, tx) = <HeapBuffers as BufferSource<Cell<bool>>>::buffers(&heap, 48, 0, 0)
+            .expect("the link's own");
+        assert_eq!(rx.capacity(), 48);
+        assert!(!rx.pooled(), "a buffer of its own, no table's");
         assert_eq!((tx.slots(), tx.slot_len()), (SESSION_TX_SLOTS, 48));
         assert!(matches!(
             crate::table_tests::refused(|| {
@@ -1376,9 +1207,9 @@ pub(crate) mod tests {
 
         // Sized by a session, a link holds its batch and its slots, not the stack's ask.
         let sized = HeapBuffers::sized(32, 1);
-        let (rx, tx) = <HeapBuffers as BufferSource<Cell<bool>>>::buffers(&sized, 48, 4, 64)
+        let (mut rx, tx) = <HeapBuffers as BufferSource<Cell<bool>>>::buffers(&sized, 48, 4, 64)
             .expect("the link's own, of the session's size");
-        assert_eq!(rx.len(), 32);
+        assert_eq!(rx.capacity(), 32);
         assert_eq!((tx.slots(), tx.slot_len()), (1, 32));
         assert!(matches!(
             crate::table_tests::refused(|| {
@@ -1406,7 +1237,8 @@ pub(crate) mod tests {
         );
         let lent = LentBuffers::lent(tables(1, 16, 1, 2, 8));
         assert!(lent.tables().is_some());
-        let (_rx, _tx): (LinkRx, TxRegion) = lent.buffers(48, 0, 0).expect("the tables' buffers");
+        let (mut rx, _tx) = lent.buffers(48, 0, 0).expect("the tables' buffers");
+        assert_eq!(rx.capacity(), 16, "of the tables' length");
         assert!(
             matches!(
                 lent.buffers(48, 0, 0),

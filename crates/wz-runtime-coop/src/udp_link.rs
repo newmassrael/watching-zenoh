@@ -17,23 +17,23 @@
 //! session host rejects: it is written once, over the stack's driver and pump link.
 //!
 //! The receive buffer and the buffer outbound frames are encoded into are the driver's type
-//! parameters: a `Vec<u8>` and `TxRegion` on the heap profile, claims on the image's byte tables on
-//! the fixed one ([`FixedUdpDriver`]), where the driver is a few words in the session's slot and a
-//! datagram costs no allocation either way.
+//! parameters, an `RxRegion` and a `TxRegion` of the heap on the heap profile and of the image's
+//! byte tables on the fixed one ([`FixedUdpDriver`]), where the driver is a few words in the
+//! session's slot and a datagram costs no allocation either way.
 
 use core::cell::{Cell, RefCell};
 use core::ffi::c_int;
 use core::fmt::Debug;
 use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
-// The heap profile's forms (`Vec`, `TxRegion`) exist only in the heap profile: under `session-slot`
+// The heap profile's forms (a port's `Vec`s) exist only in the heap profile: under `session-slot`
 // the crate does not link `alloc` at all, which `lib.rs` keeps so that a use creeping back into the
 // slot profile is a compile error and not a silent allocation.
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
 use crate::link_cells::{CellRc, CountKind, OneTask};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use alloc::vec;
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+#[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
 use alloc::vec::Vec;
 
 #[cfg(feature = "session-slot")]
@@ -41,6 +41,7 @@ use core::marker::PhantomData;
 
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
 use wz_session_core::bounded::{BoundedVec, Lent, OnUse, Storage};
+#[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
 use wz_session_core::byte_cells::ByteBuf;
 #[cfg(feature = "session-slot")]
 use wz_session_core::byte_cells::ByteSource;
@@ -60,7 +61,7 @@ use wz_session_core::link::{LinkRoom, RoomAnswer, RoomWait};
 use wz_session_core::qos::Priority;
 use wz_session_core::reliability::Reliability;
 
-use crate::link_storage::{RxStore, TxLender, TxRegion, TxStore};
+use crate::link_storage::{RxRegion, RxStore, TxLender, TxRegion, TxStore};
 #[cfg(any(test, feature = "session-slot"))]
 use crate::session_drive::Locator;
 #[cfg(feature = "session-slot")]
@@ -455,8 +456,8 @@ pub fn datagram_ends_fit<S: DatagramSocket>(socket: &S, peer: Option<SocketAddr>
 }
 
 /// The session's link over one socket `S`, with its receive buffer in `B` and its outbound frames
-/// built in `T`: a `Vec<u8>` and `TxRegion` on the heap profile, claims on the image's byte
-/// tables on the fixed one ([`FixedUdpDriver`]).
+/// built in `T`: regions of the heap on the heap profile, of the image's byte tables on the fixed
+/// one ([`FixedUdpDriver`]).
 ///
 /// The link has one peer, fixed once known ([`PeerBinding`]): an initiator's from its dial, an
 /// acceptor's from the first `InitSyn` it takes. Every send goes to it, and the session reads its
@@ -515,10 +516,10 @@ pub struct UdpDriver<S: DatagramSocket, B: RxStore, T: TxStore, W = WaitsInLoop>
 /// session advertises and the second as long as the largest frame the link carries. A datagram
 /// longer than the receive buffer is truncated by the stack, which the session reads as a bad
 /// frame.
-pub type FixedUdpDriver<S> = UdpDriver<S, ByteBuf, TxRegion>;
+pub type FixedUdpDriver<S> = UdpDriver<S, RxRegion, TxRegion>;
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-impl<S: DatagramSocket> UdpDriver<S, Vec<u8>, TxRegion> {
+impl<S: DatagramSocket> UdpDriver<S, RxRegion, TxRegion> {
     /// An acceptor's link: no peer until the first `InitSyn` it takes names one.
     pub fn acceptor(socket: S) -> Self {
         Self::acceptor_with_capacity(socket, UDP_RX_CAPACITY)
@@ -532,7 +533,7 @@ impl<S: DatagramSocket> UdpDriver<S, Vec<u8>, TxRegion> {
     /// [`Self::acceptor_with_capacity`] that also lends the session the slots of `tx` to encode its
     /// frames into.
     pub fn acceptor_with_buffers(socket: S, rx_capacity: usize, tx: TxRegion) -> Self {
-        Self::acceptor_in(socket, vec![0u8; rx_capacity], tx)
+        Self::acceptor_in(socket, RxRegion::own(vec![0u8; rx_capacity]), tx)
     }
 
     /// [`Self::initiator_with_capacity`] that also lends the session the slots of `tx` to encode
@@ -543,7 +544,7 @@ impl<S: DatagramSocket> UdpDriver<S, Vec<u8>, TxRegion> {
         rx_capacity: usize,
         tx: TxRegion,
     ) -> Self {
-        Self::initiator_in(socket, peer, vec![0u8; rx_capacity], tx)
+        Self::initiator_in(socket, peer, RxRegion::own(vec![0u8; rx_capacity]), tx)
     }
 
     /// An acceptor's link whose receive buffer holds `rx_capacity` bytes: what a
@@ -555,7 +556,7 @@ impl<S: DatagramSocket> UdpDriver<S, Vec<u8>, TxRegion> {
     pub fn acceptor_with_capacity(socket: S, rx_capacity: usize) -> Self {
         Self::acceptor_in(
             socket,
-            vec![0u8; rx_capacity],
+            RxRegion::own(vec![0u8; rx_capacity]),
             TxRegion::for_link(0, 0, rx_capacity),
         )
     }
@@ -565,7 +566,7 @@ impl<S: DatagramSocket> UdpDriver<S, Vec<u8>, TxRegion> {
         Self::initiator_in(
             socket,
             peer,
-            vec![0u8; rx_capacity],
+            RxRegion::own(vec![0u8; rx_capacity]),
             TxRegion::for_link(0, 0, rx_capacity),
         )
     }
@@ -826,7 +827,7 @@ where
             Err(e) => self.rx_error.set(Some(e)),
         }
         // A wait that left no datagram for the next receive leaves the buffer to its pool.
-        if B::POOLED && self.stash.get().is_none() && self.kept.get().is_none() {
+        if buf.pooled() && self.stash.get().is_none() && self.kept.get().is_none() {
             buf.idle();
         }
     }
@@ -2134,7 +2135,7 @@ impl<S: DatagramSocket + 'static> UdpStack<S> {
             return Err(LinkOpenError::Unsupported);
         }
         Ok(
-            UdpDriver::initiator_in(socket, peer, rx, TxRegion::whole(tx))
+            UdpDriver::initiator_in(socket, peer, RxRegion::table(rx), TxRegion::whole(tx))
                 .with_idle_wait_ms(self.idle_wait_ms),
         )
     }
@@ -2613,7 +2614,7 @@ mod tests {
     #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
     #[test]
     fn one_driver_reads_a_socket_of_its_own_and_a_ports_share_alike() {
-        fn link(socket: LinkSocket<Loop>) -> UdpDriver<LinkSocket<Loop>, Vec<u8>, TxRegion> {
+        fn link(socket: LinkSocket<Loop>) -> UdpDriver<LinkSocket<Loop>, RxRegion, TxRegion> {
             UdpDriver::initiator_with_buffers(socket, PEER, 64, TxRegion::heap(2, 32))
         }
 
@@ -3010,7 +3011,7 @@ mod tests {
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     #[test]
     fn a_completed_datagram_is_the_stash_the_next_receive_lends() {
-        let link: UdpDriver<PostingUdp, Vec<u8>, TxRegion> = UdpDriver::initiator_with_buffers(
+        let link: UdpDriver<PostingUdp, RxRegion, TxRegion> = UdpDriver::initiator_with_buffers(
             PostingUdp::default(),
             PEER,
             64,
@@ -3092,33 +3093,36 @@ mod tests {
     /// The driver the tests of the wait and of the link's behaviour are made over, a link that
     /// dialled [`PEER`]: the heap profile's, with two outbound slots...
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    fn driver(socket: Loop) -> UdpDriver<Loop, Vec<u8>, TxRegion> {
+    fn driver(socket: Loop) -> UdpDriver<Loop, RxRegion, TxRegion> {
         UdpDriver::initiator_with_buffers(socket, PEER, 64, TxRegion::heap(2, 32))
     }
 
     /// ...or the slot profile's, whose two buffers are claimed from tables the test declares
     /// (more cells than tests run at once) and go back when the driver is dropped.
     #[cfg(feature = "session-slot")]
-    fn driver(socket: Loop) -> UdpDriver<Loop, ByteBuf, TxRegion> {
+    fn driver(socket: Loop) -> UdpDriver<Loop, RxRegion, TxRegion> {
         let (rx, tx) = slot_buffers();
-        UdpDriver::initiator_in(socket, PEER, rx, TxRegion::whole(tx))
+        UdpDriver::initiator_in(socket, PEER, RxRegion::table(rx), TxRegion::whole(tx))
     }
 
     /// An accepting link, of the heap profile...
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    fn acceptor(socket: Loop) -> UdpDriver<Loop, Vec<u8>, TxRegion> {
+    fn acceptor(socket: Loop) -> UdpDriver<Loop, RxRegion, TxRegion> {
         UdpDriver::acceptor_with_buffers(socket, 64, TxRegion::heap(2, 32))
     }
 
     /// ...or of the slot profile.
     #[cfg(feature = "session-slot")]
-    fn acceptor(socket: Loop) -> UdpDriver<Loop, ByteBuf, TxRegion> {
+    fn acceptor(socket: Loop) -> UdpDriver<Loop, RxRegion, TxRegion> {
         let (rx, tx) = slot_buffers();
-        UdpDriver::acceptor_in(socket, rx, TxRegion::whole(tx))
+        UdpDriver::acceptor_in(socket, RxRegion::table(rx), TxRegion::whole(tx))
     }
 
     #[cfg(feature = "session-slot")]
-    fn slot_buffers() -> (ByteBuf, ByteBuf) {
+    fn slot_buffers() -> (
+        wz_session_core::byte_cells::ByteBuf,
+        wz_session_core::byte_cells::ByteBuf,
+    ) {
         use wz_session_core::byte_cells::ByteCells;
         static RX: ByteCells<64, 64> = ByteCells::new();
         static TX: ByteCells<32, 64> = ByteCells::new();
@@ -3668,10 +3672,10 @@ mod tests {
             can_arm: true,
             ..Loop::default()
         };
-        let waited = UdpDriver::<_, Vec<u8>, TxRegion, WaitedByOwner>::with_peer(
+        let waited = UdpDriver::<_, RxRegion, TxRegion, WaitedByOwner>::with_peer(
             Named(waiting),
             Some(PEER),
-            vec![0u8; 64],
+            RxRegion::own(vec![0u8; 64]),
             TxRegion::heap(2, 32),
         )
         .with_idle_wait_ms(1000);
@@ -3685,10 +3689,10 @@ mod tests {
             "the owner waits on the socket"
         );
 
-        let looped = UdpDriver::<_, Vec<u8>, TxRegion, WaitsInLoop>::with_peer(
+        let looped = UdpDriver::<_, RxRegion, TxRegion, WaitsInLoop>::with_peer(
             Named(Loop::default()),
             Some(PEER),
-            vec![0u8; 64],
+            RxRegion::own(vec![0u8; 64]),
             TxRegion::heap(2, 32),
         );
         looped.service();
@@ -3710,13 +3714,13 @@ mod tests {
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     #[test]
     fn a_link_written_where_it_lies_is_the_link_a_value_is() {
-        let mut place = core::mem::MaybeUninit::<UdpDriver<Loop, Vec<u8>, TxRegion>>::uninit();
+        let mut place = core::mem::MaybeUninit::<UdpDriver<Loop, RxRegion, TxRegion>>::uninit();
         let at = place.as_ptr();
         let link = UdpDriver::with_peer_in(
             &mut place,
             Loop::default(),
             Some(PEER),
-            vec![0u8; 64],
+            RxRegion::own(vec![0u8; 64]),
             TxRegion::heap(2, 32),
         );
         assert!(core::ptr::eq(link, at), "the link lies where it was handed");

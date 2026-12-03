@@ -3210,8 +3210,8 @@ const fn reassembly_pool(limits: &SessionLimits) -> Result<usize, ArenaRefused> 
 
 /// The receive buffers and the outbound slots of `links` links under `limits`. A build that
 /// listens lends pools the links share, each holding a buffer only while it holds part of a batch
-/// or something it was asked to keep (`wz_runtime_coop::link_storage::PooledRx`) and a slot from
-/// its grant to its send, or until a frame its stream took in part is written
+/// or something it was asked to keep (`wz_runtime_coop::link_region::RxRegion::pooled`) and a
+/// slot from its grant to its send, or until a frame its stream took in part is written
 /// (`wz_runtime_coop::link_region::TxRegion`): the pool's limit, and no more than the links, as a
 /// buffer no link can take is memory nothing uses. A build that only dials holds its dial and the
 /// faces it attaches, and lends each link a buffer and a slot of its own.

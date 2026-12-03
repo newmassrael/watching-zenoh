@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The bytes a link lends its session to encode outbound frames into, in one form whatever holds
-//! them ([`TxRegion`]), and the book of which of its slots are out ([`SlotBook`]).
+//! The bytes a link reads into ([`RxRegion`]) and lends its session to encode outbound frames into
+//! ([`TxRegion`]), each in one form whatever holds them, and the book of which of its outbound
+//! slots are out ([`SlotBook`]).
 //!
 //! A region is slots of one length laid end to end, `(base, stride, count)`, and who gives the
 //! bytes back: the heap profile's link, which allocated them when it opened and frees them once
@@ -22,10 +23,10 @@ use core::cell::{Cell, RefCell};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use alloc::vec::Vec;
 
-use wz_session_core::byte_cells::{ByteBuf, CellFlag, LentByteCells};
+use wz_session_core::byte_cells::{ByteBuf, CellFlag, CountedBuf, CountedByteCells, LentByteCells};
 use wz_session_core::link::{TxSlot, TxSlotGrant, SESSION_TX_SLOTS};
 
-use crate::link_storage::TxStore;
+use crate::link_storage::{RxStore, TxStore};
 
 /// The most slots a link lends: what a session needs of it (`SESSION_TX_SLOTS`), and never fewer
 /// than eight.
@@ -418,6 +419,178 @@ pub(crate) fn link_shape(slots: usize, slot_len: usize, rx_len: usize) -> (usize
     (slots.max(SESSION_TX_SLOTS), slot_len)
 }
 
+/// Where a region's receive bytes lie and who gives them back.
+enum RxBytes<F: CellFlag> {
+    /// Bytes the link allocated when it opened, freed once, with the region.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    Heap(Vec<u8>),
+    /// A buffer of an image's table, given back to its table when the region goes.
+    Table(ByteBuf<F>),
+    /// A buffer of the session's counted table, held for the link's life and given back with it.
+    Counted(CountedBuf<F>),
+    /// A buffer of the pool the session's links share, held only while it holds something of the
+    /// link's own: a stream's partial length or batch, or a batch it was asked to keep, as
+    /// zenoh-pico keeps a stream peer's partial batch in a buffer of the peer's
+    /// (`vendor/zenoh-pico/src/transport/unicast/read.c` @
+    /// `static z_result_t _z_unicast_handle_remaining_data(_z_transport_unicast_t *ztu, _z_transport_peer_unicast_t *peer,`)
+    /// and reads every peer into the transport's one buffer otherwise.
+    Pool {
+        /// The pool.
+        pool: CountedByteCells<F>,
+        /// The buffer held now.
+        held: Option<CountedBuf<F>>,
+        /// Whether the last ask for the bytes found the pool dry.
+        starved: bool,
+    },
+}
+
+/// A link's receive memory: the one buffer it reads a batch or a datagram into, in one form for
+/// every holder of the bytes ([`RxBytes`]): the heap (`Self::own`), a buffer of a table
+/// ([`Self::table`], [`Self::counted`]) or a place in a pool the session's links share
+/// ([`Self::pooled`]). The facts about what the bytes are stay the link's; only the bytes are
+/// the region's.
+pub struct RxRegion<F: CellFlag = Cell<bool>> {
+    bytes: RxBytes<F>,
+}
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl<F: CellFlag> RxRegion<F> {
+    /// `bytes`, the link's own, as its receive buffer.
+    pub fn own(bytes: Vec<u8>) -> Self {
+        Self {
+            bytes: RxBytes::Heap(bytes),
+        }
+    }
+
+    /// `len` zero bytes of the heap, or `None` when the heap has no room for them.
+    pub fn try_heap(len: usize) -> Option<Self> {
+        wz_session_core::byte_cells::zeroed_bytes(len).map(Self::own)
+    }
+}
+
+impl<F: CellFlag> RxRegion<F> {
+    /// `buf`, a buffer of an image's table, for the link's life.
+    pub fn table(buf: ByteBuf<F>) -> Self {
+        Self {
+            bytes: RxBytes::Table(buf),
+        }
+    }
+
+    /// `buf`, a buffer of the session's counted table, for the link's life.
+    pub fn counted(buf: CountedBuf<F>) -> Self {
+        Self {
+            bytes: RxBytes::Counted(buf),
+        }
+    }
+
+    /// A link's place in `pool`, holding no buffer yet.
+    pub const fn pooled(pool: CountedByteCells<F>) -> Self {
+        Self {
+            bytes: RxBytes::Pool {
+                pool,
+                held: None,
+                starved: false,
+            },
+        }
+    }
+
+    /// Whether the region holds its bytes now: a place in a pool only while it holds a buffer of
+    /// it, every other form always.
+    pub fn holds(&self) -> bool {
+        match &self.bytes {
+            RxBytes::Pool { held, .. } => held.is_some(),
+            _ => true,
+        }
+    }
+
+    /// The buffer's bytes and the count of their holders where a payload can share them,
+    /// claimed from the pool first when the region holds none.
+    fn watched(&mut self) -> Option<(&mut [u8], Option<&F::Count>)> {
+        match &mut self.bytes {
+            #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+            RxBytes::Heap(bytes) => Some((bytes.as_mut_slice(), None)),
+            RxBytes::Table(buf) => Some((buf.as_mut_slice(), None)),
+            RxBytes::Counted(buf) => Some((buf.as_mut_slice(), None)),
+            RxBytes::Pool {
+                pool,
+                held,
+                starved,
+            } => {
+                if held.is_none() {
+                    *held = pool.claim();
+                }
+                *starved = held.is_none();
+                held.as_mut().map(|held| {
+                    let (bytes, count) = held.split();
+                    (bytes, Some(count))
+                })
+            }
+        }
+    }
+}
+
+impl<F: CellFlag> RxStore for RxRegion<F> {
+    type Count = F::Count;
+
+    fn capacity(&mut self) -> usize {
+        match &mut self.bytes {
+            #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+            RxBytes::Heap(bytes) => bytes.len(),
+            RxBytes::Table(buf) => buf.raw().1,
+            RxBytes::Counted(buf) => buf.as_slice().len(),
+            RxBytes::Pool { pool, .. } => pool.size(),
+        }
+    }
+
+    fn bytes(&mut self) -> Option<&mut [u8]> {
+        self.watched().map(|(bytes, _)| bytes)
+    }
+
+    fn idle(&mut self) {
+        if let RxBytes::Pool { held, .. } = &mut self.bytes {
+            *held = None;
+        }
+    }
+
+    fn starved(&self) -> bool {
+        match &self.bytes {
+            RxBytes::Pool { pool, starved, .. } => *starved && pool.in_use() >= pool.capacity(),
+            _ => false,
+        }
+    }
+
+    fn bytes_watched(&mut self) -> Option<(&mut [u8], Option<&F::Count>)> {
+        self.watched()
+    }
+
+    fn leave(&mut self, from: usize, to: usize) -> bool {
+        let RxBytes::Pool {
+            pool,
+            held,
+            starved,
+        } = &mut self.bytes
+        else {
+            return false;
+        };
+        let Some(mut next) = pool.claim() else {
+            *starved = true;
+            return false;
+        };
+        if let Some(part) = held.as_ref().and_then(|held| held.as_slice().get(from..to)) {
+            if let Some(front) = next.as_mut_slice().get_mut(..part.len()) {
+                front.copy_from_slice(part);
+            }
+        }
+        // The shared buffer is let go of here, to its other holders.
+        *held = Some(next);
+        true
+    }
+
+    fn pooled(&self) -> bool {
+        matches!(self.bytes, RxBytes::Pool { .. })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     extern crate std;
@@ -554,5 +727,99 @@ mod tests {
         assert_eq!(pool.in_use(), 0);
         drop(region);
         assert_eq!(places.in_use(), 0, "the place is back with the region");
+    }
+
+    /// A pool's buffer is held from the first ask for the bytes until the region is idle, and a
+    /// region that finds the pool dry is starved until a buffer goes back. CONTROL: a table's
+    /// buffer is the region's for its life, idle or not, and never starved.
+    #[test]
+    fn a_pooled_region_holds_a_buffer_only_until_it_is_idle() {
+        let pool = counted_pool(1);
+        let mut first = RxRegion::pooled(pool);
+        let mut second = RxRegion::pooled(pool);
+        assert!(first.pooled() && !first.holds());
+        assert_eq!(first.capacity(), 16);
+        assert_eq!(pool.in_use(), 0, "a place takes no buffer before a read");
+        assert_eq!(first.bytes().map(|bytes| bytes.len()), Some(16));
+        assert!(first.holds());
+        assert!(second.bytes().is_none(), "the pool is dry");
+        assert!(second.starved());
+        first.idle();
+        assert_eq!(pool.in_use(), 0, "the buffer is back once idle");
+        assert!(!second.starved());
+        assert!(
+            second.bytes().is_some(),
+            "the buffer given back is lent again"
+        );
+        drop(second);
+        assert_eq!(pool.in_use(), 0, "a region that goes gives its buffer back");
+
+        let lent = table(8, 1);
+        let mut own = RxRegion::table(lent.claim().expect("a buffer"));
+        own.idle();
+        assert!(!own.pooled() && own.holds() && !own.starved());
+        assert_eq!(own.bytes().map(|bytes| bytes.len()), Some(8));
+        assert_eq!(
+            lent.in_use(),
+            1,
+            "CONTROL: a table's buffer stays the region's"
+        );
+        drop(own);
+        assert_eq!(lent.in_use(), 0, "and goes back with the region");
+    }
+
+    /// A pooled region leaves a buffer a payload shares for another, the bytes it names carried
+    /// to the new buffer's front, and holds the shared one no more; with no other free it keeps
+    /// the one it has. A region of no pool leaves nothing.
+    #[test]
+    fn a_pooled_region_leaves_a_shared_buffer_with_its_part() {
+        let pool = counted_pool(2);
+        let mut region = RxRegion::pooled(pool);
+        let bytes = region.bytes().expect("a buffer");
+        bytes[..4].copy_from_slice(b"abcd");
+        let (_, count) = region.bytes_watched().expect("the buffer held");
+        assert!(count.is_some(), "a pool's buffer counts its holders");
+        assert!(region.leave(1, 3));
+        assert_eq!(
+            pool.in_use(),
+            1,
+            "the shared buffer went to its other holders"
+        );
+        assert_eq!(
+            region.bytes().map(|bytes| bytes[..2].to_vec()),
+            Some(b"bc".to_vec())
+        );
+
+        let dry = counted_pool(1);
+        let mut only = RxRegion::pooled(dry);
+        assert!(only.bytes().is_some());
+        assert!(!only.leave(0, 1), "no other buffer: nothing changed");
+        assert!(only.holds() && only.starved());
+
+        let mut own = RxRegion::table(table(8, 1).claim().expect("a buffer"));
+        let (_, count) = own.bytes_watched().expect("its bytes");
+        assert!(count.is_none(), "no payload shares a table's buffer");
+        assert!(!own.leave(0, 1));
+    }
+
+    /// The heap's buffer is the region's own, of the length asked, and zeroed.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[test]
+    fn a_heap_regions_buffer_is_its_own() {
+        let mut region = RxRegion::<Cell<bool>>::try_heap(12).expect("allocated");
+        assert_eq!(region.capacity(), 12);
+        assert!(!region.pooled() && region.holds());
+        assert_eq!(
+            region.bytes().map(|bytes| bytes.to_vec()),
+            Some(std::vec![0u8; 12])
+        );
+    }
+
+    /// A counted table of `count` receive buffers of 16 bytes, lent from an arena of its own.
+    fn counted_pool(count: usize) -> CountedByteCells {
+        let bytes = Arena::counted_cells_bytes(16, count).expect("a test's pool fits");
+        arena_of(bytes)
+            .lend_counted_cells_of::<Cell<bool>>(16, count)
+            .expect("the pool")
     }
 }

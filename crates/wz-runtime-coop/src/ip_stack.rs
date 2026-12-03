@@ -24,7 +24,6 @@ use alloc::boxed::Box;
 #[cfg(any(feature = "session-slot", feature = "alloc"))]
 use core::net::{IpAddr, SocketAddr};
 
-use wz_session_core::byte_cells::ByteBuf;
 #[cfg(feature = "session-slot")]
 use wz_session_core::byte_cells::ByteSource;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -58,11 +57,11 @@ use crate::ip_link::WsKind;
 use crate::ip_link::{AddedKind, AddedKinds, ClosedSet, IpLink, LinkSet, OwnedOpenSet, PlacesLink};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::link_cells::{CellClaim, CellRc, CellSource, CountKind, OneTask};
-#[cfg(feature = "session-slot")]
-use crate::link_storage::TxRegion;
 use crate::link_storage::TxStore;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::link_storage::{BufferSource, LinkBuffers, RxOf, TxOf};
+#[cfg(feature = "session-slot")]
+use crate::link_storage::{RxRegion, TxRegion};
 #[cfg(all(
     feature = "alloc",
     not(feature = "session-slot"),
@@ -130,7 +129,7 @@ pub enum IpDriver<
     U: DatagramSocket + 'static,
     T: StreamSocket + 'static,
     L: StreamSocket + 'static = NoStream,
-    B: crate::link_storage::RxStore + 'static = ByteBuf,
+    B: crate::link_storage::RxStore + 'static = crate::link_storage::RxRegion,
     X: TxStore + 'static = crate::link_storage::TxRegion,
 > {
     /// A `udp/` link.
@@ -1821,10 +1820,10 @@ where
     }
 
     /// A stream link's receive buffer and frame buffer from the image's tables.
-    pub(crate) fn claim(&self) -> Result<(ByteBuf, TxRegion), LinkOpenError> {
+    pub(crate) fn claim(&self) -> Result<(RxRegion, TxRegion), LinkOpenError> {
         let rx = self.rx.claim().ok_or(LinkOpenError::Exhausted)?;
         let tx = self.tx.claim().ok_or(LinkOpenError::Exhausted)?;
-        Ok((rx, TxRegion::whole(tx)))
+        Ok((RxRegion::table(rx), TxRegion::whole(tx)))
     }
 }
 
@@ -1912,7 +1911,7 @@ where
             self.refused = self.refused.saturating_add(1);
             return Err(LinkOpenError::Exhausted);
         };
-        let tx = TxRegion::whole(tx);
+        let (rx, tx) = (RxRegion::table(rx), TxRegion::whole(tx));
         Ok(Some(IpDriver::Tcp(link_over::<
             _,
             _,
@@ -1972,7 +1971,7 @@ where
             self.refused = self.refused.saturating_add(1);
             return Err(LinkOpenError::Exhausted);
         };
-        let tx = TxRegion::whole(tx);
+        let (rx, tx) = (RxRegion::table(rx), TxRegion::whole(tx));
         Ok(Some(IpDriver::Tls(link_over::<
             _,
             _,
@@ -2760,6 +2759,7 @@ mod tests {
         use alloc::vec::Vec;
         use core::cell::RefCell;
         use wz_session_core::bounded::{Arena, ARENA_ALIGN};
+        use wz_session_core::byte_cells::ByteBuf;
 
         const GROUP: &str = "udp/239.1.2.3:7447#iface=lo";
 
@@ -4703,20 +4703,20 @@ mod tests {
     /// that cannot be made, so no stream link is made for it.
     #[test]
     fn a_stream_names_its_link_and_the_stream_there_is_none_of_names_none() {
-        use crate::link_storage::TxRegion;
+        use crate::link_storage::{RxRegion, TxRegion};
         // Each binding compiles only while the stream names that link.
         let none: fn(
-            <NoStream as StreamSocket>::Link<ByteBuf, TxRegion, crate::session_drive::WaitsInLoop>,
+            <NoStream as StreamSocket>::Link<RxRegion, TxRegion, crate::session_drive::WaitsInLoop>,
         ) -> NoStream = core::convert::identity;
         type StreamLinkOf =
-            <Stream as StreamSocket>::Link<ByteBuf, TxRegion, crate::session_drive::WaitsInLoop>;
-        type StreamDriverOf = crate::stream_link::StreamDriver<Stream, ByteBuf, TxRegion>;
+            <Stream as StreamSocket>::Link<RxRegion, TxRegion, crate::session_drive::WaitsInLoop>;
+        type StreamDriverOf = crate::stream_link::StreamDriver<Stream, RxRegion, TxRegion>;
         let some: fn(StreamLinkOf) -> StreamDriverOf = core::convert::identity;
         let _ = (none, some);
         assert_eq!(
             core::mem::size_of::<
                 <NoStream as StreamSocket>::Link<
-                    ByteBuf,
+                    RxRegion,
                     TxRegion,
                     crate::session_drive::WaitsInLoop,
                 >,

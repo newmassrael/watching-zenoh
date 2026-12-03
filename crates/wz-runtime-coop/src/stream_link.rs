@@ -47,8 +47,6 @@ use core::net::SocketAddr;
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use alloc::vec;
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-use alloc::vec::Vec;
 
 use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
 #[cfg(feature = "alloc")]
@@ -61,7 +59,7 @@ use wz_session_core::qos::Priority;
 use wz_session_core::reliability::Reliability;
 
 use crate::atomic::{AtomicU8, Ordering};
-use crate::link_storage::{RxStore, TxRegion, TxStore};
+use crate::link_storage::{RxRegion, RxStore, TxRegion, TxStore};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::session_drive::WaitOn;
 use crate::session_drive::{
@@ -939,8 +937,8 @@ fn front(held: &[u8], capacity: usize) -> Front {
 }
 
 /// The session's link over one connected stream socket `S`, with its receive buffer in `B` and
-/// its outbound frames built in `T`: a `Vec<u8>` and `TxRegion` on the heap profile, claims on the
-/// image's byte tables on the fixed one ([`FixedStreamDriver`]).
+/// its outbound frames built in `T`: regions of the heap on the heap profile, of the image's byte
+/// tables on the fixed one ([`FixedStreamDriver`]).
 ///
 /// The peer is the other end of the connection, so the link has no binding to make: what arrives
 /// is the peer's. The receive buffer bounds the batch the link takes, and so the batch the session
@@ -1261,14 +1259,14 @@ impl<E: Copy> FirstError<E> {
 
 /// The fixed-memory profile's driver: its receive buffer and the buffer its frames are built in
 /// are each lent by a table the image declares.
-pub type FixedStreamDriver<S> = StreamDriver<S, wz_session_core::byte_cells::ByteBuf, TxRegion>;
+pub type FixedStreamDriver<S> = StreamDriver<S, RxRegion, TxRegion>;
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-impl<S: StreamSocket> StreamDriver<S, Vec<u8>, TxRegion> {
+impl<S: StreamSocket> StreamDriver<S, RxRegion, TxRegion> {
     /// The link over `socket`, receiving a batch of up to `rx_capacity` bytes with its length (the
     /// largest zenoh negotiates is [`STREAM_RX_CAPACITY`]) and encoding into the slots of `tx`.
     pub fn with_buffers(socket: S, rx_capacity: usize, tx: TxRegion) -> Self {
-        Self::over(socket, vec![0u8; rx_capacity], tx)
+        Self::over(socket, RxRegion::own(vec![0u8; rx_capacity]), tx)
     }
 }
 
@@ -1529,10 +1527,10 @@ impl<S: StreamSocket, B: RxStore, T: TxStore, F: StreamFraming, W: InputWaiter>
                         // again; meanwhile it holds no input to take, so it waits for a buffer as a
                         // link the pool has none for does (`SessionDatagramLink::waits_for_buffer`)
                         // rather than turn on a part it cannot read.
-                        let shared = B::POOLED
-                            && holders.is_some_and(|count| {
-                                count.get(core::sync::atomic::Ordering::Acquire) > 1
-                            });
+                        // Only a buffer of a pool counts its holders.
+                        let shared = holders.is_some_and(|count| {
+                            count.get(core::sync::atomic::Ordering::Acquire) > 1
+                        });
                         if shared {
                             if !buf.leave(start, held) {
                                 break Behind::Unread;
@@ -1586,7 +1584,7 @@ impl<S: StreamSocket, B: RxStore, T: TxStore, F: StreamFraming, W: InputWaiter>
         // a pooled buffer goes back for any link to read into. The facts of a part of a batch are
         // this link's (`held`, `spent`), so its buffer stays its own while one is there, and so
         // does a buffer a read is posted into, which the stack may still write.
-        if B::POOLED && start == held && !self.read_is_posted() {
+        if buf.pooled() && start == held && !self.read_is_posted() {
             self.rx.spent.set(0);
             self.rx.held.set(0);
             buf.idle();
@@ -2743,7 +2741,7 @@ mod tests {
 
     /// A link that reads into a pool of receive buffers its session's links share.
     #[cfg(feature = "session-unicast-accept")]
-    type Pooled = StreamDriver<Pipe, crate::link_storage::PooledRx, Slots>;
+    type Pooled = StreamDriver<Pipe, crate::link_storage::RxRegion, Slots>;
 
     /// The length of each receive buffer of a test's pool (`pool`).
     #[cfg(feature = "session-unicast-accept")]
@@ -2780,7 +2778,7 @@ mod tests {
     fn pooled(pool: wz_session_core::byte_cells::CountedByteCells) -> Pooled {
         StreamDriver::over(
             Pipe::default(),
-            crate::link_storage::PooledRx::of(pool),
+            crate::link_storage::RxRegion::pooled(pool),
             Slots(UnsafeCell::new([0; 64])),
         )
     }
@@ -2814,7 +2812,7 @@ mod tests {
     /// they lie; the shared buffer goes back to the pool when the share goes. CONTROL: with no
     /// share the part is moved to the front of the same buffer. Turned red by a receive that
     /// moves the part to the front of a shared buffer (`RxStore::shared` not asked), which writes
-    /// over the kept bytes, or a switch that loses the part (`PooledRx::leave` not carrying it).
+    /// over the kept bytes, or a switch that loses the part (`RxRegion`'s `leave` not carrying it).
     #[cfg(feature = "session-unicast-accept")]
     #[test]
     fn a_link_reads_into_another_buffer_while_one_is_held() {
@@ -3199,9 +3197,9 @@ mod tests {
             "CONTROL: nothing posted, the buffer went back"
         );
 
-        let link: StreamDriver<Posting, crate::link_storage::PooledRx, Slots> = StreamDriver::over(
+        let link: StreamDriver<Posting, crate::link_storage::RxRegion, Slots> = StreamDriver::over(
             Posting::default(),
-            crate::link_storage::PooledRx::of(pool),
+            crate::link_storage::RxRegion::pooled(pool),
             Slots(UnsafeCell::new([0; 64])),
         );
         assert_eq!(posting_received(&link), None);
@@ -4764,7 +4762,7 @@ mod tests {
             }
         }
 
-        type Heap = StreamDriver<Pipe, Vec<u8>, TxRegion>;
+        type Heap = StreamDriver<Pipe, RxRegion, TxRegion>;
 
         /// A session whose frames each leave at once (no batch window), with the waits above.
         fn params() -> SessionInitParams {
