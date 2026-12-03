@@ -760,6 +760,134 @@ ZEXT_API z_result_t ZEXT_CALL
 zext_session_region_state(const void *base, zext_session_region_state_t *out);
 #endif
 
+/* ================================================ pointer types of the doors (rule D1) */
+
+typedef z_result_t (ZEXT_CALL *zext_pfn_object_pool_bytes_t)(
+    const zext_object_pool_counts_t *counts, size_t *out_bytes);
+typedef z_result_t (ZEXT_CALL *zext_pfn_object_pool_reserve_t)(
+    const zext_object_pool_counts_t *counts);
+typedef z_result_t (ZEXT_CALL *zext_pfn_object_pool_place_t)(
+    void *base, size_t len, const zext_object_pool_counts_t *counts);
+typedef z_result_t (ZEXT_CALL *zext_pfn_object_pool_class_t)(
+    size_t class_index, zext_object_pool_class_t *out);
+typedef z_result_t (ZEXT_CALL *zext_pfn_object_pool_release_t)(void);
+typedef void (ZEXT_CALL *zext_pfn_channel_options_default_t)(
+    zext_channel_options_t *options);
+typedef bool (ZEXT_CALL *zext_pfn_channel_storage_held_t)(const void *storage);
+typedef z_result_t (ZEXT_CALL *zext_pfn_channel_sample_bytes_t)(
+    const zext_channel_options_t *options, size_t *out_bytes);
+typedef z_result_t (ZEXT_CALL *zext_pfn_channel_sample_place_t)(
+    void *storage, size_t len, const zext_channel_options_t *options,
+    z_owned_closure_sample_t *callback, zext_owned_channel_sample_t *channel);
+typedef z_result_t (ZEXT_CALL *zext_pfn_channel_sample_try_recv_t)(
+    const zext_loaned_channel_sample_t *channel, z_owned_sample_t *out);
+typedef z_result_t (ZEXT_CALL *zext_pfn_channel_sample_recv_t)(
+    const zext_loaned_channel_sample_t *channel, z_owned_sample_t *out,
+    const z_clock_t *deadline);
+typedef z_result_t (ZEXT_CALL *zext_pfn_channel_sample_counts_t)(
+    const zext_loaned_channel_sample_t *channel, zext_channel_counts_t *out);
+typedef const zext_loaned_channel_sample_t *(
+    ZEXT_CALL *zext_pfn_channel_sample_loan_t)(
+    const zext_owned_channel_sample_t *channel);
+typedef zext_moved_channel_sample_t *(
+    ZEXT_CALL *zext_pfn_channel_sample_move_t)(
+    zext_owned_channel_sample_t *channel);
+typedef void (ZEXT_CALL *zext_pfn_channel_sample_drop_t)(
+    zext_moved_channel_sample_t *channel);
+typedef void (ZEXT_CALL *zext_pfn_internal_channel_sample_null_t)(
+    zext_owned_channel_sample_t *channel);
+typedef bool (ZEXT_CALL *zext_pfn_internal_channel_sample_check_t)(
+    const zext_owned_channel_sample_t *channel);
+typedef z_result_t (ZEXT_CALL *zext_pfn_channel_query_bytes_t)(
+    const zext_channel_options_t *options, size_t *out_bytes);
+typedef z_result_t (ZEXT_CALL *zext_pfn_channel_query_place_t)(
+    void *storage, size_t len, const zext_channel_options_t *options,
+    z_owned_closure_query_t *callback, zext_owned_channel_query_t *channel);
+typedef z_result_t (ZEXT_CALL *zext_pfn_channel_query_try_recv_t)(
+    const zext_loaned_channel_query_t *channel, z_owned_query_t *out);
+typedef z_result_t (ZEXT_CALL *zext_pfn_channel_query_recv_t)(
+    const zext_loaned_channel_query_t *channel, z_owned_query_t *out,
+    const z_clock_t *deadline);
+typedef z_result_t (ZEXT_CALL *zext_pfn_channel_query_counts_t)(
+    const zext_loaned_channel_query_t *channel, zext_channel_counts_t *out);
+typedef const zext_loaned_channel_query_t *(
+    ZEXT_CALL *zext_pfn_channel_query_loan_t)(
+    const zext_owned_channel_query_t *channel);
+typedef zext_moved_channel_query_t *(ZEXT_CALL *zext_pfn_channel_query_move_t)(
+    zext_owned_channel_query_t *channel);
+typedef void (ZEXT_CALL *zext_pfn_channel_query_drop_t)(
+    zext_moved_channel_query_t *channel);
+typedef void (ZEXT_CALL *zext_pfn_internal_channel_query_null_t)(
+    zext_owned_channel_query_t *channel);
+typedef bool (ZEXT_CALL *zext_pfn_internal_channel_query_check_t)(
+    const zext_owned_channel_query_t *channel);
+typedef z_result_t (ZEXT_CALL *zext_pfn_channel_reply_bytes_t)(
+    const zext_channel_options_t *options, size_t *out_bytes);
+typedef z_result_t (ZEXT_CALL *zext_pfn_channel_reply_place_t)(
+    void *storage, size_t len, const zext_channel_options_t *options,
+    z_owned_closure_reply_t *callback, zext_owned_channel_reply_t *channel);
+typedef z_result_t (ZEXT_CALL *zext_pfn_channel_reply_try_recv_t)(
+    const zext_loaned_channel_reply_t *channel, z_owned_reply_t *out);
+typedef z_result_t (ZEXT_CALL *zext_pfn_channel_reply_recv_t)(
+    const zext_loaned_channel_reply_t *channel, z_owned_reply_t *out,
+    const z_clock_t *deadline);
+typedef z_result_t (ZEXT_CALL *zext_pfn_channel_reply_counts_t)(
+    const zext_loaned_channel_reply_t *channel, zext_channel_counts_t *out);
+typedef const zext_loaned_channel_reply_t *(
+    ZEXT_CALL *zext_pfn_channel_reply_loan_t)(
+    const zext_owned_channel_reply_t *channel);
+typedef zext_moved_channel_reply_t *(ZEXT_CALL *zext_pfn_channel_reply_move_t)(
+    zext_owned_channel_reply_t *channel);
+typedef void (ZEXT_CALL *zext_pfn_channel_reply_drop_t)(
+    zext_moved_channel_reply_t *channel);
+typedef void (ZEXT_CALL *zext_pfn_internal_channel_reply_null_t)(
+    zext_owned_channel_reply_t *channel);
+typedef bool (ZEXT_CALL *zext_pfn_internal_channel_reply_check_t)(
+    const zext_owned_channel_reply_t *channel);
+typedef z_result_t (ZEXT_CALL *zext_pfn_object_pool_kind_t)(
+    size_t kind, zext_object_pool_kind_t *out);
+typedef z_result_t (ZEXT_CALL *zext_pfn_tls_memory_place_t)(
+    void *base, size_t len);
+typedef z_result_t (ZEXT_CALL *zext_pfn_tls_memory_release_t)(void);
+typedef z_result_t (ZEXT_CALL *zext_pfn_session_memory_t)(
+    const z_loaned_session_t *session, zext_session_memory_t *out);
+typedef z_result_t (ZEXT_CALL *zext_pfn_session_memory_row_t)(
+    const z_loaned_session_t *session, size_t index,
+    zext_session_memory_row_t *out);
+typedef size_t (ZEXT_CALL *zext_pfn_history_storage_size_t)(
+    size_t samples, size_t sample_bytes);
+typedef size_t (ZEXT_CALL *zext_pfn_advanced_subscriber_storage_size_t)(
+    size_t samples, size_t sample_bytes);
+typedef z_result_t (ZEXT_CALL *zext_pfn_advanced_subscriber_losses_t)(
+    const ze_loaned_advanced_subscriber_t *sub,
+    zext_advanced_subscriber_losses_t *out);
+typedef z_result_t (ZEXT_CALL *zext_pfn_session_history_clock_t)(
+    const z_loaned_session_t *session, zext_clock_read_fn *read, void *context);
+typedef z_result_t (ZEXT_CALL *zext_pfn_config_session_region_t)(
+    z_loaned_config_t *config, void *base, size_t len);
+typedef z_result_t (ZEXT_CALL *zext_pfn_session_region_state_t)(
+    const void *base, zext_session_region_state_t *out);
+
+/* The doors that name zenoh-pico's advanced publication types. */
+#if defined(Z_FEATURE_ADVANCED_PUBLICATION) && \
+    Z_FEATURE_ADVANCED_PUBLICATION == 1
+typedef z_result_t (ZEXT_CALL *zext_pfn_declare_advanced_publisher_in_t)(
+    const z_loaned_session_t *session, ze_owned_advanced_publisher_t *pub,
+    const z_loaned_keyexpr_t *keyexpr,
+    const ze_advanced_publisher_options_t *options,
+    const zext_history_storage_t *storage);
+#endif
+
+/* The doors that name zenoh-pico's advanced subscription types. */
+#if defined(Z_FEATURE_ADVANCED_SUBSCRIPTION) && \
+    Z_FEATURE_ADVANCED_SUBSCRIPTION == 1
+typedef z_result_t (ZEXT_CALL *zext_pfn_declare_advanced_subscriber_in_t)(
+    const z_loaned_session_t *session, ze_owned_advanced_subscriber_t *sub,
+    const z_loaned_keyexpr_t *keyexpr, z_moved_closure_sample_t *callback,
+    ze_advanced_subscriber_options_t *options,
+    const zext_history_storage_t *storage);
+#endif
+
 #ifdef __cplusplus
 }
 #endif

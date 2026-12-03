@@ -595,6 +595,33 @@ typedef bool (ZEXT_CALL *zext_pfn_internal_link_event_with_cause_check_t)(
     const zext_owned_link_event_with_cause_t *this_);
 typedef z_result_t (ZEXT_CALL *zext_pfn_session_get_links_t)(
     const z_loaned_session_t *session, zext_session_links_t *out);
+typedef z_result_t (ZEXT_CALL *zext_pfn_declare_publisher_on_links_t)(
+    const z_loaned_session_t *session, z_owned_publisher_t *publisher,
+    const z_loaned_keyexpr_t *keyexpr, const z_publisher_options_t *options,
+    const zext_link_set_t *links);
+typedef z_result_t (ZEXT_CALL *zext_pfn_declare_subscriber_on_links_t)(
+    const z_loaned_session_t *session, z_owned_subscriber_t *subscriber,
+    const z_loaned_keyexpr_t *keyexpr, z_moved_closure_sample_t *callback,
+    const z_subscriber_options_t *options, const zext_link_set_t *links);
+typedef z_result_t (ZEXT_CALL *zext_pfn_declare_queryable_on_links_t)(
+    const z_loaned_session_t *session, z_owned_queryable_t *queryable,
+    const z_loaned_keyexpr_t *keyexpr, z_moved_closure_query_t *callback,
+    const z_queryable_options_t *options, const zext_link_set_t *links);
+typedef z_result_t (ZEXT_CALL *zext_pfn_declare_querier_on_links_t)(
+    const z_loaned_session_t *session, z_owned_querier_t *querier,
+    const z_loaned_keyexpr_t *keyexpr, z_querier_options_t *options,
+    const zext_link_set_t *links);
+typedef z_result_t (ZEXT_CALL *zext_pfn_get_on_links_t)(
+    const z_loaned_session_t *session, const z_loaned_keyexpr_t *keyexpr,
+    const char *parameters, z_moved_closure_reply_t *callback,
+    z_get_options_t *options, const zext_link_set_t *links);
+typedef z_result_t (ZEXT_CALL *zext_pfn_put_on_links_t)(
+    const z_loaned_session_t *session, const z_loaned_keyexpr_t *keyexpr,
+    z_moved_bytes_t *payload, const z_put_options_t *options,
+    const zext_link_set_t *links);
+typedef z_result_t (ZEXT_CALL *zext_pfn_declare_keyexpr_on_links_t)(
+    const z_loaned_session_t *session, z_owned_keyexpr_t *declared,
+    const z_loaned_keyexpr_t *keyexpr, const zext_link_set_t *links);
 
 /* The doors that name zenoh-pico's connectivity types. */
 #if defined(Z_FEATURE_CONNECTIVITY) && Z_FEATURE_CONNECTIVITY == 1
@@ -607,6 +634,19 @@ typedef const z_loaned_link_event_t *(ZEXT_CALL *zext_pfn_link_event_get_event_t
 typedef z_result_t (ZEXT_CALL *zext_pfn_link_get_facts_t)(
     const z_loaned_session_t *session, const z_loaned_link_t *link,
     zext_link_facts_t *out);
+#endif
+
+/* The doors that name zenoh-pico's liveliness types. */
+#if defined(Z_FEATURE_LIVELINESS) && Z_FEATURE_LIVELINESS == 1
+typedef z_result_t (ZEXT_CALL *zext_pfn_liveliness_declare_token_on_links_t)(
+    const z_loaned_session_t *session, z_owned_liveliness_token_t *token,
+    const z_loaned_keyexpr_t *keyexpr,
+    const z_liveliness_token_options_t *options, const zext_link_set_t *links);
+typedef z_result_t (
+    ZEXT_CALL *zext_pfn_liveliness_declare_subscriber_on_links_t)(
+    const z_loaned_session_t *session, z_owned_subscriber_t *subscriber,
+    const z_loaned_keyexpr_t *keyexpr, z_moved_closure_sample_t *callback,
+    z_liveliness_subscriber_options_t *options, const zext_link_set_t *links);
 #endif
 
 #ifdef __cplusplus

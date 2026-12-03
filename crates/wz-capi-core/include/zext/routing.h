@@ -464,6 +464,66 @@ zext_config_key_wire_form_for(z_loaned_config_t *config, const char *locator,
                               const char *form);
 #endif /* WZ_FEATURE_SHARED_KEY_IDS */
 
+/* ================================================ pointer types of the doors (rule D1) */
+
+typedef void (ZEXT_CALL *zext_pfn_declaration_listener_options_default_t)(
+    zext_declaration_listener_options_t *options);
+typedef z_result_t (ZEXT_CALL *zext_pfn_declare_declaration_listener_t)(
+    const z_loaned_session_t *session,
+    zext_owned_declaration_listener_t *listener, zext_entity_kind_t entity,
+    zext_moved_closure_declaration_event_t *callback,
+    const zext_declaration_listener_options_t *options);
+typedef void (ZEXT_CALL *zext_pfn_undeclare_declaration_listener_t)(
+    zext_moved_declaration_listener_t *listener);
+typedef void (ZEXT_CALL *zext_pfn_declaration_listener_drop_t)(
+    zext_moved_declaration_listener_t *listener);
+typedef const zext_loaned_declaration_listener_t *(
+    ZEXT_CALL *zext_pfn_declaration_listener_loan_t)(
+    const zext_owned_declaration_listener_t *listener);
+typedef zext_moved_declaration_listener_t *(
+    ZEXT_CALL *zext_pfn_declaration_listener_move_t)(
+    zext_owned_declaration_listener_t *listener);
+typedef void (ZEXT_CALL *zext_pfn_internal_declaration_listener_null_t)(
+    zext_owned_declaration_listener_t *listener);
+typedef bool (ZEXT_CALL *zext_pfn_internal_declaration_listener_check_t)(
+    const zext_owned_declaration_listener_t *listener);
+typedef z_result_t (ZEXT_CALL *zext_pfn_get_to_peer_t)(
+    const z_loaned_session_t *session, const z_loaned_keyexpr_t *keyexpr,
+    const char *parameters, z_moved_closure_reply_t *callback,
+    z_get_options_t *options, const z_id_t *peer);
+typedef void (ZEXT_CALL *zext_pfn_get_options_default_t)(
+    zext_get_options_t *options);
+typedef z_result_t (ZEXT_CALL *zext_pfn_get_t)(
+    const z_loaned_session_t *session, const z_loaned_keyexpr_t *keyexpr,
+    const char *parameters, z_moved_closure_reply_t *callback,
+    z_get_options_t *options, const zext_get_options_t *ext);
+typedef z_result_t (ZEXT_CALL *zext_pfn_config_key_set_t)(
+    z_loaned_config_t *config, const zext_key_set_t *set);
+typedef z_result_t (ZEXT_CALL *zext_pfn_liveliness_token_state_t)(
+    const z_loaned_liveliness_token_t *token,
+    zext_liveliness_token_state_t *out);
+typedef z_result_t (ZEXT_CALL *zext_pfn_redeclare_t)(
+    const z_loaned_session_t *session);
+typedef z_result_t (ZEXT_CALL *zext_pfn_subscriber_redeclare_t)(
+    const z_loaned_subscriber_t *subscriber);
+typedef z_result_t (ZEXT_CALL *zext_pfn_queryable_redeclare_t)(
+    const z_loaned_queryable_t *queryable);
+typedef z_result_t (ZEXT_CALL *zext_pfn_liveliness_token_redeclare_t)(
+    const z_loaned_liveliness_token_t *token);
+typedef z_result_t (ZEXT_CALL *zext_pfn_config_key_ids_t)(
+    z_loaned_config_t *config, const uint16_t *ids, const char *const *keys,
+    size_t count);
+typedef z_result_t (ZEXT_CALL *zext_pfn_config_key_wire_form_for_t)(
+    z_loaned_config_t *config, const char *locator, const char *form);
+
+/* The doors that name zenoh-pico's liveliness types. */
+#if defined(Z_FEATURE_LIVELINESS) && Z_FEATURE_LIVELINESS == 1
+typedef z_result_t (ZEXT_CALL *zext_pfn_liveliness_get_t)(
+    const z_loaned_session_t *session, const z_loaned_keyexpr_t *keyexpr,
+    z_moved_closure_reply_t *callback, z_liveliness_get_options_t *options,
+    const zext_get_options_t *ext);
+#endif
+
 #ifdef __cplusplus
 }
 #endif

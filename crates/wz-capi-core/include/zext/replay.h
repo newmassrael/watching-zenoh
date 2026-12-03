@@ -347,6 +347,72 @@ ZEXT_API bool ZEXT_CALL zext_internal_replay_subscriber_check(
 #define ZEXT_REPLAY_LIVE_DELIVER 0           /* live samples as they come */
 #define ZEXT_REPLAY_LIVE_HOLD_BACK 1         /* after the first round */
 
+/* ================================================ pointer types of the doors (rule D1) */
+
+typedef size_t (ZEXT_CALL *zext_pfn_replay_publisher_storage_size_t)(
+    const zext_replay_shape_t *shape);
+typedef z_result_t (ZEXT_CALL *zext_pfn_replay_publisher_new_t)(
+    zext_owned_replay_publisher_t *this_, const z_loaned_session_t *session,
+    const z_loaned_publisher_t *publisher, uint8_t *storage, size_t storage_len,
+    const zext_replay_shape_t *shape, z_owned_string_t *refusal);
+typedef z_result_t (ZEXT_CALL *zext_pfn_replay_publisher_record_t)(
+    const zext_loaned_replay_publisher_t *this_, size_t instance,
+    uint64_t time_ms, const uint8_t *frame, size_t len);
+typedef z_result_t (ZEXT_CALL *zext_pfn_replay_publisher_put_t)(
+    const zext_loaned_replay_publisher_t *this_, size_t instance,
+    uint64_t time_ms, const uint8_t *frame, size_t len, uint8_t kind,
+    uint8_t *dispatch);
+typedef void (ZEXT_CALL *zext_pfn_replay_serve_options_default_t)(
+    zext_replay_serve_options_t *this_);
+typedef z_result_t (ZEXT_CALL *zext_pfn_replay_publisher_serve_t)(
+    const zext_loaned_replay_publisher_t *this_,
+    const z_loaned_keyexpr_t *keyexpr, const char *suffix,
+    const zext_replay_serve_options_t *options, z_owned_string_t *refusal);
+typedef uint8_t (ZEXT_CALL *zext_pfn_replay_publisher_phase_t)(
+    const zext_loaned_replay_publisher_t *this_);
+typedef z_result_t (ZEXT_CALL *zext_pfn_replay_publisher_counts_t)(
+    const zext_loaned_replay_publisher_t *this_,
+    zext_replay_publisher_counts_t *out);
+typedef const zext_loaned_replay_publisher_t *(
+    ZEXT_CALL *zext_pfn_replay_publisher_loan_t)(
+    const zext_owned_replay_publisher_t *this_);
+typedef zext_moved_replay_publisher_t *(
+    ZEXT_CALL *zext_pfn_replay_publisher_move_t)(
+    zext_owned_replay_publisher_t *this_);
+typedef void (ZEXT_CALL *zext_pfn_replay_publisher_drop_t)(
+    zext_moved_replay_publisher_t *this_);
+typedef void (ZEXT_CALL *zext_pfn_internal_replay_publisher_null_t)(
+    zext_owned_replay_publisher_t *this_);
+typedef bool (ZEXT_CALL *zext_pfn_internal_replay_publisher_check_t)(
+    const zext_owned_replay_publisher_t *this_);
+typedef void (ZEXT_CALL *zext_pfn_replay_subscriber_options_default_t)(
+    zext_replay_subscriber_options_t *this_);
+typedef z_result_t (ZEXT_CALL *zext_pfn_replay_subscriber_new_t)(
+    zext_owned_replay_subscriber_t *this_, const z_loaned_session_t *session,
+    const z_loaned_keyexpr_t *keyexpr, const char *suffix,
+    zext_moved_e2e_receiver_t *receiver,
+    zext_moved_closure_replay_sample_t *callback,
+    const zext_replay_subscriber_options_t *options);
+typedef z_result_t (ZEXT_CALL *zext_pfn_replay_subscriber_poll_t)(
+    const zext_loaned_replay_subscriber_t *this_);
+typedef uint8_t (ZEXT_CALL *zext_pfn_replay_subscriber_phase_t)(
+    const zext_loaned_replay_subscriber_t *this_);
+typedef z_result_t (ZEXT_CALL *zext_pfn_replay_subscriber_counts_t)(
+    const zext_loaned_replay_subscriber_t *this_,
+    zext_replay_subscriber_counts_t *out);
+typedef const zext_loaned_replay_subscriber_t *(
+    ZEXT_CALL *zext_pfn_replay_subscriber_loan_t)(
+    const zext_owned_replay_subscriber_t *this_);
+typedef zext_moved_replay_subscriber_t *(
+    ZEXT_CALL *zext_pfn_replay_subscriber_move_t)(
+    zext_owned_replay_subscriber_t *this_);
+typedef void (ZEXT_CALL *zext_pfn_replay_subscriber_drop_t)(
+    zext_moved_replay_subscriber_t *this_);
+typedef void (ZEXT_CALL *zext_pfn_internal_replay_subscriber_null_t)(
+    zext_owned_replay_subscriber_t *this_);
+typedef bool (ZEXT_CALL *zext_pfn_internal_replay_subscriber_check_t)(
+    const zext_owned_replay_subscriber_t *this_);
+
 #ifdef __cplusplus
 }
 #endif

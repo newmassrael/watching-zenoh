@@ -197,6 +197,56 @@ ZEXT_API bool ZEXT_CALL
 zext_internal_message_catalog_check(const zext_owned_message_catalog_t *this_);
 #endif /* WZ_FEATURE_MESSAGE_CATALOG */
 
+/* ================================================ pointer types of the doors (rule D1) */
+
+typedef z_result_t (ZEXT_CALL *zext_pfn_message_catalog_new_t)(
+    zext_owned_message_catalog_t *this_, const char *text,
+    z_owned_string_t *refusal);
+typedef size_t (ZEXT_CALL *zext_pfn_message_catalog_len_t)(
+    const zext_loaned_message_catalog_t *this_);
+typedef z_result_t (ZEXT_CALL *zext_pfn_message_catalog_find_t)(
+    const zext_loaned_message_catalog_t *this_, const char *key_expr,
+    size_t *out_index);
+typedef z_result_t (ZEXT_CALL *zext_pfn_message_catalog_find_id_t)(
+    const zext_loaned_message_catalog_t *this_, uint32_t id, size_t *out_index);
+typedef z_result_t (ZEXT_CALL *zext_pfn_message_catalog_node_t)(
+    const zext_loaned_message_catalog_t *this_, const char *name,
+    size_t *out_node);
+typedef z_result_t (ZEXT_CALL *zext_pfn_message_catalog_entry_t)(
+    const zext_loaned_message_catalog_t *this_, size_t index,
+    zext_message_entry_t *out);
+typedef uint8_t (ZEXT_CALL *zext_pfn_message_catalog_direction_t)(
+    const zext_loaned_message_catalog_t *this_, size_t index, size_t node);
+typedef uint32_t (
+    ZEXT_CALL *zext_pfn_message_catalog_supervision_start_delay_t)(
+    const zext_loaned_message_catalog_t *this_);
+typedef z_result_t (ZEXT_CALL *zext_pfn_message_catalog_e2e_sender_new_t)(
+    const zext_loaned_message_catalog_t *this_, size_t index, size_t node,
+    const zext_e2e_sender_options_t *options, zext_owned_e2e_sender_t *out,
+    z_owned_string_t *refusal);
+typedef z_result_t (ZEXT_CALL *zext_pfn_message_catalog_e2e_receiver_new_t)(
+    const zext_loaned_message_catalog_t *this_, size_t index, size_t node,
+    zext_owned_e2e_receiver_t *out, z_owned_string_t *refusal);
+typedef z_result_t (ZEXT_CALL *zext_pfn_message_catalog_supervision_rows_t)(
+    const zext_loaned_message_catalog_t *this_, size_t index, size_t node,
+    size_t *out_rows, z_owned_string_t *refusal);
+typedef z_result_t (ZEXT_CALL *zext_pfn_message_catalog_supervise_t)(
+    const zext_loaned_message_catalog_t *this_, size_t index, size_t node,
+    zext_loaned_stream_supervisor_t *supervisor, uint32_t *out_streams,
+    size_t capacity, size_t *written, z_owned_string_t *refusal);
+typedef const zext_loaned_message_catalog_t *(
+    ZEXT_CALL *zext_pfn_message_catalog_loan_t)(
+    const zext_owned_message_catalog_t *this_);
+typedef zext_moved_message_catalog_t *(
+    ZEXT_CALL *zext_pfn_message_catalog_move_t)(
+    zext_owned_message_catalog_t *this_);
+typedef void (ZEXT_CALL *zext_pfn_message_catalog_drop_t)(
+    zext_moved_message_catalog_t *this_);
+typedef void (ZEXT_CALL *zext_pfn_internal_message_catalog_null_t)(
+    zext_owned_message_catalog_t *this_);
+typedef bool (ZEXT_CALL *zext_pfn_internal_message_catalog_check_t)(
+    const zext_owned_message_catalog_t *this_);
+
 #ifdef __cplusplus
 }
 #endif

@@ -503,6 +503,109 @@ ZEXT_API bool ZEXT_CALL
 zext_internal_e2e_receiver_check(const zext_owned_e2e_receiver_t *this_);
 #endif /* WZ_FEATURE_E2E_RECEIVER */
 
+/* ================================================ pointer types of the doors (rule D1) */
+
+typedef z_result_t (ZEXT_CALL *zext_pfn_stream_supervisor_new_t)(
+    zext_owned_stream_supervisor_t *this_, zext_stream_slot_t *slots,
+    size_t slot_count, uint8_t *values, size_t value_cell,
+    uint32_t start_delay_ms, const zext_loaned_time_base_t *time_base);
+typedef z_result_t (ZEXT_CALL *zext_pfn_stream_supervisor_add_t)(
+    zext_loaned_stream_supervisor_t *this_, uint32_t period_ms, uint16_t factor,
+    uint32_t sender, bool awaited, uint32_t *out_stream);
+typedef z_result_t (ZEXT_CALL *zext_pfn_stream_supervisor_received_t)(
+    const zext_loaned_stream_supervisor_t *this_, uint32_t stream,
+    const uint8_t *payload, size_t len);
+typedef z_result_t (ZEXT_CALL *zext_pfn_stream_supervisor_set_condition_t)(
+    zext_loaned_stream_supervisor_t *this_, bool holds);
+typedef z_result_t (ZEXT_CALL *zext_pfn_stream_supervisor_set_sender_present_t)(
+    zext_loaned_stream_supervisor_t *this_, uint32_t sender, bool present);
+typedef z_result_t (ZEXT_CALL *zext_pfn_stream_supervisor_set_callback_t)(
+    zext_loaned_stream_supervisor_t *this_,
+    zext_moved_closure_stream_loss_t *callback);
+typedef z_result_t (ZEXT_CALL *zext_pfn_stream_supervisor_poll_t)(
+    const zext_loaned_stream_supervisor_t *this_, size_t *out_told);
+typedef z_result_t (ZEXT_CALL *zext_pfn_stream_supervisor_stream_errors_t)(
+    const zext_loaned_stream_supervisor_t *this_, uint32_t stream,
+    uint8_t *out);
+typedef uint8_t (ZEXT_CALL *zext_pfn_stream_supervisor_node_errors_t)(
+    const zext_loaned_stream_supervisor_t *this_);
+typedef uint8_t (ZEXT_CALL *zext_pfn_stream_supervisor_phase_t)(
+    const zext_loaned_stream_supervisor_t *this_);
+typedef uint8_t (ZEXT_CALL *zext_pfn_stream_supervisor_notify_t)(
+    const zext_loaned_stream_supervisor_t *this_);
+typedef z_result_t (ZEXT_CALL *zext_pfn_stream_supervisor_start_task_t)(
+    const zext_loaned_stream_supervisor_t *this_, uint32_t period_ms);
+typedef z_result_t (ZEXT_CALL *zext_pfn_stream_supervisor_stop_task_t)(
+    const zext_loaned_stream_supervisor_t *this_);
+typedef const zext_loaned_stream_supervisor_t *(
+    ZEXT_CALL *zext_pfn_stream_supervisor_loan_t)(
+    const zext_owned_stream_supervisor_t *this_);
+typedef zext_loaned_stream_supervisor_t *(
+    ZEXT_CALL *zext_pfn_stream_supervisor_loan_mut_t)(
+    zext_owned_stream_supervisor_t *this_);
+typedef zext_moved_stream_supervisor_t *(
+    ZEXT_CALL *zext_pfn_stream_supervisor_move_t)(
+    zext_owned_stream_supervisor_t *this_);
+typedef void (ZEXT_CALL *zext_pfn_stream_supervisor_drop_t)(
+    zext_moved_stream_supervisor_t *this_);
+typedef void (ZEXT_CALL *zext_pfn_internal_stream_supervisor_null_t)(
+    zext_owned_stream_supervisor_t *this_);
+typedef bool (ZEXT_CALL *zext_pfn_internal_stream_supervisor_check_t)(
+    const zext_owned_stream_supervisor_t *this_);
+typedef void (ZEXT_CALL *zext_pfn_e2e_sender_options_default_t)(
+    zext_e2e_sender_options_t *this_);
+typedef z_result_t (ZEXT_CALL *zext_pfn_e2e_sender_new_t)(
+    zext_owned_e2e_sender_t *this_, const char *profile_json,
+    const char *values_json, const zext_e2e_sender_options_t *options,
+    z_owned_string_t *refusal);
+typedef z_result_t (ZEXT_CALL *zext_pfn_e2e_sender_frame_size_t)(
+    const zext_loaned_e2e_sender_t *this_, size_t payload_len, size_t *out);
+typedef z_result_t (ZEXT_CALL *zext_pfn_e2e_sender_protect_t)(
+    const zext_loaned_e2e_sender_t *this_, size_t stream,
+    const uint8_t *payload, size_t len, uint8_t *out, size_t capacity,
+    size_t *written, uint64_t *counter, z_owned_string_t *refusal);
+typedef bool (ZEXT_CALL *zext_pfn_e2e_sender_next_t)(
+    const zext_loaned_e2e_sender_t *this_, size_t stream, uint64_t *out);
+typedef z_result_t (ZEXT_CALL *zext_pfn_e2e_sender_set_t)(
+    zext_loaned_e2e_sender_t *this_, size_t stream, uint64_t value);
+typedef const zext_loaned_e2e_sender_t *(ZEXT_CALL *zext_pfn_e2e_sender_loan_t)(
+    const zext_owned_e2e_sender_t *this_);
+typedef zext_loaned_e2e_sender_t *(ZEXT_CALL *zext_pfn_e2e_sender_loan_mut_t)(
+    zext_owned_e2e_sender_t *this_);
+typedef zext_moved_e2e_sender_t *(ZEXT_CALL *zext_pfn_e2e_sender_move_t)(
+    zext_owned_e2e_sender_t *this_);
+typedef void (ZEXT_CALL *zext_pfn_e2e_sender_drop_t)(
+    zext_moved_e2e_sender_t *this_);
+typedef void (ZEXT_CALL *zext_pfn_internal_e2e_sender_null_t)(
+    zext_owned_e2e_sender_t *this_);
+typedef bool (ZEXT_CALL *zext_pfn_internal_e2e_sender_check_t)(
+    const zext_owned_e2e_sender_t *this_);
+typedef void (ZEXT_CALL *zext_pfn_e2e_receiver_options_default_t)(
+    zext_e2e_receiver_options_t *this_);
+typedef z_result_t (ZEXT_CALL *zext_pfn_e2e_receiver_new_t)(
+    zext_owned_e2e_receiver_t *this_, const char *profile_json,
+    const char *expected_json, const zext_e2e_receiver_options_t *options,
+    z_owned_string_t *refusal);
+typedef z_result_t (ZEXT_CALL *zext_pfn_e2e_receiver_judge_t)(
+    const zext_loaned_e2e_receiver_t *this_, size_t stream,
+    const uint8_t *frame, size_t len, uint64_t now_ms, zext_e2e_verdict_t *out);
+typedef z_result_t (ZEXT_CALL *zext_pfn_e2e_receiver_counts_t)(
+    const zext_loaned_e2e_receiver_t *this_, uint64_t *not_listed,
+    uint64_t *full);
+typedef bool (ZEXT_CALL *zext_pfn_e2e_receiver_slot_sender_t)(
+    const zext_loaned_e2e_receiver_t *this_, size_t slot, uint64_t *out);
+typedef const zext_loaned_e2e_receiver_t *(
+    ZEXT_CALL *zext_pfn_e2e_receiver_loan_t)(
+    const zext_owned_e2e_receiver_t *this_);
+typedef zext_moved_e2e_receiver_t *(ZEXT_CALL *zext_pfn_e2e_receiver_move_t)(
+    zext_owned_e2e_receiver_t *this_);
+typedef void (ZEXT_CALL *zext_pfn_e2e_receiver_drop_t)(
+    zext_moved_e2e_receiver_t *this_);
+typedef void (ZEXT_CALL *zext_pfn_internal_e2e_receiver_null_t)(
+    zext_owned_e2e_receiver_t *this_);
+typedef bool (ZEXT_CALL *zext_pfn_internal_e2e_receiver_check_t)(
+    const zext_owned_e2e_receiver_t *this_);
+
 #ifdef __cplusplus
 }
 #endif

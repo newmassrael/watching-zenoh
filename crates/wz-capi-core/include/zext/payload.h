@@ -470,6 +470,146 @@ ZEXT_API bool ZEXT_CALL
 zext_internal_message_payload_check(const zext_owned_message_payload_t *this_);
 #endif
 
+/* ================================================ pointer types of the doors (rule D1) */
+
+typedef void (ZEXT_CALL *zext_pfn_instance_keyer_options_default_t)(
+    zext_instance_keyer_options_t *this_);
+typedef z_result_t (ZEXT_CALL *zext_pfn_instance_keyer_from_descriptor_set_t)(
+    zext_owned_instance_keyer_t *this_, const uint8_t *bytes, size_t len,
+    const char *description, const zext_instance_keyer_options_t *options,
+    z_owned_string_t *refusal);
+typedef z_result_t (ZEXT_CALL *zext_pfn_instance_keyer_new_t)(
+    zext_owned_instance_keyer_t *this_, const zext_proto_file_t *files,
+    size_t file_count, const char *description,
+    const zext_instance_keyer_options_t *options, z_owned_string_t *refusal);
+typedef z_result_t (ZEXT_CALL *zext_pfn_instance_keyer_instances_t)(
+    const zext_loaned_instance_keyer_t *this_, size_t *out);
+typedef z_result_t (ZEXT_CALL *zext_pfn_instance_keyer_index_t)(
+    const zext_loaned_instance_keyer_t *this_, const uint8_t *payload,
+    size_t len, uint64_t now_ms, zext_instance_key_t *out);
+typedef bool (ZEXT_CALL *zext_pfn_instance_keyer_flush_t)(
+    const zext_loaned_instance_keyer_t *this_, uint64_t now_ms,
+    zext_instance_key_t *out);
+typedef z_result_t (ZEXT_CALL *zext_pfn_instance_keyer_counts_t)(
+    const zext_loaned_instance_keyer_t *this_, uint64_t *undecodable,
+    uint64_t *absent, uint64_t *not_listed);
+typedef z_result_t (ZEXT_CALL *zext_pfn_instance_keyer_last_t)(
+    const zext_loaned_instance_keyer_t *this_, size_t instance, uint8_t *out,
+    size_t capacity, size_t *len);
+typedef z_result_t (ZEXT_CALL *zext_pfn_instance_keyer_set_last_t)(
+    zext_loaned_instance_keyer_t *this_, size_t instance, const uint8_t *value,
+    size_t len);
+typedef z_result_t (ZEXT_CALL *zext_pfn_instance_keyer_judge_t)(
+    const zext_loaned_instance_keyer_t *this_,
+    const zext_loaned_e2e_receiver_t *receiver, const uint8_t *frame,
+    size_t len, uint64_t now_ms, zext_instance_key_t *key,
+    zext_e2e_verdict_t *verdict);
+typedef z_result_t (ZEXT_CALL *zext_pfn_instance_keyer_protect_t)(
+    const zext_loaned_instance_keyer_t *this_,
+    const zext_loaned_e2e_sender_t *sender, const uint8_t *payload, size_t len,
+    uint64_t now_ms, uint8_t *out, size_t capacity, size_t *written,
+    uint64_t *counter, zext_instance_key_t *key);
+typedef const zext_loaned_instance_keyer_t *(
+    ZEXT_CALL *zext_pfn_instance_keyer_loan_t)(
+    const zext_owned_instance_keyer_t *this_);
+typedef zext_loaned_instance_keyer_t *(
+    ZEXT_CALL *zext_pfn_instance_keyer_loan_mut_t)(
+    zext_owned_instance_keyer_t *this_);
+typedef zext_moved_instance_keyer_t *(
+    ZEXT_CALL *zext_pfn_instance_keyer_move_t)(
+    zext_owned_instance_keyer_t *this_);
+typedef void (ZEXT_CALL *zext_pfn_instance_keyer_drop_t)(
+    zext_moved_instance_keyer_t *this_);
+typedef void (ZEXT_CALL *zext_pfn_internal_instance_keyer_null_t)(
+    zext_owned_instance_keyer_t *this_);
+typedef bool (ZEXT_CALL *zext_pfn_internal_instance_keyer_check_t)(
+    const zext_owned_instance_keyer_t *this_);
+typedef z_result_t (ZEXT_CALL *zext_pfn_payload_schema_from_descriptor_set_t)(
+    zext_owned_payload_schema_t *this_, const uint8_t *bytes, size_t len,
+    z_owned_string_t *refusal);
+typedef z_result_t (ZEXT_CALL *zext_pfn_payload_schema_new_t)(
+    zext_owned_payload_schema_t *this_, const zext_proto_file_t *files,
+    size_t file_count, z_owned_string_t *refusal);
+typedef const zext_loaned_payload_schema_t *(
+    ZEXT_CALL *zext_pfn_payload_schema_loan_t)(
+    const zext_owned_payload_schema_t *this_);
+typedef zext_moved_payload_schema_t *(
+    ZEXT_CALL *zext_pfn_payload_schema_move_t)(
+    zext_owned_payload_schema_t *this_);
+typedef void (ZEXT_CALL *zext_pfn_payload_schema_drop_t)(
+    zext_moved_payload_schema_t *this_);
+typedef void (ZEXT_CALL *zext_pfn_internal_payload_schema_null_t)(
+    zext_owned_payload_schema_t *this_);
+typedef bool (ZEXT_CALL *zext_pfn_internal_payload_schema_check_t)(
+    const zext_owned_payload_schema_t *this_);
+typedef void (ZEXT_CALL *zext_pfn_message_payload_options_default_t)(
+    zext_message_payload_options_t *this_);
+typedef size_t (ZEXT_CALL *zext_pfn_message_payload_storage_size_t)(
+    size_t fields, size_t bytes);
+typedef z_result_t (ZEXT_CALL *zext_pfn_message_payload_new_t)(
+    zext_owned_message_payload_t *this_,
+    const zext_loaned_message_catalog_t *catalog, size_t index,
+    const zext_loaned_payload_schema_t *schema, const char *message,
+    const zext_message_payload_options_t *options, z_owned_string_t *refusal);
+typedef const char *(ZEXT_CALL *zext_pfn_message_payload_key_expr_t)(
+    const zext_loaned_message_payload_t *this_);
+typedef z_result_t (ZEXT_CALL *zext_pfn_message_payload_set_int_t)(
+    zext_loaned_message_payload_t *this_, const char *path, int64_t value);
+typedef z_result_t (ZEXT_CALL *zext_pfn_message_payload_set_uint_t)(
+    zext_loaned_message_payload_t *this_, const char *path, uint64_t value);
+typedef z_result_t (ZEXT_CALL *zext_pfn_message_payload_set_double_t)(
+    zext_loaned_message_payload_t *this_, const char *path, double value);
+typedef z_result_t (ZEXT_CALL *zext_pfn_message_payload_set_bool_t)(
+    zext_loaned_message_payload_t *this_, const char *path, bool value);
+typedef z_result_t (ZEXT_CALL *zext_pfn_message_payload_set_string_t)(
+    zext_loaned_message_payload_t *this_, const char *path, const char *value);
+typedef z_result_t (ZEXT_CALL *zext_pfn_message_payload_set_bytes_t)(
+    zext_loaned_message_payload_t *this_, const char *path, const uint8_t *data,
+    size_t len);
+typedef z_result_t (ZEXT_CALL *zext_pfn_message_payload_get_int_t)(
+    const zext_loaned_message_payload_t *this_, const char *path, int64_t *out);
+typedef z_result_t (ZEXT_CALL *zext_pfn_message_payload_get_uint_t)(
+    const zext_loaned_message_payload_t *this_, const char *path,
+    uint64_t *out);
+typedef z_result_t (ZEXT_CALL *zext_pfn_message_payload_get_double_t)(
+    const zext_loaned_message_payload_t *this_, const char *path, double *out);
+typedef z_result_t (ZEXT_CALL *zext_pfn_message_payload_get_bool_t)(
+    const zext_loaned_message_payload_t *this_, const char *path, bool *out);
+typedef z_result_t (ZEXT_CALL *zext_pfn_message_payload_get_string_t)(
+    const zext_loaned_message_payload_t *this_, const char *path, char *out,
+    size_t capacity, size_t *len);
+typedef z_result_t (ZEXT_CALL *zext_pfn_message_payload_get_bytes_t)(
+    const zext_loaned_message_payload_t *this_, const char *path, uint8_t *out,
+    size_t capacity, size_t *len);
+typedef z_result_t (ZEXT_CALL *zext_pfn_message_payload_count_t)(
+    const zext_loaned_message_payload_t *this_, const char *path, size_t *out);
+typedef z_result_t (ZEXT_CALL *zext_pfn_message_payload_clear_t)(
+    zext_loaned_message_payload_t *this_, const char *path);
+typedef z_result_t (ZEXT_CALL *zext_pfn_message_payload_reset_t)(
+    zext_loaned_message_payload_t *this_);
+typedef z_result_t (ZEXT_CALL *zext_pfn_message_payload_encode_t)(
+    const zext_loaned_message_payload_t *this_, uint8_t *out, size_t capacity,
+    size_t *written);
+typedef z_result_t (ZEXT_CALL *zext_pfn_message_payload_decode_t)(
+    zext_loaned_message_payload_t *this_, const uint8_t *bytes, size_t len);
+typedef z_result_t (ZEXT_CALL *zext_pfn_message_payload_refusal_t)(
+    const zext_loaned_message_payload_t *this_, z_owned_string_t *out);
+typedef const zext_loaned_message_payload_t *(
+    ZEXT_CALL *zext_pfn_message_payload_loan_t)(
+    const zext_owned_message_payload_t *this_);
+typedef zext_loaned_message_payload_t *(
+    ZEXT_CALL *zext_pfn_message_payload_loan_mut_t)(
+    zext_owned_message_payload_t *this_);
+typedef zext_moved_message_payload_t *(
+    ZEXT_CALL *zext_pfn_message_payload_move_t)(
+    zext_owned_message_payload_t *this_);
+typedef void (ZEXT_CALL *zext_pfn_message_payload_drop_t)(
+    zext_moved_message_payload_t *this_);
+typedef void (ZEXT_CALL *zext_pfn_internal_message_payload_null_t)(
+    zext_owned_message_payload_t *this_);
+typedef bool (ZEXT_CALL *zext_pfn_internal_message_payload_check_t)(
+    const zext_owned_message_payload_t *this_);
+
 #ifdef __cplusplus
 }
 #endif

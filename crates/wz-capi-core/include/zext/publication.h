@@ -452,6 +452,95 @@ zext_publisher_encoding(const z_loaned_publisher_t *publisher,
                         zext_encoding_parts_t *out);
 #endif
 
+/* ================================================ pointer types of the doors (rule D1) */
+
+typedef z_result_t (ZEXT_CALL *zext_pfn_segment_sender_new_t)(
+    zext_owned_segment_sender_t *this_, const char *profile_json,
+    const char *values_json, uint64_t first_transfer,
+    zext_segment_rollover_t rollover, z_owned_string_t *refusal);
+typedef void (ZEXT_CALL *zext_pfn_segment_put_options_default_t)(
+    zext_segment_put_options_t *this_);
+typedef z_result_t (ZEXT_CALL *zext_pfn_segment_sender_put_t)(
+    const zext_loaned_segment_sender_t *this_,
+    const z_loaned_publisher_t *publisher, const uint8_t *message, size_t len,
+    size_t chunk_bytes, const zext_segment_put_options_t *options,
+    zext_segment_result_t *result, z_owned_string_t *refusal);
+typedef z_result_t (ZEXT_CALL *zext_pfn_segment_sender_split_t)(
+    const zext_loaned_segment_sender_t *this_, const uint8_t *message,
+    size_t len, size_t chunk_bytes, zext_segment_piece_fn *emit, void *context,
+    zext_segment_result_t *result, z_owned_string_t *refusal);
+typedef bool (ZEXT_CALL *zext_pfn_segment_sender_next_t)(
+    const zext_loaned_segment_sender_t *this_, uint64_t *out);
+typedef z_result_t (ZEXT_CALL *zext_pfn_segment_sender_set_t)(
+    zext_loaned_segment_sender_t *this_, uint64_t value);
+typedef const zext_loaned_segment_sender_t *(
+    ZEXT_CALL *zext_pfn_segment_sender_loan_t)(
+    const zext_owned_segment_sender_t *this_);
+typedef zext_loaned_segment_sender_t *(
+    ZEXT_CALL *zext_pfn_segment_sender_loan_mut_t)(
+    zext_owned_segment_sender_t *this_);
+typedef zext_moved_segment_sender_t *(
+    ZEXT_CALL *zext_pfn_segment_sender_move_t)(
+    zext_owned_segment_sender_t *this_);
+typedef void (ZEXT_CALL *zext_pfn_segment_sender_drop_t)(
+    zext_moved_segment_sender_t *this_);
+typedef void (ZEXT_CALL *zext_pfn_internal_segment_sender_null_t)(
+    zext_owned_segment_sender_t *this_);
+typedef bool (ZEXT_CALL *zext_pfn_internal_segment_sender_check_t)(
+    const zext_owned_segment_sender_t *this_);
+typedef z_result_t (ZEXT_CALL *zext_pfn_put_with_retry_t)(
+    const z_loaned_session_t *session, const z_loaned_keyexpr_t *keyexpr,
+    z_moved_bytes_t *payload, const z_put_options_t *options,
+    const zext_admission_retry_t *retry);
+typedef z_result_t (ZEXT_CALL *zext_pfn_delete_with_retry_t)(
+    const z_loaned_session_t *session, const z_loaned_keyexpr_t *keyexpr,
+    const z_delete_options_t *options, const zext_admission_retry_t *retry);
+typedef z_result_t (ZEXT_CALL *zext_pfn_publisher_put_with_retry_t)(
+    const z_loaned_publisher_t *publisher, z_moved_bytes_t *payload,
+    const z_publisher_put_options_t *options,
+    const zext_admission_retry_t *retry);
+typedef z_result_t (ZEXT_CALL *zext_pfn_publisher_delete_with_retry_t)(
+    const z_loaned_publisher_t *publisher,
+    const z_publisher_delete_options_t *options,
+    const zext_admission_retry_t *retry);
+typedef bool (ZEXT_CALL *zext_pfn_locality_allows_local_t)(
+    z_locality_t locality);
+typedef bool (ZEXT_CALL *zext_pfn_locality_allows_remote_t)(
+    z_locality_t locality);
+typedef z_result_t (ZEXT_CALL *zext_pfn_encoding_parts_t)(
+    const z_loaned_encoding_t *encoding, zext_encoding_parts_t *out);
+typedef void (ZEXT_CALL *zext_pfn_publication_options_default_t)(
+    zext_publication_options_t *options);
+typedef z_result_t (ZEXT_CALL *zext_pfn_put_t)(
+    const z_loaned_session_t *session, const z_loaned_keyexpr_t *keyexpr,
+    z_moved_bytes_t *payload, const z_put_options_t *options,
+    const zext_publication_options_t *publication);
+typedef z_result_t (ZEXT_CALL *zext_pfn_delete_t)(
+    const z_loaned_session_t *session, const z_loaned_keyexpr_t *keyexpr,
+    const z_delete_options_t *options,
+    const zext_publication_options_t *publication);
+typedef z_result_t (ZEXT_CALL *zext_pfn_publisher_put_t)(
+    const z_loaned_publisher_t *publisher, z_moved_bytes_t *payload,
+    const z_publisher_put_options_t *options,
+    const zext_publication_options_t *publication);
+typedef z_result_t (ZEXT_CALL *zext_pfn_publisher_delete_t)(
+    const z_loaned_publisher_t *publisher,
+    const z_publisher_delete_options_t *options,
+    const zext_publication_options_t *publication);
+typedef void (ZEXT_CALL *zext_pfn_publisher_declare_options_default_t)(
+    zext_publisher_declare_options_t *options);
+typedef z_result_t (ZEXT_CALL *zext_pfn_declare_publisher_t)(
+    const z_loaned_session_t *session, z_owned_publisher_t *publisher,
+    const z_loaned_keyexpr_t *keyexpr, const z_publisher_options_t *options,
+    const zext_publisher_declare_options_t *declaration);
+typedef z_result_t (ZEXT_CALL *zext_pfn_publisher_settings_t)(
+    const z_loaned_publisher_t *publisher, zext_publisher_settings_t *out);
+typedef z_result_t (ZEXT_CALL *zext_pfn_publisher_set_settings_t)(
+    const z_loaned_publisher_t *publisher,
+    const zext_publisher_settings_t *settings);
+typedef z_result_t (ZEXT_CALL *zext_pfn_publisher_encoding_t)(
+    const z_loaned_publisher_t *publisher, zext_encoding_parts_t *out);
+
 #ifdef __cplusplus
 }
 #endif
