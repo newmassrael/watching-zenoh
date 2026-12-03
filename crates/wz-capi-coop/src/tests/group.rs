@@ -9,13 +9,18 @@
 //! leave the group.
 
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use wz_capi_port::{
     BatchStep, FilterPlane, PeerLists, SessionDrive, SessionEngine, SubscriberSink, WireKey,
 };
 use wz_runtime_posix::{PosixClock, PosixEntropy};
+#[cfg(any(
+    all(wz_round, feature = "multicast-beside-unicast"),
+    all(feature = "multicast-send-hold", feature = "tx-fragment-credit")
+))]
+use wz_session_core::app_link_table::ProgramEvent;
 use wz_session_core::app_link_table::{
     AppLinkKind, AppLinkTable, LinkHandle, ProgramOpen, ProgramSend,
 };
@@ -25,7 +30,7 @@ use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleView;
 
 use super::group_stack::{
-    member_config, open_member, profile, source, Engine, Network, Table, GROUP,
+    member_config, open_member, profile, source, Engine, MemberStack, Network, Table, GROUP,
 };
 use crate::tests::{app_links, AppLinks};
 use crate::EngineHold;
@@ -2522,9 +2527,7 @@ mod mapped {
 #[cfg(all(feature = "multicast-send-hold", feature = "tx-fragment-credit"))]
 mod cut {
     use std::sync::atomic::AtomicBool;
-    use std::sync::Weak;
 
-    use wz_session_core::app_link_table::ProgramEvent;
     use wz_session_core::inbound::{parse_inbound, InboundFrame};
     use wz_session_core::join_decode::decode_join;
     use wz_session_core::qos::{CongestionControl, Priority};
@@ -2532,7 +2535,6 @@ mod cut {
 
     use super::*;
     use crate::tests::client_config;
-    use crate::tests::group_stack::MemberStack;
 
     /// A payload whose put is a chain of several more fragments than a lane of one batch holds.
     const LARGE: [u8; 12_000] = [0x6c; 12_000];
