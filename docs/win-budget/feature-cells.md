@@ -382,6 +382,18 @@ alone.
   the writer alone, which is read again after this step.
 - **Confirmation.** Linux: no `GenericShunt` and no second locator parser in the door's delta;
   Windows: the row.
+- **Read again at `f6b3534813`.** 9,696: the door 1,904, `to_json` 1,806, `device_requires_of`
+  1,424, `read_open` +986 against `open_request` -877 (the open's reading out of line, now that
+  two callers share it), `push_words` 761, the `collect` of `Result`s 723, `Facilities::words` 602,
+  `read_all` 486, `Vec` growth 330.
+- **Accepted when** (1) the answer is read from the facilities' sets as the facts give them
+  (`Requirement`), and the pico door writes its JSON from those sets in one pass, no list of
+  words and no `Vec` of readings made, one writer of the JSON shared with the readers that list
+  words (`DeviceRequires::to_json`); (2) the engine's own facilities are a constant set, not
+  words matched against the vocabulary at each answer; (3) every answer is byte for byte the
+  one `DeviceRequires::to_json` gave for the same facts, which a test holds over the cases of
+  each kind of endpoint, a refused one and an unknown one; (4) the door reads each locator it
+  names at most once, by the open's own reading. Expected about -3 KB.
 
 ### 3.7 switch-doors (Linux 8,464; budget 9,086 / 11,357)
 
