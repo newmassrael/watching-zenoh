@@ -86,11 +86,11 @@ pub struct zext_session_facts_t {
     /// Whether the session has been closed.
     pub closed: bool,
     /// The session's `replay-reply-shape`: `ZEXT_REPLAY_SHAPE_FRAME_PER_SAMPLE` or `_SEGMENTED`.
-    pub replay_reply_shape: u8,
+    pub replay_reply_shape: zext_replay_shape_kind_t,
     /// The session's `replay-serve-holds-sends`.
     pub replay_serve_holds_sends: bool,
     /// The session's `replay-live-before-answer`: `ZEXT_REPLAY_LIVE_DELIVER` or `_HOLD_BACK`.
-    pub replay_live_before_answer: u8,
+    pub replay_live_before_answer: zext_replay_live_t,
     /// Whether a get the session asks may be addressed to one node (`zext_get`'s destination): the
     /// session's `targeted-query` is on, in a build whose domain of it holds on.
     pub targeted_query: bool,

@@ -237,7 +237,11 @@ mod tests {
     }
 
     #[cfg(feature = "replay-cache")]
-    fn facts(shape: u8, holds: bool, live: u8) -> crate::ext_interface::zext_session_facts_t {
+    fn facts(
+        shape: crate::ext_interface::zext_replay_shape_kind_t,
+        holds: bool,
+        live: crate::ext_interface::zext_replay_live_t,
+    ) -> crate::ext_interface::zext_session_facts_t {
         crate::ext_interface::zext_session_facts_t {
             struct_size: core::mem::size_of::<crate::ext_interface::zext_session_facts_t>(),
             closed: false,

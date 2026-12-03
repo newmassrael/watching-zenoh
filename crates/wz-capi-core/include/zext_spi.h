@@ -49,6 +49,7 @@
 #include "zext/api.h"
 #include "zext/errors.h"
 #include "zext/handles.h"
+#include "zext/replay.h"
 #include "zext/version.h"
 
 #ifdef __cplusplus
@@ -87,9 +88,9 @@ typedef struct zext_interface_version_t {
 typedef struct zext_session_facts_t {
     size_t struct_size;
     bool closed;
-    uint8_t replay_reply_shape;        /* a ZEXT_REPLAY_SHAPE_* (replay.h) */
+    zext_replay_shape_kind_t replay_reply_shape;
     bool replay_serve_holds_sends;
-    uint8_t replay_live_before_answer; /* a ZEXT_REPLAY_LIVE_* (replay.h) */
+    zext_replay_live_t replay_live_before_answer;
     bool targeted_query;
     uint8_t reserved[3]; /* zero */
     size_t querier_max_pending_queries;

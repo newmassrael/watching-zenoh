@@ -1177,8 +1177,7 @@ measured on every target.
 |---|---|---|---|
 | `zext_link_set_t` | zext/links.h | S6 | tag it: `typedef struct zext_link_set_t { uint64_t slots; } zext_link_set_t;` |
 | `zext_interface_version_t` | zext/version.h, then zext_spi.h | V3 | `uint32_t struct_size` becomes `size_t` |
-| `zext_session_facts_t` | zext/version.h, then zext_spi.h | V3, S2 | `size_t struct_size`; its truth members (`closed`, `replay_serve_holds_sends`,
-`targeted_query`) become `bool` |
+| `zext_session_facts_t` | zext/version.h, then zext_spi.h | V3, S2, S3 | `size_t struct_size`; its truth members (`closed`, `replay_serve_holds_sends`, `targeted_query`) become `bool`; `replay_reply_shape` and `replay_live_before_answer` take the families `zext_replay_shape_kind_t` and `zext_replay_live_t` of zext/replay.h |
 | `zext_runtime_facts_t` | zext/version.h, then zext_spi.h | V3 | `size_t struct_size` |
 | `zext_declaration_t` | zext/session.h | N2, S3 | a tagged union under `zext_declaration_kind_t kind` |
 | `zext_message_entry_t` | zext/catalog.h | S2 | `supervision_awaited` becomes `bool` |

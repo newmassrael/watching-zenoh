@@ -223,9 +223,9 @@ pub mod ext_interface {
     pub struct zext_session_facts_t {
         pub struct_size: usize,
         pub closed: bool,
-        pub replay_reply_shape: u8,
+        pub replay_reply_shape: zext_replay_shape_kind_t,
         pub replay_serve_holds_sends: bool,
-        pub replay_live_before_answer: u8,
+        pub replay_live_before_answer: zext_replay_live_t,
         pub targeted_query: bool,
         pub reserved: [u8; 3],
         pub querier_max_pending_queries: usize,
