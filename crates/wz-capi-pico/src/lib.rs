@@ -726,6 +726,7 @@ pub mod transmit_hold;
 mod sim_world;
 // The structs the doors write into memory the program sized: each starts with its size.
 #[cfg(any(
+    feature = "advanced",
     feature = "encoding-parts",
     feature = "publication-options",
     feature = "publisher-settings",
