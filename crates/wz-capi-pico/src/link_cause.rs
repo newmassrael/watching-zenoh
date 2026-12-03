@@ -18,7 +18,7 @@ use core::ffi::c_void;
 use wz_session_core::link::LinkCause;
 
 #[cfg(feature = "link-event-cause")]
-pub use crate::closures::zext_loaned_link_event_with_cause_t;
+use crate::closures::zext_loaned_link_event_with_cause_t;
 #[cfg(feature = "link-event-cause")]
 use crate::connectivity::{
     z_link_event_clone, z_link_event_drop, z_link_event_loan, z_link_event_move,

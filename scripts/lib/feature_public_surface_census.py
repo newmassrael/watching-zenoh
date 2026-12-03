@@ -685,10 +685,19 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # and constants they take, declared in `zext.h`; off by default, as upstream has no such
         # doors.
         # `link-event-cause` gates, beside `app-transport`, `pub mod link_cause`, and inside it
-        # wz's own doors `zext_link_event_get_cause`, `_clone` and `_drop` and the structs
-        # `zext_owned_link_event_with_cause_t` and `zext_owned_closure_link_event_with_cause_t`,
-        # and in `pub mod connectivity` the door `zext_declare_link_events_listener`, declared in
-        # `zext.h`; off by default, as upstream has no such doors.
+        # wz's own doors `zext_link_event_get_cause`, `_get_event`, `zext_link_event_with_cause_*`
+        # and the owned and moved structs of the event, and in `pub mod connectivity` the door
+        # `zext_declare_link_events_listener`, declared in `zext.h`; off by default, as upstream
+        # has no such doors.
+        # `supervision`, `e2e-supervision`, `replay-cache`, `link-event-cause` and either of
+        # `remote-declaration-watch` and `declarations-synced-event` each gate in `pub mod
+        # closures` one `zext_closure_family!` call, which expands to the closure doors of its
+        # event (`zext_closure_<event>`, `_call`, `_loan`, `_move`, `_drop` and the two
+        # `zext_internal_closure_<event>_*` doors) and the event, callback and closure types they
+        # take, declared in `zext/handles.h`; `ABI_CONTRACT` reads the macro's definition.
+        # `capability-query` gates `pub mod capability`, whose public item is wz's own door
+        # `zext_capability_present`, declared in `zext.h`; off by default, as upstream has no such
+        # door and an image built for one deployment knows its capabilities when it is compiled.
         # `time-base` gates `pub mod time_base`, whose public items are wz's own doors
         # `zext_time_base_new`, `_advanced`, `_loan`, `_move`, `_drop`,
         # `zext_config_set_time_base` and the two `zext_internal_time_base_*` doors, and the types
@@ -791,12 +800,14 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # `zext_locality_allows_local` and `_remote` of `pub mod locality`; `tls-mbedtls`
         # `pub mod tls_memory` (`zext_tls_memory_place`, `zext_tls_memory_release`), the memory
         # of the TLS library's arena; `token-state` `pub mod token_state`
-        # (`zext_liveliness_token_get_state`); and `transmit-hold` `pub mod transmit_hold`
-        # (`zext_session_hold_transmit`).
+        # (`zext_liveliness_token_get_state`); and `testing-doors` `pub mod transmit_hold`
+        # (`zext_session_hold_transmit`), a test door of `zext_testing.h` which no release has,
+        # where `transmit-hold` is the engine's hold behind it and gates no item of this crate.
         frozenset(
             {
                 "admin-space",
                 "app-transport",
+                "capability-query",
                 "clock-source",
                 "config-document",
                 "declarations-synced-event",
@@ -839,8 +850,8 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "switch-doors",
                 "time-base",
                 "tls-mbedtls",
+                "testing-doors",
                 "token-state",
-                "transmit-hold",
             }
         ),
     ),
@@ -851,9 +862,10 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
     # `message-catalog`, `message-payload` and `replay-cache` gate the `pub mod` of their door
     # files, and each of them but `message-payload` gates `pub mod additional` too; `proto-text`
     # gates the two doors that read a schema from text inside those files and `pub mod proto_file`;
-    # `event-ring`
-    # and `replay-cache` gate the modules of `src/core_view.rs`, the core's C ABI as the doors
-    # import it, and their re-exports at the crate root, where the door files name them. A `#[path]` module, an inline module and a re-export are
+    # `event-ring`, `replay-cache` and `time-base` gate the modules of `src/core_view.rs`, the
+    # core's C ABI as the doors import it, and their re-exports at the crate root, where the door
+    # files name them; `time-base` gates too the two interface calls through which the doors hold
+    # and read the program's time base. A `#[path]` module, an inline module and a re-export are
     # shapes `ABI_CONTRACT` refuses, so the row is held to `PROSE_ONLY` below.
     "wz-capi-pico-ext": (
         "a C ABI library built as a `cdylib` alone, so no Rust consumer can take a dependency on "
@@ -871,6 +883,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "message-payload",
                 "proto-text",
                 "replay-cache",
+                "time-base",
             }
         ),
     ),
@@ -1424,7 +1437,13 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
 #   * a `pub mod` whose every STRICTLY-`pub` `fn` carries `#[no_mangle]` — an
 #     ABI module, checked by opening the module's own file;
 #   * a `const` / `struct` / `enum` / `type` / `union` — what a C header
-#     declares, and not something a Rust caller can call.
+#     declares, and not something a Rust caller can call;
+#   * a macro call in item position whose `macro_rules!` definition, found in
+#     the calling file or else once in its crate's `src/`, expands to no
+#     strictly-`pub` fn without `#[no_mangle]` and no `pub use`, every macro
+#     it calls in item position held to the same rule — read by opening the
+#     definition, as a `pub mod` is read by opening its file. A family of C
+#     doors stamped out by one macro is the shape this admits.
 #
 # A `use` is a FINDING even though there is none today: a gated re-export IS a
 # Rust path, and the whole point of writing this down is that the population
@@ -1473,6 +1492,12 @@ ABI_DECLARATION = re.compile(r"^\s*pub\s+(?:const|static|struct|enum|type|union)
 
 #: A gated re-export. Not present today; a FINDING if it ever is.
 ABI_USE = re.compile(r"^\s*pub\s+use\b")
+
+#: A macro call in item position, `name! {`, `name!(` or a path to it
+#: (`crate::m::name!(`, `$crate::m::name!(`): group 1 is the macro's name.
+ABI_MACRO_CALL = re.compile(
+    r"^\s*(?:\$?[A-Za-z_][A-Za-z0-9_]*::)*([A-Za-z_][A-Za-z0-9_]*)!\s*[({\[]"
+)
 
 
 # R2266 (open-debt item 606) — the packages whose `OFF_AXIS` reason is the claim
@@ -2619,32 +2644,124 @@ def abi_module_is_abi(root: pathlib.Path, rel: str, module: str) -> str | None:
         if not candidate.is_file():
             continue
         lines = candidate.read_text(encoding="utf-8", errors="replace").split("\n")
-        for i, line in enumerate(lines):
-            if not ABI_PUB_FN.match(line):
-                continue
-            # Walk BACK over the attribute / doc stack in front of the fn. The
-            # attributes are what carry `#[no_mangle]`, and they sit above the
-            # signature rather than on it.
-            j = i - 1
-            marked = False
-            while j >= 0:
-                s = lines[j].strip()
-                if s.startswith("#["):
-                    marked = marked or "no_mangle" in s
-                elif s.startswith("//") or s == "":
-                    pass
-                else:
-                    break
-                j -= 1
-            if not marked:
-                rel_c = candidate.relative_to(root).as_posix()
-                return (
-                    f"`{rel_c}:{i + 1}` is a strictly-`pub` fn with no "
-                    f"`#[no_mangle]`, so `{module}` is a Rust path a caller can "
-                    f"reach, not a C ABI module"
-                )
+        i = unmarked_pub_fn(lines)
+        if i is not None:
+            rel_c = candidate.relative_to(root).as_posix()
+            return (
+                f"`{rel_c}:{i + 1}` is a strictly-`pub` fn with no "
+                f"`#[no_mangle]`, so `{module}` is a Rust path a caller can "
+                f"reach, not a C ABI module"
+            )
         return None
     return f"the file for `pub mod {module}` was not found beside `{rel}`"
+
+
+def unmarked_pub_fn(lines: list[str]) -> int | None:
+    """The index of the first strictly-`pub` fn of `lines` with no `#[no_mangle]`, or `None`.
+
+    Walks BACK over the attribute / doc stack in front of each fn: the
+    attributes are what carry `#[no_mangle]`, and they sit above the signature
+    rather than on it.
+    """
+    for i, line in enumerate(lines):
+        if not ABI_PUB_FN.match(line):
+            continue
+        j = i - 1
+        marked = False
+        while j >= 0:
+            s = lines[j].strip()
+            if s.startswith("#["):
+                marked = marked or "no_mangle" in s
+            elif s.startswith("//") or s == "":
+                pass
+            else:
+                break
+            j -= 1
+        if not marked:
+            return i
+    return None
+
+
+def crate_src(root: pathlib.Path, rel: str) -> pathlib.Path:
+    """The `src/` directory of the crate `rel` is a file of: the nearest parent so named, or
+    the file's own directory when no parent is."""
+    path = (root / rel).parent
+    for parent in (path, *path.parents):
+        if parent.name == "src":
+            return parent
+        if parent == root:
+            break
+    return path
+
+
+def abi_macro_is_abi(
+    root: pathlib.Path, rel: str, name: str, seen: frozenset[str] = frozenset()
+) -> str | None:
+    """Why the call of `name!` in `rel` is not a C ABI item — or `None`.
+
+    Opens the `macro_rules!` definition, as `abi_module_is_abi` opens a module's
+    file: a macro call in item position can expand to anything, and only its body
+    says whether that is C doors and the types they take or a Rust path. The
+    definition is the one in the calling file, which textual scoping reaches
+    first, else the one in the crate's `src/`; none, or several there, cannot be
+    read, and that is a finding, not a pass. Each macro the body calls in item
+    position is read the same way; an assertion and a call that heads an
+    expression are not items.
+    """
+    if name in seen:
+        return None
+    pattern = re.compile(r"^\s*macro_rules!\s*" + re.escape(name) + r"\s*([({\[])")
+    calling = root / rel
+    src = crate_src(root, rel)
+    defs: list[tuple[pathlib.Path, list[str], int]] = []
+    candidates = [calling] + sorted(p for p in src.rglob("*.rs") if p != calling)
+    for candidate in candidates:
+        if not candidate.is_file():
+            continue
+        lines = candidate.read_text(encoding="utf-8", errors="replace").split("\n")
+        defs.extend((candidate, lines, i) for i, line in enumerate(lines) if pattern.match(line))
+        if defs and candidate == calling:
+            break
+    src_rel = src.relative_to(root).as_posix()
+    if not defs:
+        return (
+            f"no `macro_rules! {name}` is defined in `{src_rel}`, so what the call "
+            f"of `{name}!` expands to cannot be read"
+        )
+    if len(defs) > 1:
+        where = ", ".join(f"`{p.relative_to(root).as_posix()}:{i + 1}`" for p, _, i in defs)
+        return (
+            f"`macro_rules! {name}` is defined {len(defs)} times in `{src_rel}` "
+            f"({where}), so which one the call expands to cannot be read"
+        )
+    path, lines, at = defs[0]
+    rel_d = path.relative_to(root).as_posix()
+    text = "\n".join(_without_line_comment(line) for line in lines[at:])
+    opened = pattern.match(text)
+    close = _matching_bracket(text, opened.start(1)) if opened else None
+    if close is None:
+        return f"`macro_rules! {name}` at `{rel_d}:{at + 1}` does not close"
+    body = lines[at : at + text.count("\n", 0, close) + 1]
+    bad = unmarked_pub_fn(body)
+    if bad is not None:
+        return (
+            f"`{rel_d}:{at + bad + 1}` in `macro_rules! {name}` expands to a "
+            f"strictly-`pub` fn with no `#[no_mangle]`, so the call is a Rust path "
+            f"a caller can reach"
+        )
+    for k, line in enumerate(body[1:], start=1):
+        if ABI_USE.match(line):
+            return (
+                f"`{rel_d}:{at + k + 1}` in `macro_rules! {name}` expands to a "
+                f"`pub use` — a re-export IS a Rust path"
+            )
+        call = ABI_MACRO_CALL.match(line)
+        if call is None or ASSERTION.match(line) or macro_call_is_expression(line):
+            continue
+        why = abi_macro_is_abi(root, rel_d, call.group(1), seen | {name})
+        if why:
+            return why
+    return None
 
 
 #: An item's name after its keyword, as `attached` hands back its line.
@@ -3189,6 +3306,15 @@ def abi_contract_findings(root: pathlib.Path, sites: dict[tuple[str, str], list[
                         f"`{pkg}` / `{feat}` is excused as a C ABI contract, but "
                         f"`{shape.where}` gates a `pub use` — a re-export IS a Rust path"
                     )
+                    continue
+                call = ABI_MACRO_CALL.match(item)
+                if call:
+                    why = abi_macro_is_abi(root, rel, call.group(1))
+                    if why:
+                        findings.append(
+                            f"`{pkg}` / `{feat}` is excused as a C ABI contract, but {why} "
+                            f"(`{shape.where}`)"
+                        )
                     continue
                 if ABI_DECLARATION.match(item):
                     continue
@@ -4237,7 +4363,51 @@ def abi_selftest() -> int:
             # unclassified-is-RED rule this file applies to its own scanner,
             # applied to this arm too.
             '#[cfg(feature = "abi")]\npub trait NotAnAbiThing {}\n'
+            # macro calls in item position: one whose expansion, through a macro
+            # it calls by path, is C doors and a struct (a CONTROL), one whose
+            # expansion reaches a Rust fn only through the macro it calls, one
+            # defined nowhere and one defined twice
+            '#[cfg(feature = "abi")]\ndoor_family! {\n    name: one,\n}\n'
+            '#[cfg(feature = "abi")]\nleaky_family! {\n    name: two,\n}\n'
+            '#[cfg(feature = "abi")]\nnowhere_family! {\n    name: three,\n}\n'
+            '#[cfg(feature = "abi")]\ntwice_family! {\n    name: four,\n}\n'
         ),
+        "demo/src/macros.rs": (
+            "macro_rules! door_family {\n"
+            "    (name: $name:ident $(,)?) => {\n"
+            "        /// A door.\n"
+            "        #[no_mangle]\n"
+            '        pub unsafe extern "C" fn $name() {}\n'
+            "        pub struct Event {\n            pub word: u32,\n        }\n"
+            "        crate::macros::inner_doors!($name);\n"
+            "        #[cfg(test)]\n"
+            "        mod tests {\n"
+            "            #[test]\n"
+            "            fn calls() {\n"
+            "                assert_eq!(\n                    1,\n                    1\n                );\n"
+            "            }\n"
+            "        }\n"
+            "    };\n"
+            "}\n"
+            "macro_rules! inner_doors {\n"
+            "    ($name:ident) => {\n"
+            "        #[no_mangle]\n"
+            '        pub extern "C" fn inner() {}\n'
+            "    };\n"
+            "}\n"
+            "macro_rules! leaky_family {\n"
+            "    (name: $name:ident $(,)?) => {\n"
+            "        $crate::macros::leaky_inner!($name);\n"
+            "    };\n"
+            "}\n"
+            "macro_rules! leaky_inner {\n"
+            "    ($name:ident) => {\n"
+            "        pub fn $name() {}\n"
+            "    };\n"
+            "}\n"
+            "macro_rules! twice_family {\n    ($($t:tt)*) => {};\n}\n"
+        ),
+        "demo/src/again.rs": "macro_rules! twice_family {\n    ($($t:tt)*) => {};\n}\n",
         "demo/src/good.rs": nm,
         # the shape the whole predicate exists for: a module that LOOKS like an
         # ABI module from `lib.rs` and is a Rust path once opened
@@ -4277,17 +4447,40 @@ def abi_selftest() -> int:
             got.add("reexport")
         elif "was not found beside" in f:
             got.add("missing-module")
+        elif "expands to a strictly-`pub` fn" in f and "leaky_inner" in f:
+            got.add("leaky-macro")
+        elif "no `macro_rules! nowhere_family` is defined" in f:
+            got.add("missing-macro")
+        elif "`macro_rules! twice_family` is defined 2 times" in f:
+            got.add("ambiguous-macro")
         elif "does not know" in f:
             got.add("unknown-shape")
-    want = {"loose-fn", "bad-module", "reexport", "missing-module", "unknown-shape"}
+    want = {
+        "loose-fn",
+        "bad-module",
+        "reexport",
+        "missing-module",
+        "leaky-macro",
+        "missing-macro",
+        "ambiguous-macro",
+        "unknown-shape",
+    }
     if got != want:
         print(
             f"feature-public-surface: SELFTEST FAIL -- the ABI-contract "
             f"predicate must refuse exactly {sorted(want)} and it refused "
             f"{sorted(got)} (from {findings}). The `extern \"C\"` fn, the "
-            f"`pub const` and the module whose every `pub fn` is `#[no_mangle]` "
-            f"are the CONTROLS: refusing those would refuse what an ABI crate "
-            f"is made of."
+            f"`pub const`, the module whose every `pub fn` is `#[no_mangle]` "
+            f"and the macro that expands to C doors are the CONTROLS: refusing "
+            f"those would refuse what an ABI crate is made of."
+        )
+        return 1
+    controls = [f for f in findings if "door_family" in f or "inner_doors" in f]
+    if controls:
+        print(
+            f"feature-public-surface: SELFTEST FAIL -- a macro whose expansion is C "
+            f"doors and a struct, through a macro it calls by path, is the CONTROL "
+            f"of the macro rule and was refused: {controls}"
         )
         return 1
     if not any("has no `OFF_AXIS` row" in f for f in orphan):

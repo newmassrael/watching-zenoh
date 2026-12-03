@@ -39,7 +39,7 @@ extra `-I` (H2).
 | `zext/catalog.h` | the message catalog |
 | `zext/payload.h` | instance keyer, payload schema, message payload |
 | `zext_spi.h` | the core-to-extension interface (H3); shipped for extension libraries, not included by `zext.h` |
-| `zext_testing.h` | test-only doors (H4); not shipped |
+| `zext_testing.h` | test-only doors (H4), behind `testing-doors`; not shipped, in no release |
 
 The include guard of `zext.h` stays `ZEXT_H`. A sub-header's guard is
 `INCLUDE_ZEXT_<NAME>_H`, zenoh-pico's own form; it lies outside the ABI
@@ -657,8 +657,16 @@ OpenSSL 3's `core_dispatch.h` for providers.
 ### H4. Test-only doors live in `zext_testing.h`
 
 **Rule.** A door that exists so a test can force a state
-(`zext_session_hold_transmit`) is declared in `zext_testing.h`. That
-header is not shipped, and its doors are not in the release export set.
+(`zext_session_hold_transmit`) is a test hook of wz, not its product API: it
+is declared in `zext_testing.h`, inside `#if WZ_FEATURE_TESTING_DOORS`, and
+exported only by a build with the capability `testing-doors` (default off,
+`deploy/wz-config.toml`), which the capability of every such door implies
+(`transmit-hold`, the engine's hold behind that door). wz's own test builds
+turn it on in the legs that call the doors; no release has it, which
+`wz_config.py --check` holds: a release profile that turns on `testing-doors`
+or a capability that implies it is refused, as is such a capability on by
+default. The header is in no package and is not `#include`d by `zext.h`, and
+the release-proof ledger has no row of its doors.
 
 ### H5. Stability classes and a Requires line
 
@@ -768,7 +776,7 @@ A parameter written as `zext_loaned_X_t *` without `const` is an L1 change.
 | `zext_session_task_run` | zext/session.h | as today | - | Z_FEATURE_MULTI_THREAD, session-step | W2-session |
 | `zext_session_task_cancel` | zext/session.h | as today | - | Z_FEATURE_MULTI_THREAD, session-step | W2-session |
 | `zext_session_history_queryables` | zext/session.h | `z_result_t zext_session_set_history_queryables(const z_loaned_session_t *session, size_t share)` | L7 | Z_FEATURE_QUERYABLE | W2-session |
-| `zext_session_hold_transmit` | zext_testing.h | as today | H4 | Z_FEATURE_MULTI_THREAD, transmit-hold | W2-session |
+| `zext_session_hold_transmit` | zext_testing.h | as today | H4 | testing-doors (hold: transmit-hold, Z_FEATURE_MULTI_THREAD) | W2-session |
 | `zext_open_declared` | zext/session.h | `z_result_t zext_open(z_owned_session_t *session, z_moved_config_t *config, const z_open_options_t *options, const zext_open_options_t *ext)` | N1 N2 (declarations in ext, zext_declaration_t a tagged union) | open-declared | W2-session |
 | `zext_close_declared` | zext/session.h | `z_result_t zext_close(z_loaned_session_t *session, const z_close_options_t *options, const zext_close_options_t *ext)` | N1 N2 | open-declared | W2-session |
 | `zext_session_step` | zext/session.h | `z_result_t zext_session_step(const z_loaned_session_t *session, uint32_t timeout_ms, zext_session_step_report_t *report)` | N1 (report NULL: no report) | Z_FEATURE_MULTI_THREAD, session-step | W2-session |
