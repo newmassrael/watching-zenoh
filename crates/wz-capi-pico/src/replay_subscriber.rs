@@ -97,7 +97,7 @@ use crate::get::{
     z_loaned_reply_t, z_owned_closure_reply_t, z_reply_is_ok, z_reply_ok,
     Z_CONSOLIDATION_MODE_NONE, Z_QUERY_TARGET_ALL,
 };
-use crate::get_to_peer::zext_get_to_peer;
+use crate::get_end::{zext_get, zext_get_options_default, zext_get_options_t};
 use crate::keyexpr::{z_view_keyexpr_from_substr, z_view_keyexpr_loan};
 use crate::pubsub::{
     z_closure_sample, z_closure_sample_move, z_declare_subscriber, z_loaned_sample_t,
@@ -745,13 +745,17 @@ unsafe fn ask(shared: &Arc<Shared>, ask: Ask) {
     // ends the query.
     let _ = if targeted {
         let peer = z_id_t { id: ask.zid };
-        zext_get_to_peer(
+        let mut ext: zext_get_options_t = core::mem::zeroed();
+        ext.struct_size = core::mem::size_of::<zext_get_options_t>();
+        zext_get_options_default(&mut ext);
+        ext.destination = &peer;
+        zext_get(
             &shared.session,
             z_view_keyexpr_loan(&view),
             core::ptr::null(),
             z_closure_reply_move(&mut callback),
             &mut options,
-            &peer,
+            &ext,
         )
     } else {
         z_get(

@@ -51,7 +51,7 @@ pub use core_view::event_log;
 pub use core_view::time_base;
 pub use core_view::{abi, bytes, ext_interface, keyexpr, session};
 #[cfg(feature = "replay-cache")]
-pub use core_view::{decl_watch, get, get_to_peer, pubsub, query, zid};
+pub use core_view::{decl_watch, get, get_end, pubsub, query, zid};
 
 // The doors, gated as the core's crate root gates them.
 #[cfg(any(

@@ -1293,8 +1293,8 @@ pub(crate) unsafe fn parameters_in<'a>(
 }
 
 /// Where a get is asked from: a session, with the get's key, its options, the node it is
-/// addressed to (`zext_get_to_peer`) or the code that refusal answers (`Ok(None)` for every `z_*`
-/// door) and the set of links it is limited to (`zext_get_on_links`, [`DoorLinks::NONE`] for
+/// addressed to (`zext_get`'s destination) or the code that refusal answers (`Ok(None)` for every
+/// `z_*` door) and the set of links it is limited to (`zext_get`'s links, [`DoorLinks::NONE`] for
 /// every other door), or a querier, with the get's options. The one difference between the get
 /// doors, which [`get_door`] reads.
 pub(crate) enum GetFrom {
@@ -1331,11 +1331,11 @@ pub(crate) struct GetSource<'a> {
     pub(crate) asked_for: GetFor,
 }
 
-/// Whom a get is asked for beside its key: the node it is addressed to (`zext_get_to_peer`), the
+/// Whom a get is asked for beside its key: the node it is addressed to (`zext_get`), the
 /// write filter of the querier asking, by which the engine decides the links the get goes out on
 /// as the session's `write-filter-scope` says
 /// ([`wz_capi_port::SessionEngine::get_through_filter`]), and the set of links the get or its
-/// querier was limited to (`zext_get_on_links`, `zext_declare_querier_on_links`). None of them,
+/// querier was limited to (`zext_get`, `zext_declare_querier`). None of them,
 /// for a get of the session.
 pub(crate) struct GetFor {
     pub(crate) target_peer: Option<Vec<u8>>,
@@ -1345,7 +1345,7 @@ pub(crate) struct GetFor {
     pub(crate) ext: crate::get_end::GetExt,
 }
 
-/// The one body of every get door (`z_get`, `z_get_with_parameters_substr`, `zext_get_to_peer`,
+/// The one body of every get door (`z_get`, `z_get_with_parameters_substr`, `zext_get`,
 /// `z_querier_get`, `z_querier_get_with_parameters_substr`, `z_liveliness_get`): the moved parts of the options taken,
 /// the closure adopted, what the get asks under read from where it is asked ([`GetFrom`]), the
 /// closure counted where its owner waits for it, the ask lent and issued.
@@ -1400,7 +1400,11 @@ pub(crate) unsafe fn get_door_told(
         Ok(adopted) => adopted,
         Err(code) => return code,
     };
-    #[cfg(feature = "get-options")]
+    #[cfg(any(
+        feature = "get-options",
+        feature = "get-to-peer",
+        feature = "switch-doors"
+    ))]
     if ext.refused() != Z_OK {
         return ext.refused();
     }
@@ -1632,7 +1636,7 @@ impl PicoQueryQos {
 /// The caller has already adopted the C closure, so `closure` owns the
 /// `drop(context)` from here: every path below completes the get.
 ///
-/// `asked_for.target_peer` is the node the get is addressed to (`zext_get_to_peer`),
+/// `asked_for.target_peer` is the node the get is addressed to (`zext_get`'s destination),
 /// already admitted by the build's `targeted-query` policy; `None` is the get
 /// every `z_*` entry point asks. An engine that cannot address a get to one node
 /// asks no link and the get answers `ZEXT_ERR_UNSUPPORTED`, completed with no
@@ -1666,7 +1670,7 @@ pub(crate) fn issue_get(
     // acceptance it reads off the options in the session's dialect, zenoh-pico's for this ABI, so
     // the door judges none.
 
-    // A target reaches here only from `zext_get_to_peer`, which admitted it by the session's
+    // A target reaches here only from `zext_get`'s destination, admitted by the session's
     // snapshot, so only a build whose domain allows the `targeted-query` policy on can be handed
     // one. Read as a `const` item, the domain is decided when the crate is compiled, so a build
     // that allows only off has no addressed path below: off costs nothing. (A plain call of a

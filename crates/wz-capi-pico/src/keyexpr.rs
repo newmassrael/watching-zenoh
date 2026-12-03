@@ -1524,7 +1524,7 @@ pub unsafe extern "C" fn z_declare_keyexpr(
 }
 
 /// [`z_declare_keyexpr`]'s body, the declaration told to the links of `links`, which a
-/// `*_on_links` door admitted (`DoorLinks::NONE` for every link): its refusal answered after a
+/// zext door's `links` admitted (`DoorLinks::NONE` for every link): its refusal answered after a
 /// null `declared` and before anything else, and nothing declared or written on any refusal.
 ///
 /// # Safety

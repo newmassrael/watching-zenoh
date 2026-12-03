@@ -134,6 +134,8 @@ mod replay_types {
         view::get::z_moved_encoding_t => crate::encoding::z_moved_encoding_t,
         view::get::z_query_consolidation_t => crate::get::z_query_consolidation_t,
         view::get::z_get_options_t => crate::get::z_get_options_t,
+        view::get_end::zext_link_set_t => crate::link_slots::zext_link_set_t,
+        view::get_end::zext_get_options_t => crate::get_end::zext_get_options_t,
         view::decl_watch::zext_declaration_event_t => crate::decl_watch::zext_declaration_event_t,
         view::decl_watch::zext_owned_declaration_listener_t => crate::decl_watch::zext_owned_declaration_listener_t,
         view::decl_watch::zext_moved_declaration_listener_t => crate::decl_watch::zext_moved_declaration_listener_t,
@@ -297,7 +299,8 @@ fn every_function_the_replay_doors_import_has_the_core_s_signature() {
     same_fn!(get::z_get_options_default(_));
     same_fn!(get::z_reply_is_ok(_));
     same_fn!(get::z_reply_ok(_));
-    same_fn!(get_to_peer::zext_get_to_peer(_, _, _, _, _, _));
+    same_fn!(get_end::zext_get(_, _, _, _, _, _));
+    same_fn!(get_end::zext_get_options_default(_));
     same_fn!(decl_watch::zext_declare_declaration_listener(_, _, _, _, _));
     same_fn!(decl_watch::zext_undeclare_declaration_listener(_));
 }
@@ -505,6 +508,20 @@ fn every_value_the_replay_doors_allocate_has_the_core_s_layout() {
         crate::get::z_get_options_t;
         source_info,
         cancellation_token
+    );
+    same_size!(
+        view::get_end::zext_get_options_t,
+        crate::get_end::zext_get_options_t
+    );
+    same_fields!(
+        view::get_end::zext_get_options_t,
+        crate::get_end::zext_get_options_t;
+        reserved_size,
+        links,
+        ended,
+        destination,
+        fallback,
+        reserved,
     );
     same_size!(
         view::decl_watch::zext_declaration_event_t,

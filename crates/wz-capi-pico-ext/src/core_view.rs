@@ -651,9 +651,29 @@ pub mod get {
     }
 }
 
-/// A get addressed to one node (`crate::get_to_peer`).
+/// The get of the core addressed to one node (`crate::get_end`).
 #[cfg(feature = "replay-cache")]
-pub mod get_to_peer {
+pub mod get_end {
+    /// A set of the session's links (pico-side `zext_link_set_t`).
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct zext_link_set_t {
+        pub slots: u64,
+    }
+
+    /// `zext_get`'s options (`zext_get_options_t`), which the replay subscriber sizes, fills
+    /// with `zext_get_options_default` and names its publisher's node in.
+    #[repr(C)]
+    pub struct zext_get_options_t {
+        pub struct_size: usize,
+        pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
+        pub links: zext_link_set_t,
+        pub ended: Option<unsafe extern "C" fn(end: u8, context: *mut core::ffi::c_void)>,
+        pub destination: *const super::zid::z_id_t,
+        pub fallback: u8,
+        pub reserved: [u8; 7],
+    }
+
     #[cfg_attr(
         all(not(test), windows, target_arch = "x86"),
         link(
@@ -667,14 +687,15 @@ pub mod get_to_peer {
         link(name = "wz_capi_pico", kind = "raw-dylib")
     )]
     extern "C" {
-        pub fn zext_get_to_peer(
+        pub fn zext_get(
             session: *const super::session::z_loaned_session_t,
             keyexpr: *const super::abi::z_loaned_keyexpr_t,
             parameters: *const core::ffi::c_char,
             callback: *mut super::get::z_moved_closure_reply_t,
             options: *mut super::get::z_get_options_t,
-            peer: *const super::zid::z_id_t,
+            ext: *const zext_get_options_t,
         ) -> crate::result::ZResult;
+        pub fn zext_get_options_default(options: *mut zext_get_options_t);
     }
 }
 

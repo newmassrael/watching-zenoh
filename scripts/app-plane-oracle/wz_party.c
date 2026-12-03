@@ -435,7 +435,7 @@ typedef struct {
     size_t piece;
 } live_piece_t;
 
-static z_result_t put_piece(void *context, const uint8_t *piece, size_t len) {
+static z_result_t put_piece(const uint8_t *piece, size_t len, void *context) {
     live_piece_t *at = context;
     printf("piece %zu %zu ", at->put, at->piece);
     print_hex(piece, len);
@@ -729,7 +729,7 @@ typedef struct {
     size_t piece;
 } piece_place_t;
 
-static z_result_t print_piece(void *context, const uint8_t *piece, size_t len) {
+static z_result_t print_piece(const uint8_t *piece, size_t len, void *context) {
     piece_place_t *place = context;
     printf("piece %zu %zu ", place->frame, place->piece);
     print_hex(piece, len);

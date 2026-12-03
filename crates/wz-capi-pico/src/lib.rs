@@ -537,8 +537,10 @@ pub mod encoding;
 // unstable surface.
 #[cfg(feature = "encoding-parts")]
 pub mod encoding_parts;
-// What one write states beside upstream's options and what became of it: wz doors (`zext.h`) of
-// the unstable surface; the statements every write's body takes are here in every build.
+// A write and a publisher's declaration with what wz adds to their twins in one options struct
+// (`zext_put`, `zext_delete`, `zext_publisher_put`, `zext_publisher_delete`,
+// `zext_declare_publisher`): wz doors (`zext.h`) of the unstable surface; the statements every
+// write's body takes are here in every build.
 pub mod publication;
 // A live publisher's settings, read and changed, and its declared encoding read as its parts: wz
 // doors (`zext.h`) of the unstable surface.
@@ -574,17 +576,18 @@ mod door_links;
 mod ffi;
 #[cfg(feature = "query")]
 pub mod get;
-// How a get ended, told to a program that asks (`zext_get`, `zext_liveliness_get`): wz doors
-// (`zext.h`); what the twins' one body is handed beside, in every build with the query plane.
+// A get with what wz adds to its twin in one options struct (`zext_get`, `zext_liveliness_get`):
+// wz doors (`zext.h`); what the twins' one body is handed beside, in every build with the query
+// plane.
 #[cfg(feature = "query")]
 pub mod get_end;
 // The record a pending get of the program's keeps in its place.
 #[cfg(feature = "query")]
 mod get_row;
-// A get addressed to one node by its zenoh id: a wz door (`zext.h`), refused while the build's
-// `targeted-query` policy is off.
+// The node a get is addressed to by its zenoh id (`zext_get`'s destination), refused while the
+// session's `targeted-query` policy is off.
 #[cfg(feature = "query")]
-pub mod get_to_peer;
+mod get_to_peer;
 pub mod handlers;
 // The pico internals the unstable arm's headers call from code clang emits into every program
 // that includes them (`_z_pending_query_cancellation_data_clear`).
@@ -634,7 +637,13 @@ pub mod link_sets;
 #[cfg(any(
     feature = "switch-doors",
     feature = "token-state",
-    feature = "matching-links"
+    feature = "matching-links",
+    feature = "publication-options",
+    feature = "publish-retry",
+    all(
+        feature = "query",
+        any(feature = "get-options", feature = "get-to-peer")
+    )
 ))]
 mod link_slots;
 // The table of a config that gives an entity declared with no set of links its set.
@@ -688,10 +697,10 @@ mod process_pool;
 ))]
 #[cfg(not(wz_additional_apart))]
 pub mod proto_file;
-// A put or a delete with a bounded retry for links with no room: wz doors (`zext.h`) of the
-// unstable surface, refused while the session's `publisher-admission-retry` policy is off.
+// A write's bounded retry for links with no room, the `retry` of a write door's options, refused
+// while the session's `publisher-admission-retry` policy is off.
 #[cfg(feature = "publish-retry")]
-pub mod publish_retry;
+mod publish_retry;
 pub mod pubsub;
 pub mod qos;
 #[cfg(feature = "query")]
@@ -783,6 +792,8 @@ mod sized;
     feature = "segment-sender",
     feature = "publish-retry",
     feature = "get-options",
+    feature = "get-to-peer",
+    feature = "switch-doors",
     feature = "remote-declaration-watch",
     feature = "declarations-synced-event",
     feature = "open-declared",
@@ -805,9 +816,12 @@ mod sized_in;
     feature = "link-settings",
     feature = "segment-sender",
     feature = "get-options",
+    feature = "get-to-peer",
+    feature = "switch-doors",
     feature = "remote-declaration-watch",
     feature = "declarations-synced-event",
     feature = "publication-options",
+    feature = "publish-retry",
     feature = "open-declared",
     all(
         not(wz_additional_apart),

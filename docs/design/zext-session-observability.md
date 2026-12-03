@@ -321,8 +321,9 @@ after the drop. The tokio engine keeps no end of a get apart from the drop of it
 
 ## 6. A get to one node, on every engine, by its group when no link reaches it, with a report
 
-**Upstream.** Neither upstream addresses a get to one node. wz's `zext_get_to_peer` does on the tokio
-engine and refuses on the cooperative one.
+**Upstream.** Neither upstream addresses a get to one node. wz's get to one node (once a door of its own,
+now the `destination` of `zext_get`'s options) did on the tokio engine and was refused on the
+cooperative one.
 
 **The members of `zext_get_options_t`.**
 
@@ -337,7 +338,8 @@ engine and refuses on the cooperative one.
   (`docs/design/zext-publication-options.md` section 1), with the way it went: on a link, through a
   group, or not at all.
 
-The destination is admitted by the session's `targeted-query` policy, as `zext_get_to_peer`'s is.
+The destination is admitted by the session's `targeted-query` policy, in a build with `get-to-peer`;
+without it a destination is `ZEXT_ERR_UNSUPPORTED`.
 
 **Engines.** The cooperative engine honours the get's target (`QueryOptionsOf::target_peer`) in the
 fan of its legs: one leg, on the face whose peer is the node, or on the group whose member table

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //
-//! A get addressed to one node through the C door (`zext_get_to_peer`): a session that listens,
+//! A get addressed to one node through the C door (`zext_get`'s destination): a session that listens,
 //! and two peers that dial it and each answer on the same key.
 //!
 //! What is held, on whichever engine the build runs: a plain `z_get` reaches both answering peers
@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use wz_capi_pico::get_to_peer::zext_get_to_peer;
+use wz_capi_pico::get_end::{zext_get, zext_get_options_default, zext_get_options_t};
 use wz_capi_pico::result::ZEXT_ERR_POLICY_OFF;
 use wz_capi_pico::zid::{z_id_t, z_info_zid};
 use wz_capi_pico::{
@@ -166,6 +166,17 @@ unsafe fn answering_peer(
     (session, queryable)
 }
 
+/// `zext_get`'s options of this build's size, addressed to `peer` and stating nothing else.
+fn addressed_to(peer: &z_id_t) -> zext_get_options_t {
+    // SAFETY: all-zero bytes are options; the door writes their defaults over them.
+    let mut ext: zext_get_options_t = unsafe { std::mem::zeroed() };
+    ext.struct_size = std::mem::size_of::<zext_get_options_t>();
+    // SAFETY: `ext` holds its `struct_size` bytes.
+    unsafe { zext_get_options_default(&mut ext) };
+    ext.destination = peer;
+    ext
+}
+
 /// Ask [`KEY`] from `session`, addressed to `peer` through the door or, with `None`, through
 /// `z_get`; the code the call answered and the get's counters.
 unsafe fn ask(session: &z_owned_session_t, peer: Option<&z_id_t>) -> (i8, Get) {
@@ -185,13 +196,13 @@ unsafe fn ask(session: &z_owned_session_t, peer: Option<&z_id_t>) -> (i8, Get) {
     let mut options: z_get_options_t = std::mem::zeroed();
     z_get_options_default(&mut options);
     let rc = match peer {
-        Some(peer) => zext_get_to_peer(
+        Some(peer) => zext_get(
             z_session_loan(session),
             z_view_keyexpr_loan(&view),
             std::ptr::null(),
             z_closure_reply_move(&mut closure),
             &mut options,
-            peer,
+            &addressed_to(peer),
         ),
         None => z_get(
             z_session_loan(session),
@@ -393,9 +404,10 @@ fn with_the_policy_on_a_get_to_one_peer_asks_that_peer_alone() {
     }
 }
 
-/// A null peer is refused, and the get's callback is consumed all the same.
+/// Options short of their base are refused, their destination unread, and the get's callback is
+/// consumed all the same.
 #[test]
-fn a_get_to_no_peer_is_refused_and_consumes_its_callback() {
+fn a_get_with_options_short_of_their_base_is_refused_and_consumes_its_callback() {
     let _program = crate::programs::admit();
     let port = free_port();
     let endpoint = CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
@@ -415,16 +427,21 @@ fn a_get_to_no_peer_is_refused_and_consumes_its_callback() {
         );
         let mut view: z_view_keyexpr_t = std::mem::zeroed();
         assert_eq!(z_view_keyexpr_from_str(&mut view, KEY.as_ptr()), Z_OK);
+        let node = z_id_t { id: [7; 16] };
+        let short = zext_get_options_t {
+            struct_size: std::mem::size_of::<usize>(),
+            ..addressed_to(&node)
+        };
         assert_eq!(
-            zext_get_to_peer(
+            zext_get(
                 z_session_loan(&asker),
                 z_view_keyexpr_loan(&view),
                 std::ptr::null(),
                 z_closure_reply_move(&mut closure),
                 std::ptr::null_mut(),
-                std::ptr::null(),
+                &short,
             ),
-            wz_capi_pico::Z_ERR_NULL
+            wz_capi_pico::Z_EINVAL
         );
         assert_eq!(
             get.done.load(Ordering::SeqCst),

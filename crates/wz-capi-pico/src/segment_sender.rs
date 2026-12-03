@@ -17,8 +17,8 @@
 //! # Ownership
 //!
 //! `zext_segment_sender_new` makes a `zext_owned_segment_sender_t`, and every door that uses it
-//! takes the loan (`zext_segment_sender_loan`), but for `zext_segment_sender_set`, which changes
-//! the number the next message carries and so takes the mutable loan
+//! takes the loan (`zext_segment_sender_loan`), but for `zext_segment_sender_set_next`, which
+//! changes the number the next message carries and so takes the mutable loan
 //! (`zext_segment_sender_loan_mut`). `zext_segment_sender_drop` releases it through
 //! the moved form (`zext_segment_sender_move`) and leaves the gravestone, so a second drop does
 //! nothing; `zext_internal_segment_sender_null` writes the gravestone and
@@ -163,10 +163,11 @@ unsafe impl crate::sized_in::SizedIn for zext_segment_put_options_t {
     const BASE: usize = core::mem::size_of::<Self>();
 }
 
-/// What [`zext_segment_sender_split`] hands each piece to, with the caller's context. A return
-/// other than `Z_OK` stops the split, which returns it. The piece is valid only during the call.
+/// What [`zext_segment_sender_split`] hands each piece to, with the caller's context last, as a
+/// visitor takes it. A return other than `Z_OK` stops the split, which returns it. The piece is
+/// valid only during the call.
 pub type zext_segment_piece_fn =
-    unsafe extern "C" fn(context: *mut c_void, piece: *const u8, len: usize) -> ZResult;
+    unsafe extern "C" fn(piece: *const u8, len: usize, context: *mut c_void) -> ZResult;
 
 impl zext_owned_segment_sender_t {
     fn null_value() -> Self {
@@ -518,7 +519,7 @@ pub unsafe extern "C" fn zext_segment_sender_split(
             return Z_ERR_NULL;
         };
         let hand = |piece: &[u8]| -> Result<(), ZResult> {
-            match emit(context, piece.as_ptr(), piece.len()) {
+            match emit(piece.as_ptr(), piece.len(), context) {
                 Z_OK => Ok(()),
                 code => Err(code),
             }
@@ -541,7 +542,7 @@ pub unsafe extern "C" fn zext_segment_sender_split(
 /// # Safety
 /// `this_` is null or a loaned sender; `out` is null or writable.
 #[no_mangle]
-pub unsafe extern "C" fn zext_segment_sender_next(
+pub unsafe extern "C" fn zext_segment_sender_get_next(
     this_: *const zext_loaned_segment_sender_t,
     out: *mut u64,
 ) -> bool {
@@ -568,7 +569,7 @@ pub unsafe extern "C" fn zext_segment_sender_next(
 /// # Safety
 /// `this_` is null or a mutably loaned sender.
 #[no_mangle]
-pub unsafe extern "C" fn zext_segment_sender_set(
+pub unsafe extern "C" fn zext_segment_sender_set_next(
     this_: *mut zext_loaned_segment_sender_t,
     value: u64,
 ) -> ZResult {

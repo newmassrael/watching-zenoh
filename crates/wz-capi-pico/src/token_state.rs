@@ -243,7 +243,9 @@ mod tests {
     mod sessions {
         use super::*;
         use crate::link_sets::tests::sessions::{close, key, listen_locator, open, until};
-        use crate::link_sets::zext_liveliness_declare_token_on_links;
+        use crate::link_sets::{
+            zext_liveliness_declare_token, zext_liveliness_token_options_t, DeclareOptions,
+        };
         use crate::liveliness::{
             z_liveliness_token_drop, z_liveliness_token_loan, z_liveliness_token_move,
             z_owned_liveliness_token_t,
@@ -273,14 +275,15 @@ mod tests {
             keyexpr: &'static str,
             links: Option<&zext_link_set_t>,
         ) -> z_owned_liveliness_token_t {
+            let ext = links.map(|links| zext_liveliness_token_options_t::on(*links));
             let mut token: z_owned_liveliness_token_t = core::mem::zeroed();
             assert_eq!(
-                zext_liveliness_declare_token_on_links(
+                zext_liveliness_declare_token(
                     zs,
                     &mut token,
                     &key(keyexpr),
                     core::ptr::null(),
-                    links.map_or(core::ptr::null(), core::ptr::from_ref),
+                    ext.as_ref().map_or(core::ptr::null(), core::ptr::from_ref),
                 ),
                 Z_OK
             );

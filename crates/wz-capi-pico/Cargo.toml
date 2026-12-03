@@ -482,16 +482,16 @@ link-settings = [
     "wz-capi-core?/link-settings",
     "wz-capi-coop?/link-settings",
 ]
-# `switch-doors`: an entity, a get or a put limited to a set of the session's links, the doors
-# `zext_link_set_from_slots` and the `zext_*_on_links` twins of the declaring doors, of `z_get` and
-# of `z_put` (policy `entity-link-restriction`, which refuses a set while it is off). wz's own,
-# which zenoh-pico has not, so off as the reference build is, and part of the unstable surface: it
-# implies `unstable-api` and the planes its doors declare on. A put states its set in its options
-# (`wz-session-core`'s `publish-statements`). The cooperative engine numbers its links and honours
-# a set only with its `link-sets`, which this selects where that engine is the build's; the tokio
-# engine honours one in every build. The doors a program reads a set back by, a key declared on a
-# set, a write filter answered link by link, a config's table of sets and a publish's retry are
-# capabilities of their own, below.
+# `switch-doors`: an entity, a get or a put limited to a set of the session's links, the door
+# `zext_link_set_from_slots` and the `links` member of the declaring doors' options, of `zext_get`'s
+# and of `zext_put`'s (policy `entity-link-restriction`, which refuses a set while it is off).
+# wz's own, which zenoh-pico has not, so off as the reference build is, and part of the unstable
+# surface: it implies `unstable-api` and the planes its doors declare on. A put states its set in
+# its options (`wz-session-core`'s `publish-statements`). The cooperative engine numbers its
+# links and honours a set only with its `link-sets`, which this selects where that engine is the
+# build's; the tokio engine honours one in every build. The doors a program reads a set back by, a
+# key declared on a set, a write filter answered link by link, a config's table of sets and a
+# publish's retry are capabilities of their own, below.
 switch-doors = [
     "unstable-api",
     "query",
@@ -513,8 +513,8 @@ key-set-closed = [
     "wz-capi-core?/key-set-closed",
     "wz-capi-coop?/key-set-closed",
 ]
-# `publish-retry`: `zext_put_with_retry`, `zext_delete_with_retry` and their publisher twins, a put or
-# a delete with a bounded retry for links with no room (policy `publisher-admission-retry`). wz's
+# `publish-retry`: the `retry` member of the options of `zext_put`, `zext_delete` and their
+# publisher twins, a bounded retry for links with no room (policy `publisher-admission-retry`). wz's
 # own, which zenoh-pico has not, so off as the reference build is, and part of the unstable
 # surface. A publish states its retry in its options (`wz-session-core`'s `publish-statements`);
 # the cooperative engine carries one out with its `admission-retry` on the arm whose faces' legs
@@ -526,7 +526,7 @@ publish-retry = [
     "wz-capi-core?/publish-retry",
     "wz-capi-coop?/admission-retry",
 ]
-# `keyexpr-on-links`: `zext_declare_keyexpr_on_links` and `zext_keyexpr_get_link_set`, a key expression
+# `keyexpr-on-links`: `zext_declare_keyexpr` and `zext_keyexpr_get_link_set`, a key expression
 # declared to the nodes behind a set of links alone, and its set read back. wz's own and part of
 # the unstable surface; a set is `switch-doors`', which it implies. The declaration's body is the
 # one every key declaration takes, so the engine carries nothing of its own for it.
@@ -1080,12 +1080,13 @@ session-step = ["multi-thread", "wz-capi-core?/session-step"]
 config-drive = ["multi-thread", "wz-capi-core?/config-drive"]
 # `redeclare`: `zext_redeclare`, a session's declarations told to its peers again.
 redeclare = ["unstable-api", "wz-capi-core?/redeclare"]
-# `get-to-peer`: `zext_get_to_peer`, a get addressed to one node; without it a get names no
-# target and the `targeted-query` policy still refuses one by name. Both engines ask it of the one
-# node's link: the cooperative engine with its `get-to-peer`, selected here where that engine is
-# the build's.
+# `get-to-peer`: the `destination` member of `zext_get`'s options, a get addressed to one node;
+# without it a destination is `ZEXT_ERR_UNSUPPORTED` and the `targeted-query` policy still refuses
+# one by name. Both engines ask it of the one node's link: the cooperative engine with its
+# `get-to-peer`, selected here where that engine is the build's.
 get-to-peer = ["query", "wz-capi-core?/get-to-peer", "wz-capi-coop?/get-to-peer"]
-# `get-options`: `zext_get` and `zext_liveliness_get`, a get whose program is told how it ended.
+# `get-options`: the `ended` member of `zext_get`'s options and `zext_liveliness_get`, a get whose
+# program is told how it ended.
 get-options = ["unstable-api", "query", "wz-capi-core?/get-options"]
 # `callbacks-refused`: `zext_callbacks_get_refused`, how many callbacks the library did not run
 # because the threads inside callbacks filled its table.
@@ -1103,23 +1104,26 @@ placed-channels = ["wz-capi-core?/placed-channels"]
 # predicates of a locality, which its library keeps to itself. They read no session, so they select
 # no engine.
 locality-check = ["unstable-api", "wz-capi-core?/locality-check"]
-# `encoding-parts`: `zext_encoding_parts`, an encoding read as its id, its text and its schema where
-# they lie, with no heap. It reads no session, so it selects no engine.
+# `encoding-parts`: `zext_encoding_get_parts`, an encoding read as its id, its text and its schema
+# where they lie, with no heap. It reads no session, so it selects no engine.
 encoding-parts = ["unstable-api", "wz-capi-core?/encoding-parts"]
-# `publication-options`: `zext_put`, `zext_delete`, `zext_publisher_put` and `zext_publisher_delete`,
-# a write with a QoS of its own, an attachment on a delete, one node it goes to and a report of what
-# became of it, and `zext_declare_publisher`, a publisher for one node. The node is a statement of
-# the publish (`wz-session-core`'s `publish-statements`), which the cooperative engine sends only
-# with its `publish-target`, selected here where that engine is the build's; the tokio engine sends
-# one in every build and declares no publisher for one node.
+# `publication-options`: the `qos`, `destination`, `attachment` and `report` members of the
+# options of `zext_put`, `zext_delete`, `zext_publisher_put` and `zext_publisher_delete`, a write
+# with a QoS of its own, an attachment on a delete, one node it goes to and a report of what became
+# of it, and the `destination` of `zext_declare_publisher`'s, a publisher for one node. A door of
+# several members is in a build with any capability one of them needs, and refuses a member of one
+# it lacks with `ZEXT_ERR_UNSUPPORTED`. The node is a statement of the publish (`wz-session-core`'s
+# `publish-statements`), which the cooperative engine sends only with its `publish-target`,
+# selected here where that engine is the build's; the tokio engine sends one in every build and
+# declares no publisher for one node.
 publication-options = [
     "unstable-api",
     "wz-session-core/publish-statements",
     "wz-capi-core?/publication-options",
     "wz-capi-coop?/publish-target",
 ]
-# `publisher-settings`: `zext_publisher_settings` and `zext_publisher_set_settings`, a live
-# publisher's QoS read back and changed for its next writes, and `zext_publisher_encoding`, the
+# `publisher-settings`: `zext_publisher_get_settings` and `zext_publisher_set_settings`, a live
+# publisher's QoS read back and changed for its next writes, and `zext_publisher_get_encoding`, the
 # encoding it was declared with read as `encoding-parts` reads one. The settings are the
 # publisher's own word, which every engine's publish reads alike, so it selects no engine.
 publisher-settings = ["unstable-api", "encoding-parts", "wz-capi-core?/publisher-settings"]

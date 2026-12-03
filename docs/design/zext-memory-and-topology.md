@@ -306,7 +306,7 @@ is left to the structural lane.
 | the TLS library's memory | `zext_tls_memory_place` | section 2 |
 | the rows kept for history caches | `MAX_HISTORY_QUERYABLES`, `zext_session_set_history_queryables` | section 5 |
 | the session's tasks on the program's threads | `zext_session_task_arm`, `_run`, `_cancel` | section 4 |
-| a put's bounded retry for links with no room | `zext_admission_retry_t`, `zext_put_with_retry`, `zext_publisher_put_with_retry` | the admission retry lane |
+| a put's bounded retry for links with no room | `zext_retry_t`, the `retry` member of `zext_put`'s and `zext_publisher_put`'s options | the admission retry lane |
 | links that share one receive task | none: every link of a session shares its one read task | the engine as it is |
 
 A program describes a session so: it inserts each endpoint, states for an endpoint what its link is

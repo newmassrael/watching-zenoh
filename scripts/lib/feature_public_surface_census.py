@@ -753,12 +753,19 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # `zext_session_get_memory` and `zext_session_get_memory_row` and the two structs they
         # write, declared in `zext.h`; off by default, as upstream has no such doors.
         # `switch-doors` gates `pub mod link_sets`, whose public items are wz's own doors
-        # `zext_link_set_from_slots` and the eight `zext_*_on_links` doors, and the
-        # `zext_link_set_t` they take, declared in `zext.h`; off by default, as upstream has no
-        # such doors.
-        # `publish-retry` gates `pub mod publish_retry`, whose public items are wz's own doors
-        # `zext_put_with_retry`, `zext_delete_with_retry` and their publisher twins, and the
-        # `zext_admission_retry_t` they take; `matching-links`, `link-set-reads` and
+        # `zext_link_set_from_slots` and the declaring doors with an options struct
+        # (`zext_declare_subscriber`, `zext_declare_queryable`, `zext_declare_querier`,
+        # `zext_liveliness_declare_token`, `zext_liveliness_declare_subscriber`), their
+        # `*_options_default` doors and structs, and the `zext_link_set_t` they take, declared in
+        # `zext.h`; off by default, as upstream has no such doors. A door of several members is
+        # gated by any capability one of them needs: `switch-doors` gates, beside
+        # `publication-options`, the doors of `pub mod publication` that take a set of links
+        # (`zext_put`, `zext_declare_publisher`) and, beside `get-options`, those of
+        # `pub mod get_end`.
+        # `publish-retry` gates, beside `publication-options`, the write doors of
+        # `pub mod publication` (`zext_put`, `zext_delete`, `zext_publisher_put`,
+        # `zext_publisher_delete`, their `*_options_default` doors) and the `zext_retry_t` they
+        # take; `matching-links`, `link-set-reads` and
         # `keyexpr-on-links` each gate `pub mod link_reads`, whose public items are the doors that
         # read a write filter link by link, an entity's set and a key's set, and the structs they
         # write; `entity-link-table` gates `pub mod link_table`, whose public items are
@@ -772,20 +779,21 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # no such doors.
         # Each of the following gates wz's own doors, declared in `zext.h` and off by default, as
         # upstream has no such doors, and the types and constants they take: `encoding-parts`
-        # `pub mod encoding_parts` (`zext_encoding_parts`); `key-set-closed` `pub mod key_set`
+        # `pub mod encoding_parts` (`zext_encoding_get_parts`); `key-set-closed` `pub mod key_set`
         # (`zext_config_key_set`); `link-facts` `pub mod link_facts` (`zext_link_get_facts`,
         # `zext_session_get_links`); `link-peer` `pub mod link_peer` (`zext_sample_get_link_peer`,
         # `zext_query_get_link_peer`, `zext_reply_get_link_peer`); `link-settings`
         # `pub mod link_settings` (`zext_link_settings_default`, `zext_config_set_link_settings`);
         # `open-declared` `pub mod open_declared` (`zext_open`, `zext_close`);
-        # `publisher-settings` `pub mod publisher_settings` (`zext_publisher_settings`,
-        # `zext_publisher_set_settings`, `zext_publisher_encoding`) and, beside
+        # `publisher-settings` `pub mod publisher_settings` (`zext_publisher_get_settings`,
+        # `zext_publisher_set_settings`, `zext_publisher_get_encoding`) and, beside
         # `publication-options`, the `ZEXT_QOS_*` mask of `pub mod publication`;
         # `publication-options` the doors of `pub mod publication` (`zext_put`, `zext_delete`,
-        # `zext_publisher_put`, `zext_publisher_delete`, `zext_declare_publisher` and their two
-        # `*_options_default` doors) with the `ZEXT_SEND_*` outcomes; `get-options` the doors of
-        # `pub mod get_end` (`zext_get`, `zext_get_options_default` and, beside `liveliness-get`,
-        # `zext_liveliness_get`) with the `ZEXT_GET_*` ends; `locality-check` the two doors
+        # `zext_publisher_put`, `zext_publisher_delete`, `zext_declare_publisher` and their
+        # `*_options_default` doors) with the `ZEXT_SEND_*` outcomes and the `zext_qos_t` they
+        # take; `get-options` the doors of `pub mod get_end` (`zext_get`,
+        # `zext_get_options_default` and, beside `liveliness-get`, `zext_liveliness_get`) with the
+        # `ZEXT_GET_*` ends; `locality-check` the two doors
         # `zext_locality_allows_local` and `_remote` of `pub mod locality`; `tls-mbedtls`
         # `pub mod tls_memory` (`zext_tls_memory_place`, `zext_tls_memory_release`), the memory
         # of the TLS library's arena; `token-state` `pub mod token_state`
