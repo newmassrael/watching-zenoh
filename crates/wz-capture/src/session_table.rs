@@ -720,9 +720,15 @@ impl LinkIngest {
         &self.ip_facts
     }
 
-    /// One TCP segment of the flow, at the capture's `at_ns`.
-    pub(crate) fn observe_tcp(&mut self, segment: &crate::link::Segment<'_>, at_ns: Option<u64>) {
-        self.tcp_facts.observe(segment.from_low, segment, at_ns);
+    /// One TCP segment of the flow, at the capture's `at_ns`, and whether it
+    /// was a transmission or a copy read off another interface
+    /// ([`crate::tcp_facts::TcpFacts::observe_sighting`]).
+    pub(crate) fn observe_tcp(
+        &mut self,
+        segment: &crate::link::Segment<'_>,
+        at_ns: Option<u64>,
+    ) -> crate::tcp::Sighting {
+        self.tcp_facts.observe_sighting(segment, at_ns)
     }
 
     /// What the flow's TCP connection did; empty for a flow that is not TCP.

@@ -1886,7 +1886,7 @@
  *
  * Every family in `value_families` now carries a `carries` axis:
  *
- *     {"name":"fields","revision":91,"key":"kind","values":[...],
+ *     {"name":"fields","revision":92,"key":"kind","values":[...],
  *      "carries":[{"word":"bits",
  *                  "shapes":[["end","name","selector_path","start","value"]]},
  *                 {"word":"opaque",
@@ -3558,6 +3558,7 @@ int wz_dissect_pcap_census_where_limited(const unsigned char *bytes, size_t len,
  *                                               "packet":15,"at_ns":T}]},
  *                     "ack_gap_ns":{"samples":1,"median":40000000,
  *                                   "max":40000000},"more":0,
+ *                     "folded_copies":0,
  *                     "send_bursts":{"bursts":[{"packet":5,"at_ns":T,
  *                                               "idle_ns":300000000,
  *                                               "flights":[{"segments":10,
@@ -3620,6 +3621,19 @@ int wz_dissect_pcap_census_where_limited(const unsigned char *bytes, size_t len,
  * sixteen bursts that reached a second flight; `count` is every burst,
  * `one_flight` those that ended (or so far stand) within one flight and are
  * not listed, `more` the bursts of two flights or more past the list.
+ *
+ * (field-document revision 92, row_facts 32) Each direction also carries,
+ * after `more`, `folded_copies`: its segments read again off another capture
+ * interface (the pcapng interface ids `network.interface_ids` lists), the same
+ * sequence number, length, flags, acknowledgement, window and payload bytes as
+ * a segment already read off a different interface. A copy is the same packet
+ * seen twice, not the sender sending it again: it is counted here and in no
+ * other member of `tcp`, adds nothing to `health.streams.retransmits` and
+ * gives the stream no bytes, so a connection captured on two interfaces reads
+ * as it reads captured on one. A segment read again off the SAME interface is
+ * a retransmission, and a SYN read again there a retried SYN, as before. Each
+ * direction remembers its last 64 distinct segments, so a copy that trails
+ * the segment it repeats by more is counted as a retransmission.
  *
  * @values fields answer
  * @values fields retransmit
@@ -7110,7 +7124,7 @@ int wz_dissect_transport_layout_e2e(const unsigned char *bytes, size_t len,
  *
  * R2175 -- the document is at REVISION 3, and the fourth key is `value_families`:
  *
- *     "value_families":[{"name":"fields","revision":91,"key":"state",
+ *     "value_families":[{"name":"fields","revision":92,"key":"state",
  *                        "values":["decoded","encoding_mismatch",…]}, …]
  *
  * every key in every document whose VALUE this build draws from a closed set,

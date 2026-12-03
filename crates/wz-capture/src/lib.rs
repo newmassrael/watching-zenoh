@@ -326,6 +326,9 @@ pub mod dns;
 pub mod session_table_json;
 #[cfg(all(test, feature = "dissect"))]
 mod session_table_tests;
+// A connection read off two capture interfaces, through the whole dissection.
+#[cfg(test)]
+mod tcp_copies_tests;
 pub mod tcp_facts;
 pub mod tls_handshake;
 // Captures of upstream software outside the calibration corpus
@@ -9915,10 +9918,13 @@ impl Dissection {
             &segment.checksums,
             segment.rst,
         );
-        // A vsock record rides this path too, with no TCP header to read.
-        if segment.flow.link() == link::LinkKind::Tcp {
-            self.flows[idx].ingest.observe_tcp(&segment, ts_nanos);
-        }
+        // A vsock record rides this path too, with no TCP header to read and
+        // no second interface to have been read off.
+        let sighting = if segment.flow.link() == link::LinkKind::Tcp {
+            self.flows[idx].ingest.observe_tcp(&segment, ts_nanos)
+        } else {
+            tcp::Sighting::Sent
+        };
         self.advance_clock(idx, ts_nanos, FlowKind::Stream);
         let flow = &mut self.flows[idx];
         // Item 252 — recorded for every segment, a pure ACK included: a
@@ -9926,23 +9932,28 @@ impl Dissection {
         // evidence of a second path as one carrying bytes, and gating on
         // payload would make the answer depend on what the peer had to say.
         flow.carriers.observe(&segment.tunnel);
-        let direction = if segment.from_low {
-            Direction::A
-        } else {
-            Direction::B
-        };
-        // The instant the segment's bytes will be known by: THIS packet's, or
-        // where the packet carried none, the flow's clock as it stands (sticky,
-        // for the reason `the_capture_clock_is_sticky_and_an_unstamped_packet_\
-        // inherits_it` states). Read AFTER the clock moved, so a stamped packet
-        // gives its own.
-        let at_ns = flow.session.observed_at_nanos();
-        let before = flow.assembler(direction).len();
-        match direction {
-            Direction::A => flow.low_to_high.push_located(&segment, at_ns, at),
-            Direction::B => flow.high_to_low.push_located(&segment, at_ns, at),
-        };
-        flow.deliver_from(direction, before);
+        // A copy read off another interface repeats bytes the stream already
+        // took from the transmission it copies: handed to the assembler it would
+        // count as a retransmission the sender never made.
+        if sighting == tcp::Sighting::Sent {
+            let direction = if segment.from_low {
+                Direction::A
+            } else {
+                Direction::B
+            };
+            // The instant the segment's bytes will be known by: THIS packet's, or
+            // where the packet carried none, the flow's clock as it stands (sticky,
+            // for the reason `the_capture_clock_is_sticky_and_an_unstamped_packet_\
+            // inherits_it` states). Read AFTER the clock moved, so a stamped packet
+            // gives its own.
+            let at_ns = flow.session.observed_at_nanos();
+            let before = flow.assembler(direction).len();
+            match direction {
+                Direction::A => flow.low_to_high.push_located(&segment, at_ns, at),
+                Direction::B => flow.high_to_low.push_located(&segment, at_ns, at),
+            };
+            flow.deliver_from(direction, before);
+        }
         flow.last_activity = packet_index;
         // R311y713 (§B4) — and the CAPTURE INSTANT beside the file position.
         // `or` and not assignment: a source that stamps some packets and not

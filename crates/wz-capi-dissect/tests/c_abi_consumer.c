@@ -4914,8 +4914,11 @@ int main(void) {
      * Keys and a word arrive; nothing retires.
      * 91: `capture_interfaces` lists a classic pcap's file headers too, and
      * each entry gains `section_first_packet`, the packet its section
-     * begins at. A key arrives; nothing retires. */
-    revisioned[2].revision = 91;
+     * begins at. A key arrives; nothing retires.
+     * 92: each TCP direction gains `folded_copies`, the segments read
+     * again off another capture interface, counted there and as no
+     * retransmission. A key arrives; nothing retires. */
+    revisioned[2].revision = 92;
     revisioned[2].doc = NULL;
     rc = wz_dissect_pcap_fields(pcap, sizeof pcap, 0, &revisioned[2].doc);
     CHECK(rc == WZ_DISSECT_OK, "fields rc=%d", rc);
