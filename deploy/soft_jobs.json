@@ -136,6 +136,19 @@
     },
     {
       "workflow": ".github/workflows/platform.yml",
+      "job": "pico-upstream-windows-single-thread",
+      "step": null,
+      "kind": "continue-on-error",
+      "why_soft": "zenoh-pico's programs of its single-threaded arm (the API tests that need no network, the examples of that arm of each set, tests/single_thread.py) compiled against the release's single-threaded package of each width and run beside a stock zenohd and zenoh-pico's own counterparts built in the same arm, which is the control; a new lane whose first reading is its first main run",
+      "gate_when": "every verdict line of both widths reads PASS on two consecutive main runs; then the job loses continue-on-error and the release proof's rows it runs read proven",
+      "promote_after_green": 2,
+      "allowed_consecutive_red": 2,
+      "declared": "2026-12-03",
+      "expires": "2027-02-01",
+      "note": "added before any hosted run of it; the scenarios were never run on either host when it was declared"
+    },
+    {
+      "workflow": ".github/workflows/platform.yml",
       "job": "package-windows-single-thread",
       "step": null,
       "kind": "continue-on-error",
