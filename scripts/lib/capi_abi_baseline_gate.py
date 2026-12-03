@@ -7,10 +7,10 @@ registered the debt this gate answers.
 Design: docs/design/capi-abi-baseline.md. What a C program compiled against the shipped headers
 depends on -- the prototypes of the functions it calls, the layouts of the types it allocates or
 passes, the values it compiles in -- is read from DWARF of a probe object: the shipped headers
-(zenoh-pico.h through the config.h of the library's arm, and zext.h with the zext/ headers it
-includes) compiled by each target's C compiler with -g. No fact is parsed out of header text,
-because a header's layout is not in its text: it is a compiler's reading of the text for one data
-model.
+(zenoh-pico.h through the config.h of the library's arm, zext.h with the zext/ headers it
+includes, and zext_spi.h: EXT_ROOTS) compiled by each target's C compiler with -g. No fact is
+parsed out of header text, because a header's layout is not in its text: it is a compiler's
+reading of the text for one data model.
 
     --check              compare every arm and target with its baseline, and read each arm's C++
                          linkage (also with no argument)
@@ -37,7 +37,7 @@ allocates the public type allocates it too. A pointer freezes only its pointee's
 
 ADDITIONS: a new function, type or macro; an enumerator added to an enum the baseline lists as
 open; a member appended to a sized struct (its first member, at offset 0, is struct_size); the
-interface minor (ZEXT_INTERFACE_MINOR) raised, which zext/version.h moves when a function or a
+interface minor (ZEXT_INTERFACE_MINOR) raised, which zext_spi.h moves when a function or a
 field is added (its major moves when one changes meaning or goes, so a change of the major is a
 break).
 BREAKS: everything else that differs.
@@ -70,8 +70,8 @@ exported was never linkable, so a frozen baseline may lose it when all three of 
      prototype, member, enumerator or macro changed, so nothing that is still declared held such
      a type by value and only the removed functions can have brought it in. A public type that
      goes, or any type whose definition changes, is still a break;
-  2. the extension headers (zext.h and the zext/ headers it includes) still declare each removed
-     function, only under #if blocks of the file that declares it that name capability macros
+  2. the extension headers (zext.h, the zext/ headers it includes, zext_spi.h) still declare each
+     removed function, only under #if blocks of the file that declares it that name capability macros
      (WZ_FEATURE_*, Z_FEATURE_*) and nothing else, and the arm's own config.h turns them off: the
      declaration is not in those headers preprocessed with that config.h for that target;
   3. --reason names why.
@@ -95,8 +95,8 @@ baseline only grows, by the rules above.
 
 --check also holds the shipped headers to four rules, on every arm and target, and fails on each
 finding, which names the header and line or the type, and the arms and targets it holds on.
-"zext's headers" are zext.h and every zext/ header it includes, each as the probe's line markers
-name it:
+"zext's headers" are zext.h, every zext/ header it includes and zext_spi.h, each as the probe's
+line markers name it:
   1. a struct with a struct_size member has it first, at offset 0, as a size_t;
   2. a zext_ struct or union has no implicit padding, between members, between bit-fields, inside
      an anonymous member or at its end: every bit is a member;
@@ -142,6 +142,10 @@ import drop_in_header_gate as dig  # noqa: E402  the one list of the extension h
 
 PICO_INCLUDE = ROOT / "vendor" / "zenoh-pico" / "include"
 EXT_INCLUDE = ROOT / "crates" / "wz-capi-core" / "include"
+# The extension headers a package ships, each included by its own reader after zenoh-pico.h:
+# zext.h by a program, zext_spi.h by an extension library (rule H3 of
+# docs/design/zext-conventions.md), which zext.h does not include. The population holds both.
+EXT_ROOTS = ("zext.h", "zext_spi.h")
 BASELINES = ROOT / "docs" / "abi" / "capi-pico"
 # The release ledger: one [[release]] table per public release, appended by the release workflow.
 RELEASES = ROOT / "docs" / "abi" / "releases.toml"
@@ -216,8 +220,8 @@ NOTATION_CHANGE = "format 2: notation"
 ERRATUM = "declared, never exported by this arm"
 REMOVED_RE = re.compile(r"function (\S+) removed")
 TYPE_REMOVED_RE = re.compile(r"type ([^:]+) removed")
-#: The interface version of zext.h's doors, which zext/version.h states above its two macros: "The
-#: major version moves when a function or a field changes meaning or goes, the minor when one is added".
+#: The version of the core-to-extension interface, which zext_spi.h states above its two macros:
+#: "The major moves when a function or a field changes meaning or goes, the minor when one is added".
 #: So a raised minor is an addition, and a lowered one, as any change of the major, is a break.
 INTERFACE_MINOR = "ZEXT_INTERFACE_MINOR"
 INT_MACRO_RE = re.compile(r"= (\d+)")
@@ -815,7 +819,8 @@ def stage(work: pathlib.Path, arm_header: str, target: str) -> tuple[list[str], 
     (overlay / "zenoh-pico").mkdir(parents=True)
     (overlay / "zenoh-pico" / "config.h").write_text(arm_header, encoding="utf-8")
     (work / "probe_head.c").write_text(spec.get("head", "") + '#include "zenoh-pico.h"\n'
-                                       '#include "zext.h"\n', encoding="utf-8")
+                                       + "".join(f'#include "{root}"\n' for root in EXT_ROOTS),
+                                       encoding="utf-8")
     dirs = [str(d.resolve()) for d in (overlay, PICO_INCLUDE, EXT_INCLUDE)]
     return [f"-D{spec['platform']}", f"-I{overlay}", f"-I{PICO_INCLUDE}", f"-I{EXT_INCLUDE}"], dirs
 
@@ -960,10 +965,11 @@ def guard_proof(headers: dict[str, str], names: list[str], preprocess) -> dict[s
 
 
 def ext_headers() -> dict[str, str]:
-    """The text of each extension header a program includes, by its path under EXT_INCLUDE: zext.h
-    and the zext/ headers it includes (drop_in_header_gate.ext_headers)."""
-    return {p.relative_to(EXT_INCLUDE).as_posix(): p.read_text(encoding="utf-8")
-            for p in dig.ext_headers(EXT_INCLUDE / "zext.h")}
+    """The text of each extension header a package ships, by its path under EXT_INCLUDE: zext.h
+    and the zext/ headers it includes (drop_in_header_gate.ext_headers), then the other roots of
+    EXT_ROOTS."""
+    paths = [*dig.ext_headers(EXT_INCLUDE / EXT_ROOTS[0]), *(EXT_INCLUDE / root for root in EXT_ROOTS[1:])]
+    return {p.relative_to(EXT_INCLUDE).as_posix(): p.read_text(encoding="utf-8") for p in paths}
 
 
 def preprocessed(work: pathlib.Path, target_flags: list[str], flags: list[str]) -> str:
@@ -1871,6 +1877,13 @@ def cmd_selftest() -> int:
     expect("a header in a directory under a shipped include directory is shipped, a sibling tree not",
            in_shipped("/w/include/zext/errors.h", ["/w/include"])
            and not in_shipped("/w/include2/zext.h", ["/w/include"]))
+    with tempfile.TemporaryDirectory() as tmp:
+        stage(pathlib.Path(tmp), "", "x86_64-linux-gnu")
+        head = (pathlib.Path(tmp) / "probe_head.c").read_text(encoding="utf-8")
+    expect("the probe includes zext_spi.h after zext.h, so the interface's version is in the population",
+           head.endswith('#include "zenoh-pico.h"\n#include "zext.h"\n#include "zext_spi.h"\n'))
+    expect("the guard proof reads zext_spi.h beside zext.h and the zext/ headers",
+           {"zext.h", "zext/version.h", "zext_spi.h"} <= set(ext_headers()))
     expect("a guard of capability macros alone is a capability guard, any other name is not",
            capability_condition("defined(WZ_FEATURE_X) && WZ_FEATURE_X == 1 && Z_FEATURE_Q == 1")
            and not capability_condition("!(defined(A) && A == 1)")
