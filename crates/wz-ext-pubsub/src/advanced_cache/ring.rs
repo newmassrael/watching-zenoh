@@ -22,7 +22,11 @@ use core::ptr::NonNull;
 
 use wz_session_core::sample::{EncodingRef, SampleKind, SourceInfo, TimestampHint};
 #[cfg(feature = "advanced-recovery")]
-use wz_session_core::{reliability::Reliability, sample::QosLevel, sink::SampleView};
+use wz_session_core::{
+    reliability::Reliability,
+    sample::QosLevel,
+    sink::{SampleRef, SampleView},
+};
 
 use super::{Held, SampleBody};
 
@@ -821,29 +825,28 @@ impl<'a> RecordRing<'a> {
     /// sample that finds no room after the dead records at the ring's tail.
     #[cfg(feature = "advanced-recovery")]
     pub(crate) fn place(&mut self, owner: u32, view: &dyn SampleView) -> Option<usize> {
+        let sample = SampleRef::of(view);
         let body = SampleBody {
-            keyexpr: view.keyexpr(),
-            payload: view.payload(),
-            kind: view.kind(),
-            encoding: view.encoding().map(EncodingRef::of).or_else(|| {
-                view.encoding_parts()
-                    .map(|(packed_id, schema)| EncodingRef { packed_id, schema })
-            }),
-            attachment: view
-                .attachment()
-                .or_else(|| view.attachment_shared().map(|bytes| &**bytes)),
+            keyexpr: sample.keyexpr,
+            payload: sample.payload,
+            kind: sample.kind,
+            encoding: sample
+                .encoding
+                .map(|(packed_id, schema)| EncodingRef { packed_id, schema }),
+            attachment: sample
+                .attachment
+                .or_else(|| sample.attachment_shared.map(|bytes| &**bytes)),
             #[cfg(feature = "transport-shm")]
             shared: None,
         };
-        let timestamp = view.timestamp().cloned().or_else(|| {
-            view.timestamp_parts()
-                .and_then(|(time, zid)| TimestampHint::new(time, zid))
-        });
+        let timestamp = sample
+            .timestamp
+            .and_then(|(time, zid)| TimestampHint::new(time, zid));
         let stamps = Stamps {
-            source_info: view.source_info(),
+            source_info: sample.source_info,
             timestamp: timestamp.as_ref(),
-            qos: view.qos(),
-            reliability: view.reliability(),
+            qos: sample.qos,
+            reliability: sample.reliability,
         };
         self.keep_at(owner, Room::Spare, body, &stamps)
     }

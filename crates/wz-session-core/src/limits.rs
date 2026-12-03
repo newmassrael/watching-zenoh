@@ -44,6 +44,8 @@ mod enforcement {
     use crate::caps;
     use crate::limit_binding::{LimitSpec, Quota};
     use crate::observer::ApplicationLayerObserver;
+    #[cfg(feature = "query-queryable")]
+    use crate::query_sink::AnswerParts;
     use crate::registry_error::RegisterError;
 
     /// `MAX_SUBSCRIPTIONS` with nothing stated: the heap grows the table past the declared count,
@@ -957,7 +959,7 @@ mod enforcement {
                 .queryables
                 .register("bound/reply", |_, responder| {
                     for _ in 0..=caps::MAX_PENDING_REPLIES {
-                        responder.reply(b"r");
+                        let _ = responder.send(AnswerParts::put(b"r"));
                     }
                 })
                 .expect("no quota is stated on the queryables")
@@ -997,7 +999,7 @@ mod enforcement {
                         .register("bound/reply", move |_, responder| {
                             let mut seen = told.lock().expect("not poisoned");
                             for _ in 0..3 {
-                                seen.push(responder.try_reply(b"r"));
+                                seen.push(responder.send(AnswerParts::put(b"r")));
                             }
                         })
                         .expect("no quota is stated on the queryables")
@@ -1588,7 +1590,7 @@ mod enforcement {
                         .queryables
                         .register("bound/reply", move |_, responder| {
                             runs.fetch_add(1, Ordering::Relaxed);
-                            responder.reply(b"r");
+                            let _ = responder.send(AnswerParts::put(b"r"));
                         })
                         .expect("no quota is stated on the queryables")
                 });
@@ -1673,7 +1675,7 @@ mod enforcement {
                 .queryables
                 .register("bound/reply", move |_, responder| {
                     let past = std::vec![b'r'; caps::MAX_REPLY_PAYLOAD_BYTES + 1];
-                    let answer = responder.try_reply(&past[..]);
+                    let answer = responder.send(AnswerParts::put(&past[..]));
                     told.lock().expect("not poisoned").push(answer);
                 })
                 .expect("no quota is stated on the queryables")
@@ -1716,8 +1718,8 @@ mod enforcement {
                         .queryables
                         .register("bound/reply", move |_, responder| {
                             let mut seen = told.lock().expect("not poisoned");
-                            seen.push(responder.try_reply(b"abc"));
-                            seen.push(responder.try_reply(b"ab"));
+                            seen.push(responder.send(AnswerParts::put(b"abc")));
+                            seen.push(responder.send(AnswerParts::put(b"ab")));
                         })
                         .expect("no quota is stated on the queryables")
                 });

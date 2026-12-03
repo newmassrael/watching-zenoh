@@ -197,12 +197,12 @@ async fn rest_bridge_put_get_delete_traverse_the_wire() {
                 // must come back as zenoh's `<ntp64>/<zid-hex>`. Both travel the
                 // real wire (inner MsgPut E- and T-flags), so this is an
                 // end-to-end proof of the decode, not just of the renderer.
-                out.reply_keyed_stamped(
+                out.send(wz_session_core::query_sink::AnswerParts::keyed_stamped(
                     QUERY_KEY,
                     REPLY_PAYLOAD,
-                    Some(&EncodingHint::TEXT_PLAIN),
-                    &TimestampHint::new(REPLY_TS_TIME, REPLY_TS_ZID).unwrap(),
-                )
+                    Some((&EncodingHint::TEXT_PLAIN).into()),
+                    (&TimestampHint::new(REPLY_TS_TIME, REPLY_TS_ZID).unwrap()).into(),
+                ))
                 .unwrap();
             },
         )

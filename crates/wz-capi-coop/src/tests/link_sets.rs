@@ -568,8 +568,10 @@ mod world {
                             move |_query: &dyn QueryView,
                                   out: &mut dyn ReplyOut,
                                   _holder: &dyn QueryHolder| {
-                                out.reply_keyed(key, text)
-                                    .expect("a reply on a key under the query's");
+                                out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                                    key, text,
+                                ))
+                                .expect("a reply on a key under the query's");
                             },
                         ),
                     },

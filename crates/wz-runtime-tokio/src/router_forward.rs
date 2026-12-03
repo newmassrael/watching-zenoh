@@ -16212,6 +16212,7 @@ mod tests {
     use wz_session_core::push_routing_context::{
         push_names_a_source, read_push_hoplimit, set_push_source,
     };
+    use wz_session_core::query_sink::AnswerParts;
     use wz_session_core::transport_profile::owned::LinkstateOwned;
 
     /// The state the data path reads or writes that is not the tables (`docs/router-task-per-face.md`,
@@ -24486,7 +24487,7 @@ mod tests {
             true,
             Box::new(move |view: &dyn QueryView, out: &mut dyn ReplyOut| {
                 kept.lock().unwrap().push(view.keyexpr().to_owned());
-                out.reply(b"answer");
+                let _ = out.send(AnswerParts::put(b"answer"));
             }),
         );
         sink.reset();
@@ -30736,7 +30737,7 @@ mod tests {
                 origin,
                 Box::new(move |view: &dyn QueryView, out: &mut dyn ReplyOut| {
                     kept.lock().unwrap().push(view.keyexpr().to_owned());
-                    out.reply(b"answer");
+                    let _ = out.send(AnswerParts::put(b"answer"));
                 }),
             );
         }
@@ -31719,7 +31720,9 @@ mod tests {
         fwd.host_queryable(
             "demo/h",
             true,
-            Box::new(|_view: &dyn QueryView, out: &mut dyn ReplyOut| out.reply(b"now")),
+            Box::new(|_view: &dyn QueryView, out: &mut dyn ReplyOut| {
+                let _ = out.send(AnswerParts::put(b"now"));
+            }),
         );
         sink_querier.reset();
         forward_one(&fwd, FaceId(0), request_best(41, "demo/h"));
@@ -31756,7 +31759,9 @@ mod tests {
         assert_eq!(fwd.pending.guard().len(), 1, "the branch is held");
 
         let held = kept.lock().unwrap().take().expect("the query was kept");
-        held.reply(&mut |out: &mut dyn ReplyOut| out.reply(b"later"));
+        held.reply(&mut |out: &mut dyn ReplyOut| {
+            let _ = out.send(AnswerParts::put(b"later"));
+        });
         assert_eq!(responses_sent(&sink_querier), ["Reply 42"]);
         drop(held);
         assert_eq!(responses_sent(&sink_querier), ["Reply 42", "Final 42"]);
@@ -31854,7 +31859,7 @@ mod tests {
             true,
             Box::new(|_view: &dyn QueryView, out: &mut dyn ReplyOut| {
                 for _ in 0..10 {
-                    out.reply(b"now");
+                    let _ = out.send(AnswerParts::put(b"now"));
                 }
             }),
         );
@@ -31892,7 +31897,7 @@ mod tests {
         let held = kept.lock().unwrap().take().expect("the query was kept");
         held.reply(&mut |out: &mut dyn ReplyOut| {
             for _ in 0..10 {
-                out.reply(b"later");
+                let _ = out.send(AnswerParts::put(b"later"));
             }
         });
         drop(held);

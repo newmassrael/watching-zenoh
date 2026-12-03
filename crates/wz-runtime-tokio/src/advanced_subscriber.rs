@@ -2829,7 +2829,7 @@ mod tests {
     /// subscriber, which is worse than losing the retraction. The chain proven
     /// here is every link of that fix at once: the ring retains the kind, the
     /// cache answers on the Del arm
-    /// ([`wz_session_core::query_sink::ReplyOut::reply_keyed_del_sourced`]), the
+    /// ([`wz_session_core::query_sink::AnswerParts::keyed_del_meta`]), the
     /// reply survives the loopback as a Del, `recovered_sample_from_reply`
     /// rebuilds a Del `Sample` instead of discarding it, and the reorder buffer
     /// drains it in sn order between the live Puts around it.

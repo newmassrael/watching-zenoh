@@ -308,8 +308,11 @@ fn a_get_by_a_shared_id_and_the_rest_is_answered_where_the_dictionary_is_held() 
                               out: &mut dyn ReplyOut,
                               _holder: &dyn QueryHolder| {
                             into.lock().unwrap().push(query.keyexpr().to_owned());
-                            out.reply_keyed(query.keyexpr(), b"answer")
-                                .expect("a reply on the query's own key");
+                            out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                                query.keyexpr(),
+                                b"answer",
+                            ))
+                            .expect("a reply on the query's own key");
                         },
                     ),
                 },
@@ -676,8 +679,11 @@ fn reply_key_under(
                     move |query: &dyn QueryView,
                           out: &mut dyn ReplyOut,
                           _holder: &dyn QueryHolder| {
-                        out.reply_keyed(query.keyexpr(), b"answer")
-                            .expect("a reply on the query's own key");
+                        out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                            query.keyexpr(),
+                            b"answer",
+                        ))
+                        .expect("a reply on the query's own key");
                     },
                 ),
             },

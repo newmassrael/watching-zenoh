@@ -20,6 +20,7 @@ use std::ops::Deref;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use wz_session_core::query_sink::AnswerParts;
 
 use wz_capi_port::{
     BatchStep, FilterPlane, QueryHolder, QueryableSink, SessionDrive, SessionEngine,
@@ -743,7 +744,7 @@ fn a_run_of_answered_gets_turns_its_face_once_a_deadline_not_once_a_get() {
             allowed_origin: Locality::Any,
             sink: QueryableSink::shared(
                 |query: &dyn QueryView, out: &mut dyn ReplyOut, _holder: &dyn QueryHolder| {
-                    out.reply_keyed(query.keyexpr(), b"a")
+                    out.send(AnswerParts::keyed(query.keyexpr(), b"a"))
                         .expect("a reply on the query's key");
                 },
             ),
@@ -1472,7 +1473,7 @@ fn a_gets_leg_to_a_face_that_went_before_its_write_is_taken_back_by_place() {
                               out: &mut dyn ReplyOut,
                               _holder: &dyn QueryHolder| {
                             asked.fetch_add(1, Ordering::SeqCst);
-                            out.reply_keyed(query.keyexpr(), b"b")
+                            out.send(AnswerParts::keyed(query.keyexpr(), b"b"))
                                 .expect("a reply on the query's key");
                         },
                     ),
@@ -1545,7 +1546,7 @@ fn a_gets_leg_refused_at_its_write_is_taken_back_by_the_report_with_the_face_kep
                           out: &mut dyn ReplyOut,
                           _holder: &dyn QueryHolder| {
                         asked.fetch_add(1, Ordering::SeqCst);
-                        out.reply_keyed(query.keyexpr(), b"k")
+                        out.send(AnswerParts::keyed(query.keyexpr(), b"k"))
                             .expect("a reply on the query's key");
                     },
                 ),

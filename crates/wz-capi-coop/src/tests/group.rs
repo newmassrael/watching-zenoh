@@ -1481,8 +1481,11 @@ mod asked {
                         move |query: &dyn QueryView,
                               out: &mut dyn ReplyOut,
                               _holder: &dyn QueryHolder| {
-                            out.reply_keyed(query.keyexpr(), payload)
-                                .expect("a reply on the query's own key");
+                            out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                                query.keyexpr(),
+                                payload,
+                            ))
+                            .expect("a reply on the query's own key");
                         },
                     ),
                 },
@@ -1695,8 +1698,11 @@ mod asked {
 
         let held = kept.lock().unwrap().take().expect("the kept query");
         second.reply_held(held, "demo/group/kept", &mut |out| {
-            out.reply_keyed("demo/group/kept", b"kept-answer")
-                .expect("a reply on the query's own key");
+            out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                "demo/group/kept",
+                b"kept-answer",
+            ))
+            .expect("a reply on the query's own key");
         });
         let after_reply = sent_by_second();
         assert!(

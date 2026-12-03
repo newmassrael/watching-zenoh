@@ -150,7 +150,7 @@ async fn query_reaches_remote_queryable_and_reply_returns() {
             KEYEXPR,
             QueryableOptions::default(), // Locality::Any — fires on the remote query
             |_view: &dyn QueryView, out: &mut dyn ReplyOut| {
-                out.reply(REPLY_PAYLOAD);
+                let _ = out.send(wz_session_core::query_sink::AnswerParts::put(REPLY_PAYLOAD));
             },
         )
         .expect("acceptor declares the answering queryable");
@@ -301,7 +301,7 @@ async fn a_query_value_and_attachment_reach_the_handler_as_ranges_of_the_frame()
                     payload_lent: view.payload_shared().map(|s| s.is_shared()),
                     attachment_lent: view.attachment_shared().map(|s| s.is_shared()),
                 });
-                out.reply(REPLY_PAYLOAD);
+                let _ = out.send(wz_session_core::query_sink::AnswerParts::put(REPLY_PAYLOAD));
             },
         )
         .expect("acceptor declares the answering queryable");

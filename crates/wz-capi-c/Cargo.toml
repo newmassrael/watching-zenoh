@@ -389,7 +389,7 @@ wz-capi-port = { path = "../wz-capi-port", features = ["shared-sinks"] }
 wz-ext-pubsub = { path = "../wz-ext-pubsub", optional = true }
 # `query-reply-err` is DECLARED rather than inherited from the default set, and
 # R311y568 is why: `z_query_reply_err` routes through
-# `ReplyOut::reply_err`, whose body is `#[cfg(feature = "query-reply-err")]` and
+# `ReplyOut::send_err`, whose body is `#[cfg(feature = "query-reply-err")]` and
 # whose OFF arm discards its arguments SILENTLY. A build that turned the default
 # set off would link the symbol and answer nothing — the vacuous-proof shape this
 # tree names. Naming the gate here makes the dependency explicit at the one place
