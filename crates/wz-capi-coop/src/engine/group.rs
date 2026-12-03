@@ -212,8 +212,14 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
 /// (`Face::group`): how the face table, which holds what every face has, names what a group alone
 /// has. The row's join is reached through the table by its key ([`GroupTable::group`]), so a join
 /// is borrowed as the table is, apart from the face table.
+#[cfg(feature = "multicast-beside-unicast")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct GroupKey(usize);
+/// Where the session's transport is its one group (no `multicast-beside-unicast`), the table holds
+/// that group's row alone, and a face's key names nothing past its being the group's.
+#[cfg(not(feature = "multicast-beside-unicast"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct GroupKey;
 
 /// A handle on the send place of a group's row in the face table (`GroupSlot::row_place`).
 #[cfg(not(wz_round))]
@@ -629,10 +635,11 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         Ok(table)
     }
 
-    /// `rows` rows made in `table`, as many as it takes, each over its share of `replies`.
+    /// `rows` rows made in `table`, as many as it takes and the build's groups count
+    /// (`GROUP_FACES`), each over its share of `replies`.
     #[cfg(not(wz_round))]
     fn filled(mut table: GroupSlots<K, C, G>, rows: usize, mut replies: ReplyTable) -> Self {
-        for row in 0..rows {
+        for row in 0..rows.min(crate::arena::GROUP_FACES) {
             let share = replies.share(row);
             // SAFETY: `init_in` leaves a whole row in the place it is handed, and does not unwind.
             if unsafe { table.push_in_place(|slot| GroupSlot::init_in(slot, share)) }.is_none() {
@@ -645,10 +652,11 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         }
     }
 
-    /// `rows` rows made in `table`, as many as it takes.
+    /// `rows` rows made in `table`, as many as it takes and the build's groups count
+    /// (`GROUP_FACES`).
     #[cfg(wz_round)]
     fn filled(mut table: GroupSlots<K, C, G>, rows: usize) -> Self {
-        for _ in 0..rows {
+        for _ in 0..rows.min(crate::arena::GROUP_FACES) {
             // SAFETY: `init_in` leaves a whole row in the place it is handed, and does not unwind.
             if unsafe { table.push_in_place(GroupSlot::init_in) }.is_none() {
                 break;
@@ -657,60 +665,101 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         Self { rows: table }
     }
 
+    /// The row of the config's group `row`; `None` past the table.
+    #[cfg(feature = "multicast-beside-unicast")]
+    fn row(&self, row: usize) -> Option<&GroupSlot<K, C, G>> {
+        self.rows.get(row)
+    }
+
+    /// The row of the config's group `row`: the session's one group's, the first; `None` past
+    /// it, or where the config names no group.
+    #[cfg(not(feature = "multicast-beside-unicast"))]
+    fn row(&self, row: usize) -> Option<&GroupSlot<K, C, G>> {
+        self.rows.first().filter(|_| row == 0)
+    }
+
+    /// The row `key` names.
+    #[cfg(feature = "multicast-beside-unicast")]
+    fn keyed(&self, key: GroupKey) -> Option<&GroupSlot<K, C, G>> {
+        self.rows.get(key.0)
+    }
+
+    /// The row `key` names: the session's one group's.
+    #[cfg(not(feature = "multicast-beside-unicast"))]
+    fn keyed(&self, GroupKey: GroupKey) -> Option<&GroupSlot<K, C, G>> {
+        self.rows.first()
+    }
+
     /// The handle on the row of the config's group `row`; `None` past the table.
     pub(super) fn slot(&self, row: usize) -> Option<SlotRef<K, C, G>> {
-        self.rows
-            .get(row)
+        self.row(row)
             .map(|slot| SlotRef(core::ptr::NonNull::from(slot)))
     }
 
     /// The key of the row of the config's group `row`, which the record of the group's face holds;
     /// `None` past the table.
     pub(super) fn key(&self, row: usize) -> Option<GroupKey> {
-        (row < self.rows.len()).then_some(GroupKey(row))
+        #[cfg(feature = "multicast-beside-unicast")]
+        let key = GroupKey(row);
+        #[cfg(not(feature = "multicast-beside-unicast"))]
+        let key = GroupKey;
+        self.row(row).map(|_| key)
     }
 
     /// The group the row `key` names holds, while it holds a join of it.
     pub(super) fn group(&self, key: GroupKey) -> Option<&GroupFace<K, C, G>> {
         // SAFETY: a join is changed only with the table borrowed unique (`Self::group_mut`,
-        // `Self::hold`, `Self::let_go`), and the row's other handles (`SlotRef`) never reach it,
+        // `Self::hold`, `Self::let_go_next`), and the row's other handles (`SlotRef`) never reach it,
         // so no unique borrow of it is live beside this shared one.
-        self.rows
-            .get(key.0)
+        self.keyed(key)
             .and_then(|slot| unsafe { &*slot.held.get() }.as_ref())
     }
 
     /// The group the row `key` names holds, to change it.
     pub(super) fn group_mut(&mut self, key: GroupKey) -> Option<&mut GroupFace<K, C, G>> {
         // SAFETY: the table is borrowed unique, so this is the one borrow of the row's join.
-        self.rows
-            .get(key.0)
+        self.keyed(key)
             .and_then(|slot| unsafe { &mut *slot.held.get() }.as_mut())
     }
 
     /// Hold `group` in the row `key` names, the join it replaces let go of.
     pub(super) fn hold(&mut self, key: GroupKey, group: GroupFace<K, C, G>) {
-        if let Some(slot) = self.rows.get(key.0) {
+        if let Some(slot) = self.keyed(key) {
             // SAFETY: as in `Self::group_mut`.
             unsafe { *slot.held.get() = Some(group) };
         }
     }
 
-    /// Let go of the join the row `key` names holds; the row stays, holding none.
-    pub(super) fn let_go(&mut self, key: GroupKey) {
-        if let Some(slot) = self.rows.get(key.0) {
-            // SAFETY: as in `Self::group_mut`.
-            drop(unsafe { (*slot.held.get()).take() });
-        }
+    /// Let go of the first join the rows hold, answering the place of its face; `None` once no row
+    /// holds one. The rows stay.
+    pub(super) fn let_go_next(&mut self) -> Option<usize> {
+        // SAFETY: as in `Self::group_mut`.
+        let group = self
+            .rows
+            .iter()
+            .find_map(|slot| unsafe { (*slot.held.get()).take() })?;
+        Some(group.at())
     }
 
     /// The groups the rows hold, in the order of the rows: the session's walk of every group it
     /// joined, which needs no face.
+    #[cfg(feature = "multicast-beside-unicast")]
     pub(super) fn joins(&self) -> impl Iterator<Item = &GroupFace<K, C, G>> {
         // SAFETY: as in `Self::group`.
         self.rows
             .iter()
             .filter_map(|slot| unsafe { &*slot.held.get() }.as_ref())
+    }
+
+    /// The group the session's transport is, while a join of it is held: no walk, as the table
+    /// holds its one row.
+    #[cfg(not(feature = "multicast-beside-unicast"))]
+    pub(super) fn joins(&self) -> impl Iterator<Item = &GroupFace<K, C, G>> {
+        // SAFETY: as in `Self::group`.
+        self.rows
+            .first()
+            .and_then(|slot| unsafe { &*slot.held.get() }.as_ref())
+            .into_iter()
     }
 
     /// [`Self::joins`], each with the place of its face in the face table.
@@ -5448,9 +5497,12 @@ mod place_tests {
     /// open, holding no join until one is held in it: a handle on a row reaches the row's member
     /// table, which no session built yet, and the row's one place of its session, which holds
     /// none; a row past the table is none; the key a face's record holds of a row reads no group
-    /// before a join is held in it. Turned red by a table that makes no row (`GroupTable::filled`),
-    /// hands a handle or a key past its rows (`GroupTable::slot`, `GroupTable::key`), or reads a
-    /// row holding no join as a group.
+    /// before a join is held in it, and none is let go of. Where the session's transport is its one
+    /// group (no `multicast-beside-unicast`), the table makes that group's row alone, whatever the
+    /// config names. Turned red by a table that makes no row, or a row past its one group where
+    /// that group is the transport (`GroupTable::filled`), hands a handle or a key past its rows
+    /// (`GroupTable::row`, `GroupTable::key`), or reads a row holding no join as a group
+    /// (`GroupTable::joins`, `GroupTable::let_go_next`).
     #[test]
     fn a_table_of_groups_has_a_row_for_each_group_and_none_past_them() {
         type Table = GroupTable<
@@ -5493,7 +5545,19 @@ mod place_tests {
         #[cfg(wz_on_use)]
         let mut table = Table::counted(2, replies).expect("the allocator holds both rows");
         let first = table.slot(0).expect("the first group's row");
+        #[cfg(feature = "multicast-beside-unicast")]
         assert!(table.slot(1).is_some(), "the second group's row");
+        #[cfg(not(feature = "multicast-beside-unicast"))]
+        {
+            assert!(
+                table.slot(1).is_none(),
+                "the transport's one group's row alone"
+            );
+            assert!(
+                table.key(1).is_none(),
+                "no key past the transport's one group"
+            );
+        }
         assert!(table.slot(2).is_none(), "no row past the config's groups");
         // SAFETY: read on this thread, with no step of the table under way.
         assert!(
@@ -5514,6 +5578,7 @@ mod place_tests {
         assert!(table.group(first_key).is_none(), "no row holds a join yet");
         assert!(table.group_mut(first_key).is_none());
         assert_eq!(table.joins().count(), 0);
+        assert_eq!(table.let_go_next(), None, "no join to let go of");
         assert!(table.key(2).is_none(), "no key past the config's groups");
     }
 

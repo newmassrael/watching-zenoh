@@ -8255,11 +8255,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> Core<L, C> {
     }
 }
 
+/// The place of the session's one group in the face table where the group is the session's
+/// transport (no `multicast-beside-unicast`): the first past the dial role's, which no other face
+/// takes in such a session, the open having refused a link and a port beside the group.
+#[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
+const GROUP_PLACE: usize = 1;
+
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// The first place past the dial role's no face holds a row at, where the next face taken
-    /// beside it goes, a group's among them: none where every place is held, and none in a table
-    /// of the dial role's face alone.
-    #[cfg(any(feature = "listen", feature = "group"))]
+    /// beside it goes, a group's among them where groups lie beside links: none where every place
+    /// is held, and none in a table of the dial role's face alone.
+    #[cfg(any(
+        feature = "listen",
+        all(feature = "group", feature = "multicast-beside-unicast")
+    ))]
     fn free_place(&self) -> Option<usize> {
         let faces = &self.session.faces;
         (1..faces.places()).find(|at| faces.kind(*at).is_none())
@@ -8713,19 +8722,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         }
     }
 
-    /// Join every group the config lists, each a face of its own whose session is a task of the
-    /// session's local set, stepped once here so that its first JOIN leaves now: the session's one
-    /// group, its transport, unless `multicast-beside-unicast` holds groups beside its links, the
-    /// open having refused a second and a link beside it (`admit_carrier`).
-    /// [`OpenError::Group`] for the first the network joins no group for, or whose session ended
-    /// at its first step (its link did not open); a build without `group` answers every group so.
+    /// Join the groups the config lists: the session's one group, its transport, at the first place
+    /// past the dial role's, unless `multicast-beside-unicast` holds groups beside its links, each
+    /// then a face of its own at the first place free, the open having refused a second and a link
+    /// beside it (`admit_carrier`). Each join is made in two phases (`Self::join_group_face`), so
+    /// a refused join leaves the face table as it was. [`OpenError::Group`] for the first the
+    /// network joins no group for, or whose session ended at its first step where it is a task
+    /// (its link did not open); a build without `group` answers every group so.
     fn join_groups(
         &mut self,
         mut make_row: impl FnMut(&Self, usize) -> Result<(), OpenError>,
     ) -> Result<(), OpenError> {
         #[cfg(not(feature = "group"))]
         let _ = &mut make_row;
-        #[cfg(feature = "group")]
+        #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
+        if !self.engine.config.groups.is_empty() {
+            self.join_group_face(0, GROUP_PLACE, &mut make_row)?;
+        }
+        #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
         for at in 0..self.engine.config.groups.len() {
             // The open counts a set of tables and a receive buffer for each group up to
             // `GROUP_FACES`, and a task cell too where each group's session is a task
@@ -8735,115 +8749,167 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             if at >= crate::arena::GROUP_FACES {
                 return Err(OpenError::NoTask(SpawnRefusal::NoTaskCell));
             }
-            let id = self.engine.transport.links.next_face_id();
             // The group's place is the face table's first free one (the registry's places size
             // the table).
             let Some(at_place) = self.free_place() else {
                 return Err(OpenError::NoTask(SpawnRefusal::NoTaskCell));
             };
-            // The group's row of the reads is made before its place takes the group's record.
-            make_row(self, at_place)?;
-            // The group's row first, its set made where it lies in the session's table of faces,
-            // then its record: the group's task dispatches to its tables from its first step. They
-            // are the face's for as long as the session holds the group, across its joins, and
-            // answer a query whose key they cannot resolve by the session's policy.
-            {
-                let times = link_times(&self.engine.config);
-                let reply_keys = self.engine.config.reply_keys;
-                let Core {
-                    engine:
-                        EngineHalf {
-                            transport,
-                            groups,
-                            policy,
-                            ..
-                        },
-                    session,
-                    ..
-                } = &mut *self;
-                // The key of the group's row of the table of groups, made at the open for each
-                // group the config states up to the build's task cells.
-                let Some(key) = groups.key(at) else {
-                    return Err(OpenError::NoTask(SpawnRefusal::NoTaskCell));
-                };
-                // SAFETY: `make_place` writes the place whole, the row's set columns by the sets'
-                // maker.
-                let taken = unsafe {
-                    session
-                        .faces
-                        .take(at_place, FaceKind::Group, |place, sets| {
-                            registry::make_place(
-                                place,
-                                id,
-                                (times, LinkRole::Taken, 0),
-                                link_sets::group(at),
-                                |row| sets.make_set(at_place, row),
-                                // The face's record is built as its link is placed in it.
-                                |record| {
-                                    record.write(wz_runtime_coop::faces::TablePlace::free());
-                                },
-                            );
-                        })
-                };
-                if taken.is_none() {
-                    return Err(OpenError::NoTask(SpawnRefusal::NoTaskCell));
-                }
-                let made = transport
-                    .links
-                    .vacant_place(&mut session.faces, at_place)
-                    .and_then(|place| {
-                        // SAFETY: nothing else reaches the place.
-                        place.fill(|place| unsafe { Face::group_in(place, key) })
-                    });
-                if made.is_none() {
-                    session.faces.let_go(at_place);
-                    return Err(OpenError::NoTask(SpawnRefusal::NoTaskCell));
-                }
-                let Some(place) = session.faces.get_mut(at_place) else {
-                    return Err(OpenError::NoTask(SpawnRefusal::NoTaskCell));
-                };
-                let set = &mut *place.row;
-                set.answer_unresolved_with(policy.query_unanswerable_final());
-                set.read_reply_keys_in(reply_keys);
-                // Each member's keyexprs are its own, and the face holds them all.
-                #[cfg(feature = "multicast-declarations")]
-                set.hold_aliases_for(crate::arena::GROUP_FACE_ALIASES);
-                // An id of the key ids every node shares is read on the group as on a link.
-                #[cfg(feature = "shared-key-ids")]
-                if let Some(ids) = &session.key_ids {
-                    set.read_shared_key_ids(ids.clone());
-                }
-                session.matching.wrote();
-            }
-            let held = HeldFace::new(at_place, id);
-            let group = match self.join_group(held, at) {
-                Ok(group) => group,
-                Err(refused) => {
-                    self.session.departed.remove_face(
-                        #[cfg(feature = "query")]
-                        tables_mut(&mut self.session.app),
-                        &self.session.matching,
-                        held,
-                    );
-                    self.engine
-                        .transport
-                        .links
-                        .drop_face(&mut self.session.faces, at_place);
-                    self.session.faces.let_go(at_place);
-                    return Err(refused);
-                }
-            };
-            // The group's join is held in its row of the table of groups, which its face names.
-            if let Some(key) = self.engine.groups.key(at) {
-                self.engine.groups.hold(key, group);
-            }
-            self.engine.transport.links.advance_face_id();
+            self.join_group_face(at, at_place, &mut make_row)?;
         }
         #[cfg(not(feature = "group"))]
         if !self.engine.config.groups.is_empty() {
             return Err(OpenError::Group(EndpointRefusal::new(
                 EndpointAt::Group(0),
                 Refusal::GroupsNotBuilt,
+            )));
+        }
+        Ok(())
+    }
+
+    /// Join the group of the config's row `at` as the face at place `at_place`, in two phases, as
+    /// a prepare comes before its commit: first what can refuse the join, the stack's join of the
+    /// group, its driver held and its state made in the group's row of the table of groups; then
+    /// the face, its row of the reads made by `make_row`, its set made where it lies in the face
+    /// table and its record, all of which the open's plan sized. A join refused before its face is
+    /// made leaves the face table as it was. Where each group's session is a task, its first step
+    /// comes last, as it dispatches to the face's tables, and a session that ended there (its link
+    /// did not open) takes its face with it.
+    #[cfg(feature = "group")]
+    fn join_group_face(
+        &mut self,
+        at: usize,
+        at_place: usize,
+        make_row: &mut impl FnMut(&Self, usize) -> Result<(), OpenError>,
+    ) -> Result<(), OpenError> {
+        // The key of the group's row of the table of groups, made at the open for each group the
+        // config states up to `GROUP_FACES`.
+        let Some(key) = self.engine.groups.key(at) else {
+            return Err(OpenError::NoTask(SpawnRefusal::NoTaskCell));
+        };
+        let id = self.engine.transport.links.next_face_id();
+        let held = HeldFace::new(at_place, id);
+        // The group's row of the reads is made before its place takes the group's record.
+        make_row(self, at_place)?;
+        let group = self.join_group(held, at)?;
+        self.make_group_face(at, held, key)?;
+        #[cfg(wz_round)]
+        if let Err(refused) = self.first_group_step(&group, at) {
+            self.session.departed.remove_face(
+                #[cfg(feature = "query")]
+                tables_mut(&mut self.session.app),
+                &self.session.matching,
+                held,
+            );
+            self.engine
+                .transport
+                .links
+                .drop_face(&mut self.session.faces, at_place);
+            self.session.faces.let_go(at_place);
+            return Err(refused);
+        }
+        self.hold_group_room(at_place, &group);
+        // The group's join is held in its row of the table of groups, which its face names.
+        self.engine.groups.hold(key, group);
+        self.engine.transport.links.advance_face_id();
+        Ok(())
+    }
+
+    /// Make the face of the group of the config's row `at`, which `face` names, its join held in
+    /// the row `key` names: its set made where it lies in the session's table of faces, then its
+    /// record. They are the face's for as long as the session holds the group, across its joins,
+    /// and answer a query whose key they cannot resolve by the session's policy. Refused only
+    /// where the place is held or past the table, which the open's plan and its place rule out.
+    #[cfg(feature = "group")]
+    fn make_group_face(
+        &mut self,
+        at: usize,
+        face: HeldFace,
+        key: group::GroupKey,
+    ) -> Result<(), OpenError> {
+        let at_place = face.at();
+        let times = link_times(&self.engine.config);
+        let reply_keys = self.engine.config.reply_keys;
+        let Core {
+            engine: EngineHalf {
+                transport, policy, ..
+            },
+            session,
+            ..
+        } = &mut *self;
+        // SAFETY: `make_place` writes the place whole, the row's set columns by the sets' maker.
+        let taken = unsafe {
+            session
+                .faces
+                .take(at_place, FaceKind::Group, |place, sets| {
+                    registry::make_place(
+                        place,
+                        face.id(),
+                        (times, LinkRole::Taken, 0),
+                        link_sets::group(at),
+                        |row| sets.make_set(at_place, row),
+                        // The face's record is built as its link is placed in it.
+                        |record| {
+                            record.write(wz_runtime_coop::faces::TablePlace::free());
+                        },
+                    );
+                })
+        };
+        if taken.is_none() {
+            return Err(OpenError::NoTask(SpawnRefusal::NoTaskCell));
+        }
+        let made = transport
+            .links
+            .vacant_place(&mut session.faces, at_place)
+            .and_then(|place| {
+                // SAFETY: nothing else reaches the place.
+                place.fill(|place| unsafe { Face::group_in(place, key) })
+            });
+        if made.is_none() {
+            session.faces.let_go(at_place);
+            return Err(OpenError::NoTask(SpawnRefusal::NoTaskCell));
+        }
+        let Some(place) = session.faces.get_mut(at_place) else {
+            return Err(OpenError::NoTask(SpawnRefusal::NoTaskCell));
+        };
+        let set = &mut *place.row;
+        set.answer_unresolved_with(policy.query_unanswerable_final());
+        set.read_reply_keys_in(reply_keys);
+        // Each member's keyexprs are its own, and the face holds them all.
+        #[cfg(feature = "multicast-declarations")]
+        set.hold_aliases_for(crate::arena::GROUP_FACE_ALIASES);
+        // An id of the key ids every node shares is read on the group as on a link.
+        #[cfg(feature = "shared-key-ids")]
+        if let Some(ids) = &session.key_ids {
+            set.read_shared_key_ids(ids.clone());
+        }
+        session.matching.wrote();
+        Ok(())
+    }
+
+    /// A droppable publish that finds the session held asks the group's socket for room as it asks
+    /// a link's, and its wait goes with the group's face, at place `at`.
+    #[cfg(feature = "group")]
+    fn hold_group_room(&mut self, at: usize, group: &GroupFace<SinkOf<L>, C, GroupOf<L>>) {
+        if let Some(on) = group.room() {
+            self.engine.rooms.hold(at, on);
+        }
+    }
+
+    /// The first step of the group of the config's row `row`, joined just now, its session a task
+    /// of the session's local set: it opens the group's transport as its link and sends its first
+    /// JOIN. [`OpenError::Group`] when the session ended at it (its link did not open).
+    #[cfg(all(feature = "group", wz_round))]
+    fn first_group_step(
+        &mut self,
+        group: &GroupFace<SinkOf<L>, C, GroupOf<L>>,
+        row: usize,
+    ) -> Result<(), OpenError> {
+        self.engine
+            .run_tasks(&mut self.session, &mut self.registry_lend);
+        if group.has_ended() {
+            return Err(OpenError::Group(EndpointRefusal::new(
+                EndpointAt::Group(row),
+                Refusal::GroupLinkDidNotOpen,
             )));
         }
         Ok(())
@@ -8933,9 +8999,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
 
     /// Join the group the config states in row `row` as the face `face` names, whose
     /// tables the registry holds at its place: the stack joins the group, and its session, with a
-    /// fresh dispatcher, is spawned on the session's local set and stepped once.
-    /// [`OpenError::Group`] when the stack joins no such group or the session ended at its first
-    /// step (its link did not open).
+    /// fresh dispatcher, is spawned on the session's local set, its first step the caller's
+    /// (`Self::first_group_step`). [`OpenError::Group`] when the stack joins no such group.
     #[cfg(all(feature = "group", wz_round))]
     fn join_group(
         &mut self,
@@ -8963,22 +9028,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             face,
             declares_keyexprs,
         );
-        let group = GroupFace::join(&self.engine.local, joining, dispatch, L::hold_group)
-            .map_err(OpenError::NoTask)?;
-        self.engine
-            .run_tasks(&mut self.session, &mut self.registry_lend);
-        if group.has_ended() {
-            return Err(OpenError::Group(EndpointRefusal::new(
-                EndpointAt::Group(row),
-                Refusal::GroupLinkDidNotOpen,
-            )));
-        }
-        // A droppable publish that finds the session held asks the group's socket for room as it
-        // asks a link's, and its wait goes with the face, at the face's place.
-        if let Some(on) = group.room() {
-            self.engine.rooms.hold(face.at(), on);
-        }
-        Ok(group)
+        GroupFace::join(&self.engine.local, joining, dispatch, L::hold_group)
+            .map_err(OpenError::NoTask)
     }
 
     /// Join the group the config states in row `row` as the face `face` names, whose
@@ -9002,19 +9053,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         // dropped.
         #[cfg(feature = "queryable")]
         let plane = unsafe { self.session.plane.share() };
-        let group = GroupFace::join(
+        GroupFace::join(
             joining,
             #[cfg(feature = "queryable")]
             plane,
             L::hold_group,
         )
-        .ok_or(OpenError::HeapRefused)?;
-        // A droppable publish that finds the session held asks the group's socket for room as it
-        // asks a link's, and its wait goes with the face, at the face's place.
-        if let Some(on) = group.room() {
-            self.engine.rooms.hold(face.at(), on);
-        }
-        Ok(group)
+        .ok_or(OpenError::HeapRefused)
     }
 
     /// The face of the least id past `after` (any, for none) whose link is up and that `reach`
@@ -9281,8 +9326,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         let due = group_at(&self.session.faces, &self.engine.groups, at)
             .is_some_and(|group| group.rejoin_due(now_us));
         if due {
-            match self.join_group(face, row) {
+            let joined = self.join_group(face, row);
+            #[cfg(wz_round)]
+            let joined =
+                joined.and_then(|group| self.first_group_step(&group, row).map(|()| group));
+            match joined {
                 Ok(joined) => {
+                    self.hold_group_room(face.at(), &joined);
                     // Where the read steps the group's session itself, the new join's
                     // session is built in the row of the group's place by the turn of the row
                     // that made the join, in the place of the one that ended
@@ -9898,17 +9948,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
 
     /// Let go of every group the session joined, then of its face, its place free from then
     /// (`group`): what the close does once each group's session left its group. Each group is
-    /// found by its face; the rows of the table of groups stay, holding none.
+    /// found in the table of groups, which names its face's place; the rows stay, holding none.
     #[cfg(feature = "group")]
     fn drop_groups(&mut self) {
-        for at in 0..self.session.faces.places() {
-            let Some(key) = self.session.faces.face(at).and_then(|face| face.group) else {
-                continue;
-            };
-            if self.engine.groups.group(key).is_none() {
-                continue;
-            }
-            self.engine.groups.let_go(key);
+        while let Some(at) = self.engine.groups.let_go_next() {
             self.engine
                 .transport
                 .links

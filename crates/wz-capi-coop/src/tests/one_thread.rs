@@ -912,8 +912,10 @@ mod group {
     /// A group's session lies in the row of the group's place in the read slots' table, the place
     /// its tables hold in the registry, and a join again builds the session in that same row:
     /// the member steps the group from there, so the members learn each other before and after
-    /// the loss. Turned red by a session kept apart from the face table's rows (no row holds it),
-    /// by one built in another row than its place's, or by a join again that moves it.
+    /// the loss. Without `multicast-beside-unicast` the group is the session's transport and its
+    /// place is the first past the dial role's. Turned red by a session kept apart from the face
+    /// table's rows (no row holds it), by one built in another row than its place's, by a join
+    /// again that moves it, or by the transport's group placed elsewhere (`GROUP_PLACE`).
     #[test]
     fn a_groups_session_lies_in_the_row_of_its_place() {
         let network = Arc::new(Network::default());
@@ -940,6 +942,9 @@ mod group {
             "CONTROL: the dial role's place is not the group's"
         );
         assert_eq!(rows, places, "the group's session lies in its place's row");
+        // The group is the session's transport, its face at the first place past the dial role's.
+        #[cfg(not(feature = "multicast-beside-unicast"))]
+        assert_eq!(places, [1], "the transport's group at its fixed place");
 
         network.cut(2);
         eventually(
