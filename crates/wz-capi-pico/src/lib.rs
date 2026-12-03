@@ -448,6 +448,10 @@ pub mod bytes;
 pub mod group_binding;
 // The width of pico's C enums in the structs a C program allocates, read from the target's C ABI.
 pub mod c_enum;
+// Whether this library was built with a capability, asked by its stable id: a wz door (`zext.h`)
+// in a build with `capability-query`, which the MCU presets leave out.
+#[cfg(feature = "capability-query")]
+pub mod capability;
 // The conformance digest of this build (decision C15), handed out by `zext_conformance_digest`:
 // a wz door (`zext.h`) in a build with `conformance-digest`, which the zenoh-pico preset leaves out.
 #[cfg(feature = "conformance-digest")]
@@ -457,6 +461,9 @@ pub mod conformance;
 #[cfg(not(feature = "engine-tokio"))]
 mod coop_host;
 pub mod revision;
+// Which library a program runs on (`zext_version_info`), in every build, and with
+// `capability-query` whether it was built with a capability (`zext_capability_present`).
+pub mod version_info;
 // pico implements the token only with both the unstable API and the query plane: its
 // `vendor/zenoh-pico/src/api/api.c` @ `_Z_OWNED_FUNCTIONS_RC_IMPL(cancellation_token)` sits
 // inside `#ifdef Z_FEATURE_UNSTABLE_API` and `#if Z_FEATURE_QUERY == 1`.
@@ -745,35 +752,8 @@ pub mod transmit_hold;
     feature = "connectivity"
 ))]
 mod sim_world;
-// The structs the doors write into memory the program sized: each starts with its size.
-#[cfg(any(
-    feature = "advanced",
-    feature = "encoding-parts",
-    feature = "publication-options",
-    feature = "publisher-settings",
-    feature = "app-transport",
-    feature = "link-event-cause",
-    feature = "link-facts",
-    feature = "object-pool",
-    feature = "placed-channels",
-    feature = "session-memory",
-    feature = "event-ring",
-    feature = "segment-sender",
-    feature = "matching-links",
-    feature = "link-set-reads",
-    feature = "keyexpr-on-links",
-    feature = "token-state",
-    feature = "session-step",
-    all(
-        not(wz_additional_apart),
-        any(
-            feature = "e2e-receiver",
-            feature = "instance-key",
-            feature = "message-catalog",
-            feature = "replay-cache"
-        )
-    )
-))]
+// The structs the doors write into memory the program sized: each starts with its size. Every
+// build has one such door, `zext_version_info`.
 mod sized;
 // The structs the doors read from memory the program sized: each starts with its size.
 #[cfg(any(

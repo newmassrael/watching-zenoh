@@ -736,6 +736,13 @@ config WZ_CAP_CONFORMANCE_DIGEST
 	  zext_conformance_digest: the digest of the configuration this library was built with, which equals the digest of the build statement that describes it (wz-own).
 	  Exported by: pico.
 
+config WZ_CAP_CAPABILITY_QUERY
+	bool "capability-query"
+	default n
+	help
+	  zext_capability_present: whether the library a program runs on was built with a capability, asked by the capability's stable id (ZEXT_CAP_* of zext/version.h, declared in every build) (wz-own).
+	  Exported by: pico.
+
 config WZ_CAP_CONFIG_DOCUMENT
 	bool "config-document"
 	default n

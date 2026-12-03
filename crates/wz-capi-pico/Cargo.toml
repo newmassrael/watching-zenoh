@@ -792,6 +792,14 @@ tables-on-use = ["wz-capi-coop?/tables-on-use"]
 # was built with (`src/conformance.rs`). wz's own: on in a build that names nothing and in a
 # package that ships a build statement (the host-peer-ext-admin preset), off in the zenoh-pico preset.
 conformance-digest = ["wz-capi-core?/conformance-digest"]
+# `capability-query`: `zext_capability_present`, whether the library was built with a
+# capability, asked by its stable id (`ZEXT_CAP_*` of `zext/version.h`, `src/capability.rs`).
+# wz's own: off in a build that names nothing and in the MCU presets, which know their build when
+# they are compiled; on in the host profiles that carry the extension doors (host-peer-ext,
+# host-peer-ext-admin), whose program may run under a library of another build. The ids are
+# declared in every build and `zext_version_info` is exported by every build; this feature adds
+# the one door.
+capability-query = ["wz-capi-core?/capability-query"]
 # `device-requires`: `zext_config_device_requires`, the door that answers what an open of a
 # config would ask of the operating system (`src/device_requires.rs`). wz's own, which zenoh-pico
 # has not: on in a build that names nothing and in the host-peer-ext-admin preset, off in the zenoh-pico
@@ -1258,6 +1266,7 @@ pinning-lock = [
     "config-policy",
     "tables-on-use",
     "conformance-digest",
+    "capability-query",
     "device-requires",
     "tx-probe",
     "tx-expiry-run",
