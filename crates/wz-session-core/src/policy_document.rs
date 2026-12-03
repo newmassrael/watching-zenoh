@@ -295,10 +295,21 @@ impl PolicySet {
 /// [`LimitStatement`]s of a session's limits whose ids its holder found in the table, read by the
 /// resolution where they lie ([`StatedLimits::Set`]). A limit of a runtime and a capacity alone
 /// are not limits of a session, and a holder whose layer states one refuses it as it reads it.
+///
+/// Each fact is kept in a word or a bit, so a set that states nothing is all zeros, and asking
+/// whether it states anything reads a few words, not a value for each limit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LimitSet {
-    values: [Option<LimitValue>; SESSION_LIMIT_COUNT],
+    /// A bit for each limit of [`SESSION_LIMITS`], in its order: set where the set states it.
+    stated: [usize; LIMIT_SET_WORDS],
+    /// A bit for each limit: set where the value it states is `unbounded`.
+    unbounded: [usize; LIMIT_SET_WORDS],
+    /// The whole number stated for each limit, where it states one; `0` elsewhere.
+    integers: [usize; SESSION_LIMIT_COUNT],
 }
+
+/// How many words keep a bit for each limit of [`SESSION_LIMITS`].
+const LIMIT_SET_WORDS: usize = SESSION_LIMIT_COUNT.div_ceil(usize::BITS as usize);
 
 impl Default for LimitSet {
     fn default() -> Self {
@@ -310,8 +321,30 @@ impl LimitSet {
     /// A set that states nothing.
     pub const fn new() -> Self {
         Self {
-            values: [None; SESSION_LIMIT_COUNT],
+            stated: [0; LIMIT_SET_WORDS],
+            unbounded: [0; LIMIT_SET_WORDS],
+            integers: [0; SESSION_LIMIT_COUNT],
         }
+    }
+
+    /// The word of a bit set and the bit of the limit at `index` of [`SESSION_LIMITS`].
+    fn bit(index: usize) -> Option<(usize, usize)> {
+        let width = usize::BITS as usize;
+        let word = index.checked_div(width)?;
+        let shift = u32::try_from(index.checked_rem(width)?).ok()?;
+        Some((word, 1usize.checked_shl(shift)?))
+    }
+
+    /// The value the set states for the limit at `index` of [`SESSION_LIMITS`], or `None`.
+    fn held(&self, index: usize) -> Option<LimitValue> {
+        let (word, bit) = Self::bit(index)?;
+        if self.stated.get(word).copied().unwrap_or(0) & bit == 0 {
+            return None;
+        }
+        if self.unbounded.get(word).copied().unwrap_or(0) & bit != 0 {
+            return Some(LimitValue::Unbounded);
+        }
+        self.integers.get(index).copied().map(LimitValue::Integer)
     }
 
     /// `statement` held in the set: refused, the set left as it was, for an id that is no limit of
@@ -320,17 +353,30 @@ impl LimitSet {
     /// slice.
     pub fn state<'a>(&mut self, statement: LimitStatement<'a>) -> Result<(), Reason<'a>> {
         let limit = statement.limit;
-        let Some((entry, held)) = SESSION_LIMITS
+        let Some((index, entry)) = SESSION_LIMITS
             .iter()
-            .zip(self.values.iter_mut())
-            .find(|(entry, _)| entry.id() == limit)
+            .enumerate()
+            .find(|(_, entry)| entry.id() == limit)
         else {
             return Err(Reason::UnknownLimit { limit });
         };
-        if held.is_some() {
+        let (Some((word, bit)), Some(integer)) = (Self::bit(index), self.integers.get_mut(index))
+        else {
+            return Err(Reason::UnknownLimit { limit });
+        };
+        let (Some(stated), Some(unbounded)) =
+            (self.stated.get_mut(word), self.unbounded.get_mut(word))
+        else {
+            return Err(Reason::UnknownLimit { limit });
+        };
+        if *stated & bit != 0 {
             return Err(Reason::LimitStatedTwice { limit: entry.id() });
         }
-        *held = Some(statement.value);
+        *stated |= bit;
+        match statement.value {
+            LimitValue::Unbounded => *unbounded |= bit,
+            LimitValue::Integer(value) => *integer = value,
+        }
         Ok(())
     }
 
@@ -338,14 +384,13 @@ impl LimitSet {
     pub fn value_of(&self, limit: &str) -> Option<LimitValue> {
         SESSION_LIMITS
             .iter()
-            .zip(self.values.iter())
-            .find(|(entry, _)| entry.id() == limit)
-            .and_then(|(_, held)| *held)
+            .position(|entry| entry.id() == limit)
+            .and_then(|index| self.held(index))
     }
 
     /// Whether the set states nothing.
     pub fn is_empty(&self) -> bool {
-        self.values.iter().all(Option::is_none)
+        self.stated.iter().all(|word| *word == 0)
     }
 }
 
@@ -1457,8 +1502,8 @@ fn select_limit_each<'a>(
             }
         }
         StatedLimits::Set(set) => {
-            for (index, (entry, held)) in SESSION_LIMITS.iter().zip(set.values.iter()).enumerate() {
-                let Some(value) = *held else {
+            for (index, entry) in SESSION_LIMITS.iter().enumerate() {
+                let Some(value) = set.held(index) else {
                     continue;
                 };
                 outcome(select_found(
@@ -2509,6 +2554,30 @@ mod tests {
             Some(Origin::Api)
         );
         assert!(LimitSet::new().is_empty() && !set.is_empty());
+    }
+
+    /// A set keeps each limit's value apart, `unbounded` and a whole number alike, the last limit
+    /// of the table as the first, and states nothing of a limit it was not handed. Turned red by a
+    /// bit of one limit read as another's, or an `unbounded` read as a number.
+    #[test]
+    fn a_limit_set_keeps_each_limits_value_apart() {
+        let first = SESSION_LIMITS.first().expect("a limit of a session");
+        let last = SESSION_LIMITS.last().expect("a limit of a session");
+        let mut set = LimitSet::new();
+        set.state(LimitStatement::new(first.id(), LimitValue::Unbounded))
+            .expect("a limit of a session");
+        if last.id() != first.id() {
+            set.state(LimitStatement::new(last.id(), LimitValue::Integer(7)))
+                .expect("a limit of a session");
+            assert_eq!(set.value_of(last.id()), Some(LimitValue::Integer(7)));
+        }
+        assert_eq!(set.value_of(first.id()), Some(LimitValue::Unbounded));
+        for entry in SESSION_LIMITS.iter() {
+            if entry.id() != first.id() && entry.id() != last.id() {
+                assert_eq!(set.value_of(entry.id()), None, "{}", entry.id());
+            }
+        }
+        assert_ne!(set, LimitSet::new());
     }
 
     /// The one refusal of `refusals`.
