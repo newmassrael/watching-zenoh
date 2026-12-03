@@ -3944,7 +3944,15 @@ mod mandatory_extension_seam_tests {
             }
         }
 
-        let reserved = push_with_put_ext(0x6F);
+        // The encoder writes a unit entry's encoding bits off its body, so the entry is written as
+        // a unit and its encoding is then turned to the reserved one, which has no body to write.
+        let mut reserved = push_with_put_ext(0x0F);
+        let entry = reserved
+            .windows(2)
+            .position(|bytes| bytes == [0x81, 0x0F])
+            .expect("the Put's one entry follows its header")
+            + 1;
+        reserved[entry] = 0x6F;
         let refusal = crate::parse_error::InboundParseError::ReservedExtEncoding { eid: 0x6F };
         let frame = crate::link::RxBytes::from(reserved.clone());
         assert!(crate::network_message::admit_frame_payload_in(ChainRules::Pico, &frame).is_ok());
