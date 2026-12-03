@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/local-ci-gates", "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"]
+decision = '''
+Land batch 4 of 2026-12-03 as one integration: D1's receive lane up to the entropy source's own lock where reads lead (a real race the lockset check found under concurrent reads), the win-size plan walk at every open (PlanFrom::config, preset regions deleted, the walk's CPU timed in a module of the host's clock) with the JSON5 lexer's one-loop skip, and U3's closed link body (LinkBody over the datagram and stream flows, IpDriver's own enum deleted). The batch keeps main's imports of the group test, which D1's merge had brought back twice, and excludes the timing module from the census as a test.
+'''
+changes = '''
+- D1: receive lane; entropy source locked under wz_leaders
+- win-size: one plan walk per open; preset regions gone; lexer one loop
+- U3: LinkBody closed over datagram and stream flows
+'''
+verification = '''
+Gated the merged batch: the round-fed gate bundle passed with no finding after the census row for the timing module, and cargo check --tests passed in fourteen cross-lane forms (capi-coop direct, no-beside, value locks off, send-hold with fragment credit; runtime-coop app-link std; capi-pico default and app-transport time-base; session-core unicast; runtime-tokio default and router hat; capi-c; runtime-posix; tls-mbedtls; session-lwip). Each lane passed its own crates' clippy and tests; the non-default legs are judged by hosted CI.
+'''
+carry = '''
+D6.5b merges this main next (the round deleted against D1's cfg(not(wz_round))), then D1.3 rides with it; U3 goes to L4 on EndpointView; win-size records the document numbers.
+'''
