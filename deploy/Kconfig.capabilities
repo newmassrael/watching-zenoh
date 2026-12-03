@@ -152,8 +152,8 @@ config WZ_CAP_ADVANCED_PERIODIC_AT_DECLARE
 	bool "advanced-periodic-at-declare"
 	default y
 	help
-	  An advanced subscriber given a period runs one periodic job from its declaration, which asks every source it has met each period, a source met by a recovered sample or a beacon included, and is refused when the engine runs no periodic job. Off, it runs one job for each sequenced source, started when a live sample or its publisher's token first names it or at the end of the history get, as zenoh-pico's subscriber does; a job the engine refuses leaves that source unasked and the subscriber standing.
-	  Exported by: pico.
+	  An advanced subscriber given a period runs one periodic job from its declaration, which asks every source it has met each period, a source met by a recovered sample or a beacon included, and is refused when the engine runs no periodic job. Off, it runs one job for each sequenced source, started when a live sample or its publisher's token first names it, under its upstream's rules: zenoh-pico's starts none while the history get is out and asks nothing while a get is out, zenoh's starts it at once, again at the history get's end, and asks every period; a job the engine refuses leaves that source unasked and the subscriber standing.
+	  Exported by: pico, c.
 
 config WZ_CAP_SCOUT_GROUP_SOCKET
 	bool "scout-group-socket"
