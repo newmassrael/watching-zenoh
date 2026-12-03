@@ -55,8 +55,8 @@ use wz_ext_pubsub::advanced_cache::{CacheConfig, RepliesConfig};
 use wz_ext_pubsub::advanced_publisher::Sequencing;
 use wz_ext_pubsub::advanced_subscriber::{
     AdvancedSubscriberOptions, Callbacks, Declarer, Delivery, EngineSubscriber, EntityRole,
-    HistoryConfig, HoldBack, HostError, LentCore, OnSample, RecoveryConfig, SubscriberCore,
-    SubscriberDetection,
+    HistoryConfig, HoldBack, HostError, LentCore, OnSample, PeriodicJobs, RecoveryConfig,
+    SubscriberCore, SubscriberDetection,
 };
 use wz_session_core::link_restriction::{LinkRestriction, RowLinks};
 use wz_session_core::publish_options::PublishError;
@@ -1348,19 +1348,29 @@ impl AdvSubState {
 unsafe fn advanced_subscriber_options(
     options: *const ze_advanced_subscriber_options_t,
 ) -> AdvancedSubscriberOptions {
-    let mut out = AdvancedSubscriberOptions::default();
+    let mut out = AdvancedSubscriberOptions::default()
+        .with_contract(wz_ext_pubsub::advanced_contract::AdvancedContract::ZenohPico)
+        .with_periodic_jobs(if cfg!(feature = "advanced-periodic-at-declare") {
+            PeriodicJobs::AtDeclare
+        } else {
+            PeriodicJobs::PerSource
+        });
     if options.is_null() {
         return out;
     }
+    let last = &(*options).recovery.last_sample_miss_detection;
+    // The period is read whether or not the subscriber recovers, as zenoh-pico reads it
+    // (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
+    // `state->_has_period = options->recovery.last_sample_miss_detection.periodic_queries_period_ms != 0;`).
+    if last.periodic_queries_period_ms > 0 {
+        out = out.with_periodic_queries(Duration::from_millis(last.periodic_queries_period_ms));
+    }
     if (*options).recovery.is_enabled {
-        let last = &(*options).recovery.last_sample_miss_detection;
         // R2617 — the C twin's rewrite, for the same reason: private fields plus
-        // exclusive-by-type triggers, and the branch was already exclusive.
-        let recovery = if !last.is_enabled {
+        // exclusive-by-type triggers, and the branch was already exclusive. A period is the
+        // subscriber's, set above.
+        let recovery = if !last.is_enabled || last.periodic_queries_period_ms > 0 {
             RecoveryConfig::new()
-        } else if last.periodic_queries_period_ms > 0 {
-            RecoveryConfig::new()
-                .with_periodic_queries(Duration::from_millis(last.periodic_queries_period_ms))
         } else {
             // pico: "If set to 0, the last sample(s) miss detection will be
             // performed based on publisher's heartbeat" — which is wz's
@@ -3352,6 +3362,94 @@ mod tests {
         assert_eq!(detection.metadata.as_deref(), Some("room/kitchen"));
     }
 
+    /// The door's subscriber follows zenoh-pico's rules, given options or none: its keys spell a
+    /// zid as zenoh-pico does and it reads a publisher's as zenoh-pico does. Turned red by
+    /// `advanced_subscriber_options` leaving zenoh's default, or setting it only past the null
+    /// check.
+    #[test]
+    fn the_doors_subscriber_follows_zenoh_picos_contract() {
+        use wz_ext_pubsub::advanced_contract::AdvancedContract;
+        // SAFETY: a zeroed struct is a valid writable target for the fill.
+        let mut options: ze_advanced_subscriber_options_t = unsafe { std::mem::zeroed() };
+        // SAFETY: a live, writable struct on this frame.
+        unsafe { ze_advanced_subscriber_options_default(&mut options) };
+        // SAFETY: `options` is live and fully initialised on this frame; null is no options.
+        let (given, none) = unsafe {
+            (
+                advanced_subscriber_options(&options),
+                advanced_subscriber_options(core::ptr::null()),
+            )
+        };
+        assert_eq!(given.contract, AdvancedContract::ZenohPico);
+        assert_eq!(none.contract, AdvancedContract::ZenohPico);
+    }
+
+    /// The door's subscriber runs its periodic gets as its build says, one job for each source in
+    /// the zenoh-pico preset, as zenoh-pico does, and one from the declaration with
+    /// `advanced-periodic-at-declare`, and takes its period whether or not it recovers, as
+    /// zenoh-pico reads it. Turned red by the door handing one way whatever its build names, or
+    /// reading the period only inside the recovery.
+    #[test]
+    fn the_doors_periodic_gets_follow_its_build_and_its_period() {
+        let jobs = if cfg!(feature = "advanced-periodic-at-declare") {
+            PeriodicJobs::AtDeclare
+        } else {
+            PeriodicJobs::PerSource
+        };
+        // SAFETY: a zeroed struct is a valid writable target for the fill.
+        let mut options: ze_advanced_subscriber_options_t = unsafe { std::mem::zeroed() };
+        // SAFETY: a live, writable struct on this frame.
+        unsafe { ze_advanced_subscriber_options_default(&mut options) };
+        // SAFETY: `options` is live and fully initialised on this frame; null is no options.
+        let (given, none) = unsafe {
+            (
+                advanced_subscriber_options(&options),
+                advanced_subscriber_options(core::ptr::null()),
+            )
+        };
+        assert_eq!(given.periodic_jobs, jobs);
+        assert_eq!(none.periodic_jobs, jobs);
+        assert_eq!(
+            given.periodic_queries_period(),
+            None,
+            "the default asks no period"
+        );
+
+        let period = Duration::from_millis(250);
+        options
+            .recovery
+            .last_sample_miss_detection
+            .periodic_queries_period_ms = 250;
+        // SAFETY: as above.
+        let plain = unsafe { advanced_subscriber_options(&options) };
+        assert!(plain.recovery.is_none(), "the default does not recover");
+        assert_eq!(
+            plain.periodic_queries_period(),
+            Some(period),
+            "a subscriber that does not recover is asked each period too"
+        );
+
+        options.recovery.is_enabled = true;
+        options.recovery.last_sample_miss_detection.is_enabled = true;
+        // SAFETY: as above.
+        let recovering = unsafe { advanced_subscriber_options(&options) };
+        let recovery = recovering.recovery.expect("recovery asked for");
+        assert!(
+            !recovery.heartbeat(),
+            "a period is not the beacon's trigger"
+        );
+        assert_eq!(recovering.periodic_queries_period(), Some(period));
+
+        options
+            .recovery
+            .last_sample_miss_detection
+            .periodic_queries_period_ms = 0;
+        // SAFETY: as above.
+        let beacon = unsafe { advanced_subscriber_options(&options) };
+        assert!(beacon.recovery.expect("recovery asked for").heartbeat());
+        assert_eq!(beacon.periodic_queries_period(), None);
+    }
+
     /// The DEFAULT a pico caller gets is pico's own — `Drop`, from
     /// `z_internal_congestion_control_default_push()` — not zenoh-ext's
     /// `Block`. Measured in `vendor/zenoh-pico/src/api/advanced_publisher.c`.
@@ -3735,9 +3833,10 @@ mod tests {
         unsafe { z_session_drop(z_session_move(&mut session)) };
     }
 
-    /// The heartbeat's job sends nothing before the first sample; periodic, it sends every run
-    /// after; sporadic, only when a sample was published since its last beacon. Turned red by the
-    /// mode's test in the job's run, or a beacon before the first sample.
+    /// The heartbeat's job, periodic, sends every run, before the first sample too, as zenoh-pico's
+    /// (`vendor/zenoh-pico/src/api/advanced_publisher.c` @ `publish = true;`); sporadic, only when a
+    /// sample was published since its last beacon, so none before the first. Turned red by the
+    /// mode's test in the job's run, or by a periodic beacon held back until the first sample.
     #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
     #[test]
     fn a_sporadic_beacon_sends_only_when_the_counter_moved() {
@@ -3785,7 +3884,7 @@ mod tests {
                     wz_session_core::sample::SampleKind::Put,
                 )
             };
-            assert!(!beat(), "nothing published (sporadic: {sporadic})");
+            assert_eq!(beat(), !sporadic, "nothing published yet");
             assert_eq!(put(), Ok(()));
             assert!(beat(), "a sample was published (sporadic: {sporadic})");
             assert_eq!(beat(), !sporadic, "nothing published since the last beacon");

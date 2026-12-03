@@ -7425,7 +7425,11 @@ mod multicast_face_tests {
         wz_capi_port::QueryableSink::shared(
             |_query: &dyn QueryView,
              out: &mut dyn ReplyOut,
-             _holder: &dyn wz_capi_port::QueryHolder| { out.reply(b"pong") },
+             _holder: &dyn wz_capi_port::QueryHolder| {
+                {
+                    let _ = out.send(wz_runtime_tokio::query_sink::AnswerParts::put(b"pong"));
+                }
+            },
         )
     }
 

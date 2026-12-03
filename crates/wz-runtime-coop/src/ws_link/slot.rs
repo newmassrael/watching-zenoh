@@ -29,7 +29,7 @@ use super::{WsFraming, WsSource};
 use crate::ip_stack::{named, opens_ipv6, IpDriver, IpStack};
 use crate::link_storage::{RxRegion, TxRegion};
 use crate::session_drive::{Accept, Bind, DriverPump, LinkOpenError, Locator, SlotStack};
-use crate::stream_link::{StreamDial, StreamDriver, StreamListen, StreamSocket};
+use crate::stream_link::{StreamDial, StreamDriver, StreamFraming, StreamListen, StreamSocket};
 use crate::udp_link::{DatagramSocket, SERVICE_WAIT_MS};
 
 /// An [`IpStack`] whose `ws/` links run over the plain streams of its own dial, timed and keyed by
@@ -126,7 +126,7 @@ where
             rx,
             held,
             tx,
-            WsFraming::client(keys),
+            StreamFraming::Ws(WsFraming::client(keys)),
         )));
         Ok(())
     }
@@ -311,7 +311,7 @@ where
                         RxRegion::table(rx),
                         held,
                         TxRegion::whole(tx),
-                        WsFraming::server(),
+                        StreamFraming::Ws(WsFraming::server()),
                     ))));
                 }
             }

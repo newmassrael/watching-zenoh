@@ -69,8 +69,7 @@ use crate::session_drive::Locator;
 #[cfg(feature = "session-slot")]
 use crate::session_drive::{Bind, DriverPump, LinkOpenError, SlotStack};
 use crate::session_drive::{
-    InputWaiter, IpLocator, LinkProto, PostedRead, SessionDatagramLink, WaitsInLoop,
-    LONGEST_IP_LOCATOR_LEN,
+    IpLocator, LinkProto, PostedRead, SessionDatagramLink, LONGEST_IP_LOCATOR_LEN,
 };
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::session_drive::{LinkWaits, NoWaits, WaitOn};
@@ -216,13 +215,6 @@ pub trait DatagramSocket: Sized {
     fn input_wait(&self) -> Option<WaitOn> {
         None
     }
-
-    /// Whether every socket of this type names a wait its link's owner can make for its input
-    /// (`input_wait` answers one for each socket opened). A constant, so that a link over such a
-    /// socket, made by a stack whose owner waits for every link ([`InputWaiter`]), is compiled with
-    /// no wait of its own. The provided answer is no: a link over the socket then asks it when the
-    /// link is made.
-    const NAMES_INPUT_WAIT: bool = false;
 
     /// Whether a datagram for this socket's link was taken off the stack already, by another
     /// reader of a socket the link shares (a listener's, `PortPeer`), and waits to be read: the
@@ -494,11 +486,10 @@ pub fn datagram_ends_fit<S: DatagramSocket>(socket: &S, peer: Option<SocketAddr>
 /// connectionless, so `open_blocking` / `close_blocking` are no-ops: the zenoh handshake and Close
 /// frame are the session's open and close.
 ///
-/// `W` is who waits for the link's input ([`InputWaiter`]), as the stack that made it says: a
-/// link of a stack whose owner waits for every link, over a socket that always names its wait
-/// ([`DatagramSocket::NAMES_INPUT_WAIT`]), has no wait of its own, and its service reads what is
-/// queued and nothing else.
-pub struct UdpDriver<C: CellFlag = Cell<bool>, W = WaitsInLoop> {
+/// Who waits for the link's input is a fact of the link, set where the stack made it
+/// ([`Self::wait_by_owner`]): a link its owner waits for has no wait of its own, and its service
+/// reads what is queued and nothing else.
+pub struct UdpDriver<C: CellFlag = Cell<bool>> {
     /// Dropped before the receive buffer (`rx_buf`): a receive the socket posted into the buffer
     /// ([`DatagramSocket::recv_posted`]) ends in the socket's drop, before its bytes go.
     socket: ErasedSocket<SOCKET_WORDS, C>,
@@ -532,11 +523,9 @@ pub struct UdpDriver<C: CellFlag = Cell<bool>, W = WaitsInLoop> {
     idle_wait_ms: u32,
     /// The receive timeout the socket is armed with now, in milliseconds.
     armed_wait_ms: Cell<c_int>,
-    /// Whether the link's owner waits on its socket ([`Self::waited_by_owner`]), so its loop does
+    /// Whether the link's owner waits on its socket ([`Self::wait_by_owner`]), so its loop does
     /// not.
     owner_waits: bool,
-    /// Who waits for the link's input, as the stack that made it says.
-    waiter: core::marker::PhantomData<fn() -> W>,
 }
 
 /// The fixed-memory profile's driver: its receive buffer and the buffer its frames are built in
@@ -641,9 +630,9 @@ impl<C: CellFlag> UdpDriver<C> {
     }
 }
 
-impl<C: CellFlag, W: InputWaiter> UdpDriver<C, W> {
+impl<C: CellFlag> UdpDriver<C> {
     /// [`UdpDriver::initiator_in`] when `peer` is known, [`UdpDriver::acceptor_in`] when it is
-    /// not, its input waited for as `W` says: what a stack that opens both from one body asks.
+    /// not: what a stack that opens both from one body asks.
     pub(crate) fn with_peer<S: DatagramSocket + 'static>(
         socket: S,
         peer: Option<SocketAddr>,
@@ -711,7 +700,6 @@ impl<C: CellFlag, W: InputWaiter> UdpDriver<C, W> {
                 idle_wait_ms: _,
                 armed_wait_ms: _,
                 owner_waits: _,
-                waiter: _,
             } = driver;
         };
         let rx_len = rx_buf.capacity();
@@ -737,7 +725,6 @@ impl<C: CellFlag, W: InputWaiter> UdpDriver<C, W> {
             core::ptr::addr_of_mut!((*at).idle_wait_ms).write(SERVICE_WAIT_MS as u32);
             core::ptr::addr_of_mut!((*at).armed_wait_ms).write(Cell::new(SERVICE_WAIT_MS));
             core::ptr::addr_of_mut!((*at).owner_waits).write(false);
-            core::ptr::addr_of_mut!((*at).waiter).write(core::marker::PhantomData);
         }
         // SAFETY: every field of the driver was written above.
         unsafe { place.assume_init_mut() }
@@ -761,12 +748,10 @@ impl<C: CellFlag, W: InputWaiter> UdpDriver<C, W> {
         self.owner_waits = self.socket.input_wait().is_some();
     }
 
-    /// Whether the link's owner waits on its socket, so its loop does not: always for a link of a
-    /// stack whose owner waits for every link, over a socket that always names its wait, so no wait
-    /// of the loop's is compiled into it; otherwise as the link was set when it was made
-    /// (`wait_by_owner`).
+    /// Whether the link's owner waits on its socket, so its loop does not: as the link was set
+    /// when it was made (`wait_by_owner`).
     fn owner_waits_input(&self) -> bool {
-        (W::OWNER && self.socket.names_input_wait()) || self.owner_waits
+        self.owner_waits
     }
 
     /// Let this link wait up to `ms` milliseconds for a datagram when its session has nothing due
@@ -953,11 +938,7 @@ impl<C: CellFlag, W: InputWaiter> UdpDriver<C, W> {
 // entries directly while this driver's table holds them too (the copying send reads four of them,
 // `crate::link_storage::copied_send`): each entry with more than a field to read is out of line
 // there, so the test calls the body the table holds and copies none of it in.
-impl<C, W> BoxedLinkDriver for UdpDriver<C, W>
-where
-    C: CellFlag,
-    W: InputWaiter,
-{
+impl<C: CellFlag> BoxedLinkDriver for UdpDriver<C> {
     // The bytes are copied into a slot the link lends and sent as one, so the socket's send has
     // one caller. UDP is unreliable; the session's reliable channel recovers a drop.
     fn send_blocking(&self, bytes: &[u8], reliability: Reliability) -> LinkSendOutcome {
@@ -1067,11 +1048,7 @@ where
     }
 }
 
-impl<C, W> SessionDatagramLink for UdpDriver<C, W>
-where
-    C: CellFlag,
-    W: InputWaiter,
-{
+impl<C: CellFlag> SessionDatagramLink for UdpDriver<C> {
     // The last receive's failure, where the socket reads it as the link's end
     // (`DatagramSocket::lost_cause_of`); asked once a step finds nothing to receive, so what
     // was queued before the end is read first.
@@ -1911,9 +1888,6 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> DatagramSocket for
 
     const IPV6: bool = S::IPV6;
 
-    // The wait it names is its port's socket's.
-    const NAMES_INPUT_WAIT: bool = S::NAMES_INPUT_WAIT;
-
     // A failure of the port's socket is the port's: read as that socket reads it.
     fn lost_cause_of(error: &Self::Error) -> Option<LostCause> {
         match error {
@@ -2016,8 +1990,6 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> DatagramSocket
     const CARRIED: bool = S::CARRIED;
 
     const IPV6: bool = S::IPV6;
-
-    const NAMES_INPUT_WAIT: bool = S::NAMES_INPUT_WAIT;
 
     const CAN_SET_RECEIVE_TIMEOUT: bool = S::CAN_SET_RECEIVE_TIMEOUT;
 
@@ -2954,7 +2926,7 @@ mod tests {
         Full,
     }
 
-    impl<W: InputWaiter> UdpDriver<Cell<bool>, W> {
+    impl UdpDriver<Cell<bool>> {
         /// The socket the link holds, read as the type `S` it was made over.
         fn held<S: 'static>(&self) -> &S {
             self.socket.peek::<S>()
@@ -3802,25 +3774,21 @@ mod tests {
             .uses_wake_budget());
     }
 
-    /// A link of a stack whose owner waits for every link, over a socket that always names its
-    /// wait, waits in no loop of its own though nothing was set on it when it was made: its service
-    /// and its service within a deadline leave the socket unasked, and it names its owner the
-    /// socket's wait. The CONTROL is the same link of a stack whose links wait in their own loop,
-    /// whose service waits the tick on its socket and which names its owner no wait. Turned red by
-    /// a link that reads its stack's type as a loop's (`owner_waits_input` without
-    /// `W::OWNER && S::NAMES_INPUT_WAIT`).
+    /// A link its stack set to be waited on by its owner, over a socket that names its wait,
+    /// waits in no loop of its own: its service and its service within a deadline leave the
+    /// socket unasked, and it names its owner the socket's wait. The CONTROL is the same link left
+    /// to its own loop, whose service waits the tick on its socket and which names its owner no
+    /// wait. Turned red by a link that reads what it was set as a loop's (`owner_waits_input`
+    /// answering `false` after `wait_by_owner`).
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     #[test]
-    fn a_link_of_a_stack_its_owner_waits_for_has_no_wait_of_its_own() {
-        use crate::session_drive::WaitedByOwner;
-
-        /// The test's queues, as a socket that always names its wait for its link's owner.
+    fn a_link_its_owner_waits_for_has_no_wait_of_its_own() {
+        /// The test's queues, as a socket that names its wait for its link's owner.
         struct Named(Loop);
 
         impl DatagramSocket for Named {
             type Error = Refused;
             type Waits = crate::session_drive::NoWaits;
-            const NAMES_INPUT_WAIT: bool = true;
             const CAN_SET_RECEIVE_TIMEOUT: bool = true;
             fn bind(_at: SocketAddr) -> Result<Self, Refused> {
                 Ok(Named(Loop::default()))
@@ -3856,13 +3824,14 @@ mod tests {
             can_arm: true,
             ..LoopState::default()
         });
-        let waited = UdpDriver::<_, WaitedByOwner>::with_peer(
+        let waited = UdpDriver::with_peer(
             Named(waiting),
             Some(PEER),
             RxRegion::own(vec![0u8; 64]),
             TxRegion::heap(2, 32),
         )
-        .with_idle_wait_ms(1000);
+        .with_idle_wait_ms(1000)
+        .waited_by_owner();
         waited.service();
         waited.service_within(1000);
         assert_eq!(
@@ -3884,7 +3853,7 @@ mod tests {
             "the owner waits on the socket"
         );
 
-        let looped = UdpDriver::<_, WaitsInLoop>::with_peer(
+        let looped = UdpDriver::with_peer(
             Named(Loop::default()),
             Some(PEER),
             RxRegion::own(vec![0u8; 64]),

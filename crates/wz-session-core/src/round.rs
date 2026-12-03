@@ -76,6 +76,7 @@ use crate::sample::{EncodingHint, QosLevel, SampleKind, SourceInfo};
 use crate::session_tables::Presence;
 use crate::session_zid::ZID_MAX;
 use crate::sink::{SampleRef, SampleView};
+use crate::value_records::{QueryRef, ReplyRef};
 
 /// A call a record of the round owes, begun on a row of the session's tables under its lock and
 /// ended once, with no lock held, after the record was handed to it or refused.
@@ -2234,10 +2235,11 @@ impl<C: RoundCalls> Round<C> {
             self.released.end_reply(call);
             return;
         }
-        let held = view.keyexpr_held();
+        let view = ReplyRef::of(view);
+        let held = view.held;
         // Rows the allocator refused are a place not found.
         let placed = if Self::take_rows(table) {
-            Self::place_reply(table, view, held, lending)
+            Self::place_reply(table, &view, held, lending)
         } else {
             None
         };
@@ -2328,49 +2330,42 @@ impl<C: RoundCalls> Round<C> {
     /// `view` placed in `table`; `None` when a part finds no room.
     fn place_reply(
         table: &mut Table<C>,
-        view: &dyn ReplyView,
+        view: &ReplyRef<'_>,
         held: Option<&KeyRef>,
         lending: Option<Lending>,
     ) -> Option<HeldReply> {
         let key = match held.and_then(|held| table.held_key(held)) {
             Some(key) => key,
-            None => table.place_key(view.keyexpr().as_bytes(), lending)?,
+            None => table.place_key(view.keyexpr.as_bytes(), lending)?,
         };
-        let payload = table.place(view.payload(), lending)?;
-        let attachment = match view.attachment() {
+        let payload = table.place(view.payload, lending)?;
+        let attachment = match view.attachment {
             Some(part) => Some(table.place(part, lending)?),
             None => None,
         };
-        let encoding = match view.put_encoding().or_else(|| view.err_encoding()) {
+        let encoding = match view.encoding {
             Some((id, Some(schema))) => Some((id, Some(table.place(schema, lending)?))),
             Some((id, None)) => Some((id, None)),
             None => None,
         };
-        let stamp = view
-            .timestamp_parts()
-            .map(|stamp| (stamp.time, stamp.zid))
-            .or_else(|| {
-                view.timestamp()
-                    .map(|hint| (hint.time, hint.zid.as_slice()))
-            });
-        let timestamp = match stamp {
-            Some((time, zid)) => Some((Word::of(time), table.place(zid, lending)?)),
+        let timestamp = match view.timestamp {
+            Some(stamp) => Some((Word::of(stamp.time), table.place(stamp.zid, lending)?)),
             None => None,
         };
-        let responder = match view.responder() {
+        let responder = match view.responder {
             Some((zid, eid)) => Some((table.place(zid, lending)?, eid)),
             None => None,
         };
         Some(HeldReply {
-            rid: view.rid(),
-            kind: view.kind(),
-            qos: view.qos(),
+            rid: view.rid,
+            kind: view.kind,
+            qos: view.qos,
             key,
             payload,
             attachment,
             encoding,
             timestamp,
-            source_info: view.source_info().cloned(),
+            source_info: view.source_info.cloned(),
             responder,
         })
     }
@@ -2495,7 +2490,7 @@ impl<C: RoundCalls> Round<C> {
         }
         // Rows the allocator refused are a place not found.
         let placed = if Self::take_rows(table) {
-            Self::place_query(table, view, generation, lending)
+            Self::place_query(table, &QueryRef::of(view), generation, lending)
         } else {
             None
         };
@@ -2536,34 +2531,34 @@ impl<C: RoundCalls> Round<C> {
     /// `view` placed in `table`; `None` when a part finds no place.
     fn place_query(
         table: &mut Table<C>,
-        view: &dyn QueryView,
+        view: &QueryRef<'_>,
         generation: u64,
         lending: Option<Lending>,
     ) -> Option<HeldQuery> {
-        let key = table.place_key(view.keyexpr().as_bytes(), lending)?;
+        let key = table.place_key(view.keyexpr.as_bytes(), lending)?;
         let mut part = |bytes: Option<&[u8]>| match bytes {
             Some(bytes) => table.place(bytes, lending).map(Some),
             None => Some(None),
         };
-        let parameters = part(view.parameters())?;
-        let payload = part(view.payload())?;
-        let attachment = part(view.attachment())?;
+        let parameters = part(view.parameters)?;
+        let payload = part(view.payload)?;
+        let attachment = part(view.attachment)?;
         // Its encoding where the dispatcher read it, so a schema that lies in the datagram is read
         // there and not out of the hint the dispatcher made.
-        let encoding = match view.encoding_parts() {
+        let encoding = match view.encoding {
             Some((packed_id, schema)) => Some((packed_id, part(schema)?)),
             None => None,
         };
         Some(HeldQuery {
-            rid: view.rid(),
-            qos: view.qos(),
+            rid: view.rid,
+            qos: view.qos,
             generation: Word::of(generation),
             key,
             parameters,
             payload,
             attachment,
             encoding,
-            source_info: view.source_info().cloned(),
+            source_info: view.source_info.cloned(),
         })
     }
 

@@ -41,6 +41,7 @@ use std::ptr::NonNull;
 use std::sync::{Arc, Weak};
 
 use wz_runtime_tokio::query_sink::{QueryView, ReplyMeta, ReplyOut};
+use wz_session_core::value_records::QueryRef;
 
 use crate::abi::{
     z_closure_drop_callback_t, z_closure_query_callback_t, z_loaned_bytes_t, z_loaned_keyexpr_t,
@@ -140,7 +141,7 @@ enum PendingReply {
         /// R311y547 — the reply's value encoding, from
         /// `z_query_reply_options_t::encoding`. The `ReplyOut` seam has
         /// carried this slot since the storage per-version reply landed
-        /// (`reply_keyed_encoded` / `reply_keyed_attached` both take it); this
+        /// (`AnswerParts::keyed_encoded` / `keyed_attached` both take it); this
         /// crate was passing `None` into it, which is why a queryable that set
         /// an encoding was answering with `zenoh/bytes` on the wire.
         encoding: Option<wz_runtime_tokio::sample::EncodingHint>,
@@ -293,8 +294,8 @@ fn flush_one(
         // R311y563 — ONE seam carries all four arms now
         // ([`wz_runtime_tokio::query_sink::ReplyMeta`], added the same round for
         // the pico ABI's identical problem). The previous shape had to CHOOSE
-        // between `reply_keyed_attached` (attachment, no timestamp) and
-        // `reply_keyed_encoded` (neither), because no arm carried an attachment
+        // between `AnswerParts::keyed_attached` (attachment, no timestamp) and
+        // `AnswerParts::keyed_encoded` (neither), because no arm carried an attachment
         // alongside a timestamp and source_info — which is exactly the
         // combination `z_query_reply_options_t` lets a caller set.
         PendingReply::Put {
@@ -332,7 +333,13 @@ fn flush_one(
                 not(feature = "zenoh-c-no-unstable-api")
             ))]
             let meta = meta.with_shared(shared.as_ref());
-            admitted_at_the_abi(out.reply_keyed_meta(&keyexpr, payload.bytes(), meta))
+            admitted_at_the_abi(
+                out.send(wz_runtime_tokio::query_sink::AnswerParts::keyed_meta(
+                    &keyexpr,
+                    payload.bytes(),
+                    meta,
+                )),
+            )
         }
         // The SAME `ReplyMeta` seam, minus the payload and the encoding — so a
         // Del reply and a Put reply cannot drift on how a timestamp or a
@@ -344,33 +351,35 @@ fn flush_one(
             source_info,
             express,
         } => admitted_at_the_abi(
-            out.reply_keyed_del_meta(
+            out.send(wz_runtime_tokio::query_sink::AnswerParts::keyed_del_meta(
                 &keyexpr,
                 ReplyMeta::new()
                     .with_timestamp(timestamp.as_ref())
                     .with_source_info(source_info.as_ref())
                     .with_attachment(attachment.as_deref())
                     .with_qos(express_over(express)),
-            ),
+            )),
         ),
         // R311y568 — the ERROR arm. A separate seam method rather than a
         // `ReplyMeta` variant because the wire body differs in KIND, not in
-        // metadata: `reply_err` emits `ResponseBody::Err`, which carries neither
+        // metadata: `send_err` emits `ResponseBody::Err`, which carries neither
         // a keyexpr nor a timestamp nor an attachment. The `(id, schema)` split
-        // is what [`ReplyOut::reply_err`] takes, so the hint is projected here
+        // is what [`ErrParts::new`] takes, so the hint is projected here
         // rather than at the call site.
         PendingReply::Err { payload, encoding } => {
             let (id, schema) = match encoding.as_ref() {
                 // UNPACKED. `EncodingHint::packed_id` is the wire word
                 // `(id << 1) | has_schema` (`hint_from_parts`), while
-                // `ReplyOut::reply_err` documents its `encoding_id` as the
+                // `ErrParts::new` documents its `encoding_id` as the
                 // content-type PREFIX and re-packs it itself
                 // (`response_build.rs::encoding`). Passing the packed word would
                 // double-shift and put a different content type on the wire.
                 Some(hint) => (Some(hint.packed_id >> 1), hint.schema.as_deref()),
                 None => (None, None),
             };
-            out.reply_err(id, schema, &payload);
+            let _ = out.send_err(wz_runtime_tokio::query_sink::ErrParts::new(
+                id, schema, &payload,
+            ));
         }
     }
 }
@@ -493,8 +502,9 @@ impl QueryMarshal {
     /// [`crate::sample::SampleMarshal::bind`] for why that split is
     /// load-bearing.
     fn new(view: &dyn QueryView) -> Self {
-        let parameters = view.parameters().map(<[u8]>::to_vec).unwrap_or_default();
-        let keyexpr = view.keyexpr().to_owned();
+        let query = QueryRef::of(view);
+        let parameters = query.parameters.map(<[u8]>::to_vec).unwrap_or_default();
+        let keyexpr = query.keyexpr.to_owned();
         Self {
             me: 0,
             anyke: parameters_has_anyke(&parameters),
@@ -505,16 +515,18 @@ impl QueryMarshal {
             // `z_bytes_as_loaned_shm(z_query_payload(..))` answers for a value a peer
             // sent through shared memory, as it does for a sample's payload. Only a view
             // with nothing shareable (a plain wire value, a test's) is copied.
-            payload: match view.payload_shared() {
+            payload: match query.payload_shared {
                 Some(shared) => Some(BytesState::of(Payload::Shared(shared.clone()))),
-                None => view.payload().map(|p| BytesState::whole(p.to_vec())),
+                None => query.payload.map(|p| BytesState::whole(p.to_vec())),
             },
-            attachment: view.attachment().map(|a| BytesState::whole(a.to_vec())),
-            encoding: match view.encoding() {
-                Some(hint) => crate::encoding::EncodingState::from_hint(hint),
+            attachment: query.attachment.map(|a| BytesState::whole(a.to_vec())),
+            encoding: match query.encoding {
+                Some((packed_id, schema)) => {
+                    crate::encoding::EncodingState::from_parts(packed_id, schema)
+                }
                 None => crate::encoding::EncodingState::default_encoding(),
             },
-            source_info: view.source_info().cloned(),
+            source_info: query.source_info.cloned(),
             #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
             source_info_c: crate::source_info::z_source_info_t::empty(),
             keyexpr_state: KeyexprState::new(keyexpr.clone()),
@@ -523,9 +535,9 @@ impl QueryMarshal {
             loaned_payload: z_loaned_bytes_t::null_value(),
             loaned_attachment: z_loaned_bytes_t::null_value(),
             loaned_encoding: crate::abi::z_loaned_encoding_t::null_value(),
-            rid: view.rid(),
-            qos: view.qos(),
-            is_local: view.is_local(),
+            rid: query.rid,
+            qos: query.qos,
+            is_local: query.is_local,
             holder: None,
             engine: None,
             deferred: None,
@@ -2051,30 +2063,26 @@ mod tests {
     }
 
     impl ReplyOut for QosTap {
-        fn reply(&mut self, _payload: &[u8]) {}
-        fn reply_del(&mut self) {}
-        fn reply_err(&mut self, _id: Option<u32>, _schema: Option<&[u8]>, _payload: &[u8]) {}
+        fn send(
+            &mut self,
+            parts: wz_runtime_tokio::query_sink::AnswerParts<'_>,
+        ) -> Result<(), wz_runtime_tokio::query_sink::ReplyError> {
+            // The ABI's answers are keyed; a QoS is what each was sent at.
+            if parts.key.is_some() {
+                self.seen.push(parts.qos);
+            }
+            Ok(())
+        }
+        fn send_err(
+            &mut self,
+            _parts: wz_runtime_tokio::query_sink::ErrParts<'_>,
+        ) -> Result<(), wz_runtime_tokio::query_sink::ReplyError> {
+            Ok(())
+        }
         fn with_responder(&mut self, _zid: &[u8], _eid: u32) {}
         fn clear_responder(&mut self) {}
         fn responder(&self) -> Option<(&[u8], u32)> {
             None
-        }
-        fn reply_keyed_meta(
-            &mut self,
-            _keyexpr: &str,
-            _payload: &[u8],
-            meta: ReplyMeta<'_>,
-        ) -> Result<(), wz_runtime_tokio::query_sink::ReplyError> {
-            self.seen.push(meta.qos);
-            Ok(())
-        }
-        fn reply_keyed_del_meta(
-            &mut self,
-            _keyexpr: &str,
-            meta: ReplyMeta<'_>,
-        ) -> Result<(), wz_runtime_tokio::query_sink::ReplyError> {
-            self.seen.push(meta.qos);
-            Ok(())
         }
     }
 
@@ -2153,30 +2161,31 @@ mod tests {
         not(feature = "zenoh-c-no-unstable-api")
     ))]
     impl ReplyOut for SharedTap {
-        fn reply(&mut self, _payload: &[u8]) {}
-        fn reply_del(&mut self) {}
-        fn reply_err(&mut self, _id: Option<u32>, _schema: Option<&[u8]>, _payload: &[u8]) {}
+        fn send(
+            &mut self,
+            parts: wz_runtime_tokio::query_sink::AnswerParts<'_>,
+        ) -> Result<(), wz_runtime_tokio::query_sink::ReplyError> {
+            // What was sent as a buffer of shared memory: its bytes, or `None` for a copied Put.
+            if parts.key.is_some() && parts.body.bytes().is_some() {
+                self.seen.push(match parts.body {
+                    wz_runtime_tokio::query_sink::PartsBody::Shared(shared) => {
+                        Some(shared.bytes().to_vec())
+                    }
+                    _ => None,
+                });
+            }
+            Ok(())
+        }
+        fn send_err(
+            &mut self,
+            _parts: wz_runtime_tokio::query_sink::ErrParts<'_>,
+        ) -> Result<(), wz_runtime_tokio::query_sink::ReplyError> {
+            Ok(())
+        }
         fn with_responder(&mut self, _zid: &[u8], _eid: u32) {}
         fn clear_responder(&mut self) {}
         fn responder(&self) -> Option<(&[u8], u32)> {
             None
-        }
-        fn reply_keyed_meta(
-            &mut self,
-            _keyexpr: &str,
-            _payload: &[u8],
-            meta: ReplyMeta<'_>,
-        ) -> Result<(), wz_runtime_tokio::query_sink::ReplyError> {
-            self.seen
-                .push(meta.shared.map(|shared| shared.bytes().to_vec()));
-            Ok(())
-        }
-        fn reply_keyed_del_meta(
-            &mut self,
-            _keyexpr: &str,
-            _meta: ReplyMeta<'_>,
-        ) -> Result<(), wz_runtime_tokio::query_sink::ReplyError> {
-            Ok(())
         }
     }
 
@@ -2429,6 +2438,28 @@ mod tests {
         let loaned = &marshal as *const QueryMarshal as *const z_loaned_query_t;
         // SAFETY: as above.
         assert!(unsafe { z_query_source_info(loaned) }.is_null());
+    }
+
+    /// A query whose encoding the dispatcher read where it lies, with no hint under it, reports
+    /// that encoding and not the default.
+    #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+    #[test]
+    fn a_querys_encoding_read_as_parts_reaches_the_c_accessor() {
+        let text_plain = wz_capi_core::encoding_ids::lookup_id("text/plain")
+            .map(|id| (id as u32) << 1)
+            .expect("text/plain is in the table");
+        let inner = SourcedQuery { source_info: None };
+        let view = wz_session_core::query_sink::ProvenQuery {
+            inner: &inner,
+            peer: None,
+            encoding: Some((text_plain | 1, Some(&b"utf8"[..]))),
+        };
+        let mut marshal = QueryMarshal::new(&view);
+        marshal.bind();
+        let loaned = &marshal as *const QueryMarshal as *const z_loaned_query_t;
+        // SAFETY: `loaned` aims at a live, bound marshal on this frame.
+        let label = unsafe { crate::encoding::encoding_label(z_query_encoding(loaned)) };
+        assert_eq!(label, Some("text/plain;utf8"));
     }
 
     /// An ESCAPED query keeps the querier's identity.

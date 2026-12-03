@@ -504,7 +504,7 @@ locator-iface = ["wz/locator-iface"]
 #
 # The only demo key this round needs. `--query-params` and `--reply-err` reach
 # their atoms through SIGNATURE-STABLE surfaces (`QueryMetadata.parameters` is an
-# ungated pub field; `ReplyOut::reply_err` is ungated on the trait), so their
+# ungated pub field; `ReplyOut::send_err` is ungated on the trait), so their
 # argv paths compile in every feature set and their inertness is decided
 # downstream at the atoms' own cfg sites. `--query-attachment` cannot: it needs
 # the `attachment` MODULE, which does not exist when the gate is off, so this key

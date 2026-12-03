@@ -11,6 +11,8 @@ use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+#[cfg(feature = "query")]
+use wz_session_core::query_sink::AnswerParts;
 
 use crate::EngineHold;
 use wz_capi_port::{
@@ -63,9 +65,9 @@ use crate::{CoopConfig, CoopEngine};
 /// form holds a link.
 pub(crate) type HostLinks = wz_runtime_posix::links::PosixLinks<crate::LinkCount>;
 
-/// The host's links an engine opens over: [`HostLinks`], waited for by their owner, as
-/// [`host_links`] made `waited_by_owner` are.
-pub(crate) type PosixLinks = <HostLinks as crate::ComposedLinks>::WaitedByOwner;
+/// The host's links an engine opens over: [`HostLinks`], which [`host_links`] makes waited for
+/// by their owner (`waited_by_owner`).
+pub(crate) type PosixLinks = HostLinks;
 
 /// The host's links bound on `local`, whose `tcp/` dial is `dial`, counted as the engine's
 /// sessions count a link's parts and held as its form holds them.
@@ -1244,7 +1246,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             false,
                             BoxedQuerySink::new(
                                 move |query: &dyn QueryView, out: &mut dyn ReplyOut| {
-                                    let _ = out.reply_keyed(query.keyexpr(), value);
+                                    let _ = out.send(AnswerParts::keyed(query.keyexpr(), value));
                                 },
                             ),
                         )
@@ -1264,12 +1266,12 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             false,
                             BoxedQuerySink::new(
                                 move |query: &dyn QueryView, out: &mut dyn ReplyOut| {
-                                    let _ = out.reply_keyed_stamped(
+                                    let _ = out.send(AnswerParts::keyed_stamped(
                                         query.keyexpr(),
                                         value,
                                         None,
-                                        &stamp,
-                                    );
+                                        (&stamp).into(),
+                                    ));
                                 },
                             ),
                         )
@@ -1289,7 +1291,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             BoxedQuerySink::new(
                                 move |_query: &dyn QueryView, out: &mut dyn ReplyOut| {
                                     for answered in keys {
-                                        let _ = out.reply_keyed(answered, value);
+                                        let _ = out.send(AnswerParts::keyed(answered, value));
                                     }
                                 },
                             ),
@@ -3269,8 +3271,6 @@ impl DatagramSocket for WatchedUdp {
 
     const CAN_SET_RECEIVE_TIMEOUT: bool =
         <PosixUdpSocket as DatagramSocket>::CAN_SET_RECEIVE_TIMEOUT;
-
-    const NAMES_INPUT_WAIT: bool = <PosixUdpSocket as DatagramSocket>::NAMES_INPUT_WAIT;
 
     fn set_receive_timeout(&self, ms: core::ffi::c_int) -> bool {
         <PosixUdpSocket as DatagramSocket>::set_receive_timeout(&self.0, ms)

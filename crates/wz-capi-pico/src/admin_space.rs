@@ -224,11 +224,11 @@ fn declare_snapshot(handle: &PicoSessionHandle, zid: &str) -> Result<PlainQuerya
         move |_query: &dyn QueryView, out: &mut dyn ReplyOut, _face: &dyn QueryHolder| {
             // The queryable is declared on this one key, so every query it is handed reaches it.
             if let Some(body) = crate::snapshot::latest_json() {
-                let _ = out.reply_keyed_encoded(
+                let _ = out.send(wz_session_core::query_sink::AnswerParts::keyed_encoded(
                     &key,
                     body.as_bytes(),
-                    Some(&EncodingHint::APPLICATION_JSON),
-                );
+                    Some((&EncodingHint::APPLICATION_JSON).into()),
+                ));
             }
         },
     );
@@ -319,11 +319,11 @@ impl Answerer {
         for (key, body) in replies(&self.identity, &faces, query.keyexpr()) {
             // Every key intersects the query, so a refusal is a full reply
             // stage, which pico logs and moves past to the next reply.
-            let _ = out.reply_keyed_encoded(
+            let _ = out.send(wz_session_core::query_sink::AnswerParts::keyed_encoded(
                 &key,
                 body.as_bytes(),
-                Some(&EncodingHint::APPLICATION_JSON),
-            );
+                Some((&EncodingHint::APPLICATION_JSON).into()),
+            ));
         }
     }
 }

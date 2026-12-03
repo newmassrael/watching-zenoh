@@ -21,7 +21,7 @@
 //! ## Observation path (verified by direct read of vendor pin 3b3ab65)
 //!
 //! wz's queryable handler stamps the reply via
-//! `ReplyOut::reply_keyed_sourced(.., source_info)`; the emission is gated
+//! `AnswerParts::keyed_sourced(.., source_info)`; the emission is gated
 //! `reply-source-info` (`response_build.rs::gated_reply_source_info`), enabled
 //! in this crate's wz-session-core dev-dep. pico's reply decoder reads the
 //! reply-body ext `ENC_ZBUF | 0x01` into the sample, and
@@ -173,7 +173,7 @@ async fn wz_reply_source_info_decoded_by_pico_z_get() {
     );
 
     // The reply carries a distinct source_info; a timestamp rides along
-    // (reply_keyed_sourced bundles it) but only source_info is asserted.
+    // (AnswerParts::keyed_sourced bundles it) but only source_info is asserted.
     let reply_source_info = SourceInfo::new(&[0xF0, 0x0D], SRC_EID, SRC_SN);
     let reply_timestamp = TimestampHint::new(1, &[0xAA]).unwrap();
     let _queryable = session
@@ -182,13 +182,13 @@ async fn wz_reply_source_info_decoded_by_pico_z_get() {
             QueryableOptions::default(),
             move |query, responder| {
                 responder
-                    .reply_keyed_sourced(
+                    .send(wz_session_core::query_sink::AnswerParts::keyed_sourced(
                         query.keyexpr(),
                         REPLY_PAYLOAD.as_bytes(),
                         None,
-                        &reply_timestamp,
+                        (&reply_timestamp).into(),
                         Some(&reply_source_info),
-                    )
+                    ))
                     .unwrap();
             },
         )

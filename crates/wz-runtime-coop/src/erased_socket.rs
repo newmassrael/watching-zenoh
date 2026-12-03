@@ -83,7 +83,6 @@ pub struct SocketOps {
     wait_readable: unsafe fn(&SocketPlace, c_int),
     posted_read: unsafe fn(&SocketPlace) -> PostedRead,
     completes_into_buffer: bool,
-    names_input_wait: bool,
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     input_wait: unsafe fn(&SocketPlace) -> Option<WaitOn>,
     // A stream's.
@@ -144,7 +143,6 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
         wait_readable: stream_wait_readable::<S>,
         posted_read: stream_posted_read::<S>,
         completes_into_buffer: S::COMPLETES_INTO_BUFFER,
-        names_input_wait: S::NAMES_INPUT_WAIT,
         #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
         input_wait: stream_input_wait::<S>,
         write: stream_write::<S>,
@@ -182,7 +180,6 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
         wait_readable: datagram_wait_readable::<S>,
         posted_read: datagram_posted_read::<S>,
         completes_into_buffer: S::COMPLETES_INTO_BUFFER,
-        names_input_wait: S::NAMES_INPUT_WAIT,
         #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
         input_wait: datagram_input_wait::<S>,
         write: no_write,
@@ -350,11 +347,6 @@ impl<const W: usize, F: CellFlag> ErasedSocket<W, F> {
     /// Whether a read of the socket completes into the buffer after the call returns.
     pub fn completes_into_buffer(&self) -> bool {
         self.ops.completes_into_buffer
-    }
-
-    /// Whether every socket of the type names a wait for its input.
-    pub fn names_input_wait(&self) -> bool {
-        self.ops.names_input_wait
     }
 
     /// What another thread waits on for the socket's input.

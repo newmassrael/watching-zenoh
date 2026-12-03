@@ -53,10 +53,12 @@ use core::cell::Cell;
 use core::ffi::c_void;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicU32, Ordering};
+use wz_session_core::query_sink::AnswerParts;
 
 use wz_capi_port::{QueryHolder, QueryableSink};
 use wz_session_core::keyexpr_canon::CanonKey;
 use wz_session_core::query_sink::{QueryView, ReplyMeta, ReplyOut};
+use wz_session_core::value_records::QueryRef;
 
 use crate::abi::{
     impl_handle_ownership7, z_loaned_bytes_t, z_loaned_keyexpr_t, z_moved_bytes_t, z_view_string_t,
@@ -195,7 +197,7 @@ fn flush_one(
     } = reply;
     if kind == ReplyKind::Err {
         // UNPACKED. `EncodingHint::packed_id` is the wire word
-        // `(id << 1) | has_schema`, while `ReplyOut::reply_err` documents its
+        // `(id << 1) | has_schema`, while `wz_session_core::query_sink::ErrParts::encoding` documents its
         // `encoding_id` as the content-type prefix and packs it itself, so the
         // packed word would be shifted twice and put a different content type
         // on the wire. The zenoh-c ABI's Err arm does the same projection.
@@ -207,7 +209,9 @@ fn flush_one(
             Some(encoding) => (Some(encoding.packed_id >> 1), encoding.schema),
             None => (None, None),
         };
-        out.reply_err(id, schema, &payload);
+        let _ = out.send_err(wz_session_core::query_sink::ErrParts::new(
+            id, schema, &payload,
+        ));
         return Z_OK;
     }
     // One seam carries every metadata arm of a sample ([`ReplyMeta`]), a Put's and a Del's, read
@@ -215,9 +219,9 @@ fn flush_one(
     // the caller's ([`send_reply`]).
     let meta = meta.view(attachment.as_ref().map(|a| a.as_slice()), query_qos);
     reply_code(if kind == ReplyKind::Put {
-        out.reply_keyed_meta(keyexpr, &payload, meta)
+        out.send(AnswerParts::keyed_meta(keyexpr, &payload, meta))
     } else {
-        out.reply_keyed_del_meta(keyexpr, meta)
+        out.send(AnswerParts::keyed_del_meta(keyexpr, meta))
     })
 }
 
@@ -447,31 +451,32 @@ impl QueryMarshal {
     /// # Safety
     /// The marshal is dropped before the borrow of `view` ends.
     unsafe fn new(view: &dyn QueryView) -> Self {
+        let view = QueryRef::of(view);
         // Read where the view holds them, as the payload is: the marshal is dropped before the
         // view's borrow ends, and an escaped copy keeps copies of its own.
-        let parameters = view.parameters().unwrap_or_default();
+        let parameters = view.parameters.unwrap_or_default();
         Self {
-            keyexpr: view.keyexpr() as *const str,
+            keyexpr: view.keyexpr as *const str,
             parameters: parameters as *const [u8],
             // Absence collapses to EMPTY here, not to a flag: the accessors
             // must hand C a pointer either way (see the field docs).
             payload: view
-                .payload()
+                .payload
                 .map(|payload| crate::bytes::ByteBuf::lent(payload))
                 .unwrap_or_default(),
             attachment: view
-                .attachment()
+                .attachment
                 .map(|attachment| crate::bytes::ByteBuf::lent(attachment))
                 .unwrap_or_default(),
             // Read where the view holds it, as the payload is: the marshal is dropped before the
             // view's borrow ends, and an escaped copy keeps a copy of its own.
             encoding: view
-                .encoding_parts()
+                .encoding
                 .map(|(packed_id, schema)| crate::encoding::EncodingState::lent(packed_id, schema)),
             // R311y559 — carried through the SAME projection the sample plane
             // uses, so a `(zid, eid, sn)` read off a query and one read off a
             // sample cannot render differently.
-            source_info: view.source_info().map(crate::pubsub::source_info_of),
+            source_info: view.source_info.map(crate::pubsub::source_info_of),
             loaned_keyexpr: z_loaned_keyexpr_t::borrowed(core::ptr::null(), 0),
             loaned_payload: z_loaned_bytes_t {
                 handle: core::ptr::null_mut(),
@@ -482,13 +487,13 @@ impl QueryMarshal {
                 _pad: [core::ptr::null_mut(); 3],
             },
             loaned_encoding: crate::encoding::z_loaned_encoding_t::unbound(),
-            rid: view.rid(),
-            qos: view.qos(),
+            rid: view.rid,
+            qos: view.qos,
             holder: None,
             session: None,
-            is_local: view.is_local(),
+            is_local: view.is_local,
             #[cfg(feature = "link-peer")]
-            link_peer: view.link_peer(),
+            link_peer: view.link_peer,
             deferred: None,
             responder: Cell::new(None),
             own_verdict: Cell::new(KeyVerdict::Unread),
@@ -1933,7 +1938,7 @@ pub unsafe extern "C" fn z_query_reply(
 /// accepted only a keyexpr STRING-EQUAL to the query's and rejected the rest as
 /// a "named divergence" — that was wrong twice over: string equality against a
 /// query key that is routinely a PATTERN rejects the ordinary wildcard case, and
-/// the seam it claimed to be blocked on ([`ReplyOut::reply_keyed_del`]) was a
+/// the seam it claimed to be blocked on ([`AnswerParts::keyed_del`](wz_session_core::query_sink::AnswerParts::keyed_del)) was a
 /// ten-line addition to the Put arm's existing keyed family, not a missing
 /// concept. It was a cost-deferral wearing a divergence's clothes; the seam is
 /// now built, so there is nothing to diverge about.
@@ -2454,9 +2459,18 @@ mod tests {
     }
 
     impl ReplyOut for ResponderTap {
-        fn reply(&mut self, _payload: &[u8]) {}
-        fn reply_del(&mut self) {}
-        fn reply_err(&mut self, _id: Option<u32>, _schema: Option<&[u8]>, _payload: &[u8]) {}
+        fn send(
+            &mut self,
+            _parts: wz_session_core::query_sink::AnswerParts<'_>,
+        ) -> Result<(), wz_session_core::query_sink::ReplyError> {
+            Ok(())
+        }
+        fn send_err(
+            &mut self,
+            _parts: wz_session_core::query_sink::ErrParts<'_>,
+        ) -> Result<(), wz_session_core::query_sink::ReplyError> {
+            Ok(())
+        }
         fn with_responder(&mut self, zid: &[u8], eid: u32) {
             self.named = Some((zid.to_vec(), eid));
         }
@@ -2487,30 +2501,26 @@ mod tests {
     }
 
     impl ReplyOut for QosTap {
-        fn reply(&mut self, _payload: &[u8]) {}
-        fn reply_del(&mut self) {}
-        fn reply_err(&mut self, _id: Option<u32>, _schema: Option<&[u8]>, _payload: &[u8]) {}
+        fn send(
+            &mut self,
+            parts: wz_session_core::query_sink::AnswerParts<'_>,
+        ) -> Result<(), wz_session_core::query_sink::ReplyError> {
+            // The ABI's answers are keyed; a QoS is what each was sent at.
+            if parts.key.is_some() {
+                self.seen.push(parts.qos);
+            }
+            Ok(())
+        }
+        fn send_err(
+            &mut self,
+            _parts: wz_session_core::query_sink::ErrParts<'_>,
+        ) -> Result<(), wz_session_core::query_sink::ReplyError> {
+            Ok(())
+        }
         fn with_responder(&mut self, _zid: &[u8], _eid: u32) {}
         fn clear_responder(&mut self) {}
         fn responder(&self) -> Option<(&[u8], u32)> {
             None
-        }
-        fn reply_keyed_meta(
-            &mut self,
-            _keyexpr: &str,
-            _payload: &[u8],
-            meta: ReplyMeta<'_>,
-        ) -> Result<(), wz_session_core::query_sink::ReplyError> {
-            self.seen.push(meta.qos);
-            Ok(())
-        }
-        fn reply_keyed_del_meta(
-            &mut self,
-            _keyexpr: &str,
-            meta: ReplyMeta<'_>,
-        ) -> Result<(), wz_session_core::query_sink::ReplyError> {
-            self.seen.push(meta.qos);
-            Ok(())
         }
     }
 
@@ -2636,30 +2646,25 @@ mod tests {
     }
 
     impl ReplyOut for KeyTap {
-        fn reply(&mut self, _payload: &[u8]) {}
-        fn reply_del(&mut self) {}
-        fn reply_err(&mut self, _id: Option<u32>, _schema: Option<&[u8]>, _payload: &[u8]) {}
+        fn send(
+            &mut self,
+            parts: wz_session_core::query_sink::AnswerParts<'_>,
+        ) -> Result<(), wz_session_core::query_sink::ReplyError> {
+            if let Some(keyexpr) = parts.key {
+                self.keys.push(keyexpr.to_owned());
+            }
+            Ok(())
+        }
+        fn send_err(
+            &mut self,
+            _parts: wz_session_core::query_sink::ErrParts<'_>,
+        ) -> Result<(), wz_session_core::query_sink::ReplyError> {
+            Ok(())
+        }
         fn with_responder(&mut self, _zid: &[u8], _eid: u32) {}
         fn clear_responder(&mut self) {}
         fn responder(&self) -> Option<(&[u8], u32)> {
             None
-        }
-        fn reply_keyed_meta(
-            &mut self,
-            keyexpr: &str,
-            _payload: &[u8],
-            _meta: ReplyMeta<'_>,
-        ) -> Result<(), wz_session_core::query_sink::ReplyError> {
-            self.keys.push(keyexpr.to_owned());
-            Ok(())
-        }
-        fn reply_keyed_del_meta(
-            &mut self,
-            keyexpr: &str,
-            _meta: ReplyMeta<'_>,
-        ) -> Result<(), wz_session_core::query_sink::ReplyError> {
-            self.keys.push(keyexpr.to_owned());
-            Ok(())
         }
     }
 
@@ -2742,30 +2747,17 @@ mod tests {
     }
 
     impl ReplyOut for FormTap {
-        fn reply(&mut self, _payload: &[u8]) {}
-        fn reply_del(&mut self) {}
-        fn reply_err(&mut self, _id: Option<u32>, _schema: Option<&[u8]>, _payload: &[u8]) {
-            self.seen.push(("err", String::new()));
-        }
-        fn with_responder(&mut self, _zid: &[u8], _eid: u32) {}
-        fn clear_responder(&mut self) {}
-        fn responder(&self) -> Option<(&[u8], u32)> {
-            None
-        }
-        fn reply_keyed_meta(
+        fn send(
             &mut self,
-            keyexpr: &str,
-            _payload: &[u8],
-            _meta: ReplyMeta<'_>,
+            parts: wz_session_core::query_sink::AnswerParts<'_>,
         ) -> Result<(), wz_session_core::query_sink::ReplyError> {
-            self.seen.push(("put", keyexpr.to_owned()));
-            Ok(())
-        }
-        fn reply_keyed_del_meta(
-            &mut self,
-            keyexpr: &str,
-            _meta: ReplyMeta<'_>,
-        ) -> Result<(), wz_session_core::query_sink::ReplyError> {
+            let Some(keyexpr) = parts.key else {
+                return Ok(());
+            };
+            if parts.body.bytes().is_some() {
+                self.seen.push(("put", keyexpr.to_owned()));
+                return Ok(());
+            }
             // The responder's own judgement of the key, as the session's refuses one outside the
             // query it answers.
             if keyexpr != "demo/q" {
@@ -2773,6 +2765,18 @@ mod tests {
             }
             self.seen.push(("del", keyexpr.to_owned()));
             Ok(())
+        }
+        fn send_err(
+            &mut self,
+            _parts: wz_session_core::query_sink::ErrParts<'_>,
+        ) -> Result<(), wz_session_core::query_sink::ReplyError> {
+            self.seen.push(("err", String::new()));
+            Ok(())
+        }
+        fn with_responder(&mut self, _zid: &[u8], _eid: u32) {}
+        fn clear_responder(&mut self) {}
+        fn responder(&self) -> Option<(&[u8], u32)> {
+            None
         }
     }
 
@@ -2864,30 +2868,30 @@ mod tests {
     }
 
     impl ReplyOut for AttachmentTap {
-        fn reply(&mut self, _payload: &[u8]) {}
-        fn reply_del(&mut self) {}
-        fn reply_err(&mut self, _id: Option<u32>, _schema: Option<&[u8]>, _payload: &[u8]) {}
+        fn send(
+            &mut self,
+            parts: wz_session_core::query_sink::AnswerParts<'_>,
+        ) -> Result<(), wz_session_core::query_sink::ReplyError> {
+            if parts.key.is_some() {
+                let arm = if parts.body.bytes().is_some() {
+                    "put"
+                } else {
+                    "del"
+                };
+                self.seen.push((arm, parts.attachment.map(<[u8]>::to_vec)));
+            }
+            Ok(())
+        }
+        fn send_err(
+            &mut self,
+            _parts: wz_session_core::query_sink::ErrParts<'_>,
+        ) -> Result<(), wz_session_core::query_sink::ReplyError> {
+            Ok(())
+        }
         fn with_responder(&mut self, _zid: &[u8], _eid: u32) {}
         fn clear_responder(&mut self) {}
         fn responder(&self) -> Option<(&[u8], u32)> {
             None
-        }
-        fn reply_keyed_meta(
-            &mut self,
-            _keyexpr: &str,
-            _payload: &[u8],
-            meta: ReplyMeta<'_>,
-        ) -> Result<(), wz_session_core::query_sink::ReplyError> {
-            self.seen.push(("put", meta.attachment.map(<[u8]>::to_vec)));
-            Ok(())
-        }
-        fn reply_keyed_del_meta(
-            &mut self,
-            _keyexpr: &str,
-            meta: ReplyMeta<'_>,
-        ) -> Result<(), wz_session_core::query_sink::ReplyError> {
-            self.seen.push(("del", meta.attachment.map(<[u8]>::to_vec)));
-            Ok(())
         }
     }
 

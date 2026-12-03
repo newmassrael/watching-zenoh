@@ -578,11 +578,6 @@ type SocketLinks = <SecuredLinks as wz_capi_coop::ComposedLinks>::WithGroups<Hos
 #[cfg(all(not(feature = "engine-tokio"), not(feature = "multicast-transport")))]
 type SocketLinks = SecuredLinks;
 
-/// [`SocketLinks`] as the read task waits for them, with the session free ([`open_on_coop`]):
-/// a datagram link of these has no wait of its own.
-#[cfg(not(feature = "engine-tokio"))]
-type WaitedSocketLinks = <SocketLinks as wz_capi_coop::ComposedLinks>::WaitedByOwner;
-
 /// The `ws/` link the build's WebSocket links make beside the host's sockets
 /// (`transport-link-ws`), and no link where it has none.
 #[cfg(all(not(feature = "engine-tokio"), feature = "transport-link-ws"))]
@@ -615,12 +610,12 @@ type PipeLink = crate::coop_host::UnixpipeLink;
 ))]
 type PipeLink = wz_capi_coop::NoLink;
 
-/// [`WaitedSocketLinks`] as the session reads them: the one type every link of the build is, the
+/// [`SocketLinks`] as the session reads them: the one type every link of the build is, the
 /// host's sockets' and those the stacks wrapping them add ([`NetLinks`], [`TtyLinks`],
 /// [`HostLinks`]) as variants of it, with no table between a read and its link
 /// ([`open_on_coop`]).
 #[cfg(not(feature = "engine-tokio"))]
-type ReadSocketLinks = <WaitedSocketLinks as wz_capi_coop::ComposedLinks>::ClosedOver<
+type ReadSocketLinks = <SocketLinks as wz_capi_coop::ComposedLinks>::ClosedOver<
     wz_capi_coop::Kinds<WsLink, SerialLink, PipeLink>,
 >;
 
@@ -3230,8 +3225,8 @@ unsafe fn open_on_tokio(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRe
 }
 
 /// `links` whose opens wait on the clock of the session they are for: its time base's, for a
-/// session on one, so an open the program has not reported up is given up when the program's time
-/// passes its bound. `Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap refuses the slot of the sleep the
+/// session on one (`time_base`), so an open the program has not reported up is given up when the
+/// program's time passes its bound. `Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap refuses the slot of the sleep the
 /// opens wait on, which the open sets aside in the time base.
 #[cfg(all(
     feature = "app-transport",
@@ -3240,9 +3235,9 @@ unsafe fn open_on_tokio(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRe
 ))]
 fn app_links_on(
     links: AppLinks,
-    clock: &crate::time_base::SessionClock,
+    time_base: Option<&wz_node_time::time_base::TimeBaseHold>,
 ) -> Result<AppLinks, ZResult> {
-    match crate::time_base::open_bound(clock) {
+    match crate::time_base::open_bound(time_base) {
         Ok(Some(bound)) => Ok(links.with_open_bound(bound)),
         Ok(None) => Ok(links),
         Err(_) => Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY),
@@ -3255,7 +3250,7 @@ fn app_links_on(
     not(feature = "time-base"),
     not(feature = "engine-tokio")
 ))]
-fn app_links_on<C>(links: AppLinks, _clock: &C) -> Result<AppLinks, ZResult> {
+fn app_links_on<T>(links: AppLinks, _time_base: Option<&T>) -> Result<AppLinks, ZResult> {
     Ok(links)
 }
 
@@ -3934,7 +3929,46 @@ const fn preset_shapes(
 
 /// How many shapes of session the build opens ([`preset_shapes`]).
 #[cfg(not(feature = "engine-tokio"))]
-const PRESET_SHAPES: usize = preset_shapes(&opening_limits(), &opening_policy()).len();
+const BUILD_SHAPES: usize = preset_shapes(&opening_limits(), &opening_policy()).len();
+
+/// How many layouts of each shape the build's regions hold: one for each value of
+/// `held-publish-drop`, the one policy a session's shape reads, the build allows, where a config
+/// may select it and no config states a limit, so every session opens by a region
+/// (`wz_capi_coop::arena::HELD_PUBLISH_DROP_LAYOUTS`); one, the opening policy's, where none
+/// may, or where a config that selects another value is laid out at its open.
+#[cfg(all(
+    not(feature = "engine-tokio"),
+    feature = "config-policy",
+    not(any(feature = "config-limits", feature = "config-document"))
+))]
+const PRESET_LAYOUTS: usize = wz_capi_coop::arena::HELD_PUBLISH_DROP_LAYOUTS;
+/// See the twin of a build whose config may select a policy and states no limit.
+#[cfg(all(
+    not(feature = "engine-tokio"),
+    any(
+        not(feature = "config-policy"),
+        any(feature = "config-limits", feature = "config-document")
+    )
+))]
+const PRESET_LAYOUTS: usize = 1;
+
+/// How many regions the build lays out: each shape in each of its layouts ([`preset_layouts`]).
+#[cfg(not(feature = "engine-tokio"))]
+const PRESET_SHAPES: usize = BUILD_SHAPES.saturating_mul(PRESET_LAYOUTS);
+
+/// The shapes the build's regions are laid out for under `limits`: every shape the build opens
+/// under the opening policy first, then the same shapes under each other layout the build holds
+/// (`PRESET_LAYOUTS`).
+#[cfg(not(feature = "engine-tokio"))]
+const fn preset_layouts(
+    limits: &SessionLimits,
+) -> [Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>; PRESET_SHAPES] {
+    let policy = opening_policy();
+    wz_capi_coop::arena::under_each_held_publish_drop(
+        preset_shapes(limits, &policy),
+        policy.held_publish_drop(),
+    )
+}
 
 /// The regions of every shape of session the build opens, laid out when it is compiled under the
 /// limits and the policies a config that states none opens under (`opening_limits`,
@@ -3949,14 +3983,14 @@ type PresetRegions = wz_capi_coop::arena::OpenRegions<
 /// The regions of the build's shapes over the links of `S`: after each one's tables, the places
 /// its engine keeps beside them and the places of this ABI's handle and objects
 /// (`crate::object_slot::held_places`), so an open by one lays out no row. A build whose config
-/// states neither a policy nor a limit opens every session by them; one whose config may lays out
-/// at the open each session none of them admits (`PlanFrom::RegionsElseConfig`).
+/// states no limit opens every session by them; one whose config may lays out at the open each
+/// session none of them admits (`PlanFrom::RegionsElseConfig`).
 #[cfg(not(feature = "engine-tokio"))]
 const fn preset_over<S: wz_capi_coop::CoopLinks>() -> PresetRegions {
     let limits = opening_limits();
     Engine::open_regions_over::<S, PRESET_SHAPES>(
         limits,
-        preset_shapes(&limits, &opening_policy()),
+        preset_layouts(&limits),
         crate::object_slot::held_places(SessionPlace::LAYOUT),
     )
 }
@@ -3983,7 +4017,7 @@ const PRESET_BOTH: PresetRegions = preset_over::<PicoLinks>();
 // when it is compiled, not at every open of that shape.
 #[cfg(all(
     not(feature = "engine-tokio"),
-    not(any(feature = "config-policy", feature = "config-limits"))
+    not(any(feature = "config-limits", feature = "config-document"))
 ))]
 const _: () = assert!(
     PRESET.refused().is_none(),
@@ -3992,7 +4026,7 @@ const _: () = assert!(
 #[cfg(all(
     not(feature = "engine-tokio"),
     feature = "app-transport",
-    not(any(feature = "config-policy", feature = "config-limits"))
+    not(any(feature = "config-limits", feature = "config-document"))
 ))]
 const _: () = assert!(
     PRESET_APP.refused().is_none(),
@@ -4096,17 +4130,18 @@ pub(crate) const PRESET_MEMORY: &dyn wz_capi_coop::arena::ArenaMemory = &crate::
 pub(crate) const PRESET_MEMORY: &dyn wz_capi_coop::arena::ArenaMemory =
     &wz_capi_coop::arena::AllocatorMemory;
 
-/// Where the rows of an open over `regions` come from. A build whose config states neither a
-/// policy nor a limit opens every session by the region of its shape, and its image carries no
-/// walk of the rows; one whose config may opens by a region each session one admits, and lays out
-/// any other from its config at the open.
+/// Where the rows of an open over `regions` come from. A build whose config states no limit opens
+/// every session by the region of its shape, a policy it may select among the regions' layouts
+/// (`preset_layouts`), and its image carries no walk of the rows; one whose config may state a
+/// limit opens by a region each session one admits, and lays out any other from its config at the
+/// open.
 #[cfg(not(feature = "engine-tokio"))]
 const fn preset_plan(
     regions: &'static PresetRegions,
 ) -> wz_capi_coop::arena::PlanFrom<PresetRegions> {
-    #[cfg(not(any(feature = "config-policy", feature = "config-limits")))]
+    #[cfg(not(any(feature = "config-limits", feature = "config-document")))]
     return wz_capi_coop::arena::PlanFrom::Regions(regions);
-    #[cfg(any(feature = "config-policy", feature = "config-limits"))]
+    #[cfg(any(feature = "config-limits", feature = "config-document"))]
     return wz_capi_coop::arena::PlanFrom::RegionsElseConfig {
         regions,
         held: const { &crate::object_slot::held_places(SessionPlace::LAYOUT) },
@@ -4119,12 +4154,12 @@ mod preset_open_tests {
     use wz_capi_coop::arena::PlanFrom;
 
     /// Whether `plan` opens by `laid`, the build's regions, as the build's config admits: by them
-    /// alone where it states neither a policy nor a limit, before the config's own rows, after
-    /// which this ABI's places lie, where it may.
+    /// alone where it states no limit, before the config's own rows, after which this ABI's places
+    /// lie, where it may.
     fn opens_by(plan: PlanFrom<PresetRegions>, laid: &PresetRegions) -> bool {
-        #[cfg(not(any(feature = "config-policy", feature = "config-limits")))]
+        #[cfg(not(any(feature = "config-limits", feature = "config-document")))]
         return matches!(plan, PlanFrom::Regions(regions) if core::ptr::eq(regions, laid));
-        #[cfg(any(feature = "config-policy", feature = "config-limits"))]
+        #[cfg(any(feature = "config-limits", feature = "config-document"))]
         return matches!(
             plan,
             PlanFrom::RegionsElseConfig { regions, held }
@@ -4205,31 +4240,75 @@ mod preset_open_tests {
 
 #[cfg(all(test, not(feature = "engine-tokio")))]
 mod preset_region_tests {
-    use super::{opening_limits, opening_policy, preset_shapes, PRESET, PRESET_REGIONS};
+    use super::{
+        opening_limits, opening_policy, preset_layouts, preset_shapes, PRESET, PRESET_LAYOUTS,
+        PRESET_REGIONS,
+    };
 
     /// Every shape of session the build opens has its region, laid out under the limits a session
-    /// opens under when its config states none, and one copy of them: a build that states neither
-    /// a policy nor a limit opens every session by them, and one that may opens every session of
-    /// those shapes and limits by them and walks no plan for it. Turned red by a shape the build's
-    /// limits refuse, which leaves every session of it to the walk or refuses it, or by regions
-    /// laid out under other limits, which admit no session.
+    /// opens under when its config states none, in each layout the build holds, the opening
+    /// policy's first: a build whose config states no limit opens every session by them, and one
+    /// that may opens every session of those shapes and limits by them and walks no plan for it.
+    /// Turned red by a shape the build's limits refuse, which leaves every session of it to the
+    /// walk or refuses it, by regions laid out under other limits, which admit no session, or by
+    /// a layout missing or laid out twice.
     #[test]
     fn every_shape_of_the_build_has_its_region_under_the_opening_limits() {
         assert_eq!(PRESET.refused(), None);
         let regions: &wz_capi_coop::arena::OpenRegions = &PRESET_REGIONS;
         assert_eq!(*regions.limits(), opening_limits());
-        assert_eq!(
-            regions.regions().len(),
-            preset_shapes(&opening_limits(), &opening_policy()).len()
-        );
-        for (region, shape) in regions
-            .regions()
-            .iter()
-            .zip(preset_shapes(&opening_limits(), &opening_policy()))
-        {
+        let shapes = preset_shapes(&opening_limits(), &opening_policy());
+        assert_eq!(regions.regions().len(), shapes.len() * PRESET_LAYOUTS);
+        let layouts = preset_layouts(&opening_limits());
+        assert_eq!(&layouts[..shapes.len()], &shapes[..]);
+        for (region, shape) in regions.regions().iter().zip(layouts) {
             let region = region.as_ref().expect("the shape's region lays out");
             assert_eq!(Ok(*region.shape()), shape);
         }
+        for (at, shape) in layouts.iter().enumerate() {
+            assert!(
+                layouts.iter().skip(at + 1).all(|other| other != shape),
+                "layout {at} is laid out again"
+            );
+        }
+    }
+
+    /// A listener whose config selects each value of `held-publish-drop` the build allows opens:
+    /// by a region laid out for that value where no config states a limit, and by its region or
+    /// its own rows where one may. Turned red by regions laid out under the opening policy alone
+    /// in a build whose opens walk no plan, which refuse a session that selects another value.
+    #[cfg(all(feature = "peer", feature = "config-policy"))]
+    #[test]
+    fn a_listener_opens_under_each_held_publish_drop_the_build_allows() {
+        use super::{z_session_drop, z_session_move};
+        use wz_session_core::policy::HeldPublishDrop;
+        use wz_session_core::policy_binding::PolicyValue;
+        let domain = <HeldPublishDrop as PolicyValue>::DOMAIN;
+        let mut opened = 0;
+        for (value, id) in <HeldPublishDrop as PolicyValue>::ALL
+            .iter()
+            .zip(<HeldPublishDrop as PolicyValue>::IDS)
+        {
+            if !domain.contains(*value) {
+                continue;
+            }
+            let id = std::ffi::CString::new(*id).expect("a policy value's id");
+            let mut session = super::listening_on_loopback_with(|config| {
+                // SAFETY: the config is live and loaned for the call; both texts end in a NUL.
+                let stated = unsafe {
+                    crate::config_policy::zext_config_policy(
+                        config,
+                        c"held-publish-drop".as_ptr(),
+                        id.as_ptr(),
+                    )
+                };
+                assert_eq!(stated, crate::result::Z_OK, "{id:?}");
+            });
+            // SAFETY: a live session of this test, dropped once.
+            unsafe { z_session_drop(z_session_move(&mut session)) };
+            opened += 1;
+        }
+        assert_eq!(opened, domain.len(), "every value the build allows opened");
     }
 
     /// The limits every session of the build opens under hold no count past the build's value of
@@ -4363,7 +4442,7 @@ mod preset_region_tests {
 
     /// The arena each session the build opens reserves, by the region of its shape: the shape, the
     /// rows of its tables under the opening limits by layer, and row by row where the build keeps a
-    /// list of them (one that lays plans out at the open, `config-policy` or `config-limits`); the
+    /// list of them (one that lays plans out at the open, `config-limits` or `config-document`); the
     /// bytes those tables take and the bytes the region reserves, the engine's places and the ABI's
     /// after the tables; then the bytes a real open of a listener reserved against its region's,
     /// which are one where the open took the region whole. Run with `cargo test -p wz-capi-pico
@@ -4392,7 +4471,7 @@ mod preset_region_tests {
             std::println!("arena-region: {shape:?}");
             std::println!("arena-region:   transport {:?}", tables.transport());
             std::println!("arena-region:   session {:?}", tables.session());
-            #[cfg(any(feature = "config-policy", feature = "config-limits"))]
+            #[cfg(any(feature = "config-limits", feature = "config-document"))]
             for row in tables.rows() {
                 std::println!(
                     "arena-region:   {:<36} {:<52} {:>6} x {:>7} = {:>9}",
@@ -4571,7 +4650,7 @@ unsafe fn open_on_coop(
     };
     // The clock every timer of the session reads: the time base the config names, or the host's.
     #[cfg(feature = "time-base")]
-    let clock = crate::time_base::session_clock(request.time_base);
+    let clock = crate::time_base::session_clock(request.time_base.as_ref());
     #[cfg(not(feature = "time-base"))]
     let clock = crate::coop_host::clock();
     // The `tls/` link: the secure channel over the host's streams, for the dial and the listen,
@@ -4600,7 +4679,7 @@ unsafe fn open_on_coop(
     let links = links.with_groups(joiner);
     // The word that the program's clock moved on, read before the clock is handed to the engine.
     #[cfg(feature = "time-base")]
-    let clock_moves = match crate::time_base::clock_moves(&clock) {
+    let clock_moves = match crate::time_base::clock_moves(request.time_base.as_ref()) {
         Ok(moves) => moves,
         // The heap refused the room the open sets aside for the program's word.
         Err(_) => return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
@@ -4663,6 +4742,11 @@ unsafe fn open_on_coop(
     } else {
         None
     };
+    // The time base a session on one bounds the opens over the program's transport by.
+    #[cfg(all(feature = "app-transport", feature = "time-base"))]
+    let program_time = request.time_base.as_ref();
+    #[cfg(all(feature = "app-transport", not(feature = "time-base")))]
+    let program_time = None::<&()>;
     #[cfg(feature = "app-transport")]
     let links = match request.app_transport {
         Some(transport) => match app_links_on(
@@ -4672,7 +4756,7 @@ unsafe fn open_on_coop(
             .counted_by::<wz_capi_coop::LinkCount>()
             .with_rx_capacity(limits.pico_unicast_batch_bytes())
             .waited_by_owner(),
-            &clock,
+            program_time,
         ) {
             // A session whose links ride both stacks holds the host's beside the program's
             // transport, each link opened over the one its endpoint states.
