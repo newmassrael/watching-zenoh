@@ -1386,7 +1386,15 @@ fn a_two_member_group_carries_a_put_and_a_get() {
 /// question is answered with none. The listener reads the answer from the tokens its tables hold,
 /// with no second record of them, so a session that answered from an empty record turns the first
 /// assertion red.
-#[cfg(feature = "liveliness-get")]
+///
+/// Only a session that answers a peer's Interest on a unicast face has the case: the tokio engine,
+/// and the cooperative one built with `interest-answer`. Without it the cooperative engine answers
+/// none, as zenoh-pico's unicast session answers none, which the library's facts name
+/// (`BEYOND_PRESET_INTEREST_ANSWER`, `src/revision.rs`).
+#[cfg(all(
+    feature = "liveliness-get",
+    any(feature = "interest-answer", feature = "engine-tokio")
+))]
 mod living {
     use super::*;
     use wz_capi_pico::liveliness::{

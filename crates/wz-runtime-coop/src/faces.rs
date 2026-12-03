@@ -8196,11 +8196,12 @@ mod tests {
         assert_eq!(asks_of_a_port(false), 7, "CONTROL: asked at every look");
     }
 
-    /// The ports are held in the rows the open counted for them: a port past them is refused for
-    /// want of a row, and the ports listened on before it stay; a count asked once the session
-    /// listens leaves the rows it holds. CONTROL: each port the rows hold is listened on. Turned
-    /// red by a column that grows past its count (`LinkSupervisor::listen` pushing with no row
-    /// checked), or a count that is not kept or is taken anew under the ports
+    /// The ports are held in the rows the open counted for them: a port in a row past them is
+    /// refused for want of a row, and the ports listened on before it stay; a count asked once the
+    /// session listens leaves the rows it holds. Each port names a row of its own, since a port
+    /// listened on again in its row takes that row's place. CONTROL: each port the rows hold is
+    /// listened on. Turned red by a column that grows past its count (`LinkSupervisor::listen`
+    /// pushing with no row checked), or a count that is not kept or is taken anew under the ports
     /// (`LinkSupervisor::count_ports`).
     #[cfg(feature = "listen")]
     #[test]
@@ -8218,11 +8219,19 @@ mod tests {
         .expect("the heap holds two waits");
         let at = || Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447)));
         faces.links.count_ports(2);
-        assert_eq!(faces.listen(at(), None), Ok(()), "CONTROL: the first port");
-        faces.links.count_ports(1);
-        assert_eq!(faces.listen(at(), None), Ok(()), "CONTROL: the second port");
         assert_eq!(
-            faces.listen(at(), None),
+            faces.links.listen(at(), 0, None),
+            Ok(()),
+            "CONTROL: the first port"
+        );
+        faces.links.count_ports(1);
+        assert_eq!(
+            faces.links.listen(at(), 1, None),
+            Ok(()),
+            "CONTROL: the second port"
+        );
+        assert_eq!(
+            faces.links.listen(at(), 2, None),
             Err(LinkOpenError::Exhausted),
             "a third port has no row"
         );
