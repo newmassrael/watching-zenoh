@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/local-ci-gates", "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"]
+decision = '''
+A segment copy memory that gives up a remembered segment while a copy of it could still come is counted, per direction, and the count reaches the row facts, so a later copy read as a fresh send is accounted for rather than silent. A remembered segment moved to the back by a rotation is not a removal. A census assembled with no dissection behind it says so in words that are not read as undone work.
+'''
+changes = '''
+wz-capture tcp.rs SegmentCopies counts given-up segments that owed a copy (given_up per direction), tcp_facts carries copies_given_up per connection half, the field document and row facts carry the key (fields revision 93, row_facts revision 33); node.rs doc wording; wz-capi-dissect wz_dissect.h and the C consumer test move to revision 93.
+'''
+verification = '''
+Gated tip 22cef255d2 (on origin/main 3f5b340947): the round-fed gate bundle and the citation anchors, each run alone, all passed, among them discard_site_lint and self_report_lint, red on main before it. wz-capture check and clippy -D warnings in default and dissect, tests with dissect 2007 passed; wz-capi-dissect lib tests 291 passed.
+'''
+carry = '''
+The C consumer of the dissect ABI is compiled and run by its CI lane; its revision moved to 93 here. Consumers pinned to fields 92 or row_facts 32 read the new key when they move their pin.
+'''
