@@ -456,6 +456,23 @@ impl<S: EntropySource + Send, O: crate::sync::ConfinedOwner> DrawsEntropy
     }
 }
 
+/// A source behind a lock of its own, which each draw holds: what the handles of a session whose
+/// faces are stepped by several threads at once reach ([`SessionEntropy::try_locked`]). There no
+/// one lock is held by every draw: a link draws as its handshake asks, under its face's read slot
+/// alone, beside another face's step and the session's own work, so the source is kept to one
+/// draw at a time by its own lock rather than by an owner's.
+#[cfg(all(
+    not(feature = "session-slot"),
+    any(unix, windows),
+    target_has_atomic = "8",
+    target_has_atomic = "64"
+))]
+impl<S: EntropySource + Send> DrawsEntropy for wz_host_sync::in_place::Mutex<S> {
+    fn try_draw(&self, buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
+        self.lock().try_fill_bytes(buf)
+    }
+}
+
 /// How the handles on a session's entropy source are counted ([`CountKind`]), and what a handle
 /// of that count reaches the source as: one task's ask nothing more of it, handles that cross
 /// threads ask it `Send` and `Sync`. What the source is held in is the lock kind's
@@ -550,6 +567,23 @@ impl<N: EntropyCount> SessionEntropy<N> {
         source: impl EntropySource + Send + 'static,
     ) -> Result<Self, usize> {
         K::hold_entropy(source).map(Self)
+    }
+}
+
+/// The handles of a session whose faces several threads step at once.
+#[cfg(all(
+    not(feature = "session-slot"),
+    any(unix, windows),
+    target_has_atomic = "8",
+    target_has_atomic = "64"
+))]
+impl SessionEntropy<crate::link_cells::Atomic> {
+    /// The handle on `source`, the session's one source, behind a lock of its own and counted
+    /// across threads, or the bytes of the cell the heap refused, `source` let go of: what an
+    /// engine whose reads step faces side by side holds, since its links draw beside each other
+    /// and no lock of the session's is held by every draw.
+    pub fn try_locked(source: impl EntropySource + Send + 'static) -> Result<Self, usize> {
+        try_held_across_threads(wz_host_sync::in_place::Mutex::new(source)).map(Self)
     }
 }
 
@@ -893,6 +927,33 @@ mod cookie_nonce_draw_tests {
             second.is_err(),
             "a second thread's draw under no lock is failed by the lockset check"
         );
+    }
+
+    /// A source behind a lock of its own is drawn by a second thread that holds no lock, and both
+    /// threads draw from its one stream: the other thread's draw takes the first value and this
+    /// one's the second. CONTROL: the same draw on a source held as the threads' owner holds it is
+    /// failed (`an_entropy_source_of_threads_has_no_lock_of_its_own`). Turned red by
+    /// `SessionEntropy::try_locked` holding the source as an owner's value, whose lockset check
+    /// fails the second thread's draw.
+    #[cfg(all(any(unix, windows), target_has_atomic = "8", target_has_atomic = "64"))]
+    #[test]
+    fn a_source_with_a_lock_of_its_own_is_drawn_by_threads_holding_none() {
+        extern crate std;
+
+        let mut probe = Counting(0);
+        let (first, second) = (probe.try_next_u64().unwrap(), probe.try_next_u64().unwrap());
+        let mut here = SessionEntropy::<crate::link_cells::Atomic>::try_locked(Counting(0))
+            .expect("room for the cell");
+        let mut there = here.clone();
+        let drawn = std::thread::spawn(move || there.try_next_u64().ok())
+            .join()
+            .expect("the other thread drew under no lock");
+        assert_eq!(
+            drawn,
+            Some(first),
+            "the other thread's draw is the first value"
+        );
+        assert_eq!(here.try_next_u64().ok(), Some(second));
     }
 
     #[test]

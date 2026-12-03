@@ -68,7 +68,7 @@ fn a_dial_under_way_holds_no_read_and_no_close() {
 /// over and not before, though nothing its dial brings moves its life: the read looks at that life
 /// by the time the attach left it, and the face is dialled once. CONTROL: the dial role's link, up
 /// over the stand-in, stands. Turned red by a read that keeps no time for a dial it did not begin,
-/// whose face then dials for good (`DirectFace::wake_for_record_dial`).
+/// whose face then dials for good (`CoopEngine::attach_face` arming no entry of the face's life).
 #[cfg(all(feature = "listen", not(wz_round)))]
 #[test]
 fn an_attached_dial_never_answered_is_given_up_in_its_time() {

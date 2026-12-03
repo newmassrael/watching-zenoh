@@ -46,7 +46,8 @@ use crate::executor::SpawnRefusal;
 use crate::faces::Accepted;
 use crate::faces::{
     DialAnswer, DialEndpoint, EndpointTexts, FaceId, FacePlaces, FaceRead, FaceRecord, FaceWire,
-    HeldTaskEnd, IdleWait, LinkEnd, LinkSupervisor, OwedSlot, WaitRoom, Wire,
+    HeldTaskEnd, IdleWait, LinkEnd, LinkSupervisor, OwedSlot, RowsLent, WaitRoom, WaitedFaces,
+    Wire,
 };
 #[cfg(feature = "group")]
 use crate::group_transport::SplitGroup;
@@ -911,8 +912,8 @@ impl<T: TransportFaces> TransportState<T> {
 
     /// Whether a link of the session holds input it has already taken from its stack: with a
     /// group that took a datagram its next step reads (`Self::group_took_input`), what makes a
-    /// read's wait none ([`Self::idle_wait`]).
-    pub fn holds_input(&self, faces: &FaceRowsOf<T>) -> bool {
+    /// read's wait none ([`Self::idle_wait`]), a face whose row is lent passed over.
+    pub fn holds_input(&self, faces: WaitedFaces<'_, FaceRowsOf<T>, impl RowsLent>) -> bool {
         self.links.holds_input(faces)
     }
 
@@ -1272,11 +1273,11 @@ impl<T: TransportFaces> TransportState<T> {
     /// is made by the first and a link's names a group's socket to the platform beside its own;
     /// `beside` ends it as well. `now_us` reads the session's clock, once, and only for a face with
     /// a time to be looked at again. Gathered in `room`, the reader's buffer
-    /// ([`LinkSupervisor::idle_wait`]).
+    /// ([`LinkSupervisor::idle_wait`]), a face of `rows` whose row is lent passed over.
     pub fn idle_wait(
         &mut self,
         room: &mut WaitRoom,
-        rows: &FaceRowsOf<T>,
+        rows: WaitedFaces<'_, FaceRowsOf<T>, impl RowsLent>,
         others: impl Iterator<Item = LinkWait>,
         most: u32,
         now_us: &mut dyn FnMut() -> u64,

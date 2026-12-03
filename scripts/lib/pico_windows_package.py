@@ -285,7 +285,7 @@ RELEASE_DOORS = (
 )
 RELEASE_BEHAVIOURS = (
     "accept-cookie", "advanced-node-clock", "advanced-source-retention", "advanced-time-grammar",
-    "advanced-miss-self-retract", "config-limits",
+    "advanced-miss-self-retract", "concurrent-reads", "config-limits",
     "dial-address-reader", "dial-in-flight", "ext-body-rules", "face-send-places",
     "handshake-regions", "interest-answer", "interest-future", "link-admission",
     "multicast-locator-keys",

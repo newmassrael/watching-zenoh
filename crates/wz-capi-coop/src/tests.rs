@@ -1898,7 +1898,13 @@ fn an_operation_lets_the_session_go_for_the_next_one_on_another_thread() {
 /// wait has that deadline to work out, and reads the clock once for it. The session's lock is
 /// taken twice: for the wait and for the step. The counts are otherwise the same in every build,
 /// one with groups among them, the session having joined none: the sweep of the gets, each face
-/// and the look for a due job share the step's reading and its take. Turned red by a step that
+/// and the look for a due job share the step's reading and its take. Where a read steps a face with
+/// no look (a build with threads that takes faces), the step reads the clock with nothing of the
+/// session held and the session's clock once, for the wait, and the second take hands the wait's
+/// buffer back at the pass's end; where the session has one reader, the read keeps that buffer for
+/// the next read and takes the session once. A build whose read looks at its faces (one with no
+/// threads that takes faces) serves the session's entry at the reading of the last look, under a
+/// take of its own after the look's: three takes. Turned red by a step that
 /// reads the clock again for its link, a wait that reads it with nothing to bound, or a read that
 /// takes the session for the groups of a session that joined none (a pass over them beside the
 /// walk of `CoopEngine::pump`, whose groups' rows move their groups in their own turns).
@@ -1916,9 +1922,16 @@ fn a_read_step_reads_the_clock_once_and_takes_the_session_for_its_wait_and_its_s
     );
     let _ = SessionDrive::read(&*engine, false);
     let wait_reads = usize::from(cfg!(not(wz_round)));
+    // A read that steps a face with no look reads the clock for its step with nothing of the
+    // session held, and looks at no life whose entry did not come.
+    let step_reads = usize::from(!cfg!(all(
+        not(wz_round),
+        feature = "threads",
+        any(feature = "listen", feature = "group")
+    )));
     assert_eq!(
         engine.clock_reads() - reads,
-        1 + wait_reads,
+        step_reads + wait_reads,
         "one reading for the step, and one for a wait bounded by the link's own deadlines"
     );
     assert_eq!(
@@ -1926,10 +1939,29 @@ fn a_read_step_reads_the_clock_once_and_takes_the_session_for_its_wait_and_its_s
         0,
         "the step's tasks ran on its one reading, with none of their own"
     );
+    // A read whose pass stepped its face with no look keeps the buffer of waits for the next
+    // read where the session has one reader, and takes the session for nothing else. A read
+    // whose step is a look, in a build that takes faces with no threads, takes the session for
+    // the look and again for the session's own entry at the pass's end, whose due is read under
+    // the lock there.
+    let end_takes = if cfg!(all(
+        not(wz_round),
+        feature = "threads",
+        any(feature = "listen", feature = "group")
+    )) {
+        0
+    } else if cfg!(all(
+        not(feature = "threads"),
+        any(feature = "listen", feature = "group")
+    )) {
+        2
+    } else {
+        1
+    };
     assert_eq!(
         engine.takes.core.load(Ordering::SeqCst) - takes,
-        2,
-        "one take for the wait and one for the step"
+        1 + end_takes,
+        "one take for the wait and one for the step or the pass's end"
     );
 }
 
@@ -2816,6 +2848,123 @@ fn a_listener_from_a_filter_counts_what_the_filter_counts() {
         Arc::strong_count(&refused),
         1,
         "the refused sink is not kept: the log is held by nothing else"
+    );
+}
+
+/// A listener declared on a filter that matches already is told so as it is declared, with
+/// nothing else happening after it, as zenoh-pico calls a callback added to a filter whose state
+/// matches (`vendor/zenoh-pico/src/net/filtering.c` @ `_z_write_filter_ctx_add_callback`): no
+/// filter's status changes at that declaration, so the verdict it is owed is its row's alone. The
+/// CONTROL is the first listener, told once as the filter opened. Turned red by a declaration that
+/// hands out only what a change of a filter's status left owed.
+#[test]
+fn a_listener_declared_on_a_matching_filter_is_told_as_it_is_declared() {
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    let filter = engine
+        .declare_write_filter(
+            FilterPlane::Subscribers,
+            "demo/f",
+            &WireKey::literal(),
+            Some(InterestAsk {
+                mapping_id: 0,
+                suffix: Some("demo/f"),
+                aggregate: false,
+            }),
+            false,
+            None,
+        )
+        .expect("a session with ids left declares")
+        .id;
+    let (sink, first) = heard();
+    engine
+        .declare_filter_matching_listener(filter, sink)
+        .expect("the filter is declared");
+    until(&engine, "the router to see the Interest", || {
+        router.seen(|s| s.interests) >= 1
+    });
+    router.send(Command::DeclareSubscriber(1, "demo/f"));
+    until(&engine, "CONTROL: the first listener to match", || {
+        *first.lock().unwrap() == [true]
+    });
+    let (sink, second) = heard();
+    engine
+        .declare_filter_matching_listener(filter, sink)
+        .expect("the filter is declared");
+    until(&engine, "the second listener to be told it matches", || {
+        !second.lock().unwrap().is_empty()
+    });
+    assert_eq!(*second.lock().unwrap(), [true], "told once that it matches");
+    assert_eq!(
+        *first.lock().unwrap(),
+        [true],
+        "the first is not told again"
+    );
+}
+
+/// A listener's verdict is called by the read whose bookkeeping read the peer's declaration that
+/// moved it, once that read let the session's lock go, and through no delivery: the verdict finds
+/// the session free, and the deliveries entered between the peer's declaration and the call are
+/// none. The CONTROL is the verdict itself, `true`. Turned red by a verdict left to a delivery after
+/// the read (an owed word a hand-out pass reads, which the deliveries entered count), or called
+/// under the session's lock.
+#[cfg(not(wz_round))]
+#[test]
+fn a_matching_verdict_is_called_by_its_reader_with_no_lock() {
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    let filter = engine
+        .declare_write_filter(
+            FilterPlane::Subscribers,
+            "demo/v",
+            &WireKey::literal(),
+            Some(InterestAsk {
+                mapping_id: 0,
+                suffix: Some("demo/v"),
+                aggregate: false,
+            }),
+            false,
+            None,
+        )
+        .expect("a session with ids left declares")
+        .id;
+    // What each call saw from inside it: the verdict, whether the session was free, and how many
+    // deliveries had been entered by then.
+    let seen: Arc<Mutex<Vec<(bool, bool, usize)>>> = Arc::default();
+    let sink = {
+        let seen = seen.clone();
+        let session = EngineHold::downgrade(&engine);
+        wz_capi_port::MatchingSink::shared(move |matching| {
+            if let Some(engine) = session.upgrade() {
+                let entered = engine.takes.deliveries_entered.load(Ordering::SeqCst);
+                seen.lock()
+                    .unwrap()
+                    .push((matching, engine.session_is_free(), entered));
+            }
+        })
+    };
+    engine
+        .declare_filter_matching_listener(filter, sink)
+        .expect("the filter is declared");
+    until(&engine, "the router to see the Interest", || {
+        router.seen(|s| s.interests) >= 1
+    });
+    let entered = engine.takes.deliveries_entered.load(Ordering::SeqCst);
+    router.send(Command::DeclareSubscriber(1, "demo/v"));
+    until(&engine, "the listener to be told", || {
+        !seen.lock().unwrap().is_empty()
+    });
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1, "one call: {seen:?}");
+    let (matching, free, entered_then) = seen[0];
+    assert!(matching, "CONTROL: told it matches");
+    assert!(
+        free,
+        "the verdict is called with the session's lock let go of"
+    );
+    assert_eq!(
+        entered_then, entered,
+        "no delivery was entered to hand the verdict out: the read that read it called it"
     );
 }
 

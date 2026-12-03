@@ -27,11 +27,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use wz_capi_pico::app_transport::{
-    zext_config_transport, zext_internal_transport_check, zext_link_kind_t, zext_link_result_t,
-    zext_link_t, zext_loaned_transport_t, zext_owned_transport_t, zext_transport_accepted,
-    zext_transport_drop, zext_transport_event, zext_transport_loan, zext_transport_move,
-    zext_transport_new, zext_transport_received, zext_transport_t, ZEXT_LINK_CLOSED,
-    ZEXT_LINK_DATAGRAM, ZEXT_LINK_DATAGRAM_LISTEN, ZEXT_LINK_EVENT_CLOSED,
+    zext_config_transport, zext_internal_transport_check, zext_link_event_t, zext_link_kind_t,
+    zext_link_result_t, zext_link_t, zext_loaned_transport_t, zext_owned_transport_t,
+    zext_transport_accepted, zext_transport_drop, zext_transport_event, zext_transport_loan,
+    zext_transport_move, zext_transport_new, zext_transport_received, zext_transport_t,
+    ZEXT_LINK_CLOSED, ZEXT_LINK_DATAGRAM, ZEXT_LINK_DATAGRAM_LISTEN, ZEXT_LINK_EVENT_CLOSED,
     ZEXT_LINK_EVENT_CONNECTED, ZEXT_LINK_EVENT_WRITABLE, ZEXT_LINK_GROUP, ZEXT_LINK_OK,
     ZEXT_LINK_STREAM_DIAL, ZEXT_LINK_STREAM_LISTEN, ZEXT_LINK_WOULD_BLOCK,
 };
@@ -143,11 +143,17 @@ impl Pipe {
     /// Wait for every thread [`Self::later`] started: one still running when a transport's slot
     /// is freed would loan the freed slot.
     fn settle(&self) {
-        let threads = std::mem::take(&mut *self.later_threads.lock().unwrap());
-        for thread in threads {
-            thread
-                .join()
-                .expect("a thread that tells a transport later ends");
+        // An event told may bring a send that starts another, so until a look finds none.
+        loop {
+            let threads = std::mem::take(&mut *self.later_threads.lock().unwrap());
+            if threads.is_empty() {
+                return;
+            }
+            for thread in threads {
+                thread
+                    .join()
+                    .expect("a thread that tells a transport later ends");
+            }
         }
     }
 

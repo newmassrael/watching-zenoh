@@ -34,20 +34,11 @@ use wz_session_core::session_tables::{PinnedFanOut, PinnedSubscribers};
 use super::registry::PeerRoom;
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> {
-    /// Hand the Push `record` of face `face`, lent where its frame lies, to each subscriber its
-    /// key reaches, one call at a time with the session let go of: the sample over the frame, or,
-    /// for a Push the lent form does not represent, its owned projection. A closed session hands
-    /// nothing.
-    pub(super) fn hand_lent_push(&self, face: HeldFace, record: &InPlaceRecord<'_, '_>) {
-        let Some(held) = self.live() else {
-            return;
-        };
-        self.hand_lent_push_held(held, face, record);
-    }
-
-    /// [`Self::hand_lent_push`] under `held`, a hold of the session its caller made and hands
-    /// over: the hold a group's step is made under, so a member's Push takes the session no second
-    /// time. The hold is let go of before the first callback, as the subscribers' walk lets it go.
+    /// Hand the Push `record` of face `face`, lent where its frame lies, under `held`, the hold
+    /// the read's dispatch took for it or a group's step is made under, to each subscriber its key
+    /// reaches, one call at a time with the session let go of: the sample over the frame, or, for a
+    /// Push the lent form does not represent, its owned projection. The hold is let go of before
+    /// the first callback, as the subscribers' walk lets it go.
     // Out of line: the read's two hands of a Push send it through this one body.
     #[inline(never)]
     pub(super) fn hand_lent_push_held(

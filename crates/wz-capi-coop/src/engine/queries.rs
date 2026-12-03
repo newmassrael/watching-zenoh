@@ -86,7 +86,7 @@ impl<X: RecordActions> QueryFace for RecordsLent<'_, X> {
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> {
-    /// The hand-off of a lent Request (`DirectSink::hand_request`) for one the lent form does not
+    /// The hand-off of a lent Request (`DirectSink::request`) for one the lent form does not
     /// represent: its owned projection, read under `held`, handed as a lent one is. Out of line, so the lent walk's frame does not hold the projection's.
     #[inline(never)]
     pub(super) fn hand_projected_query(

@@ -1593,6 +1593,20 @@ struct World {
     beside_idle: RefCell<Option<IdleHook>>,
 }
 
+/// [`Sim::beside_idle_wait`] with no hold of the simulation, for the world of this thread: what a
+/// hook running inside a wait at rest sets for a later one, the hook it ran as taken already.
+pub(super) fn beside_a_later_idle_wait(
+    when: impl Fn() -> bool + 'static,
+    run: impl FnOnce() + 'static,
+) {
+    WORLD.with(|world| {
+        *world.beside_idle.borrow_mut() = Some(IdleHook {
+            when: Box::new(when),
+            run: Box::new(run),
+        });
+    });
+}
+
 /// What a test runs inside a wait at rest (`SimWaits::at_rest`, `Sim::beside_idle_wait`):
 /// `run`, once `when` holds.
 struct IdleHook {
@@ -2270,12 +2284,7 @@ impl Sim {
         when: impl Fn() -> bool + 'static,
         run: impl FnOnce() + 'static,
     ) {
-        WORLD.with(|world| {
-            *world.beside_idle.borrow_mut() = Some(IdleHook {
-                when: Box::new(when),
-                run: Box::new(run),
-            });
-        });
+        beside_a_later_idle_wait(when, run);
     }
 
     /// The simulation's clock: the one every session and stand-in of the world runs on, handed out

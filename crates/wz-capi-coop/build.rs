@@ -28,7 +28,9 @@
 //! reads it (`src/engine/direct.rs`). A build whose only face is the dial role's has neither.
 //! Where a read task beside the program's calls steps the faces (`threads`, the round not kept),
 //! an operation writes its sends to the faces after the session's lock, from a plan decided under
-//! it, as the cfg `wz_plans` reads it (`src/engine/plan.rs`).
+//! it, as the cfg `wz_plans` reads it (`src/engine/plan.rs`). Where such a build reads from several
+//! threads at once (`concurrent-reads`), the reads lead and follow each other on the reader's seat,
+//! as the cfg `wz_leaders` reads it (`src/engine/leader_seat.rs`).
 //!
 //! And of whether the build keeps the process's table of engines (`engine-rows`), through which
 //! an `EngineHandle` reaches an engine, as the metadata key `engine_rows` of
@@ -70,6 +72,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_face_places)");
     println!("cargo:rustc-check-cfg=cfg(wz_one_send_place)");
     println!("cargo:rustc-check-cfg=cfg(wz_plans)");
+    println!("cargo:rustc-check-cfg=cfg(wz_leaders)");
     println!("cargo:rustc-check-cfg=cfg(wz_on_use)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_spans)");
     let policy = table_policy();
@@ -108,6 +111,12 @@ fn main() {
     // lock.
     if threads && !round {
         println!("cargo:rustc-cfg=wz_plans");
+    }
+    // Reads from several threads lead and follow each other on the reader's seat where the read
+    // steps each face itself (`src/engine/leader_seat.rs`): the round steps every face under the
+    // session's lock, so its reads wait for the seat as one reader's do.
+    if set("CARGO_FEATURE_CONCURRENT_READS") && !round {
+        println!("cargo:rustc-cfg=wz_leaders");
     }
     println!(
         "cargo:engine_rows={}",
