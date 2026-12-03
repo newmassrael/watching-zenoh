@@ -345,21 +345,6 @@ impl<S: StreamSocket + 'static> StreamSocket for TlsStream<S> {
         }
     }
 
-    type Link<
-        B: wz_runtime_coop::link_storage::RxStore + 'static,
-        X: wz_runtime_coop::link_storage::TxStore + 'static,
-        W: wz_runtime_coop::session_drive::InputWaiter,
-    >
-        = wz_runtime_coop::stream_link::StreamDriver<
-        Self,
-        B,
-        X,
-        wz_runtime_coop::stream_link::LengthPrefix,
-        W,
-    >
-    where
-        Self: 'static;
-
     // The channel takes what the stream below takes: over one that writes without waiting, a
     // record it has no room for waits in the out-ring and in the session, and the write answers
     // what reached the stream below before it.
@@ -1296,21 +1281,6 @@ mod over_memory {
 
     impl StreamSocket for End {
         type Error = Stalled;
-
-        type Link<
-            B: wz_runtime_coop::link_storage::RxStore + 'static,
-            X: wz_runtime_coop::link_storage::TxStore + 'static,
-            W: wz_runtime_coop::session_drive::InputWaiter,
-        >
-            = wz_runtime_coop::stream_link::StreamDriver<
-            Self,
-            B,
-            X,
-            wz_runtime_coop::stream_link::LengthPrefix,
-            W,
-        >
-        where
-            Self: 'static;
 
         const WRITES_NOW: bool = true;
 

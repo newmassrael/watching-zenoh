@@ -59,6 +59,12 @@ impl SocketFault {
     pub const WRONG_FLOW: Self = Self {
         lost: Some(LostCause::OsError(0)),
     };
+
+    /// What a link that ends for this failure lost its link for: the cause the socket named, or
+    /// the host's unnamed failure where it named none.
+    pub fn cause(self) -> LostCause {
+        self.lost.unwrap_or(LostCause::OsError(0))
+    }
 }
 
 /// The calls of one socket type, made once for it ([`Self::datagram`], [`Self::stream`]): each a
@@ -66,6 +72,9 @@ impl SocketFault {
 /// other flow's is a shared body that answers it refused.
 pub struct SocketOps {
     flow: Flow,
+    /// The socket's type, which a test asks before it reads the socket as its own.
+    #[cfg(test)]
+    type_id: fn() -> core::any::TypeId,
     drop: unsafe fn(&mut SocketPlace),
     wait_readable: unsafe fn(&SocketPlace, c_int),
     posted_read: unsafe fn(&SocketPlace) -> PostedRead,
@@ -125,6 +134,8 @@ struct StreamTable<S>(PhantomData<fn() -> S>);
 impl<S: StreamSocket + 'static> StreamTable<S> {
     const OPS: SocketOps = SocketOps {
         flow: Flow::Stream,
+        #[cfg(test)]
+        type_id: core::any::TypeId::of::<S>,
         drop: drop_socket::<S>,
         wait_readable: stream_wait_readable::<S>,
         posted_read: stream_posted_read::<S>,
@@ -161,6 +172,8 @@ struct DatagramTable<S>(PhantomData<fn() -> S>);
 impl<S: DatagramSocket + 'static> DatagramTable<S> {
     const OPS: SocketOps = SocketOps {
         flow: Flow::Datagram,
+        #[cfg(test)]
+        type_id: core::any::TypeId::of::<S>,
         drop: drop_socket::<S>,
         wait_readable: datagram_wait_readable::<S>,
         posted_read: datagram_posted_read::<S>,
@@ -217,6 +230,10 @@ impl<S> HoldsSocket<S> for Cell<bool> {}
 
 #[cfg(target_has_atomic = "8")]
 impl<S: Send + Sync> HoldsSocket<S> for AtomicBool {}
+
+/// The words a link holds its socket in: 128 bytes, which hold every socket of the platforms (a
+/// TCP socket and its two ends, a secure channel over one), whatever the width of a word.
+pub const SOCKET_WORDS: usize = 128 / core::mem::size_of::<usize>();
 
 /// The words a socket is held in, aligned for any socket the platform has.
 #[repr(C, align(8))]
@@ -300,6 +317,17 @@ impl<const W: usize, F: CellFlag> ErasedSocket<W, F> {
     /// The table of the socket's type.
     pub fn ops(&self) -> &'static SocketOps {
         self.ops
+    }
+
+    /// The socket, read as the `S` a test placed: what the test's own socket recorded.
+    #[cfg(test)]
+    pub(crate) fn peek<S: 'static>(&self) -> &S {
+        assert!(
+            (self.ops.type_id)() == core::any::TypeId::of::<S>(),
+            "the socket is read as the type it was placed as"
+        );
+        // SAFETY: the words hold the socket of the table's type (`hold`), which is `S`.
+        unsafe { socket::<S>(self.place()) }
     }
 
     /// Wait up to `timeout_ms` for input (`StreamSocket::wait_readable`,

@@ -75,9 +75,10 @@ use wz_session_core::app_link_table::{
     SendGate, SendStep, StreamRead, DATAGRAM_MAX,
 };
 use wz_session_core::app_transport::{AppTransport, SessionTransport};
-use wz_session_core::byte_cells::ByteBuf;
+use wz_session_core::byte_cells::{ByteBuf, CellFlag};
 use wz_session_core::group_locator::{GroupLocator, UdpGroup};
 
+use crate::erased_socket::HoldsSocket;
 use crate::group_transport::{
     GroupBuffer, GroupReceive, GroupRx, GroupSend, GroupSource, GroupTransport, SplitGroup,
 };
@@ -811,15 +812,6 @@ pub struct AppStreamSocket {
 impl StreamSocket for AppStreamSocket {
     type Error = AppLinkError;
 
-    type Link<
-        B: crate::link_storage::RxStore + 'static,
-        X: crate::link_storage::TxStore + 'static,
-        W: crate::session_drive::InputWaiter,
-    >
-        = crate::stream_link::StreamDriver<Self, B, X, crate::stream_link::LengthPrefix, W>
-    where
-        Self: 'static;
-
     fn ends(&self) -> StreamEnds<'_> {
         StreamEnds::Ip {
             proto: LinkProto::Tcp,
@@ -1526,10 +1518,7 @@ struct OwnerWaits(bool);
 
 impl OwnerWaits {
     /// A stream link as the links open it, set where it lies.
-    fn stream<B: RxStore, X: TxStore>(
-        self,
-        link: &mut StreamDriver<AppStreamSocket, B, X>,
-    ) -> &mut StreamDriver<AppStreamSocket, B, X> {
+    fn stream<C: CellFlag>(self, link: &mut StreamDriver<C>) -> &mut StreamDriver<C> {
         if self.0 {
             link.wait_by_owner();
         }
@@ -1575,7 +1564,10 @@ impl OwnerWaits {
         stream: AppStreamSocket,
         rx: RxOf<N>,
         tx: TxOf<N>,
-    ) -> Result<OpenedLink<AppPump<N>, N>, LinkOpenError> {
+    ) -> Result<OpenedLink<AppPump<N>, N>, LinkOpenError>
+    where
+        N::Flag: HoldsSocket<AppStreamSocket>,
+    {
         let link = heap_link::<_, N>(cells, stream_ends_fit(&stream))?
             .made(|place| self.stream(StreamDriver::over_in(place, stream, rx, tx)))?;
         Ok(owned_open_opened(link))
@@ -1794,7 +1786,7 @@ impl<N: CountKind> SessionLinks<N> for AppLinks<N> {
     /// The larger cell of these links' two: a datagram link's and a stream link's.
     const LINK_CELL_BYTES: usize = crate::link_cells::larger_cell(
         CellRc::<UdpDriver<AppDatagramSocket, RxOf<N>, TxOf<N>>>::cell_bytes(),
-        CellRc::<StreamDriver<AppStreamSocket, RxOf<N>, TxOf<N>>>::cell_bytes(),
+        CellRc::<StreamDriver<<N as CountKind>::Flag>>::cell_bytes(),
     );
 
     /// Every link opened from now on, and every one a listener opened after this takes, is placed

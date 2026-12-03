@@ -8,9 +8,7 @@ use core::net::{IpAddr, Ipv4Addr};
 use std::rc::Rc;
 use std::vec::Vec;
 
-use crate::link_storage::{RxStore, TxStore};
-use crate::session_drive::{InputWaiter, LinkProto};
-use crate::stream_link::{LengthPrefix, StreamDriver};
+use crate::session_drive::LinkProto;
 
 /// What the test sockets were asked, in order, by the name of the socket asked.
 type Journal = Rc<RefCell<Vec<(&'static str, &'static str)>>>;
@@ -59,11 +57,6 @@ struct Broken;
 
 impl StreamSocket for Probe {
     type Error = Broken;
-
-    type Link<B: RxStore + 'static, X: TxStore + 'static, W: InputWaiter>
-        = StreamDriver<Self, B, X, LengthPrefix, W>
-    where
-        Self: 'static;
 
     const WRITES_NOW: bool = true;
 
@@ -317,10 +310,6 @@ fn a_socket_held_with_atomic_flags_moves_to_another_thread() {
     struct Shared(std::sync::Arc<std::sync::atomic::AtomicU32>);
     impl StreamSocket for Shared {
         type Error = Broken;
-        type Link<B: RxStore + 'static, X: TxStore + 'static, W: InputWaiter>
-            = StreamDriver<Self, B, X, LengthPrefix, W>
-        where
-            Self: 'static;
         fn ends(&self) -> StreamEnds<'_> {
             StreamEnds::Ip {
                 proto: LinkProto::Tcp,

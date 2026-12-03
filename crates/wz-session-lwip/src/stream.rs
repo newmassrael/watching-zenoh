@@ -75,21 +75,6 @@ where
 {
     type Error = TcpError;
 
-    type Link<
-        B: wz_runtime_coop::link_storage::RxStore + 'static,
-        X: wz_runtime_coop::link_storage::TxStore + 'static,
-        W: wz_runtime_coop::session_drive::InputWaiter,
-    >
-        = wz_runtime_coop::stream_link::StreamDriver<
-        Self,
-        B,
-        X,
-        wz_runtime_coop::stream_link::LengthPrefix,
-        W,
-    >
-    where
-        Self: 'static;
-
     // This end is the address the stack routes to the peer from, on the port it picked.
     fn ends(&self) -> StreamEnds<'_> {
         let addr = route_source(ipv4_addr_from_octets(self.peer.ip().octets()))

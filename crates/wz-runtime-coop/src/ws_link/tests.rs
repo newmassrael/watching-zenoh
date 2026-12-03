@@ -14,9 +14,9 @@ use wz_session_core::reliability::Reliability;
 use wz_session_core::ws_link::MASK_SEED_LEN;
 
 use super::*;
-use crate::link_storage::{RxStore, TxRegion, TxStore};
+use crate::link_storage::{RxRegion, TxRegion};
 use crate::session_drive::{LinkProto, SessionDatagramLink};
-use crate::stream_link::StreamDriver;
+use crate::stream_link::{StreamDriver, StreamSocket};
 
 /// What the peer sent, in the pieces the stream cuts it into, and what the link wrote.
 #[derive(Default)]
@@ -35,11 +35,6 @@ struct Pipe(Rc<Wire>);
 
 impl StreamSocket for Pipe {
     type Error = core::convert::Infallible;
-
-    type Link<B: RxStore + 'static, X: TxStore + 'static, W: crate::session_drive::InputWaiter>
-        = StreamDriver<Self, B, X, crate::stream_link::LengthPrefix, W>
-    where
-        Self: 'static;
 
     fn ends(&self) -> StreamEnds<'_> {
         StreamEnds::Ip {
@@ -73,13 +68,13 @@ impl StreamSocket for Pipe {
     fn shutdown(&self) {}
 }
 
-type Link = StreamDriver<Pipe, Vec<u8>, TxRegion, WsFraming>;
+type Link = StreamDriver<Cell<bool>, WsFraming>;
 
 fn open(framing: WsFraming) -> (Link, Rc<Wire>) {
     let wire = Rc::new(Wire::default());
     let link = StreamDriver::framed(
         Pipe(wire.clone()),
-        std::vec![0u8; 512],
+        RxRegion::own(std::vec![0u8; 512]),
         0,
         TxRegion::for_link(0, 300, 0),
         framing,

@@ -63,9 +63,7 @@ use wz_runtime_coop::session_drive::{
     Dialled, LinkListener, LinkOpenError, LinkProto, LinkWait, LinkWaits, Locator, OpenedLink,
     PendingDial, SessionDatagramLink, SessionLinks, SessionRole, StackWake, WaitOn,
 };
-use wz_runtime_coop::stream_link::{
-    LengthPrefix, NoDial, StreamDial, StreamDriver, StreamEnds, StreamListen, StreamSocket,
-};
+use wz_runtime_coop::stream_link::{NoDial, StreamDial, StreamEnds, StreamListen, StreamSocket};
 use wz_runtime_coop::udp_link::{DatagramSocket, Received};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::datagram_peer::PeerBinding;
@@ -1493,15 +1491,6 @@ pub(super) struct SimStream {
 
 impl StreamSocket for SimStream {
     type Error = StreamReset;
-
-    type Link<
-        B: wz_runtime_coop::link_storage::RxStore + 'static,
-        X: TxStore + 'static,
-        W: wz_runtime_coop::session_drive::InputWaiter,
-    >
-        = StreamDriver<Self, B, X, LengthPrefix, W>
-    where
-        Self: 'static;
 
     // Every stream of the world names the handle a wait finds it ready by.
     const NAMES_INPUT_WAIT: bool = true;
