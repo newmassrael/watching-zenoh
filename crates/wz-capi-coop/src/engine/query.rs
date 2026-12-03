@@ -60,6 +60,7 @@ use wz_session_core::query_sink::{QueryView, ReplyError, ReplyOut};
 use wz_session_core::reply_acceptance::ReplyKeyExpr;
 use wz_session_core::reply_stage::{ReplyParts, StagesReplies};
 use wz_session_core::row_callback::RowCallback;
+#[cfg(feature = "local-queryable")]
 use wz_session_core::sample::QosLevel;
 #[cfg(feature = "local-queryable")]
 use wz_session_core::sample::{EncodingHint, SourceInfo};
@@ -544,6 +545,7 @@ mod round_tests {
     use alloc::sync::Arc;
     use core::ptr::NonNull;
     use wz_capi_port::WireKey;
+    use wz_session_core::sample::QosLevel;
 
     /// What the test's engine stand-in was asked to answer: each query's key, its parameters and
     /// where they lie, the generation it came in under, and its encoding's packed id with where
