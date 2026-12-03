@@ -2128,6 +2128,21 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         tx-held-wait,\
         link-wire-reports\
         |group_locator::"
+    # The session core with no allocator (`-default`, without `alloc`), on the slot profile: the
+    # reader of a unit that is not a `Frame` reads a refused JOIN to its own end, so the message
+    # behind it in the unit is read next (`inbound::join_unit_tests`). The heap build reads it by
+    # the same reader; this is the build in which no other leg runs it. NOT YET MEASURED.
+    "wz-session-core|hook|\
+        -default,\
+        session-slot,\
+        session-unicast,\
+        codec-frame,\
+        codec-join,\
+        codec-keep-alive,\
+        codec-close,\
+        session-multicast,\
+        no_std\
+        |inbound::join_unit_tests::"
     # The send's behaviours beyond zenoh-pico's transport left out (`tx-probe`, `tx-expiry-run`,
     # `tx-fragment-credit`, `tx-held-wait`, each a default of the crate), as the zenoh-pico preset
     # builds the session core: the crate's defaults without the four, spelled out, over the first

@@ -4814,3 +4814,61 @@ mod head_read_tests {
         }
     }
 }
+
+/// A JOIN reaches a participant's receive only to be refused, but a unit goes on after it: the
+/// reader of a unit that is not a `Frame` reads it to its own end, so the message behind it in the
+/// unit is read next. Built with and without an allocator, as every session's receive reads a
+/// control message by this one reader.
+#[cfg(all(
+    test,
+    feature = "codec-frame",
+    feature = "session-unicast",
+    feature = "codec-join",
+    feature = "codec-keep-alive"
+))]
+mod join_unit_tests {
+    use super::{read_control, ControlFacts};
+    use sce_forge_runtime::codec::SliceSink;
+    use wz_codecs::wire_const::{FLAG_T_JOIN_S, T_MID_JOIN, T_MID_KEEP_ALIVE};
+
+    /// A JOIN, then a KeepAlive, in one unit: the JOIN is read as refused to its own end, not as a
+    /// message of no extent that would end the unit, and the KeepAlive is read where it starts.
+    /// Turned red by a reader that takes the JOIN as an id it does not read (extent 0, the unit
+    /// read no further), or that reads past it into the KeepAlive. CONTROL: the KeepAlive alone
+    /// reads as a KeepAlive of one byte.
+    #[test]
+    fn the_message_behind_a_refused_join_is_read_next() {
+        let join = wz_codecs::join::Join {
+            version: 0x09,
+            cbyte: (3 << 4) | 0x01,
+            zid: wz_codecs::Bounded::new(&[0xA0u8, 0xA1, 0xA2, 0xA3] as &[u8]).unwrap(),
+            s: Some(wz_codecs::join::JoinS {
+                sn_res: 0x00,
+                batch_size: 0x1000,
+            }),
+            lease: 10_000,
+            next_sn_reliable: 7,
+            next_sn_best_effort: 9,
+        };
+        let mut unit = [0u8; 64];
+        unit[0] = T_MID_JOIN | FLAG_T_JOIN_S;
+        let mut sink = SliceSink::new(&mut unit[1..]);
+        join.encode(&mut sink).expect("the JOIN fits");
+        let joined = 1 + sink.position();
+        unit[joined] = T_MID_KEEP_ALIVE;
+        let unit = &unit[..=joined];
+        let rules = crate::ext_admit::ChainRules::BUILD;
+
+        let (refused, used) = read_control(rules, unit).expect("a JOIN reads to its end");
+        assert!(matches!(refused.facts(), ControlFacts::Refused));
+        assert_eq!(used, joined, "the JOIN's extent, short of the unit");
+        let (next, used) = read_control(rules, &unit[used..]).expect("a KeepAlive reads");
+        assert!(matches!(next.facts(), ControlFacts::KeepAlive));
+        assert_eq!(used, 1);
+
+        let (alone, used) =
+            read_control(rules, &[T_MID_KEEP_ALIVE]).expect("CONTROL: a KeepAlive reads");
+        assert!(matches!(alone.facts(), ControlFacts::KeepAlive));
+        assert_eq!(used, 1, "CONTROL");
+    }
+}
