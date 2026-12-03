@@ -205,6 +205,17 @@ then Windows x64 by the same ratio as today.
   the runtime limits' door +1,029, whose check that a document states nothing now takes
   `LimitSet::is_empty` (501, a test of each of the session's limits) inline. Both walks read the
   tables CD2 packs.
+- **Read after CD2 (`ab4697900f`, `9c2ae1ec7e`).** 40,884 over config-policy (config-policy's
+  own library unchanged). A limit's row keeps the domain's integers, the capacity, the word's
+  index and every yes-or-no in 48 bytes instead of 72 (`.data.rel.ro` -1,944); its id is still
+  a pointer, because the tables are generated (`scripts/lib/wz_config.py`) and an id held as an
+  offset into one string of a table's ids is the generator's to emit, which this lane does not
+  run. A set of limits (`LimitSet`) keeps a bit for each limit stated and one for each
+  `unbounded`, and a word for each number, instead of an `Option` of a value for each: a set
+  that states nothing is all zeros, so making one (inlined into `z_scout`, `z_config_default`
+  and the document's reader, -875, -734 and -837) and asking whether one states anything
+  (`LimitSet::is_empty` 501, and -868 where the runtime limits' door took it inline) left.
+  Together -3,760 of the row's 44,644 after the rows.
 - **The rest, a choice for the main session.** About 15.5 KB more comes only from the two parts no
   step above touches: the open's walk of a plan (7.35 KB) and the lexer (6.9 KB). Either (a) a
   config whose document states a limit opens in a region the build laid out at the limit's
@@ -463,7 +474,7 @@ the bytes that changed remain. A body new to the door is placed by its line tabl
 |---|---:|---:|---|
 | app-transport | 84,152 | | |
 | config-policy | 42,512 | 22,456 (A, B); 22,104 (CD1) | `5562a45eea`, `a52b7fef64`; `08609fde90` |
-| config-document | 29,724 (over config-policy) | 49,844 (over config-policy after A); 46,636 (CD1) | `a52b7fef64`; `08609fde90` |
+| config-document | 29,724 (over config-policy) | 49,844 (over config-policy after A); 46,636 (CD1); 40,884 (CD2) | `a52b7fef64`; `08609fde90`; `ab4697900f`, `9c2ae1ec7e` |
 | shared-key-ids | 25,040 | 18,000 (A); 17,520 (A, B) | `a1febb2838`; `169bf353cd` |
 | time-base | 15,776 | 7,072 (TB1) | `13ab09437c` |
 | remote-declaration-watch | 10,784 | | |
