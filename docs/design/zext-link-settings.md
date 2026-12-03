@@ -93,7 +93,7 @@ Feature `link-settings` (capability `link-settings`, `WZ_CAP_LINK_SETTINGS`): wz
 zenoh-pico preset, part of the unstable surface (it implies `unstable-api`).
 
 **A link is named by its endpoint**, the locator text as the config writes it under
-`Z_CONFIG_CONNECT_KEY` or `Z_CONFIG_LISTEN_KEY`, as `zext_config_key_wire_form_for` names one: the
+`Z_CONFIG_CONNECT_KEY` or `Z_CONFIG_LISTEN_KEY`, as `zext_config_set_key_wire_form` names one: the
 peer's zid is not known before the handshake, and the endpoint is what the program wrote. A link
 accepted on a listener is opened with its listener's statement; a group's with its endpoint's.
 
@@ -119,7 +119,7 @@ library's; `Z_EINVAL` for a locator that is empty or not UTF-8, a width or carri
 constant names, an `initial_sn_stated` other than 0 or 1, a reserved byte set, and a stated origin
 past the ring of the width the same statement states (`0x7F`, `0x3FFF`, `0x0FFFFFFF`,
 `2^63 - 1`, zenoh's rings); `ZEXT_ERR_POLICY_OFF` for a width the build's `sn-resolution` domain
-leaves out, as `zext_config_key_wire_form_for` answers a form the domain leaves out;
+leaves out, as `zext_config_set_key_wire_form` answers a form the domain leaves out;
 `ZEXT_ERR_UNSUPPORTED` for `ZEXT_LINK_CARRIER_PROGRAM` in a build without `app-transport`, which
 has no program's transport to carry it; `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room to
 keep a statement for a new endpoint (taken fallibly: a door of a C library answers a full heap).

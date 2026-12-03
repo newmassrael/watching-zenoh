@@ -201,15 +201,15 @@ z_result_t zext_liveliness_token_redeclare(const z_loaned_liveliness_token_t *to
 ```
 
 Each tells the peer of every link that is up and that the entity's links admit (its link set, when it
-was declared on one) the entity's declaration again, under its id, as `zext_redeclare` tells every
-entity. Nothing the session holds changes. The answer is `zext_redeclare`'s: the number of links told
+was declared on one) the entity's declaration again, under its id, as `zext_session_redeclare` tells every
+entity. Nothing the session holds changes. The answer is `zext_session_redeclare`'s: the number of links told
 (0 when none is up), `Z_ERR_SESSION_CLOSED`, `ZEXT_ERR_UNSUPPORTED` for an engine that keeps no record
 of its declarations, `Z_ERR_NULL`; and `ZEXT_ERR_ENTITY_UNKNOWN` for an entity that was undeclared.
 
 **Engines.** The cooperative engine sends the row's declaration through each face's link as its replay
 does (`tell`, judged by the row's links); a face whose replay has not yet passed the row is not told
 twice, since its replay tells it, and no replay's cursor moves (`Core::reannounce`). The tokio
-engine keeps no record it tells again for `zext_redeclare` either, and answers both doors
+engine keeps no record it tells again for `zext_session_redeclare` either, and answers both doors
 `ZEXT_ERR_UNSUPPORTED` (`SessionEngine::redeclare_entity`'s provided answer).
 
 ## 4. A declaration watch narrowed to a key, with the phase of each event

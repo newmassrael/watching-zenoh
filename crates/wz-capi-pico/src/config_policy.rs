@@ -1128,7 +1128,7 @@ pub unsafe extern "C" fn zext_config_set_profile(
 /// Hands `config` a zenoh JSON5 document, of which the `zext` member is read: the profile it names,
 /// its `zext/policies`, its `zext/limits`, the limits of a session it states, and, in a build with
 /// the `shared-key-ids` capability, its `zext/key-ids`, the key ids every node shares, under what
-/// `zext_config_key_ids` and `zext_config_key_wire_form_for` state, and, in a build with the
+/// `zext_config_set_key_ids` and `zext_config_set_key_wire_form` state, and, in a build with the
 /// `entity-link-table` capability, its `zext/entity-links`, the rows `zext_config_set_entity_links` is
 /// lent, which rows the program lends replace. The rest of the document is not read, so the document a zenoh-c program opens with configures these sessions alike. A
 /// second call replaces the first. Text that is no JSON5 object, a `zext` member whose shape is

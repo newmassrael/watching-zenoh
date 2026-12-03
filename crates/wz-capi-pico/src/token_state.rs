@@ -15,7 +15,7 @@ use crate::result::{ZResult, ZEXT_ERR_UNSUPPORTED, Z_ERR_NULL, Z_ERR_TRANSPORT_T
 use crate::session::EngineHold;
 use crate::sized::{Out, SizedOut};
 
-/// A liveliness token's phase, as `zext_liveliness_token_state` writes it. A later release may add
+/// A liveliness token's phase, as `zext_liveliness_token_get_state` writes it. A later release may add
 /// a phase: a program reads one it does not know as not `ZEXT_TOKEN_ACTIVE`.
 pub type zext_token_phase_t = u8;
 /// No link the token may use is up: no peer holds it.
@@ -28,7 +28,7 @@ pub const ZEXT_TOKEN_ACTIVE: zext_token_phase_t = 2;
 pub const ZEXT_TOKEN_CLOSED: zext_token_phase_t = 3;
 
 /// Where a liveliness token stands with the peers of the links it may use (its set, every link
-/// for a token declared with none), as `zext_liveliness_token_state` writes it. Sized by the
+/// for a token declared with none), as `zext_liveliness_token_get_state` writes it. Sized by the
 /// program (`struct_size` first); the whole struct is its base.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,7 +106,7 @@ fn token_state_of(state: wz_capi_port::TokenState) -> zext_liveliness_token_stat
     }
 }
 
-/// The body of `zext_liveliness_token_state`: `out` judged first, then the token, then its
+/// The body of `zext_liveliness_token_get_state`: `out` judged first, then the token, then its
 /// session, whose close is a phase and not a refusal.
 ///
 /// # Safety
@@ -157,7 +157,7 @@ unsafe fn token_state(
 /// `token` must be null or a live loaned token; `out` null or a struct of `struct_size` writable
 /// bytes.
 #[no_mangle]
-pub unsafe extern "C" fn zext_liveliness_token_state(
+pub unsafe extern "C" fn zext_liveliness_token_get_state(
     token: *const crate::liveliness::z_loaned_liveliness_token_t,
     out: *mut zext_liveliness_token_state_t,
 ) -> ZResult {
@@ -213,7 +213,7 @@ mod tests {
     fn the_token_state_door_refuses_a_short_struct_or_no_token() {
         let door = |at: *mut zext_liveliness_token_state_t| {
             // SAFETY: a null token is the case under test; `at` is null or the test's struct.
-            unsafe { zext_liveliness_token_state(core::ptr::null(), at) }
+            unsafe { zext_liveliness_token_get_state(core::ptr::null(), at) }
         };
         a_short_struct_is_refused_untouched::<zext_liveliness_token_state_t, _>(door, Z_EINVAL);
         let mut out = zext_liveliness_token_state_t {
@@ -263,7 +263,7 @@ mod tests {
                 ..UNTOLD
             };
             assert_eq!(
-                zext_liveliness_token_state(z_liveliness_token_loan(token), &mut out),
+                zext_liveliness_token_get_state(z_liveliness_token_loan(token), &mut out),
                 Z_OK
             );
             out

@@ -6,7 +6,7 @@
 //! object pools (`zext_object_pool_*`) and a session's region of the program's memory
 //! (`zext_config_set_session_region`, `zext_session_region_get_state`, which reads the region's head),
 //! what one link is opened with (`zext_config_set_link_settings`), an encoding's parts
-//! (`zext_encoding_get_parts`), a closed key set (`zext_config_key_set`) and the memory the TLS
+//! (`zext_encoding_get_parts`), a closed key set (`zext_config_set_key_set`) and the memory the TLS
 //! library starts on (`zext_tls_memory_*`), each with what the fuzzer writes.
 //!
 //! Input: the operations, each a unit behind its two-byte little-endian length whose first byte
@@ -676,7 +676,7 @@ fn key_set(a: &mut Reader) {
     };
     // SAFETY: a live config; the arrays are readable for their counts, or null, and outlive the
     // config, which is dropped below.
-    let rc = unsafe { zext_config_key_set(z_config_loan_mut(&mut config), &set) };
+    let rc = unsafe { zext_config_set_key_set(z_config_loan_mut(&mut config), &set) };
     stated(
         "config_key_set",
         rc,
@@ -688,7 +688,8 @@ fn key_set(a: &mut Reader) {
             "config_key_set took a struct short of its own"
         );
     }
-    let back = unsafe { zext_config_key_set(z_config_loan_mut(&mut config), core::ptr::null()) };
+    let back =
+        unsafe { zext_config_set_key_set(z_config_loan_mut(&mut config), core::ptr::null()) };
     assert_eq!(back, Z_OK, "config_key_set of no set takes the set back");
     drop_config(config);
 }

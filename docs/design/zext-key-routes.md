@@ -25,8 +25,8 @@ header's SIZED STRUCTS rule (`docs/design/zext-abi-extensibility.md` section 1,
 | 2a. An entity's set read back | `zext_{publisher,subscriber,queryable,querier,liveliness_token}_link_set` | `link-set-reads` |
 | 2b. A set given by a table of the config | `zext_config_set_entity_links` | `entity-link-table` |
 | 3. Whether a key is routed, per link | `zext_publisher_get_matching_links`, `zext_querier_get_matching_links` | `matching-links` |
-| 4. Local declarations against a closed key set | every engine's declaration asks the session's key gate; `zext_config_key_set` | policy `key-set`, `key-set-closed` |
-| 5. A token's state | `zext_liveliness_token_state` | `token-state` |
+| 4. Local declarations against a closed key set | every engine's declaration asks the session's key gate; `zext_config_set_key_set` | policy `key-set`, `key-set-closed` |
+| 5. A token's state | `zext_liveliness_token_get_state` | `token-state` |
 
 Items 1 to 3 are the questions and the statements of one policy, `entity-link-restriction`, and
 were first laid under `switch-doors`, the capability of the doors they extend. Each is now a
@@ -280,7 +280,7 @@ gate by reason, as a refused message is.
 
 **A closed key set from C** (capability `key-set-closed`, owner ruling 2026-12-02). The library is
 built once for every program, so a C program's table comes from the program at run time:
-`zext_config_key_set(config, const zext_key_set_t *set)`, a sized struct (`struct_size` first)
+`zext_config_set_key_set(config, const zext_key_set_t *set)`, a sized struct (`struct_size` first)
 pointing to the arrays `KeyCatalogue::try_new` checks (the key text, the key ends, the selection
 offsets and members, the entity rows), in the program's memory as 2b's rows are. The door judges
 the whole table at the call: the kind byte of each entity row against `EntityKind::of_index`, then
@@ -325,7 +325,7 @@ typedef struct zext_liveliness_token_state_t {
   z_result_t last_error;     /* why a link it is owed on has not taken it, 0 for nothing */
 } zext_liveliness_token_state_t;
 
-z_result_t zext_liveliness_token_state(const z_loaned_liveliness_token_t *token,
+z_result_t zext_liveliness_token_get_state(const z_loaned_liveliness_token_t *token,
                                          zext_liveliness_token_state_t *out);
 ```
 

@@ -133,7 +133,7 @@ facts row and a jump into the family's body (12 to 17 B an export, measured on t
 | session | `z_open` a plan's door, `z_close`, the read task's doors | 1,100 / 1,600 | 1,100 / 1,550 | U2 S1, U1 R1 |
 | liveliness | D1 rows for the token and the liveliness subscriber | 850 / 1,180 | 0 | U2 D1 |
 | ownership | the ownership rows; the kept sample (DS1) | 400 / 551 | 550 / 700 | DS1 |
-| other | the result-code table, `zext_redeclare` (a wz door, kept), the recovery rows; the callback table gone (U2 X1) | 1,300 / 1,500 | 900 / 1,200 | U2 X1 |
+| other | the result-code table, `zext_session_redeclare` (a wz door, kept), the recovery rows; the callback table gone (U2 X1) | 1,300 / 1,500 | 900 / 1,200 | U2 X1 |
 | advanced lines and serde | serde as it is; U4's door lines at U4's own worst | 2,900 / 3,200 | 1,680 / 1,680 | U4 |
 | payload values | as edge D-P left them | 7,627 / 8,190 | 7,106 / 7,671 | edge D-P |
 | connectivity | edge C | 181 / 246 | 0 | edge C |

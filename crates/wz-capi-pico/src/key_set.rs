@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The closed key set a C program states for the sessions a config opens
-//! (`zext_config_key_set`), wz's own and declared in `zext.h`: the keys the image handles, the
+//! (`zext_config_set_key_set`), wz's own and declared in `zext.h`: the keys the image handles, the
 //! entities it declares on them and which of them a message on each key reaches, as the arrays
 //! `wz_session_core::key_catalogue::KeyCatalogue` reads.
 //!
@@ -115,7 +115,7 @@ unsafe fn borrowed<T>(at: *const T, count: usize) -> Result<&'static [T], ZResul
 /// whose reserved byte is set, a byte a later revision may give a meaning.
 ///
 /// # Safety
-/// As [`zext_config_key_set`] states of the arrays `set` points to.
+/// As [`zext_config_set_key_set`] states of the arrays `set` points to.
 unsafe fn judged(set: &zext_key_set_t) -> Result<KeyCatalogue<'static>, ZResult> {
     // SAFETY (each array): the caller's.
     let text = unsafe { borrowed(set.text.cast::<u8>(), set.text_len) }?;
@@ -160,7 +160,7 @@ unsafe fn judged(set: &zext_key_set_t) -> Result<KeyCatalogue<'static>, ZResult>
 /// readable bytes, whose arrays are null or readable for their counts and stay readable and
 /// unchanged while the config or a session opened from it stands.
 #[no_mangle]
-pub unsafe extern "C" fn zext_config_key_set(
+pub unsafe extern "C" fn zext_config_set_key_set(
     config: *mut z_loaned_config_t,
     set: *const zext_key_set_t,
 ) -> ZResult {
@@ -239,7 +239,7 @@ mod tests {
         let mut config = loaned(state);
         // SAFETY: `config` is a live loaned config of this frame; `set` is null or a struct of
         // the test's, its arrays static.
-        unsafe { zext_config_key_set(&mut config, set) }
+        unsafe { zext_config_set_key_set(&mut config, set) }
     }
 
     /// The door keeps a table it judges whole, reads it as the arrays lay it out, a NULL set
@@ -350,12 +350,12 @@ mod tests {
         };
         // SAFETY: a config of no handle is the case under test; the set is the test's.
         assert_eq!(
-            unsafe { zext_config_key_set(&mut config, &two_keys()) },
+            unsafe { zext_config_set_key_set(&mut config, &two_keys()) },
             Z_ERR_NULL
         );
         // SAFETY: a NULL config is the case under test.
         assert_eq!(
-            unsafe { zext_config_key_set(core::ptr::null_mut(), &two_keys()) },
+            unsafe { zext_config_set_key_set(core::ptr::null_mut(), &two_keys()) },
             Z_ERR_NULL
         );
     }
@@ -415,7 +415,7 @@ mod tests {
             );
             if with_set {
                 assert_eq!(
-                    zext_config_key_set(z_config_loan_mut(&mut config), &two_keys()),
+                    zext_config_set_key_set(z_config_loan_mut(&mut config), &two_keys()),
                     Z_OK
                 );
             }

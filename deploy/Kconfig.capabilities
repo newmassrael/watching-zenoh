@@ -347,7 +347,7 @@ config WZ_CAP_REDECLARE
 	default y
 	select WZ_CAP_UNSTABLE_API
 	help
-	  A session's declarations told to its peers again (zext_redeclare, wz-own door).
+	  A session's declarations told to its peers again (zext_session_redeclare, wz-own door).
 	  Exported by: pico.
 
 config WZ_CAP_TRANSMIT_HOLD
@@ -649,7 +649,7 @@ config WZ_CAP_SHARED_KEY_IDS
 	default n
 	select WZ_CAP_UNSTABLE_API
 	help
-	  Key ids every node of a deployment shares: a dictionary of key expressions and their ids given at open, and the key-wire form of one endpoint stated apart (the zext/key-ids member of a configuration document, and zext_config_key_ids and zext_config_key_wire_form_for, wz-own doors over it), so a put, a query, a reply or a declaration names its key by the id with no declaration first, as the key-wire-form policy says.
+	  Key ids every node of a deployment shares: a dictionary of key expressions and their ids given at open, and the key-wire form of one endpoint stated apart (the zext/key-ids member of a configuration document, and zext_config_set_key_ids and zext_config_set_key_wire_form, wz-own doors over it), so a put, a query, a reply or a declaration names its key by the id with no declaration first, as the key-wire-form policy says.
 	  Exported by: pico, c.
 
 config WZ_CAP_LINK_SETTINGS
@@ -725,7 +725,7 @@ config WZ_CAP_TOKEN_STATE
 	select WZ_CAP_LIVELINESS
 	select WZ_CAP_UNSTABLE_API
 	help
-	  Where a liveliness token stands with the peers of the links it may use: pending, opening, active or closed, and the links that hold it (zext_liveliness_token_state, wz-own door).
+	  Where a liveliness token stands with the peers of the links it may use: pending, opening, active or closed, and the links that hold it (zext_liveliness_token_get_state, wz-own door).
 	  Exported by: pico.
 
 config WZ_CAP_KEY_SET_CLOSED
@@ -733,7 +733,7 @@ config WZ_CAP_KEY_SET_CLOSED
 	default n
 	select WZ_CAP_UNSTABLE_API
 	help
-	  A closed key set a program states for the sessions a config opens: the keys, the entities declared on them, and the local declarations refused outside them (zext_config_key_set, wz-own door).
+	  A closed key set a program states for the sessions a config opens: the keys, the entities declared on them, and the local declarations refused outside them (zext_config_set_key_set, wz-own door).
 	  Exported by: pico.
 
 config WZ_CAP_CONFIG_POLICY

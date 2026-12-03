@@ -46,7 +46,7 @@ What a profile cannot state, the document states beside it:
 - the pace, `zext/limits` `DECLARATION_SYNC_BURST_MESSAGES` (8) and
   `DECLARATION_SYNC_INTERVAL_MS` (10), which keep their defaults otherwise;
 - an endpoint toward a stock node (a router), whose key wire is `declared` by
-  `zext/key-ids/links` (`zext_config_key_wire_form_for`); a router role refuses any form but
+  `zext/key-ids/links` (`zext_config_set_key_wire_form`); a router role refuses any form but
   `declared`, so the profile is for clients and peers.
 
 ## 3. How a program names it

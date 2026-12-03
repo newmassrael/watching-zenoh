@@ -542,8 +542,8 @@ pub(crate) struct ConfigState {
     /// from this config uses for every link in place of the system's sockets.
     #[cfg(feature = "app-transport")]
     pub(crate) transport: Option<alloc::sync::Arc<wz_session_core::app_transport::AppTransport>>,
-    /// The key ids every node of the deployment shares (`zext_config_key_ids`) and the
-    /// endpoints whose key-wire form is stated apart (`zext_config_key_wire_form_for`), which
+    /// The key ids every node of the deployment shares (`zext_config_set_key_ids`) and the
+    /// endpoints whose key-wire form is stated apart (`zext_config_set_key_wire_form`), which
     /// the open hands the engine.
     #[cfg(feature = "shared-key-ids")]
     pub(crate) key_ids: wz_session_core::shared_key_ids::KeyIdsAtOpen,
@@ -563,7 +563,7 @@ pub(crate) struct ConfigState {
     /// config's document states (`crate::link_table::LinkTable::of_config`).
     #[cfg(feature = "entity-link-table")]
     pub(crate) entity_links: crate::link_table::LinkTable,
-    /// The closed key set the program states (`zext_config_key_set`), its arrays borrowed from
+    /// The closed key set the program states (`zext_config_set_key_set`), its arrays borrowed from
     /// the program and judged whole when they were handed.
     #[cfg(feature = "key-set-closed")]
     pub(crate) key_set: Option<wz_session_core::key_catalogue::KeyCatalogue<'static>>,

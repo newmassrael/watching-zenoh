@@ -473,8 +473,8 @@ typedef struct zext_key_set_t {
  * config as it was. z_open refuses with ZEXT_ERR_CONFIG_INVALID_VALUE a config
  * with a set whose session resolves key-set open, and with
  * ZEXT_ERR_UNSUPPORTED a session the tokio engine opens with a set. */
-ZEXT_API z_result_t ZEXT_CALL zext_config_key_set(z_loaned_config_t *config,
-                                                  const zext_key_set_t *set);
+ZEXT_API z_result_t ZEXT_CALL zext_config_set_key_set(
+    z_loaned_config_t *config, const zext_key_set_t *set);
 #endif /* WZ_FEATURE_KEY_SET_CLOSED */
 
 /* ---- A token's state (token-state) ------------------------------------- */
@@ -510,8 +510,8 @@ typedef struct zext_liveliness_token_state_t {
  * Z_EINVAL for a struct_size short of the struct; ZEXT_ERR_UNSUPPORTED for an
  * engine that keeps no such record. A refusal writes nothing. */
 ZEXT_API z_result_t ZEXT_CALL
-zext_liveliness_token_state(const z_loaned_liveliness_token_t *token,
-                            zext_liveliness_token_state_t *out);
+zext_liveliness_token_get_state(const z_loaned_liveliness_token_t *token,
+                                zext_liveliness_token_state_t *out);
 #endif /* WZ_FEATURE_TOKEN_STATE */
 
 /* ---- Declarations told again ------------------------------------------- */
@@ -527,7 +527,8 @@ zext_liveliness_token_state(const z_loaned_liveliness_token_t *token,
  * closed session, ZEXT_ERR_UNSUPPORTED when the session's engine keeps no
  * record of what it declared, ZEXT_ERR_NULL for a null session. */
 #if defined(WZ_FEATURE_REDECLARE) && WZ_FEATURE_REDECLARE == 1
-ZEXT_API z_result_t ZEXT_CALL zext_redeclare(const z_loaned_session_t *session);
+ZEXT_API z_result_t ZEXT_CALL
+zext_session_redeclare(const z_loaned_session_t *session);
 #endif
 
 /* The same telling narrowed to one entity: the peer of every link that is up
@@ -583,10 +584,9 @@ zext_liveliness_token_redeclare(const z_loaned_liveliness_token_t *token);
  * than the session's MAX_SHARED_KEY_IDS: the build's, or the value the
  * config's document states under zext/limits. */
 #if defined(WZ_FEATURE_SHARED_KEY_IDS) && WZ_FEATURE_SHARED_KEY_IDS == 1
-ZEXT_API z_result_t ZEXT_CALL zext_config_key_ids(z_loaned_config_t *config,
-                                                  const uint16_t *ids,
-                                                  const char *const *keys,
-                                                  size_t count);
+ZEXT_API z_result_t ZEXT_CALL zext_config_set_key_ids(
+    z_loaned_config_t *config, const uint16_t *ids, const char *const *keys,
+    size_t count);
 
 /* State the key-wire form of the link to locator apart from the session's:
  * form is "declared", "shared" or "literal", as the key-wire-form policy
@@ -602,7 +602,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_config_key_ids(z_loaned_config_t *config,
  * ZEXT_ERR_POLICY_OFF for a form the build's domain of key-wire-form leaves
  * out. A refused call leaves the config as it was. */
 ZEXT_API z_result_t ZEXT_CALL
-zext_config_key_wire_form_for(z_loaned_config_t *config, const char *locator,
+zext_config_set_key_wire_form(z_loaned_config_t *config, const char *locator,
                               const char *form);
 #endif /* WZ_FEATURE_SHARED_KEY_IDS */
 

@@ -43,8 +43,8 @@
 
 /* The key-id doors are in a build with shared-key-ids only. Weak, so the party links against
  * every build and refuses a dictionary by name where the library has none. */
-#pragma weak zext_config_key_ids
-#pragma weak zext_config_key_wire_form_for
+#pragma weak zext_config_set_key_ids
+#pragma weak zext_config_set_key_wire_form
 /* The document door is in a build with config-document only, weak for the same reason. */
 #pragma weak zext_config_apply_document
 
@@ -294,19 +294,19 @@ static int configure_keys(z_owned_config_t *config, const char *how, const char 
     snprintf(form_param, sizeof form_param, "key_form_%s", how);
     const char *form = param(form_param);
     if (key_count > 0) {
-        if (zext_config_key_ids == NULL) {
+        if (zext_config_set_key_ids == NULL) {
             printf("refused key ids: the library was built without shared-key-ids\n");
             return 2;
         }
-        z_result_t rc = zext_config_key_ids(z_config_loan_mut(config), key_ids, key_names, key_count);
+        z_result_t rc = zext_config_set_key_ids(z_config_loan_mut(config), key_ids, key_names, key_count);
         if (rc != Z_OK) return refused("key ids", rc, NULL);
     }
     if (form != NULL) {
-        if (zext_config_key_wire_form_for == NULL) {
+        if (zext_config_set_key_wire_form == NULL) {
             printf("refused key wire form: the library was built without shared-key-ids\n");
             return 2;
         }
-        z_result_t rc = zext_config_key_wire_form_for(z_config_loan_mut(config), locator, form);
+        z_result_t rc = zext_config_set_key_wire_form(z_config_loan_mut(config), locator, form);
         if (rc != Z_OK) return refused("key wire form", rc, NULL);
     }
     return 0;

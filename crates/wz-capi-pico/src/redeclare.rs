@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! `zext_redeclare`: tell the peers of a session everything it holds again.
+//! `zext_session_redeclare`: tell the peers of a session everything it holds again.
 //!
 //! A door wz has and zenoh-pico does not, so it is `zext_*`, declared in `zext.h` (the
 //! extension namespace, apart from the drop-in headers), and part of the unstable surface: a
@@ -56,7 +56,7 @@ unsafe fn redeclare_entity(loaned: *const core::ffi::c_void) -> ZResult {
 /// Tell the peer of every link of the subscriber's session that is up, and that the subscriber's
 /// links admit, its declaration again, under its id. The number of links told (0 when none is
 /// up), `Z_ERR_ENTITY_UNKNOWN` for a subscriber whose declaration no longer stands, and the codes of
-/// [`zext_redeclare`] otherwise.
+/// [`zext_session_redeclare`] otherwise.
 ///
 /// # Safety
 /// `subscriber` is null or a live loaned subscriber of this library.
@@ -102,7 +102,7 @@ pub unsafe extern "C" fn zext_liveliness_token_redeclare(
 /// # Safety
 /// `session` is a loaned session of this library, or null.
 #[no_mangle]
-pub unsafe extern "C" fn zext_redeclare(session: *const z_loaned_session_t) -> ZResult {
+pub unsafe extern "C" fn zext_session_redeclare(session: *const z_loaned_session_t) -> ZResult {
     crate::ffi::guarded(|| {
         let Some(handle) = session_handle(session) else {
             return Z_ERR_NULL;
@@ -121,7 +121,10 @@ mod tests {
     #[test]
     fn a_null_session_is_refused() {
         // SAFETY: null is the case the door handles itself.
-        assert_eq!(unsafe { zext_redeclare(core::ptr::null()) }, Z_ERR_NULL);
+        assert_eq!(
+            unsafe { zext_session_redeclare(core::ptr::null()) },
+            Z_ERR_NULL
+        );
     }
 
     /// Each answer of an engine has its own code, and a count of links is the count.

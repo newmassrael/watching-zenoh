@@ -474,8 +474,8 @@ segment-sender = [
     "wz-capi-core?/segment-sender",
 ]
 # `shared-key-ids`: the key ids every node of a deployment shares and the doors that hand a config
-# its dictionary and the key-wire form of an endpoint (`zext_config_key_ids`,
-# `zext_config_key_wire_form_for`). wz's own, which zenoh-pico has not, so off as the reference
+# its dictionary and the key-wire form of an endpoint (`zext_config_set_key_ids`,
+# `zext_config_set_key_wire_form`). wz's own, which zenoh-pico has not, so off as the reference
 # build is, and part of the unstable surface: it implies `unstable-api`. Both engines hold the
 # dictionary: each reads an id only the dictionary names and names a key on each link as that
 # link's form says. The model is session-core's.
@@ -517,7 +517,7 @@ switch-doors = [
     "wz-capi-core?/switch-doors",
     "wz-capi-coop?/link-sets",
 ]
-# `key-set-closed`: `zext_config_key_set`, the closed key set a program states for the sessions a
+# `key-set-closed`: `zext_config_set_key_set`, the closed key set a program states for the sessions a
 # config opens, and the session's `key-set` policy honoured as its open resolved it. wz's own,
 # which zenoh-pico has not, so off as the reference build is, and part of the unstable surface: it
 # implies `unstable-api`. It compiles the closed mode of `wz-session-core` in, and the
@@ -571,7 +571,7 @@ link-set-reads = ["switch-doors", "wz-capi-core?/link-set-reads", "wz-capi-coop?
 # `switch-doors`', which it implies. The table is read by this ABI before a declaration reaches
 # an engine, so neither engine carries anything of its own for it.
 entity-link-table = ["switch-doors", "wz-capi-core?/entity-link-table"]
-# `token-state`: `zext_liveliness_token_state`, where a liveliness token stands with the peers of
+# `token-state`: `zext_liveliness_token_get_state`, where a liveliness token stands with the peers of
 # the links it may use. wz's own, which zenoh-pico has not, so off as the reference build is, and
 # part of the unstable surface: it implies `unstable-api` and the liveliness plane. Its answer
 # names links by slot, which the cooperative engine numbers with its `link-sets`, selected here
@@ -1216,7 +1216,7 @@ link-peer = ["wz-capi-core?/link-peer", "wz-capi-coop?/link-peer", "wz-session-c
 session-step = ["multi-thread", "wz-capi-core?/session-step"]
 # `config-drive`: `zext_config_set_drive`, a session the application drives on one thread.
 config-drive = ["multi-thread", "wz-capi-core?/config-drive"]
-# `redeclare`: `zext_redeclare`, a session's declarations told to its peers again.
+# `redeclare`: `zext_session_redeclare`, a session's declarations told to its peers again.
 redeclare = ["unstable-api", "wz-capi-core?/redeclare"]
 # `get-to-peer`: the `destination` member of `zext_get`'s options, a get addressed to one node;
 # without it a destination is `ZEXT_ERR_UNSUPPORTED` and the `targeted-query` policy still refuses

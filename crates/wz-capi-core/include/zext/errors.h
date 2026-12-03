@@ -135,7 +135,7 @@
 /* ---- -33 to -40: a closed key set --------------------------------------- */
 
 /* A declaration refused by a closed key set (key-set = closed): the key is
- * not one of the image's set (zext_config_key_set), or the image declares no
+ * not one of the image's set (zext_config_set_key_set), or the image declares no
  * entity of this kind on it. Nothing was declared or told. */
 #define ZEXT_ERR_KEY_OUTSIDE_SET (-33)
 #define ZEXT_ERR_KEY_ROLE_UNDECLARED (-34)

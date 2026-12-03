@@ -480,7 +480,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "queryables, which the pico ABI's history-queryables door states and the crate's own "
         "`a_history_cache_takes_a_kept_row_and_then_the_common_one` runs; `key-set-closed` "
         "gates `CoopEngine::hold_key_set`, the closed key set an assembled engine holds before "
-        "its open, which the pico ABI's `zext_config_key_set` hands it and `tests::key_set` "
+        "its open, which the pico ABI's `zext_config_set_key_set` hands it and `tests::key_set` "
         "runs; `link-peer` gates `LINK_PEER_CARRIED`, whether the engine's messages name the "
         "node at the far end of their link, which the pico ABI's link-peer doors read and "
         "`tests::link_peer` asserts",
@@ -699,8 +699,8 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # `zext_time_base_new`, `_advanced`, `_loan`, `_move`, `_drop`,
         # `zext_config_set_time_base` and the two `zext_internal_time_base_*` doors, and the types
         # they take, declared in `zext.h`; off by default, as upstream has no such doors.
-        # `shared-key-ids` gates the doors `zext_config_key_ids` and
-        # `zext_config_key_wire_form_for` of `pub mod key_ids`, declared in `zext.h`; off by
+        # `shared-key-ids` gates the doors `zext_config_set_key_ids` and
+        # `zext_config_set_key_wire_form` of `pub mod key_ids`, declared in `zext.h`; off by
         # default, as upstream has no such doors.
         # `config-document` gates the door `zext_config_apply_document` of `pub mod config_policy`
         # (its two siblings are in every build), declared in `zext.h`; off by default, as
@@ -780,7 +780,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # Each of the following gates wz's own doors, declared in `zext.h` and off by default, as
         # upstream has no such doors, and the types and constants they take: `encoding-parts`
         # `pub mod encoding_parts` (`zext_encoding_get_parts`); `key-set-closed` `pub mod key_set`
-        # (`zext_config_key_set`); `link-facts` `pub mod link_facts` (`zext_link_get_facts`,
+        # (`zext_config_set_key_set`); `link-facts` `pub mod link_facts` (`zext_link_get_facts`,
         # `zext_session_get_links`); `link-peer` `pub mod link_peer` (`zext_sample_get_link_peer`,
         # `zext_query_get_link_peer`, `zext_reply_get_link_peer`); `link-settings`
         # `pub mod link_settings` (`zext_link_settings_default`, `zext_config_set_link_settings`);
@@ -797,7 +797,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # `zext_locality_allows_local` and `_remote` of `pub mod locality`; `tls-mbedtls`
         # `pub mod tls_memory` (`zext_tls_memory_place`, `zext_tls_memory_release`), the memory
         # of the TLS library's arena; `token-state` `pub mod token_state`
-        # (`zext_liveliness_token_state`); and `transmit-hold` `pub mod transmit_hold`
+        # (`zext_liveliness_token_get_state`); and `transmit-hold` `pub mod transmit_hold`
         # (`zext_session_hold_transmit`).
         frozenset(
             {

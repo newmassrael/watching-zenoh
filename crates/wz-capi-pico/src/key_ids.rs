@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The key ids every node of a deployment shares, from C: `zext_config_key_ids` hands a config
-//! the dictionary, `zext_config_key_wire_form_for` states the key-wire form of one endpoint apart
+//! The key ids every node of a deployment shares, from C: `zext_config_set_key_ids` hands a config
+//! the dictionary, `zext_config_set_key_wire_form` states the key-wire form of one endpoint apart
 //! from the session's, and the open hands both to the engine.
 //!
 //! Doors wz has and zenoh-pico does not, so they are `zext_*`, declared in `zext.h`, and part
@@ -76,7 +76,7 @@ unsafe fn state_of<'c>(config: *mut z_loaned_config_t) -> Option<&'c mut ConfigS
 /// each point to `count` readable elements, and every non-null key to a NUL-terminated string.
 #[cfg(feature = "shared-key-ids")]
 #[no_mangle]
-pub unsafe extern "C" fn zext_config_key_ids(
+pub unsafe extern "C" fn zext_config_set_key_ids(
     config: *mut z_loaned_config_t,
     ids: *const u16,
     keys: *const *const c_char,
@@ -133,7 +133,7 @@ pub unsafe extern "C" fn zext_config_key_ids(
 /// NUL-terminated strings.
 #[cfg(feature = "shared-key-ids")]
 #[no_mangle]
-pub unsafe extern "C" fn zext_config_key_wire_form_for(
+pub unsafe extern "C" fn zext_config_set_key_wire_form(
     config: *mut z_loaned_config_t,
     locator: *const c_char,
     form: *const c_char,
@@ -166,7 +166,7 @@ pub unsafe extern "C" fn zext_config_key_wire_form_for(
 }
 
 /// The key ids a session opened from `cfg` holds, or the code `z_open` answers. What the doors
-/// state (`zext_config_key_ids`, `zext_config_key_wire_form_for`) goes over what the
+/// state (`zext_config_set_key_ids`, `zext_config_set_key_wire_form`) goes over what the
 /// `zext/key-ids` of the config's document states (`zext_config_apply_document`), the order the config's
 /// policies are composed in: a dictionary handed through the door replaces the document's, and a
 /// form stated for an endpoint replaces the document's for that endpoint. A `count` of 0 at the
@@ -254,7 +254,7 @@ mod tests {
         let ids = [40u16, 41];
         let keys = [c"lab/rig".as_ptr(), c"lab/rig/alpha".as_ptr()];
         assert_eq!(
-            unsafe { zext_config_key_ids(&mut config, ids.as_ptr(), keys.as_ptr(), 2) },
+            unsafe { zext_config_set_key_ids(&mut config, ids.as_ptr(), keys.as_ptr(), 2) },
             Z_OK
         );
         let held = state
@@ -267,7 +267,9 @@ mod tests {
 
         let mut config = loaned(&mut state);
         assert_eq!(
-            unsafe { zext_config_key_ids(&mut config, core::ptr::null(), core::ptr::null(), 0) },
+            unsafe {
+                zext_config_set_key_ids(&mut config, core::ptr::null(), core::ptr::null(), 0)
+            },
             Z_OK
         );
         assert!(state.key_ids.ids.is_none(), "a count of 0 takes it back");
@@ -280,12 +282,12 @@ mod tests {
         let good = [c"lab/rig".as_ptr(), c"lab/rig/alpha".as_ptr()];
         let mut config = loaned(&mut state);
         assert_eq!(
-            unsafe { zext_config_key_ids(&mut config, ids.as_ptr(), good.as_ptr(), 2) },
+            unsafe { zext_config_set_key_ids(&mut config, ids.as_ptr(), good.as_ptr(), 2) },
             Z_OK
         );
         let call = |state: &mut ConfigState, ids: &[u16], keys: &[*const c_char]| {
             let mut config = loaned(state);
-            unsafe { zext_config_key_ids(&mut config, ids.as_ptr(), keys.as_ptr(), ids.len()) }
+            unsafe { zext_config_set_key_ids(&mut config, ids.as_ptr(), keys.as_ptr(), ids.len()) }
         };
         assert_eq!(
             call(&mut state, &[0, 41], &good),
@@ -316,11 +318,13 @@ mod tests {
         );
         let mut config = loaned(&mut state);
         assert_eq!(
-            unsafe { zext_config_key_ids(&mut config, ids.as_ptr(), core::ptr::null(), 2) },
+            unsafe { zext_config_set_key_ids(&mut config, ids.as_ptr(), core::ptr::null(), 2) },
             Z_ERR_NULL
         );
         assert_eq!(
-            unsafe { zext_config_key_ids(core::ptr::null_mut(), ids.as_ptr(), good.as_ptr(), 2) },
+            unsafe {
+                zext_config_set_key_ids(core::ptr::null_mut(), ids.as_ptr(), good.as_ptr(), 2)
+            },
             Z_ERR_NULL
         );
         assert_eq!(
@@ -339,7 +343,7 @@ mod tests {
         let mut state = ConfigState::default();
         let state_for = |state: &mut ConfigState, locator: *const c_char, form: *const c_char| {
             let mut config = loaned(state);
-            unsafe { zext_config_key_wire_form_for(&mut config, locator, form) }
+            unsafe { zext_config_set_key_wire_form(&mut config, locator, form) }
         };
         let endpoint = c"tcp/192.0.2.7:7447".as_ptr();
         assert_eq!(state_for(&mut state, endpoint, c"literal".as_ptr()), Z_OK);
@@ -369,7 +373,7 @@ mod tests {
         );
         assert_eq!(
             unsafe {
-                zext_config_key_wire_form_for(core::ptr::null_mut(), endpoint, c"literal".as_ptr())
+                zext_config_set_key_wire_form(core::ptr::null_mut(), endpoint, c"literal".as_ptr())
             },
             Z_ERR_NULL
         );
@@ -491,7 +495,7 @@ mod tests {
         let mut config = loaned(&mut state);
         assert_eq!(
             unsafe {
-                zext_config_key_wire_form_for(
+                zext_config_set_key_wire_form(
                     &mut config,
                     c"tcp/192.0.2.7:7447".as_ptr(),
                     c"declared".as_ptr(),
@@ -520,7 +524,7 @@ mod tests {
         let keys = [c"lab/other".as_ptr()];
         let mut config = loaned(&mut state);
         assert_eq!(
-            unsafe { zext_config_key_ids(&mut config, ids.as_ptr(), keys.as_ptr(), 1) },
+            unsafe { zext_config_set_key_ids(&mut config, ids.as_ptr(), keys.as_ptr(), 1) },
             Z_OK
         );
         let at_open = admit_at_open(
@@ -539,7 +543,9 @@ mod tests {
 
         let mut config = loaned(&mut state);
         assert_eq!(
-            unsafe { zext_config_key_ids(&mut config, core::ptr::null(), core::ptr::null(), 0) },
+            unsafe {
+                zext_config_set_key_ids(&mut config, core::ptr::null(), core::ptr::null(), 0)
+            },
             Z_OK
         );
         assert_eq!(

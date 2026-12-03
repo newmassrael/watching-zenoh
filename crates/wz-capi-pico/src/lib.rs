@@ -527,7 +527,7 @@ pub mod e2e_receiver;
 #[cfg(feature = "e2e-sender")]
 #[cfg(not(wz_additional_apart))]
 pub mod e2e_sender;
-// `zext_redeclare`: tell a session's peers what it holds again.
+// `zext_session_redeclare`: tell a session's peers what it holds again.
 #[cfg(feature = "redeclare")]
 pub mod redeclare;
 // The node's event log, written and read from C: wz doors (`zext.h`) of the unstable surface

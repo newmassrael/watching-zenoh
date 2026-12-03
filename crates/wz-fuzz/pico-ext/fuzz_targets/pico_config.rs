@@ -3,7 +3,7 @@
 
 //! The doors that state a config's policies, limits and key ids from code and from a zenoh
 //! document (`zext_config_set_policy`, `_profile`, `_document`, `zext_runtime_limits_apply_document`,
-//! `zext_config_key_ids`, `_key_wire_form_for`), and the door that reads what an open of the
+//! `zext_config_set_key_ids`, `_key_wire_form_for`), and the door that reads what an open of the
 //! config would ask of the system (`zext_config_get_device_requires`), over one config the fuzzer
 //! states things to.
 //!
@@ -34,7 +34,7 @@ use wz_capi_pico::config_policy::{
     zext_runtime_limits_apply_document,
 };
 use wz_capi_pico::device_requires::zext_config_get_device_requires;
-use wz_capi_pico::key_ids::{zext_config_key_ids, zext_config_key_wire_form_for};
+use wz_capi_pico::key_ids::{zext_config_set_key_ids, zext_config_set_key_wire_form};
 use wz_capi_pico::result::{
     ZResult, ZEXT_ERR_POLICY_OFF, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_OK,
 };
@@ -102,7 +102,7 @@ fuzz_target!(|data: &[u8]| {
                     &[Z_OK, Z_EINVAL, ZEXT_ERR_POLICY_OFF],
                     // SAFETY: as above.
                     || unsafe {
-                        zext_config_key_wire_form_for(loan, locator.as_ptr(), form.as_ptr())
+                        zext_config_set_key_wire_form(loan, locator.as_ptr(), form.as_ptr())
                     },
                 );
                 if locator.as_bytes().is_empty() {
@@ -184,7 +184,7 @@ fn key_ids(loan: *mut z_loaned_config_t, r: &mut Reader<'_>) {
     let pointers: Vec<_> = keys.iter().map(|key| key.as_ptr()).collect();
     let rc = twice("config_key_ids", &[Z_OK, Z_EINVAL], || {
         // SAFETY: `ids` and `pointers` hold `count` entries each, every key NUL-terminated.
-        unsafe { zext_config_key_ids(loan, ids.as_ptr(), pointers.as_ptr(), count) }
+        unsafe { zext_config_set_key_ids(loan, ids.as_ptr(), pointers.as_ptr(), count) }
     });
     if count == 0 {
         assert_eq!(

@@ -1295,7 +1295,7 @@ pub(crate) enum OpenRefused {
     #[cfg(feature = "entity-link-table")]
     EntityLinks,
     /// A closed key set this session would not ask ([`key_set_refused`]): a set stated
-    /// (`zext_config_key_set`) on a session whose `key-set` is open, or a `closed` this build or
+    /// (`zext_config_set_key_set`) on a session whose `key-set` is open, or a `closed` this build or
     /// its engine does not install.
     KeySet(ZResult),
     /// A listen locator of a group that names no interface ([`is_unpinned_group_endpoint`]),

@@ -2608,11 +2608,11 @@ const SHARED_ID: u16 = 40;
 /// what either session sends over it names `DATA_KEY` by its id, with no declaration first.
 #[cfg(feature = "shared-key-ids")]
 unsafe fn state_key_ids(config: &mut wz_capi_pico::z_owned_config_t) {
-    use wz_capi_pico::key_ids::{zext_config_key_ids, zext_config_key_wire_form_for};
+    use wz_capi_pico::key_ids::{zext_config_set_key_ids, zext_config_set_key_wire_form};
     let ids = [SHARED_ID];
     let keys = [DATA_KEY.as_ptr()];
     assert_eq!(
-        zext_config_key_ids(
+        zext_config_set_key_ids(
             wz_capi_pico::z_config_loan_mut(config),
             ids.as_ptr(),
             keys.as_ptr(),
@@ -2622,7 +2622,7 @@ unsafe fn state_key_ids(config: &mut wz_capi_pico::z_owned_config_t) {
         "the config holds the dictionary"
     );
     assert_eq!(
-        zext_config_key_wire_form_for(
+        zext_config_set_key_wire_form(
             wz_capi_pico::z_config_loan_mut(config),
             pipe_pair::LISTEN.as_ptr(),
             c"shared".as_ptr()

@@ -1448,7 +1448,7 @@ CASES: tuple[Case, ...] = (
               "808 with the config "
               "doors of the open's policies (`zext_config_set_policy`, `zext_config_set_profile`; "
               "`zext_config_apply_document` is behind `config-document`, off). 806 with the door that "
-              "tells a session's peers its declarations again (`zext_redeclare`, unstable "
+              "tells a session's peers its declarations again (`zext_session_redeclare`, unstable "
               "surface). 809 -> 802 when the "
               "seven single-threaded entry points left the multi-threaded arm; 804 with the "
               "conformance digest's door (`zext_conformance_digest`, decision C15); 803 with the "

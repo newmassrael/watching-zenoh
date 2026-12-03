@@ -5,8 +5,8 @@
 //! peer sends: a session opened with its declarations (`zext_open`) over a transport the
 //! program supplies, stepped on the program's cycle (`zext_session_step` with its report,
 //! `zext_session_task_*`) on a time base the target moves (`zext_time_base_*`), and asked in turn
-//! what it holds again (`zext_redeclare`, `zext_*_redeclare`), where its token stands
-//! (`zext_liveliness_token_state`), its links and its memory (`zext_session_get_links`,
+//! what it holds again (`zext_session_redeclare`, `zext_*_redeclare`), where its token stands
+//! (`zext_liveliness_token_get_state`), its links and its memory (`zext_session_get_links`,
 //! `zext_session_get_memory*`), what its peers declare (`zext_*_declaration_listener`), writes with what the
 //! program states beside them (`zext_put`, `zext_delete`, `zext_publisher_put`,
 //! `zext_publisher_delete`, `zext_declare_publisher`), its publisher's settings
@@ -441,7 +441,7 @@ fn step_report(far: &mut FarEnd, cut: u8) {
     }
 }
 
-/// The codes `zext_redeclare` answers: a count of links told, or why none were.
+/// The codes `zext_session_redeclare` answers: a count of links told, or why none were.
 fn told(door: &str, rc: ZResult, closed: bool) {
     if rc >= 0 {
         assert!(rc <= 1, "{door}: {rc} links told on a session of one");
@@ -465,7 +465,7 @@ fn redeclare(far: &FarEnd, entities: &Entities, which: u8) {
     // SAFETY: the session and its entities are live.
     let (door, rc) = unsafe {
         match which {
-            0 => ("redeclare", zext_redeclare(far.session())),
+            0 => ("redeclare", zext_session_redeclare(far.session())),
             1 => (
                 "subscriber_redeclare",
                 zext_subscriber_redeclare(z_subscriber_loan(&*entities.subscriber)),
@@ -487,8 +487,9 @@ fn token_state(far: &FarEnd, entities: &Entities) {
     let mut out: zext_liveliness_token_state_t = unsafe { core::mem::zeroed() };
     out.struct_size = core::mem::size_of::<zext_liveliness_token_state_t>();
     // SAFETY: a live token; `out` is writable.
-    let rc =
-        unsafe { zext_liveliness_token_state(z_liveliness_token_loan(&*entities.token), &mut out) };
+    let rc = unsafe {
+        zext_liveliness_token_get_state(z_liveliness_token_loan(&*entities.token), &mut out)
+    };
     stated("liveliness_token_state", rc, &[Z_OK, ZEXT_ERR_UNSUPPORTED]);
     if rc != Z_OK {
         return;
