@@ -307,6 +307,17 @@ def in_shipped(path: str, dirs: list[str]) -> bool:
     return any(p == d or p.startswith(d + os.sep) for d in dirs)
 
 
+def shipped_file(name: str, work: pathlib.Path, dirs: list[str]) -> str | None:
+    """The real path of the file a compiler location names ('name', relative to 'work' or
+    absolute) when it is a file of the shipped trees; None otherwise. The compiler also names
+    places that are no file (<built-in>, <command line>, <scratch space>): joined to a directory
+    they look like paths inside it, so only a file that exists is one a header declares in."""
+    if not name:
+        return None
+    path = os.path.realpath(os.path.join(work, name))
+    return path if os.path.isfile(path) and in_shipped(path, dirs) else None
+
+
 def cc1_ast_dump(target_flags: list[str], flags: list[str], work: pathlib.Path) -> list[str]:
     """The compiler's own frontend command for probe_head.c (zig cc -###), its action changed from
     an object to a JSON dump of the declarations whose names hold a 'z': the same include paths,
@@ -382,8 +393,8 @@ def ast_declarations(cmd: list[str], work: pathlib.Path,
             if kind not in AST_KINDS or not name.startswith(FN_PREFIXES):
                 continue
             file, line = declared_at(obj)
-            path = os.path.realpath(os.path.join(work, file)) if file else ""
-            if path and in_shipped(path, dirs):
+            path = shipped_file(file, work, dirs)
+            if path:
                 found.append((obj.get("tagUsed", "struct") if kind == "RecordDecl"
                               else AST_KINDS[kind], name, path, line))
     if proc.returncode != 0:
@@ -405,9 +416,9 @@ def declarations(target_flags: list[str], flags: list[str], work: pathlib.Path, 
     shipped = False
     for line in text.splitlines():
         if line.startswith("# ") and '"' in line:
-            path = os.path.realpath(os.path.join(work, line.split('"')[1]))
-            shipped = in_shipped(path, dirs)
-            if shipped:
+            path = shipped_file(line.split('"')[1], work, dirs)
+            shipped = path is not None
+            if path:
                 included.add(path)
             continue
         if not shipped:
@@ -2006,6 +2017,16 @@ def cmd_selftest() -> int:
            "layouts; a function, a capability statement and a function-like macro under a guard; "
            "error names a macro or an enumerator defines, a family written with *)",
            set(rules) <= set(expected.values()))
+    with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as other:
+        work = pathlib.Path(tmp)
+        (work / "shipped.h").write_text("", encoding="utf-8")
+        (pathlib.Path(other) / "outside.h").write_text("", encoding="utf-8")
+        tree = [str(work.resolve())]
+        expect("a compiler's place that is no file is no shipped header, though it joins as one",
+               all(shipped_file(place, work, tree) is None
+                   for place in ("<built-in>", "<command line>", "<scratch space>", ""))
+               and shipped_file("shipped.h", work, tree) == str((work / "shipped.h").resolve())
+               and shipped_file(str(pathlib.Path(other) / "outside.h"), work, tree) is None)
     expect("a type key is public by the name inside its keyword and brackets",
            public_type("struct <z_held_t>") and public_type("zext_t") and public_type("enum zp_e")
            and not public_type("struct <_z_held_t>") and not public_type("double"))

@@ -39,7 +39,10 @@ nor the spelling of its name says that: a function returning `bool` starts with 
 spelled in the compiler's own header, and a name a macro pastes (`z_internal_##name##_check`) is
 spelled in the compiler's scratch space. Reading the range's start once kept every function that
 returns `bool` out of the population. The JSON dump states each macro location's expansion beside
-its spelling, so the gate reads the expansion of the name.
+its spelling, so the gate reads the expansion of the name. A place the compiler names that is no
+file (`<built-in>`, `<command line>`, `<scratch space>`) is in no shipped tree, though joined to
+the probe's directory it reads as a path inside it: every location the gate reads, of a
+declaration or of a line marker, counts only when it is a file that exists.
 
 This is how libabigail reads an ABI (DWARF of the artifact). libabigail itself is not used, because it is
 not installed here and is not pinned. The probe is the only reading that sees a header as a
