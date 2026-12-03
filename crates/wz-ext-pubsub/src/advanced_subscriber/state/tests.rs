@@ -333,7 +333,10 @@ fn recovery_flush_reports_miss_for_unfilled_hole() {
 #[cfg(feature = "advanced-recovery")]
 fn periodic(state: &mut State) -> Vec<RecoveryRequest> {
     let mut requests = Vec::new();
-    state.periodic_requests(|request| requests.push(request));
+    state.periodic_requests(|request| {
+        requests.push(request);
+        true
+    });
     requests
 }
 
@@ -371,6 +374,61 @@ fn periodic_requests_reask_each_source_once() {
     assert!(
         periodic(&mut plain).is_empty(),
         "no retransmission -> periodic_requests is a no-op"
+    );
+}
+
+/// A get the host could not send leaves its source unmarked, so the next period asks it again, as
+/// zenoh-pico takes back the mark of a periodic get that failed. Turned red by a refused request
+/// whose mark stays: the source is then never asked again.
+#[cfg(feature = "advanced-recovery")]
+#[test]
+fn a_periodic_get_that_does_not_go_out_is_asked_again_the_next_period() {
+    let mut state = silent(true);
+    put(&mut state, src(&[0x01], 1), source_at(Some(4)));
+    let mut refused = 0;
+    state.periodic_requests(|_| {
+        refused += 1;
+        false
+    });
+    assert_eq!(refused, 1, "the source was asked");
+    let again = periodic(&mut state);
+    assert_eq!(
+        again
+            .iter()
+            .map(|r| (r.source, r.from_sn))
+            .collect::<Vec<_>>(),
+        vec![(src(&[0x01], 1), 5)],
+        "refused, it is asked again from the same number"
+    );
+    assert!(
+        periodic(&mut state).is_empty(),
+        "taken, its get is in flight"
+    );
+}
+
+/// A period's list holds a request for every row of a full table of sources, in the order met.
+/// Turned red by a list shorter than the table: the request past it would be dropped, its source
+/// left unasked for a period.
+#[cfg(feature = "advanced-recovery")]
+#[test]
+fn a_periods_list_holds_every_source_of_a_full_table() {
+    let mut state = silent(true);
+    let rows = caps::MAX_ADVANCED_SOURCES;
+    for eid in 0..rows {
+        let eid = u32::try_from(eid).expect("a row's index is a u32");
+        let [.., high, low] = eid.to_be_bytes();
+        put(&mut state, src(&[0x01, high, low], eid), source_at(Some(0)));
+    }
+    let list = state.periodic_list();
+    assert_eq!(
+        list.iter().map(|r| r.source.eid()).collect::<Vec<_>>(),
+        (0..rows)
+            .map(|eid| u32::try_from(eid).expect("a row's index is a u32"))
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        state.periodic_list().is_empty(),
+        "every listed source has its get in flight"
     );
 }
 

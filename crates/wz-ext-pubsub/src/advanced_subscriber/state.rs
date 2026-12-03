@@ -1210,11 +1210,12 @@ pub struct RecoveryRequest {
 }
 
 /// Each source of `sources` with no get in flight marked as asked, and the get that asks it for
-/// what followed its last delivered sample handed to `each` ([`State::periodic_requests`]).
+/// what followed its last delivered sample handed to `each` ([`State::periodic_requests`]),
+/// which answers whether the get goes out.
 #[cfg(feature = "advanced-recovery")]
 fn each_periodic(
     sources: &mut Sources<SourceKey, SourceRow>,
-    mut each: impl FnMut(RecoveryRequest),
+    mut each: impl FnMut(RecoveryRequest) -> bool,
 ) {
     for (tag, key, row) in sources.iter_mut() {
         let (SourceKey::Sequenced(source), SourceRow::Sequenced(state)) = (key, row) else {
@@ -1222,15 +1223,31 @@ fn each_periodic(
         };
         if state.pending_queries == 0 {
             state.pending_queries += 1;
-            each(RecoveryRequest {
+            let asked = each(RecoveryRequest {
                 source: *source,
                 tag,
                 from_sn: state.last_delivered.map(|s| s.wrapping_add(1)).unwrap_or(0),
                 to_sn: None,
             });
+            // A get that does not go out never ends, so nothing would take its mark back and the
+            // source would never be asked again; zenoh-pico takes it back at once
+            // (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
+            // `_Z_WARN("Failed to run periodic query");`), and the next period asks again.
+            if !asked {
+                state.pending_queries -= 1;
+            }
         }
     }
 }
+
+/// One period's requests, a row for each row of the table of sources, so a period cannot
+/// overfill it ([`State::periodic_list`]).
+#[cfg(feature = "advanced-recovery")]
+pub type PeriodicList = wz_session_core::bounded::BoundedVec<
+    RecoveryRequest,
+    { caps::MAX_ADVANCED_SOURCES },
+    wz_session_core::bounded::Static,
+>;
 
 /// A sample the machine is handed or hands on: a live one read where the session lent it, or
 /// one the machine owns, because it held it in a reorder buffer or recovered it from a reply. A
@@ -2310,11 +2327,21 @@ impl State {
     ///
     /// The requests are handed one at a time, so the machine holds no list of
     /// them: a caller that issues them outside its lock of the state keeps them
-    /// itself until it lets the lock go.
-    pub fn periodic_requests(&mut self, each: impl FnMut(RecoveryRequest)) {
+    /// itself until it lets the lock go ([`Self::periodic_list`]). `each` answers
+    /// whether the request will be asked: one it refuses leaves its source
+    /// unmarked, to be asked again the next period.
+    pub fn periodic_requests(&mut self, each: impl FnMut(RecoveryRequest) -> bool) {
         if self.retransmission {
             each_periodic(&mut self.sources, each);
         }
+    }
+
+    /// The period's requests ([`Self::periodic_requests`]) in a list of fixed rows, for a host
+    /// that issues them once its lock of the state is let go.
+    pub fn periodic_list(&mut self) -> PeriodicList {
+        let mut list = PeriodicList::new_static();
+        self.periodic_requests(|request| list.push(request).is_ok());
+        list
     }
 
     /// Stage, as [`Self::periodic_requests`] asks them, each source's periodic get, made into the
@@ -2329,9 +2356,9 @@ impl State {
         }
         let (sources, mut out) = self.parts();
         each_periodic(sources, |request| {
-            if let Some(stage) = out.stage.as_mut() {
-                stage.out(ColumnOut::Ask(ask_of(request)));
-            }
+            out.stage
+                .as_mut()
+                .is_some_and(|stage| stage.out(ColumnOut::Ask(ask_of(request))))
         });
     }
 

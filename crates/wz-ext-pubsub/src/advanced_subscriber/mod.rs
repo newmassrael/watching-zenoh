@@ -56,4 +56,4 @@ pub use state::{
     StateCell, StateLock,
 };
 #[cfg(feature = "advanced-recovery")]
-pub use state::{RecoveryRequest, SourceTag};
+pub use state::{PeriodicList, RecoveryRequest, SourceTag};
