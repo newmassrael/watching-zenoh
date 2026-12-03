@@ -423,13 +423,12 @@ fn a_session_reads_the_remote_bound_only_where_its_link_reads_the_regions() {
 fn a_session_decides_a_bound_only_where_its_link_reads_the_regions() {
     use crate::extbound::Bound;
     use crate::region_partition::{SouthPartition, SouthSubregion};
-    assert_eq!(crate::WhatAmI::from_wire(2), Some(crate::WhatAmI::Peer));
     for reads in [true, false] {
         let (actions, _link) = bundle_reading_regions(reads);
         actions.set_south_partition(SouthPartition::Custom(alloc::vec![
             SouthSubregion::default()
         ]));
-        actions.fact_peer_whatami(|slot| *slot = Some(2));
+        actions.fact_peer_whatami(|slot| *slot = Some(crate::WhatAmI::Peer.to_wire()));
         let decided = reads.then_some(Bound::South);
         assert_eq!(
             actions.decide_local_remote_bound(),
