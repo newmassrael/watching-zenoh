@@ -18,7 +18,11 @@ checked file by file.
   toolchain's own home, a directory of this repository (`crates/`, `scripts/`, `third-party/`), or a
   source file name (`.rs`, `.py`, `.ld`). The toolchain's library sources are the toolchain's
   public names (`library/core/src/...` under its virtual root or under the ship rule's neutral
-  name, which the pinned toolchain cannot list file by file) and are not a finding.
+  name, which the pinned toolchain cannot list file by file) and are not a finding; nor are the
+  published crates its standard library is built from, under the root its own build maps them to
+  (`/rust/deps/<crate>-<version>/`): the prebuilt standard library carries them into every library
+  that links it (a library with `std` on Windows holds `rustc-demangle`'s, of the panic hook's
+  backtrace), and no flag of a build that does not build the standard library reaches them.
 * An internal name: by default the names of the path packages of the library's graph in both
   spellings (wz's crates and the trees vendored beside them), and the names of the engine's
   machines (`wz-<word>` standing alone); a caller adds its own. The library's own names (its file
@@ -66,10 +70,13 @@ PATH_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
      re.compile(r"(?<![A-Za-z0-9_.-])(?:crates|scripts|third-party)[\\/][A-Za-z0-9_.-]")),
 )
 SOURCE_FILE = re.compile(r"[A-Za-z0-9_-]+\.(?:rs|py|ld)(?![A-Za-z0-9_])")
-#: The toolchain's library sources, under its virtual root or the ship rule's neutral name.
+#: The toolchain's library sources, under its virtual root or the ship rule's neutral name, and the
+#: published crates its standard library is built from, under the root the toolchain's own build
+#: maps them to: a crate's name and version, the way that build writes the directory.
 TOOLCHAIN_LIBRARY = re.compile(
     r"(?:(?<![A-Za-z0-9_])" + re.escape(build_normalization.SHIP_TO)
-    + r"|/rustc/[0-9a-f]{7,40})[\\/]library[\\/](?:core|alloc|std|compiler_builtins)[\\/]")
+    + r"|/rustc/[0-9a-f]{7,40})[\\/]library[\\/](?:core|alloc|std|compiler_builtins)[\\/]"
+    + r"|(?<![A-Za-z0-9_.-])/rust/deps[\\/][A-Za-z0-9_-]+-\d+\.\d+\.\d+[A-Za-z0-9.+-]*[\\/]")
 #: The names of the engine's machines, `wz-<word>` standing alone (not inside a longer word such
 #: as a schema keyword).
 INTERNAL_PATTERNS: tuple[str, ...] = (r"(?<![A-Za-z0-9_-])wz-[a-z][a-z0-9]*(?:-[a-z0-9]+)*",)
@@ -261,6 +268,16 @@ def selftest() -> int:
            and one(b"\x00see crates/a/src\x00", "a directory of the repository"))
     expect("a source file under the neutral name outside the toolchain's library is found",
            one(b"\x00_/library/x/src/m.rs\x00", "a source file name"))
+    expect("a crate the toolchain's standard library is built from is public under the root its build "
+           "maps it to, in the separators that build wrote",
+           findings(b"\x00{invalid syntax}/rust/deps\\rustc-demangle-0.1.27\\src\\v0.rs\x00"
+                    b"/rust/deps/gimli-0.32.3/src/read/line.rs\x00", rule, "f") == [])
+    expect("that root under another directory, or without a crate's version, is no toolchain's",
+           one(b"\x00/srv/x/rust/deps/c-1.0.0/src/m.rs\x00", "a source file name")
+           and one(b"\x00/rust/deps/c/src/m.rs\x00", "a source file name"))
+    expect("an internal name under that root is still found",
+           any("an internal name" in f for f in findings(b"\x00/rust/deps/wz-session-core-0.1.0/src/m.rs\x00",
+                                                          rule, "f")))
     expect("an internal name is found, in either encoding",
            one(b"\x00wz-session-core\x00", "an internal name")
            and one("x wz-session-core".encode("utf-16-le"), "an internal name"))
