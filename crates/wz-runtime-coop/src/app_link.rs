@@ -92,10 +92,10 @@ use crate::session_drive::{
     OpenedLink, PendingDial, SessionLinks, StackWake, WaitOn,
 };
 use crate::stream_link::{
-    stream_ends_fit, StreamDial, StreamDriver, StreamEnds, StreamListen, StreamSocket,
+    stream_ends_fit, StreamDial, StreamEnds, StreamFlow, StreamListen, StreamSocket,
     STREAM_RX_CAPACITY,
 };
-use crate::udp_link::{datagram_ends_fit, DatagramSocket, Received, UdpDriver, UDP_RX_CAPACITY};
+use crate::udp_link::{datagram_ends_fit, DatagramFlow, DatagramSocket, Received, UDP_RX_CAPACITY};
 
 /// The longest an open waits for the program to report the link up, in milliseconds: the
 /// connect timeout of a zenoh-pico session, which this engine's dial is held to as a whole.
@@ -1499,7 +1499,7 @@ struct OwnerWaits(bool);
 
 impl OwnerWaits {
     /// A stream link as the links open it, set where it lies.
-    fn stream<C: CellFlag>(self, link: &mut StreamDriver<C>) -> &mut StreamDriver<C> {
+    fn stream<C: CellFlag>(self, link: &mut StreamFlow<C>) -> &mut StreamFlow<C> {
         if self.0 {
             link.wait_by_owner();
         }
@@ -1507,7 +1507,7 @@ impl OwnerWaits {
     }
 
     /// A datagram link as the links open it, set where it lies.
-    fn datagram<C: CellFlag>(self, link: &mut UdpDriver<C>) -> &mut UdpDriver<C> {
+    fn datagram<C: CellFlag>(self, link: &mut DatagramFlow<C>) -> &mut DatagramFlow<C> {
         if self.0 {
             link.wait_by_owner();
         }
@@ -1531,7 +1531,7 @@ impl OwnerWaits {
     {
         let link =
             heap_link::<_, N>(cells, datagram_ends_fit(&socket, Some(peer)))?.made(|place| {
-                self.datagram(place.write(UdpDriver::initiator_in(socket, peer, rx, tx)))
+                self.datagram(place.write(DatagramFlow::initiator_in(socket, peer, rx, tx)))
             })?;
         Ok(owned_open_opened(link))
     }
@@ -1550,7 +1550,7 @@ impl OwnerWaits {
         N::Flag: HoldsSocket<AppStreamSocket>,
     {
         let link = heap_link::<_, N>(cells, stream_ends_fit(&stream))?
-            .made(|place| self.stream(StreamDriver::over_in(place, stream, rx, tx)))?;
+            .made(|place| self.stream(StreamFlow::over_in(place, stream, rx, tx)))?;
         Ok(owned_open_opened(link))
     }
 }
@@ -1769,8 +1769,8 @@ where
 
     /// The larger cell of these links' two: a datagram link's and a stream link's.
     const LINK_CELL_BYTES: usize = crate::link_cells::larger_cell(
-        CellRc::<UdpDriver<<N as CountKind>::Flag>>::cell_bytes(),
-        CellRc::<StreamDriver<<N as CountKind>::Flag>>::cell_bytes(),
+        CellRc::<DatagramFlow<<N as CountKind>::Flag>>::cell_bytes(),
+        CellRc::<StreamFlow<<N as CountKind>::Flag>>::cell_bytes(),
     );
 
     /// Every link opened from now on, and every one a listener opened after this takes, is placed

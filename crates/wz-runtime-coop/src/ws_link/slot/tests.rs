@@ -188,7 +188,10 @@ fn a_ws_dial_opens_the_ws_link_once_the_server_upgraded_the_connection() {
     let link: Link = stack
         .bind(Locator::ws(ROUTER))
         .expect("the server upgraded");
-    assert!(matches!(link, IpDriver::Ws(_)));
+    assert!(
+        matches!(link, LinkBody::Stream(_)) && !link.batch_length_prefixed(),
+        "a stream link under a WebSocket's framing"
+    );
     assert!(
         matches!(read_request(&net.written()), RequestRead::Upgrade { .. }),
         "the dial wrote the opening request"
@@ -296,8 +299,11 @@ fn a_tcp_dial_of_a_ws_stack_is_the_stacks_own() {
     let mut stack = IpStack::<NoDatagram, Dial>::new(NODE, &TCP_RX, &TCP_TX, Dial(Rc::clone(&net)))
         .with_ws(Source(Rc::clone(&clock)));
     let link: Link = stack.bind(Locator::tcp(ROUTER)).expect("a free table");
-    assert!(matches!(link, IpDriver::Tcp(_)));
-    assert!(link.batch_length_prefixed());
+    assert!(matches!(link, LinkBody::Stream(_)));
+    assert!(
+        link.batch_length_prefixed(),
+        "zenoh's length, not a WebSocket's frame"
+    );
     assert!(net.written().is_empty());
 }
 
@@ -341,7 +347,10 @@ fn a_full_handshake_table_leaves_the_next_connection_queued_on_the_port() {
         .accept()
         .expect("the port is sound")
         .expect("the request was answered");
-    assert!(matches!(link, IpDriver::Ws(_)));
+    assert!(
+        matches!(link, LinkBody::Stream(_)) && !link.batch_length_prefixed(),
+        "a stream link under a WebSocket's framing"
+    );
     assert!(
         first.written().starts_with(b"HTTP/1.1 101"),
         "the acceptor answered with the upgrade"

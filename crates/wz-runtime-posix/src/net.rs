@@ -4,7 +4,7 @@
 //! The host profile's network seam: UDP over the kernel's own sockets, IPv4 and IPv6.
 //!
 //! [`PosixUdpSocket`] is the socket `wz_runtime_coop::udp_link` is written against
-//! ([`DatagramSocket`]); the session's link over it is that module's `UdpDriver`, and
+//! ([`DatagramSocket`]); the session's link over it is that module's `DatagramFlow`, and
 //! `slot::PosixStack` opens it, beside the stream socket of `stream`, as the stack the slot
 //! profile's session host is given. Nothing here allocates: the socket is a file descriptor and
 //! the address it is bound to.
