@@ -5597,11 +5597,24 @@ mod place_tests {
             "every handle on the row reaches its one place"
         );
         let first_key = table.key(0).expect("the first group's key");
+        assert_eq!(
+            table.key_at(FIRST_GROUP_PLACE),
+            Some(first_key),
+            "the first group's place names its row"
+        );
+        assert!(
+            table.key_at(0).is_none(),
+            "CONTROL: the dial role's place names no group"
+        );
         assert!(table.group(first_key).is_none(), "no row holds a join yet");
         assert!(table.group_mut(first_key).is_none());
         assert_eq!(table.joins().count(), 0);
         assert_eq!(table.let_go_next(), None, "no join to let go of");
         assert!(table.key(2).is_none(), "no key past the config's groups");
+        assert!(
+            group_place(2).and_then(|at| table.key_at(at)).is_none(),
+            "no key at a place past the config's groups"
+        );
     }
 
     /// A group's row keeps a join in place until another replaces it: a join whose transmit state
