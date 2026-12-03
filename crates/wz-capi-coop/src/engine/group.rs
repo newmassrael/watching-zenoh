@@ -77,7 +77,6 @@ use wz_session_core::qos::Priority;
 use wz_session_core::response_sink::ResponseSink;
 use wz_session_core::sample::SampleKind;
 use wz_session_core::session_tables::Plane;
-#[cfg(feature = "liveliness")]
 use wz_session_core::session_tables::WireForm;
 use wz_session_core::transport_tx::OutboundMessage;
 #[cfg(not(wz_round))]
@@ -4162,11 +4161,11 @@ pub(super) fn answer_keyexprs<Q: MulticastReplyEnqueue>(
 }
 
 /// The ABI's form of a key the session's tables name `form` on the wire, for a group asked for
-/// the tokens of a liveliness subscriber on it: the declaration's id and the rest of the key by its length, read against the
-/// key handed beside it ([`WireKey::names_in`]), so the tables stay the one place the form lies
-/// and nothing of the key is copied.
+/// the tokens of a liveliness subscriber on it or for the declarations on a write filter's key:
+/// the declaration's id and the rest of the key by its length, read against the key handed beside
+/// it ([`WireKey::names_in`]), so the tables stay the one place the form lies and nothing of the
+/// key is copied. Every build with groups asks by a filter, so it is not gated on liveliness.
 // Out of line: each entity a group is told of inlined the cut of its key's tail.
-#[cfg(feature = "liveliness")]
 #[inline(never)]
 pub(super) fn wire_key_of(form: WireForm<'_>) -> WireKey {
     WireKey::aliased_tail(form.mapping, form.suffix.len())
