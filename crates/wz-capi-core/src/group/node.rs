@@ -35,7 +35,7 @@ use wz_session_core::group_view::{
 use wz_session_core::locality::Locality;
 use wz_session_core::query_options::QueryOptions;
 use wz_session_core::query_sink::{QueryRef, ReplyOut};
-use wz_session_core::reply_sink::ReplyView;
+use wz_session_core::reply_sink::ReplyRef;
 use wz_session_core::sink::SampleView;
 
 use super::{GroupAggregate, Via};
@@ -99,8 +99,8 @@ impl NodeCopy {
                 of: wz_capi_port::GetOf::Query(&options),
             },
             None,
-            ReplyCallback::shared(move |reply: &dyn ReplyView| {
-                if let Ok(member) = decode_member(reply.payload()) {
+            ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
+                if let Ok(member) = decode_member(reply.payload) {
                     copy.table().insert(member.clone(), copy.engine.now_ms());
                     copy.agg.apply(copy.via, GroupEvent::Join(member));
                 }

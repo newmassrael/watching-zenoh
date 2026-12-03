@@ -383,7 +383,7 @@ fn admit_to(
     tables: &mut super::CoopTables,
     get: PendingGetHandle,
     answers: GetKind,
-    reply: &dyn wz_session_core::reply_sink::ReplyView,
+    reply: &wz_session_core::reply_sink::ReplyRef<'_>,
 ) -> Option<GetCall> {
     match tables.admit_reply(get, answers, reply) {
         wz_session_core::session_tables::ReplyAdmitted::Passed(call) => call.map(GetCall::new),
@@ -2125,7 +2125,7 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
     pub(super) fn admit_reply(
         &mut self,
         face: HeldFace,
-        reply: &dyn wz_session_core::reply_sink::ReplyView,
+        reply: &wz_session_core::reply_sink::ReplyRef<'_>,
     ) -> Option<GetCall> {
         let set = face_set(
             #[cfg(all(test, feature = "std"))]
@@ -2141,7 +2141,7 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
             return None;
         }
         // The handle is read off the id, the row looked at by the admission alone.
-        let get = wz_session_core::session_tables::get_of_request(reply.rid())?;
+        let get = wz_session_core::session_tables::get_of_request(reply.rid)?;
         admit_to(&mut self.state.app.tables, get, GetKind::Query, reply)
     }
 
@@ -2150,12 +2150,12 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
     #[cfg(feature = "local-queryable")]
     pub(super) fn admit_local_reply(
         &mut self,
-        reply: &dyn wz_session_core::reply_sink::ReplyView,
+        reply: &wz_session_core::reply_sink::ReplyRef<'_>,
     ) -> Option<GetCall> {
         if !self.state.gets.admits_key(reply) {
             return None;
         }
-        let get = own_get_of(&self.state.app.tables, reply.rid())?;
+        let get = own_get_of(&self.state.app.tables, reply.rid)?;
         admit_to(&mut self.state.app.tables, get, GetKind::Query, reply)
     }
 
@@ -2313,7 +2313,7 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
         &mut self,
         face: HeldFace,
         interest_id: u64,
-        reply: &dyn wz_session_core::reply_sink::ReplyView,
+        reply: &wz_session_core::reply_sink::ReplyRef<'_>,
     ) -> Option<GetCall> {
         face_set(
             #[cfg(all(test, feature = "std"))]

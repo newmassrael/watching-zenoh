@@ -266,7 +266,7 @@ async fn admin_text(session: &TokioSession) -> String {
             ADMIN_SELECTOR,
             QueryOptions::default(),
             move |reply| {
-                let _ = tx.send(reply.payload().to_vec());
+                let _ = tx.send(reply.payload.to_vec());
             },
             move |_rid| done.store(true, Ordering::SeqCst),
         )

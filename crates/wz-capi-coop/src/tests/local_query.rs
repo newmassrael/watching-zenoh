@@ -24,7 +24,7 @@ use wz_session_core::locality::Locality;
 use wz_session_core::query_mode::ConsolidationMode;
 use wz_session_core::query_options::QueryOptions;
 use wz_session_core::query_sink::{QueryRef, ReplyOut};
-use wz_session_core::reply_sink::{ReplyKind, ReplyView};
+use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
 use wz_session_core::sample::SourceInfo;
 
 use super::get::{ask, ask_stepping, Leg};
@@ -265,9 +265,9 @@ fn an_own_answer_is_handed_inside_its_reply_and_a_held_one_at_the_end() {
                 ),
             },
             None,
-            ReplyCallback::shared(move |reply: &dyn ReplyView| {
+            ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
                 let _ = &gone;
-                if reply.kind() == ReplyKind::Put {
+                if reply.kind == ReplyKind::Put {
                     count.fetch_add(1, Ordering::SeqCst);
                 }
             }),
@@ -693,7 +693,7 @@ fn a_get_of_its_own_with_no_row_for_its_final_is_refused_whole() {
                 of: wz_capi_port::GetOf::Query(&get_unconsolidated()),
             },
             None,
-            ReplyCallback::shared(move |_view: &dyn ReplyView| {
+            ReplyCallback::shared(move |_view: &ReplyRef<'_>| {
                 let _ = &gone;
             }),
         )

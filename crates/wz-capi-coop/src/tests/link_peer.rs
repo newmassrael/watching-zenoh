@@ -13,7 +13,7 @@ use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::query_options::QueryOptions;
 use wz_session_core::query_sink::{AnswerParts, QueryRef, ReplyOut};
-use wz_session_core::reply_sink::ReplyView;
+use wz_session_core::reply_sink::ReplyRef;
 use wz_session_core::session_zid::SessionZid;
 use wz_session_core::sink::SampleView;
 
@@ -98,9 +98,9 @@ fn asking(sim: &Sim, session: &dyn SessionEngine, opts: &QueryOptions) -> Vec<Op
                 of: wz_capi_port::GetOf::Query(opts),
             },
             None,
-            ReplyCallback::shared(move |view: &dyn ReplyView| {
+            ReplyCallback::shared(move |view: &ReplyRef<'_>| {
                 let _held = &end;
-                into.lock().unwrap().push(view.link_peer());
+                into.lock().unwrap().push(view.link_peer);
             }),
         )
         .expect("the engine asks a get");

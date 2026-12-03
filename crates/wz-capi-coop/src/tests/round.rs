@@ -1313,14 +1313,14 @@ type Answers = Arc<Mutex<Vec<(u32, String, Vec<u8>, usize)>>>;
 /// where it lies for as long as the round stands, which is past the test's frame.
 #[cfg(feature = "query")]
 fn answering(answers: &Answers) -> &'static ReplyRow {
-    use wz_session_core::reply_sink::ReplyView;
+    use wz_session_core::reply_sink::ReplyRef;
     let answers = answers.clone();
-    let callback = wz_capi_port::ReplyCallback::shared(move |reply: &dyn ReplyView| {
+    let callback = wz_capi_port::ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
         answers.lock().unwrap().push((
-            reply.rid(),
-            reply.keyexpr().to_owned(),
-            reply.payload().to_vec(),
-            reply.payload().as_ptr() as usize,
+            reply.rid,
+            reply.keyexpr.to_owned(),
+            reply.payload.to_vec(),
+            reply.payload.as_ptr() as usize,
         ));
     });
     alloc::boxed::Box::leak(alloc::boxed::Box::new(ReplyRow::for_get(
@@ -1337,31 +1337,9 @@ fn call_of(row: &ReplyRow) -> GetCall {
 
 /// A reply whose parts lie in a datagram a link lends, its key resolved elsewhere.
 #[cfg(feature = "query")]
-struct Lying<'d> {
-    payload: &'d [u8],
-}
-
-#[cfg(feature = "query")]
-impl wz_session_core::reply_sink::ReplyView for Lying<'_> {
-    fn rid(&self) -> wz_session_core::wire_id::RequestId {
-        4
-    }
-
-    fn keyexpr(&self) -> &str {
-        "demo/answer"
-    }
-
-    fn kind(&self) -> wz_session_core::reply_sink::ReplyKind {
-        wz_session_core::reply_sink::ReplyKind::Put
-    }
-
-    fn payload(&self) -> &[u8] {
-        self.payload
-    }
-
-    fn err_encoding(&self) -> Option<(u32, Option<&[u8]>)> {
-        None
-    }
+fn lying(payload: &[u8]) -> wz_session_core::reply_sink::ReplyRef<'_> {
+    use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
+    ReplyRef::new(4, "demo/answer", ReplyKind::Put, payload)
 }
 
 /// A reply of a datagram a link lends is handed to its get's callback where its payload lies, and
@@ -1379,17 +1357,10 @@ fn a_reply_is_read_where_it_lies_and_one_lying_elsewhere_is_refused() {
     let datagram = *b"answer";
     // SAFETY (each call): this thread is the round's one writer, and the datagram outlives it.
     unsafe { round.set_lending(Some(&datagram[..])) };
-    unsafe { round.offer_reply(call_of(held), &Lying { payload: &datagram }) };
+    unsafe { round.offer_reply(call_of(held), &lying(&datagram)) };
     unsafe { round.set_lending(None) };
     let elsewhere = b"elsewhere".to_vec();
-    unsafe {
-        round.offer_reply(
-            call_of(refused),
-            &Lying {
-                payload: &elsewhere,
-            },
-        )
-    };
+    unsafe { round.offer_reply(call_of(refused), &lying(&elsewhere)) };
     assert_eq!(
         round.counts(),
         RoundCounts {
@@ -1434,10 +1405,10 @@ fn a_replys_record_holds_its_call_until_its_delivery_ends_it() {
     let datagram = *b"r";
     // SAFETY (each call): this thread is the round's one writer, and the datagram outlives it.
     unsafe { told.set_lending(Some(&datagram[..])) };
-    unsafe { told.offer_reply(call_of(row), &Lying { payload: &datagram }) };
+    unsafe { told.offer_reply(call_of(row), &lying(&datagram)) };
     unsafe { told.seal() };
     let refused = answering(&answers);
-    unsafe { told.offer_reply(call_of(refused), &Lying { payload: &datagram }) };
+    unsafe { told.offer_reply(call_of(refused), &lying(&datagram)) };
     assert!(refused.retire(), "a reply refused ends its call at once");
     unsafe { told.set_lending(None) };
     assert!(
@@ -1459,43 +1430,22 @@ fn a_replys_record_holds_its_call_until_its_delivery_ends_it() {
 #[cfg(feature = "query")]
 #[test]
 fn a_reply_named_by_a_held_key_is_read_where_its_block_lies() {
-    struct HeldReply<'k> {
-        key: &'k KeyRef,
-    }
-
-    impl wz_session_core::reply_sink::ReplyView for HeldReply<'_> {
-        fn rid(&self) -> wz_session_core::wire_id::RequestId {
-            5
-        }
-
-        fn keyexpr(&self) -> &str {
-            self.key.as_str()
-        }
-
-        fn keyexpr_held(&self) -> Option<&KeyRef> {
-            Some(self.key)
-        }
-
-        fn kind(&self) -> wz_session_core::reply_sink::ReplyKind {
-            wz_session_core::reply_sink::ReplyKind::Put
-        }
-
-        fn payload(&self) -> &[u8] {
-            &[]
-        }
-
-        fn err_encoding(&self) -> Option<(u32, Option<&[u8]>)> {
-            None
-        }
-    }
-
     let keys = key_space();
     let answers: Answers = Arc::default();
     let legs = answering(&answers);
     let round = round_reading(keys);
     let row = keys.key("demo/answer/held").expect("room");
     // SAFETY (each call): this thread is the round's one writer.
-    unsafe { round.offer_reply(call_of(legs), &HeldReply { key: &row }) };
+    let reply = wz_session_core::reply_sink::ReplyRef {
+        held: Some(&row),
+        ..wz_session_core::reply_sink::ReplyRef::new(
+            5,
+            row.as_str(),
+            wz_session_core::reply_sink::ReplyKind::Put,
+            &[],
+        )
+    };
+    unsafe { round.offer_reply(call_of(legs), &reply) };
     drop(row);
     assert!(keys.counts().used > 0, "the round holds the reply's block");
     unsafe { round.seal() };

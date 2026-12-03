@@ -102,7 +102,7 @@ impl wz_session_core::query_sink::QuerySink for NoopQuerySink {
 
 struct NoopReplySink;
 impl wz_session_core::reply_sink::ReplySink for NoopReplySink {
-    fn on_reply(&mut self, _reply: &dyn wz_session_core::reply_sink::ReplyView) {}
+    fn on_reply(&mut self, _reply: &wz_session_core::reply_sink::ReplyRef<'_>) {}
     fn on_final(&mut self, _rid: wz_session_core::wire_id::RequestId) {}
 }
 

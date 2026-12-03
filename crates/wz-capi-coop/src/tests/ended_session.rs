@@ -408,7 +408,7 @@ struct Owner {
 #[cfg(feature = "local-queryable")]
 unsafe fn owner_reply(
     _owner: *mut core::ffi::c_void,
-    _reply: &dyn wz_session_core::reply_sink::ReplyView,
+    _reply: &wz_session_core::reply_sink::ReplyRef<'_>,
 ) {
 }
 

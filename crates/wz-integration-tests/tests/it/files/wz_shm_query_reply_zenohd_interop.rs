@@ -131,8 +131,8 @@ async fn ask(
     within: Duration,
 ) -> Option<Vec<u8>> {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let on_reply = move |reply: &dyn wz_session_core::reply_sink::ReplyView| {
-        let _ = tx.send(reply.payload().to_vec());
+    let on_reply = move |reply: &wz_session_core::reply_sink::ReplyRef<'_>| {
+        let _ = tx.send(reply.payload.to_vec());
     };
     let key = QUERYABLE_KEY;
     let mut buffer: Option<std::sync::Arc<IssuedBuffer>> = None;

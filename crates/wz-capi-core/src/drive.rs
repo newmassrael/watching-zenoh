@@ -7155,7 +7155,7 @@ mod multicast_face_tests {
     #[cfg(feature = "queryable")]
     use wz_runtime_tokio::query_sink::{QueryRef, ReplyOut};
     #[cfg(feature = "queryable")]
-    use wz_runtime_tokio::reply_sink::ReplyView;
+    use wz_runtime_tokio::reply_sink::ReplyRef;
     use wz_runtime_tokio::runtime_impl::TokioTime;
     use wz_runtime_tokio::session::PublishOptions;
     #[cfg(feature = "queryable")]
@@ -7477,11 +7477,11 @@ mod multicast_face_tests {
 
     #[cfg(feature = "queryable")]
     impl Leg {
-        fn fire(&self, view: &dyn ReplyView) {
+        fn fire(&self, view: &ReplyRef<'_>) {
             self.replies
                 .lock()
                 .expect("replies")
-                .push(view.payload().to_vec());
+                .push(view.payload.to_vec());
         }
     }
 
@@ -7584,7 +7584,7 @@ mod multicast_face_tests {
                         .query(
                             "demo/mc/q",
                             QueryOptions::default().with_timeout_ms(10_000),
-                            move |view: &dyn ReplyView| leg.fire(view),
+                            move |view: &ReplyRef<'_>| leg.fire(view),
                         )
                         .ok()
                         .map(|handle| handle.rid())

@@ -1383,3 +1383,30 @@ mod tests {
         assert_eq!(got[1], "c/d");
     }
 }
+
+#[cfg(all(test, feature = "link-peer", feature = "alloc"))]
+mod link_peer_tests {
+    use super::*;
+    use crate::reliability::Reliability;
+    use crate::sample_kind::SampleKind;
+    use crate::session_zid::SessionZid;
+
+    fn node(last: u8) -> SessionZid {
+        SessionZid::new(&[0xc7, last]).expect("a zid")
+    }
+
+    /// A sample carries the link's peer its engine states, keeps it when its timestamp is hidden
+    /// and when it is read again off its view, and carries none until one is stated.
+    #[test]
+    fn a_sample_carries_the_link_peer_its_engine_states() {
+        let bare = SampleRef::new("a/b", b"p", SampleKind::Put, Reliability::Reliable);
+        assert_eq!(bare.link_peer(), None, "none until the engine states one");
+        let linked = bare.with_link_peer(Some(node(6)));
+        assert_eq!(linked.link_peer(), Some(node(6)));
+        assert_eq!(linked.without_timestamp().link_peer(), Some(node(6)));
+        assert_eq!(SampleRef::of(&linked).link_peer(), Some(node(6)));
+        let hidden = crate::timestamp_visibility::HiddenTimestamp(&linked);
+        assert_eq!(hidden.link_peer(), Some(node(6)));
+        assert_eq!(linked.with_link_peer(None).link_peer(), None);
+    }
+}

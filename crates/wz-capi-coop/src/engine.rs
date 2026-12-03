@@ -546,7 +546,7 @@ use {
     wz_session_core::query_options::QueryOptionsOf,
     wz_session_core::registry_error::RegisterError,
     wz_session_core::reply_acceptance::ReplyAcceptance,
-    wz_session_core::reply_sink::{DeadlineTold, ReplyView},
+    wz_session_core::reply_sink::{DeadlineTold, ReplyRef},
     wz_session_core::session_tables::{GetEnd, GetKind, PendingGetAsk, PendingGetHandle},
     wz_session_core::slot_map::Removal,
 };
@@ -6757,7 +6757,7 @@ impl RoundDelivery {
     fn offer_reply(
         &self,
         call: Option<GetCall>,
-        reply: &dyn wz_session_core::reply_sink::ReplyView,
+        reply: &wz_session_core::reply_sink::ReplyRef<'_>,
     ) {
         if let Some(call) = call {
             // SAFETY: a dispatch is made under the session's lock alone.
@@ -15134,7 +15134,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 let call = tables.begin_reply(handle).map(GetCall::new);
                 drop(core);
                 if let Some(call) = call {
-                    self.make_get_call(call, &room);
+                    self.make_get_call(call, &room.record());
                     handed = true;
                 }
                 continue;
@@ -17386,7 +17386,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// session inside the call hands out nothing itself; the delivery the caller is inside of, or
     /// enters after, does.
     #[cfg(feature = "query")]
-    fn make_get_call(&self, call: GetCall, reply: &dyn ReplyView) {
+    fn make_get_call(&self, call: GetCall, reply: &ReplyRef<'_>) {
         self.deliveries.within(|_| call.hand(reply));
         self.end_get_call(call);
     }
@@ -18859,12 +18859,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             // Handed as it lies: a requester that keeps the reply copies what it keeps, and keeps
             // a buffer of shared memory as its page, as it keeps the owned projection's.
             let reply = wz_session_core::reply::LocalReplyView::new(parts);
-            let call = core.0.hand().admit_local_reply(&reply);
+            let call = core.0.hand().admit_local_reply(&reply.record());
             drop(core);
             if let Some(call) = call {
                 // A callback that steps the session from inside the reply hands out nothing
                 // itself, as one inside a delivery does.
-                self.make_get_call(call, &reply);
+                self.make_get_call(call, &reply.record());
                 self.deliver();
             }
             return Ok(());

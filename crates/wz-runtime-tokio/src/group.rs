@@ -73,7 +73,7 @@ use wz_session_core::link::SessionRuntime;
 use wz_session_core::locality::Locality;
 use wz_session_core::qos::Priority;
 use wz_session_core::query_sink::{QueryRef, ReplyOut};
-use wz_session_core::reply_sink::ReplyView;
+use wz_session_core::reply_sink::ReplyRef;
 use wz_session_core::sink::SampleView;
 
 use crate::session::{
@@ -703,8 +703,8 @@ fn issue_member_query<R, T>(
     let _ = session.query(
         &keyexpr,
         opts,
-        move |reply: &dyn ReplyView| {
-            if let Ok(member) = decode_member(reply.payload()) {
+        move |reply: &ReplyRef<'_>| {
+            if let Ok(member) = decode_member(reply.payload) {
                 reply_state.insert_member(member, reply_clock.now_monotonic_ms());
             }
         },

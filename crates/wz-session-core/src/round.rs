@@ -70,13 +70,12 @@ use crate::plane_lock::LockFamily;
 use crate::qos::CongestionControl;
 use crate::query_sink::QueryRef;
 use crate::reliability::Reliability;
-use crate::reply_sink::{ReplyKind, ReplyView};
+use crate::reply_sink::{ReplyKind, ReplyRef};
 use crate::row_callback::ThreadForm;
 use crate::sample::{QosLevel, SampleKind, SourceInfo};
 use crate::session_tables::Presence;
 use crate::session_zid::ZID_MAX;
 use crate::sink::{SampleRef, SampleView};
-use crate::value_records::ReplyRef;
 
 /// A call a record of the round owes, begun on a row of the session's tables under its lock and
 /// ended once, with no lock held, after the record was handed to it or refused.
@@ -112,7 +111,7 @@ pub trait TokenCall: RoundCall {
 /// reply is handed to.
 pub trait ReplyCall: RoundCall {
     /// Hand `reply` to the get's callback.
-    fn hand(&self, reply: &dyn ReplyView);
+    fn hand(&self, reply: &ReplyRef<'_>);
 }
 
 /// What a declaration watch is told.
@@ -412,7 +411,7 @@ impl TokenCall for Infallible {
 }
 
 impl ReplyCall for Infallible {
-    fn hand(&self, _reply: &dyn ReplyView) {
+    fn hand(&self, _reply: &ReplyRef<'_>) {
         match *self {}
     }
 }
@@ -1015,7 +1014,7 @@ impl<C: RoundCalls> Table<C> {
 
     /// The text at `span`: a key, whose bytes were a `&str`'s.
     fn text(&self, span: Span) -> &str {
-        // SAFETY: a key's bytes were a `&str`'s (`SampleView::keyexpr`, `ReplyView::keyexpr`,
+        // SAFETY: a key's bytes were a `&str`'s (`SampleView::keyexpr`, `ReplyRef::keyexpr`,
         // `LivelinessSample::keyexpr`, `DeclEvent::keyexpr`), copied whole, so they are UTF-8.
         unsafe { core::str::from_utf8_unchecked(self.bytes(span)) }
     }
@@ -2237,7 +2236,7 @@ impl<C: RoundCalls> Round<C> {
     ///
     /// # Safety
     /// The caller holds the session's lock.
-    pub unsafe fn offer_reply(&self, call: C::Get, view: &dyn ReplyView) {
+    pub unsafe fn offer_reply(&self, call: C::Get, view: &ReplyRef<'_>) {
         // SAFETY: the caller's contract.
         let lending = unsafe { self.lending() };
         // SAFETY: the caller's contract.
@@ -2253,11 +2252,10 @@ impl<C: RoundCalls> Round<C> {
             self.released.end_reply(call);
             return;
         }
-        let view = ReplyRef::of(view);
         let held = view.held;
         // Rows the allocator refused are a place not found.
         let placed = if Self::take_rows(table) {
-            Self::place_reply(table, &view, held, lending)
+            Self::place_reply(table, view, held, lending)
         } else {
             None
         };
@@ -2847,9 +2845,9 @@ impl<C: RoundCalls> Round<C> {
                 }
                 Held::Reply(reply) => {
                     let reply = <C::Replies as Presence>::read::<HeldReply>(reply);
-                    let view = RoundReply { reply, table };
+                    let record = reply.record(table);
                     for call in owed.iter().filter_map(Owed::reply) {
-                        call.hand(&view);
+                        call.hand(&record);
                     }
                 }
                 Held::Query(query) => {
@@ -2934,74 +2932,35 @@ impl<C: RoundCalls> Drop for Emptied<'_, C> {
     }
 }
 
-/// A reply of the round, read where its parts lie: what its get's callback is handed.
-struct RoundReply<'t, C: RoundCalls> {
-    reply: &'t HeldReply,
-    table: &'t Table<C>,
-}
-
-impl<C: RoundCalls> RoundReply<'_, C> {
-    /// Its encoding, when it is of the kind `kind`.
-    fn encoding_of(&self, kind: ReplyKind) -> Option<(u32, Option<&[u8]>)> {
-        if self.reply.kind != kind {
-            return None;
+impl HeldReply {
+    /// The reply as the record its get's callback is handed, every field read where its part lies
+    /// in `table`. A Del's body carries no encoding on the wire, so its record names none.
+    fn record<'t, C: RoundCalls>(&'t self, table: &'t Table<C>) -> ReplyRef<'t> {
+        let bytes = |span: Span| table.bytes(span);
+        ReplyRef {
+            encoding: match self.kind {
+                ReplyKind::Del => None,
+                ReplyKind::Put | ReplyKind::Err => {
+                    self.encoding.map(|(id, schema)| (id, schema.map(bytes)))
+                }
+            },
+            attachment: self.attachment.map(bytes),
+            source_info: self.source_info.as_ref(),
+            timestamp: self
+                .timestamp
+                .map(|(time, zid)| crate::reply_stage::TimestampParts {
+                    time: time.get(),
+                    zid: bytes(zid),
+                }),
+            qos: self.qos,
+            responder: self.responder.map(|(zid, eid)| (bytes(zid), eid)),
+            ..ReplyRef::new(
+                self.rid,
+                table.text(self.key),
+                self.kind,
+                bytes(self.payload),
+            )
         }
-        self.reply
-            .encoding
-            .map(|(id, schema)| (id, schema.map(|span| self.table.bytes(span))))
-    }
-}
-
-impl<C: RoundCalls> ReplyView for RoundReply<'_, C> {
-    fn rid(&self) -> crate::wire_id::RequestId {
-        self.reply.rid
-    }
-
-    fn keyexpr(&self) -> &str {
-        self.table.text(self.reply.key)
-    }
-
-    fn kind(&self) -> ReplyKind {
-        self.reply.kind
-    }
-
-    fn payload(&self) -> &[u8] {
-        self.table.bytes(self.reply.payload)
-    }
-
-    fn err_encoding(&self) -> Option<(u32, Option<&[u8]>)> {
-        self.encoding_of(ReplyKind::Err)
-    }
-
-    fn put_encoding(&self) -> Option<(u32, Option<&[u8]>)> {
-        self.encoding_of(ReplyKind::Put)
-    }
-
-    fn attachment(&self) -> Option<&[u8]> {
-        self.reply.attachment.map(|span| self.table.bytes(span))
-    }
-
-    fn source_info(&self) -> Option<&SourceInfo> {
-        self.reply.source_info.as_ref()
-    }
-
-    fn timestamp_parts(&self) -> Option<crate::reply_stage::TimestampParts<'_>> {
-        self.reply
-            .timestamp
-            .map(|(time, zid)| crate::reply_stage::TimestampParts {
-                time: time.get(),
-                zid: self.table.bytes(zid),
-            })
-    }
-
-    fn responder(&self) -> Option<(&[u8], u32)> {
-        self.reply
-            .responder
-            .map(|(zid, eid)| (self.table.bytes(zid), eid))
-    }
-
-    fn qos(&self) -> Option<QosLevel> {
-        self.reply.qos
     }
 }
 

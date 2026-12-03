@@ -246,7 +246,7 @@ mod tests {
     fn owned_leg(owner: *mut core::ffi::c_void, tag: u64) {
         unsafe fn call(
             _owner: *mut core::ffi::c_void,
-            _reply: &dyn wz_session_core::reply_sink::ReplyView,
+            _reply: &wz_session_core::reply_sink::ReplyRef<'_>,
         ) {
         }
         unsafe fn end(owner: *mut core::ffi::c_void, tag: u64) {

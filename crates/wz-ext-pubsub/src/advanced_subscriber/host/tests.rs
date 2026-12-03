@@ -290,7 +290,7 @@ impl Script {
         let slot = Arc::clone(&self.gets.lock().unwrap()[get].legs[leg]);
         let callback = slot.lock().unwrap().clone();
         if let Some(callback) = callback {
-            callback.call(reply);
+            callback.call(&reply.record());
         }
     }
 
@@ -1208,7 +1208,7 @@ fn an_in_flight_recovery_get_at_the_undeclare_ends_once_and_hands_nothing_after(
     while !retracted(&script, part) {
         std::thread::sleep(Duration::from_millis(1));
     }
-    call.call(&reply(1, 11));
+    call.call(&(reply(1, 11)).record());
     assert!(!script.get_over(0), "CONTROL: the call still holds the get");
     drop(call);
     tearing_down.join().expect("the teardown");
@@ -2832,7 +2832,7 @@ fn a_gets_callback_and_its_end_take_no_memory() {
             super::end_get::<Arc<dyn SessionEngine>>,
         )
     };
-    callback.call(&outside);
+    callback.call(&outside.record());
     drop(callback);
     let during = allocations() - before;
 

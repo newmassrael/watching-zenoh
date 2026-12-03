@@ -2043,7 +2043,7 @@ mod tokio_engine {
             locality::Locality as EngineLocality,
             qos::{CongestionControl as EngineCongestion, Priority as EnginePriority},
             query_sink::{QueryRef, ReplyMeta, ReplyOut},
-            reply_sink::{ReplyKind, ReplyView},
+            reply_sink::{ReplyKind, ReplyRef},
             sample::{EncodingHint, QosLevel, SampleKind as EngineSampleKind, TimestampHint},
             session::{InterestForm, PublishOptions, QueryOptions},
             session_glue::{ConsolidationMode as EngineConsolidation, QueryTarget as EngineTarget},
@@ -2054,7 +2054,7 @@ mod tokio_engine {
         EntityRow, HeldQueryId, MatchingSink, QueryHolder, QueryableSink, Refusal, ReplyCallback,
         SessionEngine, SharedLivelinessFn, SubscriberSink,
     };
-    use wz_session_core::{sink::SampleRef, value_records::ReplyRef};
+    use wz_session_core::sink::SampleRef;
     use zenoh_config::{wrappers::ZenohId, ExpandedConfig, ModeDependent};
     use zenoh_protocol::{
         core::{CongestionControl, EndPoints, ExprId, Parameters, WhatAmI},
@@ -3448,7 +3448,7 @@ mod tokio_engine {
             });
         #[cfg(not(feature = "unstable"))]
         let ingress = None;
-        let on_reply = Box::new(move |view: &dyn ReplyView| on_reply.call(view));
+        let on_reply = Box::new(move |view: &ReplyRef<'_>| on_reply.call(view));
         // A value that is a buffer of shared memory goes as the buffer: its descriptor to a face
         // that negotiated shared memory, its bytes to any other, as the registry's get sends it.
         #[cfg(feature = "shared-memory")]
@@ -3683,7 +3683,7 @@ mod tokio_engine {
             consolidator: Consolidator::new(consolidation),
             _fan: fan,
         };
-        ReplyCallback::shared(move |view: &dyn ReplyView| match reply_of(view) {
+        ReplyCallback::shared(move |view: &ReplyRef<'_>| match reply_of(view) {
             Ok(reply) => delivery.deliver(reply),
             Err(error) => tracing::error!("a reply could not be delivered: {error}"),
         })
@@ -3847,44 +3847,21 @@ mod tokio_engine {
         }
 
         /// A reply whose timestamp lies only as parts, its encoding on the arm its kind is.
-        struct PartsReply {
-            kind: ReplyKind,
-        }
-
-        impl ReplyView for PartsReply {
-            fn rid(&self) -> wz_session_core::wire_id::RequestId {
-                1
-            }
-            fn keyexpr(&self) -> &str {
-                "demo/r"
-            }
-            fn kind(&self) -> ReplyKind {
-                self.kind
-            }
-            fn payload(&self) -> &[u8] {
-                b"body"
-            }
-            fn err_encoding(&self) -> Option<(u32, Option<&[u8]>)> {
-                (self.kind == ReplyKind::Err).then_some(TEXT_UTF8)
-            }
-            fn put_encoding(&self) -> Option<(u32, Option<&[u8]>)> {
-                (self.kind == ReplyKind::Put).then_some(TEXT_UTF8)
-            }
-            fn timestamp_parts(&self) -> Option<TimestampParts<'_>> {
-                Some(TimestampParts {
+        fn parts_reply(kind: ReplyKind) -> ReplyRef<'static> {
+            ReplyRef {
+                encoding: (kind != ReplyKind::Del).then_some(TEXT_UTF8),
+                timestamp: Some(TimestampParts {
                     time: 0x99,
                     zid: &[5, 6],
-                })
+                }),
+                ..ReplyRef::new(1, "demo/r", kind, b"body")
             }
         }
 
         /// A Put reply's sample carries the value's encoding and the timestamp it holds as parts.
         #[test]
         fn a_put_replys_sample_carries_its_encoding_and_timestamp() {
-            let reply = reply_of(&PartsReply {
-                kind: ReplyKind::Put,
-            })
-            .expect("the key is one");
+            let reply = reply_of(&parts_reply(ReplyKind::Put)).expect("the key is one");
             let sample = reply.result().expect("a Put is a sample");
             assert_eq!(sample.encoding().to_string(), "text/plain;utf8");
             assert_eq!(
@@ -3896,10 +3873,7 @@ mod tokio_engine {
         /// An Err reply is an error with the error's encoding.
         #[test]
         fn an_err_reply_is_an_error_with_its_encoding() {
-            let reply = reply_of(&PartsReply {
-                kind: ReplyKind::Err,
-            })
-            .expect("an error needs no key");
+            let reply = reply_of(&parts_reply(ReplyKind::Err)).expect("an error needs no key");
             let error = reply.result().expect_err("an Err is an error");
             assert_eq!(error.encoding().to_string(), "text/plain;utf8");
             assert_eq!(error.payload().to_bytes().as_ref(), b"body");
@@ -4245,8 +4219,8 @@ mod tokio_engine {
     ///
     /// As with a sample, the payload is copied out of the frame. The qualities a response does
     /// not carry read as upstream reads them: the default quality of service, and no timestamp.
-    fn reply_of(view: &dyn ReplyView) -> ZResult<Reply> {
-        let reply = ReplyRef::of(view);
+    fn reply_of(view: &ReplyRef<'_>) -> ZResult<Reply> {
+        let reply = *view;
         // The stack of the response as the application is given it: what the nodes it crossed
         // recorded, and what this node recorded when the response arrived (the query's
         // `ReplyArrival` did, ahead of any consolidation).
@@ -10874,7 +10848,7 @@ mod tests {
         use wz_capi_core::{
             faces::WireKey,
             runtime::{
-                reply_sink::ReplyView,
+                reply_sink::ReplyRef,
                 session::QueryOptions,
                 session_glue::{ConsolidationMode, QueryTarget},
             },
@@ -10886,12 +10860,12 @@ mod tests {
         const WAIT: Duration = Duration::from_secs(5);
 
         /// One reply, as a line.
-        fn line(view: &dyn ReplyView) -> String {
+        fn line(view: &ReplyRef<'_>) -> String {
             format!(
                 "{} {:?} {}",
-                view.keyexpr(),
-                view.kind(),
-                String::from_utf8_lossy(view.payload())
+                view.keyexpr,
+                view.kind,
+                String::from_utf8_lossy(view.payload)
             )
         }
 
@@ -10904,7 +10878,7 @@ mod tests {
                 unreachable!("these tests open peers")
             };
             let (into, guard) = (Arc::clone(&lines), ended.clone());
-            let callback = wz_capi_port::ReplyCallback::shared(move |view: &dyn ReplyView| {
+            let callback = wz_capi_port::ReplyCallback::shared(move |view: &ReplyRef<'_>| {
                 let _ = &guard;
                 into.lock().unwrap().push(line(view));
             });

@@ -73,7 +73,7 @@ use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSa
 use wz_session_core::locality::Locality;
 use wz_session_core::query_mode::{ConsolidationMode, QueryTarget};
 use wz_session_core::query_options::QueryOptionsOf;
-use wz_session_core::reply_sink::ReplyView;
+use wz_session_core::reply_sink::ReplyRef;
 use wz_session_core::sample::EntityGlobalId;
 use wz_session_core::sample_kind::SampleKind;
 use wz_session_core::sink::{SampleRef, SampleView as _};
@@ -453,7 +453,7 @@ impl Finish {
 /// # Safety
 /// `owner` is the subscriber's part, which the engine holds for the get its column owns
 /// ([`issue_get`]).
-unsafe fn on_reply<E: EngineHolder>(owner: *mut c_void, reply: &dyn ReplyView) {
+unsafe fn on_reply<E: EngineHolder>(owner: *mut c_void, reply: &ReplyRef<'_>) {
     // SAFETY: the caller's.
     let shared = unsafe { held::<E>(owner) };
     shared.walk(Entry::Reply { tag: 0, reply });
@@ -1698,7 +1698,7 @@ unsafe fn walk_machine<E: EngineHolder>(
             // `_anyke` opts out of the responder's reply-keyexpr guard, and this is the local half
             // upstream pairs it with. Recovered, not live: the get that produced this reply is the
             // one in flight, so a gap here must not fan another.
-            if wz_session_core::keyexpr_match::keyexpr_intersects(shared.base(), reply.keyexpr()) {
+            if wz_session_core::keyexpr_match::keyexpr_intersects(shared.base(), reply.keyexpr) {
                 if let Some(view) = RecoveredView::of(reply) {
                     let _ = state.handle_recovered(&view, now);
                 }

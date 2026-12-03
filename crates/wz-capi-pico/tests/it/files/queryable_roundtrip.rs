@@ -41,7 +41,7 @@ use wz_capi_pico::{
 };
 
 use wz_capi_core::runtime::observer::ApplicationLayerObserver;
-use wz_capi_core::runtime::reply_sink::ReplyView;
+use wz_capi_core::runtime::reply_sink::ReplyRef;
 use wz_capi_core::runtime::runtime_impl::TokioTime;
 use wz_capi_core::runtime::session::{QueryOptions, TokioSession};
 use wz_capi_core::runtime::session_glue::{
@@ -192,11 +192,11 @@ fn native_querier(endpoint: String, replies_tx: mpsc::Sender<Vec<String>>) {
                 let _ = query_session.query(
                     KEYEXPR,
                     QueryOptions::default().with_timeout_ms(3_000),
-                    move |reply: &dyn ReplyView| {
+                    move |reply: &ReplyRef<'_>| {
                         got_cb
                             .lock()
                             .unwrap()
-                            .push(String::from_utf8_lossy(reply.payload()).into_owned());
+                            .push(String::from_utf8_lossy(reply.payload).into_owned());
                     },
                     |_rid| {},
                 );

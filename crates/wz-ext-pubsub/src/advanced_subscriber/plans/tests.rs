@@ -464,7 +464,7 @@ fn a_recovered_sample_holds_the_storage_its_reply_holds() {
         stamp: Default::default(),
     };
 
-    let sample = recovered_sample_from_reply(&reply).expect("a Put reply recovers");
+    let sample = recovered_sample_from_reply(&reply.record()).expect("a Put reply recovers");
 
     assert_eq!(sample.payload.as_slice(), b"PAYLOAD");
     assert_eq!(
@@ -507,17 +507,18 @@ fn a_recovered_view_reads_the_reply_where_it_lies() {
         stamp: Default::default(),
     };
 
-    let view = RecoveredView::of(&reply).expect("a Put reply recovers");
+    let record = reply.record();
+    let view = RecoveredView::of(&record).expect("a Put reply recovers");
     assert_eq!(view.kind(), SampleKind::Put);
     assert_eq!(view.keyexpr(), "demo/recovered");
     assert_eq!(
         view.payload().as_ptr(),
-        ReplyView::payload(&reply).as_ptr(),
+        record.payload.as_ptr(),
         "the view reads the reply's bytes where they lie"
     );
     assert_eq!(view.encoding_parts(), Some((0x0B, Some(&b"text"[..]))));
 
-    let sample = recovered_sample_from_reply(&reply).expect("a Put reply recovers");
+    let sample = recovered_sample_from_reply(&reply.record()).expect("a Put reply recovers");
     assert_eq!(
         sample.encoding,
         Some(EncodingHint {

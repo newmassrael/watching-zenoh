@@ -526,7 +526,7 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
                             // drain in the same outer pass.
                             let inbound: crate::reply::InboundReply = reply.into();
                             R::with_mutex_mut(&observer, |obs| {
-                                obs.face().replies.deliver_local_reply(&inbound);
+                                obs.face().replies.deliver_local_reply(&inbound.record());
                             });
                         } else {
                             // Wire origin: onto the route the query came in on; the dispatch

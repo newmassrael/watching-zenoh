@@ -377,7 +377,7 @@ static GET_RUNS: std::sync::OnceLock<&'static AtomicUsize> = std::sync::OnceLock
 #[cfg(feature = "query")]
 unsafe fn no_reply(
     _owner: *mut core::ffi::c_void,
-    _reply: &dyn wz_session_core::reply_sink::ReplyView,
+    _reply: &wz_session_core::reply_sink::ReplyRef<'_>,
 ) {
 }
 

@@ -36,7 +36,7 @@ const COUNT: u8 = 3;
 #[test]
 fn a_reply_is_handed_to_its_get_by_the_read_with_the_session_free() {
     use wz_capi_port::ReplyCallback;
-    use wz_session_core::reply_sink::ReplyView;
+    use wz_session_core::reply_sink::ReplyRef;
 
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -58,11 +58,11 @@ fn a_reply_is_handed_to_its_get_by_the_read_with_the_session_free() {
                 ),
             },
             None,
-            ReplyCallback::shared(move |view: &dyn ReplyView| {
+            ReplyCallback::shared(move |view: &ReplyRef<'_>| {
                 let free = session
                     .upgrade()
                     .is_some_and(|engine| engine.session_is_free());
-                into.lock().unwrap().push((free, view.payload().to_vec()));
+                into.lock().unwrap().push((free, view.payload.to_vec()));
             }),
         );
         assert!(matches!(issued, Ok(1)), "one leg: the link's peer");
@@ -214,7 +214,7 @@ fn a_query_is_handed_to_its_queryables_by_the_read_with_the_session_free() {
 fn one_hand_off_hands_each_kind_of_record_to_its_own_plane() {
     use wz_capi_port::{LivelinessSink, QueryableSink, ReplyCallback};
     use wz_session_core::declare::liveliness_sample::LivelinessSample;
-    use wz_session_core::reply_sink::ReplyView;
+    use wz_session_core::reply_sink::ReplyRef;
 
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -273,8 +273,8 @@ fn one_hand_off_hands_each_kind_of_record_to_its_own_plane() {
                 ),
             },
             None,
-            ReplyCallback::shared(move |view: &dyn ReplyView| {
-                into.lock().unwrap().push(view.payload().to_vec());
+            ReplyCallback::shared(move |view: &ReplyRef<'_>| {
+                into.lock().unwrap().push(view.payload.to_vec());
             }),
         );
         assert!(matches!(issued, Ok(1)), "one leg: the link's peer");
@@ -333,7 +333,7 @@ fn every_lent_kind_is_read_under_one_take_of_the_session() {
     use wz_capi_port::{LivelinessSink, QueryableSink, ReplyCallback};
     use wz_session_core::declare::liveliness_sample::LivelinessSample;
     use wz_session_core::driver_loop::RecordKind;
-    use wz_session_core::reply_sink::ReplyView;
+    use wz_session_core::reply_sink::ReplyRef;
 
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -413,7 +413,7 @@ fn every_lent_kind_is_read_under_one_take_of_the_session() {
                 ),
             },
             None,
-            ReplyCallback::shared(move |_: &dyn ReplyView| {
+            ReplyCallback::shared(move |_: &ReplyRef<'_>| {
                 into.fetch_add(1, Ordering::Relaxed);
             }),
         );

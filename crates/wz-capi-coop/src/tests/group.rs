@@ -1471,7 +1471,7 @@ mod asked {
     use wz_session_core::locality::Locality;
     use wz_session_core::query_options::QueryOptions;
     use wz_session_core::query_sink::{QueryRef, ReplyOut};
-    use wz_session_core::reply_sink::{ReplyKind, ReplyView};
+    use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
 
     use super::{
         eventually, member_config, open_member, until_members_know_each_other, Engine, Network,
@@ -1507,7 +1507,7 @@ mod asked {
         let into = Arc::clone(&seen);
         into.lock().unwrap().open += 1;
         let ends = Ends(into);
-        let callback = ReplyCallback::shared(move |view: &dyn ReplyView| {
+        let callback = ReplyCallback::shared(move |view: &ReplyRef<'_>| {
             ends.0.lock().unwrap().replies.push((
                 view.kind(),
                 view.keyexpr().to_owned(),
@@ -2369,7 +2369,7 @@ mod mapped {
         use wz_capi_port::ReplyCallback;
         use wz_session_core::locality::Locality;
         use wz_session_core::query_options::QueryOptions;
-        use wz_session_core::reply_sink::ReplyView;
+        use wz_session_core::reply_sink::ReplyRef;
         use wz_session_core::wire_const::T_MID_JOIN;
 
         let network = Arc::new(Network::default());
@@ -2400,7 +2400,7 @@ mod mapped {
                 of: wz_capi_port::GetOf::Query(&opts),
             },
             None,
-            ReplyCallback::shared(|_view: &dyn ReplyView| {}),
+            ReplyCallback::shared(|_view: &ReplyRef<'_>| {}),
         );
         assert!(issued.is_ok(), "the get was asked");
         // The query is the first datagram after the clear that is not a beacon.

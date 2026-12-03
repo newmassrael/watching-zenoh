@@ -96,7 +96,7 @@ fn a_subscriber_sees_the_timestamp_as_the_sessions_policy_says() {
 #[test]
 fn a_get_sees_the_reply_timestamp_as_the_policy_says_unless_it_chooses() {
     use wz_capi_port::ReplyCallback;
-    use wz_session_core::reply_sink::ReplyView;
+    use wz_session_core::reply_sink::ReplyRef;
 
     use super::get::remote_get;
     use super::settle;
@@ -113,11 +113,8 @@ fn a_get_sees_the_reply_timestamp_as_the_policy_says_unless_it_chooses() {
         ] {
             let seen = Arc::new(Mutex::new(Vec::<bool>::new()));
             let into = seen.clone();
-            let callback = ReplyCallback::shared(move |reply: &dyn ReplyView| {
-                // Read as the pico ABI reads it (`wz-capi-pico`'s `get.rs`): where the view holds
-                // it first, since a reply of the delivery lane carries its timestamp as parts and
-                // no hint.
-                let stamped = reply.timestamp_parts().is_some() || reply.timestamp().is_some();
+            let callback = ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
+                let stamped = reply.timestamp.is_some();
                 into.lock().unwrap().push(stamped);
             });
             let issued = engine.get(

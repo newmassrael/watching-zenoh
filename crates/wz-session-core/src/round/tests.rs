@@ -4,7 +4,6 @@
 use super::*;
 use crate::plane_lock::StdLocks;
 use crate::session_tables::{Absent, Present};
-use crate::wire_id::RequestId;
 use alloc::sync::Arc;
 use core::ptr::NonNull;
 use std::format;
@@ -68,9 +67,9 @@ impl SampleCall for Call {
 }
 
 impl ReplyCall for Call {
-    fn hand(&self, reply: &dyn ReplyView) {
+    fn hand(&self, reply: &ReplyRef<'_>) {
         self.log
-            .note(format!("{} reply {}", self.row, reply.keyexpr()));
+            .note(format!("{} reply {}", self.row, reply.keyexpr));
     }
 }
 
@@ -417,28 +416,8 @@ fn query(key: &'static str) -> QueryRef<'static> {
 }
 
 /// A reply on `key` with no payload.
-struct Reply(&'static str);
-
-impl ReplyView for Reply {
-    fn rid(&self) -> RequestId {
-        5
-    }
-
-    fn keyexpr(&self) -> &str {
-        self.0
-    }
-
-    fn kind(&self) -> ReplyKind {
-        ReplyKind::Put
-    }
-
-    fn payload(&self) -> &[u8] {
-        &[]
-    }
-
-    fn err_encoding(&self) -> Option<(u32, Option<&[u8]>)> {
-        None
-    }
+fn reply(key: &'static str) -> ReplyRef<'static> {
+    ReplyRef::new(5, key, ReplyKind::Put, &[])
 }
 
 /// What answers the queries a round hands out: it notes each one's key and generation.
@@ -709,7 +688,7 @@ fn a_reply_is_held_where_replies_are_kept_and_refused_where_they_are_not() {
     let kept = round::<Kept>();
     // SAFETY: the test is the round's one writer, as a holder of the session's lock is.
     unsafe {
-        kept.offer_reply(call(4), &Reply("r/1"));
+        kept.offer_reply(call(4), &reply("r/1"));
         kept.seal();
     }
     assert!(kept.deliver());
@@ -719,7 +698,7 @@ fn a_reply_is_held_where_replies_are_kept_and_refused_where_they_are_not() {
     let lean = round::<Lean>();
     // SAFETY: the test is the round's one writer, as a holder of the session's lock is.
     unsafe {
-        lean.offer_reply(call(4), &Reply("r/2"));
+        lean.offer_reply(call(4), &reply("r/2"));
         lean.seal();
     }
     assert!(!lean.deliver(), "nothing was held");

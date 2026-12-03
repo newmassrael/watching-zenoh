@@ -584,7 +584,7 @@ pub unsafe extern "C" fn z_liveliness_get(
 /// (`wz_capi_core::faces::ReplyCallback`), named here because this crate takes the port only with
 /// some of its features.
 #[cfg(feature = "liveliness-get")]
-type LegCallback = Box<dyn FnMut(&dyn wz_runtime_tokio::reply_sink::ReplyView) + Send>;
+type LegCallback = Box<dyn FnMut(&wz_runtime_tokio::reply_sink::ReplyRef<'_>) + Send>;
 
 /// The body of [`z_liveliness_get`], for a get that may be limited to some links. `links` is the
 /// restriction the get stated or the code its refusal answers; the closure and the options'
@@ -684,7 +684,7 @@ pub(crate) unsafe fn liveliness_get_on(
                 gate: gate.clone(),
                 _fan: fan.clone(),
             };
-            Box::new(move |view: &dyn wz_runtime_tokio::reply_sink::ReplyView| {
+            Box::new(move |view: &wz_runtime_tokio::reply_sink::ReplyRef<'_>| {
                 per_leg.fire(view);
             })
         };
@@ -728,15 +728,12 @@ fn liveliness_get_on_node(
         anyke: false,
     };
     for alive in node.liveliness().alive(keyexpr) {
-        let reply = wz_runtime_tokio::reply_sink::BorrowedReply {
-            rid: 0,
-            keyexpr: &alive,
-            kind: wz_runtime_tokio::reply_sink::ReplyKind::Put,
-            payload: &[],
-            err_encoding: None,
-            attachment: None,
-            put_encoding: None,
-        };
+        let reply = wz_session_core::reply_sink::ReplyRef::new(
+            0,
+            &alive,
+            wz_runtime_tokio::reply_sink::ReplyKind::Put,
+            &[],
+        );
         crate::get::fire_reply(&closure, &gate, &reply);
     }
     Z_OK

@@ -193,75 +193,6 @@ impl SampleView for HiddenTimestamp<'_> {
     }
 }
 
-/// A [`ReplyView`](crate::reply_sink::ReplyView) that shows no timestamp and is the inner view in
-/// every other way: [`HiddenTimestamp`]'s counterpart for the reply a querier is handed.
-pub struct HiddenReplyTimestamp<'a>(pub &'a dyn crate::reply_sink::ReplyView);
-
-impl crate::reply_sink::ReplyView for HiddenReplyTimestamp<'_> {
-    fn rid(&self) -> crate::wire_id::RequestId {
-        self.0.rid()
-    }
-    fn keyexpr(&self) -> &str {
-        self.0.keyexpr()
-    }
-    fn kind(&self) -> crate::reply_sink::ReplyKind {
-        self.0.kind()
-    }
-    fn payload(&self) -> &[u8] {
-        self.0.payload()
-    }
-    fn err_encoding(&self) -> Option<(u32, Option<&[u8]>)> {
-        self.0.err_encoding()
-    }
-    fn attachment(&self) -> Option<&[u8]> {
-        self.0.attachment()
-    }
-    fn put_encoding(&self) -> Option<(u32, Option<&[u8]>)> {
-        self.0.put_encoding()
-    }
-    #[cfg(feature = "storage-profile")]
-    fn source_info(&self) -> Option<&crate::sample::SourceInfo> {
-        self.0.source_info()
-    }
-    #[cfg(feature = "storage-profile")]
-    fn timestamp_parts(&self) -> Option<crate::reply_stage::TimestampParts<'_>> {
-        None
-    }
-    #[cfg(feature = "alloc")]
-    fn timestamp(&self) -> Option<&crate::sample::TimestampHint> {
-        None
-    }
-    #[cfg(feature = "alloc")]
-    fn payload_shared(&self) -> Option<&crate::link::RxBytes> {
-        self.0.payload_shared()
-    }
-    #[cfg(feature = "alloc")]
-    fn attachment_shared(&self) -> Option<&crate::link::RxBytes> {
-        self.0.attachment_shared()
-    }
-    // What is not the sample's timestamp stays as the inner view has it: the node that answered,
-    // the quality of service, and the timestamp stack the Response carried.
-    fn responder(&self) -> Option<(&[u8], u32)> {
-        self.0.responder()
-    }
-    #[cfg(feature = "storage-profile")]
-    fn qos(&self) -> Option<crate::sample::QosLevel> {
-        self.0.qos()
-    }
-    #[cfg(feature = "pubsub-ts-stack")]
-    fn ts_stack(&self) -> Option<&crate::ts_stack::TsStack> {
-        self.0.ts_stack()
-    }
-    #[cfg(feature = "pubsub-ts-stack")]
-    fn routed(&self) -> bool {
-        self.0.routed()
-    }
-    #[cfg(feature = "link-peer")]
-    fn link_peer(&self) -> Option<crate::session_zid::SessionZid> {
-        self.0.link_peer()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -374,14 +305,15 @@ mod tests {
         assert!(hidden.routed());
     }
 
-    /// Hiding the timestamp of a reply hides that and nothing else: the node that answered, the
-    /// quality of service and the stack of the Response are the inner view's.
+    /// Hiding the timestamp of a reply hides that and nothing else: the key, the value, the node
+    /// that answered, the quality of service and the stack of the Response are the record's own.
+    /// Turned red by `ReplyRef::without_timestamp` clearing a field beside the timestamp.
     #[cfg(feature = "pubsub-ts-stack")]
     #[test]
-    fn a_hidden_reply_view_shows_what_is_not_the_timestamp_as_the_inner_view_has_it() {
+    fn a_reply_without_its_timestamp_keeps_what_is_not_the_timestamp() {
         use crate::{
             reply::{InboundReply, InboundReplyBody, ReplyStamp},
-            reply_sink::ReplyView,
+            sample::TimestampHint,
             ts_stack::{point, TsStack},
         };
         let mut stack = TsStack::new(point::SEND);
@@ -389,9 +321,12 @@ mod tests {
         let reply = InboundReply {
             rid: 1,
             keyexpr_literal: "a/b".into(),
-            body: InboundReplyBody::Err {
+            body: InboundReplyBody::Put {
+                payload: crate::link::RxBytes::from(alloc::vec![b'v']),
+                attachment: None,
                 encoding: None,
-                payload: alloc::vec![b'e'],
+                source_info: None,
+                timestamp: TimestampHint::new(7, &[1u8, 2]),
             },
             responder: Some((alloc::vec![0xAB], 4)),
             qos: Some(crate::sample::QosLevel::from_raw(0b0001_1010)),
@@ -400,17 +335,23 @@ mod tests {
                 routed: true,
             },
         };
-        let hidden = HiddenReplyTimestamp(&reply);
-        assert_eq!(hidden.responder(), Some((&[0xAB][..], 4)));
-        assert_eq!(
-            hidden.qos(),
-            Some(crate::sample::QosLevel::from_raw(0b0001_1010))
-        );
-        assert_eq!(hidden.ts_stack(), Some(&stack));
-        assert!(hidden.routed());
+        let record = reply.record();
+        assert_eq!(record.timestamp.map(|stamp| stamp.time), Some(7), "CONTROL");
+        let hidden = record.without_timestamp();
         assert!(
-            hidden.timestamp().is_none(),
+            hidden.timestamp.is_none(),
             "the timestamp is what is hidden"
         );
+        assert_eq!(
+            (hidden.rid, hidden.keyexpr, hidden.payload),
+            (1, "a/b", &b"v"[..])
+        );
+        assert_eq!(hidden.responder, Some((&[0xAB][..], 4)));
+        assert_eq!(
+            hidden.qos,
+            Some(crate::sample::QosLevel::from_raw(0b0001_1010))
+        );
+        assert_eq!(hidden.ts_stack, Some(&stack));
+        assert!(hidden.routed);
     }
 }

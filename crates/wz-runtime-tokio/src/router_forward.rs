@@ -24494,7 +24494,7 @@ mod tests {
             "zenoh/q",
             true,
             Box::new(move |view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
-                kept.lock().unwrap().push(view.keyexpr().to_owned());
+                kept.lock().unwrap().push(view.keyexpr.to_owned());
                 let _ = out.send(AnswerParts::put(b"answer"));
             }),
         );
@@ -24549,7 +24549,7 @@ mod tests {
             "ext/ns/admin/**",
             true,
             Box::new(move |view: &QueryRef<'_>, _out: &mut dyn ReplyOut| {
-                kept.lock().unwrap().push(view.keyexpr().to_owned());
+                kept.lock().unwrap().push(view.keyexpr.to_owned());
             }),
         );
         forward_one(&fwd, FaceId(0), request_best(8, "ext/ns/admin/x"));
@@ -30744,7 +30744,7 @@ mod tests {
                 true,
                 origin,
                 Box::new(move |view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
-                    kept.lock().unwrap().push(view.keyexpr().to_owned());
+                    kept.lock().unwrap().push(view.keyexpr.to_owned());
                     let _ = out.send(AnswerParts::put(b"answer"));
                 }),
             );

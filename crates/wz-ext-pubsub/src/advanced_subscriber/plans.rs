@@ -27,7 +27,7 @@ use wz_session_core::link::RxBytes;
 #[cfg(feature = "advanced-recovery")]
 use wz_session_core::reliability::Reliability;
 #[cfg(feature = "advanced-recovery")]
-use wz_session_core::reply_sink::{ReplyKind, ReplyView};
+use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
 #[cfg(feature = "advanced-recovery")]
 use wz_session_core::sample::{Sample, SourceInfo, TimestampHint, TimestampZid};
 #[cfg(feature = "advanced-recovery")]
@@ -60,7 +60,7 @@ pub fn recovery_query_timeout_ms(query_timeout: Duration) -> u32 {
 ///
 /// R2554 — it decides NOTHING about ordering, and that is the point. It used to
 /// return `Option<((Vec<u8>, u32), u32, Sample)>` and so had to open with
-/// `reply.source_info()?`, dropping every reply without one — which is exactly
+/// the reply's `source_info?`, dropping every reply without one — which is exactly
 /// a timestamped publisher's whole cache. R2553 replaced the tuple with an enum
 /// that named both shapes; R2554 removes the fork from here altogether, because
 /// a reply is just a sample and `State::route_sample` is where a sample's
@@ -74,11 +74,8 @@ pub fn recovery_query_timeout_ms(query_timeout: Duration) -> u32 {
 /// keeping a resurrected value. This is also why the `ReplyKind` test is now an
 /// Err-exclusion rather than a Put-only admission.
 ///
-/// R311y561 also RESTORES the timestamp. The R311y95 note below said a recovered
-/// sample "arrives timestamp-less" because "the `ReplyView` exposes no
-/// reply-timestamp accessor" — that ceased to be true at R311y321, which added
-/// [`ReplyView::timestamp`], and the prose outlived the fact by rounds. The
-/// cached timestamp is re-applied here.
+/// R311y561 also RESTORES the timestamp: the reply's record carries it
+/// (`ReplyRef::timestamp`), so the cached timestamp is re-applied here.
 ///
 /// R311y562 CLOSES the last of it, and the fix was never on this side.
 /// `CachedSample` now retains the `encoding` and the
@@ -94,7 +91,7 @@ pub fn recovery_query_timeout_ms(query_timeout: Duration) -> u32 {
 /// reads the encoding only inside the `_is_put` branch
 /// (`vendor/zenoh-pico/src/protocol/codec/message.c:263,269-276`).
 #[cfg(feature = "advanced-recovery")]
-pub fn recovered_sample_from_reply(reply: &dyn ReplyView) -> Option<Sample> {
+pub fn recovered_sample_from_reply(reply: &ReplyRef<'_>) -> Option<Sample> {
     RecoveredView::of(reply).map(|view| Sample::from_view(&view))
 }
 
@@ -104,31 +101,37 @@ pub fn recovered_sample_from_reply(reply: &dyn ReplyView) -> Option<Sample> {
 /// as a Del sample with no payload; a reply carries no QoS, and its reliability is the default.
 #[cfg(feature = "advanced-recovery")]
 pub struct RecoveredView<'a> {
-    reply: &'a dyn ReplyView,
+    reply: &'a ReplyRef<'a>,
     kind: SampleKind,
+    /// The owned form of the reply's stamp, which the sample's accessor lends.
+    stamp: Option<TimestampHint>,
 }
 
 #[cfg(feature = "advanced-recovery")]
 impl<'a> RecoveredView<'a> {
     /// The sample `reply` recovers, or `None` for an error reply, which recovers nothing.
-    pub fn of(reply: &'a dyn ReplyView) -> Option<Self> {
-        let kind = match reply.kind() {
+    pub fn of(reply: &'a ReplyRef<'a>) -> Option<Self> {
+        let kind = match reply.kind {
             ReplyKind::Err => return None,
             ReplyKind::Del => SampleKind::Del,
             ReplyKind::Put => SampleKind::Put,
         };
-        Some(Self { reply, kind })
+        Some(Self {
+            reply,
+            kind,
+            stamp: reply.timestamp_hint(),
+        })
     }
 }
 
 #[cfg(feature = "advanced-recovery")]
 impl SampleView for RecoveredView<'_> {
     fn keyexpr(&self) -> &str {
-        self.reply.keyexpr()
+        self.reply.keyexpr
     }
     fn payload(&self) -> &[u8] {
         match self.kind {
-            SampleKind::Put => self.reply.payload(),
+            SampleKind::Put => self.reply.payload,
             SampleKind::Del => &[],
         }
     }
@@ -139,23 +142,26 @@ impl SampleView for RecoveredView<'_> {
         Reliability::default()
     }
     fn attachment(&self) -> Option<&[u8]> {
-        self.reply.attachment()
+        self.reply.attachment
     }
     fn attachment_shared(&self) -> Option<&RxBytes> {
-        self.reply.attachment_shared()
+        self.reply.attachment_shared
     }
     fn timestamp(&self) -> Option<&TimestampHint> {
-        self.reply.timestamp()
+        self.stamp.as_ref()
+    }
+    fn timestamp_parts(&self) -> Option<(u64, &[u8])> {
+        self.reply.timestamp.map(|stamp| (stamp.time, stamp.zid))
     }
     fn source_info(&self) -> Option<&SourceInfo> {
-        self.reply.source_info()
+        self.reply.source_info
     }
     fn encoding_parts(&self) -> Option<(u32, Option<&[u8]>)> {
-        self.reply.put_encoding()
+        self.reply.encoding
     }
     fn payload_shared(&self) -> Option<&RxBytes> {
         match self.kind {
-            SampleKind::Put => self.reply.payload_shared(),
+            SampleKind::Put => self.reply.payload_shared,
             SampleKind::Del => None,
         }
     }

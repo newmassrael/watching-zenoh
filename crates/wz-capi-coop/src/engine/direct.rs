@@ -890,13 +890,13 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
             // is neither written nor let go of while it runs (`replies`).
             Ok(Some(reply)) => {
                 let reply = unsafe { super::reply_past_the_read(reply, record) };
-                self.engine.hand_reply(held, face, &reply);
+                self.engine.hand_reply(held, face, &reply.record());
             }
             Ok(None) => {}
             Err(wz_session_core::driver_loop::OwedToProjection) => {
                 let projected = held.0.hand().project_reply(face, record);
                 if let Some(reply) = projected {
-                    self.engine.hand_reply(held, face, &reply);
+                    self.engine.hand_reply(held, face, &reply.record());
                 }
             }
         }

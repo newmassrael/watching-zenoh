@@ -24,7 +24,7 @@ use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::CongestionControl;
 use wz_session_core::query_sink::{QueryRef, ReplyOut};
-use wz_session_core::reply_sink::ReplyView;
+use wz_session_core::reply_sink::ReplyRef;
 use wz_session_core::session_init_params::SessionZid;
 use wz_session_core::sink::SampleView;
 use wz_session_core::WhatAmI;
@@ -345,11 +345,11 @@ fn a_listener_hears_and_asks_every_client_it_has_taken() {
                 of: wz_capi_port::GetOf::Query(&remote_get()),
             },
             None,
-            ReplyCallback::shared(move |view: &dyn ReplyView| {
+            ReplyCallback::shared(move |view: &ReplyRef<'_>| {
                 let _held = &end;
                 into.lock()
                     .unwrap()
-                    .push((view.keyexpr().to_owned(), view.payload().to_vec()));
+                    .push((view.keyexpr.to_owned(), view.payload.to_vec()));
             }),
         );
         assert_eq!(issued, Ok(2), "one leg for each face the listener holds");

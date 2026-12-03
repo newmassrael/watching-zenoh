@@ -719,7 +719,7 @@ mod tests {
     #[test]
     fn strip_configured_storage_captures_stripped_and_restores_on_query() {
         use crate::observer::ApplicationLayerObserver;
-        use crate::reply_sink::ReplyView;
+        use crate::reply_sink::ReplyRef;
         use crate::runtime_impl::TokioTime;
         use crate::session::{PublishOptions, QueryOptions, TokioSession};
         use wz_session_core::locality::Locality;
@@ -780,10 +780,10 @@ mod tests {
             .query(
                 "home/kitchen/*",
                 QueryOptions::get().with_allowed_destination(Locality::SessionLocal),
-                move |reply: &dyn ReplyView| {
+                move |reply: &ReplyRef<'_>| {
                     rec.lock()
                         .expect("reply recorder poisoned")
-                        .push((reply.keyexpr().to_string(), reply.payload().to_vec()));
+                        .push((reply.keyexpr.to_string(), reply.payload.to_vec()));
                 },
                 |_rid| {},
             )

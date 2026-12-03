@@ -477,22 +477,14 @@ pub mod switchboard;
 // `QueryEvent`/`ReplyEmitter` wrapper module).
 pub mod query_sink;
 
-// R311gb-3c — reply-delivery seam (`ReplyKind` discriminant + `ReplyView`
-// accessor contract + `ReplySink` DIP trait with `on_reply` / `on_final`
+// R311gb-3c — reply-delivery seam (`ReplyKind` discriminant + the
+// `ReplyRef` record + `ReplySink` DIP trait with `on_reply` / `on_final`
 // + the `alloc`-only `BoxedReplySink` closure adapter). The response-plane
 // sibling of `sink`: unconditional so the reply registry can route a
 // pending z_get's inbound replies through one backing-agnostic seam
 // (model B: AP stores `BoxedReplySink` heap closures, MCU stores a
 // consumer-supplied closed `enum`, §2.4 static-first dynamic-opt-in).
-// First step of the reply model-B migration; the registry
-// generic-over-`C: ReplySink` rewrite + `impl ReplyView for InboundReply`
-// land in the apply sub-round.
 pub mod reply_sink;
-
-// A reply and a query as one record each, read by field (docs/design/s11-value-records.md). Under
-// the session machinery, where the parts' types live, as `sink::SampleRef`.
-#[cfg(feature = "storage-profile")]
-pub mod value_records;
 
 // R311gb-3d — declare-event delivery seam (`DeclView` accessor contract
 // + `DeclSink` / `UndeclSink` DIP traits + the `alloc`-only
@@ -549,11 +541,6 @@ pub mod link_restriction;
 // Addressing a query to one node by its identity (policy `targeted-query`): the value's rules
 // and the refusal a build without the policy gives. no_std + no_alloc clean; unconditional.
 pub mod peer_target;
-
-// The node at the far end of the link a message came over, which the engine that read it states on
-// the query and reply views it hands on. no_std + no_alloc clean.
-#[cfg(feature = "link-peer")]
-pub mod link_peer;
 
 // Offering a publish again when no link had room (policy `publisher-admission-retry`): the
 // value a publish states and the refusal a build without the policy gives. no_std + no_alloc
@@ -2151,7 +2138,7 @@ pub mod group_view;
 // R311gb (Track 2 no-alloc gating) — un-gated from `alloc`: the control
 // plane (the `BoundedVec` pending table + `register_sink` / `unregister`
 // + rid correlation + the no-heap fire entries `dispatch_borrowed`
-// (on_reply via `ReplyView`) / `deliver_local_final` + the
+// (on_reply with a `ReplyRef`) / `deliver_local_final` + the
 // `fire_final_for` / `sweep_timed_out` remove-then-fire) compiles on the
 // MCU no-heap profile. The owned retention form (`InboundReply` /
 // `InboundReplyBody`, holding `String` / `Vec<u8>`) + the `From<QueryReply>`

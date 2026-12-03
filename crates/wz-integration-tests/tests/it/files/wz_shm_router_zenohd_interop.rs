@@ -584,7 +584,7 @@ async fn wz_getter_through_router() -> Option<GetterRun> {
                     QueryOptions::default(),
                     &held.send_handle(),
                     move |reply| {
-                        let _ = tx.send(reply.payload().to_vec());
+                        let _ = tx.send(reply.payload.to_vec());
                     },
                     |_| {},
                 )
@@ -1242,7 +1242,7 @@ async fn wz_getter_without_shared_memory_behind(
                     QUERY_KEY,
                     QueryOptions::default(),
                     move |reply| {
-                        let _ = tx.send(reply.payload().to_vec());
+                        let _ = tx.send(reply.payload.to_vec());
                     },
                     |_| {},
                 )

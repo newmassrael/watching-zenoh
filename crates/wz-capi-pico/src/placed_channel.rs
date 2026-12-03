@@ -1403,33 +1403,7 @@ mod tests {
             fire_reply, z_closure_reply_drop, z_closure_reply_move, z_owned_closure_reply_t,
             z_owned_reply_t, z_reply_drop, z_reply_loan, z_reply_move, z_reply_ok, CReplyClosure,
         };
-        use wz_session_core::reply_sink::{ReplyKind, ReplyView};
-
-        /// A Put reply whose payload is the test's.
-        struct Reply<'a> {
-            payload: &'a [u8],
-        }
-
-        impl ReplyView for Reply<'_> {
-            fn rid(&self) -> wz_session_core::wire_id::RequestId {
-                1
-            }
-            fn keyexpr(&self) -> &str {
-                "demo/placed"
-            }
-            fn kind(&self) -> ReplyKind {
-                ReplyKind::Put
-            }
-            fn payload(&self) -> &[u8] {
-                self.payload
-            }
-            fn err_encoding(&self) -> Option<(u32, Option<&[u8]>)> {
-                None
-            }
-            fn timestamp_parts(&self) -> Option<wz_session_core::reply_stage::TimestampParts<'_>> {
-                None
-            }
-        }
+        use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
 
         /// A reply channel placed in its own storage, with the callback the session would hold.
         struct Channel {
@@ -1530,7 +1504,10 @@ mod tests {
             payload: &[u8],
         ) {
             let closure = CReplyClosure::uncounted(context as *mut c_void, call, None);
-            fire_reply(&closure, &Reply { payload });
+            fire_reply(
+                &closure,
+                &ReplyRef::new(1, "demo/placed", ReplyKind::Put, payload),
+            );
         }
 
         /// The payload of a received reply, which is dropped; `None` for the null one.

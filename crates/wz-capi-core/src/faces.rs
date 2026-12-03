@@ -101,7 +101,7 @@ use wz_runtime_tokio::observer::ApplicationLayerObserver;
 use wz_runtime_tokio::qos::Priority;
 use wz_runtime_tokio::query_sink::{QueryRef, ReplyOut};
 use wz_runtime_tokio::reply::ReplyHandle;
-use wz_runtime_tokio::reply_sink::ReplyView;
+use wz_runtime_tokio::reply_sink::ReplyRef;
 use wz_runtime_tokio::runtime_impl::{TokioRuntime, TokioTime};
 use wz_runtime_tokio::session::OfferWatch;
 #[cfg(any(
@@ -192,7 +192,7 @@ pub type LivelinessSink =
 
 /// One leg of a get, as this registry's sessions call it: dropped at the leg's end. A leg over a
 /// port's get ([`wz_capi_port::ReplyCallback`], one a get) is made by [`SharedSession::face_leg`].
-pub type ReplyCallback = Box<dyn FnMut(&dyn ReplyView) + Send + 'static>;
+pub type ReplyCallback = Box<dyn FnMut(&ReplyRef<'_>) + Send + 'static>;
 
 /// The port's callback `sink` as a per-face factory, as [`face_sink`] makes a subscriber's, and
 /// what tells when it is let go of. Each call is a delivery of the session of `deliveries`. Each
@@ -1262,7 +1262,7 @@ impl QueryLeg<'_> {
         &self,
         keyexpr: &str,
         opts: QueryOptions,
-        on_reply: impl FnMut(&dyn ReplyView) + Send + 'static,
+        on_reply: impl FnMut(&ReplyRef<'_>) + Send + 'static,
     ) -> Result<ReplyHandle, QueryAliasError> {
         let opts = opts.with_allowed_destination(self.locality());
         match self {
@@ -1283,7 +1283,7 @@ impl QueryLeg<'_> {
         keyexpr: &str,
         wire: &WireKey,
         opts: QueryOptions,
-        on_reply: impl FnMut(&dyn ReplyView) + Send + 'static,
+        on_reply: impl FnMut(&ReplyRef<'_>) + Send + 'static,
     ) -> Result<ReplyHandle, QueryAliasError> {
         // A face's link names the key as its own key-wire form says.
         let linked = match self {
@@ -1313,7 +1313,7 @@ impl QueryLeg<'_> {
         keyexpr: &str,
         opts: QueryOptions,
         value: &wz_session_core::extshm::ShmSendHandle,
-        on_reply: impl FnMut(&dyn ReplyView) + Send + 'static,
+        on_reply: impl FnMut(&ReplyRef<'_>) + Send + 'static,
     ) -> Result<ReplyHandle, QueryAliasError> {
         let opts = opts.with_allowed_destination(self.locality());
         match self {
@@ -3993,7 +3993,7 @@ impl SharedSession {
             let got = session.liveliness_get(
                 LINK_BARRIER_KEY,
                 opts,
-                |_view: &dyn ReplyView| {},
+                |_view: &ReplyRef<'_>| {},
                 move |_id| {
                     let _ = answered.send(());
                 },
@@ -4038,7 +4038,7 @@ impl SharedSession {
     pub fn face_leg(&self, callback: &Arc<wz_capi_port::ReplyCallback>) -> ReplyCallback {
         let deliveries = self.deliveries;
         let callback = Arc::clone(callback);
-        Box::new(move |reply: &dyn ReplyView| deliveries.within(|| callback.call(reply)))
+        Box::new(move |reply: &ReplyRef<'_>| deliveries.within(|| callback.call(reply)))
     }
 
     /// The mark of this session's deliveries, which each callback it mints enters.
@@ -6533,7 +6533,7 @@ impl SharedSession {
     pub fn answer_liveliness_get_locally(
         &self,
         keyexpr: &str,
-        mut reply: impl FnMut(&dyn ReplyView),
+        mut reply: impl FnMut(&ReplyRef<'_>),
     ) -> usize {
         if !self.liveliness_to_self {
             return 0;
@@ -6546,15 +6546,12 @@ impl SharedSession {
             .map(|token| token.keyexpr.clone())
             .collect();
         for key in &found {
-            reply(&wz_session_core::reply_sink::BorrowedReply {
-                rid: 0,
-                keyexpr: key,
-                kind: wz_runtime_tokio::reply_sink::ReplyKind::Put,
-                payload: &[],
-                err_encoding: None,
-                attachment: None,
-                put_encoding: None,
-            });
+            reply(&wz_session_core::reply_sink::ReplyRef::new(
+                0,
+                key,
+                wz_runtime_tokio::reply_sink::ReplyKind::Put,
+                &[],
+            ));
         }
         found.len()
     }
@@ -6607,7 +6604,7 @@ impl SharedSession {
             let got = session.liveliness_get(
                 keyexpr.to_owned(),
                 opts,
-                move |view: &dyn wz_session_core::reply_sink::ReplyView| reply(view),
+                move |view: &wz_session_core::reply_sink::ReplyRef<'_>| reply(view),
                 |_id| {},
             );
             // The interest id this face registered under, recorded so a later cancel can
@@ -9798,7 +9795,7 @@ mod matching_aggregate_tests {
                 },
                 None,
                 wz_capi_port::ReplyCallback::shared(
-                    move |_view: &dyn wz_session_core::reply_sink::ReplyView| {
+                    move |_view: &wz_session_core::reply_sink::ReplyRef<'_>| {
                         let _ = &gone;
                     },
                 ),
@@ -11080,7 +11077,7 @@ mod matching_aggregate_tests {
                 .expect("declares");
             let mut found = Vec::new();
             let answered = shared.answer_liveliness_get_locally("wz/live/*", |view| {
-                found.push(view.keyexpr().to_owned());
+                found.push(view.keyexpr.to_owned());
             });
             assert_eq!(answered, found.len());
             shared.port_retract(token);
@@ -13062,7 +13059,7 @@ mod face_up_order_tests {
             let counted = own.clone();
             let mut mint = move || -> ReplyCallback {
                 let counted = counted.clone();
-                Box::new(move |_view: &dyn ReplyView| {
+                Box::new(move |_view: &ReplyRef<'_>| {
                     counted.fetch_add(1, Ordering::SeqCst);
                 })
             };
@@ -13122,7 +13119,7 @@ mod face_up_order_tests {
         let engine = shared.engine_ref();
 
         let asked = |links: LinkRestriction| {
-            let callback = wz_capi_port::ReplyCallback::shared(|_view: &dyn ReplyView| {});
+            let callback = wz_capi_port::ReplyCallback::shared(|_view: &ReplyRef<'_>| {});
             SessionEngine::get_on_link_set(
                 engine,
                 wz_capi_port::GetAsk {
@@ -15402,7 +15399,7 @@ mod dispatch_wake_tests {
                 QueryOptions::default()
                     .with_timeout_ms(1)
                     .with_allowed_destination(Locality::Remote),
-                |_reply: &dyn ReplyView| {},
+                |_reply: &ReplyRef<'_>| {},
                 move |_rid| {
                     counted.fetch_add(1, Ordering::SeqCst);
                 },
@@ -15455,7 +15452,7 @@ mod dispatch_wake_tests {
                 QueryOptions::default()
                     .with_timeout_ms(1)
                     .with_allowed_destination(Locality::Remote),
-                |_reply: &dyn ReplyView| {},
+                |_reply: &ReplyRef<'_>| {},
                 move |_rid| {
                     counted.fetch_add(1, Ordering::SeqCst);
                 },
@@ -15505,7 +15502,7 @@ mod dispatch_wake_tests {
     /// A reply callback that holds the end of its leg.
     fn leg_reply(ends: &Arc<AtomicUsize>) -> ReplyCallback {
         let end = LegEnd(Arc::clone(ends));
-        Box::new(move |_reply: &dyn ReplyView| {
+        Box::new(move |_reply: &ReplyRef<'_>| {
             let _ = &end;
         })
     }
@@ -15703,7 +15700,7 @@ mod dispatch_wake_tests {
                     .query(
                         "wz/wake/steady",
                         QueryOptions::default().with_timeout_ms(STEADY_DEADLINE_MS),
-                        move |view: &dyn ReplyView| reply(view),
+                        move |view: &ReplyRef<'_>| reply(view),
                     )
                     .map(|handle| handle.rid());
                 assert!(issued.is_ok(), "the leg is issued on the face");

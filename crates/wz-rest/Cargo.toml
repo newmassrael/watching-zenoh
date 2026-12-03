@@ -68,7 +68,7 @@ wz-runtime-tokio = { path = "../wz-runtime-tokio", features = [
 # leaves defaults ON, so pinning them would be a no-op that reads as
 # load-bearing. Recorded rather than silently omitted because BOTH are
 # silent-no-op shapes if they ever leave the default set: the accessors
-# (`ReplyView`/`SampleView::timestamp`) and the setter
+# (`ReplyRef::timestamp`, `SampleView::timestamp`) and the setter
 # (`QueryOptions::with_payload`, ungated for signature stability) all still
 # compile with the feature off and simply carry nothing.
 # The keyexpr canonicaliser (path -> validated keyexpr, the 400-on-invalid gate)

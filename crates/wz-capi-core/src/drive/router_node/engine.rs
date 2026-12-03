@@ -1038,15 +1038,12 @@ impl RouterState {
             let held = told.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             if let Some(callback) = held.as_ref() {
                 deliveries.within(|| {
-                    callback.call(&wz_runtime_tokio::reply_sink::BorrowedReply {
-                        rid: 0,
-                        keyexpr: key,
-                        kind: wz_runtime_tokio::reply_sink::ReplyKind::Put,
-                        payload: &[],
-                        err_encoding: None,
-                        attachment: None,
-                        put_encoding: None,
-                    });
+                    callback.call(&wz_session_core::reply_sink::ReplyRef::new(
+                        0,
+                        key,
+                        wz_runtime_tokio::reply_sink::ReplyKind::Put,
+                        &[],
+                    ));
                 });
             }
         });

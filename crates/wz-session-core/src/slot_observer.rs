@@ -4338,7 +4338,7 @@ mod placed_tests {
     use crate::registry_error::RegisterError;
     use crate::reply::ReplyHandle;
     use crate::reply_acceptance::ReplyAcceptance;
-    use crate::reply_sink::{BoxedReplySink, ReplyView};
+    use crate::reply_sink::{BoxedReplySink, ReplyRef};
     use crate::session_tables::tests::{placed, PLACED_KEY_BYTES};
     use crate::session_tables::KeyForm;
     use crate::sink::{BoxedSink, SampleView};
@@ -4637,7 +4637,7 @@ mod placed_tests {
     }
 
     fn reply_sink() -> BoxedReplySink {
-        BoxedReplySink::new(|_reply: &dyn ReplyView| {}, |_rid: RequestId| {})
+        BoxedReplySink::new(|_reply: &ReplyRef<'_>| {}, |_rid: RequestId| {})
     }
 
     /// Hold query `rid` pending in `requesters`, accepting a reply on any key.
@@ -4950,7 +4950,7 @@ mod on_use_tests {
     use crate::registry_error::RegisterError;
     use crate::reply::ReplyHandle;
     use crate::reply_acceptance::ReplyAcceptance;
-    use crate::reply_sink::{BoxedReplySink, ReplyView};
+    use crate::reply_sink::{BoxedReplySink, ReplyRef};
     use crate::session_tables::{KeyForm, TableRows};
     use crate::sink::{BoxedSink, SampleView};
     use crate::wire_id::RequestId;
@@ -4976,7 +4976,7 @@ mod on_use_tests {
     }
 
     fn reply_sink() -> BoxedReplySink {
-        BoxedReplySink::new(|_reply: &dyn ReplyView| {}, |_rid: RequestId| {})
+        BoxedReplySink::new(|_reply: &ReplyRef<'_>| {}, |_rid: RequestId| {})
     }
 
     /// An observer of table-set subscriptions counted `subscribers` rows of that set under

@@ -254,7 +254,7 @@ async fn a_client_session_to_zenohd_and_a_multicast_peer_session_run_in_one_proc
                         ADMIN_SELECTOR,
                         QueryOptions::default(),
                         move |reply| {
-                            let key = reply.keyexpr();
+                            let key = reply.keyexpr;
                             assert!(
                                 key.starts_with("@/") && key.ends_with("/router"),
                                 "a reply from zenohd's admin space, got {key:?}"

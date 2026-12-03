@@ -107,22 +107,22 @@ fn main() -> ExitCode {
                                 // + the responder's payload both surfaced through
                                 // the wire dispatch (Response -> ReplyRegistry ->
                                 // on_reply) under the zget-reply-only subset.
-                                let body_text = match reply.kind() {
+                                let body_text = match reply.kind {
                                     ReplyKind::Put => format!(
                                         "Put payload={:?}",
-                                        String::from_utf8_lossy(reply.payload())
+                                        String::from_utf8_lossy(reply.payload)
                                     ),
                                     ReplyKind::Del => "Del".to_string(),
                                     ReplyKind::Err => format!(
                                         "Err encoding={:?} payload={:?}",
-                                        reply.err_encoding(),
-                                        String::from_utf8_lossy(reply.payload())
+                                        reply.encoding,
+                                        String::from_utf8_lossy(reply.payload)
                                     ),
                                 };
                                 log::info!(
                                     "{BINARY}: ZGET REPLY RECEIVED rid={} keyexpr='{}' body={}",
-                                    reply.rid(),
-                                    reply.keyexpr(),
+                                    reply.rid,
+                                    reply.keyexpr,
                                     body_text
                                 );
                             },

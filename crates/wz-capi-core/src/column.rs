@@ -728,7 +728,7 @@ mod tests {
 
     unsafe fn reply_ignored(
         _owner: *mut c_void,
-        _reply: &dyn wz_session_core::reply_sink::ReplyView,
+        _reply: &wz_session_core::reply_sink::ReplyRef<'_>,
     ) {
     }
 

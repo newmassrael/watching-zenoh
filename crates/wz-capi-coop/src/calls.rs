@@ -167,7 +167,7 @@ impl RoundCall for GetCall {
 
 #[cfg(feature = "query")]
 impl wz_session_core::round::ReplyCall for GetCall {
-    fn hand(&self, reply: &dyn wz_session_core::reply_sink::ReplyView) {
+    fn hand(&self, reply: &wz_session_core::reply_sink::ReplyRef<'_>) {
         GetCall::hand(self, reply);
     }
 }

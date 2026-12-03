@@ -80,11 +80,10 @@
 //!   when the beacon is ahead of `last_delivered` (zenoh :1045-1149). The
 //!   producer beacon is the separate `ext-pubsub-sample-miss-detection` atom.
 //!
-//! A recovered reply cannot carry its original body timestamp (the
-//! [`crate::reply_sink::ReplyView`] seam surfaces source_info / encoding /
-//! attachment, not the reply timestamp), so a retransmitted sample is delivered
-//! timestamp-less — a documented fidelity gap, not silent (the recovery
-//! essential is the source identity that re-keys it).
+//! A recovered reply carries its original body timestamp in its record
+//! ([`crate::reply_sink::ReplyRef`]) beside its source_info, encoding and
+//! attachment, so a retransmitted sample keeps it (the recovery essential is
+//! still the source identity that re-keys it).
 
 use std::sync::Arc;
 
@@ -101,7 +100,7 @@ use crate::session_glue::SessionLinkActions;
 
 use wz_session_core::locality::Locality;
 #[cfg(feature = "ext-pubsub-advanced-recovery")]
-use wz_session_core::reply_sink::ReplyView;
+use wz_session_core::reply_sink::ReplyRef;
 #[cfg(feature = "ext-pubsub-advanced-recovery")]
 use wz_session_core::sample_kind::SampleKind;
 #[cfg(feature = "ext-pubsub-advanced-recovery")]
@@ -316,12 +315,12 @@ fn issue_recovery_get<R, T>(
     let issued = session.query(
         keyexpr,
         opts,
-        move |reply: &dyn ReplyView| {
+        move |reply: &ReplyRef<'_>| {
             // The `_anyke` counterpart (see this fn's docs): a reply keyed outside
             // the subscription is dropped here rather than delivered as if it were
             // a sample on it. The subscription key is owned because the callback
             // is `'static`; the matcher reads both keys as text.
-            if !wz_session_core::keyexpr_match::keyexpr_intersects(&sub, reply.keyexpr()) {
+            if !wz_session_core::keyexpr_match::keyexpr_intersects(&sub, reply.keyexpr) {
                 return;
             }
             // R2554 — the SAME entry the live subscription uses, which is what
@@ -3073,8 +3072,7 @@ mod tests {
     /// The assertion is on `(kind, payload)` pairs, not payloads: a Del rebuilt
     /// as an empty Put has the same payload and only the kind discriminates.
     /// The recovered TIMESTAMP is asserted separately — it is the second thing
-    /// y561 restored, after a doc comment claimed for rounds that `ReplyView`
-    /// had no timestamp accessor when R311y321 had already added one.
+    /// y561 restored: the reply's record carries the timestamp.
     #[cfg(all(
         feature = "ext-pubsub-advanced-recovery",
         feature = "ext-pubsub-advanced-cache",
@@ -3190,8 +3188,7 @@ mod tests {
             stamps.lock().unwrap()[3],
             Some(103),
             "the recovered sample carries the timestamp the cache retained \
-             (100 + sn) — ReplyView::timestamp has existed since R311y321 and \
-             the recovery path now reads it"
+             (100 + sn), which the reply's record carries"
         );
     }
 
@@ -4357,7 +4354,7 @@ mod tests {
             .unwrap()
             .face()
             .replies
-            .deliver_local_reply(&inbound);
+            .deliver_local_reply(&inbound.record());
         session.drain_deferred_fires();
     }
 

@@ -16,7 +16,7 @@ use alloc::sync::Arc;
 use core::mem::ManuallyDrop;
 
 use wz_session_core::query_sink::{QueryRef, ReplyOut};
-use wz_session_core::reply_sink::ReplyView;
+use wz_session_core::reply_sink::ReplyRef;
 use wz_session_core::wire_id::RequestId;
 
 use crate::Refusal;
@@ -275,12 +275,12 @@ pub enum ReplyCallback {
 }
 
 /// A Rust program's reply callback, as [`ReplyCallback::Shared`] shares it.
-pub type SharedReplyFn = dyn Fn(&dyn ReplyView) + Send + Sync;
+pub type SharedReplyFn = dyn Fn(&ReplyRef<'_>) + Send + Sync;
 
 /// The parts of a C program's closure an engine calls ([`ReplyCallback::Raw`]).
 #[derive(Clone, Copy)]
 pub struct RawReplyCallback {
-    call: unsafe fn(context: *mut core::ffi::c_void, reply: &dyn ReplyView),
+    call: unsafe fn(context: *mut core::ffi::c_void, reply: &ReplyRef<'_>),
     context: *mut core::ffi::c_void,
     drop: Option<unsafe fn(context: *mut core::ffi::c_void)>,
     told: Option<unsafe fn(context: *mut core::ffi::c_void, end: GetOutcome)>,
@@ -307,7 +307,7 @@ pub enum GetOutcome {
 /// and the caller's tag, which the get's row keeps and its end hands back.
 #[derive(Clone, Copy)]
 pub struct OwnedReplyCallback {
-    call: unsafe fn(owner: *mut core::ffi::c_void, reply: &dyn ReplyView),
+    call: unsafe fn(owner: *mut core::ffi::c_void, reply: &ReplyRef<'_>),
     owner: *mut core::ffi::c_void,
     tag: u64,
     end: unsafe fn(owner: *mut core::ffi::c_void, tag: u64),
@@ -327,7 +327,7 @@ impl ReplyCallback {
     /// # Safety
     /// As [`crate::SubscriberSink::raw`]'s.
     pub unsafe fn raw(
-        call: unsafe fn(context: *mut core::ffi::c_void, reply: &dyn ReplyView),
+        call: unsafe fn(context: *mut core::ffi::c_void, reply: &ReplyRef<'_>),
         context: *mut core::ffi::c_void,
         drop: Option<unsafe fn(context: *mut core::ffi::c_void)>,
     ) -> Self {
@@ -346,7 +346,7 @@ impl ReplyCallback {
     /// As [`Self::raw`]'s; `told` may be called from any thread with the engine's locks held, so
     /// it reaches nothing of the session.
     pub unsafe fn raw_told(
-        call: unsafe fn(context: *mut core::ffi::c_void, reply: &dyn ReplyView),
+        call: unsafe fn(context: *mut core::ffi::c_void, reply: &ReplyRef<'_>),
         context: *mut core::ffi::c_void,
         drop: Option<unsafe fn(context: *mut core::ffi::c_void)>,
         told: unsafe fn(context: *mut core::ffi::c_void, end: GetOutcome),
@@ -360,7 +360,7 @@ impl ReplyCallback {
     }
 
     /// A Rust program's closure, shared.
-    pub fn shared(call: impl Fn(&dyn ReplyView) + Send + Sync + 'static) -> Self {
+    pub fn shared(call: impl Fn(&ReplyRef<'_>) + Send + Sync + 'static) -> Self {
         Self::Shared(ManuallyDrop::new(Arc::new(call)))
     }
 
@@ -371,7 +371,7 @@ impl ReplyCallback {
     /// # Safety
     /// As [`crate::SubscriberSink::raw`]'s, `owner` as its context.
     pub unsafe fn of_owner(
-        call: unsafe fn(owner: *mut core::ffi::c_void, reply: &dyn ReplyView),
+        call: unsafe fn(owner: *mut core::ffi::c_void, reply: &ReplyRef<'_>),
         owner: *mut core::ffi::c_void,
         tag: u64,
         end: unsafe fn(owner: *mut core::ffi::c_void, tag: u64),
@@ -408,7 +408,7 @@ impl ReplyCallback {
     }
 
     /// Hand `reply` to the callback.
-    pub fn call(&self, reply: &dyn ReplyView) {
+    pub fn call(&self, reply: &ReplyRef<'_>) {
         match self {
             // SAFETY: `Self::raw`'s contract: the call may be made from here, now.
             Self::Raw(raw) => unsafe { (raw.call)(raw.context, reply) },
@@ -608,7 +608,7 @@ mod tests {
         );
     }
 
-    unsafe fn ignore_reply(_context: *mut c_void, _reply: &dyn ReplyView) {}
+    unsafe fn ignore_reply(_context: *mut c_void, _reply: &ReplyRef<'_>) {}
 
     unsafe fn note_told(context: *mut c_void, end: GetOutcome) {
         let counts = &*(context as *const Counts);
@@ -696,7 +696,7 @@ mod tests {
         drop(shared);
         assert_eq!(Arc::strong_count(&held), 1, "the get's closure let go");
 
-        unsafe fn no_reply(_context: *mut c_void, _reply: &dyn ReplyView) {}
+        unsafe fn no_reply(_context: *mut c_void, _reply: &ReplyRef<'_>) {}
         unsafe fn ended(owner: *mut c_void, tag: u64) {
             (*(owner as *const Counts))
                 .drops

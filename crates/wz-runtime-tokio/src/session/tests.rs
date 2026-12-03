@@ -3255,9 +3255,9 @@ fn query_locality_session_local_fires_loopback_only_and_completes_inline() {
         QueryOptions::get().with_allowed_destination(Locality::SessionLocal),
         move |reply| {
             r.fetch_add(1, Ordering::SeqCst);
-            assert_eq!(reply.keyexpr(), "home/temp");
-            assert_eq!(reply.kind(), ReplyKind::Put);
-            assert_eq!(reply.payload(), b"22.5");
+            assert_eq!(reply.keyexpr, "home/temp");
+            assert_eq!(reply.kind, ReplyKind::Put);
+            assert_eq!(reply.payload, b"22.5");
         },
         move |_rid| {
             f.fetch_add(1, Ordering::SeqCst);
@@ -3548,7 +3548,7 @@ fn query_loopback_propagates_del_body() {
             "clear/me",
             QueryOptions::get().with_allowed_destination(Locality::SessionLocal),
             move |reply| {
-                *cap_cb.lock().unwrap() = Some(InboundReply::from_view(reply));
+                *cap_cb.lock().unwrap() = Some(InboundReply::from_record(reply));
             },
             |_| {},
         )
@@ -3601,7 +3601,7 @@ fn query_loopback_propagates_err_body_with_encoding_tuple() {
             "error/path",
             QueryOptions::get().with_allowed_destination(Locality::SessionLocal),
             move |reply| {
-                *cap_cb.lock().unwrap() = Some(InboundReply::from_view(reply));
+                *cap_cb.lock().unwrap() = Some(InboundReply::from_record(reply));
             },
             |_| {},
         )
@@ -4248,7 +4248,7 @@ fn declare_adminspace_reports_the_negotiated_shm_flag() {
             &root,
             QueryOptions::get().with_allowed_destination(Locality::SessionLocal),
             move |reply| {
-                *p.lock().unwrap() = Some(reply.payload().to_vec());
+                *p.lock().unwrap() = Some(reply.payload.to_vec());
             },
             |_| {},
         )
@@ -4318,7 +4318,7 @@ fn declare_adminspace_applies_a_permitted_config_write_to_what_it_serves() {
                 &root,
                 QueryOptions::get().with_allowed_destination(Locality::SessionLocal),
                 move |reply| {
-                    *p.lock().unwrap() = Some(reply.payload().to_vec());
+                    *p.lock().unwrap() = Some(reply.payload.to_vec());
                 },
                 |_| {},
             )
@@ -4395,9 +4395,9 @@ fn declare_adminspace_answers_root_get_with_local_data_json() {
             &root,
             QueryOptions::get().with_allowed_destination(Locality::SessionLocal),
             move |reply| {
-                *p.lock().unwrap() = Some(reply.payload().to_vec());
+                *p.lock().unwrap() = Some(reply.payload.to_vec());
                 *e.lock().unwrap() = reply
-                    .put_encoding()
+                    .encoding
                     .map(|(id, s)| (id, s.map(|s| String::from_utf8_lossy(s).into_owned())));
             },
             |_| {},
@@ -4476,7 +4476,7 @@ fn declare_adminspace_with_config_answers_a_client_under_its_own_role() {
                 move |reply| {
                     r.lock()
                         .unwrap()
-                        .push((reply.keyexpr().to_string(), reply.payload().to_vec()));
+                        .push((reply.keyexpr.to_string(), reply.payload.to_vec()));
                 },
                 |_| {},
             )
@@ -4607,7 +4607,7 @@ fn a_peer_session_answers_its_north_region_and_a_client_session_none() {
                 move |reply| {
                     r.lock()
                         .unwrap()
-                        .push((reply.keyexpr().to_string(), reply.payload().to_vec()));
+                        .push((reply.keyexpr.to_string(), reply.payload.to_vec()));
                 },
                 |_| {},
             )
@@ -4834,7 +4834,7 @@ fn declare_adminspace_answers_the_subscriber_leg_from_the_peer_faces_table() {
             move |reply| {
                 r.lock()
                     .unwrap()
-                    .push((reply.keyexpr().to_string(), reply.payload().to_vec()));
+                    .push((reply.keyexpr.to_string(), reply.payload.to_vec()));
             },
             |_| {},
         )
@@ -4921,7 +4921,7 @@ fn declare_adminspace_answers_the_token_leg_from_the_peers_liveliness_tokens() {
             move |reply| {
                 r.lock()
                     .unwrap()
-                    .push((reply.keyexpr().to_string(), reply.payload().to_vec()));
+                    .push((reply.keyexpr.to_string(), reply.payload.to_vec()));
             },
             |_| {},
         )
@@ -4986,9 +4986,9 @@ fn declare_adminspace_config_get_returns_typed_config_json() {
             &config_key,
             QueryOptions::get().with_allowed_destination(Locality::SessionLocal),
             move |reply| {
-                *p.lock().unwrap() = Some(reply.payload().to_vec());
+                *p.lock().unwrap() = Some(reply.payload.to_vec());
                 *e.lock().unwrap() = reply
-                    .put_encoding()
+                    .encoding
                     .map(|(id, s)| (id, s.map(|s| String::from_utf8_lossy(s).into_owned())));
             },
             |_| {},
@@ -5038,9 +5038,9 @@ fn declare_adminspace_metrics_get_returns_openmetrics_text() {
             &metrics_ke,
             QueryOptions::get().with_allowed_destination(Locality::SessionLocal),
             move |reply| {
-                *p.lock().unwrap() = Some(reply.payload().to_vec());
+                *p.lock().unwrap() = Some(reply.payload.to_vec());
                 *e.lock().unwrap() = reply
-                    .put_encoding()
+                    .encoding
                     .map(|(id, s)| (id, s.map(|s| String::from_utf8_lossy(s).into_owned())));
             },
             |_| {},
@@ -5136,7 +5136,7 @@ fn declare_adminspace_wildcard_get_fires_local_data_and_metrics() {
             &wild,
             QueryOptions::get().with_allowed_destination(Locality::SessionLocal),
             move |reply| {
-                r.lock().unwrap().push(reply.keyexpr().to_string());
+                r.lock().unwrap().push(reply.keyexpr.to_string());
             },
             |_| {},
         )
@@ -5231,9 +5231,9 @@ fn declare_adminspace_surface_document_arrives_over_the_query_path() {
             &surface,
             QueryOptions::get().with_allowed_destination(Locality::SessionLocal),
             move |reply| {
-                *b.lock().unwrap() = Some(reply.payload().to_vec());
+                *b.lock().unwrap() = Some(reply.payload.to_vec());
                 *e.lock().unwrap() = reply
-                    .put_encoding()
+                    .encoding
                     .map(|(id, s)| (id, s.map(|s| String::from_utf8_lossy(s).into_owned())));
             },
             |_| {},
@@ -6498,7 +6498,7 @@ fn query_aliased_inline_suffix_passes_through_to_wire_and_loopback() {
             "home/temp/kitchen",
             get_opts_in_arrival_order(),
             move |reply| {
-                *cap_cb.lock().unwrap() = Some(InboundReply::from_view(reply));
+                *cap_cb.lock().unwrap() = Some(InboundReply::from_record(reply));
             },
             |_| {},
         )
@@ -6548,7 +6548,7 @@ fn query_aliased_auto_resolves_loopback_from_outbound_mapping_table() {
             None,
             get_opts_in_arrival_order(),
             move |reply| {
-                *cap_cb.lock().unwrap() = Some(InboundReply::from_view(reply));
+                *cap_cb.lock().unwrap() = Some(InboundReply::from_record(reply));
             },
             |_| {},
         )
@@ -6627,7 +6627,7 @@ fn query_aliased_auto_with_inline_suffix_concatenates_for_loopback() {
             Some("/kitchen"),
             QueryOptions::get().with_allowed_destination(Locality::SessionLocal),
             move |reply| {
-                *cap_cb.lock().unwrap() = Some(InboundReply::from_view(reply));
+                *cap_cb.lock().unwrap() = Some(InboundReply::from_record(reply));
             },
             |_| {},
         )
@@ -7421,7 +7421,7 @@ fn querier_aliased_get_resolves_loopback_through_outbound_mapping_table() {
     let handle = qa
         .get(
             move |reply| {
-                *cap_cb.lock().unwrap() = Some(InboundReply::from_view(reply));
+                *cap_cb.lock().unwrap() = Some(InboundReply::from_record(reply));
             },
             |_| {},
         )
@@ -7491,7 +7491,7 @@ fn querier_aliased_get_threads_inline_suffix_into_composite_literal() {
     );
     qa.get(
         move |reply| {
-            *cap_cb.lock().unwrap() = Some(InboundReply::from_view(reply));
+            *cap_cb.lock().unwrap() = Some(InboundReply::from_record(reply));
         },
         |_| {},
     )
@@ -7586,7 +7586,7 @@ fn reply_timestamps_seen_on(
                 writer
                     .lock()
                     .unwrap()
-                    .push((reply.timestamp().map(|t| t.time), reply.payload().to_vec()));
+                    .push((reply.timestamp.map(|t| t.time), reply.payload.to_vec()));
             },
             |_| {},
         )
@@ -7683,7 +7683,7 @@ fn stamped_reply_outcome(options: QueryableOptions, time: u64) -> StampedReplyOu
                 writer
                     .lock()
                     .unwrap()
-                    .push(reply.timestamp().map(|t| (t.time, t.zid.to_vec())));
+                    .push(reply.timestamp.map(|t| (t.time, t.zid.to_vec())));
             },
             |_| {},
         )
@@ -7756,7 +7756,7 @@ fn plain_reply_stamp_seen_by(options: QueryableOptions) -> (Option<Vec<u8>>, Vec
                 writer
                     .lock()
                     .unwrap()
-                    .push(reply.timestamp().map(|t| t.zid.to_vec()));
+                    .push(reply.timestamp.map(|t| t.zid.to_vec()));
             },
             |_| {},
         )
@@ -8217,7 +8217,7 @@ fn a_local_get_of_a_session_stating_two_pending_replies_hears_all_ten() {
             "home/many",
             get_opts_in_arrival_order().with_allowed_destination(Locality::SessionLocal),
             move |reply| {
-                h.lock().unwrap().push(reply.payload().to_vec());
+                h.lock().unwrap().push(reply.payload.to_vec());
             },
             move |_| {
                 f.fetch_add(1, Ordering::SeqCst);
@@ -13485,8 +13485,8 @@ async fn a_pico_dialect_liveliness_get_drops_a_token_off_its_key() {
             .liveliness_get(
                 "live/**",
                 LivelinessGetOptions::default(),
-                move |reply: &dyn wz_session_core::reply_sink::ReplyView| {
-                    got.lock().unwrap().push(reply.keyexpr().to_owned());
+                move |reply: &wz_session_core::reply_sink::ReplyRef<'_>| {
+                    got.lock().unwrap().push(reply.keyexpr.to_owned());
                 },
                 |_| {},
             )
@@ -17242,7 +17242,7 @@ fn local_query_against_deferred_queryable_delivers_before_return() {
             "home/temp",
             QueryOptions::get().with_allowed_destination(Locality::SessionLocal),
             move |reply| {
-                assert_eq!(reply.payload(), b"21.0");
+                assert_eq!(reply.payload, b"21.0");
                 log_r.lock().unwrap().push("reply");
             },
             move |_rid| {
@@ -17371,7 +17371,7 @@ fn remote_only_query_does_not_drain_another_planes_staged_fire() {
     let issued = session.query(
         "q/**",
         opts,
-        |_r: &dyn wz_session_core::reply_sink::ReplyView| {},
+        |_r: &wz_session_core::reply_sink::ReplyRef<'_>| {},
         |_rid: wz_session_core::wire_id::RequestId| {},
     );
     // Non-vacuity: the query must actually have reached the drain site. A query
@@ -17452,7 +17452,7 @@ fn query_with_latest_consolidation_delivers_one_reply_per_keyexpr() {
             QueryOptions::get()
                 .with_allowed_destination(Locality::SessionLocal)
                 .with_consolidation(ConsolidationMode::Latest),
-            move |reply| seen_cb.lock().unwrap().push(reply.payload().to_vec()),
+            move |reply| seen_cb.lock().unwrap().push(reply.payload.to_vec()),
             |_| {},
         )
         .expect("query-get feature is ON in this test build");
@@ -17524,7 +17524,7 @@ fn query_with_explicit_none_consolidation_still_delivers_every_reply() {
             QueryOptions::get()
                 .with_allowed_destination(Locality::SessionLocal)
                 .with_consolidation(ConsolidationMode::None),
-            move |reply| seen_cb.lock().unwrap().push(reply.payload().to_vec()),
+            move |reply| seen_cb.lock().unwrap().push(reply.payload.to_vec()),
             |_| {},
         )
         .expect("query-get feature is ON in this test build");
@@ -17653,7 +17653,7 @@ fn a_default_get_consolidates_to_the_latest_reply_like_zenoh() {
             "hist/key",
             // NO consolidation named — this is the whole point of the test.
             QueryOptions::get().with_allowed_destination(Locality::SessionLocal),
-            move |reply| seen_cb.lock().unwrap().push(reply.payload().to_vec()),
+            move |reply| seen_cb.lock().unwrap().push(reply.payload.to_vec()),
             move |_| {
                 finals_cb.fetch_add(1, Ordering::SeqCst);
             },
@@ -17730,7 +17730,7 @@ fn a_default_get_with_a_time_range_selector_does_not_consolidate() {
             QueryOptions::get()
                 .with_allowed_destination(Locality::SessionLocal)
                 .with_parameters(b"_time=[now(-10s)..]".to_vec()),
-            move |reply| seen_cb.lock().unwrap().push(reply.payload().to_vec()),
+            move |reply| seen_cb.lock().unwrap().push(reply.payload.to_vec()),
             |_| {},
         )
         .expect("query-get feature is ON in this test build");
@@ -17794,7 +17794,7 @@ fn a_default_get_refuses_a_reply_keyed_outside_the_query() {
         .query(
             "demo/inside",
             QueryOptions::get().with_allowed_destination(Locality::SessionLocal),
-            move |reply| seen_cb.lock().unwrap().push(reply.payload().to_vec()),
+            move |reply| seen_cb.lock().unwrap().push(reply.payload.to_vec()),
             move |_| {
                 finals_cb.fetch_add(1, Ordering::SeqCst);
             },
@@ -17849,7 +17849,7 @@ fn a_wildcard_get_refuses_a_reply_outside_the_pattern() {
         .query(
             "demo/**",
             QueryOptions::get().with_allowed_destination(Locality::SessionLocal),
-            move |reply| seen_cb.lock().unwrap().push(reply.payload().to_vec()),
+            move |reply| seen_cb.lock().unwrap().push(reply.payload.to_vec()),
             |_| {},
         )
         .expect("query-get feature is ON in this test build");
@@ -17896,7 +17896,7 @@ fn accept_replies_any_reinstates_a_reply_keyed_outside_the_query() {
             get_opts_in_arrival_order()
                 .with_allowed_destination(Locality::SessionLocal)
                 .with_accept_replies(ReplyKeyExpr::Any),
-            move |reply| seen_cb.lock().unwrap().push(reply.payload().to_vec()),
+            move |reply| seen_cb.lock().unwrap().push(reply.payload.to_vec()),
             |_| {},
         )
         .expect("query-get feature is ON in this test build");
@@ -20144,7 +20144,7 @@ fn deadline_replies(
 #[cfg(all(feature = "query-get", feature = "query-timeout"))]
 #[test]
 fn a_query_tells_its_deadline_as_its_options_say() {
-    use wz_session_core::reply_sink::{DeadlineTold, ReplyView};
+    use wz_session_core::reply_sink::{DeadlineTold, ReplyRef};
     for told in [DeadlineTold::Reply, DeadlineTold::Silent] {
         let (session, _driver) = build_session();
         let (replies, finals): DeadlineSeen = (
@@ -20160,8 +20160,8 @@ fn a_query_tells_its_deadline_as_its_options_say() {
                     .with_allowed_destination(Locality::Remote)
                     .with_timeout_ms(60_000)
                     .with_deadline_told(told),
-                move |reply: &dyn ReplyView| {
-                    let reply = (reply.kind(), reply.payload().to_vec());
+                move |reply: &ReplyRef<'_>| {
+                    let reply = (reply.kind, reply.payload.to_vec());
                     seen.lock().unwrap().push(reply);
                 },
                 move |_| {
@@ -20191,7 +20191,7 @@ fn a_query_tells_its_deadline_as_its_options_say() {
 #[cfg(feature = "liveliness-get")]
 #[test]
 fn a_liveliness_get_tells_its_deadline_as_its_options_say() {
-    use wz_session_core::reply_sink::{DeadlineTold, ReplyView};
+    use wz_session_core::reply_sink::{DeadlineTold, ReplyRef};
     for told in [DeadlineTold::Reply, DeadlineTold::Silent] {
         let (session, _driver) = build_session();
         mark_session_established(&session);
@@ -20207,8 +20207,8 @@ fn a_liveliness_get_tells_its_deadline_as_its_options_say() {
                 LivelinessGetOptions::default()
                     .with_timeout_ms(60_000)
                     .with_deadline_told(told),
-                move |reply: &dyn ReplyView| {
-                    let reply = (reply.kind(), reply.payload().to_vec());
+                move |reply: &ReplyRef<'_>| {
+                    let reply = (reply.kind, reply.payload.to_vec());
                     seen.lock().unwrap().push(reply);
                 },
                 move |_| {

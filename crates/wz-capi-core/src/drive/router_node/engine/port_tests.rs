@@ -37,7 +37,7 @@ use wz_session_core::face::FaceEventKind;
 use wz_session_core::query_mode::ConsolidationMode;
 use wz_session_core::query_options::QueryOptions;
 use wz_session_core::query_sink::{QueryRef, ReplyOut};
-use wz_session_core::reply_sink::{ReplyKind, ReplyView};
+use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
 
 use super::*;
 use crate::drive::{FaceDrive, NodeRole};
@@ -262,7 +262,7 @@ fn a_queryable_declared_through_the_port_answers_a_get_through_the_port() {
                     of: wz_capi_port::GetOf::Query(&QueryOptions::default()),
                 },
                 None,
-                wz_capi_port::ReplyCallback::shared(move |reply: &dyn ReplyView| {
+                wz_capi_port::ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
                     if reply.kind() == ReplyKind::Put {
                         replies
                             .lock()
@@ -672,7 +672,7 @@ fn a_liveliness_get_through_the_port_finds_the_tokens_alive() {
         let ended = Arc::new(AtomicUsize::new(0));
         let into = Arc::clone(&keys);
         let end = Ended(Arc::clone(&ended));
-        let callback = wz_capi_port::ReplyCallback::shared(move |reply: &dyn ReplyView| {
+        let callback = wz_capi_port::ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
             let _ = &end;
             if reply.kind() == ReplyKind::Put {
                 into.lock().unwrap().push(reply.keyexpr().to_owned());
@@ -1208,7 +1208,7 @@ fn a_node_refuses_each_statement_by_name_and_takes_a_call_that_states_none() {
                 None,
                 {
                     let into = Arc::clone(&called);
-                    wz_capi_port::ReplyCallback::shared(move |_: &dyn ReplyView| {
+                    wz_capi_port::ReplyCallback::shared(move |_: &ReplyRef<'_>| {
                         into.fetch_add(1, Ordering::SeqCst);
                     })
                 }
@@ -1230,7 +1230,7 @@ fn a_node_refuses_each_statement_by_name_and_takes_a_call_that_states_none() {
                 of: wz_capi_port::GetOf::Query(&QueryOptions::default())
             },
             None,
-            wz_capi_port::ReplyCallback::shared(|_: &dyn ReplyView| {})
+            wz_capi_port::ReplyCallback::shared(|_: &ReplyRef<'_>| {})
         ),
         Ok(1),
         "a get that states no set is the node's one leg"
@@ -1342,7 +1342,7 @@ fn ask_counting_legs(
                     legs: Arc::clone(&legs),
                     answered: AtomicBool::new(false),
                 };
-                wz_capi_port::ReplyCallback::shared(move |reply: &dyn ReplyView| {
+                wz_capi_port::ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
                     if reply.kind() == ReplyKind::Put {
                         end.answered.store(true, Ordering::SeqCst);
                         end.legs
@@ -1748,12 +1748,12 @@ mod shared_memory {
                           _out: &mut dyn ReplyOut,
                           _holder: &dyn QueryHolder| {
                         let shared = query
-                            .payload_shared()
+                            .payload_shared
                             .and_then(|bytes| bytes.shm_chunk())
                             .is_some();
                         sink.lock()
                             .unwrap()
-                            .push((query.payload().unwrap_or_default().to_vec(), shared));
+                            .push((query.payload.unwrap_or_default().to_vec(), shared));
                     },
                 ) },
             )
@@ -1812,7 +1812,7 @@ mod shared_memory {
                     &QueryOptions::default(),
                     value.send_handle(),
                     None,
-                    wz_capi_port::ReplyCallback::shared(|_: &dyn ReplyView| {}),
+                    wz_capi_port::ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
                 ),
                 Ok(1),
                 "a node asks with a chunk on one leg"
@@ -1865,7 +1865,7 @@ mod shared_memory {
                     &QueryOptions::default(),
                     value.send_handle(),
                     None,
-                    wz_capi_port::ReplyCallback::shared(|_: &dyn ReplyView| {}),
+                    wz_capi_port::ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
                 )
                 .expect("a client asks with a chunk");
         });
@@ -1946,7 +1946,7 @@ mod shared_memory {
                         of: wz_capi_port::GetOf::Query(&QueryOptions::default()),
                     },
                     None,
-                    wz_capi_port::ReplyCallback::shared(move |reply: &dyn ReplyView| {
+                    wz_capi_port::ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
                         if reply.kind() == ReplyKind::Put {
                             let shared = reply
                                 .payload_shared()
@@ -1982,7 +1982,7 @@ mod shared_memory {
                     of: wz_capi_port::GetOf::Query(&QueryOptions::default()),
                 },
                 None,
-                wz_capi_port::ReplyCallback::shared(move |reply: &dyn ReplyView| {
+                wz_capi_port::ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
                     if reply.kind() == ReplyKind::Put {
                         let shared = reply
                             .payload_shared()

@@ -20,7 +20,7 @@ use wz_runtime_coop::ClockSource;
 use wz_session_core::limit_binding::Quota;
 use wz_session_core::locality::Locality;
 use wz_session_core::query_options::QueryOptions;
-use wz_session_core::reply_sink::{ReplyKind, ReplyView};
+use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
 use wz_session_core::sink::SampleView;
 use wz_session_core::WhatAmI;
 
@@ -114,15 +114,15 @@ fn ask_running<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
 ) -> (Result<usize, Refusal>, Arc<Mutex<Leg>>) {
     let leg = Arc::new(Mutex::new(Leg::default()));
     let ends = Ends::mint(&leg);
-    let callback = ReplyCallback::shared(move |view: &dyn ReplyView| {
+    let callback = ReplyCallback::shared(move |view: &ReplyRef<'_>| {
         let _held = &registration;
         if let Some(inside) = &inside {
             inside();
         }
         ends.0.lock().unwrap().replies.push((
-            view.kind(),
-            view.keyexpr().to_owned(),
-            view.payload().to_vec(),
+            view.kind,
+            view.keyexpr.to_owned(),
+            view.payload.to_vec(),
         ));
     });
     let issued = engine.get(
@@ -177,7 +177,7 @@ struct ReadsInside {
 }
 
 /// The raw leg's call: a read of its session from inside the callback, then the reply kept.
-unsafe fn read_inside(context: *mut core::ffi::c_void, reply: &dyn ReplyView) {
+unsafe fn read_inside(context: *mut core::ffi::c_void, reply: &ReplyRef<'_>) {
     // SAFETY: the context is a `ReadsInside` the test leaked, and the session it names outlives
     // every call of the leg, which the session makes.
     let inside = unsafe { &*context.cast::<ReadsInside>() };
@@ -185,9 +185,9 @@ unsafe fn read_inside(context: *mut core::ffi::c_void, reply: &dyn ReplyView) {
     let _ = SessionDrive::read(unsafe { &*inside.engine }, false);
     inside.reads.fetch_add(1, Ordering::SeqCst);
     inside.replies.lock().unwrap().push((
-        reply.kind(),
-        reply.keyexpr().to_owned(),
-        reply.payload().to_vec(),
+        reply.kind,
+        reply.keyexpr.to_owned(),
+        reply.payload.to_vec(),
     ));
 }
 
@@ -766,7 +766,7 @@ struct Owner {
 }
 
 /// An owner's get's call: the test reads no reply of it.
-unsafe fn owner_reply(_owner: *mut core::ffi::c_void, _reply: &dyn ReplyView) {}
+unsafe fn owner_reply(_owner: *mut core::ffi::c_void, _reply: &ReplyRef<'_>) {}
 
 /// An owner's get's end: its tag kept on the owner.
 unsafe fn owner_end(owner: *mut core::ffi::c_void, tag: u64) {
@@ -950,7 +950,7 @@ fn a_get_cancelled_before_its_deadline_bounds_the_wait_no_longer() {
 }
 
 /// A raw leg's call: the tests of a get's cost read no reply.
-pub(super) unsafe fn ignore_reply(_context: *mut core::ffi::c_void, _reply: &dyn ReplyView) {}
+pub(super) unsafe fn ignore_reply(_context: *mut core::ffi::c_void, _reply: &ReplyRef<'_>) {}
 
 /// A raw leg's end: one more on the counter its context names.
 pub(super) unsafe fn count_end(context: *mut core::ffi::c_void) {
@@ -1357,7 +1357,7 @@ fn a_tokens_get_of_a_build_without_them_is_refused_as_not_built() {
         let (router, engine) = opened(&sim, sim.config(), Command::Silence);
         let leg = Arc::new(Mutex::new(Leg::default()));
         let ends = Ends::mint(&leg);
-        let callback = ReplyCallback::shared(move |_: &dyn ReplyView| {
+        let callback = ReplyCallback::shared(move |_: &ReplyRef<'_>| {
             let _held = &ends;
         });
         let refused = engine.get(
@@ -1409,7 +1409,7 @@ impl Told {
     }
 }
 
-unsafe fn told_reply(_context: *mut core::ffi::c_void, _reply: &dyn ReplyView) {}
+unsafe fn told_reply(_context: *mut core::ffi::c_void, _reply: &ReplyRef<'_>) {}
 
 unsafe fn told_end(context: *mut core::ffi::c_void, end: wz_capi_port::GetOutcome) {
     // SAFETY: the context is a `Told` the test leaked.

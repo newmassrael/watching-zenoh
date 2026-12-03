@@ -424,7 +424,7 @@ fn a_lost_link_takes_the_routers_tokens_and_a_new_one_is_told_the_sessions() {
 #[test]
 fn a_token_answering_a_snapshot_is_the_snapshots_and_an_announced_one_the_subscribers() {
     use wz_capi_port::ReplyCallback;
-    use wz_session_core::reply_sink::{DeadlineTold, ReplyView};
+    use wz_session_core::reply_sink::{DeadlineTold, ReplyRef};
 
     let router = Router::start(CatchAll::None);
     let engine = open(&router);
@@ -450,8 +450,8 @@ fn a_token_answering_a_snapshot_is_the_snapshots_and_an_announced_one_the_subscr
             },
         },
         None,
-        ReplyCallback::shared(move |view: &dyn ReplyView| {
-            into.lock().unwrap().push(view.keyexpr().to_owned());
+        ReplyCallback::shared(move |view: &ReplyRef<'_>| {
+            into.lock().unwrap().push(view.keyexpr.to_owned());
         }),
     );
     assert_eq!(issued, Ok(1), "one leg: the link's peer");

@@ -85,7 +85,7 @@ fn published_samples_recover_via_loopback_cache_query() {
     use std::sync::Mutex;
 
     use crate::observer::ApplicationLayerObserver;
-    use crate::reply_sink::ReplyView;
+    use crate::reply_sink::ReplyRef;
     use crate::runtime_impl::TokioTime;
     use crate::session::TokioSession;
 
@@ -137,10 +137,10 @@ fn published_samples_recover_via_loopback_cache_query() {
         .query(
             "demo/data/@adv/**",
             adv_recovery_get_options(),
-            move |reply: &dyn ReplyView| {
+            move |reply: &ReplyRef<'_>| {
                 rec.lock()
                     .expect("reply recorder poisoned")
-                    .push((reply.keyexpr().to_string(), reply.payload().to_vec()));
+                    .push((reply.keyexpr.to_string(), reply.payload.to_vec()));
             },
             |_rid| {},
         )
@@ -237,7 +237,7 @@ fn a_chunk_put_is_cached_as_the_chunk_and_recovered_as_shared_memory() {
     use std::sync::Mutex;
 
     use crate::observer::ApplicationLayerObserver;
-    use crate::reply_sink::ReplyView;
+    use crate::reply_sink::ReplyRef;
     use crate::runtime_impl::TokioTime;
     use crate::session::TokioSession;
     use crate::shm_buffer::IssuedBuffer;
@@ -276,11 +276,11 @@ fn a_chunk_put_is_cached_as_the_chunk_and_recovered_as_shared_memory() {
         .query(
             "demo/data/@adv/**",
             adv_recovery_get_options(),
-            move |reply: &dyn ReplyView| {
+            move |reply: &ReplyRef<'_>| {
                 rec.lock().expect("reply recorder poisoned").push((
-                    reply.payload().to_vec(),
+                    reply.payload.to_vec(),
                     reply
-                        .payload_shared()
+                        .payload_shared
                         .is_some_and(|bytes| bytes.is_shared_memory()),
                 ));
             },
@@ -319,7 +319,7 @@ fn deleted_sample_is_cached_and_recovers_as_a_del_reply() {
     use std::sync::Mutex;
 
     use crate::observer::ApplicationLayerObserver;
-    use crate::reply_sink::{ReplyKind, ReplyView};
+    use crate::reply_sink::{ReplyKind, ReplyRef};
     use crate::runtime_impl::TokioTime;
     use crate::session::TokioSession;
 
@@ -364,12 +364,12 @@ fn deleted_sample_is_cached_and_recovers_as_a_del_reply() {
         .query(
             "demo/data/@adv/**",
             adv_recovery_get_options(),
-            move |reply: &dyn ReplyView| {
+            move |reply: &ReplyRef<'_>| {
                 rec.lock().expect("reply recorder poisoned").push((
-                    reply.kind(),
-                    reply.keyexpr().to_string(),
-                    reply.payload().to_vec(),
-                    reply.source_info().map(|si| si.sn),
+                    reply.kind,
+                    reply.keyexpr.to_string(),
+                    reply.payload.to_vec(),
+                    reply.source_info.map(|si| si.sn),
                 ));
             },
             |_rid| {},
@@ -420,7 +420,7 @@ fn deleted_sample_is_cached_and_recovers_as_a_del_reply() {
 ///
 /// This is the end-to-end arm of the y561 residual, and it is deliberately
 /// driven through the whole chain — `put_with` -> `PublishOptions` ->
-/// `CachedSample` -> `answer_from_ring` -> the reply -> `ReplyView` — rather
+/// `CachedSample` -> `answer_from_ring` -> the reply -> its `ReplyRef` — rather
 /// than asserted on the ring, because the ring was never the only place the
 /// two fields could be lost: before this round `answer_from_ring` had no
 /// attachment slot to pass them through even if the ring had held them.
@@ -437,7 +437,7 @@ fn published_encoding_and_attachment_survive_recovery() {
     use std::sync::Mutex;
 
     use crate::observer::ApplicationLayerObserver;
-    use crate::reply_sink::ReplyView;
+    use crate::reply_sink::ReplyRef;
     use crate::runtime_impl::TokioTime;
     use crate::session::TokioSession;
     use wz_session_core::sample::EncodingHint;
@@ -483,11 +483,11 @@ fn published_encoding_and_attachment_survive_recovery() {
         .query(
             "demo/data/@adv/**",
             adv_recovery_get_options(),
-            move |reply: &dyn ReplyView| {
+            move |reply: &ReplyRef<'_>| {
                 rec.lock().expect("reply recorder poisoned").push((
-                    reply.payload().to_vec(),
-                    reply.put_encoding().map(|(id, _schema)| id),
-                    reply.attachment().map(<[u8]>::to_vec),
+                    reply.payload.to_vec(),
+                    reply.encoding.map(|(id, _schema)| id),
+                    reply.attachment.map(<[u8]>::to_vec),
                 ));
             },
             |_rid| {},

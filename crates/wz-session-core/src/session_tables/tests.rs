@@ -2020,16 +2020,8 @@ fn a_get_stands_until_it_ends_or_is_retired() {
 /// key admits every reply.
 #[test]
 fn a_gets_gate_admits_its_key_and_every_err() {
-    use crate::reply_sink::{BorrowedReply, ReplyKind};
-    let reply = |keyexpr, kind| BorrowedReply {
-        rid: 0,
-        keyexpr,
-        kind,
-        payload: &[],
-        err_encoding: None,
-        attachment: None,
-        put_encoding: None,
-    };
+    use crate::reply_sink::{ReplyKind, ReplyRef};
+    let reply = |keyexpr, kind| ReplyRef::new(0, keyexpr, kind, &[]);
     let mut tables = Tables::new();
     let gated = tables
         .begin_get(
@@ -2374,16 +2366,8 @@ fn a_get_is_cancelled_by_its_handle_and_a_stale_one_reaches_no_later_get() {
 #[cfg(feature = "storage-profile")]
 #[test]
 fn a_latest_get_holds_its_replies_until_they_are_taken_and_retires_with_the_rest() {
-    use crate::reply_sink::{BorrowedReply, ReplyKind, ReplyView};
-    let reply = |keyexpr, payload| BorrowedReply {
-        rid: 0,
-        keyexpr,
-        kind: ReplyKind::Put,
-        payload,
-        err_encoding: None,
-        attachment: None,
-        put_encoding: None,
-    };
+    use crate::reply_sink::{ReplyKind, ReplyRef};
+    let reply = |keyexpr, payload| ReplyRef::new(0, keyexpr, ReplyKind::Put, payload);
     let mut tables = Tables::new();
     let latest = ConsolidationMode::Latest;
     let first = tables
@@ -2432,7 +2416,10 @@ fn a_latest_get_holds_its_replies_until_they_are_taken_and_retires_with_the_rest
         tables.take_held_into(first.handle, &mut taken),
         "the first get holds a reply"
     );
-    assert_eq!((taken.keyexpr(), taken.payload()), ("a", b"two".as_slice()));
+    assert_eq!(
+        (taken.record().keyexpr, taken.record().payload),
+        ("a", b"two".as_slice())
+    );
     assert!(!tables.take_held_into(first.handle, &mut taken));
     assert!(tables.retire_get(second.handle).is_some());
     assert!(
@@ -2448,16 +2435,8 @@ fn a_latest_get_holds_its_replies_until_they_are_taken_and_retires_with_the_rest
 #[cfg(feature = "storage-profile")]
 #[test]
 fn a_reply_is_admitted_by_its_gets_gate_mode_and_standing() {
-    use crate::reply_sink::{BorrowedReply, ReplyKind};
-    let reply = |keyexpr, kind| BorrowedReply {
-        rid: 0,
-        keyexpr,
-        kind,
-        payload: &[],
-        err_encoding: None,
-        attachment: None,
-        put_encoding: None,
-    };
+    use crate::reply_sink::{ReplyKind, ReplyRef};
+    let reply = |keyexpr, kind| ReplyRef::new(0, keyexpr, kind, &[]);
     let mut tables = latched_tables();
     let plain = tables
         .begin_get(
@@ -2593,16 +2572,8 @@ fn a_responses_id_never_names_a_snapshot() {
 #[cfg(all(feature = "liveliness-get", feature = "storage-profile"))]
 #[test]
 fn a_reply_is_admitted_by_one_look_at_the_row_its_id_names() {
-    use crate::reply_sink::{BorrowedReply, ReplyKind};
-    let reply = BorrowedReply {
-        rid: 0,
-        keyexpr: "a/b",
-        kind: ReplyKind::Put,
-        payload: &[],
-        err_encoding: None,
-        attachment: None,
-        put_encoding: None,
-    };
+    use crate::reply_sink::{ReplyKind, ReplyRef};
+    let reply = ReplyRef::new(0, "a/b", ReplyKind::Put, &[]);
     let mut tables = latched_tables();
     let query = tables
         .begin_get(
