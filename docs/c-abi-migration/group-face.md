@@ -313,6 +313,75 @@ What G1 still does, each held by the test named:
 Out of G1, unchanged: the read's marks word and its writers (U1 r2 makes `FaceTable` their one
 writer), the group's read slot (G5), its send state (G2).
 
+### 5.5 G2 and G4 read against the integration tip `d15e3b5137`, and what G4 still owes
+
+Read 2026-12-03 on `g1d2-1203` at `d15e3b5137` (G1 with D2 `4a73e701be` merged into it). G2 needs
+no code: each item of its row is in the tree, held by the test named.
+
+| G2 names | state | held by |
+|---|---|---|
+| a publish's group leg through the row's send place, the session let go of first | `put_on_group_rows` holds each group row's place and sends through the send part it holds (`group_leg`, `group_leg_held`); the carrier form reads the row at `GROUP_PLACE` with no walk | `a_put_on_a_group_is_written_with_the_session_free`, `a_put_on_a_group_holds_the_group_rows_send_place` |
+| `put_on_groups`, `publish_to_groups`, `GROUPS_LEG` and its holder mark | gone; the work form's batch keeps `batch_groups` (3.2) | grep |
+| an operation's hold keeps the group row's place | `Held::Every` over `FacesMark` reaches the group row | `an_operation_tells_the_group_through_the_group_rows_send_place` |
+| a reply or a beacon owed while another thread holds the place leaves once it lets go | `drain_group_replies` and the step's sends wait for the place | `a_final_owed_while_the_groups_place_is_held_leaves_once_it_is_let_go`, `a_beacon_due_while_the_groups_place_is_held_leaves_once_it_is_let_go` |
+| one past the quota dropped and counted once | `ReplySlots::keep` | `a_reply_past_the_slots_is_dropped_and_counted_once` |
+| the batch window through each row's place | `batch_group_rows` | `a_batch_step_on_a_group_holds_the_group_rows_send_place` |
+| counters as words of the runtime's kind | `GroupTxCounts<R>` holds `R::Count` and `R::Flag` (`wz-session-mcu/src/group_drive/tx_state.rs`) | the counters' readers in `tests::group_congested` |
+| the `Rc` pace | gone: `PaceRef`, a handle counting nothing on the session's one pace | `a_join_waits_with_the_sessions_one_pace` |
+
+G4's row, item by item:
+
+| G4 names | state | |
+|---|---|---|
+| `KeptWaits` (U4's one reader) | gone with U4's seat (`5428ba6b90`); the read's kept wait is one `KeptWait` of the reader's own | done |
+| `poll_groups` outside the work form, `Core::dues`' group arm | compiled in the work form alone (`wz_round`); the direct form reads a group's due off its row with every face's | done |
+| the rejoin's time the group row's due | the row's due word holds the join again's time (`face.read.due.set_pump_us(GroupFace::due_us)`) | `a_lost_group_is_joined_again_at_its_rows_due`, no longer ignored, green |
+| `turn_rows`' group branch, `group_turn` as a second turn body, `upkeep_group` entered twice by it | still there | **G4 below** |
+| `read_awaited`'s own lend (`AwaitedReads`, `AwaitedGroup`) | still there | kept, below |
+| the rejoin the row's life (`FaceRow::life`) | the group row's life is written idle at the join and read by no one | moved to TR6, below |
+
+What G4 still does: **one turn body over the row's kind.** A read's walk (`turn_rows`) turns every
+row through `face_pass` and `row_turn`, with no branch of its own for a group. `row_turn` is the one
+turn: a look, a step, and a second look where the step moved the row, each phase choosing its arm by
+the row's kind (`RowKind` in the row's marks):
+
+- the look: a face's is `life_turn` (the life told what the link brings, the session's bookkeeping);
+  a group's is the group's upkeep under the session's lock (the end of its last session read, a
+  join again whose time came made, the join's session seated in the row with the row's send place
+  taken first where the seat changes the send half), then the row's due written and the members'
+  keyexprs asked once the join's first JOIN has left. A look that finds the session closed leaves
+  the group through its row's place and ends the read as a face's look ends it (`SessionClosed`);
+- the step: a face's is `pump_turn`; a group's is `step_group`, or the reads in the group's receive
+  where the read's wait was left to the group (`read_awaited`), then the replies owed drained and,
+  where the session ended, its link closed under the row's place and its pump let go of;
+- the second look: a face's where its step moved it (its life due, its session established); a
+  group's after every step, as the turn before G4 took the session after every step: it reads the
+  end of the session the step ended and writes the row's due.
+
+`group_turn` goes, its parts becoming the group's arms of the look and the step; the open's turn of
+each group row (`first_group_steps`, which sends the first JOIN before the open returns) turns the
+row through `row_turn`. The quiet pass (`look_due`) is a face's alone: a group row is turned whole,
+so a pass that turned one is not steady and keeps no wait, as before. Nothing a member's datagram
+does changes; the group suites hold it (`tests::group` in both forms, with and without
+`multicast-beside-unicast`, and `host_group`). New test:
+`every_row_a_read_walks_is_turned_by_the_one_row_turn` (`tests/group.rs`): a read of a member that
+listens beside its group turns the dial row and the group row through `row_turn`, one turn each
+(`Takes::row_turns` counted by kind); red if the group row is turned by a body of its own.
+
+Kept, and why:
+
+- `read_awaited` over `AwaitedReads` is the rule of the reads in a group's receive (a datagram a step,
+  the read's turn owed ending them) written apart from the engine, so its scripted tests
+  (`group.rs`: the deadline, the owed turn, the end, the empty wait) judge the rule with no socket.
+  `AwaitedGroup` is its one adapter onto the row's pump; the group's step arm calls it.
+- The rejoin as the row's life: the life column is `unicast_link`'s machine (`link_life.rs`), whose
+  lost link is dialled again at once and whose taken face goes with its link; a group's end is joined
+  again `redial_ms` later and the row stays. Bending that chart to a group would put a group's states
+  in every link's machine. The owner's TR6 ruling (`transport-l2.md` 6.10: one chart, an instance per
+  transport row, the lease rule one state above) gives the group row its own instance of the one
+  transport chart, and U5c compiles it; until that pin the rejoin's time is the row's due (above),
+  and the group row's life stays written idle and read by no one.
+
 ## 6. What main measures at each tip
 
 - Twin and client totals and areas (the client unchanged to the byte at every step).
