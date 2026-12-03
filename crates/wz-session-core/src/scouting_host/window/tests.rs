@@ -162,6 +162,12 @@ fn a_survey_records_every_answer_for_its_whole_budget() {
         ),
         (1, 2, 1, 0)
     );
+    let kept: Vec<u8> = list
+        .into_hellos()
+        .iter()
+        .map(|hello| hello.zid[0])
+        .collect();
+    assert_eq!(kept, [0x11, 0x22], "the record hands over what it holds");
 }
 
 /// A lookup ends at its first Hello: the next one, read in the same round after the window ended,

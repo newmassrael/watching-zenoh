@@ -44,6 +44,11 @@ impl HelloList {
         &self.hellos
     }
 
+    /// Every Hello recorded, in arrival order, handed over by the record.
+    pub fn into_hellos(self) -> Vec<ScoutedHello> {
+        self.hellos
+    }
+
     /// The first locator a recorded Hello advertised: the dial target.
     pub fn discovered_locator(&self) -> Option<&str> {
         self.discovered.as_deref()

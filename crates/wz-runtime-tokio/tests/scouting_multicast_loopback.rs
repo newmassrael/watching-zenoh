@@ -32,8 +32,7 @@ use wz_codecs::wire_const;
 use wz_runtime_tokio::policy::MulticastLoopback;
 use wz_runtime_tokio::runtime_impl::TokioTime;
 use wz_runtime_tokio::scouting_glue::{
-    drive_scouting_until_resolved, new_scouting_engine, ScoutOutcome, ScoutRxIgnored,
-    ScoutingActions,
+    drive_scouting_until_resolved, HelloList, ScoutOutcome, ScoutRxIgnored, ScoutWindow,
 };
 use wz_runtime_tokio::{McastSocketConfig, UdpDriver};
 use wz_session_core::scout_params::ScoutParams;
@@ -192,14 +191,14 @@ async fn scout_discovers_peer_locator_over_multicast() {
     let mut driver = UdpDriver::bind_multicast(GROUP, PORT, loopback_on())
         .await
         .expect("bind multicast scouting link");
-    let actions = ScoutingActions::new(ScoutParams {
+    let mut window = ScoutWindow::new(ScoutParams {
         what: 0x03, // ROUTER | PEER
         zid: Some([0xAA, 0xBB, 0xCC, 0xDD].into()),
         timeout_ms: 1000,
         // The implicit-scout arm: this e2e asserts ONE discovered locator.
         exit_on_first: true,
     });
-    let mut engine = new_scouting_engine(&actions);
+    let mut hellos = HelloList::new();
 
     // Responder: an ephemeral socket (no group-port bind, so no
     // SO_REUSEADDR contention) that sends a Hello to the group once the
@@ -217,8 +216,8 @@ async fn scout_discovers_peer_locator_over_multicast() {
     let clock = TokioTime::new();
     let outcome = drive_scouting_until_resolved(
         &mut driver,
-        &actions,
-        &mut engine,
+        &mut window,
+        &mut hellos,
         &clock,
         Some(10_000), // iteration guard so a missing Hello cannot hang CI
         50,           // scheduler-tick cadence (ms); window itself is SCXML-owned
@@ -232,7 +231,7 @@ async fn scout_discovers_peer_locator_over_multicast() {
         ScoutOutcome::Discovered(PEER_LOCATOR.to_string()),
         "scout should resolve the peer locator from the Hello"
     );
-    let trace = actions.trace_snapshot();
+    let trace = window.trace();
     assert_eq!(trace.scout_emit, 1, "exactly one Scout emitted");
     assert_eq!(trace.record_hello, 1, "exactly one Hello recorded");
     assert_eq!(trace.tx_failed, 0, "multicast send succeeded");
@@ -275,13 +274,13 @@ async fn a_scouter_told_to_use_another_group_joins_that_group_and_only_that_grou
         let mut driver = UdpDriver::bind_multicast(MOVED_GROUP, MOVED_PORT, loopback_on())
             .await
             .expect("bind the MOVED multicast scouting link");
-        let actions = ScoutingActions::new(ScoutParams {
+        let mut window = ScoutWindow::new(ScoutParams {
             what: 0x03,
             zid: Some([0xAA, 0xBB, 0xCC, 0xDD].into()),
             timeout_ms: 500,
             exit_on_first: true,
         });
-        let mut engine = new_scouting_engine(&actions);
+        let mut hellos = HelloList::new();
 
         let responder = group_sender().await;
         let hello = craft_hello_datagram(MOVED_LOCATOR);
@@ -299,8 +298,8 @@ async fn a_scouter_told_to_use_another_group_joins_that_group_and_only_that_grou
         let clock = TokioTime::new();
         let outcome = drive_scouting_until_resolved(
             &mut driver,
-            &actions,
-            &mut engine,
+            &mut window,
+            &mut hellos,
             &clock,
             Some(10_000),
             50,
@@ -335,7 +334,7 @@ async fn a_scouter_told_to_use_another_group_joins_that_group_and_only_that_grou
 ///
 /// ## What was only proven socket-free
 ///
-/// `ScoutingActions::ignored_datagrams` and the conservation it satisfies —
+/// `HelloList::ignored` and the conservation it satisfies —
 /// `hellos + ignored == observed` — were witnessed by feeding a scripted list
 /// into the drive loop. That grades the CLASSIFIER, and it cannot grade the two
 /// halves that only a socket has: whether the datagrams reach the window at all,
@@ -363,7 +362,7 @@ async fn every_datagram_from_a_real_group_lands_in_exactly_one_accumulator() {
     let mut driver = UdpDriver::bind_multicast(GROUP, PORT, loopback_on())
         .await
         .expect("bind multicast scouting link");
-    let actions = ScoutingActions::new(ScoutParams {
+    let mut window = ScoutWindow::new(ScoutParams {
         what: 0x03,
         zid: Some(
             wz_session_core::session_zid::SessionZid::new(OUR_ZID)
@@ -374,7 +373,7 @@ async fn every_datagram_from_a_real_group_lands_in_exactly_one_accumulator() {
         // datagram below is observed by ONE window.
         exit_on_first: false,
     });
-    let mut engine = new_scouting_engine(&actions);
+    let mut hellos = HelloList::new();
 
     let stranger = group_sender().await;
     let sent: Vec<Vec<u8>> = vec![
@@ -400,24 +399,31 @@ async fn every_datagram_from_a_real_group_lands_in_exactly_one_accumulator() {
     });
 
     let clock = TokioTime::new();
-    drive_scouting_until_resolved(&mut driver, &actions, &mut engine, &clock, Some(10_000), 50)
-        .await;
+    drive_scouting_until_resolved(
+        &mut driver,
+        &mut window,
+        &mut hellos,
+        &clock,
+        Some(10_000),
+        50,
+    )
+    .await;
     let sent_count = sender.await.expect("sender task");
 
-    let hellos = actions.scouted_hellos();
-    let ignored = actions.ignored_datagrams();
+    let ignored = hellos.ignored();
+    let hellos = hellos.hellos();
 
     // The SELF-ECHO is the half no scripted link can witness: it is on the wire
     // only because the scouting socket asked for the loopback.
     assert_eq!(
-        verdicts(&ignored, &ScoutRxIgnored::SelfEcho),
+        verdicts(ignored, &ScoutRxIgnored::SelfEcho),
         1,
         "our own Scout must come back from the group exactly once; ignored={ignored:?}"
     );
-    assert_eq!(verdicts(&ignored, &ScoutRxIgnored::Undecodable), 1);
-    assert_eq!(verdicts(&ignored, &ScoutRxIgnored::ForeignScout), 1);
+    assert_eq!(verdicts(ignored, &ScoutRxIgnored::Undecodable), 1);
+    assert_eq!(verdicts(ignored, &ScoutRxIgnored::ForeignScout), 1);
     assert_eq!(
-        verdicts(&ignored, &ScoutRxIgnored::UnknownMid { mid: 0x1E }),
+        verdicts(ignored, &ScoutRxIgnored::UnknownMid { mid: 0x1E }),
         1
     );
     assert_eq!(
@@ -458,14 +464,14 @@ async fn an_empty_answer_from_the_group_does_not_end_an_exit_on_first_window() {
     let mut driver = UdpDriver::bind_multicast(GROUP, PORT, loopback_on())
         .await
         .expect("bind multicast scouting link");
-    let actions = ScoutingActions::new(ScoutParams {
+    let mut window = ScoutWindow::new(ScoutParams {
         what: 0x03,
         zid: Some([0xAA, 0xBB, 0xCC, 0xDD].into()),
         timeout_ms: 2000,
         // The SESSION-OPEN arm, which is the one the defect reached.
         exit_on_first: true,
     });
-    let mut engine = new_scouting_engine(&actions);
+    let mut hellos = HelloList::new();
 
     let stranger = group_sender().await;
     let empty = craft_locator_less_hello(&[0xA1]);
@@ -484,9 +490,15 @@ async fn an_empty_answer_from_the_group_does_not_end_an_exit_on_first_window() {
     });
 
     let clock = TokioTime::new();
-    let outcome =
-        drive_scouting_until_resolved(&mut driver, &actions, &mut engine, &clock, Some(10_000), 50)
-            .await;
+    let outcome = drive_scouting_until_resolved(
+        &mut driver,
+        &mut window,
+        &mut hellos,
+        &clock,
+        Some(10_000),
+        50,
+    )
+    .await;
     sender.await.expect("sender task");
 
     assert_eq!(
@@ -494,14 +506,14 @@ async fn an_empty_answer_from_the_group_does_not_end_an_exit_on_first_window() {
         ScoutOutcome::Discovered(PEER_LOCATOR.to_string()),
         "the empty answer must not have ended the window before the real peer"
     );
-    let ignored = actions.ignored_datagrams();
+    let ignored = hellos.ignored();
     assert_eq!(
-        verdicts(&ignored, &ScoutRxIgnored::LocatorlessHello),
+        verdicts(ignored, &ScoutRxIgnored::LocatorlessHello),
         1,
         "the empty answer is ACCOUNTED for, not dropped silently; ignored={ignored:?}"
     );
     assert_eq!(
-        actions.scouted_hellos().len(),
+        hellos.hellos().len(),
         1,
         "only the peer that advertised an address is a discovery"
     );
@@ -530,7 +542,7 @@ mod round2 {
     use wz_runtime_tokio::link_pipeline::wire_tcp_stream;
     use wz_runtime_tokio::runtime_impl::TokioTime;
     use wz_runtime_tokio::scouting_glue::{
-        drive_scouting_until_resolved, new_scouting_engine, ScoutOutcome, ScoutingActions,
+        drive_scouting_until_resolved, HelloList, ScoutOutcome, ScoutWindow,
     };
     use wz_runtime_tokio::session_fsm_unicast::SessionFsmUnicastEvent as E;
     use wz_runtime_tokio::session_glue::{
@@ -608,14 +620,14 @@ mod round2 {
         let mut driver = UdpDriver::bind_multicast(GROUP, PORT, super::loopback_on())
             .await
             .expect("bind multicast scouting link");
-        let actions = ScoutingActions::new(ScoutParams {
+        let mut window = ScoutWindow::new(ScoutParams {
             what: 0x03, // ROUTER | PEER
             zid: Some([0xAA, 0xBB, 0xCC, 0xDD].into()),
             timeout_ms: 1000,
             // The implicit-scout arm: this e2e asserts ONE discovered locator.
             exit_on_first: true,
         });
-        let mut engine = new_scouting_engine(&actions);
+        let mut hellos = HelloList::new();
 
         // Responder: an ephemeral socket that replies with a Hello carrying
         // the TCP session locator once the scout is in AwaitingHello.
@@ -633,8 +645,8 @@ mod round2 {
         let clock = TokioTime::new();
         let outcome = drive_scouting_until_resolved(
             &mut driver,
-            &actions,
-            &mut engine,
+            &mut window,
+            &mut hellos,
             &clock,
             Some(10_000), // iteration guard so a missing Hello cannot hang CI
             50,           // scheduler-tick cadence (ms); window itself is SCXML-owned
@@ -706,7 +718,7 @@ mod round3_tls {
 
     use wz_runtime_tokio::runtime_impl::TokioTime;
     use wz_runtime_tokio::scouting_glue::{
-        drive_scouting_until_resolved, new_scouting_engine, ScoutOutcome, ScoutingActions,
+        drive_scouting_until_resolved, HelloList, ScoutOutcome, ScoutWindow,
     };
     use wz_runtime_tokio::session_open::{
         accept_and_open_session, open_session_at, DialConfig, DialedLink, TlsDialConfig,
@@ -746,14 +758,14 @@ mod round3_tls {
         let mut driver = UdpDriver::bind_multicast(GROUP, PORT, super::loopback_on())
             .await
             .expect("bind multicast scouting link");
-        let actions = ScoutingActions::new(ScoutParams {
+        let mut window = ScoutWindow::new(ScoutParams {
             what: 0x03, // ROUTER | PEER
             zid: Some([0xAA, 0xBB, 0xCC, 0xDD].into()),
             timeout_ms: 1000,
             // The implicit-scout arm: this e2e asserts ONE discovered locator.
             exit_on_first: true,
         });
-        let mut engine = new_scouting_engine(&actions);
+        let mut hellos = HelloList::new();
 
         // Responder: an ephemeral socket that replies with a Hello carrying
         // the TLS session locator once the scout is in AwaitingHello.
@@ -771,8 +783,8 @@ mod round3_tls {
         let clock = TokioTime::new();
         let outcome = drive_scouting_until_resolved(
             &mut driver,
-            &actions,
-            &mut engine,
+            &mut window,
+            &mut hellos,
             &clock,
             Some(10_000), // iteration guard so a missing Hello cannot hang CI
             50,           // scheduler-tick cadence (ms); window itself is SCXML-owned
