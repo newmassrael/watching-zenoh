@@ -647,7 +647,7 @@ fn a_droppable_publish_behind_the_one_faces_held_send_place_is_dropped_at_once()
     use std::panic::{catch_unwind, AssertUnwindSafe};
 
     use wz_capi_port::{FanoutError, SessionEngine, WireKey};
-    use wz_runtime_coop::sync::{FacePlace, LockKind};
+    use wz_runtime_coop::sync::FacePlace;
     use wz_session_core::locality::Locality;
     use wz_session_core::publish_options::PublishOptions;
     use wz_session_core::qos::CongestionControl;
@@ -692,7 +692,7 @@ fn a_droppable_publish_behind_the_one_faces_held_send_place_is_dropped_at_once()
         let (barred, dropped) = held.expect("the dial role's place holds the link");
         assert_eq!(
             barred,
-            <SessionLock as LockKind>::WAITS,
+            FacePlace::<SessionLock, u32>::WAITS,
             "CONTROL: a wait on a face inside the hold is refused where a face's lend waits"
         );
         assert_eq!(

@@ -190,6 +190,7 @@ reassembly = [
 # lends the frame it read.
 session-unicast = [
     "runtime",
+    "dep:wz-host-sync",
     "codec-frame",
     "dep:wz-session-core",
     "wz-session-core/session-unicast",
@@ -475,7 +476,9 @@ wz-runtime-core = { path = "../wz-runtime-core", default-features = false, optio
 # registries bound to CoopRuntime), more capabilities flow across this
 # same edge.
 wz-session-core = { path = "../wz-session-core", default-features = false, optional = true }
-# The host's lock (`host-lock`), and its thread numbers (`host-lock-sys`), over its own calls.
+# The lock of a face's place (`sync::FacePlace`: a flag of one thread, or the host's lock), with
+# `session-unicast`; and the host's lock (`host-lock`), and its thread numbers (`host-lock-sys`),
+# over its own calls.
 wz-host-sync = { path = "../wz-host-sync", optional = true }
 
 [dev-dependencies]

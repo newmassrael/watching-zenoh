@@ -1192,7 +1192,9 @@ pub(super) enum DirectOwner {}
 // dropping of the link, is reached by one thread at a time, and its value never moves to another
 // while a lend of it is under way.
 #[cfg(not(feature = "threads"))]
-unsafe impl ConfinedOwner for DirectOwner {}
+unsafe impl ConfinedOwner for DirectOwner {
+    type PlaceLock = wz_host_sync::Flag;
+}
 
 /// How the place of the one link's parts is held: by the one thread of the session's form.
 #[cfg(not(feature = "threads"))]

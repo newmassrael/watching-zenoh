@@ -361,7 +361,11 @@ pub(crate) enum UnderCoreLock {}
 // the same way (the open's `confine_tasks`): it and its local set are the `Core`'s, its tasks are
 // spawned and run and their handles held by the `Core` alone, and the group's pace holds the set
 // in an `Rc`.
-unsafe impl ConfinedOwner for UnderCoreLock {}
+unsafe impl ConfinedOwner for UnderCoreLock {
+    // Every place of such a runtime is reached under the session's lock too, so its lock is the
+    // flag of one holder at a time.
+    type PlaceLock = Flag;
+}
 
 /// The lock kind the form chooses ([`LockForm::SessionLock`]), made here once for the engine.
 pub(crate) type FormLock = <CoopForm as LockForm>::SessionLock;

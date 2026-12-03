@@ -646,26 +646,4 @@ mod tests {
         assert_eq!(other.join().expect("the other thread ran"), 2);
         assert_eq!(cell.try_with(|value| *value), Some(2));
     }
-
-    /// The kind of several threads holds a value through that value's own lock: a try while the
-    /// hold lives finds it held, and after the drop reads what the hold wrote. Turned red by a
-    /// `HoldKind` of `ManyThreads` that holds anything but the value's lock.
-    #[cfg(all(feature = "runtime", target_has_atomic = "8", target_has_atomic = "64"))]
-    #[test]
-    fn the_kind_of_several_threads_holds_a_value_by_its_own_lock() {
-        use crate::sync::{HoldKind, LockKind, ManyThreads};
-        let cell = <ManyThreads as LockKind>::wrap(3u32);
-        {
-            let mut held = <ManyThreads as HoldKind>::hold(&cell);
-            *held += 1;
-            assert_eq!(
-                <ManyThreads as LockKind>::try_with(&cell, |value| *value),
-                None
-            );
-        }
-        assert_eq!(
-            <ManyThreads as LockKind>::try_with(&cell, |value| *value),
-            Some(4)
-        );
-    }
 }

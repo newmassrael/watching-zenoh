@@ -1143,6 +1143,7 @@ dependencies = [
  "critical-section",
  "portable-atomic",
  "portable-atomic-util",
+ "wz-host-sync",
  "wz-runtime-core",
  "wz-session-core",
 ]

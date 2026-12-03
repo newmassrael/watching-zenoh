@@ -19,6 +19,11 @@ pub unsafe trait RawMutex: Sized {
     /// A lock no thread holds, made in a `const` context.
     const INIT: Self;
 
+    /// Whether a take can wait for a hold another thread has: true for a lock of threads, false for
+    /// one whose every take comes from one thread at a time, which a caller that orders its waits
+    /// (a lock taken under another) has no wait of to order.
+    const WAITS: bool = true;
+
     /// Wait until the lock is the calling thread's.
     fn lock(&self);
 
@@ -135,6 +140,9 @@ impl Default for Flag {
 unsafe impl RawMutex for Flag {
     const INIT: Self = Self::new();
 
+    // A take that finds the flag held is the one thread taking it again, never a wait on another.
+    const WAITS: bool = false;
+
     #[inline]
     fn lock(&self) {
         Flag::lock(self);
@@ -213,6 +221,24 @@ mod tests {
             Some(7),
             "let go, a try takes what the hold wrote"
         );
+    }
+
+    /// The flag says it never waits for another thread, and the trait's default, a lock of threads,
+    /// says it can. Turned red, at build, by a flag that reads as a lock a caller must order its
+    /// waits on.
+    #[test]
+    fn the_flag_never_waits_for_another_thread() {
+        struct Threads;
+        // SAFETY: never taken; it stands for a lock that keeps the trait's default.
+        unsafe impl RawMutex for Threads {
+            const INIT: Self = Threads;
+            fn lock(&self) {}
+            fn try_lock(&self) -> bool {
+                true
+            }
+            unsafe fn unlock(&self) {}
+        }
+        const _: () = assert!(!<Flag as RawMutex>::WAITS && <Threads as RawMutex>::WAITS);
     }
 
     /// A take on the thread that holds the flag fails a debug build at once, where a release build

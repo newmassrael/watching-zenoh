@@ -46,7 +46,6 @@ fn the_sessions_lock_is_taken_inside_a_faces_lend() {
 #[cfg(feature = "threads")]
 #[test]
 fn a_face_is_tried_and_not_waited_on_under_the_sessions_lock() {
-    use wz_runtime_coop::sync::LockKind;
     let router = Router::start(CatchAll::None);
     let engine = open(&router);
     let place = face_holding(5);
@@ -63,7 +62,7 @@ fn a_face_is_tried_and_not_waited_on_under_the_sessions_lock() {
     let marked = !cfg!(feature = "host-sys");
     assert_eq!(
         waited,
-        Some(<SessionLock as LockKind>::WAITS && marked),
+        Some(FacePlace::<SessionLock, u32>::WAITS && marked),
         "a wait on a face under the session's lock fails where a face's lend waits and is marked"
     );
     assert!(engine.session_is_free(), "the step let the lock go");
