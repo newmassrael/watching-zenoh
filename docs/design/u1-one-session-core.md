@@ -1436,6 +1436,96 @@ what changes is who may write it.
 - One commit per step (S1e, S1g-4b, S1h). The twin's and the client's `.text` are read by the
   main session at each SHA.
 
+### 5.11 S2 read against `c40a8235aa`, and its acceptance
+
+Read 2026-12-03 on `g24-1203` at `c40a8235aa`: G1 (a group's kind read from its place), G2 and G4
+(one turn of a row, `group-face.md` 5.5) of `group-face.md`, on main `5fd1623d6b`. S2 is written
+in the direct form alone: the work form (`wz_round`) is deleted by D6.5b, and S2 writes and changes
+nothing of it.
+
+The table's row, item by item:
+
+| S2 names | state | |
+|---|---|---|
+| `step_group_row`, `read_groups` | no such body on this base: the group's turn went with G4 (`group_turn` is the group's arms of `row_turn`) | done |
+| `poll_groups` | the work form's alone (`#[cfg(all(feature = "group", wz_round))]`) | D6.5b's |
+| `GroupHold` | the group's part of the one hand (`DirectSink`): its notes, and with `threads` the session's lock the step is made under | kept: the hand S2 walks a group's records into |
+| `AwaitedGroup`, `read_awaited` | the reads in a group's receive, a datagram a step, until the read owes the session a turn | kept: each step it makes is the walk below |
+| the look | one body over the row's kind since G4 (`row_turn`, `group_look`) | done |
+| the walk | a group's step reads its datagrams in a loop of its own, `wz_session_core::group_step::GroupStep::step`, handed the hand through `HandSink` | **S2** |
+
+So S2 is the walk: a group's reads are stepped by `FaceRead::walk`, the body every face's reads are
+stepped by, the group's receive a `FaceRx` and the face's hand (`DirectSink`) its `RecordHand`.
+The table's -4,000 to -7,000 is not S2's: it counted bodies that are gone, the work form's, or kept
+above. What S2 moves is a loop and its sink's adapter; its size is main's reading at its SHA.
+
+**Where the step's bookkeeping lies.** A face's walk serves its session after the first unit of a
+run where its time came (`FaceRx::serve`: the lease and the keep-alive). A group's step does not
+move its bookkeeping there, and keeps it on both sides of the reads, as `GroupStep::step` orders it
+now:
+
+- before the reads, the step's own sends (what the socket refused, the beacon, the holder's drain):
+  they leave through the group's row's send place, which a step at the due holds, taken before the
+  session's lock, and lets go of before any record is handed out (`GroupHost::sent`), so a record's
+  callback that sends on the group finds the place free. Served after the first unit, the beacon
+  would hold the place across that unit's records, or take it under the session's lock;
+- after the reads, the members' leases and the chains judged at the due, and the due held: a
+  member heard anywhere in the step's reads is not judged lapsed by that step, as now.
+
+The group's receive therefore serves nothing inside the walk (`serve` ends no session), reads its
+clock once a step (`time_now` owes no serve), and is walked with `ReadInput::Resume`. One order of
+the step holds for every holder: the MCU pump's `GroupStep::step` is the same three parts in the
+same order.
+
+**The change.**
+
+1. `wz_session_core::group_step::GroupStep` in three parts: `begin` (the stop, the carrier, the
+   holder's budget, what the socket refused, the beacon, the drain; the session's outcome where it
+   ended), `read_one` (one datagram walked into the sink, or kept where the walk stopped inside it),
+   `settle` (a lapse re-armed, the leases and the chains judged at the due, the due held, whether
+   the reads ended on their bound). `step` is `begin`, `read_one` up to the bound while the sink
+   takes another, then `settle`: the MCU pump calls it as before.
+2. `StepReads` (`group_step`, with `session-unicast`, where `face_read::FaceRx` is): the reads of
+   one begun step as a face's receive. `take_held` is `read_one` while the step's bound is not
+   reached, no datagram was kept and the sink takes another; `holds_input` the bound not reached and
+   none kept; `serve` ends nothing; `time_now` the step's one reading; `established` true (a group's
+   session is open from its join); `walk_datagram` reads nothing (a group's reads take each datagram
+   from its socket with its source, and none is lent from outside). `StepReads::settle` ends the
+   step.
+3. The engine: `GroupPlace::step` begins the step, has the reader it is handed walk its reads
+   (`StepReader::walk`) and settle it (`StepReader::end`). `CoopEngine::step_group` hands
+   `DirectSink` itself: it walks the reads into itself (`FaceRead::walk`, `ReadInput::Resume`) and
+   is handed the settle's departures through `HandSink`, the one place that adapter stays, since
+   what the settle tells is an event and not a record. `GroupPump::leave` hands `Unread`, which
+   walks nothing: a leave's step ends at `begin`.
+
+**Acceptance.**
+
+- A group's reads are walked by `FaceRead::walk`: `Takes::group_walk_units` (the units the walks of
+  a group's step took, `FaceRead::taken`) counts each of a member's datagrams a read of the group
+  reads. New test `a_groups_reads_are_walked_by_the_faces_walk` (`tests/group.rs`): red if the
+  group's step reads by a loop of its own (the count stays 0 while the subscriber hears the puts).
+- One step in three parts, in one order: new test
+  `the_parts_of_a_step_walked_as_a_faces_reads_are_the_step` (`group_step.rs`, with
+  `session-unicast`): the same socket and members stepped by `step` and by `begin`, a walk of
+  `StepReads` and `settle` hand the same events in the same order, send the same beacons, hold the
+  same due and read to the same bound. Red if `take_held` reads past the bound or past a kept
+  datagram, or `settle` leaves the leases unjudged.
+- The refused cases: `a_steps_reads_stop_where_the_hand_takes_no_more` (`group_step.rs`): a hand
+  that takes no record reads no datagram, and the step still settles (its due held); a session that
+  ends at `begin` (stopped, carrier gone, its link not open) walks nothing:
+  `a_step_that_ends_at_its_begin_reads_nothing`.
+- Kept behaviour, pinned by the tests that pin it now: a step's own sends leave before anything it
+  reads is handed out (`group_step.rs` @ `fn the_holder_is_told_its_sends_are_made_before_the_step_reads`);
+  a step reads up to its bound with one beacon (`fn a_step_reads_up_to_its_bound_with_one_beacon_and_says_where_its_reads_ended`);
+  a silent member's lease judged at the due (`fn one_body_beacons_at_its_due_and_judges_a_silent_members_lease_on_a_step_that_reads`);
+  a kept datagram read on from where the walk stopped (`tests/group.rs`); the group suites of the
+  direct form, with and without `multicast-beside-unicast`, and `tests/host_group.rs`.
+- Checked per crate: `wz-session-core` with the group step's features and `session-unicast`;
+  `wz-session-mcu` (the pump's `step`, unchanged in its signature); `wz-capi-coop` in the direct
+  form, with and without `multicast-beside-unicast`.
+
+
 ## 6. Interlocks with other lanes (what the main session plans the merges by)
 
 | lane, step | the seam | how U1 takes it |
