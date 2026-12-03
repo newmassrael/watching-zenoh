@@ -1893,6 +1893,10 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["unstable-api"]
+# Its doors are built only beside one of these (crates/wz-capi-pico/src/lib.rs, the cfg of
+# `proto_file`), so alone it builds nothing: a configuration that asks for it with neither is
+# refused, and its size is read over each of them.
+rides_on_any = ["message-payload", "instance-key"]
 help = "The message payload and instance key doors that read a schema from .proto text at run time (zext_payload_schema_new, zext_instance_keyer_new, wz-own doors); without it a schema is read only from the FileDescriptorSet protoc compiled."
 
 [[capability]]

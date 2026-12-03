@@ -700,6 +700,60 @@ def provider_findings(cap: dict, caps: dict) -> list[str]:
     return out
 
 
+# The cfg a capability that rides on others (`rides_on_any`) gates its code under in an ABI crate's
+# lib.rs: all(feature = "<it>", any(feature = "<host>", ...)), the hosts the declaration states.
+RIDER_CFG_RE = re.compile(r'#\[cfg\(all\(\s*feature\s*=\s*"([a-z0-9-]+)"\s*,\s*any\(([^()]*)\)\s*,?\s*\)\)\]')
+FEATURE_NAME_RE = re.compile(r'feature\s*=\s*"([a-z0-9-]+)"')
+
+
+def abi_lib_sources(abis: list[str]) -> dict[str, str]:
+    """The lib.rs of each ABI crate of `abis`, by ABI, as the tree holds it."""
+    out = {}
+    for abi in abis:
+        lib = MANIFESTS[abi].parent / "src" / "lib.rs"
+        if lib.is_file():
+            out[abi] = lib.read_text(encoding="utf-8")
+    return out
+
+
+def rider_findings(cap: dict, caps: dict, sources: dict[str, str]) -> list[str]:
+    """What is wrong with a capability's `rides_on_any`: the capabilities beside one of which its
+    code is built, so alone it builds nothing (`proto-text`'s doors read a schema only for the
+    instance keys' and the message payloads' doors). Each host is declared, is neither the
+    capability nor one it implies (it rides on a host, never turns one on), and the hosts are, as a
+    set, those of every cfg of the form all(feature = "<it>", any(...)) in the lib.rs of its ABI
+    crates (`sources`, by ABI), of which there is at least one."""
+    cid, hosts = cap["id"], cap["rides_on_any"]
+    if (not isinstance(hosts, list) or not hosts
+            or not all(isinstance(h, str) for h in hosts) or len(set(hosts)) != len(hosts)):
+        return [f"{cid}: rides_on_any is not a list of distinct capability ids"]
+    out: list[str] = []
+    implied: set[str] = set()
+    todo = list(cap["implies"])
+    while todo:
+        dep = todo.pop()
+        if dep not in implied and dep in caps:
+            implied.add(dep)
+            todo += caps[dep]["implies"]
+    for host in hosts:
+        if host not in caps:
+            out.append(f"{cid} rides on `{host}`, which is not declared")
+        elif host == cid or host in implied:
+            out.append(f"{cid} rides on `{host}`, which it is or turns on: a host is one it is built "
+                       f"beside, never one it brings")
+    gates = [(abi, set(FEATURE_NAME_RE.findall(m.group(2))))
+             for abi in cap["abis"] for m in RIDER_CFG_RE.finditer(sources.get(abi, ""))
+             if m.group(1) == cid]
+    if not gates:
+        out.append(f"{cid} rides on {', '.join(hosts)}, and no lib.rs of its ABI crates gates code "
+                   f"under all(feature = \"{cid}\", any(...))")
+    for abi, named in gates:
+        if named != set(hosts):
+            out.append(f"{cid}: the {abi} crate's lib.rs builds it beside {', '.join(sorted(named))}, "
+                       f"and rides_on_any states {', '.join(hosts)}")
+    return out
+
+
 def validate_caps(data: dict) -> list[str]:
     out: list[str] = []
     caps = {c["id"]: c for c in data["capability"]}
@@ -729,6 +783,8 @@ def validate_caps(data: dict) -> list[str]:
                            "capability is exported by")
         if "provided_by" in c:
             out += provider_findings(c, caps)
+        if "rides_on_any" in c:
+            out += rider_findings(c, caps, abi_lib_sources(c["abis"]))
         if c.get("default_off_abis") and c.get("default", "on") == "off":
             out.append(f"{c['id']}: default_off_abis is stated for a capability that is off by "
                        "default everywhere")
@@ -2511,7 +2567,9 @@ def features_for(decl: dict, abi: str, on: set[str]) -> list[str]:
     A capability a provider brings (`provided_by`) carries no code of its own, so one asked with
     none of its providers is refused by name (C9): a pico header that states its zenoh-pico switch
     alone would otherwise build a library with the switch on and no link behind it, which the
-    crate refuses only at its compile (`compile_error!`, the last guard)."""
+    crate refuses only at its compile (`compile_error!`, the last guard). A capability that rides
+    on others (`rides_on_any`) builds its code only beside one of them, so one asked with none of
+    its hosts is refused by name as well: alone it would build a library with nothing of it."""
     have = closure(decl["caps"], on)
     for cid in decl["order"]:
         providers = decl["caps"][cid].get("provided_by")
@@ -2523,6 +2581,15 @@ def features_for(decl: dict, abi: str, on: set[str]) -> list[str]:
                              for p in providers)
             raise PresetError(f"`{cid}` is asked for ({asked}) and nothing provides it: it carries "
                               f"no code of its own, so turn a provider on with it ({ways})")
+        hosts = decl["caps"][cid].get("rides_on_any")
+        if cid in have and hosts and not set(hosts) & have:
+            flags, _ = pico_switches(decl, cid)
+            asked = " or ".join([*flags, decl["caps"][cid]["kconfig"]])
+            ways = "; ".join(f"{h}: {wz_feature_macro(h)} 1 in a pico header, "
+                             f"CONFIG_{decl['caps'][h]['kconfig']}=y in a configuration" for h in hosts)
+            raise PresetError(f"`{cid}` is asked for ({asked}) with none of the capabilities it rides "
+                              f"on: its code is built only beside one of them, so alone it builds "
+                              f"nothing; turn one on with it ({ways})")
     mine = [cid for cid in decl["order"] if abi in decl["caps"][cid]["abis"] and cid in have]
     return list(decl["base"][abi]) + mine
 
@@ -3028,6 +3095,8 @@ def emit_kconfig_capabilities(decl: dict) -> str:
         lines.append("\tdefault y" if default_on(cap, KCONFIG_ABI) else "\tdefault n")
         if cap.get("provided_by"):
             lines.append("\tdepends on " + " || ".join(caps[p]["kconfig"] for p in cap["provided_by"]))
+        if cap.get("rides_on_any"):
+            lines.append("\tdepends on " + " || ".join(caps[h]["kconfig"] for h in cap["rides_on_any"]))
         for dep in cap["implies"]:
             lines.append(f"\tselect {caps[dep]['kconfig']}")
         lines.append("\thelp")
@@ -7978,6 +8047,39 @@ def cmd_selftest() -> int:
            "by name with the provider's macro, and with its provider it is built",
            "nothing provides it" in provider_refusal({"b"}) and "WZ_FEATURE_A 1" in provider_refusal({"b"})
            and provider_refusal({"a"}) == "" and features_for(provided_decl, "pico", {"a"})[-2:] == ["a", "b"])
+    # A capability that rides on another: its code is built only beside it, which it never turns on.
+    riding = SAMPLE.replace("[[platform]]", '[[capability]]\nid = "b"\nkconfig = "WZ_CAP_B"\n'
+                            'default = "off"\nabis = ["core", "pico"]\nupstream_off = ["zenoh-pico"]\n'
+                            'implies = []\nos_needs = []\nrides_on_any = ["a"]\nhelp = "B."\n\n[[platform]]', 1)
+    riding_caps = {c["id"]: c for c in read_decl_toml(riding)["capability"]}
+    gated = '#[cfg(all(\n    feature = "b",\n    any(feature = "a")\n))]\nmod beside_a;\n'
+    expect("a capability whose lib.rs gates it beside its hosts, as it states them, validates, and "
+           "Kconfig holds it to them",
+           rider_findings(riding_caps["b"], riding_caps, {"pico": gated}) == []
+           and "\tdepends on WZ_CAP_A\n" in emit_kconfig_capabilities(decl_of(read_decl_toml(riding))))
+    expect("hosts other than the cfg's, no cfg at all, a host not declared and a host it brings are "
+           "refused",
+           any("builds it beside z" in f for f in rider_findings(
+               riding_caps["b"], riding_caps, {"pico": gated.replace('feature = "a"', 'feature = "z"')}))
+           and any("no lib.rs" in f for f in rider_findings(riding_caps["b"], riding_caps, {}))
+           and any("not declared" in f for f in rider_findings(
+               {**riding_caps["b"], "rides_on_any": ["z"]}, riding_caps, {"pico": gated}))
+           and any("never one it brings" in f for f in rider_findings(
+               {**riding_caps["b"], "implies": ["a"]}, riding_caps, {"pico": gated})))
+    riding_decl = decl_of(read_decl_toml(riding))
+
+    def rider_refusal(on: set[str]) -> str:
+        try:
+            features_for(riding_decl, "pico", on)
+        except PresetError as exc:
+            return str(exc)
+        return ""
+
+    expect("a capability asked with none of the capabilities it rides on is refused by name with "
+           "their macros, and beside one it is built",
+           "rides on" in rider_refusal({"b"}) and "WZ_FEATURE_A 1" in rider_refusal({"b"})
+           and rider_refusal({"a", "b"}) == ""
+           and {"a", "b"} <= set(features_for(riding_decl, "pico", {"a", "b"})))
     expect("a macro on a zenoh-pico row, or a sense with no macro, is refused",
            row_refused(with_row.replace('note = "a"', 'note = "a"\nmacro = "Z_FEATURE_A"'), "names a macro")
            and row_refused(with_row.replace('note = "a"', 'note = "a"\nsense = "inverse"'), "sense"))

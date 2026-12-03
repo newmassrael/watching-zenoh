@@ -316,7 +316,9 @@ RELEASE_BEHAVIOURS = (
 HELD_APART = RELEASE_DOORS + RELEASE_BEHAVIOURS
 # The like-for-like library of each width and each feature held apart over it, each held under the
 # release reading's zenoh-pico by its row of `deploy/pico_host_ceiling.json`: the case -> (its
-# width, the feature over the twin, or None for the twin itself).
+# width, the feature over the twin, or None for the twin itself). A feature that rides on others
+# (`rides_on_any`, `riders`) builds nothing over the twin alone, so its case is read over the twin
+# with each of them and graded on the most it adds over any.
 FEATURE_CASES = {
     **{f"pico-api-windows-{arch}": (arch, None) for arch in ARCHES},
     **{f"pico-api-windows-{arch}-with-{feature}": (arch, feature)
@@ -1289,12 +1291,35 @@ def reference_mismatch(plan: dict, facts: dict) -> list[str]:
     return sorted(key for key in REFERENCE_KEYS if plan.get(key) != facts.get(key))
 
 
-def feature_builds(arch: str, like: list[str]) -> list[tuple[str, str | None, list[str]]]:
-    """The libraries `--size-features` builds for the width `arch`, in `FEATURE_CASES`' order:
-    (case, feature, features), the like-for-like library of the features `like` first, with no
-    feature over it, then each feature of `HELD_APART` over it alone."""
-    return [(case, feature, like if feature is None else like + [feature])
-            for case, (width, feature) in FEATURE_CASES.items() if width == arch]
+def riders(decl: dict) -> dict[str, list[str]]:
+    """Each capability that rides on others (its `rides_on_any` in the declaration) to its hosts:
+    its code is built only beside one of them, so alone it builds nothing."""
+    return {cid: list(cap["rides_on_any"]) for cid, cap in decl["caps"].items() if cap.get("rides_on_any")}
+
+
+def ride_findings(rides: dict[str, list[str]]) -> list[str]:
+    """What keeps a feature held apart that rides on others from being read over its hosts: a host
+    that is not held apart too, whose library over the like-for-like one this lane never builds."""
+    return [f"{feature} rides on {host}, which is not held apart: its bytes are read over the library "
+            f"with {host}, which this lane builds only for a feature held apart"
+            for feature, hosts in rides.items() if feature in HELD_APART
+            for host in hosts if host not in HELD_APART]
+
+
+def feature_builds(arch: str, like: list[str], rides: dict[str, list[str]] | None = None
+                   ) -> list[tuple[str, str | None, list[str], str | None]]:
+    """The libraries `--size-features` builds for the width `arch`: (case, feature, features,
+    host), the like-for-like library of the features `like` first, with no feature over it, then
+    each feature of `HELD_APART` over it alone, in `FEATURE_CASES`' order, and last each feature
+    that rides on others (`rides`, `riders`) over the library and each of its hosts in turn, the
+    host named: alone it builds nothing, and each host's own library is built before it."""
+    rides = rides or {}
+    plain = [(case, feature, like if feature is None else like + [feature], None)
+             for case, (width, feature) in FEATURE_CASES.items() if width == arch and feature not in rides]
+    riding = [(case, feature, like + [host, feature], host)
+              for case, (width, feature) in FEATURE_CASES.items() if width == arch and feature in rides
+              for host in rides[feature]]
+    return plain + riding
 
 
 def provided(decl: dict) -> dict[str, list[str]]:
@@ -2066,7 +2091,8 @@ def size_features(reading_dir: pathlib.Path) -> int:
     like_plan = resolve_profile(decl, LIKE_PROFILE)
     like = library_features(like_plan["features"], table)
     where = f"pico-size-ceiling on Windows {arch}"
-    findings = door_findings(release, like, provided(decl))
+    rides = {feature: hosts for feature, hosts in riders(decl).items() if feature in HELD_APART}
+    findings = door_findings(release, like, provided(decl)) + ride_findings(rides)
     if findings:
         for finding in findings:
             say(f"{where}: FAIL: {finding}")
@@ -2082,10 +2108,15 @@ def size_features(reading_dir: pathlib.Path) -> int:
     metadata = json.loads(run(["cargo", "metadata", "--format-version", "1", "--no-deps"], CRATES))
     target_dir = pathlib.Path(metadata["target_directory"]) / "pico-nostd"
     env = {**os.environ, **like_plan["env"], **DEBUG_INFO_ENV}
-    like_text: int | None = None
+    # The text of each library built over the like-for-like one, by the feature over it (None for
+    # the library itself), the base of what a feature over it adds; and what a feature that rides
+    # on others adds over each host, read by host.
+    texts: dict[str | None, int] = {}
+    over_hosts: dict[str, list[tuple[int, int, str]]] = {}
+    remeasure = f"`pico_windows_package.py --size-features` on a reading of {arch}"
     failed = False
-    for case, feature, features in feature_builds(arch, like):
-        said = f"{where}: {case}"
+    for case, feature, features, host in feature_builds(arch, like, rides):
+        said = f"{where}: {case}" + (f" over {host}" if host else "")
         facts = reference_facts(arch, features, table, decl)
         differ = reference_mismatch(plan, facts)
         if differ:
@@ -2111,19 +2142,22 @@ def size_features(reading_dir: pathlib.Path) -> int:
         wz_text = pe_sizes(image)["text"]
         say(f"{said}: {size_line(image)}")
         say(f"{said}: wz text {wz_text} against {pico_text}, {wz_text / pico_text:.4f} times it ({toolchain})")
-        if feature is None:
-            like_text = wz_text
-        elif like_text is not None:
-            say(f"{said}: {feature} adds {wz_text - like_text:+d} bytes of text to {LIKE_PROFILE}, "
-                f"and nothing to zenoh-pico, which has no switch of it")
-        if not found:
+        if host is None:
+            texts[feature] = wz_text
+        base = texts.get(host)
+        if feature is not None and base is not None:
+            say(f"{said}: {feature} adds {wz_text - base:+d} bytes of text to {LIKE_PROFILE}"
+                f"{f' with {host}' if host else ''}, and nothing to zenoh-pico, which has no switch of it")
+        if not found and host is not None:
+            # Graded once every host is read, on the most it adds over any of them.
+            if base is not None:
+                over_hosts.setdefault(case, []).append((wz_text - base, wz_text, host))
+        elif not found:
             # A door's budget is the bytes it adds over the library without it, built in this run;
             # a behaviour's row is a ratchet of its ratio alone, so its reading states none.
-            door_bytes = (None if feature not in RELEASE_DOORS or like_text is None
-                          else wz_text - like_text)
+            door_bytes = None if feature not in RELEASE_DOORS or base is None else wz_text - base
             point = ceiling.ceiling_reading(wz_text, pico_text, pin, toolchain, date, door_bytes)
-            graded, more = ceiling_grade(case, point, said,
-                                         f"`pico_windows_package.py --size-features` on a reading of {arch}")
+            graded, more = ceiling_grade(case, point, said, remeasure)
             found += graded
             notes += more
         for note in notes:
@@ -2131,6 +2165,26 @@ def size_features(reading_dir: pathlib.Path) -> int:
         for finding in found:
             say(f"{said}: FAIL: {finding}")
         failed = failed or bool(found)
+    for case, (width, feature) in FEATURE_CASES.items():
+        if width != arch or feature not in rides:
+            continue
+        said = f"{where}: {case}"
+        read = over_hosts.get(case, [])
+        if len(read) != len(rides[feature]):
+            say(f"{said}: FAIL: {feature} is read over each of {', '.join(rides[feature])}, and over "
+                f"{', '.join(h for _, _, h in read) or 'none'} it was")
+            failed = True
+            continue
+        adds, wz_text, host = max(read)
+        say(f"{said}: {feature} adds at most {adds:+d} bytes of text, over {host}; its row is graded on it")
+        point = ceiling.ceiling_reading(wz_text, pico_text, pin, toolchain, date,
+                                        adds if feature in RELEASE_DOORS else None)
+        graded, notes = ceiling_grade(case, point, said, remeasure)
+        for note in notes:
+            say(f"{said}: {note}")
+        for finding in graded:
+            say(f"{said}: FAIL: {finding}")
+        failed = failed or bool(graded)
     say(f"{where}: the like-for-like library and the features over it: {'FAIL' if failed else 'PASS'}")
     return 1 if failed else 0
 
@@ -3320,10 +3374,22 @@ def selftest() -> int:
     builds = feature_builds("x86", like)
     expect("the like-for-like library is built first, then each door and each behaviour over it "
            "alone, all of the width asked",
-           builds[0] == ("pico-api-windows-x86", None, like)
-           and [feature for _, feature, _ in builds[1:]] == list(HELD_APART)
-           and all(features == like + [feature] for _, feature, features in builds[1:])
-           and all(FEATURE_CASES[case] == ("x86", feature) for case, feature, _ in builds))
+           builds[0] == ("pico-api-windows-x86", None, like, None)
+           and [feature for _, feature, _, _ in builds[1:]] == list(HELD_APART)
+           and all(features == like + [feature] and host is None for _, feature, features, host in builds[1:])
+           and all(FEATURE_CASES[case] == ("x86", feature) for case, feature, _, _ in builds))
+    rides = {"proto-text": ["message-payload", "instance-key"]}
+    riding = feature_builds("x86", like, rides)
+    expect("a feature that rides on others is built last, over the library and each of its hosts in "
+           "turn, and every other build is as without it",
+           [b for b in riding if b[1] != "proto-text"] == [b for b in builds if b[1] != "proto-text"]
+           and riding[-2:] == [("pico-api-windows-x86-with-proto-text", "proto-text",
+                                like + ["message-payload", "proto-text"], "message-payload"),
+                               ("pico-api-windows-x86-with-proto-text", "proto-text",
+                                like + ["instance-key", "proto-text"], "instance-key")])
+    expect("a feature that rides on hosts held apart is read over them, and on one not held apart is "
+           "a finding", ride_findings(rides) == []
+           and len(ride_findings({"proto-text": ["message-payload", "gossip"]})) == 1)
     release = like + list(HELD_APART)
     without_door = [f for f in release if f != RELEASE_DOORS[0]]
     expect("a release that is the like-for-like library and exactly the features with rows is no "
@@ -3356,6 +3422,8 @@ def selftest() -> int:
                not set(twin) & set(HELD_APART)
                and door_findings(release_features, twin, provided(twin_decl)) == []
                and {"peer", "advanced", "unstable-api", "connectivity"} <= set(twin))
+        expect("each feature held apart that rides on others is read over hosts held apart too",
+               ride_findings(riders(twin_decl)) == [])
     two = render_notices("p", "x86_64-pc-windows-msvc", [], [],
                          {"release": "rustc 1.0.0", "dir": "licenses/rust-std-1.0.0",
                           "notice": "COPYRIGHT-library.html"},
