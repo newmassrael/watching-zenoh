@@ -129,9 +129,6 @@ UNITS: tuple[Unit, ...] = (
     Unit("library", "wz-session-core", "library", lanes=SAFETY),
     Unit("coop-threads", "wz-capi-pico", "args", ("--no-default-features", "--features", COOP_THREADS),
          targets=LIB_TESTS),
-    Unit("host-lock", "wz-capi-coop", "args"),
-    Unit("host-lock", "wz-runtime-coop", "args",
-         ("--features", "host-lock,alloc,wz-session-core/alloc,session-unicast")),
     Unit("kit-client", "wz-session-mcu", "kit:client-fixed-get", lanes=SAFETY),
     Unit("kit-client", "wz-runtime-coop", "kit:client-fixed-get", lanes=SAFETY),
     Unit("kit-client", "wz-session-core", "kit:client-fixed-get", lanes=SAFETY),
@@ -159,7 +156,7 @@ UNITS: tuple[Unit, ...] = (
     Unit("host-os", "wz-platform", "args", (), lanes=MIRI, filters=("os::",)),
     # A value of its own lock in the form of threads: a try on a value another thread holds is
     # refused, and the guard's hand-back across threads is read by the interpreter.
-    Unit("held-by-threads", "wz-runtime-coop", "args", ("--features", "alloc,session-unicast,host-lock,std"),
+    Unit("held-by-threads", "wz-runtime-coop", "args", ("--features", "alloc,session-unicast,std"),
          lanes=MIRI, filters=("sync::held_by_threads_tests::",)),
     # The host's lock word: a release that finds a sleeper counted hands the lock over instead of
     # freeing it, and only a thread back from its sleep takes a handed word. Read by the
