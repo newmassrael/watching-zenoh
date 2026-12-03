@@ -508,7 +508,9 @@ pub fn write_unixpipe_path_with_config<W: TextOut + ?Sized>(
 
 /// The first value a `key=value;...` span gives `key`, as upstream's `Parameters::get` reads it;
 /// `None` when no pair names it. The one reader of a key of a span, for this grammar's leaves and
-/// for a reader of an endpoint's config elsewhere ([`endpoint_config`]).
+/// for a reader of an endpoint's config elsewhere ([`endpoint_config`]). Out of line: a reader
+/// of several keys (a group's endpoint reads five) carried the walk of the pairs once per key.
+#[inline(never)]
 pub fn config_value<'a>(config: &'a str, key: &'a str) -> Option<&'a str> {
     config_values(config, key).next()
 }
