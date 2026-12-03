@@ -1346,6 +1346,14 @@ impl AdvSubState {
     }
 }
 
+/// Whether an advanced subscriber of a session under `policy` lets go of the sources that went
+/// away (`advanced-source-retention`): upstream zenoh's sweep where the policy is on, and
+/// otherwise zenoh-pico's subscriber, which keeps each source until it goes. A build without the
+/// capability holds only off.
+pub(crate) fn sweeps_sources(policy: &wz_session_core::policy::SessionPolicy) -> bool {
+    cfg!(feature = "advanced-source-retention") && policy.advanced_source_retention()
+}
+
 /// The wz options one C `ze_advanced_subscriber_options_t` maps to.
 unsafe fn advanced_subscriber_options(
     options: *const ze_advanced_subscriber_options_t,
@@ -1585,7 +1593,7 @@ unsafe fn declare_subscriber_state(
     // SAFETY: the caller's key is a live loan for this call, past the declaration below.
     let entities =
         unsafe { PlainEntities::new(keyexpr, crate::write_filter::session_mode(handle), links) };
-    let opts = advanced_subscriber_options(options);
+    let opts = advanced_subscriber_options(options).with_source_sweep(handle.ext.sweeps_sources);
     // SAFETY: the context is the state in its place, which the host's part, where the registry
     // lies, holds until after the part goes; the rows are read through a shared borrow, which they
     // admit from any thread, and nothing is let go of after the last call.
@@ -3370,6 +3378,33 @@ mod tests {
         assert_eq!(detection.metadata.as_deref(), Some("room/kitchen"));
     }
 
+    /// A session's advanced subscriber keeps each source, as zenoh-pico's does, unless the
+    /// session's `advanced-source-retention` policy is on, and a build without the capability
+    /// refuses it on. Turned red by a sweep that reads the build alone (`sweeps_sources`).
+    #[test]
+    fn a_subscriber_sweeps_its_sources_only_under_its_policy() {
+        use wz_session_core::policy::{AdvancedSourceRetention, SessionPolicy};
+        let mut policy = SessionPolicy::defaults();
+        policy
+            .select_advanced_source_retention(AdvancedSourceRetention::Off)
+            .expect("every build admits advanced-source-retention off");
+        assert!(!sweeps_sources(&policy), "off, as zenoh-pico's subscriber");
+        #[cfg(feature = "advanced-source-retention")]
+        {
+            policy
+                .select_advanced_source_retention(AdvancedSourceRetention::On)
+                .expect("a build carrying advanced-source-retention admits it on");
+            assert!(sweeps_sources(&policy));
+        }
+        #[cfg(not(feature = "advanced-source-retention"))]
+        assert!(
+            policy
+                .select_advanced_source_retention(AdvancedSourceRetention::On)
+                .is_err(),
+            "a build without the capability refuses it on"
+        );
+    }
+
     /// The DEFAULT a pico caller gets is pico's own — `Drop`, from
     /// `z_internal_congestion_control_default_push()` — not zenoh-ext's
     /// `Block`. Measured in `vendor/zenoh-pico/src/api/advanced_publisher.c`.
@@ -4247,8 +4282,10 @@ mod tests {
     /// An advanced subscriber that recovers runs a periodic job beside the part its host keeps in
     /// the subscriber's place: an owned one gives the place back with its undeclare, and a
     /// background one by the time its session's close returns, the job ending with the session.
-    /// Turned red by a part whose place is never given back, or a close that leaves a job holding
-    /// it in a session that runs no job again.
+    /// The job is the periodic re-ask of the last sample, which zenoh-pico's subscriber runs, so
+    /// the session runs it whatever its `advanced-source-retention` policy says. Turned red by a
+    /// part whose place is never given back, or a close that leaves a job holding it in a session
+    /// that runs no job again.
     #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
     #[test]
     fn a_recovering_advanced_subscribers_place_goes_back_with_its_job() {
@@ -4286,6 +4323,11 @@ mod tests {
         // SAFETY: `options` is live.
         unsafe { ze_advanced_subscriber_options_default(&mut options) };
         options.recovery.is_enabled = true;
+        options.recovery.last_sample_miss_detection.is_enabled = true;
+        options
+            .recovery
+            .last_sample_miss_detection
+            .periodic_queries_period_ms = 1000;
         options.history.is_enabled = true;
         let places = free(&engine);
 

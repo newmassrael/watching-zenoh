@@ -427,8 +427,9 @@ query-replies-with-final = []
 # is named, so the feature only carries the capability's name.
 multicast-send-hold = []
 # The advanced subscriber's sweep of the sources that went away
-# (`wz-capi-pico/advanced-source-retention`): this engine's runtime runs it with `advanced`
-# whatever is named, so the feature only carries the capability's name.
+# (`wz-capi-pico/advanced-source-retention`): this engine's runtime compiles it with `advanced`
+# whatever is named, and a pico session asks for it by its policy, so the feature only carries
+# the capability's name.
 advanced-source-retention = []
 # The node clock an advanced publisher stamps from (`wz-capi-pico/advanced-node-clock`): this
 # engine's `advanced` holds it through `timestamping` whatever is named, so the feature only

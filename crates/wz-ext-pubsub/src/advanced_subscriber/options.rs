@@ -276,6 +276,15 @@ pub struct AdvancedSubscriberOptions {
     /// (default) declares every entity on its literal key, which is what a
     /// runtime session does; see [`DeclarationForms`].
     pub forms: Option<FormsHandle>,
+    /// Whether a recovering subscriber lets go, every retention period
+    /// ([`RecoveryConfig::with_retention_period`]), of the sources nobody heard
+    /// from whose liveliness token is gone, as upstream zenoh's does: `true`
+    /// (default). `false` keeps each source until the subscriber goes or a new
+    /// source takes the row met longest ago, as zenoh-pico's subscriber does, and
+    /// starts no retention job. A build without the sweep (`advanced-retention`)
+    /// keeps its sources whatever this says.
+    #[cfg(feature = "advanced-recovery")]
+    pub sweeps_sources: bool,
 }
 
 /// Detection configuration ([`AdvancedSubscriberOptions::with_subscriber_detection`]).
@@ -616,6 +625,8 @@ impl Default for AdvancedSubscriberOptions {
             query_timeout: Duration::from_secs(10),
             subscriber_detection: None,
             forms: None,
+            #[cfg(feature = "advanced-recovery")]
+            sweeps_sources: true,
         }
     }
 }
@@ -682,6 +693,14 @@ impl AdvancedSubscriberOptions {
     #[cfg(feature = "advanced-recovery")]
     pub fn with_query_timeout(mut self, query_timeout: Duration) -> Self {
         self.query_timeout = query_timeout;
+        self
+    }
+
+    /// Sweep the sources that went away (`true`, upstream zenoh's) or keep each
+    /// one (`false`, zenoh-pico's); see [`Self::sweeps_sources`].
+    #[cfg(feature = "advanced-recovery")]
+    pub fn with_source_sweep(mut self, sweeps: bool) -> Self {
+        self.sweeps_sources = sweeps;
         self
     }
 }

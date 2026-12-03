@@ -1034,9 +1034,9 @@ impl<E: EngineHolder> EngineSubscriber<E> {
 
         // The retention sweep and the periodic re-ask: jobs the engine runs, over one body
         // (`start_job`). The sweep is a build's that lets go of the sources that went away
-        // (`advanced-retention`).
+        // (`advanced-retention`), run where the host asks for it.
         #[cfg(feature = "advanced-retention")]
-        if let Some(recovery) = recovery {
+        if let Some(recovery) = recovery.filter(|_| options.sweeps_sources) {
             rows.retention = Some(start_job(
                 engine,
                 shared,

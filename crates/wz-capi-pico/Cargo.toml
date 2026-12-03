@@ -915,8 +915,10 @@ multicast-send-hold = [
 # upstream zenoh's, which zenoh-pico's subscriber does not run (it keeps each source until the
 # subscriber goes). On in a build that names nothing, which has had it with `advanced`, and off in
 # the zenoh-pico preset, whose library then links no retention job and no bookkeeping per source.
-# The tokio engine's runtime runs it whatever is named; a build without `advanced` has no
-# subscriber to sweep, so the forward to the plane's rules is weak.
+# A session sweeps only under its policy of that name, off by default as zenoh-pico's subscriber
+# keeps its sources. The tokio engine's runtime compiles the sweep whatever is named, and its
+# session too sweeps only under the policy; a build without `advanced` has no subscriber to
+# sweep, so the forward to the plane's rules is weak.
 advanced-source-retention = [
     "wz-capi-core?/advanced-source-retention",
     "wz-ext-pubsub?/advanced-retention",

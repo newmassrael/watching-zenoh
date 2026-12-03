@@ -100,6 +100,10 @@ pub(crate) struct PicoSessionExt {
     /// set of links its set (`crate::link_table`).
     #[cfg(feature = "switch-doors")]
     pub(crate) entity_links: crate::link_table::LinkTable,
+    /// Whether the session's advanced subscribers sweep the sources that went away, as its
+    /// `advanced-source-retention` policy says ([`crate::advanced::sweeps_sources`]).
+    #[cfg(feature = "advanced")]
+    pub(crate) sweeps_sources: bool,
 }
 
 impl PicoSessionExt {
@@ -196,6 +200,8 @@ impl PicoSessionExt {
         );
         #[cfg(any(feature = "advanced", feature = "clock-source"))]
         let time = time.learned_by(hlc.clone());
+        #[cfg(feature = "advanced")]
+        let sweeps_sources = crate::advanced::sweeps_sources(&policy);
         Some(Self {
             mode,
             #[cfg(any(feature = "advanced", feature = "clock-source"))]
@@ -236,6 +242,8 @@ impl PicoSessionExt {
             limits,
             #[cfg(feature = "switch-doors")]
             entity_links: crate::link_table::LinkTable::EMPTY,
+            #[cfg(feature = "advanced")]
+            sweeps_sources,
         })
     }
 
@@ -409,6 +417,30 @@ mod tests {
         {
             PicoSessionExt::new(WhatAmI::Peer, &ZID, policy, SessionLimits::defaults())
                 .expect("the test's heap")
+        }
+    }
+
+    /// The session keeps the sweep of its advanced subscribers' sources by the
+    /// `advanced-source-retention` value of the snapshot its open resolved. Turned red by a state
+    /// that sweeps whatever the snapshot says.
+    #[cfg(feature = "advanced")]
+    #[test]
+    fn the_session_sweeps_its_subscribers_sources_by_its_snapshot() {
+        use wz_session_core::policy::AdvancedSourceRetention;
+        for value in [AdvancedSourceRetention::Off, AdvancedSourceRetention::On] {
+            let mut policy = SessionPolicy::defaults();
+            if policy.select_advanced_source_retention(value).is_err() {
+                assert_eq!(
+                    (value, cfg!(feature = "advanced-source-retention")),
+                    (AdvancedSourceRetention::On, false),
+                    "only a build without the capability refuses, and only on"
+                );
+                continue;
+            }
+            assert_eq!(
+                ext_under(policy).sweeps_sources,
+                value == AdvancedSourceRetention::On
+            );
         }
     }
 
