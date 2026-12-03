@@ -12637,6 +12637,27 @@
         "C1cn and C1bf shard balance is judged by the next hosted run.",
         "wz-capi-coop's census legs near the point no shard count helps."
       ]
+    },
+    "Round 4896": {
+      "decision_summary": "- A shipped file names no internal name, source path or renamed header; the core refuses it.\n- A consumer of a built package reads its library names from the manifest.",
+      "changes_bullets": [
+        "pico_upstream_programs: packaged_library reads names and the ABI major.",
+        "zext headers cite zenoh-pico's public API; source citations moved to the conventions.",
+        "The packager renames the umbrella header in shipped prose and in the notices.",
+        "shipped_names text rules; the packager checks include/ and config/ with them."
+      ],
+      "verification_bullets": [
+        "pico_windows_package, pico_upstream_programs and shipped_names selftests: OK.",
+        "ABI gate PASS revision 13; drop-in header gate and every pre-push gate: PASS.",
+        "The delivery gate's names check over the shipped headers: 0 findings."
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "A Windows package build at the landed SHA confirms the renamed stage."
+      ]
     }
   },
   "inventory_entries": {
