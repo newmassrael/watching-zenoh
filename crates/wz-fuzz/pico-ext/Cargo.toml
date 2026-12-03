@@ -164,3 +164,24 @@ path = "fuzz_targets/pico_payload.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "pico_stream_supervisor"
+path = "fuzz_targets/pico_stream_supervisor.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pico_node"
+path = "fuzz_targets/pico_node.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pico_statements"
+path = "fuzz_targets/pico_statements.rs"
+test = false
+doc = false
+bench = false
