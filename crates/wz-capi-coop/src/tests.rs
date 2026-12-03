@@ -4983,11 +4983,14 @@ mod arena;
 mod arena_host;
 // What the links the engine opens on a host do with the buffers their session's arena lends them.
 mod arena_links;
+// The CPU an open's walk of its config takes, on the host's clock.
 mod closure_drops;
 mod congestion;
 mod decl_watch;
 mod dial_in_flight;
 mod direct_receive;
+#[cfg(all(not(wz_on_use), feature = "runtime-plan"))]
+mod open_walk_time;
 // The runtime of a build whose read steps every face and every group itself, which runs no task.
 #[cfg(not(wz_round))]
 mod direct_runtime;
