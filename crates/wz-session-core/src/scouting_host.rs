@@ -276,7 +276,10 @@ pub fn decode_scouted_hello(bytes: &[u8]) -> Option<ScoutedHello> {
 /// to, which the session's control reads show theirs to as well.
 #[inline(never)]
 fn read_hello(bytes: &[u8], rule: ScoutingExtRule) -> Option<ScoutingHelloView<'_>> {
-    let mut hook = ChainAdmission::new(ExtCarrier::Scouting(wire_const::S_MID_HELLO));
+    let mut hook = ChainAdmission::new(
+        crate::ext_admit::ChainRules::BUILD,
+        ExtCarrier::Scouting(wire_const::S_MID_HELLO),
+    );
     let mut view = ScoutingHelloView::default();
     ScoutingHelloView::decode_with(&mut SceCursor::new(bytes), &mut view, &mut hook).ok()?;
     (!rule.refuses(hook.verdict())).then_some(view)

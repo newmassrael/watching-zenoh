@@ -423,9 +423,11 @@ impl NetworkMessage {
                 use wz_codecs::push::PushOwnedVariant as B;
                 judge_push_chains(push.extensions.entries(), || match &push.body {
                     B::CodecZenohMsgPut(put) | B::Default { body: put, .. } => judge_put_chain(put),
-                    B::CodecZenohMsgDel(del) => {
-                        crate::ext_admit::judge_chain(C::Zenoh(Z::Del), del.extensions.entries())
-                    }
+                    B::CodecZenohMsgDel(del) => crate::ext_admit::judge_chain(
+                        crate::ext_admit::ChainRules::BUILD,
+                        C::Zenoh(Z::Del),
+                        del.extensions.entries(),
+                    ),
                 })
             }
             #[cfg(feature = "codec-response")]
@@ -439,6 +441,7 @@ impl NetworkMessage {
                                 judge_put_chain(put)
                             }
                             R::CodecZenohMsgDel(del) => crate::ext_admit::judge_chain(
+                                crate::ext_admit::ChainRules::BUILD,
                                 C::Zenoh(Z::Del),
                                 del.extensions.entries(),
                             ),
@@ -454,13 +457,17 @@ impl NetworkMessage {
             }
             #[cfg(feature = "codec-response-final")]
             Self::ResponseFinal(done) => crate::ext_admit::judge_chain(
+                crate::ext_admit::ChainRules::BUILD,
                 C::Network(N::ResponseFinal),
                 done.extensions.entries(),
             ),
-            Self::Oam(oam) => {
-                crate::ext_admit::judge_chain(C::Network(N::Oam), oam.extensions.entries())
-            }
+            Self::Oam(oam) => crate::ext_admit::judge_chain(
+                crate::ext_admit::ChainRules::BUILD,
+                C::Network(N::Oam),
+                oam.extensions.entries(),
+            ),
             Self::Interest(interest) => crate::ext_admit::judge_chain(
+                crate::ext_admit::ChainRules::BUILD,
                 C::Network(N::Interest),
                 interest.extensions.entries(),
             ),
@@ -483,7 +490,12 @@ impl NetworkMessage {
                         (K::Final, d.extensions.entries())
                     }
                 };
-                crate::ext_admit::judge_declare_chains(declare.extensions.entries(), kind, chain)
+                crate::ext_admit::judge_declare_chains(
+                    crate::ext_admit::ChainRules::BUILD,
+                    declare.extensions.entries(),
+                    kind,
+                    chain,
+                )
             }
             Self::Unknown { .. } => ExtAdmission::Unjudged,
         }
@@ -502,7 +514,11 @@ fn judge_push_chains<E: crate::ext_view::ExtEntryView>(
 ) -> crate::ext_admit::ExtAdmission {
     use crate::ext_admit::{ExtCarrier as C, NetworkEnvelope as N};
     crate::ext_admit::then_judge(
-        crate::ext_admit::judge_chain(C::Network(N::Push), outer),
+        crate::ext_admit::judge_chain(
+            crate::ext_admit::ChainRules::BUILD,
+            C::Network(N::Push),
+            outer,
+        ),
         body,
     )
 }
@@ -526,7 +542,11 @@ fn judge_put_chain<S: wz_codecs::msg_put::MsgPutStorage>(
     put: &wz_codecs::msg_put::MsgPutOwned<S>,
 ) -> crate::ext_admit::ExtAdmission {
     use crate::ext_admit::{ExtCarrier as C, ZenohBody as Z};
-    crate::ext_admit::judge_entries(C::Zenoh(Z::Put), crate::put_payload::chain_entries(put))
+    crate::ext_admit::judge_entries(
+        crate::ext_admit::ChainRules::BUILD,
+        C::Zenoh(Z::Put),
+        crate::put_payload::chain_entries(put),
+    )
 }
 
 /// The verdict on the chain of a Put read as its view, its shared-memory marker included at the
@@ -546,6 +566,7 @@ fn judge_put_view(put: &wz_codecs::msg_put::MsgPutView<'_>) -> crate::ext_admit:
     // A Put holds its shared-memory marker as a place among its entries, so the walk yields the
     // marker at that place, as `judge_put_chain` reads a held Put.
     crate::ext_admit::judge_entries(
+        crate::ext_admit::ChainRules::BUILD,
         C::Zenoh(Z::Put),
         crate::put_payload::view_chain(put).map(|(rest, place)| {
             use crate::put_payload::ChainEntry;
@@ -594,15 +615,25 @@ fn judge_request_chains<E: crate::ext_view::ExtEntryView, Q: crate::ext_view::Ex
 ) -> crate::ext_admit::ExtAdmission {
     use crate::ext_admit::{ExtCarrier as C, NetworkEnvelope as N, ZenohBody as Z};
     crate::ext_admit::then_judge(
-        crate::ext_admit::judge_chain(C::Network(N::Request), outer),
+        crate::ext_admit::judge_chain(
+            crate::ext_admit::ChainRules::BUILD,
+            C::Network(N::Request),
+            outer,
+        ),
         || match body {
             #[cfg(feature = "request-put-del")]
             RequestBodyChain::Put(verdict) => verdict,
             #[cfg(feature = "request-put-del")]
-            RequestBodyChain::Del(chain) => crate::ext_admit::judge_chain(C::Zenoh(Z::Del), chain),
-            RequestBodyChain::Query(chain) => {
-                crate::ext_admit::judge_chain(C::Zenoh(Z::Query), chain)
-            }
+            RequestBodyChain::Del(chain) => crate::ext_admit::judge_chain(
+                crate::ext_admit::ChainRules::BUILD,
+                C::Zenoh(Z::Del),
+                chain,
+            ),
+            RequestBodyChain::Query(chain) => crate::ext_admit::judge_chain(
+                crate::ext_admit::ChainRules::BUILD,
+                C::Zenoh(Z::Query),
+                chain,
+            ),
             #[cfg(not(feature = "request-put-del"))]
             RequestBodyChain::Never(_, never) => match never {},
         },
@@ -635,13 +666,25 @@ fn judge_response_chains<E: crate::ext_view::ExtEntryView>(
 ) -> crate::ext_admit::ExtAdmission {
     use crate::ext_admit::{ExtCarrier as C, NetworkEnvelope as N, ZenohBody as Z};
     crate::ext_admit::then_judge(
-        crate::ext_admit::judge_chain(C::Network(N::Response), outer),
+        crate::ext_admit::judge_chain(
+            crate::ext_admit::ChainRules::BUILD,
+            C::Network(N::Response),
+            outer,
+        ),
         || match body {
             ResponseBodyChain::Reply { reply, data } => crate::ext_admit::then_judge(
-                crate::ext_admit::judge_chain(C::Zenoh(Z::Reply), reply),
+                crate::ext_admit::judge_chain(
+                    crate::ext_admit::ChainRules::BUILD,
+                    C::Zenoh(Z::Reply),
+                    reply,
+                ),
                 || data,
             ),
-            ResponseBodyChain::Err(chain) => crate::ext_admit::judge_chain(C::Zenoh(Z::Err), chain),
+            ResponseBodyChain::Err(chain) => crate::ext_admit::judge_chain(
+                crate::ext_admit::ChainRules::BUILD,
+                C::Zenoh(Z::Err),
+                chain,
+            ),
         },
     )
 }
@@ -665,6 +708,7 @@ fn request_view_admission(
     // that are walked where the frame lies and not held, so no entry is decoded into a slot.
     crate::ext_admit::then_judge(
         crate::ext_admit::judge_entries(
+            crate::ext_admit::ChainRules::BUILD,
             C::Network(N::Request),
             request.extensions.as_ref().map(|chain| walked(Some(chain))),
         ),
@@ -673,11 +717,13 @@ fn request_view_admission(
             B::CodecZenohMsgPut(put) => judge_put_view(put),
             #[cfg(feature = "request-put-del")]
             B::CodecZenohMsgDel(del) => crate::ext_admit::judge_entries(
+                crate::ext_admit::ChainRules::BUILD,
                 C::Zenoh(Z::Del),
                 del.extensions.as_ref().map(|chain| walked(Some(chain))),
             ),
             B::CodecZenohQuery(query) | B::Default { body: query, .. } => {
                 crate::ext_admit::judge_entries(
+                    crate::ext_admit::ChainRules::BUILD,
                     C::Zenoh(Z::Query),
                     query.extensions.as_ref().map(|chain| walked(Some(chain))),
                 )
@@ -712,6 +758,7 @@ fn response_view_admission(
     // so no entry is decoded into a slot.
     crate::ext_admit::then_judge(
         crate::ext_admit::judge_entries(
+            crate::ext_admit::ChainRules::BUILD,
             C::Network(N::Response),
             response
                 .extensions
@@ -722,6 +769,7 @@ fn response_view_admission(
             B::CodecZenohReply(reply) | B::Default { body: reply, .. } => {
                 crate::ext_admit::then_judge(
                     crate::ext_admit::judge_entries(
+                        crate::ext_admit::ChainRules::BUILD,
                         C::Zenoh(Z::Reply),
                         reply.extensions.as_ref().map(|chain| walked(Some(chain))),
                     ),
@@ -731,6 +779,7 @@ fn response_view_admission(
                         // Put.
                         R::CodecZenohMsgPut(put) | R::Default { body: put, .. } => {
                             crate::ext_admit::judge_entries(
+                                crate::ext_admit::ChainRules::BUILD,
                                 C::Zenoh(Z::Put),
                                 crate::put_payload::view_chain(put).map(|(rest, place)| {
                                     use crate::put_payload::ChainEntry;
@@ -746,6 +795,7 @@ fn response_view_admission(
                             )
                         }
                         R::CodecZenohMsgDel(del) => crate::ext_admit::judge_entries(
+                            crate::ext_admit::ChainRules::BUILD,
                             C::Zenoh(Z::Del),
                             del.extensions.as_ref().map(|chain| walked(Some(chain))),
                         ),
@@ -753,6 +803,7 @@ fn response_view_admission(
                 )
             }
             B::CodecZenohErr(err) => crate::ext_admit::judge_entries(
+                crate::ext_admit::ChainRules::BUILD,
                 C::Zenoh(Z::Err),
                 err.extensions.as_ref().map(|chain| walked(Some(chain))),
             ),
@@ -2539,7 +2590,10 @@ fn read_response_final<'f>(
     // Read as its view, its chain judged in the read's one walk: the lent record held the chain
     // at the node's capacity, filled for every final, and was walked a second time to be judged.
     use crate::ext_admit::{ChainAdmission, ExtCarrier as C, NetworkEnvelope as N};
-    let mut hook = ChainAdmission::new(C::Network(N::ResponseFinal));
+    let mut hook = ChainAdmission::new(
+        crate::ext_admit::ChainRules::BUILD,
+        C::Network(N::ResponseFinal),
+    );
     wz_codecs::response_final::ResponseFinalView::decode_with(cursor, response_final, &mut hook)
         .map_err(crate::parse_error::InboundParseError::Codec)?;
     admit_lent(hook.verdict())
@@ -2575,7 +2629,7 @@ fn read_declare<'f>(
     let header = cursor
         .peek_u8()
         .map_err(crate::parse_error::InboundParseError::Codec)?;
-    let mut hook = ChainAdmission::declare(header);
+    let mut hook = ChainAdmission::declare(crate::ext_admit::ChainRules::BUILD, header);
     wz_codecs::declare::DeclareView::decode_with(cursor, declare, &mut hook)
         .map_err(crate::parse_error::InboundParseError::Codec)?;
     let (kind, chain) = match &declare.body {
@@ -2618,7 +2672,8 @@ fn read_interest<'f>(
 ) -> Result<(), crate::parse_error::InboundParseError> {
     // Read as its view, its chain judged in the read's one walk, as a ResponseFinal is.
     use crate::ext_admit::{ChainAdmission, ExtCarrier as C, NetworkEnvelope as N};
-    let mut hook = ChainAdmission::new(C::Network(N::Interest));
+    let mut hook =
+        ChainAdmission::new(crate::ext_admit::ChainRules::BUILD, C::Network(N::Interest));
     wz_codecs::interest::InterestView::decode_with(cursor, interest, &mut hook)
         .map_err(crate::parse_error::InboundParseError::Codec)?;
     admit_lent(hook.verdict())
@@ -2647,7 +2702,7 @@ fn read_oam<'f>(
 ) -> Result<(), crate::parse_error::InboundParseError> {
     // Read as its view, its chain judged in the read's one walk, as a ResponseFinal is.
     use crate::ext_admit::{ChainAdmission, ExtCarrier as C, NetworkEnvelope as N};
-    let mut hook = ChainAdmission::new(C::Network(N::Oam));
+    let mut hook = ChainAdmission::new(crate::ext_admit::ChainRules::BUILD, C::Network(N::Oam));
     wz_codecs::oam::OamView::decode_with(cursor, oam, &mut hook)
         .map_err(crate::parse_error::InboundParseError::Codec)?;
     admit_lent(hook.verdict())

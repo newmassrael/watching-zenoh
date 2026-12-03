@@ -196,7 +196,11 @@ impl ScoutingFrame {
         use crate::ext_admit::{judge_ext_chain, ExtAdmission, ExtCarrier};
         #[cfg(any(feature = "codec-scout", feature = "codec-hello"))]
         fn judge(mid: u8, entries: &[ExtEntryOwned]) -> ExtAdmission {
-            judge_ext_chain(ExtCarrier::Scouting(mid), entries.iter().map(|e| e.header))
+            judge_ext_chain(
+                crate::ext_admit::ChainRules::BUILD,
+                ExtCarrier::Scouting(mid),
+                entries.iter().map(|e| e.header),
+            )
         }
         match self {
             #[cfg(feature = "codec-scout")]
