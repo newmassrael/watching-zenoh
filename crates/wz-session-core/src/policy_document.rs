@@ -285,8 +285,111 @@ impl PolicySet {
     }
 
     /// How many policies the set states.
-    pub fn len(&self) -> usize {
-        self.values.iter().filter(|held| **held != 0).count()
+    pub const fn len(&self) -> usize {
+        let mut count: usize = 0;
+        let mut rest: &[u8] = &self.values;
+        while let [held, tail @ ..] = rest {
+            if *held != 0 {
+                count = count.saturating_add(1);
+            }
+            rest = tail;
+        }
+        count
+    }
+
+    /// The set `statements` state, by the ids of [`POLICIES`], for a table the declaration states
+    /// and the build evaluates when it is compiled (a profile's): the set holds a byte a policy and
+    /// none of the ids. A statement whose policy or value the build does not have is not held, nor
+    /// is the second of a policy stated twice, so a table that compares [`Self::len`] with the count
+    /// of its statements in a constant refuses the build on either; [`Self::state`] is the reading
+    /// that tells which.
+    pub const fn declared(statements: &[Statement<'_>]) -> Self {
+        let mut set = Self::new();
+        let mut rest = statements;
+        while let [statement, tail @ ..] = rest {
+            set.declare(statement);
+            rest = tail;
+        }
+        set
+    }
+
+    /// Holds `statement` when the build has its policy and value and the set states no value of
+    /// the policy yet.
+    const fn declare(&mut self, statement: &Statement<'_>) {
+        let mut entries: &[PolicyEntry] = &POLICIES;
+        let mut held: &mut [u8] = &mut self.values;
+        while let ([entry, entries_rest @ ..], [byte, held_rest @ ..]) = (entries, held) {
+            if crate::policy::same(entry.id(), statement.policy) {
+                if let (0, Some(place)) = (*byte, held_place(entry.values(), statement.value)) {
+                    *byte = place;
+                }
+                return;
+            }
+            entries = entries_rest;
+            held = held_rest;
+        }
+    }
+
+    /// Each statement the set holds, in the order of [`POLICIES`].
+    pub fn iter(&self) -> SetStatements {
+        SetStatements {
+            set: *self,
+            next: 0,
+        }
+    }
+}
+
+/// One more than the place of `word` among `values`, the byte a [`PolicySet`] holds for it; none
+/// for a word `values` does not have, or one past the places a byte holds.
+const fn held_place(values: &[&str], word: &str) -> Option<u8> {
+    let mut place: u8 = 1;
+    let mut rest = values;
+    while let [value, tail @ ..] = rest {
+        if crate::policy::same(value, word) {
+            return Some(place);
+        }
+        place = match place.checked_add(1) {
+            Some(next) => next,
+            None => return None,
+        };
+        rest = tail;
+    }
+    None
+}
+
+impl IntoIterator for PolicySet {
+    type Item = Statement<'static>;
+    type IntoIter = SetStatements;
+
+    fn into_iter(self) -> SetStatements {
+        self.iter()
+    }
+}
+
+/// The statements a [`PolicySet`] holds, by the ids of [`POLICIES`], in its order.
+#[derive(Clone, Debug)]
+pub struct SetStatements {
+    set: PolicySet,
+    /// The place in [`POLICIES`] of the next policy to look at.
+    next: usize,
+}
+
+impl Iterator for SetStatements {
+    type Item = Statement<'static>;
+
+    fn next(&mut self) -> Option<Statement<'static>> {
+        while let (Some(entry), Some(held)) =
+            (POLICIES.get(self.next), self.set.values.get(self.next))
+        {
+            self.next = self.next.saturating_add(1);
+            let value = usize::from(*held)
+                .checked_sub(1)
+                .and_then(|place| entry.values().get(place));
+            if let Some(value) = value {
+                return Some(Statement::new(entry.id(), value));
+            }
+        }
+        None
     }
 }
 
@@ -500,8 +603,8 @@ impl From<SessionPolicy> for Base {
 pub struct Profile {
     /// The profile's id, as a document names it.
     pub id: &'static str,
-    /// The values the profile states.
-    pub statements: &'static [Statement<'static>],
+    /// The values the profile states, by the build's table ([`PolicySet::declared`]).
+    pub statements: PolicySet,
 }
 
 impl Profile {
@@ -511,10 +614,10 @@ impl Profile {
     }
 
     /// The profile as a layer, whose values take [`Origin::Profile`].
-    pub const fn layer(&self) -> Layer<'static, 'static> {
+    pub const fn layer(&'static self) -> Layer<'static, 'static> {
         Layer {
             origin: Origin::Profile(self.id),
-            statements: Stated::Read(self.statements),
+            statements: Stated::Set(&self.statements),
         }
     }
 }
@@ -2940,6 +3043,46 @@ mod tests {
             "a profile's values take its origin"
         );
         assert_eq!(Profile::find("no-such-profile"), None);
+    }
+
+    /// A declared set holds a statement whose policy and value the build has, the first of a
+    /// policy stated twice, and none whose policy or value the build does not have; its
+    /// statements come back in the order of `POLICIES`, whatever the order they were stated in.
+    #[test]
+    fn a_declared_set_holds_only_what_the_build_has_once_in_table_order() {
+        let (Some(first), Some(last)) = (POLICIES.first(), POLICIES.last()) else {
+            return;
+        };
+        let (value, other) = (first.values()[0], first.values()[first.values().len() - 1]);
+        let one = PolicySet::declared(&[Statement::new(first.id(), value)]);
+        assert_eq!(one.len(), 1);
+        let mut read = one.iter();
+        assert_eq!(read.next(), Some(Statement::new(first.id(), value)));
+        assert_eq!(read.next(), None);
+        let twice = PolicySet::declared(&[
+            Statement::new(first.id(), value),
+            Statement::new(first.id(), other),
+        ]);
+        assert_eq!(
+            twice.into_iter().collect::<Vec<_>>(),
+            [Statement::new(first.id(), value)]
+        );
+        assert!(PolicySet::declared(&[Statement::new("no-such-policy", value)]).is_empty());
+        assert!(PolicySet::declared(&[Statement::new(first.id(), "no-such-value")]).is_empty());
+        if POLICY_COUNT > 1 {
+            let last_value = last.values()[0];
+            let both = PolicySet::declared(&[
+                Statement::new(last.id(), last_value),
+                Statement::new(first.id(), value),
+            ]);
+            assert_eq!(
+                both.iter().collect::<Vec<_>>(),
+                [
+                    Statement::new(first.id(), value),
+                    Statement::new(last.id(), last_value)
+                ]
+            );
+        }
     }
 
     /// The values `fixed-keys` states apart from `standard`, each argued in

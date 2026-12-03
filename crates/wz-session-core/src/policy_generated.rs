@@ -25,7 +25,7 @@ use crate::policy_binding::{
     default_is_allowed, Binding, Bound, Domain, Mutability, OutsideDomain, PolicyEntry,
     PolicyField, PolicyValue, Scope, Wire,
 };
-use crate::policy_document::{Profile, Statement};
+use crate::policy_document::{PolicySet, Profile, Statement};
 
 /// What `WZ_POLICY_DOMAINS` states: whether an allowance the build does not state keeps
 /// only the build default, else whether the target has no operating system or nothing in
@@ -4358,7 +4358,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
 /// policy existed.
 const PROFILE_STANDARD: Profile = Profile {
     id: "standard",
-    statements: &[
+    statements: PolicySet::declared(&[
         Statement::new("multicast-loopback", "os-default"),
         Statement::new("tx-no-progress-deadline", "off"),
         Statement::new("tx-expiry-keeps-session", "off"),
@@ -4394,8 +4394,11 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("key-wire-form", "declared"),
         Statement::new("held-publish-drop", "held-faces"),
         Statement::new("write-filter-scope", "session"),
-    ],
+    ]),
 };
+
+// The set holds a statement only when the build has its policy and value, once.
+const _: () = assert!(PROFILE_STANDARD.statements.len() == 35);
 
 /// The profile `fixed-keys`: For a deployment whose nodes share one dictionary of key ids
 /// and send no declarations: keys go on the wire by their id, a peer that echoes no
@@ -4406,7 +4409,7 @@ const PROFILE_STANDARD: Profile = Profile {
 /// ids and the node's own address.
 const PROFILE_FIXED_KEYS: Profile = Profile {
     id: "fixed-keys",
-    statements: &[
+    statements: PolicySet::declared(&[
         Statement::new("multicast-loopback", "os-default"),
         Statement::new("tx-no-progress-deadline", "off"),
         Statement::new("tx-expiry-keeps-session", "off"),
@@ -4442,8 +4445,11 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         Statement::new("key-wire-form", "shared"),
         Statement::new("held-publish-drop", "held-faces"),
         Statement::new("write-filter-scope", "off"),
-    ],
+    ]),
 };
+
+// The set holds a statement only when the build has its policy and value, once.
+const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 35);
 
 /// Every profile the declaration states, which a document names by its id (`zext/profile`).
 pub static PROFILES: [Profile; 2] = [PROFILE_STANDARD, PROFILE_FIXED_KEYS];

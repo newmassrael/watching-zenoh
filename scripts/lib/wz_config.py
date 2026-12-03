@@ -4460,7 +4460,9 @@ def emit_rust_policies(decl: dict) -> str:
     else:
         out.append("use crate::policy_binding::PolicyEntry;")
     if any(prof["policies"] for prof in profiles):
-        out += ["use crate::policy_document::{Profile, Statement};", ""]
+        out += ["use crate::policy_document::{PolicySet, Profile, Statement};", ""]
+    elif profiles:
+        out += ["use crate::policy_document::{PolicySet, Profile};", ""]
     else:
         out += ["use crate::policy_document::Profile;", ""]
     if pols:
@@ -4610,18 +4612,28 @@ def profile_const(prof: dict) -> str:
 
 
 def profiles_rust(pols: list[dict], profiles: list[dict]) -> list[str]:
-    """Each profile as a constant, its statements in the order of the declaration's policies,
-    and `PROFILES`, every one of them; each preceded by a blank line."""
+    """Each profile as a constant, its statements in the order of the declaration's policies held
+    as the set the build evaluates (`PolicySet::declared`), each set's count asserted against the
+    statements so a policy or value the build does not have refuses it; and `PROFILES`, every one
+    of them; each preceded by a blank line."""
     out: list[str] = []
     for prof in profiles:
         stated = prof["policies"]
+        count = sum(1 for pol in pols if pol["id"] in stated)
         lines = [line for pol in pols if pol["id"] in stated
                  for line in rust_statement(pol["id"], stated[pol["id"]])]
         out += [""] + rust_doc(f"The profile `{prof['id']}`: {' '.join(prof['help'].split())}", "")
         out += [f"const {profile_const(prof)}: Profile = Profile {{",
                 f"    id: {rust_word(prof['id'])},"]
-        out += ["    statements: &["] + lines + ["    ],"] if lines else ["    statements: &[],"]
+        if lines:
+            out += ["    statements: PolicySet::declared(&["] + lines + ["    ]),"]
+        else:
+            out += ["    statements: PolicySet::new(),"]
         out.append("};")
+        if lines:
+            out += ["",
+                    "// The set holds a statement only when the build has its policy and value, once.",
+                    f"const _: () = assert!({profile_const(prof)}.statements.len() == {count});"]
     out += ["", "/// Every profile the declaration states, which a document names by its id (`zext/profile`)."]
     head = f"pub static PROFILES: [Profile; {len(profiles)}] ="
     return out + rust_static_array(head, [profile_const(prof) for prof in profiles])
@@ -7397,14 +7409,19 @@ def cmd_selftest() -> int:
            and not _refuses_toml('[[p]]\n[p.q]\nk = "v"\n[[p]]\n[p.q]\nk = "w"\n'))
     profile_decl = decl_of(read_decl_toml(with_profile))
     rprofiles = emit_rust_policies(profile_decl)
-    expect("a profile is a constant whose statements follow the declaration's order of policies",
-           "use crate::policy_document::{Profile, Statement};\n" in rprofiles
+    expect("a profile is a constant whose statements follow the declaration's order of policies,"
+           " held as the set the build evaluates and asserted to hold each of them",
+           "use crate::policy_document::{PolicySet, Profile, Statement};\n" in rprofiles
            and "const PROFILE_STANDARD: Profile = Profile {\n    id: \"standard\",\n"
-               "    statements: &[\n        Statement::new(\"wire-mode\", \"os-default\"),\n"
-               "        Statement::new(\"eager-flush\", \"off\"),\n    ],\n};\n" in rprofiles
-           and "const PROFILE_QUIET: Profile = Profile {\n    id: \"quiet\",\n    statements: &[\n"
+               "    statements: PolicySet::declared(&[\n"
+               "        Statement::new(\"wire-mode\", \"os-default\"),\n"
+               "        Statement::new(\"eager-flush\", \"off\"),\n    ]),\n};\n" in rprofiles
+           and "const _: () = assert!(PROFILE_STANDARD.statements.len() == 2);\n" in rprofiles
+           and "const PROFILE_QUIET: Profile = Profile {\n    id: \"quiet\",\n"
+               "    statements: PolicySet::declared(&[\n"
                "        Statement::new(\"wire-mode\", \"off\"),\n"
-               "        Statement::new(\"eager-flush\", \"on\"),\n    ],\n};\n" in rprofiles)
+               "        Statement::new(\"eager-flush\", \"on\"),\n    ]),\n};\n" in rprofiles
+           and "const _: () = assert!(PROFILE_QUIET.statements.len() == 2);\n" in rprofiles)
     expect("a profile's doc is its help, and PROFILES holds every profile",
            "/// The profile `quiet`: Flush early, wire off.\nconst PROFILE_QUIET" in rprofiles
            and "pub static PROFILES: [Profile; 2] = [PROFILE_STANDARD, PROFILE_QUIET];\n" in rprofiles)
@@ -7415,10 +7432,10 @@ def cmd_selftest() -> int:
            and rust_statement("p", "v") == ['        Statement::new("p", "v"),'])
     empty_profile = emit_rust_policies(dict(pdecl, profiles=[{"id": "none", "help": "None.",
                                                               "policies": {}}]))
-    expect("a profile that states nothing has an empty table and no Statement import",
-           "    id: \"none\",\n    statements: &[],\n};\n" in empty_profile
-           and "use crate::policy_document::Profile;\n" in empty_profile
-           and "Statement" not in empty_profile)
+    expect("a profile that states nothing has an empty set, no assertion and no Statement import",
+           "    id: \"none\",\n    statements: PolicySet::new(),\n};\n" in empty_profile
+           and "use crate::policy_document::{PolicySet, Profile};\n" in empty_profile
+           and "Statement" not in empty_profile and "const _: () = assert!(PROFILE" not in empty_profile)
     pschema = json.loads(emit_config_schema(dict(profile_decl, limits=sdecl["limits"])))
     expect("the schema names the profiles a document may start from, before its policies",
            list(pschema["properties"]["zext"]["properties"])

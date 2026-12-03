@@ -185,7 +185,7 @@ const fn on_or_off(text: &str) -> Option<bool> {
 }
 
 /// `a == b` where the language allows it in a constant.
-const fn same(a: &str, b: &str) -> bool {
+pub(crate) const fn same(a: &str, b: &str) -> bool {
     let (mut a, mut b) = (a.as_bytes(), b.as_bytes());
     if a.len() != b.len() {
         return false;
