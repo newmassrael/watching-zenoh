@@ -595,6 +595,9 @@ pub mod header_internals;
 #[cfg(feature = "instance-key")]
 #[cfg(not(wz_additional_apart))]
 pub mod instance_key;
+// The kind of an entity a session declares, one family for every wz door (`zext.h`) that names
+// one; constants alone, in every build.
+pub mod entity_kind;
 // The key ids every node of a deployment shares: a wz door (`zext.h`) of the unstable surface
 // with the capability, and in every build the open's judgement of the key-wire form.
 pub mod key_ids;

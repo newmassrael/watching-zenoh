@@ -134,8 +134,11 @@ mod replay_types {
         view::get::z_moved_encoding_t => crate::encoding::z_moved_encoding_t,
         view::get::z_query_consolidation_t => crate::get::z_query_consolidation_t,
         view::get::z_get_options_t => crate::get::z_get_options_t,
-        view::decl_watch::zext_decl_event_t => crate::decl_watch::zext_decl_event_t,
-        view::decl_watch::zext_owned_decl_watch_t => crate::decl_watch::zext_owned_decl_watch_t,
+        view::decl_watch::zext_declaration_event_t => crate::decl_watch::zext_declaration_event_t,
+        view::decl_watch::zext_owned_declaration_listener_t => crate::decl_watch::zext_owned_declaration_listener_t,
+        view::decl_watch::zext_moved_declaration_listener_t => crate::decl_watch::zext_moved_declaration_listener_t,
+        view::decl_watch::zext_moved_closure_declaration_event_t => crate::decl_watch::zext_moved_closure_declaration_event_t,
+        view::decl_watch::zext_declaration_listener_options_t => crate::decl_watch::zext_declaration_listener_options_t,
     );
 
     #[cfg(feature = "unstable-api")]
@@ -257,8 +260,8 @@ fn every_function_the_replay_doors_import_has_the_core_s_signature() {
     same_fn!(get::z_reply_is_ok(_));
     same_fn!(get::z_reply_ok(_));
     same_fn!(get_to_peer::zext_get_to_peer(_, _, _, _, _, _));
-    same_fn!(decl_watch::zext_decl_watch_declare(_, _, _, _, _, _));
-    same_fn!(decl_watch::zext_decl_watch_drop(_));
+    same_fn!(decl_watch::zext_declare_declaration_listener(_, _, _, _, _));
+    same_fn!(decl_watch::zext_undeclare_declaration_listener(_));
 }
 
 #[test]
@@ -375,12 +378,13 @@ fn every_value_the_replay_doors_allocate_has_the_core_s_layout() {
         cancellation_token
     );
     same_size!(
-        view::decl_watch::zext_decl_event_t,
-        crate::decl_watch::zext_decl_event_t
+        view::decl_watch::zext_declaration_event_t,
+        crate::decl_watch::zext_declaration_event_t
     );
     same_fields!(
-        view::decl_watch::zext_decl_event_t,
-        crate::decl_watch::zext_decl_event_t;
+        view::decl_watch::zext_declaration_event_t,
+        crate::decl_watch::zext_declaration_event_t;
+        reserved_size,
         kind,
         entity,
         zid_len,
@@ -394,13 +398,24 @@ fn every_value_the_replay_doors_allocate_has_the_core_s_layout() {
         reserved_tail,
     );
     same_size!(
-        view::decl_watch::zext_owned_decl_watch_t,
-        crate::decl_watch::zext_owned_decl_watch_t
+        view::decl_watch::zext_owned_declaration_listener_t,
+        crate::decl_watch::zext_owned_declaration_listener_t
     );
     same_fields!(
-        view::decl_watch::zext_owned_decl_watch_t,
-        crate::decl_watch::zext_owned_decl_watch_t;
-        _val
+        view::decl_watch::zext_owned_declaration_listener_t,
+        crate::decl_watch::zext_owned_declaration_listener_t;
+        _handle
+    );
+    same_size!(
+        view::decl_watch::zext_owned_closure_declaration_event_t,
+        crate::decl_watch::zext_owned_closure_declaration_event_t
+    );
+    same_fields!(
+        view::decl_watch::zext_owned_closure_declaration_event_t,
+        crate::decl_watch::zext_owned_closure_declaration_event_t;
+        context,
+        call,
+        drop
     );
 }
 
@@ -476,20 +491,20 @@ fn every_constant_the_replay_doors_read_is_the_core_s() {
         crate::get::Z_QUERY_TARGET_ALL
     );
     assert_eq!(
-        view::decl_watch::ZEXT_DECL_DECLARED,
-        crate::decl_watch::ZEXT_DECL_DECLARED
+        view::decl_watch::ZEXT_DECLARATION_DECLARED,
+        crate::decl_watch::ZEXT_DECLARATION_DECLARED
     );
     assert_eq!(
-        view::decl_watch::ZEXT_DECL_UNDECLARED,
-        crate::decl_watch::ZEXT_DECL_UNDECLARED
+        view::decl_watch::ZEXT_DECLARATION_UNDECLARED,
+        crate::decl_watch::ZEXT_DECLARATION_UNDECLARED
     );
     assert_eq!(
-        view::decl_watch::ZEXT_DECL_LOST,
-        crate::decl_watch::ZEXT_DECL_LOST
+        view::decl_watch::ZEXT_DECLARATION_LOST,
+        crate::decl_watch::ZEXT_DECLARATION_LOST
     );
     assert_eq!(
-        view::decl_watch::ZEXT_DECL_QUERYABLE,
-        crate::decl_watch::ZEXT_DECL_QUERYABLE
+        view::decl_watch::ZEXT_ENTITY_QUERYABLE,
+        crate::decl_watch::ZEXT_ENTITY_QUERYABLE
     );
 }
 

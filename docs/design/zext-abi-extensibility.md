@@ -62,7 +62,7 @@ the optional calls is a whole table.
 | `zext_message_payload_options_t` | read, `*_default` | the whole struct |
 | `zext_replay_shape_t` | read | the whole struct |
 | `zext_stream_loss_t` | handed to a callback | the whole struct |
-| `zext_decl_event_t` | handed to a callback (and its mirror in `wz-capi-pico-ext`) | the whole struct |
+| `zext_declaration_event_t` | handed to a callback (and its mirror in `wz-capi-pico-ext`) | the whole struct |
 | `zext_session_step_report_t` | written by its door | the whole struct |
 | `zext_replay_sample_t` | handed to a callback | the whole struct |
 | `zext_object_pool_counts_t` | read (sized already) | unchanged; its reading moves onto `In`, which adds the refusal of a non-zero tail |

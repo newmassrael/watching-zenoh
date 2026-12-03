@@ -53,8 +53,10 @@ extern "C" {
  * it must not call its own sender. */
 
 typedef uint8_t zext_segment_rollover_t;
-#define ZEXT_SEGMENT_ROLLOVER_REFUSE 0  /* refuse the next message */
-#define ZEXT_SEGMENT_ROLLOVER_RESTART 1 /* go back to first_transfer */
+/* refuse the next message */
+#define ZEXT_SEGMENT_ROLLOVER_REFUSE ((zext_segment_rollover_t)0)
+/* go back to first_transfer */
+#define ZEXT_SEGMENT_ROLLOVER_RESTART ((zext_segment_rollover_t)1)
 
 typedef struct zext_owned_segment_sender_t {
   void *_handle;
@@ -69,6 +71,9 @@ typedef struct zext_moved_segment_sender_t {
 /* How far one put or split went. */
 typedef struct zext_segment_result_t {
   size_t struct_size; /* sizeof this struct, set by the program */
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
+#endif
   uint64_t transfer; /* the number the pieces carried; 0 when refused */
   size_t pieces;     /* how many pieces the message was cut into; 0 when
                         refused */
@@ -253,6 +258,7 @@ ZEXT_API bool ZEXT_CALL zext_locality_allows_remote(z_locality_t locality);
 typedef struct zext_encoding_parts_t {
   size_t struct_size;   /* set by the program */
   uint16_t id;          /* the encoding's id */
+  uint8_t reserved[6];  /* written zero */
   const char *mime;     /* the id's text, static; NULL for an id not in it */
   size_t mime_len;
   const uint8_t *schema; /* the schema, in the encoding; NULL for none */

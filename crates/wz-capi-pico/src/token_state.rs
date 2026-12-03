@@ -35,8 +35,12 @@ pub const ZEXT_TOKEN_CLOSED: zext_token_phase_t = 3;
 pub struct zext_liveliness_token_state_t {
     /// The bytes of the struct the program was compiled with; the bytes written, once written.
     pub struct_size: usize,
+    /// Zero; `struct_size` takes 8 bytes on every target (none where a word is 8 bytes).
+    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
     /// One of the `ZEXT_TOKEN_*` phases.
     pub phase: zext_token_phase_t,
+    /// Zero.
+    pub reserved: [u8; 7],
     /// The links whose peer holds the token.
     pub told: zext_link_set_t,
     /// Whether a link no slot names holds it.
@@ -44,12 +48,39 @@ pub struct zext_liveliness_token_state_t {
     /// Why a link that owes the token has not taken it: `Z_ERR_TRANSPORT_TX_FAILED` while the
     /// link's replay waits to send again a turn the link refused; `Z_OK` for nothing.
     pub last_error: ZResult,
+    /// Zero.
+    pub reserved_tail: [u8; 6],
 }
+
+// Every member at one offset on every target, and no byte the C struct leaves to padding.
+const _: () = {
+    use core::mem::{offset_of, size_of};
+    assert!(offset_of!(zext_liveliness_token_state_t, reserved_size) == size_of::<usize>());
+    assert!(offset_of!(zext_liveliness_token_state_t, phase) == 8);
+    assert!(offset_of!(zext_liveliness_token_state_t, reserved) == 9);
+    assert!(offset_of!(zext_liveliness_token_state_t, told) == 16);
+    assert!(offset_of!(zext_liveliness_token_state_t, told_unnamed) == 24);
+    assert!(offset_of!(zext_liveliness_token_state_t, last_error) == 25);
+    assert!(offset_of!(zext_liveliness_token_state_t, reserved_tail) == 26);
+    assert!(size_of::<zext_liveliness_token_state_t>() == 32);
+};
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
 unsafe impl SizedOut for zext_liveliness_token_state_t {
     const BASE: usize = core::mem::size_of::<Self>();
 }
+
+/// A state of nothing told, its reserved bytes zero, which a door's answer is built on.
+const UNTOLD: zext_liveliness_token_state_t = zext_liveliness_token_state_t {
+    struct_size: 0,
+    reserved_size: [0; 8 - core::mem::size_of::<usize>()],
+    phase: ZEXT_TOKEN_PENDING,
+    reserved: [0; 7],
+    told: zext_link_set_t { slots: 0 },
+    told_unnamed: false,
+    last_error: Z_OK,
+    reserved_tail: [0; 6],
+};
 
 /// The struct a door writes of the engine's answer: the phase the program branches on read off
 /// where the token stands. Owed somewhere is opening, whatever is told elsewhere; told nowhere and
@@ -63,7 +94,6 @@ fn token_state_of(state: wz_capi_port::TokenState) -> zext_liveliness_token_stat
         ZEXT_TOKEN_ACTIVE
     };
     zext_liveliness_token_state_t {
-        struct_size: 0,
         phase,
         told: zext_link_set_t { slots: state.told },
         told_unnamed: state.told_unnamed,
@@ -72,6 +102,7 @@ fn token_state_of(state: wz_capi_port::TokenState) -> zext_liveliness_token_stat
         } else {
             Z_OK
         },
+        ..UNTOLD
     }
 }
 
@@ -95,11 +126,8 @@ unsafe fn token_state(
     let engine = EngineHold::as_ref(token.engine());
     let state = if wz_capi_port::SessionEngine::is_closed(engine) {
         zext_liveliness_token_state_t {
-            struct_size: 0,
             phase: ZEXT_TOKEN_CLOSED,
-            told: zext_link_set_t { slots: 0 },
-            told_unnamed: false,
-            last_error: Z_OK,
+            ..UNTOLD
         }
     } else {
         match wz_capi_port::SessionEngine::token_state(engine, token.row()) {
@@ -194,6 +222,7 @@ mod tests {
             told: zext_link_set_t { slots: 0xA5 },
             told_unnamed: true,
             last_error: 7,
+            ..UNTOLD
         };
         let before = out;
         assert_eq!(door(&mut out), Z_ERR_NULL, "no token");
@@ -229,6 +258,7 @@ mod tests {
                 told: zext_link_set_t { slots: u64::MAX },
                 told_unnamed: true,
                 last_error: 7,
+                ..UNTOLD
             };
             assert_eq!(
                 zext_liveliness_token_state(z_liveliness_token_loan(token), &mut out),

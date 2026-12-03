@@ -99,8 +99,8 @@ pub struct zext_message_entry_t {
     pub supervision_factor: u16,
     /// The `ZEXT_MESSAGE_HAS_*` bits.
     pub has: u8,
-    /// 1 when a supervised stream can be lost before its first reception.
-    pub supervision_awaited: u8,
+    /// Whether a supervised stream can be lost before its first reception.
+    pub supervision_awaited: bool,
     /// How many senders a receiver binds its slots to; 0 for one stream.
     pub senders: u32,
     pub reserved: u32,
@@ -117,7 +117,7 @@ impl Default for zext_message_entry_t {
             replay_depth: 0,
             supervision_factor: 0,
             has: 0,
-            supervision_awaited: 0,
+            supervision_awaited: false,
             senders: 0,
             reserved: 0,
         }
@@ -403,7 +403,7 @@ pub unsafe extern "C" fn zext_message_catalog_entry(
         if let Some(supervision) = message.supervision {
             has |= ZEXT_MESSAGE_HAS_SUPERVISION;
             entry.supervision_factor = supervision.factor;
-            entry.supervision_awaited = u8::from(supervision.awaited);
+            entry.supervision_awaited = supervision.awaited;
         }
         if message.segment_profile.is_some() {
             has |= ZEXT_MESSAGE_HAS_SEGMENT_PROFILE;

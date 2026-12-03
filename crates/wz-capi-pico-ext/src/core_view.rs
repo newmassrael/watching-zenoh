@@ -664,28 +664,29 @@ pub mod get_to_peer {
     }
 }
 
-/// What the peers of a session declare, which the replay subscriber watches
-/// (`crate::decl_watch`).
+/// What the peers of a session declare, which the replay subscriber listens to
+/// (`crate::decl_watch`, the declaration listener).
 #[cfg(feature = "replay-cache")]
 pub mod decl_watch {
     /// `kind` of an event: the peer declared the entity.
-    pub const ZEXT_DECL_DECLARED: u8 = 0;
+    pub const ZEXT_DECLARATION_DECLARED: u8 = 0;
     /// `kind` of an event: the peer retracted the entity.
-    pub const ZEXT_DECL_UNDECLARED: u8 = 1;
-    /// `kind` of an event: the watch lost events, `id` of them (added in minor version 3).
-    pub const ZEXT_DECL_LOST: u8 = 3;
-    /// `entity` of a watch and an event: a queryable.
-    pub const ZEXT_DECL_QUERYABLE: u8 = 1;
+    pub const ZEXT_DECLARATION_UNDECLARED: u8 = 1;
+    /// `kind` of an event: the listener lost events, `id` of them.
+    pub const ZEXT_DECLARATION_LOST: u8 = 3;
+    /// `entity` of a listener and an event: a queryable (`zext_entity_kind_t`).
+    pub const ZEXT_ENTITY_QUERYABLE: u8 = 2;
 
-    /// One declaration or retraction a watch is told (`zext_decl_event_t`).
+    /// One declaration or retraction a listener is told (`zext_declaration_event_t`).
     #[repr(C)]
     #[derive(Debug, Clone, Copy)]
-    pub struct zext_decl_event_t {
+    pub struct zext_declaration_event_t {
         pub struct_size: usize,
+        pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
         pub kind: u8,
         pub entity: u8,
         pub zid_len: u8,
-        pub reserved: u8,
+        pub reserved: [u8; 5],
         pub id: u64,
         pub keyexpr: *const core::ffi::c_char,
         pub keyexpr_len: usize,
@@ -694,10 +695,45 @@ pub mod decl_watch {
         pub reserved_tail: [u8; 7],
     }
 
-    /// An owned watch (`zext_owned_decl_watch_t`).
+    /// The call of a declaration closure: the event, then the context.
+    pub type zext_closure_declaration_event_callback_t = Option<
+        unsafe extern "C" fn(
+            event: *const zext_declaration_event_t,
+            context: *mut core::ffi::c_void,
+        ),
+    >;
+
+    /// An owned declaration closure (`zext_owned_closure_declaration_event_t`).
     #[repr(C)]
-    pub struct zext_owned_decl_watch_t {
-        pub _val: *mut core::ffi::c_void,
+    pub struct zext_owned_closure_declaration_event_t {
+        pub context: *mut core::ffi::c_void,
+        pub call: zext_closure_declaration_event_callback_t,
+        pub drop: Option<unsafe extern "C" fn(context: *mut core::ffi::c_void)>,
+    }
+
+    /// A moved declaration closure (`zext_moved_closure_declaration_event_t`).
+    #[repr(C)]
+    pub struct zext_moved_closure_declaration_event_t {
+        pub _this: zext_owned_closure_declaration_event_t,
+    }
+
+    /// An owned listener (`zext_owned_declaration_listener_t`).
+    #[repr(C)]
+    pub struct zext_owned_declaration_listener_t {
+        pub _handle: *mut core::ffi::c_void,
+    }
+
+    /// How a listener is declared (`zext_declaration_listener_options_t`).
+    #[repr(C)]
+    pub struct zext_declaration_listener_options_t {
+        pub struct_size: usize,
+        pub keyexpr: *const super::abi::z_loaned_keyexpr_t,
+    }
+
+    /// A moved listener (`zext_moved_declaration_listener_t`).
+    #[repr(C)]
+    pub struct zext_moved_declaration_listener_t {
+        pub _this: zext_owned_declaration_listener_t,
     }
 
     #[cfg_attr(
@@ -713,19 +749,15 @@ pub mod decl_watch {
         link(name = "wz_capi_pico", kind = "raw-dylib")
     )]
     extern "C" {
-        pub fn zext_decl_watch_declare(
+        pub fn zext_declare_declaration_listener(
             session: *const super::session::z_loaned_session_t,
-            watch: *mut zext_owned_decl_watch_t,
+            listener: *mut zext_owned_declaration_listener_t,
             entity: u8,
-            call: Option<
-                unsafe extern "C" fn(
-                    context: *mut core::ffi::c_void,
-                    event: *const zext_decl_event_t,
-                ),
-            >,
-            drop: Option<unsafe extern "C" fn(context: *mut core::ffi::c_void)>,
-            context: *mut core::ffi::c_void,
+            callback: *mut zext_moved_closure_declaration_event_t,
+            options: *const zext_declaration_listener_options_t,
         ) -> crate::result::ZResult;
-        pub fn zext_decl_watch_drop(watch: *mut zext_owned_decl_watch_t);
+        pub fn zext_undeclare_declaration_listener(
+            listener: *mut zext_moved_declaration_listener_t,
+        );
     }
 }
