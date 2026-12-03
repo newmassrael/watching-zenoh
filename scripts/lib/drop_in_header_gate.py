@@ -25,7 +25,9 @@ UPSTREAM  the functions zenoh-pico's own header declares at the pinned source
           upstream's defaults, every switch on, and every switch on but single-threaded (the
           thread switch changes which functions exist rather than adding some).
 EXT       the functions `crates/wz-capi-core/include/zext.h` declares through the `zext/`
-          headers it includes (`ext_headers`), every one `zext_*`.
+          headers it includes (`ext_headers`), every one `zext_*`. The markers its declarations
+          carry (`ZEXT_API`, `ZEXT_CALL`) are defined in `zext/api.h` alone, and the preprocessor
+          reads them from there as a Linux build does: no list of them is kept here.
 
 A switch whose header needs a library the pinned source does not carry is left off in the
 all-on configuration, and is listed with the reason. The list is held too: a switch on it that
@@ -56,6 +58,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 PICO = ROOT / "vendor" / "zenoh-pico"
 DROP_IN = ROOT / "crates" / "wz-capi-pico" / "include" / "wz_capi_pico.h"
 EXT = ROOT / "crates" / "wz-capi-core" / "include" / "zext.h"
+EXT_API = EXT.parent / "zext" / "api.h"
 EXT_PREFIX = "zext_"
 # The switches whose headers need what the pinned source does not carry.
 NEEDS_A_LIBRARY = {
@@ -63,7 +66,9 @@ NEEDS_A_LIBRARY = {
 }
 KEYWORDS = {"return", "sizeof", "if", "while", "for", "switch", "else", "do", "case",
             "_Static_assert", "static_assert", "defined", "__attribute__", "__typeof__", "typeof"}
-DECL_RE = re.compile(r"(?:\b([A-Za-z_]\w*)\s*\**|\*)\s*\b([A-Za-z_]\w*)\s*\(")
+# A `(` followed by `*` opens a function pointer declarator, `R (*name)(...)`: R is its return
+# type, not a function.
+DECL_RE = re.compile(r"(?:\b([A-Za-z_]\w*)\s*\**|\*)\s*\b([A-Za-z_]\w*)\s*\((?!\s*\*)")
 
 # The CMake defaults and the `configure_file` rendering are the switch map's, which
 # `wz_config.py --pico-config-h` renders a wz build's header with as well: one rendering, so the
@@ -74,7 +79,8 @@ render_config = usm.render_config
 
 def declared_functions(preprocessed: str) -> set[str]:
     """The names a C text declares or defines as functions: a name after a type (or a `*`) and
-    before `(`. A call after `=`, `(`, `,` or `return` is not one."""
+    before `(`. A call after `=`, `(`, `,` or `return` is not one, nor is a function pointer
+    type; a function type's typedef is read under its name."""
     names = set()
     for match in DECL_RE.finditer(preprocessed):
         before, name = match.group(1), match.group(2)
@@ -195,6 +201,11 @@ def cmd_selftest() -> int:
     expect("a declaration, a pointer return and a definition are functions; calls are not",
            declared_functions("int z_a(void);\nchar *z_b(int x);\nstatic inline int z_c(void) "
                               "{ return z_d(1) + z_e(2); }\nint x = z_f(3);\n") == {"z_a", "z_b", "z_c"})
+    expect("a function pointer type declares no function, nor is its return type read as one; a function "
+           "returning a function pointer and a function type's typedef are read under their names",
+           declared_functions("typedef size_t (*z_count_t)(void);\ntypedef void ( *z_cb_t)(void *c);\n"
+                              "struct s { void (*drop)(void *c); };\nint (*z_pick(int i))(void);\n"
+                              "typedef void z_watch_fn(void *c);\n") == {"z_pick", "z_watch_fn"})
     expect("CMake's defaults are read, quoted or not",
            cmake_defaults('set(Z_FEATURE_A 1 CACHE STRING "x")\nset(FRAG 4096 CACHE STRING "y")\n'
                           'set(P "a b" CACHE STRING "z")\nset(NOT_CACHED 1)\n')
@@ -251,6 +262,24 @@ def cmd_selftest() -> int:
         expect("the extension headers are zext.h and then the zext/ headers in name order",
                ext_headers(ext) == [ext, root / "zext" / "doors.h"])
         (root / "zext" / "doors.h").unlink()
+        (root / "zext").rmdir()
+        (root / "zext").mkdir()
+        (root / "zext" / "api.h").write_text(EXT_API.read_text(encoding="utf-8"), encoding="utf-8")
+        marked = ('#include "zext/api.h"\nZEXT_API int ZEXT_CALL zext_watch(void);\n'
+                  "typedef void (ZEXT_CALL *zext_watch_callback_t)(void *context);\n"
+                  "typedef struct { void (ZEXT_CALL *drop)(void *context); } zext_watch_t;\n"
+                  "typedef void ZEXT_CALL zext_watch_fn(void *context);\n")
+        ext.write_text(marked, encoding="utf-8")
+        expect("declarations carrying zext/api.h's markers, callback types and a function type's typedef "
+               "are read under their own names",
+               findings(clean) == [])
+        ext.write_text(marked + "ZEXT_API size_t ZEXT_CALL wz_marked(void);\n"
+                       "typedef void ZEXT_CALL wz_marked_fn(void);\n", encoding="utf-8")
+        expect("a marked declaration and a function type's typedef without the prefix are findings in "
+               "their own names, and no marker or type is",
+               findings(clean) == [f"zext.h declares {name}, which is not zext_*"
+                                   for name in ("wz_marked", "wz_marked_fn")])
+        (root / "zext" / "api.h").unlink()
         (root / "zext").rmdir()
         ext.write_text("int zext_watch(void);\n", encoding="utf-8")
         (pico / "include" / "zenoh-pico.h").write_text(
