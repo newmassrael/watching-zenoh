@@ -74,7 +74,9 @@ use wz_session_core::declare::subscriber::RemoteSubscriberRegistry;
 use wz_session_core::locality::Locality;
 use wz_session_core::pubsub::SubscriberRegistry;
 use wz_session_core::query::QueryableRegistry;
-use wz_session_core::query_sink::{BorrowedQuery, QuerySink, QueryView, ReplyOut};
+use wz_session_core::query_sink::{
+    AnswerParts, BorrowedQuery, ErrParts, QuerySink, QueryView, ReplyError, ReplyOut,
+};
 use wz_session_core::reliability::Reliability;
 use wz_session_core::reply::ReplyRegistry;
 use wz_session_core::reply_acceptance::ReplyAcceptance;
@@ -189,7 +191,7 @@ impl QuerySink for QueryCounter {
         self.0.fetch_add(1, Ordering::SeqCst);
         // Emit a reply through the seam's output contract — the borrowed
         // payload is consumed by `NoopReplyOut` with no allocation.
-        out.reply(b"ok");
+        let _ = out.send(AnswerParts::put(b"ok"));
     }
 }
 
@@ -198,9 +200,12 @@ impl QuerySink for QueryCounter {
 /// statechart, but the proof only needs it to be allocation-free.
 struct NoopReplyOut;
 impl ReplyOut for NoopReplyOut {
-    fn reply(&mut self, _payload: &[u8]) {}
-    fn reply_del(&mut self) {}
-    fn reply_err(&mut self, _encoding_id: Option<u32>, _schema: Option<&[u8]>, _payload: &[u8]) {}
+    fn send(&mut self, _parts: AnswerParts<'_>) -> Result<(), ReplyError> {
+        Ok(())
+    }
+    fn send_err(&mut self, _parts: ErrParts<'_>) -> Result<(), ReplyError> {
+        Ok(())
+    }
     fn with_responder(&mut self, _zid: &[u8], _eid: u32) {}
     fn clear_responder(&mut self) {}
     fn responder(&self) -> Option<(&[u8], u32)> {
