@@ -1167,8 +1167,9 @@ pub(crate) fn transport_refused(cfg: &ConfigState) -> Option<ZResult> {
 }
 
 /// Why the open refuses a config whose zid is derived from an address it does not give, in the
-/// words of the open's log and of the door that describes the open.
-pub(crate) const NO_OWNED_ADDRESS: &str = "the open refuses this config: its zid is derived from \
+/// words of the open's log and of the door that describes the open, each of which writes it after
+/// its own opening.
+pub(crate) const NO_OWNED_ADDRESS: &str = "its zid is derived from \
      the node's own address (zid-derivation = address-ports) and it states no zext/owned-address, \
      no listener and no zid";
 
@@ -1401,7 +1402,7 @@ pub(crate) fn read_open<'cfg>(
         return Err(OpenRefused::KeySet(code));
     }
     if lacks_owned_address(cfg, &open, zid.is_some(), &policy) {
-        wz_session_core::diag_warn!("z_open: {}", NO_OWNED_ADDRESS);
+        wz_session_core::diag_warn!("z_open: the open refuses this config: {}", NO_OWNED_ADDRESS);
         return Err(OpenRefused::NoOwnedAddress);
     }
     // The key-wire form, judged for the engine the session opens on, and the key ids every
