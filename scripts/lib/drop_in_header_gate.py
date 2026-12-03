@@ -25,9 +25,14 @@ UPSTREAM  the functions zenoh-pico's own header declares at the pinned source
           upstream's defaults, every switch on, and every switch on but single-threaded (the
           thread switch changes which functions exist rather than adding some).
 EXT       the functions `crates/wz-capi-core/include/zext.h` declares through the `zext/`
-          headers it includes (`ext_headers`), every one `zext_*`. The markers its declarations
-          carry (`ZEXT_API`, `ZEXT_CALL`) are defined in `zext/api.h` alone, and the preprocessor
-          reads them from there as a Linux build does: no list of them is kept here.
+          headers it includes (`ext_headers`), every one `zext_*`. Most of them stand under a
+          switch (`WZ_FEATURE_*`, `Z_FEATURE_*`) a program reads from the `zenoh-pico/config.h`
+          it includes first, so the headers are read after each config.h an arm ships, as the ABI
+          gate reads the arms (`capi_abi_baseline_gate.arms`), and once more after one that turns
+          on every switch their text names: a declaration no arm ships yet is held too. Only the
+          lines of the extension headers are read, not the system headers they include. The
+          markers the declarations carry (`ZEXT_API`, `ZEXT_CALL`) are defined in `zext/api.h`
+          alone, and the preprocessor reads them from there as a Linux build does.
 
 A switch whose header needs a library the pinned source does not carry is left off in the
 all-on configuration, and is listed with the reason. The list is held too: a switch on it that
@@ -69,6 +74,8 @@ KEYWORDS = {"return", "sizeof", "if", "while", "for", "switch", "else", "do", "c
 # A `(` followed by `*` opens a function pointer declarator, `R (*name)(...)`: R is its return
 # type, not a function.
 DECL_RE = re.compile(r"(?:\b([A-Za-z_]\w*)\s*\**|\*)\s*\b([A-Za-z_]\w*)\s*\((?!\s*\*)")
+LINE_MARKER_RE = re.compile(r'#\s*(?:line\s+)?\d+\s+"([^"]*)"')
+EVERY_SWITCH_ON = "a config.h with every switch the extension headers name on"
 
 # The CMake defaults and the `configure_file` rendering are the switch map's, which
 # `wz_config.py --pico-config-h` renders a wz build's header with as well: one rendering, so the
@@ -90,16 +97,23 @@ def declared_functions(preprocessed: str) -> set[str]:
     return names
 
 
-def preprocess(header: pathlib.Path, config: str | None, include: list[pathlib.Path]) -> str:
+def preprocess(header: pathlib.Path, config: str | None, include: list[pathlib.Path],
+               first: bool = False) -> str:
     """`cc -E -P` of `header` as a Linux build sees it; `config` is written as
-    `zenoh-pico/config.h` ahead of the include path. Raises `RuntimeError` with cc's message."""
+    `zenoh-pico/config.h` ahead of the include path. With `first`, that config.h is read before
+    `header`, as by a program that includes zenoh-pico.h first, and cc's line markers are kept
+    (`own_text`). Raises `RuntimeError` with cc's message."""
     with tempfile.TemporaryDirectory() as tmp:
         dirs = []
+        forced = []
         if config is not None:
             (pathlib.Path(tmp) / "zenoh-pico").mkdir()
             (pathlib.Path(tmp) / "zenoh-pico" / "config.h").write_text(config, encoding="utf-8")
             dirs.append(pathlib.Path(tmp))
-        cmd = ["cc", "-E", "-P", "-DZENOH_LINUX", *[f"-I{d}" for d in dirs + include], str(header)]
+            if first:
+                forced = ["-include", str(pathlib.Path(tmp) / "zenoh-pico" / "config.h")]
+        cmd = ["cc", "-E", *([] if first else ["-P"]), "-DZENOH_LINUX",
+               *[f"-I{d}" for d in dirs + include], *forced, str(header)]
         done = subprocess.run(cmd, capture_output=True, text=True)
     if done.returncode != 0:
         last = [line for line in done.stderr.splitlines() if "error" in line]
@@ -149,16 +163,92 @@ def ext_headers(ext: pathlib.Path) -> list[pathlib.Path]:
     return [ext, *sorted((ext.parent / "zext").glob("*.h"))]
 
 
-def check(pico: pathlib.Path, drop_in: pathlib.Path, ext: pathlib.Path) -> list[str]:
+def own_text(preprocessed: str, directory: pathlib.Path) -> str:
+    """The lines of `cc -E` output (with its line markers) that come from a file in `directory`
+    or below it."""
+    root = directory.resolve()
+    inside: dict[str, bool] = {}
+    keep = False
+    lines = []
+    for line in preprocessed.splitlines():
+        marker = LINE_MARKER_RE.match(line)
+        if marker is None:
+            if keep:
+                lines.append(line)
+            continue
+        name = marker.group(1)
+        if name not in inside:
+            inside[name] = not name.startswith("<") and pathlib.Path(name).resolve().is_relative_to(root)
+        keep = inside[name]
+    return "\n".join(lines) + "\n"
+
+
+def arm_configurations() -> tuple[dict[str, str], list[str]]:
+    """The config.h of every arm a package ships, as the ABI gate reads the arms
+    (`capi_abi_baseline_gate.arms`), one per distinct text, labelled by the first arm and target
+    that ships it; and findings."""
+    import capi_abi_baseline_gate as abi  # here, not above: it imports this module
+
+    try:
+        every = abi.arms()
+    except abi.Refusal as exc:
+        return {}, [f"the arms' config.h cannot be read: {exc}"]
+    shipped: dict[str, list[str]] = {}
+    for name, arm in sorted(every.items()):
+        for target, header in sorted(arm["headers"].items()):
+            shipped.setdefault(header, []).append(f"{name} on {target}")
+    return {f"the config.h of {labels[0]}" + (f" (and {len(labels) - 1} more)" if len(labels) > 1 else ""): header
+            for header, labels in shipped.items()}, []
+
+
+def every_switch_on(ext: pathlib.Path) -> str:
+    """A config.h that turns on every switch the extension headers' text names, by the ABI gate's
+    reading of a capability macro (`capi_abi_baseline_gate.CAPABILITY_MACRO_RE`)."""
+    import capi_abi_baseline_gate as abi  # here, not above: it imports this module
+
+    text = "".join(path.read_text(encoding="utf-8") for path in ext_headers(ext))
+    return "".join(f"#define {name} 1\n" for name in sorted(set(abi.CAPABILITY_MACRO_RE.findall(text))))
+
+
+def ext_findings(ext: pathlib.Path, arms: dict[str, str]) -> tuple[list[str], dict[str, int]]:
+    """What keeps the extension headers from declaring only `zext_*` after each config.h of
+    `arms` (label to text) and after `every_switch_on`, and how many functions each reading
+    declares."""
+    findings = [] if arms else ["no arm's config.h: the extension headers would be read under no build"]
+    readings = dict(arms)
+    readings[EVERY_SWITCH_ON] = every_switch_on(ext)
+    read: dict[str, int] = {}
+    first_seen: dict[str, str] = {}
+    for label, config in readings.items():
+        try:
+            names = declared_functions(own_text(preprocess(ext, config, [], first=True), ext.parent))
+        except RuntimeError as exc:
+            findings.append(f"{ext.name} does not preprocess after {label}: {exc}")
+            continue
+        read[label] = len(names)
+        if not names:
+            findings.append(f"{ext.name} declares no function after {label}: the reader stopped matching it")
+        for name in names:
+            first_seen.setdefault(name, label)
+    for name in sorted(first_seen):
+        if not name.startswith(EXT_PREFIX):
+            findings.append(f"{ext.name} declares {name}, which is not {EXT_PREFIX}* (after {first_seen[name]})")
+    return findings, read
+
+
+def check(pico: pathlib.Path, drop_in: pathlib.Path, ext: pathlib.Path,
+          arms: dict[str, str]) -> tuple[list[str], dict[str, int]]:
+    """The findings, and the number of functions the extension headers declare after each config.h
+    they are read with (`ext_findings`); `arms` is `arm_configurations`'s."""
     if shutil.which("cc") is None:
-        return ["no `cc` on PATH: the headers cannot be preprocessed, and nothing here was read"]
+        return ["no `cc` on PATH: the headers cannot be preprocessed, and nothing here was read"], {}
     upstream, findings = upstream_functions(pico)
     if not upstream:
         findings.append("zenoh-pico's header declares no function here: the reader stopped matching it")
     try:
         ours = declared_functions(preprocess(drop_in, None, []))
     except RuntimeError as exc:
-        return findings + [f"{drop_in.name} does not preprocess: {exc}"]
+        return findings + [f"{drop_in.name} does not preprocess: {exc}"], {}
     if not ours:
         findings.append(f"{drop_in.name} declares no function here: the reader stopped matching it")
     for name in sorted(ours - upstream):
@@ -166,24 +256,23 @@ def check(pico: pathlib.Path, drop_in: pathlib.Path, ext: pathlib.Path) -> list[
                         + (" (a wz door belongs in zext.h)" if name.startswith(EXT_PREFIX) else ""))
     if not ext.is_file():
         findings.append(f"{ext.relative_to(ROOT) if ext.is_relative_to(ROOT) else ext} is missing")
-    else:
-        try:
-            for name in sorted(declared_functions(preprocess(ext, None, []))):
-                if not name.startswith(EXT_PREFIX):
-                    findings.append(f"{ext.name} declares {name}, which is not {EXT_PREFIX}*")
-        except RuntimeError as exc:
-            findings.append(f"{ext.name} does not preprocess: {exc}")
-    return findings
+        return findings, {}
+    ext_found, read = ext_findings(ext, arms)
+    return findings + ext_found, read
 
 
 def cmd_check() -> int:
-    findings = check(PICO, DROP_IN, EXT)
+    arms, findings = arm_configurations()
+    found, read = check(PICO, DROP_IN, EXT, arms)
+    findings += found
     for finding in findings:
         print(f"  drop-in-header FAIL: {finding}", file=sys.stderr)
     if findings:
         return 1
+    by_arm = [read[label] for label in arms]
     print(f"  drop-in-header: {DROP_IN.name} declares only zenoh-pico's functions at the pin; "
-          f"{EXT.name} declares only {EXT_PREFIX}*")
+          f"{EXT.name} declares only {EXT_PREFIX}*: {min(by_arm)} to {max(by_arm)} function(s) after "
+          f"the {len(by_arm)} distinct config.h the arms ship, {read[EVERY_SWITCH_ON]} with every switch on")
     return 0
 
 
@@ -238,9 +327,11 @@ def cmd_selftest() -> int:
         ext = root / "zext.h"
         ext.write_text("int zext_watch(void);\n", encoding="utf-8")
 
-        def findings(drop_text: str) -> list[str]:
+        arm = {"the fixture arm": "#define WZ_FEATURE_GUARDED 0\n"}
+
+        def findings(drop_text: str, arms: dict[str, str] = arm) -> list[str]:
             drop_in.write_text(drop_text, encoding="utf-8")
-            return check(pico, drop_in, ext)
+            return check(pico, drop_in, ext, arms)[0]
 
         clean = "int z_slice_drop(void);\nint z_mutex_lock(void);\nint z_single(void);\nint z_extra(void);\n"
         expect("macro-made, multi-threaded, single-threaded and switched-on functions are upstream's",
@@ -262,8 +353,6 @@ def cmd_selftest() -> int:
         expect("the extension headers are zext.h and then the zext/ headers in name order",
                ext_headers(ext) == [ext, root / "zext" / "doors.h"])
         (root / "zext" / "doors.h").unlink()
-        (root / "zext").rmdir()
-        (root / "zext").mkdir()
         (root / "zext" / "api.h").write_text(EXT_API.read_text(encoding="utf-8"), encoding="utf-8")
         marked = ('#include "zext/api.h"\nZEXT_API int ZEXT_CALL zext_watch(void);\n'
                   "typedef void (ZEXT_CALL *zext_watch_callback_t)(void *context);\n"
@@ -277,10 +366,26 @@ def cmd_selftest() -> int:
                        "typedef void ZEXT_CALL wz_marked_fn(void);\n", encoding="utf-8")
         expect("a marked declaration and a function type's typedef without the prefix are findings in "
                "their own names, and no marker or type is",
-               findings(clean) == [f"zext.h declares {name}, which is not zext_*"
+               findings(clean) == [f"zext.h declares {name}, which is not zext_* (after the fixture arm)"
                                    for name in ("wz_marked", "wz_marked_fn")])
         (root / "zext" / "api.h").unlink()
         (root / "zext").rmdir()
+        ext.write_text("#if defined(WZ_FEATURE_GUARDED) && WZ_FEATURE_GUARDED == 1\nint wz_guarded(void);\n"
+                       "#endif\nint zext_watch(void);\n", encoding="utf-8")
+        expect("a declaration without the prefix under a guard no arm turns on is found with every switch on",
+               findings(clean) == [f"zext.h declares wz_guarded, which is not zext_* (after {EVERY_SWITCH_ON})"])
+        expect("the reading with every switch on turns on the switch the headers name",
+               every_switch_on(ext) == "#define WZ_FEATURE_GUARDED 1\n")
+        expect("each reading counts the functions it reads: the arm's one, every switch's two",
+               check(pico, drop_in, ext, arm)[1] == {"the fixture arm": 1, EVERY_SWITCH_ON: 2})
+        expect("a declaration without the prefix under a guard an arm turns on is found after that arm's config.h",
+               findings(clean, {**arm, "the arm that ships it": "#define WZ_FEATURE_GUARDED 1\n"})
+               == ["zext.h declares wz_guarded, which is not zext_* (after the arm that ships it)"])
+        expect("no arm's config.h is a finding, not a pass",
+               any("no arm's config.h" in f for f in findings(clean, {})))
+        ext.write_text("#include <time.h>\nint zext_watch(void);\n", encoding="utf-8")
+        expect("a system header the extension headers include is not read as theirs",
+               findings(clean) == [])
         ext.write_text("int zext_watch(void);\n", encoding="utf-8")
         (pico / "include" / "zenoh-pico.h").write_text(
             (pico / "include" / "zenoh-pico.h").read_text().replace('#include "mbedtls/ssl.h"\n', ""),
