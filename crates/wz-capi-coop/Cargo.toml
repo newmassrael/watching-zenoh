@@ -397,7 +397,8 @@ tx-held-wait = ["wz-session-core/tx-held-wait"]
 tx-stream-owed = ["wz-runtime-coop/tx-stream-owed"]
 # `dial-in-flight`: a dial that does not hold the session. The IP stack begins a stream's connect
 # without waiting and the face asks it at each step, and a connect refused once under way passes to
-# the next address of its host. The runtime's feature of the same name. Without it a dial connects
+# the next address of its host, for a session whose policy of the same name is on. The runtime's
+# feature of the same name. Without it, or with the policy off, a dial connects
 # and waits in the call that begins it, walking the host's addresses there, as zenoh-pico's open
 # does, so a connect the other end does not answer holds the open or the redial for as long.
 dial-in-flight = ["wz-runtime-coop/dial-in-flight"]

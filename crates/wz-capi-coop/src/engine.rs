@@ -11988,6 +11988,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // `tx-stream-owed` policy; told before the session dials or listens.
         #[cfg(feature = "tx-stream-owed")]
         links.owe_streams(policy.tx_stream_owed());
+        // A stream dial is left under way only under the session's `dial-in-flight` policy, and
+        // is made in the call that begins it otherwise; told before the session dials.
+        #[cfg(feature = "dial-in-flight")]
+        links.dial_in_flight(policy.dial_in_flight());
         // SAFETY: as above, for the places of the faces' rooms.
         let (waits, room_places) = (links.waits(), unsafe { core::ptr::read(&lent.room_places) });
         // SAFETY: the place reserved above, the arena's or the allocation of its own, was lent for

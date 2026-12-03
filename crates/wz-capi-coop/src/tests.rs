@@ -5282,9 +5282,9 @@ mod tx_pool;
 // A stream link that owes its stream what it did not take: the stall the tests make.
 #[cfg(feature = "tx-stream-owed")]
 mod tx_expiry;
-// What a session tells its links of the policy their stream links keep what is owed under.
-#[cfg(feature = "tx-stream-owed")]
-mod stream_owed;
+// What a session tells its links of the policies of its links.
+#[cfg(any(feature = "tx-stream-owed", feature = "dial-in-flight"))]
+mod link_policies;
 
 /// The round is kept by exactly the builds that queue a record into it (`wz_round`, the crate's
 /// build script): a build whose read task runs beside the program's calls with no lock of each

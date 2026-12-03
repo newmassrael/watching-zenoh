@@ -1585,6 +1585,16 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         let _ = owes;
     }
 
+    /// Whether a stream dial the stack begins from now on is left under way, asked at each step
+    /// for its connection ([`Self::begin_initiator`]), or connects and waits for its connection
+    /// in the call that begins it, as zenoh-pico's open does: the `dial-in-flight` policy of the
+    /// session the links serve, told before the session dials. A stack told nothing leaves its
+    /// dials under way. The default ignores it, as a stack whose dials do not wait does.
+    #[cfg(feature = "dial-in-flight")]
+    fn dial_in_flight(&mut self, in_flight: bool) {
+        let _ = in_flight;
+    }
+
     /// Where every udp port the stack opens from now on keeps its peers and the datagrams it
     /// sorted for them, and reads and holds those datagrams until the links of their peers take
     /// them, for the session the ports serve

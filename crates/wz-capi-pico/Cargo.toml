@@ -808,9 +808,10 @@ tx-stream-owed = [
     "wz-session-core/carries-tx-stream-owed",
 ]
 # `dial-in-flight`: a dial that does not hold the session; a stream's connect is begun without
-# waiting and asked at each step, and one refused once under way passes to its host's next address.
-# Off, a dial connects and waits in the call that begins it, walking the host's addresses there, as
-# zenoh-pico's open does, and the faces keep no address to pass to later.
+# waiting and asked at each step, and one refused once under way passes to its host's next address,
+# for a session whose policy of the same name is on. Off, or with the policy off, a dial connects
+# and waits in the call that begins it, walking the host's addresses there, as zenoh-pico's open
+# does.
 dial-in-flight = [
     "wz-capi-core?/dial-in-flight",
     "wz-capi-coop?/dial-in-flight",

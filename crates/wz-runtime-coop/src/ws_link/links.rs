@@ -629,6 +629,12 @@ where
         self.links.owe_streams(owes);
     }
 
+    // A `ws/` dial is the stack's own; the IP links it wraps are told.
+    #[cfg(feature = "dial-in-flight")]
+    fn dial_in_flight(&mut self, in_flight: bool) {
+        self.links.dial_in_flight(in_flight);
+    }
+
     #[cfg(feature = "udp-listen")]
     fn lend_ports(&mut self, ports: N::Ports) -> Result<(), usize> {
         self.links.lend_ports(ports)

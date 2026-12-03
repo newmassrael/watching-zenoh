@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! What a session tells its links of the `tx-stream-owed` policy it opened with: its stream links
-//! keep what their streams did not take only under the policy on, and write each frame whole, as
-//! zenoh-pico's link write does, under the policy off.
+//! What a session tells its links of the policies of its links it opened with: under each policy
+//! on its links make their extension, and under the policy off they do as zenoh-pico's links do.
+//! `tx-stream-owed`: a stream link keeps what its stream did not take, or writes each frame whole.
+//! `dial-in-flight`: a stream dial is left under way, or connects and waits in the call that
+//! begins it.
 
 use std::sync::{Arc, Mutex};
 
@@ -11,16 +13,28 @@ use wz_runtime_coop::link_cells::CountKind;
 use wz_runtime_coop::session_drive::{LinkOpenError, Locator, OpenedLink, SessionLinks};
 use wz_runtime_posix::stream::PosixTcpDial;
 use wz_runtime_posix::{PosixClock, PosixEntropy};
-use wz_session_core::policy::{SessionPolicy, TxStreamOwed};
+#[cfg(feature = "dial-in-flight")]
+use wz_session_core::policy::DialInFlight;
+use wz_session_core::policy::SessionPolicy;
+#[cfg(feature = "tx-stream-owed")]
+use wz_session_core::policy::TxStreamOwed;
 
 use super::{client_config, host_links, PosixLinks, LOOPBACK};
 use crate::{CoopConfig, CoopEngine, LinkCount, OpenError};
 
-/// The host's links, whose every dial is refused at once, keeping each answer the session tells
-/// them of their stream links.
+/// What a session told its links of each policy, in the order told.
+#[derive(Debug, Default, Clone)]
+struct Heard {
+    #[cfg(feature = "tx-stream-owed")]
+    owes_streams: Vec<bool>,
+    #[cfg(feature = "dial-in-flight")]
+    dials_in_flight: Vec<bool>,
+}
+
+/// The host's links, whose every dial is refused at once, keeping what the session tells them.
 struct Told {
     inner: PosixLinks,
-    told: Arc<Mutex<Vec<bool>>>,
+    heard: Arc<Mutex<Heard>>,
 }
 
 impl SessionLinks<LinkCount> for Told {
@@ -56,9 +70,24 @@ impl SessionLinks<LinkCount> for Told {
         self.inner.lend_cells(cells);
     }
 
+    #[cfg(feature = "tx-stream-owed")]
     fn owe_streams(&mut self, owes: bool) {
-        self.told.lock().expect("the answers told").push(owes);
+        self.heard
+            .lock()
+            .expect("what was told")
+            .owes_streams
+            .push(owes);
         self.inner.owe_streams(owes);
+    }
+
+    #[cfg(feature = "dial-in-flight")]
+    fn dial_in_flight(&mut self, in_flight: bool) {
+        self.heard
+            .lock()
+            .expect("what was told")
+            .dials_in_flight
+            .push(in_flight);
+        self.inner.dial_in_flight(in_flight);
     }
 
     fn open_initiator(
@@ -69,13 +98,13 @@ impl SessionLinks<LinkCount> for Told {
     }
 }
 
-/// What a session opened under `policy` told its links of their stream links, in order; its one
-/// endpoint is refused, which ends the open after the links were told.
-fn told_under(policy: SessionPolicy) -> Vec<bool> {
-    let told = Arc::new(Mutex::new(Vec::new()));
+/// What a session opened under `policy` told its links; its one endpoint is refused, which ends
+/// the open after the links were told.
+fn told_under(policy: SessionPolicy) -> Heard {
+    let heard = Arc::new(Mutex::new(Heard::default()));
     let links = Told {
         inner: host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
-        told: told.clone(),
+        heard: heard.clone(),
     };
     let refused = CoopEngine::open_with_policy(
         links,
@@ -92,8 +121,8 @@ fn told_under(policy: SessionPolicy) -> Vec<bool> {
         matches!(refused, Some(OpenError::Unreachable(_))),
         "every dial is refused: {refused:?}"
     );
-    let answers = told.lock().expect("the answers told").clone();
-    answers
+    let told = heard.lock().expect("what was told").clone();
+    told
 }
 
 /// A session tells its links, once and before it dials, the `tx-stream-owed` policy it opened
@@ -101,10 +130,11 @@ fn told_under(policy: SessionPolicy) -> Vec<bool> {
 /// each frame whole. A value outside the build's domain has nothing to select. Turned red by an
 /// open that tells its links nothing (the links keep what they owe whatever the policy), or tells
 /// them anything but the policy.
+#[cfg(feature = "tx-stream-owed")]
 #[test]
 fn a_session_tells_its_links_to_keep_what_their_streams_did_not_take_only_under_its_policy() {
     assert_eq!(
-        told_under(SessionPolicy::defaults()),
+        told_under(SessionPolicy::defaults()).owes_streams,
         [SessionPolicy::defaults().tx_stream_owed()],
         "the build's default"
     );
@@ -113,6 +143,28 @@ fn a_session_tells_its_links_to_keep_what_their_streams_did_not_take_only_under_
         if policy.select_tx_stream_owed(value).is_err() {
             continue;
         }
-        assert_eq!(told_under(policy), [owes], "{value:?}");
+        assert_eq!(told_under(policy).owes_streams, [owes], "{value:?}");
+    }
+}
+
+/// A session tells its links, once and before it dials, the `dial-in-flight` policy it opened
+/// with: on, a stream dial is left under way and asked at each step; off, the default, it
+/// connects and waits in the call that begins it. A value outside the build's domain has nothing
+/// to select. Turned red by an open that tells its links nothing (the links leave every dial under
+/// way whatever the policy), or tells them anything but the policy.
+#[cfg(feature = "dial-in-flight")]
+#[test]
+fn a_session_tells_its_links_to_leave_their_dials_under_way_only_under_its_policy() {
+    assert_eq!(
+        told_under(SessionPolicy::defaults()).dials_in_flight,
+        [SessionPolicy::defaults().dial_in_flight()],
+        "the build's default"
+    );
+    for (value, in_flight) in [(DialInFlight::On, true), (DialInFlight::Off, false)] {
+        let mut policy = SessionPolicy::defaults();
+        if policy.select_dial_in_flight(value).is_err() {
+            continue;
+        }
+        assert_eq!(told_under(policy).dials_in_flight, [in_flight], "{value:?}");
     }
 }

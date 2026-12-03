@@ -229,7 +229,9 @@ tx-stream-owed = []
 # `dial-in-flight`: a dial that does not hold whoever holds the session (`dial`, `faces`,
 # `ip_stack`). The heap profile's IP stack begins a `tcp/` or `tls/` connect without waiting
 # (`StreamDial::dial_started`) and the face asks it at each later step, and a connect the network
-# refuses once under way passes to the next address of the host the endpoint names. A behaviour
+# refuses once under way passes to the next address of the host the endpoint names, for links
+# told so (`SessionLinks::dial_in_flight`, the session's `dial-in-flight` policy; a stack told
+# nothing leaves its dials under way); links told otherwise connect in the call. A behaviour
 # zenoh-pico's link does not have: its open connects and waits in one call, walking the resolver's
 # addresses there (`vendor/zenoh-pico/src/link/transport/tcp/tcp_posix.c` @
 # `static z_result_t _z_tcp_posix_open(`). On in a build that names nothing; the pico ABI turns it

@@ -677,6 +677,19 @@ where
         }
     }
 
+    #[cfg(feature = "dial-in-flight")]
+    fn dial_in_flight(&mut self, in_flight: bool) {
+        match self {
+            Self::Left(links) => links.dial_in_flight(in_flight),
+            Self::Right(links) => links.dial_in_flight(in_flight),
+            #[cfg(feature = "link-settings")]
+            Self::Both(both) => {
+                both.system.dial_in_flight(in_flight);
+                both.program.dial_in_flight(in_flight);
+            }
+        }
+    }
+
     // The udp ports that take whoever sends first are the system's.
     #[cfg(feature = "udp-listen")]
     fn lend_ports(&mut self, ports: N::Ports) -> Result<(), usize> {
