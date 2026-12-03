@@ -402,7 +402,8 @@ static int check_live_door(void) {
         CHECK(strstr(health,
                      "\"datagram_sequence\":{\"frames\":0,\"missing\":0,"
                      "\"gaps\":0,\"duplicates\":0,\"out_of_window\":0,"
-                     "\"without_resolution\":0}") != NULL,
+                     "\"without_resolution\":0,\"reordered\":0,"
+                     "\"unfilled\":0,\"pending\":0,\"untracked\":0}") != NULL,
               "the datagram-only sequence group is missing or moved: %s",
               health);
         wz_dissect_string_free(health);
@@ -4584,8 +4585,11 @@ int main(void) {
      * 10: `dropped_by_limits.caps` gains `chain_bytes`. A key arrives; nothing
      * retires.
      * 11: `dropped_by_limits.caps` gains `stream_bytes_total`. A key arrives;
+     * nothing retires.
+     * 12: both `sequence` groups gain `reordered`, `unfilled`, `pending` and
+     * `untracked`, what became of the SNs the gaps skipped. Keys arrive;
      * nothing retires. */
-    revisioned[1].revision = 11;
+    revisioned[1].revision = 12;
     revisioned[1].doc = NULL;
     rc = wz_dissect_pcap_summary(pcap, sizeof pcap, &revisioned[1].doc);
     CHECK(rc == WZ_DISSECT_OK, "summary rc=%d", rc);
@@ -4900,8 +4904,18 @@ int main(void) {
      * retires.
      * 88: a response's `answers` gains `since_request_ns`, the request to
      * that response on every paired response. A key arrives; nothing
-     * retires. */
-    revisioned[2].revision = 88;
+     * retires.
+     * 89: every `carried` entry gains `keyexpr_wire_id`,
+     * `keyexpr_wire_suffix` and `keyexpr_mapping` (`sender`, `receiver`,
+     * or null), the `WireExpr` as written, resolved or not. Three keys
+     * arrive; nothing retires.
+     * 90: a row's `sn` gains `hole`, `filled_sn` and `hole_remaining`, and
+     * `sn.verdict` the word `reordered`, a late frame into a gap's hole.
+     * Keys and a word arrive; nothing retires.
+     * 91: `capture_interfaces` lists a classic pcap's file headers too, and
+     * each entry gains `section_first_packet`, the packet its section
+     * begins at. A key arrives; nothing retires. */
+    revisioned[2].revision = 91;
     revisioned[2].doc = NULL;
     rc = wz_dissect_pcap_fields(pcap, sizeof pcap, 0, &revisioned[2].doc);
     CHECK(rc == WZ_DISSECT_OK, "fields rc=%d", rc);
@@ -4955,8 +4969,9 @@ int main(void) {
      * `frames_total`; 5 on the summary's move to 8, `skips` gaining
      * `link_type_interfaces`; 6 on the summary's move to 10, `caps` gaining
      * `chain_bytes`; 7 on the summary's move to 11, `caps` gaining
-     * `stream_bytes_total`. */
-    revisioned[5].revision = 7;
+     * `stream_bytes_total`; 8 on the summary's move to 12, the sequence
+     * groups gaining `reordered`, `unfilled`, `pending` and `untracked`. */
+    revisioned[5].revision = 8;
     revisioned[5].doc = NULL;
     {
         wz_dissect_live *healthy = NULL;

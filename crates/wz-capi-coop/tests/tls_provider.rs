@@ -33,7 +33,7 @@ use rcgen::ExtendedKeyUsagePurpose;
 
 use common::{library, Authority, End};
 use wz_capi_coop::tls::{HostTls, HostTlsError};
-use wz_capi_port::tls_material::CapiTlsConfig;
+use wz_platform::tls_material::CapiTlsConfig;
 use wz_runtime_coop::session_drive::LinkOpenError;
 use wz_runtime_coop::stream_link::{StreamDial, StreamListen, StreamSocket};
 use wz_runtime_posix::stream::PosixTcpDial;

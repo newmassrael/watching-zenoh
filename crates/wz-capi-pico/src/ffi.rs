@@ -17,7 +17,7 @@
 //!    callback fires from the read task, the `drop` from teardown — never
 //!    concurrently).
 
-use wz_capi_port::os::{Condvar, Mutex};
+use wz_platform::os::{Condvar, Mutex};
 
 // The guard and the thread-crossing pointer are compiled by every library of the ABI for itself.
 mod boundary;
@@ -358,16 +358,28 @@ impl OpenClosures {
     /// # Safety
     /// `at` is valid for writes of a `Self` and aligned for it, and what it held is overwritten
     /// without being dropped. The count is not moved from `at` until it is dropped there.
+    // Built where a caller is: the cooperative engine's session tail, the answering places of
+    // `object_slot` (`write_at`, `write_parts`) and this module's tests. A tokio-engine build
+    // with none of those features makes no count in place.
+    #[cfg(any(
+        test,
+        not(feature = "engine-tokio"),
+        feature = "query",
+        feature = "connectivity",
+        feature = "advanced",
+        feature = "remote-declaration-watch",
+        feature = "declarations-synced-event"
+    ))]
     pub(crate) unsafe fn init_at(at: core::ptr::NonNull<Self>) {
         let at = at.as_ptr();
         // SAFETY: `at` is valid for writes of a `Self` that stays there (the caller's contract),
         // so each field is too, and each is written once.
         unsafe {
-            wz_capi_port::os::mutex_in(
+            wz_platform::os::mutex_in(
                 core::ptr::NonNull::new_unchecked(core::ptr::addr_of_mut!((*at).state)),
                 |open| open.write(Open::default()),
             );
-            wz_capi_port::os::condvar_in(core::ptr::NonNull::new_unchecked(
+            wz_platform::os::condvar_in(core::ptr::NonNull::new_unchecked(
                 core::ptr::addr_of_mut!((*at).none_open),
             ));
         }
@@ -471,6 +483,7 @@ impl InCallback {
 /// How many of the program's callbacks the library did not run because the table that marks the
 /// threads inside one was full (`InCallback::enter` answered `None`); 0 in the tokio engine's
 /// build, which marks every thread and so runs every callback.
+#[cfg(feature = "callbacks-refused")]
 #[no_mangle]
 pub extern "C" fn zext_callbacks_refused() -> usize {
     callback_depth::refused()
@@ -498,6 +511,7 @@ mod callback_depth {
         IN_CALLBACK.with(|depth| depth.get()) > 0
     }
 
+    #[cfg(feature = "callbacks-refused")]
     pub(super) fn refused() -> usize {
         0
     }
@@ -521,7 +535,7 @@ mod callback_depth {
 mod callback_table {
     use core::sync::atomic::{AtomicUsize, Ordering};
 
-    use wz_capi_port::os;
+    use wz_platform::os;
     #[cfg(feature = "multi-thread")]
     use wz_session_core::caps;
 
@@ -644,6 +658,7 @@ mod callback_table {
             }
         }
 
+        #[cfg(any(feature = "callbacks-refused", test))]
         pub(super) fn refused(&self) -> usize {
             self.refused.load(Ordering::Relaxed)
         }
@@ -702,6 +717,7 @@ mod callback_table {
         IN_CALLBACK.here(os::current_word())
     }
 
+    #[cfg(any(feature = "callbacks-refused", test))]
     pub(super) fn refused() -> usize {
         IN_CALLBACK.refused()
     }
@@ -761,7 +777,7 @@ mod tests {
     /// The door answers the count of the build's own marking of threads in callbacks: a build
     /// with std (the tokio engine's, which keeps the count in thread-local storage) marks every
     /// thread, so it refuses none, however many callbacks run at once.
-    #[cfg(feature = "engine-tokio")]
+    #[cfg(all(feature = "engine-tokio", feature = "callbacks-refused"))]
     #[test]
     fn the_refused_callbacks_door_answers_none_in_a_build_with_std() {
         let entered: std::vec::Vec<_> = (0..4).map(|_| super::callback_depth::enter()).collect();

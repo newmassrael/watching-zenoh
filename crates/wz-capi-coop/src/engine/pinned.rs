@@ -140,11 +140,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         while {
             let mut guard = self.core.lock();
             let core = &mut guard.0;
-            core.session.departed.take_lost_token(
+            let taken = core.session.departed.take_lost_token(
                 &core.session.matching,
                 &mut core.session.faces,
                 &mut news,
-            )
+            );
+            // Every token handed: the places departed faces kept for theirs go.
+            #[cfg(feature = "listen")]
+            if !taken {
+                core.engine.let_go_retracted(&mut core.session);
+            }
+            taken
         } {
             self.hand_peer_token(&news, true);
         }

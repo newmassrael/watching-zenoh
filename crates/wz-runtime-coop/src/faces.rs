@@ -83,6 +83,13 @@ pub trait FaceSession {
     /// The reason of the Close the link's peer sent, once it sent one.
     fn close_reason(&self) -> Option<CloseReason>;
 
+    /// Why the link's session ended, once it was told why (`SessionLinkActions::end_cause`). The
+    /// provided form tells nothing: a handle that reads its link's facts apart from its session
+    /// leaves the cause to the read that steps the session.
+    fn end_cause(&self) -> wz_session_core::link::LinkCause {
+        wz_session_core::link::LinkCause::UNSTATED
+    }
+
     /// What a wait over the link's input found in its stack, `ready` or not, or, `true`, that the
     /// session's links moved since ([`LinkSupervisor::links_moved`]). Told only of a link its
     /// owner waits on. A link whose step passes over a stack that gave nothing reads it again once
@@ -506,6 +513,10 @@ impl<S: FaceSession, E, N: CountKind> FaceSession for Wire<S, E, N> {
 
     fn close_reason(&self) -> Option<CloseReason> {
         self.session.close_reason()
+    }
+
+    fn end_cause(&self) -> wz_session_core::link::LinkCause {
+        self.session.end_cause()
     }
 
     #[cfg(any(feature = "listen", feature = "group"))]
@@ -1611,7 +1622,7 @@ impl<W, D> Link<W, D> {
 }
 
 /// That a face's dial under way lies in the row of the dials its place of the faces' table holds
-/// ([`Link::Dialing`], [`FacePlaces::face_and_row_mut`]). Only the supervisor makes one, as it
+/// ([`Link::Dialing`], `TablePlace::face_and_row_mut`). Only the supervisor makes one, as it
 /// writes a dial into the row ([`LinkSupervisor::put_dial`]), so a link that is a dial has one in
 /// its row; the dial's type is the row's.
 // A dial (its endpoint's text and the addresses its host resolved to) is far larger than a handle
@@ -1619,7 +1630,7 @@ impl<W, D> Link<W, D> {
 // took there, in the memory the table reserved, and the link is as large as a handle.
 pub struct DialRow<D>(core::marker::PhantomData<fn() -> D>);
 
-/// The row of the dials at one place of the faces' table ([`FacePlaces::face_and_row`]): the
+/// The row of the dials at one place of the faces' table (`TablePlace::face_and_row`): the
 /// dial under way of the face at that place, or none.
 pub type DialPlace<D> = Option<Dial<D>>;
 
@@ -2536,8 +2547,10 @@ impl WaitRoom {
 /// which is never taken out.
 pub struct LinkSupervisor<L: SessionLinks<N>, F, N: CountKind = OneTask> {
     links: L,
+    /// The ports the session listens on, one row for each endpoint the configuration lists
+    /// ([`Self::count_ports`]), taken of the allocator at the first port and never grown.
     #[cfg(feature = "listen")]
-    listeners: Vec<Listening<L::Listener>>,
+    listeners: BoundedVec<Listening<L::Listener>, ENDPOINT_TEXT_ROWS, OnUse>,
     next_face: FaceId,
     /// How often a face or a port was reached to be changed, or a port came to be asked: what a
     /// session that moved its links on compares, to move them again only once one may have
@@ -2549,7 +2562,7 @@ pub struct LinkSupervisor<L: SessionLinks<N>, F, N: CountKind = OneTask> {
     stood_by: Option<SessionZid>,
     /// The session's own node and the `link-tie-order` two links to one node are judged by
     /// (`Self::tie_links_by`): the order both ends read alike. Until the session tells it, its
-    /// node is none, which orders below every zid, and the order the build's default.
+    /// node is none, which orders below every zid in either order, so no order is read.
     #[cfg(feature = "listen")]
     tie: Option<(SessionZid, LinkTieOrder)>,
     /// How often a face's link was put in, brought up or ended, or a face placed or taken out:
@@ -2579,7 +2592,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         Self {
             links,
             #[cfg(feature = "listen")]
-            listeners: Vec::new(),
+            listeners: BoundedVec::counted(ENDPOINT_TEXT_ROWS),
             next_face: 1,
             moves: 0,
             generation: 0,
@@ -2785,8 +2798,20 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         crate::dial::begin::<N, L>(endpoint, &self.links)
     }
 
+    /// Hold a row for each of the `rows` ports the session's configuration lists, as the open
+    /// counts them before it listens on the first; until then the build's bound,
+    /// [`ENDPOINT_TEXT_ROWS`]. A supervisor that listens already keeps its rows.
+    #[cfg(feature = "listen")]
+    pub fn count_ports(&mut self, rows: usize) {
+        if self.listeners.is_empty() {
+            self.listeners = BoundedVec::counted(rows);
+        }
+    }
+
     /// Listen on `at`, the port in `row` of the list the session listens on, whose links are stated
     /// for the endpoint in row `endpoint` of the session's texts when the session states one.
+    /// [`LinkOpenError::Exhausted`], the stack not asked, when every row the ports were counted
+    /// ([`Self::count_ports`]) holds one, or the allocator has no room for the rows.
     #[cfg(feature = "listen")]
     pub fn listen(
         &mut self,
@@ -2794,16 +2819,20 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         row: usize,
         endpoint: Option<usize>,
     ) -> Result<(), LinkOpenError> {
+        if !self.listeners.make_room() {
+            return Err(LinkOpenError::Exhausted);
+        }
         let listener = self.links.open_listener(at)?;
         self.moved();
-        self.listeners.push(Listening {
-            listener,
-            row,
-            endpoint,
-            on: None,
-            ready: false,
-        });
-        Ok(())
+        self.listeners
+            .push(Listening {
+                listener,
+                row,
+                endpoint,
+                on: None,
+                ready: false,
+            })
+            .map_err(|_| LinkOpenError::Exhausted)
     }
 
     /// Whether the session listens on any port: never in a build without `listen`.
@@ -3139,10 +3168,11 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
     /// `link_admission::judge_second_link_by` judges a second link, the same rule at both ends:
     /// two links that went opposite ways are two nodes that dialled each other at once, and each
     /// end keeps the one the lower zid dialled, in the order of the session's `link-tie-order`,
-    /// whichever came up first. Of two that went the same way, with the link admission, the one up
-    /// first is kept: a second link to a node the session holds, which the admission refuses in its
-    /// handshake already; without it each is a face of its own, as each link zenoh-pico's peer is
-    /// dialled over is a peer of its own. The face
+    /// whichever came up first. With the link admission the handshakes are the admission's, which
+    /// refuses a second link to a node the session holds and settles two that cross alike at both
+    /// ends, so only a link up is judged here, whichever way it went, and of two that went the
+    /// same way the one up first is kept; without it each link that went the same way is a face of
+    /// its own, as each link zenoh-pico's peer is dialled over is a peer of its own. The face
     /// whose link the rule refuses is held elsewhere as its handshake ends, and when the rule keeps
     /// the new link the other one is ended, its peer told. A dial role's handshake that ended
     /// without coming up at a node another face holds stands the face by, and a face that stands
@@ -3171,12 +3201,11 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         if input == LinkInput::Established {
             if let Some(rival) = self.rival_link(faces, at, id) {
                 let tie = self.tie;
+                // A node the session has not been told orders below every zid in either order,
+                // so the order named for it decides nothing.
                 let (local, order) = match &tie {
                     Some((zid, order)) => (zid.as_slice(), *order),
-                    None => (
-                        &[][..],
-                        wz_session_core::policy::SessionPolicy::defaults().link_tie_order(),
-                    ),
+                    None => (&[][..], LinkTieOrder::ZidNumber),
                 };
                 let node = rival.node;
                 match judge_second_link_by(
@@ -3219,7 +3248,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
 
     /// The other link to the node the link of the face at `at`, numbered `id`, reached, which
     /// the rule judges this one against (`Self::read_node`): one that went the other way, up or
-    /// in its handshake, or, with the link admission, one that went the same way and is up.
+    /// in its handshake, or, with the link admission, one that is up, whichever way it went.
     /// `None` when no face holds such a link, or the face's own link names no node yet.
     #[cfg(feature = "listen")]
     fn rival_link<P: FacePlaces<F, N>>(&self, faces: &P, at: usize, id: FaceId) -> Option<Rival> {
@@ -3233,12 +3262,18 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
             let wire = place.face.link().wire()?;
             let held = wire.node()?;
             let dialled = wire.dialled();
-            // Two links that went opposite ways are two nodes that dialled each other at once, which
-            // every build resolves; a second one that went the same way is the admission's to
-            // refuse, and a build without it keeps it as a face of its own.
-            let crossing = dialled != own_dialled;
-            let second = cfg!(feature = "link-admission") && wire.established();
-            (same_zid(held.as_slice(), node.as_slice()) && (crossing || second)).then_some(Rival {
+            // Two links that went opposite ways are two nodes that dialled each other at once. The
+            // admission settles every link still in its handshake, either way it went, by both
+            // ends' books, so a rival there is not one yet: ending this link for it would end
+            // the one each book keeps, leaving the pair none. Without the admission, a crossing
+            // link is this rule's to resolve in any phase, and one that went the same way is a
+            // face of its own.
+            let rival = if cfg!(feature = "link-admission") {
+                wire.established()
+            } else {
+                dialled != own_dialled
+            };
+            (same_zid(held.as_slice(), node.as_slice()) && rival).then_some(Rival {
                 at: place_at,
                 node,
                 dialled,
@@ -3432,7 +3467,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         // Asked at each wait: a listener whose own work is under way (a WebSocket handshake) or
         // that takes no connection now gives no wait on its port until that changes.
         #[cfg(feature = "listen")]
-        for listening in &mut self.listeners {
+        for listening in self.listeners.iter_mut() {
             let on = listening.listener.input_wait();
             let was = listening.on;
             listening.on = on.filter(|_| listening.listener.asked_when_ready());
@@ -3523,7 +3558,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         #[cfg(not(any(feature = "listen", feature = "group")))]
         let _ = faces;
         #[cfg(feature = "listen")]
-        for listening in &mut self.listeners {
+        for listening in self.listeners.iter_mut() {
             if listening
                 .on
                 .is_some_and(|port| found.iter().any(|ready| ready.on == port))
@@ -6630,6 +6665,28 @@ mod tests {
         SessionZid::new(&[3]).expect("a zid")
     }
 
+    /// A session not yet told its own node judges a second link alike in either
+    /// `link-tie-order`, which is why it names no order of the build's: its node, none, orders
+    /// below every zid, so the link it dialled is the one kept. Turned red by a judgement whose
+    /// untold node reads differently by the order, or orders above a node.
+    #[cfg(feature = "listen")]
+    #[test]
+    fn an_untold_node_judges_a_second_link_alike_in_either_order() {
+        let at = SessionZid::new(&[7, 1]).expect("a zid");
+        for node in [above_the_node(), below_the_node(), at] {
+            let node = node.as_slice();
+            for (held, new) in [(false, true), (true, false), (true, true), (false, false)] {
+                let by = |order| judge_second_link_by(order, held, new, &[], node);
+                assert_eq!(by(LinkTieOrder::ZidNumber), by(LinkTieOrder::ZidBytes));
+            }
+            assert_eq!(
+                judge_second_link_by(LinkTieOrder::ZidBytes, false, true, &[], node),
+                SecondLink::Replace,
+                "the link the untold node dialled is kept"
+            );
+        }
+    }
+
     /// Two nodes that dial each other at once keep, at each end, the link the lower zid dialled,
     /// whichever handshake ends first. Where the session's zid is the lower one the dial role's
     /// link is kept: ended first, it ends the taken face's link; ended second, it finds the taken
@@ -6637,8 +6694,9 @@ mod tests {
     /// kept, and the dial role's stands by in either order. The two ends of one pair read the two
     /// cases, and keep the same link. Turned red by a rule read only at the dial role's end (a
     /// taken face kept beside a dial role's link up first), or by one that keeps the link that came
-    /// up first at each end, which leaves the pair two links or none.
-    #[cfg(feature = "listen")]
+    /// up first at each end, which leaves the pair two links or none. A build with the link
+    /// admission leaves links in their handshakes to it (the test below).
+    #[cfg(all(feature = "listen", not(feature = "link-admission")))]
     #[test]
     fn crossing_links_keep_the_one_the_lower_zid_dialled_in_either_order() {
         let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
@@ -6735,6 +6793,76 @@ mod tests {
             "then the dial role stands by"
         );
         assert_eq!(taken_ended.get(), 0);
+    }
+
+    /// With the link admission, a crossing link still in its handshake is the admission's to
+    /// settle, which both ends' books do alike: a link that comes up beside it is kept, whichever
+    /// zid is lower, and neither link's peer is told an end. The CONTROL is the same pair with the
+    /// crossing link up, which the rule judges by the zids: the taken face's link, the one the
+    /// lower zid dialled, is kept and the dial role's peer told its end. Turned red by a rule that
+    /// ends a link that came up for a crossing one still in its handshake
+    /// (`LinkSupervisor::rival_link`), which leaves two nodes that dialled each other at once with
+    /// no link where each book kept the same one.
+    #[cfg(feature = "link-admission")]
+    #[test]
+    fn with_the_admission_a_crossing_link_in_its_handshake_ends_no_link_that_came_up() {
+        let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
+        let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
+        let node = [7u8, 1];
+        let order = SessionPolicy::defaults().link_tie_order();
+        let handshaking = LinkPhase::Handshaking {
+            row: 0,
+            deadline_us: 0,
+        };
+        // The dial role's link to `node`, up when `dial_up` and in its handshake otherwise, and a
+        // taken face's link to it, and the counts of the Close each link's peer was told.
+        let pair = |local_zid: SessionZid, dial_up: bool| {
+            let (dial, taken) = (
+                dialled(session(dial_up, Some(&node))),
+                session(false, Some(&node)),
+            );
+            let ended = (dial.ended.clone(), taken.ended.clone());
+            let mut faces = supervisor(Link::Wire(wire(&local, dial, false, true)), 2);
+            faces.links.tie_links_by(local_zid, order);
+            let taken = TestFace {
+                life: idle_life(),
+                id: 1,
+                link: Link::Wire(wire(&local, taken, false, true)),
+            };
+            assert!(faces.place_face(1, taken).is_ok());
+            (faces, ended)
+        };
+        let taken_up = |faces: &mut Supervised<Net>| {
+            faces.read_dial_node(&(), 1, 1, handshaking, LinkInput::Established, false)
+        };
+
+        for (local_zid, lower) in [
+            (below_the_node(), "this session's"),
+            (above_the_node(), "the node's"),
+        ] {
+            let (mut faces, (dial_ended, taken_ended)) = pair(local_zid, false);
+            assert_eq!(
+                taken_up(&mut faces),
+                LinkInput::Established,
+                "the lower zid {lower}: the taken face's link is kept"
+            );
+            assert_eq!(
+                (dial_ended.get(), taken_ended.get()),
+                (0, 0),
+                "the lower zid {lower}: no peer is told its link ends"
+            );
+        }
+        let (mut faces, (dial_ended, taken_ended)) = pair(above_the_node(), true);
+        assert_eq!(
+            taken_up(&mut faces),
+            LinkInput::Established,
+            "CONTROL: the link the lower zid dialled is kept"
+        );
+        assert_eq!(
+            (dial_ended.get(), taken_ended.get()),
+            (1, 0),
+            "CONTROL: the dial role's peer is told its link ends"
+        );
     }
 
     /// A second link this session dialled to a node it holds a link up to, the same way as that
@@ -7589,6 +7717,39 @@ mod tests {
             "once before any wait, none after a wait that found nothing, once after one that did"
         );
         assert_eq!(asks_of_a_port(false), 7, "CONTROL: asked at every look");
+    }
+
+    /// The ports are held in the rows the open counted for them: a port past them is refused for
+    /// want of a row, and the ports listened on before it stay; a count asked once the session
+    /// listens leaves the rows it holds. CONTROL: each port the rows hold is listened on. Turned
+    /// red by a column that grows past its count (`LinkSupervisor::listen` pushing with no row
+    /// checked), or a count that is not kept or is taken anew under the ports
+    /// (`LinkSupervisor::count_ports`).
+    #[cfg(feature = "listen")]
+    #[test]
+    fn a_port_past_the_rows_the_open_counted_is_refused() {
+        let mut faces: Supervised<Ports> = Supervised::new(
+            Ports(Rc::new(Cell::new(0)), true),
+            TestFace {
+                life: idle_life(),
+                id: 100,
+                link: Link::Idle,
+            },
+            1,
+            2,
+        )
+        .expect("the heap holds two waits");
+        let at = || Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447)));
+        faces.links.count_ports(2);
+        assert_eq!(faces.listen(at(), None), Ok(()), "CONTROL: the first port");
+        faces.links.count_ports(1);
+        assert_eq!(faces.listen(at(), None), Ok(()), "CONTROL: the second port");
+        assert_eq!(
+            faces.listen(at(), None),
+            Err(LinkOpenError::Exhausted),
+            "a third port has no row"
+        );
+        assert_eq!(faces.links.listening().count(), 2, "the two ports stay");
     }
 
     /// A port asked only when ready is asked for a connection once a read bounded at nothing found

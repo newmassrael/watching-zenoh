@@ -20,12 +20,11 @@
 //! (`zenoh/src/api/queryable.rs` @ `impl Drop for QueryInner {`). A query the program keeps past
 //! its callback is one hold more, released when the program lets it go.
 //!
-//! The holds are rows of a fixed table, as many as the session's `MAX_PENDING_FINALS`. A query
-//! that arrives when every row is taken is refused and counted: it is not handed to a callback,
-//! and nothing answers it, not even a Final, as zenoh-pico refuses a query it cannot build. The
-//! table is of the policy the engine names ([`RoundCalls::TablePolicy`]); where it takes its rows
-//! at its first value, a query whose refusal finds no row to be noted in is refused all the same
-//! and owes its Final as one that reached no queryable ([`Admitted::Unnoted`]).
+//! The holds are rows of a fixed table, as many as the session's `MAX_PENDING_FINALS`, one for
+//! each query from its Request's arrival until its Final leaves. A Request that arrives when every
+//! row is taken is refused and counted: it is not handed to a callback, and nothing answers it,
+//! not even a Final, as zenoh-pico refuses a query it cannot build. The table is of the policy the
+//! engine names ([`RoundCalls::TablePolicy`]).
 //!
 //! The session's own get is the exception to the round, where the engine's own queryables answer
 //! its gets ([`PlaneCalls::LocalAnswers`]): the calls begun on the queryables it matched are
@@ -45,7 +44,6 @@
 //! [`QueryPlane::take_asked`]: crate::query_plane::QueryPlane::take_asked
 //! [`QueryPlane::next_generation`]: crate::query_plane::QueryPlane::next_generation
 //! [`RoundCalls::TablePolicy`]: crate::round::RoundCalls::TablePolicy
-//! [`Admitted::Unnoted`]: crate::query_plane::Admitted::Unnoted
 
 use core::ptr::{addr_of_mut, NonNull};
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -55,268 +53,52 @@ use core::sync::atomic::AtomicU64;
 #[cfg(not(target_has_atomic = "64"))]
 use portable_atomic::AtomicU64;
 
-use crate::bounded::{BoundedVec, Static, Storage, Taken};
+use crate::bounded::{BoundedVec, Static};
 use crate::caps;
 use crate::plane_lock::LockFamily;
 use crate::query_sink::QueryView;
-use crate::reply_acceptance::ReplyKeyExpr;
+use crate::reply_stage::RequestFinals;
 use crate::round::{PlaneCalls, Round, RoundCalls};
 use crate::sample::QosLevel;
 use crate::session_tables::Presence;
 use crate::wire_id::RequestId;
 
-/// One request's Final, held while a callback or a kept query may still answer it.
-pub struct FinalHold {
+pub use crate::query_rows::{
+    FinalHold, FinalHolds, HeldFinals, Kept, KeptAnswer, KeptAnswers, KeptRow, KeptRows, NoKeeps,
+    OWN_PLACE,
+};
+
+/// The queries of link `generation` that come by place `at` of the engine, as a dispatch tells of
+/// their Finals ([`RequestFinals`]): each Request takes its row as it arrives, its place kept in
+/// it, or is refused and counted, and owes its Final, or none, in its row
+/// ([`QueryPlane::arrivals`]).
+pub struct Arrivals<'a, C: PlaneCalls> {
+    plane: &'a QueryPlane<C>,
     generation: u64,
-    rid: RequestId,
-    holds: usize,
-    /// The QoS of the Final the dispatch owes, once it owes one.
-    due: Option<QosLevel>,
-    /// What the session keeps of the query while a program keeps it past its callback.
-    kept: Option<KeptQuery>,
+    at: usize,
 }
 
-/// What the session keeps of a query a program keeps past its callback: what a reply to it is
-/// built from beside its key, which the program's copy keeps and hands to each reply, and how many
-/// of its row's holds are keeps.
-struct KeptQuery {
-    /// The replies the query's parameters accept.
-    accept: ReplyKeyExpr,
-    qos: QosLevel,
-    keeps: usize,
-}
-
-/// What a reply to a kept query is built from beside its key: the replies it accepts and its QoS.
-pub type KeptAnswer = (ReplyKeyExpr, QosLevel);
-
-/// A keep refused: the query's holds are as many as a count holds, and nothing was taken.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct HoldsFull;
-
-/// The Finals held open, by the link generation and request id they answer: one row for each
-/// query a callback is still to answer or a program keeps, as many as it was lent, the value of
-/// `MAX_PENDING_FINALS` the session's open resolved under the build's (the deploy `limits` key
-/// `pending_finals`), as the Finals a dispatch owes are held to. A request that would need a row
-/// the table has no room for is REFUSED before its callback runs: it is not copied out, nothing
-/// answers it and no Final is sent for it, as zenoh-pico refuses a query it cannot build
-/// (`vendor/zenoh-pico/src/session/queryable.c` @ `z_result_t _z_trigger_queryables(`, which
-/// returns before any callback and sends no Final) and as the session's own stage refuses a
-/// request it cannot owe a Final for ([`caps::MAX_PENDING_FINALS`]). The table is of the policy
-/// `P`: lent from the session's arena at its open, or placed in its region, and let go of before
-/// the arena is given back ([`QueryPlane::let_go`]); or taking its rows at its first value.
-pub struct FinalHolds<P: Storage> {
-    holds: HeldFinals<P>,
-    /// The requests refused for want of a row in the dispatch now running, whose Final that
-    /// dispatch owes and must not send. A request that reached a queryable owes its Final in the
-    /// same dispatch, so [`Self::owe`] takes each out before the dispatch ends; a dispatch owes no
-    /// more Finals than the session's `MAX_PENDING_FINALS`, which sizes this list as it does the
-    /// rows.
-    refused: RefusedFinals<P>,
-}
-
-impl<P: Storage> Default for FinalHolds<P> {
-    fn default() -> Self {
-        Self {
-            holds: BoundedVec::default(),
-            refused: BoundedVec::default(),
-        }
-    }
-}
-
-/// What a request of the dispatch now running that reached a queryable is told
-/// ([`FinalHolds::admit`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Admitted {
-    /// One hold more on its Final: the queryable's call is begun.
-    Held,
-    /// Refused for want of a row to hold its Final, and noted: the rest of its dispatch refuses it
-    /// too, and its Final is never sent ([`FinalHolds::owe`]).
-    Refused,
-    /// Refused with no row to note the refusal in: before any hold was asked, where the allocator
-    /// refused the refusals' rows (on a policy that takes a table's rows at its first value), or
-    /// after the holds refused it, where the list is past its count. No call is begun, and with
-    /// nothing noted the dispatch owes its Final as one that reached no queryable.
-    Unnoted,
-}
-
-/// A request refused for want of a row: the link generation and the request id it came with.
-pub type RefusedFinal = (u64, RequestId);
-
-/// The rows the Finals held lie in, of the policy `P`.
-pub type HeldFinals<P> = BoundedVec<FinalHold, { caps::MAX_PENDING_FINALS }, P>;
-
-/// The rows the requests refused in the running dispatch lie in, of the policy `P`.
-pub type RefusedFinals<P> = BoundedVec<RefusedFinal, { caps::MAX_PENDING_FINALS }, P>;
-
-impl<P: Storage> FinalHolds<P> {
-    /// No Final held, in `holds` and `refused`, as many rows of each as the queries whose Finals
-    /// it holds at once: rows the session's arena lent or its region placed, or a count of them
-    /// each table takes at its first value.
-    pub fn over(holds: HeldFinals<P>, refused: RefusedFinals<P>) -> Self {
-        Self { holds, refused }
+impl<C: PlaneCalls> RequestFinals for Arrivals<'_, C> {
+    fn arrive(&mut self, rid: RequestId) -> bool {
+        let (generation, at) = (self.generation, self.at);
+        self.plane
+            .with_holds(|holds| holds.arrive(generation, rid, at))
     }
 
-    /// The row of the Final of `rid` on link `generation`.
-    fn row(&mut self, generation: u64, rid: RequestId) -> Option<&mut FinalHold> {
-        self.holds
-            .iter_mut()
-            .find(|h| h.generation == generation && h.rid == rid)
+    fn owe_final(&mut self, rid: RequestId, qos: QosLevel) {
+        let generation = self.generation;
+        self.plane
+            .with_holds(|holds| holds.owe(generation, rid, qos));
     }
 
-    /// One hold more on the Final of `rid` on link `generation`: `false`, holding nothing and
-    /// noting nothing, when no hold of that query is open and every row is taken, or when its
-    /// holds are as many as a count holds.
-    pub fn take(&mut self, generation: u64, rid: RequestId) -> bool {
-        if let Some(hold) = self.row(generation, rid) {
-            let Some(holds) = hold.holds.checked_add(1) else {
-                return false;
-            };
-            hold.holds = holds;
-            return true;
-        }
-        self.holds
-            .push(FinalHold {
-                generation,
-                rid,
-                holds: 1,
-                due: None,
-                kept: None,
-            })
-            .is_ok()
+    fn close(&mut self, rid: RequestId) {
+        let generation = self.generation;
+        self.plane.with_holds(|holds| holds.close(generation, rid));
     }
 
-    /// One keep more of the query of `rid` on link `generation`, which a program keeps already,
-    /// and one hold more of its Final, with what its replies are built from: `None` when the query
-    /// is not kept, and refused with [`HoldsFull`], taking nothing, when its holds are as many as
-    /// a count holds.
-    pub fn keep_again(
-        &mut self,
-        generation: u64,
-        rid: RequestId,
-    ) -> Option<Result<KeptAnswer, HoldsFull>> {
-        let hold = self.row(generation, rid)?;
-        let kept = hold.kept.as_mut()?;
-        let (Some(holds), Some(keeps)) = (hold.holds.checked_add(1), kept.keeps.checked_add(1))
-        else {
-            return Some(Err(HoldsFull));
-        };
-        hold.holds = holds;
-        kept.keeps = keeps;
-        Some(Ok((kept.accept, kept.qos)))
-    }
-
-    /// The first keep of the query of `rid` on link `generation`, whose callback runs and so holds
-    /// its row, its replies built as `answer` says: one hold more of its Final. `false`, keeping
-    /// nothing, when no row holds the query, it is kept already, or its holds are as many as a
-    /// count holds.
-    pub fn keep(&mut self, generation: u64, rid: RequestId, answer: KeptAnswer) -> bool {
-        let Some(hold) = self.row(generation, rid) else {
-            return false;
-        };
-        let (None, Some(holds)) = (&hold.kept, hold.holds.checked_add(1)) else {
-            return false;
-        };
-        hold.holds = holds;
-        hold.kept = Some(KeptQuery {
-            accept: answer.0,
-            qos: answer.1,
-            keeps: 1,
-        });
-        true
-    }
-
-    /// Let go of one keep of the query of `rid` on link `generation`, and of its hold: the row
-    /// forgets the query with the last keep, and answers the Final's QoS when it was owed and
-    /// this was the row's last hold. A query not kept lets go of nothing.
-    pub fn release_kept(&mut self, generation: u64, rid: RequestId) -> Option<QosLevel> {
-        let (at, hold) = self
-            .holds
-            .iter_mut()
-            .enumerate()
-            .find(|(_, h)| h.generation == generation && h.rid == rid)?;
-        let kept = hold.kept.as_mut()?;
-        kept.keeps = kept.keeps.saturating_sub(1);
-        if kept.keeps == 0 {
-            hold.kept = None;
-        }
-        hold.holds = hold.holds.saturating_sub(1);
-        if hold.holds > 0 {
-            return None;
-        }
-        self.holds.remove(at).due
-    }
-
-    /// A query of the dispatch now running reaches a queryable: one hold more on its Final
-    /// ([`Admitted::Held`]); or refused, when the request was refused already or no row is left
-    /// for it, noted so the rest of the dispatch refuses it and its Final is never sent
-    /// ([`Admitted::Refused`], [`Self::owe`]); or refused with no row to note that in
-    /// ([`Admitted::Unnoted`]).
-    pub fn admit(&mut self, generation: u64, rid: RequestId) -> Admitted {
-        // A request refused once stays refused for the rest of its dispatch, so a second
-        // queryable it matches does not answer what the first could not.
-        if self.refused.contains(&(generation, rid)) {
-            return Admitted::Refused;
-        }
-        // A refusal is noted where it is decided, so its row is had before any hold is asked: a
-        // request the holds then refuse always finds it, and the list, which keeps its rows once
-        // it took them, is asked the allocator once, before the first hold of the session.
-        if !self.rows_for_refusals() {
-            return Admitted::Unnoted;
-        }
-        if self.take(generation, rid) {
-            return Admitted::Held;
-        }
-        // The list is not full while every refusal it holds is owed by the running dispatch, which
-        // owes no more Finals than it has rows; were it, the request runs no callback all the same.
-        match self.refused.push((generation, rid)) {
-            Ok(()) => Admitted::Refused,
-            Err(_) => Admitted::Unnoted,
-        }
-    }
-
-    /// Whether the rows a refusal is noted in are had: taken now where the policy takes a table's
-    /// rows at its first value, `false` only where the allocator refused them. A list held to its
-    /// count already holds its rows or has none to take, and on every other policy the rows are
-    /// there already.
-    fn rows_for_refusals(&mut self) -> bool {
-        !matches!(P::TAKEN, Taken::AtFirstUse)
-            || self.refused.free_slots() == 0
-            || self.refused.make_room()
-    }
-
-    /// The dispatch owes the Final of `rid`: `true` when nothing holds it, so it goes out now,
-    /// `false` when it waits for the last hold or the request was refused, whose Final is never
-    /// sent.
-    pub fn owe(&mut self, generation: u64, rid: RequestId, qos: QosLevel) -> bool {
-        if let Some(at) = self
-            .refused
-            .iter()
-            .position(|&refused| refused == (generation, rid))
-        {
-            self.refused.remove(at);
-            return false;
-        }
-        match self.row(generation, rid) {
-            Some(hold) => {
-                hold.due = Some(qos);
-                false
-            }
-            None => true,
-        }
-    }
-
-    /// Let go of one hold: the Final's QoS when it was owed and this was the last hold.
-    pub fn release(&mut self, generation: u64, rid: RequestId) -> Option<QosLevel> {
-        let (at, hold) = self
-            .holds
-            .iter_mut()
-            .enumerate()
-            .find(|(_, h)| h.generation == generation && h.rid == rid)?;
-        hold.holds = hold.holds.saturating_sub(1);
-        if hold.holds > 0 {
-            return None;
-        }
-        self.holds.remove(at).due
+    fn forget(&mut self, rid: RequestId) {
+        let generation = self.generation;
+        self.plane.with_holds(|holds| holds.forget(generation, rid));
     }
 }
 
@@ -341,7 +123,7 @@ impl<'a, C: PlaneCalls> OwnFinalHold<'a, C> {
         // taken: a hold's drop locks the table to give its row back, so one dropped under the
         // lock would wait on it, and one made for a refused row would give back a row it never
         // took.
-        let taken = plane.with_holds(|holds| holds.take(LOCAL_QUERY, rid));
+        let taken = plane.with_holds(|holds| holds.arrive(LOCAL_QUERY, rid, OWN_PLACE));
         taken.then(|| Self {
             plane: Some(plane),
             rid,
@@ -356,7 +138,7 @@ impl<'a, C: PlaneCalls> OwnFinalHold<'a, C> {
     /// Let go of the row's hold: the Final's QoS when it was owed and no queryable asked holds it.
     pub fn release(mut self) -> Option<QosLevel> {
         let plane = self.plane.take()?;
-        plane.with_holds(|holds| holds.release(LOCAL_QUERY, self.rid))
+        plane.with_holds(|holds| holds.end_arrival(LOCAL_QUERY, self.rid))
     }
 }
 
@@ -365,7 +147,7 @@ impl<C: PlaneCalls> Drop for OwnFinalHold<'_, C> {
         if let Some(plane) = self.plane.take() {
             // Owed nothing yet: the get it was taken for issued no leg to the session.
             let rid = self.rid;
-            plane.with_holds(|holds| holds.release(LOCAL_QUERY, rid));
+            plane.with_holds(|holds| holds.close(LOCAL_QUERY, rid));
         }
     }
 }
@@ -421,10 +203,12 @@ pub struct QueryPlane<C: PlaneCalls> {
     /// meanwhile belong to. A session with several faces has several links, each dispatching in its
     /// own turn, so a query cannot be told its link by the last one dialled.
     arriving: AtomicU64,
-    holds: <C::Queues as LockFamily>::Lock<FinalHolds<C::TablePolicy>>,
-    /// The arrivals refused for want of a row to hold their Final: one for each queryable a
-    /// refused query reached, none of whose callbacks ran.
+    holds: <C::Queues as LockFamily>::Lock<FinalHolds<C::TablePolicy, C::Keeps>>,
+    /// The calls refused for want of a hold on the query's row: none of their callbacks ran. The
+    /// Requests refused as they arrived are counted by the rows themselves.
     refused: AtomicU64,
+    /// The replies and Finals dropped for a place that no longer holds their query's session.
+    stale: AtomicU64,
     /// The get of the session's own being asked, where its own queryables answer its gets.
     local: <C::LocalAnswers as Presence>::Table<LocalAsking<C>>,
 }
@@ -436,7 +220,7 @@ impl<C: PlaneCalls> QueryPlane<C> {
     /// # Safety
     /// `at` is valid for writes of a `Self` and aligned for it, and what it held is overwritten
     /// without being dropped. The plane is not moved from `at` until it is dropped there.
-    pub unsafe fn init_at(at: NonNull<Self>, holds: FinalHolds<C::TablePolicy>) {
+    pub unsafe fn init_at(at: NonNull<Self>, holds: FinalHolds<C::TablePolicy, C::Keeps>) {
         let at = at.as_ptr();
         // SAFETY: `at` is valid for writes of a `Self` that stays there (the caller's contract),
         // so each field is too, and each is written once.
@@ -447,6 +231,7 @@ impl<C: PlaneCalls> QueryPlane<C> {
                 held.write(holds)
             });
             addr_of_mut!((*at).refused).write(AtomicU64::new(0));
+            addr_of_mut!((*at).stale).write(AtomicU64::new(0));
             <C::LocalAnswers as Presence>::init_at::<LocalAsking<C>>(
                 NonNull::new_unchecked(addr_of_mut!((*at).local)),
                 |local| LocalAsking::init_at(local),
@@ -476,13 +261,54 @@ impl<C: PlaneCalls> QueryPlane<C> {
     }
 
     /// `f` on the Finals held, with their lock held for the length of the call.
-    pub fn with_holds<R>(&self, f: impl FnOnce(&mut FinalHolds<C::TablePolicy>) -> R) -> R {
+    pub fn with_holds<R>(
+        &self,
+        f: impl FnOnce(&mut FinalHolds<C::TablePolicy, C::Keeps>) -> R,
+    ) -> R {
         C::Queues::with(&self.holds, f)
     }
 
-    /// How many arrivals at a queryable were refused for want of a row to hold their Final.
+    /// How many Requests were refused for want of a row (counted by the rows,
+    /// [`FinalHolds::refused`]), and how many calls for want of a hold.
     pub fn refused(&self) -> u64 {
-        self.refused.load(Ordering::Relaxed)
+        let arrivals = self.with_holds(|holds| holds.refused());
+        self.refused
+            .load(Ordering::Relaxed)
+            .saturating_add(u64::from(arrivals))
+    }
+
+    /// The queries of link `generation` that come by place `at` of the engine, as its dispatch
+    /// tells of their Finals.
+    pub fn arrivals(&self, generation: u64, at: usize) -> Arrivals<'_, C> {
+        Arrivals {
+            plane: self,
+            generation,
+            at,
+        }
+    }
+
+    /// One reply or Final of a query was dropped: the place it came by now holds a session other
+    /// than the one its request id lives in.
+    pub fn note_stale(&self) {
+        self.stale.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// How many replies and Finals were dropped for a place that no longer holds the session their
+    /// query came on ([`Self::note_stale`]).
+    pub fn stale(&self) -> u64 {
+        self.stale.load(Ordering::Relaxed)
+    }
+
+    /// Let go of every query of link `generation` whose dispatch owes its Final, each handed to
+    /// `send` with the QoS of its Final when nothing else holds it: what a dispatch's caller does
+    /// once the replies the dispatch staged are sent, so a Final never leaves ahead of them. Each
+    /// row is let go of under a take of its own, and `send` runs with none held.
+    pub fn end_arrivals(&self, generation: u64, mut send: impl FnMut(RequestId, QosLevel)) {
+        while let Some((rid, due)) = self.with_holds(|holds| holds.end_next_arrival(generation)) {
+            if let Some(qos) = due {
+                send(rid, qos);
+            }
+        }
     }
 
     /// Let go of the rows the held Finals lie in before the arena that lent them is given back:
@@ -561,25 +387,20 @@ impl<C: PlaneCalls> QueryPlane<C> {
         debug_assert!(noted, "the get's list had room for the call");
     }
 
-    /// What a query of link `generation` that reaches a queryable does first: hold its Final and
+    /// What a query of link `generation` that reaches a queryable does first: hold its row and
     /// begin a call on the queryable's row (`begin`, which a row past the most calls its latch
-    /// counts answers with none). `None` when no row is left for its Final, which refuses the
-    /// query ([`FinalHolds::admit`]) before any call is begun and counts it: its Final is never
-    /// sent where the refusal was noted, and owed as one that reached no queryable where no row was
-    /// had to note it in ([`Admitted::Unnoted`]). `None` too when `begin` began none: that row's
-    /// hold is given back, and the query owes its Final as one that reached no queryable.
+    /// counts answers with none). `None` when the query holds no row, refused as it arrived
+    /// ([`FinalHolds::arrive`]), or its holds are as many as a count holds: no call is begun, and
+    /// it is counted. `None` too when `begin` began none: that hold is given back.
     pub fn admit_call(
         &self,
         generation: u64,
         rid: RequestId,
         begin: impl FnOnce() -> Option<C::Queryable>,
     ) -> Option<C::Queryable> {
-        match self.with_holds(|holds| holds.admit(generation, rid)) {
-            Admitted::Held => {}
-            Admitted::Refused | Admitted::Unnoted => {
-                self.refused.fetch_add(1, Ordering::Relaxed);
-                return None;
-            }
+        if !self.with_holds(|holds| holds.admit(generation, rid)) {
+            self.refused.fetch_add(1, Ordering::Relaxed);
+            return None;
         }
         let call = begin();
         if call.is_none() {

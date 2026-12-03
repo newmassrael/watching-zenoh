@@ -134,7 +134,7 @@ mod window {
         use core::cell::UnsafeCell;
         use core::mem::MaybeUninit;
 
-        use wz_capi_port::os;
+        use wz_platform::os;
         use wz_session_core::caps;
         use wz_session_core::limits::SessionLimits;
         use wz_session_core::scouting_host::HelloTable;

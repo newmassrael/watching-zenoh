@@ -1160,6 +1160,7 @@ fn c_get_on_a_time_base_completes_only_when_the_programs_time_passes_its_timeout
     unsafe {
         let mut time_base: zext_owned_time_base_t = std::mem::zeroed();
         let calls = zext_time_base_t {
+            struct_size: core::mem::size_of::<zext_time_base_t>(),
             context: &*time as *const AtomicU64 as *mut c_void,
             now_ns: Some(program_now_ns),
             drop: None,

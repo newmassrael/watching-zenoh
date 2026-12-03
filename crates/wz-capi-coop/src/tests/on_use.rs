@@ -259,7 +259,7 @@ fn an_on_use_sessions_link_parts_lie_on_the_heap() {
 /// plan an open lays out from its config, whether the build's plans are laid out at the open
 /// (`runtime-plan`) or not, and whether it takes faces beside its dial role's or not: none of the
 /// session's one table set, the key arena, the faces' sets and the index of the held ones, a peer's
-/// tables, the tokens the faces that went owe, the places of the rooms or of a step, the
+/// tables, the places of the rooms or of a step, the
 /// declaration watchers, the gets' tables, the held Finals or the round's tables, each counted from
 /// the plan and taking its memory at its first row, nor the links' buffers and places, which each
 /// link takes of the heap as it opens, nor the endpoints' texts, which each role's table takes as
@@ -300,7 +300,6 @@ fn an_on_use_plan_from_the_config_lays_out_no_row_of_the_tables_it_counts() {
         "session tables",
         "key arena",
         "peer tables",
-        "owed tokens",
         "room places",
         "router lend",
         "registry lend",
@@ -311,7 +310,7 @@ fn an_on_use_plan_from_the_config_lays_out_no_row_of_the_tables_it_counts() {
         "pending legs",
         "held replies",
         "held finals",
-        "refused finals",
+        "kept answers",
         "delivery records",
         "delivery callbacks",
         "delivery keys",

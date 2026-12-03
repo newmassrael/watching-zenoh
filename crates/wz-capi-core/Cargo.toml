@@ -127,6 +127,13 @@ default = [
     "scout-group-socket",
     # A scouting window's verdicts on what it does not take (`scout-rx-verdicts`).
     "scout-rx-verdicts",
+    # wz's own doors of the pico ABI that were in every build before each had a feature of its own
+    # (`deploy/wz-config.toml`): on here as they are declared.
+    "session-step",
+    "config-drive",
+    "redeclare",
+    "get-to-peer",
+    "callbacks-refused",
     # The peer's behaviours zenoh-pico's peer does not have (deploy/wz-config.toml, `udp-listen`).
     # The peer's behaviours zenoh-pico's peer does not have (deploy/wz-config.toml, `udp-listen`,
     # `interest-answer`, `interest-future`).
@@ -611,6 +618,16 @@ multi-thread = []
 # capability is one of the core's.
 unstable-api = []
 connectivity = ["unstable-api"]
+# wz's link events listener, whose events tell why a link left: ABI surface the pico crate exports
+# or not, over a model that keeps each link's cause either way.
+link-event-cause = ["connectivity"]
+# wz's own doors of the pico ABI, each a capability, so each is a feature here as every capability
+# is (`deploy/wz-config.toml`); the model has what each door reaches either way.
+session-step = ["multi-thread"]
+config-drive = ["multi-thread"]
+redeclare = ["unstable-api"]
+get-to-peer = []
+callbacks-refused = []
 # The key ids every node of a deployment shares (`deploy/wz-config.toml`, off by default: a stock
 # peer cannot read a key named by an id it was never declared). The dictionary and the rule are
 # `wz-session-core`'s; the registry hands each face session the dictionary and the key-wire form
@@ -777,8 +794,9 @@ wz-codecs = { path = "../wz-codecs", default-features = false }
 # build `String`s; it adds nothing to any dependent, since `wz-runtime-tokio`, which every build
 # of this crate links, already turns it on. `south-subregions` the same, for the partition the
 # open plan reads (`open_plan`'s `gateway_south`), and `publish-statements` for the set of links,
-# the retry and the all-or-none form of a publish its faces honour (`faces`).
-wz-session-core = { path = "../wz-session-core", default-features = false, features = ["alloc", "south-subregions", "publish-statements"] }
+# the retry and the all-or-none form of a publish its faces honour (`faces`). `process-runtime`
+# for the limits of the process's runtime an open's document holds the process to (`open_plan`).
+wz-session-core = { path = "../wz-session-core", default-features = false, features = ["alloc", "south-subregions", "publish-statements", "process-runtime"] }
 # The usrpwd auth method a node's config asks for (`NodeAuth`). Optional — pulled only by
 # `access-extauth-usrpwd`.
 wz-auth = { path = "../wz-auth", optional = true }
@@ -787,6 +805,9 @@ wz-auth = { path = "../wz-auth", optional = true }
 # one engine of that port, and a C ABI over another engine names the same types without it.
 # `shared-sinks`: the group node hands the engine its own closure as a subscriber's callback.
 wz-capi-port = { path = "../wz-capi-port", features = ["shared-sinks"] }
+# The lock and the mutex the faces' state is held under and the TLS material an open carries:
+# the platform's, in its host build.
+wz-platform = { path = "../wz-platform" }
 tokio = { version = "1", features = ["net", "io-util", "rt-multi-thread", "macros", "sync", "time"] }
 
 [dev-dependencies]

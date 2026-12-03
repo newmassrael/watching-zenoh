@@ -11,7 +11,7 @@
 #   bash scripts/verify.sh tsan tests|programs      the units' tests, or the C programs, under ThreadSanitizer
 #   bash scripts/verify.sh asan tests|programs      the same under AddressSanitizer; each C program
 #                                                   then again under UndefinedBehaviorSanitizer
-#   bash scripts/verify.sh miri                     the interpreter's units
+#   bash scripts/verify.sh miri [UNIT...]           the interpreter's units, or the ones named
 #   bash scripts/verify.sh units LANE               print the lane's units as they resolve
 #
 # Layers Vcov, Vtsan, Vasan and Vmiri of scripts/run-ci.sh run these; Vcov then holds the export to
@@ -73,6 +73,8 @@ toolchain() {
 # image provisions the pinned Kconfig interpreter first, which resolves the library's profile.
 read_units() {
     local lane="$1" provision="$2" listing
+    shift 2
+    local -a named=("$@")
     if [[ "$provision" == provision ]]; then
         bash "$repo_root/scripts/provision-kconfiglib.sh"
     fi
@@ -84,6 +86,26 @@ read_units() {
     if ((${#unit_lines[@]} == 0)) || [[ -z "${unit_lines[0]}" ]]; then
         echo "verify.sh: lane $lane has no unit" >&2
         exit 1
+    fi
+    # The units named, each of the lane's: a lane that proves one unit's code runs that unit alone, not
+    # every unit of the lane (the interpreter's whole lane is hours). A name the lane has not is refused,
+    # so a misspelt unit never passes by running nothing.
+    if ((${#named[@]})); then
+        local name line kept=()
+        for name in "${named[@]}"; do
+            local found=0
+            for line in "${unit_lines[@]}"; do
+                if [[ "${line%%|*}" == "$name" ]]; then
+                    kept+=("$line")
+                    found=1
+                fi
+            done
+            if ((found == 0)); then
+                echo "verify.sh: lane $lane has no unit $name (bash scripts/verify.sh units $lane lists them)" >&2
+                exit 2
+            fi
+        done
+        unit_lines=("${kept[@]}")
     fi
 }
 
@@ -299,7 +321,7 @@ sanitized() {
 
 interpret() {
     toolchain miri rust-src
-    read_units miri none
+    read_units miri none "$@"
     local -x MIRIFLAGS="-Zmiri-ignore-leaks"
     # The interpreter's standard library, built once into a directory of this lane's own and handed
     # to every unit. Left to each `cargo miri test`, each unit checks the shared default one, and
@@ -321,7 +343,10 @@ case "${1:-}" in
         (($# == 2)) || usage
         sanitized "$1" "$2"
         ;;
-    miri) interpret ;;
+    miri)
+        shift
+        interpret "$@"
+        ;;
     units)
         (($# == 2)) || usage
         bash "$repo_root/scripts/provision-kconfiglib.sh"

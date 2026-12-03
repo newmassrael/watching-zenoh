@@ -100,7 +100,6 @@ use alloc::string::String;
 use crate::bounded::{
     Arena, BoundedString, BoundedVec, KeyMaker, KeyUnkept, LendRefused, Lent, Profile, Storage,
 };
-use crate::key_arena::{KeySpace, LentKeys};
 // Not every build reads a held chain here: the arms that do are gated on the body codecs.
 use crate::caps;
 #[cfg(feature = "storage-profile")]
@@ -716,7 +715,7 @@ pub const ANSWERS_INTERESTS: bool = cfg!(feature = "interest-answer");
 /// Reachable where the tables are held to a count: on the fixed backing
 /// ([`crate::bounded::ENFORCES_CAPACITY`]) by their storage, and on every backing
 /// by the quotas the creator of the subscriber table states
-/// ([`SubscriberPeer::limit_interests_to`],
+/// (`SubscriberPeer::limit_interests_to`,
 /// [`SubscriberPeer::limit_interest_replies_to`]). The interest table then holds
 /// at most [`caps::MAX_INBOUND_SUB_INTERESTS`] rows and the staging buffer at most
 /// [`caps::MAX_PENDING_DECLARES`] items between two drains, and one frame of
@@ -946,19 +945,6 @@ impl<C> SubscriberTable<C, Profile> {
     /// over a policy builds a table with `Default`.
     pub fn with_sink_backing() -> Self {
         Self::default()
-    }
-}
-
-impl<C> SubscriberTable<C, Lent> {
-    /// An empty table whose subscriptions are `rows` rows lent from `arena`, at most
-    /// `MAX_SUBSCRIPTIONS`, their patterns kept in `keys`, the session's key arena: a session's,
-    /// at its open. Refused, taking nothing, past that ceiling or past what the arena has left.
-    pub fn lent(arena: &mut Arena, keys: KeySpace, rows: usize) -> Result<Self, LendRefused> {
-        Ok(Self {
-            subscribers: arena.lend(rows)?,
-            keys: LentKeys::from(keys),
-            ..Self::default()
-        })
     }
 }
 
@@ -2143,7 +2129,13 @@ impl<Q: Storage> SubscriberPeer<Q> {
     /// plane (`vendor/zenoh-pico/src/session/rx.c` @ `case _Z_N_INTEREST: {`), which returns
     /// before reading it on a unicast one (`vendor/zenoh-pico/src/session/interest.c` @
     /// `// Nothing to do on unicast`). A node that takes sessions or joins a group answers.
-    #[cfg(all(feature = "declare-subscriber", not(feature = "interest-answer")))]
+    /// Called by the two record entries, `take_control_of_record` (`storage-profile`) and
+    /// `take_control_record` (`alloc`), so a build with neither has no caller.
+    #[cfg(all(
+        feature = "declare-subscriber",
+        not(feature = "interest-answer"),
+        any(feature = "storage-profile", feature = "alloc")
+    ))]
     fn ignore_subscriber_interest(_interest_id: u64) {}
 
     /// R311y530 — `alloc` inbound-parse entry: consume an inbound
@@ -4903,7 +4895,7 @@ pub trait LocalSubscribers {
     /// The id the table gives a subscription's row, which a delivery names it by.
     type RowId: Copy;
     /// The storage policy of the table of the key expressions the session declared, which
-    /// [`Self::own_space`] is read under.
+    /// `Self::own_space` is read under.
     type OwnPolicy: Storage;
 
     /// Our own id space, when the subscriptions are kept in the session's one table set, which

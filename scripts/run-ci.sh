@@ -2855,6 +2855,11 @@ layer_c0_test_discipline() {
     # (`--hosted-last`, docs/agent-reference.md).
     _runci_leg soft_job_gate.selftest -- python3 scripts/lib/soft_job_gate.py --selftest
     _runci_leg soft_job_gate --after soft_job_gate.selftest -- python3 scripts/lib/soft_job_gate.py --check
+    # Every hosted job that may run on Windows lets git write paths past 260 characters before it
+    # checks out: the SCE submodule holds such file names, and a job written without the step
+    # fails at its checkout on every run. A text read of the workflow files.
+    _runci_leg windows_longpaths_gate.selftest -- python3 scripts/lib/windows_longpaths_gate.py --selftest
+    _runci_leg windows_longpaths_gate --after windows_longpaths_gate.selftest -- python3 scripts/lib/windows_longpaths_gate.py --check
     # R4268 — the planner of bx.toml's `[checks.ci]`, which hands this table to
     # the fleet as one unit per lane (docs/verdicts-in-the-fleet.md).
     _runci_leg runci_plan.selftest -- python3 scripts/lib/runci_plan.py --selftest
@@ -3615,6 +3620,15 @@ layer_c0_test_discipline() {
     # zenoh-pico's header through the drop-in gate's reader, three `cc -E` runs, no build.
     _runci_leg release_proof_ledger_gate.selftest -- python3 scripts/lib/release_proof_ledger_gate.py --selftest
     _runci_leg release_proof_ledger_gate --after release_proof_ledger_gate.selftest -- python3 scripts/lib/release_proof_ledger_gate.py --check
+    # The pico C ABI held to its committed baselines (docs/design/capi-abi-baseline.md): every
+    # prototype, layout and value a program compiled against zenoh-pico.h and zext.h depends on,
+    # read from DWARF of a probe the one pinned zig compiles for each target, and each difference
+    # judged an addition (the revision moves) or a break. The compiler is provisioned here
+    # (hash-pinned, idempotent); the arms are resolved by the pinned kconfiglib. Where either is
+    # absent the gate defers out loud, and fails under WZ_C0_REQUIRE.
+    _runci_leg zig -- bash scripts/provision-zig.sh >/dev/null
+    _runci_leg capi_abi_baseline_gate.selftest --after zig -- python3 scripts/lib/capi_abi_baseline_gate.py --selftest
+    _runci_leg capi_abi_baseline_gate --after capi_abi_baseline_gate.selftest -- python3 scripts/lib/capi_abi_baseline_gate.py --check
     # R2213 (open-debt item 566) — and the same question asked of EVERY gate,
     # not only of the one that learned to ask it.
     #
@@ -7134,7 +7148,10 @@ layer_c1v_cargo_test_ws() {
     # 21 -> 22: `accept_loop::tests::a_plain_executor_polls_the_drives_on_the_loops_own_reactor`
     # (abcb419db2), ungated, so C1y moves by +1 too. Hosted run 46265548567 printed 22 at
     # 8774dd2d27.
-    _runci_guarded_test C1v 22 cargo test -p wz-runtime-tokio --features routing-accept,transport-link-ws --lib accept_loop --quiet \
+    # 22 -> 23: `accept_loop::tests::a_face_the_forwarder_hands_over_takes_its_drives_calls`
+    # (1387c13d03), ungated, so C1y moves by +1 too. The build host printed `23 passed; 885
+    # filtered out` at e0e77e56f8.
+    _runci_guarded_test C1v 23 cargo test -p wz-runtime-tokio --features routing-accept,transport-link-ws --lib accept_loop --quiet \
         || return 1
     (cd crates \
         && cargo clippy -p wz-runtime-tokio --all-targets --features transport-link-ws --quiet -- -D warnings \
@@ -11461,7 +11478,9 @@ layer_c1y_cargo_test_routing_peer() {
     # 36 -> 37 (2026-11-22, measured by guarded_count_gate.py): the cases this filter selects grew and the count stayed; the hosted lane stopped at an earlier guard, so it went unseen.
     # 37 -> 38: the plain face executor's reactor test of abcb419db2 (as C1v). Hosted run
     # 46265548567 printed 38 at 8774dd2d27.
-    _runci_guarded_test "C1y accept_loop" 38 \
+    # 38 -> 39: the forwarder's handed-over face test of 1387c13d03 (as C1v). The build host
+    # printed 39 at e0e77e56f8.
+    _runci_guarded_test "C1y accept_loop" 39 \
         cargo test -p wz-runtime-tokio --features routing-peer --lib accept_loop --quiet || return 1
     # The loop-level witness of the link admission (two `peer_loop`s that dial each other with
     # one link each, and no face of either goes up on a link that is then closed). It needs
@@ -11521,7 +11540,10 @@ layer_c1y_cargo_test_routing_peer() {
     # same 26 now. Read off each command's own output.
     # 26 -> 31 here and in the bare arm below: `linkstate_` selects five more tests since the
     # forwarders were reworked (hosted C1y printed `31 passed`); re-derived on the build host.
-    _runci_guarded_test "C1y linkstate" 31 \
+    # 31 -> 32 here, in the bare arm and in the access arm: ed4f1a5b59's mesh relay test
+    # (`a_put_relayed_within_the_mesh_reaches_every_child_as_one_literal_message`). The build
+    # host listed 32 under each arm at e0e77e56f8.
+    _runci_guarded_test "C1y linkstate" 32 \
         cargo test -p wz-runtime-tokio --features routing-router-hat --lib linkstate_ --quiet || return 1
     # R311y513 — the BARE routing peer, and the pin that would have caught the
     # defect this round fixed. Every arm above passes `--features routing-peer`
@@ -11536,8 +11558,8 @@ layer_c1y_cargo_test_routing_peer() {
     # need the access set, which bare routing-peer does not pull.
     # R2614 202 -> 203: the unrestricted-interest witness is ungated, so it lands
     # here exactly as the sibling comment above predicts.
-    # R2904 205 -> 211, the six above.
-    _runci_guarded_test "C1y linkstate bare" 31 \
+    # R2904 205 -> 211, the six above. 31 -> 32, the mesh relay test of "C1y linkstate" above.
+    _runci_guarded_test "C1y linkstate bare" 32 \
         cargo test -p wz-runtime-tokio --no-default-features --features routing-router-hat \
         --lib linkstate_ --quiet || return 1
     # R311y451 — 10 -> 16: the six low-pass fidelity tests (attachment in the
@@ -11674,8 +11696,9 @@ layer_c1y_cargo_test_routing_peer() {
     # R2904 220 -> 226, the same six.
     # Item 751 step 7c -- 234 -> 26 (see "C1y linkstate" above); the access subset names the
     # router hat in place of the retired peer forwarder's `routing-peer`.
-    # 26 -> 31, the five of "C1y linkstate" above; re-derived on the build host.
-    _runci_guarded_test "C1y linkstate+access" 31 \
+    # 26 -> 31, the five of "C1y linkstate" above; re-derived on the build host. 31 -> 32, its
+    # mesh relay test.
+    _runci_guarded_test "C1y linkstate+access" 32 \
         cargo test -p wz-runtime-tokio --features routing-router-hat,access-acl,access-downsampling,access-quota --lib linkstate_ --quiet || return 1
     # R2567 — the three usrpwd counts move together because ONE structure landed
     # under them: the shared credential store that closed `access-extauth-usrpwd`.
@@ -12165,7 +12188,9 @@ layer_c1d_cargo_test_pubsub() {
     # 3 -> 4: a key whose positions pass 16 bits is scanned each time, which the filter reaches.
     # 4 -> 7 (2026-11-22, measured by guarded_count_gate.py): the cases this filter selects grew and the count stayed; the hosted lane stopped at an earlier guard, so it went unseen.
     # 7 -> 9 (2026-11-26, printed by guarded_count_gate.py --range 913bfef90..3fccf599e): the cases this filter selects grew while the hosted lane stopped at an earlier red.
-    _runci_guarded_test "C1d match cache out" 9 \
+    # 9 -> 6: 95c0410cc1 deleted the plain-put receive lane and its three tests this filter took,
+    # the frame of repeated keys among them; the owned path's own tests stay.
+    _runci_guarded_test "C1d match cache out" 6 \
         env WZ_LIMIT_MATCH_MEMO_SLOTS=0 \
         cargo test -p wz-session-core --features codec-push,codec-declare,codec-response-final,pubsub-put,pubsub-delete,pubsub-attachment,pubsub-timestamp \
         --lib --quiet -- match_mem repeated_key || return 1
@@ -12538,8 +12563,11 @@ layer_c1f_cargo_test_reply() {
 # other `wz-session-core` lib lanes and none has the pair), so a future gate that
 # elided the whole module would be reported here as a silent success.
 layer_c1g_cargo_test_observer() {
+    # Every observer leg below names `session-unicast`: the observer reads a Frame's records only
+    # through a link's receive that lends them (`driver_loop::lend_batch`), so without one its
+    # Frame-dispatch tests and their fixtures compile out and the leg would read nothing.
     _runci_guarded_test C1g + \
-        cargo test -p wz-session-core --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,pubsub-put,pubsub-delete --quiet || return 1
+        cargo test -p wz-session-core --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,pubsub-put,pubsub-delete,session-unicast --quiet || return 1
     # The same union on the FIXED bounded backing: `bounded-heapless`, the MCU
     # selector that keeps `alloc` and makes every `caps` limit a hard bound. The
     # crate suite must hold with `TableFull` reachable and the interest stagers
@@ -12550,17 +12578,17 @@ layer_c1g_cargo_test_observer() {
     # isolation test beside it: alias, remote subscriber, remote queryable, peer
     # token and inbound interest. 16 = what that command PRINTED.
     _runci_guarded_test C1g + \
-        cargo test -p wz-session-core --lib --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,declare-undeclare,pubsub-put,pubsub-delete,bounded-heapless --quiet || return 1
+        cargo test -p wz-session-core --lib --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,declare-undeclare,pubsub-put,pubsub-delete,session-unicast,bounded-heapless --quiet || return 1
     wz_test_args wz-session-core bounded_heapless_backing
     _runci_guarded_test C1g 16 \
-        cargo test -p wz-session-core "${WZ_TEST_ARGS[@]}" --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,declare-undeclare,pubsub-put,pubsub-delete,bounded-heapless --quiet || return 1
+        cargo test -p wz-session-core "${WZ_TEST_ARGS[@]}" --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,declare-undeclare,pubsub-put,pubsub-delete,session-unicast,bounded-heapless --quiet || return 1
     # S9a, row R4 -- replies are fallible: the reply past the table or the payload
     # bound is an Err and costs the heap nothing, the request whose Final cannot
     # be owed never reaches a queryable, and a second session is untouched. 4 =
     # what that command PRINTED.
     wz_test_args wz-session-core reply_budget_refusal
     _runci_guarded_test C1g 4 \
-        cargo test -p wz-session-core "${WZ_TEST_ARGS[@]}" --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,declare-undeclare,pubsub-put,pubsub-delete,bounded-heapless --quiet || return 1
+        cargo test -p wz-session-core "${WZ_TEST_ARGS[@]}" --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,declare-undeclare,pubsub-put,pubsub-delete,session-unicast,bounded-heapless --quiet || return 1
     # S9a, decision Q7 end to end -- one application observer serving two
     # sessions, each with its own peer tables: the same alias id from two peers
     # names two keyexprs (the second reason of the decision, inferred when it was
@@ -12568,7 +12596,7 @@ layer_c1g_cargo_test_observer() {
     # pushes and no one else's. 2 = what that command PRINTED.
     wz_test_args wz-session-core slot_observer_sessions
     _runci_guarded_test C1g 2 \
-        cargo test -p wz-session-core "${WZ_TEST_ARGS[@]}" --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,declare-undeclare,pubsub-put,pubsub-delete,bounded-heapless --quiet || return 1
+        cargo test -p wz-session-core "${WZ_TEST_ARGS[@]}" --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,declare-undeclare,pubsub-put,pubsub-delete,bounded-heapless,session-unicast --quiet || return 1
     # The same observer in a HEAP build, which a node that listens needs: its peer tables are
     # the build's own, the heap's, so one registration serves several sessions with a table
     # of each peer's own. The same alias id from two peers names two keyexprs, two peers that
@@ -12580,7 +12608,7 @@ layer_c1g_cargo_test_observer() {
     # drain in place (6dbd65eae); PRINTED by hosted run 45486715960, whose red printed 7.
     wz_test_args wz-session-core slot_observer_heap
     _runci_guarded_test C1g 7 \
-        cargo test -p wz-session-core "${WZ_TEST_ARGS[@]}" --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,declare-undeclare,pubsub-put,pubsub-delete --quiet || return 1
+        cargo test -p wz-session-core "${WZ_TEST_ARGS[@]}" --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,declare-undeclare,pubsub-put,pubsub-delete,session-unicast --quiet || return 1
     # R3315 -- the observer's place. The observer is 16 KB and the Zephyr node's stack is
     # 32 KB: a value of it passed through an install cost the node's main function 69 KB of
     # frame on the kit. The cell is built in place, once, lent one holder at a time and
@@ -12589,7 +12617,7 @@ layer_c1g_cargo_test_observer() {
     # tests pinned are read through `try_borrow_mut` by two.
     wz_test_args wz-session-core slot_observer_cell
     _runci_guarded_test C1g 7 \
-        cargo test -p wz-session-core "${WZ_TEST_ARGS[@]}" --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,declare-undeclare,pubsub-put,pubsub-delete,bounded-heapless --quiet || return 1
+        cargo test -p wz-session-core "${WZ_TEST_ARGS[@]}" --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,declare-undeclare,pubsub-put,pubsub-delete,session-unicast,bounded-heapless --quiet || return 1
     # S9b, row R7 -- the admin space with no allocator. The crate's lib suite on the
     # fixed backing WITH the admin surface and the Err reply (`+`, for the reason the
     # legs above give: the writers, the bounded answerer, the staged-reply arena and
@@ -12602,7 +12630,7 @@ layer_c1g_cargo_test_observer() {
     # wz-admin crate's, run over the same core build (the core's features named through the
     # admin crate); the core's own lib keeps the fixed backing with the Err reply.
     _runci_guarded_test C1g + \
-        cargo test -p wz-session-core --lib --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,declare-undeclare,pubsub-put,pubsub-delete,bounded-heapless,query-reply-err --quiet || return 1
+        cargo test -p wz-session-core --lib --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,declare-undeclare,pubsub-put,pubsub-delete,session-unicast,bounded-heapless,query-reply-err --quiet || return 1
     _runci_guarded_test C1g + \
         cargo test -p wz-admin --lib --features adminspace-core,wz-session-core/codec-push,wz-session-core/codec-declare,wz-session-core/codec-request,wz-session-core/codec-response,wz-session-core/codec-response-final,wz-session-core/query-queryable,wz-session-core/liveliness-token,wz-session-core/liveliness-subscriber,wz-session-core/liveliness-get,wz-session-core/declare-subscriber,wz-session-core/declare-queryable,wz-session-core/declare-undeclare,wz-session-core/pubsub-put,wz-session-core/pubsub-delete,wz-session-core/bounded-heapless,wz-session-core/query-reply-err --quiet || return 1
     _runci_guarded_test C1g 3 \
@@ -12635,15 +12663,16 @@ layer_c1g_cargo_test_observer() {
         cargo test -p wz-session-core "${WZ_TEST_ARGS[@]}" --features codec-init-body,codec-open-body,codec-close,session-slot --quiet || return 1
     # S9d -- the slot profile lends the control records (a Declare, an Interest, a
     # ResponseFinal) where their frame lies: the walk of every kind against the owned
-    # walk, extension refusals included (7 = what that command PRINTED; 4 until f7b1d7b58 added
-    # the three tests of the pull that hands the walk's records over one at a time), and each
+    # walk, extension refusals included (8 = what that command PRINTED; 4 until f7b1d7b58 added
+    # the three tests of the pull that hands the walk's records over one at a time, 7 until
+    # de02b4e718 added the one that judges an Interest's node id in its own space), and each
     # registry that consumes one fed the owned and the lent form and held to the same
     # answer. 41 = what that PRINTED: the filter is a substring, so it takes three
     # modules: declare::lent_tests (9, the registries; 8 until 72a366964),
     # peer_tables::lent_tests (13, since 60d0d8e31) and slot_observer::lent_tests (19,
     # since bf3d317d6), all of which need this registry set. Both need the whole set of
     # registries the slot profile carries, which is why they are not part of the leg above.
-    _runci_guarded_test C1g 7 \
+    _runci_guarded_test C1g 8 \
         cargo test -p wz-session-core --lib --no-default-features --features alloc,no_std,session-unicast,session-unicast-open,session-unicast-accept,codec-init-body,codec-open-body,codec-close,codec-frame,codec-keep-alive,transport-keepalive,codec-push,pubsub-put,keyexpr-wildcard-single,keyexpr-wildcard-double,keyexpr-includes,codec-declare,declare-final,codec-response-final,session-slot --quiet -- record_walk_tests::control || return 1
     # 41 -> 42 (2026-11-26, printed by guarded_count_gate.py --range 913bfef90..3fccf599e): the cases this filter selects grew while the hosted lane stopped at an earlier red.
     _runci_guarded_test C1g 42 \
@@ -12657,7 +12686,9 @@ layer_c1g_cargo_test_observer() {
     # Default features, the three the writers need.
     # 10 -> 12 (2026-11-22, measured by guarded_count_gate.py): the cases this filter selects grew and the count stayed; the hosted lane stopped at an earlier guard, so it went unseen.
     # 12 -> 15, printed on 20ee0c0a1: the merged lanes' writers added three cases to this filter.
-    _runci_guarded_test C1g 15 \
+    # 15 -> 19, printed on 8a8f6cd664: the writer refactors from b106f42e6a to 3bb42ddc5d
+    # (2026-11-27..30) added four cases; the hosted lane stopped at an earlier guard.
+    _runci_guarded_test C1g 19 \
         cargo test -p wz-session-core --lib --features codec-declare,declare-final,codec-response-final --quiet -- lent_control:: || return 1
     wz_test_args wz-session-core lent_control_alloc
     _runci_guarded_test C1g 1 \
@@ -12779,7 +12810,10 @@ layer_c1own_own_space_witnesses() {
     python3 scripts/lib/own_space_witness_lint.py >/dev/null || return 1
     local log union
     log="$(mktemp)"
-    union=codec-push,codec-declare,codec-response,codec-response-final,pubsub-put,pubsub-delete,pubsub-attachment,pubsub-timestamp,query-queryable,query-attachment,query-selector-parameters,query-reply-err,query-reply,declare-subscriber,declare-queryable,liveliness-token,liveliness-subscriber,liveliness-get,switchboard
+    # `session-unicast` and `rx-push`: the witnesses are handed frames, and since 3e2315471e
+    # every one of them is compiled only with the receive that lends them (the fan's fixtures and
+    # the switchboard plane's test read `session-unicast`, the latter `rx-push` too).
+    union=codec-push,codec-declare,codec-response,codec-response-final,pubsub-put,pubsub-delete,pubsub-attachment,pubsub-timestamp,query-queryable,query-attachment,query-selector-parameters,query-reply-err,query-reply,declare-subscriber,declare-queryable,liveliness-token,liveliness-subscriber,liveliness-get,switchboard,session-unicast,rx-push
     # Two legs into one executed list: the growable backing, and the fixed one
     # (`bounded-heapless`), where the slot observer's fan exists. That module is
     # compiled only there, so its witness pair would be in the source and never in
@@ -13513,7 +13547,10 @@ layer_c1co_pico_client_dials_a_listener() {
     # The node is the example of a build that listens, once on each engine: the tokio engine's
     # (`pico_tokio_args`) and the cooperative engine's (`os-host` with `peer`, and the
     # multi-threaded arm so its read task accepts). Each build replaces the example in the
-    # target directory, so each is kept under a name of its own.
+    # target directory, so each is kept under a name of its own. The node is the one its clients
+    # dial, so the cooperative build names `interest-answer`, which the tokio engine has whatever
+    # is named: a client's publisher sends only once the node has answered its write filter's
+    # Interest, and zenoh-pico's `z_pub` waits on that answer for ever.
     local examples="$WZ_ARTIFACTS/crates/target/debug/examples"
     local tokio_args
     tokio_args="$(pico_tokio_args)" || return 1
@@ -13521,7 +13558,7 @@ layer_c1co_pico_client_dials_a_listener() {
     (cd crates && cargo build -p wz-capi-pico $tokio_args --example hold_a_listener) || return 1
     cp "$examples/hold_a_listener" "$examples/hold_a_listener-tokio" || return 1
     (cd crates && cargo build -p wz-capi-pico --no-default-features \
-        --features os-host,peer,multi-thread,link-udp,query,queryable,liveliness \
+        --features os-host,peer,multi-thread,link-udp,query,queryable,liveliness,interest-answer \
         --example hold_a_listener) || return 1
     cp "$examples/hold_a_listener" "$examples/hold_a_listener-coop" || return 1
     # The real zenoh-pico dials each listener too: upstream's own `z_pub`, `z_sub` and `z_get`
@@ -13595,10 +13632,11 @@ layer_c1co_pico_client_dials_a_listener() {
     # (`crates/wz-capi-pico/tests/mutual_dial.rs`, step L5 of `docs/capi-pico-on-coop-engine.md`).
     # The tokio engine's run is the crate's default test build; this is the cooperative engine's,
     # whose admission rule it reads: with the rule shut off the test fails on a doubled transport.
+    # The rule is the `link-admission` capability since b3c7412c87, so the build names it.
     wz_test_args wz-capi-pico mutual_dial
     _runci_guarded_test "C1co os-host mutual dial" 2 \
         cargo test -p wz-capi-pico --no-default-features \
-        --features "os-host,peer,multi-thread,link-udp,connectivity,object-pool" \
+        --features "os-host,peer,multi-thread,link-udp,connectivity,object-pool,link-admission" \
         "${WZ_TEST_ARGS[@]}" || return 1
     # The `tls/` link on the cooperative engine, reached through the exported `z_*` symbols (step
     # T4 of L6, `crates/wz-capi-pico/tests/tls_coop_roundtrip.rs`): a listener presents a chain and
@@ -13719,12 +13757,12 @@ layer_c1p32_pico_i686() {
     wz_test_args wz-capi-pico mutual_dial
     _runci_leg coop-mutual-dial -- _runci_guarded_test "C1p32 os-host mutual dial" 2 \
         cargo test -p wz-capi-pico --target "$target" --no-default-features \
-        --features "os-host,peer,multi-thread,link-udp,connectivity,object-pool" \
+        --features "os-host,peer,multi-thread,link-udp,connectivity,object-pool,link-admission" \
         "${WZ_TEST_ARGS[@]}"
     _runci_leg linked-crates -- _runci_guarded_test "C1p32 the crates the library links" + \
         cargo test --target "$target" --lib --no-fail-fast -p wz-abi-stamp -p wz-app-frame -p wz-app-schema -p wz-capi-core \
         -p wz-capi-coop -p wz-capi-port -p wz-codecs -p wz-ext-pubsub -p wz-host-net \
-        -p wz-node-time -p wz-routing-graph -p wz-runtime-coop -p wz-runtime-core \
+        -p wz-node-time -p wz-platform -p wz-routing-graph -p wz-runtime-coop -p wz-runtime-core \
         -p wz-runtime-posix -p wz-runtime-tokio -p wz-session-core -p wz-session-mcu \
         -p wz-storage -p wz-workload
     _runci_legs_close
@@ -30481,7 +30519,7 @@ layer_fz_fuzz_regress() {
 # ─── Layers Vcov, Vtsan, Vasan, Vmiri — measured verification of the engine's crates ──
 # What the tests reach and whether the code they run is sound, measured over the crates of the
 # cooperative engine (wz-session-core, wz-session-mcu, wz-runtime-coop, wz-capi-coop, wz-capi-pico
-# and, for the interpreter, wz-capi-port), each in the feature sets the shipped builds give it: the
+# and, for the interpreter, wz-platform), each in the feature sets the shipped builds give it: the
 # pico C library's profile and the MCU kit images (scripts/lib/verify_plan.py resolves them when
 # the lane runs). scripts/verify.sh builds every lane with the nightly crates/wz-fuzz pins. What
 # each lane proves and what it does not: docs/verification.md.

@@ -467,7 +467,7 @@ Read with them and not changed here: the connectivity listeners' kept part (`Lis
 `crates/wz-capi-pico/src/connectivity.rs`) makes its delivery's lock where it lies
 (`Delivery::write_in`, `mutex_in`) and is never dropped: its place keeps it in `ManuallyDrop`, and
 `Delivery::retire` takes the closure out and leaves the lock. In an image whose lock is a kernel's
-object (the `kernel` arm of `wz_capi_port::os`, whose `Drop` calls `wz_os_mutex_destroy`), a
+object (the `kernel` arm of `wz_platform::os`, whose `Drop` calls `wz_os_mutex_destroy`), a
 listener's lock is then not destroyed when its place goes back. `KeptPast::END` is where that kind
 would end it; read, not established by a run, and left to the connectivity lane.
 

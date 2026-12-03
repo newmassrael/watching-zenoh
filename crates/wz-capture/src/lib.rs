@@ -6812,7 +6812,9 @@ pub struct FramingHealth {
     pub resync_skipped_bytes: u64,
     /// Data frames observed, the denominator for everything below.
     pub sn_frames: u64,
-    /// Frames the sender numbered and this reader never saw.
+    /// Frames the sender numbered and this reader had not seen when the next
+    /// frame on their conduit arrived. A frame that arrived later into the hole
+    /// is counted here and in `sn_reordered`.
     pub sn_missing: u64,
     /// How many gaps that total is spread across.
     pub sn_gaps: u64,
@@ -6824,6 +6826,22 @@ pub struct FramingHealth {
     /// Frames no ring resolution was observed for, so no verdict was possible.
     /// Without it `sn_missing = 0` is unreadable.
     pub sn_without_resolution: u64,
+    /// Frames that arrived late into a hole a gap left: reorder, not loss.
+    /// The four counts from here split `sn_missing` by what became of each SN
+    /// a gap skipped, and sum to it
+    /// ([`wz_session_core::passive::SnAccounting::reordered`]).
+    pub sn_reordered: u64,
+    /// SNs a gap skipped whose hole closed for good without them: the
+    /// conduit moved more than the ring's backward window past them, the
+    /// sender started its SNs again, or the flow was retired.
+    pub sn_unfilled: u64,
+    /// SNs a gap skipped that a later frame can still fill, in the flows held
+    /// now. Once the capture is over, `sn_unfilled + sn_pending` is what the
+    /// gaps skipped and no frame ever filled.
+    pub sn_pending: u64,
+    /// SNs a gap skipped that left tracking because a direction held more open
+    /// holes than the reader keeps: whether they arrived later is not known.
+    pub sn_untracked: u64,
     /// R311y611 (§1.4b) — messages decoded whose header set a flag bit its own
     /// MID does not define.
     ///
@@ -6906,13 +6924,18 @@ fn add_sn(h: &mut FramingHealth, a: wz_session_core::passive::SnAccounting) {
     h.sn_duplicates += a.duplicates;
     h.sn_out_of_window += a.out_of_window;
     h.sn_without_resolution += a.without_resolution;
+    h.sn_reordered += a.reordered;
+    // Sums of SNs, saturating as `sn_missing` does.
+    h.sn_unfilled = h.sn_unfilled.saturating_add(a.unfilled);
+    h.sn_pending = h.sn_pending.saturating_add(a.pending);
+    h.sn_untracked = h.sn_untracked.saturating_add(a.untracked);
 }
 
 /// Fold one direction's sequence-number accounting into a running total of the
 /// same type.
 ///
-/// [`add_sn`] is this rule for [`FramingHealth`], which spreads the six counters
-/// over six prefixed fields; the datagram-only total keeps the type the
+/// [`add_sn`] is this rule for [`FramingHealth`], which spreads the ten counters
+/// over ten prefixed fields; the datagram-only total keeps the type the
 /// session reports, so it has no second spelling of them to drift from.
 fn add_sequence(
     total: &mut wz_session_core::passive::SnAccounting,
@@ -6925,6 +6948,10 @@ fn add_sequence(
     total.duplicates += a.duplicates;
     total.out_of_window += a.out_of_window;
     total.without_resolution += a.without_resolution;
+    total.reordered += a.reordered;
+    total.unfilled = total.unfilled.saturating_add(a.unfilled);
+    total.pending = total.pending.saturating_add(a.pending);
+    total.untracked = total.untracked.saturating_add(a.untracked);
 }
 
 /// A whole capture, dissected: every TCP connection in it, read as a zenoh
@@ -10747,11 +10774,13 @@ impl Dissection {
         // established as QUIC by its first datagram, so a declaration arriving
         // afterwards would have let that datagram through the zenoh decoder.
         out.declared_quic_ports = quic_udp_ports.to_vec();
+        // Each packet under its own section's header: files joined end to end
+        // may each declare another link type and timestamp unit.
         for packet in &file.packets {
             out.push_packet_at_nanos(
-                file.link_type,
+                file.link_type_of(packet),
                 packet.index,
-                Some(packet.ts_nanos(file.timestamp_unit)),
+                Some(packet.ts_nanos(file.timestamp_unit_of(packet))),
                 &packet.data,
             );
         }
@@ -11261,6 +11290,7 @@ impl Dissection {
                     CaptureEvent::Frame(f) => {
                         let f = CapturedFrame {
                             index: first_packet + f.index,
+                            section: first_section + f.section,
                             ..f
                         };
                         // R311y720 — the INTERFACE travels with the packet. A
@@ -11441,9 +11471,8 @@ impl CaptureCursor {
     pub fn next_container(&self, first_packet: usize) -> Self {
         let (sections, secrets_spent) = match &self.inner {
             CaptureCursorInner::Ng(c) => (c.sections(), c.secrets_spent()),
-            CaptureCursorInner::Undecided | CaptureCursorInner::Classic(_) => {
-                (0, self.carried.secrets_spent)
-            }
+            CaptureCursorInner::Classic(c) => (c.sections(), self.carried.secrets_spent),
+            CaptureCursorInner::Undecided => (0, self.carried.secrets_spent),
         };
         Self {
             inner: CaptureCursorInner::Undecided,
@@ -11534,6 +11563,7 @@ impl CaptureCursor {
                         pcapng::PcapngYieldRef::Packet(p) => {
                             on(CaptureEvent::Frame(CapturedFrame {
                                 index: p.index,
+                                section: p.section,
                                 interface_id: p.interface_id,
                                 link_type: p.link_type,
                                 ts_millis: p.ts_millis,
@@ -11562,14 +11592,16 @@ impl CaptureCursor {
                 })
             }
             Some(Container::Pcap) => {
-                // A classic pcap declares ONE link type for the whole file and
-                // carries no interface, no statistics and no secrets, so its
-                // events are frames and only frames, on interface 0.
+                // A classic pcap declares ONE link type for each section (one
+                // file, or each of files joined end to end) and carries no
+                // interface, no statistics and no secrets, so its events are
+                // frames and only frames, on interface 0 of their section.
                 let walk = self
                     .pcap_mut()
                     .advance_with(bytes, |link_type, unit, p| {
                         on(CaptureEvent::Frame(CapturedFrame {
                             index: p.index,
+                            section: p.section,
                             interface_id: 0,
                             link_type,
                             ts_millis: Some(p.ts_millis(unit)),
@@ -11604,8 +11636,13 @@ pub struct CapturedFrame<'a> {
     /// The packet's number in the container: the coordinate a dissection
     /// anchors its messages to, and the `first_byte.packet` a field row names.
     pub index: usize,
-    /// The interface the packet arrived on. Always `0` for a classic pcap,
-    /// which has one.
+    /// The section the packet is in, counted from 0: a pcapng opens one with
+    /// each Section Header Block, and classic pcap files joined end to end
+    /// with each file header ([`pcap`]). The interface is named by this and
+    /// [`Self::interface_id`] together.
+    pub section: usize,
+    /// The interface the packet arrived on, numbered within its section.
+    /// Always `0` for a classic pcap, whose section has one.
     pub interface_id: u32,
     /// The `LINKTYPE_*` of the interface, which says what the first bytes of
     /// `data` are.
@@ -12059,6 +12096,55 @@ mod captured_frame_tests {
             "the layout matches the writer"
         );
         every_prefix_resolves_as_the_whole_does(&file, &boundaries, &ends);
+    }
+
+    /// Classic pcap files joined end to end: a packet resolves from every prefix
+    /// that holds it as from the whole, a prefix that ends inside the second
+    /// file's header is a cut record and not an error, and each frame carries
+    /// its own file's section, link type and clock, its bytes found where the
+    /// joined buffer holds them.
+    #[test]
+    fn joined_classic_pcaps_resolve_the_same_from_every_prefix_that_holds_a_packet() {
+        let first: [ClassicPacket<'_>; 2] = [(1, 500_000, &[1, 2, 3]), (2, 250_000, &[4, 5])];
+        let second: [ClassicPacket<'_>; 2] = [(3, 7, &[6]), (4, 8, &[7, 8, 9])];
+        let a = pcap::write(1, &first);
+        let b = pcap::write_as(true, pcap::TimestampUnit::Nanoseconds, 101, &second);
+        let file = [&a[..], &b[..]].concat();
+        let (mut boundaries, mut ends) = classic_layout(&first);
+        let (second_boundaries, second_ends) = classic_layout(&second);
+        boundaries.extend(second_boundaries.iter().map(|at| a.len() + at));
+        ends.extend(second_ends.iter().map(|at| a.len() + at));
+        assert_eq!(
+            *ends.last().unwrap(),
+            file.len(),
+            "the layout matches the writer"
+        );
+        every_prefix_resolves_as_the_whole_does(&file, &boundaries, &ends);
+
+        let frames: Vec<CapturedFrame<'_>> = (0..4)
+            .map(|i| captured_frame(&file, i).expect("the joined files hold every packet"))
+            .collect();
+        let facts: Vec<(usize, usize, u32, Option<u64>)> = frames
+            .iter()
+            .map(|f| (f.index, f.section, f.link_type, f.ts_nanos))
+            .collect();
+        assert_eq!(
+            facts,
+            alloc::vec![
+                (0, 0, 1, Some(1_500_000_000)),
+                (1, 0, 1, Some(2_250_000_000)),
+                (2, 1, 101, Some(3_000_000_007)),
+                (3, 1, 101, Some(4_000_000_008)),
+            ]
+        );
+        assert_eq!(frames[2].offset_in(&file), Some(a.len() + 24 + 16));
+        for (link_type, numbers) in [(1, [0, 1]), (101, [2, 3])] {
+            let (of_type, partial) =
+                captured_frames_of_link_type(&file, link_type).expect("the joined files read");
+            assert!(!partial);
+            let got: Vec<usize> = of_type.iter().map(|f| f.index).collect();
+            assert_eq!(got, numbers, "link type {link_type}");
+        }
     }
 
     #[test]
@@ -16931,9 +17017,9 @@ mod datagram_tests {
     ///
     /// `framing_health` adds the sequence counters of every link, so TCP frames
     /// sit in the `sn_frames` a datagram loss rate would divide by. The capture
-    /// below holds both kinds: eight numbered datagram frames with a gap of
-    /// four, two repeats and three stale numbers among them, and five numbered
-    /// stream frames
+    /// below holds both kinds: thirteen numbered datagram frames with a gap of
+    /// seven, two repeats, three late frames into the gap's hole and five
+    /// stale numbers among them, and five numbered stream frames
     /// the stream session cannot judge. Each counter of `datagram_sequence` is
     /// asserted on the datagram links alone, and the sum is asserted to be the
     /// two shares, so a total that quietly included the stream side fails here
@@ -16964,13 +17050,13 @@ mod datagram_tests {
         feed(&mut d, false, &init_datagram(true, &[]), &mut at);
         feed(&mut d, true, &open_datagram(false), &mut at);
         feed(&mut d, false, &open_datagram(true), &mut at);
-        // 0, 1, then a jump to 6 (frames 2 to 5 are missing: one gap of four),
-        // 6 twice more (two repeats) and 2, 3, 4 (behind the baseline, which
-        // a stale number does not move: reorder or stale datagrams, not loss).
-        // The five counters take five different values on purpose, so a
-        // transposed pair cannot pass: a symmetric capture reads the same
-        // either way round.
-        for sn in [0u8, 1, 6, 6, 6, 2, 3, 4] {
+        // 0, 1, then a jump to 9 (frames 2 to 8 are missing: one gap of seven),
+        // 9 twice more (two repeats), 2, 3, 4 (late into the gap's hole, which
+        // leaves 5 to 8 open) and 0 five times (behind the baseline and in no
+        // hole: stale). None of the late or stale numbers moves the baseline.
+        // The counters take different values on purpose, so a transposed pair
+        // cannot pass: a symmetric capture reads the same either way round.
+        for sn in [0u8, 1, 9, 9, 9, 2, 3, 4, 0, 0, 0, 0, 0] {
             feed(&mut d, true, &frame(sn), &mut at);
         }
         let datagram_only = d.datagram_sequence();
@@ -16983,12 +17069,22 @@ mod datagram_tests {
                 datagram_only.out_of_window,
                 datagram_only.without_resolution
             ),
-            (8, 4, 1, 2, 3, 0),
+            (13, 7, 1, 2, 5, 0),
             "the datagram links' own accounting: {datagram_only:?}"
         );
         assert_eq!(
+            (
+                datagram_only.reordered,
+                datagram_only.unfilled,
+                datagram_only.pending,
+                datagram_only.untracked
+            ),
+            (3, 0, 4, 0),
+            "what became of the gap's seven: {datagram_only:?}"
+        );
+        assert_eq!(
             d.framing_health().sn_frames,
-            8,
+            13,
             "with no stream flow the total and the datagram share agree"
         );
 
@@ -17001,7 +17097,7 @@ mod datagram_tests {
         let total = d.framing_health();
         assert_eq!(
             (total.sn_frames, total.sn_without_resolution),
-            (13, 5),
+            (18, 5),
             "the sum holds both links: {total:?}"
         );
         assert_eq!(
@@ -17009,6 +17105,68 @@ mod datagram_tests {
             datagram_only,
             "and the datagram share did not move when stream frames arrived"
         );
+    }
+
+    /// A RETIRED FLOW'S OPEN HOLES ARE NEVER FILLED: what a gap left open is
+    /// `pending` while the flow is held, and `unfilled` once the flow cap has
+    /// retired it, in the datagram share and in the all-links total alike.
+    #[test]
+    fn a_retired_flows_open_holes_are_counted_unfilled() {
+        let frame = |sn: u8| {
+            let mut wire = alloc::vec![
+                wz_session_core::wire_const::T_MID_FRAME
+                    | wz_session_core::wire_const::FLAG_T_FRAME_R,
+                sn,
+            ];
+            wire.extend_from_slice(&TWO_OAM_RECORDS);
+            wire
+        };
+        let mut d = Dissection::with_limits(DissectionLimits {
+            max_flows_per_table: Some(1),
+            ..DissectionLimits::default()
+        });
+        let mut at = 0usize;
+        let mut feed = |d: &mut Dissection, from_low: bool, message: &[u8]| {
+            let packet = if from_low {
+                udp_packet([10, 0, 0, 1], 43210, [10, 0, 0, 2], 7447, message)
+            } else {
+                udp_packet([10, 0, 0, 2], 7447, [10, 0, 0, 1], 43210, message)
+            };
+            d.push_packet(LINKTYPE_ETHERNET, at, &packet);
+            at += 1;
+        };
+        feed(&mut d, true, &init_datagram(false, &[]));
+        feed(&mut d, false, &init_datagram(true, &[]));
+        feed(&mut d, true, &open_datagram(false));
+        feed(&mut d, false, &open_datagram(true));
+        // A gap of three (1 to 3), and 2 late into it: 1 and 3 stay open.
+        for sn in [0u8, 4, 2] {
+            feed(&mut d, true, &frame(sn));
+        }
+        let held = d.datagram_sequence();
+        assert_eq!(
+            (held.missing, held.reordered, held.unfilled, held.pending),
+            (3, 1, 0, 2),
+            "while the flow is held its holes may still be filled: {held:?}"
+        );
+        assert_eq!(d.framing_health().sn_pending, 2);
+
+        // Another flow takes the only slot and retires this one.
+        let other = udp_packet([10, 0, 0, 3], 43211, [10, 0, 0, 4], 7447, &frame(0));
+        d.push_packet(LINKTYPE_ETHERNET, at, &other);
+        let retired = d.datagram_sequence();
+        assert_eq!(
+            (
+                retired.missing,
+                retired.reordered,
+                retired.unfilled,
+                retired.pending
+            ),
+            (3, 1, 2, 0),
+            "a retired flow's open SNs are never filled: {retired:?}"
+        );
+        let total = d.framing_health();
+        assert_eq!((total.sn_unfilled, total.sn_pending), (2, 0), "{total:?}");
     }
 
     /// THE DATAGRAM-ONLY TOTAL NEVER DECREASES: an evicted datagram flow's
@@ -19445,6 +19603,7 @@ mod datagram_tests {
     fn the_subsecond_field_is_scaled_by_the_files_declared_unit() {
         let p = crate::pcap::Packet {
             index: 0,
+            section: 0,
             ts_secs: 7,
             ts_frac: 1_500_000,
             data: Vec::new(),
@@ -19473,6 +19632,46 @@ mod datagram_tests {
             latest.ts_nanos(crate::pcap::TimestampUnit::Microseconds),
             4_294_971_589_967_295_000
         );
+    }
+
+    /// Classic pcap files joined end to end, each of its own link type, are
+    /// read each under its own, by the whole-file reader and by a follower
+    /// alike, with packet numbers running on across the join. The second
+    /// file's datagram is bare IP: read under the first file's link type it
+    /// would not decode.
+    #[test]
+    fn joined_classic_files_are_read_each_under_its_own_link_type() {
+        const LINKTYPE_RAW: u32 = 101;
+        let keepalive = [wz_session_core::wire_const::T_MID_KEEP_ALIVE];
+        let ethernet = udp_packet([10, 0, 0, 1], 7447, [10, 0, 0, 2], 7447, &keepalive);
+        let raw = ethernet[14..].to_vec();
+        let file = [
+            pcap::write(LINKTYPE_ETHERNET, &[(1, 0, &ethernet[..])]),
+            pcap::write_as(
+                true,
+                pcap::TimestampUnit::Nanoseconds,
+                LINKTYPE_RAW,
+                &[(2, 5, &raw[..])],
+            ),
+        ]
+        .concat();
+        let whole = Dissection::from_capture(&file).expect("the joined files read");
+        let mut followed = Dissection::new();
+        let read = followed
+            .follow_container(&mut CaptureCursor::new(), &file)
+            .expect("the joined files follow");
+        assert_eq!(read, 2);
+        for (how, d) in [("read whole", &whole), ("followed", &followed)] {
+            assert!(d.skipped().is_empty(), "{how}: {:?}", d.skipped());
+            assert_eq!(d.datagram_flows().len(), 1, "{how}");
+            let flow = &d.datagram_flows()[0];
+            assert_eq!(flow.frames.len(), 2, "{how}");
+            for at in 0..2 {
+                let message = flow.frames().get(at).expect("a message the list holds");
+                assert_eq!(message.stream_offset, at, "{how}: the packet number");
+                assert!(message.frame.is_ok(), "{how}: {:?}", message.frame);
+            }
+        }
     }
 
     /// A UDP datagram reaches a datagram flow and is decoded there, and it

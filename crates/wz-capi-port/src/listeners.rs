@@ -37,7 +37,7 @@ use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use crate::sync::Lock;
+use wz_platform::sync::Lock;
 
 /// The listeners declared on one C-level entity; see the module doc.
 pub struct ListenerSet<C> {

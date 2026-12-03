@@ -836,6 +836,7 @@ dependencies = [
  "portable-atomic",
  "sce-forge-runtime",
  "wz-capi-port",
+ "wz-platform",
  "wz-runtime-coop",
  "wz-session-core",
  "wz-session-mcu",
@@ -849,6 +850,7 @@ dependencies = [
  "tokio",
  "wz-capi-port",
  "wz-codecs",
+ "wz-platform",
  "wz-runtime-core",
  "wz-runtime-tokio",
  "wz-session-core",
@@ -868,6 +870,7 @@ dependencies = [
  "wz-codecs",
  "wz-conformance-build",
  "wz-msvc-runtime",
+ "wz-platform",
  "wz-runtime-zephyr",
  "wz-session-core",
 ]
@@ -876,9 +879,9 @@ dependencies = [
 name = "wz-capi-port"
 version = "0.1.0"
 dependencies = [
- "critical-section",
  "wz-host-sync",
  "wz-node-time",
+ "wz-platform",
  "wz-session-core",
 ]
 
@@ -933,6 +936,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-link-cause"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows-sys",
+]
+
+[[package]]
 name = "wz-link-lwip"
 version = "0.1.0"
 dependencies = [
@@ -952,6 +963,14 @@ dependencies = [
  "wz-codecs",
  "wz-host-sync",
  "wz-session-core",
+]
+
+[[package]]
+name = "wz-platform"
+version = "0.1.0"
+dependencies = [
+ "critical-section",
+ "wz-host-sync",
 ]
 
 [[package]]
@@ -989,6 +1008,7 @@ dependencies = [
  "wz-codecs",
  "wz-ext-pubsub",
  "wz-host-net",
+ "wz-link-cause",
  "wz-node-time",
  "wz-runtime-core",
  "wz-session-core",
@@ -1019,6 +1039,8 @@ dependencies = [
  "sce-rust-runtime",
  "sha2",
  "wz-codecs",
+ "wz-link-cause",
+ "wz-platform",
  "wz-runtime-core",
  "zeroize",
 ]

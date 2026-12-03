@@ -37,7 +37,7 @@ use wz_session_core::locality::Locality;
 use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::query::{QueryPeer, QueryReply, QueryableRegistry, ReplyBody};
 use wz_session_core::query_sink::{BoxedQuerySink, QueryView, ReplyOut};
-use wz_session_core::reply_stage::{FinalStage, FinalStaging, ReplyStage, ReplyStaging};
+use wz_session_core::reply_stage::{ReplyStage, ReplyStaging, RequestFinals};
 use wz_session_core::request_build::RequestQueryBuilder;
 use wz_session_core::text_out::TextOut;
 
@@ -148,6 +148,40 @@ fn get(rid: wz_session_core::wire_id::RequestId, keyexpr: &str) -> NetworkMessag
     ))
 }
 
+/// What a dispatch tells of the Finals its queries owe, counted: the keeper a session hands it,
+/// which holds nothing it would allocate for.
+#[derive(Default)]
+struct OwedFinals {
+    owed: usize,
+}
+
+impl OwedFinals {
+    /// How many Finals the dispatch owes.
+    fn owed(&self) -> usize {
+        self.owed
+    }
+}
+
+impl RequestFinals for OwedFinals {
+    fn arrive(&mut self, _rid: wz_session_core::wire_id::RequestId) -> bool {
+        true
+    }
+
+    fn owe_final(
+        &mut self,
+        _rid: wz_session_core::wire_id::RequestId,
+        _qos: wz_session_core::sample::QosLevel,
+    ) {
+        self.owed += 1;
+    }
+
+    fn close(&mut self, _rid: wz_session_core::wire_id::RequestId) {}
+
+    fn forget(&mut self, _rid: wz_session_core::wire_id::RequestId) {
+        self.owed += 1;
+    }
+}
+
 fn no_aliases() -> hashbrown::HashMap<u64, String> {
     hashbrown::HashMap::new()
 }
@@ -166,7 +200,7 @@ fn put_payload(reply: &QueryReply) -> Option<&[u8]> {
 #[test]
 fn an_admin_reply_of_exactly_the_bound_is_delivered_with_zero_allocations() {
     let (mut registry, arena) = node::<ROOT_BYTES>();
-    let (mut replies, mut finals) = (ReplyStage::new(), FinalStage::new());
+    let (mut replies, mut finals) = (ReplyStage::new(), OwedFinals::default());
     let messages = [get(1, "@/a1b2/peer")];
     let aliases = no_aliases();
     let (_, allocations) = allocations_during(|| {
@@ -210,7 +244,7 @@ fn an_admin_reply_of_exactly_the_bound_is_delivered_with_zero_allocations() {
 #[test]
 fn one_byte_more_is_refused_counted_and_answered_with_a_typed_error_at_zero_allocations() {
     let (mut registry, arena) = node::<{ ROOT_BYTES - 1 }>();
-    let (mut replies, mut finals) = (ReplyStage::new(), FinalStage::new());
+    let (mut replies, mut finals) = (ReplyStage::new(), OwedFinals::default());
     let messages = [get(1, "@/a1b2/peer")];
     let aliases = no_aliases();
     let (_, allocations) = allocations_during(|| {
@@ -268,8 +302,8 @@ fn a_refusal_leaves_the_session_and_the_others_served() {
     // and not the root one: the root GET is refused and the config GET is not.
     let (mut registry, arena) = node::<{ ROOT_BYTES - 1 }>();
     let aliases = no_aliases();
-    let (mut a_replies, mut a_finals) = (ReplyStage::new(), FinalStage::new());
-    let (mut b_replies, mut b_finals) = (ReplyStage::new(), FinalStage::new());
+    let (mut a_replies, mut a_finals) = (ReplyStage::new(), OwedFinals::default());
+    let (mut b_replies, mut b_finals) = (ReplyStage::new(), OwedFinals::default());
 
     QueryPeer::default().dispatch_messages(
         &mut registry,

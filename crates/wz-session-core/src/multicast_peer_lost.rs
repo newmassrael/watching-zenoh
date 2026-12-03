@@ -73,7 +73,7 @@ impl MulticastPeerId {
 }
 
 /// R311y784 — why a multicast group peer left, surfaced on
-/// [`crate::driver_loop::IterationEvent::MulticastPeerLost`].
+/// `crate::driver_loop::IterationEvent::MulticastPeerLost`.
 ///
 /// The two arms are zenoh's two `del_peer` reasons, which is where the
 /// distinction is load-bearing rather than decorative: an inbound Close is the

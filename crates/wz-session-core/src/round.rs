@@ -367,6 +367,9 @@ pub trait PlaneCalls: RoundCalls {
     /// The locks of the planes' state and of the queues every delivery looks at
     /// ([`Queued`](crate::plane_lock::Queued)).
     type Queues: LockFamily;
+    /// Where the plane keeps what a reply to a query its programs keep is built from
+    /// ([`KeptAnswers`](crate::query_plane::KeptAnswers)).
+    type Keeps: crate::query_plane::KeptAnswers;
 }
 
 /// What a round counts of the rounds it hands out, for an engine that reads it: `()` counts

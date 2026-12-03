@@ -1778,6 +1778,11 @@ pub enum SnVerdict {
     Gap {
         /// How many SNs the sender used and this reader never saw.
         missing: u64,
+        /// The hole those SNs make: this gap's place among its direction's
+        /// gaps, from 1 (what [`SnAccounting::gaps`] reads once it is
+        /// counted). A frame that later fills one of them is
+        /// [`Self::Reordered`] and names the same hole.
+        hole: u64,
     },
     /// The same SN as the previous frame on this conduit: a retransmission,
     /// or a capture that recorded one packet twice.
@@ -1786,7 +1791,31 @@ pub enum SnVerdict {
     /// or a stale datagram. Named apart from [`Self::Gap`] because a
     /// participant DROPS these ([`crate::sn::RxSn::admit`]) and an observer
     /// must not count them as loss.
+    ///
+    /// A frame behind the previous one whose SN a [`Self::Gap`] skipped and
+    /// no frame has filled yet is [`Self::Reordered`] instead, while this
+    /// reader still tracks the hole.
     OutOfWindow,
+    /// Behind the previous frame on this conduit, with an SN an earlier
+    /// [`Self::Gap`] skipped: the frame was not lost, it arrived after frames
+    /// the sender numbered later. A participant drops it as it drops any frame
+    /// behind its window ([`crate::sn::RxSn::admit`]).
+    ///
+    /// Each SN fills its hole once: a second copy of it reads as
+    /// [`Self::OutOfWindow`]. A hole is tracked while the conduit's last frame
+    /// is less than the ring's backward window past it and while the bound of
+    /// open holes per direction keeps it ([`SnAccounting::untracked`]).
+    Reordered {
+        /// The hole filled: the `hole` of the [`Self::Gap`] that skipped
+        /// this SN, in the same direction.
+        hole: u64,
+        /// The SN filled, reduced to the ring.
+        sn: u64,
+        /// SNs of that hole still unfilled once this frame filled its own, of
+        /// those this reader still tracks: `0` says the hole is closed, unless
+        /// part of it left tracking for the bound.
+        remaining: u64,
+    },
 }
 
 /// R311y609 (C12) — cumulative per-direction sequence-number accounting.
@@ -1795,8 +1824,10 @@ pub enum SnVerdict {
 pub struct SnAccounting {
     /// Data frames (Frame + Fragment) seen in this direction.
     pub frames: u64,
-    /// Frames the sender numbered and this reader never saw, summed over
-    /// every [`SnVerdict::Gap`].
+    /// Frames the sender numbered and this reader had not seen when the next
+    /// frame on their conduit arrived, summed over every [`SnVerdict::Gap`].
+    /// A frame that arrives after that, into the hole, is counted here as well
+    /// as in [`Self::reordered`]: see there for what became of each.
     pub missing: u64,
     /// How many gaps that total is spread across — one gap of 100 and a
     /// hundred gaps of 1 are different captures.
@@ -1808,6 +1839,44 @@ pub struct SnAccounting {
     /// Frames judged [`SnVerdict::WithoutResolution`] — the size of the
     /// UNJUDGED population, without which `missing = 0` is unreadable.
     pub without_resolution: u64,
+    /// [`SnVerdict::Reordered`] count: frames that arrived late into a hole a
+    /// gap left.
+    ///
+    /// `missing` is what the gaps skipped when each was judged, so it counts
+    /// these frames too; a row is never revised. The four counts below split
+    /// it by what became of each skipped SN:
+    /// `missing = reordered + unfilled + pending + untracked`, until a sum
+    /// saturates. The SNs lost to the reader are `missing - reordered` once
+    /// the flow is over, of which `untracked` is the part this reader cannot
+    /// vouch for.
+    pub reordered: u64,
+    /// SNs a gap skipped that no frame filled before the hole closed for good:
+    /// the conduit's last frame moved more than the ring's backward window
+    /// past them (a frame carrying one would now read as ahead), the sender's
+    /// SNs started again or its ring changed, or the flow ended
+    /// ([`Self::ended`]).
+    pub unfilled: u64,
+    /// SNs a gap skipped that are still open: a later frame can fill them.
+    pub pending: u64,
+    /// SNs a gap skipped that left tracking unfilled because the direction
+    /// held more open holes than this reader keeps (eight runs, a hole split
+    /// by a fill in its middle being two): a frame that fills one later reads
+    /// as [`SnVerdict::OutOfWindow`], so whether they arrived is not known.
+    /// The oldest go first.
+    pub untracked: u64,
+}
+
+#[cfg(feature = "codec-frame")]
+impl SnAccounting {
+    /// The accounting of a flow that is over: every hole still open stays
+    /// unfilled.
+    pub fn ended(self) -> SnAccounting {
+        SnAccounting {
+            unfilled: self.unfilled.saturating_add(self.pending),
+            pending: 0,
+            ..self
+        }
+    }
 }
 
 /// Per direction, how many data frames took the NEXT INTEGER after the previous
@@ -2301,6 +2370,10 @@ pub struct PassiveSession {
     /// before unringed SNs were kept.
     #[cfg(feature = "codec-frame")]
     sn_unringed: [bool; 2],
+    /// Per direction, the holes its gaps left that no frame has filled yet
+    /// ([`SnVerdict::Reordered`]).
+    #[cfg(feature = "codec-frame")]
+    sn_holes: [sn_holes::SnHoles; 2],
     /// Per direction, who the sender of its latest JOIN said it was: what
     /// tells a JOIN that starts a sender's SNs from one that only repeats
     /// them ([`Self::start_sns_at_join`]).
@@ -2453,6 +2526,9 @@ fn decompress_unit(wire: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
+#[cfg(feature = "codec-frame")]
+mod sn_holes;
+
 /// R311y609 (C12) — SN conduits per direction: one per
 /// `(Priority, Reliability)` pair, the same split zenoh mints on.
 #[cfg(feature = "codec-frame")]
@@ -2554,6 +2630,8 @@ impl Default for PassiveSession {
             sn_steps: [SnSteps::default(); 2],
             #[cfg(feature = "codec-frame")]
             sn_unringed: [false; 2],
+            #[cfg(feature = "codec-frame")]
+            sn_holes: [sn_holes::SnHoles::default(); 2],
             #[cfg(feature = "codec-join")]
             joined: [None; 2],
             reserved_headers: [0; 2],
@@ -3522,30 +3600,49 @@ impl PassiveSession {
             *side_mut(&mut self.sn_unringed, idx) = true;
             return Some(SnVerdict::WithoutResolution);
         };
+        let holes = side_mut(&mut self.sn_holes, idx);
         if core::mem::take(side_mut(&mut self.sn_unringed, idx)) {
             *side_mut(&mut self.sn_last, idx) = [None; SN_CONDUITS];
+            holes.retire(acc);
         }
+        holes.ring(mask, acc);
         let slot = side_mut(&mut self.sn_last, idx).get_mut(conduit)?;
         let verdict = match *slot {
             None => SnVerdict::Baseline,
             Some(last) if (sn & mask) == (last & mask) => SnVerdict::Duplicate,
-            Some(last) if !crate::sn::wire::precedes(mask, last, sn) => SnVerdict::OutOfWindow,
+            // Behind the last frame: a hole's SN, or stale.
+            Some(last) if !crate::sn::wire::precedes(mask, last, sn) => {
+                match holes.fill(conduit, sn, mask, acc) {
+                    Some(fill) => SnVerdict::Reordered {
+                        hole: fill.hole,
+                        sn: sn & mask,
+                        remaining: fill.remaining,
+                    },
+                    None => SnVerdict::OutOfWindow,
+                }
+            }
             Some(last) => {
                 // `precedes` held, so the modular distance is in `1..=half`.
                 let step = sn.wrapping_sub(last) & mask;
+                // The holes this conduit still has move one step further behind.
+                holes.age(conduit, sn & mask, mask, acc);
                 if step == 1 {
                     SnVerdict::Continuous
                 } else {
-                    // `step` is 2 or more here.
-                    SnVerdict::Gap {
-                        missing: step.saturating_sub(1),
-                    }
+                    // `step` is 2 or more here, so the hole is not empty.
+                    let missing = step.saturating_sub(1);
+                    let hole = acc.gaps.saturating_add(1);
+                    holes.open(conduit, hole, last.wrapping_add(1) & mask, missing, acc);
+                    SnVerdict::Gap { missing, hole }
                 }
             }
         };
         match verdict {
             SnVerdict::Continuous => steps.follows = steps.follows.saturating_add(1),
-            SnVerdict::Duplicate | SnVerdict::OutOfWindow | SnVerdict::Gap { .. } => {
+            SnVerdict::Duplicate
+            | SnVerdict::OutOfWindow
+            | SnVerdict::Gap { .. }
+            | SnVerdict::Reordered { .. } => {
                 steps.breaks = steps.breaks.saturating_add(1);
             }
             SnVerdict::Baseline | SnVerdict::WithoutResolution => {}
@@ -3553,7 +3650,8 @@ impl PassiveSession {
         match verdict {
             SnVerdict::Duplicate => acc.duplicates = acc.duplicates.saturating_add(1),
             SnVerdict::OutOfWindow => acc.out_of_window = acc.out_of_window.saturating_add(1),
-            SnVerdict::Gap { missing } => {
+            SnVerdict::Reordered { .. } => acc.reordered = acc.reordered.saturating_add(1),
+            SnVerdict::Gap { missing, .. } => {
                 acc.gaps = acc.gaps.saturating_add(1);
                 // A gap is a distance in the session's window, up to 2^62 - 2 at
                 // the widest, so a handful of them overflow the sum. The total
@@ -3564,11 +3662,14 @@ impl PassiveSession {
             }
             _ => {}
         }
-        // A stale or duplicated SN does NOT move the baseline — the same rule
-        // `RxSn::admit` applies on the participant side, and for the same
+        // A stale, duplicated or late SN does NOT move the baseline — the same
+        // rule `RxSn::admit` applies on the participant side, and for the same
         // reason: letting a reordered datagram rewind the counter would turn
         // the next in-order frame into a fabricated gap.
-        if !matches!(verdict, SnVerdict::Duplicate | SnVerdict::OutOfWindow) {
+        if !matches!(
+            verdict,
+            SnVerdict::Duplicate | SnVerdict::OutOfWindow | SnVerdict::Reordered { .. }
+        ) {
             *slot = Some(sn);
         }
         Some(verdict)
@@ -3918,6 +4019,8 @@ impl PassiveSession {
     ) {
         use crate::ext_view::ExtEntryView as _;
         use crate::qos::Priority;
+        // The holes of the sender's earlier SNs can no longer be filled.
+        side_mut(&mut self.sn_holes, seat).retire(side_mut(&mut self.sn_accounting, seat));
         let last = side_mut(&mut self.sn_last, seat);
         *last = [None; SN_CONDUITS];
         // The SNs kept before this sender had a ring belong to no ring; the
@@ -8293,7 +8396,10 @@ mod tests {
             vec![
                 Some(SnVerdict::Baseline),
                 Some(SnVerdict::Continuous),
-                Some(SnVerdict::Gap { missing: 3 }),
+                Some(SnVerdict::Gap {
+                    missing: 3,
+                    hole: 1
+                }),
                 Some(SnVerdict::Continuous),
             ]
         );
@@ -8957,6 +9063,155 @@ mod tests {
         assert_eq!((acc.duplicates, acc.out_of_window), (1, 1));
     }
 
+    /// Read every frame of `sns` on direction A of an established session, in
+    /// order, and return the session and the verdicts.
+    fn sn_verdicts(sns: &[u64]) -> (PassiveSession, Vec<Option<SnVerdict>>) {
+        let mut s = established(vec![]);
+        for &sn in sns {
+            s.push(Direction::A, &framed(&frame_wire(sn, &oam_record(sn)), 2));
+        }
+        let verdicts = sns
+            .iter()
+            .map(|_| s.next_frame(Direction::A).expect("frame").sn_verdict)
+            .collect();
+        (s, verdicts)
+    }
+
+    /// The parts of `missing` add up to it.
+    fn assert_missing_is_split(acc: SnAccounting) {
+        assert_eq!(
+            acc.missing,
+            acc.reordered + acc.unfilled + acc.pending + acc.untracked,
+            "{acc:?}"
+        );
+    }
+
+    /// A frame that arrives late into the hole a gap left is REORDERED, not
+    /// stale: it names the gap's hole and what the hole still lacks, a second
+    /// copy of a filled SN and an SN behind the hole are out of the window,
+    /// and none of them moves the baseline.
+    #[test]
+    fn a_late_frame_into_a_gaps_hole_is_reordered_and_names_the_hole() {
+        let (s, verdicts) = sn_verdicts(&[0, 1, 4, 3, 2, 2, 0, 5]);
+        assert_eq!(
+            verdicts,
+            vec![
+                Some(SnVerdict::Baseline),
+                Some(SnVerdict::Continuous),
+                Some(SnVerdict::Gap {
+                    missing: 2,
+                    hole: 1
+                }),
+                Some(SnVerdict::Reordered {
+                    hole: 1,
+                    sn: 3,
+                    remaining: 1
+                }),
+                Some(SnVerdict::Reordered {
+                    hole: 1,
+                    sn: 2,
+                    remaining: 0
+                }),
+                Some(SnVerdict::OutOfWindow),
+                Some(SnVerdict::OutOfWindow),
+                // 5 follows 4: the late frames did not move the baseline.
+                Some(SnVerdict::Continuous),
+            ]
+        );
+        let acc = s.sn_accounting(Direction::A);
+        assert_eq!((acc.missing, acc.gaps, acc.reordered), (2, 1, 2));
+        assert_eq!((acc.duplicates, acc.out_of_window), (0, 2));
+        assert_eq!((acc.unfilled, acc.pending, acc.untracked), (0, 0, 0));
+        assert_missing_is_split(acc);
+        assert_eq!(
+            s.sn_steps(Direction::A),
+            SnSteps {
+                follows: 2,
+                breaks: 5
+            }
+        );
+    }
+
+    /// A hole across the ring's seam is filled from both sides of it.
+    #[test]
+    fn a_hole_across_the_ring_seam_is_filled_from_both_sides() {
+        let mask = established(vec![]).context().sn_mask().expect("negotiated");
+        let (s, verdicts) = sn_verdicts(&[mask - 1, 1, 0, mask, 2]);
+        assert_eq!(
+            verdicts,
+            vec![
+                Some(SnVerdict::Baseline),
+                Some(SnVerdict::Gap {
+                    missing: 2,
+                    hole: 1
+                }),
+                Some(SnVerdict::Reordered {
+                    hole: 1,
+                    sn: 0,
+                    remaining: 1
+                }),
+                Some(SnVerdict::Reordered {
+                    hole: 1,
+                    sn: mask,
+                    remaining: 0
+                }),
+                Some(SnVerdict::Continuous),
+            ],
+            "on the ring of {mask}"
+        );
+        assert_missing_is_split(s.sn_accounting(Direction::A));
+    }
+
+    /// What a hole still lacks is pending while the flow goes on, and unfilled
+    /// once it is over.
+    #[test]
+    fn a_hole_still_open_when_the_flow_ends_stays_unfilled() {
+        let (s, verdicts) = sn_verdicts(&[0, 3, 1]);
+        assert_eq!(
+            verdicts.last(),
+            Some(&Some(SnVerdict::Reordered {
+                hole: 1,
+                sn: 1,
+                remaining: 1
+            }))
+        );
+        let acc = s.sn_accounting(Direction::A);
+        assert_eq!((acc.missing, acc.reordered, acc.pending), (2, 1, 1));
+        assert_missing_is_split(acc);
+        let ended = acc.ended();
+        assert_eq!((ended.unfilled, ended.pending), (1, 0));
+        assert_missing_is_split(ended);
+    }
+
+    /// Past the bound on open holes the oldest leaves tracking: it is counted
+    /// as untracked, a late frame into it is out of the window, and a later
+    /// hole is still filled.
+    #[test]
+    fn past_the_bound_the_oldest_hole_is_untracked() {
+        let holes = sn_holes::SN_HOLE_RUNS as u64 + 1;
+        let mut sns: Vec<u64> = (0..=holes).map(|n| n * 2).collect();
+        sns.extend([1, holes * 2 - 1]);
+        let (s, verdicts) = sn_verdicts(&sns);
+        assert_eq!(
+            verdicts.get(verdicts.len() - 2..),
+            Some(
+                &[
+                    Some(SnVerdict::OutOfWindow),
+                    Some(SnVerdict::Reordered {
+                        hole: holes,
+                        sn: holes * 2 - 1,
+                        remaining: 0
+                    }),
+                ][..]
+            )
+        );
+        let acc = s.sn_accounting(Direction::A);
+        assert_eq!((acc.missing, acc.gaps), (holes, holes));
+        assert_eq!((acc.untracked, acc.reordered), (1, 1));
+        assert_eq!(acc.pending, holes - 2);
+        assert_missing_is_split(acc);
+    }
+
     /// The conduit split, which is the whole reason the tracker is not one
     /// counter per direction: zenoh mints a separate SN series per
     /// `(Priority, Reliability)`, so a reliable 0,1 interleaved with a
@@ -9033,7 +9288,10 @@ mod tests {
         assert_eq!(f.resync.expect("recovered").skipped, bogus.len());
         assert_eq!(
             f.sn_verdict,
-            Some(SnVerdict::Gap { missing: 3 }),
+            Some(SnVerdict::Gap {
+                missing: 3,
+                hole: 1
+            }),
             "the wire numbered three frames this reader never saw"
         );
         assert_eq!(s.sn_accounting(Direction::A).missing, 3);
@@ -9583,7 +9841,10 @@ mod join_ring_tests {
                 None,
                 Some(SnVerdict::Continuous),
                 Some(SnVerdict::Continuous),
-                Some(SnVerdict::Gap { missing: 1 }),
+                Some(SnVerdict::Gap {
+                    missing: 1,
+                    hole: 1
+                }),
             ]
         );
         let acc = s.sn_accounting(Direction::A);
@@ -9610,7 +9871,16 @@ mod join_ring_tests {
             Direction::A,
             &[join(0xA1, None, (10, 0), None), data(12)],
         );
-        assert_eq!(got, vec![None, Some(SnVerdict::Gap { missing: 2 })]);
+        assert_eq!(
+            got,
+            vec![
+                None,
+                Some(SnVerdict::Gap {
+                    missing: 2,
+                    hole: 1
+                })
+            ]
+        );
         assert_eq!(s.sn_accounting(Direction::A).without_resolution, 0);
     }
 
@@ -9637,7 +9907,10 @@ mod join_ring_tests {
                 None,
                 Some(SnVerdict::Continuous),
                 Some(SnVerdict::Continuous),
-                Some(SnVerdict::Gap { missing: 1 }),
+                Some(SnVerdict::Gap {
+                    missing: 1,
+                    hole: 1
+                }),
             ]
         );
         assert_eq!(s.context().sn_mask(), Some(127));
@@ -9673,12 +9946,19 @@ mod join_ring_tests {
                 Some(SnVerdict::Continuous),
                 Some(SnVerdict::Continuous),
                 None,
-                Some(SnVerdict::Gap { missing: 2 }),
+                Some(SnVerdict::Gap {
+                    missing: 2,
+                    hole: 1
+                }),
                 None,
                 Some(SnVerdict::Continuous),
             ]
         );
-        assert_eq!(s.sn_accounting(Direction::A).missing, 2);
+        let acc = s.sn_accounting(Direction::A);
+        assert_eq!(acc.missing, 2);
+        // The new sender's SNs start again, so the first sender's hole can
+        // no longer be filled.
+        assert_eq!((acc.unfilled, acc.pending), (2, 0));
     }
 
     /// With the QoS extension each priority starts at its own pair, and the
@@ -9707,7 +9987,10 @@ mod join_ring_tests {
                 None,
                 Some(SnVerdict::Continuous),
                 // DEFAULT is priority 5, which starts at 105.
-                Some(SnVerdict::Gap { missing: 2 }),
+                Some(SnVerdict::Gap {
+                    missing: 2,
+                    hole: 1
+                }),
             ]
         );
     }
@@ -9750,15 +10033,24 @@ mod join_ring_tests {
         assert_eq!(
             read(&mut s, Direction::A, &[data(127), data(1)]),
             vec![
-                Some(SnVerdict::Gap { missing: 1 }),
-                Some(SnVerdict::Gap { missing: 1 })
+                Some(SnVerdict::Gap {
+                    missing: 1,
+                    hole: 1
+                }),
+                Some(SnVerdict::Gap {
+                    missing: 1,
+                    hole: 2
+                })
             ]
         );
         assert_eq!(
             read(&mut s, Direction::B, &[data(126), data(128)]),
             vec![
                 Some(SnVerdict::Continuous),
-                Some(SnVerdict::Gap { missing: 1 })
+                Some(SnVerdict::Gap {
+                    missing: 1,
+                    hole: 1
+                })
             ],
             "128 is on B's ring, which is wider than 7 bits"
         );

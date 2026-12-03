@@ -55,12 +55,20 @@
 //! ONLY on hosted CI. Adding a module to this crate means checking
 //! `--no-default-features` (and an MCU target) by hand.
 
+use crate::ascii_split::{split_once, AsciiSep};
+
 /// The parameter-list separator (zenoh `LIST_SEPARATOR`; pico
 /// `_Z_QUERY_PARAMS_LIST_SEPARATOR`).
 pub const PARAM_LIST_SEPARATOR: char = ';';
 
 /// The key/value separator (zenoh `FIELD_SEPARATOR`, `parameters.rs:33`).
 pub const PARAM_FIELD_SEPARATOR: char = '=';
+
+/// [`PARAM_LIST_SEPARATOR`] as the byte a list is cut at.
+const LIST_SEPARATOR: AsciiSep<1> = AsciiSep::of_char(PARAM_LIST_SEPARATOR);
+
+/// [`PARAM_FIELD_SEPARATOR`] as the byte a parameter is cut at.
+const FIELD_SEPARATOR: AsciiSep<1> = AsciiSep::of_char(PARAM_FIELD_SEPARATOR);
 
 /// The reply-keyexpr-any token (zenoh `REPLY_KEY_EXPR_ANY_SEL_PARAM`,
 /// `zenoh/src/api/selector.rs:144`; pico `_Z_QUERY_PARAMS_KEY_ANYKE`,
@@ -158,7 +166,7 @@ fn next_param<'a>(rest: &mut &'a str) -> Option<(&'a str, &'a str)> {
         if list.is_empty() {
             return None;
         }
-        let (segment, tail) = list.split_once(PARAM_LIST_SEPARATOR).unwrap_or((list, ""));
+        let (segment, tail) = split_once(list, LIST_SEPARATOR).unwrap_or((list, ""));
         *rest = tail;
         if !segment.is_empty() {
             return Some(split_kv(segment));
@@ -169,10 +177,7 @@ fn next_param<'a>(rest: &mut &'a str) -> Option<(&'a str, &'a str)> {
 /// zenoh's `split_once`: everything before the first `=` is the key, everything
 /// after is the value, and NO `=` means an empty value (`parameters.rs:36-44`).
 fn split_kv(kv: &str) -> (&str, &str) {
-    match kv.split_once(PARAM_FIELD_SEPARATOR) {
-        Some((k, v)) => (k, v),
-        None => (kv, ""),
-    }
+    split_once(kv, FIELD_SEPARATOR).unwrap_or((kv, ""))
 }
 
 /// Whether `key` stands alone as one whole parameter of `params`, with no value: zenoh-pico's

@@ -123,7 +123,7 @@ pub type ActionsCellOf<T> = ActionsCell<LinkRuntime<T>, LinkTime<T>>;
 
 /// What the cell of a link's actions holds: the actions, and beside them the two halves they hold,
 /// the link's own state and the session's kernel, which the actions reach by references that
-/// count nothing ([`TransportState::place_actions`]). The last handle on the actions drops the
+/// count nothing (`TransportState::place_actions`). The last handle on the actions drops the
 /// three in the order they are declared, the actions first, whose drop reaches no half.
 pub struct ActionsCell<R: SessionRuntime, T: TimeSource> {
     actions: SessionLinkActions<R, T>,
@@ -879,6 +879,8 @@ impl<T: TransportFaces> TransportState<T> {
     /// does not parse, that the network opens no listener for, or whose port is taken; a build
     /// without `listen` answers every endpoint so.
     pub fn listen_on_config(&mut self) -> Result<(), TransportRefusal> {
+        #[cfg(feature = "listen")]
+        self.links.count_ports(self.endpoints.listens());
         #[cfg(feature = "listen")]
         for row in 0..self.endpoints.listens() {
             let endpoint = self.endpoints.listen_text(row);

@@ -465,7 +465,7 @@ impl LinkDriver for WsReadDriver {
                 Some(Ok(_)) => continue,
                 Some(Err(_)) => {
                     return LinkEvent::Lost {
-                        cause: LostCause::OsError,
+                        cause: LostCause::OsError(0),
                     }
                 }
             }

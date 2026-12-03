@@ -413,7 +413,7 @@ impl<X: RecordActions> RecordsLent<'_, X> {
         hand.hear_decl_link(|| self.answer.record_peer());
         hand.dispatch_event(face, event);
         hand.flush_pending_replies(face, self.answer.sink());
-        self.owe_finals(&hand.state.matching, &mut hand.state.faces);
+        self.end_arrivals();
     }
 
     /// Dispatch `record`, a record that is not a Push lent where its frame lies, to the planes its
@@ -434,7 +434,7 @@ impl<X: RecordActions> RecordsLent<'_, X> {
         hand.hear_decl_link(|| self.answer.record_peer());
         hand.dispatch_record(face, record);
         hand.flush_pending_replies(face, self.answer.sink());
-        self.owe_finals(&hand.state.matching, &mut hand.state.faces);
+        self.end_arrivals();
     }
 
     /// Whether the face drops `record` unread: a peer's Interest, where the face drops them
@@ -452,22 +452,24 @@ impl<X: RecordActions> RecordsLent<'_, X> {
         }
     }
 
-    /// Owe the `Final`s the dispatch of the face's records staged
-    /// (`registry::drain_pending_finals`), each as `Self::owe_final` owes it.
+    /// Let go of the queries of the face whose Finals its dispatch owes, the replies it staged sent
+    /// already, each Final whose query nothing else holds sent now (`QueryPlane::end_arrivals`).
     #[cfg(feature = "queryable")]
-    pub(super) fn owe_finals(&self, matching: &MatchingRead, faces: &mut dyn FaceSets) {
-        super::registry::drain_pending_finals(matching, faces, self.face, &mut |rid, qos| {
-            self.owe_final(rid, qos);
+    pub(super) fn end_arrivals(&self) {
+        let sink = self.answer.sink();
+        self.plane.end_arrivals(self.generation, |rid, qos| {
+            sink.send_response_final(rid, qos)
         });
     }
 
-    /// The query `rid` of the face owes its `Final`, of `qos`: sent now when nothing holds it,
-    /// and otherwise once the last callback or kept query holding it lets go.
+    /// The walk of the query `rid` of the face owes its `Final`, of `qos`, and lets go of it: sent
+    /// now when nothing holds the query, and otherwise once the last callback or kept query holding
+    /// it lets go.
     #[cfg(feature = "queryable")]
     pub(super) fn owe_final(&self, rid: wz_session_core::wire_id::RequestId, qos: QosLevel) {
-        if self
+        if let Some(qos) = self
             .plane
-            .with_holds(|holds| holds.owe(self.generation, rid, qos))
+            .with_holds(|holds| holds.end_owing(self.generation, rid, qos))
         {
             self.answer.sink().send_response_final(rid, qos);
         }
@@ -835,7 +837,15 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
             &IterationEvent::InPlace(*record),
         );
         let mut hand = held.0.hand();
-        let pinned = hand.pin_request(face, record, &mut room);
+        let pinned = hand.pin_request(
+            face,
+            record,
+            &mut room,
+            &mut self
+                .engine
+                .plane
+                .arrivals(self.records.generation, self.records.face.at()),
+        );
         match pinned {
             // SAFETY: what the query borrows outlives the walk, which holds it no longer than this
             // call: the frame is lent by the pump the read holds through it, `room` stays in this
@@ -845,11 +855,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
                 let mut query = unsafe { super::queries::past_the_lock(query, record) };
                 self.engine.hand_query(held, &self.records, &mut query);
             }
-            Ok(None) => {
-                let core = &mut held.0;
-                self.records
-                    .owe_finals(&core.session.matching, &mut core.session.faces);
-            }
+            Ok(None) => self.records.end_arrivals(),
             Err(wz_session_core::driver_loop::OwedToProjection) => {
                 self.engine
                     .hand_projected_query(held, &self.records, record);
@@ -945,6 +951,23 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
     fn hand_interest(&mut self, record: &InPlaceRecord<'_, '_>) -> RecordHanded {
         if self.records.drops(record) {
             return RecordHanded::Done;
+        }
+        // A member's ask for the session's keyexprs is answered from the session's table under the
+        // hold the record is dispatched under, ahead of what the dispatch stages. The hold is taken
+        // here as `Self::hand_control` takes it, the step's own let go of before the record was
+        // handed (`Self::record`), so no hold is taken twice; the answers are queued by a try of
+        // the group's send place (`RowReplies`), never waited for under the hold.
+        #[cfg(feature = "group")]
+        if let Some(group) = &self.group {
+            let Some(mut held) = self.engine.live() else {
+                return RecordHanded::Done;
+            };
+            group
+                .notes
+                .answer_keyexprs(record, super::tables(&held.0.session.app));
+            self.engine
+                .dispatch_record(&mut held, &self.records, record);
+            return RecordHanded::Deliver;
         }
         self.hand_control(record)
     }
@@ -2770,6 +2793,17 @@ fn established_of<L: CoopLinks + 'static, C: ClockSource + 'static>(read: &RowRe
     records_of(read).is_some_and(|records| records.actions.handshake_completed())
 }
 
+/// Why the link's session ended, read off the read's own handle on its actions as
+/// [`established_of`] reads the handshake; unstated while no pump is written or nothing was told.
+#[inline(always)]
+fn end_cause_of<L: CoopLinks + 'static, C: ClockSource + 'static>(
+    read: &RowRead<L, C>,
+) -> wz_session_core::link::LinkCause {
+    records_of(read).map_or(wz_session_core::link::LinkCause::UNSTATED, |records| {
+        records.actions.end_cause()
+    })
+}
+
 /// Drop the pump of the row `read`, when one is written, and what its steps are handed, the link
 /// retired first. The row's words are left as they stand: what holds the slot as the row goes has
 /// no wait to end.
@@ -3949,7 +3983,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> FaceIo<CoopSessio
         // so the empty key names them all, and no zid is read for it.
         let _ended = self.slot.rx_mut().router_mut().abort_peer(&[]);
         if let Some(id) = self.face.face_id(state) {
-            self.half.lose_face_link(state, at, id);
+            // Read off the read's own handle on the link's actions, which the slot lets go of
+            // below: the face holds no wire to read it from.
+            self.half
+                .lose_face_link(state, at, id, end_cause_of(self.slot));
             // A get whose last leg the face held ended with it: the delivery after the read hands
             // it out.
             #[cfg(feature = "query")]
@@ -4607,6 +4644,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
 
     /// The end of a pass's wait `wait`, `told` whether a take of the session's lock told what it
     /// found: told now, under a take of its own, where none did, and its buffer put back in `room`.
+    // Out of line: the open's turn, a read's turn and a read on the read task's kept wait each end
+    // their wait here, where a copy at each was measured larger.
+    #[inline(never)]
     fn end_wait(&self, room: &mut WaitRoom, wait: Option<IdleWait>, told: bool) {
         let Some(wait) = wait else {
             return;
@@ -5870,7 +5910,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // The read's last step of the link, made with nothing of the session held, may have ended
         // its session: the face no longer stands from here on. Read off the read's own handle on
         // the link's actions, so the look lends nothing of the face's send place.
-        core.end_closed_facts(face.at(), established_of(slot));
+        core.end_closed_facts(face.at(), established_of(slot), end_cause_of(slot));
         if let Some(wait) = wait {
             self.tell_found(core, wait);
         }
@@ -5991,7 +6031,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         }
         *turn = LinkTurn {
             #[cfg(feature = "liveliness")]
-            retracts: core.session.departed.retracting(&core.session.faces),
+            retracts: core.session.faces.retracting(),
             now_us,
             now_ms,
             jobs_due_ms,
@@ -6035,7 +6075,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     ) -> Result<u64, NotQuiet> {
         settled?;
         #[cfg(feature = "liveliness")]
-        let retracting = core.session.departed.retracting(&core.session.faces);
+        let retracting = core.session.faces.retracting();
         #[cfg(not(feature = "liveliness"))]
         let retracting = false;
         let lone_link = core.session.faces.place(face.at()).is_some_and(|place| {
@@ -7107,7 +7147,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             return;
         };
         let mut owes_final = refused.owes_final;
-        for other in (0..plan::SLOTS).filter(|&other| other != slot) {
+        for other in (0..self.plans.slots_held()).filter(|&other| other != slot) {
             let Some(leg) = face.legs.leg(other) else {
                 continue;
             };

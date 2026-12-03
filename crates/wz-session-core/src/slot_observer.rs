@@ -38,7 +38,7 @@
 // codegen writes), so it sits behind `alloc`; the token planes are lent as the tables are.
 use core::mem::MaybeUninit;
 
-use crate::bounded::{Arena, LendRefused, Lent, Profile, Storage};
+use crate::bounded::{LendRefused, Profile, Storage};
 use crate::caps;
 use crate::decl_sink::{DeclSink, UndeclSink};
 #[cfg(feature = "liveliness-token")]
@@ -59,7 +59,6 @@ use crate::declare::queryable::RemoteQueryableTable;
 use crate::declare::subscriber::RemoteSubscriberTable;
 use crate::declare::{DefaultMatchingReport, MatchingReport};
 use crate::driver_loop::IterationEvent;
-use crate::key_arena::KeySpace;
 use crate::limit_binding::{Quota, UnlentRows};
 use crate::peer_tables::PeerTables;
 /// The session's own subscribers as the observer's paths read them, from the table of either
@@ -72,9 +71,11 @@ use crate::query_sink::QuerySink;
 use crate::reply::ReplyRegistry;
 use crate::reply_sink::ReplySink;
 #[cfg(feature = "query-queryable")]
-use crate::reply_stage::{FinalStaging, ReplyStaging};
+use crate::reply_stage::ReplyStaging;
 use crate::response_sink::{DeclareReplySink, LivelinessGetPrune, ResponseSink};
-use crate::session_tables::{RowCallbacks, SessionTables, TableRows};
+#[cfg(feature = "alloc")]
+use crate::session_tables::TableRows;
+use crate::session_tables::{RowCallbacks, SessionTables};
 use crate::sink::{SampleDelivery, SampleSink};
 #[cfg(all(feature = "alloc", feature = "switchboard"))]
 use crate::switchboard::{EventInjector, SwitchboardRegistry};
@@ -86,9 +87,9 @@ use crate::switchboard::{EventInjector, SwitchboardRegistry};
 /// one registry: each session has its own, placed beside its slot by whoever owns
 /// the session.
 ///
-/// `P` is the storage of both registries: the build's [`Profile`], or [`Lent`] for the
-/// requesters of one face of a session whose rows its arena lent at its open
-/// ([`Requesters::lent`]).
+/// `P` is the storage of both registries: the build's [`Profile`], or the policy of the session
+/// that holds them, a region's that places them by their description ([`Requesters::places`]) or
+/// the on-use policy's.
 pub struct Requesters<R: ReplySink, G: ReplySink, P: Storage = Profile> {
     /// The pending queries (`z_get`), bounded by [`crate::caps::MAX_PENDING_QUERIES`].
     pub replies: ReplyRegistry<R, P>,
@@ -120,8 +121,8 @@ impl<R: ReplySink, G: ReplySink> Requesters<R, G> {
     }
 }
 
-/// How many rows each registry of [`Requesters`] of the lent policy is lent
-/// ([`Requesters::lent`]): the values of their limits the session's open resolved.
+/// How many rows each registry of [`Requesters`] holds: the values of their limits the session's
+/// open resolved.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RequesterRows {
     /// The pending queries (`MAX_PENDING_QUERIES`).
@@ -236,95 +237,6 @@ mod requester_region_tests {
             );
         }
     }
-
-    /// Requesters of the lent policy are lent through the description a region places them by: each
-    /// registry's rows lie where the plan's count says, none meet, each holds its count, and the
-    /// arena took what `arena_bytes` counted; the region's description states the same lines but
-    /// for where they lie. Turned red by a registry's line of another count or another bound, or
-    /// by `arena_bytes` counting what the lend does not take.
-    #[test]
-    fn lent_requesters_lie_where_their_description_counts_them() {
-        use super::lent_tests::{arena, keys};
-        use super::RequesterRows;
-        use crate::bounded::Lent;
-        type LentRequesters = Requesters<BoxedReplySink, BoxedReplySink, Lent>;
-        let rows = RequesterRows {
-            queries: caps::MAX_PENDING_QUERIES.min(2),
-            liveliness_gets: caps::MAX_PENDING_LIVELINESS_GETS.min(1),
-        };
-        let bytes = LentRequesters::arena_bytes(rows).expect("small");
-        let mut arena = arena(bytes);
-        let requesters = LentRequesters::lent(
-            &mut arena,
-            keys(256),
-            rows,
-            &crate::limits::SessionLimits::defaults(),
-        )
-        .expect("the rows the plan counted");
-        assert_eq!(arena.high_water(), bytes);
-        let lines = LentRequesters::places(0, 0);
-        let region = RegionRequesters::places(0, 0);
-        assert_eq!(lines.seq_lines().len(), region.seq_lines().len());
-        for (line, placed) in lines.seq_lines().iter().zip(region.seq_lines()) {
-            assert_eq!(
-                (line.stride, line.room, line.count),
-                (placed.stride, placed.room, placed.count),
-                "one description for both forms"
-            );
-        }
-        // SAFETY: the lines are the lent requesters' own description, read and not written.
-        let laid = unsafe {
-            crate::bounded::assert_lent_as_described(
-                core::ptr::NonNull::from(&requesters).cast::<u8>(),
-                core::mem::size_of::<LentRequesters>(),
-                lines.seq_lines(),
-                &rows.counts(),
-            )
-        };
-        assert_eq!(laid, bytes);
-    }
-}
-
-impl<R: ReplySink, G: ReplySink> Requesters<R, G, Lent> {
-    /// The description of requesters of the lent policy, the region's of the same registries: the
-    /// lines [`Self::lent`] lends and [`Self::arena_bytes`] counts, from the requesters' start.
-    const LINES: crate::bounded::RegionLines<REQUESTER_LINES> = Self::places(0, 0);
-
-    /// No query pending, each registry's rows lent from `arena` as `rows` states, in the order of
-    /// their description ([`Requesters::places`]), the keyexpr each query was asked under kept in
-    /// `keys`, the session's key arena, and held to `limits` as [`Requesters::with_limits`] holds
-    /// one. Refused when the arena has not the room, the rows lent so far going back with the arena.
-    pub fn lent(
-        arena: &mut Arena,
-        keys: KeySpace,
-        rows: RequesterRows,
-        limits: &crate::limits::SessionLimits,
-    ) -> Result<Self, LendRefused> {
-        let mut requesters = Self::default();
-        let mut lend = crate::bounded::TableLender::new(arena);
-        // SAFETY: the description is this type's: each line names a sequence of `requesters`, which
-        // holds no value, and states the bytes of its rows (`SeqPlace::of`), and its key line the
-        // queries' handle, which holds no key; `requesters` is reached by nothing else during the
-        // call, and `keys` is the session's, which outlives them.
-        unsafe {
-            crate::key_arena::lend_region(
-                core::ptr::NonNull::from(&mut requesters).cast::<u8>(),
-                keys,
-                &Self::LINES,
-                &rows.counts(),
-                &mut lend,
-            );
-        }
-        lend.finish()?;
-        requesters.limit_to(limits);
-        Ok(requesters)
-    }
-
-    /// The bytes of an arena [`Self::lent`] takes for `rows`: its description's lines summed.
-    /// `None` past the address space.
-    pub const fn arena_bytes(rows: RequesterRows) -> Option<usize> {
-        crate::bounded::seq_bytes(Self::LINES.seq_lines(), &rows.counts())
-    }
 }
 
 #[cfg(feature = "alloc")]
@@ -373,7 +285,7 @@ impl<R: ReplySink, G: ReplySink, P: Storage> Requesters<R, G, P> {
 }
 
 impl<R: ReplySink, G: ReplySink, P: Storage> Default for Requesters<R, G, P> {
-    /// No query pending. Of the lent policy, a requester lent no rows, which refuses every get.
+    /// No query pending. Of the region policy, a requester placed no rows, which refuses every get.
     fn default() -> Self {
         Self {
             replies: ReplyRegistry::default(),
@@ -482,25 +394,10 @@ impl RequesterTables for NoRequesters {
     fn drain_prunes<S: LivelinessGetPrune>(&mut self, _sink: &S) {}
 }
 
-/// The calls a table of pending gets answers where a session keeps one ([`Requesters::lent`],
-/// [`Requesters::arena_bytes`], [`Requesters::clear`]), answered for a session that asks nothing,
-/// so the session's code that lends, sizes and empties its requester side is the same for both.
+/// The calls a table of pending gets answers where a session keeps one (`Requesters::counted`,
+/// [`Requesters::clear`]), answered for a session that asks nothing, so the session's code that
+/// counts and empties its requester side is the same for both.
 impl NoRequesters {
-    /// No requester side to lend: nothing of `arena` is taken, whatever the rows say.
-    pub fn lent(
-        _arena: &mut Arena,
-        _keys: KeySpace,
-        _rows: RequesterRows,
-        _limits: &crate::limits::SessionLimits,
-    ) -> Result<Self, LendRefused> {
-        Ok(Self)
-    }
-
-    /// The bytes of an arena [`Self::lent`] takes: none.
-    pub const fn arena_bytes(_rows: RequesterRows) -> Option<usize> {
-        Some(0)
-    }
-
     /// No requester side to count: nothing is held, whatever the rows say.
     #[cfg(feature = "alloc")]
     pub fn counted(
@@ -583,9 +480,9 @@ struct Taken {
 /// ([`ObserverSinks`]): `SlotObserver` is the heap profile's, with boxed closures.
 ///
 /// `P` is the storage of the tables the application writes (its subscriptions,
-/// queryables, tokens and liveliness subscribers): the build's [`Profile`], or
-/// [`Lent`] for an observer whose rows a session's arena lent at its open
-/// ([`SlotObserverOf::lent`]), the declaration watchers' lists among them. What a peer
+/// queryables, tokens and liveliness subscribers): the build's [`Profile`], or the
+/// policy of the region that places the observer by its description
+/// ([`SlotObserverOf::places`]), the declaration watchers' lists among them. What a peer
 /// writes is in the [`PeerTables`] each call is handed, of their own policy.
 ///
 /// `M` is what a matching listener's flips are handed to ([`MatchingReport`]): a boxed closure
@@ -966,8 +863,8 @@ impl LivelinessSampleSink for NoSink {
 /// the session's limits.
 pub trait ObserverTables: LocalSubscribers + Sized {
     /// Write tables of no entity at `at`, one table at a time, so the tables are never a value of
-    /// their own on a stack: the largest value this holds is one table. Of the lent policy they
-    /// were lent no rows, and refuse every registration; [`LentTables::lend`] makes the ones a
+    /// their own on a stack: the largest value this holds is one table. Of the region policy they
+    /// were placed no rows, and refuse every registration; a region's description places the ones a
     /// session holds.
     ///
     /// # Safety
@@ -1045,18 +942,6 @@ pub trait LivelinessTables<Sink, Id> {
     );
 }
 
-/// An [`ObserverTables`] whose rows a session's arena lends at its open
-/// ([`SlotObserverOf::lent`]).
-pub trait LentTables: ObserverTables {
-    /// What the tables are lent by: how many rows of each kind.
-    type Rows;
-
-    /// Tables of no entity, their rows lent from `arena` as `rows` states, their keys kept in
-    /// `keys`, the session's key arena. Refused, the rows lent so far going back with the arena,
-    /// when the arena has not the room or `rows` is past the build's bound.
-    fn lend(arena: &mut Arena, keys: KeySpace, rows: Self::Rows) -> Result<Self, LendRefused>;
-}
-
 /// An [`ObserverTables`] of the on-use policy, made with the count of each table and no memory,
 /// which each table takes at its first row ([`SlotObserverOf::counted`]).
 #[cfg(feature = "alloc")]
@@ -1089,19 +974,6 @@ pub struct RegistryTables<S, Q, L: LivelinessSampleSink, P: Storage = Profile> {
     /// The tokens the session holds, which a peer's liveliness Interest is answered from.
     #[cfg(feature = "liveliness-token")]
     pub local_tokens: LocalTokenRegistry<P>,
-}
-
-/// How many rows each registry of [`RegistryTables`] of the lent policy is lent.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct RegistryRows {
-    /// The subscriptions (`MAX_SUBSCRIPTIONS`).
-    pub subscribers: usize,
-    /// The queryables (`MAX_QUERYABLES`).
-    pub queryables: usize,
-    /// The liveliness subscribers (`MAX_LIVELINESS_SUBSCRIPTIONS`).
-    pub liveliness_subscribers: usize,
-    /// The tokens the session holds (`MAX_LOCAL_TOKENS`).
-    pub local_tokens: usize,
 }
 
 /// The subscriptions are the subscriber table's: every read is its own.
@@ -1317,32 +1189,8 @@ impl<S, Q, L: LivelinessSampleSink, P: Storage> LivelinessTables<L, u64>
     }
 }
 
-impl<S, Q, L: LivelinessSampleSink> LentTables for RegistryTables<S, Q, L, Lent> {
-    type Rows = RegistryRows;
-
-    fn lend(arena: &mut Arena, keys: KeySpace, rows: RegistryRows) -> Result<Self, LendRefused> {
-        Ok(Self {
-            subscribers: SubscriberTable::lent(arena, keys, rows.subscribers)?,
-            #[cfg(feature = "query-queryable")]
-            queryables: QueryableRegistry::lent(arena, keys, rows.queryables)?,
-            #[cfg(not(feature = "query-queryable"))]
-            queryables: core::marker::PhantomData,
-            #[cfg(feature = "liveliness-subscriber")]
-            liveliness_subscribers: LivelinessSubscriberTable::lent(
-                arena,
-                keys,
-                rows.liveliness_subscribers,
-            )?,
-            #[cfg(not(feature = "liveliness-subscriber"))]
-            liveliness_subscribers: core::marker::PhantomData,
-            #[cfg(feature = "liveliness-token")]
-            local_tokens: LocalTokenRegistry::lent(arena, keys, rows.local_tokens)?,
-        })
-    }
-}
-
 /// The session's one table set keeps no quota of its own: each table's bound is the rows its
-/// creator gave it ([`SessionTables::limit_to`], [`SessionTables::lent`]), and a key it cannot
+/// creator gave it ([`SessionTables::limit_to`]), and a key it cannot
 /// keep is refused by the key arena. Of the session's limits it reads the match cache's size.
 impl<F: RowCallbacks, P: Storage> ObserverTables for SessionTables<F, P> {
     unsafe fn init_empty_at(at: *mut Self) {
@@ -1413,14 +1261,6 @@ impl<F: RowCallbacks, P: Storage>
     ) {
         let (own, subscribers) = SessionTables::liveliness_mut(self);
         (Some(own), Some(subscribers))
-    }
-}
-
-impl<F: RowCallbacks> LentTables for SessionTables<F, Lent> {
-    type Rows = TableRows;
-
-    fn lend(arena: &mut Arena, keys: KeySpace, rows: TableRows) -> Result<Self, LendRefused> {
-        Self::lent(arena, keys, &rows)
     }
 }
 
@@ -1761,28 +1601,7 @@ impl<K: ObserverSinks, P: crate::bounded::LaidOut, M: MatchingReport> SlotObserv
     }
 }
 
-impl<K: ObserverSinks, M: MatchingReport> SlotObserverOf<K, Lent, M> {
-    /// An observer with nothing registered over `tables`, its declaration watchers' lists lent no
-    /// rows: what a walk of a description that holds the observer's lines among others' lends them
-    /// where it lies ([`SlotObserverOf::places`]), the tables' lines with them.
-    pub fn over(tables: K::Tables<Lent>) -> Self {
-        Self {
-            tables,
-            #[cfg(all(feature = "alloc", feature = "switchboard"))]
-            switchboard: SwitchboardRegistry::new(),
-            #[cfg(feature = "declare-subscriber")]
-            remote_subscribers: RemoteSubscriberTable::default(),
-            #[cfg(feature = "declare-queryable")]
-            remote_queryables: RemoteQueryableTable::default(),
-            #[cfg(not(any(feature = "declare-subscriber", feature = "declare-queryable")))]
-            matching: core::marker::PhantomData,
-            #[cfg(feature = "liveliness-token")]
-            liveliness: LivelinessRegistry::default(),
-            #[cfg(all(feature = "shared-application-half", feature = "liveliness-subscriber"))]
-            token_holders: TokenHolders::new(),
-        }
-    }
-
+impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
     /// How many rows each declaration watcher list is given under `limits`: the session's
     /// `MAX_DECL_OBSERVERS`, under the build's. Refused past the build's value. A build that
     /// states no value of it gives its lists no row, as their type holds none.
@@ -1827,7 +1646,7 @@ impl<K: ObserverSinks, M: MatchingReport> SlotObserverOf<K, crate::bounded::OnUs
             feature = "declare-queryable",
             feature = "liveliness-token"
         ))]
-        let watchers = SlotObserverOf::<K, Lent, M>::decl_watcher_rows(limits)?;
+        let watchers = Self::decl_watcher_rows(limits)?;
         let mut observer = Self {
             tables: <K::Tables<crate::bounded::OnUse> as CountedTables>::counted(keys, rows),
             #[cfg(all(feature = "alloc", feature = "switchboard"))]
@@ -2183,6 +2002,24 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
                         .subscribers
                         .mapping_spaces_over(self.tables.own_space()),
                 );
+                // The answer to a queryables Interest is read off the queryables at the drain,
+                // so only the Interest is kept until then.
+                #[cfg(all(
+                    feature = "alloc",
+                    feature = "query-queryable",
+                    feature = "declare-queryable",
+                    feature = "interest-answer",
+                    any(feature = "liveliness-token", feature = "declare-subscriber")
+                ))]
+                if let Some(interest) = record.interest() {
+                    peers.queries.owe_queryables_answer(
+                        interest,
+                        peers
+                            .subscribers
+                            .mapping_spaces_over(self.tables.own_space())
+                            .from_sender(record.sender()),
+                    );
+                }
             }
             RecordKind::Response | RecordKind::ResponseFinal => {
                 #[cfg(any(
@@ -2224,8 +2061,26 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
             record,
             spaces,
             &mut peers.replies,
-            &mut peers.finals,
+            &mut peers.finals.of_link(crate::peer_tables::PEER_LINK, 0),
         );
+    }
+
+    /// The queryables' plane of a Request lent where its frame lies, for a caller that takes every
+    /// query ahead of the planes (`TakenAhead::queries`) and keeps what each owes of its Final
+    /// itself (`finals`), the replies staged in `peers` as the plane's own are.
+    #[cfg(all(wz_lent_records, feature = "query-queryable"))]
+    pub fn dispatch_query_record<T: Storage, F: crate::reply_stage::RequestFinals>(
+        &mut self,
+        cx: &mut K::Delivery,
+        peers: &mut PeerTables<T>,
+        record: &crate::driver_loop::InPlaceRecord<'_, '_>,
+        finals: &mut F,
+    ) {
+        let (own, queryables) = self.tables.queries_mut();
+        let spaces = peers.subscribers.mapping_spaces_over(own);
+        peers
+            .queries
+            .dispatch_record(queryables, cx, record, spaces, &mut peers.replies, finals);
     }
 
     /// The planes of a Declare lent where its frame lies, in the order the planes of an event take
@@ -2414,12 +2269,10 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
 
     /// [`Self::flush_pending`] without the `Final`s: the replies, the answers to the
     /// session's interests and the terminated-get prunes leave through `actions`, and
-    /// what is owed in `peers.finals` stays staged. For a host that holds each `Final`
-    /// behind the queries a callback may still answer, takes the owed ones with
-    /// [`FinalStage::take_owed`](crate::reply_stage::FinalStage::take_owed), which leaves
-    /// `peers.finals` its quota, and sends each when the last of them has, so no `Final`
-    /// overtakes a reply. The replies it drains are one burst, as
-    /// `flush_pending`'s are.
+    /// what is owed in `peers.finals` stays held. For a host that keeps each query's `Final`
+    /// in rows of its own, behind the queries a callback may still answer, and sends each
+    /// once its last hold lets go, so no `Final` overtakes a reply. The replies it drains
+    /// are one burst, as `flush_pending`'s are.
     pub fn flush_pending_replies<S, Q: RequesterTables, T: Storage>(
         &mut self,
         peers: &mut PeerTables<T>,
@@ -2533,21 +2386,9 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         peers: &mut PeerTables<T>,
         room: &mut dyn FnMut() -> bool,
     ) -> bool {
-        self.flush_tokens_on_link_loss_while(cx, &mut peers.tokens, room)
-    }
-
-    /// [`Self::flush_liveliness_on_link_loss_while`] of tokens held apart from the tables of the
-    /// peer that declared them: a table split off them (`PeerTokens::split_off`) or the relation
-    /// of the tokens of the faces that went (`OwedTokens`), what a face that went still owes.
-    /// Whether none is left.
-    pub fn flush_tokens_on_link_loss_while<T: crate::declare::liveliness_subscriber::LostTokens>(
-        &mut self,
-        cx: &mut K::Delivery,
-        tokens: &mut T,
-        room: &mut dyn FnMut() -> bool,
-    ) -> bool {
         #[cfg(feature = "liveliness-subscriber")]
         {
+            let tokens = &mut peers.tokens;
             let (_, subscribers) = self.tables.liveliness_mut();
             match subscribers {
                 Some(subscribers) => {
@@ -2576,7 +2417,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         }
         #[cfg(not(feature = "liveliness-subscriber"))]
         {
-            let _ = (cx, tokens, room);
+            let _ = (cx, peers, room);
             true
         }
     }
@@ -2652,11 +2493,15 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         sink: &S,
     ) {
         #[cfg(all(feature = "query-queryable", feature = "codec-response-final"))]
-        for (rid, qos) in peers.finals.drain_owed() {
-            sink.send_response_final(rid, qos);
-        }
+        peers
+            .finals
+            .end_owed(crate::peer_tables::PEER_LINK, |rid, qos| {
+                sink.send_response_final(rid, qos)
+            });
         #[cfg(all(feature = "query-queryable", not(feature = "codec-response-final")))]
-        peers.finals.drain_owed().for_each(drop);
+        peers
+            .finals
+            .end_owed(crate::peer_tables::PEER_LINK, |_, _| ());
         #[cfg(not(all(feature = "query-queryable", feature = "codec-response-final")))]
         let _ = (peers, sink);
     }
@@ -2738,6 +2583,26 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
                 }
             }
         }
+        #[cfg(all(
+            feature = "alloc",
+            feature = "query-queryable",
+            feature = "declare-queryable",
+            any(feature = "liveliness-token", feature = "declare-subscriber")
+        ))]
+        if let Some(owed) = peers.queries.take_queryables_answer() {
+            if owed.final_only {
+                sink.send_declare_final_reply(owed.interest_id);
+            } else {
+                crate::query::LocalQueryables::answer_queryable_interest(
+                    self.tables.queryables(),
+                    owed.interest_id,
+                    owed.pattern,
+                    owed.aggregate,
+                    owed.to,
+                    sink,
+                );
+            }
+        }
     }
 
     /// The liveliness gets that terminated, through `prune_liveliness_get_interest`.
@@ -2773,6 +2638,16 @@ fn stages_replies<Q: RequesterTables, T: Storage>(peers: &PeerTables<T>, request
     #[cfg(all(feature = "liveliness-token", feature = "interest-answer"))]
     {
         staged |= !peers.token_answers.is_empty();
+    }
+    #[cfg(all(
+        feature = "alloc",
+        feature = "query-queryable",
+        feature = "declare-queryable",
+        feature = "interest-answer",
+        any(feature = "liveliness-token", feature = "declare-subscriber")
+    ))]
+    {
+        staged |= peers.queries.owes_queryables_answer();
     }
     #[cfg(feature = "liveliness-get")]
     {
@@ -2991,7 +2866,7 @@ mod tests {
     #[test]
     fn the_slot_fan_delivers_a_peers_push_to_a_table_set() {
         use crate::session_tables::KeyForm;
-        let mut observer = SlotObserverOf::<super::lent_tests::TableSinks>::new();
+        let mut observer = SlotObserverOf::<super::placed_tests::TableSinks>::new();
         let mut peers = PeerTables::new();
         let mut requesters = Req::new();
         let seen = Arc::new(Mutex::new(Vec::new()));
@@ -3025,7 +2900,7 @@ mod tests {
     fn the_slot_fan_says_how_many_pushes_no_subscription_took() {
         use crate::session_tables::KeyForm;
         use wz_codecs::lent::{Push, WireexprLocal};
-        let mut observer = SlotObserverOf::<super::lent_tests::TableSinks>::new();
+        let mut observer = SlotObserverOf::<super::placed_tests::TableSinks>::new();
         let mut peers = PeerTables::new();
         let mut requesters = Req::new();
         let seen = Arc::new(Mutex::new(Vec::new()));
@@ -3078,7 +2953,7 @@ mod tests {
     fn the_slot_fan_delivers_a_peers_push_beside_no_requesters() {
         use crate::session_tables::KeyForm;
         assert_eq!(core::mem::size_of::<NoRequesters>(), 0);
-        let mut observer = SlotObserverOf::<super::lent_tests::TableSinks>::new();
+        let mut observer = SlotObserverOf::<super::placed_tests::TableSinks>::new();
         let mut peers = PeerTables::new();
         let mut requesters = NoRequesters;
         let seen = Arc::new(Mutex::new(Vec::new()));
@@ -3161,7 +3036,7 @@ mod tests {
         type QueryableId = crate::session_tables::QueryableHandle;
         type LivelinessSubscriberId = crate::session_tables::LivelinessSubscriberHandle;
         type Delivery = HandleLog;
-        type Tables<P: Storage> = SessionTables<super::lent_tests::BoxedRows, P>;
+        type Tables<P: Storage> = SessionTables<super::placed_tests::BoxedRows, P>;
         type Queryable = NoSink;
         type LivelinessSubscriber = NoSink;
         type Declared = NoSink;
@@ -4553,74 +4428,29 @@ mod tests {
 }
 
 #[cfg(all(test, feature = "alloc"))]
-mod lent_tests {
-    //! An observer whose application tables a session's arena lent: the rows lent are what bound
-    //! them, and the tables answer a peer side of another policy.
+mod placed_tests {
+    //! An observer whose application tables, and a face's requesters, a region places by their
+    //! description, and an observer over the registries of the build's profile held to the
+    //! session's limits: what bounds each table, where their keys lie, and that the tables answer
+    //! a peer side of another policy.
     use super::*;
-    use crate::bounded::ARENA_ALIGN;
+    use crate::bounded::Region;
+    use crate::key_arena::{KeyArena, KeySpace};
+    use crate::limit_binding::LimitSpec;
     use crate::limits::SessionLimits;
     use crate::locality::Locality;
     use crate::registry_error::RegisterError;
     use crate::reply::ReplyHandle;
     use crate::reply_acceptance::ReplyAcceptance;
     use crate::reply_sink::{BoxedReplySink, ReplyView};
+    use crate::session_tables::tests::{placed, PLACED_KEY_BYTES};
+    use crate::session_tables::KeyForm;
     use crate::sink::{BoxedSink, SampleView};
     use crate::wire_id::RequestId;
     use core::ptr::NonNull;
 
-    /// One block of an arena's memory, aligned as an arena's spans start.
-    #[derive(Clone, Copy)]
-    #[repr(C, align(16))]
-    struct Block([u8; ARENA_ALIGN]);
-
-    /// An arena over `bytes` bytes the test process leaks, so it outlives every table lent from it.
-    pub(super) fn arena(bytes: usize) -> Arena {
-        let blocks = bytes.div_ceil(ARENA_ALIGN);
-        let region: &'static mut [Block] = std::vec![Block([0; ARENA_ALIGN]); blocks].leak();
-        // SAFETY: the region is aligned to `ARENA_ALIGN`, as its blocks are, holds at least
-        // `bytes` bytes, and is leaked, so nothing else uses it and it outlives every lent table.
-        unsafe { Arena::over(NonNull::from(region).cast::<u8>(), bytes) }
-    }
-
-    /// A key arena of `bytes` bytes of blocks, lent from an arena of its own, so an arena tables
-    /// are lent from is laid out by their plan alone.
-    pub(super) fn keys(bytes: usize) -> KeySpace {
-        arena(KeySpace::span_bytes(bytes).expect("a small key arena"))
-            .lend_keys(bytes, SessionLimits::defaults().max_keyexpr_bytes_held())
-            .expect("the arena is the key arena's span")
-    }
-
     fn sink() -> BoxedSink {
         BoxedSink::new(|_sample: &dyn SampleView| {})
-    }
-
-    /// An observer over application tables of the lent policy, lent `rows` from an arena of
-    /// their own, their keys kept in `keys`, held to the session's limits.
-    fn lent_over<K: ObserverSinks>(
-        keys: KeySpace,
-        rows: <K::Tables<Lent> as LentTables>::Rows,
-    ) -> SlotObserverOf<K, Lent>
-    where
-        K::Tables<Lent>: LentTables,
-    {
-        let tables =
-            LentTables::lend(&mut arena(1 << 16), keys, rows).expect("the arena has the rows");
-        let mut observer = SlotObserverOf::<K, Lent>::over(tables);
-        observer.limit_to(&SessionLimits::defaults());
-        observer
-    }
-
-    /// An observer of `subscribers` lent rows whose patterns are kept in `keys`.
-    fn lent_in(subscribers: usize, keys: KeySpace) -> SlotObserverOf<HeapSinks, Lent> {
-        let rows = RegistryRows {
-            subscribers,
-            ..RegistryRows::default()
-        };
-        lent_over::<HeapSinks>(keys, rows)
-    }
-
-    fn lent_with(subscribers: usize) -> SlotObserverOf<HeapSinks, Lent> {
-        lent_in(subscribers, keys(4096))
     }
 
     /// The callbacks of the table set an observer keeps its subscriptions in: boxed closures for
@@ -4656,22 +4486,48 @@ mod lent_tests {
         type Undeclared = NoSink;
     }
 
-    /// An observer of table-set subscriptions lent `subscribers` rows of that set.
-    fn table_set_lent(subscribers: usize) -> SlotObserverOf<TableSinks, Lent> {
+    /// An observer of table-set subscriptions over tables of the region policy held to `rows`,
+    /// their keys kept in at most `key_bytes` of the region's key arena, with that arena's space;
+    /// its watchers' lists are placed no rows.
+    fn observer_in(
+        rows: &TableRows,
+        key_bytes: usize,
+    ) -> (SlotObserverOf<TableSinks, Region>, KeySpace) {
+        let (tables, keys) = placed::<BoxedRows>(rows, key_bytes);
+        let mut observer = SlotObserverOf {
+            tables,
+            #[cfg(feature = "switchboard")]
+            switchboard: SwitchboardRegistry::new(),
+            #[cfg(feature = "declare-subscriber")]
+            remote_subscribers: RemoteSubscriberTable::default(),
+            #[cfg(feature = "declare-queryable")]
+            remote_queryables: RemoteQueryableTable::default(),
+            #[cfg(not(any(feature = "declare-subscriber", feature = "declare-queryable")))]
+            matching: core::marker::PhantomData,
+            #[cfg(feature = "liveliness-token")]
+            liveliness: LivelinessRegistry::default(),
+            #[cfg(all(feature = "shared-application-half", feature = "liveliness-subscriber"))]
+            token_holders: TokenHolders::new(),
+        };
+        observer.limit_to(&SessionLimits::defaults());
+        (observer, keys)
+    }
+
+    /// [`observer_in`] of `subscribers` rows of the table set.
+    fn observer_with(subscribers: usize) -> SlotObserverOf<TableSinks, Region> {
         let rows = TableRows {
             subscribers,
             ..TableRows::default()
         };
-        lent_over::<TableSinks>(keys(4096), rows)
+        observer_in(&rows, PLACED_KEY_BYTES).0
     }
 
-    /// A table set holding the observer's subscriptions is lent the rows its `TableRows` state:
-    /// one row lent, the second subscription is refused as a full table, and a set lent none
+    /// A table set holding the observer's subscriptions holds the rows its `TableRows` state:
+    /// held to one row, the second subscription is refused as a full table, and a set held to none
     /// refuses the first.
     #[test]
-    fn a_lent_table_set_keeps_the_subscriptions_its_rows_hold() {
-        use crate::session_tables::KeyForm;
-        let mut observer = table_set_lent(1);
+    fn a_placed_table_set_keeps_the_subscriptions_its_rows_hold() {
+        let mut observer = observer_with(1);
         observer
             .tables
             .declare_subscriber("demo/a", Locality::Any, KeyForm::default(), sink())
@@ -4679,16 +4535,16 @@ mod lent_tests {
         let refused = observer
             .tables
             .declare_subscriber("demo/b", Locality::Any, KeyForm::default(), sink())
-            .expect_err("one row was lent");
+            .expect_err("one row is held");
         assert!(matches!(refused.why, RegisterError::TableFull));
         assert!(observer.tables.has_local_matching("demo/a"));
         assert!(!observer.tables.has_local_matching("demo/b"));
 
-        let mut none = table_set_lent(0);
+        let mut none = observer_with(0);
         let refused = none
             .tables
             .declare_subscriber("demo/a", Locality::Any, KeyForm::default(), sink())
-            .expect_err("no row was lent");
+            .expect_err("no row is held");
         assert!(matches!(refused.why, RegisterError::TableFull));
     }
 
@@ -4696,17 +4552,17 @@ mod lent_tests {
     /// lent no rows at all, keeps it.
     #[test]
     fn a_lent_peer_side_keeps_its_own_zid() {
-        let mut side = crate::pubsub::SubscriberPeer::<Lent>::default();
+        let mut side = crate::pubsub::SubscriberPeer::<crate::bounded::Lent>::default();
         assert!(side.set_own_zid_bytes(&[1, 2, 3]));
         assert_eq!(side.own_zid(), Some(&[1u8, 2, 3][..]));
     }
 
-    /// The application's tables answer the tables of a peer of any storage policy: a lent observer
-    /// dispatches against a peer of the static policy, and a lost link drops what that peer
-    /// declared, which is nothing here.
+    /// The application's tables answer the tables of a peer of any storage policy: an observer of
+    /// the region policy dispatches against a peer of the static policy, and a lost link drops
+    /// what that peer declared, which is nothing here.
     #[test]
-    fn a_lent_observer_dispatches_against_a_peer_of_the_static_policy() {
-        let mut observer = lent_with(2);
+    fn a_placed_observer_dispatches_against_a_peer_of_the_static_policy() {
+        let mut observer = observer_with(2);
         let mut peers = PeerTables::<crate::bounded::Static>::new_static();
         let mut requesters = Requesters::<BoxedReplySink, BoxedReplySink>::new();
         observer.dispatch_event(
@@ -4718,21 +4574,32 @@ mod lent_tests {
         assert_eq!(observer.flush_declarations_on_link_loss(&mut peers), 0);
     }
 
-    /// Two subscriptions lent, under a quota that admits more: the third is refused as a full
-    /// table, and the row an unregistration gives back takes the next.
+    /// Two subscriptions admitted by the session's limits: the third is refused as a full table,
+    /// and the room an unregistration gives back takes the next. Turned red by registries that
+    /// read their bound from the build rather than from the limits they are held to.
     #[test]
-    fn a_lent_observer_refuses_past_the_rows_it_was_lent() {
-        let mut observer = lent_with(2);
+    fn an_observer_refuses_past_the_subscriptions_its_limits_admit() {
+        let mut limits = SessionLimits::defaults();
+        if let Err(refused) = limits.select_max_subscriptions(Quota::at_most(2)) {
+            // Only a build that keeps another value alone refuses two, and its refusal is what
+            // it has to show; a build that allows a choice fails here.
+            assert!(
+                crate::limits::MaxSubscriptions::DOMAIN.is_singleton(),
+                "two refused where the build allows a choice: {refused}"
+            );
+            return;
+        }
+        let mut observer = SlotObserverOf::<HeapSinks>::with_limits(&limits);
         let first = observer
             .tables
             .subscribers
             .register_sink("demo/a", Locality::Any, sink())
-            .expect("a row is free");
+            .expect("under the limit");
         observer
             .tables
             .subscribers
             .register_sink("demo/b", Locality::Any, sink())
-            .expect("the last row is free");
+            .expect("at the limit");
         assert!(matches!(
             observer
                 .tables
@@ -4748,36 +4615,40 @@ mod lent_tests {
             .is_ok());
     }
 
-    /// A wild key is canonized in a working buffer of its own, not one of the table's lent
-    /// policy, so the lent tables take it as any other key.
+    /// A wild key is canonized in a working buffer of its own, not one of the table's placed
+    /// policy, so the placed tables take it as any other key.
     #[test]
-    fn a_lent_observer_takes_a_wild_key() {
-        let mut observer = lent_with(1);
+    fn a_placed_observer_takes_a_wild_key() {
+        let mut observer = observer_with(1);
         assert!(observer
             .tables
-            .subscribers
-            .register_sink("demo/**", Locality::Any, sink())
+            .declare_subscriber("demo/**", Locality::Any, KeyForm::default(), sink())
             .is_ok());
     }
 
-    /// The registries of a lent observer are each lent their own rows: one queryable row lent,
-    /// the second queryable is refused as a full table, and the subscriber table's row is its own.
+    /// The registries of an observer are each held to their own limit: one queryable admitted,
+    /// the second is refused as a full table, and the subscriber table's room is its own.
     #[cfg(feature = "query-queryable")]
     #[test]
-    fn a_lent_observers_registries_are_each_lent_their_own_rows() {
+    fn an_observers_registries_are_each_held_to_their_own_limit() {
         use crate::query_sink::{BoxedQuerySink, QueryView, ReplyOut};
         let answer = || BoxedQuerySink::new(|_q: &dyn QueryView, _r: &mut dyn ReplyOut| {});
-        let rows = RegistryRows {
-            subscribers: 1,
-            queryables: 1,
-            ..RegistryRows::default()
-        };
-        let mut observer = lent_over::<HeapSinks>(keys(4096), rows);
+        let mut limits = SessionLimits::defaults();
+        if let Err(refused) = limits.select_max_queryables(Quota::at_most(1)) {
+            // Only a build that keeps another value alone refuses one, and its refusal is what
+            // it has to show; a build that allows a choice fails here.
+            assert!(
+                crate::limits::MaxQueryables::DOMAIN.is_singleton(),
+                "one refused where the build allows a choice: {refused}"
+            );
+            return;
+        }
+        let mut observer = SlotObserverOf::<HeapSinks>::with_limits(&limits);
         observer
             .tables
             .queryables
             .register_sink("q/a", Locality::Any, false, answer())
-            .expect("the one queryable row is free");
+            .expect("the one queryable is admitted");
         assert!(matches!(
             observer
                 .tables
@@ -4789,38 +4660,27 @@ mod lent_tests {
             .tables
             .subscribers
             .register_sink("demo/a", Locality::Any, sink())
-            .expect("the subscriber table's row is its own");
+            .expect("the subscriber table's room is its own");
     }
 
-    /// An arena without the room refuses the observer's tables: nothing past what it has is lent.
-    /// (A build whose ceiling is under one row refuses them past the ceiling instead; either is a
-    /// refusal.)
-    #[test]
-    fn a_lent_observer_the_arena_cannot_hold_is_refused() {
-        let rows = RegistryRows {
-            subscribers: 1,
-            ..RegistryRows::default()
-        };
-        let refused = <<HeapSinks as ObserverSinks>::Tables<Lent> as LentTables>::lend(
-            &mut arena(0),
-            keys(64),
-            rows,
-        );
-        assert!(refused.is_err());
-    }
-
-    /// The session's own tokens are a registry of the application's tables, lent its own rows with
-    /// them: one row takes one token, the second is refused as a full table, and the tables answer
-    /// a peer's Interest from that registry. Turned red by tables that keep no registry of the
-    /// tokens, by one lent no rows of its own, or by tables that answer from another holder.
+    /// The session's own tokens are a registry of the application's tables, held to its own
+    /// limit: one token admitted, the second is refused as a full table, and the tables answer a
+    /// peer's Interest from that registry. Turned red by tables that keep no registry of the
+    /// tokens, by one held to another limit, or by tables that answer from another holder.
     #[cfg(feature = "liveliness-token")]
     #[test]
-    fn a_lent_observers_tokens_are_a_registry_of_its_tables_lent_their_own_rows() {
-        let rows = RegistryRows {
-            local_tokens: 1,
-            ..RegistryRows::default()
-        };
-        let mut observer = lent_over::<HeapSinks>(keys(4096), rows);
+    fn an_observers_tokens_are_a_registry_of_its_tables_held_to_their_own_limit() {
+        let mut limits = SessionLimits::defaults();
+        if let Err(refused) = limits.select_max_local_tokens(Quota::at_most(1)) {
+            // Only a build that keeps another value alone refuses one, and its refusal is what
+            // it has to show; a build that allows a choice fails here.
+            assert!(
+                crate::limits::MaxLocalTokens::DOMAIN.is_singleton(),
+                "one refused where the build allows a choice: {refused}"
+            );
+            return;
+        }
+        let mut observer = SlotObserverOf::<HeapSinks>::with_limits(&limits);
         assert_eq!(observer.tables.local_tokens.register(7, "live/a"), Ok(true));
         assert_eq!(
             observer.tables.local_tokens.register(8, "live/b"),
@@ -4835,70 +4695,81 @@ mod lent_tests {
         assert_eq!(held, [(7, std::string::String::from("live/a"))]);
     }
 
-    /// The requesters of one face, with the heap profile's reply sinks.
-    type Lending = Requesters<BoxedReplySink, BoxedReplySink, Lent>;
+    /// The requesters of one face, with the heap profile's reply sinks, of the region policy.
+    type Placing = Requesters<BoxedReplySink, BoxedReplySink, Region>;
 
-    /// The requesters of one face, `queries` rows of pending queries and `gets` of liveliness
-    /// snapshots lent from an arena of their own.
-    fn requesters(queries: usize, gets: usize) -> Lending {
-        requesters_in(queries, gets, keys(4096))
+    /// A face's requesters, their rows and their key arena, in a block of their own.
+    struct PlacedRequesters {
+        requesters: Placing,
+        rows: RequesterRegionRows<BoxedReplySink, BoxedReplySink>,
+        keys: KeyArena<PLACED_KEY_BYTES>,
     }
 
-    /// [`requesters`] whose pending queries keep their keys in `keys`.
-    fn requesters_in(queries: usize, gets: usize, keys: KeySpace) -> Lending {
-        Lending::lent(
-            &mut arena(1 << 16),
-            keys,
-            RequesterRows {
-                queries,
-                liveliness_gets: gets,
-            },
-            &SessionLimits::defaults(),
-        )
-        .expect("the arena has the rows")
+    /// Requesters of the region policy placed by their description in a zeroed block the test
+    /// process leaks, held to `limits`, the keys their gets are gated on kept in at most
+    /// `key_bytes` of the block's key arena, with that arena's space.
+    fn requesters_in(limits: &SessionLimits, key_bytes: usize) -> (Placing, KeySpace) {
+        let layout = std::alloc::Layout::new::<PlacedRequesters>();
+        // SAFETY: the layout is of a type of some bytes.
+        let block = unsafe { std::alloc::alloc_zeroed(layout) };
+        let region = NonNull::new(block).expect("the test allocator answers");
+        let at = block.cast::<PlacedRequesters>();
+        // SAFETY: the block is a `PlacedRequesters` whose rows and key arena are `ZeroEmpty`; the
+        // requesters are written as `Default` makes them before they are placed, as their
+        // description asks. The block is leaked, so the key arena neither moves nor is given back,
+        // and it is reached by this one reference, made before any key exists and not used after
+        // `space`.
+        let space = unsafe {
+            core::ptr::addr_of_mut!((*at).requesters).write(Placing::default());
+            (*core::ptr::addr_of_mut!((*at).keys))
+                .space_of(key_bytes, limits.max_keyexpr_bytes_held())
+        };
+        let lines = Placing::places(
+            core::mem::offset_of!(PlacedRequesters, requesters),
+            core::mem::offset_of!(PlacedRequesters, rows),
+        );
+        // SAFETY: the description is the block's own, its lines naming the registries' columns
+        // and handle in it and the rows beside them, which nothing else reaches; the key arena
+        // stays in the leaked block.
+        unsafe { crate::key_arena::place_region(region, space, &lines) };
+        // SAFETY: the requesters' rows and keys lie beside them in the block, not in them, so the
+        // requesters moved out reach them where they were placed; the block's copy is never read
+        // or dropped again.
+        let mut requesters = unsafe { core::ptr::read(core::ptr::addr_of!((*at).requesters)) };
+        requesters.limit_to(limits);
+        (requesters, space)
     }
 
     fn reply_sink() -> BoxedReplySink {
         BoxedReplySink::new(|_reply: &dyn ReplyView| {}, |_rid: RequestId| {})
     }
 
-    /// A session that asks nothing lends its requester side no byte of its arena, whatever rows
-    /// its plan states. The CONTROL is the requesters of a session that asks, lent the same rows,
-    /// which take bytes for them.
-    #[test]
-    fn no_requesters_take_no_byte_of_the_arena() {
-        let rows = RequesterRows {
-            queries: 2,
-            liveliness_gets: 0,
-        };
-        assert_eq!(NoRequesters::arena_bytes(rows), Some(0));
-        let mut none = arena(1 << 12);
-        let mut held = NoRequesters::lent(&mut none, keys(256), rows, &SessionLimits::defaults())
-            .expect("nothing to refuse");
-        held.clear();
-        assert_eq!(none.high_water(), 0);
-        assert!(
-            Lending::arena_bytes(rows).expect("small") > 0,
-            "CONTROL: the requesters of a session that asks take bytes for the rows"
-        );
-    }
-
     /// Hold query `rid` pending in `requesters`, accepting a reply on any key.
-    fn hold(requesters: &mut Lending, rid: RequestId) -> Result<ReplyHandle, RegisterError> {
+    fn hold(requesters: &mut Placing, rid: RequestId) -> Result<ReplyHandle, RegisterError> {
         requesters
             .replies
             .register_sink(rid, 1, None, ReplyAcceptance::Any, reply_sink())
     }
 
-    /// Two pending queries lent: the third get finds no room and is refused as a full table, and
-    /// the row its end gives back holds the next.
+    /// Two pending queries admitted: the third get finds no room and is refused as a full table,
+    /// and the room its end gives back holds the next.
     #[test]
-    fn lent_requesters_refuse_a_get_past_their_rows() {
-        let mut requesters = requesters(2, 1);
+    fn placed_requesters_refuse_a_get_past_their_limit() {
+        let mut limits = SessionLimits::defaults();
+        if let Err(refused) = limits.select_max_pending_queries(Quota::at_most(2)) {
+            // Only a build that keeps another value alone refuses two, and its refusal is what
+            // it has to show; a build that allows a choice fails here.
+            assert!(
+                crate::limits::MaxPendingQueries::DOMAIN.is_singleton(),
+                "two refused where the build allows a choice: {refused}"
+            );
+            return;
+        }
+        let (mut requesters, _) = requesters_in(&limits, PLACED_KEY_BYTES);
         assert!(requesters.replies.has_room());
         hold(&mut requesters, 1).expect("a row is free");
-        hold(&mut requesters, 2).expect("the last row is free");
-        assert!(!requesters.replies.has_room(), "both rows hold a query");
+        hold(&mut requesters, 2).expect("the last one admitted");
+        assert!(!requesters.replies.has_room(), "both admitted are held");
         assert!(matches!(
             hold(&mut requesters, 3),
             Err(RegisterError::TableFull)
@@ -4906,14 +4777,14 @@ mod lent_tests {
         assert_eq!(requesters.replies.len(), 2, "the refusal held nothing");
         assert!(requesters.replies.unregister(1));
         assert!(requesters.replies.has_room());
-        hold(&mut requesters, 3).expect("the row given back holds the next");
+        hold(&mut requesters, 3).expect("the room given back holds the next");
     }
 
-    /// A requester of the lent policy that no arena lent rows to has no room, and refuses a get
-    /// before anything is put in it: the fallback of a face no table was planned for.
+    /// A requester of the region policy that no description placed has no room, and refuses a get
+    /// before anything is put in it.
     #[test]
-    fn an_unlent_requester_refuses_every_get_before_holding_it() {
-        let mut requesters = Lending::default();
+    fn an_unplaced_requester_refuses_every_get_before_holding_it() {
+        let mut requesters = Placing::default();
         assert!(!requesters.replies.has_room());
         assert!(matches!(
             hold(&mut requesters, 1),
@@ -4922,71 +4793,72 @@ mod lent_tests {
         assert!(requesters.replies.is_empty());
     }
 
-    /// The patterns of a lent observer's subscriptions lie in the key arena it was handed, a block
-    /// each as long as the pattern, and match as they did inline: a subscription on `demo/a/x`
-    /// matches `demo/a/x` and not `demo/b`. Its unregistration gives the block back, and the next
-    /// pattern of that length takes the same bytes.
+    /// The patterns of a placed observer's subscriptions lie in the key arena it was handed, a
+    /// block each as long as the pattern, and match as they did inline: a subscription on
+    /// `demo/a/x` matches `demo/a/x` and not `demo/b`. Its undeclaration gives the block back, and
+    /// the next pattern of that length takes the same bytes.
     #[test]
-    fn a_lent_observers_patterns_lie_in_the_key_arena_and_match_as_before() {
+    fn a_placed_observers_patterns_lie_in_the_key_arena_and_match_as_before() {
         use crate::key_arena::block_bytes;
 
-        let keys = keys(256);
-        let mut observer = lent_in(2, keys);
-        let id = observer
+        let rows = TableRows {
+            subscribers: 2,
+            ..TableRows::default()
+        };
+        let (mut observer, keys) = observer_in(&rows, 256);
+        let sub = observer
             .tables
-            .subscribers
-            .register_sink("demo/a/x", Locality::Any, sink())
+            .declare_subscriber("demo/a/x", Locality::Any, KeyForm::default(), sink())
             .expect("a row and a block are free");
-        assert!(observer.tables.subscribers.has_local_matching("demo/a/x"));
-        assert!(!observer.tables.subscribers.has_local_matching("demo/b"));
+        assert!(observer.tables.has_local_matching("demo/a/x"));
+        assert!(!observer.tables.has_local_matching("demo/b"));
         assert_eq!(
             keys.counts().used,
             block_bytes("demo/a/x".len()).expect("short"),
             "one block of the pattern's length"
         );
         let peak = keys.counts().peak;
-        assert!(observer.tables.subscribers.unregister(id));
+        assert!(observer.tables.undeclare_subscriber(sub.handle).is_some());
         assert_eq!(keys.counts().used, 0, "the block went back");
         observer
             .tables
-            .subscribers
-            .register_sink("demo/c/y", Locality::Any, sink())
+            .declare_subscriber("demo/c/y", Locality::Any, KeyForm::default(), sink())
             .expect("the block given back holds the next");
-        assert!(observer.tables.subscribers.has_local_matching("demo/c/y"));
+        assert!(observer.tables.has_local_matching("demo/c/y"));
         assert_eq!(keys.counts().peak, peak, "the same bytes, taken again");
     }
 
     /// A subscription whose pattern finds no room in the observer's key arena is refused as a
     /// full table refuses it, with a row still free, and counted by the arena; the block an
-    /// unregistration gives back takes it.
+    /// undeclaration gives back takes it.
     #[test]
-    fn a_lent_observer_refuses_a_pattern_its_key_arena_cannot_hold() {
+    fn a_placed_observer_refuses_a_pattern_its_key_arena_cannot_hold() {
         use crate::key_arena::block_bytes;
 
-        let keys = keys(block_bytes("demo/k/1".len()).expect("short"));
-        let mut observer = lent_in(2, keys);
+        let rows = TableRows {
+            subscribers: 2,
+            ..TableRows::default()
+        };
+        let (mut observer, keys) =
+            observer_in(&rows, block_bytes("demo/k/1".len()).expect("short"));
         let first = observer
             .tables
-            .subscribers
-            .register_sink("demo/k/1", Locality::Any, sink())
+            .declare_subscriber("demo/k/1", Locality::Any, KeyForm::default(), sink())
             .expect("room for one pattern");
-        assert!(matches!(
-            observer
-                .tables
-                .subscribers
-                .register_sink("demo/k/2", Locality::Any, sink()),
-            Err(RegisterError::TableFull)
-        ));
+        let refused = observer
+            .tables
+            .declare_subscriber("demo/k/2", Locality::Any, KeyForm::default(), sink())
+            .expect_err("no room for a second pattern");
+        assert!(matches!(refused.why, RegisterError::TableFull));
         assert_eq!(
-            (observer.tables.subscribers.len(), keys.counts().refused),
+            (observer.tables.subscribers().len(), keys.counts().refused),
             (1, 1),
             "(subscriptions held, keys the arena refused)"
         );
-        assert!(observer.tables.subscribers.unregister(first));
+        assert!(observer.tables.undeclare_subscriber(first.handle).is_some());
         assert!(observer
             .tables
-            .subscribers
-            .register_sink("demo/k/2", Locality::Any, sink())
+            .declare_subscriber("demo/k/2", Locality::Any, KeyForm::default(), sink())
             .is_ok());
     }
 
@@ -4994,11 +4866,13 @@ mod lent_tests {
     /// room for is refused as a full table refuses it, while a get that accepts any key takes no
     /// key and is held. Its end gives the block back.
     #[test]
-    fn a_lent_get_whose_key_finds_no_room_is_refused_as_a_full_table() {
+    fn a_placed_get_whose_key_finds_no_room_is_refused_as_a_full_table() {
         use crate::key_arena::block_bytes;
 
-        let keys = keys(block_bytes("demo/q/1".len()).expect("short"));
-        let mut requesters = requesters_in(3, 0, keys);
+        let (mut requesters, keys) = requesters_in(
+            &SessionLimits::defaults(),
+            block_bytes("demo/q/1".len()).expect("short"),
+        );
         requesters
             .replies
             .register_sink(
@@ -5035,38 +4909,12 @@ mod lent_tests {
             .expect("the block given back holds the next key");
     }
 
-    /// What lending a face's requesters takes from an arena is what their plan states, to the byte.
-    #[test]
-    fn lent_requesters_take_the_bytes_their_plan_states() {
-        let rows = RequesterRows {
-            queries: 3,
-            liveliness_gets: 2,
-        };
-        let mut memory = arena(1 << 16);
-        let lent = Lending::lent(&mut memory, keys(64), rows, &SessionLimits::defaults())
-            .expect("the arena has the rows");
-        let planned = Lending::arena_bytes(rows).expect("within the address space");
-        assert_eq!(memory.high_water(), planned);
-        drop(lent);
-    }
-
-    /// An arena short of one face's requesters refuses them.
-    #[test]
-    fn lent_requesters_the_arena_cannot_hold_are_refused() {
-        let rows = RequesterRows {
-            queries: 1,
-            liveliness_gets: 0,
-        };
-        let refused = Lending::lent(&mut arena(0), keys(64), rows, &SessionLimits::defaults());
-        assert!(refused.is_err());
-    }
-
     /// A liveliness snapshot that ends leaves its marker, and draining the markers keeps the rows
-    /// the arena lent: the next snapshot is held in them.
+    /// the region placed: the next snapshot is held in them.
     #[cfg(feature = "liveliness-get")]
     #[test]
-    fn lent_liveliness_gets_keep_their_rows_across_a_drain() {
-        let mut requesters = requesters(1, 1);
+    fn placed_liveliness_gets_keep_their_rows_across_a_drain() {
+        let (mut requesters, _) = requesters_in(&SessionLimits::defaults(), PLACED_KEY_BYTES);
         let gets = &mut requesters.liveliness_gets;
         assert_eq!(gets.register(7, Some(10), reply_sink()), Ok(true));
         assert_eq!(gets.sweep_timed_out(11), 1);
@@ -5076,17 +4924,17 @@ mod lent_tests {
         assert_eq!(
             gets.register(8, None, reply_sink()),
             Ok(true),
-            "the drain kept the rows the arena lent"
+            "the drain kept the rows the region placed"
         );
     }
 
-    /// A lent table answers a peer side of the build's profile: a subscription registered after
-    /// the peer's FUTURE interest is staged for that peer when it reconciles.
+    /// A table of the build's profile answers a peer side of the static policy: a subscription
+    /// registered after the peer's FUTURE interest is staged for that peer when it reconciles.
     #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
     #[test]
-    fn a_lent_table_stages_a_future_push_for_a_peer_of_another_policy() {
-        let mut observer = lent_with(2);
-        let mut peer: crate::pubsub::SubscriberPeer = crate::pubsub::SubscriberPeer::default();
+    fn a_table_stages_a_future_push_for_a_peer_of_another_policy() {
+        let mut observer = SlotObserverOf::<HeapSinks>::with_limits(&SessionLimits::defaults());
+        let mut peer = crate::pubsub::SubscriberPeer::<crate::bounded::Static>::default();
         let now = observer
             .tables
             .subscribers
@@ -5148,7 +4996,7 @@ mod lent_tests {
     /// lists that take the build's value whatever the session's.
     #[test]
     fn a_watcher_lists_rows_are_the_sessions() {
-        type App = SlotObserverOf<HeapSinks, Lent>;
+        type App = SlotObserverOf<HeapSinks>;
         let mut lowered = SessionLimits::defaults();
         // A build whose value is one, or whose domain holds its value alone, has no lower one.
         if caps::MAX_DECL_OBSERVERS < 2
@@ -5197,7 +5045,7 @@ mod on_use_tests {
     //! An observer and a face's requesters of the on-use policy: each table made with its count and
     //! no memory, taking its rows at its first entry and refusing past its count, its keys counted
     //! against the session's key budget.
-    use super::lent_tests::TableSinks;
+    use super::placed_tests::TableSinks;
     use super::*;
     use crate::bounded::OnUse;
     use crate::limits::SessionLimits;
@@ -5293,7 +5141,7 @@ mod on_use_tests {
             type QueryableId = crate::session_tables::QueryableHandle;
             type LivelinessSubscriberId = crate::session_tables::LivelinessSubscriberHandle;
             type Delivery = ();
-            type Tables<P: Storage> = SessionTables<super::lent_tests::BoxedRows, P>;
+            type Tables<P: Storage> = SessionTables<super::placed_tests::BoxedRows, P>;
             type Queryable = NoSink;
             type LivelinessSubscriber = NoSink;
             type Declared = BoxedDeclSink;

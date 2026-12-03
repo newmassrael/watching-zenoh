@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 use super::*;
+use crate::bounded::{Arena, ARENA_ALIGN};
 use core::cell::Cell;
 use std::rc::Rc;
 
@@ -33,6 +34,19 @@ fn arena(bytes: usize) -> (Arena, *const u8) {
     // so nothing else uses it and it outlives the table.
     let arena = unsafe { Arena::over(base, blocks * ARENA_ALIGN) };
     (arena, base.as_ptr().cast_const())
+}
+
+/// `places` places of `arena`, each a place and `extra` bytes after it on the arena's alignment, one
+/// after another: the store a session's set source hands a face table (`Strided::over`).
+fn strided(arena: &mut Arena, places: usize, extra: usize) -> Strided<Place> {
+    let stride = Arena::span(core::mem::size_of::<Place>() + extra).expect("a place's span");
+    let base = arena
+        .lend_span(stride.checked_mul(places))
+        .expect("the arena has the spans");
+    // SAFETY: the span is the arena's next, lent to nothing before, starting on `ARENA_ALIGN`, which
+    // is at least a place's alignment, `stride` bytes for each of `places` places, each at least a
+    // place's size; the arena's memory is leaked, so it stays where it is past the store.
+    unsafe { Strided::over(base, stride, places) }
 }
 
 /// Take place `at` for a face of `kind` whose row is tagged `tag`: whether it was taken, and
@@ -72,7 +86,7 @@ fn put<S: PlaceStore<Place>, const N: usize>(
 fn every_held_place_is_walked_to_write_in_place_order() {
     let dropped = Rc::new(Cell::new(0));
     let (mut lender, _) = arena(4096);
-    let store = Strided::<Place>::lent(&mut lender, 4, 0).expect("the arena has the spans");
+    let store = strided(&mut lender, 4, 0);
     let mut table = FaceTable::<Place, _, 4>::over(store);
     for (at, tag) in [(0, 10), (1, 11), (3, 13)] {
         assert_eq!(
@@ -117,7 +131,7 @@ fn every_held_place_is_walked_to_write_in_place_order() {
 fn a_place_is_held_once_and_its_value_dropped_as_its_face_goes() {
     let dropped = Rc::new(Cell::new(0));
     let (mut lender, _) = arena(4096);
-    let store = Strided::<Place>::lent(&mut lender, 3, 0).expect("the arena has the spans");
+    let store = strided(&mut lender, 3, 0);
     let mut table = FaceTable::<Place, _, 3>::over(store);
     assert_eq!(table.places(), 3);
     assert_eq!(
@@ -168,7 +182,7 @@ fn a_place_no_face_takes_leaves_its_span_untouched() {
     let (mut lender, base) = arena(4096);
     let extra = 64;
     let stride = Arena::span(core::mem::size_of::<Place>() + extra).expect("small");
-    let store = Strided::<Place>::lent(&mut lender, 3, extra).expect("the arena has the spans");
+    let store = strided(&mut lender, 3, extra);
     let mut table = FaceTable::<Place, _, 3>::over(store);
     assert_eq!(
         put(&mut table, 1, FaceKind::Taken, 7, &dropped),
@@ -193,7 +207,7 @@ fn a_place_no_face_takes_leaves_its_span_untouched() {
 fn a_table_holds_no_place_past_its_kinds() {
     let dropped = Rc::new(Cell::new(0));
     let (mut lender, _) = arena(4096);
-    let store = Strided::<Place>::lent(&mut lender, 3, 0).expect("the arena has the spans");
+    let store = strided(&mut lender, 3, 0);
     let mut table = FaceTable::<Place, _, 2>::over(store);
     assert_eq!(table.places(), 2);
     assert_eq!(
@@ -301,7 +315,7 @@ fn an_allocated_store_of_the_bound_is_zero_bytes_and_takes_memory_at_its_first_p
 fn a_split_hands_out_one_place_and_reads_the_others_held() {
     let dropped = Rc::new(Cell::new(0));
     let (mut lender, _) = arena(4096);
-    let store = Strided::<Place>::lent(&mut lender, 4, 0).expect("the arena has the spans");
+    let store = strided(&mut lender, 4, 0);
     let mut table = FaceTable::<Place, _, 4>::over(store);
     for (at, tag) in [(0, 10), (1, 11), (3, 13)] {
         assert_eq!(
@@ -328,7 +342,7 @@ fn a_split_hands_out_one_place_and_reads_the_others_held() {
 fn a_take_is_handed_the_tables_maker() {
     let dropped = Rc::new(Cell::new(0));
     let (mut lender, _) = arena(4096);
-    let store = Strided::<Place>::lent(&mut lender, 2, 0).expect("the arena has the spans");
+    let store = strided(&mut lender, 2, 0);
     let mut table = FaceTable::<Place, _, 2, u32>::made_by(store, 40);
     for at in [0, 1] {
         // SAFETY: the maker writes the place whole.
@@ -395,7 +409,7 @@ fn a_table_written_in_place_holds_nothing_and_its_drop_lets_every_place_go() {
     type Table = FaceTable<Place, Strided<Place>, 3, (), PeerRows<4, 3>>;
     let dropped = Rc::new(Cell::new(0));
     let (mut lender, _) = arena(4096);
-    let store = Strided::<Place>::lent(&mut lender, 4, 0).expect("the arena has the spans");
+    let store = strided(&mut lender, 4, 0);
     let mut place = std::boxed::Box::new(MaybeUninit::<Table>::uninit());
     // SAFETY: the box's place is a whole table's, aligned, and holds nothing.
     unsafe {
@@ -447,7 +461,7 @@ fn a_table_written_in_place_holds_nothing_and_its_drop_lets_every_place_go() {
 fn a_faces_peers_are_walked_in_the_order_they_came_and_go_with_it() {
     let dropped = Rc::new(Cell::new(0));
     let (mut lender, _) = arena(4096);
-    let store = Strided::<Place>::lent(&mut lender, 3, 0).expect("the arena has the spans");
+    let store = strided(&mut lender, 3, 0);
     let mut table = FaceTable::<Place, _, 3, (), PeerRows<4, 3>>::made_by(store, ());
     assert!(
         table.add_peer(1, facts(1)).is_none(),
@@ -508,7 +522,7 @@ fn a_peers_changes_are_told_in_order_and_a_gone_peer_waits_for_its_departure() {
         crate::plane_lock::boxed_at(|at| unsafe { FacePlane::init_at(at) });
     let dropped = Rc::new(Cell::new(0));
     let (mut lender, _) = arena(4096);
-    let store = Strided::<Place>::lent(&mut lender, 3, 0).expect("the arena has the spans");
+    let store = strided(&mut lender, 3, 0);
     let mut table = FaceTable::<Place, _, 3, (), PeerRows<4, 3>>::made_by(store, ());
     put_group(&mut table, 1, &dropped);
     let a = table.add_peer(1, facts(1)).expect("a free row");
@@ -563,7 +577,7 @@ fn a_peers_changes_are_told_in_order_and_a_gone_peer_waits_for_its_departure() {
 fn a_peer_answers_the_place_of_its_face_while_its_row_is_held() {
     let dropped = Rc::new(Cell::new(0));
     let (mut lender, _) = arena(4096);
-    let store = Strided::<Place>::lent(&mut lender, 3, 0).expect("the arena has the spans");
+    let store = strided(&mut lender, 3, 0);
     let mut table = FaceTable::<Place, _, 3, (), PeerRows<4, 3>>::made_by(store, ());
     put_group(&mut table, 1, &dropped);
     put_group(&mut table, 2, &dropped);
@@ -598,7 +612,7 @@ fn a_faces_peers_are_walked_as_their_changes_announced_them() {
         crate::plane_lock::boxed_at(|at| unsafe { FacePlane::init_at(at) });
     let dropped = Rc::new(Cell::new(0));
     let (mut lender, _) = arena(4096);
-    let store = Strided::<Place>::lent(&mut lender, 3, 0).expect("the arena has the spans");
+    let store = strided(&mut lender, 3, 0);
     let mut table = FaceTable::<Place, _, 3, (), PeerRows<4, 3>>::made_by(store, ());
     put_group(&mut table, 1, &dropped);
     let a = table.add_peer(1, facts(1)).expect("a free row");
@@ -647,7 +661,7 @@ fn a_faces_peers_are_walked_as_their_changes_announced_them() {
 fn a_faces_peer_is_found_by_its_address_on_that_face_alone() {
     let dropped = Rc::new(Cell::new(0));
     let (mut lender, _) = arena(4096);
-    let store = Strided::<Place>::lent(&mut lender, 3, 0).expect("the arena has the spans");
+    let store = strided(&mut lender, 3, 0);
     let mut table = FaceTable::<Place, _, 3, (), PeerRows<4, 3>>::made_by(store, ());
     put_group(&mut table, 1, &dropped);
     put_group(&mut table, 2, &dropped);
@@ -706,7 +720,7 @@ fn a_face_tables_peer_rows_lie_apart_and_are_written_as_peers_take_them() {
     let mut lend = TableLender::new(&mut arena);
     let peers = Lots::lent(&mut lend, lent_rows);
     lend.finish().expect("the arena has the rows");
-    let store = Strided::<Place>::lent(&mut arena, 3, 0).expect("the arena has the spans");
+    let store = strided(&mut arena, 3, 0);
     let mut table = FaceTable::<Place, _, 3, (), Lots>::made_with(store, (), peers);
     // SAFETY: the rows are the first span of the leaked arena, lent before the places.
     let rows = || unsafe { core::slice::from_raw_parts(base, lent_rows * row) };

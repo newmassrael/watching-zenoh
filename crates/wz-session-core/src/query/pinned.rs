@@ -39,7 +39,7 @@ use super::{
 #[cfg(feature = "alloc")]
 use crate::bounded::Storage;
 #[cfg(feature = "alloc")]
-use crate::reply_stage::{FinalStage, FinalStaging};
+use crate::reply_stage::{Arrival, RequestFinals};
 #[cfg(feature = "alloc")]
 use crate::wireexpr_resolve::{
     resolve_wireexpr_in, resolve_wireexpr_into, KeyexprBuf, KeyexprPastBound,
@@ -205,27 +205,27 @@ impl QueryPeer {
     /// that cannot be read (owed nothing), one the table has no room to owe a Final for, one
     /// whose key does not resolve and one past the bounds the face holds queries to. The query
     /// handed back owes its Final once the walk is over, which stages nothing here.
-    pub fn pin_request<'q, PS: Storage, OS: Storage, S: Storage>(
+    pub fn pin_request<'q, PS: Storage, OS: Storage, F: RequestFinals>(
         &mut self,
         request: &'q RequestOwned,
         peer_keyexpr_table: impl Into<MappingSpaces<'q, PS, OS>>,
         room: &'q mut QueryRoom,
-        pending_final_rids: &mut FinalStage<S>,
+        pending_final_rids: &mut F,
     ) -> Option<PinnedQuery<'q>> {
         let RequestOwnedVariant::CodecZenohQuery(query) = &request.body else {
             return None;
         };
-        if !pending_final_rids.make_room() {
-            pending_final_rids.refuse_request();
-            return None;
-        }
+        let arrival = Arrival::of(&mut *pending_final_rids, request.rid)?;
         let qos = crate::declare_ext_qos::read_request_qos(request);
         // Read and acknowledged before the query is routed, and a value that cannot be read
         // drops the whole query with no Final, as its dispatch does.
         #[cfg(feature = "transport-shm")]
         let unswapped = match self.unswap_query_value(query, qos.priority().wire_byte() as usize) {
             Ok(value) => value,
-            Err(()) => return None,
+            Err(()) => {
+                arrival.close();
+                return None;
+            }
         };
         #[cfg(not(feature = "transport-shm"))]
         let unswapped = None;
@@ -246,7 +246,9 @@ impl QueryPeer {
         };
         let Some(keyexpr) = keyexpr else {
             if DispatchOutcome::UNRESOLVED.owes_final(self.answers_unresolved_queries()) {
-                pending_final_rids.owe(request.rid, qos);
+                arrival.owe_final(qos);
+            } else {
+                arrival.close();
             }
             return None;
         };
@@ -270,7 +272,7 @@ impl QueryPeer {
             max_attachment,
         ) {
             self.oversize_refused = self.oversize_refused.saturating_add(1);
-            pending_final_rids.owe(request.rid, qos);
+            arrival.owe_final(qos);
             return None;
         }
         *value = projection.shared_value;
@@ -297,6 +299,8 @@ impl QueryPeer {
             let _ = projection.plain_value;
             (None, None, None)
         };
+        // The walk of the query owes its Final once it is over.
+        arrival.hand_on();
         Some(PinnedQuery {
             rid: request.rid,
             target: crate::request_routing_context::read_request_target(request),
@@ -363,13 +367,13 @@ mod tests {
     fn an_own_space_alias_pins_the_query_under_our_key() {
         let (request, peer, own) = fixture();
         let mut room = QueryRoom::default();
-        let mut finals = FinalStage::new();
+        let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
         let query = QueryPeer::default()
             .pin_request(
                 &request,
                 MappingSpaces::with_own(&peer, &own),
                 &mut room,
-                &mut finals,
+                &mut finals.of_link(1, 0),
             )
             .expect("an M=0 alias resolves in our space");
         assert_eq!(query.hand(|view| String::from(view.keyexpr())), "demo/ours");
@@ -434,13 +438,13 @@ mod tests {
                 .is_ok());
         }
         let mut room = QueryRoom::default();
-        let mut finals = FinalStage::new();
+        let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
         let mut query = QueryPeer::default()
             .pin_request(
                 &request,
                 MappingSpaces::with_own(&peer, &own),
                 &mut room,
-                &mut finals,
+                &mut finals.of_link(1, 0),
             )
             .expect("an M=0 alias resolves in our space");
         let mut first = BoundedVec::<u32, 2, Static>::new_static();
@@ -471,7 +475,7 @@ mod tests {
                 &request,
                 MappingSpaces::with_own(&peer, &own),
                 &mut room,
-                &mut finals,
+                &mut finals.of_link(1, 0),
             )
             .expect("the same Request pins again");
         let mut unwritten = crate::bounded::PinnedCalls::<u32, 2>::new();
@@ -492,12 +496,12 @@ mod tests {
     fn without_an_own_space_the_same_alias_pins_no_query() {
         let (request, peer, _) = fixture();
         let mut room = QueryRoom::default();
-        let mut finals = FinalStage::new();
+        let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
         let pinned = QueryPeer::default().pin_request(
             &request,
             MappingSpaces::peer_only(&peer),
             &mut room,
-            &mut finals,
+            &mut finals.of_link(1, 0),
         );
         assert!(pinned.is_none());
     }

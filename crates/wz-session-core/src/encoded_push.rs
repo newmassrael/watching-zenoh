@@ -541,7 +541,7 @@ fn head_of<K: WireexprSource + ?Sized>(header: u8, key: &K) -> Vec<u8> {
 }
 
 /// The most bytes [`RelayPush::appended_entries`] writes: two entries of [`Z64_ENTRY_ROOM`].
-const APPENDED_ROOM: usize = 22;
+const APPENDED_ROOM: usize = 2 * Z64_ENTRY_ROOM;
 
 /// Close a chain whose last entry starts at `last`: that entry's chain flag taken off and the
 /// Push header's `Z` flag set. With no entry the header keeps the clear flag it was written with.
@@ -690,16 +690,14 @@ fn append_entry(bytes: &mut Vec<u8>, entry: &[u8]) -> usize {
 /// [`crate::ext_nodeid::set_z64_ext`] makes one: the header, then the value as an integer of the
 /// protocol.
 fn z64_entry(room: &mut [u8; Z64_ENTRY_ROOM], header: u8, value: u64) -> &[u8] {
-    let (head, body) = room.split_at_mut(1);
-    if let Some(first) = head.first_mut() {
-        *first = header;
-    }
+    let [first, body @ ..] = room;
+    *first = header;
     let len = wz_codecs::vle::encode_zint(body, value);
     room.get(..len.saturating_add(1)).unwrap_or_default()
 }
 
 /// The most bytes an entry [`z64_entry`] writes takes: its header and the longest integer.
-const Z64_ENTRY_ROOM: usize = 11;
+const Z64_ENTRY_ROOM: usize = 1 + wz_codecs::vle::VLE_LEN;
 
 /// A Push encoded once for every session of a fan-out, kept split where its key expression ends:
 /// the header and key expression of the key form it was encoded under, then the extensions and the

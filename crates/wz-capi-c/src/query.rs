@@ -1679,7 +1679,7 @@ pub unsafe extern "C" fn z_query_reply_err_options_default(
 /// coverage gate the other two run has nothing to check.
 ///
 /// Accumulated into the query marshal like its siblings, so an error reply
-/// emitted from an ESCAPED query leaves through the same [`KeptQuery`] route.
+/// emitted from an ESCAPED query leaves through the same `KeptQuery` route.
 ///
 /// # Safety
 /// `this_` must be null or a live loaned query; `payload` must be null or a valid
@@ -1819,7 +1819,7 @@ pub unsafe extern "C" fn z_query_loan_mut(this_: *mut z_owned_query_t) -> *mut z
 /// Routed through `escape_query`, the same path `z_fifo_channel_query_new`
 /// takes, rather than through a plain field copy. The reason is the
 /// `ResponseFinal`: a cloned query can be REPLIED to, so it must carry a
-/// [`KeptQuery`] and hold the query like any escape, or the terminator would go
+/// `KeptQuery` and hold the query like any escape, or the terminator would go
 /// out while the clone still holds an unanswered query and the querier would see
 /// the replies truncated.
 ///
@@ -1921,7 +1921,7 @@ pub unsafe extern "C" fn z_internal_query_null(this_: *mut z_owned_query_t) {
 }
 
 /// Drop an owned query (zenoh-c `z_query_drop`) — which is what SENDS the
-/// `ResponseFinal` for an escaped query, via its [`KeptQuery`]'s drop.
+/// `ResponseFinal` for an escaped query, via its `KeptQuery`'s drop.
 ///
 /// # Safety
 /// `this_` must be null or a valid moved query.

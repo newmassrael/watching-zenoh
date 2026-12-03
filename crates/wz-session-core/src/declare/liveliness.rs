@@ -48,9 +48,9 @@ use crate::wireexpr_resolve::{resolve_wireexpr_viewed, KeyexprBuf};
 /// matches zenoh-pico's structural separation and lets consumers
 /// reason about each surface independently.
 ///
-/// `P` is the storage of the observer lists: the build's [`Profile`], or
-/// [`Lent`](crate::bounded::Lent) for the lists a session's arena lent at its open
-/// ([`SlotObserverOf::lent`](crate::slot_observer::SlotObserverOf::lent)).
+/// `P` is the storage of the observer lists: the build's [`Profile`], or the policy of the
+/// region that places them by their description
+/// (`SlotObserverOf::places`).
 pub struct LivelinessRegistry<D: DeclSink, U: UndeclSink, P: Storage = Profile> {
     /// R311gb (Track 2) — shared 2-list observer machinery composed from
     /// [`crate::decl_sink::DeclObserverPair`] (SSOT across the three
@@ -131,7 +131,7 @@ impl<D: DeclSink, U: UndeclSink> LivelinessRegistry<D, U, Profile> {
 
 impl<D: DeclSink, U: UndeclSink, P: Storage> LivelinessRegistry<D, U, P> {
     /// How many token declarations were refused for a keyexpr past the bounded
-    /// buffer ([`crate::wireexpr_resolve::KeyexprBuf`]) and so not announced. Only
+    /// buffer (`crate::wireexpr_resolve::KeyexprBuf`) and so not announced. Only
     /// the slot profile's receive path, which resolves into that buffer, can
     /// refuse; a refusal is counted, never a truncated keyexpr announced.
     pub fn oversize(&self) -> u32 {
@@ -325,7 +325,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> LivelinessRegistry<D, U, P> {
     }
 
     /// One record lent where its frame lies: a Declare told to the listeners on a peer's tokens
-    /// under the claim filter of [`Self::dispatch_messages_unclaimed`]; a record of any other kind
+    /// under the claim filter of `Self::dispatch_messages_unclaimed`; a record of any other kind
     /// is another plane's. What a dispatch that tells the record's kind hands a Declare to.
     // Out of line, for the stack: the observer's fan (`SlotObserverOf::dispatch_event_among`)
     // calls each plane in turn, and each plane's temporaries stay in a frame of its own.

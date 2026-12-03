@@ -150,6 +150,7 @@ static int dial(int report, unsigned long *took_ms) {
 
     zext_transport_t calls;
     memset(&calls, 0, sizeof calls);
+    calls.struct_size = sizeof calls;
     calls.open = on_open;
     calls.send = on_send;
     calls.close = on_close;

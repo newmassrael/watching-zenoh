@@ -103,7 +103,7 @@ pub(crate) fn try_box<T>(value: T) -> Result<Box<T>, NoRoom> {
 
 /// The value `make` writes in a box of its own, where it stays, or [`NoRoom`] when the heap
 /// refuses the box, with `make` not called: what a value holding a lock is made in, its locks
-/// made there ([`wz_capi_port::os::mutex_in`]). Laid out as [`try_box`] lays a box out.
+/// made there ([`wz_platform::os::mutex_in`]). Laid out as [`try_box`] lays a box out.
 ///
 /// # Safety
 /// `make` leaves a valid `T` in the place it is handed, which is valid for writes of one, aligned
@@ -264,16 +264,6 @@ impl Block {
         // SAFETY: a new block, of one holder, with room for the bytes.
         unsafe { block.write(0, bytes) };
         Some(block)
-    }
-
-    /// A block holding a copy of `bytes` and where the copy starts in it, for a holder that only
-    /// reads them by start and length and needs none of a payload's segment ends: an encoding's
-    /// kept schema. `None` when there is no room for one.
-    #[cfg(any(test, feature = "queryable"))]
-    pub(crate) fn kept_copy(bytes: &[u8]) -> Option<(Self, NonNull<u8>)> {
-        let block = Self::copy_of(bytes)?;
-        let start = block_start(&block);
-        Some((block, start))
     }
 
     /// One block holding each of `parts` copied one after another, the start of each written to

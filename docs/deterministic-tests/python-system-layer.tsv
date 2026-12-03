@@ -16,6 +16,7 @@ scripts/lib/build_evidence_lint.py	pending	process	census 2026-11-28: reached be
 scripts/lib/build_normalization.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/bump_sweep.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/capability_cost_gate.py	pending	process	census 2026-11-28: reached before the gate
+scripts/lib/capi_abi_baseline_gate.py	system	process	its subject is the pinned compiler's reading of a C header: the selftest has zig read fixture headers it writes, and skips without that compiler
 scripts/lib/capi_c_config_verdict_population.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/capi_unknown_value_policy.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/cargo_workspaces.py	pending	process	census 2026-11-28: reached before the gate
@@ -50,6 +51,7 @@ scripts/lib/oracle_provenance_gate.py	pending	process	census 2026-11-28: reached
 scripts/lib/oracle_store.py	pending	clock,process	census 2026-11-28: reached before the gate
 scripts/lib/pico_option_field_reader_gate.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/pico_windows_package.py	pending	process	census 2026-11-28: reached before the gate
+scripts/lib/pinned_library_gate.py	system	process	its subject is git's snapshot of a repository and its submodules: the selftest runs git over a fixture repository it makes
 scripts/lib/platform_surface_matrix.py	pending	clock,thread,process	census 2026-11-28: reached before the gate
 scripts/lib/prose_named_identifier_gate.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/python_selftest_determinism.py	system	clock,process	its subject is running a selftest as a process twice and its stall guard; the fixtures it runs are scripts it writes
