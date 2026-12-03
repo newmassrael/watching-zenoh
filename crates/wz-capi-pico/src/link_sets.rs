@@ -131,6 +131,8 @@ pub(crate) trait DeclareOptions: SizedIn + Default {
 ///
 /// # Safety
 /// `zs` must be null or a live loaned session, and `ext` null or options of their `struct_size`.
+// Out of line: the options share one layout, so their bodies are one and a door only calls it.
+#[inline(never)]
 unsafe fn stated_on<T: DeclareOptions>(zs: *const z_loaned_session_t, ext: *const T) -> DoorLinks {
     if ext.is_null() {
         return DoorLinks::NONE;
