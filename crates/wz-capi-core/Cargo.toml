@@ -436,8 +436,8 @@ advanced-source-retention = []
 # holds it by its policy, so the feature only carries the capability's name.
 advanced-node-clock = []
 # The advanced cache's reading of zenoh's whole `_time` grammar
-# (`wz-capi-pico/advanced-time-grammar`): this engine's cache reads the grammar whatever is named,
-# so the feature only carries the capability's name.
+# (`wz-capi-pico/advanced-time-grammar`): a pico session's cache on this engine reads it by its
+# policy, and the reader is the pico ABI's, so the feature only carries the capability's name.
 advanced-time-grammar = []
 # A miss listener undeclared from inside a callback (`wz-capi-pico/advanced-miss-self-retract`): the
 # listener rows are the port's, whose form the pico ABI's feature chooses

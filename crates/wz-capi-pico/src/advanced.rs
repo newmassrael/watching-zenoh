@@ -494,6 +494,8 @@ unsafe fn advanced_publisher_options<'a>(
         metadata: None,
         // The options state no set; the door gives the one its session's config gives the key.
         links: wz_session_core::link_restriction::LinkRestriction::Any,
+        // The options state no reading; the door gives the one its session's policy gives.
+        time_grammar: false,
     };
     // R2485 — NONE is what a publisher with neither switch gets, and pico spells
     // that rule in one place: `vendor/zenoh-pico/src/api/advanced_publisher.c` @
@@ -695,7 +697,11 @@ pub(crate) unsafe fn declare_advanced_publisher(
         ) else {
             return Z_ERR_SYSTEM_OUT_OF_MEMORY;
         };
-        let block_options = advanced_publisher_options(options);
+        // The cache reads a query's `_time` as its session's policy says.
+        let block_options = BlockOptions {
+            time_grammar: handle.ext.time_grammar,
+            ..advanced_publisher_options(options)
+        };
         // The set its session's config gives the publisher's key, which every part of it takes.
         #[cfg(feature = "switch-doors")]
         let block_options = BlockOptions {
@@ -3635,6 +3641,67 @@ mod tests {
         drop(engine);
         // SAFETY: the session is live and owned here, and given up by this call.
         unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+
+    /// A cached publisher's cache reads a query's `_time` as its session's `advanced-time-grammar`
+    /// policy says: as zenoh-pico's cache where it is off, as by default, and with zenoh's whole
+    /// grammar where the session states it on; a build without the capability refuses it on.
+    /// Turned red by a cache that reads the build's grammar whatever its session says
+    /// (`time_grammar` in `ze_declare_advanced_publisher`).
+    #[cfg(all(
+        not(feature = "engine-tokio"),
+        feature = "peer",
+        feature = "config-policy"
+    ))]
+    #[test]
+    fn a_cached_publishers_cache_reads_time_by_its_sessions_policy() {
+        use crate::session::{
+            listening_on_loopback_with, session_handle, z_session_drop, z_session_loan,
+            z_session_move,
+        };
+        for on in [false, true] {
+            let mut stated = Z_OK;
+            let mut session = listening_on_loopback_with(|config| {
+                if on {
+                    // SAFETY: the config is live for the call; the strings are C strings.
+                    stated = unsafe {
+                        crate::config_policy::zext_config_policy(
+                            config,
+                            c"advanced-time-grammar".as_ptr(),
+                            c"on".as_ptr(),
+                        )
+                    };
+                }
+            });
+            assert_eq!(
+                stated == Z_OK,
+                !on || cfg!(feature = "advanced-time-grammar"),
+                "a build without the capability refuses it on"
+            );
+            let reads = on && cfg!(feature = "advanced-time-grammar");
+            // SAFETY: the session is live and owned by this frame.
+            let loaned = unsafe { z_session_loan(&session) };
+            // SAFETY: as above.
+            let handle = unsafe { session_handle(loaned) }.expect("an open session has its handle");
+            assert_eq!(handle.ext.time_grammar, reads, "on: {on}");
+            // SAFETY: the options are plain data, filled by their default before they are read.
+            let mut options: ze_advanced_publisher_options_t = unsafe { core::mem::zeroed() };
+            // SAFETY: as above.
+            unsafe { ze_advanced_publisher_options_default(&mut options) };
+            options.cache.is_enabled = true;
+            let mut publisher = declared_advanced_publisher(loaned, c"demo/adv/grammar", &options);
+            // SAFETY: the publisher is live until its undeclare below.
+            let grammar =
+                unsafe { crate::advanced_block::cache_reads_time_grammar(publisher.handle.cast()) };
+            assert_eq!(grammar, reads, "on: {on}");
+            // SAFETY: the publisher is live and owned here, and given up by this call.
+            let code = unsafe {
+                ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&mut publisher))
+            };
+            assert_eq!(code, Z_OK);
+            // SAFETY: the session is live and owned here, and given up by this call.
+            unsafe { z_session_drop(z_session_move(&mut session)) };
+        }
     }
 
     /// An advanced publisher holds its session's engine through its place alone: its publisher,

@@ -105,6 +105,11 @@ pub(crate) struct PicoSessionExt {
     /// `advanced-source-retention` policy says ([`crate::advanced::sweeps_sources`]).
     #[cfg(feature = "advanced")]
     pub(crate) sweeps_sources: bool,
+    /// Whether the session's advanced caches read a query's `_time` range with zenoh's whole
+    /// grammar, as its `advanced-time-grammar` policy says
+    /// ([`crate::advanced_block::reads_time_grammar`]).
+    #[cfg(feature = "advanced")]
+    pub(crate) time_grammar: bool,
 }
 
 /// Whether a session under `policy` holds a node clock. A registrable clock (`clock-source`) is
@@ -218,6 +223,8 @@ impl PicoSessionExt {
         let time = time.learned_by(hlc.clone());
         #[cfg(feature = "advanced")]
         let sweeps_sources = crate::advanced::sweeps_sources(&policy);
+        #[cfg(feature = "advanced")]
+        let time_grammar = crate::advanced_block::reads_time_grammar(&policy);
         Some(Self {
             mode,
             #[cfg(any(feature = "advanced", feature = "clock-source"))]
@@ -260,6 +267,8 @@ impl PicoSessionExt {
             entity_links: crate::link_table::LinkTable::EMPTY,
             #[cfg(feature = "advanced")]
             sweeps_sources,
+            #[cfg(feature = "advanced")]
+            time_grammar,
         })
     }
 

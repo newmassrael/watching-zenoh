@@ -114,6 +114,18 @@ pub(crate) struct BlockOptions<'a> {
     /// the set its session's config gives its key, or every link. The parts are one entity's, so
     /// none is told where the publisher is not.
     pub(crate) links: LinkRestriction,
+    /// Whether the cache reads a query's `_time` range with zenoh's whole grammar, as its
+    /// session's `advanced-time-grammar` policy says ([`reads_time_grammar`]), or as
+    /// zenoh-pico's cache reads it.
+    pub(crate) time_grammar: bool,
+}
+
+/// Whether the advanced caches of a session under `policy` read a query's `_time` range with
+/// zenoh's whole grammar (RFC3339 instants, the `[t;d]` form, a duration's number read whole):
+/// where its `advanced-time-grammar` policy is on, and otherwise as zenoh-pico's cache reads it.
+/// A build without the capability holds only off.
+pub(crate) fn reads_time_grammar(policy: &wz_session_core::policy::SessionPolicy) -> bool {
+    cfg!(feature = "advanced-time-grammar") && policy.advanced_time_grammar()
 }
 
 /// An advanced publisher's `@adv` key, written where its declaration keeps it for the call: the
@@ -336,6 +348,10 @@ pub(crate) struct AdvPubKept {
     /// bytes are given back; a query still on its way then finds it empty.
     #[cfg(not(feature = "engine-tokio"))]
     lent: Option<LentCache>,
+    /// Whether the cache's answer reads a query's `_time` range with zenoh's whole grammar
+    /// ([`BlockOptions::time_grammar`]).
+    #[cfg(not(feature = "engine-tokio"))]
+    time_grammar: bool,
     /// The number the next sample takes, which the block's puts take ([`KeptCounter`]) and the
     /// heartbeat's job reads.
     next: AtomicU32,
@@ -596,15 +612,17 @@ unsafe fn declare_cache_queryable(
     keyexpr: &str,
     cache: &CacheOf,
     place: *mut AdvPubState,
-    links: LinkRestriction,
+    options: &BlockOptions<'_>,
 ) -> Result<PlainQueryable, ZResult> {
     // SAFETY: the caller's: the kept part lies in the place, written once here before anything
     // reads it; the keep taken for the queryable holds the place until `let_go_cache_answer`
     // takes it back, once, and `answer_cache` reads the place only while it is held.
     let sink = unsafe {
+        let kept = crate::object_slot::kept_at::<AdvPubState, AdvPubKept>(place);
         if let CacheOf::Rows(rows) = cache {
-            (*crate::object_slot::kept_at::<AdvPubState, AdvPubKept>(place)).cache = Some(*rows);
+            (*kept).cache = Some(*rows);
         }
+        (*kept).time_grammar = options.time_grammar;
         let _parted =
             crate::object_slot::keep_entity::<AdvPubState, AdvPubKept>(place).into_place();
         QueryableSink::raw(
@@ -614,7 +632,7 @@ unsafe fn declare_cache_queryable(
         )
     };
     // INCOMPLETE, the only honest answer a bounded ring can give.
-    PlainQueryable::declare_cache(session, keyexpr, sink, links).map_err(|_| Z_ERR_GENERIC)
+    PlainQueryable::declare_cache(session, keyexpr, sink, options.links).map_err(|_| Z_ERR_GENERIC)
 }
 
 /// Declare the cache's queryable on the `@adv` key, answering out of the heap's samples: one
@@ -628,19 +646,44 @@ unsafe fn declare_cache_queryable(
     keyexpr: &str,
     cache: &CacheOf,
     place: *mut AdvPubState,
-    links: LinkRestriction,
+    options: &BlockOptions<'_>,
 ) -> Result<PlainQueryable, ZResult> {
     let _ = place;
-    let answer = cache.query_handler_reading(
-        wz_node_time::timestamp_source::wall_clock_ntp64,
-        time_number,
-    );
-    let sink = QueryableSink::shared(
+    let now = wz_node_time::timestamp_source::wall_clock_ntp64;
+    #[cfg(feature = "advanced-time-grammar")]
+    let sink =
+        if options.time_grammar {
+            cache_sink(cache.query_handler_filtering(
+                now,
+                wz_ext_pubsub::advanced_cache::TimeGrammar(time_number),
+            ))
+        } else {
+            cache_sink(cache.query_handler_filtering(
+                now,
+                wz_ext_pubsub::advanced_cache::PicoTimeReader(time_head),
+            ))
+        };
+    // A build without the grammar is never asked for it (`reads_time_grammar`).
+    #[cfg(not(feature = "advanced-time-grammar"))]
+    debug_assert!(!options.time_grammar);
+    #[cfg(not(feature = "advanced-time-grammar"))]
+    let sink = cache_sink(cache.query_handler_filtering(
+        now,
+        wz_ext_pubsub::advanced_cache::PicoTimeReader(time_head),
+    ));
+    PlainQueryable::declare_cache(session, keyexpr, sink, options.links).map_err(|_| Z_ERR_GENERIC)
+}
+
+/// The sink of a cache's queryable over the heap, answering each query by `answer`.
+#[cfg(feature = "engine-tokio")]
+fn cache_sink(
+    answer: impl Fn(&dyn QueryView, &mut dyn ReplyOut) + Send + Sync + 'static,
+) -> QueryableSink {
+    QueryableSink::shared(
         move |query: &dyn QueryView, out: &mut dyn ReplyOut, _face: &dyn QueryHolder| {
             answer(query, out)
         },
-    );
-    PlainQueryable::declare_cache(session, keyexpr, sink, links).map_err(|_| Z_ERR_GENERIC)
+    )
 }
 
 /// One query of an advanced publisher's cache, answered out of the cache's rows in the session's
@@ -658,6 +701,34 @@ unsafe fn answer_cache(
     _holder: &dyn wz_capi_port::QueryHolder,
 ) {
     let place = context.cast::<AdvPubState>();
+    // SAFETY: the caller's: the kept part is read through a shared borrow.
+    let grammar =
+        unsafe { (*crate::object_slot::kept_at::<AdvPubState, AdvPubKept>(place)).time_grammar };
+    #[cfg(feature = "advanced-time-grammar")]
+    if grammar {
+        let filter = wz_ext_pubsub::advanced_cache::TimeGrammar(time_number);
+        // SAFETY: the caller's.
+        unsafe { answer_cache_with(place, view, out, &filter) };
+        return;
+    }
+    // A build without the grammar never asks for it (`reads_time_grammar`).
+    debug_assert!(!grammar);
+    let filter = wz_ext_pubsub::advanced_cache::PicoTimeReader(time_head);
+    // SAFETY: the caller's.
+    unsafe { answer_cache_with(place, view, out, &filter) };
+}
+
+/// [`answer_cache`] with the cache's `_time` reading, `filter`.
+///
+/// # Safety
+/// As [`answer_cache`]'s, for `place`.
+#[cfg(not(feature = "engine-tokio"))]
+unsafe fn answer_cache_with<F: wz_ext_pubsub::advanced_cache::TimeFilter>(
+    place: *mut AdvPubState,
+    view: &dyn QueryView,
+    out: &mut dyn ReplyOut,
+    filter: &F,
+) {
     // SAFETY: the caller's: the kept part is read through a shared borrow, and the engine is the
     // one the place's lender holds, which stands with the place.
     let (lent, cache, engine) = unsafe {
@@ -669,14 +740,8 @@ unsafe fn answer_cache(
         )
     };
     let now = wz_node_time::timestamp_source::wall_clock_ntp64();
-    // zenoh's whole grammar in wz's builds; zenoh-pico's reading in the zenoh-pico preset, which
-    // leaves `advanced-time-grammar` out.
-    #[cfg(feature = "advanced-time-grammar")]
-    let filter = wz_ext_pubsub::advanced_cache::TimeGrammar(time_number);
-    #[cfg(not(feature = "advanced-time-grammar"))]
-    let filter = wz_ext_pubsub::advanced_cache::PicoTimeReader(time_head);
     if let Some(lent) = lent {
-        lent.answer(view, &mut *out, now, &filter);
+        lent.answer(view, &mut *out, now, filter);
         return;
     }
     let Some(cache) = cache else {
@@ -685,7 +750,18 @@ unsafe fn answer_cache(
     let Some(ring) = wz_capi_port::SessionEngine::cache_bytes(&**engine) else {
         return;
     };
-    ring.with_cache_bytes(&mut |span| cache.answer(span, view, &mut *out, now, &filter));
+    ring.with_cache_bytes(&mut |span| cache.answer(span, view, &mut *out, now, filter));
+}
+
+/// Whether the cache of the advanced publisher at `place` reads a query's `_time` with zenoh's
+/// whole grammar, as its declaration wrote.
+///
+/// # Safety
+/// `place` is the object of a live advanced publisher's place.
+#[cfg(all(test, not(feature = "engine-tokio")))]
+pub(crate) unsafe fn cache_reads_time_grammar(place: *mut AdvPubState) -> bool {
+    // SAFETY: the caller's.
+    unsafe { (*crate::object_slot::kept_at::<AdvPubState, AdvPubKept>(place)).time_grammar }
 }
 
 /// The queryable of an advanced publisher's cache let go of its callback: the keep of the place it
@@ -790,7 +866,7 @@ impl Block {
             let store = unsafe { placed(store, place) };
             // SAFETY: the caller's.
             let queryable = match unsafe {
-                declare_cache_queryable(session, adv_keyexpr, &store, place, options.links)
+                declare_cache_queryable(session, adv_keyexpr, &store, place, options)
             } {
                 Ok(queryable) => queryable,
                 Err(code) => {
@@ -1001,7 +1077,7 @@ pub(crate) unsafe fn beat_at(state: *const AdvPubState) -> bool {
 /// the copy's end reads a radix character other than `.` (the locale a program set), and the
 /// literal is read again as
 /// [`decimal_digits`](wz_session_core::time_range::decimal_digits) writes it, with none.
-#[cfg(all(unix, any(feature = "advanced-time-grammar", feature = "engine-tokio")))]
+#[cfg(all(unix, feature = "advanced-time-grammar"))]
 fn time_number(text: &str) -> Result<f64, wz_session_core::time_range::FloatError> {
     use wz_session_core::time_range::{decimal_digits, decimal_text, Decimal, FloatError};
     let mut written = [0u8; wz_session_core::time_range::DECIMAL_TEXT];
@@ -1020,7 +1096,7 @@ fn time_number(text: &str) -> Result<f64, wz_session_core::time_range::FloatErro
 
 /// `strtod` over the `len` bytes `written` holds before a NUL: `None` when it stops before their
 /// end.
-#[cfg(all(unix, any(feature = "advanced-time-grammar", feature = "engine-tokio")))]
+#[cfg(all(unix, feature = "advanced-time-grammar"))]
 fn read_whole(
     written: &[u8; wz_session_core::time_range::DECIMAL_TEXT],
     len: usize,
@@ -1033,29 +1109,18 @@ fn read_whole(
 }
 
 /// A host whose C library's reader is not named here reads with core's.
-#[cfg(all(
-    not(unix),
-    any(feature = "advanced-time-grammar", feature = "engine-tokio")
-))]
+#[cfg(all(not(unix), feature = "advanced-time-grammar"))]
 use wz_session_core::time_range::core_float as time_number;
 
 /// The most bytes of a duration's text the C library's reader is handed: past them a number's
 /// digits round to the same value.
-#[cfg(all(
-    unix,
-    not(feature = "advanced-time-grammar"),
-    not(feature = "engine-tokio")
-))]
+#[cfg(unix)]
 const HEAD_TEXT: usize = 128;
 
 /// The number at the head of a duration's text, read by the C library's `strtod` as zenoh-pico's
 /// cache reads it ([`wz_ext_pubsub::pico_time_range::HeadRead`]): over a NUL-terminated copy of
 /// the text, `0.0` when no number heads it.
-#[cfg(all(
-    unix,
-    not(feature = "advanced-time-grammar"),
-    not(feature = "engine-tokio")
-))]
+#[cfg(unix)]
 fn time_head(text: &str) -> f64 {
     let mut copy = [0u8; HEAD_TEXT];
     let len = text.len().min(HEAD_TEXT - 1);
@@ -1068,22 +1133,14 @@ fn time_head(text: &str) -> f64 {
 }
 
 /// A host whose C library's reader is not named here reads a duration's head with core's.
-#[cfg(all(
-    not(unix),
-    not(feature = "advanced-time-grammar"),
-    not(feature = "engine-tokio")
-))]
+#[cfg(not(unix))]
 use wz_ext_pubsub::pico_time_range::core_head as time_head;
 
 /// The C library's reader reads a `_time` number as core's does, and refuses what core refuses.
 /// Turned red by a literal handed to the reader in another form than the one it reads (the
 /// halfway point `1 + 2^-53` and the literals a digit either side of it, which a reading short of
 /// their digits rounds the wrong way), or a grammar the platform reader admits more of.
-#[cfg(all(
-    test,
-    unix,
-    any(feature = "advanced-time-grammar", feature = "engine-tokio")
-))]
+#[cfg(all(test, unix, feature = "advanced-time-grammar"))]
 mod time_number_tests {
     use wz_session_core::time_range::{core_float, DECIMAL_TEXT};
 
@@ -1148,12 +1205,7 @@ mod time_number_tests {
 /// The C library's reader reads the number at the head of a duration's text as `strtod` reads it,
 /// the text after it unread, as zenoh-pico's cache reads a `_time` duration. Turned red by a
 /// reader that refuses the text after the number, or reads it into the number.
-#[cfg(all(
-    test,
-    unix,
-    not(feature = "advanced-time-grammar"),
-    not(feature = "engine-tokio")
-))]
+#[cfg(all(test, unix))]
 mod time_head_tests {
     #[test]
     fn the_c_librarys_reader_reads_the_head_of_a_duration() {
@@ -1167,6 +1219,33 @@ mod time_head_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A session's caches read a query's `_time` as zenoh-pico's cache does unless its
+    /// `advanced-time-grammar` policy is on, and a build without the capability refuses it on.
+    /// Turned red by a reading the build alone decides (`reads_time_grammar`).
+    #[test]
+    fn a_cache_reads_the_time_grammar_only_under_its_policy() {
+        use wz_session_core::policy::{AdvancedTimeGrammar, SessionPolicy};
+        let mut policy = SessionPolicy::defaults();
+        policy
+            .select_advanced_time_grammar(AdvancedTimeGrammar::Off)
+            .expect("every build admits advanced-time-grammar off");
+        assert!(!reads_time_grammar(&policy), "off, as zenoh-pico's cache");
+        #[cfg(feature = "advanced-time-grammar")]
+        {
+            policy
+                .select_advanced_time_grammar(AdvancedTimeGrammar::On)
+                .expect("a build carrying advanced-time-grammar admits it on");
+            assert!(reads_time_grammar(&policy));
+        }
+        #[cfg(not(feature = "advanced-time-grammar"))]
+        assert!(
+            policy
+                .select_advanced_time_grammar(AdvancedTimeGrammar::On)
+                .is_err(),
+            "a build without the capability refuses it on"
+        );
+    }
 
     /// A heartbeat's job that runs after its publisher's owner let go of the place answers
     /// `false`, which ends it, and sends nothing; while the owner holds the place it goes on, and
@@ -1388,6 +1467,7 @@ mod engine_tests {
             heartbeat: None,
             metadata: None,
             links: LinkRestriction::Any,
+            time_grammar: false,
         }
     }
 

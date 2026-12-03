@@ -944,8 +944,8 @@ advanced-node-clock = [
 # `bool _z_time_range_from_str(const char *str, size_t len, _z_time_range_t *range) {`: `now(...)`
 # bounds alone, the number `strtod` reads at a duration's head). On in a build that names nothing,
 # which has had it with `advanced`, and off in the zenoh-pico preset, whose cache then reads a range
-# as zenoh-pico's does and links none of the grammar. The tokio engine's cache reads the grammar
-# whatever is named.
+# as zenoh-pico's does and links none of the grammar. A session's cache reads the grammar only
+# under its policy of that name, off by default as zenoh-pico's cache, on either engine.
 advanced-time-grammar = [
     "wz-capi-core?/advanced-time-grammar",
     "wz-session-core/carries-advanced-time-grammar",
