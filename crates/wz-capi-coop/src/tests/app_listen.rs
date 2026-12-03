@@ -163,6 +163,17 @@ mod under_way {
             self.sent.lock().unwrap().contains(&link)
         }
 
+        /// How many times the session sent anything on `link`.
+        #[cfg(feature = "group")]
+        fn sends_on(&self, link: LinkHandle) -> usize {
+            self.sent
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|sent| **sent == link)
+                .count()
+        }
+
         /// Answer the joins of groups the program is asked next with `joins`, in order.
         #[cfg(feature = "group")]
         fn answer_joins(&self, joins: impl IntoIterator<Item = Join>) {
@@ -1237,6 +1248,65 @@ mod under_way {
         sim.advance_ms(1_000);
         assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
         assert_eq!(asked.opens(DIALLED_LATE), 1, "not dialled again");
+        drop(engine);
+        transport.release_drive(word);
+    }
+    /// A session driven by the application that only joins a group: a write made while the join
+    /// is under way is refused and counted, as the session holds no transport yet; once the
+    /// program reports the join up and a step sends its first JOIN, the group is the session's
+    /// transport, so a write is taken and its put is sent on the group, and the step's report
+    /// counts the group among the links up. The CONTROL is the write before the join. Turned red
+    /// by a write judged by the unicast faces alone (`CoopEngine::write_unlinked` reading
+    /// `faces_up`), and by a report that counts no group (`CoopEngine::links_up`).
+    #[cfg(feature = "group")]
+    #[test]
+    fn a_session_that_only_joins_a_group_takes_a_write_once_the_group_is_joined() {
+        use wz_capi_port::WireKey;
+        use wz_session_core::locality::Locality;
+        use wz_session_core::publish_options::PublishOptions;
+        let group_at = crate::tests::group_stack::GROUP;
+        let sim = Sim::new(SEED);
+        let (transport, asked, word) = bound_transport();
+        let config = CoopConfig {
+            redial_ms: Some(1_000),
+            ..crate::tests::group_stack::member_config(1, group_at)
+        };
+        let engine = open_begun(&sim, &transport, config).expect("the open begins the join");
+        assert!(
+            engine.write_unlinked(),
+            "CONTROL: a write while the join is under way"
+        );
+        let group = asked.port(group_at);
+        transport.event(group, ProgramEvent::Connected).unwrap();
+        assert_eq!(
+            SessionDrive::step_once(&*engine, 0),
+            Ok(()),
+            "the step sends the join's first JOIN"
+        );
+        assert!(
+            !engine.write_unlinked(),
+            "a write with the group joined is taken"
+        );
+        let before = asked.sends_on(group);
+        engine
+            .publish_on_wire_all(
+                "demo/group/put",
+                &WireKey::literal(),
+                b"v",
+                &PublishOptions::put().with_locality(Locality::Remote),
+            )
+            .expect("a put the group carries");
+        let report = engine.step_reported(0).expect("steps");
+        assert!(
+            asked.sends_on(group) > before,
+            "the put is sent on the group"
+        );
+        assert_eq!(
+            report.writes_not_sent, 1,
+            "the write before the join is counted, once"
+        );
+        assert_eq!(report.faces_up, 1, "the group joined is a link up");
+        assert_eq!(engine.take_writes_not_sent(), 0);
         drop(engine);
         transport.release_drive(word);
     }
