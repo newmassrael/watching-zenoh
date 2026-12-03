@@ -1643,6 +1643,10 @@ pub(crate) fn session_zid(open: &OpenConfig<'_>) -> Result<Option<SessionZid>, Z
 /// `Z_ERR_INVALID` for text pico's reader cannot take, as [`session_zid`] reads it. `z_scout`
 /// reads the key through this too, so a Scout names the node a later open stands on and is
 /// refused the id the open is refused.
+///
+/// Out of line: the open and the scout each read the key, and the reader inlined into each was a
+/// copy of it.
+#[inline(never)]
 pub(crate) fn stated_zid(text: Option<&str>) -> Result<Option<SessionZid>, ZResult> {
     text.map(|text| pico_uuid_wire(text).ok_or(crate::result::Z_ERR_INVALID))
         .transpose()

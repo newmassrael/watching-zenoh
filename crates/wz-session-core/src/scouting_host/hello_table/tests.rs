@@ -1,0 +1,252 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The byte record: what it keeps, what it refuses and counts, and how a reader lends it.
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use super::super::hello_wire;
+use super::*;
+
+/// The zid's first byte of each Hello, in the order `hellos` yields them.
+fn zids<'a>(hellos: impl Iterator<Item = TableHello<'a>>) -> Vec<u8> {
+    hellos
+        .map(|hello| hello.read(&mut []).expect("a recorded Hello reads").zid[0])
+        .collect()
+}
+
+/// Stage and commit `bytes` as a survey window does: whether it was staged.
+fn take(table: &mut HelloTable, bytes: &[u8]) -> bool {
+    let staged = table.stage(bytes, false);
+    if staged {
+        table.commit();
+    }
+    staged
+}
+
+/// A Hello is kept whole and read back as it arrived: its version, role, zid and every locator in
+/// wire order, none skipped. Turned red by a read that drops or reorders a locator.
+#[test]
+fn a_hello_is_kept_whole_and_read_back() {
+    let mut table = alloc::boxed::Box::new(HelloTable::new());
+    let wire = hello_wire(
+        1,
+        &[0x42, 0x01],
+        &["tcp/10.0.0.1:7447", "udp/10.0.0.1:7447", "tcp/[::1]:7447"],
+    );
+    assert!(take(&mut table, &wire));
+    let hello = table.first().expect("one Hello recorded");
+    assert_eq!(hello.bytes(), wire.as_slice());
+    let mut views = [""; caps::SCOUT_HELLO_LOCATORS];
+    let summary = hello.read(&mut views).expect("it reads");
+    assert_eq!(summary.version, wz_codecs::wire_const::PROTOCOL_VERSION);
+    assert_eq!(summary.whatami, WhatAmI::from_wire(1));
+    assert_eq!(summary.zid, [0x42, 0x01]);
+    assert_eq!((summary.kept, summary.skipped), (3, 0));
+    assert_eq!(
+        views[..3],
+        ["tcp/10.0.0.1:7447", "udp/10.0.0.1:7447", "tcp/[::1]:7447"]
+    );
+}
+
+/// The table keeps every locator a Hello advertised, more than a reader lends; a reader lends as
+/// many as its views hold and counts the rest. Turned red by a record that drops the locators past
+/// `SCOUT_HELLO_LOCATORS`, or a read that writes past its views.
+#[test]
+fn a_reader_lends_as_many_locators_as_its_views_and_counts_the_rest() {
+    let advertised: Vec<String> = (0..=caps::SCOUT_HELLO_LOCATORS)
+        .map(|k| alloc::format!("tcp/10.0.0.{k}:7447"))
+        .collect();
+    let refs: Vec<&str> = advertised.iter().map(String::as_str).collect();
+    let mut table = alloc::boxed::Box::new(HelloTable::new());
+    assert!(take(&mut table, &hello_wire(0, &[0x11], &refs)));
+    let hello = table.first().expect("recorded whole");
+    let mut views = [""; caps::SCOUT_HELLO_LOCATORS];
+    let summary = hello.read(&mut views).expect("it reads");
+    assert_eq!(
+        (summary.kept, summary.skipped),
+        (caps::SCOUT_HELLO_LOCATORS, 1)
+    );
+    assert_eq!(views.as_slice(), &refs[..caps::SCOUT_HELLO_LOCATORS]);
+    let mut one = [""];
+    let summary = hello.read(&mut one).expect("it reads");
+    assert_eq!(
+        (summary.kept, summary.skipped),
+        (1, caps::SCOUT_HELLO_LOCATORS)
+    );
+    assert_eq!(one, [refs[0]]);
+}
+
+/// A locator of exactly `MAX_LOCATOR_LEN` bytes is lent and one a byte longer is skipped, never
+/// cut short, and counted. Turned red by a read that lends a locator the runtime limits refuse.
+#[test]
+fn a_locator_longer_than_the_limit_is_skipped_never_cut() {
+    if caps::MAX_LOCATOR_LEN + 1 > 127 {
+        // The test's Hello writes each length in one byte.
+        return;
+    }
+    let exact = "e".repeat(caps::MAX_LOCATOR_LEN);
+    let long = "l".repeat(caps::MAX_LOCATOR_LEN + 1);
+    let mut table = alloc::boxed::Box::new(HelloTable::new());
+    assert!(take(&mut table, &hello_wire(0, &[0x11], &[&long, &exact])));
+    let mut views = [""; caps::SCOUT_HELLO_LOCATORS];
+    let summary = table
+        .first()
+        .and_then(|hello| hello.read(&mut views))
+        .expect("it reads");
+    assert_eq!((summary.kept, summary.skipped), (1, 1));
+    assert_eq!(views[0], exact);
+}
+
+/// The table records `MAX_SCOUT_HELLOS` Hellos and counts the next, and delivers them last
+/// responder first. Turned red by a table that grows past its count.
+#[test]
+fn a_hello_past_the_count_is_refused_and_counted() {
+    let mut table = alloc::boxed::Box::new(HelloTable::new());
+    for zid in 1..=caps::MAX_SCOUT_HELLOS {
+        let zid = u8::try_from(zid).expect("a few Hellos");
+        assert!(take(
+            &mut table,
+            &hello_wire(0, &[zid], &["tcp/10.0.0.1:7447"])
+        ));
+    }
+    assert!(
+        take(&mut table, &hello_wire(0, &[0xEE], &["tcp/10.0.0.1:7447"])),
+        "still a Hello"
+    );
+    assert_eq!((table.len(), table.refused()), (caps::MAX_SCOUT_HELLOS, 1));
+    let mut seen = Vec::new();
+    let delivered = table.deliver_in_upstream_order(|hello| {
+        seen.push(hello.read(&mut []).expect("it reads").zid[0]);
+    });
+    assert_eq!(delivered, caps::MAX_SCOUT_HELLOS);
+    let expected: Vec<u8> = (1..=caps::MAX_SCOUT_HELLOS)
+        .rev()
+        .map(|zid| u8::try_from(zid).expect("a few Hellos"))
+        .collect();
+    assert_eq!(seen, expected);
+}
+
+/// The one edge a byte record moves: Hellos larger than a row fill the arena before its count, the
+/// one that does not fit is counted, and a smaller one that still fits after it is recorded.
+/// Turned red by a table that writes past its arena, or stops recording at the first refusal.
+#[test]
+fn a_hello_past_the_bytes_is_refused_and_counted() {
+    let locators: Vec<String> = (0..20)
+        .map(|k| alloc::format!("tcp/192.168.100.{k:03}:7447/{}", "x".repeat(40)))
+        .collect();
+    let refs: Vec<&str> = locators.iter().map(String::as_str).collect();
+    let large = |zid: u8| hello_wire(0, &[zid], &refs);
+    let size = large(1).len();
+    let arena = ARENA_BYTES;
+    let fit = arena / size;
+    assert!(
+        fit < caps::MAX_SCOUT_HELLOS,
+        "CONTROL: the bytes bind before the count"
+    );
+    let mut table = alloc::boxed::Box::new(HelloTable::new());
+    // Zids from 1: the all-zero zid names no node and is not taken.
+    for zid in 1..=fit + 1 {
+        assert!(take(
+            &mut table,
+            &large(u8::try_from(zid).expect("a few Hellos"))
+        ));
+    }
+    assert_eq!((table.len(), table.refused()), (fit, 1));
+    let small = hello_wire(0, &[0xEE], &["tcp/10.0.0.1:7447"]);
+    if fit * size + small.len() <= arena {
+        assert!(take(&mut table, &small));
+        assert_eq!((table.len(), table.refused()), (fit + 1, 1));
+    }
+    assert_eq!(zids(table.iter()).first(), Some(&1));
+}
+
+/// What a window does not take stages nothing: a Hello that does not decode, one naming a zero
+/// zid, and, for a lookup, one with no locator, which a survey takes. Turned red by a record that
+/// stages a Hello the window must not advance on.
+#[test]
+fn a_hello_the_window_does_not_take_stages_nothing() {
+    let mut table = alloc::boxed::Box::new(HelloTable::new());
+    assert!(!table.stage(&[wz_codecs::wire_const::S_MID_HELLO, 0x09], false));
+    assert!(!table.stage(&hello_wire(0, &[0, 0], &["tcp/10.0.0.1:7447"]), false));
+    let locatorless = hello_wire(0, &[0x33], &[]);
+    assert!(!table.stage(&locatorless, true));
+    assert!(table.stage(&locatorless, false));
+    table.commit();
+    assert_eq!(zids(table.iter()), [0x33]);
+}
+
+/// A Hello whose chain carries an unknown mandatory extension is recorded exactly when the build's
+/// preset reads past it. Turned red by a stage that reads the chain under another rule.
+#[test]
+fn a_hellos_chain_is_read_by_the_builds_rule() {
+    let mut wire = hello_wire(0, &[0x0A, 0x0B], &[]);
+    wire[0] |= 0x80;
+    wire.push(0x15);
+    let taken = ScoutingExtRule::BUILD == ScoutingExtRule::ReadPast;
+    let mut table = alloc::boxed::Box::new(HelloTable::new());
+    assert_eq!(table.stage(&wire, false), taken);
+}
+
+/// A cleared table holds nothing and refuses nothing, and a commit with nothing staged is counted.
+/// Turned red by a clear that keeps a count.
+#[test]
+fn a_cleared_table_holds_nothing() {
+    let mut table = alloc::boxed::Box::new(HelloTable::new());
+    assert!(take(
+        &mut table,
+        &hello_wire(0, &[0x11], &["tcp/10.0.0.1:7447"])
+    ));
+    table.commit();
+    assert_eq!((table.len(), table.refused()), (1, 1));
+    table.clear();
+    assert!(table.is_empty() && table.refused() == 0 && table.first().is_none());
+}
+
+/// Hellos of different lengths are handed over last first, each read from its own bytes, and a
+/// table with none, new or cleared, hands over none. Turned red by a delivery that reads a Hello
+/// between another's bounds, or one that walks the entries of an earlier window.
+#[test]
+fn hellos_of_different_lengths_are_delivered_last_first_each_whole() {
+    let mut table = alloc::boxed::Box::new(HelloTable::new());
+    assert_eq!(
+        table.deliver_in_upstream_order(|_| panic!("a new table holds none")),
+        0
+    );
+    let hellos: [(u8, &[&str]); 3] = [
+        (0x11, &["tcp/10.0.0.1:7447"]),
+        (0x22, &["tcp/10.0.0.2:7447", "udp/10.0.0.2:7447"]),
+        (0x33, &[]),
+    ];
+    for (zid, locators) in hellos {
+        assert!(take(&mut table, &hello_wire(0, &[zid], locators)));
+    }
+    let mut seen: Vec<(u8, Vec<String>)> = Vec::new();
+    let delivered = table.deliver_in_upstream_order(|hello| {
+        let mut views = [""; caps::SCOUT_HELLO_LOCATORS];
+        let summary = hello.read(&mut views).expect("a recorded Hello reads");
+        let locators = views[..summary.kept]
+            .iter()
+            .map(|view| String::from(*view))
+            .collect();
+        seen.push((summary.zid[0], locators));
+    });
+    assert_eq!(delivered, 3);
+    let expected: Vec<(u8, Vec<String>)> = hellos
+        .iter()
+        .rev()
+        .map(|(zid, locators)| {
+            (
+                *zid,
+                locators.iter().map(|text| String::from(*text)).collect(),
+            )
+        })
+        .collect();
+    assert_eq!(seen, expected);
+    table.clear();
+    assert_eq!(
+        table.deliver_in_upstream_order(|_| panic!("a cleared table holds none")),
+        0
+    );
+}

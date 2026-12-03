@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/local-ci-gates", "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"]
+decision = '''
+Scouting is one machine over one window: a scout's hellos are read into one table sized as storage from the build's limits, delivered in upstream order, and the scout's options are read from the caller's struct exactly as zenoh-pico reads them (what, timeout_ms). The arena's length is a block that reads the caps, so the limit gate reads it as storage; the locator-length check stays a runtime-limit read.
+'''
+changes = '''
+wz-session-core scouting_host hello_table and window modules, with their tests; wz-capi-pico scout door reading z_scout_options_t through options.as_ref() as an unsafe fn; wz-capi-coop scout; docs/zenoh-logic-as-sce-kinds files.md and S1.md rows for the new files; docs/design/scouting-one-window.md.
+'''
+verification = '''
+Gated tip 6c0cb6f2d0: the round-fed gate bundle and the upstream citation anchors, each run alone, all passed. Non-default legs on a7c1ebc264 (the tip before the gate fixes): shards 0, 1 and 2 of 4 passed. Lane checks on 6c0cb6f2d0: clippy -D warnings of wz-session-core with and without scout-rx-verdicts, of wz-capi-pico in three feature sets and of wz-capi-coop in two; tests session-core scouting_host 25, capi-pico scout 20 and tokio 10, capi-coop scout 15.
+'''
+carry = '''
+Shard 3 of the non-default legs did not finish on this host; hosted CI reads it, and a red there is paid as its own item. The design note still names HELLO_RECORD_BYTES in section 3.3, fixed with the next scouting change.
+'''

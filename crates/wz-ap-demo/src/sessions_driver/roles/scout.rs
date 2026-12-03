@@ -25,8 +25,6 @@
 
 #[cfg(feature = "scouting-active")]
 use std::net::SocketAddr;
-#[cfg(feature = "scouting-active")]
-use std::time::Duration;
 
 use wz::runtime_tokio::config::scout_multicast_socket;
 
@@ -38,8 +36,7 @@ use wz::runtime_tokio::scouting_fanout::{
 };
 #[cfg(feature = "scouting-active")]
 use wz::runtime_tokio::scouting_glue::{
-    drive_scouting_until_resolved, new_scouting_engine, ScoutOutcome, ScoutParams, ScoutedHello,
-    ScoutingActions,
+    drive_window, HelloList, HelloRecord, ScoutOutcome, ScoutParams, ScoutWindow, ScoutedHello,
 };
 #[cfg(feature = "scouting-active")]
 use wz::runtime_tokio::UdpDriver;
@@ -204,15 +201,28 @@ fn hello_line(hello: &ScoutedHello) -> String {
     )
 }
 
-/// Say the Hellos recorded since the last call, and return how many have been
-/// said. The window records them as they arrive and only returns at its end, so
-/// a harness waiting on a line sees each Hello when it came.
+/// The record of the role's window: every Hello it takes, each said as the window takes it, so
+/// a harness waiting on a line sees each Hello when it came and not at the window's end.
 #[cfg(feature = "scouting-active")]
-fn report(say: &Say, hellos: &[ScoutedHello], said: usize) -> usize {
-    for hello in hellos.iter().skip(said) {
-        say.line(&hello_line(hello));
+struct Reporting<'s> {
+    hellos: HelloList,
+    say: &'s Say,
+    said: usize,
+}
+
+#[cfg(feature = "scouting-active")]
+impl HelloRecord for Reporting<'_> {
+    fn stage(&mut self, bytes: &[u8], exit_on_first: bool) -> bool {
+        self.hellos.stage(bytes, exit_on_first)
     }
-    hellos.len()
+
+    fn commit(&mut self) {
+        self.hellos.commit();
+        for hello in self.hellos.hellos().iter().skip(self.said) {
+            self.say.line(&hello_line(hello));
+            self.said += 1;
+        }
+    }
 }
 
 #[cfg(feature = "scouting-active")]
@@ -254,34 +264,26 @@ async fn run(ctx: Ctx) {
             return;
         }
     };
-    let actions = ScoutingActions::new(ScoutParams {
+    let mut window = ScoutWindow::new(ScoutParams {
         what: mask,
         zid: Some(ctx.session.zid()),
         timeout_ms: ctx.int("timeout_ms").unwrap_or(DEFAULT_TIMEOUT_MS),
         // The survey arm: every node of the window is reported, not the first.
         exit_on_first: false,
     });
-    let mut engine = new_scouting_engine(&actions);
     let clock = TokioTime::new();
     ctx.say
         .line(&format!("started what={} group={group}", what_list(mask)));
-    let window =
-        drive_scouting_until_resolved(&mut driver, &actions, &mut engine, &clock, None, TICK_MS);
-    tokio::pin!(window);
-    let mut said = 0;
-    let outcome = loop {
-        tokio::select! {
-            outcome = &mut window => break outcome,
-            () = tokio::time::sleep(Duration::from_millis(TICK_MS)) => {
-                said = report(&ctx.say, &actions.scouted_hellos(), said);
-            }
-        }
+    let mut record = Reporting {
+        hellos: HelloList::new(),
+        say: &ctx.say,
+        said: 0,
     };
-    said = report(&ctx.say, &actions.scouted_hellos(), said);
-    if let ScoutOutcome::LinkLost(cause) = outcome {
+    let outcome = drive_window(&mut driver, &mut window, &mut record, &clock, None, TICK_MS).await;
+    if let Some(ScoutOutcome::LinkLost(cause)) = outcome {
         ctx.say.line(&format!("lost the scouting link: {cause:?}"));
     }
-    ctx.say.line(&format!("done hellos={said}"));
+    ctx.say.line(&format!("done hellos={}", record.said));
 }
 
 #[cfg(test)]
@@ -498,5 +500,29 @@ mod tests {
             what_mask("client,router").map(what_list),
             Ok("router,client".to_string())
         );
+    }
+
+    /// Each Hello is said once, when the window takes it, and not when it is only staged.
+    /// Turned red by a record that says a Hello twice, or before the window took it.
+    #[cfg(feature = "scouting-active")]
+    #[test]
+    fn each_hello_is_said_once_as_the_window_takes_it() {
+        let say = Say {
+            name: "a".to_string(),
+            word: "scout",
+        };
+        let mut record = Reporting {
+            hellos: HelloList::new(),
+            say: &say,
+            said: 0,
+        };
+        // [S_MID_HELLO][version][cbyte: peer, a zid of one byte][zid]
+        assert!(record.stage(&[0x02, 0x09, 0x01, 0x11], false));
+        record.commit();
+        assert_eq!(record.said, 1, "said when it was taken");
+        assert!(record.stage(&[0x02, 0x09, 0x01, 0x22], false));
+        assert_eq!(record.said, 1, "a staged Hello is not said");
+        record.commit();
+        assert_eq!(record.said, 2);
     }
 }
