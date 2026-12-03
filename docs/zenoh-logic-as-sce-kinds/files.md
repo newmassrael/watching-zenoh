@@ -91,6 +91,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-app-frame/src/segment_chain.rs` | S11 | |
 | `crates/wz-app-frame/src/segment_profile.rs` | S10 | |
 | `crates/wz-app-frame/src/segment_sender.rs` | S10 | |
+| `crates/wz-app-frame/src/transfer_reassembly.rs` | S11 | |
 | `crates/wz-app-schema/src/catalog_plan.rs` | S11 | |
 | `crates/wz-app-schema/src/crc_table.rs` | S10 | |
 | `crates/wz-app-schema/src/e2e_profile.rs` | S10 | |
