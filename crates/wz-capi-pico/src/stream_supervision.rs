@@ -121,6 +121,13 @@ const _: () = {
     assert!(size_of::<zext_stream_loss_t>() == 4 * W + 8);
 };
 
+// The size and alignment the core states for the doors' library, whose view holds a loss as
+// storage of that size: a loss of another layout fails here, in either library's build.
+const _: () = assert!(
+    core::mem::size_of::<zext_stream_loss_t>() == crate::closures::STREAM_LOSS_BYTES
+        && core::mem::align_of::<zext_stream_loss_t>() == crate::closures::STREAM_LOSS_ALIGN
+);
+
 impl zext_stream_loss_t {
     fn of(loss: &Loss<'_>) -> Self {
         let (value, value_len) = match loss.value {

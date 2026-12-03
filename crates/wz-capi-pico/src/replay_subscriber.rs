@@ -191,6 +191,13 @@ const _: () = {
     assert!(size_of::<zext_replay_sample_t>() == 104 + 4 * W);
 };
 
+// The size and alignment the core states for the doors' library, whose view holds a sample as
+// storage of that size: a sample of another layout fails here, in either library's build.
+const _: () = assert!(
+    core::mem::size_of::<zext_replay_sample_t>() == crate::closures::REPLAY_SAMPLE_BYTES
+        && core::mem::align_of::<zext_replay_sample_t>() == crate::closures::REPLAY_SAMPLE_ALIGN
+);
+
 /// How a subscriber is made.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]

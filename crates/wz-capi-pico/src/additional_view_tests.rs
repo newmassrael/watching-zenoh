@@ -166,14 +166,18 @@ mod stream_loss_types {
         view::closures::zext_moved_closure_stream_loss_t => crate::closures::zext_moved_closure_stream_loss_t,
     );
 
-    // The view holds a loss as storage of the size the door builds it at, which the core's own
-    // closure type, only pointed at, does not state.
-    #[cfg(not(wz_additional_apart))]
+    // The view holds a loss as storage of the size the core states, which the door that builds
+    // the loss holds its struct to; the core's own closure type, only pointed at, states none.
     const _: () = {
-        use crate::stream_supervision::zext_stream_loss_t as Built;
         use core::mem::{align_of, size_of};
-        assert!(size_of::<view::closures::zext_stream_loss_t>() == size_of::<Built>());
-        assert!(align_of::<view::closures::zext_stream_loss_t>() == align_of::<Built>());
+        assert!(view::closures::STREAM_LOSS_BYTES == crate::closures::STREAM_LOSS_BYTES);
+        assert!(view::closures::STREAM_LOSS_ALIGN == crate::closures::STREAM_LOSS_ALIGN);
+        assert!(
+            size_of::<view::closures::zext_stream_loss_t>() == crate::closures::STREAM_LOSS_BYTES
+        );
+        assert!(
+            align_of::<view::closures::zext_stream_loss_t>() == crate::closures::STREAM_LOSS_ALIGN
+        );
     };
 }
 
@@ -188,14 +192,20 @@ mod replay_sample_types {
         view::closures::zext_moved_closure_replay_sample_t => crate::closures::zext_moved_closure_replay_sample_t,
     );
 
-    // The view holds a sample as storage of the size the door builds it at, which the core's own
-    // closure type, only pointed at, does not state.
-    #[cfg(not(wz_additional_apart))]
+    // The view holds a sample as storage of the size the core states, which the door that builds
+    // the sample holds its struct to; the core's own closure type, only pointed at, states none.
     const _: () = {
-        use crate::replay_subscriber::zext_replay_sample_t as Built;
         use core::mem::{align_of, size_of};
-        assert!(size_of::<view::closures::zext_replay_sample_t>() == size_of::<Built>());
-        assert!(align_of::<view::closures::zext_replay_sample_t>() == align_of::<Built>());
+        assert!(view::closures::REPLAY_SAMPLE_BYTES == crate::closures::REPLAY_SAMPLE_BYTES);
+        assert!(view::closures::REPLAY_SAMPLE_ALIGN == crate::closures::REPLAY_SAMPLE_ALIGN);
+        assert!(
+            size_of::<view::closures::zext_replay_sample_t>()
+                == crate::closures::REPLAY_SAMPLE_BYTES
+        );
+        assert!(
+            align_of::<view::closures::zext_replay_sample_t>()
+                == crate::closures::REPLAY_SAMPLE_ALIGN
+        );
     };
 }
 

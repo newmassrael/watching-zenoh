@@ -249,6 +249,14 @@ zext_closure_family! {
     tests: supervision_tests,
 }
 
+/// The bytes of a loss a stream supervisor tells, as its door builds it: the doors' library holds
+/// a loss as storage of this size, and the door holds its struct to it in every build.
+#[cfg(feature = "e2e-supervision")]
+pub const STREAM_LOSS_BYTES: usize = 4 * core::mem::size_of::<usize>() + 8;
+/// The alignment of a loss a stream supervisor tells, held as [`STREAM_LOSS_BYTES`] is.
+#[cfg(feature = "e2e-supervision")]
+pub const STREAM_LOSS_ALIGN: usize = core::mem::align_of::<usize>();
+
 #[cfg(feature = "e2e-supervision")]
 zext_closure_family! {
     event: zext_stream_loss_t,
@@ -263,6 +271,15 @@ zext_closure_family! {
     check: zext_internal_closure_stream_loss_check,
     tests: stream_loss_tests,
 }
+
+/// The bytes of a sample a replay subscriber hands on, as its door builds it: the doors' library
+/// holds a sample as storage of this size, and the door holds its struct to it in every build.
+#[cfg(feature = "replay-cache")]
+pub const REPLAY_SAMPLE_BYTES: usize = 4 * core::mem::size_of::<usize>() + 104;
+/// The alignment of a sample a replay subscriber hands on, its verdict's 64-bit counters among
+/// its fields, held as [`REPLAY_SAMPLE_BYTES`] is.
+#[cfg(feature = "replay-cache")]
+pub const REPLAY_SAMPLE_ALIGN: usize = core::mem::align_of::<u64>();
 
 #[cfg(feature = "replay-cache")]
 zext_closure_family! {

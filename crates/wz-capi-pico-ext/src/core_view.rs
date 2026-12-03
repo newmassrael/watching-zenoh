@@ -818,13 +818,26 @@ pub mod closures {
     /// The program's `drop(context)` of a closure.
     pub type DropCallback = Option<unsafe extern "C" fn(context: *mut c_void)>;
 
+    /// The bytes of a loss the core states (`STREAM_LOSS_BYTES`).
+    #[cfg(feature = "e2e-supervision")]
+    pub const STREAM_LOSS_BYTES: usize = 4 * core::mem::size_of::<usize>() + 8;
+    /// The alignment of a loss the core states (`STREAM_LOSS_ALIGN`).
+    #[cfg(feature = "e2e-supervision")]
+    pub const STREAM_LOSS_ALIGN: usize = core::mem::align_of::<usize>();
+
     /// A loss a stream supervisor tells (`zext_stream_loss_t`), storage of the core's size:
     /// the door builds the loss whole and hands the program a pointer to it.
     #[cfg(feature = "e2e-supervision")]
     #[repr(C)]
     pub struct zext_stream_loss_t {
-        _opaque: [usize; 4 + 8 / core::mem::size_of::<usize>()],
+        _opaque: [usize; STREAM_LOSS_BYTES / core::mem::size_of::<usize>()],
     }
+
+    #[cfg(feature = "e2e-supervision")]
+    const _: () = assert!(
+        core::mem::size_of::<zext_stream_loss_t>() == STREAM_LOSS_BYTES
+            && core::mem::align_of::<zext_stream_loss_t>() == STREAM_LOSS_ALIGN
+    );
 
     /// The program's call: the event, then its context.
     #[cfg(feature = "e2e-supervision")]
@@ -855,13 +868,27 @@ pub mod closures {
         pub _this: zext_owned_closure_stream_loss_t,
     }
 
+    /// The bytes of a sample the core states (`REPLAY_SAMPLE_BYTES`).
+    #[cfg(feature = "replay-cache")]
+    pub const REPLAY_SAMPLE_BYTES: usize = 4 * core::mem::size_of::<usize>() + 104;
+    /// The alignment of a sample the core states (`REPLAY_SAMPLE_ALIGN`).
+    #[cfg(feature = "replay-cache")]
+    pub const REPLAY_SAMPLE_ALIGN: usize = core::mem::align_of::<u64>();
+
     /// A sample a replay subscriber hands on (`zext_replay_sample_t`), storage of the core's
-    /// size: the door builds the sample whole and hands the program a pointer to it.
+    /// size: the door builds the sample whole and hands the program a pointer to it. Words of 64
+    /// bits, the alignment of the verdict's counters on every target.
     #[cfg(feature = "replay-cache")]
     #[repr(C)]
     pub struct zext_replay_sample_t {
-        _opaque: [usize; 4 + 104 / core::mem::size_of::<usize>()],
+        _opaque: [u64; REPLAY_SAMPLE_BYTES / 8],
     }
+
+    #[cfg(feature = "replay-cache")]
+    const _: () = assert!(
+        core::mem::size_of::<zext_replay_sample_t>() == REPLAY_SAMPLE_BYTES
+            && core::mem::align_of::<zext_replay_sample_t>() == REPLAY_SAMPLE_ALIGN
+    );
 
     /// The program's call: the event, then its context.
     #[cfg(feature = "replay-cache")]
