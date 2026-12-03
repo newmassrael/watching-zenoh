@@ -454,6 +454,20 @@ alone.
 - **Fix.** The small accessors of the supervisor's state through one body (as 3.7); then read again.
 - **Expected.** Windows x64 and x86 under 8,000, by about 1 to 2 KB.
 - **Confirmation.** Windows: the row, at both widths.
+- **Read again at `6677d2b8e9`.** 6,129: `poll_state` 1,037, `zext_stream_supervisor_new` 722,
+  `start_task` 626 and its thread body 370, `set_sender_present` 601, `received` 540, `add` 391
+  (each with the supervisor's step of one caller inlined), `stop_task` 243, `drop` 168, the
+  interface doors 31 to 119, and seven doors of 43 to 104 that each take the handle, the lock and
+  the refusal of a null supervisor for one read or write (`stream_errors`, `set_callback`,
+  `node_errors`, `set_condition`, `notify`, `phase`, `poll`).
+- **Accepted when** (1) every door that reads or writes a supervisor's state is one body out of
+  line (`ask`) handed what the door asks (`Ask`): the handle read, the null supervisor and the
+  gravestone refused, the lock taken, once, and a door is the checks of its own arguments, that
+  call and the writing of its answer; (2) the door's poll and the task's are one function over the
+  locked state; (3) every code and its order is kept, which the door tests hold, with a test that
+  every door answers a null supervisor and the gravestone as its header says; (4) Linux: each of
+  the seven small doors under 40 bytes. Expected about -300 on Linux; the Windows rows, read by the
+  main session, lose the lock and the handle's reading of each door and its frame.
 
 ### 3.9 app-transport (Linux 84,152; budget 24,000 / 23,000)
 
