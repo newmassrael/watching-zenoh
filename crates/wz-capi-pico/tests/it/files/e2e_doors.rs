@@ -261,7 +261,7 @@ fn a_round_trip_through_the_doors_is_the_reference_frame_judged_in_order() {
         assert_eq!(judge(&rx, 1, &frame, 0).1.status, ZEXT_E2E_FIRST);
         // A repetition, then a step above the gap, each reported as itself.
         assert_eq!(judge(&rx, 1, &frame, 1).1.status, ZEXT_E2E_REPEATED);
-        zext_e2e_sender_set(zext_e2e_sender_loan(&tx), 1, 3);
+        zext_e2e_sender_set(zext_e2e_sender_loan_mut(&mut tx), 1, 3);
         let (_, frame, _, _) = protect(&tx, 1, b"other", 64);
         let (_, v) = judge(&rx, 1, &frame, 2);
         assert_eq!((v.status, v.step), (ZEXT_E2E_OUT_OF_RANGE, 5));
@@ -350,12 +350,12 @@ fn a_refusal_is_a_code_and_a_reason_and_consumes_nothing() {
         assert!(text.contains("stream 1"), "{text}");
         // A counter the two-byte field cannot hold.
         assert_eq!(
-            zext_e2e_sender_set(zext_e2e_sender_loan(&tx), 0, 0x1_0000),
+            zext_e2e_sender_set(zext_e2e_sender_loan_mut(&mut tx), 0, 0x1_0000),
             Z_EINVAL
         );
         // The largest value, then refused under the default rollover.
         assert_eq!(
-            zext_e2e_sender_set(zext_e2e_sender_loan(&tx), 0, 0xFFFF),
+            zext_e2e_sender_set(zext_e2e_sender_loan_mut(&mut tx), 0, 0xFFFF),
             Z_OK
         );
         assert_eq!(protect(&tx, 0, b"abc", 64).0, Z_OK);

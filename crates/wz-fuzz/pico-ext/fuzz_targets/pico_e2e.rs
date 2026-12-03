@@ -105,7 +105,7 @@ fuzz_target!(|data: &[u8]| {
                 judge(&rx, stream, streams, keying, rest, now_ms);
             }
             1 => protect_and_judge(&tx, &trip, stream, rest, now_ms),
-            _ => set_counter(&tx, stream, rest),
+            _ => set_counter(&mut tx, stream, rest),
         }
     }
 
@@ -488,11 +488,11 @@ fn protect_and_judge(
     );
 }
 
-fn set_counter(tx: &zext_owned_e2e_sender_t, stream: usize, rest: &[u8]) {
+fn set_counter(tx: &mut zext_owned_e2e_sender_t, stream: usize, rest: &[u8]) {
     let mut r = Reader::new(rest);
     let value = r.u64();
     // SAFETY: `tx` is an owned sender or the gravestone.
-    let rc = unsafe { zext_e2e_sender_set(zext_e2e_sender_loan(tx), stream, value) };
+    let rc = unsafe { zext_e2e_sender_set(zext_e2e_sender_loan_mut(tx), stream, value) };
     if !unsafe { zext_internal_e2e_sender_check(tx) } {
         assert_eq!(
             rc, Z_ERR_NULL,

@@ -56,11 +56,12 @@ extern "C" {
  * what each peer holds first.
  *
  * TIME is milliseconds: the program's own for a publisher's frames (it orders
- * an answer), and for a subscriber its clock in 32 bits that wrap, given in
- * the options, or the library's monotonic clock when it gives none; the
- * deadlines are judged by zext_replay_subscriber_poll.
+ * an answer), and for a subscriber 32 bits that wrap, which the library
+ * derives from the time base given in the options (zext/node.h), or reads
+ * from its own monotonic clock when it gives none; the deadlines are judged
+ * by zext_replay_subscriber_poll.
  *
- * THREADS. Each door runs under the object's lock. A subscriber's callback
+ * THREADS. Each door runs under the object's lock. A subscriber's closure
  * runs inside that lock, one sample at a time in the order the judge saw them,
  * on the thread the session hands the sample to or the one that polls, so it
  * must not call a door of its own subscriber. Keep the session (and a
@@ -100,6 +101,9 @@ typedef struct zext_replay_shape_t {
 
 typedef struct zext_replay_publisher_counts_t {
   size_t struct_size; /* sizeof this struct, set by the program */
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
+#endif
   uint64_t recorded;
   uint64_t deferred_overwritten;
   uint64_t periodic_replaced;
@@ -114,10 +118,16 @@ typedef struct zext_replay_publisher_counts_t {
  * largest number the field holds. */
 typedef struct zext_replay_serve_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
+#endif
   const char *segment_profile;
   const char *segment_values;
   uint64_t first_transfer;
   size_t chunk_bytes;
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_tail; /* zero; the size a whole number of 8 bytes */
+#endif
 } zext_replay_serve_options_t;
 
 typedef struct zext_owned_replay_publisher_t {
@@ -209,16 +219,15 @@ typedef struct zext_replay_publisher_slot_t {
   uint64_t _opaque[4];
 } zext_replay_publisher_slot_t;
 
-/* The program's clock: writes the milliseconds of a monotonic source and
- * returns 0, or returns anything else when it cannot say what time it is. */
-typedef int8_t ZEXT_CALL zext_replay_clock_fn(void *context, uint32_t *now_ms);
-
 /* One sample handed to the program: 136 bytes on a 64-bit target. It and the
  * frame it points to are valid only for the call; struct_size states the
  * bytes the library filled (THE STRUCTS A CALLBACK IS HANDED, at
  * zext_decl_event_t in routing.h). */
 typedef struct zext_replay_sample_t {
   size_t struct_size;
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
+#endif
   const uint8_t *frame;
   size_t len;
   zext_e2e_verdict_t verdict; /* zero but its struct_size when judged is 0 */
@@ -227,11 +236,8 @@ typedef struct zext_replay_sample_t {
   uint8_t zid_len;              /* the replying publisher; 0 when live */
   uint8_t reserved;
   uint8_t zid[16];
+  uint32_t reserved_tail; /* zero */
 } zext_replay_sample_t;
-
-typedef void ZEXT_CALL
-zext_replay_deliver_fn(void *context, const zext_replay_sample_t *sample);
-typedef void ZEXT_CALL zext_replay_drop_fn(void *context);
 
 typedef struct zext_replay_subscriber_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
@@ -246,14 +252,18 @@ typedef struct zext_replay_subscriber_options_t {
   size_t stream;    /* the receiver's stream (0 under sender keying) */
   uint32_t progress_ms; /* 1 to 2147483647, no default */
   uint32_t round_ms;    /* 1 to 2147483647, no default */
-  zext_replay_clock_fn *clock; /* NULL: the library's clock */
-  void *clock_context;
+  const zext_loaned_time_base_t *time_base; /* held while the subscriber
+                                              lives; NULL: the library's
+                                              clock */
   const char *segment_profile; /* under segmented: the pieces' profile (JSON,
                                   BORROWED); not read otherwise */
 } zext_replay_subscriber_options_t;
 
 typedef struct zext_replay_subscriber_counts_t {
   size_t struct_size; /* sizeof this struct, set by the program */
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
+#endif
   uint64_t late_replies;
   uint64_t unknown_replies;
   uint64_t duplicates;
@@ -286,10 +296,12 @@ ZEXT_API void ZEXT_CALL
 zext_replay_subscriber_options_default(zext_replay_subscriber_options_t *this_);
 
 /* A replay subscriber of keyexpr on session, watching for keyexpr followed by
- * suffix, judging by receiver (taken), handing each sample to deliver. The
- * receiver and context are taken on every path: on a refusal the receiver is
- * dropped and drop(context) runs before this returns. Z_OK; ZEXT_ERR_NULL;
- * ZEXT_ERR_SESSION_CLOSED; Z_EINVAL (-75) for an option out of range;
+ * suffix, judging by receiver (taken), handing each sample to callback. The
+ * receiver and the closure are taken on every path: on a refusal both are
+ * dropped before this returns. Z_OK; ZEXT_ERR_NULL (also for a NULL closure,
+ * one of no call, or a dropped time base); ZEXT_ERR_UNSUPPORTED for a time
+ * base in a build without the time base's doors; ZEXT_ERR_SESSION_CLOSED;
+ * Z_EINVAL (-75) for an option out of range;
  * Z_EINVAL for a suffixed key that is no key expression; under
  * replay-reply-shape segmented, ZEXT_ERR_NULL for no segment_profile and
  * ZEXT_ERR_CONFIG_INVALID_VALUE for one refused; otherwise what declaring the
@@ -304,8 +316,8 @@ ZEXT_API z_result_t ZEXT_CALL zext_replay_subscriber_new(
     zext_owned_replay_subscriber_t *this_, const z_loaned_session_t *session,
     const z_loaned_keyexpr_t *keyexpr, const char *suffix,
     zext_moved_e2e_receiver_t *receiver,
-    const zext_replay_subscriber_options_t *options,
-    zext_replay_deliver_fn *deliver, zext_replay_drop_fn *drop, void *context);
+    zext_moved_closure_replay_sample_t *callback,
+    const zext_replay_subscriber_options_t *options);
 
 /* Judge the deadlines now and hand on what an ended round released. */
 ZEXT_API z_result_t ZEXT_CALL
@@ -321,7 +333,7 @@ ZEXT_API const zext_loaned_replay_subscriber_t *ZEXT_CALL
 zext_replay_subscriber_loan(const zext_owned_replay_subscriber_t *this_);
 ZEXT_API zext_moved_replay_subscriber_t *ZEXT_CALL
 zext_replay_subscriber_move(zext_owned_replay_subscriber_t *this_);
-/* Nothing is handed on after this returns; drop(context) has run. */
+/* Nothing is handed on after this returns; the closure's drop has run. */
 ZEXT_API void ZEXT_CALL
 zext_replay_subscriber_drop(zext_moved_replay_subscriber_t *this_);
 ZEXT_API void ZEXT_CALL

@@ -116,7 +116,7 @@ fuzz_target!(|data: &[u8]| {
         match op % 4 {
             0 => index(&keyer, &mut model, rest, now_ms),
             1 => flush(&keyer, &mut model, now_ms),
-            2 => set_last(&keyer, &mut model, instance, rest),
+            2 => set_last(&mut keyer, &mut model, instance, rest),
             _ => last(
                 &keyer,
                 &model,
@@ -315,11 +315,16 @@ fn flush(keyer: &zext_owned_instance_keyer_t, model: &mut Model, now_ms: u64) {
     model.reported += out.dropped;
 }
 
-fn set_last(keyer: &zext_owned_instance_keyer_t, model: &mut Model, instance: usize, value: &[u8]) {
+fn set_last(
+    keyer: &mut zext_owned_instance_keyer_t,
+    model: &mut Model,
+    instance: usize,
+    value: &[u8],
+) {
     // SAFETY: `keyer` is a live owned keyer; `value` is readable.
     let rc = unsafe {
         zext_instance_keyer_set_last(
-            zext_instance_keyer_loan(keyer),
+            zext_instance_keyer_loan_mut(keyer),
             instance,
             value.as_ptr(),
             value.len(),

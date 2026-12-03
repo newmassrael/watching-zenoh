@@ -92,6 +92,9 @@ pub struct zext_moved_e2e_receiver_t {
 pub struct zext_e2e_receiver_options_t {
     /// The bytes of the struct the program was compiled with (`crate::sized_options`).
     pub struct_size: usize,
+    /// Zero: `struct_size` takes 8 bytes on every target, so the fields after it lie at one offset
+    /// on every target.
+    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
     /// The largest gap, in place of the profile's own and at most its ceiling; 0 for the
     /// profile's.
     pub max_gap: u64,
@@ -105,11 +108,28 @@ pub struct zext_e2e_receiver_options_t {
     pub streams: usize,
     /// A `ZEXT_E2E_KEYING_*` value.
     pub keying: u8,
+    /// Zero.
+    pub reserved: [u8; core::mem::size_of::<usize>() - 1],
 }
+
+// The C header's layout, with no padding, on every target: a word of W bytes.
+const _: () = {
+    use core::mem::{offset_of, size_of};
+    const W: usize = size_of::<usize>();
+    assert!(offset_of!(zext_e2e_receiver_options_t, max_gap) == 8);
+    assert!(offset_of!(zext_e2e_receiver_options_t, senders) == 16);
+    assert!(offset_of!(zext_e2e_receiver_options_t, senders_len) == 16 + W);
+    assert!(offset_of!(zext_e2e_receiver_options_t, streams) == 16 + 2 * W);
+    assert!(offset_of!(zext_e2e_receiver_options_t, keying) == 16 + 3 * W);
+    assert!(offset_of!(zext_e2e_receiver_options_t, reserved) == 17 + 3 * W);
+    assert!(size_of::<zext_e2e_receiver_options_t>() == 16 + 4 * W);
+};
 
 impl Default for zext_e2e_receiver_options_t {
     fn default() -> Self {
         Self {
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
+            reserved: [0; core::mem::size_of::<usize>() - 1],
             struct_size: core::mem::size_of::<Self>(),
             max_gap: 0,
             senders: core::ptr::null(),
@@ -134,6 +154,9 @@ pub struct zext_e2e_verdict_t {
     /// The bytes of the struct the program was compiled with; a door sets it to the bytes it
     /// wrote.
     pub struct_size: usize,
+    /// Zero: `struct_size` takes 8 bytes on every target, so the fields after it lie at one offset
+    /// on every target.
+    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
     /// A `ZEXT_E2E_*` status.
     pub status: u8,
     /// The `ZEXT_E2E_FAILED_*` bits of the integrity checks the frame failed.
@@ -162,19 +185,39 @@ pub struct zext_e2e_verdict_t {
     /// the status.
     pub payload_offset: usize,
     pub payload_len: usize,
+    /// Zero: the size a whole number of 8 bytes on a 32-bit target, where it has 4 bytes; none
+    /// on a 64-bit one.
+    pub reserved_tail: [u8; 8 - core::mem::size_of::<usize>()],
 }
+
+// The C header's layout, with no padding, on every target: a word of W bytes.
+const _: () = {
+    use core::mem::{offset_of, size_of};
+    const W: usize = size_of::<usize>();
+    assert!(offset_of!(zext_e2e_verdict_t, status) == 8);
+    assert!(offset_of!(zext_e2e_verdict_t, unslotted) == 12);
+    assert!(offset_of!(zext_e2e_verdict_t, reserved) == 13);
+    assert!(offset_of!(zext_e2e_verdict_t, counter) == 16);
+    assert!(offset_of!(zext_e2e_verdict_t, silence_ms) == 56);
+    assert!(offset_of!(zext_e2e_verdict_t, stream) == 64);
+    assert!(offset_of!(zext_e2e_verdict_t, payload_len) == 64 + 2 * W);
+    assert!(offset_of!(zext_e2e_verdict_t, reserved_tail) == 64 + 3 * W);
+    assert!(size_of::<zext_e2e_verdict_t>() == 72 + 2 * W);
+};
 
 impl Default for zext_e2e_verdict_t {
     /// No verdict, in a struct of this build's size.
     fn default() -> Self {
         Self {
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
+            reserved_tail: [0; 8 - core::mem::size_of::<usize>()],
+            reserved: [0; 3],
             struct_size: core::mem::size_of::<Self>(),
             status: 0,
             failed: 0,
             has: 0,
             timeout: 0,
             unslotted: 0,
-            reserved: [0; 3],
             counter: 0,
             step: 0,
             kind: 0,
@@ -353,6 +396,8 @@ pub unsafe extern "C" fn zext_e2e_receiver_new(
 /// subscriber hands its samples on with it.
 pub(crate) fn to_c(verdict: &Verdict) -> zext_e2e_verdict_t {
     let mut out = zext_e2e_verdict_t {
+        reserved_tail: [0; 8 - core::mem::size_of::<usize>()],
+        reserved_size: [0; 8 - core::mem::size_of::<usize>()],
         status: match verdict.status {
             Status::Ok => ZEXT_E2E_OK,
             Status::First => ZEXT_E2E_FIRST,

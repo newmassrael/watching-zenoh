@@ -188,6 +188,7 @@ unsafe fn subscribed_with_history(
 ) -> (ze_owned_advanced_subscriber_t, Delivered, usize) {
     for declarations in 1..=20 {
         let storage = zext_history_storage_t {
+            reserved: [0; core::mem::size_of::<usize>() - 1],
             struct_size: std::mem::size_of::<zext_history_storage_t>(),
             bytes: words.as_mut_ptr().cast(),
             len: std::mem::size_of_val(words),
@@ -372,6 +373,7 @@ fn lent_bytes_that_refuse_a_timestamped_sample_count_it_lost() {
             "the bytes held the first sample and refused the rest"
         );
         let mut losses = zext_advanced_subscriber_losses_t {
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             struct_size: std::mem::size_of::<zext_advanced_subscriber_losses_t>(),
             unattributed: u64::MAX,
         };

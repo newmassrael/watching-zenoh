@@ -250,6 +250,49 @@ pub unsafe extern "C" fn zext_internal_time_base_check(
     guard_val(|| !this_.is_null() && !(*this_).handle.is_null())
 }
 
+/// Another hold of the time base `time_base` lends, written to `out`: the extension interface's
+/// `zext_interface_time_base_hold`, for a door of the additional features that reads the time
+/// for as long as it lives. `out` holds the gravestone on every error.
+///
+/// # Safety
+/// `time_base` is null or a loan of a live time base; `out` is null or writable.
+pub(crate) unsafe fn hold_into(
+    time_base: *const zext_loaned_time_base_t,
+    out: *mut zext_owned_time_base_t,
+) -> ZResult {
+    if out.is_null() {
+        return Z_ERR_NULL;
+    }
+    *out = zext_owned_time_base_t::null_value();
+    let Some(hold) = hold_of(time_base) else {
+        return Z_ERR_NULL;
+    };
+    *out = zext_owned_time_base_t {
+        handle: Box::into_raw(Box::new(hold.clone())) as *mut c_void,
+    };
+    Z_OK
+}
+
+/// The time of `time_base` in wrapping 32-bit milliseconds, written to `out`: the extension
+/// interface's `zext_interface_time_base_now_ms32`, the form a door that keeps its deadlines in
+/// 32 bits reads, derived here so that every reader of one time base judges one time.
+///
+/// # Safety
+/// `time_base` is null or a loan of a live time base; `out` is null or writable.
+pub(crate) unsafe fn now_ms32_into(
+    time_base: *const zext_loaned_time_base_t,
+    out: *mut u32,
+) -> ZResult {
+    if out.is_null() {
+        return Z_ERR_NULL;
+    }
+    let Some(hold) = hold_of(time_base) else {
+        return Z_ERR_NULL;
+    };
+    *out = hold.now_ms32();
+    Z_OK
+}
+
 /// The clock a session of the cooperative engine runs on: the host's, or the time base the
 /// program supplies. Every timer of the engine reads it (its runtime's timer queue, its sessions'
 /// deadlines, its own handshake, redial and get deadlines).

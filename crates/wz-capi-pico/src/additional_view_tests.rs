@@ -148,6 +148,44 @@ mod replay_types {
     );
 }
 
+// The closures the supervision and replay doors take, and the time base they hold, behind gated
+// private modules as the replay types are.
+#[cfg(feature = "e2e-supervision")]
+mod stream_loss_types {
+    use super::{view, InCore};
+
+    stands_for!(
+        view::closures::zext_stream_loss_t => crate::closures::zext_stream_loss_t,
+        view::closures::zext_owned_closure_stream_loss_t => crate::closures::zext_owned_closure_stream_loss_t,
+        view::closures::zext_loaned_closure_stream_loss_t => crate::closures::zext_loaned_closure_stream_loss_t,
+        view::closures::zext_moved_closure_stream_loss_t => crate::closures::zext_moved_closure_stream_loss_t,
+    );
+}
+
+#[cfg(feature = "replay-cache")]
+mod replay_sample_types {
+    use super::{view, InCore};
+
+    stands_for!(
+        view::closures::zext_replay_sample_t => crate::closures::zext_replay_sample_t,
+        view::closures::zext_owned_closure_replay_sample_t => crate::closures::zext_owned_closure_replay_sample_t,
+        view::closures::zext_loaned_closure_replay_sample_t => crate::closures::zext_loaned_closure_replay_sample_t,
+        view::closures::zext_moved_closure_replay_sample_t => crate::closures::zext_moved_closure_replay_sample_t,
+    );
+}
+
+#[cfg(feature = "time-base")]
+mod time_base_types {
+    use super::{view, InCore};
+
+    stands_for!(
+        view::time_base::zext_time_base_t => crate::time_base::zext_time_base_t,
+        view::time_base::zext_owned_time_base_t => crate::time_base::zext_owned_time_base_t,
+        view::time_base::zext_loaned_time_base_t => crate::time_base::zext_loaned_time_base_t,
+        view::time_base::zext_moved_time_base_t => crate::time_base::zext_moved_time_base_t,
+    );
+}
+
 /// Compiles only when `view`'s type, read in the core's types, is `core`'s.
 fn same<V: InCore, C>(_view: V, _core: C)
 where
@@ -262,6 +300,97 @@ fn every_function_the_replay_doors_import_has_the_core_s_signature() {
     same_fn!(get_to_peer::zext_get_to_peer(_, _, _, _, _, _));
     same_fn!(decl_watch::zext_declare_declaration_listener(_, _, _, _, _));
     same_fn!(decl_watch::zext_undeclare_declaration_listener(_));
+}
+
+#[cfg(feature = "e2e-supervision")]
+#[test]
+fn every_function_and_value_of_the_loss_closure_is_the_core_s() {
+    same_fn!(closures::zext_closure_stream_loss(_, _, _, _));
+    same_fn!(closures::zext_closure_stream_loss_call(_, _));
+    same_fn!(closures::zext_closure_stream_loss_loan(_));
+    same_fn!(closures::zext_closure_stream_loss_move(_));
+    same_fn!(closures::zext_closure_stream_loss_drop(_));
+    same_fn!(closures::zext_internal_closure_stream_loss_null(_));
+    same_fn!(closures::zext_internal_closure_stream_loss_check(_));
+    same_size!(
+        view::closures::zext_owned_closure_stream_loss_t,
+        crate::closures::zext_owned_closure_stream_loss_t
+    );
+    same_fields!(
+        view::closures::zext_owned_closure_stream_loss_t,
+        crate::closures::zext_owned_closure_stream_loss_t;
+        context,
+        call,
+        drop
+    );
+    same_size!(
+        view::closures::zext_moved_closure_stream_loss_t,
+        crate::closures::zext_moved_closure_stream_loss_t
+    );
+    same_fields!(
+        view::closures::zext_moved_closure_stream_loss_t,
+        crate::closures::zext_moved_closure_stream_loss_t;
+        _this
+    );
+}
+
+#[cfg(feature = "replay-cache")]
+#[test]
+fn every_function_and_value_of_the_sample_closure_is_the_core_s() {
+    same_fn!(closures::zext_closure_replay_sample(_, _, _, _));
+    same_fn!(closures::zext_closure_replay_sample_call(_, _));
+    same_fn!(closures::zext_closure_replay_sample_loan(_));
+    same_fn!(closures::zext_closure_replay_sample_move(_));
+    same_fn!(closures::zext_closure_replay_sample_drop(_));
+    same_fn!(closures::zext_internal_closure_replay_sample_null(_));
+    same_fn!(closures::zext_internal_closure_replay_sample_check(_));
+    same_size!(
+        view::closures::zext_owned_closure_replay_sample_t,
+        crate::closures::zext_owned_closure_replay_sample_t
+    );
+    same_fields!(
+        view::closures::zext_owned_closure_replay_sample_t,
+        crate::closures::zext_owned_closure_replay_sample_t;
+        context,
+        call,
+        drop
+    );
+    same_size!(
+        view::closures::zext_moved_closure_replay_sample_t,
+        crate::closures::zext_moved_closure_replay_sample_t
+    );
+    same_fields!(
+        view::closures::zext_moved_closure_replay_sample_t,
+        crate::closures::zext_moved_closure_replay_sample_t;
+        _this
+    );
+}
+
+#[cfg(feature = "time-base")]
+#[test]
+fn every_function_and_value_of_the_time_base_is_the_core_s() {
+    same_fn!(ext_interface::zext_interface_time_base_hold(_, _));
+    same_fn!(ext_interface::zext_interface_time_base_now_ms32(_, _));
+    same_fn!(time_base::zext_time_base_new(_, _));
+    same_fn!(time_base::zext_time_base_loan(_));
+    same_fn!(time_base::zext_time_base_move(_));
+    same_fn!(time_base::zext_time_base_drop(_));
+    same_size!(
+        view::time_base::zext_owned_time_base_t,
+        crate::time_base::zext_owned_time_base_t
+    );
+    same_size!(
+        view::time_base::zext_time_base_t,
+        crate::time_base::zext_time_base_t
+    );
+    same_fields!(
+        view::time_base::zext_time_base_t,
+        crate::time_base::zext_time_base_t;
+        struct_size,
+        context,
+        now_ns,
+        drop
+    );
 }
 
 #[test]

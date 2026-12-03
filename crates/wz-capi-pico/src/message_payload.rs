@@ -680,10 +680,10 @@ pub unsafe extern "C" fn zext_message_payload_key_expr(
 /// the gravestone. A refused call changes nothing.
 ///
 /// # Safety
-/// `this_` is null or a loaned payload; `path` is null or a C string.
+/// `this_` is null or a mutably loaned payload; `path` is null or a C string.
 #[no_mangle]
 pub unsafe extern "C" fn zext_message_payload_set_int(
-    this_: *const zext_loaned_message_payload_t,
+    this_: *mut zext_loaned_message_payload_t,
     path: *const c_char,
     value: i64,
 ) -> ZResult {
@@ -696,7 +696,7 @@ pub unsafe extern "C" fn zext_message_payload_set_int(
 /// As `zext_message_payload_set_int`.
 #[no_mangle]
 pub unsafe extern "C" fn zext_message_payload_set_uint(
-    this_: *const zext_loaned_message_payload_t,
+    this_: *mut zext_loaned_message_payload_t,
     path: *const c_char,
     value: u64,
 ) -> ZResult {
@@ -710,7 +710,7 @@ pub unsafe extern "C" fn zext_message_payload_set_uint(
 /// As `zext_message_payload_set_int`.
 #[no_mangle]
 pub unsafe extern "C" fn zext_message_payload_set_double(
-    this_: *const zext_loaned_message_payload_t,
+    this_: *mut zext_loaned_message_payload_t,
     path: *const c_char,
     value: f64,
 ) -> ZResult {
@@ -723,7 +723,7 @@ pub unsafe extern "C" fn zext_message_payload_set_double(
 /// As `zext_message_payload_set_int`.
 #[no_mangle]
 pub unsafe extern "C" fn zext_message_payload_set_bool(
-    this_: *const zext_loaned_message_payload_t,
+    this_: *mut zext_loaned_message_payload_t,
     path: *const c_char,
     value: bool,
 ) -> ZResult {
@@ -738,7 +738,7 @@ pub unsafe extern "C" fn zext_message_payload_set_bool(
 /// As `zext_message_payload_set_int`; `value` is null or a C string.
 #[no_mangle]
 pub unsafe extern "C" fn zext_message_payload_set_string(
-    this_: *const zext_loaned_message_payload_t,
+    this_: *mut zext_loaned_message_payload_t,
     path: *const c_char,
     value: *const c_char,
 ) -> ZResult {
@@ -760,7 +760,7 @@ pub unsafe extern "C" fn zext_message_payload_set_string(
 /// As `zext_message_payload_set_int`; `data` is readable for `len` bytes.
 #[no_mangle]
 pub unsafe extern "C" fn zext_message_payload_set_bytes(
-    this_: *const zext_loaned_message_payload_t,
+    this_: *mut zext_loaned_message_payload_t,
     path: *const c_char,
     data: *const u8,
     len: usize,
@@ -1013,10 +1013,10 @@ pub unsafe extern "C" fn zext_message_payload_count(
 /// argument or the gravestone.
 ///
 /// # Safety
-/// `this_` is null or a loaned payload; `path` is null or a C string.
+/// `this_` is null or a mutably loaned payload; `path` is null or a C string.
 #[no_mangle]
 pub unsafe extern "C" fn zext_message_payload_clear(
-    this_: *const zext_loaned_message_payload_t,
+    this_: *mut zext_loaned_message_payload_t,
     path: *const c_char,
 ) -> ZResult {
     guarded(|| {
@@ -1030,10 +1030,10 @@ pub unsafe extern "C" fn zext_message_payload_clear(
 /// Clear every field of the payload. `Z_ERR_NULL` for a null payload or the gravestone.
 ///
 /// # Safety
-/// `this_` is null or a loaned payload.
+/// `this_` is null or a mutably loaned payload.
 #[no_mangle]
 pub unsafe extern "C" fn zext_message_payload_reset(
-    this_: *const zext_loaned_message_payload_t,
+    this_: *mut zext_loaned_message_payload_t,
 ) -> ZResult {
     guarded(|| {
         let Some(held) = behind::<Held>(word(this_)) else {
@@ -1109,10 +1109,10 @@ pub unsafe extern "C" fn zext_message_payload_encode(
 /// gravestone.
 ///
 /// # Safety
-/// `this_` is null or a loaned payload; `bytes` is readable for `len` bytes.
+/// `this_` is null or a mutably loaned payload; `bytes` is readable for `len` bytes.
 #[no_mangle]
 pub unsafe extern "C" fn zext_message_payload_decode(
-    this_: *const zext_loaned_message_payload_t,
+    this_: *mut zext_loaned_message_payload_t,
     bytes: *const u8,
     len: usize,
 ) -> ZResult {
@@ -1162,6 +1162,18 @@ pub unsafe extern "C" fn zext_message_payload_refusal(
 pub unsafe extern "C" fn zext_message_payload_loan(
     this_: *const zext_owned_message_payload_t,
 ) -> *const zext_loaned_message_payload_t {
+    this_.cast::<zext_loaned_message_payload_t>()
+}
+
+/// Borrow a payload mutably, for a door that changes what the program set. A pointer cast, as the
+/// loan is.
+///
+/// # Safety
+/// `this_` is null or an owned payload.
+#[no_mangle]
+pub unsafe extern "C" fn zext_message_payload_loan_mut(
+    this_: *mut zext_owned_message_payload_t,
+) -> *mut zext_loaned_message_payload_t {
     this_.cast::<zext_loaned_message_payload_t>()
 }
 

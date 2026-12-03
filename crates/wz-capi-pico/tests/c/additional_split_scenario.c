@@ -92,7 +92,7 @@ static struct {
 
 static int payload_of(unsigned long long n, char *out, size_t cap) { return snprintf(out, cap, "value-%llu", n); }
 
-static void on_frame(void *context, const zext_replay_sample_t *sample) {
+static void on_frame(const zext_replay_sample_t *sample, void *context) {
     (void)context;
     z_mutex_lock(z_mutex_loan_mut(&handed.lock));
     if (handed.count < HANDED) {
@@ -280,10 +280,13 @@ int main(int argc, char **argv) {
             options.depth = DEPTH;
             options.progress_ms = 3000;
             options.round_ms = 9000;
+            zext_owned_closure_replay_sample_t on_frames;
+            CHECK(zext_closure_replay_sample(&on_frames, on_frame, on_context_drop, NULL) == Z_OK,
+                  "zext_closure_replay_sample");
             zext_owned_replay_subscriber_t subscriber;
             rc = zext_replay_subscriber_new(&subscriber, z_session_loan(&sub_session), z_view_keyexpr_loan(&ke),
-                                              SUFFIX, zext_e2e_receiver_move(&receiver), &options, on_frame,
-                                              on_context_drop, NULL);
+                                              SUFFIX, zext_e2e_receiver_move(&receiver),
+                                              zext_closure_replay_sample_move(&on_frames), &options);
             CHECK(rc == Z_OK, "the replay subscriber was refused (rc %d)", (int)rc);
             if (rc == Z_OK) {
                 const zext_loaned_replay_subscriber_t *sub = zext_replay_subscriber_loan(&subscriber);

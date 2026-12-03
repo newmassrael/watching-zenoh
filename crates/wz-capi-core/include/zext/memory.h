@@ -246,7 +246,6 @@ ZEXT_API z_result_t ZEXT_CALL zext_object_pool_release(void);
  *
  * NO HEAP. place, the callback but for its copy, the receives, counts and drop
  * allocate nothing, on either engine. */
-#if defined(WZ_FEATURE_PLACED_CHANNELS) && WZ_FEATURE_PLACED_CHANNELS == 1
 typedef uint8_t zext_channel_full_t;
 #define ZEXT_CHANNEL_FULL_REFUSE 0      /* the newest refused, the held kept */
 #define ZEXT_CHANNEL_FULL_DROP_OLDEST 1 /* the oldest held dropped for it */
@@ -257,6 +256,7 @@ typedef struct zext_channel_options_t {
   size_t struct_size;       /* sizeof this struct, set by the program */
   size_t capacity;          /* elements held at once, at least 1; 256 */
   zext_channel_full_t full; /* ZEXT_CHANNEL_FULL_REFUSE */
+  uint8_t reserved[sizeof(size_t) - 1]; /* zero */
 } zext_channel_options_t;
 
 typedef struct zext_channel_counts_t {
@@ -269,8 +269,39 @@ typedef struct zext_channel_counts_t {
   uint64_t dropped;   /* held ones dropped for a newer */
   uint64_t not_kept;  /* lost because their copy found no room */
   bool closed;        /* the callback has been dropped */
+  uint8_t reserved[7]; /* zero */
 } zext_channel_counts_t;
 
+/* The handles of the channels of each element kind. */
+typedef struct zext_owned_channel_sample_t {
+  void *_channel;
+} zext_owned_channel_sample_t;
+typedef struct zext_loaned_channel_sample_t {
+  void *_channel;
+} zext_loaned_channel_sample_t;
+typedef struct zext_moved_channel_sample_t {
+  zext_owned_channel_sample_t _this;
+} zext_moved_channel_sample_t;
+typedef struct zext_owned_channel_query_t {
+  void *_channel;
+} zext_owned_channel_query_t;
+typedef struct zext_loaned_channel_query_t {
+  void *_channel;
+} zext_loaned_channel_query_t;
+typedef struct zext_moved_channel_query_t {
+  zext_owned_channel_query_t _this;
+} zext_moved_channel_query_t;
+typedef struct zext_owned_channel_reply_t {
+  void *_channel;
+} zext_owned_channel_reply_t;
+typedef struct zext_loaned_channel_reply_t {
+  void *_channel;
+} zext_loaned_channel_reply_t;
+typedef struct zext_moved_channel_reply_t {
+  zext_owned_channel_reply_t _this;
+} zext_moved_channel_reply_t;
+
+#if defined(WZ_FEATURE_PLACED_CHANNELS) && WZ_FEATURE_PLACED_CHANNELS == 1
 ZEXT_API void ZEXT_CALL
 zext_channel_options_default(zext_channel_options_t *options);
 
@@ -295,16 +326,6 @@ ZEXT_API bool ZEXT_CALL zext_channel_storage_held(const void *storage);
  * Z_EINVAL for a struct_size short of the struct, out then as it was.
  *
  * drop nulls the handle and drops the elements still held. */
-typedef struct zext_owned_channel_sample_t {
-  void *_channel;
-} zext_owned_channel_sample_t;
-typedef struct zext_loaned_channel_sample_t {
-  void *_channel;
-} zext_loaned_channel_sample_t;
-typedef struct zext_moved_channel_sample_t {
-  zext_owned_channel_sample_t _this;
-} zext_moved_channel_sample_t;
-
 ZEXT_API z_result_t ZEXT_CALL
 zext_channel_sample_bytes(const zext_channel_options_t *options,
                           size_t *out_bytes);
@@ -334,16 +355,6 @@ ZEXT_API bool ZEXT_CALL
 zext_internal_channel_sample_check(const zext_owned_channel_sample_t *channel);
 
 #if defined(Z_FEATURE_QUERYABLE) && Z_FEATURE_QUERYABLE == 1
-typedef struct zext_owned_channel_query_t {
-  void *_channel;
-} zext_owned_channel_query_t;
-typedef struct zext_loaned_channel_query_t {
-  void *_channel;
-} zext_loaned_channel_query_t;
-typedef struct zext_moved_channel_query_t {
-  zext_owned_channel_query_t _this;
-} zext_moved_channel_query_t;
-
 ZEXT_API z_result_t ZEXT_CALL
 zext_channel_query_bytes(const zext_channel_options_t *options,
                          size_t *out_bytes);
@@ -374,16 +385,6 @@ zext_internal_channel_query_check(const zext_owned_channel_query_t *channel);
 #endif
 
 #if defined(Z_FEATURE_QUERY) && Z_FEATURE_QUERY == 1
-typedef struct zext_owned_channel_reply_t {
-  void *_channel;
-} zext_owned_channel_reply_t;
-typedef struct zext_loaned_channel_reply_t {
-  void *_channel;
-} zext_loaned_channel_reply_t;
-typedef struct zext_moved_channel_reply_t {
-  zext_owned_channel_reply_t _this;
-} zext_moved_channel_reply_t;
-
 ZEXT_API z_result_t ZEXT_CALL
 zext_channel_reply_bytes(const zext_channel_options_t *options,
                          size_t *out_bytes);
@@ -607,6 +608,7 @@ typedef struct zext_history_storage_t {
   zext_history_release_fn *release; /* gives the bytes back; may be NULL */
   void *release_context;            /* handed to release */
   uint8_t overflow; /* ZEXT_HISTORY_EVICT_OLDEST or ZEXT_HISTORY_REFUSE_NEW */
+  uint8_t reserved[sizeof(size_t) - 1]; /* zero */
 } zext_history_storage_t;
 
 /* The bytes a history of samples samples (one at least) takes when each
@@ -645,6 +647,17 @@ ZEXT_API z_result_t ZEXT_CALL zext_declare_advanced_publisher_in(
     const zext_history_storage_t *storage);
 #endif
 
+/* What an advanced subscriber lost that no miss listener could be told of,
+ * as zext_advanced_subscriber_losses writes it. */
+typedef struct zext_advanced_subscriber_losses_t {
+  size_t struct_size;    /* sizeof this struct, set by the program */
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
+#endif
+  uint64_t unattributed; /* samples of no source lost since the subscriber
+                            was declared; saturates */
+} zext_advanced_subscriber_losses_t;
+
 #if defined(Z_FEATURE_ADVANCED_SUBSCRIPTION) && \
     Z_FEATURE_ADVANCED_SUBSCRIPTION == 1
 /* ze_declare_advanced_subscriber that holds the samples its recovery and its
@@ -670,13 +683,6 @@ ZEXT_API z_result_t ZEXT_CALL zext_declare_advanced_subscriber_in(
     ze_advanced_subscriber_options_t *options,
     const zext_history_storage_t *storage);
 
-/* What an advanced subscriber lost that no miss listener could be told of,
- * as zext_advanced_subscriber_losses writes it. */
-typedef struct zext_advanced_subscriber_losses_t {
-  size_t struct_size;    /* sizeof this struct, set by the program */
-  uint64_t unattributed; /* samples of no source lost since the subscriber
-                            was declared; saturates */
-} zext_advanced_subscriber_losses_t;
 
 /* The samples sub lost that no miss listener could be told of: a sample of
  * no source (a timestamped publisher's, or one with neither a sequence
