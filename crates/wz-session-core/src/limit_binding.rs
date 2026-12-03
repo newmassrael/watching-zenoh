@@ -835,6 +835,109 @@ pub unsafe trait LimitField<S>: LimitSpec {
     const WORD: usize;
 }
 
+/// A snapshot whose table names its limits by id: the text the ids of the table are kept in, each
+/// after a NUL and the last followed by one ([`id_text`]). A row of the table holds its id as
+/// where it lies in this text and how long it is, so no row holds a pointer.
+pub trait LimitIds: 'static {
+    /// The ids of the snapshot's limits, in one text.
+    const IDS: &'static str;
+}
+
+/// The length of the text [`id_text`] joins `ids` into: a NUL before each id and one after the
+/// last.
+pub const fn id_text_len(ids: &[&str]) -> usize {
+    let mut len = 1usize;
+    let mut rest = ids;
+    while let [id, tail @ ..] = rest {
+        len = len.saturating_add(id.len()).saturating_add(1);
+        rest = tail;
+    }
+    len
+}
+
+/// The text a table's ids are kept in ([`LimitIds::IDS`]): each of `ids` after a NUL, and a NUL
+/// after the last. A build whose `LEN` is not [`id_text_len`] of `ids`, or one of whose ids holds a
+/// NUL, fails to compile.
+pub const fn id_text<const LEN: usize>(ids: &[&str]) -> [u8; LEN] {
+    assert!(
+        id_text_len(ids) == LEN,
+        "the room of a table's ids is not their length"
+    );
+    let mut text = [0u8; LEN];
+    let mut room: &mut [u8] = &mut text;
+    let mut rest = ids;
+    while let [id, tail @ ..] = rest {
+        // The NUL before the id: the room's next byte, left as it is.
+        let [_, after @ ..] = room else {
+            break;
+        };
+        room = after;
+        let mut bytes = id.as_bytes();
+        while let [byte, more @ ..] = bytes {
+            assert!(*byte != 0, "a limit's id holds a NUL");
+            let [slot, after @ ..] = room else {
+                break;
+            };
+            *slot = *byte;
+            room = after;
+            bytes = more;
+        }
+        rest = tail;
+    }
+    text
+}
+
+/// `text` as the text of a table's ids; a build whose text is not UTF-8 fails to compile.
+pub const fn id_str(text: &'static [u8]) -> &'static str {
+    let read = core::str::from_utf8(text);
+    assert!(read.is_ok(), "a table's ids are not UTF-8");
+    match read {
+        Ok(text) => text,
+        Err(_) => "",
+    }
+}
+
+/// Whether `text` starts with `id` and a NUL after it.
+const fn starts_with_id(text: &[u8], id: &[u8]) -> bool {
+    let (mut text, mut id) = (text, id);
+    loop {
+        match (text, id) {
+            ([0, ..], []) => return true,
+            ([byte, text_rest @ ..], [want, id_rest @ ..]) if *byte == *want => {
+                text = text_rest;
+                id = id_rest;
+            }
+            _ => return false,
+        }
+    }
+}
+
+/// Where `id` lies in `text`, the text of a table's ids ([`id_text`]): the place of its first
+/// byte, after a NUL and before one. A table that holds a limit its snapshot's text does not fails
+/// to compile.
+const fn id_at(text: &str, id: &str) -> usize {
+    let id = id.as_bytes();
+    let mut found = None;
+    let mut at = 0usize;
+    let mut rest = text.as_bytes();
+    while let [byte, tail @ ..] = rest {
+        at = at.saturating_add(1);
+        if *byte == 0 && starts_with_id(tail, id) {
+            found = Some(at);
+            break;
+        }
+        rest = tail;
+    }
+    assert!(
+        found.is_some(),
+        "a limit of the table is not among its snapshot's ids"
+    );
+    match found {
+        Some(at) => at,
+        None => 0,
+    }
+}
+
 /// One limit as a reader that names it by its id sees it, in the snapshot `S` that holds it.
 pub struct LimitEntry<S: 'static> {
     row: LimitRow,
@@ -848,10 +951,10 @@ pub struct LimitEntry<S: 'static> {
 /// bytes that hold it: the three integers that are a `usize` each, the word's index in the
 /// integer every snapshot's words fit, and every yes-or-no in one byte of flags
 /// ([`LimitRow::KIND_PARAMETER`] and the rest). [`LimitRow::domain`] and
-/// [`LimitRow::capacity`] give back what [`LimitEntry::of`] was handed.
+/// [`LimitRow::capacity`] give back what [`LimitEntry::of`] was handed. The id is where it lies
+/// in the text of the snapshot's ids ([`LimitIds::IDS`]), which the entry reads it from.
 #[derive(Clone, Copy)]
 struct LimitRow {
-    id: &'static str,
     /// The least integer of the domain ([`LimitDomain`]).
     least: usize,
     /// The most integer of the domain.
@@ -862,6 +965,10 @@ struct LimitRow {
     /// The index of the word the snapshot keeps the value in ([`LimitField::WORD`]), read only
     /// where the domain is more than one value: a limit of one value keeps no word.
     word: u16,
+    /// Where the id starts in the text of the snapshot's ids.
+    id_at: u16,
+    /// How long the id is.
+    id_len: u8,
     flags: u8,
     driven: Option<Driven>,
 }
@@ -875,11 +982,11 @@ impl<S> Clone for LimitEntry<S> {
 
 impl<S> Copy for LimitEntry<S> {}
 
-impl<S> fmt::Debug for LimitEntry<S> {
+impl<S: LimitIds> fmt::Debug for LimitEntry<S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let row = &self.row;
         f.debug_struct("LimitEntry")
-            .field("id", &row.id)
+            .field("id", &self.id())
             .field("kind", &row.kind())
             .field("driven", &row.driven)
             .field("read_from_snapshot", &row.read_from_snapshot())
@@ -889,7 +996,7 @@ impl<S> fmt::Debug for LimitEntry<S> {
     }
 }
 
-impl<S> LimitEntry<S> {
+impl<S: LimitIds> LimitEntry<S> {
     /// The entry of the limit whose type is `L`.
     pub const fn of<L: LimitField<S>>() -> Self {
         // A limit that keeps a value keeps it in one word of the snapshot's words; a word past
@@ -906,21 +1013,28 @@ impl<S> LimitEntry<S> {
         );
         Self {
             row: LimitRow::new(
-                L::LIMIT,
                 <L::Value as LimitValueType>::KIND,
                 L::DRIVEN,
                 L::READ_FROM_SNAPSHOT,
                 L::CAPACITY,
                 L::DOMAIN,
                 L::WORD,
-            ),
+            )
+            .with_id(id_at(S::IDS, L::LIMIT), L::LIMIT.len()),
             snapshot: PhantomData,
         }
     }
 
     /// The limit's id, as the declaration spells it ([`LimitSpec::LIMIT`]).
-    pub const fn id(&self) -> &'static str {
-        self.row.id
+    // One body for every reader of an id, rather than its cut copied into each.
+    #[inline(never)]
+    pub fn id(&self) -> &'static str {
+        // The row was made by `Self::of`, which found the id in this text, so the range is there;
+        // an id is bounded by NULs, so each cut is at a character's boundary.
+        let at = usize::from(self.row.id_at);
+        at.checked_add(usize::from(self.row.id_len))
+            .and_then(|end| S::IDS.get(at..end))
+            .unwrap_or_default()
     }
 
     /// Whether it is a bound or a parameter.
@@ -964,7 +1078,7 @@ impl<S> LimitEntry<S> {
         // index of the limit's word in `S`, and `snapshot` is borrowed for the write.
         Some(unsafe {
             self.row
-                .select_at(ptr::from_mut(snapshot).cast::<usize>(), value)
+                .select_at(ptr::from_mut(snapshot).cast::<usize>(), value, self.id())
         })
     }
 
@@ -1018,7 +1132,6 @@ impl LimitRow {
 
     /// The row of a limit, of the facts its spec states.
     const fn new(
-        id: &'static str,
         kind: LimitKind,
         driven: Option<Driven>,
         read_from_snapshot: bool,
@@ -1041,7 +1154,6 @@ impl LimitRow {
             | flag(domain.capped, Self::DOMAIN_CAPPED)
             | flag(domain.pinned, Self::DOMAIN_PINNED);
         Self {
-            id,
             least: domain.least,
             most: domain.most,
             capacity: match capacity {
@@ -1050,9 +1162,24 @@ impl LimitRow {
             },
             // Asserted above to fit.
             word: word as u16,
+            id_at: 0,
+            id_len: 0,
             flags,
             driven,
         }
+    }
+
+    /// The row with its id where it lies in the text of its snapshot's ids: `len` bytes from
+    /// `at`.
+    const fn with_id(mut self, at: usize, len: usize) -> Self {
+        assert!(
+            at <= u16::MAX as usize && len <= u8::MAX as usize,
+            "a limit's id lies past where a row reaches in its snapshot's ids"
+        );
+        // Asserted above to fit.
+        self.id_at = at as u16;
+        self.id_len = len as u8;
+        self
     }
 
     /// Whether `flag` is set.
@@ -1115,8 +1242,9 @@ impl LimitRow {
         &self,
         base: *mut usize,
         value: LimitValue,
+        id: &'static str,
     ) -> Result<(), OutsideLimitDomain> {
-        let word = self.admit(value)?;
+        let word = self.admit(value, id)?;
         if !self.domain().is_singleton() {
             // SAFETY: the caller's contract.
             unsafe { base.add(self.word()).write(word) };
@@ -1146,7 +1274,7 @@ impl LimitRow {
     /// The word `value` is kept in where the domain allows it, else why not. A bound states the
     /// value as its quota does, so every bit set is `unbounded`; a parameter has no `unbounded`,
     /// refused before its domain is asked, whatever the domain keeps.
-    fn admit(&self, value: LimitValue) -> Result<usize, OutsideLimitDomain> {
+    fn admit(&self, value: LimitValue, id: &'static str) -> Result<usize, OutsideLimitDomain> {
         let (stated, word) = match (self.kind(), value) {
             (LimitKind::Bound, _) => {
                 let quota = Quota::of_value(value);
@@ -1154,19 +1282,19 @@ impl LimitRow {
             }
             (LimitKind::Parameter, LimitValue::Integer(word)) => (value, word),
             (LimitKind::Parameter, LimitValue::Unbounded) => {
-                return Err(self.outside(value, Outside::UnboundedParameter));
+                return Err(self.outside(value, Outside::UnboundedParameter, id));
             }
         };
         match self.domain().check(stated) {
             Ok(()) => Ok(word),
-            Err(why) => Err(self.outside(stated, why)),
+            Err(why) => Err(self.outside(stated, why, id)),
         }
     }
 
-    /// The refusal of `value`, for `why`.
-    fn outside(&self, value: LimitValue, why: Outside) -> OutsideLimitDomain {
+    /// The refusal of `value` of the limit whose id is `id`, for `why`.
+    fn outside(&self, value: LimitValue, why: Outside, id: &'static str) -> OutsideLimitDomain {
         OutsideLimitDomain {
-            limit: self.id,
+            limit: id,
             value,
             domain: self.domain(),
             why,
@@ -1258,6 +1386,20 @@ mod tests {
     }
 
     const SNAPSHOT_WORDS: usize = word_after::<Pinned4, Snapshot>();
+
+    const SNAPSHOT_IDS: [&str; 5] = [
+        Open::LIMIT,
+        Sized8::LIMIT,
+        Read8::LIMIT,
+        Range64::LIMIT,
+        Pinned4::LIMIT,
+    ];
+
+    const SNAPSHOT_ID_TEXT: [u8; id_text_len(&SNAPSHOT_IDS)] = id_text(&SNAPSHOT_IDS);
+
+    impl LimitIds for Snapshot {
+        const IDS: &'static str = id_str(&SNAPSHOT_ID_TEXT);
+    }
 
     static SNAPSHOT_LIMITS: [LimitEntry<Snapshot>; 5] = [
         LimitEntry::of::<Open>(),
@@ -1372,9 +1514,32 @@ mod tests {
         facts::<Range64>();
         facts::<Pinned4>();
         assert!(
-            core::mem::size_of::<LimitEntry<Snapshot>>() <= 6 * core::mem::size_of::<usize>(),
-            "a row is its id, three integers and one word of the rest"
+            core::mem::size_of::<LimitEntry<Snapshot>>() <= 3 * core::mem::size_of::<usize>() + 8,
+            "a row is three integers and eight bytes of the rest, its id among them"
         );
+    }
+
+    /// An id is found in the text of a table's ids only whole, between two NULs, so an id that
+    /// ends or starts another is told from it, and each is read back as it was joined. Turned red
+    /// by a search that matches inside another id.
+    #[test]
+    fn an_id_is_found_whole_in_the_text_of_its_tables_ids() {
+        const IDS: [&str; 4] = ["MAX_A", "SESSION_MAX_A", "MAX", "A"];
+        const TEXT: [u8; id_text_len(&IDS)] = id_text(&IDS);
+        let text = id_str(&TEXT);
+        assert_eq!(text, "\0MAX_A\0SESSION_MAX_A\0MAX\0A\0");
+        for id in IDS {
+            let at = id_at(text, id);
+            assert_eq!(text.get(at..at + id.len()), Some(id));
+            assert_eq!(text.get(at - 1..at), Some("\0"), "{id}");
+            assert_eq!(
+                text.get(at + id.len()..at + id.len() + 1),
+                Some("\0"),
+                "{id}"
+            );
+        }
+        assert_eq!(id_at(text, "A"), text.len() - 2);
+        assert_eq!(id_text_len(&[]), 1);
     }
 
     /// A count's domain is every count up to the build's value, whatever the build keeps of its

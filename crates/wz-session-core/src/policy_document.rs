@@ -66,7 +66,7 @@ use core::fmt;
 use core::ops::ControlFlow;
 
 use crate::keyexpr_canon::KeyexprRefusal;
-use crate::limit_binding::{write_outside, LimitEntry, LimitValue, Outside, UNBOUNDED};
+use crate::limit_binding::{write_outside, LimitEntry, LimitIds, LimitValue, Outside, UNBOUNDED};
 use crate::limits::{
     RuntimeLimits, SessionLimits, CAPACITY_LIMITS, RUNTIME_LIMITS, RUNTIME_LIMIT_COUNT,
     SESSION_LIMITS, SESSION_LIMIT_COUNT,
@@ -1568,7 +1568,7 @@ fn select_found<'a>(
 /// out and leaves `snapshot` as it was. A bound stated as `0` is refused first: a quota of `0` is
 /// what a build that sizes a table of no rows runs with, and a layer that states it would admit
 /// nothing.
-fn select_limit<'a, S: 'static>(
+fn select_limit<'a, S: LimitIds>(
     entry: &LimitEntry<S>,
     snapshot: &mut S,
     value: LimitValue,
@@ -3052,7 +3052,7 @@ mod tests {
     }
 
     /// The first limit of `table` whose machines still read the build's value.
-    fn unread<S: 'static>(table: &'static [LimitEntry<S>]) -> &'static LimitEntry<S> {
+    fn unread<S: LimitIds>(table: &'static [LimitEntry<S>]) -> &'static LimitEntry<S> {
         table
             .iter()
             .find(|entry| !entry.read_from_snapshot())
