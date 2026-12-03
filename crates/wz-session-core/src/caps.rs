@@ -279,6 +279,11 @@ pub const MAX_MATCHING_LISTENERS: usize = generated::MAX_MATCHING_LISTENERS;
 /// past it is refused, having installed nothing.
 pub const MAX_DECL_WATCHES: usize = generated::MAX_DECL_WATCHES;
 
+/// The operations of a session of the cooperative engine that write to its faces at once, each
+/// from a slot of its own reserved at the open: the rows of that table. One that finds every slot
+/// taken waits for one when it blocks, and is refused when it may be dropped.
+pub const PLAN_SLOTS: usize = generated::PLAN_SLOTS;
+
 /// The transport events listeners a session holds at once. A listener past it is refused, having
 /// been told nothing.
 pub const MAX_TRANSPORT_EVENTS_LISTENERS: usize = generated::MAX_TRANSPORT_EVENTS_LISTENERS;

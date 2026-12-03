@@ -53,10 +53,12 @@ pub trait RawEthDevice {
         None
     }
 
-    /// What a host waits on for the device to take another frame ([`GroupTransport::room_wait`]);
-    /// `None`, the provided answer, for a device that gives none.
+    /// What a host waits on for the device to take another frame ([`GroupTransport::room_wait`]):
+    /// by default the handle [`Self::input_wait`] names, since a handle names the device and the
+    /// wait made on it ([`crate::session_drive::LinkWaits::wait_room`]) asks for room; `None` for
+    /// a device that gives none.
     fn room_wait(&self) -> Option<WaitOn> {
-        None
+        self.input_wait()
     }
 }
 
@@ -297,6 +299,30 @@ mod tests {
     #[cfg(feature = "reassembly")]
     const MAPPED: &str = "reth/02:00:00:00:00:01#mapping=demo/a#02:00:00:00:00:aa#,\
                           demo/b/x#02:00:00:00:00:bb#0005";
+
+    /// A device that names its input's handle and nothing more.
+    struct NamedDevice;
+
+    impl RawEthDevice for NamedDevice {
+        fn send_frame(&mut self, _frame: &[u8]) -> GroupSend {
+            GroupSend::Sent
+        }
+
+        fn recv_frame(&mut self, _buf: &mut [u8]) -> Option<usize> {
+            None
+        }
+
+        fn input_wait(&self) -> Option<WaitOn> {
+            Some(WaitOn::Socket(5))
+        }
+    }
+
+    /// A device that names only its input's handle names its room by the same handle. Turned red
+    /// by a provided `RawEthDevice::room_wait` that names nothing.
+    #[test]
+    fn a_device_that_names_its_input_names_its_room_by_the_same_handle() {
+        assert_eq!(NamedDevice.room_wait(), Some(WaitOn::Socket(5)));
+    }
 
     /// The medium the devices share: the frames written to it, the frames queued to be read, and
     /// whether it is full and takes no more.

@@ -257,12 +257,24 @@ struct RouterLog {
     puts: RefCell<Vec<Vec<u8>>>,
 }
 
-type Actions = wz_runtime_coop::session_runtime::SessionHandle<StepClock>;
+/// The key a session's actions are read by, through the runtime its task runs on.
+type Actions = wz_runtime_coop::owned_session::HeldKey<
+    StepClock,
+    dyn wz_session_core::link::BoxedLinkDriver,
+    wz_runtime_coop::sync::Shared,
+>;
+/// What a session's key reads.
+type HeldActions = wz_runtime_coop::owned_session::HeldActionsOf<
+    StepClock,
+    dyn wz_session_core::link::BoxedLinkDriver,
+    wz_runtime_coop::sync::Shared,
+>;
 
 /// The two sessions under test and the router fixture, all on one local set.
 struct TwoSessions {
     link: Rc<LwipLink>,
     clock: StepClock,
+    runtime: CoopRuntime<StepClock>,
     local: CoopLocalSet<StepClock>,
     router: Actions,
     router_log: Rc<RouterLog>,
@@ -313,7 +325,6 @@ impl TwoSessions {
         let _router_task = spawn_session(
             &local,
             router_link,
-            router.clone(),
             wz_runtime_coop::session_runtime::SessionEntropy::try_new(Counting(1))
                 .expect("the heap has room"),
             CoopTime::new(&runtime),
@@ -339,7 +350,6 @@ impl TwoSessions {
         let client_task = spawn_session(
             &local,
             client_link,
-            client.clone(),
             wz_runtime_coop::session_runtime::SessionEntropy::try_new(Counting(0))
                 .expect("the heap has room"),
             CoopTime::new(&runtime),
@@ -399,6 +409,7 @@ impl TwoSessions {
         Self {
             link,
             clock,
+            runtime,
             local,
             router,
             router_log,
@@ -411,7 +422,16 @@ impl TwoSessions {
     }
 
     fn established(&self) -> bool {
-        self.client.is_established() && self.router.is_established()
+        self.read(self.client, |client| client.is_established())
+            && self.read(self.router, |router| router.is_established())
+    }
+
+    /// What `f` reads of the session `key` names, while its task keeps its actions.
+    fn read<R>(&self, key: Actions, f: impl FnOnce(&HeldActions) -> R) -> R {
+        self.runtime
+            .held(key)
+            .with(f)
+            .expect("the session's task keeps its actions")
     }
 
     /// Pump until `done` holds, at most `passes` times; the number taken.
@@ -427,9 +447,10 @@ impl TwoSessions {
 
     /// The client answers: a Put it sends reaches the router intact.
     fn client_put_reaches_the_router(&self, payload: &[u8]) -> bool {
-        self.client
-            .send_push_literal("uni/k", payload, true)
-            .expect("client put");
+        self.read(self.client, |client| {
+            client.send_push_literal("uni/k", payload, true)
+        })
+        .expect("client put");
         self.pump_until(64, |s| {
             s.router_log
                 .puts
@@ -574,7 +595,9 @@ fn a_closed_client_session_leaves_the_group_session_receiving() {
     s.pump_until(64, |s| s.established() && s.group_puts() == 1)
         .expect("both sessions up, the member heard");
 
-    s.router.send_close_with_reason(CloseReason::Generic);
+    s.read(s.router, |router| {
+        router.send_close_with_reason(CloseReason::Generic)
+    });
     s.pump_until(64, |s| s.client_task.is_finished())
         .expect("the client session ends on the router's Close");
 

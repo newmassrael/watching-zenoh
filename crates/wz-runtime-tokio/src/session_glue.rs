@@ -404,7 +404,7 @@ pub use wz_session_core::peer_init_caps::PeerInitCaps;
 /// path can forget it.
 ///
 /// [`HeapRefused`](wz_session_core::link::HeapRefused) when the runtime has no room for the
-/// bundle, as every runtime answers ([`wz_session_core::link::SessionRuntime::wrap_actions`]):
+/// bundle, as every runtime answers ([`wz_session_core::link::WrapsActions::wrap_actions`]):
 /// the open that asked is refused.
 pub fn new_session_actions<T: TimeSource>(
     driver: Arc<dyn BoxedLinkDriver + Send + Sync>,

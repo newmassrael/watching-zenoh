@@ -394,7 +394,7 @@ pub fn host_admin_queryable(
 
 // The tests drive the shell over the in-memory network and `Rc` handles, which
 // the `session-slot` profile does not have (see the crate's `session-slot`).
-#[cfg(all(test, not(feature = "session-slot")))]
+#[cfg(all(test, feature = "held-sessions", not(feature = "session-slot")))]
 mod tests {
     use super::*;
     use alloc::boxed::Box;
@@ -523,7 +523,7 @@ mod tests {
             panic!("a link bound just now has one handle");
         };
         // The session owns the node's end; its parts keep the link while the answers leave.
-        let (actions, _link) = owned_actions::<FrozenClock, MemoryEnd, Shared, _>(
+        let (_key, link) = owned_actions::<FrozenClock, MemoryEnd, Shared, _>(
             opened,
             SessionInitParams {
                 whatami: WhatAmI::Peer,
@@ -548,6 +548,8 @@ mod tests {
             clock,
         )
         .expect("the heap has room");
+        // The session's own handle on the actions, as its pump and its event sink hold it.
+        let actions = link.actions().clone();
         // The answers leave as data sends, which a session lets through only once established.
         actions.enter_established();
         let observer = Rc::new(RefCell::new(ApplicationLayerObserver::new()));
@@ -666,7 +668,7 @@ mod tests {
             panic!("a link bound just now has one handle");
         };
         // The session owns the node's end; its parts keep the link while the answers leave.
-        let (actions, link) = owned_actions::<FrozenClock, MemoryEnd, Shared, _>(
+        let (_key, link) = owned_actions::<FrozenClock, MemoryEnd, Shared, _>(
             opened,
             SessionInitParams {
                 whatami: WhatAmI::Peer,
@@ -691,6 +693,8 @@ mod tests {
             clock,
         )
         .expect("the heap has room");
+        // The session's own handle on the actions, as its pump and its event sink hold it.
+        let actions = link.actions().clone();
         // The answers leave as data sends, which a session lets through only once established.
         actions.enter_established();
         let observer = Rc::new(RefCell::new(ApplicationLayerObserver::new()));
@@ -713,9 +717,8 @@ mod tests {
             Some(&WRITES_OFF),
         )
         .expect("a fresh observer takes the admin queryable");
-        // Keep the runtime and the actions alive for as long as the rig is used.
+        // Keep the runtime and the link, which holds the actions, for as long as the rig is used.
         core::mem::forget(runtime);
-        core::mem::forget(actions);
         core::mem::forget(link);
         (on_event, peer)
     }

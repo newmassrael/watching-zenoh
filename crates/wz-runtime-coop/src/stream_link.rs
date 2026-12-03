@@ -67,7 +67,7 @@ use crate::link_storage::{RxStore, TxStore};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::session_drive::WaitOn;
 use crate::session_drive::{
-    InputWaiter, LinkOpenError, LinkProto, SessionDatagramLink, WaitsInLoop,
+    InputWaiter, LinkOpenError, LinkProto, PostedRead, SessionDatagramLink, WaitsInLoop,
 };
 use crate::udp_link::{ends_fit, SERVICE_WAIT_MS};
 use wz_session_core::byte_cells::CountCell;
@@ -174,6 +174,42 @@ pub trait StreamSocket: Sized {
     /// when the peer has closed the stream, `Ok(None)` when nothing is queued.
     fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, Self::Error>;
 
+    /// Whether a read of this stream by its link is posted into the buffer it is given and
+    /// completes there after the call returns, as a socket on a completion port does
+    /// (docs/win-budget/win-io-structure.md section 4.1), in place of a read of what is queued:
+    /// the link then reads through [`Self::read_posted`], keeps its buffer where it is while a read
+    /// is posted ([`Self::posted_read`]), and takes a completed read as input it holds. A constant,
+    /// so a link over a stream whose reads complete in the call compiles none of it; the provided
+    /// answer is no.
+    ///
+    /// A stack whose streams say so lends its links receive buffers that lie apart from the link
+    /// (a table's, the heap's), so that no move of the link moves the bytes a posted read writes.
+    const COMPLETES_INTO_BUFFER: bool = false;
+
+    /// Take what a read posted into `buf` completed with, or post one: `Ok(Some(n))` for `n`
+    /// bytes at the front of `buf` (a read that completed, in the call that posted it or since),
+    /// `Ok(Some(0))` when the peer has closed the stream, `Ok(None)` while a read of `buf` is
+    /// posted and has not completed. A call that answers otherwise leaves no read posted: the next
+    /// call posts the next one. Asked only of a stream that completes into the buffer
+    /// ([`Self::COMPLETES_INTO_BUFFER`]); the provided form is [`Self::try_read`].
+    ///
+    /// # Safety
+    ///
+    /// After a call that answers `Ok(None)`, the stream may write `buf` until a later call
+    /// answers otherwise or the stream is dropped. Until then the caller hands the next call the
+    /// same `buf`, the same address and length, reads and writes none of its bytes, keeps them
+    /// where they lie and lets them go only after the stream is dropped; the stream's drop ends a
+    /// read still posted before it returns.
+    unsafe fn read_posted(&self, buf: &mut [u8]) -> Result<Option<usize>, Self::Error> {
+        self.try_read(buf)
+    }
+
+    /// Where the read the stream last posted ([`Self::read_posted`]) stands. The provided answer
+    /// is that none is, which a stream whose reads complete in the call answers always.
+    fn posted_read(&self) -> PostedRead {
+        PostedRead::None
+    }
+
     /// Whether a connection begun without waiting ([`StreamDial::dial_started`]) has been made:
     /// `Ok(true)` once it carries bytes, `Ok(false)` while it is still being made, the failure once
     /// the other end or the stack refused it. Asked without waiting. Once made, the stream is read
@@ -202,12 +238,14 @@ pub trait StreamSocket: Sized {
     }
 
     /// What a thread other than the link's waits on for room on this stream
-    /// ([`SessionDatagramLink::room_wait`]): the stream's own handle, a value a wait copies;
-    /// `None` when the platform gives none, and then a sender that finds the session held waits
-    /// for it.
+    /// ([`SessionDatagramLink::room_wait`]): the stream's own handle, a value a wait copies. By
+    /// default the handle [`Self::input_wait`] names, since a handle names the stream and the wait
+    /// made on it ([`crate::session_drive::LinkWaits::wait_room`]) asks for room; a stream that
+    /// withholds its input's handle (a secure channel) names its room apart. `None` when the
+    /// platform gives none, and then a sender that finds the session held waits for it.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     fn room_wait(&self) -> Option<WaitOn> {
-        None
+        self.input_wait()
     }
 }
 
@@ -921,6 +959,8 @@ pub struct StreamDriver<
     F: StreamFraming = LengthPrefix,
     W = WaitsInLoop,
 > {
+    /// Dropped before the receive buffer (`rx`): a read the stream posted into the buffer
+    /// ([`StreamSocket::read_posted`]) ends in the stream's drop, before its bytes go.
     socket: S,
     /// How batches lie on the stream.
     framing: F,
@@ -1365,11 +1405,43 @@ impl<S: StreamSocket, B: RxStore, T: TxStore, F: StreamFraming, W: InputWaiter>
     /// buffer short of its end, so a wait follows it; a pooled buffer spent to its end is given
     /// back empty, and its link waits.
     fn input_held(&self) -> bool {
+        // A read posted into the buffer that completed holds its bytes there, unread by the link.
+        if S::COMPLETES_INTO_BUFFER && self.socket.posted_read() == PostedRead::Done {
+            return true;
+        }
         match self.rx.behind.get() {
             Behind::Whole => true,
             Behind::Part => self.rx.held.get() == self.rx.len,
             Behind::Unread => false,
         }
+    }
+
+    /// Read the stream into `room`, the buffer behind the part of a batch the link holds, as its
+    /// stack reads: what is queued now, or, for a stream whose reads complete into the buffer, a
+    /// read posted there and taken once it completed.
+    #[inline(always)]
+    fn read_room(&self, room: &mut [u8]) -> Result<Option<usize>, S::Error> {
+        if S::COMPLETES_INTO_BUFFER {
+            // SAFETY: a read is posted only here, by the receive's read for the rest of a batch,
+            // after the part was moved to the front of the buffer, and the receive then ends on
+            // that part (`Behind::Part`) with nothing spent before it; so the next receive goes
+            // straight to this read again, moves nothing (nothing lies before the part) and hands it
+            // the same room of the same buffer, which it neither gives back while the read is
+            // posted (`Self::read_is_posted`) nor lends, since no batch lies in it. The receive
+            // buffer is dropped after the stream (the field order of `StreamDriver`), and the
+            // stack that made the link lent a buffer that lies apart from it
+            // (`StreamSocket::COMPLETES_INTO_BUFFER`).
+            unsafe { self.socket.read_posted(room) }
+        } else {
+            self.socket.try_read(room)
+        }
+    }
+
+    /// Whether the stream has a read posted into the buffer, completed or not: what keeps a
+    /// pooled buffer the link's while it holds nothing else.
+    #[inline(always)]
+    fn read_is_posted(&self) -> bool {
+        S::COMPLETES_INTO_BUFFER && self.socket.posted_read() != PostedRead::None
     }
 
     /// Hand the next whole batch to `f` where the buffer holds it, reading the socket until there
@@ -1492,10 +1564,7 @@ impl<S: StreamSocket, B: RxStore, T: TxStore, F: StreamFraming, W: InputWaiter>
                         held = held.wrapping_sub(start);
                         start = 0;
                     }
-                    match self
-                        .socket
-                        .try_read(bytes.get_mut(held..).unwrap_or_default())
-                    {
+                    match self.read_room(bytes.get_mut(held..).unwrap_or_default()) {
                         Ok(Some(0)) => {
                             self.end(LostCause::PeerClosed);
                             break Behind::Unread;
@@ -1518,8 +1587,9 @@ impl<S: StreamSocket, B: RxStore, T: TxStore, F: StreamFraming, W: InputWaiter>
         self.rx.behind.set(behind);
         // Nothing of the link's own is left in the buffer, no part of a batch and no batch kept:
         // a pooled buffer goes back for any link to read into. The facts of a part of a batch are
-        // this link's (`held`, `spent`), so its buffer stays its own while one is there.
-        if B::POOLED && start == held {
+        // this link's (`held`, `spent`), so its buffer stays its own while one is there, and so
+        // does a buffer a read is posted into, which the stack may still write.
+        if B::POOLED && start == held && !self.read_is_posted() {
             self.rx.spent.set(0);
             self.rx.held.set(0);
             buf.idle();
@@ -2500,6 +2570,66 @@ mod tests {
         );
     }
 
+    /// A stream that names only its input's handle names its room by the same handle, so a link
+    /// over it names its room whoever waits for its input. Turned red by a provided
+    /// `StreamSocket::room_wait` that names nothing.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[test]
+    fn a_stream_that_names_its_input_names_its_room_by_the_same_handle() {
+        /// The test's pipe, naming its input's handle and nothing more.
+        struct Named(Pipe);
+
+        impl StreamSocket for Named {
+            type Error = Broken;
+
+            type Link<B: RxStore + 'static, X: TxStore + 'static, W: InputWaiter>
+                = StreamDriver<Self, B, X, LengthPrefix, W>
+            where
+                Self: 'static;
+
+            fn ends(&self) -> StreamEnds<'_> {
+                self.0.ends()
+            }
+
+            fn write(&self, bytes: &[u8]) -> Result<usize, Broken> {
+                self.0.write(bytes)
+            }
+
+            fn wait_readable(&self, timeout_ms: c_int) {
+                self.0.wait_readable(timeout_ms);
+            }
+
+            fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, Broken> {
+                self.0.try_read(buf)
+            }
+
+            fn shutdown(&self) {
+                self.0.shutdown();
+            }
+
+            fn input_wait(&self) -> Option<WaitOn> {
+                Some(WaitOn::Socket(PIPE_HANDLE))
+            }
+        }
+
+        let link =
+            <StreamDriver<Named, [u8; 34], Slots, LengthPrefix, WaitsInLoop> as StreamLink<
+                Named,
+                [u8; 34],
+                Slots,
+            >>::over(
+                Named(Pipe::default()),
+                [0u8; 34],
+                Slots(UnsafeCell::new([0; 64])),
+            );
+        assert_eq!(link.room_wait(), Some(WaitOn::Socket(PIPE_HANDLE)));
+        assert_eq!(
+            link.input_wait(),
+            None,
+            "CONTROL: its own loop waits for its input"
+        );
+    }
+
     /// A link names its socket's handle for a wait on its room whether or not its owner waits for
     /// its input (none does here), and names nothing for its input then. Turned red by a link
     /// whose room wait follows its owner's wait for input, or that names a handle for its input
@@ -2864,6 +2994,226 @@ mod tests {
         assert_eq!(received(&a).as_deref(), Some(&b"kept"[..]), "lent again");
         assert_eq!(pool.in_use(), 0, "and let go");
         assert_eq!(received(&b).as_deref(), Some(&b"waits"[..]));
+    }
+
+    /// A stream whose reads are posted into the buffer they are given and complete there later, as
+    /// a socket's on a completion port do: bytes the test queues (`arriving`) are written into a
+    /// read posted only when the test completes it ([`Posting::complete`]), or in the call that
+    /// posts it when they are queued already, a completion in place.
+    #[derive(Default)]
+    struct Posting {
+        arriving: RefCell<VecDeque<u8>>,
+        /// The read posted: where its room lies, its length, and what it completed with.
+        posted: Cell<Option<(*mut u8, usize, Option<usize>)>>,
+        /// The reads posted.
+        posts: Cell<u32>,
+        /// The calls handed a room other than the one a read is posted into.
+        moved_under: Cell<u32>,
+    }
+
+    impl Posting {
+        /// Write what is queued into `room`: how many bytes.
+        fn fill(&self, room: &mut [u8]) -> usize {
+            let mut arriving = self.arriving.borrow_mut();
+            let n = arriving.len().min(room.len());
+            for (to, from) in room.iter_mut().zip(arriving.drain(..n)) {
+                *to = from;
+            }
+            n
+        }
+
+        /// Complete the read posted with what is queued, as the stack does once bytes arrive.
+        fn complete(&self) {
+            let Some((at, len, None)) = self.posted.get() else {
+                panic!("no read is posted");
+            };
+            // SAFETY: the link handed this room to the read posted, by the newest borrow of its
+            // buffer, and touches none of it until the read is taken; the test completes it
+            // between the link's receives.
+            let room = unsafe { core::slice::from_raw_parts_mut(at, len) };
+            let n = self.fill(room);
+            self.posted.set(Some((at, len, Some(n))));
+        }
+    }
+
+    impl StreamSocket for Posting {
+        type Error = Broken;
+
+        type Link<
+            B: RxStore + 'static,
+            X: crate::link_storage::TxStore + 'static,
+            W: crate::session_drive::InputWaiter,
+        >
+            = crate::stream_link::StreamDriver<Self, B, X, crate::stream_link::LengthPrefix, W>
+        where
+            Self: 'static;
+
+        const COMPLETES_INTO_BUFFER: bool = true;
+
+        fn ends(&self) -> StreamEnds<'_> {
+            StreamEnds::Ip {
+                proto: LinkProto::Tcp,
+                local: SocketAddr::from(([10, 0, 0, 2], 40_000)),
+                peer: SocketAddr::from(([10, 0, 0, 1], 7447)),
+            }
+        }
+
+        fn write(&self, bytes: &[u8]) -> Result<usize, Broken> {
+            Ok(bytes.len())
+        }
+
+        fn wait_readable(&self, _timeout_ms: c_int) {}
+
+        fn try_read(&self, _buf: &mut [u8]) -> Result<Option<usize>, Broken> {
+            unreachable!("a stream whose reads complete into the buffer is read by posting")
+        }
+
+        unsafe fn read_posted(&self, buf: &mut [u8]) -> Result<Option<usize>, Broken> {
+            let (at, len) = (buf.as_mut_ptr(), buf.len());
+            if let Some((posted_at, posted_len, done)) = self.posted.get() {
+                if posted_at != at || posted_len != len {
+                    self.moved_under.set(self.moved_under.get() + 1);
+                }
+                let Some(n) = done else {
+                    // The completion writes through the newest borrow of the room.
+                    self.posted.set(Some((at, len, None)));
+                    return Ok(None);
+                };
+                self.posted.set(None);
+                return Ok(Some(n));
+            }
+            self.posts.set(self.posts.get() + 1);
+            let n = self.fill(buf);
+            if n > 0 {
+                return Ok(Some(n));
+            }
+            self.posted.set(Some((at, len, None)));
+            Ok(None)
+        }
+
+        fn posted_read(&self) -> PostedRead {
+            match self.posted.get() {
+                None => PostedRead::None,
+                Some((_, _, None)) => PostedRead::Pending,
+                Some((_, _, Some(_))) => PostedRead::Done,
+            }
+        }
+
+        fn shutdown(&self) {}
+    }
+
+    /// A link over [`Posting`] whose buffer, of the heap, takes a batch of 32 bytes behind its
+    /// length.
+    fn posting() -> StreamDriver<Posting, Vec<u8>, Slots> {
+        StreamDriver::over(
+            Posting::default(),
+            std::vec![0u8; 34],
+            Slots(UnsafeCell::new([0; 64])),
+        )
+    }
+
+    fn posting_received<B: RxStore + 'static>(
+        link: &StreamDriver<Posting, B, Slots>,
+    ) -> Option<Vec<u8>> {
+        let mut got = None;
+        link.recv_with(&mut |bytes| got = Some(bytes.to_vec()));
+        got
+    }
+
+    /// A read posted into the buffer and completed later is taken by the next receive as a read of
+    /// its length, and the batch it completed is lent. While it is posted the link posts no second
+    /// read, hands every receive the same room, and holds no input; once it has completed the link
+    /// holds input before any receive. The part of a batch is moved to the front before the next
+    /// read is posted, never under one. Turned red by a receive that does not add the completed
+    /// length to `held` (no batch lent), by `input_held` not asking the stream, or by a receive
+    /// that moves the part of a batch under a posted read.
+    #[test]
+    fn completed_bytes_extend_a_streams_part_as_a_read_of_their_length() {
+        let link = posting();
+        assert_eq!(posting_received(&link), None, "nothing arrived");
+        assert_eq!(link.socket.posts.get(), 1, "the receive posted a read");
+        assert_eq!(link.socket.posted_read(), PostedRead::Pending);
+        assert!(!SessionDatagramLink::holds_input(&link));
+        assert_eq!(posting_received(&link), None, "the read is posted still");
+        assert_eq!(link.socket.posts.get(), 1, "and not posted twice");
+
+        let two = batch(b"two");
+        let mut wire = batch(b"one");
+        wire.extend_from_slice(&two[..3]);
+        link.socket.arriving.borrow_mut().extend(wire);
+        link.socket.complete();
+        assert!(
+            SessionDatagramLink::holds_input(&link),
+            "a completed read is input the link holds"
+        );
+        assert_eq!(posting_received(&link).as_deref(), Some(&b"one"[..]));
+        assert_eq!(
+            link.socket.posted_read(),
+            PostedRead::None,
+            "the completion was taken"
+        );
+        assert!(
+            !SessionDatagramLink::holds_input(&link),
+            "the part of a batch waits for its rest"
+        );
+
+        assert_eq!(posting_received(&link), None);
+        assert_eq!(link.socket.posts.get(), 2, "posted behind the part moved");
+        link.socket
+            .arriving
+            .borrow_mut()
+            .extend(two[3..].iter().copied());
+        link.socket.complete();
+        assert_eq!(posting_received(&link).as_deref(), Some(&b"two"[..]));
+        assert_eq!(
+            link.socket.moved_under.get(),
+            0,
+            "every receive handed a posted read its own room"
+        );
+    }
+
+    /// A read that completes in the call that posts it, its bytes queued already, is taken by the
+    /// receive that posted it: the batch is lent there and no read is left posted. Turned red by a
+    /// receive that ends on a read answered with bytes.
+    #[test]
+    fn a_read_completed_in_place_is_lent_by_the_receive_that_posted_it() {
+        let link = posting();
+        link.socket.arriving.borrow_mut().extend(batch(b"now"));
+        assert_eq!(posting_received(&link).as_deref(), Some(&b"now"[..]));
+        assert_eq!(link.socket.posts.get(), 1);
+        assert_eq!(link.socket.posted_read(), PostedRead::None);
+        assert!(!SessionDatagramLink::holds_input(&link));
+    }
+
+    /// A pooled buffer a read is posted into stays the link's though nothing else of its is in it,
+    /// and goes back to the pool once the read completed and its batch was lent. CONTROL: a link
+    /// over a stream that reads what is queued gives its buffer back at once when it found
+    /// nothing. Turned red by a receive that gives the buffer back with a read posted into it
+    /// (`read_is_posted` not asked), which another link of the pool would then read into.
+    #[cfg(feature = "session-unicast-accept")]
+    #[test]
+    fn a_pooled_buffer_stays_the_links_while_a_read_is_posted_into_it() {
+        let pool = pool(2);
+        let control = pooled(pool);
+        assert_eq!(received(&control), None);
+        assert_eq!(
+            pool.in_use(),
+            0,
+            "CONTROL: nothing posted, the buffer went back"
+        );
+
+        let link: StreamDriver<Posting, crate::link_storage::PooledRx, Slots> = StreamDriver::over(
+            Posting::default(),
+            crate::link_storage::PooledRx::of(pool),
+            Slots(UnsafeCell::new([0; 64])),
+        );
+        assert_eq!(posting_received(&link), None);
+        assert_eq!(link.socket.posted_read(), PostedRead::Pending);
+        assert_eq!(pool.in_use(), 1, "the buffer a read is posted into is held");
+        link.socket.arriving.borrow_mut().extend(batch(b"one"));
+        link.socket.complete();
+        assert_eq!(posting_received(&link).as_deref(), Some(&b"one"[..]));
+        assert_eq!(pool.in_use(), 0, "and goes back once nothing is left in it");
     }
 
     /// A receive asked from inside the lend finds the buffer lent and reads nothing, and the batch
@@ -4380,7 +4730,7 @@ mod tests {
     /// of this crate that brings the session core's Push codec into its build.
     #[cfg(all(
         feature = "switchboard",
-        feature = "alloc",
+        feature = "held-sessions",
         not(feature = "session-slot")
     ))]
     mod session_room {
@@ -4397,7 +4747,8 @@ mod tests {
         use crate::ip_link::{owned_link, OwnedLink};
         use crate::link_cells::OneTask;
         use crate::link_storage::HeapTx;
-        use crate::owned_session::{owned_actions, OwnedSession};
+        use crate::owned_session::{owned_actions, OwnedLinkParts};
+        use crate::session_runtime::SessionHandle;
         use crate::stream_link::{StreamDriver, STREAM_RX_CAPACITY};
         use crate::sync::Shared;
         use crate::time::{ClockSource, CoopTime};
@@ -4458,18 +4809,23 @@ mod tests {
             .expect("the heap has room")
         }
 
+        /// The session's parts and its handle on its actions, as the session's pump holds both.
+        type Owned = (
+            SessionHandle<Stopped, Heap, Shared>,
+            OwnedLinkParts<Stopped, Heap, Shared, OwnedLink<Heap, OneTask>>,
+        );
+
         /// The actions of a session over `link`, which the session's parts own, on `runtime`'s
-        /// clock: the actions, and the parts, which keep the link while a test reads it through
-        /// their pump.
-        fn owned(
-            link: crate::link_cells::CellRc<Heap>,
-            runtime: &CoopRuntime<Stopped>,
-        ) -> OwnedSession<Stopped, Heap, Shared, OwnedLink<Heap, OneTask>> {
+        /// clock: the session's handle on the actions, and the parts, which keep the link and the
+        /// actions while a test reads them, declared after the handle so it goes first.
+        fn owned(link: crate::link_cells::CellRc<Heap>, runtime: &CoopRuntime<Stopped>) -> Owned {
             let Ok(opened) = owned_link(link) else {
                 panic!("a link made just now has one handle");
             };
-            owned_actions::<Stopped, Heap, Shared, _>(opened, params(), CoopTime::new(runtime))
-                .expect("the heap has room")
+            let (_key, parts) =
+                owned_actions::<Stopped, Heap, Shared, _>(opened, params(), CoopTime::new(runtime))
+                    .expect("the heap has room");
+            (parts.actions().clone(), parts)
         }
 
         /// [`owned`], established as a session that completed its handshake stands
@@ -4478,7 +4834,7 @@ mod tests {
         fn established(
             link: crate::link_cells::CellRc<Heap>,
             runtime: &CoopRuntime<Stopped>,
-        ) -> OwnedSession<Stopped, Heap, Shared, OwnedLink<Heap, OneTask>> {
+        ) -> Owned {
             let (actions, held) = owned(link, runtime);
             actions.enter_established();
             (actions, held)

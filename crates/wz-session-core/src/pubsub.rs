@@ -100,7 +100,6 @@ use alloc::string::String;
 use crate::bounded::{
     Arena, BoundedString, BoundedVec, KeyMaker, KeyUnkept, LendRefused, Lent, Profile, Storage,
 };
-use crate::key_arena::{KeySpace, LentKeys};
 // Not every build reads a held chain here: the arms that do are gated on the body codecs.
 use crate::caps;
 #[cfg(feature = "storage-profile")]
@@ -946,19 +945,6 @@ impl<C> SubscriberTable<C, Profile> {
     /// over a policy builds a table with `Default`.
     pub fn with_sink_backing() -> Self {
         Self::default()
-    }
-}
-
-impl<C> SubscriberTable<C, Lent> {
-    /// An empty table whose subscriptions are `rows` rows lent from `arena`, at most
-    /// `MAX_SUBSCRIPTIONS`, their patterns kept in `keys`, the session's key arena: a session's,
-    /// at its open. Refused, taking nothing, past that ceiling or past what the arena has left.
-    pub fn lent(arena: &mut Arena, keys: KeySpace, rows: usize) -> Result<Self, LendRefused> {
-        Ok(Self {
-            subscribers: arena.lend(rows)?,
-            keys: LentKeys::from(keys),
-            ..Self::default()
-        })
     }
 }
 
@@ -5811,6 +5797,7 @@ mod tests {
             type LivelinessPresence = crate::session_tables::Present;
             type FilterPresence = crate::session_tables::Present;
             type GetPresence = crate::session_tables::Present;
+            type GetLegs = crate::get_legs::OwedLegs<1, 2>;
         }
         let counter = Arc::new(AtomicUsize::new(0));
         let counted = counter.clone();

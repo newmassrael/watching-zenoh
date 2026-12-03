@@ -521,7 +521,9 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "`shared-key-ids` gates `wire_on_link` and `interest_on_link`, a key and an Interest's "
         "key as one link's key-wire form names them, which both engines call for each link, this "
         "crate's `link_form_tests` run and the cooperative engine's `shared_key_ids` tests run; "
-        "`shared-sinks` gates `SubscriberSink::shared`, `MatchingSink::shared` and "
+        "`shared-sinks` gates `SubscriberSink::shared`, `MatchingSink::shared`, "
+        "`LivelinessSink::shared`, `LivelinessSink::per_leg`, `LivelinessSink::mint_leg`, "
+        "`SharedLiveliness`, `SharedLivelinessFn` and "
         "`SharedSampleFn`, a Rust program's own closure as a callback, which the engines with a "
         "Rust API name and this crate's `shared_sink_tests` and the cooperative engine's tests run. "
         "`key-anchors` gates `WireKey::keeping` and `WireKey::aliased_in`, a key that keeps an "
@@ -542,6 +544,11 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "gives `retract` and `retract_owner` the caller's word whether it may wait; the pico "
         "ABI's `advanced-miss-self-retract` names it and this crate's `ext_listeners::tests` "
         "run each form. "
+        "`column-sides` gates `SubscriberSink::Column`, `LivelinessSink::Column` and "
+        "`ColumnRoute`, a side subscription whose deliveries are walked through a subscriber's "
+        "column by the route its engine's form has, which an engine whose ABI hosts the advanced "
+        "plane names, the advanced subscriber's host declares and the cooperative engine's and the "
+        "core's `column` tests run; without it each sink keeps its callback forms alone. "
         "`os-sys` asks the platform (`wz-platform`) for the lock, condition variable and threads "
         "`std` makes, of the host's own calls, for a host library built without `std`, and "
         "gates the port's own `face_record` with `std`, a host's record of a face; every site "
@@ -550,6 +557,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         frozenset(
             {
                 "clock-source",
+                "column-sides",
                 "event-ring",
                 "ext-listeners",
                 "ext-listeners-reentrant",
@@ -862,9 +870,12 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "and `advanced-history` (the startup and late-publisher history), which the tokio "
         "runtime's `ext-pubsub-advanced-subscriber`, `-recovery` and `-history` turn on, "
         "`advanced-retention` (the sweep of the sources that went away, which the tokio "
-        "runtime's `-recovery` turns on and the pico ABI's `advanced-source-retention`), and "
+        "runtime's `-recovery` turns on and the pico ABI's `advanced-source-retention`), "
         "`engine-host` (the subscriber hosted on an engine's port, which the cooperative "
-        "engine's C ABI turns on). `host-sync` is the one this crate's tests do not turn on: its "
+        "engine's C ABI turns on), and `callback-outlet` (the subscriber's machine handing its "
+        "samples and holes to callbacks it holds itself, which the tokio runtime's subscriber "
+        "turns on and every test build of this crate keeps). `host-sync` is the one this "
+        "crate's tests do not turn on: its "
         "one public item is `advanced_cache`, the module `std` gates, behind a cfg of either, and "
         "what it changes is the lock beneath it, the host's own calls in place of `std`'s, for the "
         "C library's `os-host` form, which selects it where `advanced` builds the plane; the "
@@ -880,6 +891,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "advanced-history",
                 "advanced-retention",
                 "engine-host",
+                "callback-outlet",
                 "ext-pubsub-sample-miss-detection",
             }
         ),
@@ -982,12 +994,16 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # the faces a get or a reply is routed over (`next_up_face`, `next_group_to_ask`,
         # `write_answers`, `group_answer_sink`), and `shared-key-ids` the key-wire form of a
         # face (`TransportState::key_form_of`): methods of an `impl`, some behind an `any(..)`,
-        # which the second clause reads off the sites.
+        # which the second clause reads off the sites. `held-sessions` gates `pub mod held_gates`
+        # (the runtime's table of gates, `SessionKey`, `SessionRead`), `CoopRuntime::held` and the
+        # held sessions of `pub mod owned_session` (`held_actions`, `owned_actions`, `OwnedPump`,
+        # `HeldKey`): a crate-root module and items of a module, the shapes the sites above have.
         frozenset(
             {
                 "alloc",
                 "app-link",
                 "group",
+                "held-sessions",
                 "host-lock",
                 "listen",
                 "query",
@@ -1673,6 +1689,7 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
             "alloc",
             "app-link",
             "group",
+            "held-sessions",
             "host-lock",
             "listen",
             "query",

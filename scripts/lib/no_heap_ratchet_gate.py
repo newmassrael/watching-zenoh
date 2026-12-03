@@ -89,6 +89,10 @@ and 0 only when every row was judged and held.
     --check READING...   judge the readings, read as one, against the table
     --fill READING...    print the `families` object the readings write, to commit; a filled row
                          is never loosened by it
+    --release-form=ARGS  fail when the cargo arguments a release profile resolved to (the first
+                         line of `wz_config.py --resolve-build`) name the on-use form, before the
+                         lane builds it (docs/c-abi-migration/heap-native.md, 9.2); given with
+                         `=`, since the arguments begin with `--`
 
 `--table PATH` reads another table than the committed one.
 """
@@ -396,6 +400,32 @@ def coverage(capabilities: set[str], rows: dict[str, CapabilityRow],
             else:
                 out.append(Judged(name, "PASS", f"measured by {', '.join(row.families)}"))
     return out
+
+
+#: The cargo feature of the form whose tables take their memory at their first row (the
+#: `table-memory` axis's `on-use`, deploy/wz-config.toml): it allocates after open by design, so a
+#: reading of it judged against this table, the at-open form's, would grade another form.
+ON_USE_FEATURE = "tables-on-use"
+
+
+def release_form_findings(cargo_args: str) -> list[str]:
+    """What is wrong with `cargo_args`, the cargo arguments a release profile resolved to, as
+    the release's no-heap form: a feature list that names the on-use form, by itself or through a
+    dependency (`abi/tables-on-use`). A profile that lost its `at-open` line resolves so from the
+    zenoh-pico defconfig it is merged onto."""
+    words = cargo_args.split()
+    features: list[str] = []
+    for at, word in enumerate(words):
+        if word == "--features" and at + 1 < len(words):
+            features += words[at + 1].split(",")
+        elif word.startswith("--features="):
+            features += word.split("=", 1)[1].split(",")
+    named = [f for f in features if f.rsplit("/", 1)[-1] == ON_USE_FEATURE]
+    if not named:
+        return []
+    return [f"the release form resolved to on-use: its cargo arguments name `{named[0]}`, whose "
+            f"tables take their memory after the open; the profile states "
+            f"CONFIG_WZ_TABLE_MEMORY_AT_OPEN=y over its base"]
 
 
 def profile_capabilities(profile: Path) -> set[str]:
@@ -851,6 +881,18 @@ def selftest() -> int:
     assert status == 0, f"a table with capabilities read without a profile failed: {shown}"
     cases += 1
 
+    # A release profile's arguments that name the on-use form are refused, by itself or through a
+    # dependency, in either spelling of the flag; the at-open form's, and a feature that only
+    # begins with the name, are not.
+    at_open = "--no-default-features --features os-host,link-udp,peer,multi-thread"
+    assert release_form_findings(at_open) == [], release_form_findings(at_open)
+    assert release_form_findings("--no-default-features --features os-host,tables-on-use-x") == []
+    for on_use in ("--no-default-features --features os-host,tables-on-use,peer",
+                   "--no-default-features --features=abi/os-host,abi/tables-on-use"):
+        found = release_form_findings(on_use)
+        assert len(found) == 1 and "resolved to on-use" in found[0], (on_use, found)
+    cases += 1
+
     print(f"no_heap_ratchet_gate selftest: {cases} cases pass")
     return 0
 
@@ -864,12 +906,19 @@ def main(argv: list[str] | None = None) -> int:
                       help="judge the readings, read as one")
     mode.add_argument("--fill", type=Path, nargs="+", metavar="READING",
                       help="print the rows the readings write")
+    mode.add_argument("--release-form", metavar="ARGS",
+                      help="refuse a release profile's resolved cargo arguments of the on-use form")
     ap.add_argument("--table", type=Path, default=ROOT / TABLE)
     ap.add_argument("--profile", type=Path, metavar="PROFILE",
                     help="with --check: every capability this profile turns on is held by a row")
     args = ap.parse_args(argv)
     if args.selftest:
         return selftest()
+    if args.release_form is not None:
+        findings = release_form_findings(args.release_form)
+        for finding in findings:
+            print(f"  no-heap-ratchet FAIL: {finding}", file=sys.stderr)
+        return 1 if findings else 0
     try:
         table_text = args.table.read_text(encoding="utf-8")
     except OSError as error:

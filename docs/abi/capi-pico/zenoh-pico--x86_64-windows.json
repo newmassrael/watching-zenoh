@@ -1,7 +1,7 @@
 {
  "format": "wz-capi-abi-baseline",
  "version": 1,
- "revision": 7,
+ "revision": 8,
  "frozen": true,
  "open_enums": [
   "_z_reply_tag_t",
@@ -1427,6 +1427,7 @@
   "ZEXT_ERR_LINK_NOT_OPEN": "= -5",
   "ZEXT_ERR_LINK_UNKNOWN": "= -4",
   "ZEXT_ERR_NOT_DRIVE_THREAD": "= -28",
+  "ZEXT_ERR_NO_OWNED_ADDRESS": "= -30",
   "ZEXT_ERR_PAYLOAD_ABSENT": "= -23",
   "ZEXT_ERR_PAYLOAD_PATH": "= -20",
   "ZEXT_ERR_PAYLOAD_RANGE": "= -22",

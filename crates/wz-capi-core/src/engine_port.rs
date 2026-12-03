@@ -817,20 +817,6 @@ impl SessionEngine for SharedSession {
         }
     }
 
-    // The column held by the side row's callback too, let go of with it after its last call.
-    #[cfg(feature = "advanced")]
-    fn tie_to_column(&self, row: EntityRow, column_row: EntityRow) -> Result<(), Refusal> {
-        let id = row.as_id().ok_or(Refusal::NotBuilt)?;
-        let tied = crate::column::tie(core::ptr::from_ref(self).cast(), column_row, |held| {
-            SharedSession::keep_until_let_go(self, id, held)
-        });
-        if tied {
-            Ok(())
-        } else {
-            Err(Refusal::NotBuilt)
-        }
-    }
-
     #[cfg(feature = "advanced")]
     fn walk_column(&self, row: EntityRow, entry: wz_capi_port::column::Entry<'_>) {
         crate::column::walk(core::ptr::from_ref(self).cast(), row, entry, || {
@@ -898,6 +884,8 @@ impl SessionEngine for SharedSession {
                 allowed_origin,
                 sink,
             } => {
+                #[cfg(feature = "advanced")]
+                let sink = self.router().subscriber_sink(sink);
                 let (sink, release) = crate::faces::face_sink(sink, self.deliveries());
                 let declared = self.declared_on_wire(wire, |wire| {
                     SharedSession::declare_subscriber_on_links(
@@ -955,6 +943,8 @@ impl SessionEngine for SharedSession {
                 // `#[non_exhaustive]`: built from its default and narrowed.
                 let mut options = crate::runtime::session::LivelinessSubscriberOptions::default();
                 options.history = history;
+                #[cfg(feature = "advanced")]
+                let sink = self.router().liveliness_sink(sink);
                 let (sink, release) = crate::faces::face_liveliness_sink(sink, self.deliveries());
                 let declared = self.declared_on_wire(wire, |wire| {
                     SharedSession::declare_liveliness_subscriber_on_links(

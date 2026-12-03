@@ -67,18 +67,21 @@ The kind is data of the row: a `RowKind` column (`Link`, `Group`) where `group` 
 where it is not, so the client's rows, its walks and its matches do not change by a byte. Every walk
 that reads a row as a link (`poll_face`, `links_settle`, `faces_full`'s count, the close's
 `keep_dial_only`) asks the kind, not a second table; `Face::group_in`'s idle link and idle life go.
-`TransportState::groups`, `GroupTable`, `GroupSlot`, `SlotRef`, `GroupRows` and `group_at` go with
-the second table.
+The transport's second index of the groups goes: `TransportState::groups`, `GroupRows`,
+`TransportFaces::Groups` and `group_at`/`group_at_mut`. A group is found by its face row, which
+holds a handle column on the group's row of the table of groups (3.3).
 
-### 3.1 The send place holds the group's transmit state
+### 3.1 The send place is the one way to the group's transmit state
 
-The row's send place is the group transport's transmit lock, as zenoh-pico's `_mutex_tx` is. The
-parts the place holds are, where `group` is built, a variant per kind (`RowParts::Link(Wire)`,
-`RowParts::Group(GroupParts)`); `GroupParts` holds `GroupTxCore` and the link cell by value, so the
-only way to the group's transmit state is a hold of the place (`FaceSite::hold_send`, `lend`,
-`try_lend`). No pointer handle on the stage (`GroupTxStage::at`), no `Rc` pace and no `GroupRow`
-place is left for a path to reach it by, which is what makes the move total rather than a lock some
-path may miss: a path that does not hold the place does not compile. Each path then holds:
+The row's send place is the group transport's transmit lock, as zenoh-pico's `_mutex_tx` is. What
+every face has is the place, the serialization point a sender takes; the group's transmit state
+(`GroupTxCore`: its sequence numbers, its batch, its declarations, its link cell) is what a group
+alone has, and lies in the group's row of the table of groups (3.3). The place holds the group's
+send part, a handle on that state (`GroupTx`, over `GroupTxStage::at`) and the link's send half,
+and no other path holds the handle: the only way to the state is a hold of the place
+(`FaceSite::hold_send`, `lend`, `try_lend`), which is what makes the move total rather than a lock
+some path may miss. The session's pace the state waits with is one value in the session's state
+that each join reaches by a handle counting nothing (`PaceRef`), no `Rc`. Each path then holds:
 
 | path | today | after | lock order |
 |---|---|---|---|
@@ -111,15 +114,19 @@ any sender's does. Taking the place blocking is the coordinator's ruling of 2026
 
 ### 3.3 Memory
 
-A row's send parts are as large as their largest kind where `group` is built, as zenoh-pico's
-transport union is. The group's parts move out of the arena's table of groups (`lay_group_rows`, a
-row per config group) into the face rows; where `MAX_FACES` rows each grow to the group variant, the
-table of groups' bytes go and every face row grows by the difference between the group parts and a
-`Wire`. That difference is stated per row at G2 by `size_of` (a const assertion of the row's size
-in the region plan's test). G2 keeps the form whose face row times row count is the smaller
-(the coordinator's ruling of 2026-11-30): the group parts by value in every row's send place, or a
-handle there (`PlacedRef`, P3) on parts laid once per group, which only the place's holder
-dereferences; the commit states both products and which it kept.
+A face row's send place holds, for a group, a handle on the group's transmit state, which lies once
+per group in its row of the table of groups (`lay_group_rows`), not the state by value: a variant of
+the group's transmit state in every face row's send place would put a group's columns in every face
+row, which the subtype table below rejects (the coordinator's ruling of 2026-12-01).
+
+The table of groups is the face table's subtype table, and it stays. The face table holds what
+every face has (its kind, its read slot, its send place, its texts); the table of groups holds what
+a group alone has (its join, its member table), one row per config group, reached from the group's
+face row by one handle column and by nothing else. A face record does not carry a group's columns,
+which every row would then pay for whatever its kind. What a group's row holds today that every
+face has (the session's place, the reply queue) leaves it for the face row's own halves at G4, G5
+and G7; the join, the member table and the group's transmit state stay in it, the last reached
+only through the face row's send place (3.1).
 
 ## 4. The base the code steps sit on
 
@@ -144,15 +151,16 @@ held by the `RowKind` column being absent without `group`.
 | step | change | deletes | waits on | twin (est.) | test, red when |
 |---|---|---|---|---:|---|
 | **G0** | merge `int-1130a`'s tip (with `b64939998d` in it); one group row: `group_at` reads the lane's table by the record's place | the double lookup the merge meets | `int-1130a`'s tip | the lane tip's unmeasured steps (client -393 at `2d69b73a2f`, plan section 0) | the merged tests: `tests::group`, `place_tests`, `held_table_tests`, `host_group` |
-| **G1** | the row's kind column and the group's session half in the record: `RowKind`, the record's `group` column (config row, declarations, rejoin due, keyexpr ask, generation, member place, cells); the walks ask the kind | `Face::group_in`'s idle link and life, `TransportState::groups`, `GroupTable`, `GroupSlot`, `SlotRef`, `GroupRows`, `group_at`/`group_at_mut`, `DirectFace::holds_group` (the kind) | G0 | -500 to -2,000 (the table's walks and its lookups; the record grows by the column) | a group row reads as `Group` to `poll_face`, `links_settle`, `faces_full` and the close (red if any walk gives the row a link's input or counts it as a face); `group_face_rows` (`tests/group.rs`) by the kind |
-| **G2** | the send place holds the group's transmit parts (3.1); counters as lock-kind words | `put_on_groups`, `publish_to_groups`, `GROUPS_LEG` and its holder mark, `batch_groups`, `GroupTxStage`'s pointer handle, `GroupRow`'s transmit and link places, the `Rc` pace | G1 | -1,500 to -4,000 (the groups' legs 2,846 read at 11-28, the batch and mark arms; less a variant arm in the face leg) | a group's publish leg finds the session's lock free inside the transport's send (a transport double that tries the lock in `try_send_to_group`; red if the leg is sent under the session); a reply the step answers while another thread holds the row's place leaves once that thread lets go, with no drop counted (red if it is dropped, or written with the session held); one past the quota is dropped and counted once; an operation's hold keeps the group row's place (red if `wire_for` of the hold's mark answers none for it) |
+| **G1** | the row's kind column and the record's handle column on the group's row of the table of groups (3.3); the walks ask the kind and find a group by its face row | `Face::group_in`'s idle link and life, the transport's second index (`TransportState::groups`, `GroupRows`, `TransportFaces::Groups`, `group_at`/`group_at_mut`), `DirectFace::holds_group` (the kind) | G0 | -500 to -2,000 (the second index's walks and its lookups; the record grows by one handle) | a group row reads as `Group` to `poll_face`, `links_settle`, `faces_full` and the close (red if any walk gives the row a link's input or counts it as a face); `group_face_rows` (`tests/group.rs`) by the kind |
+| **G2** | the send place the one way to the group's transmit state (3.1); counters as lock-kind words | `put_on_groups`, `GROUPS_LEG` and its holder mark (the work form keeps `publish_to_groups` and `batch_groups` on its session-lock paths, 3.2), the `Rc` pace | G1 | -1,500 to -4,000 (the groups' legs 2,846 read at 11-28, the batch and mark arms; less a variant arm in the face leg) | a group's publish leg finds the session's lock free inside the transport's send (a transport double that tries the lock in `try_send_to_group`; red if the leg is sent under the session); a reply the step answers while another thread holds the row's place leaves once that thread lets go, with no drop counted (red if it is dropped, or written with the session held); one past the quota is dropped and counted once; an operation's hold keeps the group row's place (red if `wire_for` of the hold's mark answers none for it) |
 | **G3** | one telling and one drain (MC6, B4): a declaration's, a retraction's, a filter's and an ask's legs walk the face rows and reach a group row through its place; a member's asks drained by the face's drain into the face's sink | the group legs of each operation (`ask_groups_for_keyexprs`, `ask_group_for_keyexprs`, `send_join_on_groups`'s walk, the groups' arms of declare, retract and filter), `GroupKeyexprAnswers`' own drain, `MulticastReplySink`'s second drain instance | G2 | -2,000 to -4,000 (P5 10,830 at 11-28, less what the lane tip took: the entity's and filter's group lists) | a declaration reaches a face and a group by one walk (one send each, counted; red if the group is told by a second walk or twice); a member's ask is answered through the face's drain (red if the answer bypasses the row's place) |
-| **G4** | one wait and one read (MC7, B3): the row's turn is one body over the kind; the group's step the row's pump column; the rejoin the row's life (a lost group's due) | `group_turn`, `step_group`, `DirectSlot`'s group column beside the pump, `poll_groups`, `upkeep_group`, `read_awaited`, `GroupPump`'s own lend | G1 | -2,500 to -5,000 (P4 12,287 at 11-28, less the win-mc and base reads that took the group's own walk) | `a_quiet_read_reads_a_face_and_a_group_in_one_run` (`tests/host_group.rs`) by the one turn; a lost group is rejoined at its row's due by the turn that reads it (red if the rejoin waits for another walk) |
-| **G5** | the open in place (MC8, B5): a join is the row's open, the link the stack's typed group (U3), the parts placed in the send place, the step in the read slot, the first JOIN sent; a rejoin replaces them in place | `group_joining`, `GroupJoining`, `GroupParts`, `GroupSeat`, `seat_group`, `GroupPlace::build`, the arena's `lay_group_rows` and its plan line | G2, G4 | -6,000 to -12,000 (P1 24,822 and P8 9,191 at 11-28 against 5,970, less U3 G1 and G2's 1,739) | a join places the row's parts where they lie and its JOIN leaves before any frame (red if a frame precedes it); a rejoin drops the old driver before its transport (the lane tip's `place` test, moved); the region plan lays no table of groups |
+| **G4** | one wait and one read (MC7, B3), on the read's one seat (U4's one reader, which deletes `KeptWaits`, `quiet_pass`, `pass_on_kept`): the row's turn one body over the kind; the rejoin the row's life, its time the group row's due, which a read's wait reads as every face's | `group_turn`, `step_group`, `turn_rows`' group branch, `poll_groups` outside the work form, `upkeep_group`'s second entry, `Core::dues`' group arm, `read_awaited`'s own lend | G1, U4's one reader | -2,500 to -5,000 (P4 12,287 at 11-28, less the win-mc and base reads that took the group's own walk) | `a_quiet_read_reads_a_face_and_a_group_in_one_run` (`tests/host_group.rs`) by the one turn; `a_lost_group_is_joined_again_at_its_rows_due` (`tests/group.rs`, committed ignored and red until G4: the row's due holds the join again's time) |
+| **G5** | the open in place (MC8, B5), and the row's pump column one sum (5.3): a join is the row's open, the link the stack's typed group (U3), the parts placed in the send place, the step in the read slot, the first JOIN sent; a rejoin replaces them in place | `group_joining`, `GroupJoining`, `GroupParts`, `GroupSeat`, `seat_group`, the read column's `group: Option<GroupPump>` beside the link's pump, `GroupPlace::build`, the table of groups' columns of what every face has (the session's place, the send parts; the replies are G7's); the open's adapters of 5.2 (`GroupSessionSeed`, `FaceCells`, `GroupLabel`, `GroupEnd`, `GroupTurn`) | G2, G4 | -7,500 to -14,500 (P1 24,822 and P8 9,191 at 11-28 against 5,970, less U3 G1 and G2's 1,739; and the open's share of 5.2's adapters) | a join places the row's parts where they lie and its JOIN leaves before any frame (red if a frame precedes it); a rejoin drops the old driver before its transport (the lane tip's `place` test, moved); the region plan lays the table of groups with the join and the member table alone |
 | **G6** | one frame admit over `PeerRx` (TR3's group side, B2's rest): a link's and a member's frame and fragment gated by one body | `ingest_frame_by_src_qos`'s and `ingest_fragment_by_src_qos`'s gates beside `admit_head_in_place` | none (session core) | -800 to -1,500 (TR3's estimate) | the same SN sequences give a link's and a member's `PeerRx` the same verdicts (table-driven; red if either arm judges a stale, a gap or a wrap otherwise) |
+| **G7** | a group's replies take the link's writer and its wait rule (5.2, R1): a reply the step answers is written by the face's writer under the row's send place, and one the place cannot take now waits as a link's write waits | `MulticastReplySink`, `MulticastReply`, `MulticastReplyEnqueue`, `ReplyTable`, `ReplySlots`, `RowReplies`, `owe_final`, `drain_group_replies` (what G3 leaves of them), and the out-of-line reply encoder kept as interim (`RowReplies::enqueue_reply`) | G2, G4 (the lock order: the row's send place before the session's lock, which G2 makes the place and G4 the one turn) | -4,500 to -6,000 (about 6,400 B of the bodies named, main's reading of 12-01) | a reply the step answers while another thread holds the row's place leaves through the face's writer once that thread lets go (red if it is kept in a table of the group's own, or written with the session held); a reply the place cannot take waits as a link's write waits and is counted as one (red if the group drops or queues it by a rule of its own) |
 
-Order: G0, G1, then G2 and G4 (independent, both on G1), G3 on G2, G5 on G2 and G4. G6 touches only
-the session core and may land at any point. Sum of the ranges: -13,300 to -28,500 on the twin from
+Order: G0, G1, then G2 and G4 (independent, both on G1), G3 on G2, G5 on G2 and G4, G7 on G2 and G4. G6 touches only
+the session core and may land at any point. Sum of the ranges: -19,300 to -37,000 on the twin from
 the merged G0 point; the plan's A row (-47,300) was priced from `1a462b7ffa`, before MC5c seam 3, the
 one fragment stage, TR1, TR2 and the lane tip's rows landed, so main's reading at G0 says how much of
 A is left for G1 to G6.
@@ -171,6 +179,56 @@ step against zenoh-pico's 11,244. The steps past G6:
 | U5c | the member's and the group's machines rows of the one transport chart (TR6, SCE ADR 0168): the member table's per-row engine instance compiled out | `multicast_peer`'s and `session_fsm_multicast`'s table-engine instances | -3,000 to -5,000 (row M, `transport-l2.md` section 2) |
 
 U5a and U5b are this lane's after G5; U5c waits on the SCE pin that compiles the chart.
+
+### 5.2 The 12-01 size reading and what it adds to the steps
+
+Main's size analysis of 12-01 (not measured by this lane) found two seams the steps above did not
+name:
+
+- R2: `wz_capi_coop::engine::group` grew from 9,241 to 15,559 B since `multicast-parity.md`'s
+  reading. The group step's three trait parameters (`GroupLink`, `GroupHost`, `GroupChains` in
+  `crates/wz-session-core/src/group_step.rs`) carry about seventeen adapter types in
+  `crates/wz-capi-coop/src/engine/group.rs` that no plan named: `StepLink`, `SendsHost`,
+  `RowSends`, `GroupSide`, `RoundReceive`, `DriverPace`, `RowDue`, `GroupNotes`, `GroupLent`,
+  `GroupReads`, `GroupSink` (the step's), `GroupSessionSeed`, `FaceCells`, `GroupLabel`,
+  `GroupEnd`, `GroupTurn` (the open's and the turn's), and `ReplySlots` with `RowReplies` (the
+  replies'). The step's adapters go with U5-6 (`u456-advanced-group-kinds.md`), which walks a
+  member's datagram by the face row's one walk and so leaves the step no trait parameter to adapt;
+  the open's and the turn's go with G5; the replies' with G7. The G steps were priced against
+  12.2 KB of the group's bodies and are priced here against 18.9 KB: G5's range takes the open's
+  share of the adapters, U5-6's the step's, and G7 is new. The shares are set by the adapters'
+  count, not read per symbol: main's reading at G4's tip replaces them.
+- R1: a group's replies are written and waited for by rules of their own (`MulticastReplySink`,
+  `MulticastReply`, `MulticastReplyEnqueue`, `ReplyTable`, `ReplySlots`, `RowReplies`,
+  `owe_final`, `drain_group_replies`, about 6.4 KB). They take the link's writer and its wait rule
+  as G7, after G2 and G4, which set the lock order a reply's write keeps (the row's send place, then
+  the session's lock). The out-of-line reply encoder of `f18ae37323` (`RowReplies::enqueue_reply`)
+  is interim until G7 deletes it with its table.
+
+### 5.3 The row's pump column, one sum keyed by the row's kind
+
+A row's read column holds today a link's pump (`LinkRx::pump`, written exactly while the row's
+records are held), the group's session beside it (`LinkRx::group`, an `Option<GroupPump>` built at
+the group's first seat), and the row's kind in the marks word of its read half (`FaceMarks`, set by
+`PumpRows::hold_face` and `hold_group`). The kind's one owner is the marks word: a walk reads it
+with no read slot, to decide whether to try the slot at all (`turn_rows`), so the column, which
+lies behind the slot, cannot own it. The end state is one column whose variant the marks' kind
+selects, a link's pump or the group's session, and whose presence within the kind is the column's
+own state (a link placed, a group seated), with no `Option` or bit beside it.
+
+That needs the group's session split in two, which G5 makes:
+
+- the row part, made with the row as the join makes its face (`Core::join_groups`'s `hold_group`):
+  the runtime and the session's clock, the row's due word, the place of the group's session in its
+  row of the table of groups and the handle on that row (`GroupPump`'s `runtime`, `clock`,
+  `row_due`, `place`, `slot`);
+- the join part, from each join's seat: what the read notes each event against and hands each
+  record out with (`GroupReads`, `GroupRecords`), the seat's seed built in the place.
+
+A Group row then holds the row part from its marking, and "the group is seated" is the row part's
+own state, as "the link is placed" is the link column's. A union keyed by the marks with two
+presence bits beside it, before that split, would be a step G5 writes again; G4 leaves the two
+columns as they are and G5 makes the one.
 
 ## 6. What main measures at each tip
 

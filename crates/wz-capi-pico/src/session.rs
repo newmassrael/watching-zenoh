@@ -416,6 +416,11 @@ pub(crate) fn resolve_open(
 /// preset's Kconfig (`CONFIG_WZ_LIMITS_ZENOH_PICO`) states zenoh-pico's own bounds, such as the
 /// ten peers of `Z_LISTEN_MAX_CONNECTION_NB`. A config only lowers them (`crate::config_limits`).
 /// The process pools are sized by the same (`crate::process_pool`).
+///
+/// The bound is what a table holds, not what the open writes: where the session's tables take
+/// their memory on use (`tables-on-use`, the zenoh-pico preset's `table-memory` axis), a table
+/// opens empty and takes its rows at its first one, so the open writes nothing for it whatever its
+/// bound, as zenoh-pico's open allocates no list of entities.
 pub(crate) const fn opening_limits() -> SessionLimits {
     SessionLimits::BUILD
 }
@@ -1262,6 +1267,29 @@ pub(crate) fn transport_refused(cfg: &ConfigState) -> Option<ZResult> {
         .map(|_| crate::result::Z_ERR_CONFIG_INVALID_VALUE)
 }
 
+/// Why the open refuses a config whose zid is derived from an address it does not give, in the
+/// words of the open's log and of the door that describes the open.
+pub(crate) const NO_OWNED_ADDRESS: &str = "the open refuses this config: its zid is derived from \
+     the node's own address (zid-derivation = address-ports) and it states no zext/owned-address, \
+     no listener and no zid";
+
+/// Whether `cfg` asks for a zid derived from the node's address (`zid-derivation` =
+/// `address-ports`) and gives the open no address at all: no zid stated (`zid_stated`), no
+/// `zext/owned-address` and no listener. Judged here, before an engine is asked, so the program is
+/// told what is missing by name rather than by the failed open each engine would answer; a
+/// listener whose address names no node is still the engine's to refuse.
+fn lacks_owned_address(
+    cfg: &ConfigState,
+    open: &OpenConfig<'_>,
+    zid_stated: bool,
+    policy: &SessionPolicy,
+) -> bool {
+    !zid_stated
+        && policy.zid_derivation() == wz_session_core::policy::ZidDerivation::AddressPorts
+        && cfg.policies.document_owned_address().is_none()
+        && open.listen.is_none()
+}
+
 /// What [`read_open`] reads off a config: what `z_open` acts on once nothing in the config is
 /// refused. The locators are the config's own texts, read where it holds them.
 pub(crate) struct OpenReading<'cfg> {
@@ -1301,6 +1329,9 @@ pub(crate) enum OpenRefused {
     TlsMaterial(ZResult),
     /// A policy or a limit the build refuses ([`resolve_open`]).
     Resolution(ZResult),
+    /// A zid to derive from the node's own address and no address to derive it from
+    /// ([`NO_OWNED_ADDRESS`]).
+    NoOwnedAddress,
     /// Key ids or a key-wire form the build refuses (`crate::key_ids::admit_at_open`).
     KeyIds(ZResult),
     /// No locator in a build that does not scout: pico's `_Z_ERR_SCOUT_NO_RESULTS`.
@@ -1329,6 +1360,7 @@ impl OpenRefused {
             Self::NotCarried(code) | Self::NoTransport(code) => code,
             #[cfg(any(feature = "engine-tokio", feature = "tls-mbedtls"))]
             Self::TlsMaterial(code) => code,
+            Self::NoOwnedAddress => crate::result::ZEXT_ERR_NO_OWNED_ADDRESS,
             #[cfg(not(any(feature = "scout", feature = "scout-mcu")))]
             Self::NoLocator => crate::result::Z_ERR_SCOUT_NO_RESULTS,
             #[cfg(not(feature = "peer"))]
@@ -1376,6 +1408,10 @@ pub(crate) fn read_open<'cfg>(
     #[cfg(any(feature = "engine-tokio", feature = "tls-mbedtls"))]
     let tls = resolve_tls_config(cfg).map_err(OpenRefused::TlsMaterial)?;
     let policy = resolve_open(cfg, stated).map_err(OpenRefused::Resolution)?;
+    if lacks_owned_address(cfg, &open, zid.is_some(), &policy) {
+        wz_session_core::diag_warn!("z_open: {}", NO_OWNED_ADDRESS);
+        return Err(OpenRefused::NoOwnedAddress);
+    }
     // The key-wire form, judged for the engine the session opens on, and the key ids every
     // node shares that the config states (`crate::key_ids`).
     #[cfg(feature = "shared-key-ids")]
@@ -3567,6 +3603,13 @@ fn coop_open_refusal(refused: &wz_capi_coop::OpenError) -> ZResult {
         | OpenError::NoTask(_)
         | OpenError::NoEngineRow
         | OpenError::HeapRefused => crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
+        // No address of the node's heads a derived zid: its listener names none (a wildcard, a
+        // group). A config with no listener and no `zext/owned-address` was refused before this,
+        // by the open's reading.
+        OpenError::ZidDerivation(why) => {
+            wz_session_core::diag_warn!("z_open: {why}");
+            crate::result::ZEXT_ERR_NO_OWNED_ADDRESS
+        }
         _ => crate::result::Z_ERR_TRANSPORT_OPEN_FAILED,
     }
 }
@@ -3580,6 +3623,23 @@ mod coop_open_refusal_tests {
     use wz_capi_coop::arena::ArenaRefused;
     use wz_capi_coop::OpenError;
     use wz_session_core::limit_binding::Quota;
+
+    /// An engine that found no address of the node's to head a derived zid answers the code that
+    /// names the missing own address, the code the open's reading answers a config with no
+    /// listener and no `zext/owned-address`. Turned red by the arm falling to the failed open.
+    #[test]
+    fn a_derived_zid_with_no_address_names_the_missing_own_address() {
+        use wz_session_core::zid_derivation::ZidDerivationError;
+        for why in [
+            ZidDerivationError::NoAddress,
+            ZidDerivationError::Unspecified,
+        ] {
+            assert_eq!(
+                coop_open_refusal(&OpenError::ZidDerivation(why)),
+                crate::result::ZEXT_ERR_NO_OWNED_ADDRESS
+            );
+        }
+    }
 
     /// An open whose arena the memory cannot give, or that is past the address space, answers
     /// pico's out of memory, as a full pool of this ABI does.
@@ -3979,6 +4039,13 @@ pub unsafe extern "C" fn zp_read_options_default(options: *mut zp_read_options_t
 /// `single_read`). An engine that reads continuously on its own runtime answers `Z_OK` for a
 /// live session; one the program steps reads here. A null or closed session answers
 /// `_Z_ERR_SESSION_CLOSED`, the code pico's session check uses.
+///
+/// A session has one reader at a time. A `zp_read` made while another reads it (a second
+/// program thread's `zp_read` or step, or a read from inside a callback) reads nothing and
+/// answers `Z_OK`: it waits for the reader to finish for at most the session's wait for input
+/// (pico's socket timeout), so a program reading in a loop does not spin. zenoh-pico's read
+/// waits on its receive mutex with no bound; to a program that reads its session from one
+/// thread, as pico documents, the two are the same.
 #[cfg(not(feature = "multi-thread"))]
 #[no_mangle]
 pub unsafe extern "C" fn zp_read(
