@@ -13,11 +13,12 @@
 //! The policy is the session's, as its open resolved it, and off unless the build states it
 //! (`WZ_POLICY_TARGETED_QUERY`). Off, the door refuses with `ZEXT_ERR_POLICY_OFF` and sends
 //! nothing, as the zenoh-c ABI's `wz_capi_c_get_ext` refuses a target; an id of no bytes is
-//! `Z_ERR_INVALID`. On, a session whose engine cannot address a get to one node (the cooperative
-//! engine) answers `ZEXT_ERR_UNSUPPORTED` and asks no link. The callback and the moved parts of
-//! the options are consumed on every path, a refusal included, as `z_get` consumes them; on a
-//! refusal the callback's `drop(context)` runs before the door returns, which is the get reported
-//! over with no reply.
+//! `Z_ERR_INVALID`. On, both engines ask the one link: the tokio engine's fan and the cooperative
+//! engine's walk of its faces, whose `get-to-peer` this feature selects; an engine that cannot
+//! address a get to one node answers `ZEXT_ERR_UNSUPPORTED` and asks no link. The callback and the
+//! moved parts of the options are consumed on every path, a refusal included, as `z_get` consumes
+//! them; on a refusal the callback's `drop(context)` runs before the door returns, which is the
+//! get reported over with no reply.
 
 #[cfg(feature = "get-to-peer")]
 use core::ffi::c_char;
@@ -108,6 +109,25 @@ fn addressed(peer: Option<&z_id_t>, enabled: bool) -> Result<Option<Vec<u8>>, ZR
     }
 }
 
+/// The node `peer` names, admitted by the `targeted-query` policy of the session `zs` names, or
+/// the code the door answers: [`addressed`]'s, and `Z_ERR_NULL` for no session, as `z_get`
+/// answers a null session. One reading for every door that addresses a get.
+///
+/// # Safety
+/// `zs` is null or a live loan.
+#[cfg(feature = "get-to-peer")]
+pub(crate) unsafe fn target_of(
+    zs: *const z_loaned_session_t,
+    peer: Option<&z_id_t>,
+) -> Result<Option<Vec<u8>>, ZResult> {
+    // The target is admitted by the snapshot of the session it is asked on; with no session
+    // there is no snapshot.
+    match crate::session::session_handle(zs) {
+        Some(handle) => addressed(peer, targeted_by(&handle.ext.policy)),
+        None => Err(Z_ERR_NULL),
+    }
+}
+
 /// `z_get`, addressed to the node `peer` names (see the module doc). `ZEXT_ERR_POLICY_OFF` on a
 /// session whose `targeted-query` policy is off, `Z_ERR_INVALID` for an all-zero id, `Z_ERR_NULL`
 /// for a null `peer` or session, and `ZEXT_ERR_UNSUPPORTED` from an engine that cannot address
@@ -127,12 +147,7 @@ pub unsafe extern "C" fn zext_get_to_peer(
 ) -> ZResult {
     crate::ffi::guarded(|| {
         let len = crate::abi::c_str_len(parameters);
-        // The target is admitted by the snapshot of the session it is asked on; with no session
-        // there is no snapshot, and the door answers it as `z_get` answers a null session.
-        let target = match crate::session::session_handle(zs) {
-            Some(handle) => addressed(peer.as_ref(), targeted_by(&handle.ext.policy)),
-            None => Err(Z_ERR_NULL),
-        };
+        let target = target_of(zs, peer.as_ref());
         get_door(
             GetFrom::Session {
                 zs,

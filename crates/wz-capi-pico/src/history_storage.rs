@@ -13,15 +13,21 @@
 //! `ZEXT_HISTORY_REFUSE_NEW` a put the cache could keep only by letting a kept sample go is
 //! refused before anything is sent.
 //!
+//! An advanced subscriber holds the samples its recovery and its history wait for as records of
+//! one ring, by default in a span the library keeps for each subscriber. Lent bytes are that ring
+//! and the queue of what it stages to hand on, in the program's memory, sized for the subscriber's
+//! own wait, with the same choice of what a full ring does with a new sample.
+//!
 //! Lent bytes are the library's from the door's call until their release runs, once, on every
 //! path once the door read the storage struct: before the door returns when it refuses, and as the
-//! publisher is undeclared, before the undeclare returns, after any answer still reading them
+//! publisher or the subscriber is undeclared, after any answer or hand-out still reading them
 //! finished.
 
 use core::ffi::c_void;
 use core::ptr::NonNull;
 
 use wz_ext_pubsub::advanced_cache::{lent_span_bytes, Overflow};
+use wz_ext_pubsub::advanced_subscriber::hold_back_bytes;
 
 use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL};
 
@@ -185,6 +191,81 @@ pub unsafe extern "C" fn zext_declare_advanced_publisher_in(
 #[no_mangle]
 pub extern "C" fn zext_history_storage_size(samples: usize, sample_bytes: usize) -> usize {
     crate::ffi::guard_val(|| lent_span_bytes(samples, sample_bytes).unwrap_or(0))
+}
+
+/// Declare an advanced subscriber (as `ze_declare_advanced_subscriber`) that holds the samples its
+/// recovery and its history wait for in the bytes `storage` lends, sized for this subscriber,
+/// rather than in the span the library keeps for each subscriber (`ADVANCED_SUBSCRIBER_PENDING_BYTES`):
+/// the held samples and the queue of what is staged to be handed on lie in them alike.
+///
+/// A sample the bytes have no room for, under `ZEXT_HISTORY_EVICT_OLDEST`, gives up the wait: what
+/// its source holds is delivered first, in order, each hole given up told to the miss listeners,
+/// and then it. Under `ZEXT_HISTORY_REFUSE_NEW` it is not held and not delivered, and what is held
+/// stays: a sequenced source's sample is then a hole its recovery asks for again or tells the miss
+/// listeners of once given up; a timestamped source's is lost.
+///
+/// The bytes are released once on every path after the struct was read: before this returns when
+/// it refuses, and as the subscriber is undeclared otherwise, once no sample it held is read.
+///
+/// `Z_OK`; every code `ze_declare_advanced_subscriber` answers; `Z_ERR_NULL` for null storage
+/// or bytes; `Z_EINVAL` for a storage struct the size rule refuses, an unknown overflow, bytes off
+/// `ZEXT_HISTORY_STORAGE_ALIGN` or fewer than `zext_advanced_subscriber_storage_size(1, 0)`;
+/// `ZEXT_ERR_UNSUPPORTED` for a struct with a field this build lacks. A struct the size rule
+/// refuses, or a null one, is not released. The closure is consumed on every path once `sub` and
+/// `callback` are not null.
+///
+/// # Safety
+/// As `ze_declare_advanced_subscriber`'s; `storage` is null or points at a storage struct of
+/// its `struct_size`, whose bytes are writable and left to the library until their release.
+#[no_mangle]
+pub unsafe extern "C" fn zext_declare_advanced_subscriber_in(
+    session: *const crate::session::z_loaned_session_t,
+    sub: *mut crate::advanced::ze_owned_advanced_subscriber_t,
+    keyexpr: *const crate::abi::z_loaned_keyexpr_t,
+    callback: *mut crate::pubsub::z_moved_closure_sample_t,
+    options: *mut crate::advanced::ze_advanced_subscriber_options_t,
+    storage: *const zext_history_storage_t,
+) -> ZResult {
+    crate::ffi::guarded(|| {
+        // SAFETY: the caller's.
+        let storage = match unsafe { take(storage) } {
+            Ok(storage) => storage,
+            Err(code) => {
+                if !sub.is_null() && !callback.is_null() {
+                    // SAFETY: the caller's: a non-null handle is writable, and a non-null closure
+                    // is a valid moved one, let go of here as the refusal consumes it.
+                    unsafe {
+                        *sub = crate::advanced::ze_owned_advanced_subscriber_t::null_value();
+                        drop(crate::advanced::take_sample_closure(callback));
+                    }
+                }
+                return code;
+            }
+        };
+        // SAFETY: the caller's.
+        unsafe {
+            crate::advanced::declare_advanced_subscriber(
+                session,
+                sub,
+                keyexpr,
+                callback,
+                options,
+                Some(storage),
+            )
+        }
+    })
+}
+
+/// The bytes of storage an advanced subscriber's hold-back takes (`zext_declare_advanced_subscriber_in`)
+/// to hold `samples` samples (one at least) whose key, payload, encoding schema and attachment
+/// together take at most `sample_bytes` each, with the queue of what it stages to hand on; 0 when
+/// the size does not fit the address space.
+#[no_mangle]
+pub extern "C" fn zext_advanced_subscriber_storage_size(
+    samples: usize,
+    sample_bytes: usize,
+) -> usize {
+    crate::ffi::guard_val(|| hold_back_bytes(samples, sample_bytes).unwrap_or(0))
 }
 
 /// Set the clock the advanced publishers of `session` stamp their samples' times from, in place of

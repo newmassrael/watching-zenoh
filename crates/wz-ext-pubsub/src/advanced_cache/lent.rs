@@ -30,7 +30,8 @@ use crate::sync::{lock_or_panic, Mutex};
 /// What the lock of a lent cache panics with when a panic of its holder poisoned it.
 const LENT_POISONED: &str = "lent advanced cache mutex poisoned";
 
-/// What a cache in lent bytes does with a sample it has no room for.
+/// What a cache in lent bytes does with a sample it has no room for. A subscriber's hold-back reads
+/// it too, for a sample its ring has no room for (`advanced_subscriber::HoldBack`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Overflow {
     /// Let its oldest samples go for the new one, as a cache in the session's ring does and as

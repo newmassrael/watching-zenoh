@@ -20,6 +20,14 @@
 
 use crate::link::SessionRuntime;
 use crate::qos::Priority;
+// The keepalive reads and clears a link's `spoke` bit in one swap, which a core without
+// compare-and-swap (`thumbv6m`) does not have: there it is portable-atomic's, which the crate
+// depends on for every core with no 64-bit atomic, and so for that one. Chosen by the target, as
+// `session_tables` chooses its counter, so a core with compare-and-swap keeps core's.
+#[cfg(all(feature = "transport-keepalive", target_has_atomic = "8"))]
+use core::sync::atomic::AtomicBool;
+#[cfg(all(feature = "transport-keepalive", not(target_has_atomic = "8")))]
+use portable_atomic::AtomicBool;
 
 /// The transmit state of one transport.
 pub struct TransportTx<R: SessionRuntime> {
@@ -491,6 +499,13 @@ impl<R: SessionRuntime> TransportTx<R> {
             let crate::link::LinkSendOutcome::Dropped(cause) = outcome else {
                 return;
             };
+            // Every cause is a frame the link did not write, whatever it means for the link.
+            #[cfg(feature = "link-loss-count")]
+            crate::runtime_cell::WordCell::fetch_add(
+                &link.lost,
+                1,
+                core::sync::atomic::Ordering::Relaxed,
+            );
             match cause {
                 // TERMINAL for this link: the writer task is gone, so every
                 // later write drops identically. Closing the per-link F2 gate is
@@ -538,6 +553,13 @@ impl<R: SessionRuntime> TransportTx<R> {
         // has both honest about it.
         #[cfg(all(feature = "transport-compression", feature = "tx-lend-only"))]
         if link.compresses_batches() {
+            // Encoded for the link and not written: lost to it, as well as refused.
+            #[cfg(feature = "link-loss-count")]
+            crate::runtime_cell::WordCell::fetch_add(
+                &link.lost,
+                1,
+                core::sync::atomic::Ordering::Relaxed,
+            );
             let _ = self.refuse(crate::link::LinkDropCause::NoTxSlot);
             return;
         }
@@ -712,7 +734,7 @@ pub struct LinkTx<R: SessionRuntime> {
     /// stamp: zenoh-pico's `_transmitted` flag (`src/transport/common/tx.c`), so the send path
     /// writes one word and reads no clock.
     #[cfg(feature = "transport-keepalive")]
-    pub spoke: core::sync::atomic::AtomicBool,
+    pub spoke: AtomicBool,
     /// Whether this link's batches leave compressed and are read so: settled where the link is
     /// established, from the capability its session negotiated, and withdrawn by a reopen
     /// (`SessionLinkActions::compresses_batches`). The link's and not
@@ -760,6 +782,11 @@ pub struct LinkTx<R: SessionRuntime> {
     /// drop gives back whatever it still holds, so no path leaks a slot.
     #[cfg(all(feature = "transport-batching", feature = "transport-tx-lend"))]
     pub(crate) batch_slots: [LentRecord<R::Word>; TX_CONDUITS],
+    /// The frames the session handed this link that it did not write ([`Self::lost_frames`]),
+    /// counted where the emit learns it (`TransportTx::emit_on_link`). The half's and not the
+    /// transport's: an aggregate's links lose apart, and a program asks of one link.
+    #[cfg(feature = "link-loss-count")]
+    lost: R::Word,
 }
 
 impl<R: SessionRuntime> LinkTx<R> {
@@ -793,7 +820,7 @@ impl<R: SessionRuntime> LinkTx<R> {
             transport_available: crate::send_gate::SendGate::new(false),
             writer_only: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
             #[cfg(feature = "transport-keepalive")]
-            spoke: core::sync::atomic::AtomicBool::new(false),
+            spoke: AtomicBool::new(false),
             #[cfg(feature = "transport-compression")]
             compresses: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
             #[cfg(feature = "transport-stats")]
@@ -804,7 +831,19 @@ impl<R: SessionRuntime> LinkTx<R> {
             shm_tx: R::new_mutex(None),
             #[cfg(all(feature = "transport-batching", feature = "transport-tx-lend"))]
             batch_slots: core::array::from_fn(|_| LentRecord::new()),
+            #[cfg(feature = "link-loss-count")]
+            lost: <R::Word as crate::runtime_cell::WordCell>::new(0),
         }
+    }
+
+    /// The frames the session handed this link that it did not write: each write the driver
+    /// answered dropped, whatever the cause (a writer gone, a frame past what one write holds, no
+    /// buffer to write it in), and each frame a lend-only send gave up after it was encoded for
+    /// the link. Kept across a reconnect's placement, as the link's place is. A word wide, so it
+    /// does not wrap in any life a link has.
+    #[cfg(feature = "link-loss-count")]
+    pub fn lost_frames(&self) -> u64 {
+        crate::runtime_cell::WordCell::load(&self.lost, core::sync::atomic::Ordering::Relaxed)
     }
 
     /// The link this half sends by, resolved under its place's hold, which the answer keeps until
@@ -1495,6 +1534,12 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         {
             slot.give_back();
             lend.lost = lend.lost.wrapping_add(1);
+            #[cfg(feature = "link-loss-count")]
+            crate::runtime_cell::WordCell::fetch_add(
+                &link.lost,
+                1,
+                core::sync::atomic::Ordering::Relaxed,
+            );
             let _ = self.tx.refuse(crate::link::LinkDropCause::NoTxSlot);
             let _ = (channel, priority);
         }

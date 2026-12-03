@@ -329,14 +329,6 @@ pub trait StreamLink<S, B, X>: BoxedLinkDriver + SessionDatagramLink + Sized {
     fn copied(&self, sent: LinkSendOutcome) -> LinkSendOutcome {
         sent
     }
-
-    /// The link's receive buffer and the book of its slots, as a closed set's link asks of them
-    /// (`crate::ip_link::IpLink`).
-    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    fn stores(&self) -> crate::link_storage::LinkStores<'_, B, X>
-    where
-        B: RxStore,
-        X: TxStore;
 }
 
 /// Whether a stream link over `stream` names both its ends in the rows of the build
@@ -531,15 +523,6 @@ impl<B, X> StreamLink<NoStream, B, X> for NoStream {
     // type, which names the type by its crate's path, in the shipped library.
     fn over_in(_place: &mut MaybeUninit<Self>, socket: NoStream, _rx: B, _tx: X) -> &mut Self {
         match socket {}
-    }
-
-    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    fn stores(&self) -> crate::link_storage::LinkStores<'_, B, X>
-    where
-        B: RxStore,
-        X: TxStore,
-    {
-        match *self {}
     }
 
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -1086,16 +1069,6 @@ mod tx_half {
             self.lender.lends()
         }
 
-        /// The stores of the link whose receive buffer is `rx`, as what asks of them without
-        /// sending reads them: none of their answers is one a hold changes.
-        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-        pub(super) fn stores<'a, B: crate::link_storage::RxStore>(
-            &'a self,
-            rx: &'a core::cell::RefCell<B>,
-        ) -> crate::link_storage::LinkStores<'a, B, T> {
-            crate::link_storage::LinkStores::of(rx, &self.lender)
-        }
-
         /// The length of every slot.
         pub(super) fn slot_len(&self) -> usize {
             self.lender.slot_len()
@@ -1106,22 +1079,26 @@ mod tx_half {
             self.lender.slots()
         }
 
+        // The three below read what a slot of a pool the link holds, which a service of the link
+        // on another thread changes under its hold as it writes what the link owes and gives the
+        // slot back: each is read under a hold of its own, never inside another on this thread.
+
         /// The first byte of `slot` and its whole length, for the holder of its grant to write.
         pub(super) fn storage(&self, slot: TxSlot) -> (*mut u8, usize) {
-            self.lender.storage(slot)
+            self.hold().lender().storage(slot)
         }
 
         /// Whether a slot the link holds may stay held past the call that holds it.
         #[cfg(feature = "session-unicast-accept")]
         pub(super) fn spare(&self) -> bool {
-            self.lender.spare()
+            self.hold().lender().spare()
         }
 
         /// Whether the store has the memory for a slot now, as far as a pool goes
         /// ([`TxLender::claimable`]).
         #[cfg(any(feature = "tx-stream-owed", feature = "session-unicast-accept"))]
         pub(super) fn claimable(&self) -> bool {
-            self.lender.claimable()
+            self.hold().lender().claimable()
         }
     }
 
@@ -2052,6 +2029,11 @@ where
         self.input_held()
     }
 
+    // A buffer the last read filled holds the part of a batch whose rest is still in the stream.
+    fn holds_whole_unit(&self) -> bool {
+        self.rx.behind.get() == Behind::Whole
+    }
+
     #[cfg(feature = "session-unicast-accept")]
     fn waits_for_buffer(&self) -> bool {
         self.rx.buf.try_borrow().is_ok_and(|buf| buf.starved())
@@ -2152,15 +2134,6 @@ where
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     fn wait_by_owner(&mut self) {
         StreamDriver::wait_by_owner(self);
-    }
-
-    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    fn stores(&self) -> crate::link_storage::LinkStores<'_, B, X>
-    where
-        B: RxStore,
-        X: TxStore,
-    {
-        self.tx.stores(&self.rx.buf)
     }
 }
 
@@ -3175,6 +3148,39 @@ mod tests {
         assert_eq!(full.socket.waits.get(), 1, "so the loop waits");
     }
 
+    /// A buffer the last read filled holds input but no whole batch: the rest of the batch it
+    /// holds the part of is still in the stream, which only the next read brings, so a read that
+    /// takes one face's input after another goes on to the next face there. A whole batch behind
+    /// the one handed over is one. Turned red by `holds_whole_unit` answering what `holds_input`
+    /// does for a filled buffer (a listener's read then takes one peer's stream for as long as
+    /// that peer keeps it full), or `false` for a whole batch held.
+    #[test]
+    fn a_filled_buffer_holds_input_but_no_whole_batch() {
+        let link = link();
+        let mut wire = batch(&[7; 32]);
+        wire.extend(batch(b"two"));
+        queue(&link, &wire);
+        assert_eq!(received(&link), Some(std::vec![7; 32]));
+        assert_eq!(
+            link.rx.held.get(),
+            link.rx.len,
+            "the read filled the buffer"
+        );
+        assert!(link.holds_input(), "the stream may hold what followed");
+        assert!(!link.holds_whole_unit(), "the rest is still in the stream");
+        assert_eq!(received(&link).as_deref(), Some(&b"two"[..]));
+
+        let behind = self::link();
+        let mut wire = batch(b"one");
+        wire.extend(batch(b"two"));
+        queue(&behind, &wire);
+        assert_eq!(received(&behind).as_deref(), Some(&b"one"[..]));
+        assert!(
+            behind.holds_whole_unit(),
+            "CONTROL: the second batch lies behind the first"
+        );
+    }
+
     /// The copying receive hands over the batch the lending one would, past an empty batch, and
     /// nothing while only part of the next is held. Turned red by a copy that takes the length
     /// with the batch, or hands a batch over twice.
@@ -3896,6 +3902,80 @@ mod tests {
             LinkRoom::Free
         );
         assert_eq!(send_lent(&links[1], b"after", None), LinkSendOutcome::Sent);
+    }
+
+    /// What a link of a pool answers of its slots without sending (the place of a slot it lent,
+    /// whether that slot may stay held, whether the pool has one) is read under its send half's
+    /// hold, which a service of the link on another thread holds while it writes what the link
+    /// owes and gives the slot back: each answer waits until that hold is let go of, then reads.
+    /// The hold is the test's own here, and the answers are asked from another thread. Turned red
+    /// by an answer read with the half not held, which returns while the test still holds it.
+    #[cfg(feature = "session-unicast-accept")]
+    #[test]
+    fn a_links_slot_answers_wait_for_its_send_half() {
+        use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use core::time::Duration;
+
+        type Link = StreamDriver<Pipe<true>, [u8; 34], crate::link_storage::LinkTx>;
+
+        /// The link, handed to the thread that asks it.
+        struct Asked<'a>(&'a Link);
+
+        // SAFETY: while the asking thread runs, the test's thread reaches nothing of the link but
+        // the half's hold, which is atomic, and it joins that thread before it reads the link.
+        unsafe impl Send for Asked<'_> {}
+
+        impl<'a> Asked<'a> {
+            fn link(self) -> &'a Link {
+                self.0
+            }
+        }
+
+        let (_tables, links) = pooled_tx_links(2, 2);
+        let link = &links[0];
+        let grant = link.tx_slot_acquire(16, Priority::DEFAULT).expect("a slot");
+        let (asking, answered) = (AtomicBool::new(false), AtomicUsize::new(0));
+        let held = link.tx.hold();
+        let answers = std::thread::scope(|scope| {
+            let asked = Asked(link);
+            let (asking, answered) = (&asking, &answered);
+            let asker = scope.spawn(move || {
+                let link = asked.link();
+                asking.store(true, Ordering::SeqCst);
+                let (base, len) = link.tx_slot_storage(grant.slot);
+                answered.fetch_add(1, Ordering::SeqCst);
+                let spare = link.tx_slot_spare();
+                answered.fetch_add(1, Ordering::SeqCst);
+                let claimable = link.tx_slot_claimable();
+                answered.fetch_add(1, Ordering::SeqCst);
+                // The place as a number: a pointer is not handed between threads.
+                ((base as usize, len), spare, claimable)
+            });
+            while !asking.load(Ordering::SeqCst) {
+                std::thread::yield_now();
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            assert_eq!(
+                answered.load(Ordering::SeqCst),
+                0,
+                "no answer is read while another holds the half"
+            );
+            drop(held);
+            asker.join().expect("the asking thread")
+        });
+        assert_eq!(
+            answered.load(Ordering::SeqCst),
+            3,
+            "each answer, once let go"
+        );
+        let (base, len) = link.tx_slot_storage(grant.slot);
+        assert_eq!(
+            answers,
+            ((base as usize, len), true, true),
+            "the slot's place, a slot for each link, the slot held"
+        );
+        assert!(link.tx.try_hold().is_some(), "no answer keeps the half");
+        link.tx_slot_abort(grant.slot);
     }
 
     /// A link of a pool whose open batch frame would take the last free slot says so

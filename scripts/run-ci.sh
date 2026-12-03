@@ -7148,7 +7148,10 @@ layer_c1v_cargo_test_ws() {
     # 21 -> 22: `accept_loop::tests::a_plain_executor_polls_the_drives_on_the_loops_own_reactor`
     # (abcb419db2), ungated, so C1y moves by +1 too. Hosted run 46265548567 printed 22 at
     # 8774dd2d27.
-    _runci_guarded_test C1v 22 cargo test -p wz-runtime-tokio --features routing-accept,transport-link-ws --lib accept_loop --quiet \
+    # 22 -> 23: `accept_loop::tests::a_face_the_forwarder_hands_over_takes_its_drives_calls`
+    # (1387c13d03), ungated, so C1y moves by +1 too. The build host printed `23 passed; 885
+    # filtered out` at e0e77e56f8.
+    _runci_guarded_test C1v 23 cargo test -p wz-runtime-tokio --features routing-accept,transport-link-ws --lib accept_loop --quiet \
         || return 1
     (cd crates \
         && cargo clippy -p wz-runtime-tokio --all-targets --features transport-link-ws --quiet -- -D warnings \
@@ -11485,7 +11488,9 @@ layer_c1y_cargo_test_routing_peer() {
     # 36 -> 37 (2026-11-22, measured by guarded_count_gate.py): the cases this filter selects grew and the count stayed; the hosted lane stopped at an earlier guard, so it went unseen.
     # 37 -> 38: the plain face executor's reactor test of abcb419db2 (as C1v). Hosted run
     # 46265548567 printed 38 at 8774dd2d27.
-    _runci_guarded_test "C1y accept_loop" 38 \
+    # 38 -> 39: the forwarder's handed-over face test of 1387c13d03 (as C1v). The build host
+    # printed 39 at e0e77e56f8.
+    _runci_guarded_test "C1y accept_loop" 39 \
         cargo test -p wz-runtime-tokio --features routing-peer --lib accept_loop --quiet || return 1
     # The loop-level witness of the link admission (two `peer_loop`s that dial each other with
     # one link each, and no face of either goes up on a link that is then closed). It needs
@@ -11545,7 +11550,10 @@ layer_c1y_cargo_test_routing_peer() {
     # same 26 now. Read off each command's own output.
     # 26 -> 31 here and in the bare arm below: `linkstate_` selects five more tests since the
     # forwarders were reworked (hosted C1y printed `31 passed`); re-derived on the build host.
-    _runci_guarded_test "C1y linkstate" 31 \
+    # 31 -> 32 here, in the bare arm and in the access arm: ed4f1a5b59's mesh relay test
+    # (`a_put_relayed_within_the_mesh_reaches_every_child_as_one_literal_message`). The build
+    # host listed 32 under each arm at e0e77e56f8.
+    _runci_guarded_test "C1y linkstate" 32 \
         cargo test -p wz-runtime-tokio --features routing-router-hat --lib linkstate_ --quiet || return 1
     # R311y513 — the BARE routing peer, and the pin that would have caught the
     # defect this round fixed. Every arm above passes `--features routing-peer`
@@ -11560,8 +11568,8 @@ layer_c1y_cargo_test_routing_peer() {
     # need the access set, which bare routing-peer does not pull.
     # R2614 202 -> 203: the unrestricted-interest witness is ungated, so it lands
     # here exactly as the sibling comment above predicts.
-    # R2904 205 -> 211, the six above.
-    _runci_guarded_test "C1y linkstate bare" 31 \
+    # R2904 205 -> 211, the six above. 31 -> 32, the mesh relay test of "C1y linkstate" above.
+    _runci_guarded_test "C1y linkstate bare" 32 \
         cargo test -p wz-runtime-tokio --no-default-features --features routing-router-hat \
         --lib linkstate_ --quiet || return 1
     # R311y451 — 10 -> 16: the six low-pass fidelity tests (attachment in the
@@ -11698,8 +11706,9 @@ layer_c1y_cargo_test_routing_peer() {
     # R2904 220 -> 226, the same six.
     # Item 751 step 7c -- 234 -> 26 (see "C1y linkstate" above); the access subset names the
     # router hat in place of the retired peer forwarder's `routing-peer`.
-    # 26 -> 31, the five of "C1y linkstate" above; re-derived on the build host.
-    _runci_guarded_test "C1y linkstate+access" 31 \
+    # 26 -> 31, the five of "C1y linkstate" above; re-derived on the build host. 31 -> 32, its
+    # mesh relay test.
+    _runci_guarded_test "C1y linkstate+access" 32 \
         cargo test -p wz-runtime-tokio --features routing-router-hat,access-acl,access-downsampling,access-quota --lib linkstate_ --quiet || return 1
     # R2567 — the three usrpwd counts move together because ONE structure landed
     # under them: the shared credential store that closed `access-extauth-usrpwd`.
@@ -12564,8 +12573,11 @@ layer_c1f_cargo_test_reply() {
 # other `wz-session-core` lib lanes and none has the pair), so a future gate that
 # elided the whole module would be reported here as a silent success.
 layer_c1g_cargo_test_observer() {
+    # Every observer leg below names `session-unicast`: the observer reads a Frame's records only
+    # through a link's receive that lends them (`driver_loop::lend_batch`), so without one its
+    # Frame-dispatch tests and their fixtures compile out and the leg would read nothing.
     _runci_guarded_test C1g + \
-        cargo test -p wz-session-core --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,pubsub-put,pubsub-delete --quiet || return 1
+        cargo test -p wz-session-core --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,pubsub-put,pubsub-delete,session-unicast --quiet || return 1
     # The same union on the FIXED bounded backing: `bounded-heapless`, the MCU
     # selector that keeps `alloc` and makes every `caps` limit a hard bound. The
     # crate suite must hold with `TableFull` reachable and the interest stagers
@@ -12576,17 +12588,17 @@ layer_c1g_cargo_test_observer() {
     # isolation test beside it: alias, remote subscriber, remote queryable, peer
     # token and inbound interest. 16 = what that command PRINTED.
     _runci_guarded_test C1g + \
-        cargo test -p wz-session-core --lib --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,declare-undeclare,pubsub-put,pubsub-delete,bounded-heapless --quiet || return 1
+        cargo test -p wz-session-core --lib --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,declare-undeclare,pubsub-put,pubsub-delete,session-unicast,bounded-heapless --quiet || return 1
     wz_test_args wz-session-core bounded_heapless_backing
     _runci_guarded_test C1g 16 \
-        cargo test -p wz-session-core "${WZ_TEST_ARGS[@]}" --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,declare-undeclare,pubsub-put,pubsub-delete,bounded-heapless --quiet || return 1
+        cargo test -p wz-session-core "${WZ_TEST_ARGS[@]}" --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,declare-undeclare,pubsub-put,pubsub-delete,session-unicast,bounded-heapless --quiet || return 1
     # S9a, row R4 -- replies are fallible: the reply past the table or the payload
     # bound is an Err and costs the heap nothing, the request whose Final cannot
     # be owed never reaches a queryable, and a second session is untouched. 4 =
     # what that command PRINTED.
     wz_test_args wz-session-core reply_budget_refusal
     _runci_guarded_test C1g 4 \
-        cargo test -p wz-session-core "${WZ_TEST_ARGS[@]}" --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,declare-undeclare,pubsub-put,pubsub-delete,bounded-heapless --quiet || return 1
+        cargo test -p wz-session-core "${WZ_TEST_ARGS[@]}" --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,declare-undeclare,pubsub-put,pubsub-delete,session-unicast,bounded-heapless --quiet || return 1
     # S9a, decision Q7 end to end -- one application observer serving two
     # sessions, each with its own peer tables: the same alias id from two peers
     # names two keyexprs (the second reason of the decision, inferred when it was
@@ -12615,7 +12627,7 @@ layer_c1g_cargo_test_observer() {
     # tests pinned are read through `try_borrow_mut` by two.
     wz_test_args wz-session-core slot_observer_cell
     _runci_guarded_test C1g 7 \
-        cargo test -p wz-session-core "${WZ_TEST_ARGS[@]}" --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,declare-undeclare,pubsub-put,pubsub-delete,bounded-heapless --quiet || return 1
+        cargo test -p wz-session-core "${WZ_TEST_ARGS[@]}" --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,declare-undeclare,pubsub-put,pubsub-delete,session-unicast,bounded-heapless --quiet || return 1
     # S9b, row R7 -- the admin space with no allocator. The crate's lib suite on the
     # fixed backing WITH the admin surface and the Err reply (`+`, for the reason the
     # legs above give: the writers, the bounded answerer, the staged-reply arena and
@@ -12628,7 +12640,7 @@ layer_c1g_cargo_test_observer() {
     # wz-admin crate's, run over the same core build (the core's features named through the
     # admin crate); the core's own lib keeps the fixed backing with the Err reply.
     _runci_guarded_test C1g + \
-        cargo test -p wz-session-core --lib --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,declare-undeclare,pubsub-put,pubsub-delete,bounded-heapless,query-reply-err --quiet || return 1
+        cargo test -p wz-session-core --lib --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,declare-undeclare,pubsub-put,pubsub-delete,session-unicast,bounded-heapless,query-reply-err --quiet || return 1
     _runci_guarded_test C1g + \
         cargo test -p wz-admin --lib --features adminspace-core,wz-session-core/codec-push,wz-session-core/codec-declare,wz-session-core/codec-request,wz-session-core/codec-response,wz-session-core/codec-response-final,wz-session-core/query-queryable,wz-session-core/liveliness-token,wz-session-core/liveliness-subscriber,wz-session-core/liveliness-get,wz-session-core/declare-subscriber,wz-session-core/declare-queryable,wz-session-core/declare-undeclare,wz-session-core/pubsub-put,wz-session-core/pubsub-delete,wz-session-core/bounded-heapless,wz-session-core/query-reply-err --quiet || return 1
     _runci_guarded_test C1g 3 \
@@ -13561,7 +13573,10 @@ layer_c1co_pico_client_dials_a_listener() {
     # The node is the example of a build that listens, once on each engine: the tokio engine's
     # (`pico_tokio_args`) and the cooperative engine's (`os-host` with `peer`, and the
     # multi-threaded arm so its read task accepts). Each build replaces the example in the
-    # target directory, so each is kept under a name of its own.
+    # target directory, so each is kept under a name of its own. The node is the one its clients
+    # dial, so the cooperative build names `interest-answer`, which the tokio engine has whatever
+    # is named: a client's publisher sends only once the node has answered its write filter's
+    # Interest, and zenoh-pico's `z_pub` waits on that answer for ever.
     local examples="$WZ_ARTIFACTS/crates/target/debug/examples"
     local tokio_args
     tokio_args="$(pico_tokio_args)" || return 1
@@ -13569,7 +13584,7 @@ layer_c1co_pico_client_dials_a_listener() {
     (cd crates && cargo build -p wz-capi-pico $tokio_args --example hold_a_listener) || return 1
     cp "$examples/hold_a_listener" "$examples/hold_a_listener-tokio" || return 1
     (cd crates && cargo build -p wz-capi-pico --no-default-features \
-        --features os-host,peer,multi-thread,link-udp,query,queryable,liveliness \
+        --features os-host,peer,multi-thread,link-udp,query,queryable,liveliness,interest-answer \
         --example hold_a_listener) || return 1
     cp "$examples/hold_a_listener" "$examples/hold_a_listener-coop" || return 1
     # The real zenoh-pico dials each listener too: upstream's own `z_pub`, `z_sub` and `z_get`
@@ -13643,10 +13658,11 @@ layer_c1co_pico_client_dials_a_listener() {
     # (`crates/wz-capi-pico/tests/mutual_dial.rs`, step L5 of `docs/capi-pico-on-coop-engine.md`).
     # The tokio engine's run is the crate's default test build; this is the cooperative engine's,
     # whose admission rule it reads: with the rule shut off the test fails on a doubled transport.
+    # The rule is the `link-admission` capability since b3c7412c87, so the build names it.
     wz_test_args wz-capi-pico mutual_dial
     _runci_guarded_test "C1co os-host mutual dial" 2 \
         cargo test -p wz-capi-pico --no-default-features \
-        --features "os-host,peer,multi-thread,link-udp,connectivity,object-pool" \
+        --features "os-host,peer,multi-thread,link-udp,connectivity,object-pool,link-admission" \
         "${WZ_TEST_ARGS[@]}" || return 1
     # The `tls/` link on the cooperative engine, reached through the exported `z_*` symbols (step
     # T4 of L6, `crates/wz-capi-pico/tests/tls_coop_roundtrip.rs`): a listener presents a chain and
@@ -13767,7 +13783,7 @@ layer_c1p32_pico_i686() {
     wz_test_args wz-capi-pico mutual_dial
     _runci_leg coop-mutual-dial -- _runci_guarded_test "C1p32 os-host mutual dial" 2 \
         cargo test -p wz-capi-pico --target "$target" --no-default-features \
-        --features "os-host,peer,multi-thread,link-udp,connectivity,object-pool" \
+        --features "os-host,peer,multi-thread,link-udp,connectivity,object-pool,link-admission" \
         "${WZ_TEST_ARGS[@]}"
     _runci_leg linked-crates -- _runci_guarded_test "C1p32 the crates the library links" + \
         cargo test --target "$target" --lib --no-fail-fast -p wz-abi-stamp -p wz-app-frame -p wz-app-schema -p wz-capi-core \
@@ -20860,7 +20876,7 @@ _g6_libclang_record() {
 # scripts and proc macros, which it cannot cache, are compiled and linked
 # once per triple, at the same time as the other triples' builds.
 
-# Every step of Layer G (G.1 ... G.17) for one target triple, with the
+# Every step of Layer G (G.1 ... G.18) for one target triple, with the
 # triple's verdict as the return code. A step runs whatever an earlier step
 # found (`fail=1`), so one red step does not hide the rest of the triple.
 # The caller sets `CARGO_TARGET_DIR` to the triple's own directory.
@@ -21279,6 +21295,30 @@ _layer_g_target() {
         echo "  G.17 wz-runtime-zephyr $t OK"
     else
         echo "  G.17 wz-runtime-zephyr $t FAIL" >&2
+        fail=1
+    fi
+    # G.18 the session core as the pico C ABI image builds it, on every Phase W triple: the
+    # features cargo resolves for wz-session-core from the image's own manifest
+    # (deploy/zephyr-capi-pico) for this triple, read here so a change to the image's
+    # selection moves the build with it. The image's keepalive reads and clears a link's spoke
+    # bit in one swap, which a core without compare-and-swap (thumbv6m) has only through
+    # portable-atomic: G.12 and G.13 name no keepalive, so a read-modify-write on core's
+    # atomics there was red only in the image. A resolution that names no feature is a FAIL,
+    # as a build of the crate's defaults would not be the image's.
+    local _pico_core
+    _pico_core="$(cargo tree --manifest-path deploy/zephyr-capi-pico/rust/Cargo.toml \
+        --target "$t" -i wz-session-core --edges normal --depth 0 --format '{f}' \
+        --prefix none 2>/dev/null)" || _pico_core=""
+    _pico_core="${_pico_core%%$'\n'*}"
+    if [[ -z "$_pico_core" || ! "$_pico_core" =~ ^[a-z0-9_,-]+$ ]]; then
+        echo "  G.18 pico image session core $t FAIL: cargo resolved no feature of" \
+            "wz-session-core for deploy/zephyr-capi-pico (read '${_pico_core}')" >&2
+        fail=1
+    elif (cd crates && cargo build -p wz-session-core \
+        --target "$t" --no-default-features --features "$_pico_core" --quiet); then
+        echo "  G.18 pico image session core $t OK"
+    else
+        echo "  G.18 pico image session core $t FAIL" >&2
         fail=1
     fi
     return "$fail"

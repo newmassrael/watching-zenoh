@@ -10,8 +10,13 @@
 //!
 //! * every build with the door tells a watch each subscriber, queryable or liveliness token a
 //!   peer declares (`ZEXT_DECL_DECLARED`, with the id the peer declared it under and its key
-//!   expression) and each one it retracts (`ZEXT_DECL_UNDECLARED`, with the id; the wire names
-//!   no key);
+//!   expression, and whether the peer held it when the watch was declared or declared it after,
+//!   `phase`) and each one it retracts (`ZEXT_DECL_UNDECLARED`, with the id and, for a subscriber
+//!   or a queryable, the key it was declared on, which the peer's table of what it declared names;
+//!   the wire names none, so a token's retraction has no key);
+//! * a watch declared with options (`zext_decl_watch_declare_with_options`) may be narrowed to a
+//!   key expression: it is told a declaration on a key that intersects it, and the retraction of
+//!   each such declaration, judged by the key it was declared on;
 //! * with `remote-declaration-watch` each event names the peer, as the zenoh id its link's
 //!   handshake gave (`zid` and `zid_len`); without it `zid_len` is 0, the peer unknown;
 //! * with `declarations-synced-event` a watch is told once per establishment of a link that the
@@ -37,7 +42,9 @@
 
 use core::ffi::{c_char, c_void};
 
-use wz_capi_port::{DeclPlane, DeclWatchEvent, DeclWatchId, DeclWatchSink};
+use wz_capi_port::{
+    DeclPhase, DeclPlane, DeclWatchEvent, DeclWatchId, DeclWatchKey, DeclWatchSink,
+};
 use wz_session_core::session_zid::ZID_MAX;
 
 use crate::ffi::{catch, guarded, CClosure, InCallback};
@@ -66,8 +73,16 @@ pub const ZEXT_DECL_QUERYABLE: u8 = 1;
 /// A watch of the peers' liveliness tokens.
 pub const ZEXT_DECL_TOKEN: u8 = 2;
 
-/// One event of a declaration watch, as the callback reads it. 56 bytes on a 64-bit target, 40 on
-/// a 32-bit one; the reserved byte is zero. Sized by its first field: `struct_size` states the
+/// An event that states no phase: a loss, which may span both.
+pub const ZEXT_DECL_PHASE_UNSTATED: u8 = 0;
+/// A declaration the peer held when the watch was declared, told in the watch's catch-up ahead
+/// of every live event.
+pub const ZEXT_DECL_PHASE_INITIAL: u8 = 1;
+/// A declaration made, or a retraction or a sync told, after the watch was declared.
+pub const ZEXT_DECL_PHASE_LIVE: u8 = 2;
+
+/// One event of a declaration watch, as the callback reads it. 64 bytes on a 64-bit target, 48 on
+/// a 32-bit one; the reserved bytes are zero. Sized by its first field: `struct_size` states the
 /// bytes the library filled, and a later build appends its fields at the end, so a program built
 /// against a later struct reads a field only when it ends at or under `struct_size`.
 #[repr(C)]
@@ -88,13 +103,81 @@ pub struct zext_decl_event_t {
     /// The id the peer declared the entity under, which its undeclaration names again; 0 for
     /// `ZEXT_DECL_SYNCED`; how many events were lost for `ZEXT_DECL_LOST`.
     pub id: u64,
-    /// The key expression of a `ZEXT_DECL_DECLARED`, not NUL-terminated and valid only for the
-    /// call; null for the other kinds.
+    /// The key expression of a `ZEXT_DECL_DECLARED`, and of the declaration a
+    /// `ZEXT_DECL_UNDECLARED` retracts where the library knows it (a subscriber's or a
+    /// queryable's), not NUL-terminated and valid only for the call; null for the others.
     pub keyexpr: *const c_char,
     /// The length of `keyexpr` in bytes; 0 when it is null.
     pub keyexpr_len: usize,
     /// The peer's zenoh id in the layout of `z_id_t`, zero past `zid_len`.
     pub zid: [u8; ZID_MAX],
+    /// `ZEXT_DECL_PHASE_INITIAL` for a declaration the peer held when the watch was declared,
+    /// `ZEXT_DECL_PHASE_LIVE` for one made after and for a retraction or a sync,
+    /// `ZEXT_DECL_PHASE_UNSTATED` for a loss.
+    pub phase: u8,
+    /// Zero.
+    pub reserved_tail: [u8; 7],
+}
+
+/// How a watch is declared (`zext_decl_watch_declare_with_options`). Sized by its first field, as
+/// the program compiled it: a later build appends its fields at the end, a field past the
+/// program's `struct_size` read as its absent value.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct zext_decl_watch_options_t {
+    /// The bytes of the struct the program was compiled with (`crate::sized_options`).
+    pub struct_size: usize,
+    /// The key expression a declaration must intersect to be told, borrowed for the call; null
+    /// for every key.
+    pub keyexpr: *const crate::abi::z_loaned_keyexpr_t,
+}
+
+impl Default for zext_decl_watch_options_t {
+    fn default() -> Self {
+        Self {
+            struct_size: core::mem::size_of::<Self>(),
+            keyexpr: core::ptr::null(),
+        }
+    }
+}
+
+// SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are a valid struct (every key).
+unsafe impl crate::sized_in::SizedIn for zext_decl_watch_options_t {
+    const BASE: usize = core::mem::size_of::<Self>();
+}
+
+/// The key the options `options` narrow a watch to (null options: every key), borrowed for as
+/// long as the program lends it: `Z_ERR_INVALID` for a key that is not UTF-8, and the size rule's
+/// codes for a struct the program sized wrongly (`crate::sized_in::read_in`).
+///
+/// # Safety
+/// `options` is null or points at options of their `struct_size`, whose `keyexpr` is null or a
+/// live loaned key expression.
+unsafe fn watch_key<'a>(
+    options: *const zext_decl_watch_options_t,
+) -> Result<Option<&'a str>, ZResult> {
+    if options.is_null() {
+        return Ok(None);
+    }
+    // SAFETY: the caller's.
+    let options = unsafe { crate::sized_in::read_in(options) }?;
+    if options.keyexpr.is_null() {
+        return Ok(None);
+    }
+    // SAFETY: the caller's: a live loaned key expression.
+    match unsafe { crate::keyexpr::keyexpr_str(options.keyexpr) } {
+        Some(key) => Ok(Some(key)),
+        None => Err(Z_ERR_INVALID),
+    }
+}
+
+/// The phase code of `event`.
+fn phase_code(event: &DeclWatchEvent<'_>) -> u8 {
+    match event.phase() {
+        Some(DeclPhase::Initial) => ZEXT_DECL_PHASE_INITIAL,
+        Some(DeclPhase::Live) => ZEXT_DECL_PHASE_LIVE,
+        None => ZEXT_DECL_PHASE_UNSTATED,
+    }
 }
 
 /// What a watch tells: called with the program's `context` and the event.
@@ -177,6 +260,8 @@ fn record_of(entity: u8, event: &DeclWatchEvent<'_>) -> zext_decl_event_t {
         keyexpr,
         keyexpr_len,
         zid,
+        phase: phase_code(event),
+        reserved_tail: [0; 7],
     }
 }
 
@@ -220,6 +305,55 @@ pub unsafe extern "C" fn zext_decl_watch_declare(
     drop: Option<zext_decl_watch_drop_fn>,
     context: *mut c_void,
 ) -> ZResult {
+    // SAFETY: the caller's, with no options.
+    unsafe {
+        zext_decl_watch_declare_with_options(
+            session,
+            watch,
+            entity,
+            core::ptr::null(),
+            call,
+            drop,
+            context,
+        )
+    }
+}
+
+/// Fill in the default watch options: every key.
+///
+/// # Safety
+/// `this_` is null or holds `struct_size` writable bytes, which the defaults go no further than
+/// (`crate::sized_options::write_default`).
+#[no_mangle]
+pub unsafe extern "C" fn zext_decl_watch_options_default(this_: *mut zext_decl_watch_options_t) {
+    // SAFETY: the caller's.
+    unsafe { crate::sized_options::write_default(this_, &zext_decl_watch_options_t::default()) };
+}
+
+/// [`zext_decl_watch_declare`], declared as `options` say (null: the defaults): narrowed to the
+/// key expression they name, a watch is told a declaration on a key that intersects it and the
+/// retraction of each such declaration, judged by the key it was declared on.
+///
+/// Refused as `zext_decl_watch_declare` is, and besides: `Z_ERR_INVALID` for a key that is not
+/// UTF-8; `Z_EINVAL` for options whose `struct_size` is under the struct's first version, and
+/// `ZEXT_ERR_UNSUPPORTED` for options longer than this build's with a byte set past it
+/// (`crate::sized_in`); `ZEXT_ERR_UNSUPPORTED` for a keyed watch of tokens, whose retractions
+/// name no key the library could judge them by; `_Z_ERR_SYSTEM_OUT_OF_MEMORY` for a key longer
+/// than any the session holds.
+///
+/// # Safety
+/// As `zext_decl_watch_declare`; `options` is null or points at options of their
+/// `struct_size`, whose key expression is null or live for the call.
+#[no_mangle]
+pub unsafe extern "C" fn zext_decl_watch_declare_with_options(
+    session: *const z_loaned_session_t,
+    watch: *mut zext_owned_decl_watch_t,
+    entity: u8,
+    options: *const zext_decl_watch_options_t,
+    call: Option<zext_decl_watch_fn>,
+    drop: Option<zext_decl_watch_drop_fn>,
+    context: *mut c_void,
+) -> ZResult {
     guarded(|| {
         // From here the closure owns `drop(context)`: every return below that does not hand it to
         // the engine releases it, which runs the program's drop.
@@ -231,6 +365,10 @@ pub unsafe extern "C" fn zext_decl_watch_declare(
         if call.is_none() {
             return Z_ERR_NULL;
         }
+        let key = match watch_key(options) {
+            Ok(keyexpr) => DeclWatchKey { keyexpr },
+            Err(code) => return code,
+        };
         let Some(handle) = session_handle(session) else {
             return Z_ERR_NULL;
         };
@@ -260,6 +398,7 @@ pub unsafe extern "C" fn zext_decl_watch_declare(
         match wz_capi_port::SessionEngine::declare_decl_watch(
             crate::session::EngineHold::as_ref(engine),
             plane,
+            key,
             watch_sink_at(object),
         ) {
             Ok(id) => {
@@ -351,7 +490,7 @@ mod tests {
     #[test]
     fn the_event_has_the_layout_the_header_declares() {
         use core::mem::{offset_of, size_of};
-        assert_eq!(size_of::<zext_decl_event_t>(), 56);
+        assert_eq!(size_of::<zext_decl_event_t>(), 64);
         assert_eq!(offset_of!(zext_decl_event_t, kind), 8);
         assert_eq!(offset_of!(zext_decl_event_t, entity), 9);
         assert_eq!(offset_of!(zext_decl_event_t, zid_len), 10);
@@ -360,7 +499,11 @@ mod tests {
         assert_eq!(offset_of!(zext_decl_event_t, keyexpr), 24);
         assert_eq!(offset_of!(zext_decl_event_t, keyexpr_len), 32);
         assert_eq!(offset_of!(zext_decl_event_t, zid), 40);
+        assert_eq!(offset_of!(zext_decl_event_t, phase), 56);
+        assert_eq!(offset_of!(zext_decl_event_t, reserved_tail), 57);
         assert_eq!(size_of::<zext_owned_decl_watch_t>(), 8);
+        assert_eq!(size_of::<zext_decl_watch_options_t>(), 16);
+        assert_eq!(offset_of!(zext_decl_watch_options_t, keyexpr), 8);
     }
 
     /// The event is sized by its first field, a `size_t`, on every target, and its last field
@@ -376,9 +519,14 @@ mod tests {
             "struct_size is a size_t"
         );
         assert_eq!(
-            offset_of!(zext_decl_event_t, zid) + ZID_MAX,
+            offset_of!(zext_decl_event_t, reserved_tail) + 7,
             size_of::<zext_decl_event_t>(),
             "no tail padding"
+        );
+        assert_eq!(
+            offset_of!(zext_decl_event_t, phase),
+            offset_of!(zext_decl_event_t, zid) + ZID_MAX,
+            "the phase is appended past every field of the first version"
         );
     }
 
@@ -406,16 +554,21 @@ mod tests {
                     id: 41,
                     keyexpr: key,
                     peer: Some(&PEER),
+                    phase: DeclPhase::Live,
                 },
             ),
             record_of(
                 ZEXT_DECL_SUBSCRIBER,
-                &DeclWatchEvent::Undeclared { id: 7, peer: None },
+                &DeclWatchEvent::Undeclared {
+                    id: 7,
+                    keyexpr: key,
+                    peer: None,
+                },
             ),
             record_of(ZEXT_DECL_TOKEN, &DeclWatchEvent::Synced { peer: None }),
             record_of(ZEXT_DECL_QUERYABLE, &DeclWatchEvent::Lost { count: 5 }),
         ];
-        let last_end = offset_of!(zext_decl_event_t, zid) + ZID_MAX;
+        let last_end = offset_of!(zext_decl_event_t, reserved_tail) + 7;
         for record in records {
             assert_eq!(record.struct_size, size_of::<zext_decl_event_t>());
             assert!(last_end <= record.struct_size, "every member is filled");
@@ -431,9 +584,15 @@ mod tests {
                 id: 41,
                 keyexpr: key,
                 peer: Some(&PEER),
+                phase: DeclPhase::Initial,
             },
         );
         assert_eq!(record.kind, ZEXT_DECL_DECLARED);
+        assert_eq!(
+            record.phase, ZEXT_DECL_PHASE_INITIAL,
+            "held when the watch came"
+        );
+        assert_eq!(record.reserved_tail, [0; 7]);
         assert_eq!(record.entity, ZEXT_DECL_QUERYABLE);
         assert_eq!(record.id, 41);
         assert_eq!(record.keyexpr, key.as_ptr().cast::<c_char>());
@@ -448,11 +607,69 @@ mod tests {
         );
     }
 
+    /// A retraction is told with the key its declaration was made on where the engine names it,
+    /// and with none where it does not (a token's); every retraction is live. Turned red by a
+    /// retraction's key dropped, or an unknown key told as an empty one rather than null.
+    #[test]
+    fn a_retraction_is_told_with_the_key_it_was_declared_on_where_one_is_known() {
+        let key = "demo/watch/sub";
+        let keyed = record_of(
+            ZEXT_DECL_SUBSCRIBER,
+            &DeclWatchEvent::Undeclared {
+                id: 7,
+                keyexpr: key,
+                peer: None,
+            },
+        );
+        assert_eq!(keyed.kind, ZEXT_DECL_UNDECLARED);
+        assert_eq!(keyed.keyexpr, key.as_ptr().cast::<c_char>());
+        assert_eq!(keyed.keyexpr_len, key.len());
+        assert_eq!(keyed.phase, ZEXT_DECL_PHASE_LIVE);
+        let token = record_of(
+            ZEXT_DECL_TOKEN,
+            &DeclWatchEvent::Undeclared {
+                id: 8,
+                keyexpr: "",
+                peer: None,
+            },
+        );
+        assert!(token.keyexpr.is_null(), "a key the engine does not know");
+        assert_eq!(token.keyexpr_len, 0);
+    }
+
+    /// The watch options are sized by the program: the default door writes no further than its
+    /// `struct_size`, and their reading follows the size rule, every key with no key expression.
+    /// Turned red by a default that writes the whole struct whatever its size, or options read
+    /// whole.
+    #[test]
+    fn the_watch_options_are_read_and_defaulted_no_further_than_their_size() {
+        crate::sized_options::the_default_writes_no_further_than_its_size(
+            &zext_decl_watch_options_t::default(),
+            |a, b| a == b,
+            // SAFETY: the check's buffers hold their `struct_size` bytes, or are null.
+            |at| unsafe { zext_decl_watch_options_default(at) },
+        );
+        crate::sized_in::the_size_rule_holds(&zext_decl_watch_options_t::default(), Z_OK, |at| {
+            // SAFETY: the rule's buffers hold their `struct_size` bytes, with no key expression.
+            match unsafe { watch_key(at) } {
+                Ok(None) => Z_OK,
+                Ok(Some(_)) => Z_ERR_INVALID,
+                Err(code) => code,
+            }
+        });
+        // SAFETY: null options.
+        assert_eq!(unsafe { watch_key(core::ptr::null()) }, Ok(None));
+    }
+
     #[test]
     fn an_undeclaration_and_a_sync_name_no_key_and_an_unknown_peer_has_no_bytes() {
         let undeclared = record_of(
             ZEXT_DECL_SUBSCRIBER,
-            &DeclWatchEvent::Undeclared { id: 7, peer: None },
+            &DeclWatchEvent::Undeclared {
+                id: 7,
+                keyexpr: "",
+                peer: None,
+            },
         );
         assert_eq!(undeclared.kind, ZEXT_DECL_UNDECLARED);
         assert_eq!(undeclared.id, 7);
@@ -493,6 +710,7 @@ mod tests {
         assert_eq!(lost.keyexpr_len, 0);
         assert_eq!(lost.zid_len, 0, "a loss names no peer");
         assert_eq!(lost.zid, [0u8; ZID_MAX]);
+        assert_eq!(lost.phase, ZEXT_DECL_PHASE_UNSTATED, "a loss may span both");
     }
 
     /// The engine's callback tells each event to the C closure kept in the watch's place, with the
@@ -533,8 +751,13 @@ mod tests {
         // SAFETY: `place` holds an `Answering<u8, WatchKept>` that outlives the callback, whose
         // closure only the callback takes out.
         let sink = unsafe { watch_sink_at(core::ptr::from_mut(&mut place).cast::<u8>()) };
-        sink.call(DeclWatchEvent::Undeclared { id: 3, peer: None });
-        sink.call(DeclWatchEvent::Undeclared { id: 3, peer: None });
+        for _ in 0..2 {
+            sink.call(DeclWatchEvent::Undeclared {
+                id: 3,
+                keyexpr: "",
+                peer: None,
+            });
+        }
         assert_eq!(SEEN.load(Ordering::SeqCst), 2);
         assert_eq!(DROPS.load(Ordering::SeqCst), 0);
         drop(sink);

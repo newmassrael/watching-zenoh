@@ -130,7 +130,7 @@ pub type ActionsCellOf<T> = ActionsCell<LinkRuntime<T>, LinkTime<T>>;
 
 /// What the cell of a link's actions holds: the actions, and beside them the two halves they hold,
 /// the link's own state and the session's kernel, which the actions reach by references that
-/// count nothing ([`TransportState::place_actions`]). The last handle on the actions drops the
+/// count nothing (`TransportState::place_actions`). The last handle on the actions drops the
 /// three in the order they are declared, the actions first, whose drop reaches no half.
 pub struct ActionsCell<R: SessionRuntime, T: TimeSource> {
     actions: SessionLinkActions<R, T>,

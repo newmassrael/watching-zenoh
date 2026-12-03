@@ -1363,6 +1363,8 @@ mod tests {
             keyexpr: keyexpr.map_or(core::ptr::null(), |key| key.as_ptr().cast()),
             keyexpr_len: keyexpr.map_or(0, <[u8]>::len),
             zid: [7; ZID_MAX],
+            phase: 0,
+            reserved_tail: [0; 7],
         };
         let declared = event(ZEXT_DECL_DECLARED, 3, Some(key));
         let elsewhere = event(ZEXT_DECL_DECLARED, 4, Some(other));

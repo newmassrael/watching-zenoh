@@ -109,7 +109,7 @@ config WZ_CAP_ADVANCED
 	select WZ_CAP_TIMESTAMPING
 	select WZ_CAP_UNSTABLE_API
 	help
-	  The advanced publisher and subscriber (cache, history, miss detection).
+	  The advanced publisher and subscriber (cache, history, miss detection), and the doors that lend a publisher's cache or a subscriber's held samples bytes of the program's own, sized for that entity, full bytes evicting the oldest or refusing the new.
 	  zenoh-pico's switches for it, either of which asks for it: Z_FEATURE_ADVANCED_PUBLICATION, Z_FEATURE_ADVANCED_SUBSCRIPTION.
 	  Exported by: pico, c.
 
@@ -270,6 +270,14 @@ config WZ_CAP_LINK_EVENT_CAUSE
 	  A link events listener whose events tell why a link left, kind and number (zext_declare_link_events_listener, zext_link_event_*, wz-own doors).
 	  Exported by: pico.
 
+config WZ_CAP_LINK_FACTS
+	bool "link-facts"
+	default n
+	select WZ_CAP_CONNECTIVITY
+	help
+	  Which end opened each link and whether its declarations are synced (zext_link_facts, zext_session_links, wz-own doors).
+	  Exported by: pico.
+
 config WZ_CAP_ADMIN_SPACE
 	bool "admin-space"
 	default n
@@ -328,12 +336,43 @@ config WZ_CAP_REDECLARE
 	  A session's declarations told to its peers again (zext_redeclare, wz-own door).
 	  Exported by: pico.
 
+config WZ_CAP_TRANSMIT_HOLD
+	bool "transmit-hold"
+	default n
+	select WZ_CAP_MULTI_THREAD
+	help
+	  A hold of every link's transmit admission for a test (zext_session_hold_transmit, wz-own door).
+	  Exported by: pico.
+
+config WZ_CAP_OPEN_DECLARED
+	bool "open-declared"
+	default n
+	help
+	  A session opened and closed with its declarations (zext_open_declared, zext_close_declared, wz-own doors).
+	  Exported by: pico.
+
+config WZ_CAP_LINK_PEER
+	bool "link-peer"
+	default n
+	help
+	  The node at the far end of each message's link (zext_sample_link_peer, zext_query_link_peer, zext_reply_link_peer, wz-own doors).
+	  Exported by: pico.
+
 config WZ_CAP_GET_TO_PEER
 	bool "get-to-peer"
 	default y
 	select WZ_CAP_QUERY
 	help
 	  A get addressed to one node by its zenoh id (zext_get_to_peer, wz-own door).
+	  Exported by: pico.
+
+config WZ_CAP_GET_OPTIONS
+	bool "get-options"
+	default n
+	select WZ_CAP_UNSTABLE_API
+	select WZ_CAP_QUERY
+	help
+	  A get told how it ended (zext_get, zext_liveliness_get, zext_get_options_default, wz-own doors).
 	  Exported by: pico.
 
 config WZ_CAP_CALLBACKS_REFUSED
@@ -374,6 +413,13 @@ config WZ_CAP_PUBLISHER_SETTINGS
 	select WZ_CAP_ENCODING_PARTS
 	help
 	  A live publisher's QoS read back and changed, and its declared encoding read in place (zext_publisher_settings, zext_publisher_set_settings, zext_publisher_encoding, wz-own doors).
+	  Exported by: pico.
+
+config WZ_CAP_TLS_MBEDTLS
+	bool "tls-mbedtls"
+	default n
+	help
+	  The tls/ link on the cooperative engine over Mbed TLS, and the memory its TLS library starts on placed by the program (zext_tls_memory_place, zext_tls_memory_release, wz-own doors).
 	  Exported by: pico.
 
 config WZ_CAP_TRANSPORT_TLS

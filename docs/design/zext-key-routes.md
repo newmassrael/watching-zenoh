@@ -268,8 +268,8 @@ the closed mode is compiled only with `wz-session-core/key-set-closed`): every b
 today takes no lock and makes no call for it.
 
 The refusal is the port's `Refusal::KeyNotDeclared(reason)`, answered by the C ABI as
-`ZEXT_ERR_KEY_OUTSIDE_SET` (-30, the key is not one of the set) or `ZEXT_ERR_KEY_ROLE_UNDECLARED`
-(-31, the key is one, and the image declares no entity of this kind on it), and counted by the
+`ZEXT_ERR_KEY_OUTSIDE_SET` (-31, the key is not one of the set) or `ZEXT_ERR_KEY_ROLE_UNDECLARED`
+(-32, the key is one, and the image declares no entity of this kind on it), and counted by the
 gate by reason, as a refused message is.
 
 **A closed key set from C** (capability `key-set-closed`, owner ruling 2026-12-02). The library is

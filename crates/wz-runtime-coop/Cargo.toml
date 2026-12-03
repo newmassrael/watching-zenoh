@@ -76,8 +76,10 @@ path = "src/lib.rs"
 # `unixpipe_link`, `app_link`). Each profile is a set of its own, with every other feature.
 [package.metadata.wz-docs]
 feature-sets = [
-    # The heap profile: every feature but the slot selector, every target.
-    { name = "heap", except = ["session-slot"] },
+    # The heap profile: every feature but the slot selector, every target. It keeps `alloc`, the
+    # one form of the task pool it holds: without it the runtime has none, which src/lib.rs
+    # refuses, and what a build without the heap compiles is the slot profile's.
+    { name = "heap", except = ["session-slot"], keeps = ["alloc"] },
     # The slot profile, with every other feature beside it: the build `--all-features` makes.
     { name = "slot", except = [] },
 ]
@@ -289,6 +291,12 @@ pool-monitor = ["wz-session-core?/pool-monitor"]
 # (`faces::LinkSupervisor::message_reading`), so the session's reading never falls when a link
 # goes. Without it no link counts and the faces keep nothing.
 resource-snapshot = ["dep:wz-session-core", "wz-session-core/resource-snapshot"]
+
+# What a program reads of a link's frames lost (`wz-session-core`'s `link-loss-count`): a face's
+# session says how many frames its link did not write (`faces::FaceSession::lost_frames`), and a
+# handle on the place of a link's parts reads it through the count it keeps, with no lend of the
+# place (`faces::FaceAt::counted_by`). Without it no face says, and a handle keeps no count for it.
+link-loss-count = []
 
 # A session that reassembles stages its fragments into the slots of a
 # `reassembly_pool_mcu` table of its own (`reassembly_rx::InPlaceReassembly`), a

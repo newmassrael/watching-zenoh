@@ -1088,8 +1088,8 @@ impl DeclaredKeyexpr {
 
     /// pico `_z_declared_keyexpr_declare`: a key whose declaration covers ALL
     /// of it on `shared`, sharing the caller's when it already does: [`Self::declare_on`] for no
-    /// set, which the tests declare by.
-    #[cfg(test)]
+    /// set, which the tests declare by: those of the tokio engine and the arena's of a peer.
+    #[cfg(all(test, any(feature = "engine-tokio", feature = "peer")))]
     pub(crate) fn declare(
         shared: &crate::session::EngineHold,
         literal: &str,

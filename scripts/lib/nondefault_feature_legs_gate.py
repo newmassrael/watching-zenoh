@@ -151,19 +151,6 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
     # The session's transport state, which the cooperative engine holds in this runtime
     # (`transport::TransportState`), has no test of its own: each feature below is the engine's
     # feature of the same name, forwarded here, and the engine's legs run the tests that read it.
-    ("wz-runtime-coop", "connectivity"): Exemption(
-        "lane",
-        "the rows of the links a session's transport state reports, which the "
-        "cooperative engine forwards its `connectivity` to; the engine's legs with it "
-        "run the tests that read the rows",
-        (
-            ("crates/wz-capi-coop/Cargo.toml", '"wz-runtime-coop/connectivity"'),
-            (
-                "scripts/lib/nondefault-tests-gate.sh",
-                '"wz-capi-coop|hook|app-transport,group,connectivity|tests::group::"',
-            ),
-        ),
-    ),
     ("wz-runtime-coop", "group"): Exemption(
         "lane",
         "the groups a session's transport state holds, which the cooperative engine "

@@ -27,6 +27,9 @@
 //! read task beside the program's calls sends from another thread (`threads`); else one place for
 //! every face, the session's lock on the one thread of the form, as the cfg `wz_one_send_place`
 //! reads it (`src/engine/direct.rs`). A build whose only face is the dial role's has neither.
+//! A hold of every face's send place kept across the program's calls (`transmit-hold`) is built,
+//! as the cfg `wz_transmit_hold` reads it, where those places are locks a read task beside the
+//! program's calls waits on: a `threads` build without the round.
 //!
 //! And of whether the build keeps the process's table of engines (`engine-rows`), through which
 //! an `EngineHandle` reaches an engine, as the metadata key `engine_rows` of
@@ -61,6 +64,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_value_locks)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_places)");
     println!("cargo:rustc-check-cfg=cfg(wz_one_send_place)");
+    println!("cargo:rustc-check-cfg=cfg(wz_transmit_hold)");
     println!("cargo:rustc-check-cfg=cfg(wz_lent)");
     println!("cargo:rustc-check-cfg=cfg(wz_on_use)");
     match table_policy() {
@@ -79,6 +83,11 @@ fn main() {
     let round = threads && !value_locks;
     if round {
         println!("cargo:rustc-cfg=wz_round");
+    }
+    // Each link's send place is a lock another thread waits on only where the read task reads
+    // beside the program's calls without the round.
+    if threads && !round && set("CARGO_FEATURE_TRANSMIT_HOLD") {
+        println!("cargo:rustc-cfg=wz_transmit_hold");
     }
     // A form that keeps the round reaches each link under the session's lock and holds no face's
     // send place at all.

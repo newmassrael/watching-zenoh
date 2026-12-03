@@ -11,7 +11,7 @@
 //! Reading the file is the host's. The crate is `no_std` with `alloc` without its `std`
 //! feature, because the pico C library's cooperative engine links no `std`
 //! (`docs/win-budget/std-heap.md`, S1) and reads the file through its own host layer; with
-//! `std`, [`read_pem_file`] and [`decode_base64_pem`] are the same resolution read through
+//! `std`, `read_pem_file` and `decode_base64_pem` are the same resolution read through
 //! `std::fs` and spoken as `io::Result`, as the tokio runtime's config surface speaks.
 
 #![cfg_attr(not(any(test, feature = "std")), no_std)]

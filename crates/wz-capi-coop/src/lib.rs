@@ -317,6 +317,14 @@ pub use engine::{
 pub use engine::{EngineHandle, RowClaim, RowsRefused};
 /// Why the session's runtime had no task for a link or a group ([`OpenError::NoTask`]).
 pub use wz_runtime_coop::executor::SpawnRefusal;
+
+/// Whether the messages this engine hands out name the node at the far end of the link each came
+/// over (`wz_session_core::link_peer`): the read that hands each record out as it reads it knows
+/// its face, while the form that hands them out of the session's round (`wz_round`) keeps no
+/// face with them and names none, so an ABI answers that form's messages unsupported rather than
+/// as messages of no link.
+#[cfg(feature = "link-peer")]
+pub const LINK_PEER_CARRIED: bool = cfg!(not(wz_round));
 /// The grammar this engine reads an endpoint's text with when it dials or listens on it, and the
 /// protocols a locator it reads names: what an ABI reads an endpoint with when it answers for an
 /// open of this engine without opening it.

@@ -251,6 +251,16 @@ pub trait SessionDatagramLink: LinkReadiness {
         false
     }
 
+    /// Whether what the link holds ([`Self::holds_input`]) includes a whole unit the next
+    /// receive hands over with no read of its stack. A stream link whose last read filled its
+    /// buffer holds input whose rest the stack still holds, which only a read brings: a read that
+    /// takes one face's input after another goes on to the next face there, rather than reading
+    /// one peer's stream for as long as that peer sends. The provided form is
+    /// [`Self::holds_input`], for a link that holds its input a whole unit at a time.
+    fn holds_whole_unit(&self) -> bool {
+        self.holds_input()
+    }
+
     /// Whether the link has input waiting in its stack that it cannot read: it receives into a
     /// pool of buffers its session's links share, holds none, and every one is held by another
     /// link for something of its own. A wait on its input would end at once and the step
@@ -535,6 +545,10 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
         (**self).holds_input()
     }
 
+    fn holds_whole_unit(&self) -> bool {
+        (**self).holds_whole_unit()
+    }
+
     #[cfg(feature = "session-unicast-accept")]
     fn waits_for_buffer(&self) -> bool {
         (**self).waits_for_buffer()
@@ -614,6 +628,10 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).holds_input()
     }
 
+    fn holds_whole_unit(&self) -> bool {
+        (**self).holds_whole_unit()
+    }
+
     #[cfg(feature = "session-unicast-accept")]
     fn waits_for_buffer(&self) -> bool {
         (**self).waits_for_buffer()
@@ -691,6 +709,10 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
 
     fn holds_input(&self) -> bool {
         (**self).holds_input()
+    }
+
+    fn holds_whole_unit(&self) -> bool {
+        (**self).holds_whole_unit()
     }
 
     #[cfg(feature = "session-unicast-accept")]
@@ -2551,7 +2573,7 @@ impl<
     /// `run_session` owns its loop and so takes the pass itself, while
     /// `session_task` runs INSIDE the executor — pumping from there would
     /// have the session drive the pool that is currently polling it, which
-    /// is precisely the inversion [`CoopLocalSet`] exists to remove.
+    /// is precisely the inversion `CoopLocalSet` exists to remove.
     ///
     /// One iteration is [`Self::service_due`]'s work around [`Self::take_input_now`]'s, in the
     /// order a task that is polled once a pass needs, which the transport's turn keeps
@@ -2807,7 +2829,7 @@ enum Opened {
 /// Awaits [`yield_now`] between iterations rather than spinning, so every
 /// other task in the pool — and the local set's own runtime pass — gets a
 /// turn each time round. The returned value is the same [`DriverOutcome`]
-/// `run_session` returns; reach it through the [`CoopLocalJoinHandle`] the
+/// `run_session` returns; reach it through the `CoopLocalJoinHandle` the
 /// spawn of it hands back. Its caller keeps what owns the link for as long as the task runs; a
 /// session whose task owns its link is `crate::owned_session::spawn_owned_session`'s.
 #[cfg(not(all(feature = "session-slot", feature = "reassembly")))]
@@ -3313,6 +3335,10 @@ impl<D: SessionDatagramLink + 'static> SessionDatagramLink for DriverPump<D> {
 
     fn holds_input(&self) -> bool {
         self.0.holds_input()
+    }
+
+    fn holds_whole_unit(&self) -> bool {
+        self.0.holds_whole_unit()
     }
 
     #[cfg(feature = "session-unicast-accept")]

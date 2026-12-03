@@ -20,6 +20,8 @@ use wz_session_core::link_restriction::FaceLink;
 use wz_session_core::link_restriction::RowLinks;
 use wz_session_core::policy::WriteFilterScope;
 use wz_session_core::publish_options::PublishOptions;
+#[cfg(feature = "query")]
+use wz_session_core::query_options::QueryOptionsOf;
 use wz_session_core::session_tables::Plane;
 use wz_session_core::session_zid::SessionZid;
 
@@ -86,8 +88,8 @@ impl<'k> FilterMatch<'k> {
 pub(super) struct Reach<'k> {
     links: RowLinks,
     matching: Option<FilterMatch<'k>>,
-    /// The identity of the one node the write is addressed to, `None` for every node.
-    #[cfg(feature = "publish-target")]
+    /// The identity of the one node the write or the get is addressed to, `None` for every node.
+    #[cfg(any(feature = "publish-target", feature = "get-to-peer"))]
     node: Option<SessionZid>,
 }
 
@@ -97,7 +99,7 @@ impl<'k> Reach<'k> {
         Self {
             links: RowLinks::ANY,
             matching: None,
-            #[cfg(feature = "publish-target")]
+            #[cfg(any(feature = "publish-target", feature = "get-to-peer"))]
             node: None,
         }
     }
@@ -107,7 +109,7 @@ impl<'k> Reach<'k> {
         Self {
             links,
             matching,
-            #[cfg(feature = "publish-target")]
+            #[cfg(any(feature = "publish-target", feature = "get-to-peer"))]
             node: None,
         }
     }
@@ -150,11 +152,56 @@ impl<'k> Reach<'k> {
         }
     }
 
+    /// This reach of a get asked with `opts`: narrowed to the face of the node they address, to
+    /// no group and to none of the session's own queryables, where they address one; as it is
+    /// otherwise, and in a build that asks no addressed get. A target that is no node's identity
+    /// was refused before the get was asked (`link_sets::refused_of_query`), so none is read
+    /// here as every node.
+    #[cfg(feature = "query")]
+    pub(super) fn of_query(self, opts: &QueryOptionsOf<'_>) -> Self {
+        #[cfg(feature = "get-to-peer")]
+        {
+            let node = opts
+                .target_peer
+                .as_deref()
+                .and_then(|zid| SessionZid::new(zid).ok());
+            debug_assert_eq!(
+                node.is_some(),
+                opts.target_peer.is_some(),
+                "a target that names no node is refused before its get is asked"
+            );
+            Self {
+                node: node.or(self.node),
+                ..self
+            }
+        }
+        #[cfg(not(feature = "get-to-peer"))]
+        {
+            let _ = opts;
+            self
+        }
+    }
+
+    /// Whether this reach is addressed to one node: a write or a get that goes to that node's face
+    /// alone. Never in a build that addresses neither.
+    #[cfg(any(feature = "group", feature = "query"))]
+    pub(super) fn addresses_a_node(self) -> bool {
+        #[cfg(any(feature = "publish-target", feature = "get-to-peer"))]
+        {
+            self.node.is_some()
+        }
+        #[cfg(not(any(feature = "publish-target", feature = "get-to-peer")))]
+        {
+            let _ = self;
+            false
+        }
+    }
+
     /// Whether the write goes to a face whose peer announced the identity `peer` reads: always
     /// where it is addressed to no node, and `peer` is then not read; only to that node's face
     /// where it is. A face whose peer announced no identity is no node's.
     pub(super) fn reaches_peer<'p>(self, peer: impl FnOnce() -> Option<&'p SessionZid>) -> bool {
-        #[cfg(feature = "publish-target")]
+        #[cfg(any(feature = "publish-target", feature = "get-to-peer"))]
         {
             self.node.is_none_or(|node| {
                 peer().is_some_and(|zid| {
@@ -162,7 +209,7 @@ impl<'k> Reach<'k> {
                 })
             })
         }
-        #[cfg(not(feature = "publish-target"))]
+        #[cfg(not(any(feature = "publish-target", feature = "get-to-peer")))]
         {
             let _ = (self, peer);
             true
@@ -197,9 +244,8 @@ impl<'k> Reach<'k> {
         self,
         groups: impl Iterator<Item = (usize, GroupDeclarations, Option<&'r FaceRow>)>,
     ) -> Option<GroupPlaces> {
-        // A write addressed to one node goes to no group.
-        #[cfg(feature = "publish-target")]
-        if self.node.is_some() {
+        // A write or a get addressed to one node goes to no group.
+        if self.addresses_a_node() {
             return Some(GroupPlaces::none(0));
         }
         if self.matching.is_none() && link_sets::states_no_set(self.links) {
@@ -277,5 +323,39 @@ mod tests {
         }
         let every = Reach::every().of_row(None);
         assert!(every.reaches_peer(|| unreachable!("no node is asked of a write to every node")));
+    }
+}
+
+#[cfg(all(test, feature = "get-to-peer"))]
+mod query_tests {
+    use super::*;
+
+    /// A get addressed to one node reaches the face of that node and no other, nor a face whose
+    /// peer said nothing of itself, and no group, and says it is addressed, which keeps it from
+    /// the session's own queryables; a get addressed to none reads no peer and reaches every one.
+    /// Turned red by a reach that drops the query's node (`of_query`), or one that sends an
+    /// addressed get to the groups.
+    #[test]
+    fn a_reach_of_a_get_addressed_to_a_node_takes_its_face_alone() {
+        let node = SessionZid::new(&[0xc7, 0xd1]).expect("a zid");
+        let other = SessionZid::new(&[0xc7, 0xd2]).expect("a zid");
+        let opts = QueryOptionsOf::default().with_target_peer([0xc7, 0xd1]);
+        let addressed = Reach::every().of_query(&opts);
+        assert!(addressed.addresses_a_node());
+        assert!(addressed.reaches_peer(|| Some(&node)));
+        assert!(!addressed.reaches_peer(|| Some(&other)));
+        assert!(!addressed.reaches_peer(|| None));
+        let plain = QueryOptionsOf::default();
+        let every = Reach::every().of_query(&plain);
+        assert!(!every.addresses_a_node(), "CONTROL");
+        assert!(every.reaches_peer(|| unreachable!("no node is asked of a get to every node")));
+        #[cfg(feature = "group")]
+        {
+            assert!(
+                addressed.groups(core::iter::empty()).is_some(),
+                "an addressed get names the groups it reaches: none"
+            );
+            assert!(every.groups(core::iter::empty()).is_none());
+        }
     }
 }

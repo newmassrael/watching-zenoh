@@ -275,7 +275,7 @@ pub trait TransportSession<
 }
 
 /// What the session does in the making of each of its links' sessions, in the engine's own types
-/// ([`TransportState::make_wire`]): the transport makes the link's actions, its cells and its task;
+/// (`TransportState::make_wire`): the transport makes the link's actions, its cells and its task;
 /// the session tells its tables of the link, puts the link's pump behind its gates, and says what
 /// the link's task hands its reads to and what its face keeps of the link. `L` is the type the
 /// stack's shared handle on a link reads it as (`crate::session_drive::SharedPump::Link`), and `D`

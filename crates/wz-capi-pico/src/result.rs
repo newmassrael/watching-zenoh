@@ -179,9 +179,8 @@ pub const Z_ERR_CONFIG_FAILED_INSERT: ZResult = -95;
 pub const ZEXT_ERR_POLICY_OFF: ZResult = -2;
 
 /// The engine the session runs on does not do what a wz door asked: the
-/// cooperative engine watches no peer's declarations and addresses no get to one
-/// node, and a build without a plane hears no declaration of it. Nothing was
-/// declared or sent. wz's own code, for the reason [`ZEXT_ERR_POLICY_OFF`] is.
+/// cooperative engine watches no peer's declarations, and a build without a plane
+/// hears no declaration of it. Nothing was declared or sent. wz's own code, for the reason [`ZEXT_ERR_POLICY_OFF`] is.
 pub const ZEXT_ERR_UNSUPPORTED: ZResult = -3;
 
 /// A call of the program's into its transport (`zext_transport_*`) named a link the transport
@@ -254,14 +253,20 @@ pub const ZEXT_ERR_NOT_DRIVE_THREAD: ZResult = -28;
 /// its transport: nothing was done. wz's own code, for the reason [`ZEXT_ERR_POLICY_OFF`] is.
 pub const ZEXT_ERR_STEP_REENTERED: ZResult = -29;
 
+/// `z_open` was to derive the session's zid from the node's own address (`zid-derivation` =
+/// `address-ports`, as the `fixed-keys` profile states it) and the config gives it none: no
+/// `zext/owned-address`, no listener that binds an address of the node's and no stated zid.
+/// Nothing was dialled or bound. wz's own code, for the reason [`ZEXT_ERR_POLICY_OFF`] is.
+pub const ZEXT_ERR_NO_OWNED_ADDRESS: ZResult = -30;
+
 /// A declaration the session's closed key set refused: the key is not one of the image's set.
 /// Nothing was declared or told. wz's own code, for the reason [`ZEXT_ERR_POLICY_OFF`] is, as is
 /// the one after it.
-pub const ZEXT_ERR_KEY_OUTSIDE_SET: ZResult = -30;
+pub const ZEXT_ERR_KEY_OUTSIDE_SET: ZResult = -31;
 
 /// A declaration the session's closed key set refused: the key is one of the set, and the image
 /// declares no entity of this kind on it. Nothing was declared or told.
-pub const ZEXT_ERR_KEY_ROLE_UNDECLARED: ZResult = -31;
+pub const ZEXT_ERR_KEY_ROLE_UNDECLARED: ZResult = -32;
 
 #[cfg(test)]
 mod tests {
@@ -312,6 +317,7 @@ mod tests {
             ZEXT_ERR_APP_DRIVEN,
             ZEXT_ERR_NOT_DRIVE_THREAD,
             ZEXT_ERR_STEP_REENTERED,
+            ZEXT_ERR_NO_OWNED_ADDRESS,
             ZEXT_ERR_KEY_OUTSIDE_SET,
             ZEXT_ERR_KEY_ROLE_UNDECLARED,
         ];

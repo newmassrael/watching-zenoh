@@ -1,0 +1,143 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! What an engine says of each of its links beside the row a connectivity reader is handed
+//! ([`crate::SessionEngine::face_link_facts_at`]): which end opened it, whether the two ends
+//! have told each other what they held when it came up, and how many frames it did not write.
+//! Neither upstream says any; a row is a value every face event copies, so these ride beside it,
+//! read only when asked.
+
+use wz_session_core::face::FaceLinkRow;
+
+/// Which end opened a link.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum LinkRole {
+    /// The engine cannot say.
+    Unstated = 0,
+    /// This session dialled it.
+    Dialled = 1,
+    /// The peer dialled it, on a port the session listens on.
+    Accepted = 2,
+    /// A member of a multicast group the session joined.
+    Group = 3,
+}
+
+/// What an engine says of one link beside its row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LinkFacts {
+    /// Which end opened it.
+    pub role: LinkRole,
+    /// Whether both ends told each other what they held when the link came up: the session's
+    /// replay of its declarations over it sent its last turn, and the peer's own initial
+    /// declarations ended with their Final. A declaration made after does not withdraw it.
+    pub declarations_synced: bool,
+    /// The frames the session handed the link that it did not write
+    /// (`wz_session_core::transport_tx::LinkTx::lost_frames`), `None` where the engine keeps no
+    /// count for the link: a group's member, whose frames the group's link sends, or an engine
+    /// that keeps none.
+    pub lost_frames: Option<u64>,
+}
+
+impl LinkFacts {
+    /// What an engine that keeps neither fact says of `row`: a group's member is one by its row,
+    /// any other link's role is unstated, and no link reads synced.
+    pub fn unstated(row: &FaceLinkRow) -> Self {
+        Self {
+            role: if row.is_multicast {
+                LinkRole::Group
+            } else {
+                LinkRole::Unstated
+            },
+            declarations_synced: false,
+            lost_frames: None,
+        }
+    }
+
+    /// Whether a link's declarations read synced, the one rule every engine reads it by: the
+    /// session has told the peer everything it holds (`ours`) and, where the two meet as the peer
+    /// hat's two north-bound peers (`peer_hat`, `SessionLinkActions::meets_remote_as_peer_hat`),
+    /// the peer ended its own initial declarations with their Final (`theirs`). Any other pair
+    /// ends none, so the session's side alone says it; a peer whose role never arrived is no
+    /// such pair.
+    pub fn synced(ours: bool, peer_hat: Option<bool>, theirs: bool) -> bool {
+        ours && (peer_hat != Some(true) || theirs)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wz_session_core::face::RowEnds;
+    use wz_session_core::link::LinkCause;
+
+    fn row(is_multicast: bool) -> FaceLinkRow {
+        FaceLinkRow {
+            zid: [7; 16],
+            whatami: 1,
+            is_qos: false,
+            is_multicast,
+            is_shm: false,
+            link: 0,
+            links: 1,
+            ends: RowEnds::None,
+            kind: None,
+            mtu: 0,
+            group: None,
+            cause: LinkCause::UNSTATED,
+        }
+    }
+
+    #[test]
+    fn an_engine_keeping_no_fact_names_a_member_by_its_row_and_no_link_synced_or_counted() {
+        assert_eq!(
+            LinkFacts::unstated(&row(true)),
+            LinkFacts {
+                role: LinkRole::Group,
+                declarations_synced: false,
+                lost_frames: None,
+            }
+        );
+        assert_eq!(
+            LinkFacts::unstated(&row(false)),
+            LinkFacts {
+                role: LinkRole::Unstated,
+                declarations_synced: false,
+                lost_frames: None,
+            }
+        );
+    }
+
+    /// The session's side is needed by every pair; the peer's Final only by two north-bound
+    /// peers. Turned red by a rule that waits for a Final a router or a client never sends, or
+    /// that reads two peers synced before the remote's Final.
+    #[test]
+    fn a_link_is_synced_by_both_sides_only_where_both_end_with_a_final() {
+        for peer_hat in [None, Some(false), Some(true)] {
+            for theirs in [false, true] {
+                assert!(
+                    !LinkFacts::synced(false, peer_hat, theirs),
+                    "the session's side is owed: {peer_hat:?} {theirs}"
+                );
+            }
+        }
+        assert!(
+            LinkFacts::synced(true, None, false),
+            "no role, no Final owed"
+        );
+        assert!(LinkFacts::synced(true, Some(false), false), "not two peers");
+        assert!(
+            !LinkFacts::synced(true, Some(true), false),
+            "two peers: the remote's Final is owed"
+        );
+        assert!(LinkFacts::synced(true, Some(true), true));
+    }
+
+    #[test]
+    fn a_role_keeps_the_number_a_program_is_told() {
+        assert_eq!(LinkRole::Unstated as u8, 0);
+        assert_eq!(LinkRole::Dialled as u8, 1);
+        assert_eq!(LinkRole::Accepted as u8, 2);
+        assert_eq!(LinkRole::Group as u8, 3);
+    }
+}

@@ -627,12 +627,18 @@ connectivity = ["unstable-api"]
 # wz's link events listener, whose events tell why a link left: ABI surface the pico crate exports
 # or not, over a model that keeps each link's cause either way.
 link-event-cause = ["connectivity"]
+# wz's facts of each link beside its row (`zext_link_facts`, `zext_session_links`): the end that
+# opened it, whether both ends told each other their declarations, read off its session, and the
+# frames the link did not write, which its transmit half counts (`wz-session-core`'s
+# `link-loss-count`).
+link-facts = ["connectivity", "wz-session-core/link-loss-count"]
 # wz's own doors of the pico ABI, each a capability, so each is a feature here as every capability
 # is (`deploy/wz-config.toml`); the model has what each door reaches either way.
 session-step = ["multi-thread"]
 config-drive = ["multi-thread"]
 redeclare = ["unstable-api"]
 get-to-peer = []
+get-options = ["unstable-api"]
 callbacks-refused = []
 # The channels a program places in its own memory: ABI surface the pico crate exports or not, over a
 # model that delivers to a callback either way.
@@ -643,6 +649,18 @@ locality-check = ["unstable-api"]
 encoding-parts = ["unstable-api"]
 publication-options = ["unstable-api"]
 publisher-settings = ["unstable-api", "encoding-parts"]
+# The tls/ link of the cooperative engine and the doors that place its TLS library's memory
+# (`deploy/wz-config.toml`, off by default). Only the cooperative engine has it, so the pico crate
+# forwards it weakly and this feature turns nothing on.
+tls-mbedtls = []
+# A hold of every link's transmit admission for a test, and a session opened with its
+# declarations: doors the cooperative engine of the pico ABI keeps and the model answers
+# unsupported, features here because every capability is one of the core's.
+transmit-hold = ["multi-thread"]
+open-declared = []
+# The node at the far end of each message's link, which the cooperative engine of the pico ABI
+# names and the model answers unsupported.
+link-peer = []
 # The key ids every node of a deployment shares (`deploy/wz-config.toml`, off by default: a stock
 # peer cannot read a key named by an id it was never declared). The dictionary and the rule are
 # `wz-session-core`'s; the registry hands each face session the dictionary and the key-wire form

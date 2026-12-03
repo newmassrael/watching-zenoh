@@ -15306,8 +15306,13 @@ fn remote_subscriber_listener_delivers_decl_and_undecl_events() {
                 id: 5,
                 keyexpr: "home/temp".to_string(),
                 peer: None,
+                initial: false,
             },
-            DeclEvent::Undeclared { id: 5, peer: None },
+            DeclEvent::Undeclared {
+                id: 5,
+                keyexpr: "home/temp".to_string(),
+                peer: None,
+            },
         ],
         "both directions arrive as owned events in wire order"
     );
@@ -15373,8 +15378,13 @@ fn remote_queryable_listener_delivers_decl_and_undecl_events() {
                 id: 7,
                 keyexpr: "home/temp".to_string(),
                 peer: None,
+                initial: false,
             },
-            DeclEvent::Undeclared { id: 7, peer: None },
+            DeclEvent::Undeclared {
+                id: 7,
+                keyexpr: "home/temp".to_string(),
+                peer: None,
+            },
         ]
     );
     assert!(listener.undeclare());
@@ -15418,26 +15428,30 @@ fn remote_queryable_listener_from_held_tells_what_the_peer_holds_first() {
     declare(&make_decl_queryable(4, "home/live"));
     declare(&make_undecl_queryable(3));
     session.drain_deferred_fires();
-    let declared = |id: u64, key: &str| DeclEvent::Declared {
+    let declared = |id: u64, key: &str, initial: bool| DeclEvent::Declared {
         id,
         keyexpr: key.to_string(),
+        peer: None,
+        initial,
+    };
+    // The retraction names the key the held declaration was made on, which the wire omits.
+    let retracted = DeclEvent::Undeclared {
+        id: 3,
+        keyexpr: "home/held".to_string(),
         peer: None,
     };
     assert_eq!(
         *held.lock().unwrap(),
         vec![
-            declared(3, "home/held"),
-            declared(4, "home/live"),
-            DeclEvent::Undeclared { id: 3, peer: None },
+            declared(3, "home/held", true),
+            declared(4, "home/live", false),
+            retracted.clone(),
         ],
         "what was held, ahead of what came after"
     );
     assert_eq!(
         *plain.lock().unwrap(),
-        vec![
-            declared(4, "home/live"),
-            DeclEvent::Undeclared { id: 3, peer: None },
-        ],
+        vec![declared(4, "home/live", false), retracted],
         "the plain form is told only what came after"
     );
     assert!(from_held.undeclare());
@@ -15475,6 +15489,7 @@ fn remote_subscriber_listener_from_held_tells_what_the_peer_holds_first() {
             id: 8,
             keyexpr: "home/sub".to_string(),
             peer: None,
+            initial: true,
         }]
     );
     assert!(listener.undeclare());
@@ -15552,8 +15567,14 @@ fn remote_token_listener_delivers_decl_and_undecl_events() {
                 id: 9,
                 keyexpr: "liveliness/x".to_string(),
                 peer: None,
+                initial: false,
             },
-            DeclEvent::Undeclared { id: 9, peer: None },
+            // The session keeps no table of a peer's tokens, so the retraction names no key.
+            DeclEvent::Undeclared {
+                id: 9,
+                keyexpr: String::new(),
+                peer: None,
+            },
         ]
     );
     assert!(listener.undeclare());
@@ -15633,6 +15654,7 @@ fn decl_listener_callback_may_reenter_session_apis() {
             id: 2,
             keyexpr: "home/temp".to_string(),
             peer: None,
+            initial: false,
         }],
         "callback ran once without deadlocking"
     );
@@ -15647,7 +15669,11 @@ fn decl_listener_callback_may_reenter_session_apis() {
     );
     assert_eq!(
         *inner_log.lock().unwrap(),
-        vec![DeclEvent::Undeclared { id: 2, peer: None }],
+        vec![DeclEvent::Undeclared {
+            id: 2,
+            keyexpr: "home/temp".to_string(),
+            peer: None,
+        }],
         "the listener registered from inside a callback is live"
     );
 }
@@ -16335,6 +16361,7 @@ fn dispatch_iteration_event_fans_and_drains_in_one_call() {
             id: 4,
             keyexpr: "home/temp".to_string(),
             peer: None,
+            initial: false,
         }],
         "one SSOT call fanned the declare AND drained the deferred fire"
     );

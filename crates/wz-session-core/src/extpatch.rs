@@ -84,7 +84,7 @@ pub const CURRENT_PATCH: u8 = 1;
 /// The type a protocol patch LEVEL is read as, and the ONE place its width is
 /// written down.
 ///
-/// R311y901, open-debt item 410 — the same single-sourcing [`crate::ext_nodeid::NodeId`]
+/// R311y901, open-debt item 410 — the same single-sourcing `crate::ext_nodeid::NodeId`
 /// gets, for the same reason: `dissect::read_patch_z64` carried an `8` literal
 /// that nothing held against this module.
 ///

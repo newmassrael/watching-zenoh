@@ -689,7 +689,10 @@ config WZ_LIMIT_ADVANCED_SUBSCRIBER_PENDING_BYTES
 	  each a sample's header, key, encoding schema, payload and attachment, as long
 	  as they are. A sample that finds no room is not held: what its publisher holds
 	  goes on first, in order, with a miss reported for each hole given up, and then
-	  it.
+	  it. The queue of what the subscriber stages to hand on lies beside the ring,
+	  sized for the most records it holds. A subscriber the program lends bytes of
+	  its own (zext_declare_advanced_subscriber_in) holds its samples and that queue
+	  there instead, sized for it.
 
 config WZ_LIMIT_MAX_LOCATOR_LEN
 	int "MAX_LOCATOR_LEN"
@@ -796,10 +799,12 @@ config WZ_LIMIT_MAX_ACCEPT_PENDING
 	default 100
 	help
 	  The inbound links a session that listens holds in their handshake at once. A
-	  link that arrives past it is closed unread. Each is one of MAX_FACES; the
-	  cooperative engine lends each the buffers of one more link from the session's
-	  memory when it opens, so that a link past either bound can be taken off its
-	  port and closed, and a session may lower this and never raise it.
+	  link that arrives past it is not taken off its port: it waits in the stack's
+	  queue of connections until a handshake ends, as zenoh-pico's accept task takes
+	  one link at a time. Each is one of MAX_FACES; the cooperative engine lends each
+	  the buffers of one more link from the session's memory when it opens, so that a
+	  link past MAX_FACES can be taken off its port and closed, and a session may
+	  lower this and never raise it.
 
 config WZ_LIMIT_RX_POOL_BUFFERS
 	int "RX_POOL_BUFFERS"

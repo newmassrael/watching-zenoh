@@ -56,8 +56,10 @@ links = "wz_session_core"
 # they are written over name the heap forms.
 [package.metadata.wz-docs]
 feature-sets = [
-    # The heap profile: every feature but the selectors, every target.
-    { name = "heap", except = [
+    # The heap profile: every feature but the selectors, every target. It keeps `alloc`, the one
+    # storage profile it holds: without it `storage-profile` has neither form of its growable
+    # types, and what a build without the heap compiles is the slot profile's to measure.
+    { name = "heap", keeps = ["alloc"], except = [
         "session-slot",
         "bounded-heapless",
         "tx-lend-only",
@@ -69,8 +71,10 @@ feature-sets = [
     ] },
     # The slot profile, with every other feature beside it: the build `--all-features` makes.
     { name = "slot", except = [] },
-    # The slot profile without a heap: every feature that does not reach `alloc`, the library.
-    { name = "fixed", except = ["alloc"], clippy-targets = ["--lib"] },
+    # The slot profile without a heap: every feature that does not reach `alloc`, the library. It
+    # keeps `session-slot`, the one storage profile it holds, for the reason the heap set keeps
+    # `alloc`; a build without both is the slot set's reduction without `storage-profile`.
+    { name = "fixed", except = ["alloc"], keeps = ["session-slot"], clippy-targets = ["--lib"] },
 ]
 
 [features]
@@ -211,6 +215,15 @@ shared-application-half = ["alloc", "link-sets"]
 # face, which is all an engine that states no set needs. Named by a half several faces share
 # (`shared-application-half`) and by the cooperative engine's `link-sets`.
 link-sets = []
+
+# `link-peer`: the node at the far end of the link each message came over, as the link's handshake
+# named it, carried by the sample, query and reply views (`SampleView::link_peer`,
+# `QueryView::link_peer`, `ReplyView::link_peer`) for an engine that knows the face a message came
+# over to state it (`link_peer`, `SampleRef::with_link_peer`), and kept by a reply a consolidating
+# get holds. Without it no view carries one and neither a sample nor a held reply keeps room for it,
+# as zenoh-pico's carry none. Off by default; named by the cooperative engine's `link-peer`, which
+# the pico ABI's capability of the same name selects.
+link-peer = []
 
 # `publish-statements`: what a publish may state beside what it sends, each a policy of the session
 # model that only some engines carry out: a set of links (`entity-link-restriction`), a retry for a
@@ -1449,8 +1462,8 @@ transport-tx-lend = []
 # It must be turned on by an MCU final binary only, never by a library crate's
 # dependency line: workspace feature unification would hand the AP a session
 # that refuses a send when its pool is dry where it should fall back to the
-# heap. `wz-runtime-tokio` asserts at build time that it is off
-# (`tx_buf::TX_LEND_ONLY`).
+# heap. `wz-runtime-tokio` refuses it while its macros expand
+# (`heap_fallback_profile!`, src/tx_buf.rs).
 #
 # Two AP-class features copy a frame and have no slot form: with
 # `transport-compression` a compressed copy of the frame is built in a vector,
@@ -1516,6 +1529,15 @@ multicast-locator-keys = []
 # every frame handed over marks the line, as zenoh-pico's transmitted flag is set by every write,
 # and the keepalive reads no clock and asks the driver nothing. On by default.
 link-wire-reports = []
+
+# `link-loss-count`: a count, on each link's transmit half, of the frames the session handed the
+# link that it did not write (`transport_tx::LinkTx::lost_frames`): each write its driver answered
+# dropped, whatever the cause, and each frame a lend-only send gave up after it was encoded for the
+# link. A send the session refused before it handed a frame over is its sender's error and the
+# transport's refusal count, not a loss of the link's. A word per link, which zenoh-pico's link
+# keeps no room for: off by default, named by the engines that tell a program a link's facts (the
+# pico ABI's `link-facts`).
+link-loss-count = []
 
 # `declaration-sync-watch`: the no-progress watch of the peer's initial declarations
 # (`DECLARATION_SYNC_RX_NO_PROGRESS_MS` under a reacting `reliable-gap-reconnect`): the progress

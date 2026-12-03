@@ -251,9 +251,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
 
     /// Give a link taken off the port in row `port` of the list the session listens on a face,
     /// numbered by that row (`link_sets::taken`), and run its session as the acceptor. A link that
-    /// arrives when the session holds as many faces as `max_faces`, or has as many handshakes
-    /// under way as `accept_pending`, is closed unread: its peer learns the node is full from the
-    /// close, where one left queued would wait for a handshake that never starts.
+    /// arrives when the session holds as many faces as `max_faces` is closed unread: its peer
+    /// learns the node is full from the close, where one left queued would wait for a handshake
+    /// that never starts. None is taken while as many handshakes are under way as
+    /// `accept_pending` admits (`Self::hold_ports_while_handshaking`): those wait on the port.
     #[cfg(wz_round)]
     pub(super) fn accept_face(
         &mut self,
@@ -299,9 +300,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// the face's place itself (`CoopEngine::accept_links`): the face's tables and its record,
     /// with no link yet, at a free row of the face table, whose place is handed back. `None`, the
     /// link closed unread as a build whose links are tasks closes it, when the session holds as
-    /// many faces as `max_faces` admits, as many handshakes as `accept_pending`, or no set of
-    /// tables or place left. `make_row` makes the read's row of the place the face is given, and
-    /// answers whether it did (`CoopEngine::make_row`). The face is numbered by `port`, the row of
+    /// many faces as `max_faces` admits, or no set of tables or place left; none is taken while
+    /// as many handshakes are under way as `accept_pending` admits
+    /// (`Self::hold_ports_while_handshaking`). `make_row` makes the read's row of the place the
+    /// face is given, and answers whether it did (`CoopEngine::make_row`). The face is numbered by `port`, the row of
     /// the port that took the link in the list the session listens on (`link_sets::taken`).
     #[cfg(not(wz_round))]
     pub(super) fn take_face(
@@ -329,6 +331,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// Whether a link taken off a port may take a face now: fewer handshakes of taken links under
     /// way than `accept_pending`, and room for a face beside the dial role's (`Self::faces_full`).
     fn takes_a_face(&mut self) -> bool {
+        !self.handshakes_full() && !self.faces_full()
+    }
+
+    /// Whether as many links taken off a port are in their handshake as `accept_pending` admits.
+    fn handshakes_full(&self) -> bool {
         let pending = self
             .session
             .faces
@@ -338,7 +345,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                     && matches!(place.row.life.phase(), LinkPhase::Handshaking { .. })
             })
             .count();
-        pending < self.config.accept_pending && !self.faces_full()
+        pending >= self.config.accept_pending
+    }
+
+    /// Hold the ports the session listens on while as many handshakes of taken links are under
+    /// way as `accept_pending` admits, and let them go once fewer are
+    /// (`LinkSupervisor::hold_ports`): a connection past the handshakes waits on its port until
+    /// one ends, rather than be taken and closed unread, as zenoh-pico's accept task takes no
+    /// connection while it runs a handshake. Asked before connections are taken and before each
+    /// wait, so a handshake that ended between them lets the ports go for the next. Whether the
+    /// ports are held.
+    pub(super) fn hold_ports_while_handshaking(&mut self) -> bool {
+        let full = self.handshakes_full();
+        self.transport.links.hold_ports(full);
+        full
     }
 
     /// Whether the table holds as many faces as `max_faces` admits beside the dial role's, a place

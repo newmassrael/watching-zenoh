@@ -73,7 +73,9 @@ pub use wz_session_core::column_out::{Ask, AskOn, ColumnOut};
 /// order staged and stages it again when the engine walks it with [`Entry::Owed`] (its bound is the
 /// machine's: what its span and its sources can owe). Only a walk of [`Entry::Sample`] hands its
 /// entry, which is lent for that walk alone: a recovered sample is held, then handed as held. An
-/// engine that refuses the entry has the machine copy it into its span and hand it as held.
+/// engine that refuses the entry has the machine copy it into its span and hand it as held; where
+/// the span has no room, the machine keeps its place, and the walk's own hand-out hands it there
+/// ([`Handed::Kept`]), while a later walk that stages it again tells it as a hole of its source.
 pub trait Staged {
     /// Hand the program the sample of the entry walked, as it lies.
     fn hand_entry(&mut self) -> bool;

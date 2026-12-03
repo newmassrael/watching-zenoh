@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The subscribers, queryables and liveliness tokens a peer declares, as one row
-//! ([`PeerDeclaration`]), one peer
+//! (`PeerDeclaration`), one peer
 //! side ([`RemoteDeclPeer`]) and one application side ([`RemoteDeclTable`]), each step one body
 //! over a kind given as a value ([`DeclKind`]). The `RemoteSubscriber*` and `RemoteQueryable*`
 //! types wrap these and pass their kind, so a body has one instance per storage policy.
@@ -859,6 +859,12 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         self.observers.fire_undeclared(id)
     }
 
+    /// Hand each installed `on_undecl` observer the declaration retracted, as its row held it;
+    /// the count fired.
+    pub fn dispatch_undeclared_of(&mut self, view: &dyn DeclView) -> usize {
+        self.observers.fire_undeclared_of(view)
+    }
+
     /// Route an inbound `Declare` body through the table of `kind`: its declaration and its
     /// undeclaration are applied, every other variant is another table's. A keyexpr that does not
     /// resolve yet drops the declaration; one longer than a composed key is refused and counted.
@@ -908,7 +914,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         self.apply_declared(kind, peer, id, resolved, complete, local_matching);
     }
 
-    /// [`Self::dispatch_declare_with_local`] for a `Declare` the in-place receive path lends
+    /// `Self::dispatch_declare_with_local` for a `Declare` the in-place receive path lends
     /// ([`IterationEvent::InPlace`](crate::driver_loop::IterationEvent::InPlace)): the same arms, refusals and fan-out over the declaration as
     /// it is decoded where its frame lies. Only the reading differs.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
@@ -1067,14 +1073,15 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
             })
         };
         // An id the table does not hold changes nothing, so neither the observers nor the
-        // matching watches hear of it and the counter stands.
-        if RemoteDeclPeer::<Q>::declared_mut(&mut peer.declared, &peer.keys, kind)
-            .unbind(id)
-            .is_none()
-        {
+        // matching watches hear of it and the counter stands. The row is kept to the end of the
+        // call: the observers are told the key the id was declared on, which a holder that reads
+        // it past the call holds the block of, as it does a declaration's.
+        let Some(row) =
+            RemoteDeclPeer::<Q>::declared_mut(&mut peer.declared, &peer.keys, kind).unbind(id)
+        else {
             peer.unknown_undeclares = peer.unknown_undeclares.saturating_add(1);
             return;
-        }
+        };
         peer.changed();
         // Told gone when the entity's last declaration goes, under the id it was told by.
         #[cfg(feature = "alloc")]
@@ -1088,7 +1095,11 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         };
         #[cfg(not(feature = "alloc"))]
         let report = id;
-        self.dispatch_undeclared(report);
+        self.dispatch_undeclared_of(&BorrowedDecl {
+            id: report,
+            keyexpr: row.keyexpr.as_ref(),
+            held: crate::bounded::KeyBacking::held(&row.keyexpr),
+        });
         // See `apply_declared`.
         #[cfg(feature = "session-matching")]
         {

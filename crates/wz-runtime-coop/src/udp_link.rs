@@ -840,13 +840,6 @@ where
         );
         sent
     }
-
-    /// The link's receive buffer and the book of its slots, as a closed set's link asks of them
-    /// (`crate::ip_link::IpLink`).
-    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    pub(crate) fn stores(&self) -> crate::link_storage::LinkStores<'_, B, T> {
-        crate::link_storage::LinkStores::of(&self.rx_buf, &self.tx)
-    }
 }
 
 // Where a stack's links are one closed type (`crate::ip_link::IpLink`), its tag test calls these
