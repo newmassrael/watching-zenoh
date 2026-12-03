@@ -282,7 +282,6 @@ multicast-transport = [
 # session's one transport. The tokio engine holds its groups beside its links whatever is named;
 # the feature forwards weakly, so it selects neither engine.
 multicast-beside-unicast = [
-    "multicast-transport",
     "wz-capi-core?/multicast-beside-unicast",
     "wz-capi-coop?/multicast-beside-unicast",
 ]

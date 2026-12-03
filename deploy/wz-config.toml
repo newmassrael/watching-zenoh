@@ -2128,7 +2128,7 @@ kconfig = "WZ_CAP_MULTICAST_BESIDE_UNICAST"
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
-implies = ["multicast-transport"]
+implies = []
 help = "A session's groups held beside its unicast links, and more than one group (wz-own). Off, a session's transport is its unicast links or one group, as zenoh-pico's session holds one transport: an open that names a group beside an endpoint to dial or listen on, or a second group, is refused by name before anything is built."
 
 [[capability]]

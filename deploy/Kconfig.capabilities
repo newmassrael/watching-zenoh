@@ -707,7 +707,6 @@ config WZ_CAP_MULTICAST_SEND_HOLD
 config WZ_CAP_MULTICAST_BESIDE_UNICAST
 	bool "multicast-beside-unicast"
 	default y
-	select WZ_CAP_MULTICAST_TRANSPORT
 	help
 	  A session's groups held beside its unicast links, and more than one group (wz-own). Off, a session's transport is its unicast links or one group, as zenoh-pico's session holds one transport: an open that names a group beside an endpoint to dial or listen on, or a second group, is refused by name before anything is built.
 	  Exported by: pico.

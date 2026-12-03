@@ -425,7 +425,7 @@ multicast-send-hold = []
 # A session's groups held beside its unicast links (`wz-capi-pico/multicast-beside-unicast`):
 # this engine holds its groups beside its links whatever is named, so the feature only carries the
 # capability's name.
-multicast-beside-unicast = ["multicast-transport"]
+multicast-beside-unicast = []
 # The advanced subscriber's sweep of the sources that went away
 # (`wz-capi-pico/advanced-source-retention`): this engine's runtime runs it with `advanced`
 # whatever is named, so the feature only carries the capability's name.
