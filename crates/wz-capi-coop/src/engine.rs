@@ -11680,6 +11680,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EngineHalf<L, C> 
             limits: *resolve_limits(&self.config),
             cookie_signing_key,
             region: None,
+            key_gate: wz_session_core::session_init_params::OutboundKeyGate::Canon,
         };
         Ok(params)
     }

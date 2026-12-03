@@ -1562,6 +1562,7 @@ pub(crate) fn init_params(
         limits: link_conf.limits,
         cookie_signing_key: SigningKey::from_entropy(&mut OsEntropy)?.into(),
         region: None,
+        key_gate: wz_session_core::session_init_params::OutboundKeyGate::Canon,
     })
 }
 

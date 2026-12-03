@@ -2602,6 +2602,55 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         transport-keepalive,\
         tx-lend-only\
         |session_actions::bundle_tests::unicast_transport::a_peers_max_links_close_is_a_refused_link_only_where_links_are_admitted"
+    # A session's outbound key gate as it states it (`SessionInitParams::key_gate`), over the bundle
+    # with the token declaration (`declare-token`): a key refused only under `Canon`. NOT YET
+    # MEASURED.
+    "wz-session-core|hook|\
+        session-unicast,\
+        codec-init-body,\
+        codec-open-body,\
+        codec-close,\
+        rx-in-place,\
+        declare-token\
+        |session_actions::bundle_tests::a_session_judges_the_keys_it_declares_only_under_its_canon_gate"
+    # The same without the gate (`outbound-key-canon`), every other default spelled out: no key is
+    # refused under either value. NOT YET MEASURED.
+    "wz-session-core|hook|\
+        -default,\
+        alloc,\
+        keyexpr-wildcard-single,\
+        keyexpr-wildcard-double,\
+        keyexpr-dollar-star,\
+        keyexpr-includes,\
+        request-put-del,\
+        log,\
+        south-subregions,\
+        handshake-regions,\
+        interest-answer,\
+        interest-future,\
+        accept-cookie,\
+        policy-selection,\
+        tx-probe,\
+        tx-expiry-run,\
+        tx-fragment-credit,\
+        tx-held-wait,\
+        multicast-locator-keys,\
+        link-wire-reports,\
+        query-replies-with-final,\
+        declaration-sync-watch,\
+        link-admission,\
+        publish-statements,\
+        ext-body-rules,\
+        scouting-ext-read-past,\
+        key-matching-listener,\
+        shared-application-half,\
+        session-unicast,\
+        codec-init-body,\
+        codec-open-body,\
+        codec-close,\
+        rx-in-place,\
+        declare-token\
+        |session_actions::bundle_tests::a_session_judges_the_keys_it_declares_only_under_its_canon_gate"
     # The COMPACT initial-sequence-number derivation, a row of its own because
     # `initial-sn-compact` is a selector, not an addition: it swaps the SHAKE
     # derivation for the FNV-1a and SplitMix64 one and compiles the tests of the

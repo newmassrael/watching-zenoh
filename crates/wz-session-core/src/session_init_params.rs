@@ -264,6 +264,42 @@ pub struct SessionInitParams {
     /// Where the build allows each limit one value the snapshot holds no byte, and a field of no
     /// size adds no padding to the bundle: its alignment is a `usize`'s, under the `u64` fields'.
     pub limits: SessionLimits,
+    /// What the session holds a key it declares to before any face is told it
+    /// ([`OutboundKeyGate`]): the creator states it, the tokio engine's sessions zenoh's
+    /// [`OutboundKeyGate::Canon`], so no reader of the session judges a key by the build alone.
+    pub key_gate: OutboundKeyGate,
+}
+
+/// What a session holds a key it declares to before any face is told it, in a build with the
+/// outbound key gate (the session core's `outbound-key-canon`). A build without the gate sends
+/// every key as it is held, whatever a session states.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutboundKeyGate {
+    /// A key not in canon form is refused, as zenoh refuses one where a key is made, and so is a
+    /// canon key a zenoh-pico peer's canonizer aborts on
+    /// ([`crate::keyexpr_canon::check_outbound_keyexpr_pico_safe`]).
+    Canon,
+    /// Every key is sent as the program holds it, as zenoh-pico sends the text its key holds.
+    AsHeld,
+}
+
+impl OutboundKeyGate {
+    /// Whether a session under this gate judges the keys it declares, in this build.
+    pub const fn judges(self) -> bool {
+        cfg!(feature = "outbound-key-canon") && matches!(self, Self::Canon)
+    }
+
+    /// The judgement of `key`, a key's whole text or the suffix a keyexpr declaration names, under
+    /// this gate: what [`crate::keyexpr_canon::check_outbound_keyexpr_pico_safe`] answers where
+    /// the session judges keys ([`Self::judges`]), and every key admitted elsewhere.
+    #[cfg(feature = "storage-profile")]
+    pub fn judge(self, key: &str) -> Result<(), crate::keyexpr_canon::OutboundKeyexprError> {
+        if self.judges() {
+            crate::keyexpr_canon::check_outbound_keyexpr_pico_safe(key)
+        } else {
+            Ok(())
+        }
+    }
 }
 
 /// Upstream's default `transport/link/rx/max_message_size`, 1 GiB
