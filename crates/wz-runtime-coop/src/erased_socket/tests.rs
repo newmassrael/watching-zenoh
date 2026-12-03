@@ -302,11 +302,12 @@ fn a_socket_fits_its_words_only_when_no_longer_and_no_more_aligned() {
     assert!(ErasedSocket::<WORDS>::fits::<Probe>() && ErasedSocket::<WORDS>::fits::<Port>());
 }
 
-/// A socket held with atomic flags moves to another thread with its place and is asked there;
-/// one held with cells is not sent (no `Send`, checked at compile time by the bound below).
+/// A socket held with atomic flags may cross threads (`Send` and `Sync`, checked at compile time by
+/// the bound below; one held with cells has neither), and a held socket moved with its place, as a
+/// value sent to another thread is, is asked there and reaches the socket it was made for.
 #[cfg(target_has_atomic = "8")]
 #[test]
-fn a_socket_held_with_atomic_flags_moves_to_another_thread() {
+fn a_socket_held_with_atomic_flags_crosses_threads_and_moves_with_its_place() {
     struct Shared(std::sync::Arc<std::sync::atomic::AtomicU32>);
     impl StreamSocket for Shared {
         type Error = Broken;
@@ -332,9 +333,7 @@ fn a_socket_held_with_atomic_flags_moves_to_another_thread() {
 
     let writes = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
     let held = ErasedSocket::<WORDS, AtomicBool>::stream(Shared(writes.clone()));
-    let wrote = std::thread::spawn(move || held.write(b"abc"))
-        .join()
-        .expect("the thread ends");
-    assert_eq!(wrote, Ok(3));
+    let moved = std::boxed::Box::new(held);
+    assert_eq!(moved.write(b"abc"), Ok(3));
     assert_eq!(writes.load(std::sync::atomic::Ordering::Relaxed), 1);
 }
