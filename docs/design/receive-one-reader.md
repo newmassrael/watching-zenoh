@@ -172,11 +172,12 @@ Rejected sources and why are in section 6.
   receive columns; nothing else touches them, so they take no lock. A read call made while the
   read task runs, or from inside a callback, reads nothing and answers at once (zenoh-pico's
   contract: a program that starts the read task does not read).
-- **With the switch `concurrent-reads` (section 5)**: Leader/Followers over the same demultiplexer.
-  A thread that reads becomes a follower; the leader waits; on readiness it takes the handle out of
-  the set (a one-word claim in the handle's column), promotes a follower and runs the handle's event;
-  it puts the handle back after. Faces are processed in parallel, one thread per face at a time,
-  with no read slot tried by every reader on every pass.
+- **With the switch `concurrent-reads` (section 5)**: Leader/Followers over the same demultiplexer,
+  on the one reader's seat (8.4). A thread that reads waits for the seat, a follower; the read in
+  the seat leads: it waits on the faces no other read steps, claims each face its pass owes a step
+  by a try of that face's read slot, lends the claimed rows and stands up, which lets the next
+  follower lead; it steps its claims with the seat free and gives their rows back after. Faces are
+  processed in parallel, one thread per face at a time.
 - **The wait set is kept** (`one-drive.md` sections 17, 23): rebuilt only by an event that changes a
   handle (a face placed or taken out, a port opened), which the session's lock already serialises.
 
@@ -359,7 +360,7 @@ switch, so the pico preset's image holds only the paths the preset uses. For thi
 
 | generality | kept where | cut by | in the pico preset image |
 |---|---|---|---|
-| reads from several threads (Leader/Followers: the promotion, the handle claim word, the followers' wait) | profiles that state `concurrent-reads` | cargo feature `concurrent-reads` from `CONFIG_WZ_CAP_CONCURRENT_READS`; the reader's follower body and the claim column are `cfg`ed out, and the reader's columns are its plain fields | absent |
+| reads from several threads (Leader/Followers: the followers' wait for the reader's seat, the rows lent to the reads that stepped them and given back, 8.4) | profiles that state `concurrent-reads` | cargo feature `concurrent-reads` from `CONFIG_WZ_CAP_CONCURRENT_READS`; the leader's pass, its steps of the faces it claimed and the rows lent are `cfg`ed out, and the reader's columns are its plain fields | absent |
 | an undeclare that joins its row's calls in flight (C3) | every build: zenoh-pico's own contract | not cut; D1.6 makes its one path a count on the row and a wake on the last unpin, as cheap as zenoh-pico's sync group | present, as in zenoh-pico |
 | how the join finds its own thread's call (C3a) | every build | `threads` picks the form: the per-thread registry with it, the delivering mark (one byte) without; never a table in a build of one thread | the mark alone in `pico-client-coop-nostd`; the registry in `pico-api-coop-nostd` (`threads`) |
 | a face read by any thread (the per-face read slot, its try and `held_elsewhere`) | nowhere | deleted by D1.5 in every build: `concurrent-reads` claims a handle, not a slot | absent |
@@ -497,6 +498,7 @@ the count of host frames of 1 KiB or more.
 |---|---|---|---|---|---|---|---|---|
 | M0 | `0e84586930` (main) | api: sessions 244,783, doors 122,676, transport 39,307, driver 73,316, keyexpr 11,334, codec 63,826, language 33,887, heap 5,705, total 594,868; client: 60,258, 32,535, 20,572, 20,312, 9,609, 31,926, 8,900, 3,022, total 187,134 | 93,605 / 28,281 | 3,930.5 (P 4,035.4, 0.97) / 3,416.1 (P 3,526.9, 0.97); driving 1,454 (P 794) / 407 (P 434) | 37,966.7 (P 49,828.4, 0.76) | 8,053.5 (P 7,604.1, 1.06; subprofile 4000, tcp); driving 3,225 (P 1,476) | bound: zephyr client-fixed 2,720, client-heap 2,720, client-fixed-batching 2,744, client-fixed-get 2,992, client-fixed-tls 4,972, admin-fixed-tls 11,916; host frames: not read | the baseline |
 | D1.5c c3 (c3a + c3b) | `9758b5408a` | totals only, against c2 (`nm` t/T sum): api 595,166 (c2 596,139, -973); client 188,460 (c2 188,320, +140). The client's +140, accepted at this step and summed at the lane's judgment (owner's rule of 11-29: a structural replacement is judged where it is complete): `row_turn` +69 (a step tells the life an event: the established and close comparisons and the arm), `pump` +56, `look` +53, `DueWord::write` +19, `SessionTimers::lower` +14 (out of line, new), the rest -71 | not read at this step | not read at this step | not read at this step | not read at this step | not read at this step | not read at this step |
+| D1.5c c4 | `58a45c27fb` | not read at this step: the bytes of the rows lent and given back, built only with `concurrent-reads`, are the coordinator's size row (8.4) | not read at this step | not read at this step | not read at this step | not read at this step | not read at this step | not read at this step |
 
 ### 8.2 D1.5c c3: one timer structure per session, the look on events
 
@@ -618,6 +620,47 @@ What this reads:
   that hands a record view to the dispatch's match is that step, read before its code as D1.2's was.
 - The client's job (28,281 at M0, its bound 21,211) has no queryable, no group and no history: D1.5,
   D1.3, D1.10, D1.11 and D1.12 are the steps that move it; it is read with each of them.
+
+### 8.4 D1.5c c4: Leader/Followers on the reader's seat
+
+Ruled 2026-12-03 (coordinator) before the code of the step, on c3. The step is the
+`concurrent-reads` form of 4.1, built on the one reader's seat (D6, `engine/seat.rs`) and on
+nothing beside it.
+
+- **The followers and the promotion are the seat's.** A read that reads waits for the seat in
+  `ReaderSeat::sit`, a follower while another read sits there; the read in the seat is the leader.
+  It stands up once its pass has claimed what it steps, and the next read the seat lets in leads
+  the next pass. No promotion of its own is kept.
+- **The claim of a handle is the face's read slot, taken by a try** (`DirectFace::try_slot`), as
+  the reads took it before the step. No claim type and no claim column: a face whose slot a read
+  holds is stepped by that read alone, from the claim to the give-back, so no face is stepped by
+  two threads at once.
+- **The rows lent are the leader's** (`LentSet`, a bit a row, in the seat with the buffer of its
+  waits, `ReaderOwn`), so whichever read sits next knows them. The leader's wait leaves out every
+  face whose row is lent: such a face's input is that step's, and a wait over it would find it at
+  once, again and again.
+- **The give-back.** A read gives back the rows it stepped once their slots are let go of. Where
+  the seat is free it sits there for no time (`sit(0)`), takes the rows out of the rows lent and
+  tells the kept set what its turns came to; no read is woken, since none leads. Where a read leads,
+  the rows are marked given back (`ReturnedRows`, one word a group of 64 rows, set with a release),
+  and the leader's wait is woken only where it leaves out what a row brings now: an entry of the
+  face's own, input it holds, a write it owes, or a due before the wait ends, read from the end the
+  leader's wait publishes as it begins (`ReturnedRows::begin_wait`, ordered against the give-back by
+  a fence on each side). The next leader folds what was given back into the rows lent as it begins
+  its pass.
+- **The kept set** (`KeptWaits`) is the seat's across reads in every form; a pass waits on it only
+  with no row lent, since the set names every face.
+- **Deleted**: `HandBack`, the wait of one read behind another (a read that found the seat taken
+  slept until the reader in it ended a pass, served by that pass), held for good by the capability
+  cost gate's `Removed` pattern `HAND_BACK` (case `pico-default`).
+- **Cost accepted**: the rows lent and given back (`LentSet` in the seat, `ReturnedRows` beside
+  it), built only with `concurrent-reads`; their bytes are a reading of the coordinator's size row.
+  Without the switch, as in the zenoh-pico preset, none of it is built and the gate forbids the
+  leader's bodies there (`CONCURRENT_READS`: `lead_read`, `step_lent`).
+- **Acceptance**: no face stepped by two threads at once (`Takes::rows_stepped_twice` read by
+  `two_program_threads_read_a_two_link_session_one_reader_at_a_time` and
+  `two_faces_are_processed_in_parallel`; the seat's and the lent rows' own tests under `seat::`,
+  the Miri lane's filter); faces processed in parallel (`two_faces_are_processed_in_parallel`).
 
 ## 9. Documents it amends, and why
 
