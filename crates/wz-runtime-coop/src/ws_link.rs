@@ -23,7 +23,8 @@ use wz_session_core::ws_link::{
     MAX_HEAD_LEN, OP_BINARY, OP_CLOSE, OP_CONTINUATION, OP_PING, OP_PONG,
 };
 
-use crate::stream_link::{Front, StreamEnds, StreamFraming, StreamSocket};
+use crate::erased_socket::SocketFault;
+use crate::stream_link::{Front, StreamEnds, StreamFraming};
 
 /// What a stack's `ws/` links draw on besides their connections, on either profile: the clock an
 /// opening handshake is timed on and the entropy of a client's key and mask keys. A value the
@@ -339,14 +340,17 @@ impl StreamFraming for WsFraming {
         control.from < control.len
     }
 
-    fn write_control<S: StreamSocket>(&self, socket: &S) -> Result<bool, S::Error> {
+    fn write_control(
+        &self,
+        write: &mut dyn FnMut(&[u8]) -> Result<usize, SocketFault>,
+    ) -> Result<bool, SocketFault> {
         let mut control = self.control.borrow_mut();
         while control.from < control.len {
             let rest = control
                 .bytes
                 .get(control.from..control.len)
                 .unwrap_or_default();
-            let taken = socket.write(rest)?;
+            let taken = write(rest)?;
             if taken == 0 {
                 return Ok(false);
             }

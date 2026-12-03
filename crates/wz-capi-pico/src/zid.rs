@@ -295,25 +295,13 @@ pub unsafe extern "C" fn z_id_to_string(id: *const z_id_t, out: *mut z_owned_str
 /// space, whose key expressions and documents spell every zid this way
 /// (`vendor/zenoh-pico/src/api/admin_space.c` @ `_Z_RETURN_IF_ERR(z_id_to_string(zid, &zid_str));`).
 pub(crate) fn zid_hex(id: &[u8; Z_ID_SIZE]) -> [u8; Z_ID_SIZE * 2] {
-    let mut buf = [b'0'; Z_ID_SIZE * 2];
     // The bytes reversed, each high digit first, are the id read as a little-endian number written
-    // most significant digit first. It is written from the last character back and stops at its
-    // last nonzero digit, the zeros before it being the buffer's own: the count is the id's, not a
-    // constant, so the loop stays one short body rather than one copy per digit.
-    let mut rest = u128::from_le_bytes(*id);
-    for digit in buf.iter_mut().rev() {
-        if rest == 0 {
-            break;
-        }
-        if let Some(&hex) = HEX.get((rest & 0x0F) as usize) {
-            *digit = hex;
-        }
-        rest >>= 4;
-    }
+    // most significant digit first: the core's one writer of hexadecimal digits writes them at the
+    // end of the buffer, and the zeros before them are the buffer's own.
+    let mut buf = [b'0'; Z_ID_SIZE * 2];
+    wz_session_core::text_out::hexadecimal(u128::from_le_bytes(*id), &mut buf);
     buf
 }
-
-const HEX: &[u8; 16] = b"0123456789abcdef";
 
 /// pico's internal `_z_id_len`: the id's length with trailing zero bytes
 /// stripped (`src/protocol/core.c:35-45`). Taken BY VALUE, as pico declares it.

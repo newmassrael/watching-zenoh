@@ -75,16 +75,17 @@ use wz_session_core::app_link_table::{
     SendGate, SendStep, StreamRead, DATAGRAM_MAX,
 };
 use wz_session_core::app_transport::{AppTransport, SessionTransport};
-use wz_session_core::byte_cells::ByteBuf;
+use wz_session_core::byte_cells::{ByteBuf, CellFlag};
 use wz_session_core::group_locator::{GroupLocator, UdpGroup};
 
+use crate::erased_socket::HoldsSocket;
 use crate::group_transport::{
     GroupBuffer, GroupReceive, GroupRx, GroupSend, GroupSource, GroupTransport, SplitGroup,
 };
 use crate::ip_link::{owned_open_opened, OwnedLink};
 use crate::ip_stack::heap_link;
 use crate::link_cells::{CellRc, CellSource, CountKind, OneTask};
-use crate::link_storage::{BufferSource, LinkBuffers, RxOf, RxStore, TxOf, TxStore};
+use crate::link_storage::{BufferSource, LinkBuffers, RxOf, TxOf};
 use crate::session_drive::{
     Dialled, LinkListener, LinkOpenError, LinkProto, LinkWait, LinkWaits, Locator, NoWaits,
     OpenedLink, PendingDial, SessionLinks, StackWake, WaitOn,
@@ -811,15 +812,6 @@ pub struct AppStreamSocket {
 impl StreamSocket for AppStreamSocket {
     type Error = AppLinkError;
 
-    type Link<
-        B: crate::link_storage::RxStore + 'static,
-        X: crate::link_storage::TxStore + 'static,
-        W: crate::session_drive::InputWaiter,
-    >
-        = crate::stream_link::StreamDriver<Self, B, X, crate::stream_link::LengthPrefix, W>
-    where
-        Self: 'static;
-
     fn ends(&self) -> StreamEnds<'_> {
         StreamEnds::Ip {
             proto: LinkProto::Tcp,
@@ -961,7 +953,10 @@ enum AppDialing<N: CountKind> {
     Pending(PendingAppLink<N>),
 }
 
-impl<N: CountKind> PendingDial<AppPump<N>, N> for AppDial<N> {
+impl<N: CountKind> PendingDial<AppPump<N>, N> for AppDial<N>
+where
+    N::Flag: HoldsSocket<AppDatagramSocket> + HoldsSocket<AppStreamSocket>,
+{
     fn poll(&mut self) -> Option<Result<OpenedLink<AppPump<N>, N>, LinkOpenError>> {
         match &mut self.0 {
             AppDialing::Made(made) => made.poll(),
@@ -991,7 +986,10 @@ struct PendingAppLink<N: CountKind> {
     cells: N::Cells,
 }
 
-impl<N: CountKind> PendingDial<AppPump<N>, N> for PendingAppLink<N> {
+impl<N: CountKind> PendingDial<AppPump<N>, N> for PendingAppLink<N>
+where
+    N::Flag: HoldsSocket<AppDatagramSocket> + HoldsSocket<AppStreamSocket>,
+{
     fn poll(&mut self) -> Option<Result<OpenedLink<AppPump<N>, N>, LinkOpenError>> {
         let held = self.held.as_ref()?;
         let handle = held.handle;
@@ -1526,10 +1524,7 @@ struct OwnerWaits(bool);
 
 impl OwnerWaits {
     /// A stream link as the links open it, set where it lies.
-    fn stream<B: RxStore, X: TxStore>(
-        self,
-        link: &mut StreamDriver<AppStreamSocket, B, X>,
-    ) -> &mut StreamDriver<AppStreamSocket, B, X> {
+    fn stream<C: CellFlag>(self, link: &mut StreamDriver<C>) -> &mut StreamDriver<C> {
         if self.0 {
             link.wait_by_owner();
         }
@@ -1537,10 +1532,7 @@ impl OwnerWaits {
     }
 
     /// A datagram link as the links open it, set where it lies.
-    fn datagram<B: RxStore, X: TxStore>(
-        self,
-        link: &mut UdpDriver<AppDatagramSocket, B, X>,
-    ) -> &mut UdpDriver<AppDatagramSocket, B, X> {
+    fn datagram<C: CellFlag>(self, link: &mut UdpDriver<C>) -> &mut UdpDriver<C> {
         if self.0 {
             link.wait_by_owner();
         }
@@ -1558,7 +1550,10 @@ impl OwnerWaits {
         peer: SocketAddr,
         rx: RxOf<N>,
         tx: TxOf<N>,
-    ) -> Result<OpenedLink<AppPump<N>, N>, LinkOpenError> {
+    ) -> Result<OpenedLink<AppPump<N>, N>, LinkOpenError>
+    where
+        N::Flag: HoldsSocket<AppDatagramSocket>,
+    {
         let link =
             heap_link::<_, N>(cells, datagram_ends_fit(&socket, Some(peer)))?.made(|place| {
                 self.datagram(place.write(UdpDriver::initiator_in(socket, peer, rx, tx)))
@@ -1575,7 +1570,10 @@ impl OwnerWaits {
         stream: AppStreamSocket,
         rx: RxOf<N>,
         tx: TxOf<N>,
-    ) -> Result<OpenedLink<AppPump<N>, N>, LinkOpenError> {
+    ) -> Result<OpenedLink<AppPump<N>, N>, LinkOpenError>
+    where
+        N::Flag: HoldsSocket<AppStreamSocket>,
+    {
         let link = heap_link::<_, N>(cells, stream_ends_fit(&stream))?
             .made(|place| self.stream(StreamDriver::over_in(place, stream, rx, tx)))?;
         Ok(owned_open_opened(link))
@@ -1658,7 +1656,10 @@ impl<N: CountKind> AppLinks<N> {
     }
 }
 
-impl<N: CountKind> SessionLinks<N> for AppLinks<N> {
+impl<N: CountKind> SessionLinks<N> for AppLinks<N>
+where
+    N::Flag: HoldsSocket<AppDatagramSocket> + HoldsSocket<AppStreamSocket>,
+{
     type Pump = AppPump<N>;
 
     type Dial = AppDial<N>;
@@ -1793,8 +1794,8 @@ impl<N: CountKind> SessionLinks<N> for AppLinks<N> {
 
     /// The larger cell of these links' two: a datagram link's and a stream link's.
     const LINK_CELL_BYTES: usize = crate::link_cells::larger_cell(
-        CellRc::<UdpDriver<AppDatagramSocket, RxOf<N>, TxOf<N>>>::cell_bytes(),
-        CellRc::<StreamDriver<AppStreamSocket, RxOf<N>, TxOf<N>>>::cell_bytes(),
+        CellRc::<UdpDriver<<N as CountKind>::Flag>>::cell_bytes(),
+        CellRc::<StreamDriver<<N as CountKind>::Flag>>::cell_bytes(),
     );
 
     /// Every link opened from now on, and every one a listener opened after this takes, is placed
@@ -1846,7 +1847,10 @@ struct AppDatagramListener<N: CountKind> {
     cells: N::Cells,
 }
 
-impl<N: CountKind> LinkListener<AppPump<N>, N> for AppDatagramListener<N> {
+impl<N: CountKind> LinkListener<AppPump<N>, N> for AppDatagramListener<N>
+where
+    N::Flag: HoldsSocket<AppDatagramSocket> + HoldsSocket<AppStreamSocket>,
+{
     fn local(&self) -> Locator {
         Locator::udp(self.at)
     }
@@ -1893,7 +1897,10 @@ struct AppLinkListener<N: CountKind> {
     cells: N::Cells,
 }
 
-impl<N: CountKind> LinkListener<AppPump<N>, N> for AppLinkListener<N> {
+impl<N: CountKind> LinkListener<AppPump<N>, N> for AppLinkListener<N>
+where
+    N::Flag: HoldsSocket<AppDatagramSocket> + HoldsSocket<AppStreamSocket>,
+{
     fn local(&self) -> Locator {
         Locator::tcp(self.listener.local())
     }

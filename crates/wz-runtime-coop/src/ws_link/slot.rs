@@ -27,6 +27,7 @@ use wz_session_core::session_slot::SlotDriver;
 use super::handshake::{answer_request, client_keys, read_answer, send_request, OPEN_WAIT_US};
 use super::{WsFraming, WsSource};
 use crate::ip_stack::{named, opens_ipv6, IpDriver, IpStack};
+use crate::link_storage::{RxRegion, TxRegion};
 use crate::session_drive::{Accept, Bind, DriverPump, LinkOpenError, Locator, SlotStack};
 use crate::stream_link::{StreamDial, StreamDriver, StreamListen, StreamSocket};
 use crate::udp_link::{DatagramSocket, SERVICE_WAIT_MS};
@@ -87,7 +88,7 @@ where
     pub fn bind_initiator_in(
         &self,
         to: Locator,
-        out: &mut MaybeUninit<IpDriver<U, D::Stream, L::Stream>>,
+        out: &mut MaybeUninit<IpDriver>,
     ) -> Result<(), LinkOpenError> {
         match to.as_ws() {
             Some(ws) => self.dial_ws_in(ws.at, out),
@@ -99,7 +100,7 @@ where
     fn dial_ws_in(
         &self,
         at: SocketAddr,
-        out: &mut MaybeUninit<IpDriver<U, D::Stream, L::Stream>>,
+        out: &mut MaybeUninit<IpDriver>,
     ) -> Result<(), LinkOpenError> {
         if !D::CARRIED || (at.is_ipv6() && !D::IPV6) {
             return Err(LinkOpenError::Unsupported);
@@ -158,7 +159,7 @@ fn wait_ms(remaining_us: u64) -> c_int {
     c_int::try_from(ms).unwrap_or(c_int::MAX)
 }
 
-impl<U, D, L, W> Bind<IpDriver<U, D::Stream, L::Stream>> for WsStack<U, D, L, W>
+impl<U, D, L, W> Bind<IpDriver> for WsStack<U, D, L, W>
 where
     U: DatagramSocket + 'static,
     D: StreamDial,
@@ -169,7 +170,7 @@ where
 {
     const IPV6: bool = opens_ipv6::<U, D, L>();
 
-    fn bind(&mut self, to: Locator) -> Result<IpDriver<U, D::Stream, L::Stream>, LinkOpenError> {
+    fn bind(&mut self, to: Locator) -> Result<IpDriver, LinkOpenError> {
         let mut out = MaybeUninit::uninit();
         self.bind_initiator_in(to, &mut out)?;
         // SAFETY: `bind_initiator_in` answered `Ok`, so it wrote `out`.
@@ -179,7 +180,7 @@ where
     fn bind_in(
         &mut self,
         to: Locator,
-        out: &mut MaybeUninit<IpDriver<U, D::Stream, L::Stream>>,
+        out: &mut MaybeUninit<IpDriver>,
     ) -> Result<(), LinkOpenError> {
         self.bind_initiator_in(to, out)
     }
@@ -194,15 +195,11 @@ where
     L::Stream: 'static,
     W: WsSource + 'static,
 {
-    type Driver = IpDriver<U, D::Stream, L::Stream>;
-    type Pump = DriverPump<IpDriver<U, D::Stream, L::Stream>>;
+    type Driver = IpDriver;
+    type Pump = DriverPump<IpDriver>;
     type Lane = ();
 
-    fn pump(
-        &self,
-        driver: SlotDriver<IpDriver<U, D::Stream, L::Stream>>,
-        _lane: Option<()>,
-    ) -> Self::Pump {
+    fn pump(&self, driver: SlotDriver<IpDriver>, _lane: Option<()>) -> Self::Pump {
         DriverPump(driver)
     }
 }
@@ -283,7 +280,7 @@ where
     }
 }
 
-impl<A, U, L, W, const H: usize> Accept<IpDriver<U, A::Stream, L>> for WsAcceptor<A, U, L, W, H>
+impl<A, U, L, W, const H: usize> Accept<IpDriver> for WsAcceptor<A, U, L, W, H>
 where
     A: StreamListen,
     A::Stream: 'static,
@@ -294,7 +291,7 @@ where
     /// The server's end of the first link whose request is answered, `Ok(None)` while none is. A
     /// handshake that failed or ran past ten seconds is let go, its connection closed and its
     /// buffers back in the tables, and its row free for the next connection.
-    fn accept(&mut self) -> Result<Option<IpDriver<U, A::Stream, L>>, LinkOpenError> {
+    fn accept(&mut self) -> Result<Option<IpDriver>, LinkOpenError> {
         self.take_next()?;
         let now = self.source.now_us();
         for row in &mut self.rows {
@@ -311,9 +308,9 @@ where
                     };
                     return Ok(Some(IpDriver::Ws(StreamDriver::framed(
                         stream,
-                        rx,
+                        RxRegion::table(rx),
                         held,
-                        tx,
+                        TxRegion::whole(tx),
                         WsFraming::server(),
                     ))));
                 }

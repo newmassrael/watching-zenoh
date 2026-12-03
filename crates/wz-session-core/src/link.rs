@@ -18,6 +18,7 @@ use alloc::vec::Vec;
 use core::net::SocketAddr;
 use wz_runtime_core::Runtime;
 
+use crate::endpoint::{AddressText, ConfigText, EndpointText};
 #[cfg(feature = "session-slot")]
 use crate::text_out::FixedText;
 use crate::text_out::TextOut;
@@ -332,8 +333,10 @@ impl LinkKind {
     /// Heap profile only: the locator is built as a `String`.
     #[cfg(feature = "alloc")]
     pub fn locator_for(&self, address: &str) -> String {
-        use alloc::format;
-        format!("{}/{address}{}", self.scheme(), self.locator_suffix())
+        let mut locator = String::new();
+        self.locator_text(LinkEnd::Named(address))
+            .write(&mut locator);
+        locator
     }
 
     /// The scheme a locator of this kind opens with, before its `/`: the table
@@ -353,16 +356,16 @@ impl LinkKind {
         }
     }
 
-    /// What a locator of this kind carries after its address. The `rel=1` is what makes the
-    /// reliable udp link DIALABLE as itself: a peer reading `udp/{address}` alone dials the
-    /// datagram link, which cannot talk to a reliable listener. Upstream's listener keeps its
+    /// The metadata a locator of this kind carries after its address's `?`, empty for none. The
+    /// `rel=1` is what makes the reliable udp link DIALABLE as itself: a peer reading
+    /// `udp/{address}` alone dials the datagram link, which cannot talk to a reliable listener. Upstream's listener keeps its
     /// endpoint's metadata on the locator it returns for the same reason
     /// (`io/zenoh-link-commons/src/quic/unicast.rs` @ `endpoint.metadata(),`); the QUIC
     /// datagram link is told apart from the stream one by `rel=0` likewise.
-    pub const fn locator_suffix(self) -> &'static str {
+    pub const fn locator_metadata(self) -> &'static str {
         match self {
-            LinkKind::UdpReliable => "?rel=1",
-            LinkKind::QuicDatagram => "?rel=0",
+            LinkKind::UdpReliable => "rel=1",
+            LinkKind::QuicDatagram => "rel=0",
             LinkKind::Tcp
             | LinkKind::Udp
             | LinkKind::Tls
@@ -372,6 +375,22 @@ impl LinkKind {
             | LinkKind::UnixsockStream
             | LinkKind::Vsock
             | LinkKind::Ws => "",
+        }
+    }
+
+    /// The locator of a link of this kind whose end is `end`, `<scheme>/<address>[?<metadata>]`,
+    /// as the endpoint's one writer writes it: the one text every locator of a link is written
+    /// as, for a reader that keeps it (`Self::locator_for`) and for one lent its ends
+    /// ([`write_locator`]).
+    pub const fn locator_text(self, end: LinkEnd<'_>) -> EndpointText<'_> {
+        EndpointText {
+            scheme: self.scheme(),
+            address: match end {
+                LinkEnd::Ip(at) => AddressText::Socket(at),
+                LinkEnd::Named(name) => AddressText::Text(name),
+            },
+            metadata: self.locator_metadata(),
+            config: ConfigText::Span(""),
         }
     }
 }
@@ -1636,16 +1655,11 @@ impl<'a> LinkEnds<'a> {
     }
 }
 
-/// `<scheme>/<address><suffix>` of one end of a link of `kind`: the one writer of a link's
-/// locator, for the ends a driver lends and for the ends a face's row keeps of them.
-pub fn write_locator<W: TextOut + ?Sized>(kind: LinkKind, end: LinkEnd<'_>, out: &mut W) {
-    out.push_str(kind.scheme());
-    out.push_str("/");
-    match end {
-        LinkEnd::Ip(at) => out.push_socket_addr(at),
-        LinkEnd::Named(name) => out.push_str(name),
-    }
-    out.push_str(kind.locator_suffix());
+/// `<scheme>/<address>[?<metadata>]` of one end of a link of `kind` ([`LinkKind::locator_text`]),
+/// for the ends a driver lends and for the ends a face's row keeps of them: a shell that hands
+/// `out` to the endpoint's one writer ([`EndpointText::write`]) as a sink of pieces.
+pub fn write_locator<W: TextOut + ?Sized>(kind: LinkKind, end: LinkEnd<'_>, mut out: &mut W) {
+    kind.locator_text(end).write(&mut out);
 }
 
 /// The ends a heap-profile driver keeps, opened once and lent as [`LinkEnds`]: two socket
@@ -2998,6 +3012,31 @@ mod tests {
                 .expect("a String holds any");
             assert_eq!(named.src, kind.locator_for("/tmp/a.sock"), "{kind:?}");
             assert_eq!(named.dst, kind.locator_for("2:7447"), "{kind:?}");
+        }
+    }
+
+    /// Every kind's locator is its scheme, a `/`, the address as `Display` writes it, and the
+    /// kind's metadata after a `?` where it has one, from a socket's address and from a name alike.
+    /// Turned red by a metadata written without its `?` or a `?` written with none
+    /// (`EndpointText::write`'s `out.put("?")`), or by `LinkKind::locator_metadata` naming another
+    /// marker than the one written here.
+    #[test]
+    fn a_kinds_locator_carries_its_metadata_after_a_question_mark() {
+        use crate::text_out::FixedText;
+        let at = SocketAddr::from(([127, 0, 0, 1], 7447));
+        for &kind in LinkKind::ALL {
+            let suffix = match kind {
+                LinkKind::UdpReliable => "?rel=1",
+                LinkKind::QuicDatagram => "?rel=0",
+                _ => "",
+            };
+            let expected = std::format!("{}/127.0.0.1:7447{suffix}", kind.scheme());
+            let mut ip: FixedText<64> = FixedText::new();
+            write_locator(kind, LinkEnd::Ip(at), &mut ip);
+            assert_eq!(ip.finish(), Ok(expected.as_str()), "{kind:?}");
+            let mut named: FixedText<64> = FixedText::new();
+            write_locator(kind, LinkEnd::Named("127.0.0.1:7447"), &mut named);
+            assert_eq!(named.finish(), Ok(expected.as_str()), "{kind:?}");
         }
     }
 

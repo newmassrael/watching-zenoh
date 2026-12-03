@@ -214,36 +214,134 @@ impl Entry<'_> {
 #[cfg(unix)]
 type Source<'s> = &'s dyn Fn(&mut dyn FnMut(Entry<'_>)) -> bool;
 
+/// A question of the interfaces, asked of each entry a walk hands it ([`ask`]), with the caller's
+/// buffer its answers are folded into and what it notes of the entries it reads.
+#[cfg(unix)]
+enum Question<'q, 'b> {
+    /// The first unicast address of the family `v6` names, not a loopback's, of an interface
+    /// that can carry multicast, with that interface's index.
+    LinkInterface {
+        v6: bool,
+        first: &'q mut Option<LinkInterface>,
+    },
+    /// The unicast addresses `keep` takes of the interface named `name`, and what the walk saw of
+    /// that interface.
+    UnicastOfInterface {
+        name: &'q [u8],
+        keep: &'q dyn Fn(&IpAddr) -> bool,
+        out: &'q mut Fold<'b, IpAddr>,
+        seen: &'q mut Seen,
+    },
+    /// The index of every interface that holds `address`, a canonical address that is specified.
+    IndicesOfAddress {
+        address: IpAddr,
+        out: &'q mut Fold<'b, u32>,
+    },
+    /// The first IPv4 address of every interface that can carry multicast, one for each.
+    MulticastInterfaces {
+        out: &'q mut Fold<'b, MulticastInterface>,
+    },
+}
+
+/// What a walk saw of the interface a question names: whether an entry of it was listed, and
+/// whether any of its entries said it is up and running.
+#[cfg(unix)]
+#[derive(Default)]
+struct Seen {
+    found: bool,
+    up: bool,
+    running: bool,
+}
+
+#[cfg(unix)]
+impl Question<'_, '_> {
+    /// Ask the question of one entry, folding what it keeps into the question's buffer.
+    fn visit(&mut self, entry: Entry<'_>) {
+        match self {
+            Question::LinkInterface { v6, first } => {
+                if first.is_some() {
+                    return;
+                }
+                let routable = entry.address.filter(|address| {
+                    entry.carries_multicast()
+                        && !address.is_multicast()
+                        && !address.is_loopback()
+                        && address.is_ipv6() == *v6
+                });
+                if let Some(address) = routable {
+                    **first = Some(LinkInterface {
+                        index: entry.interface_index(),
+                        address,
+                    });
+                }
+            }
+            Question::UnicastOfInterface {
+                name,
+                keep,
+                out,
+                seen,
+            } => {
+                if entry.name != *name {
+                    return;
+                }
+                seen.found = true;
+                seen.up |= entry.up;
+                seen.running |= entry.running;
+                if let Some(address) = entry
+                    .address
+                    .filter(|address| !address.is_multicast() && keep(address))
+                {
+                    out.keep(address);
+                }
+            }
+            Question::IndicesOfAddress { address, out } => {
+                if entry.address == Some(*address) {
+                    let index = entry.interface_index();
+                    if index != 0 {
+                        out.keep(index);
+                    }
+                }
+            }
+            Question::MulticastInterfaces { out } => {
+                let Some(ipv4) = entry.scouting_ipv4() else {
+                    return;
+                };
+                let index = entry.interface_index();
+                if out.held().iter().all(|taken| taken.index != index) {
+                    out.keep(MulticastInterface { index, ipv4 });
+                }
+            }
+        }
+    }
+}
+
+/// The one walk every question of the interfaces is: each entry `source` lists handed to
+/// `question`, in order. `false` when the entries could not be read. Out of line and generic over
+/// nothing, so a build that asks every question carries one walk and one visit.
+#[cfg(unix)]
+#[inline(never)]
+fn ask(source: Source<'_>, question: &mut Question<'_, '_>) -> bool {
+    source(&mut |entry| question.visit(entry))
+}
+
 /// The first unicast address of the family `v6` names, not a loopback's, of an interface `source`
 /// lists that can carry multicast, with that interface's index; `Ok(None)` when none holds one,
 /// [`IfaceResolveError::Undetermined`] when the entries could not be read. See
 /// [`InterfaceTable::link_interface`] for the rule. The index is asked of the system for the
 /// entry taken alone.
 #[cfg(unix)]
-#[inline(never)]
 fn link_interface_in(
     source: Source<'_>,
     v6: bool,
 ) -> Result<Option<LinkInterface>, IfaceResolveError> {
     let mut first = None;
-    let read = source(&mut |entry| {
-        if first.is_some() {
-            return;
-        }
-        let routable = entry.address.filter(|address| {
-            entry.carries_multicast()
-                && !address.is_multicast()
-                && !address.is_loopback()
-                && address.is_ipv6() == v6
-        });
-        if let Some(address) = routable {
-            first = Some(LinkInterface {
-                index: entry.interface_index(),
-                address,
-            });
-        }
-    });
-    if read {
+    if ask(
+        source,
+        &mut Question::LinkInterface {
+            v6,
+            first: &mut first,
+        },
+    ) {
         Ok(first)
     } else {
         Err(IfaceResolveError::Undetermined)
@@ -254,39 +352,33 @@ fn link_interface_in(
 /// `out`, or why there are none to give. See [`InterfaceTable::unicast_addresses_of_interface`] for
 /// the rule.
 #[cfg(unix)]
-#[inline(never)]
 fn unicast_of_interface_in(
     source: Source<'_>,
     name: &[u8],
     keep: &dyn Fn(&IpAddr) -> bool,
     out: &mut [IpAddr],
 ) -> Result<Kept, IfaceResolveError> {
-    let (mut found, mut up, mut running) = (false, false, false);
     let mut fold = Fold::new(out);
-    let read = source(&mut |entry| {
-        if entry.name != name {
-            return;
-        }
-        found = true;
-        up |= entry.up;
-        running |= entry.running;
-        if let Some(address) = entry
-            .address
-            .filter(|address| !address.is_multicast() && keep(address))
-        {
-            fold.keep(address);
-        }
-    });
+    let mut seen = Seen::default();
+    let read = ask(
+        source,
+        &mut Question::UnicastOfInterface {
+            name,
+            keep,
+            out: &mut fold,
+            seen: &mut seen,
+        },
+    );
     if !read {
         return Err(IfaceResolveError::Undetermined);
     }
-    if !found {
+    if !seen.found {
         return Err(IfaceResolveError::NotFound);
     }
-    if !up {
+    if !seen.up {
         return Err(IfaceResolveError::NotUp);
     }
-    if !running {
+    if !seen.running {
         return Err(IfaceResolveError::NotRunning);
     }
     Ok(fold.kept)
@@ -297,21 +389,18 @@ fn unicast_of_interface_in(
 /// `None` when the entries could not be read. See [`InterfaceTable::indices_of_address`] for the
 /// rule.
 #[cfg(unix)]
-#[inline(never)]
 fn indices_of_address_in(source: Source<'_>, address: IpAddr, out: &mut [u32]) -> Option<Kept> {
     if address.is_unspecified() {
         return Some(Kept::default());
     }
-    let address = address.to_canonical();
     let mut fold = Fold::new(out);
-    let read = source(&mut |entry| {
-        if entry.address == Some(address) {
-            let index = entry.interface_index();
-            if index != 0 {
-                fold.keep(index);
-            }
-        }
-    });
+    let read = ask(
+        source,
+        &mut Question::IndicesOfAddress {
+            address: address.to_canonical(),
+            out: &mut fold,
+        },
+    );
     read.then_some(fold.kept)
 }
 
@@ -320,18 +409,12 @@ fn indices_of_address_in(source: Source<'_>, address: IpAddr, out: &mut [u32]) -
 /// the walk keeps no list of names and makes none. `None` when the entries could not be read. See
 /// [`InterfaceTable::multicast_interface_addresses`] for the rule.
 #[cfg(unix)]
-#[inline(never)]
 fn multicast_interfaces_in(source: Source<'_>, out: &mut [MulticastInterface]) -> Option<Kept> {
     let mut fold = Fold::new(out);
-    let read = source(&mut |entry| {
-        let Some(ipv4) = entry.scouting_ipv4() else {
-            return;
-        };
-        let index = entry.interface_index();
-        if fold.held().iter().all(|taken| taken.index != index) {
-            fold.keep(MulticastInterface { index, ipv4 });
-        }
-    });
+    let read = ask(
+        source,
+        &mut Question::MulticastInterfaces { out: &mut fold },
+    );
     read.then_some(fold.kept)
 }
 
@@ -585,12 +668,14 @@ pub fn walk_multicast_interface_addresses<T>(
     Some(ask(&mut addresses))
 }
 
-/// The system's index of the interface whose name is `name`, 0 for none: `name` is a name the
-/// system's list gave, so it holds no NUL, and a longer one than an interface's name can be is
-/// none.
+/// The system's index of the interface whose name is `name`, 0 for none: a name with a NUL in
+/// it, at which the system would read a shorter name, or longer than an interface's name can be,
+/// is none. The name is copied with its terminator into a buffer of the stack, so no text of it is
+/// made on the heap. Out of line: the walk's entries and a locator's `#iface=` both read by it.
 #[cfg(unix)]
+#[inline(never)]
 fn index_of_name_bytes(name: &[u8]) -> u32 {
-    if name.len() >= libc::IF_NAMESIZE {
+    if name.len() >= libc::IF_NAMESIZE || name.contains(&0) {
         return 0;
     }
     let mut text = [0u8; libc::IF_NAMESIZE];
@@ -624,13 +709,11 @@ pub fn unicast_addresses_of_interface(
 
 /// The system's index of the interface named `name`: what an IPv6 group is joined on and sent out
 /// of, where an IPv4 one names an address. A name the system does not know, or one with a NUL in
-/// it, which can name no interface, is [`IfaceResolveError::NotFound`].
+/// it, which can name no interface, is [`IfaceResolveError::NotFound`]. Read by the one reader of
+/// an index by name, as a walk reads an entry's ([`index_of_name_bytes`]).
 #[cfg(unix)]
 pub fn interface_index_of_name(name: &str) -> Result<u32, IfaceResolveError> {
-    let name = alloc::ffi::CString::new(name).map_err(|_| IfaceResolveError::NotFound)?;
-    // SAFETY: `name` is NUL-terminated and outlives the call, which only reads it; 0 is the
-    // answer for a name no interface has.
-    match unsafe { libc::if_nametoindex(name.as_ptr()) } {
+    match index_of_name_bytes(name.as_bytes()) {
         0 => Err(IfaceResolveError::NotFound),
         index => Ok(index),
     }
@@ -1217,6 +1300,26 @@ mod tests {
                 interface_indices_of_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED), &mut [0u32; 1]),
                 Ok(Kept::default())
             );
+        }
+
+        /// A name that holds a NUL finds no index even where the text before the NUL names an
+        /// interface the host has, and a name as long as the system's buffer finds none either.
+        /// Turned red by a reader of an index that hands the system the name up to its NUL.
+        #[test]
+        fn a_name_with_a_nul_finds_no_index_of_the_name_before_it() {
+            let table = InterfaceTable::read().expect("getifaddrs reads the host's list");
+            let named = table
+                .rows
+                .iter()
+                .find(|row| row.index != 0)
+                .expect("the host has an interface with an index");
+            assert_eq!(interface_index_of_name(&named.name), Ok(named.index));
+            let cut = alloc::format!("{}\0x", named.name);
+            assert_eq!(
+                interface_index_of_name(&cut),
+                Err(IfaceResolveError::NotFound)
+            );
+            assert_eq!(index_of_name_bytes(&[b'a'; libc::IF_NAMESIZE]), 0);
         }
     }
 }

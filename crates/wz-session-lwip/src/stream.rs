@@ -75,21 +75,6 @@ where
 {
     type Error = TcpError;
 
-    type Link<
-        B: wz_runtime_coop::link_storage::RxStore + 'static,
-        X: wz_runtime_coop::link_storage::TxStore + 'static,
-        W: wz_runtime_coop::session_drive::InputWaiter,
-    >
-        = wz_runtime_coop::stream_link::StreamDriver<
-        Self,
-        B,
-        X,
-        wz_runtime_coop::stream_link::LengthPrefix,
-        W,
-    >
-    where
-        Self: 'static;
-
     // This end is the address the stack routes to the peer from, on the port it picked.
     fn ends(&self) -> StreamEnds<'_> {
         let addr = route_source(ipv4_addr_from_octets(self.peer.ip().octets()))
@@ -625,7 +610,7 @@ mod tests {
     #[cfg(all(not(feature = "static-link-storage"), not(feature = "session-slot")))]
     #[test]
     fn the_stream_link_frames_a_batch_over_lwip() {
-        use wz_runtime_coop::link_storage::HeapTx;
+        use wz_runtime_coop::link_storage::TxRegion;
         use wz_runtime_coop::session_drive::SessionDatagramLink;
         use wz_runtime_coop::stream_link::StreamDriver;
         use wz_session_core::link::BoxedLinkDriver;
@@ -639,7 +624,7 @@ mod tests {
         let stream = dial(link)
             .dial(SocketAddr::from(([127, 0, 0, 1], 47_303)))
             .expect("dial");
-        let driver = StreamDriver::with_buffers(stream, 2_048, HeapTx::new(2, 2_048));
+        let driver = StreamDriver::with_buffers(stream, 2_048, TxRegion::heap(2, 2_048));
 
         let batch = [7u8; 300];
         assert!(matches!(
@@ -671,7 +656,7 @@ mod tests {
     #[cfg(all(not(feature = "static-link-storage"), not(feature = "session-slot")))]
     #[test]
     fn a_dialled_and_an_accepted_stream_carry_batches_both_ways_through_the_stream_link() {
-        use wz_runtime_coop::link_storage::HeapTx;
+        use wz_runtime_coop::link_storage::TxRegion;
         use wz_runtime_coop::session_drive::SessionDatagramLink;
         use wz_runtime_coop::stream_link::StreamDriver;
         use wz_session_core::link::{BoxedLinkDriver, LinkSendOutcome};
@@ -701,8 +686,8 @@ mod tests {
             SocketAddr::from(([127, 0, 0, 1], dialled_port))
         );
 
-        let client = StreamDriver::with_buffers(dialled, 2_048, HeapTx::new(2, 2_048));
-        let server = StreamDriver::with_buffers(accepted, 2_048, HeapTx::new(2, 2_048));
+        let client = StreamDriver::with_buffers(dialled, 2_048, TxRegion::heap(2, 2_048));
+        let server = StreamDriver::with_buffers(accepted, 2_048, TxRegion::heap(2, 2_048));
 
         fn carry(
             from: &impl BoxedLinkDriver,
