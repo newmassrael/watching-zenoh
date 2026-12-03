@@ -20209,6 +20209,254 @@ mod tests {
         }
     }
 
+    /// The head of the CBOR item at `at`: its major type, its argument and
+    /// where what follows the head begins. Definite lengths only, which is all
+    /// the row-facts writer writes.
+    fn cbor_head(b: &[u8], at: usize) -> (u8, u64, usize) {
+        let (major, info) = (b[at] >> 5, b[at] & 0x1f);
+        let wide = |n: usize| {
+            b[at + 1..at + 1 + n]
+                .iter()
+                .fold(0u64, |v, &x| (v << 8) | u64::from(x))
+        };
+        match info {
+            0..=23 => (major, u64::from(info), at + 1),
+            24 => (major, wide(1), at + 2),
+            25 => (major, wide(2), at + 3),
+            26 => (major, wide(4), at + 5),
+            27 => (major, wide(8), at + 9),
+            _ => panic!("an indefinite length at {at}"),
+        }
+    }
+
+    /// Where the CBOR item that begins at `at` ends.
+    fn cbor_item_end(b: &[u8], at: usize) -> usize {
+        let (major, arg, mut i) = cbor_head(b, at);
+        match major {
+            2 | 3 => i + arg as usize,
+            4 | 5 => {
+                let items = if major == 5 { 2 * arg } else { arg };
+                for _ in 0..items {
+                    i = cbor_item_end(b, i);
+                }
+                i
+            }
+            6 => cbor_item_end(b, i),
+            _ => i,
+        }
+    }
+
+    /// The entries of the CBOR map at `at`: each key, where its entry begins,
+    /// where its value begins and where the entry ends.
+    fn cbor_entries(b: &[u8], at: usize) -> Vec<(String, usize, usize, usize)> {
+        let (major, n, mut i) = cbor_head(b, at);
+        assert_eq!(major, 5, "a map at {at}");
+        let mut out = Vec::new();
+        for _ in 0..n {
+            let (kmajor, klen, kstart) = cbor_head(b, i);
+            assert_eq!(kmajor, 3, "a text key at {i}");
+            let key = String::from_utf8(b[kstart..kstart + klen as usize].to_vec()).expect("utf-8");
+            let value = kstart + klen as usize;
+            let end = cbor_item_end(b, value);
+            out.push((key, i, value, end));
+            i = end;
+        }
+        out
+    }
+
+    /// The elements of the CBOR array at `at`, as where each begins.
+    fn cbor_elements(b: &[u8], at: usize) -> Vec<usize> {
+        let (major, n, mut i) = cbor_head(b, at);
+        assert_eq!(major, 4, "an array at {at}");
+        let mut out = Vec::new();
+        for _ in 0..n {
+            out.push(i);
+            i = cbor_item_end(b, i);
+        }
+        out
+    }
+
+    /// Whether the CBOR item at `at` is a default a reader could be told once:
+    /// null, false, 0, an empty text, array or map.
+    fn cbor_is_default(b: &[u8], at: usize) -> bool {
+        matches!(b[at], 0xf6 | 0xf4 | 0x00 | 0x60 | 0x80 | 0xa0)
+    }
+
+    /// Where the bytes of a row go, by the path of each member (`a.b`, an
+    /// array's members under `a[]`), down to `depth` levels.
+    #[derive(Default)]
+    struct RowBytes {
+        rows: usize,
+        total: usize,
+        /// Path -> (bytes of its entries, entries).
+        by_path: std::collections::BTreeMap<String, (usize, usize)>,
+        /// The bytes of every key text, at every depth.
+        key_bytes: usize,
+        /// The bytes of the entries whose value is a default.
+        default_bytes: usize,
+        /// The bytes of the top-level entries equal, byte for byte, to the same
+        /// entry of the row before in the same flow.
+        repeated_bytes: usize,
+    }
+
+    impl RowBytes {
+        fn walk(&mut self, b: &[u8], at: usize, path: &str, depth: usize) {
+            match b[at] >> 5 {
+                5 => {
+                    for (key, start, value, end) in cbor_entries(b, at) {
+                        let here = if path.is_empty() {
+                            key.clone()
+                        } else {
+                            format!("{path}.{key}")
+                        };
+                        let slot = self.by_path.entry(here.clone()).or_default();
+                        slot.0 += end - start;
+                        slot.1 += 1;
+                        self.key_bytes += value - start;
+                        if cbor_is_default(b, value) {
+                            self.default_bytes += end - start;
+                        }
+                        if depth > 1 {
+                            self.walk(b, value, &here, depth - 1);
+                        }
+                    }
+                }
+                4 => {
+                    for element in cbor_elements(b, at) {
+                        self.walk(b, element, &format!("{path}[]"), depth);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        /// Count the rows of one document.
+        fn document(&mut self, b: &[u8]) {
+            for (key, _, value, _) in cbor_entries(b, 0) {
+                if key != "stream_flows" && key != "datagram_flows" {
+                    continue;
+                }
+                for flow in cbor_elements(b, value) {
+                    let mut before: Vec<(String, Vec<u8>)> = Vec::new();
+                    for (fkey, _, fvalue, _) in cbor_entries(b, flow) {
+                        if fkey != "messages" {
+                            continue;
+                        }
+                        for row in cbor_elements(b, fvalue) {
+                            self.rows += 1;
+                            self.total += cbor_item_end(b, row) - row;
+                            self.walk(b, row, "", 3);
+                            let now: Vec<(String, Vec<u8>)> = cbor_entries(b, row)
+                                .into_iter()
+                                .map(|(k, s, _, e)| (k, b[s..e].to_vec()))
+                                .collect();
+                            self.repeated_bytes += now
+                                .iter()
+                                .filter(|entry| before.contains(entry))
+                                .map(|(_, bytes)| bytes.len())
+                                .sum::<usize>();
+                            before = now;
+                        }
+                    }
+                }
+            }
+        }
+
+        fn table(&self) -> String {
+            let mut lines: Vec<(usize, String)> = self
+                .by_path
+                .iter()
+                .filter(|(_, (bytes, _))| *bytes * 200 >= self.total)
+                .map(|(path, (bytes, n))| {
+                    (
+                        *bytes,
+                        format!(
+                            "{path:<48} {:>9.1} B/row {:>6.2}% ({n} entries)",
+                            *bytes as f64 / self.rows as f64,
+                            100.0 * *bytes as f64 / self.total as f64
+                        ),
+                    )
+                })
+                .collect();
+            lines.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+            let per = |n: usize| n as f64 / self.rows as f64;
+            format!(
+                "{} rows, {:.1} B/row; key text {:.1} B/row, default-valued entries {:.1} B/row, \
+                 top-level entries equal to the row before's {:.1} B/row\n{}",
+                self.rows,
+                per(self.total),
+                per(self.key_bytes),
+                per(self.default_bytes),
+                per(self.repeated_bytes),
+                lines
+                    .into_iter()
+                    .map(|(_, l)| l)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            )
+        }
+    }
+
+    /// (ABI 69) WHERE A ROW'S BYTES GO, on a long TCP session that publishes
+    /// small samples under a declared key expression, stepped through the
+    /// flagged door with `WZ_DISSECT_ROW_FACTS_CHANGED_HEADS` many rows at a
+    /// time: per member path, bytes per row and share, and what each way of
+    /// writing less could take. A measurement, not a verdict: run with
+    /// `--ignored --nocapture`, in release.
+    #[test]
+    #[ignore = "a measurement; run with --ignored --nocapture"]
+    fn where_a_row_facts_rows_bytes_go() {
+        const PUSHES: usize = 20_000;
+        const PER_STEP: usize = 2_000;
+        let file = wz_capture::fixtures::declared_push_run_capture("demo/sensor/temp", PUSHES, 24);
+        // Where each record of the classic little-endian pcap ends.
+        let mut ends = Vec::new();
+        let mut at = 24usize;
+        while at < file.len() {
+            let len = u32::from_le_bytes(file[at + 8..at + 12].try_into().expect("4 bytes"));
+            at += 16 + len as usize;
+            ends.push(at);
+        }
+        let packets = ends.len();
+        let h = open_live(WZ_DISSECT_LIMITS_NONE).expect("a handle opens");
+        let mut bytes = RowBytes::default();
+        let (mut cursor, mut took) = (0u64, std::time::Duration::ZERO);
+        let mut example = None;
+        let mut upto = 4;
+        while upto < packets {
+            upto = (upto + PER_STEP).min(packets);
+            let prefix = &file[..ends[upto - 1]];
+            assert_eq!(
+                unsafe { wz_dissect_live_follow(h, prefix.as_ptr(), prefix.len()) },
+                WZ_DISSECT_OK
+            );
+            let started = std::time::Instant::now();
+            let doc = live_row_facts_flagged(
+                h,
+                prefix,
+                cursor,
+                WZ_DISSECT_ROW_FACTS_CHANGED_HEADS,
+                1 << 26,
+            );
+            took += started.elapsed();
+            bytes.document(&doc);
+            let json = wz_capture::cbor_of_json::json_of_cbor(&doc).expect("one item");
+            if example.is_none() {
+                example = json
+                    .find("\"messages\":[{")
+                    .map(|at| json[at..(at + 3000).min(json.len())].to_string());
+            }
+            cursor = through_of_json(&json);
+        }
+        unsafe { wz_dissect_live_close(h) };
+        eprintln!(
+            "door {:.2} us/row\n{}\none row: {}",
+            took.as_nanos() as f64 / 1_000.0 / bytes.rows as f64,
+            bytes.table(),
+            example.unwrap_or_default()
+        );
+    }
+
     /// (ABI 41) A window of `0` is the door that has none, byte for byte, and the
     /// door refuses what the door it widens refuses.
     #[test]

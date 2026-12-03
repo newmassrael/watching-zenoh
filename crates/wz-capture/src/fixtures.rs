@@ -903,6 +903,75 @@ pub fn push_run_capture_of(
     crate::pcap::write(crate::link::LINKTYPE_ETHERNET, &refs)
 }
 
+/// ONE long TCP session in which the dialling side declares `keyexpr` under
+/// [`ALIAS_ID`] once and then publishes `pushes` messages under that id, each
+/// a `Push` of `payload_len` bytes in its own reliable `Frame` and its own
+/// segment, 119 us apart on a real clock: the shape of a tap on a publisher of
+/// small samples at about 8,400 messages a second, which a cost per row is
+/// measured on.
+///
+/// The declaration is the session's frame 0 and the pushes frames 1 onwards,
+/// so every frame is one step after the one before.
+pub fn declared_push_run_capture(
+    keyexpr: &'static str,
+    pushes: usize,
+    payload_len: usize,
+) -> Vec<u8> {
+    const ISN: u32 = 1000;
+    const PORT: u16 = 43210;
+    const EPOCH_S: u64 = 1_700_000_000;
+    const APART_US: u64 = 119;
+    let mut units = full_handshake();
+    let mut declare = alloc::vec![
+        wz_session_core::wire_const::T_MID_FRAME | wz_codecs::wire_const::FLAG_T_FRAME_R,
+        0x00,
+    ];
+    declare.extend_from_slice(&declare_kexpr(ALIAS_ID, keyexpr));
+    units.push((true, declare));
+    for i in 0..pushes {
+        let payload: Vec<u8> = (0..payload_len).map(|b| (i + b) as u8).collect();
+        let record = wz_session_core::push_build::build_push_aliased(ALIAS_ID, None, &payload)
+            .expect("an aliased put builds");
+        units.push((
+            true,
+            wz_session_core::frame_encode::encode_frame_with_push_qos(
+                i as u64 + 1,
+                record,
+                true,
+                None,
+            ),
+        ));
+    }
+    let (mut low, mut high) = (ISN, ISN);
+    let packets: Vec<Vec<u8>> = units
+        .iter()
+        .map(|(from_low, wire)| {
+            let unit = stream_unit(wire);
+            let next = if *from_low { &mut low } else { &mut high };
+            let seq = *next;
+            *next = next.wrapping_add(unit.len() as u32);
+            if *from_low {
+                tcp_segment(LOW, PORT, HIGH, 7447, seq, &unit)
+            } else {
+                tcp_segment(HIGH, 7447, LOW, PORT, seq, &unit)
+            }
+        })
+        .collect();
+    let refs: Vec<(u32, u32, &[u8])> = packets
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let at = i as u64 * APART_US;
+            (
+                (EPOCH_S + at / 1_000_000) as u32,
+                (at % 1_000_000) as u32,
+                p.as_slice(),
+            )
+        })
+        .collect();
+    crate::pcap::write(crate::link::LINKTYPE_ETHERNET, &refs)
+}
+
 /// `flows` unicast TCP sessions at once, each its own client port, each with
 /// the whole handshake and then `pushes` messages, the sessions taking turns a
 /// message at a time: the capture a cost that follows the number of flows a
