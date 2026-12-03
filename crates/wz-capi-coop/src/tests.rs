@@ -5100,9 +5100,12 @@ mod face_routers;
 mod face_table;
 #[cfg(feature = "connectivity")]
 mod faces;
+// Two ends over a stream of the simulated world, each handed to it.
+#[cfg(all(feature = "link-facts", feature = "listen"))]
+mod link_facts;
 // Two ends over loopback, each stepped by its read task.
 #[cfg(all(feature = "link-facts", feature = "listen", feature = "threads"))]
-mod link_facts;
+mod link_facts_host;
 // The second face is dialled beside the dial role's (`attach_face`).
 #[cfg(feature = "listen")]
 mod filter_scope;
