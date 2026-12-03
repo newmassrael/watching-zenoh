@@ -514,6 +514,10 @@ struct LinkShape<N: CountKind> {
     /// ([`SessionLinks::dial_in_flight`]).
     #[cfg(feature = "dial-in-flight")]
     dials_in_flight: bool,
+    /// Whether a dial reads the address its endpoint writes with wz's reader
+    /// ([`SessionLinks::read_dial_addresses`]).
+    #[cfg(feature = "dial-address-reader")]
+    reads_dial_addresses: bool,
 }
 
 // Not derived: a derive would ask `N: Clone`, and `N` names a kind of count, not a value.
@@ -538,6 +542,8 @@ impl<N: CountKind> Default for LinkShape<N> {
             place: LinkPlace::default(),
             #[cfg(feature = "dial-in-flight")]
             dials_in_flight: true,
+            #[cfg(feature = "dial-address-reader")]
+            reads_dial_addresses: true,
         }
     }
 }
@@ -565,6 +571,8 @@ impl<N: CountKind> LinkShape<N> {
             },
             #[cfg(feature = "dial-in-flight")]
             dials_in_flight: self.dials_in_flight,
+            #[cfg(feature = "dial-address-reader")]
+            reads_dial_addresses: self.reads_dial_addresses,
         }
     }
 }
@@ -1052,6 +1060,18 @@ where
     #[cfg(feature = "dial-in-flight")]
     fn dial_in_flight(&mut self, in_flight: bool) {
         self.shape.dials_in_flight = in_flight;
+    }
+
+    /// Every dial over these links from now on reads the address its endpoint writes with wz's
+    /// reader, or hands the resolver every host, as `reads` says.
+    #[cfg(feature = "dial-address-reader")]
+    fn read_dial_addresses(&mut self, reads: bool) {
+        self.shape.reads_dial_addresses = reads;
+    }
+
+    #[cfg(feature = "dial-address-reader")]
+    fn reads_dial_addresses(&self) -> bool {
+        self.shape.reads_dial_addresses
     }
 
     /// Every udp port these links listen on from now on keeps its peers and their datagrams in

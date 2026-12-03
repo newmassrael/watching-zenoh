@@ -690,6 +690,30 @@ where
         }
     }
 
+    #[cfg(feature = "dial-address-reader")]
+    fn read_dial_addresses(&mut self, reads: bool) {
+        match self {
+            Self::Left(links) => links.read_dial_addresses(reads),
+            Self::Right(links) => links.read_dial_addresses(reads),
+            #[cfg(feature = "link-settings")]
+            Self::Both(both) => {
+                both.system.read_dial_addresses(reads);
+                both.program.read_dial_addresses(reads);
+            }
+        }
+    }
+
+    // As `resolves`: the chosen stack's answer.
+    #[cfg(feature = "dial-address-reader")]
+    fn reads_dial_addresses(&self) -> bool {
+        match self {
+            Self::Left(links) => links.reads_dial_addresses(),
+            Self::Right(links) => links.reads_dial_addresses(),
+            #[cfg(feature = "link-settings")]
+            Self::Both(both) => both.program.reads_dial_addresses(),
+        }
+    }
+
     // The udp ports that take whoever sends first are the system's.
     #[cfg(feature = "udp-listen")]
     fn lend_ports(&mut self, ports: N::Ports) -> Result<(), usize> {

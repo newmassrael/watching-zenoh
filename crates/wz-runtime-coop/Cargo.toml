@@ -243,7 +243,9 @@ dial-in-flight = []
 
 # `dial-address-reader`: a dial reads the address its endpoint's text writes with this crate's own
 # reader (`locator_text`), held to zenoh's grammar of a socket address, and hands the network's
-# resolver host names alone, a name being a text whose last label opens with a letter. A behaviour
+# resolver host names alone, a name being a text whose last label opens with a letter, for links
+# told so (`SessionLinks::read_dial_addresses`, the session's `dial-address-reader` policy; a
+# stack told nothing reads with it); links told otherwise hand every host on. A behaviour
 # zenoh-pico's link does not have: it hands every endpoint's host, an address as well as a name, to
 # `getaddrinfo` (`vendor/zenoh-pico/src/link/endpoint.c` @ `char *_z_endpoint_parse_host(`),
 # whose grammar of an address is the C library's. On in a build that names nothing; the pico ABI

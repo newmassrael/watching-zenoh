@@ -1383,7 +1383,7 @@ pub(crate) struct OpenReading<'cfg> {
     #[cfg(any(feature = "engine-tokio", feature = "tls-mbedtls"))]
     tls: CapiTlsConfig,
     /// The policies the session runs under ([`resolve_open`]).
-    policy: SessionPolicy,
+    pub(crate) policy: SessionPolicy,
     /// The key ids every node shares that the config states, admitted for the key-wire form.
     #[cfg(feature = "shared-key-ids")]
     key_ids: wz_session_core::shared_key_ids::KeyIdsAtOpen,

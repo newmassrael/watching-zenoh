@@ -4756,8 +4756,9 @@ fn an_endpoint_refusal_reads_as_its_endpoint_and_its_reason() {
 
 /// A dial refused before any link is made names its endpoint and its cause: a text that names no
 /// address the build reads, and no host either, is refused by the locator, a protocol the links do
-/// not carry by the links. Without `dial-address-reader` an address is the host's resolver's to
-/// read, so the text refused is one that names no port, which no resolver is asked about. The
+/// not carry by the links. Under the `dial-address-reader` policy off, the default, an address is
+/// the host's resolver's to read, so the text refused is one that names no port, which no resolver
+/// is asked about. The
 /// endpoint is named by its row, and reads through the config as its text did. Turned red by a
 /// refusal that names the other cause, another row, or reads as another text.
 #[test]
@@ -4766,9 +4767,6 @@ fn a_dial_refused_at_once_names_its_endpoint_and_its_cause() {
     use wz_runtime_coop::locator_text::DialRefused;
     use wz_runtime_coop::session_drive::LinkOpenError;
 
-    #[cfg(feature = "dial-address-reader")]
-    let unread = "tcp/127.0.0.256:7447";
-    #[cfg(not(feature = "dial-address-reader"))]
     let unread = "tcp/127.0.0.1:0";
     for (endpoint, why, read) in [
         (
@@ -5283,7 +5281,11 @@ mod tx_pool;
 #[cfg(feature = "tx-stream-owed")]
 mod tx_expiry;
 // What a session tells its links of the policies of its links.
-#[cfg(any(feature = "tx-stream-owed", feature = "dial-in-flight"))]
+#[cfg(any(
+    feature = "tx-stream-owed",
+    feature = "dial-in-flight",
+    feature = "dial-address-reader"
+))]
 mod link_policies;
 
 /// The round is kept by exactly the builds that queue a record into it (`wz_round`, the crate's

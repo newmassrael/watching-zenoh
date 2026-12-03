@@ -818,9 +818,10 @@ dial-in-flight = [
     "wz-session-core/carries-dial-in-flight",
 ]
 # `dial-address-reader`: a dial reads the address its endpoint writes by zenoh's grammar and hands
-# the host's resolver names alone. Off, every host a dial names is handed to the resolver, an
-# address as well as a name, as zenoh-pico hands it to `getaddrinfo`, so a dial links no reader of
-# addresses and reads one by the C library's grammar.
+# the host's resolver names alone, for a session whose policy of the same name is on. Off, or with
+# the policy off, every host a dial names is handed to the resolver, an address as well as a name,
+# as zenoh-pico hands it to `getaddrinfo`, so an address is read by the C library's grammar; a
+# build without it links no reader of addresses for its dials.
 dial-address-reader = [
     "wz-capi-core?/dial-address-reader",
     "wz-capi-coop?/dial-address-reader",

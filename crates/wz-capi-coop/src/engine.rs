@@ -11992,6 +11992,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // is made in the call that begins it otherwise; told before the session dials.
         #[cfg(feature = "dial-in-flight")]
         links.dial_in_flight(policy.dial_in_flight());
+        // A dial reads the address its endpoint writes with wz's reader only under the session's
+        // `dial-address-reader` policy, and hands the resolver every host otherwise.
+        #[cfg(feature = "dial-address-reader")]
+        links.read_dial_addresses(policy.dial_address_reader());
         // SAFETY: as above, for the places of the faces' rooms.
         let (waits, room_places) = (links.waits(), unsafe { core::ptr::read(&lent.room_places) });
         // SAFETY: the place reserved above, the arena's or the allocation of its own, was lent for

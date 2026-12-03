@@ -403,9 +403,10 @@ tx-stream-owed = ["wz-runtime-coop/tx-stream-owed"]
 # does, so a connect the other end does not answer holds the open or the redial for as long.
 dial-in-flight = ["wz-runtime-coop/dial-in-flight"]
 # `dial-address-reader`: a dial reads the address its endpoint writes with the runtime's reader, held
-# to zenoh's grammar, and hands the host's resolver names alone. The runtime's feature of the same
-# name. Without it every host a dial names, an address as well as a name, is handed to the
-# resolver of a network that has one, as zenoh-pico hands it to `getaddrinfo`.
+# to zenoh's grammar, and hands the host's resolver names alone, for a session whose policy of the
+# same name is on. The runtime's feature of the same name. Without it, or with the policy off,
+# every host a dial names, an address as well as a name, is handed to the resolver of a network
+# that has one, as zenoh-pico hands it to `getaddrinfo`.
 dial-address-reader = ["wz-runtime-coop/dial-address-reader"]
 # `handshake-regions`: the region extensions of the unicast establishment, the session core's
 # feature of the same name: the peer's region name and bound read, a malformed one refusing the

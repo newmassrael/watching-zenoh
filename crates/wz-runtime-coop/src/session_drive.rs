@@ -1595,6 +1595,25 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         let _ = in_flight;
     }
 
+    /// Whether a dial over the stack from now on reads the address its endpoint writes with wz's
+    /// reader and hands the resolver names alone, or hands the resolver every host it names, as
+    /// zenoh-pico hands each to `getaddrinfo`: the `dial-address-reader` policy of the session
+    /// the links serve, told before the session dials, which a dial's plan reads
+    /// ([`Self::reads_dial_addresses`]). The default ignores it, as a stack whose network
+    /// resolves no name does, where a dial reads an address alone either way.
+    #[cfg(feature = "dial-address-reader")]
+    fn read_dial_addresses(&mut self, reads: bool) {
+        let _ = reads;
+    }
+
+    /// Whether a dial over the stack reads the address its endpoint writes with wz's reader, as
+    /// the stack was told ([`Self::read_dial_addresses`]). `true`, the default, for a stack told
+    /// nothing.
+    #[cfg(feature = "dial-address-reader")]
+    fn reads_dial_addresses(&self) -> bool {
+        true
+    }
+
     /// Where every udp port the stack opens from now on keeps its peers and the datagrams it
     /// sorted for them, and reads and holds those datagrams until the links of their peers take
     /// them, for the session the ports serve

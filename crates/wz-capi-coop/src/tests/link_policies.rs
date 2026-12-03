@@ -5,7 +5,8 @@
 //! on its links make their extension, and under the policy off they do as zenoh-pico's links do.
 //! `tx-stream-owed`: a stream link keeps what its stream did not take, or writes each frame whole.
 //! `dial-in-flight`: a stream dial is left under way, or connects and waits in the call that
-//! begins it.
+//! begins it. `dial-address-reader`: a dial reads the address its endpoint writes with wz's reader,
+//! or hands the resolver every host.
 
 use std::sync::{Arc, Mutex};
 
@@ -13,6 +14,8 @@ use wz_runtime_coop::link_cells::CountKind;
 use wz_runtime_coop::session_drive::{LinkOpenError, Locator, OpenedLink, SessionLinks};
 use wz_runtime_posix::stream::PosixTcpDial;
 use wz_runtime_posix::{PosixClock, PosixEntropy};
+#[cfg(feature = "dial-address-reader")]
+use wz_session_core::policy::DialAddressReader;
 #[cfg(feature = "dial-in-flight")]
 use wz_session_core::policy::DialInFlight;
 use wz_session_core::policy::SessionPolicy;
@@ -29,6 +32,8 @@ struct Heard {
     owes_streams: Vec<bool>,
     #[cfg(feature = "dial-in-flight")]
     dials_in_flight: Vec<bool>,
+    #[cfg(feature = "dial-address-reader")]
+    reads_dial_addresses: Vec<bool>,
 }
 
 /// The host's links, whose every dial is refused at once, keeping what the session tells them.
@@ -88,6 +93,21 @@ impl SessionLinks<LinkCount> for Told {
             .dials_in_flight
             .push(in_flight);
         self.inner.dial_in_flight(in_flight);
+    }
+
+    #[cfg(feature = "dial-address-reader")]
+    fn read_dial_addresses(&mut self, reads: bool) {
+        self.heard
+            .lock()
+            .expect("what was told")
+            .reads_dial_addresses
+            .push(reads);
+        self.inner.read_dial_addresses(reads);
+    }
+
+    #[cfg(feature = "dial-address-reader")]
+    fn reads_dial_addresses(&self) -> bool {
+        self.inner.reads_dial_addresses()
     }
 
     fn open_initiator(
@@ -166,5 +186,34 @@ fn a_session_tells_its_links_to_leave_their_dials_under_way_only_under_its_polic
             continue;
         }
         assert_eq!(told_under(policy).dials_in_flight, [in_flight], "{value:?}");
+    }
+}
+
+/// A session tells its links, once and before it dials, the `dial-address-reader` policy it
+/// opened with: on, a dial reads the address its endpoint writes with wz's reader; off, the
+/// default, it hands the resolver every host. A value outside the build's domain has nothing to
+/// select. Turned red by an open that tells its links nothing (the links read with wz's reader
+/// whatever the policy), or tells them anything but the policy.
+#[cfg(feature = "dial-address-reader")]
+#[test]
+fn a_session_tells_its_links_to_read_dial_addresses_only_under_its_policy() {
+    assert_eq!(
+        told_under(SessionPolicy::defaults()).reads_dial_addresses,
+        [SessionPolicy::defaults().dial_address_reader()],
+        "the build's default"
+    );
+    for (value, reads) in [
+        (DialAddressReader::On, true),
+        (DialAddressReader::Off, false),
+    ] {
+        let mut policy = SessionPolicy::defaults();
+        if policy.select_dial_address_reader(value).is_err() {
+            continue;
+        }
+        assert_eq!(
+            told_under(policy).reads_dial_addresses,
+            [reads],
+            "{value:?}"
+        );
     }
 }

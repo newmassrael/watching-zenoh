@@ -635,6 +635,17 @@ where
         self.links.dial_in_flight(in_flight);
     }
 
+    // A dial the wrapped stack plans reads its endpoint as that stack was told.
+    #[cfg(feature = "dial-address-reader")]
+    fn read_dial_addresses(&mut self, reads: bool) {
+        self.links.read_dial_addresses(reads);
+    }
+
+    #[cfg(feature = "dial-address-reader")]
+    fn reads_dial_addresses(&self) -> bool {
+        self.links.reads_dial_addresses()
+    }
+
     #[cfg(feature = "udp-listen")]
     fn lend_ports(&mut self, ports: N::Ports) -> Result<(), usize> {
         self.links.lend_ports(ports)
