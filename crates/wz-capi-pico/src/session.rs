@@ -605,8 +605,7 @@ type SocketLinks = SecuredLinks;
 /// [`HostLinks`]) as its stream variant (a `ws/`, `serial/` or `unixpipe/` link), with no
 /// table between a read and its link ([`open_on_coop`]).
 #[cfg(not(feature = "engine-tokio"))]
-type ReadSocketLinks =
-    <SocketLinks as wz_capi_coop::ComposedLinks>::ClosedOver<wz_capi_coop::Kinds>;
+type ReadSocketLinks = <SocketLinks as wz_capi_coop::ComposedLinks>::Closed;
 
 /// The links a cooperative session opens over the host's network: its sockets', and WebSocket
 /// links over its TCP beside them where the build has them (`transport-link-ws`).

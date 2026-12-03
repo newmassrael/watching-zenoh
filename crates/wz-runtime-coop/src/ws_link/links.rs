@@ -30,7 +30,7 @@ use wz_session_core::ws_link::{MaskKeys, KEY_LEN, MAX_HEAD_LEN};
 use super::handshake::{answer_request, client_keys, read_answer, send_request, OPEN_WAIT_US};
 use super::{WsFraming, WsSource, WS_MTU};
 use crate::erased_socket::HoldsSocket;
-use crate::ip_link::{PlacesLink, PlacesStream};
+use crate::ip_link::PlacesStream;
 use crate::link_cells::{CellRc, CellSource, CountKind, OneTask};
 use crate::link_storage::{BufferSource, LinkBuffers, RxOf, TxOf};
 use crate::session_drive::{
@@ -683,36 +683,6 @@ where
 
     fn open_group(&self, endpoint: &str, group: &GroupLocator) -> Result<S::Group, LinkOpenError> {
         self.links.open_group(endpoint, group)
-    }
-}
-
-/// The links a stack wrapping these adds are placed by the stack these wrap, as these place their
-/// own.
-impl<K, S, O, N> PlacesLink<K, N> for WsLinks<S, O, N>
-where
-    K: crate::ip_link::AddedKind,
-    S: PlacesLink<K, N> + PlacesStream<N> + 'static,
-    O: WsOpen + Clone + 'static,
-    Stream<O>: 'static,
-    <N as CountKind>::Flag: HoldsSocket<Stream<O>>,
-    N: CountKind,
-{
-    type Placed = <S as PlacesLink<K, N>>::Placed;
-
-    fn place(
-        cells: &N::Cells,
-        fits: bool,
-        make: impl FnOnce(&mut core::mem::MaybeUninit<K::Driver>) -> &mut K::Driver,
-    ) -> Result<Self::Placed, LinkOpenError> {
-        <S as PlacesLink<K, N>>::place(cells, fits, make)
-    }
-
-    fn driver(placed: &Self::Placed) -> Option<&K::Driver> {
-        <S as PlacesLink<K, N>>::driver(placed)
-    }
-
-    fn opened(placed: Self::Placed) -> OpenedLink<Self::Pump, N> {
-        <S as PlacesLink<K, N>>::opened(placed)
     }
 }
 
