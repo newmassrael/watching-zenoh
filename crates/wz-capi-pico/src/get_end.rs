@@ -37,21 +37,25 @@ use crate::get_row::GetRecord;
 #[cfg(feature = "get-options")]
 use crate::pubsub::z_closure_drop_callback_t;
 
+/// How a get ended, as `ended` is told it. A later release may add an end: a program reads one it
+/// does not know as an end it cannot name.
+#[cfg(feature = "get-options")]
+pub type zext_get_end_t = u8;
 /// Every asked leg is over, its Final come or the link it went out on gone, or it reached nobody.
 #[cfg(feature = "get-options")]
-pub const ZEXT_GET_ANSWERED: u8 = 0;
+pub const ZEXT_GET_ANSWERED: zext_get_end_t = 0;
 /// Its deadline passed first.
 #[cfg(feature = "get-options")]
-pub const ZEXT_GET_TIMED_OUT: u8 = 1;
+pub const ZEXT_GET_TIMED_OUT: zext_get_end_t = 1;
 /// Its cancellation token, or its querier's undeclaration.
 #[cfg(feature = "get-options")]
-pub const ZEXT_GET_CANCELLED: u8 = 2;
+pub const ZEXT_GET_CANCELLED: zext_get_end_t = 2;
 /// Its session closed under it.
 #[cfg(feature = "get-options")]
-pub const ZEXT_GET_CLOSED: u8 = 3;
+pub const ZEXT_GET_CLOSED: zext_get_end_t = 3;
 /// The call refused it: it answered an error.
 #[cfg(feature = "get-options")]
-pub const ZEXT_GET_REFUSED: u8 = 4;
+pub const ZEXT_GET_REFUSED: zext_get_end_t = 4;
 
 /// What a wz door adds to its upstream twin's one body of a get (`crate::get::get_door_told`):
 /// where the get's end is told, and a refusal of the door's own read before the get is asked.
@@ -90,9 +94,10 @@ impl GetExt {
     }
 }
 
-/// How a get is told it ended: the program's `ended`, called with the closure's context.
+/// How a get is told it ended: the program's `ended`, called with the end and the closure's
+/// context, the context last as every callback's.
 #[cfg(feature = "get-options")]
-pub type zext_get_end_fn = unsafe extern "C" fn(context: *mut c_void, end: u8);
+pub type zext_get_end_fn = unsafe extern "C" fn(end: zext_get_end_t, context: *mut c_void);
 
 /// The wz options of a get (`zext_get`, `zext_liveliness_get`), read under the size rule
 /// (`crate::sized_in`).
@@ -170,7 +175,7 @@ unsafe fn read_options(ext: *const zext_get_options_t) -> Result<Option<ReadOpti
 /// The end a door's call settles its get with when it answered `code`: refused for an error,
 /// cancelled for a token cancelled before the call; none for `Z_OK`, which leaves the engine's.
 #[cfg(feature = "get-options")]
-fn settled_end(code: ZResult) -> Option<u8> {
+fn settled_end(code: ZResult) -> Option<zext_get_end_t> {
     match code {
         Z_OK => None,
         Z_ERR_CANCELLED => Some(ZEXT_GET_CANCELLED),
@@ -180,7 +185,7 @@ fn settled_end(code: ZResult) -> Option<u8> {
 
 /// The byte `ended` is told for the end an engine noted.
 #[cfg(feature = "get-options")]
-fn end_code(end: wz_capi_port::GetOutcome) -> u8 {
+fn end_code(end: wz_capi_port::GetOutcome) -> zext_get_end_t {
     match end {
         wz_capi_port::GetOutcome::Answered => ZEXT_GET_ANSWERED,
         wz_capi_port::GetOutcome::TimedOut => ZEXT_GET_TIMED_OUT,
@@ -231,7 +236,7 @@ impl DoorTold {
             // SAFETY: the program's contract: `ended` and `drop` with their context, once each,
             // the end before the drop.
             unsafe {
-                (self.ended)(self.context, end);
+                (self.ended)(end, self.context);
                 if let Some(drop) = self.drop {
                     drop(self.context);
                 }
@@ -306,7 +311,7 @@ impl ToldEnd {
         // SAFETY: the program's contract: `ended` and `drop` with their context, once each, the
         // end before the drop.
         unsafe {
-            (self.ended)(self.context, end);
+            (self.ended)(end, self.context);
             if let Some(drop) = self.drop {
                 drop(self.context);
             }
@@ -502,12 +507,12 @@ mod tests {
         fn dropped(&self) -> usize {
             self.dropped.load(Ordering::SeqCst)
         }
-        fn end(&self) -> u8 {
+        fn end(&self) -> zext_get_end_t {
             self.last.load(Ordering::SeqCst)
         }
     }
 
-    unsafe extern "C" fn seen_ended(context: *mut c_void, end: u8) {
+    unsafe extern "C" fn seen_ended(end: zext_get_end_t, context: *mut c_void) {
         // SAFETY: the context is a leaked `Seen`.
         let seen = unsafe { &*context.cast::<Seen>() };
         if seen.dropped() != 0 {

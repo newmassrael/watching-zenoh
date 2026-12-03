@@ -125,6 +125,30 @@ instead of a silently ignored request.
 `WNDCLASSEXW::cbSize`). Linux's `copy_struct_from_user` refuses a non-zero
 tail (`openat2`, `clone3`).
 
+### V3a. `reserved_size` after `struct_size`
+
+**Rule.** When a sized struct holds a `uint64_t`, or any other member that is
+8-aligned on every target, the member right after `struct_size` is
+
+```c
+#if SIZE_MAX == 0xFFFFFFFFu
+    uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
+#endif
+```
+
+and its Rust mirror is `pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()]`,
+zero bytes on a 64-bit target, held by const offset assertions. Every later
+member then sits at one offset on every target. The hole is not filled by
+widening a meaningful member to `size_t`, and members are not reordered only
+to hide it. A struct with no 8-aligned member has no such member; its holes
+are `reserved*` bytes of a fixed width (S1).
+
+**Rationale.** On x86 Windows `size_t` is 4 bytes and `uint64_t` is
+8-aligned in a struct, so a `size_t` first member leaves a 4-byte hole there
+and nowhere else. No member of one fixed width fills a hole that exists on one
+target only, and an implicit hole breaks S1. Naming it once, with one
+spelling, lets the gate (G2) and every reader treat it alike.
+
 ### V4. `zext_version_info` is always exported
 
 **Rule.** `z_result_t zext_version_info(zext_version_info_t *out)` is
@@ -760,7 +784,7 @@ A parameter written as `zext_loaned_X_t *` without `const` is an L1 change.
 | `zext_group_binding` | zext/transport.h | `z_result_t zext_group_binding_from_locator(zext_group_binding_t *out, const char *locator)` | L5 L6 | app-transport | W2-session |
 | `zext_decl_watch_declare` | zext/routing.h | `z_result_t zext_declare_declaration_listener(const z_loaned_session_t *session, zext_owned_declaration_listener_t *listener, zext_entity_kind_t entity, zext_moved_closure_declaration_event_t *callback, const zext_declaration_listener_options_t *options)` | L5 C1 S3 N1 (options NULL: defaults) | any of remote-declaration-watch / declarations-synced-event | W2-routing |
 | `zext_decl_watch_drop` | zext/routing.h | `void zext_undeclare_declaration_listener(zext_moved_declaration_listener_t *listener)` | L2 L5 (and zext_declaration_listener_drop) | any of remote-declaration-watch / declarations-synced-event | W2-routing |
-| `zext_decl_watch_options_default` | zext/routing.h | `void zext_declaration_listener_options_default(zext_decl_watch_options_t *options)` | L5 | any of remote-declaration-watch / declarations-synced-event | W2-routing |
+| `zext_decl_watch_options_default` | zext/routing.h | `void zext_declaration_listener_options_default(zext_declaration_listener_options_t *options)` | L5 | any of remote-declaration-watch / declarations-synced-event | W2-routing |
 | `zext_decl_watch_declare_with_options` | zext/routing.h | merged into `zext_declare_declaration_listener` | N1 L5 | any of remote-declaration-watch / declarations-synced-event | W2-routing |
 | `zext_get_to_peer` | zext/routing.h | merged into `zext_get` | N1 (ext.destination) | Z_FEATURE_QUERY, get-to-peer | W2-routing |
 | `zext_get_options_default` | zext/routing.h | as today | - | Z_FEATURE_QUERY, get-options | W2-routing |

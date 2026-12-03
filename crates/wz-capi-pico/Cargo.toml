@@ -714,11 +714,11 @@ object-pool = ["unstable-api", "wz-capi-core?/object-pool", "wz-capi-coop?/engin
 # `object-pool-region`: the same pools over memory the program hands over
 # (`zext_object_pool_place`), for a program that states where its memory lies.
 object-pool-region = ["object-pool", "wz-capi-core?/object-pool-region"]
-# `remote-declaration-watch` and `declarations-synced-event`: the declaration watch, the doors that
-# tell a program what a peer declares and retracts (`zext_decl_watch_declare`,
-# `zext_decl_watch_drop`). wz's own, which zenoh-pico has not, so off as the reference build is.
-# The doors are in a build that has either; the first names the peer of each event, the second
-# tells a watch once per establishment that the peer has sent everything it held. Both engines
+# `remote-declaration-watch` and `declarations-synced-event`: the declaration listener, the doors
+# that tell a program what a peer declares and retracts (`zext_declare_declaration_listener`,
+# `zext_declaration_listener_drop`). wz's own, which zenoh-pico has not, so off as the reference
+# build is. The doors are in a build that has either; the first names the peer of each event, the
+# second tells a listener once per establishment that the peer has sent everything it held. Both engines
 # watch, so they select neither: the tokio engine watches its faces, and the cooperative one the
 # dispatch of what each of its links receives. The doors are `core` and `alloc`, so they select
 # no `std`.

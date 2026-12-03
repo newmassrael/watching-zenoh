@@ -1800,22 +1800,31 @@ impl Bench {
         feature = "declarations-synced-event"
     ))]
     unsafe fn decl_watch(&self) {
+        use wz_capi_pico::closures::zext_moved_closure_declaration_event_t;
+        use wz_capi_pico::closures::zext_owned_closure_declaration_event_t;
         use wz_capi_pico::decl_watch::{
-            zext_decl_watch_declare, zext_decl_watch_drop, zext_owned_decl_watch_t,
-            ZEXT_DECL_SUBSCRIBER,
+            zext_declaration_listener_drop, zext_declaration_listener_move,
+            zext_declare_declaration_listener, zext_owned_declaration_listener_t,
         };
+        use wz_capi_pico::entity_kind::ZEXT_ENTITY_SUBSCRIBER;
         let declared = TOLD.declared.load(Ordering::SeqCst);
         let undeclared = TOLD.undeclared.load(Ordering::SeqCst);
         let dropped = TOLD.dropped.load(Ordering::SeqCst);
-        let mut watch: zext_owned_decl_watch_t = std::mem::zeroed();
+        let mut watch: zext_owned_declaration_listener_t = std::mem::zeroed();
+        let mut told_closure = zext_moved_closure_declaration_event_t {
+            _this: zext_owned_closure_declaration_event_t {
+                context: told_context(),
+                call: Some(on_told),
+                drop: Some(told_drop),
+            },
+        };
         assert_eq!(
-            zext_decl_watch_declare(
+            zext_declare_declaration_listener(
                 z_session_loan(self.pair.listener()),
                 &mut watch,
-                ZEXT_DECL_SUBSCRIBER,
-                Some(on_told),
-                Some(told_drop),
-                told_context(),
+                ZEXT_ENTITY_SUBSCRIBER,
+                &mut told_closure,
+                std::ptr::null(),
             ),
             Z_OK,
             "a declaration watch is declared"
@@ -1847,8 +1856,8 @@ impl Bench {
                 > undeclared),
             "an undeclaration was not told to the watch within {WAIT_BOUND:?}"
         );
-        zext_decl_watch_drop(&mut watch);
-        assert!(watch._val.is_null(), "a dropped watch holds none");
+        zext_declaration_listener_drop(zext_declaration_listener_move(&mut watch));
+        assert!(watch._handle.is_null(), "a dropped watch holds none");
         assert_eq!(
             TOLD.dropped.load(Ordering::SeqCst),
             dropped + 1,
@@ -2319,21 +2328,23 @@ fn told_context() -> *mut std::ffi::c_void {
     feature = "declarations-synced-event"
 ))]
 unsafe extern "C" fn on_told(
+    event: *const wz_capi_pico::closures::zext_declaration_event_t,
     context: *mut std::ffi::c_void,
-    event: *const wz_capi_pico::decl_watch::zext_decl_event_t,
 ) {
-    use wz_capi_pico::decl_watch::{ZEXT_DECL_DECLARED, ZEXT_DECL_UNDECLARED};
+    use wz_capi_pico::decl_watch::{
+        zext_declaration_event_t, ZEXT_DECLARATION_DECLARED, ZEXT_DECLARATION_UNDECLARED,
+    };
     let told = &*(context as *const Told);
-    let event = &*event;
+    let event = &*event.cast::<zext_declaration_event_t>();
     match event.kind {
-        ZEXT_DECL_DECLARED if !event.keyexpr.is_null() => {
+        ZEXT_DECLARATION_DECLARED if !event.keyexpr.is_null() => {
             let key = std::slice::from_raw_parts(event.keyexpr.cast::<u8>(), event.keyexpr_len);
             if key == DECLARED.to_bytes() {
                 told.id.store(event.id, Ordering::SeqCst);
                 told.declared.fetch_add(1, Ordering::SeqCst);
             }
         }
-        ZEXT_DECL_UNDECLARED if event.id == told.id.load(Ordering::SeqCst) => {
+        ZEXT_DECLARATION_UNDECLARED if event.id == told.id.load(Ordering::SeqCst) => {
             told.undeclared.fetch_add(1, Ordering::SeqCst);
         }
         _ => {}

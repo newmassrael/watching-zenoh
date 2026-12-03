@@ -381,7 +381,7 @@ Each lands alone, behind M0 for the estimates marked "per M0".
 Two candidates read from the bodies' names were dropped on reading their source: the five
 `AppTransport::with` closures are each the one table method a call of the program makes, inlined
 into its one locked call (`wz-session-core/src/app_transport.rs`), and the size of
-`zext_decl_watch_declare` is the engine's `declare_decl_watch` inlined through the port into its
+`zext_declare_declaration_listener` is the engine's `declare_decl_watch` inlined through the port into its
 one caller; neither is a fact held twice.
 
 Two steps of the table were dropped on reading their source, their premise false:
