@@ -472,6 +472,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-ext-pubsub/src/sync.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/test_alloc.rs` | excluded: test | Allocation counter of the lib test binary, reached only by `#[cfg(all(test, feature = "advanced-recovery"))] mod test_alloc` (`lib.rs:65`). |
 | `crates/wz-ext-pubsub/src/time_range.rs` | S6, S10 | |
+| `crates/wz-heap/src/lib.rs` | S9 | |
 | `crates/wz-host-net/src/lib.rs` | S9 | |
 | `crates/wz-host-net/src/link_interfaces.rs` | S9 | |
 | `crates/wz-host-net/src/link_interfaces/adapter_table_reading.rs` | excluded: test | Tests of the Windows adapter table reading, reached only by `#[cfg(test)] mod adapter_table_reading` (`link_interfaces.rs:1242`). |

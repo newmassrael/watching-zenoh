@@ -65,36 +65,10 @@ fn rows_layout(size: usize, align: usize, rows: usize) -> Option<Layout> {
     Layout::from_size_align(size.checked_mul(rows)?, align).ok()
 }
 
-/// A block of `layout` from the allocator, its bytes zero where `zeroed` says: `None` where the
-/// allocator refuses it, or where the layout is of no bytes, which takes nothing. The one body
-/// through which the on-use policy takes memory (a column's rows, a key, a place a session takes
-/// of its own), never inlined and generic over nothing, so each of them is a call of it and not a
-/// copy of the allocator's entry, and the policy's allocations are one site.
-#[inline(never)]
-pub fn take_block(layout: Layout, zeroed: bool) -> Option<NonNull<u8>> {
-    if layout.size() == 0 {
-        return None;
-    }
-    // SAFETY: the layout's size is not zero.
-    NonNull::new(unsafe {
-        if zeroed {
-            alloc::alloc::alloc_zeroed(layout)
-        } else {
-            alloc::alloc::alloc(layout)
-        }
-    })
-}
-
-/// Give back a block [`take_block`] took for `layout`: the one body through which the on-use
-/// policy gives memory back.
-///
-/// # Safety
-/// `at` is a block `take_block` answered for `layout`, given back once and read by nothing after.
-#[inline(never)]
-pub unsafe fn give_block(at: NonNull<u8>, layout: Layout) {
-    // SAFETY: the caller's contract: the allocator gave `at` for this layout, which has bytes.
-    unsafe { alloc::alloc::dealloc(at.as_ptr(), layout) };
-}
+// The one body the policy takes and gives back its memory through (a column's rows, a key, a place
+// a session takes of its own), the heap's for the cooperative runtime and the engine too, so each
+// of them is a call of it and not a copy of the allocator's entry.
+pub use wz_heap::{give_block, take_block};
 
 /// The memory of `rows` rows of `size` bytes each, aligned to `align`: one block
 /// ([`take_block`]), or `None` where the allocator refuses it, where it is past the address space,
