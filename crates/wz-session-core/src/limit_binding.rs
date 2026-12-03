@@ -843,19 +843,27 @@ pub struct LimitEntry<S: 'static> {
 
 /// What an entry knows of its limit, apart from the type of the snapshot that holds it: one
 /// selection and one read serve every limit of every snapshot.
+///
+/// A table holds a row for each limit of its snapshot, so the row keeps each fact in the fewest
+/// bytes that hold it: the three integers that are a `usize` each, the word's index in the
+/// integer every snapshot's words fit, and every yes-or-no in one byte of flags
+/// ([`LimitRow::KIND_PARAMETER`] and the rest). [`LimitRow::domain`] and
+/// [`LimitRow::capacity`] give back what [`LimitEntry::of`] was handed.
 #[derive(Clone, Copy)]
 struct LimitRow {
     id: &'static str,
-    kind: LimitKind,
-    driven: Option<Driven>,
-    /// `false` for a limit no machine reads from the snapshot: a statement of it is refused
-    /// before any value is selected.
-    read_from_snapshot: bool,
-    capacity: Option<usize>,
-    domain: LimitDomain,
+    /// The least integer of the domain ([`LimitDomain`]).
+    least: usize,
+    /// The most integer of the domain.
+    most: usize,
+    /// The capacity this build sized storage by, where [`LimitRow::HAS_CAPACITY`] is set; `0`
+    /// where the build has none.
+    capacity: usize,
     /// The index of the word the snapshot keeps the value in ([`LimitField::WORD`]), read only
     /// where the domain is more than one value: a limit of one value keeps no word.
-    word: usize,
+    word: u16,
+    flags: u8,
+    driven: Option<Driven>,
 }
 
 // Written out rather than derived: a derive would ask `S` for each trait, and an entry holds no `S`.
@@ -872,11 +880,11 @@ impl<S> fmt::Debug for LimitEntry<S> {
         let row = &self.row;
         f.debug_struct("LimitEntry")
             .field("id", &row.id)
-            .field("kind", &row.kind)
+            .field("kind", &row.kind())
             .field("driven", &row.driven)
-            .field("read_from_snapshot", &row.read_from_snapshot)
-            .field("capacity", &row.capacity)
-            .field("domain", &row.domain)
+            .field("read_from_snapshot", &row.read_from_snapshot())
+            .field("capacity", &row.capacity())
+            .field("domain", &row.domain())
             .finish()
     }
 }
@@ -897,15 +905,15 @@ impl<S> LimitEntry<S> {
             "a limit's word is not inside its snapshot"
         );
         Self {
-            row: LimitRow {
-                id: L::LIMIT,
-                kind: <L::Value as LimitValueType>::KIND,
-                driven: L::DRIVEN,
-                read_from_snapshot: L::READ_FROM_SNAPSHOT,
-                capacity: L::CAPACITY,
-                domain: L::DOMAIN,
-                word: L::WORD,
-            },
+            row: LimitRow::new(
+                L::LIMIT,
+                <L::Value as LimitValueType>::KIND,
+                L::DRIVEN,
+                L::READ_FROM_SNAPSHOT,
+                L::CAPACITY,
+                L::DOMAIN,
+                L::WORD,
+            ),
             snapshot: PhantomData,
         }
     }
@@ -917,7 +925,7 @@ impl<S> LimitEntry<S> {
 
     /// Whether it is a bound or a parameter.
     pub const fn kind(&self) -> LimitKind {
-        self.row.kind
+        self.row.kind()
     }
 
     /// Who makes the table a bound limits grow; `None` for a parameter ([`LimitSpec::DRIVEN`]).
@@ -928,17 +936,17 @@ impl<S> LimitEntry<S> {
     /// Whether, in this build, the machines of the limit's scope read it from the snapshot their
     /// creator hands them ([`LimitSpec::READ_FROM_SNAPSHOT`]).
     pub const fn read_from_snapshot(&self) -> bool {
-        self.row.read_from_snapshot
+        self.row.read_from_snapshot()
     }
 
     /// The capacity this build sized storage by ([`LimitSpec::CAPACITY`]).
     pub const fn capacity(&self) -> Option<usize> {
-        self.row.capacity
+        self.row.capacity()
     }
 
     /// The values the build allows a later stage to select ([`LimitSpec::DOMAIN`]).
     pub const fn domain(&self) -> LimitDomain {
-        self.row.domain
+        self.row.domain()
     }
 
     /// Selects `value` in `snapshot`. A refusal leaves `snapshot` as it was. `None` for a limit no
@@ -949,7 +957,7 @@ impl<S> LimitEntry<S> {
         snapshot: &mut S,
         value: LimitValue,
     ) -> Option<Result<(), OutsideLimitDomain>> {
-        if !self.row.read_from_snapshot {
+        if !self.row.read_from_snapshot() {
             return None;
         }
         // SAFETY: the entry was made by `Self::of` from a `LimitField<S>`, whose `WORD` is the
@@ -982,7 +990,121 @@ impl<S> LimitEntry<S> {
     }
 }
 
+/// `flag` where `set`, else no flag.
+const fn flag(set: bool, flag: u8) -> u8 {
+    if set {
+        flag
+    } else {
+        0
+    }
+}
+
 impl LimitRow {
+    /// The limit's value is a parameter's (else a bound's).
+    const KIND_PARAMETER: u8 = 1;
+    /// A machine reads the limit from the snapshot: `false` for one no machine reads, a statement
+    /// of which is refused before any value is selected.
+    const READ_FROM_SNAPSHOT: u8 = 1 << 1;
+    /// The build sized storage by the limit (`LimitRow::capacity` holds it).
+    const HAS_CAPACITY: u8 = 1 << 2;
+    /// The domain is a parameter's.
+    const DOMAIN_PARAMETER: u8 = 1 << 3;
+    /// The domain holds `unbounded`.
+    const DOMAIN_UNBOUNDED: u8 = 1 << 4;
+    /// The domain's `most` is the build's capacity.
+    const DOMAIN_CAPPED: u8 = 1 << 5;
+    /// The domain keeps the build's value alone.
+    const DOMAIN_PINNED: u8 = 1 << 6;
+
+    /// The row of a limit, of the facts its spec states.
+    const fn new(
+        id: &'static str,
+        kind: LimitKind,
+        driven: Option<Driven>,
+        read_from_snapshot: bool,
+        capacity: Option<usize>,
+        domain: LimitDomain,
+        word: usize,
+    ) -> Self {
+        assert!(
+            word <= u16::MAX as usize,
+            "a snapshot keeps more words than a row's index reaches"
+        );
+        let flags = flag(matches!(kind, LimitKind::Parameter), Self::KIND_PARAMETER)
+            | flag(read_from_snapshot, Self::READ_FROM_SNAPSHOT)
+            | flag(capacity.is_some(), Self::HAS_CAPACITY)
+            | flag(
+                matches!(domain.kind, LimitKind::Parameter),
+                Self::DOMAIN_PARAMETER,
+            )
+            | flag(domain.unbounded, Self::DOMAIN_UNBOUNDED)
+            | flag(domain.capped, Self::DOMAIN_CAPPED)
+            | flag(domain.pinned, Self::DOMAIN_PINNED);
+        Self {
+            id,
+            least: domain.least,
+            most: domain.most,
+            capacity: match capacity {
+                Some(capacity) => capacity,
+                None => 0,
+            },
+            // Asserted above to fit.
+            word: word as u16,
+            flags,
+            driven,
+        }
+    }
+
+    /// Whether `flag` is set.
+    #[inline]
+    const fn has(&self, flag: u8) -> bool {
+        self.flags & flag != 0
+    }
+
+    /// Whether it is a bound or a parameter.
+    const fn kind(&self) -> LimitKind {
+        if self.has(Self::KIND_PARAMETER) {
+            LimitKind::Parameter
+        } else {
+            LimitKind::Bound
+        }
+    }
+
+    /// Whether the limit's machines read it from the snapshot.
+    const fn read_from_snapshot(&self) -> bool {
+        self.has(Self::READ_FROM_SNAPSHOT)
+    }
+
+    /// The capacity this build sized storage by.
+    const fn capacity(&self) -> Option<usize> {
+        if self.has(Self::HAS_CAPACITY) {
+            Some(self.capacity)
+        } else {
+            None
+        }
+    }
+
+    /// The values the build allows a later stage to select.
+    const fn domain(&self) -> LimitDomain {
+        LimitDomain {
+            kind: if self.has(Self::DOMAIN_PARAMETER) {
+                LimitKind::Parameter
+            } else {
+                LimitKind::Bound
+            },
+            unbounded: self.has(Self::DOMAIN_UNBOUNDED),
+            least: self.least,
+            most: self.most,
+            capped: self.has(Self::DOMAIN_CAPPED),
+            pinned: self.has(Self::DOMAIN_PINNED),
+        }
+    }
+
+    /// The index of the word the snapshot keeps the value in.
+    const fn word(&self) -> usize {
+        self.word as usize
+    }
+
     /// Selects `value` in the snapshot whose words start at `base`; a refusal writes nothing.
     ///
     /// # Safety
@@ -995,9 +1117,9 @@ impl LimitRow {
         value: LimitValue,
     ) -> Result<(), OutsideLimitDomain> {
         let word = self.admit(value)?;
-        if !self.domain.is_singleton() {
+        if !self.domain().is_singleton() {
             // SAFETY: the caller's contract.
-            unsafe { base.add(self.word).write(word) };
+            unsafe { base.add(self.word()).write(word) };
         }
         Ok(())
     }
@@ -1009,12 +1131,13 @@ impl LimitRow {
     ///
     /// `base` points at a snapshot's words, whose word `self.word` keeps the limit's value.
     unsafe fn value_at(&self, base: *const usize) -> LimitValue {
-        if self.domain.is_singleton() {
-            return self.domain.only();
+        let domain = self.domain();
+        if domain.is_singleton() {
+            return domain.only();
         }
         // SAFETY: the caller's contract.
-        let word = unsafe { base.add(self.word).read() };
-        match self.kind {
+        let word = unsafe { base.add(self.word()).read() };
+        match self.kind() {
             LimitKind::Bound => Quota(word).as_value(),
             LimitKind::Parameter => LimitValue::Integer(word),
         }
@@ -1024,7 +1147,7 @@ impl LimitRow {
     /// value as its quota does, so every bit set is `unbounded`; a parameter has no `unbounded`,
     /// refused before its domain is asked, whatever the domain keeps.
     fn admit(&self, value: LimitValue) -> Result<usize, OutsideLimitDomain> {
-        let (stated, word) = match (self.kind, value) {
+        let (stated, word) = match (self.kind(), value) {
             (LimitKind::Bound, _) => {
                 let quota = Quota::of_value(value);
                 (quota.as_value(), quota.0)
@@ -1034,7 +1157,7 @@ impl LimitRow {
                 return Err(self.outside(value, Outside::UnboundedParameter));
             }
         };
-        match self.domain.check(stated) {
+        match self.domain().check(stated) {
             Ok(()) => Ok(word),
             Err(why) => Err(self.outside(stated, why)),
         }
@@ -1045,7 +1168,7 @@ impl LimitRow {
         OutsideLimitDomain {
             limit: self.id,
             value,
-            domain: self.domain,
+            domain: self.domain(),
             why,
         }
     }
@@ -1216,6 +1339,42 @@ mod tests {
     // SAFETY: as above.
     unsafe impl LimitField<Snapshot> for Pinned4 {
         const WORD: usize = word_after::<Range64, Snapshot>();
+    }
+
+    /// An entry gives back each fact of its limit's spec it was made of, a bound's and a
+    /// parameter's, with a capacity and without, read from the snapshot and not, a range and a
+    /// domain kept to one value, in a row of six words. Turned red by a flag of the row read as
+    /// another, a capacity read as none, or a row that widens.
+    #[test]
+    fn an_entry_gives_back_what_its_spec_states() {
+        fn facts<L: LimitField<Snapshot>>() {
+            let entry = LimitEntry::<Snapshot>::of::<L>();
+            assert_eq!(entry.id(), L::LIMIT);
+            assert_eq!(
+                entry.kind(),
+                <L::Value as LimitValueType>::KIND,
+                "{}",
+                L::LIMIT
+            );
+            assert_eq!(entry.driven(), L::DRIVEN, "{}", L::LIMIT);
+            assert_eq!(
+                entry.read_from_snapshot(),
+                L::READ_FROM_SNAPSHOT,
+                "{}",
+                L::LIMIT
+            );
+            assert_eq!(entry.capacity(), L::CAPACITY, "{}", L::LIMIT);
+            assert_eq!(entry.domain(), L::DOMAIN, "{}", L::LIMIT);
+        }
+        facts::<Open>();
+        facts::<Sized8>();
+        facts::<Read8>();
+        facts::<Range64>();
+        facts::<Pinned4>();
+        assert!(
+            core::mem::size_of::<LimitEntry<Snapshot>>() <= 6 * core::mem::size_of::<usize>(),
+            "a row is its id, three integers and one word of the rest"
+        );
     }
 
     /// A count's domain is every count up to the build's value, whatever the build keeps of its
