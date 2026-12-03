@@ -40,8 +40,9 @@ extern "C" {
  * every later revision's build of that capability.
  *
  * ZEXT_ABI_REVISION is one integer that moves with every addition to the
- * zext surface and every change of it, and never moves back. A door, a
- * member or a constant says the revision it arrived in ("since revision N"),
+ * zext surface and every change of it, and never moves back; it does not
+ * restart when the major moves. A door, a member or a constant says the
+ * revision it arrived in ("since revision N"),
  * so a program that needs it tests one number: #if ZEXT_ABI_REVISION >= N at
  * compile time, info.revision >= N at run time.
  *

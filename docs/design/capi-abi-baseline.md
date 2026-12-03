@@ -1,9 +1,11 @@
-# The C ABI baseline: what is frozen, how it is read, and what may change
+# The C ABI baseline: what is held, how it is read, and what may change
 
 Pays the last condition of `debt-capi-surface-not-frozen`: "the ABI baseline is committed and a gate
 fails any change to it that is not an addition the size field covers". This note fixes the shape
 of that baseline and of its gate before either is written. The surface was frozen at revision 7,
-once the debts that changed an existing door were paid (section 5).
+once the debts that changed an existing door were paid (section 5). The owner's ruling of 2026-12-04
+ended the freeze: no baseline is ever frozen, the surface only grows within one ABI major, and a
+break moves the major (section 10).
 
 ## 1. What a program depends on
 
@@ -49,7 +51,7 @@ not installed here and is not pinned. The probe is the only reading that sees a 
 consumer's compiler sees it: through the `config.h` of the library's arm, with the target's data
 model.
 
-## 3. Which builds are frozen
+## 3. Which builds are held
 
 The probe is compiled once for each pair of arm and target.
 
@@ -59,7 +61,7 @@ The probe is compiled once for each pair of arm and target.
   - every registered profile whose base is `zenoh-pico`.
 
   The arm decides `config.h` (`wz_config.pico_config_header`) and the exported set. The arm
-  list is derived. An arm with no baseline is a failure, so a new shipped arm is frozen on
+  list is derived. An arm with no baseline is a failure, so a new shipped arm is held on
   purpose.
 - **Targets.** Each target has its own data model:
   - `x86_64-linux-gnu` (LP64), on platform `linux-x86_64-glibc`;
@@ -75,8 +77,8 @@ The probe is compiled once for each pair of arm and target.
   catalogue (`deploy/wz-config.toml`, `[[platform]]`) provides every facility the arm's
   capabilities may ask for (`os_needs`, read with `wz_config.platform_gaps`). A raw Ethernet arm
   is therefore held on Linux and not on Windows, by the same declaration the entry contract reads.
-  When the catalogue cannot say, the pair is **not judged**. That is printed, it is not a pass,
-  and no baseline may be frozen while such a pair remains. Every target's platform has a row,
+  When the catalogue cannot say, the pair is **not judged**. That is printed, and it is not a pass.
+  Every target's platform has a row,
   so every pair is judged today. The Windows row (`windows-x86_64-msvc`, libc `msvc`) states
   the facilities wz's own Windows code provides: threads, TCP and UDP sockets, multicast, the
   file system, entropy, the wall clock, the interface list and name resolution. It does not
@@ -139,28 +141,25 @@ numbers, and the gate checks that it did:
 - **Additions** require the stamp's revision to move (`WZ_CAPI_PICO_ABI_REVISION` in
   `crates/wz-capi-pico/src/revision.rs`, which `abi_stamp_gate.py` reads out of the
   `wz-abi-stamp` note). The baseline records the revision it was written at. A program can then ask whether a door is there.
-- **Breaks** before the freeze are allowed only with a reason line in the baseline's `changes`
-  list. After the freeze they are refused unless the family's major number moves, which is a new
-  library name.
+- **Breaks** require the ABI major to move (`WZ_CAPI_PICO_ABI_MAJOR`, beside the revision in
+  `revision.rs`), which is a new library name, the revision to move with it, and a reason line in
+  the baseline's `changes` list (section 10). Within a major a break is refused, but for the
+  erratum of section 5.
 
-## 5. Before and after the freeze
+## 5. The freeze, and its end
 
-The baseline carries `frozen: false` until `debt-capi-surface-not-frozen`'s other debts are paid.
-The gate runs from now on:
-- additions are recorded and the revision moves;
-- a break must say why, so no break goes in unseen.
+Until `debt-capi-surface-not-frozen`'s other debts were paid, a break was accepted with a reason
+alone. The commit that paid the debt marked every baseline `frozen` (`--freeze`, at revision 7;
+owner 2026-12-02: the interface is fixed first), and from then on the gate refused every break of
+section 4. The owner's ruling of 2026-12-04 ended the freeze for good: the C ABI always takes the
+long-term-correct structure, whatever it costs. No baseline carries `frozen`, the gate has no
+`--freeze` and no one-time re-baseline, and a break is judged by the ABI major (section 10).
 
-The commit that pays the debt sets `frozen: true` in every baseline file, with
-`capi_abi_baseline_gate.py --freeze`, which refuses unless `--check` passes with every pair judged.
-From then on, the gate refuses every break of section 4, and `--check` refuses a baseline that was
-unfrozen. Owner 2026-12-02: the interface is fixed first; the behaviour and size debts are repaid
-against it. The freeze was made at revision 7.
-
-**An erratum.** The freeze holds what a program can link. A function the headers declared and the
+**An erratum.** A major holds what a program can link. A function the headers declared and the
 arm never exported could not be linked by any program, so dropping its declaration from that arm
-does not break the freeze. The gate does not leave that judgement to a person. A frozen baseline
-loses functions only when all three of these hold, and both `--write` and `--check` (on a
-committed baseline's change) prove them:
+breaks no program and does not move the major. The gate does not leave that judgement to a person.
+A baseline loses functions within its major only when all three of these hold, and both `--write`
+and `--check` (on a committed baseline's change) prove them:
 1. every break is a function's removal: no type, prototype, member, enumerator or macro changed;
 2. the extension headers (`zext.h` and the `zext/` headers it includes) still declare each
    removed function, only under `#if` blocks of the file that declares it that name capability
@@ -173,7 +172,7 @@ committed baseline's change) prove them:
 
 The change is recorded in the baseline's `changes` as
 `{"erratum": "declared, never exported by this arm", "functions": [...]}` with its reason. Every
-other break of a frozen baseline is refused as before. That the arm's library exports exactly what
+other break within a major is refused: it moves the major. That the arm's library exports exactly what
 `zext.h` declares under its `config.h` is the export side of the same statement, and
 `scripts/pico-additional-forms.sh` holds it on the built libraries.
 
@@ -201,9 +200,18 @@ the host's compiler:
 - the arm's capability macros (`WZ_FEATURE_*`) and `ZEXT_HAS_*` are in the population, another
   `WZ_` macro is not. A program compiles by them (`#if WZ_FEATURE_X == 1`), so a capability that
   goes or changes its value is a break of the arm, as any macro is;
-- a frozen function declared under a capability guard the arm turns off is dropped as an erratum;
-  the same removal is refused when the arm's `config.h` turns the guard on, when a prototype
-  changed beside it, and without a reason.
+- a function declared under a capability guard the arm turns off is dropped within its major as
+  an erratum; the same removal is refused when the arm's `config.h` turns the guard on, when a
+  prototype changed beside it, and without a reason;
+- a break within the major is refused, with a reason too; with the major and the revision moved
+  and a reason it is accepted and recorded under the new major; with the major moved it is refused
+  without a reason or without the revision moved, as an addition is without the revision moved;
+  the major moved back is refused; the header's `ZEXT_ABI_MAJOR` moved is accepted with the major
+  and refused without; a committed break is judged by the major its baseline records;
+- a baseline belongs to the major it records, or, written before baselines recorded one, to the
+  `ZEXT_ABI_MAJOR` its macros state; one that states neither is refused; a baseline whose major
+  or revision is not the source's, or that holds a key `--write` does not write (`frozen`), is a
+  finding.
 
 - the header rules (section 9) on one fixture header: each kind of finding by its exact line, and
   nothing else (a sized struct, a filled one, bit-fields that fill their unit, a struct of another
@@ -297,26 +305,40 @@ probe's line markers name them), and a finding names the header and line it stan
    `ZEXT_ERR_*`) must be an integer constant a shipped header defines for that arm: the probe
    evaluates each as an enumerator, as it evaluates macros, and the compiler names those it cannot.
 
-## 10. The re-baseline before the first release
+## 10. The ABI major
 
-ABI stability begins at the first public release (semantic versioning's 1.0.0). No library of the
-pico C ABI has been distributed yet, so the freeze of section 5 is provisional: before the first
-release the surface is rewritten to its final form once more, and the gate has one path for that.
+There is no freeze, ever (owner's ruling, 2026-12-04; rule R0 of `docs/design/zext-conventions.md`).
+The C ABI takes the long-term-correct structure whenever it is found, whatever the cost, and the
+gate's one rule is:
 
-- `--write --rebase-before-first-release --reason R` rewrites every baseline from the headers,
-  the breaks of a frozen one included, and records
-  `{"revision": N, "reason": R, "rebase": "before first release", "breaks": [...]}` in its
-  `changes`. An addition still needs the revision moved, and a frozen baseline stays frozen.
-- The path is open only while `docs/abi/releases.toml` records no release. That ledger holds one
-  `[[release]]` table per public release, which the release workflow appends, and nothing else;
-  a key other than `release` is a refusal rather than no release. An absent ledger refuses the
-  path as a ledger with a release does.
-- `--check` judges a committed re-baseline by the same ledger: a change recorded as one is
-  accepted while the ledger records no release and refused once it records one, so a rewrite
-  committed before a release and landed after it is caught. A change that names any other
-  `rebase` is no re-baseline and is judged as every other change is.
+- **Within one ABI major, only additions** (section 4), each moving the revision.
+- **A break moves the major.** The major is one constant, `WZ_CAPI_PICO_ABI_MAJOR` in
+  `crates/wz-capi-pico/src/revision.rs`, beside the revision. The Windows package names the DLL
+  with it (`<library>-<major>.dll`, `pico_windows_package.abi_major`, the manifest's
+  `wz.abi_major`), the gate reads it with that same reader, `zext_version_info` answers it at run
+  time (`abi_major`), and `zext/version.h` states it as `ZEXT_ABI_MAJOR` for a program's
+  compile-time check, held equal to the constant by a unit test of the ABI crate. A library of a new
+  major is a new file, so no program built against the old major loads it, and both install side by
+  side. A break also needs `--reason`, and the revision moves with it. The major never moves back.
+- **Each baseline records the major it belongs to** (`major`). A baseline written before baselines
+  recorded it belongs to the `ZEXT_ABI_MAJOR` its own macros state. A break is recorded in its
+  `changes` as `{"major": M, "revision": N, "reason": R, "breaks": [...]}`.
+- `--write` refuses a break whose major did not move (unless it is the erratum of section 5) and an
+  addition whose revision did not; `--check` refuses a baseline whose major or revision is not the
+  source's, one that holds a key `--write` does not write, and a committed baseline change that
+  `--write` would have refused, judged at the major and revision that baseline records.
 
-After the first release, a frozen baseline only grows, by section 4 and the erratum of section 5.
-The selftest drives the path: a frozen break is written and recorded, and refused with a release in
-the ledger, with no ledger, without a reason, and as an addition without a revision move; a
-committed re-baseline is judged by the ledger; the ledger reads its tables and refuses anything else.
+**The revision does not restart under a new major.** It stays one monotone integer (rule V1), as
+libtool's `current` interface number counts on across incompatible changes (its `age` is what
+resets) and Vulkan's `VK_HEADER_VERSION` kept counting from 1.2 into 1.3. Semantic versioning
+restarts its minor under a new major because a reader compares the two as a pair; a program reads
+the revision alone (`#if ZEXT_ABI_REVISION >= N`, V1). Kept monotone, a "since revision N" note
+names one surface whatever the major, and a program's test keeps its meaning when the program is
+rebuilt against a later major, where a count restarted at 1 would turn such a test off without a
+word. The major alone says which library a program can load; the
+revision orders the headers. The pair (major, revision) is what `zext_version_info` answers and
+the DLL's version resource carries (`major.revision`).
+
+The re-baseline of revision 12 (the extension's final form) was made under the earlier form of R0,
+before any release, by a one-time path the gate no longer has; its entries stay in each baseline's
+`changes` as history.

@@ -35,6 +35,15 @@
 //! `lib<name>.so.1`). It moves only with a change a program built against the previous major
 //! cannot survive, and a library of a new major is a new file beside the old one. Within a major
 //! the doors a build of a capability exports never shrink.
+//!
+//! There is no freeze (rule R0 of `docs/design/zext-conventions.md`, the owner's ruling of
+//! 2026-12-04): a break is made whenever a better structure is found, and the commit that makes it
+//! moves this major and the revision together. `scripts/lib/capi_abi_baseline_gate.py` reads both
+//! constants with the Windows package script's own readers, the ones that name the DLL
+//! `<name>-<major>.dll` and fill its manifest, and refuses a break whose major did not move and an
+//! addition whose revision did not. The revision does not restart under a new major: it stays one
+//! monotone count, so "since revision N" names one surface whatever the major, and a program's
+//! `#if ZEXT_ABI_REVISION >= N` keeps its meaning when it is rebuilt against a later one.
 
 /// The ABI major: what a program compiled against `zext/version.h`'s `ZEXT_ABI_MAJOR` runs on.
 pub const WZ_CAPI_PICO_ABI_MAJOR: u32 = 1;
