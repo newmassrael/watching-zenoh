@@ -292,9 +292,15 @@ The order, each step building in every form and carrying its tests:
 | a4 | the runtime's own cells under the engine's lock on a host, chosen at build and not at run time, so a host library links no section; the entropy source under the session's lock; the fuzz targets and the host test binaries take `critical-section`'s `std` section | the cells' tests unchanged; a host library's symbols carry no `_critical_section_1_0_` |
 | a5 | the TLS locks and the app link's wait over `wz-host-sync` directly (`in_place::Mutex`, `in_place::Condvar`), by the host target and not by a feature of the runtime | that crate's lock tests unchanged |
 | a6 | `HostMutex`, `cs::host_std`, `cs::host_sys`, `host-lock`, `host-lock-sys`, `wz_value_locks` and the `host-lock` units of `scripts/lib/verify_plan.py` deleted | builds of every form |
+| a7 | each value typed by its holder: `R::Mutex` split into three families in `wz-session-core` (the seat's, the send place's, the session lock's), a3's table the input; deferred, not dropped | accepted when every value lent to a link's session names its holder in its type, and the lockset check of a2 never finds an empty set over the capi-coop suites |
 
-Typing each value by its holder (three `R::Mutex` families in `wz-session-core`) follows a3's
-table, as its own step: the table is the evidence that each value has one.
+The lockset check is a verification device of the debug tests, not the contract: what states that
+each value has one holder is a3's table, and, after a7, each value's type. A release build carries
+no check.
+
+The marks the check reads live on `std`'s thread-locals. `wz-runtime-coop` has no feature of that
+meaning but `host-lock`, which a6 deletes (its features read 2026-12-03: none named `std`,
+`threads` or `host-sys`), so a2 adds `std`, and `wz-capi-coop`'s `std` names it.
 
 ### 4.4 Locks that stay
 
