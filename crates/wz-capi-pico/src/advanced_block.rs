@@ -31,6 +31,7 @@ use wz_ext_pubsub::advanced_cache::CacheRows;
 #[cfg(feature = "engine-tokio")]
 use wz_ext_pubsub::advanced_cache::CacheStore;
 use wz_ext_pubsub::advanced_cache::{CacheConfig, Retained, SampleBody};
+use wz_ext_pubsub::advanced_contract::AdvancedContract;
 use wz_ext_pubsub::advanced_publisher::{
     heartbeat_due, proposed_stamp, publish_sample, AdvancedPutOptions, OnePut, SampleKeep,
     SamplePayload, SampleStamps, Sequencing,
@@ -146,9 +147,12 @@ impl AdvPubKept {
             return false;
         };
         let next = self.next.load(Ordering::Relaxed);
-        let Some(payload) =
-            heartbeat_due(beacon.sporadic, next, beacon.sent.load(Ordering::Relaxed))
-        else {
+        let Some(payload) = heartbeat_due(
+            AdvancedContract::ZenohPico,
+            beacon.sporadic,
+            next,
+            beacon.sent.load(Ordering::Relaxed),
+        ) else {
             return false;
         };
         let mut options = beacon_options();
@@ -974,6 +978,41 @@ mod tests {
         );
 
         drop(engine);
+        // SAFETY: the session is live and owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+
+    /// The door's periodic beacon beats before its publisher's first sample, as zenoh-pico's does,
+    /// and its sporadic one does not. Turned red by `AdvPubKept::beat` handing zenoh's rule, whose
+    /// periodic beacon waits for the first sample.
+    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[test]
+    fn the_doors_periodic_beacon_beats_before_the_first_sample() {
+        use crate::session::{
+            listening_on_loopback, session_handle, z_session_drop, z_session_loan, z_session_move,
+        };
+
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let handle = unsafe { session_handle(z_session_loan(&session)) }
+            .expect("an open session has its handle");
+        let pico = PicoSession::of(handle);
+        for (sporadic, beats) in [(false, true), (true, false)] {
+            let publisher =
+                PlainPublisher::declare(pico, "demo/beacon/@adv/pub/1/2/_", beacon_qos(sporadic))
+                    .expect("the beacon's publisher");
+            let kept = AdvPubKept {
+                beacon: Some(Beacon {
+                    engine: EngineHold::clone(pico.engine),
+                    publisher,
+                    sporadic,
+                    sent: AtomicU32::new(0),
+                }),
+                ..AdvPubKept::default()
+            };
+            assert_eq!(kept.beat(), beats, "sporadic: {sporadic}");
+        }
+
         // SAFETY: the session is live and owned here, and given up by this call.
         unsafe { z_session_drop(z_session_move(&mut session)) };
     }

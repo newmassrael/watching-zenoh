@@ -972,15 +972,27 @@ pub fn heartbeat_payload(next: u32) -> Option<[u8; 4]> {
 }
 
 /// What one run of a heartbeat's job sends for a counter whose next number is `next`, when the
-/// last beacon it sent was for `last_sent` (0 before any): the payload, or `None` when nothing was
-/// published or, `sporadic`, nothing was published since. The rule `should_emit_heartbeat` and
-/// [`heartbeat_payload`] write, for a host that runs the job itself.
+/// last beacon it sent was for `last_sent` (0 before any), under `contract`'s rule: the payload,
+/// or `None` when, `sporadic`, nothing was published since. Before the first sample zenoh's
+/// periodic beacon sends nothing ([`heartbeat_payload`]) and zenoh-pico's sends the number before
+/// 0, `u32::MAX` (`vendor/zenoh-pico/include/zenoh-pico/collections/seqnumber.h` @
+/// `static inline uint32_t _z_seqnumber_prev(uint32_t current) { return (current == 0u) ? UINT32_MAX : (current - 1u); }`).
+/// For a host that runs the job itself.
 #[cfg(feature = "ext-pubsub-sample-miss-detection")]
-pub fn heartbeat_due(sporadic: bool, next: u32, last_sent: u32) -> Option<[u8; 4]> {
-    if should_emit_heartbeat(sporadic, next, last_sent) {
-        heartbeat_payload(next)
-    } else {
-        None
+pub fn heartbeat_due(
+    contract: crate::advanced_contract::AdvancedContract,
+    sporadic: bool,
+    next: u32,
+    last_sent: u32,
+) -> Option<[u8; 4]> {
+    if !should_emit_heartbeat(sporadic, next, last_sent) {
+        return None;
+    }
+    match contract {
+        crate::advanced_contract::AdvancedContract::Zenoh => heartbeat_payload(next),
+        crate::advanced_contract::AdvancedContract::ZenohPico => {
+            Some(next.wrapping_sub(1).to_le_bytes())
+        }
     }
 }
 

@@ -702,17 +702,50 @@ fn a_heartbeat_payload_is_the_last_number_as_the_serializer_writes_it() {
     }
 }
 
-/// One run's beacon: periodic every run once a sample was published, sporadic only when the
-/// counter moved past the last beacon. Turned red by the sporadic test read the other way, or a
-/// beacon before the first sample.
+/// One run's beacon under zenoh's rule: periodic every run once a sample was published, sporadic
+/// only when the counter moved past the last beacon. Turned red by the sporadic test read the
+/// other way, or a beacon before the first sample.
 #[cfg(feature = "ext-pubsub-sample-miss-detection")]
 #[test]
 fn a_heartbeat_is_due_as_the_mode_and_the_counter_say() {
-    assert_eq!(heartbeat_due(false, 0, 0), None, "nothing published");
-    assert_eq!(heartbeat_due(true, 0, 0), None, "nothing published");
-    assert_eq!(heartbeat_due(false, 3, 3), Some(2u32.to_le_bytes()));
-    assert_eq!(heartbeat_due(true, 3, 0), Some(2u32.to_le_bytes()));
-    assert_eq!(heartbeat_due(true, 3, 3), None, "the counter did not move");
+    use crate::advanced_contract::AdvancedContract::Zenoh;
+    assert_eq!(heartbeat_due(Zenoh, false, 0, 0), None, "nothing published");
+    assert_eq!(heartbeat_due(Zenoh, true, 0, 0), None, "nothing published");
+    assert_eq!(heartbeat_due(Zenoh, false, 3, 3), Some(2u32.to_le_bytes()));
+    assert_eq!(heartbeat_due(Zenoh, true, 3, 0), Some(2u32.to_le_bytes()));
+    assert_eq!(
+        heartbeat_due(Zenoh, true, 3, 3),
+        None,
+        "the counter did not move"
+    );
+}
+
+/// One run's beacon under zenoh-pico's rule: a periodic beacon every run, before the first sample
+/// too, with the number before the counter's, wrapping; a sporadic one as zenoh's. Turned red by
+/// the zenoh-pico arm taking zenoh's payload (no beacon before the first sample).
+#[cfg(feature = "ext-pubsub-sample-miss-detection")]
+#[test]
+fn a_zenoh_pico_periodic_beacon_runs_before_the_first_sample_with_the_wrapped_number() {
+    use crate::advanced_contract::AdvancedContract::ZenohPico;
+    assert_eq!(
+        heartbeat_due(ZenohPico, false, 0, 0),
+        Some(u32::MAX.to_le_bytes()),
+        "nothing published: the number before 0"
+    );
+    assert_eq!(
+        heartbeat_due(ZenohPico, false, 3, 3),
+        Some(2u32.to_le_bytes())
+    );
+    assert_eq!(
+        heartbeat_due(ZenohPico, true, 0, 0),
+        None,
+        "nothing published"
+    );
+    assert_eq!(
+        heartbeat_due(ZenohPico, true, 3, 0),
+        Some(2u32.to_le_bytes())
+    );
+    assert_eq!(heartbeat_due(ZenohPico, true, 3, 3), None);
 }
 
 /// A node with no clock proposes the wall clock's time for a sample. Turned red by a proposal
