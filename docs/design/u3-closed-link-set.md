@@ -968,6 +968,11 @@ beside L4 (the open reads the view), T4 and T5 at any point. The Miri units for
   writes its helpers in; no shared file.
 - **D8** (panic and heap, `NodeClock`/`FdWake` without `Arc`): `FdWake` and `PosixWaits` stay in
   `net.rs` and are D8's; L7 does not move them.
+- **S10's bodies D7 and D8 also edit**: T1 changes the top of `wz_capi_pico::endpoint` (the reading
+  of the endpoint and its scheme's keys) and `connectivity.rs`' `write_group_text` (it reads the
+  view and its scheme's pico keys), beside D7's `PieceSink`; T5 makes `text_out::hexadecimal`
+  public, one line apart from D7's and D8's hunks of `text_out.rs`. T2 is written on D7's
+  `PieceSink`, with D7's branch merged into this one, so the endpoint's one writer is D7's sink.
 - **PO** (build-time open) and **mem-provider-1203** (the arena's source of memory, after U1): the
   regions of L1 are laid out by whoever lays out the session's memory; U3 takes a region from the
   arena's provider and adds no allocation path of its own; the heap profile's region is allocated at
