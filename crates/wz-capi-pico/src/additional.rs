@@ -85,20 +85,24 @@ pub(crate) fn runtime_facts() -> Result<crate::ext_interface::zext_runtime_facts
     }
 }
 
-/// The time base a door of the additional features is handed: the core's loan in a build with the
-/// time base's doors, and in one without, where no program can make one, a pointer only ever null.
+/// The time base a door of the additional features is handed, by pointer: the core's loan in a
+/// build with the time base's doors, and in one without, where no program can make one, a pointer
+/// only ever null. The loan is the core's and of no size in the doors' view, so it is only pointed
+/// at.
 #[cfg(all(
     feature = "time-base",
     any(feature = "e2e-supervision", feature = "replay-cache")
 ))]
-pub(crate) type TimeBaseLoan = crate::time_base::zext_loaned_time_base_t;
-/// The time base a door of the additional features is handed: the core's loan in a build with the
-/// time base's doors, and in one without, where no program can make one, a pointer only ever null.
+pub(crate) type TimeBaseLoan = *const crate::time_base::zext_loaned_time_base_t;
+/// The time base a door of the additional features is handed, by pointer: the core's loan in a
+/// build with the time base's doors, and in one without, where no program can make one, a pointer
+/// only ever null. The loan is the core's and of no size in the doors' view, so it is only pointed
+/// at.
 #[cfg(all(
     not(feature = "time-base"),
     any(feature = "e2e-supervision", feature = "replay-cache")
 ))]
-pub(crate) type TimeBaseLoan = core::ffi::c_void;
+pub(crate) type TimeBaseLoan = *const core::ffi::c_void;
 
 /// A hold of the program's time base, ended when the door that keeps it goes.
 #[cfg(all(
@@ -146,7 +150,7 @@ impl Clock {
     ///
     /// # Safety
     /// `time_base` is null or a loan of a live time base.
-    pub(crate) unsafe fn of(time_base: *const TimeBaseLoan) -> Result<Self, ZResult> {
+    pub(crate) unsafe fn of(time_base: TimeBaseLoan) -> Result<Self, ZResult> {
         if time_base.is_null() {
             return Ok(Self::Host(wz_host_sync::Instant::now()));
         }

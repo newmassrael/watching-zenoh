@@ -50,7 +50,8 @@ use wz_capi_port::{
 use wz_session_core::session_zid::ZID_MAX;
 
 pub use crate::closures::{
-    zext_closure_declaration_event_callback_t, zext_moved_closure_declaration_event_t,
+    zext_closure_declaration_event, zext_closure_declaration_event_callback_t,
+    zext_closure_declaration_event_move, zext_moved_closure_declaration_event_t,
     zext_owned_closure_declaration_event_t,
 };
 pub use crate::entity_kind::{

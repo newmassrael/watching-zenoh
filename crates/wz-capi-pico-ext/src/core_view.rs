@@ -794,6 +794,15 @@ pub mod decl_watch {
         pub fn zext_undeclare_declaration_listener(
             listener: *mut zext_moved_declaration_listener_t,
         );
+        pub fn zext_closure_declaration_event(
+            closure: *mut zext_owned_closure_declaration_event_t,
+            call: zext_closure_declaration_event_callback_t,
+            drop: Option<unsafe extern "C" fn(context: *mut core::ffi::c_void)>,
+            context: *mut core::ffi::c_void,
+        ) -> crate::result::ZResult;
+        pub fn zext_closure_declaration_event_move(
+            closure: *mut zext_owned_closure_declaration_event_t,
+        ) -> *mut zext_moved_closure_declaration_event_t;
     }
 }
 
@@ -807,11 +816,12 @@ pub mod closures {
     /// The program's `drop(context)` of a closure.
     pub type DropCallback = Option<unsafe extern "C" fn(context: *mut c_void)>;
 
-    /// A loss a stream supervisor tells, only pointed at (`zext_stream_loss_t`).
+    /// A loss a stream supervisor tells (`zext_stream_loss_t`), storage of the core's size:
+    /// the door builds the loss whole and hands the program a pointer to it.
     #[cfg(feature = "e2e-supervision")]
     #[repr(C)]
     pub struct zext_stream_loss_t {
-        _opaque: [u8; 0],
+        _opaque: [usize; 4 + 8 / core::mem::size_of::<usize>()],
     }
 
     /// The program's call: the event, then its context.
@@ -843,11 +853,12 @@ pub mod closures {
         pub _this: zext_owned_closure_stream_loss_t,
     }
 
-    /// A sample a replay subscriber hands on, only pointed at (`zext_replay_sample_t`).
+    /// A sample a replay subscriber hands on (`zext_replay_sample_t`), storage of the core's
+    /// size: the door builds the sample whole and hands the program a pointer to it.
     #[cfg(feature = "replay-cache")]
     #[repr(C)]
     pub struct zext_replay_sample_t {
-        _opaque: [u8; 0],
+        _opaque: [usize; 4 + 104 / core::mem::size_of::<usize>()],
     }
 
     /// The program's call: the event, then its context.

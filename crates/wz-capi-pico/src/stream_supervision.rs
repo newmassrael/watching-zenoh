@@ -351,7 +351,7 @@ pub unsafe extern "C" fn zext_stream_supervisor_new(
     values: *mut u8,
     value_cell: usize,
     start_delay_ms: u32,
-    time_base: *const TimeBaseLoan,
+    time_base: TimeBaseLoan,
 ) -> ZResult {
     guarded(|| {
         if this_.is_null() {
@@ -1023,11 +1023,8 @@ mod tests {
 
     /// A loss closure that tells `tally`.
     fn closure_of(tally: &Tally) -> zext_owned_closure_stream_loss_t {
-        let mut closure = zext_owned_closure_stream_loss_t {
-            context: core::ptr::null_mut(),
-            call: None,
-            drop: None,
-        };
+        // SAFETY: all-zero bytes are the null closure, which the door then writes.
+        let mut closure: zext_owned_closure_stream_loss_t = unsafe { core::mem::zeroed() };
         let context = core::ptr::from_ref(tally).cast_mut().cast::<c_void>();
         // SAFETY: a local closure, and a tally that outlives every use of it in the test.
         let made = unsafe {
@@ -1046,7 +1043,7 @@ mod tests {
     fn made(
         slots: &mut [zext_stream_slot_t; 2],
         values: &mut [u8; 16],
-        time_base: *const TimeBaseLoan,
+        time_base: TimeBaseLoan,
     ) -> zext_owned_stream_supervisor_t {
         let mut owned = zext_owned_stream_supervisor_t::null_value();
         // SAFETY: storage the test keeps for the supervisor's life.
@@ -1218,7 +1215,10 @@ mod tests {
         let mut slots = [zext_stream_slot_t { _opaque: [0; 5] }; 2];
         let mut values = [0u8; 16];
         let mut owned = zext_owned_stream_supervisor_t::null_value();
-        let foreign = core::ptr::NonNull::<TimeBaseLoan>::dangling().as_ptr();
+        let foreign: TimeBaseLoan = core::ptr::NonNull::<u8>::dangling()
+            .as_ptr()
+            .cast_const()
+            .cast();
         // SAFETY: storage the test keeps; the pointer is refused before it is read.
         let code = unsafe {
             zext_stream_supervisor_new(

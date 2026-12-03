@@ -80,8 +80,8 @@ use crate::closures::{
     zext_owned_closure_replay_sample_t,
 };
 use crate::decl_watch::{
-    zext_declaration_event_t, zext_declare_declaration_listener,
-    zext_moved_closure_declaration_event_t, zext_moved_declaration_listener_t,
+    zext_closure_declaration_event, zext_closure_declaration_event_move, zext_declaration_event_t,
+    zext_declare_declaration_listener, zext_moved_declaration_listener_t,
     zext_owned_closure_declaration_event_t, zext_owned_declaration_listener_t,
     zext_undeclare_declaration_listener, ZEXT_DECLARATION_DECLARED, ZEXT_DECLARATION_LOST,
     ZEXT_DECLARATION_UNDECLARED, ZEXT_ENTITY_QUERYABLE,
@@ -220,7 +220,7 @@ pub struct zext_replay_subscriber_options_t {
     pub round_ms: u32,
     /// The program's time base, which the subscriber holds while it lives, or null for the
     /// library's monotonic clock.
-    pub time_base: *const TimeBaseLoan,
+    pub time_base: TimeBaseLoan,
     /// Under `replay-reply-shape = segmented`, the segment profile the pieces are cut by
     /// (NUL-terminated JSON, BORROWED for the call); not read under `frame-per-sample`.
     pub segment_profile: *const c_char,
@@ -1132,20 +1132,21 @@ pub unsafe extern "C" fn zext_replay_subscriber_new(
         let mut watch = zext_owned_declaration_listener_t {
             _handle: core::ptr::null_mut(),
         };
-        let mut declaration_closure = zext_moved_closure_declaration_event_t {
-            _this: zext_owned_closure_declaration_event_t {
-                context: Arc::into_raw(Arc::clone(&shared))
-                    .cast_mut()
-                    .cast::<c_void>(),
-                call: Some(on_declaration),
-                drop: Some(on_share_drop),
-            },
-        };
+        let mut declaration_closure: zext_owned_closure_declaration_event_t = core::mem::zeroed();
+        // The closure door refuses only a null closure.
+        zext_closure_declaration_event(
+            &mut declaration_closure,
+            Some(on_declaration),
+            Some(on_share_drop),
+            Arc::into_raw(Arc::clone(&shared))
+                .cast_mut()
+                .cast::<c_void>(),
+        );
         let watched = zext_declare_declaration_listener(
             &shared.session,
             &mut watch,
             ZEXT_ENTITY_QUERYABLE,
-            &mut declaration_closure,
+            zext_closure_declaration_event_move(&mut declaration_closure),
             core::ptr::null(),
         );
         if watched != Z_OK {
@@ -1510,11 +1511,8 @@ mod tests {
             DROPS.fetch_add(1, Ordering::SeqCst);
         }
         let closure = |call: bool| {
-            let mut closure = zext_owned_closure_replay_sample_t {
-                context: core::ptr::null_mut(),
-                call: None,
-                drop: None,
-            };
+            // SAFETY: all-zero bytes are the null closure, which the door then writes.
+            let mut closure: zext_owned_closure_replay_sample_t = unsafe { core::mem::zeroed() };
             let call = call.then_some(on_sample as unsafe extern "C" fn(_, _));
             // SAFETY: a local closure.
             let made = unsafe {

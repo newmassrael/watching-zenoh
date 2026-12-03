@@ -136,7 +136,10 @@ mod replay_types {
         view::get::z_get_options_t => crate::get::z_get_options_t,
         view::get_end::zext_link_set_t => crate::link_slots::zext_link_set_t,
         view::get_end::zext_get_options_t => crate::get_end::zext_get_options_t,
-        view::decl_watch::zext_declaration_event_t => crate::decl_watch::zext_declaration_event_t,
+        // The event as the core's closure doors name it; its layout is `crate::decl_watch`'s,
+        // held field by field below.
+        view::decl_watch::zext_declaration_event_t => crate::closures::zext_declaration_event_t,
+        view::decl_watch::zext_owned_closure_declaration_event_t => crate::decl_watch::zext_owned_closure_declaration_event_t,
         view::decl_watch::zext_owned_declaration_listener_t => crate::decl_watch::zext_owned_declaration_listener_t,
         view::decl_watch::zext_moved_declaration_listener_t => crate::decl_watch::zext_moved_declaration_listener_t,
         view::decl_watch::zext_moved_closure_declaration_event_t => crate::decl_watch::zext_moved_closure_declaration_event_t,
@@ -162,6 +165,16 @@ mod stream_loss_types {
         view::closures::zext_loaned_closure_stream_loss_t => crate::closures::zext_loaned_closure_stream_loss_t,
         view::closures::zext_moved_closure_stream_loss_t => crate::closures::zext_moved_closure_stream_loss_t,
     );
+
+    // The view holds a loss as storage of the size the door builds it at, which the core's own
+    // closure type, only pointed at, does not state.
+    #[cfg(not(wz_additional_apart))]
+    const _: () = {
+        use crate::stream_supervision::zext_stream_loss_t as Built;
+        use core::mem::{align_of, size_of};
+        assert!(size_of::<view::closures::zext_stream_loss_t>() == size_of::<Built>());
+        assert!(align_of::<view::closures::zext_stream_loss_t>() == align_of::<Built>());
+    };
 }
 
 #[cfg(feature = "replay-cache")]
@@ -174,6 +187,16 @@ mod replay_sample_types {
         view::closures::zext_loaned_closure_replay_sample_t => crate::closures::zext_loaned_closure_replay_sample_t,
         view::closures::zext_moved_closure_replay_sample_t => crate::closures::zext_moved_closure_replay_sample_t,
     );
+
+    // The view holds a sample as storage of the size the door builds it at, which the core's own
+    // closure type, only pointed at, does not state.
+    #[cfg(not(wz_additional_apart))]
+    const _: () = {
+        use crate::replay_subscriber::zext_replay_sample_t as Built;
+        use core::mem::{align_of, size_of};
+        assert!(size_of::<view::closures::zext_replay_sample_t>() == size_of::<Built>());
+        assert!(align_of::<view::closures::zext_replay_sample_t>() == align_of::<Built>());
+    };
 }
 
 #[cfg(feature = "time-base")]
@@ -303,6 +326,8 @@ fn every_function_the_replay_doors_import_has_the_core_s_signature() {
     same_fn!(get_end::zext_get_options_default(_));
     same_fn!(decl_watch::zext_declare_declaration_listener(_, _, _, _, _));
     same_fn!(decl_watch::zext_undeclare_declaration_listener(_));
+    same_fn!(decl_watch::zext_closure_declaration_event(_, _, _, _));
+    same_fn!(decl_watch::zext_closure_declaration_event_move(_));
 }
 
 #[cfg(feature = "e2e-supervision")]
