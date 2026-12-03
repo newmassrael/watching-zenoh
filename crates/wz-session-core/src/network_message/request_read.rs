@@ -79,9 +79,12 @@ pub(super) fn read_request_view<'f>(
     out: &mut RequestRead<'f>,
 ) -> Result<ExtAdmission, CodecError> {
     #[cfg(feature = "storage-profile")]
-    let mut hook = ChainAdmission::request(&mut out.exts);
+    let mut hook = ChainAdmission::request(crate::ext_admit::ChainRules::BUILD, &mut out.exts);
     #[cfg(not(feature = "storage-profile"))]
-    let mut hook = ChainAdmission::new(ExtCarrier::Network(NetworkEnvelope::Request));
+    let mut hook = ChainAdmission::new(
+        crate::ext_admit::ChainRules::BUILD,
+        ExtCarrier::Network(NetworkEnvelope::Request),
+    );
     RequestView::decode_with(cursor, &mut out.view, &mut hook)?;
     // A Put or a Del, named by what it is not: the codec names those arms only where some crate
     // of the build asks `wz-codecs/request-put-del`, which a build of this crate without it may.
