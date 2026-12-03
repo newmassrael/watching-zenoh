@@ -6262,6 +6262,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// fragmenting from the next chain onward once a host calls this again.
     /// There is no partial-chain resume — an abandoned chain is abandoned,
     /// which is what its stop fragment told the peer.
+    ///
+    /// The budget binds only the chains of a queue that credits its fragments
+    /// ([`TxQueueConf::fragment_credit`](crate::session_init_params::TxQueueConf::fragment_credit),
+    /// the `tx-fragment-credit` policy); under the policy off it is held and never drawn on.
     #[cfg(all(feature = "transport-fragmentation", feature = "tx-fragment-credit"))]
     pub fn set_fragment_tx_budget(&self, fragments: usize) {
         self.tx.set_fragment_credit(fragments);
@@ -10639,7 +10643,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         };
         #[cfg(feature = "tx-probe")]
         let deadline = if probing {
-            PushDeadline::probe(droppable)
+            PushDeadline::probe(droppable, &self.params.tx_queue)
         } else {
             deadline
         };

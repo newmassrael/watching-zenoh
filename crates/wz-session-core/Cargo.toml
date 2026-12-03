@@ -1525,7 +1525,9 @@ tx-probe = ["alloc"]
 # compile.
 tx-expiry-run = []
 # `tx-fragment-credit`: the session's budget of fragments (`set_fragment_tx_budget`) and the stop
-# fragment that tells the peer a chain was abandoned once some of it left. Without it a chain is
+# fragment that tells the peer a chain was abandoned once some of it left, for a queue that credits
+# its fragments (`TxQueueConf::fragment_credit`: zenoh's always, pico's under the policy of the
+# same name, whose `on` the `carries-` feature admits). Without it, or off, a chain is
 # never cut for want of credit, and one cut by its link (no room, no slot) ends where it was cut,
 # as zenoh-pico's does, with the sequence number of the fragment that did not leave given back.
 tx-fragment-credit = []

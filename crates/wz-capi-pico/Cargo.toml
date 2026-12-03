@@ -782,7 +782,8 @@ tx-probe = ["wz-capi-core?/tx-probe", "wz-capi-coop?/tx-probe", "wz-session-core
 # keeps. Off, a kept expiry never closes it, and a statement of `TX_EXPIRY_CLOSE_AFTER` is refused.
 tx-expiry-run = ["wz-capi-core?/tx-expiry-run", "wz-capi-coop?/tx-expiry-run"]
 # `tx-fragment-credit`: the session's budget of fragments and the stop fragment of a chain cut
-# short. Off, a chain its link cuts ends where it was cut.
+# short, which a session's chains take only under the policy of the same name. Off, or with the
+# policy off, a chain its link cuts ends where it was cut.
 tx-fragment-credit = [
     "wz-capi-core?/tx-fragment-credit",
     "wz-capi-coop?/tx-fragment-credit",
