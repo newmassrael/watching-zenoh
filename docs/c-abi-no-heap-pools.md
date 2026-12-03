@@ -508,9 +508,9 @@ reserved once, at the library's first call (decision Q1; a reservation door is a
 never required).
 
 **The report is the reservation.** The branch `poc-q4-worst-memory` computes the same rows to
-report them (`zext_session_memory`, `MemoryBasis`, `session_tables`), with a flag
+report them (`zext_session_get_memory`, `MemoryBasis`, `session_tables`), with a flag
 `enforced` that is 0 on a growable build. One function serves both: `z_open` reserves its
-total, and `zext_session_memory` reports the rows it reserved, `enforced` 1 by construction. A
+total, and `zext_session_get_memory` reports the rows it reserved, `enforced` 1 by construction. A
 test opens a session, fills every table to its limit and holds the arena's high-water mark to the
 reservation, and another holds the report's total to the reserved bytes. The branch is not merged
 by this note; unit U1 takes its rows.

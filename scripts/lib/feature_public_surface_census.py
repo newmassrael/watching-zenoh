@@ -737,7 +737,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # by default, as upstream has no such doors and a schema is otherwise read from the
         # `FileDescriptorSet` `protoc` compiled.
         # `object-pool` gates `pub mod object_pool`, whose public items are wz's own doors
-        # `zext_object_pool_bytes`, `_reserve`, `_class` and `_release`, the
+        # `zext_object_pool_storage_size`, `_reserve`, `_get_class` and `_release`, the
         # `ZEXT_OBJECT_POOL_CLASSES` constant and the two structs they take, declared in
         # `zext.h`; `object-pool-region` gates its `zext_object_pool_place` door inside it. Off
         # by default, as upstream has no such doors.
@@ -748,8 +748,8 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # `_run_in_callback`, and the types and constants they take, declared in `zext.h`; and
         # `pub mod additional`, whose public item is wz's own door `zext_additional_interface`.
         # `session-memory` gates `pub mod session_memory`, whose public items are wz's own doors
-        # `zext_session_memory` and `zext_session_memory_row` and the two structs they write,
-        # declared in `zext.h`; off by default, as upstream has no such doors.
+        # `zext_session_get_memory` and `zext_session_get_memory_row` and the two structs they
+        # write, declared in `zext.h`; off by default, as upstream has no such doors.
         # `switch-doors` gates `pub mod link_sets`, whose public items are wz's own doors
         # `zext_link_set_from_slots` and the eight `zext_*_on_links` doors, and the
         # `zext_link_set_t` they take, declared in `zext.h`; off by default, as upstream has no
@@ -764,9 +764,10 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # default, as upstream has no such doors.
         # `placed-channels` gates `pub mod placed_channel`, whose public items are wz's own doors
         # `zext_channel_options_default`, `zext_channel_storage_held` and, for each of the sample,
-        # query and reply kinds, `zext_channel_*_bytes`, `_place`, `_try_recv`, `_recv`, `_counts`,
-        # `_loan`, `_move`, `_drop` and the two `zext_internal_channel_*` doors, and the types and
-        # constants they take, declared in `zext.h`; off by default, as upstream has no such doors.
+        # query and reply kinds, `zext_channel_*_storage_size`, `_new_in`, `_try_recv`, `_recv`,
+        # `_get_counts`, `_loan`, `_move`, `_drop` and the two `zext_internal_channel_*` doors, and
+        # the types and constants they take, declared in `zext.h`; off by default, as upstream has
+        # no such doors.
         # Each of the following gates wz's own doors, declared in `zext.h` and off by default, as
         # upstream has no such doors, and the types and constants they take: `encoding-parts`
         # `pub mod encoding_parts` (`zext_encoding_parts`); `key-set-closed` `pub mod key_set`

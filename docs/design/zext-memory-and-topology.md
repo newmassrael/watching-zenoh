@@ -21,7 +21,7 @@ exist; the one part none of them states is left to the structural lane (section 
 
 ## 1. The object pools, kind by kind
 
-**Today.** `zext_object_pool_class` reports the pools by size class: the pools of every kind whose
+**Today.** `zext_object_pool_get_class` reports the pools by size class: the pools of every kind whose
 slots fall in one class are summed. A program that holds samples and configs of the same slot size
 cannot tell which of them fills the class, and a refusal is not traced to the kind that was
 refused. Each kind already has a pool of its own (`crate::process_pool`, "the pool of one kind
@@ -61,7 +61,7 @@ typedef struct zext_object_pool_kind_t {
   size_t bytes;       /* slots * slot_bytes */
 } zext_object_pool_kind_t;
 
-z_result_t zext_object_pool_kind(size_t kind, zext_object_pool_kind_t *out);
+z_result_t zext_object_pool_get_kind(size_t kind, zext_object_pool_kind_t *out);
 ```
 
 The numbers are the library's own numbers of its kinds, which each keeps in every build; a gap is a
@@ -137,7 +137,7 @@ memory as well; the cooperative engine):
 #define ZEXT_SESSION_REGION_ALIGN 16
 #define ZEXT_SESSION_REGION_HEAD_BYTES 64
 
-z_result_t zext_config_session_region(z_loaned_config_t *config, void *base, size_t len);
+z_result_t zext_config_set_session_region(z_loaned_config_t *config, void *base, size_t len);
 
 typedef struct zext_session_region_state_t {
   size_t struct_size;
@@ -145,7 +145,7 @@ typedef struct zext_session_region_state_t {
   size_t held_bytes;  /* what a session's arena holds of it, head included; 0: free */
 } zext_session_region_state_t;
 
-z_result_t zext_session_region_state(const void *base, zext_session_region_state_t *out);
+z_result_t zext_session_region_get_state(const void *base, zext_session_region_state_t *out);
 ```
 
 The session opened from the config reserves its arena in the region at `base`. The library keeps
@@ -157,18 +157,18 @@ the session and every entity of it are dropped; `held_bytes` says when that has 
 computes once. The open asks the region for that many bytes: a region too short refuses the open
 with `_Z_ERR_SYSTEM_OUT_OF_MEMORY` before anything is bound or dialled, as a memory with none to give
 does, and `asked_bytes` holds what it asked. A program sizes its region by an open that asks, as
-`snprintf` sizes a buffer, or by `zext_session_memory` of a session opened under the same limits.
+`snprintf` sizes a buffer, or by `zext_session_get_memory` of a session opened under the same limits.
 
 **The record.** A region's head is zero when the program first hands it, or holds the record of an
 earlier use: the head is the library's from the first config that names the region. Two opens over
 one region are refused while one holds it.
 
-**Answers.** `zext_config_session_region`: `Z_OK`; `Z_ERR_NULL` for a NULL config or base;
+**Answers.** `zext_config_set_session_region`: `Z_OK`; `Z_ERR_NULL` for a NULL config or base;
 `Z_EINVAL` for a base not aligned to `ZEXT_SESSION_REGION_ALIGN`, a `len` not past the head, or a
 head that holds no record of the library's; `ZEXT_ERR_UNSUPPORTED` on the tokio engine, whose
 session lies in no arena. A second call replaces the first. `z_open`: as today, and
 `_Z_ERR_SYSTEM_OUT_OF_MEMORY` for a region too short or held by another session.
-`zext_session_region_state`: `Z_OK`; `Z_ERR_NULL` for a NULL argument; `Z_EINVAL` for a short
+`zext_session_region_get_state`: `Z_OK`; `Z_ERR_NULL` for a NULL argument; `Z_EINVAL` for a short
 struct, a base not aligned, or a head that holds no record.
 
 **A build whose tables take their memory on use** (`tables-on-use`) reserves only the session's
@@ -302,7 +302,7 @@ is left to the structural lane.
 | what one link is opened with (its sequence width, its first number, its stack) | `zext_link_settings_t`, `zext_config_set_link_settings(config, locator, settings)` | the per-link settings lane |
 | a group, its binding and interface | the group's locator and its `bind=` and `iface=` keys | the config keys, read per link |
 | the session's policies and limits | `zext_config_set_policy`, `zext_config_apply_document` (`zext/limits`) | existing |
-| the session's arena over the program's memory | `zext_config_session_region` | section 3 |
+| the session's arena over the program's memory | `zext_config_set_session_region` | section 3 |
 | the TLS library's memory | `zext_tls_memory_place` | section 2 |
 | the rows kept for history caches | `MAX_HISTORY_QUERYABLES`, `zext_session_set_history_queryables` | section 5 |
 | the session's tasks on the program's threads | `zext_session_task_arm`, `_run`, `_cancel` | section 4 |
@@ -334,13 +334,13 @@ callback runs on the thread that reads its link); no door above states it, and n
 |---|---|---|---|
 | `ZEXT_OBJECT_POOL_KIND_*`, `ZEXT_OBJECT_POOL_KINDS` | macros | 1 | `object-pool` |
 | `zext_object_pool_kind_t` | sized struct | 1 | `object-pool` |
-| `zext_object_pool_kind` | function | 1 | `object-pool` |
+| `zext_object_pool_get_kind` | function | 1 | `object-pool` |
 | `zext_tls_memory_place` | function | 2 | `tls-mbedtls` |
 | `zext_tls_memory_release` | function | 2 | `tls-mbedtls` |
 | `ZEXT_SESSION_REGION_ALIGN`, `ZEXT_SESSION_REGION_HEAD_BYTES` | macros | 3 | `object-pool-region` |
-| `zext_config_session_region` | function | 3 | `object-pool-region` |
+| `zext_config_set_session_region` | function | 3 | `object-pool-region` |
 | `zext_session_region_state_t` | sized struct | 3 | `object-pool-region` |
-| `zext_session_region_state` | function | 3 | `object-pool-region` |
+| `zext_session_region_get_state` | function | 3 | `object-pool-region` |
 | `zext_session_get_task_count` | function | 4 | `session-step` |
 | `zext_session_get_task_name` | function | 4 | `session-step` |
 | `zext_session_task_arm` | function | 4 | `session-step` |

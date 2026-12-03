@@ -809,8 +809,8 @@ object-pool|files::ext_handles_across_threads::"
 multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,multi-thread,\
 unstable-api,connectivity,remote-declaration-watch,declarations-synced-event,object-pool|\
 files::decl_watch_doors::"
-    # The most memory a session holds (`zext_session_memory`, `_row`): the unit tests of the rows
-    # this ABI adds and of how a row is handed over (`session_memory::`), and the doors over a
+    # The most memory a session holds (`zext_session_get_memory`, `_row`): the unit tests of the
+    # rows this ABI adds and of how a row is handed over (`session_memory::`), and the doors over a
     # listener and a session that dials it (`files::session_memory_door::`), on each engine: the
     # filter names both, and a listener's links are bounded as its engine bounds them. With the
     # document door, a session whose document lowers the batch size reports the lowered size.
