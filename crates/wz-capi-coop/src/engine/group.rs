@@ -43,23 +43,22 @@ use wz_runtime_coop::ClockSource;
 use wz_runtime_coop::CoopRuntime;
 #[cfg(wz_round)]
 use wz_runtime_coop::{CoopLocalJoinHandle, CoopLocalSet};
-use wz_session_core::bounded::BoundedVec;
 #[cfg(not(wz_on_use))]
 use wz_session_core::bounded::{Arena, LendRefused, Lent};
+use wz_session_core::bounded::{BoundedVec, KeyBacking};
 use wz_session_core::caps;
 use wz_session_core::driver_loop::IterationEvent;
+#[cfg(wz_round)]
+use wz_session_core::driver_loop::RecordKind;
 use wz_session_core::interest_build::InterestKinds;
 use wz_session_core::lent_control::{declare_kexpr, interest_exact, interest_final};
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::link::SessionRuntime;
+use wz_session_core::locality::Locality;
 use wz_session_core::metadata::PushMetadata;
 use wz_session_core::multicast_dispatch::MulticastConfig;
 use wz_session_core::multicast_params::{MulticastOutcome, MulticastParams};
-#[cfg(not(wz_round))]
-use wz_session_core::multicast_reply_sink::MulticastReply;
-use wz_session_core::multicast_reply_sink::{
-    asks_for_declarations, KeyexprAsk, MulticastReplyEnqueue, MulticastReplySink,
-};
+use wz_session_core::multicast_reply_sink::{asks_for_declarations, MulticastReplySink};
 use wz_session_core::multicast_tx::{
     multicast_tx_declaration, multicast_tx_group_announcement, multicast_tx_group_retraction,
     multicast_tx_interest, multicast_tx_publication, GroupDeclare,
@@ -71,17 +70,11 @@ use wz_session_core::qos::Priority;
 #[cfg(feature = "queryable")]
 use wz_session_core::response_sink::ResponseSink;
 use wz_session_core::sample::SampleKind;
-#[cfg(feature = "liveliness")]
-use wz_session_core::session_tables::WireForm;
+use wz_session_core::session_tables::{Retracting, WireForm};
 use wz_session_core::transport_tx::OutboundMessage;
 #[cfg(not(wz_round))]
 use wz_session_core::transport_tx::{Outbound, TxCount};
 use wz_session_core::tx_deadline::PushOutcome;
-#[cfg(feature = "liveliness")]
-use wz_session_core::wire_id::EntityId;
-use wz_session_core::wire_id::ExprId;
-
-use super::replay::ToldEntity;
 #[cfg(not(wz_round))]
 use {
     super::direct::LinkWord,
@@ -93,11 +86,13 @@ use {
     wz_session_core::due_word::DueLend,
     wz_session_core::face_read::{FaceRead, FaceRx, ReadInput, RecordHand},
     wz_session_core::group_step::{GroupHost, StepInput, StepParts},
+    wz_session_core::multicast_reply_sink::{MulticastReply, MulticastReplyEnqueue},
     wz_session_core::multicast_rx::GroupResume,
     wz_session_core::multicast_stats::MulticastStatsRecorder,
     wz_session_core::owned_send::{with_send, OwnedSend},
     wz_session_core::reassembly_dispatch::{ChainPeers, PeerKey, ReassemblyDispatcher},
     wz_session_core::tx_buf::{kept_body, write_body_into},
+    wz_session_mcu::group_drive::HeldFrame,
 };
 #[cfg(wz_on_use)]
 use {crate::arena::ArenaRefused, wz_session_core::bounded::OnUse};
@@ -110,9 +105,6 @@ use wz_session_mcu::group_drive::{
     GroupDriver, GroupLink, GroupLinkCell, GroupSender, GroupShared, GroupTxCore, GroupTxCounts,
     GroupTxPace, GroupTxStage, JoinCells,
 };
-// The task form's stage answers its members' asks itself (`AskAnswers`); the read's step sends
-// its own through the stage of the row's send place (`StepSends`).
-use wz_session_mcu::group_drive::HeldFrame;
 #[cfg(feature = "connectivity")]
 use {
     wz_session_core::face::{member_link_kind, EndpointId, FaceLinkRow},
@@ -130,6 +122,7 @@ use {
 use crate::prelude::*;
 
 use super::registry::{FaceId, HeldFace};
+use super::replay::Delta;
 #[cfg(wz_round)]
 use crate::round::Round;
 
@@ -907,15 +900,9 @@ impl GroupLabel {
 
 /// What one join of a group shares between its face, the read or the task that steps its session,
 /// and its receive half, beside what its session reads ([`GroupShared`]), in the one value the
-/// join makes: its members, whether it is told the session's keyexprs, the mark of input its socket
-/// may still hold, the stop the session's close asks for, and where the read leaves how its session
-/// ended.
+/// join makes: its members, the mark of input its socket may still hold, the stop the session's
+/// close asks for, and where the read leaves how its session ended.
 pub(super) struct FaceCells {
-    /// Whether the group is told the session's keyexprs (`GroupDeclarations::declares_keyexprs`),
-    /// which a member's ask for them is answered with from the session's table
-    /// ([`GroupNotes::answer_keyexprs`]).
-    #[cfg(not(wz_round))]
-    declares_keyexprs: bool,
     /// Whether the group's socket may hold a datagram not yet read ([`GroupFace::took_input`]).
     took: Cell<bool>,
     /// Whether the group's session is to stop at its next step ([`GroupFace::stop`]).
@@ -1525,8 +1512,10 @@ pub(super) struct GroupFace<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> 
     /// The generation a member's query is held and answered under (`queryable`).
     #[cfg(feature = "queryable")]
     generation: u64,
-    /// The sink a member's query is answered through and a declaration of the application's
-    /// answers the members' Interests on ([`Self::replies`]).
+    /// The sink a member's query is answered through ([`Self::replies`]); a member's Interest is
+    /// answered from the tables through the group's reads, so a build that answers no query holds
+    /// none.
+    #[cfg(feature = "queryable")]
     replies: GroupReplies<K, C, G>,
 }
 
@@ -1565,9 +1554,12 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
                 let shared = face.shared;
                 let replies = MulticastReplySink::new(face.tx);
                 let tx = face.tx;
+                let told = face.declarations;
                 let mut dispatch = dispatch;
                 move |event: IterationEvent<'_, '_>| {
-                    answer_asks(&event, &shared, &tx);
+                    if owes_join_ahead(&event, told) {
+                        tx.join_ahead(&shared);
+                    }
                     dispatch(event, &replies);
                 }
             },
@@ -1626,6 +1618,10 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         let reads = GroupReads {
             shared: face.shared,
             replies: RowReplies { slot: face.slot },
+            answering: Answering {
+                row: face.row,
+                told: face.declarations,
+            },
         };
         let records = FaceRecords {
             face: face.face,
@@ -1685,8 +1681,6 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         #[cfg(not(wz_round))]
         let awaited = awaited_input(&receive);
         let cells = JoinCells::new(FaceCells {
-            #[cfg(not(wz_round))]
-            declares_keyexprs: declarations.declares_keyexprs(),
             took: Cell::new(false),
             stop: Cell::new(false),
             #[cfg(not(wz_round))]
@@ -1768,9 +1762,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
             rejoin_at_us: None,
             #[cfg(feature = "queryable")]
             generation,
-            #[cfg(wz_round)]
+            #[cfg(all(wz_round, feature = "queryable"))]
             replies: MulticastReplySink::new(tx),
-            #[cfg(not(wz_round))]
+            #[cfg(all(not(wz_round), feature = "queryable"))]
             replies: MulticastReplySink::new(RowReplies { slot }),
             #[cfg(wz_round)]
             tx,
@@ -1885,19 +1879,6 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         }
     }
 
-    /// Send what the group's session queued while its row's send place was held, through `push`,
-    /// the group's send part as an operation's hold of that place reaches it (`through_group`): a
-    /// JOIN a member's ask owed first. Under the session's lock, which every queue is made under.
-    #[cfg(not(wz_round))]
-    pub(super) fn send_queued<P: GroupPush + ?Sized>(&self, push: &P) {
-        let replies = self.slot.replies();
-        if replies.owes() {
-            replies.drain(&mut || push.join_ahead(&self.shared), &mut |message| {
-                push.admit(message)
-            });
-        }
-    }
-
     /// How many replies the group's session queued while its row's send place was held, which a
     /// test of a reply made while another holder has the place reads as its witness, through
     /// `CoopEngine::group_replies_queued`, which the host's tests read (`std`, no `host-sys`).
@@ -2004,8 +1985,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         self.generation == generation && !self.has_ended()
     }
 
-    /// The sink a member's query is answered through, and what a declaration of the application's
-    /// owes the members' Interests: the group's stage, which sends each at once.
+    /// The sink a member's query is answered through: the group's stage, which sends each at once.
+    #[cfg(feature = "queryable")]
     pub(super) fn replies(&self) -> &GroupReplies<K, C, G> {
         &self.replies
     }
@@ -2256,140 +2237,140 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         unsafe { self.slot.members().read() }
     }
 
-    /// Tell the group of `entity`, which the session declared, as a link is told it
-    /// (`replay::told`) and as the group's declarations say (the port's rules:
-    /// `GroupDeclarations::announced_id`, `names`, the tokio engine's groups' too), the `Declare`
-    /// built by the session core's builder (`multicast_tx_group_announcement`, written from its
-    /// parts) and pushed onto the group's stage. Best effort, as a put on the group is: a key past
-    /// the codec's bound is announced nowhere, and a group whose session ended is told nothing.
-    pub(super) fn announce<P: GroupPush + ?Sized>(&self, push: &P, entity: ToldEntity<'_>) {
+    /// Tell the group `change`, a change of the session's declarations as the links are told it
+    /// ([`Delta`]), in the group's own words, as the group's declarations say (the port's rules:
+    /// `GroupDeclarations`, the tokio engine's groups' too): the one body of what a group is told
+    /// of the session's declarations. A key expression's declaration is announced, and its
+    /// retraction told, when the group is told the session's keyexprs (`declares_keyexprs`). An
+    /// entity's declaration is announced by the id the declarations say (`announced_id`) and the
+    /// key a link is told, as the group names it (`names`), the `Declare` built by the session
+    /// core's builder (`multicast_tx_group_announcement`). A liveliness subscriber's Interest is
+    /// asked where the declarations ask liveliness (`asks_for_liveliness`), as zenoh-pico sends the
+    /// subscriber's `Interest` over whatever transport it holds (`liveliness`), and a write
+    /// filter's ask of the members' declarations where they ask filters (`asks_for_filters`), as
+    /// a zenoh-pico peer puts its filter's Interest on its multicast transport
+    /// (`vendor/zenoh-pico/src/net/filtering.c` @
+    /// `uint8_t flags = interest_flag | _Z_INTEREST_FLAG_RESTRICTED | _Z_INTEREST_FLAG_CURRENT;`);
+    /// the end of either is its `Interest(Final)` where the group was asked it. An entity's
+    /// retraction is told where the group's declarations retract (`retracts`), from the facts its
+    /// row handed as it went ([`Gone`]), by the id it was announced under and the key a link's
+    /// retraction names (`0` and the whole key for a literal), or, where a link is told its id
+    /// alone, the key it was announced on; the rest of a change is the links' alone. Best effort,
+    /// as a put on the group is: a key past the codec's bound is told nowhere, and a group whose
+    /// session ended is told nothing. The group keeps no list of what it was asked: a member told
+    /// the end of an Interest it was not asked (one asked before this join of the group) has
+    /// nothing to end.
+    pub(super) fn tell<P: GroupPush + ?Sized>(&self, push: &P, change: &Delta<'_>) {
         if self.has_ended() {
             return;
         }
         let told = self.declarations;
-        let what = entity.kind.on_group(entity.complete);
-        let Some(id) = told.announced_id(what, entity.id, entity.origin) else {
-            return;
-        };
-        let wire = entity.key.wire();
-        let key = told.names(entity.key.text(), (wire.id(), wire.suffix()));
-        let _ = multicast_tx_group_announcement(what, id, key, |message| push.push(message));
-    }
-
-    /// Tell the group that `entity`, read off its row before the row goes, is retracted
-    /// (`multicast_tx_group_retraction`), by the id it is announced under and the key a link's
-    /// retraction names, `names` (`0` and the whole key for a literal), as the group's
-    /// declarations name it (`GroupDeclarations::names`): what the group was told is read off the
-    /// session's tables, which the group keeps no list of. An entity whose retraction names no key
-    /// (a link is told its id alone) is retracted under the key it was announced on, which a
-    /// group's retraction always names. An entity the group is not announced (one of the session
-    /// alone), a group told no retraction, or one whose session ended, is told nothing. A member
-    /// told the retraction of an entity it was not announced (one declared before this join of the
-    /// group) has nothing to retract, as a zenoh-pico peer that hears an undeclaration of an id it
-    /// never heard does not.
-    pub(super) fn retract<P: GroupPush + ?Sized>(
-        &self,
-        push: &P,
-        entity: ToldEntity<'_>,
-        names: Option<(ExprId, &str)>,
-    ) {
-        let told = self.declarations;
-        if self.has_ended() || !told.retracts() {
-            return;
-        }
-        let what = entity.kind.on_group(entity.complete);
-        let Some(id) = told.announced_id(what, entity.id, entity.origin) else {
-            return;
-        };
-        let keyexpr = entity.key.text();
-        let key = match names {
-            Some((mapping_id, rest)) => told.names(keyexpr, (mapping_id, Some(rest))),
-            None => {
-                let wire = entity.key.wire();
-                told.names(keyexpr, (wire.id(), wire.suffix()))
+        match *change {
+            Delta::Keyexpr(id, keyexpr) => {
+                let Some(declared) = core::num::NonZero::new(id) else {
+                    return;
+                };
+                // A keyexpr the wire cannot carry is not sent.
+                if !told.declares_keyexprs() || declare_kexpr(declared, keyexpr).is_err() {
+                    return;
+                }
+                multicast_tx_declaration(
+                    GroupDeclare::Keyexpr {
+                        mapping_id: declared,
+                        keyexpr,
+                    },
+                    |message| push.push(message),
+                );
             }
-        };
-        let _ = multicast_tx_group_retraction(what, id, key, |message| push.push(message));
-    }
-
-    /// Ask the group for its members' liveliness tokens on the key of the liveliness subscriber
-    /// `id` (the Interest is the subscriber's, by its id): the ones to come, and with `history`
-    /// the ones alive now. Asked when the group's declarations say so
-    /// (`GroupDeclarations::asks_for_liveliness`), as the tokio engine's group asks: zenoh-pico
-    /// sends the subscriber's `Interest` over whatever transport it holds (`liveliness`).
-    #[cfg(feature = "liveliness")]
-    pub(super) fn ask_liveliness<P: GroupPush + ?Sized>(
-        &self,
-        push: &P,
-        id: EntityId,
-        keyexpr: &str,
-        wire: &WireKey,
-        history: bool,
-    ) {
-        let told = self.declarations;
-        if self.has_ended() || !told.asks_for_liveliness() {
-            return;
+            Delta::KeyexprGone(id) if told.declares_keyexprs() => {
+                multicast_tx_declaration(
+                    GroupDeclare::UndeclareKeyexpr { mapping_id: id },
+                    |message| push.push(message),
+                );
+            }
+            Delta::Entity {
+                kind,
+                id,
+                key,
+                complete,
+                origin,
+            } => {
+                let what = kind.on_group(complete);
+                let Some(announced) = told.announced_id(what, id, origin) else {
+                    return;
+                };
+                let wire = key.wire();
+                let key = told.names(key.text(), (wire.id(), wire.suffix()));
+                let _ = multicast_tx_group_announcement(what, announced, key, |message| {
+                    push.push(message)
+                });
+            }
+            #[cfg(feature = "liveliness")]
+            Delta::Ask {
+                id,
+                key,
+                form,
+                history,
+            } if told.asks_for_liveliness() => {
+                let key = told.names(key, (form.mapping, Some(form.suffix)));
+                ask(
+                    push,
+                    u64::from(id),
+                    InterestKinds::TOKENS,
+                    history,
+                    true,
+                    key,
+                );
+            }
+            Delta::Filter {
+                groups: Some(filter),
+                ..
+            } if told.asks_for_filters() => {
+                let kinds = match filter.plane {
+                    FilterPlane::Subscribers => InterestKinds::SUBSCRIBERS,
+                    FilterPlane::Queryables { .. } => InterestKinds::QUERYABLES,
+                };
+                let key = told.names(filter.keyexpr, filter.wire.names_in(filter.keyexpr));
+                ask(push, filter.id, kinds, true, false, key);
+            }
+            Delta::InterestEnds {
+                id,
+                groups: Some(asked),
+                ..
+            } if asked.asked_on(told) => {
+                multicast_tx_interest(&interest_final(id), |message| push.push(message));
+            }
+            // A member told the retraction of an entity it was not announced (one declared before
+            // this join of the group) has nothing to retract, as a zenoh-pico peer that hears an
+            // undeclaration of an id it never heard does not: the group keeps no list of what it
+            // was told.
+            Delta::EntityGone {
+                kind,
+                id,
+                names,
+                groups: Some(gone),
+            } if told.retracts() => {
+                // A retraction's writer reads no `complete` (`multicast_tx_group_retraction`).
+                let what = kind.on_group(false);
+                let Some(announced) = told.announced_id(what, id, gone.origin) else {
+                    return;
+                };
+                // The key a link's retraction names, and the key as it was announced where a link
+                // is told the id alone: a group's retraction always names one.
+                let named = match names {
+                    Some((mapping, rest)) => (mapping, Some(rest)),
+                    None => (
+                        gone.wire.mapping,
+                        Some(gone.wire.suffix).filter(|rest| !rest.is_empty()),
+                    ),
+                };
+                let key = told.names(gone.key, named);
+                let _ = multicast_tx_group_retraction(what, announced, key, |message| {
+                    push.push(message)
+                });
+            }
+            _ => {}
         }
-        let key = told.names(keyexpr, wire.names_in(keyexpr));
-        if let Ok(interest) = interest_exact(
-            u64::from(id),
-            InterestKinds::TOKENS,
-            history,
-            /*future=*/ true,
-            Some((key.mapping_id, key.suffix)),
-        ) {
-            multicast_tx_interest(&interest, |message| push.push(message));
-        }
-    }
-
-    /// End on the group the Interest [`Self::ask_liveliness`] asked for the liveliness subscriber
-    /// `id`: its `Interest(Final)`, as zenoh-pico sends one when it undeclares the subscriber
-    /// (`liveliness`).
-    #[cfg(feature = "liveliness")]
-    pub(super) fn end_liveliness_ask<P: GroupPush + ?Sized>(&self, push: &P, id: EntityId) {
-        if self.has_ended() || !self.declarations.asks_for_liveliness() {
-            return;
-        }
-        multicast_tx_interest(&interest_final(u64::from(id)), |message| push.push(message));
-    }
-
-    /// Tell the group the keyexpr the session declared as `id`, when it is told the session's
-    /// keyexprs (`GroupDeclarations::declares_keyexprs`), as the tokio engine's group is told it,
-    /// and hold it for the members that ask for it.
-    pub(super) fn announce_keyexpr<P: GroupPush + ?Sized>(
-        &self,
-        push: &P,
-        id: ExprId,
-        keyexpr: &str,
-    ) {
-        let Some(declared) = core::num::NonZero::new(id) else {
-            return;
-        };
-        if self.has_ended() || !self.declarations.declares_keyexprs() {
-            return;
-        }
-        // A keyexpr the wire cannot carry is neither held for the members that ask nor sent.
-        if declare_kexpr(declared, keyexpr).is_err() {
-            return;
-        }
-        multicast_tx_declaration(
-            GroupDeclare::Keyexpr {
-                mapping_id: declared,
-                keyexpr,
-            },
-            |message| push.push(message),
-        );
-    }
-
-    /// Retract from the group the keyexpr [`Self::announce_keyexpr`] told it as `id`.
-    pub(super) fn retract_keyexpr<P: GroupPush + ?Sized>(&self, push: &P, id: ExprId) {
-        if self.has_ended() || !self.declarations.declares_keyexprs() {
-            return;
-        }
-        multicast_tx_declaration(
-            GroupDeclare::UndeclareKeyexpr { mapping_id: id },
-            |message| push.push(message),
-        );
     }
 
     /// Whether this join is still to ask the group for its members' keyexprs, which it is once,
@@ -2441,53 +2422,6 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         ) {
             multicast_tx_interest(&interest, |message| push.push(message));
         }
-    }
-
-    /// Ask the group for its members' declarations on `plane` and `keyexpr` (named as the group
-    /// was told it, `wire`) for the write filter `filter`, by `interest_id`, when a write filter
-    /// asks it (`GroupDeclarations::asks_for_filters`): the current ones and the kind alone, as a
-    /// zenoh-pico peer puts its filter's Interest on its multicast transport
-    /// (`vendor/zenoh-pico/src/net/filtering.c` @
-    /// `uint8_t flags = interest_flag | _Z_INTEREST_FLAG_RESTRICTED | _Z_INTEREST_FLAG_CURRENT;`).
-    /// The filter's row keeps the id, which [`Self::end_filter`] is handed as the row goes.
-    pub(super) fn ask_filter<P: GroupPush + ?Sized>(
-        &self,
-        push: &P,
-        interest_id: u64,
-        plane: FilterPlane,
-        keyexpr: &str,
-        wire: &WireKey,
-    ) {
-        let told = self.declarations;
-        if self.has_ended() || !told.asks_for_filters() {
-            return;
-        }
-        let kinds = match plane {
-            FilterPlane::Subscribers => InterestKinds::SUBSCRIBERS,
-            FilterPlane::Queryables { .. } => InterestKinds::QUERYABLES,
-        };
-        let key = told.names(keyexpr, wire.names_in(keyexpr));
-        if let Ok(interest) = interest_exact(
-            interest_id,
-            kinds,
-            /*current=*/ true,
-            /*future=*/ false,
-            Some((key.mapping_id, key.suffix)),
-        ) {
-            multicast_tx_interest(&interest, |message| push.push(message));
-        }
-    }
-
-    /// End on the group the Interest `interest_id` a write filter asked it by, read off the
-    /// filter's row as it goes: its `Interest(Final)`, where the group's declarations ask filters
-    /// (`GroupDeclarations::asks_for_filters`). The group keeps no list of what asked it; a member
-    /// told the end of an Interest it was not asked (one asked before this join of the group) has
-    /// nothing to end.
-    pub(super) fn end_filter<P: GroupPush + ?Sized>(&self, push: &P, interest_id: u64) {
-        if self.has_ended() || !self.declarations.asks_for_filters() {
-            return;
-        }
-        multicast_tx_interest(&interest_final(interest_id), |message| push.push(message));
     }
 
     /// The join's send part where each face's session is a task: the handle on the transmit state
@@ -2678,12 +2612,13 @@ pub(super) struct GroupEnd {
 }
 
 /// What the read of a group shares with the group's face: the cells of the join (the mark of
-/// input the socket may still hold, the members, the keyexpr asks, the JOIN ask, the stop, and
-/// where its end is left), and what its answers to its members' asks are sent through.
+/// input the socket may still hold, the members, the JOIN ask, the stop, and where its end is
+/// left), what its answers to its members' asks are sent through, and how the group answers one.
 #[cfg(not(wz_round))]
 struct GroupReads<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> {
     shared: JoinShared,
     replies: RowReplies<K, C, G>,
+    answering: Answering,
 }
 
 /// What one join of a group gives its session: the parts the session is built of in the group's
@@ -3271,25 +3206,20 @@ pub(super) struct GroupNotes<'a, K: ?Sized + DynSink, C: ClockSource, G: SplitGr
 impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static>
     GroupNotes<'_, K, C, G>
 {
-    /// Note `event` against the group: a member's ask answered ahead of the dispatch.
+    /// Note `event` against the group: the JOIN a member's ask owes ahead of its answer.
     pub(super) fn note(&self, event: &IterationEvent<'_, '_>) {
-        answer_asks(event, &self.reads.shared, &self.reads.replies);
+        if owes_join_ahead(event, self.reads.answering.told) {
+            self.reads.replies.join_ahead(&self.reads.shared);
+        }
     }
 
-    /// Answer the ask for the session's keyexprs `record` carries from the session's table
-    /// `tables` (`answer_keyexprs`), through the group's replies, under the session's lock its
-    /// dispatch is made under.
-    pub(super) fn answer_keyexprs(
-        &self,
-        record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
-        tables: &super::CoopTables,
-    ) {
-        answer_keyexprs(
-            record,
-            tables,
-            self.reads.shared.host().declares_keyexprs,
-            &MulticastReplySink::new(self.reads.replies),
-        );
+    /// How the group answers a member's Interest, and the sink it answers through: what the
+    /// record's hand answers one with (`Dispatch::answer_member`).
+    pub(super) fn answering(&self) -> (Answering, GroupReplies<K, C, G>) {
+        (
+            self.reads.answering,
+            MulticastReplySink::new(self.reads.replies),
+        )
     }
 
     /// Whether the group owes a JOIN or a reply its session queued while another holder had its
@@ -3878,27 +3808,10 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Mul
     }
 }
 
-/// What a group's step answers a member's ask through (`answer_asks`): a JOIN ahead of the
-/// answers.
-trait AskAnswers {
-    /// Send the group a JOIN ahead of the answers to come.
-    fn join_ahead(&self, shared: &JoinShared);
-}
-
-/// Where each face's session is a task, the group's stage, under the session's lock.
-#[cfg(wz_round)]
-impl<R: SessionRuntime, D: HeldFrame> AskAnswers for GroupTxStage<'_, R, D> {
-    fn join_ahead(&self, shared: &JoinShared) {
-        GroupTxStage::join_ahead(self, shared);
-    }
-}
-
-/// Where the read steps each group's session itself, the group's row's send place, tried, a JOIN
-/// it finds held owed ahead of the queued answers.
 #[cfg(not(wz_round))]
-impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> AskAnswers
-    for RowReplies<K, C, G>
-{
+impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> RowReplies<K, C, G> {
+    /// Send the group a JOIN ahead of the answers to come, through a try of its row's send place,
+    /// or owed ahead of the queued answers where another holder has it.
     fn join_ahead(&self, shared: &JoinShared) {
         if !self.try_tx(&mut |tx| tx.stage.join_ahead(shared)) {
             self.slot.replies().owe_join();
@@ -3906,57 +3819,98 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Ask
     }
 }
 
-/// What a group's session's event asks of the group before it is dispatched: a member's interest
-/// in what is declared now has the group send a JOIN first, as zenoh-pico pushes one
-/// (`asks_for_declarations`), ahead of every answer the dispatch makes, the session's keyexprs
-/// (`answer_keyexprs`) and its other declarations, as the tokio engine's group answers them.
-fn answer_asks(event: &IterationEvent<'_, '_>, shared: &JoinShared, tx: &impl AskAnswers) {
-    // Every answer is sent at once, so the JOIN goes ahead of them now: a member that asks as it
-    // joins has not admitted this session yet, and drops a frame of no member it admitted.
-    if asks_for_declarations(event) {
-        tx.join_ahead(shared);
+/// A group as a member's Interest is answered on it (`replay::answer_member`): its row of the
+/// session's list of groups, which a declaration's links are tested against, and what the session
+/// tells it of its declarations, whose dialect the answer is in.
+#[derive(Clone, Copy)]
+pub(super) struct Answering {
+    pub(super) row: usize,
+    pub(super) told: GroupDeclarations,
+}
+
+/// Whether `event` is a member's Interest in what is declared now that the group answers
+/// (`GroupDeclarations::answers_interests`): the group sends a JOIN ahead of the answer, as
+/// zenoh-pico pushes one (`asks_for_declarations`). Every answer is sent at once, so the JOIN goes
+/// ahead of it now: a member that asks as it joins has not admitted this session yet, and drops a
+/// frame of no member it admitted.
+fn owes_join_ahead(event: &IterationEvent<'_, '_>, told: GroupDeclarations) -> bool {
+    told.answers_interests() && asks_for_declarations(event)
+}
+
+/// Ask the group by `interest_id` for its members' declarations of `kinds` on `key`: the ones
+/// that stand now when `current`, the ones to come when `future`. Best effort: an Interest the
+/// codec cannot write is asked nowhere.
+fn ask<P: GroupPush + ?Sized>(
+    push: &P,
+    interest_id: u64,
+    kinds: InterestKinds,
+    current: bool,
+    future: bool,
+    key: wz_session_core::declare_form::GroupKey<'_>,
+) {
+    if let Ok(interest) = interest_exact(
+        interest_id,
+        kinds,
+        current,
+        future,
+        Some((key.mapping_id, key.suffix)),
+    ) {
+        multicast_tx_interest(&interest, |message| push.push(message));
     }
 }
 
-/// Answer the ask for the session's keyexprs `record` carries, where it carries one, through
-/// `replies`, from the session's own table `tables`, ahead of what the dispatch of the record
-/// stages: each keyexpr the wire can carry that meets the ask's key, when the group is told the
-/// session's keyexprs (`declares`), then the Final where nothing else ends the interest, as
-/// zenoh-pico answers one from its session's resources
-/// (`vendor/zenoh-pico/src/session/interest.c` @
-/// `ret = _z_interest_send_decl_resource(zn, id, NULL, restr_key_opt);`). The table is the one
-/// record of the session's keyexprs: what a join told the group is not kept beside it, and a join
-/// that has ended tells the group nothing, so a keyexpr held or let go while the join had ended is
-/// answered as the table holds it once the group is joined again.
-pub(super) fn answer_keyexprs<Q: MulticastReplyEnqueue>(
-    record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
-    tables: &super::CoopTables,
-    declares: bool,
-    replies: &MulticastReplySink<Q>,
-) {
-    let Some(ask) = KeyexprAsk::of_record(record) else {
-        return;
-    };
-    let declared = tables
-        .keyexprs()
-        .iter()
-        .filter(|_| declares)
-        .map(|(_, row)| (row.id(), row.key()))
-        .filter(|&(id, key)| {
-            core::num::NonZero::new(id).is_some_and(|id| declare_kexpr(id, key).is_ok())
-        });
-    replies.answer_keyexprs(ask, declared);
+/// A write filter's ask of each group's members' declarations, as its declaration makes it: the
+/// id the filter spent, what it counts, its key and how the session's peers were told that key.
+/// Its row keeps no part of it, so only the declaration tells it ([`Delta::Filter`]).
+#[derive(Clone, Copy)]
+pub(super) struct FilterAsk<'a> {
+    pub(super) id: u64,
+    pub(super) plane: FilterPlane,
+    pub(super) keyexpr: &'a str,
+    pub(super) wire: &'a WireKey,
 }
 
-/// The ABI's form of a key the session's tables name `form` on the wire, for a group asked for
-/// the tokens of a liveliness subscriber on it: the declaration's id and the rest of the key by its length, read against the
-/// key handed beside it ([`WireKey::names_in`]), so the tables stay the one place the form lies
-/// and nothing of the key is copied.
-// Out of line: each entity a group is told of inlined the cut of its key's tail.
-#[cfg(feature = "liveliness")]
-#[inline(never)]
-pub(super) fn wire_key_of(form: WireForm<'_>) -> WireKey {
-    WireKey::aliased_tail(form.mapping, form.suffix.len())
+/// What an Interest the session asked the groups asked for, which says whether a group's
+/// declarations asked it there (`GroupDeclarations::asks_for_filters`, `asks_for_liveliness`),
+/// and so whether the group is owed its end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Asked {
+    /// A write filter's ask of the members' declarations.
+    Filter,
+    /// A liveliness subscriber's ask of the members' tokens.
+    Liveliness,
+}
+
+impl Asked {
+    /// Whether a group whose declarations are `told` was asked it.
+    fn asked_on(self, told: GroupDeclarations) -> bool {
+        match self {
+            Self::Filter => told.asks_for_filters(),
+            Self::Liveliness => told.asks_for_liveliness(),
+        }
+    }
+}
+
+/// What a group is told of an entity retracted, read off the facts its row handed as it went
+/// ([`Retracting`]), so it is told after the row and the declarations it held went: the traffic
+/// it took, its key whole and the form the peers were told that key by, which the row's
+/// declaration may have gone with. Its kind is the retraction's own (`Delta::EntityGone`).
+#[derive(Clone, Copy)]
+pub(super) struct Gone<'t> {
+    pub(super) origin: Locality,
+    pub(super) key: &'t str,
+    pub(super) wire: WireForm<'t>,
+}
+
+impl<'t> Gone<'t> {
+    /// What a group is told of the entity `facts` hands.
+    pub(super) fn of<K: KeyBacking>(facts: &'t Retracting<K>) -> Self {
+        Self {
+            origin: facts.origin(),
+            key: facts.key(),
+            wire: facts.wire_form(),
+        }
+    }
 }
 
 /// One publication the session puts on its groups.
@@ -3976,7 +3930,8 @@ pub(super) struct GroupPut<'a> {
 /// The dispatch of a group whose session answers queries outside its lock: the registry's, with
 /// the `ResponseFinal`s it owes held for the queries a callback is still to answer, as a link's
 /// is, and what it staged queued on the group. A member's query is held under the group's own
-/// `generation`, so the answer it is owed is the group's and no link's.
+/// `generation`, so the answer it is owed is the group's and no link's. A member's Interest is
+/// answered on the group as `answering` says and handed to no plane (`Dispatch::answer_member`).
 #[cfg(all(wz_round, feature = "queryable"))]
 pub(super) fn dispatch<
     K: ?Sized + DynSink,
@@ -3986,26 +3941,22 @@ pub(super) fn dispatch<
 >(
     registry: super::RegistryLend<Rec>,
     face: HeldFace,
+    answering: Answering,
     plane: PlacedRef<super::query::QueryPlane>,
     generation: u64,
-    declares_keyexprs: bool,
 ) -> impl FnMut(IterationEvent<'_, '_>, &GroupReplies<K, C, G>) + 'static {
     use wz_session_core::response_sink::ResponseSink;
     move |event, replies| {
         let dispatched = registry.with(|lent| {
             let mut hand = lent.parts();
             plane.set_arriving(generation);
-            // A member's record is handed by its kind, an event that is no record to the planes;
-            // a member's ask for the session's keyexprs is answered ahead of what it stages, and a
+            // A member's record is handed by its kind, an event that is no record to the planes; a
             // query arrives at its row of the plane, which keeps what it owes of its Final.
             match event {
+                IterationEvent::InPlace(record) if record.kind() == RecordKind::Interest => {
+                    hand.answer_member(face, &record, answering, replies);
+                }
                 IterationEvent::InPlace(record) => {
-                    answer_keyexprs(
-                        &record,
-                        super::tables(&hand.state.app),
-                        declares_keyexprs,
-                        replies,
-                    );
                     hand.dispatch_record(face, &record);
                     hand.dispatch_query_record(
                         face,
@@ -4024,7 +3975,8 @@ pub(super) fn dispatch<
 }
 
 /// The dispatch of a group whose session has no queryable: the registry's, with everything it
-/// staged queued on the group at once.
+/// staged queued on the group at once. A member's Interest is answered on the group as
+/// `answering` says and handed to no plane (`Dispatch::answer_member`).
 #[cfg(all(wz_round, not(feature = "queryable")))]
 pub(super) fn dispatch<
     K: ?Sized + DynSink,
@@ -4034,22 +3986,18 @@ pub(super) fn dispatch<
 >(
     registry: super::RegistryLend<Rec>,
     face: HeldFace,
-    declares_keyexprs: bool,
+    answering: Answering,
 ) -> impl FnMut(IterationEvent<'_, '_>, &GroupReplies<K, C, G>) + 'static {
     move |event, replies| {
         let dispatched = registry.with(|lent| {
             let mut hand = lent.parts();
             // A member's record is handed by its kind, an event that is no record to the planes;
-            // what either staged is drained after it, a member's ask for the session's keyexprs
-            // answered ahead of it.
+            // what either staged is drained after it.
             match event {
+                IterationEvent::InPlace(record) if record.kind() == RecordKind::Interest => {
+                    hand.answer_member(face, &record, answering, replies);
+                }
                 IterationEvent::InPlace(record) => {
-                    answer_keyexprs(
-                        &record,
-                        super::tables(&hand.state.app),
-                        declares_keyexprs,
-                        replies,
-                    );
                     hand.dispatch_record(face, &record);
                     hand.drain_after(face, replies);
                 }

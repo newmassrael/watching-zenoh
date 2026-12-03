@@ -26,7 +26,7 @@ use wz_session_core::slot_observer::ObserverRegionRows;
 #[cfg(not(wz_face_spans))]
 use super::described::FaceRowRows;
 use super::described::{AppRowsAt, APP_LINES};
-#[cfg(test)]
+#[cfg(all(test, feature = "std"))]
 use super::FaceRow;
 use super::{AppHold, CoopSinks};
 #[cfg(not(wz_face_spans))]
@@ -172,7 +172,7 @@ impl<Rec: 'static> RegistryRegion<Rec> {
     ///
     /// # Safety
     /// `at` points at a `RegistryRegion` the region's open placed (`StateRegion::place`).
-    #[cfg(all(test, not(wz_face_spans)))]
+    #[cfg(all(test, feature = "std", not(wz_face_spans)))]
     pub(in crate::engine) unsafe fn dial_set(at: NonNull<Self>) -> NonNull<FaceRow> {
         // SAFETY: the caller's contract; a field of a value at a pointer that is not null is not
         // null either, and the row is a column of the first of the places.

@@ -179,8 +179,9 @@ pub(crate) trait RecordActions:
     fn sink(&self) -> &Self::Sink;
 
     /// Whether the face drops a peer's Interest unread: a link, in a build whose session core
-    /// answers Interests for its groups (`wz_interest_answer`) while the build answers none on
-    /// its links (`interest-answer` off), as zenoh-pico's unicast session answers none.
+    /// answers Interests (`wz_interest_answer`, which another crate of the graph can turn on)
+    /// while the build answers none on its links (`interest-answer` off), as zenoh-pico's unicast
+    /// session answers none.
     #[cfg(all(wz_interest_answer, not(feature = "interest-answer")))]
     fn drops_interests(&self) -> bool;
 
@@ -946,28 +947,23 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
         RecordHanded::Deliver
     }
 
-    /// An Interest: dropped unread, with the session not taken, by a face that answers none
-    /// (`RecordActions::drops_interests`), and otherwise dispatched to the planes that answer it.
+    /// An Interest: a group member's answered on the group from the session's tables under the
+    /// session's lock and handed to no plane (`Dispatch::answer_member`); a link's dropped unread,
+    /// with the session not taken, by a face that answers none (`RecordActions::drops_interests`),
+    /// and otherwise dispatched to the planes that answer it. A closed session answers nothing.
     fn hand_interest(&mut self, record: &InPlaceRecord<'_, '_>) -> RecordHanded {
-        if self.records.drops(record) {
-            return RecordHanded::Done;
-        }
-        // A member's ask for the session's keyexprs is answered from the session's table under the
-        // hold the record is dispatched under, ahead of what the dispatch stages. The hold is taken
-        // here as `Self::hand_control` takes it, the step's own let go of before the record was
-        // handed (`Self::record`), so no hold is taken twice; the answers are queued by a try of
-        // the group's send place (`RowReplies`), never waited for under the hold.
         #[cfg(feature = "group")]
         if let Some(group) = &self.group {
-            let Some(mut held) = self.engine.live() else {
-                return RecordHanded::Done;
-            };
-            group
-                .notes
-                .answer_keyexprs(record, super::tables(&held.0.session.app));
-            self.engine
-                .dispatch_record(&mut held, &self.records, record);
-            return RecordHanded::Deliver;
+            let (answering, replies) = group.notes.answering();
+            if let Some(mut held) = self.engine.live() {
+                held.0
+                    .hand()
+                    .answer_member(self.records.face, record, answering, &replies);
+            }
+            return RecordHanded::Done;
+        }
+        if self.records.drops(record) {
+            return RecordHanded::Done;
         }
         self.hand_control(record)
     }
@@ -1645,13 +1641,17 @@ enum LegsLeft {
 }
 
 /// What the write of a leg found refused (`write_entries`): the declaration whose place the
-/// face's replay goes back to, whether the leg told the face anything before it, and whether it
-/// left the replay's Final untold.
+/// face's replay goes back to, whether the leg told the face anything before it, whether it
+/// left the replay's Final untold, whether the declaration the plan fails whole
+/// (`Plan::whole`) is the one refused or one left untold after it, and whether it is the one
+/// refused, which then goes back whole and leaves the face nothing that stands to miss.
 #[cfg(wz_plans)]
 struct LegRefused {
     row: Option<DeclaredRow>,
     told: bool,
     owes_final: bool,
+    whole: bool,
+    whole_refused: bool,
 }
 
 /// An operation's own message as a plan's write tells it a face: whether that face's link took it,
@@ -1693,13 +1693,16 @@ fn write_entries<C: ClockSource + 'static, D: ?Sized + DynSink>(
 ) -> Option<LegRefused> {
     let mut refused: Option<LegRefused> = None;
     let mut told = false;
+    let whole = plan.whole();
     for index in (0..plan::PLAN_ENTRIES).filter(|index| entries & (1 << index) != 0) {
         let Some(entry) = plan.entry(index) else {
             continue;
         };
+        let fails_whole = whole.is_some() && entry.row == whole;
         if let Some(refused) = refused.as_mut() {
             refused.owes_final |= entry.told.is_final();
             if entry.told.is_declaration() || entry.told.is_final() {
+                refused.whole |= fails_whole;
                 continue;
             }
         }
@@ -1710,6 +1713,8 @@ fn write_entries<C: ClockSource + 'static, D: ?Sized + DynSink>(
                 row: entry.row,
                 told,
                 owes_final: false,
+                whole: fails_whole,
+                whole_refused: fails_whole,
             });
         }
     }
@@ -2372,6 +2377,23 @@ impl<'a, C: ClockSource + 'static, D: ?Sized + DynSink> FaceTx<'a, C, D> {
         _link: &DirectWire<L, C>,
     ) -> Option<Option<&'a Wire<C, D>>> {
         Some(self.wire)
+    }
+
+    /// Whether the hold says, before any send, that no send through it reaches a link: where it
+    /// holds the dial role's place alone, while that place holds no wire, which a try of it would
+    /// not find either.
+    #[cfg(not(any(feature = "listen", feature = "group")))]
+    #[inline(always)]
+    pub(super) fn lends_no_link(&self) -> bool {
+        self.wire.is_none()
+    }
+
+    /// Whether the hold says, before any send, that no send through it reaches a link: never,
+    /// where the face's place a send goes through is found by the send alone (`Self::held_wire`).
+    #[cfg(any(wz_face_places, wz_one_send_place))]
+    #[inline(always)]
+    pub(super) fn lends_no_link(&self) -> bool {
+        false
     }
 
     /// No face's place is held where the faces share the session's lock as their one place: every
@@ -6765,12 +6787,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         {
             return TurnEnd::Kept;
         }
-        let end = if ReplayPacing::REACHABLE {
-            core.engine
-                .replay_turn(&mut core.session, at, now_us / 1000, legs)
-        } else {
-            core.engine.tell_in_one_lap(&mut core.session, at, legs)
-        };
+        let end = core
+            .engine
+            .transfer(&mut core.session, at, now_us / 1000, legs);
         if end == TurnEnd::EndsLink {
             core.engine
                 .transport
@@ -7067,6 +7086,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         Some(decided)
     }
 
+    /// [`Self::planned`] of an operation whose declaration fails whole where a link refuses it
+    /// (`Core::announce_whole`), and whether a write refused it after the lock: the operation's
+    /// to take back, as it does one refused under the lock.
+    #[cfg(wz_plans)]
+    #[inline(always)]
+    pub(super) fn planned_whole<U>(
+        &self,
+        decide: impl FnOnce(&mut Core<L, C>, &mut Legs<'_, C, L>) -> U,
+    ) -> Option<(U, bool)> {
+        let mut planning = self.begin_plan()?;
+        let decided = {
+            let (core, mut legs) = planning.parts();
+            decide(core, &mut legs)
+        };
+        let refused = self.finish_plan(planning, None);
+        Some((decided, refused))
+    }
+
     /// A slot of the session's room, taken first (`plan::PlanRoom::take`, which waits for one
     /// while every slot is taken), then what a decision holds (`Self::hold_for_plan`), and the
     /// legs it writes into: what an operation decides through. `None` once the session is closed.
@@ -7083,13 +7120,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     }
 
     /// The decision `planning` made is done: its hold let go of, the session's lock first, then
-    /// its legs written (`Self::write_plan`), then its slot given back.
+    /// its legs written (`Self::write_plan`), then its slot given back: whether a write refused
+    /// the declaration the plan fails whole (`PlanSlot::refused_whole`).
     #[cfg(wz_plans)]
     #[inline(never)]
-    fn finish_plan(&self, planning: Planning<'_, L, C>, own: Option<&dyn SendTo<C, SinkOf<L>>>) {
+    fn finish_plan(
+        &self,
+        planning: Planning<'_, L, C>,
+        own: Option<&dyn SendTo<C, SinkOf<L>>>,
+    ) -> bool {
         let Planning { slot, held, .. } = planning;
         drop(held);
         self.write_plan(&slot, own);
+        slot.refused_whole()
     }
 
     /// What a decision into a plan holds where each face keeps its own send place: the place of
@@ -7285,6 +7328,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 write_entries(slot.plan(), leg.entries, &wire.actions, noted)
             };
             if let Some(refused) = refused {
+                if refused.whole {
+                    slot.note_refused_whole();
+                }
                 self.leg_refused(face, at, slot.at(), refused);
             }
         } else {
@@ -7303,22 +7349,35 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// and its next turn is due as the pace's answer to a refusal says, or the link ends where the
     /// pace gives the replay up. Each other slot's leg to the face leaves its declarations at or
     /// past that place, and a Final, to the replay too, so the face is told in one order; its
-    /// retractions are written as they are. The face is marked due and the reader woken, so the
-    /// turn is made. A declaration that went since it was decided is told again by nothing.
+    /// retractions are written as they are. Where a refusal excludes
+    /// (`declaration-refusal-excludes`) the face leaves the view and its link ends, as one that
+    /// refused under the lock does (`Core::excluded_at_write`), unless the refused declaration is
+    /// the one the operation fails whole, which goes back with the refusal. The face is marked due and the
+    /// reader woken, so the turn is made. A declaration that went since it was decided is told
+    /// again by nothing.
     #[cfg(wz_plans)]
     #[cold]
     #[inline(never)]
     fn leg_refused(&self, face: &DirectFace<L, C>, at: usize, slot: usize, refused: LegRefused) {
         // A build that reaches no pace forgets a refused live declaration, as it always has: it
         // keeps no replay to put back, and its laps are told under the face's place, not planned.
-        if !ReplayPacing::REACHABLE {
+        // Where a refusal excludes, the refusing link ends all the same.
+        if !ReplayPacing::REACHABLE && !cfg!(feature = "declaration-refusal-excludes") {
             return;
         }
         let Some(mut live) = self.live() else {
             return;
         };
         let core = &mut live.0;
-        let Some(place) = refused.row.and_then(|row| core.held_place(row)) else {
+        let excluded = !refused.whole_refused && core.excluded_at_write(at);
+        let place = refused
+            .row
+            .and_then(|row| core.held_place(row))
+            .filter(|_| ReplayPacing::REACHABLE);
+        let Some(place) = place else {
+            if excluded {
+                self.end_refusing(face, at, live);
+            }
             return;
         };
         let mut owes_final = refused.owes_final;
@@ -7349,14 +7408,36 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             face.legs.leave_untold(other, untold);
         }
         let now_ms = core.engine.clock.now_us() / 1000;
-        if core.refused_at_write(at, place, refused.told, owes_final, now_ms) == TurnEnd::EndsLink {
-            core.engine
-                .transport
-                .links
-                .abort_link(&core.session.faces, at);
+        let ends = core.refused_at_write(at, place, refused.told, owes_final, now_ms);
+        if excluded || ends == TurnEnd::EndsLink {
+            self.end_refusing(face, at, live);
+            return;
         }
         core.engine.ledger.owe();
         drop(live);
+        self.wake_face(face);
+    }
+
+    /// End the link of `face`, the face at place `at`, which refused a change at a plan's write
+    /// (`Self::leg_refused`), under the session's lock `live` holds, which is let go of before
+    /// the face is marked due and the reader woken.
+    #[cfg(wz_plans)]
+    #[cold]
+    #[inline(never)]
+    fn end_refusing(&self, face: &DirectFace<L, C>, at: usize, mut live: LiveCore<'_, L, C>) {
+        let core = &mut live.0;
+        core.engine
+            .transport
+            .links
+            .abort_link(&core.session.faces, at);
+        core.engine.ledger.owe();
+        drop(live);
+        self.wake_face(face);
+    }
+
+    /// Mark `face` due and wake the reader, so the face's turn is made.
+    #[cfg(wz_plans)]
+    fn wake_face(&self, face: &DirectFace<L, C>) {
         face.read.due.lower_pump_us(0);
         if let Some(waker) = &self.reader_wake {
             waker.wake_by_ref();
@@ -8614,5 +8695,25 @@ mod parts_size_tests {
             handle < by_value,
             "the handle ({handle} B) is smaller than the state it reaches ({by_value} B)"
         );
+    }
+}
+
+#[cfg(all(
+    test,
+    feature = "std",
+    not(wz_round),
+    not(any(feature = "listen", feature = "group"))
+))]
+mod hold_tests {
+    /// A hold of the dial role's place alone that holds no wire says before any send that no send
+    /// through it reaches a link, so a transfer's turn stops at its first place and a change walks
+    /// no face where no pace is kept (`super::super::lends_no_link`); a hold with a wire says one is
+    /// lent (`tests::replay`, the CONTROL of a change made while the link is lost). Turned red by
+    /// an answer that does not read the held wire.
+    #[test]
+    fn a_hold_of_the_dial_place_that_holds_no_wire_lends_no_link() {
+        type Sink = crate::engine::SinkOf<crate::tests::PosixLinks>;
+        let hold = super::FaceTx::<wz_runtime_posix::PosixClock, Sink> { wire: None };
+        assert!(hold.lends_no_link(), "a place with no wire lends no link");
     }
 }

@@ -1007,8 +1007,8 @@ files::decl_watch_doors::"
     "wz-capi-coop|hook|-default,std,threads|tests::entity_tables::a_build_without_key_listeners_refuses_one_as_not_built"
     # The same build is one without the outbound key gate (`outbound-key-canon`, a default of the
     # crate): a key a zenoh-pico peer's canonizer aborts on is declared and told as it is held
-    # (`a_key_expression_the_link_refuses_is_not_declared` reads the switch). NOT YET MEASURED.
-    "wz-capi-coop|hook|-default,std,threads|tests::entity_tables::a_key_expression_the_link_refuses_is_not_declared"
+    # (`a_key_expression_no_link_could_carry_is_not_declared` reads the switch). NOT YET MEASURED.
+    "wz-capi-coop|hook|-default,std,threads|tests::entity_tables::a_key_expression_no_link_could_carry_is_not_declared"
     # A `tls/` listener that tells the node's event log of a connection it dropped (`event-ring`): bytes
     # that are no handshake are dropped and the event follows (`tests/tls_provider.rs`, whose other
     # tests run as the row above runs them).
