@@ -332,7 +332,7 @@ impl<N: CountKind> PipeShape<N> {
             .buffers(STREAM_RX_CAPACITY, self.tx_slots, self.tx_capacity)?;
         let fits = stream_ends_fit(&pipe);
         let placed = T::place(&self.cells, fits, |place| {
-            let link = link_over_in::<_, _, crate::session_drive::WaitsInLoop>(place, pipe, rx, tx);
+            let link = link_over_in(place, pipe, rx, tx);
             if self.owner_waits {
                 link.wait_by_owner();
             }

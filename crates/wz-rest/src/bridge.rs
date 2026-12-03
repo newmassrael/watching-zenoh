@@ -20,6 +20,7 @@ use wz_runtime_tokio::session::{PublishOptions, QueryOptions, TokioSession};
 use wz_runtime_tokio::session_glue::ConsolidationMode;
 use wz_session_core::encoding::encoding_from_mime;
 use wz_session_core::sample::{EncodingHint, TimestampHint};
+use wz_session_core::value_records::ReplyRef;
 
 use wz_session_core::keyexpr_canon::canonize_keyexpr;
 use wz_session_core::selector_params::has_param;
@@ -49,6 +50,22 @@ struct ReplyRow {
     encoding: Option<EncodingHint>,
     /// R311y501 — the reply's inline body timestamp, if it carried one.
     timestamp: Option<TimestampHint>,
+}
+
+impl ReplyRow {
+    /// The row `reply` is kept as. The record's encoding is the one of its arm: the error's for
+    /// an Err, the value's otherwise.
+    fn of(reply: &ReplyRef<'_>) -> Self {
+        Self {
+            key: reply.keyexpr.to_string(),
+            kind: reply.kind,
+            payload: reply.payload.to_vec(),
+            encoding: reply.encoding.map(EncodingHint::of),
+            timestamp: reply
+                .timestamp
+                .and_then(|stamp| TimestampHint::new(stamp.time, stamp.zid)),
+        }
+    }
 }
 
 impl ReplyRow {
@@ -186,22 +203,10 @@ async fn handle_query(session: &TokioSession, zid: &[u8], req: &Request) -> Resp
     let rows_cb = Arc::clone(&rows);
 
     let on_reply = move |rv: &dyn ReplyView| {
-        let kind = rv.kind();
-        let encoding = match kind {
-            ReplyKind::Err => rv.err_encoding(),
-            _ => rv.put_encoding(),
-        }
-        .map(|(packed_id, schema)| EncodingHint {
-            packed_id,
-            schema: schema.map(<[u8]>::to_vec),
-        });
-        rows_cb.lock().unwrap().push(ReplyRow {
-            key: rv.keyexpr().to_string(),
-            kind,
-            payload: rv.payload().to_vec(),
-            encoding,
-            timestamp: rv.timestamp().cloned(),
-        });
+        rows_cb
+            .lock()
+            .unwrap()
+            .push(ReplyRow::of(&ReplyRef::of(rv)));
     };
     let on_final = move |_rid: wz_session_core::wire_id::RequestId| {
         if let Some(tx) = tx.take() {
@@ -385,6 +390,38 @@ fn path_to_keyexpr(path: &str, zid: &[u8]) -> Result<String, ()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A reply is kept with the encoding of the arm its kind is and with the timestamp it holds
+    /// as parts.
+    #[test]
+    fn a_reply_row_keeps_the_encoding_of_its_arm_and_its_timestamp() {
+        let borrowed = |kind| wz_runtime_tokio::reply_sink::BorrowedReply {
+            rid: 1,
+            keyexpr: "demo/r",
+            kind,
+            payload: b"v",
+            err_encoding: Some((9, Some(&b"e"[..]))),
+            attachment: None,
+            put_encoding: Some((8, None)),
+        };
+        let put = borrowed(ReplyKind::Put);
+        let mut reply = ReplyRef::of(&put);
+        reply.timestamp = Some(wz_session_core::reply_stage::TimestampParts {
+            time: 0x42,
+            zid: &[1, 2],
+        });
+        let row = ReplyRow::of(&reply);
+        assert_eq!(row.key, "demo/r");
+        assert_eq!(row.kind, ReplyKind::Put);
+        assert_eq!(row.payload, b"v");
+        assert_eq!(row.encoding, Some(EncodingHint::of((8, None))));
+        assert_eq!(row.timestamp, TimestampHint::new(0x42, &[1, 2]));
+
+        let err = borrowed(ReplyKind::Err);
+        let row = ReplyRow::of(&ReplyRef::of(&err));
+        assert_eq!(row.encoding, Some(EncodingHint::of((9, Some(b"e")))));
+        assert_eq!(row.timestamp, None);
+    }
 
     /// Upstream reads the FIRST media type of `Accept`, so preference ORDER
     /// decides — a `contains` test would call the second row HTML too.

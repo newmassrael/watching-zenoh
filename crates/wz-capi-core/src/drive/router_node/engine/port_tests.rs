@@ -28,6 +28,7 @@
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use wz_session_core::query_sink::AnswerParts;
 
 use wz_runtime_tokio::session::LocalDeliveryDrain;
 use wz_runtime_tokio::session_glue::{TxQueueConf, WhatAmI};
@@ -239,7 +240,7 @@ fn a_queryable_declared_through_the_port_answers_a_get_through_the_port() {
                           out: &mut dyn ReplyOut,
                           _holder: &dyn QueryHolder| {
                         counted.fetch_add(1, Ordering::SeqCst);
-                        out.reply_keyed(query.keyexpr(), b"from the router")
+                        out.send(AnswerParts::keyed(query.keyexpr(), b"from the router"))
                             .expect("a reply on the query's own key");
                     },
                 ),
@@ -1433,7 +1434,7 @@ fn a_kept_query_answers_and_ends_through_the_port(
     );
 
     keeper.reply_held(held, &asked, &mut |out| {
-        out.reply_keyed(&asked, b"kept")
+        out.send(AnswerParts::keyed(&asked, b"kept"))
             .expect("a reply on the query's own key");
     });
     let latest = consolidation == ConsolidationMode::Latest;
@@ -1602,6 +1603,7 @@ fn a_nodes_holder_keeps_nothing_outside_a_handler_and_refuses_once_closed() {
 #[cfg(feature = "session-extshm")]
 mod shared_memory {
     use wz_runtime_tokio::shm_buffer::IssuedBuffer;
+    use wz_session_core::query_sink::AnswerParts;
     use wz_session_core::sink::SampleView;
 
     use super::*;
@@ -1931,12 +1933,12 @@ mod shared_memory {
                               out: &mut dyn ReplyOut,
                               _holder: &dyn QueryHolder| {
                             let handle = replied.send_handle();
-                            let _ = out.reply_keyed_meta(
+                            let _ = out.send(AnswerParts::keyed_meta(
                                 ASKED,
                                 BODY,
                                 wz_session_core::query_sink::ReplyMeta::new()
                                     .with_shared(Some(&handle)),
-                            );
+                            ));
                         },
                     ),
                 },
@@ -2034,12 +2036,12 @@ mod shared_memory {
                               out: &mut dyn ReplyOut,
                               _holder: &dyn QueryHolder| {
                             let handle = replied.send_handle();
-                            let _ = out.reply_keyed_meta(
+                            let _ = out.send(AnswerParts::keyed_meta(
                                 ASKED,
                                 BODY,
                                 wz_session_core::query_sink::ReplyMeta::new()
                                     .with_shared(Some(&handle)),
-                            );
+                            ));
                         },
                     ),
                 },

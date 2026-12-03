@@ -25,7 +25,7 @@ pub(super) type JobHold = Option<wz_capi_port::column::ColumnHold>;
 #[cfg(not(feature = "advanced"))]
 #[derive(Default)]
 pub(super) struct JobHold;
-use wz_session_core::bounded::{BoundedVec, Static};
+use wz_session_core::bounded::{BoundedVec, CapacityFull, Static};
 use wz_session_core::caps::MAX_TICKERS;
 
 #[allow(unused_imports)]
@@ -61,6 +61,14 @@ struct Entry {
     stopped: bool,
     /// What the job holds of the column that owns it, let go of with its row.
     hold: JobHold,
+}
+
+/// A job a full table refused ([`Tickers::start`]), handed back with its row's hold, for its
+/// taker to let go of with no lock held. Nothing reads them: they are held only to be dropped,
+/// the job before its hold, in the order a stopped job's taker lets them go.
+pub(super) struct Refused {
+    _job: Option<Tick>,
+    _hold: JobHold,
 }
 
 /// What a stop found ([`Tickers::stop`]).
@@ -117,9 +125,10 @@ impl Tickers {
     }
 
     /// Hold a job `id`, first due `period_ms` after `now_ms`. A period under a millisecond is
-    /// raised to one. `false`, holding nothing, when every row of the table holds a job: a start
-    /// past them is refused, as an engine with no periodic jobs refuses one.
-    #[must_use]
+    /// raised to one. Refused, holding nothing, when every row of the table holds a job, as an
+    /// engine with no periodic jobs refuses one: the job and its hold are handed back for the
+    /// taker to let go of with no lock held, as a stopped one is ([`Stopped::Taken`]), since
+    /// what the job holds may take the session's lock as it goes.
     pub(super) fn start(
         &mut self,
         id: TickerId,
@@ -127,9 +136,12 @@ impl Tickers {
         tick: Tick,
         hold: JobHold,
         now_ms: u64,
-    ) -> bool {
+    ) -> Result<(), Refused> {
         if self.entries.len() >= self.rows {
-            return false;
+            return Err(Refused {
+                _job: Some(tick),
+                _hold: hold,
+            });
         }
         self.moved();
         let period_ms = period_ms.max(1);
@@ -143,7 +155,10 @@ impl Tickers {
                 stopped: false,
                 hold,
             })
-            .is_ok()
+            .map_err(|CapacityFull(Entry { tick, hold, .. })| Refused {
+                _job: tick,
+                _hold: hold,
+            })
     }
 
     /// End job `id`, stopped by the thread of `word` ([`runner_word`]). A job waiting for its run
@@ -311,8 +326,8 @@ mod tests {
     fn every_job_is_handed_out_and_goes_with_its_taker() {
         let mut tickers = Tickers::reserved(2);
         let held = alloc::sync::Arc::new(());
-        assert!(tickers.start(1, 10, holding(&held), unowned(), 0));
-        assert!(tickers.start(2, 20, job(), unowned(), 0));
+        assert!(tickers.start(1, 10, holding(&held), unowned(), 0).is_ok());
+        assert!(tickers.start(2, 20, job(), unowned(), 0).is_ok());
         let taken = tickers.take_all();
         assert_eq!(tickers.next_due_ms(), None, "the table holds no job");
         assert_eq!(
@@ -332,10 +347,10 @@ mod tests {
     #[test]
     fn a_start_past_the_tables_rows_is_refused_and_a_row_let_go_is_taken_again() {
         let mut tickers = Tickers::reserved(2);
-        assert!(tickers.start(1, 10, job(), unowned(), 0));
-        assert!(tickers.start(2, 20, job(), unowned(), 0));
+        assert!(tickers.start(1, 10, job(), unowned(), 0).is_ok());
+        assert!(tickers.start(2, 20, job(), unowned(), 0).is_ok());
         assert!(
-            !tickers.start(3, 5, job(), unowned(), 0),
+            tickers.start(3, 5, job(), unowned(), 0).is_err(),
             "both rows hold a job"
         );
         assert_eq!(
@@ -348,7 +363,7 @@ mod tests {
             "a waiting job is handed out"
         );
         assert!(
-            tickers.start(3, 5, job(), unowned(), 0),
+            tickers.start(3, 5, job(), unowned(), 0).is_ok(),
             "the row let go of is taken again"
         );
         assert_eq!(tickers.next_due_ms(), Some(5));
@@ -361,9 +376,11 @@ mod tests {
     fn a_start_past_the_builds_rows_is_refused() {
         let mut tickers = Tickers::reserved(MAX_TICKERS + 1);
         for id in 0..MAX_TICKERS as u64 {
-            assert!(tickers.start(id, 10, job(), unowned(), 0));
+            assert!(tickers.start(id, 10, job(), unowned(), 0).is_ok());
         }
-        assert!(!tickers.start(MAX_TICKERS as u64, 5, job(), unowned(), 0));
+        assert!(tickers
+            .start(MAX_TICKERS as u64, 5, job(), unowned(), 0)
+            .is_err());
         assert_eq!(
             tickers.next_due_ms(),
             Some(10),
@@ -375,8 +392,35 @@ mod tests {
     #[test]
     fn a_table_of_no_rows_refuses_every_start() {
         let mut tickers = Tickers::reserved(0);
-        assert!(!tickers.start(1, 10, job(), unowned(), 0));
+        assert!(tickers.start(1, 10, job(), unowned(), 0).is_err());
         assert_eq!(tickers.next_due_ms(), None);
+    }
+
+    /// A refused job is handed back whole, not let go of in the table: its taker lets it go
+    /// once the session's lock is let go of, since what it holds may take that lock. Turned red
+    /// by a refusal that drops the job where it is refused.
+    #[test]
+    fn a_refused_job_is_handed_back_for_its_taker_to_let_go() {
+        let held = alloc::sync::Arc::new(());
+        for rows in [0, 1] {
+            let mut tickers = Tickers::reserved(rows);
+            if rows == 1 {
+                assert!(tickers.start(1, 10, job(), unowned(), 0).is_ok());
+            }
+            let refused = tickers.start(2, 10, holding(&held), unowned(), 0);
+            assert!(refused.is_err(), "{rows} rows, every one taken");
+            assert_eq!(
+                alloc::sync::Arc::strong_count(&held),
+                2,
+                "the refused job still holds what it holds"
+            );
+            drop(refused);
+            assert_eq!(
+                alloc::sync::Arc::strong_count(&held),
+                1,
+                "its taker let it go"
+            );
+        }
     }
 
     /// A due job is moved out for its run, its row holding none and no time meanwhile, and put
@@ -386,7 +430,7 @@ mod tests {
     fn a_job_is_moved_out_for_its_run_and_put_back_after_it() {
         let mut tickers = Tickers::reserved(1);
         let held = alloc::sync::Arc::new(());
-        assert!(tickers.start(1, 10, holding(&held), unowned(), 0));
+        assert!(tickers.start(1, 10, holding(&held), unowned(), 0).is_ok());
         assert!(tickers.take_next_due(9, 1).is_none(), "not due yet");
         let (id, tick) = tickers.take_next_due(10, 1).expect("due at its period");
         assert_eq!(id, 1);
@@ -418,7 +462,7 @@ mod tests {
     fn a_job_stopped_while_it_runs_holds_its_row_until_its_runner_lets_it_go() {
         let mut tickers = Tickers::reserved(1);
         let held = alloc::sync::Arc::new(());
-        assert!(tickers.start(1, 10, holding(&held), unowned(), 0));
+        assert!(tickers.start(1, 10, holding(&held), unowned(), 0).is_ok());
         let (id, tick) = tickers.take_next_due(10, 7).expect("due");
         assert!(
             matches!(tickers.stop(id, 8), Stopped::Running),
@@ -426,7 +470,7 @@ mod tests {
         );
         assert!(tickers.holds(id), "its row stands while the run holds it");
         assert!(
-            !tickers.start(2, 50, job(), unowned(), 10),
+            tickers.start(2, 50, job(), unowned(), 10).is_err(),
             "and takes no other job"
         );
         let back = tickers.rearm(id, tick, true, 12);
@@ -444,7 +488,7 @@ mod tests {
         let _ = tickers.let_go(id);
         assert!(!tickers.holds(id), "the row is free once the job is gone");
         assert!(
-            tickers.start(2, 50, job(), unowned(), 12),
+            tickers.start(2, 50, job(), unowned(), 12).is_ok(),
             "and takes a job again"
         );
         let (id, tick) = tickers.take_next_due(62, 7).expect("due");
@@ -463,8 +507,8 @@ mod tests {
     fn a_job_running_at_the_close_holds_its_row_until_its_runner_lets_it_go() {
         let mut tickers = Tickers::reserved(2);
         let held = alloc::sync::Arc::new(());
-        assert!(tickers.start(1, 10, holding(&held), unowned(), 0));
-        assert!(tickers.start(2, 50, job(), unowned(), 0));
+        assert!(tickers.start(1, 10, holding(&held), unowned(), 0).is_ok());
+        assert!(tickers.start(2, 50, job(), unowned(), 0).is_ok());
         let (id, tick) = tickers.take_next_due(10, 7).expect("due");
         let taken = tickers.take_all();
         assert!(taken.holds(2), "the waiting job is handed out");
@@ -475,7 +519,7 @@ mod tests {
             "a stop after the close still finds it running"
         );
         assert!(
-            !tickers.start(3, 10, job(), unowned(), 10),
+            tickers.start(3, 10, job(), unowned(), 10).is_err(),
             "and no job starts after the close"
         );
         let back = tickers.rearm(id, tick, true, 12);
@@ -496,13 +540,13 @@ mod tests {
     #[test]
     fn a_job_that_ends_frees_its_row_and_is_handed_back() {
         let mut tickers = Tickers::reserved(1);
-        assert!(tickers.start(1, 10, job(), unowned(), 0));
+        assert!(tickers.start(1, 10, job(), unowned(), 0).is_ok());
         let (id, tick) = tickers.take_next_due(10, 1).expect("due");
         assert!(tickers.rearm(id, tick, false, 11).is_some());
         assert_eq!(tickers.next_due_ms(), None);
         let _ = tickers.let_go(id);
         assert!(
-            tickers.start(2, 10, job(), unowned(), 11),
+            tickers.start(2, 10, job(), unowned(), 11).is_ok(),
             "the row is free"
         );
     }
@@ -522,7 +566,7 @@ mod tests {
         }
         let mut tickers = Tickers::reserved(2);
         let mut seen = tickers.moves();
-        assert!(tickers.start(1, 10, job(), unowned(), 0));
+        assert!(tickers.start(1, 10, job(), unowned(), 0).is_ok());
         moved(&tickers, &mut seen, "a start");
         assert_eq!(tickers.next_due_ms(), Some(10));
         assert_eq!(tickers.moves(), seen, "a reading moved the count");

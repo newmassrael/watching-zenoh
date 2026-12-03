@@ -480,6 +480,11 @@ pub mod query_sink;
 // land in the apply sub-round.
 pub mod reply_sink;
 
+// A reply and a query as one record each, read by field (docs/design/s11-value-records.md). Under
+// the session machinery, where the parts' types live, as `sink::SampleRef`.
+#[cfg(feature = "storage-profile")]
+pub mod value_records;
+
 // R311gb-3d — declare-event delivery seam (`DeclView` accessor contract
 // + `DeclSink` / `UndeclSink` DIP traits + the `alloc`-only
 // `BoxedDeclSink` / `BoxedUndeclSink` closure adapters). The

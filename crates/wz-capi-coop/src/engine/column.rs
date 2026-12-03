@@ -29,7 +29,7 @@ use portable_atomic::AtomicUsize;
 #[cfg(feature = "threads")]
 use wz_platform::os;
 
-use wz_capi_port::column::{Ask, Column, ColumnHold, Finisher, Staged};
+use wz_capi_port::column::{Ask, Column, ColumnHold, Finisher, JobOut, Staged};
 use wz_capi_port::DeferredLetGo;
 use wz_session_core::sample::EntityGlobalId;
 
@@ -178,6 +178,10 @@ impl Staged for KeepStaged {
     }
 
     fn ask(&mut self, _ask: Ask) -> bool {
+        false
+    }
+
+    fn job(&mut self, _job: JobOut) -> bool {
         false
     }
 }

@@ -11963,7 +11963,7 @@ pub(crate) enum QueryableReply {
         ///
         /// It exists to put the `reply ⊆ query` contract on a wire a FOREIGN
         /// querier reads. A key outside the query is refused by wz's responder
-        /// (`ReplyOut::reply_keyed` returns the refusal) unless the query
+        /// (`ReplyOut::send` of a keyed answer returns the refusal) unless the query
         /// carried `_anyke`, and the demo logs each key's verdict — which is
         /// what lets a zenoh `z_get` fixture tell "wz refused it" from "zenoh
         /// dropped it", since the latter leaves zenoh's own `didn't match
@@ -11972,10 +11972,10 @@ pub(crate) enum QueryableReply {
         keyexprs: Vec<String>,
     },
     /// `--reply-err <text>` — an ERR-form Reply carrying `text` as the error
-    /// payload, via `wz_session_core::query_sink::ReplyOut::reply_err`.
+    /// payload, via `wz_session_core::query_sink::ReplyOut::send_err`.
     ///
-    /// `reply_err` is signature-STABLE (ungated on the trait) but its emit is
-    /// gated: `query.rs`'s impl calls `send_err` only under
+    /// `send_err` is signature-STABLE (ungated on the trait) but its emit is
+    /// gated: `query.rs`'s impl stages it only under
     /// `#[cfg(feature = "query-reply-err")]` and drops the call otherwise. So an
     /// OFF build answers a matching Query with NOTHING — not with a degraded OK
     /// reply that would read like a working error path. That is what binds a

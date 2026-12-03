@@ -171,7 +171,7 @@ use wz_session_core::keyexpr_match::keyexpr_intersects;
 use wz_session_core::query_sink::{QueryView, ReplyOut};
 use wz_session_core::sample::{EncodingHint, TimestampHint};
 use wz_session_core::sample_kind::SampleKind;
-use wz_session_core::sink::SampleView;
+use wz_session_core::sink::{SampleRef, SampleView};
 
 // R311y73 — the uhlc timestamp-order SSOT (`timestamp_order_key` /
 // `timestamp_strictly_newer`) moved to its natural home
@@ -723,17 +723,17 @@ impl<B: StorageBackend> StorageState<B> {
             // exactly under the `None` mount-root slot). A key not under the
             // configured prefix is DROPPED (zenoh logs + returns). Without the
             // strip feature every key is stored verbatim.
-            let Some(stored_key) = self.stored_key_for(view.keyexpr()) else {
+            let sample = SampleRef::of(view);
+            let Some(stored_key) = self.stored_key_for(sample.keyexpr) else {
                 return Ok(());
             };
-            let timestamp = view.timestamp().cloned().unwrap_or_else(fallback);
-            match view.kind() {
+            let timestamp = timestamp_or(&sample, fallback);
+            match sample.kind {
                 SampleKind::Put => {
-                    let encoding = view.encoding().cloned();
                     self.process_put(
                         stored_key.as_deref(),
-                        view.payload().to_vec(),
-                        encoding,
+                        sample.payload.to_vec(),
+                        sample.encoding.map(EncodingHint::of),
                         timestamp,
                     )?;
                 }
@@ -761,16 +761,17 @@ impl<B: StorageBackend> StorageState<B> {
         view: &dyn SampleView,
         fallback: impl FnOnce() -> TimestampHint,
     ) -> Result<(), StorageWriteError> {
-        let full_key = view.keyexpr();
-        let kind = view.kind();
-        let timestamp = view.timestamp().cloned().unwrap_or_else(fallback);
+        let sample = SampleRef::of(view);
+        let full_key = sample.keyexpr;
+        let kind = sample.kind;
+        let timestamp = timestamp_or(&sample, fallback);
 
         if wz_session_core::keyexpr_match::is_wild(full_key) {
             // Register + materialize the wildcard (shared with the align-receive
             // path, R311wt slice 3). The live path's wildcard ke is the full
             // incoming keyexpr.
-            let payload = view.payload().to_vec();
-            let encoding = view.encoding().cloned();
+            let payload = sample.payload.to_vec();
+            let encoding = sample.encoding.map(EncodingHint::of);
             self.materialize_wildcard(full_key, kind, timestamp, payload, encoding)
         } else {
             // Concrete sample: strip to the stored key (may DROP under strip),
@@ -780,8 +781,8 @@ impl<B: StorageBackend> StorageState<B> {
             let Some(stored_key) = self.stored_key_for(full_key) else {
                 return Ok(());
             };
-            let payload = view.payload().to_vec();
-            let encoding = view.encoding().cloned();
+            let payload = sample.payload.to_vec();
+            let encoding = sample.encoding.map(EncodingHint::of);
             self.apply_one_with_override(
                 stored_key.as_deref(),
                 full_key,
@@ -1254,7 +1255,7 @@ impl<B: StorageBackend> StorageState<B> {
     /// Answer one inbound query from the stored set (the serve side of a
     /// storage): reply every matching key — under `History::All` every
     /// version of it — each stamped with its OWN concrete keyexpr + value
-    /// encoding + timestamp via [`ReplyOut::reply_keyed_stamped`], so a
+    /// encoding + timestamp via [`wz_session_core::query_sink::AnswerParts::keyed_stamped`](wz_session_core::query_sink::AnswerParts::keyed_stamped), so a
     /// querier gets the value back exactly as stored and can order the
     /// versions. The terminating `ResponseFinal` is the queryable dispatch
     /// path's job, not this. Runtime-agnostic (reads the query through
@@ -1267,12 +1268,12 @@ impl<B: StorageBackend> StorageState<B> {
                 // (`plugins/zenoh-plugin-storage-manager/src/storages_mgt/service.rs`
                 // @ `raised an error replying a query`); one refused version
                 // must not cost the querier the rest of the set.
-                if let Err(e) = out.reply_keyed_stamped(
+                if let Err(e) = out.send(wz_session_core::query_sink::AnswerParts::keyed_stamped(
                     &key,
                     &data.payload,
-                    data.encoding.as_ref(),
-                    &data.timestamp,
-                ) {
+                    data.encoding.as_ref().map(Into::into),
+                    (&data.timestamp).into(),
+                )) {
                     log::warn!(
                         "Storage raised an error replying a query on '{}': {}",
                         key,
@@ -1951,6 +1952,14 @@ impl<B: StorageBackend> StorageState<B> {
     }
 }
 
+/// The timestamp `sample` carries, or `fallback`'s stamp when it carries none.
+fn timestamp_or(sample: &SampleRef<'_>, fallback: impl FnOnce() -> TimestampHint) -> TimestampHint {
+    sample
+        .timestamp
+        .and_then(|(time, zid)| TimestampHint::new(time, zid))
+        .unwrap_or_else(fallback)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1963,6 +1972,37 @@ mod tests {
 
     fn state() -> StorageState<MemoryStorage> {
         StorageState::new(MemoryStorage::new()).unwrap()
+    }
+
+    /// A captured sample is stored with the timestamp and the encoding it holds only where they
+    /// lie, with no hint built over them; the fallback stamps only a sample that carries none.
+    #[test]
+    fn a_captured_sample_is_stored_with_the_parts_it_holds() {
+        let mut s = state();
+        let mut sample = SampleRef::new(
+            "demo/a",
+            b"v",
+            SampleKind::Put,
+            wz_session_core::reliability::Reliability::Reliable,
+        );
+        sample.timestamp = Some((10, &[1][..]));
+        sample.encoding = Some((9, Some(&b"utf8"[..])));
+        s.apply_sample(&sample, || unreachable!("the sample carries a timestamp"));
+        let stored = s.get_newest(Some("demo/a")).unwrap().unwrap();
+        assert_eq!(stored.payload, b"v");
+        assert_eq!(stored.timestamp, ts(10, 1));
+        assert_eq!(stored.encoding, Some(EncodingHint::of((9, Some(b"utf8")))));
+
+        let unstamped = SampleRef::new(
+            "demo/b",
+            b"w",
+            SampleKind::Put,
+            wz_session_core::reliability::Reliability::Reliable,
+        );
+        s.apply_sample(&unstamped, || ts(20, 2));
+        let stored = s.get_newest(Some("demo/b")).unwrap().unwrap();
+        assert_eq!(stored.timestamp, ts(20, 2));
+        assert_eq!(stored.encoding, None);
     }
 
     #[test]

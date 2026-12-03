@@ -3689,6 +3689,83 @@ unsafe impl LimitField<SessionLimits> for PicoKeepalivesPerLease {
 /// How many limits [`SessionLimits`] holds: the length of [`SESSION_LIMITS`].
 pub const SESSION_LIMIT_COUNT: usize = 71;
 
+/// The id of every limit of [`SessionLimits`], in the order of [`SESSION_LIMITS`]: the text
+/// each row of the table finds its id in is joined from them when the build is compiled, so
+/// no row holds a pointer to its id.
+pub const SESSION_LIMIT_IDS: [&str; SESSION_LIMIT_COUNT] = [
+    "MAX_KEYEXPR_BYTES",
+    "KEY_ARENA_BYTES",
+    "MAX_SUBSCRIPTIONS",
+    "MATCH_MEMO_SLOTS",
+    "DELIVERY_LANE_EVENTS",
+    "DELIVERY_LANE_BYTES",
+    "DELIVERY_LANE_CALLBACKS",
+    "MAX_QUERYABLES",
+    "MAX_PENDING_QUERIES",
+    "LINK_NOTED_REQUESTS",
+    "MAX_DECL_OBSERVERS",
+    "MAX_LIVELINESS_SUBSCRIPTIONS",
+    "MAX_LOCAL_TOKENS",
+    "MAX_PUBLISHERS",
+    "MAX_QUERIERS",
+    "MAX_MATCHING_LISTENERS",
+    "MAX_DECL_WATCHES",
+    "PLAN_SLOTS",
+    "MAX_TRANSPORT_EVENTS_LISTENERS",
+    "MAX_LINK_EVENTS_LISTENERS",
+    "MAX_DECLARED_KEYEXPRS",
+    "MAX_PENDING_LIVELINESS_GETS",
+    "MAX_PENDING_DECLARES",
+    "MAX_INBOUND_SUB_INTERESTS",
+    "MAX_PEER_KEYEXPR_ALIASES",
+    "MAX_SHARED_KEY_IDS",
+    "MAX_REMOTE_DECLS",
+    "MAX_PENDING_REPLIES",
+    "MAX_PENDING_FINALS",
+    "MAX_REPLY_PAYLOAD_BYTES",
+    "MAX_MULTICAST_REPLIES",
+    "GROUP_READS_PER_MOVE",
+    "MAX_ADVANCED_PUBLISHERS",
+    "MAX_ADVANCED_SUBSCRIBERS",
+    "MAX_FACES",
+    "MAX_ACCEPT_PENDING",
+    "RX_POOL_BUFFERS",
+    "TX_POOL_SLOTS",
+    "REASSEMBLY_CHAINS",
+    "SESSION_MAX_PEER_KEYEXPR_ALIASES",
+    "SESSION_MAX_REMOTE_DECLS",
+    "SESSION_MAX_INBOUND_SUB_INTERESTS",
+    "QUERIER_MAX_PENDING_QUERIES",
+    "TX_NO_PROGRESS_WINDOW_US",
+    "TX_EXPIRY_CLOSE_AFTER",
+    "DATAGRAM_FRAGMENT_BURST",
+    "DATAGRAM_FRAGMENT_GAP_US",
+    "QUERY_PARAMETERS_MAX_BYTES",
+    "QUERY_ATTACHMENT_MAX_BYTES",
+    "PICO_TX_QUEUE_SIZE",
+    "APP_LINK_QUEUE_BYTES",
+    "E2E_SENDER_SLOTS",
+    "REPLAY_DEPTH_MAX",
+    "INSTANCE_KEY_FIELDS",
+    "INSTANCES_PER_MESSAGE",
+    "DECLARATION_SYNC_BURST_MESSAGES",
+    "DECLARATION_SYNC_FINAL_TIMEOUT_MS",
+    "DECLARATION_SYNC_INTERVAL_MS",
+    "DECLARATION_SYNC_RX_NO_PROGRESS_MS",
+    "DECLARATION_SYNC_RETRY_INTERVAL_MS",
+    "DECLARATION_SYNC_TX_NO_PROGRESS_MS",
+    "HANDED_LEG_BYTES",
+    "UDP_PORT_SLOTS",
+    "PICO_UNICAST_BATCH_BYTES",
+    "PICO_MULTICAST_BATCH_BYTES",
+    "PICO_LEASE_MS",
+    "PICO_SOCKET_TIMEOUT_MS",
+    "PICO_CONNECT_TIMEOUT_MS",
+    "PICO_FRAG_MAX_BYTES",
+    "PICO_ACCEPT_TIMEOUT_MS",
+    "PICO_KEEPALIVES_PER_LEASE",
+];
+
 /// Every limit of [`SessionLimits`] as a reader that names it by its id sees it, in the order of
 /// its words.
 pub static SESSION_LIMITS: [LimitEntry<SessionLimits>; SESSION_LIMIT_COUNT] = [
@@ -4084,6 +4161,22 @@ unsafe impl LimitField<RuntimeLimits> for ClockMaxForwardStepMs {
 
 /// How many limits [`RuntimeLimits`] holds: the length of [`RUNTIME_LIMITS`].
 pub const RUNTIME_LIMIT_COUNT: usize = 10;
+
+/// The id of every limit of [`RuntimeLimits`], in the order of [`RUNTIME_LIMITS`]: the text
+/// each row of the table finds its id in is joined from them when the build is compiled, so
+/// no row holds a pointer to its id.
+pub const RUNTIME_LIMIT_IDS: [&str; RUNTIME_LIMIT_COUNT] = [
+    "MAX_LOCATOR_LEN",
+    "MAX_STATIC_CONNECT",
+    "SNAPSHOT_PERIOD_MS",
+    "SNAPSHOT_HISTOGRAM_BUCKETS",
+    "SUPERVISION_CHECKPOINTS",
+    "E2E_SUPERVISED_STREAMS",
+    "EVENT_RING_SLOTS",
+    "CLOCK_SOURCES",
+    "MESSAGE_CATALOG_ENTRIES",
+    "CLOCK_MAX_FORWARD_STEP_MS",
+];
 
 /// Every limit of [`RuntimeLimits`] as a reader that names it by its id sees it, in the order of
 /// its words.

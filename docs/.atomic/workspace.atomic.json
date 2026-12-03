@@ -12075,6 +12075,24 @@
       "carry_forward_bullets": [
         "D1 rebases onto this batch (direct.rs conflict with the row turn); adv and S11 land in batch 2; D6.5b deletes the round form next; cut-hang follows D6.5b."
       ]
+    },
+    "Round 4871": {
+      "decision_summary": "Land batch 2 of 2026-12-03 as one integration: the S11 value records (with the two MCU images answering through ReplyOut::send), the U3 L3c link-set step, the advanced-publisher lane, the main-reds repair of the batch-1 cfg seams, the win-size CD3/CD4 read and the U1 S1h face walk. The excluded-faces test reader is built only where its one test (which needs query) is, the dead-code red the cross-lane check found on the batch-1 base.",
+      "changes_bullets": [
+        "S11: value records and ReplyOut::send; the MCU probe and Zephyr admin node answer through it",
+        "U3 L3c, adv, main-reds, win-size CD3/CD4 doc and U1 S1h merged; generated config regenerated",
+        "capi-coop: excluded_faces reader gated on query, beside its one test"
+      ],
+      "verification_bullets": [
+        "Gated the merged batch (the seven lanes on origin/main, generated files regenerated): the round-fed gate bundle passed with no finding, and cargo check --tests passed in eleven cross-lane forms (capi-coop direct, no-beside, value locks off, query and send-hold with fragment credit; runtime-coop app-link std; capi-pico default and app-transport time-base; session-core unicast; runtime-tokio default and router hat; capi-c). Each lane passed its own crates' clippy and tests; the non-default legs are judged by hosted CI."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"
+      ],
+      "carry_forward_bullets": [
+        "D6.5b deletes the round form next, then S3 and the rest of S1f/S1g; cut-hang follows D6.5b; win-size moves to the (c) plan walk; S11.5r fixes the Zephyr loopback image."
+      ]
     }
   },
   "inventory_entries": {

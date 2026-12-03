@@ -24,7 +24,7 @@
 //! original `SourceInfo` and a subscriber re-keys it by its sequence
 //! number. wz now mirrors this: each [`CachedSample`] stores the full
 //! [`SourceInfo`] (R311y76), and `answer_from_ring` replies it via
-//! [`ReplyOut::reply_keyed_sourced`] (R311y75), which threads the
+//! [`AnswerParts::keyed_meta`](wz_session_core::query_sink::AnswerParts::keyed_meta), which threads the
 //! `(zid, eid, sn)` onto the inner Put-body source_info ext (id 0x01).
 //! The wire EMISSION is gated `reply-source-info` at the codec: OFF (the
 //! default for `ext-pubsub-advanced-cache` alone) the recovery reply is
@@ -49,6 +49,7 @@
 #[cfg(any(test, feature = "cache-heap"))]
 use alloc::collections::VecDeque;
 use alloc::sync::Arc;
+use wz_session_core::query_sink::AnswerParts;
 
 use wz_session_core::publish_options::PublishError;
 use wz_session_core::qos::{CongestionControl, Priority};
@@ -77,14 +78,14 @@ pub struct CachedSample {
     /// The sample's source identity `(zid, eid, sn)`, or `None` under
     /// timestamp / no sequencing (a publisher that stamps no `SourceInfo`).
     /// The `_sn` range filter reads `sn` from it, and a recovery reply
-    /// re-stamps it ([`ReplyOut::reply_keyed_sourced`]) so a subscriber
+    /// re-stamps it ([`AnswerParts::keyed_meta`](wz_session_core::query_sink::AnswerParts::keyed_meta)) so a subscriber
     /// re-keys / reorders the retransmitted sample — zenoh caches the whole
     /// `Sample` with its `SourceInfo`, so the cached source identity ==
     /// the wire's. The SSOT for the sample's source: the publisher builds
     /// ONE `SourceInfo` for both the wire publish and this cache entry.
     pub source_info: Option<SourceInfo>,
     /// The sample's timestamp (the publisher stamps every cached put), used
-    /// to order replies and stamp them back ([`ReplyOut::reply_keyed_sourced`]).
+    /// to order replies and stamp them back ([`AnswerParts::keyed_meta`](wz_session_core::query_sink::AnswerParts::keyed_meta)).
     pub timestamp: TimestampHint,
     /// R311y561 — whether the retained sample was a PUT or a DELETE.
     ///
@@ -94,8 +95,8 @@ pub struct CachedSample {
     /// entirely — replaying a Del as a Put would RESURRECT a deleted key on a
     /// recovering subscriber, which is strictly worse than losing the
     /// retraction. With the kind stored, `answer_from_ring` dispatches the
-    /// reply arm ([`ReplyOut::reply_keyed_sourced`] vs
-    /// [`ReplyOut::reply_keyed_del_sourced`]) and deletes are retained like any
+    /// reply arm ([`AnswerParts::keyed_meta`](wz_session_core::query_sink::AnswerParts::keyed_meta) vs
+    /// [`AnswerParts::keyed_del_meta`](wz_session_core::query_sink::AnswerParts::keyed_del_meta)) and deletes are retained like any
     /// other sample.
     pub kind: SampleKind,
     /// R311y562 — the sample's value ENCODING, replayed on recovery.
@@ -994,7 +995,7 @@ fn answer_from_ring<R: HeldSamples + ?Sized, F: TimeFilter>(
         // no arm had an attachment slot alongside a timestamp, so a recovered
         // sample arrived stripped of both. The Del arm carries neither, and
         // that is the wire's rule rather than a leftover — see
-        // [`ReplyOut::reply_keyed_del_meta`].
+        // `AnswerParts::keyed_del_meta`.
         // R2596 — `replies_config` OVERRIDES the query's QoS on every reply,
         // both arms, which is what upstream's `SampleBuilder` chain and pico's
         // `z_query_reply_options_t` each do. Set on the shared `meta` so the
@@ -1010,12 +1011,12 @@ fn answer_from_ring<R: HeldSamples + ?Sized, F: TimeFilter>(
         #[cfg(feature = "transport-shm")]
         let meta = meta.with_shared(s.shared);
         let staged = match s.kind {
-            SampleKind::Put => out.reply_keyed_meta(
+            SampleKind::Put => out.send(AnswerParts::keyed_meta(
                 s.keyexpr,
                 s.bytes,
                 meta.with_encoding(s.encoding).with_attachment(s.attachment),
-            ),
-            SampleKind::Del => out.reply_keyed_del_meta(s.keyexpr, meta),
+            )),
+            SampleKind::Del => out.send(AnswerParts::keyed_del_meta(s.keyexpr, meta)),
         };
         // A refused sample is warned about and the replay goes on to the
         // next, as upstream's does (`zenoh-ext/src/advanced_cache.rs`

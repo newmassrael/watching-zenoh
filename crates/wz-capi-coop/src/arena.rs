@@ -169,6 +169,8 @@ use wz_session_core::limits::SessionLimits;
 #[cfg(not(wz_on_use))]
 use wz_session_core::locator_directory::LocatorText;
 use wz_session_core::peer_tables::{PeerPoolRows, PeerRows, KEEPS_INTEREST_ROWS, SHARES_ROWS};
+use wz_session_core::policy::HeldPublishDrop;
+use wz_session_core::policy_binding::PolicyValue;
 use wz_session_core::row_pool::MAX_POOL_ROWS;
 use wz_session_core::session_tables::TableRows;
 use wz_session_core::slot_observer::RequesterRows;
@@ -3667,6 +3669,14 @@ impl PlanShape {
         }
     }
 
+    /// This shape under a policy whose `held-publish-drop` is `value`, the one policy a session's
+    /// shape reads ([`Self::of`]); a build whose sessions keep no publish for the faces it was not
+    /// dropped on reads none, and the shape is this one.
+    pub const fn under_held_publish_drop(self, value: HeldPublishDrop) -> Self {
+        let _ = value;
+        self
+    }
+
     /// A session that listens on one stream endpoint, admitting `max_faces` faces besides its dial
     /// role's and `accept_pending` handshakes at once, and dials `dials` endpoints, advertising
     /// `batch`, joining no group, under `policy`: what a peer of an ABI that listens holds.
@@ -3738,6 +3748,54 @@ impl PlanShape {
             self.accept_pending,
         )
     }
+}
+
+/// How many layouts of each shape a build lays its regions out in when its config may select
+/// `held-publish-drop` and its opens walk no plan of their own: one for each value the build
+/// allows where a shape reads the policy ([`PlanShape::under_held_publish_drop`]), else one
+/// ([`under_each_held_publish_drop`]).
+pub const HELD_PUBLISH_DROP_LAYOUTS: usize = 1;
+
+/// `shapes`, made under a policy whose `held-publish-drop` is `laid_under`, and after them the same
+/// shapes under each other value of it the build allows, in the policy's order: the shapes of the
+/// regions of a build whose config may select the policy and whose opens walk no plan, so a session
+/// of any value it may select opens by a region. A shape refused is handed on refused. `M` is the
+/// shapes times [`HELD_PUBLISH_DROP_LAYOUTS`]; a place past the values left is refused as past the
+/// address space, and a value past the places is laid out in none.
+pub const fn under_each_held_publish_drop<const N: usize, const M: usize>(
+    shapes: [Result<PlanShape, ArenaRefused>; N],
+    laid_under: HeldPublishDrop,
+) -> [Result<PlanShape, ArenaRefused>; M] {
+    let mut laid = [const { Err(ArenaRefused::TooLarge) }; M];
+    let mut at = 0;
+    let mut under = Some(laid_under);
+    let mut next = 0;
+    while let Some(value) = under {
+        let mut shape_at = 0;
+        while let (Some((_, [stated, ..])), Some((_, [place, ..]))) = (
+            shapes.split_at_checked(shape_at),
+            laid.split_at_mut_checked(at),
+        ) {
+            *place = match *stated {
+                Ok(shape) => Ok(shape.under_held_publish_drop(value)),
+                Err(refused) => Err(refused),
+            };
+            shape_at = shape_at.saturating_add(1);
+            at = at.saturating_add(1);
+        }
+        under = None;
+        while let Some((_, [value, ..])) =
+            <HeldPublishDrop as PolicyValue>::ALL.split_at_checked(next)
+        {
+            let allowed = <HeldPublishDrop as PolicyValue>::DOMAIN.contains_index(next);
+            next = next.saturating_add(1);
+            if allowed && *value as usize != laid_under as usize {
+                under = Some(*value);
+                break;
+            }
+        }
+    }
+    laid
 }
 
 /// A row of a plan not laid out: what a plan holds past the rows it laid out.
@@ -4365,6 +4423,43 @@ mod tests {
 
     fn empty_plan() -> ArenaPlan {
         ArenaPlan::vacant()
+    }
+
+    /// A build's shapes laid out under each value of `held-publish-drop` its domain allows: the
+    /// shapes as made first, then each under every other value, a refused shape handed on
+    /// refused, every place filled; a value moves a shape only where the shape reads the policy.
+    /// Turned red by a value laid out twice, the made value not first, a value the domain refuses
+    /// laid out, or a place left unfilled.
+    #[test]
+    fn each_shape_is_laid_out_under_each_held_publish_drop_the_build_allows() {
+        let policy = wz_session_core::policy::SessionPolicy::defaults();
+        let made = PlanShape::dial_only(1, 2048, &policy);
+        let refused = ArenaRefused::NoMemory { bytes: 7 };
+        let shapes = [Ok(made), Err(refused)];
+        let laid: [_; 2 * HELD_PUBLISH_DROP_LAYOUTS] =
+            under_each_held_publish_drop(shapes, policy.held_publish_drop());
+        let domain = <HeldPublishDrop as PolicyValue>::DOMAIN;
+        assert_eq!(HELD_PUBLISH_DROP_LAYOUTS, 1);
+        let values = core::iter::once(policy.held_publish_drop())
+            .chain(
+                <HeldPublishDrop as PolicyValue>::ALL
+                    .iter()
+                    .copied()
+                    .filter(move |value| domain.contains(*value))
+                    .filter(move |value| *value != policy.held_publish_drop()),
+            )
+            .take(HELD_PUBLISH_DROP_LAYOUTS);
+        assert_eq!(values.clone().count(), HELD_PUBLISH_DROP_LAYOUTS);
+        assert_eq!(laid[..2], shapes, "the shapes as made come first");
+        for (pair, value) in laid.chunks(2).zip(values) {
+            assert_eq!(
+                pair,
+                [Ok(made.under_held_publish_drop(value)), Err(refused)]
+            );
+        }
+        for value in <HeldPublishDrop as PolicyValue>::ALL {
+            assert_eq!(made.under_held_publish_drop(*value), made);
+        }
     }
 
     /// The allocator, its reservations written over with a byte that is not zero.

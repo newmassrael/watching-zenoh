@@ -35,7 +35,7 @@
 //! `on_diff(zidA_hex, DigestDiff)` -> rebuilds A's aligner keyexpr
 //! (`@zid/<zidA>/<fp>/aligner`) -> spawns `query_replica_aligner` with
 //! `AlignmentQuery::Diff` -> the GET routes to A's `AlignerService` queryable
-//! over the wire -> A answers each diverging event via `reply_keyed_attached`
+//! over the wire -> A answers each diverging event via `AnswerParts::keyed_attached`
 //! (the AlignmentReply on the reply attachment, the Put value on the payload) ->
 //! B's `on_reply` decodes each + `process_alignment_reply` lands it in B's live
 //! store -> B converges (holds A's entry; the two replication digests are equal

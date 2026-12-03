@@ -10,6 +10,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use wz_session_core::query_sink::AnswerParts;
 
 use wz_capi_port::cancellation::CancellableFan;
 use wz_capi_port::{
@@ -68,7 +69,7 @@ fn answering(
     payload: &'static [u8],
 ) -> EntityRow {
     declare(engine, keyexpr, origin, move |_, query, out| {
-        out.reply_keyed(query.keyexpr(), payload)
+        out.send(AnswerParts::keyed(query.keyexpr(), payload))
             .expect("a reply on the query's own key");
     })
 }
@@ -149,7 +150,7 @@ fn an_own_answer_is_handed_inside_its_reply_and_a_held_one_at_the_end() {
         "demo/lq/**",
         Locality::Any,
         move |_, query, out| {
-            out.reply_keyed(query.keyexpr(), b"own")
+            out.send(AnswerParts::keyed(query.keyexpr(), b"own"))
                 .expect("a reply on the query's own key");
             seen.lock().unwrap().push(count.load(Ordering::SeqCst));
         },
@@ -357,7 +358,7 @@ fn a_kept_local_query_holds_its_get_open_until_it_is_dropped() {
 
     let held = kept.lock().unwrap().take().expect("the kept query");
     engine.reply_held(held, "demo/lq/a", &mut |out| {
-        out.reply_keyed("demo/lq/a", b"later")
+        out.send(AnswerParts::keyed("demo/lq/a", b"later"))
             .expect("a reply on the query's own key");
     });
     {
@@ -476,7 +477,7 @@ fn a_get_made_inside_a_queryables_own_callback_reaches_it_there_at_once() {
             log.lock()
                 .unwrap()
                 .push(format!("enter {}", query.keyexpr()));
-            out.reply_keyed(query.keyexpr(), b"own")
+            out.send(AnswerParts::keyed(query.keyexpr(), b"own"))
                 .expect("a reply on the query's own key");
             if query.keyexpr() == "demo/lq/outer" {
                 if let Some(engine) = session.upgrade() {
@@ -699,7 +700,7 @@ fn a_queryable_that_undeclares_itself_inside_an_own_get_is_let_go_of_before_the_
         let own = own.clone();
         move |_, query, out| {
             let _held = &guard;
-            out.reply_keyed(query.keyexpr(), b"v")
+            out.send(AnswerParts::keyed(query.keyexpr(), b"v"))
                 .expect("a reply on the query's own key");
             let id = own.lock().unwrap().take();
             if let (Some(id), Some(engine)) = (id, session.upgrade()) {

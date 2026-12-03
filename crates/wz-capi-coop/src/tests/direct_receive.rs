@@ -159,8 +159,11 @@ fn a_query_is_handed_to_its_queryables_by_the_read_with_the_session_free() {
                                 .upgrade()
                                 .is_some_and(|engine| engine.session_is_free());
                             seen.lock().unwrap().push((which, free));
-                            out.reply_keyed(query.keyexpr(), b"r")
-                                .expect("a reply on the query's own key");
+                            out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                                query.keyexpr(),
+                                b"r",
+                            ))
+                            .expect("a reply on the query's own key");
                         }),
                     },
                 )
@@ -226,8 +229,11 @@ fn one_hand_off_hands_each_kind_of_record_to_its_own_plane() {
                     allowed_origin: Locality::Remote,
                     sink: QueryableSink::shared(move |query, out, _holder| {
                         asked.fetch_add(1, Ordering::Relaxed);
-                        out.reply_keyed(query.keyexpr(), b"q")
-                            .expect("a reply on the query's own key");
+                        out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                            query.keyexpr(),
+                            b"q",
+                        ))
+                        .expect("a reply on the query's own key");
                     }),
                 },
             )

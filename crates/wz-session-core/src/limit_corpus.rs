@@ -20,7 +20,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::limit_binding::{
-    LimitDomain, LimitEntry, LimitSpec, LimitValue, Outside, Quota, UNBOUNDED,
+    LimitDomain, LimitEntry, LimitIds, LimitSpec, LimitValue, Outside, Quota, UNBOUNDED,
 };
 use crate::limits::{
     MaxSubscriptions, RuntimeLimits, SessionLimits, RUNTIME_LIMITS, SESSION_LIMITS,
@@ -77,7 +77,7 @@ impl Expected {
         self.check(&RUNTIME_LIMITS, &RuntimeLimits::defaults(), runtime)
     }
 
-    fn check<S: 'static>(
+    fn check<S: LimitIds>(
         &self,
         table: &[LimitEntry<S>],
         defaults: &S,

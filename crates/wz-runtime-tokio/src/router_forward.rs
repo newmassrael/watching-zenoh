@@ -371,11 +371,12 @@ use wz_session_core::declare_ext_keyexpr::resolve_ext_keyexpr;
 use wz_session_core::declare_routing_context::{read_declare_source, set_declare_source};
 #[cfg(feature = "router-multicast-faces")]
 use wz_session_core::driver_loop::MulticastPeerId;
-use wz_session_core::driver_loop::{Admission, EventSink, InPlaceRecord};
+use wz_session_core::driver_loop::{Admission, InPlaceRecord};
 #[cfg(feature = "router-multicast-faces")]
 use wz_session_core::extbound::multicast_region_and_bound_of;
 use wz_session_core::extbound::{Bound, Region, INITIAL_INTEREST_ID};
 use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
+use wz_session_core::face_read::RecordHand;
 use wz_session_core::keyexpr_match::keyexpr_intersects;
 use wz_session_core::linkstate_oam::{
     build_linkstate_oam_owned, try_parse_linkstate_oam, LinkstateOam,
@@ -15820,13 +15821,13 @@ impl<'a> FrameRun<'a> {
     }
 }
 
-/// The sink of one read of a router face's link ([`FaceForwarder::read_unit`]): the messages of a
+/// The hand of one read of a router face's link ([`FaceForwarder::read_unit`]): the messages of a
 /// frame, each record as it is read or a batch handed whole, routed under one run of the frame
 /// ([`FrameRun`]), which ends with the frame's records; every other event handed to `host`.
 struct FaceRead<'a, 'h> {
     fwd: &'a RouterForwarder,
     id: FaceId,
-    host: &'h mut dyn EventSink,
+    host: &'h mut dyn RecordHand,
     run: Option<FrameRun<'a>>,
 }
 
@@ -15848,7 +15849,7 @@ impl<'a> FaceRead<'a, '_> {
     }
 }
 
-impl EventSink for FaceRead<'_, '_> {
+impl RecordHand for FaceRead<'_, '_> {
     fn event(&mut self, event: IterationEvent<'_, '_>) {
         self.run = None;
         self.host.event(event);
@@ -16079,8 +16080,8 @@ impl FaceForwarder for RouterForwarder {
     fn read_unit(
         &self,
         id: FaceId,
-        host: &mut dyn EventSink,
-        read: &mut dyn FnMut(&mut dyn EventSink),
+        host: &mut dyn RecordHand,
+        read: &mut dyn FnMut(&mut dyn RecordHand),
     ) {
         read(&mut FaceRead {
             fwd: self,
@@ -16110,10 +16111,18 @@ pub(crate) fn route_frame_lent<F: FaceForwarder + ?Sized>(
                 .expect("a message a test writes encodes")
         })
         .collect();
-    let mut host = |_: IterationEvent<'_, '_>| {};
-    fwd.read_unit(face, &mut host, &mut |sink| {
-        wz_session_core::driver_loop::lend_batch(&batch, reliable, 0, priority, sink)
-            .expect("the frame walks");
+    let mut on_event = |_: IterationEvent<'_, '_>| {};
+    let mut intake = ();
+    let mut host = crate::session_glue::HostSink::new(&mut on_event, &mut intake);
+    fwd.read_unit(face, &mut host, &mut |hand| {
+        wz_session_core::driver_loop::lend_batch(
+            &batch,
+            reliable,
+            0,
+            priority,
+            &mut wz_session_core::face_read::HandSink::new(hand),
+        )
+        .expect("the frame walks");
     });
 }
 
@@ -16212,6 +16221,7 @@ mod tests {
     use wz_session_core::push_routing_context::{
         push_names_a_source, read_push_hoplimit, set_push_source,
     };
+    use wz_session_core::query_sink::AnswerParts;
     use wz_session_core::transport_profile::owned::LinkstateOwned;
 
     /// The state the data path reads or writes that is not the tables (`docs/router-task-per-face.md`,
@@ -24486,7 +24496,7 @@ mod tests {
             true,
             Box::new(move |view: &dyn QueryView, out: &mut dyn ReplyOut| {
                 kept.lock().unwrap().push(view.keyexpr().to_owned());
-                out.reply(b"answer");
+                let _ = out.send(AnswerParts::put(b"answer"));
             }),
         );
         sink.reset();
@@ -30736,7 +30746,7 @@ mod tests {
                 origin,
                 Box::new(move |view: &dyn QueryView, out: &mut dyn ReplyOut| {
                     kept.lock().unwrap().push(view.keyexpr().to_owned());
-                    out.reply(b"answer");
+                    let _ = out.send(AnswerParts::put(b"answer"));
                 }),
             );
         }
@@ -31719,7 +31729,9 @@ mod tests {
         fwd.host_queryable(
             "demo/h",
             true,
-            Box::new(|_view: &dyn QueryView, out: &mut dyn ReplyOut| out.reply(b"now")),
+            Box::new(|_view: &dyn QueryView, out: &mut dyn ReplyOut| {
+                let _ = out.send(AnswerParts::put(b"now"));
+            }),
         );
         sink_querier.reset();
         forward_one(&fwd, FaceId(0), request_best(41, "demo/h"));
@@ -31756,7 +31768,9 @@ mod tests {
         assert_eq!(fwd.pending.guard().len(), 1, "the branch is held");
 
         let held = kept.lock().unwrap().take().expect("the query was kept");
-        held.reply(&mut |out: &mut dyn ReplyOut| out.reply(b"later"));
+        held.reply(&mut |out: &mut dyn ReplyOut| {
+            let _ = out.send(AnswerParts::put(b"later"));
+        });
         assert_eq!(responses_sent(&sink_querier), ["Reply 42"]);
         drop(held);
         assert_eq!(responses_sent(&sink_querier), ["Reply 42", "Final 42"]);
@@ -31854,7 +31868,7 @@ mod tests {
             true,
             Box::new(|_view: &dyn QueryView, out: &mut dyn ReplyOut| {
                 for _ in 0..10 {
-                    out.reply(b"now");
+                    let _ = out.send(AnswerParts::put(b"now"));
                 }
             }),
         );
@@ -31892,7 +31906,7 @@ mod tests {
         let held = kept.lock().unwrap().take().expect("the query was kept");
         held.reply(&mut |out: &mut dyn ReplyOut| {
             for _ in 0..10 {
-                out.reply(b"later");
+                let _ = out.send(AnswerParts::put(b"later"));
             }
         });
         drop(held);
