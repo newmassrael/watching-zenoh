@@ -1019,6 +1019,7 @@ pub(crate) unsafe fn declare_queryable_on(
             links,
             None,
             EntityOrder::Queryable {
+                history: false,
                 complete,
                 allowed_origin,
                 sink,

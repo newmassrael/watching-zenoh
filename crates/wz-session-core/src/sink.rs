@@ -126,6 +126,15 @@ pub trait SampleView {
     fn routed(&self) -> bool {
         false
     }
+    /// The zid the handshake of the link the message came over gave for the node at the link's
+    /// far end, when the view carries it: none for a message of this session's own, one a
+    /// program made, and one whose engine states no link. Not the node a routed message names as
+    /// its source ([`Self::source_info`]): the link's peer is the node that forwarded it.
+    /// Defaults to `None`.
+    #[cfg(feature = "link-peer")]
+    fn link_peer(&self) -> Option<crate::session_zid::SessionZid> {
+        None
+    }
     /// Body-level encoding hint (Put-only on the wire), if present.
     /// Defaults to `None`.
     #[cfg(feature = "alloc")]
@@ -282,6 +291,9 @@ pub struct SampleRef<'a> {
     /// Whether the message came in over a link ([`SampleView::routed`]).
     #[cfg(feature = "pubsub-ts-stack")]
     pub routed: bool,
+    /// The node at the far end of the link the message came over ([`SampleView::link_peer`]).
+    #[cfg(feature = "link-peer")]
+    pub link_peer: Option<crate::session_zid::SessionZid>,
     /// The hints built from the parts, for a sample that answers them.
     #[cfg(feature = "alloc")]
     pub(crate) hints: Option<Hints>,
@@ -330,6 +342,8 @@ impl<'a> SampleRef<'a> {
             source_info: None,
             #[cfg(feature = "pubsub-ts-stack")]
             routed: false,
+            #[cfg(feature = "link-peer")]
+            link_peer: None,
             #[cfg(feature = "alloc")]
             hints: None,
             #[cfg(feature = "alloc")]
@@ -365,6 +379,8 @@ impl<'a> SampleRef<'a> {
             source_info: view.source_info(),
             #[cfg(feature = "pubsub-ts-stack")]
             routed: view.routed(),
+            #[cfg(feature = "link-peer")]
+            link_peer: view.link_peer(),
             #[cfg(feature = "alloc")]
             hints: Some(Hints::default()),
             #[cfg(feature = "alloc")]
@@ -380,6 +396,14 @@ impl<'a> SampleRef<'a> {
     /// ([`Self::payload_cell`]).
     pub fn with_payload_cell(mut self, cell: Option<crate::byte_cells::PayloadCell>) -> Self {
         self.payload_cell = cell;
+        self
+    }
+
+    /// The same sample carrying `peer` as the node at the far end of the link it came over
+    /// ([`SampleView::link_peer`]): what an engine that knows the face a sample came over states.
+    #[cfg(feature = "link-peer")]
+    pub fn with_link_peer(mut self, peer: Option<crate::session_zid::SessionZid>) -> Self {
+        self.link_peer = peer;
         self
     }
 
@@ -401,6 +425,8 @@ impl<'a> SampleRef<'a> {
             source_info: self.source_info,
             #[cfg(feature = "pubsub-ts-stack")]
             routed: self.routed,
+            #[cfg(feature = "link-peer")]
+            link_peer: self.link_peer,
             #[cfg(feature = "alloc")]
             hints: self.hints.as_ref().map(|_| Hints::default()),
             #[cfg(feature = "alloc")]
@@ -473,6 +499,10 @@ impl SampleView for SampleRef<'_> {
     #[cfg(feature = "pubsub-ts-stack")]
     fn routed(&self) -> bool {
         self.routed
+    }
+    #[cfg(feature = "link-peer")]
+    fn link_peer(&self) -> Option<crate::session_zid::SessionZid> {
+        self.link_peer
     }
     #[cfg(feature = "alloc")]
     fn payload_shared(&self) -> Option<&crate::link::RxBytes> {

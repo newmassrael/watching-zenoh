@@ -16,7 +16,7 @@ use alloc::sync::Arc;
 use alloc::vec;
 use core::future::Future;
 use core::pin::Pin;
-use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use core::task::{Context, Poll};
 
 use wz_codecs::whatami::WhatAmI;
@@ -24,7 +24,8 @@ use wz_runtime_core::{Runtime, RuntimeError, TimeSource, TimeoutElapsed};
 
 use super::SessionLinkActions;
 use crate::link::{
-    BoxedLinkDriver, HeapRefused, LinkSendOutcome, SessionRuntime, ShareValues, WrapsActions,
+    BoxedLinkDriver, HeapRefused, LinkDropCause, LinkSendOutcome, SessionRuntime, ShareValues,
+    WrapsActions,
 };
 use crate::owned_row::OwnedRow;
 use crate::reliability::Reliability;
@@ -304,10 +305,15 @@ struct CountingLink {
     written: AtomicUsize,
     /// How many times the session asked the link to leave its frames to its writer.
     writer_only: AtomicUsize,
+    /// Whether the link drops each write as past what one write holds, writing nothing.
+    oversize: AtomicBool,
 }
 
 impl BoxedLinkDriver for CountingLink {
     fn send_blocking(&self, _bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
+        if self.oversize.load(Ordering::SeqCst) {
+            return LinkSendOutcome::Dropped(LinkDropCause::Oversize);
+        }
         self.written.fetch_add(1, Ordering::SeqCst);
         LinkSendOutcome::Sent
     }
@@ -503,6 +509,66 @@ fn a_send_through_a_stale_handle_is_writer_gone_and_closes_the_gate() {
         actions.send_push_literal("a/b", b"x", true),
         Err(SendWireError::TransportUnavailable),
         "the next send is refused before it is written"
+    );
+}
+
+/// Each frame the session handed its link that the link did not write is counted on the link,
+/// and a written one is not: a frame the driver dropped as past what one write holds, which leaves
+/// the link open, and a frame handed over once the link was retired, whose writer reads as gone.
+/// Handed straight to the seam every frame leaves by, so no window or gate of a send stands
+/// between. Turned red by a cause the emit does not count, or by a written frame counted.
+#[cfg(all(feature = "link-loss-count", feature = "codec-push"))]
+#[test]
+fn a_frame_the_link_did_not_write_is_counted_lost_on_it() {
+    let (actions, link) = bundle();
+    let emit = || {
+        actions.tx.emit_on_link(
+            &actions.link.tx,
+            &[0x04],
+            None,
+            Reliability::Reliable,
+            crate::qos::Priority::Data,
+            false,
+        );
+    };
+    emit();
+    assert_eq!(link.written.load(Ordering::SeqCst), 1, "CONTROL: written");
+    assert_eq!(
+        actions.link_lost_frames_at(0),
+        Some(0),
+        "a written frame is not lost"
+    );
+    assert_eq!(
+        actions.link_lost_frames_at(1),
+        None,
+        "the session has one link"
+    );
+
+    actions.open_without_handshake();
+    link.oversize.store(true, Ordering::SeqCst);
+    emit();
+    assert_eq!(link.written.load(Ordering::SeqCst), 1, "nothing written");
+    assert_eq!(
+        actions.link_lost_frames_at(0),
+        Some(1),
+        "the frame the driver dropped"
+    );
+    assert!(
+        actions.link.tx.transport_available.is_open(),
+        "a frame past one write leaves the link open"
+    );
+
+    link.oversize.store(false, Ordering::SeqCst);
+    assert!(actions.link.tx.place().retire(), "the live link retired");
+    emit();
+    assert_eq!(
+        actions.link_lost_frames_at(0),
+        Some(2),
+        "the frame handed to a writer gone"
+    );
+    assert!(
+        !actions.link.tx.transport_available.is_open(),
+        "the writer gone closed the send gate"
     );
 }
 
@@ -3903,6 +3969,45 @@ mod facts_lock {
         );
     }
 
+    /// An origin stated for the link is what its Open announces, in place of the derived one,
+    /// whether or not the peer's zid is known; it is projected onto the negotiated ring, and a
+    /// reopen keeps it. Turned red by a derivation that reads no statement
+    /// (`derive_open_initial_sn`), one that announces the stated value unprojected, or a reopen
+    /// that clears it.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-open-body",
+        feature = "link-settings"
+    ))]
+    #[test]
+    fn a_stated_origin_is_what_the_open_announces() {
+        let (actions, _link) = bundle();
+        actions.state_initial_sn(5);
+        assert_eq!(
+            actions.open_initial_sn().map(crate::sn::to_wire),
+            Some(5),
+            "stated, the origin needs no peer zid"
+        );
+        actions.fact_remote_peer_zid(|slot| *slot = Some([0x0C; 4].into()));
+        assert_eq!(
+            actions.open_initial_sn().map(crate::sn::to_wire),
+            Some(5),
+            "the stated origin, not the derived one"
+        );
+        let mask = crate::sn::to_wire(actions.negotiated_sn_mask());
+        actions.state_initial_sn(mask + 10);
+        assert_eq!(
+            actions.open_initial_sn().map(crate::sn::to_wire),
+            Some(9),
+            "projected onto the ring"
+        );
+        #[cfg(feature = "session-reconnect")]
+        {
+            actions.reset_for_reopen();
+            assert_eq!(actions.open_initial_sn().map(crate::sn::to_wire), Some(9));
+        }
+    }
+
     /// An admitted OpenSyn spends the nonce that admitted it and takes the peer's lease.
     #[cfg(all(feature = "codec-open-body", feature = "session-unicast-accept"))]
     #[test]
@@ -5965,6 +6070,25 @@ mod group_tx_tests {
         );
     }
 
+    /// A group started at a stated origin numbers its first frame there, and its JOIN reads the
+    /// origin on the channel that has sent nothing yet, in place of the number it was made with.
+    /// Turned red by a start that reseeds one channel alone, or none (`GroupTx::start_at`).
+    #[test]
+    fn a_group_started_at_an_origin_numbers_its_first_frame_there() {
+        let (group, socket) = group();
+        group.start_at(41);
+        assert_eq!(group.next_sn(Priority::DEFAULT, true), 41);
+        assert_eq!(group.next_sn(Priority::DEFAULT, false), 41);
+        assert!(matches!(group.send(PUT, &body), Ok(PushOutcome::Pushed)));
+        assert_eq!(
+            socket.sent(),
+            [vec![0x25, 0x29, 0xAA, 0xBB]],
+            "a reliable Frame of SN 41 holding the message"
+        );
+        assert_eq!(group.next_sn(Priority::DEFAULT, true), 42);
+        assert_eq!(group.next_sn(Priority::DEFAULT, false), 41);
+    }
+
     /// A group of `limits` numbered from 7.
     fn group_of(limits: GroupTxLimits) -> (GroupTx<PlainRuntime>, Arc<Socket>) {
         let socket = Arc::new(Socket::default());
@@ -6554,6 +6678,91 @@ fn a_reopen_clears_the_namespace_blocks_and_keeps_the_namespace() {
         admit.declare(&mut declared(6, "myns/foo")),
         "the namespace survived the reopen: a declaration under it is kept"
     );
+}
+
+/// What a publish that states an admission retry offers each link
+/// ([`SessionLinkActions::offer_push_qos`]): sent where the link has room, and left the caller's,
+/// with nothing written, where it has none.
+#[cfg(all(
+    feature = "codec-push",
+    feature = "tx-probe",
+    not(feature = "tx-lend-only")
+))]
+mod offered_push {
+    use super::*;
+    use crate::qos::Priority;
+    use crate::session_actions::{Probed, PushParts, SendAs};
+
+    /// A link whose stack has no room: each ask for room is answered congested at once.
+    #[derive(Default)]
+    struct NoRoom {
+        written: AtomicUsize,
+    }
+
+    impl BoxedLinkDriver for NoRoom {
+        fn send_blocking(&self, _bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
+            self.written.fetch_add(1, Ordering::SeqCst);
+            LinkSendOutcome::Sent
+        }
+
+        fn wait_for_room(
+            &self,
+            _priority: Priority,
+            wait: crate::link::RoomWait,
+        ) -> crate::link::RoomAnswer {
+            crate::link::RoomAnswer {
+                room: crate::link::LinkRoom::Congested,
+                waited_us: wait.wait_us(),
+            }
+        }
+
+        fn open_blocking(&self) {}
+
+        fn close_blocking(&self) {}
+    }
+
+    /// Offer a best-effort put on `demo/offer` to the link of `actions`, made established.
+    fn offer(
+        actions: &SessionLinkActions<PlainRuntime, StillClock>,
+    ) -> Option<Result<Probed, crate::send_wire_error::SendWireError>> {
+        actions.enter_established();
+        let none = crate::metadata::PushMetadata::default();
+        actions.offer_push_qos(
+            crate::named_key::NamedKey::literal("demo/offer").expect("a key"),
+            PushParts {
+                kind: crate::sample::SampleKind::Put,
+                value: b"v",
+                meta: &none,
+                head: None,
+            },
+            SendAs {
+                reliable: false,
+                express: true,
+                priority: Priority::DEFAULT,
+            },
+        )
+    }
+
+    /// Turned red by an offer that sends nothing on a link with room.
+    #[test]
+    fn an_offer_to_a_link_with_room_is_sent() {
+        let (actions, link) = bundle();
+        assert_eq!(offer(&actions), Some(Ok(Probed::Sent)));
+        assert_eq!(link.written.load(Ordering::SeqCst), 1, "the frame left");
+    }
+
+    /// Turned red by an offer that waits for the stack, writes the frame, or drops it as the
+    /// caller's own send would.
+    #[test]
+    fn an_offer_to_a_link_with_no_room_is_left_the_callers() {
+        let link = Arc::new(NoRoom::default());
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+        let actions =
+            SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params(), StillClock)
+                .expect("the heap has room");
+        assert_eq!(offer(&actions), Some(Ok(Probed::NoRoom)));
+        assert_eq!(link.written.load(Ordering::SeqCst), 0, "nothing left");
+    }
 }
 
 /// How a session's sends of the caller's own ask for room, as its owner names it

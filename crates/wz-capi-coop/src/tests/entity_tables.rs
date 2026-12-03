@@ -96,6 +96,17 @@ fn declare_queryable(
     key: &str,
     dropped: &Arc<AtomicUsize>,
 ) -> Result<EntityRow, Refusal> {
+    declare_queryable_as(engine, key, false, dropped)
+}
+
+/// [`declare_queryable`] of a history cache's queryable with `cache`.
+#[cfg(feature = "queryable")]
+fn declare_queryable_as(
+    engine: &SimEngine,
+    key: &str,
+    cache: bool,
+    dropped: &Arc<AtomicUsize>,
+) -> Result<EntityRow, Refusal> {
     use wz_capi_port::{QueryHolder, QueryableSink};
     use wz_session_core::query_sink::{QueryRef, ReplyOut};
 
@@ -111,6 +122,7 @@ fn declare_queryable(
             WireKey::literal(),
             None,
             wz_capi_port::EntityOrder::Queryable {
+                history: cache,
                 complete: false,
                 allowed_origin: Locality::Remote,
                 sink,
@@ -842,6 +854,64 @@ fn a_queryable_past_its_table_is_refused_and_sends_nothing() {
     });
 }
 
+/// A history cache's queryable takes a row the open kept for caches while the session's share has
+/// one, and past them a row of `MAX_QUERYABLES`, as an application's does; the share is stated
+/// within the kept rows and refused past them. Read against the build's `MAX_HISTORY_QUERYABLES`,
+/// which keeps none unless the image states some, so a build that keeps none checks that a cache
+/// takes the common row as before. Turned red by the arena lending no kept row
+/// (`entity_rows` leaving `history_queryables` out of `ArenaPlan::tables`), by the engine
+/// declaring a cache's queryable as an application's (`RowOrder::Queryable` dropping
+/// `history`), or by a share taken past the kept rows.
+#[cfg(feature = "queryable")]
+#[test]
+fn a_history_cache_takes_a_kept_row_and_then_the_common_one() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let limits = lowered(|l| l.select_max_queryables(Quota::at_most(1)));
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = open_under(&sim, limits);
+        let kept = wz_session_core::caps::MAX_HISTORY_QUERYABLES;
+        let let_go = Arc::new(AtomicUsize::new(0));
+        let state = engine.history_queryables().expect("the session is open");
+        assert_eq!(
+            (state.reserved, state.share, state.declared),
+            (kept, kept, 0),
+            "the caches take every row the open kept for them"
+        );
+        assert_eq!(
+            engine.share_history_queryables(kept.saturating_add(1)),
+            Err(crate::HistoryShareRefused::PastKept { reserved: kept })
+        );
+        assert_eq!(
+            engine.history_queryables().map(|state| state.share),
+            Some(kept),
+            "a refused share changes nothing"
+        );
+        for n in 0..kept {
+            declare_queryable_as(&engine, &format!("demo/h/{n}"), true, &let_go)
+                .expect("a kept row");
+        }
+        let past = declare_queryable_as(&engine, "demo/h/past", true, &let_go)
+            .expect("past the kept rows, the common row");
+        assert_eq!(
+            declare_queryable(&engine, "demo/h/app", &let_go),
+            Err(Refusal::TableFull),
+            "the cache past the share holds the one common row"
+        );
+        engine.undeclare_entity(past);
+        declare_queryable(&engine, "demo/h/app", &let_go).expect("the common row given back");
+        assert_eq!(
+            engine.history_queryables().map(|state| state.declared),
+            Some(kept)
+        );
+        assert_eq!(engine.share_history_queryables(0), Ok(()));
+        assert_eq!(
+            engine.history_queryables().map(|state| state.share),
+            Some(0)
+        );
+    });
+}
+
 /// The tokens' table at its limit refuses one more, sending nothing.
 #[cfg(feature = "liveliness")]
 #[test]
@@ -1043,6 +1113,7 @@ fn a_queryable_in_a_build_without_queryables_is_refused_as_not_built() {
                 WireKey::literal(),
                 None,
                 wz_capi_port::EntityOrder::Queryable {
+                    history: false,
                     complete: false,
                     allowed_origin: Locality::Remote,
                     sink,

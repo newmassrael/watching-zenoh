@@ -23,18 +23,12 @@ pub const PICO_NAMED_SYSTEM_LIBRARIES: &[SystemLibrary] = &[
     SystemLibrary {
         name: "bcrypt",
         dll: "bcrypt.dll",
-        functions: &[Import {
-            name: "BCryptGenRandom",
-            stack_bytes: 16,
-        }],
+        functions: &[Import::system("BCryptGenRandom", 16)],
     },
     SystemLibrary {
         name: "advapi32",
         dll: "advapi32.dll",
-        functions: &[Import {
-            name: "SystemFunction036",
-            stack_bytes: 8,
-        }],
+        functions: &[Import::system("SystemFunction036", 8)],
     },
 ];
 

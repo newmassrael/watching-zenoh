@@ -1647,13 +1647,13 @@ struct DialSetup {
 fn prepare_dial(
     ctx: &DriveContext,
     endpoints: &[String],
-    tls: &CapiTlsConfig,
+    tls: &SessionTls,
     phase: &DialPhase,
     whatami: WhatAmI,
 ) -> Option<DialSetup> {
     let mut dial_cfgs: Vec<(String, DialConfig)> = Vec::with_capacity(endpoints.len());
     for endpoint in endpoints {
-        match dial_config(tls, endpoint) {
+        match dial_config(tls.for_link(TlsRole::Dial, endpoint), endpoint) {
             Ok(config) => dial_cfgs.push((endpoint.clone(), dial_over(config, &ctx.app))),
             Err(error) => {
                 log_open_failure("dial configuration of a connect endpoint", &error);
@@ -1682,7 +1682,7 @@ fn prepare_dial(
         offer: ctx.offer,
         clock: ctx.clock,
         #[cfg(feature = "scout")]
-        tls: tls.clone(),
+        tls: tls.session.clone(),
         auth: ctx.shared.node_auth().cloned(),
         #[cfg(feature = "routing-namespace")]
         namespace: ctx.shared.node_namespace().cloned(),
@@ -1721,7 +1721,7 @@ fn client_scouting(
 async fn drive_dial(
     endpoints: Vec<String>,
     whatami: WhatAmI,
-    tls: CapiTlsConfig,
+    tls: SessionTls,
     phase: DialPhase,
     ctx: DriveContext,
 ) {
@@ -1771,7 +1771,7 @@ async fn drive_dial(
     endpoints: Vec<String>,
     listen: Vec<String>,
     whatami: WhatAmI,
-    tls: CapiTlsConfig,
+    tls: SessionTls,
     phase: DialPhase,
     ctx: DriveContext,
 ) {
@@ -3255,7 +3255,7 @@ impl FaceLeg {
 /// The TLS material a C-ABI `z_open` carries, already RESOLVED to PEM bytes: the port's value,
 /// because the cooperative engine takes the same one. Re-exported here at the path this crate has
 /// always had.
-pub use wz_platform::tls_material::CapiTlsConfig;
+pub use wz_platform::tls_material::{CapiTlsConfig, SessionTls, TlsRole};
 
 /// The mTLS client-auth pair of `tls`, in the type the tokio runtime's dial takes: `Some` only
 /// when BOTH halves are present ([`CapiTlsConfig::client_auth_pair`]).
@@ -3504,7 +3504,7 @@ struct BoundListeners {
 #[cfg(feature = "peer")]
 struct LateBinds {
     pending: Vec<PendingBind>,
-    tls: CapiTlsConfig,
+    tls: SessionTls,
     app: AppSlot,
     zid: SessionZid,
     link_conf: LinkConf,
@@ -3715,7 +3715,7 @@ fn refuse_a_refused_clock(node_hlc: &NodeHlc) -> Result<(), OpenError> {
 #[cfg(feature = "peer")]
 async fn bind_one(
     endpoint: &str,
-    tls: &CapiTlsConfig,
+    tls: &SessionTls,
     app: &AppSlot,
     zid: SessionZid,
     link_conf: LinkConf,
@@ -3751,7 +3751,7 @@ async fn bind_one(
 async fn bind_listeners(
     endpoints: &[String],
     phase: ListenPhase,
-    tls: &CapiTlsConfig,
+    tls: &SessionTls,
     app: &AppSlot,
     zid: SessionZid,
     link_conf: LinkConf,
@@ -3820,7 +3820,7 @@ async fn bind_listeners(
 #[cfg(feature = "peer")]
 async fn bind_listener(
     endpoint: &str,
-    tls: &CapiTlsConfig,
+    tls: &SessionTls,
     app: &AppSlot,
     zid: SessionZid,
     link_conf: LinkConf,
@@ -3836,10 +3836,11 @@ async fn bind_listener(
     // cert-absence reject). Each backend's slot is filled only when its feature
     // is compiled in; without it that scheme surfaces `Unsupported` at bind
     // regardless -- see `listen_accept_config`.
-    let accept_cfg = listen_accept_config(tls).map_err(|e| {
-        log_open_failure("listen configuration", &e);
-        OpenError::DriveFailed
-    })?;
+    let accept_cfg =
+        listen_accept_config(tls.for_link(TlsRole::Listen, endpoint)).map_err(|e| {
+            log_open_failure("listen configuration", &e);
+            OpenError::DriveFailed
+        })?;
     let accept_cfg = accept_over(accept_cfg, app);
     let listener = bind_endpoint_with_config(endpoint, &accept_cfg)
         .await
@@ -4003,7 +4004,7 @@ async fn accept_faces(
 #[cfg(feature = "peer")]
 async fn drive_listen(
     endpoints: Vec<String>,
-    tls: CapiTlsConfig,
+    tls: SessionTls,
     whatami: WhatAmI,
     ctx: DriveContext,
 ) {
@@ -4936,7 +4937,7 @@ const RX_BUSY_POLL_BUILD_US: u64 = 50;
 pub fn open_blocking(
     connect: Vec<String>,
     listen: Vec<String>,
-    tls: CapiTlsConfig,
+    tls: SessionTls,
     dial_whatami: WhatAmI,
     dial_phase: DialPhase,
     stance: OpenStance,
@@ -6721,7 +6722,7 @@ mod tests {
         let state = open_blocking(
             Vec::new(),
             Vec::new(),
-            CapiTlsConfig::default(),
+            SessionTls::default(),
             WhatAmI::Peer,
             DialPhase::ONCE,
             OpenStance {
@@ -6755,7 +6756,7 @@ mod tests {
             let state = open_blocking(
                 Vec::new(),
                 Vec::new(),
-                CapiTlsConfig::default(),
+                SessionTls::default(),
                 WhatAmI::Peer,
                 DialPhase::ONCE,
                 OpenStance {
@@ -6846,7 +6847,7 @@ mod tests {
             let opened = open_blocking(
                 Vec::new(),
                 Vec::new(),
-                CapiTlsConfig::default(),
+                SessionTls::default(),
                 WhatAmI::Peer,
                 DialPhase::ONCE,
                 OpenStance {
@@ -6922,7 +6923,7 @@ mod tests {
             let _ = open_blocking(
                 vec![format!("tcp/127.0.0.1:{port}")],
                 Vec::new(),
-                CapiTlsConfig::default(),
+                SessionTls::default(),
                 WhatAmI::Peer,
                 DialPhase::ONCE,
                 stance,
@@ -6983,7 +6984,7 @@ mod tests {
         open_blocking(
             connect,
             listen,
-            CapiTlsConfig::default(),
+            SessionTls::default(),
             WhatAmI::Peer,
             DialPhase::ONCE,
             peer_stance(),
@@ -7509,6 +7510,7 @@ mod multicast_face_tests {
                     crate::faces::WireKey::literal(),
                     None,
                     wz_capi_port::EntityOrder::Queryable {
+                        history: false,
                         complete: true,
                         allowed_origin: Locality::Any,
                         sink: answering_queryable(),

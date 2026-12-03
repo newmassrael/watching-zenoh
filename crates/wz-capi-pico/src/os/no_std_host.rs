@@ -28,8 +28,10 @@
 //!
 //! A panic ends the process, as a failed assertion in zenoh-pico does: a library without `std`
 //! does not unwind (docs/c-abi-engine-and-memory.md, section 3), and what is left to panic is a
-//! defect, since memory and the wire are refused by code. So the personality routine the
-//! toolchain's prebuilt `core` names on a POSIX host is answered here too, and it aborts.
+//! defect, since memory and the wire are refused by code. The panic's message and place are
+//! written to standard error first, and on Windows to a debugger, from a buffer on the stack. The
+//! personality routine the toolchain's prebuilt `core` names on a POSIX host is answered here too,
+//! and it aborts.
 
 /// The C library's heap, the global allocator of a POSIX host's library.
 #[cfg(unix)]
@@ -326,6 +328,192 @@ pub fn abort() -> ! {
     }
 }
 
+/// The most bytes a panic's report takes, its line end and the NUL after it included: what fits of
+/// the panic's message and place, on the stack, since what panicked may be the heap itself.
+const PANIC_REPORT_BYTES: usize = 512;
+
+/// What ends a report cut short at [`PANIC_REPORT_BYTES`].
+const PANIC_REPORT_CUT: &[u8] = b"...";
+
+/// What ends every report: a line's end, and the NUL a call that reads a C string stops at.
+const PANIC_REPORT_END: &[u8] = b"\n\0";
+
+/// A panic's report, formatted into a buffer of its own (`core::fmt::Write`) and never the heap:
+/// the text as far as the buffer holds it, cut at a character's start and marked when cut, then a
+/// line's end and a NUL.
+pub(crate) struct PanicReport {
+    bytes: [u8; PANIC_REPORT_BYTES],
+    /// The bytes written, the end included once the report is whole.
+    len: usize,
+    /// Whether the text did not fit.
+    cut: bool,
+}
+
+impl PanicReport {
+    /// The report of `what`, a panic's `core::panic::PanicInfo` in the library: the place the
+    /// panic was raised and its message, as `std`'s handler writes them.
+    pub(crate) fn of(what: &dyn core::fmt::Display) -> Self {
+        let mut report = Self {
+            bytes: [0; PANIC_REPORT_BYTES],
+            len: 0,
+            cut: false,
+        };
+        // An error is the text cut short, which `cut` marks.
+        let _ = core::fmt::write(&mut report, format_args!("{what}"));
+        if report.cut {
+            report.put(PANIC_REPORT_CUT);
+        }
+        report.put(PANIC_REPORT_END);
+        report
+    }
+
+    /// The bytes of the text the report still has room for, its marks kept free.
+    fn room(&self) -> usize {
+        PANIC_REPORT_BYTES
+            .saturating_sub(PANIC_REPORT_CUT.len())
+            .saturating_sub(PANIC_REPORT_END.len())
+            .saturating_sub(self.len)
+    }
+
+    /// Append `bytes`, which the room kept free for them; bytes past the buffer are dropped
+    /// whole rather than panic inside a panic's handler.
+    fn put(&mut self, bytes: &[u8]) {
+        let end = self.len.saturating_add(bytes.len());
+        if let Some(at) = self.bytes.get_mut(self.len..end) {
+            at.copy_from_slice(bytes);
+            self.len = end;
+        }
+    }
+
+    /// The report's line, its end included and its NUL not: what is written to a stream.
+    pub(crate) fn line(&self) -> &[u8] {
+        self.bytes
+            .get(..self.len.saturating_sub(1))
+            .unwrap_or_default()
+    }
+
+    /// The report's line as a C string, for a call that reads one. A NUL inside the message ends
+    /// the string there.
+    #[cfg(any(windows, test))]
+    pub(crate) fn c_line(&self) -> &core::ffi::CStr {
+        let written = self.bytes.get(..self.len).unwrap_or_default();
+        core::ffi::CStr::from_bytes_until_nul(written).unwrap_or(c"")
+    }
+}
+
+impl core::fmt::Write for PanicReport {
+    fn write_str(&mut self, text: &str) -> core::fmt::Result {
+        if self.cut {
+            return Err(core::fmt::Error);
+        }
+        let mut take = text.len().min(self.room());
+        // Ends at 0 at the latest, which is a boundary.
+        while !text.is_char_boundary(take) {
+            take = take.saturating_sub(1);
+        }
+        self.put(text.as_bytes().get(..take).unwrap_or_default());
+        if take < text.len() {
+            self.cut = true;
+            return Err(core::fmt::Error);
+        }
+        Ok(())
+    }
+}
+
+/// Where a panic's report stands: none begun, one being written, or one written.
+#[cfg(feature = "os-host")]
+static PANIC_REPORTED: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+
+/// End the process for a panic of the C library (`c_library_runtime!`), its report written
+/// first: to the process's standard error, and on Windows to a debugger as well
+/// (`OutputDebugStringA`), where a program without a console still shows it. The report is
+/// formatted on the stack. A panic raised while a report is written, on another thread or by the
+/// report's own formatting, writes none: it waits a bounded while for the first to be written,
+/// then ends the process.
+#[cfg(feature = "os-host")]
+#[cold]
+#[inline(never)]
+pub fn panicked(info: &core::panic::PanicInfo<'_>) -> ! {
+    use core::sync::atomic::Ordering;
+
+    const IDLE: u8 = 0;
+    const WRITING: u8 = 1;
+    const WRITTEN: u8 = 2;
+    // A report is one write of at most `PANIC_REPORT_BYTES`; a wait past this many turns is for
+    // a report that will not be written, its writer the waiter itself.
+    const WAIT_TURNS: u32 = 1 << 24;
+
+    if PANIC_REPORTED
+        .compare_exchange(IDLE, WRITING, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+    {
+        let report = PanicReport::of(info);
+        to_stderr(report.line());
+        #[cfg(windows)]
+        to_debugger(report.c_line());
+        PANIC_REPORTED.store(WRITTEN, Ordering::Release);
+    } else {
+        let mut turns = 0;
+        while PANIC_REPORTED.load(Ordering::Acquire) == WRITING && turns < WAIT_TURNS {
+            core::hint::spin_loop();
+            turns = turns.saturating_add(1);
+        }
+    }
+    abort()
+}
+
+/// Write `bytes` to the process's standard error, as far as it takes them.
+#[cfg(all(feature = "os-host", unix))]
+fn to_stderr(mut bytes: &[u8]) {
+    while !bytes.is_empty() {
+        // SAFETY: `bytes` is readable for its length.
+        let wrote = unsafe { libc::write(libc::STDERR_FILENO, bytes.as_ptr().cast(), bytes.len()) };
+        match usize::try_from(wrote) {
+            Ok(wrote) if wrote > 0 => bytes = bytes.get(wrote..).unwrap_or_default(),
+            _ => return,
+        }
+    }
+}
+
+/// Write `bytes` to the process's standard error, where it has one: a program without a console
+/// has none, and is told through the debugger alone.
+#[cfg(all(feature = "os-host", windows))]
+fn to_stderr(bytes: &[u8]) {
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::Storage::FileSystem::WriteFile;
+    use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE};
+
+    let Ok(len) = u32::try_from(bytes.len()) else {
+        return;
+    };
+    // SAFETY: the handle is the process's own, checked before it is written; `bytes` is readable
+    // for `len` bytes and `written` is a word of this frame.
+    unsafe {
+        let stderr = GetStdHandle(STD_ERROR_HANDLE);
+        if stderr.is_null() || stderr == INVALID_HANDLE_VALUE {
+            return;
+        }
+        let mut written = 0u32;
+        WriteFile(
+            stderr,
+            bytes.as_ptr(),
+            len,
+            &mut written,
+            core::ptr::null_mut(),
+        );
+    }
+}
+
+/// Hand `line` to a debugger of the process, which shows it whether or not the program has a
+/// console; nothing where none is attached.
+#[cfg(all(feature = "os-host", windows))]
+fn to_debugger(line: &core::ffi::CStr) {
+    // SAFETY: `line` is a C string, read until its NUL.
+    unsafe {
+        windows_sys::Win32::System::Diagnostics::Debug::OutputDebugStringA(line.as_ptr().cast())
+    }
+}
+
 // The C runtime of an MSVC target for the library without `std`, loaded in the build that does not
 // unwind, which is the build whose last crate expands `c_library_runtime!` below: loading it here
 // links it into that library through this crate, and a build with `std` (every test and Rust
@@ -335,7 +523,8 @@ extern crate wz_msvc_runtime;
 
 /// The items a program without `std` needs from its last Rust crate: the global allocator over the
 /// host's heap (the one `z_malloc` hands a program on a POSIX host, the process heap on Windows),
-/// a panic handler that aborts the process, as a failed assertion in zenoh-pico does, and on a POSIX
+/// a panic handler that writes the panic's report and aborts the process, as a failed assertion in
+/// zenoh-pico does (`panicked`), and on a POSIX
 /// host the personality routine the toolchain's prebuilt `core` names in its unwind tables, which
 /// nothing calls because nothing unwinds, and on Linux with the GNU C
 /// library the unwinder's `_Unwind_Resume` its cleanup paths name, for the same reason. Expanded
@@ -360,8 +549,8 @@ macro_rules! c_library_runtime {
         static HEAP: $crate::c_runtime::Heap = $crate::c_runtime::Heap;
 
         #[panic_handler]
-        fn panic(_: &::core::panic::PanicInfo<'_>) -> ! {
-            $crate::c_runtime::abort()
+        fn panic(info: &::core::panic::PanicInfo<'_>) -> ! {
+            $crate::c_runtime::panicked(info)
         }
 
         #[cfg(unix)]
@@ -538,5 +727,112 @@ mod tests {
                 Heap.dealloc(block, layout);
             }
         }
+    }
+}
+
+// A panic's report, formatted into its buffer on the stack.
+#[cfg(test)]
+mod panic_report_tests {
+    use core::fmt;
+
+    use super::{PanicReport, PANIC_REPORT_BYTES};
+
+    /// A panic's place and message, written as `core::panic::PanicInfo` writes them.
+    struct Panic {
+        file: &'static str,
+        line: u32,
+        column: u32,
+        message: &'static str,
+    }
+
+    impl fmt::Display for Panic {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(
+                f,
+                "panicked at {}:{}:{}:\n{}",
+                self.file, self.line, self.column, self.message
+            )
+        }
+    }
+
+    /// A message of `text` `times` times over, written a piece at a time.
+    struct Repeated {
+        text: &'static str,
+        times: usize,
+    }
+
+    impl fmt::Display for Repeated {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            for _ in 0..self.times {
+                f.write_str(self.text)?;
+            }
+            Ok(())
+        }
+    }
+
+    /// A report that fits is the panic's place and message whole, then a line's end, and as a C
+    /// string the same line. Turned red by a report that drops the place or the message, ends
+    /// without its line end, or marks a cut it did not make.
+    #[test]
+    fn a_report_that_fits_is_the_place_and_the_message_whole() {
+        let report = PanicReport::of(&Panic {
+            file: "src/engine.rs",
+            line: 5936,
+            column: 5,
+            message: "a send on a face's link found it held",
+        });
+        assert_eq!(
+            report.line(),
+            b"panicked at src/engine.rs:5936:5:\na send on a face's link found it held\n"
+        );
+        assert_eq!(
+            report.c_line().to_bytes(),
+            report.line(),
+            "the C string is the line"
+        );
+    }
+
+    /// A message longer than the buffer is cut where the buffer ends, and the cut is marked before
+    /// the line's end and the NUL, which still fit: the report fills its buffer exactly. Turned red
+    /// by a report that runs past its buffer, keeps less than it holds, or loses the mark or the
+    /// end.
+    #[test]
+    fn a_report_past_its_buffer_is_cut_and_marked() {
+        let report = PanicReport::of(&Repeated {
+            text: "x",
+            times: PANIC_REPORT_BYTES * 2,
+        });
+        let line = report.line();
+        assert_eq!(
+            line.len(),
+            PANIC_REPORT_BYTES - 1,
+            "the buffer, its NUL aside"
+        );
+        let (text, end) = line.split_at(line.len() - 4);
+        assert!(
+            text.iter().all(|&b| b == b'x'),
+            "the message as far as it fits"
+        );
+        assert_eq!(end, b"...\n", "the mark of the cut, then the line's end");
+        assert_eq!(report.c_line().to_bytes(), line);
+    }
+
+    /// A cut that falls inside a character is made at that character's start, so the report is
+    /// text a reader of UTF-8 takes whole. The message is of two-byte characters and the room for
+    /// text is odd, so the buffer's end falls inside one. Turned red by a cut made at the byte.
+    #[test]
+    fn a_report_is_cut_at_a_characters_start() {
+        let report = PanicReport::of(&Repeated {
+            text: "\u{e9}",
+            times: PANIC_REPORT_BYTES,
+        });
+        let line = core::str::from_utf8(report.line()).expect("the report is UTF-8");
+        let text = line.strip_suffix("...\n").expect("marked as cut");
+        assert!(text.chars().all(|c| c == '\u{e9}'));
+        assert_eq!(
+            text.len(),
+            (PANIC_REPORT_BYTES - 5) / 2 * 2,
+            "every whole character that fits"
+        );
     }
 }

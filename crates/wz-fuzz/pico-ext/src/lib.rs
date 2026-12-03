@@ -9,6 +9,8 @@
 //! package builds it (`../Cargo.toml` says how the features are chosen), and hold every answer to
 //! the door's own documentation in `crates/wz-capi-pico/src`.
 
+pub mod far_end;
+
 use std::ffi::CString;
 
 use wz_capi_pico::result::ZResult;

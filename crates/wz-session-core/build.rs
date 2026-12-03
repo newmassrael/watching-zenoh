@@ -84,6 +84,19 @@ fn main() {
         println!("cargo:rustc-cfg=wz_frame_admission");
     }
 
+    // Whether this build can hold an establishment answer for a replay
+    // (`SessionLinkActions::held_answer`): one that writes the acceptor's InitAck or the
+    // initiator's OpenSyn, the two answers held, on either send profile. The condition of the
+    // hold, of its release and of the replay that sends it again, stated once, so that a build
+    // that writes neither compiles no hold that nothing fills and no replay of it.
+    println!("cargo:rustc-check-cfg=cfg(wz_held_answer)");
+    let held_answer = (on("CARGO_FEATURE_CODEC_INIT_BODY")
+        && on("CARGO_FEATURE_SESSION_UNICAST_ACCEPT"))
+        || (on("CARGO_FEATURE_CODEC_OPEN_BODY") && on("CARGO_FEATURE_SESSION_UNICAST_OPEN"));
+    if held_answer {
+        println!("cargo:rustc-cfg=wz_held_answer");
+    }
+
     // Whether a record lent where its frame lies (`driver_loop::InPlaceRecord`) holds a record and
     // answers its kind: a build that reads a Push, a Request or a Response off the wire, or a
     // control record. The condition of the record's field, stated once for the planes

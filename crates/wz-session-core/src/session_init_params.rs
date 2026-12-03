@@ -530,8 +530,9 @@ pub struct TxQueueConf {
     pub no_progress_us: Option<u64>,
     /// The `tx-expiry-keeps-session` policy: what a blocking message that found no room in
     /// its deadline costs. `false`, upstream's behaviour, closes the session as unresponsive
-    /// and tells the sender nothing. `true` drops the message, reports the transport as not
-    /// available, and keeps the session open, until as many in a row as `TX_EXPIRY_CLOSE_AFTER`
+    /// and tells the sender nothing. `true` drops the message, tells the sender
+    /// ([`SendWireError::Expired`](crate::send_wire_error::SendWireError::Expired)), and keeps
+    /// the session open, until as many in a row as `TX_EXPIRY_CLOSE_AFTER`
     /// of the session's snapshot ([`SessionInitParams::limits`]) close it after all.
     pub expiry_keeps_session: bool,
     /// `batching/enabled`: whether the session stages its messages into an open frame per

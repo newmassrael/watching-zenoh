@@ -115,9 +115,9 @@ pub(crate) static TOKEN_FACTS: crate::door::EntityFacts = crate::door::EntityFac
 };
 
 /// Declare a token on `keyexpr` of `session`, as its door does ([`TOKEN_FACTS`]), for a composite
-/// that keeps the token's row itself. Answers the row, which its owner retracts on the session's
-/// engine. `existing` is the caller's own key when it is already a declaration, which is shared
-/// rather than declared again.
+/// that keeps the token's row itself, on the links of `links` (the composite's set, `Any` for
+/// none). Answers the row, which its owner retracts on the session's engine. `existing` is the
+/// caller's own key when it is already a declaration, which is shared rather than declared again.
 #[cfg(any(
     feature = "advanced",
     all(test, not(feature = "engine-tokio"), feature = "peer")
@@ -126,6 +126,7 @@ pub(crate) fn declare_token(
     session: crate::write_filter::PicoSession<'_>,
     keyexpr: &str,
     existing: Option<&crate::keyexpr::DeclaredKeyexpr>,
+    links: wz_session_core::link_restriction::LinkRestriction,
 ) -> Result<wz_capi_port::EntityRow, ZResult> {
     crate::door::declare_by(
         &TOKEN_FACTS,
@@ -135,7 +136,7 @@ pub(crate) fn declare_token(
         existing,
         None,
         wz_capi_port::EntityOrder::Token,
-        wz_session_core::link_restriction::LinkRestriction::Any,
+        links,
     )
     .map(|declared| declared.id)
 }
@@ -576,6 +577,7 @@ pub(crate) unsafe fn ask_snapshot(
     options: *mut z_liveliness_get_options_t,
     mut closure: crate::get::CReplyClosure,
     token: Option<Strong<CancellationToken>>,
+    ext: crate::get_end::GetExt,
 ) -> ZResult {
     // A closed session issues no get and a key the gate refuses is refused; the closure
     // adopted runs its drop.
@@ -603,12 +605,13 @@ pub(crate) unsafe fn ask_snapshot(
     // issued, as upstream does (`src/net/liveliness.c:341` registers it before
     // `_z_send_n_msg`), an already cancelled token answering `Z_ERR_CANCELLED` with no
     // Interest sent.
-    crate::get::fan_get(
+    crate::get::fan_get_told(
         engine,
         crate::object_slot::Kind::LivelinessGet,
         closure,
         ke,
         token.map(wz_capi_port::cancellation::TokenRef::shared),
+        ext,
         &mut |asked, fan, callback| {
             let ask = wz_capi_port::GetAsk {
                 keyexpr: asked,
@@ -783,6 +786,7 @@ mod tests {
             crate::write_filter::PicoSession::of(handle),
             "demo/tok/*",
             None,
+            wz_session_core::link_restriction::LinkRestriction::Any,
         )
         .expect("declared");
         let held =

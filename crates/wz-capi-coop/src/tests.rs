@@ -76,13 +76,14 @@ pub(crate) fn host_links(local: impl Into<std::net::IpAddr>, dial: PosixTcpDial)
 }
 
 /// The program's transport as the engine's links, counted as its sessions count a link's parts and
-/// held as its form holds them.
-#[cfg(feature = "app-transport")]
+/// held as its form holds them. Used by the group's tests and the listener's over the program's
+/// transport, so built only with one of them.
+#[cfg(all(feature = "app-transport", any(feature = "group", feature = "listen")))]
 pub(crate) type AppLinks = crate::app_link::AppLinks<crate::LinkCount>;
 
 /// The links over `transport`, counted as the engine's sessions count a link's parts and held as
 /// its form holds them.
-#[cfg(feature = "app-transport")]
+#[cfg(all(feature = "app-transport", any(feature = "group", feature = "listen")))]
 pub(crate) fn app_links(transport: wz_session_core::app_transport::SessionTransport) -> AppLinks {
     crate::app_link::AppLinks::new(transport).counted_by::<crate::LinkCount>()
 }
@@ -339,6 +340,14 @@ struct Seen {
     /// (the direct read's tests read it).
     #[cfg(not(wz_round))]
     undeclared_subscribers: Vec<u64>,
+    /// The id of each key expression the router was declared, in the order the declarations
+    /// arrived (the link sets' tests read it).
+    #[cfg(feature = "link-sets")]
+    keyexprs: Vec<u64>,
+    /// The id of each key expression the router was told went, in the order the retractions
+    /// arrived.
+    #[cfg(all(feature = "link-sets", not(wz_round)))]
+    undeclared_keyexprs: Vec<u64>,
     interests: usize,
     /// The Interest each subscriber declaration that answers one names, in the order they arrived.
     #[cfg(wz_initial_final)]
@@ -827,14 +836,20 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                                 seen.subscribers.push(subscriber.id);
                                 seen.declared_kinds.push("subscriber");
                             }
-                            wz_codecs::declare::DeclareViewVariant::CodecZenohDeclKexpr(_) => {
+                            wz_codecs::declare::DeclareViewVariant::CodecZenohDeclKexpr(_key) => {
                                 seen.declared_kinds.push("keyexpr");
+                                #[cfg(feature = "link-sets")]
+                                seen.keyexprs.push(_key.id);
                             }
                             #[cfg(not(wz_round))]
                             wz_codecs::declare::DeclareViewVariant::CodecZenohUndeclSubscriber(
                                 gone,
                             ) => {
                                 seen.undeclared_subscribers.push(gone.id);
+                            }
+                            #[cfg(all(feature = "link-sets", not(wz_round)))]
+                            wz_codecs::declare::DeclareViewVariant::CodecZenohUndeclKexpr(gone) => {
+                                seen.undeclared_keyexprs.push(gone.id);
                             }
                             _ => {}
                         }
@@ -1411,11 +1426,23 @@ fn config_zid(byte: u8) -> Option<SessionZid> {
     Some(SessionZid::from([byte; 4]))
 }
 
+/// A declared entity's write that brings nothing of its own, of an entity whose plain way was kept
+/// from `PublishOptions::put`, as the tests keep theirs unless they say otherwise: it rides as
+/// that way does.
+fn bare() -> wz_capi_port::FilteredWrite<'static> {
+    let params = PublishOptions::put()
+        .plain_put_params()
+        .expect("a put with no options of its own is plain");
+    wz_capi_port::FilteredWrite::Bare(wz_capi_port::BareWrite::of_plain(&params))
+}
+
 /// A client's config that dials nothing and listens on nothing: what a test states the endpoints
 /// of itself.
 fn client_config() -> CoopConfig {
     CoopConfig {
         endpoints: Vec::new(),
+        dial_set: crate::DialSet::FirstAnswering,
+        persistence: crate::OpenPersistence::default(),
         whatami: WhatAmI::Client,
         zid: config_zid(0xb1),
         owned_address: None,
@@ -2706,12 +2733,12 @@ fn a_filtered_publish_is_held_back_then_sent() {
     });
     let opts = PublishOptions::put();
     assert_eq!(
-        engine.publish_filtered(filter, b"v", Some(&opts)),
+        engine.publish_filtered(filter, b"v", wz_capi_port::FilteredWrite::Options(&opts)),
         FilteredPut::Suppressed,
         "no subscriber yet: the put is held back"
     );
     assert_eq!(
-        engine.publish_filtered(filter, b"v", None),
+        engine.publish_filtered(filter, b"v", bare()),
         FilteredPut::Suppressed,
         "a bare put is held back the same"
     );
@@ -2729,14 +2756,14 @@ fn a_filtered_publish_is_held_back_then_sent() {
         !engine.write_filter_active(filter)
     });
     assert!(matches!(
-        engine.publish_filtered(filter, b"v", Some(&opts)),
+        engine.publish_filtered(filter, b"v", wz_capi_port::FilteredWrite::Options(&opts)),
         FilteredPut::Sent(Ok(_))
     ));
     until(&engine, "the router to receive the put", || {
         router.seen(|s| s.pushes) == 1
     });
     assert_eq!(
-        engine.publish_filtered(filter, b"v", None),
+        engine.publish_filtered(filter, b"v", bare()),
         FilteredPut::NotPlain,
         "a row that keeps no plain form sends nothing itself"
     );
@@ -2749,7 +2776,7 @@ fn a_filtered_publish_is_held_back_then_sent() {
         )),
     );
     assert!(matches!(
-        engine.publish_filtered(filter, b"v", None),
+        engine.publish_filtered(filter, b"v", bare()),
         FilteredPut::Sent(Ok(_))
     ));
     until(&engine, "the router to receive the plain put", || {
@@ -4091,6 +4118,60 @@ fn a_session_redeclares_over_each_link_that_is_up_and_a_closed_one_refuses() {
     );
 }
 
+/// The redeclare of one entity: an open session tells the peer of its one link the subscriber's
+/// declaration again, under the id it was declared with, and answers the count of links; an
+/// undeclared subscriber is refused by name and a closed session as closed. CONTROL: the first
+/// declaration the router reads. Turned red by a redeclare that tells nothing
+/// (`Core::reannounce`), one under another id, or one that tells a retracted row.
+#[test]
+fn a_subscriber_redeclared_alone_is_told_again_under_its_id() {
+    use wz_capi_port::RedeclareRefusal;
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    let before = router.seen(|s| s.subscribers.len());
+    let declared = engine
+        .declare_entity_on_wire(
+            "demo/again",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: SubscriberSink::shared(|_: &dyn SampleView| {}),
+            },
+        )
+        .expect("the session declares the subscriber");
+    until(&engine, "CONTROL: the declaration", || {
+        router.seen(|s| s.subscribers.len() == before + 1)
+    });
+    assert_eq!(
+        SessionEngine::redeclare_entity(&*engine, declared.id),
+        Ok(1),
+        "the dial link"
+    );
+    until(&engine, "the declaration told again", || {
+        router.seen(|s| s.subscribers.len() == before + 2)
+    });
+    let ids = router.seen(|s| s.subscribers[before..].to_vec());
+    assert_eq!(
+        ids[0], ids[1],
+        "told again under the id it was declared with"
+    );
+    engine.undeclare_entity(declared.id);
+    assert_eq!(
+        SessionEngine::redeclare_entity(&*engine, declared.id),
+        Err(RedeclareRefusal::Undeclared)
+    );
+    router.send(Command::Close);
+    drop(router);
+    until(&engine, "the session to end", || {
+        SessionDrive::is_closed(&*engine)
+    });
+    assert_eq!(
+        SessionEngine::redeclare_entity(&*engine, declared.id),
+        Err(RedeclareRefusal::Closed)
+    );
+}
+
 /// `zid-derivation = address-ports`: the zid is the first listen endpoint's own address, the
 /// lowest tcp and udp ports and the eight bytes the source gives, in the wire form; a session
 /// whose listeners name no address of the node is refused with the reason, and a source that
@@ -4937,7 +5018,10 @@ fn a_dial_of_a_host_name_connects_to_the_address_it_resolves_to() {
 }
 
 /// An open that fails once its engine is built ends what it began: the port it bound before its
-/// dial was refused is let go of, so a listener can bind it again at once.
+/// dial was refused is let go of, so a listener can bind it again at once. The open is told to
+/// fail on an endpoint it does not reach: a listening peer told nothing opens without it, as
+/// zenoh-pico's peer does (`a_listening_peer_whose_endpoints_all_refuse_opens_unless_told_to_fail`).
+/// Turned red by an open that keeps its listener after the refusal.
 #[cfg(feature = "listen")]
 #[test]
 fn an_open_whose_dial_is_refused_lets_go_of_the_port_it_bound() {
@@ -4948,19 +5032,19 @@ fn an_open_whose_dial_is_refused_lets_go_of_the_port_it_bound() {
             .port()
     };
     let (bound, dead) = (free_port(), free_port());
-    let refused = Engine::open(
-        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
-        PosixClock,
-        PosixEntropy,
-        CoopConfig {
-            whatami: WhatAmI::Peer,
-            listen: vec![format!("tcp/127.0.0.1:{bound}")],
-            endpoints: vec![format!("tcp/127.0.0.1:{dead}")],
-            ..client_config()
+    let refused = open_with_result(CoopConfig {
+        whatami: WhatAmI::Peer,
+        listen: vec![format!("tcp/127.0.0.1:{bound}")],
+        endpoints: vec![format!("tcp/127.0.0.1:{dead}")],
+        persistence: crate::OpenPersistence {
+            connect_required: true,
+            ..crate::OpenPersistence::default()
         },
-    );
-    assert!(
-        refused.is_err(),
+        ..client_config()
+    });
+    assert_eq!(
+        refused,
+        Some(crate::OpenError::PartialConnectivity),
         "no node listens on the endpoint it dials, and it redials none"
     );
     std::net::TcpListener::bind(std::net::SocketAddr::from((LOOPBACK, bound)))
@@ -4987,6 +5071,11 @@ mod closure_drops;
 mod congestion;
 mod decl_watch;
 mod dial_in_flight;
+// What the program lets go of on a session a step ended, before its close.
+mod ended_session;
+// How a session holds the endpoints it dials: each a peer of its own is a build that listens.
+#[cfg(feature = "listen")]
+mod dial_set;
 mod direct_receive;
 // The runtime of a build whose read steps every face and every group itself, which runs no task.
 #[cfg(not(wz_round))]
@@ -5009,11 +5098,33 @@ mod face_routers;
 mod face_table;
 #[cfg(feature = "connectivity")]
 mod faces;
+// Two ends over loopback, each stepped by its read task.
+#[cfg(all(feature = "link-facts", feature = "listen", feature = "threads"))]
+mod link_facts;
 // The second face is dialled beside the dial role's (`attach_face`).
 #[cfg(feature = "listen")]
 mod filter_scope;
 #[cfg(feature = "query")]
 mod get;
+// A get addressed to one node, in the simulated world of the listener's tests.
+#[cfg(all(
+    feature = "get-to-peer",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
+))]
+mod get_target;
+// Each message names its link's peer, in the simulated world of the listener's tests.
+#[cfg(all(
+    feature = "link-peer",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads",
+    not(wz_round)
+))]
+mod link_peer;
 // Each member is stepped by its read task.
 #[cfg(all(feature = "group", feature = "app-transport", feature = "threads"))]
 mod group;
@@ -5029,6 +5140,9 @@ mod held_keys;
 #[cfg(feature = "group-host")]
 mod host_group;
 mod in_place;
+// The closed key set a session asks its declarations of (`CoopEngine::hold_key_set`).
+#[cfg(feature = "key-set-closed")]
+mod key_set;
 // A peer's Interest on a face the listener took off its port, asked as zenoh-pico's client asks it.
 #[cfg(feature = "listen")]
 mod link_interest;
@@ -5135,10 +5249,15 @@ mod step_host;
 #[cfg(feature = "ticker")]
 mod ticker;
 mod timestamps;
+// The program's hold of its links' transmit admission, and its refusal by a build that keeps none.
+mod transmit_hold;
 // A short pool's blocking publish waits for its slot with nothing of the session held only where
 // it probes the faces first.
 #[cfg(all(feature = "listen", feature = "tx-probe"))]
 mod tx_pool;
+// A stream link that owes its stream what it did not take: the stall the tests make.
+#[cfg(feature = "tx-stream-owed")]
+mod tx_expiry;
 
 /// The round is kept by exactly the builds that queue a record into it (`wz_round`, the crate's
 /// build script): a build whose read task runs beside the program's calls with no face's locks to

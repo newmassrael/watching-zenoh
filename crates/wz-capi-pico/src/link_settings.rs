@@ -1,0 +1,788 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! What one link is opened with apart from the session's, from C: `zext_config_link_settings`
+//! states, for an endpoint the config dials, listens on or joins, the width of the sequence numbers
+//! the link offers, its first sequence number and the stack that carries it, and the open hands the
+//! statements to the engine (`docs/design/zext-link-settings.md`).
+//!
+//! A door wz has and zenoh-pico does not, so it is `zext_*`, declared in `zext.h`, and part of
+//! the unstable surface: the `link-settings` capability implies `unstable-api`. The rules a
+//! statement is judged by are `wz_session_core::link_settings`'s, one for both engines.
+//!
+//! The statement is one sized struct (`crate::sized_in`), read whole and judged whole before it
+//! replaces the one stated for the same endpoint: a config never holds a width from one call and an
+//! origin from another that no single call judged. `z_open` judges the statements against the
+//! config and the session's width before anything is bound or dialled (`admit_at_open`).
+
+use core::ffi::{c_char, CStr};
+use core::mem::size_of;
+
+use wz_session_core::link_settings::{
+    LinkCarrier, LinkSettings, LinkSettingsRefused, LinkStatements,
+};
+use wz_session_core::policy::{SessionPolicy, SnResolution};
+
+use crate::abi::z_loaned_config_t;
+use crate::config::ConfigState;
+use crate::ffi::guarded;
+#[cfg(any(feature = "engine-tokio", not(feature = "app-transport")))]
+use crate::result::ZEXT_ERR_UNSUPPORTED;
+use crate::result::{
+    ZResult, ZEXT_ERR_POLICY_OFF, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_INVALID, Z_ERR_NULL,
+    Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
+};
+use crate::session::OpenConfig;
+
+/// The width of the sequence numbers a link offers (`ZEXT_SN_RESOLUTION_*`).
+pub type zext_sn_resolution_t = u8;
+/// The session's width: its `sn-resolution` policy.
+pub const ZEXT_SN_RESOLUTION_SESSION: zext_sn_resolution_t = 0;
+/// 8 bits: a ring of `0x7F`.
+pub const ZEXT_SN_RESOLUTION_BITS_8: zext_sn_resolution_t = 1;
+/// 16 bits: a ring of `0x3FFF`.
+pub const ZEXT_SN_RESOLUTION_BITS_16: zext_sn_resolution_t = 2;
+/// 32 bits: a ring of `0x0FFFFFFF`.
+pub const ZEXT_SN_RESOLUTION_BITS_32: zext_sn_resolution_t = 3;
+/// 64 bits: a ring of `2^63 - 1`.
+pub const ZEXT_SN_RESOLUTION_BITS_64: zext_sn_resolution_t = 4;
+
+/// The stack a link rides (`ZEXT_LINK_CARRIER_*`).
+pub type zext_link_carrier_t = u8;
+/// The config's: the program's transport when the config is handed one, else the system's sockets.
+pub const ZEXT_LINK_CARRIER_CONFIG: zext_link_carrier_t = 0;
+/// The system's sockets.
+pub const ZEXT_LINK_CARRIER_SYSTEM: zext_link_carrier_t = 1;
+/// The program's transport (`zext_config_transport`).
+pub const ZEXT_LINK_CARRIER_PROGRAM: zext_link_carrier_t = 2;
+
+/// What one link is opened with apart from the session's, sized by the program
+/// (`crate::sized_in`). Zero is every member's default: the session's width, the config's
+/// carrier, the derived origin.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct zext_link_settings_t {
+    /// The bytes of the struct the program was compiled with.
+    pub struct_size: usize,
+    /// The width the link offers (`ZEXT_SN_RESOLUTION_*`).
+    pub sn_resolution: zext_sn_resolution_t,
+    /// The stack the link rides (`ZEXT_LINK_CARRIER_*`).
+    pub carrier: zext_link_carrier_t,
+    /// 1: `initial_sn` is the link's first sequence number; 0: the session derives it.
+    pub initial_sn_stated: u8,
+    /// Zero.
+    pub reserved: [u8; 5],
+    /// The link's first sequence number, read when `initial_sn_stated` is 1.
+    pub initial_sn: u64,
+}
+
+impl zext_link_settings_t {
+    /// Every member at its default, in a struct of this build's size.
+    const DEFAULT: Self = Self {
+        struct_size: size_of::<Self>(),
+        sn_resolution: ZEXT_SN_RESOLUTION_SESSION,
+        carrier: ZEXT_LINK_CARRIER_CONFIG,
+        initial_sn_stated: 0,
+        reserved: [0; 5],
+        initial_sn: 0,
+    };
+}
+
+// SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are the default of every member.
+unsafe impl crate::sized_in::SizedIn for zext_link_settings_t {
+    const BASE: usize = size_of::<Self>();
+}
+
+/// The width a code names: `None` for the session's, an `Err` for a code no constant names.
+fn width_of(code: zext_sn_resolution_t) -> Result<Option<SnResolution>, ZResult> {
+    match code {
+        ZEXT_SN_RESOLUTION_SESSION => Ok(None),
+        ZEXT_SN_RESOLUTION_BITS_8 => Ok(Some(SnResolution::Bits8)),
+        ZEXT_SN_RESOLUTION_BITS_16 => Ok(Some(SnResolution::Bits16)),
+        ZEXT_SN_RESOLUTION_BITS_32 => Ok(Some(SnResolution::Bits32)),
+        ZEXT_SN_RESOLUTION_BITS_64 => Ok(Some(SnResolution::Bits64)),
+        _ => Err(Z_ERR_INVALID),
+    }
+}
+
+/// The carrier a code names: an `Err` for a code no constant names, and
+/// [`ZEXT_ERR_UNSUPPORTED`] for the program's transport in a build that has none.
+fn carrier_of(code: zext_link_carrier_t) -> Result<LinkCarrier, ZResult> {
+    match code {
+        ZEXT_LINK_CARRIER_CONFIG => Ok(LinkCarrier::Config),
+        ZEXT_LINK_CARRIER_SYSTEM => Ok(LinkCarrier::System),
+        #[cfg(feature = "app-transport")]
+        ZEXT_LINK_CARRIER_PROGRAM => Ok(LinkCarrier::Program),
+        #[cfg(not(feature = "app-transport"))]
+        ZEXT_LINK_CARRIER_PROGRAM => Err(ZEXT_ERR_UNSUPPORTED),
+        _ => Err(Z_ERR_INVALID),
+    }
+}
+
+/// The statement the program's struct makes, every member checked: the codes the constants name,
+/// a stated flag of 0 or 1, the reserved bytes zero. What the session core judges of it (the
+/// domain, the ring) is judged as the config keeps it ([`LinkStatements::state`]).
+fn settings_of(raw: &zext_link_settings_t) -> Result<LinkSettings, ZResult> {
+    let sn_resolution = width_of(raw.sn_resolution)?;
+    if raw.reserved != [0; 5] {
+        return Err(Z_ERR_INVALID);
+    }
+    let initial_sn = match raw.initial_sn_stated {
+        0 => None,
+        1 => Some(raw.initial_sn),
+        _ => return Err(Z_ERR_INVALID),
+    };
+    let carrier = carrier_of(raw.carrier)?;
+    Ok(LinkSettings {
+        sn_resolution,
+        initial_sn,
+        carrier,
+    })
+}
+
+/// The code the door answers a refusal of the session core's with.
+fn refusal_code(refused: LinkSettingsRefused) -> ZResult {
+    match refused {
+        LinkSettingsRefused::WidthOutsideDomain { .. } => ZEXT_ERR_POLICY_OFF,
+        LinkSettingsRefused::OriginPastRing { .. } => Z_ERR_INVALID,
+        LinkSettingsRefused::NoRoom => Z_ERR_SYSTEM_OUT_OF_MEMORY,
+    }
+}
+
+/// Fill in the default statement: the session's width, the config's carrier, the derived origin;
+/// no further than the program's `struct_size` (`crate::sized_options::write_default`).
+///
+/// # Safety
+/// `settings` is null or holds `struct_size` writable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn zext_link_settings_default(settings: *mut zext_link_settings_t) {
+    crate::sized_options::write_default(settings, &zext_link_settings_t::DEFAULT);
+}
+
+/// State what the link to `locator` is opened with apart from the session's: `locator` is an
+/// endpoint the config dials, listens on or joins, written as the config writes it, and
+/// `settings` the whole statement, read no further than its `struct_size`. It replaces whatever
+/// was stated for the endpoint before, whole: no member of the earlier statement survives.
+///
+/// `Z_OK`; `Z_ERR_NULL` for a NULL config, locator or settings; `Z_EINVAL` for a `struct_size`
+/// under the struct; `ZEXT_ERR_UNSUPPORTED` for a longer one with a byte set past this library's,
+/// and for `ZEXT_LINK_CARRIER_PROGRAM` in a build without the program's transport;
+/// `Z_ERR_INVALID` for a locator that is empty or not UTF-8, a width or carrier code no constant
+/// names, an `initial_sn_stated` other than 0 or 1, a reserved byte set, and an origin past the
+/// ring of the width the same statement states; `ZEXT_ERR_POLICY_OFF` for a width the build's
+/// `sn-resolution` domain leaves out; `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room
+/// for a new endpoint. A refused call leaves the config as it was, the earlier statement included.
+///
+/// # Safety
+/// `config` is null or a live loaned config; `locator` is null or a NUL-terminated string;
+/// `settings` is null or holds `struct_size` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn zext_config_link_settings(
+    config: *mut z_loaned_config_t,
+    locator: *const c_char,
+    settings: *const zext_link_settings_t,
+) -> ZResult {
+    guarded(|| {
+        if config.is_null() || (*config).handle.is_null() || locator.is_null() {
+            return Z_ERR_NULL;
+        }
+        let raw = match crate::sized_in::read_in(settings) {
+            Ok(raw) => raw,
+            Err(code) => return code,
+        };
+        let Ok(locator) = CStr::from_ptr(locator).to_str() else {
+            return Z_ERR_INVALID;
+        };
+        if locator.is_empty() {
+            return Z_ERR_INVALID;
+        }
+        let settings = match settings_of(&raw) {
+            Ok(settings) => settings,
+            Err(code) => return code,
+        };
+        let state = &mut *((*config).handle as *mut ConfigState);
+        match state.link_settings.state(locator, settings) {
+            Ok(()) => Z_OK,
+            Err(refused) => refusal_code(refused),
+        }
+    })
+}
+
+/// Whether the link to `locator` of a session opened from `cfg` rides the program's transport:
+/// its statement's carrier, or the config's when it states none.
+#[cfg(feature = "app-transport")]
+pub(crate) fn rides_program(cfg: &ConfigState, locator: &str) -> bool {
+    cfg.link_settings
+        .of(Some(locator))
+        .unwrap_or_default()
+        .carrier
+        .rides_program(cfg.transport.is_some())
+}
+
+/// The stacks a session opens its links over (`session_stacks`).
+#[cfg(feature = "app-transport")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SessionStacks {
+    /// The system's sockets alone: the transport the config is handed, if any, is left unused.
+    System,
+    /// The program's transport alone.
+    Program,
+    /// Both, side by side: each link opens over the one its endpoint states
+    /// (`wz_capi_coop::either_links::EitherLinks::Both`).
+    Both,
+}
+
+/// The stacks a session opened from `cfg` opens over: those its links ride, or, when it names
+/// no link, the program's transport if the config is handed one.
+#[cfg(feature = "app-transport")]
+pub(crate) fn session_stacks(cfg: &ConfigState, open: &OpenConfig<'_>) -> SessionStacks {
+    let mut rides = session_links(open).map(|link| rides_program(cfg, link));
+    let program = rides.next().unwrap_or(cfg.transport.is_some());
+    match (program, rides.any(|other| other != program)) {
+        (_, true) => SessionStacks::Both,
+        (true, false) => SessionStacks::Program,
+        (false, false) => SessionStacks::System,
+    }
+}
+
+/// The links of `open` the session reads its links of: the group alone when the listen locator, or
+/// else the connect locator pico's open tries first, names a group, which is the session's one
+/// transport, and otherwise every connect locator and the listen locator.
+#[cfg(feature = "app-transport")]
+fn session_links<'c>(open: &OpenConfig<'c>) -> impl Iterator<Item = &'c str> + 'c {
+    let group = crate::session::group_endpoint(open.listen, open.connect.first());
+    let unicast = group.is_none();
+    group
+        .into_iter()
+        .chain(open.connect.iter().filter(move |_| unicast))
+        .chain(open.listen.filter(|_| unicast))
+}
+
+/// The statements a session opened from `cfg` holds, or the code `z_open` answers, judged before
+/// anything is bound or dialled: `_Z_ERR_CONFIG_INVALID_VALUE` for a statement whose endpoint the
+/// config neither dials nor listens on, for an origin past the ring of the session's width
+/// (`policy`'s) when its statement leaves the width to the session, and for the program's
+/// transport stated for a link of a config handed none; `ZEXT_ERR_UNSUPPORTED` for any statement
+/// on the tokio engine; `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room for the session's
+/// copy. A config that states nothing opens as it always has.
+pub(crate) fn admit_at_open(
+    cfg: &ConfigState,
+    open: &OpenConfig<'_>,
+    policy: &SessionPolicy,
+) -> Result<LinkStatements, ZResult> {
+    let statements = &cfg.link_settings;
+    if statements.is_empty() {
+        return Ok(LinkStatements::new());
+    }
+    let named = |locator: &str| {
+        open.connect.iter().any(|connect| connect == locator) || Some(locator) == open.listen
+    };
+    if statements.first_unnamed(named).is_some() {
+        return Err(Z_ERR_CONFIG_INVALID_VALUE);
+    }
+    if statements.admit_under(policy.sn_resolution()).is_err() {
+        return Err(Z_ERR_CONFIG_INVALID_VALUE);
+    }
+    #[cfg(feature = "app-transport")]
+    if cfg.transport.is_none()
+        && statements
+            .iter()
+            .any(|(_, settings)| settings.carrier == LinkCarrier::Program)
+    {
+        return Err(Z_ERR_CONFIG_INVALID_VALUE);
+    }
+    // The tokio engine opens every link with the session's width, origin and carrier, and a
+    // statement it read and did not honour would open a link otherwise than the program stated.
+    // The cooperative engine opens what each states, over both stacks when the session's links
+    // ride both (`SessionStacks::Both`).
+    #[cfg(feature = "engine-tokio")]
+    return Err(ZEXT_ERR_UNSUPPORTED);
+    #[cfg(not(feature = "engine-tokio"))]
+    statements
+        .try_clone()
+        .map_err(|_| Z_ERR_SYSTEM_OUT_OF_MEMORY)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY};
+    use crate::config_limits::Stated;
+    use crate::result::Z_EINVAL;
+    use crate::session::{open_config, read_open, OpenRefused};
+
+    /// The endpoints the tests' configs dial and listen on. Synthetic.
+    const DIAL: &CStr = c"tcp/192.0.2.1:7447";
+    const LISTEN: &CStr = c"tcp/192.0.2.2:7447";
+
+    /// `state` as the loaned config the door is handed.
+    fn loaned(state: &mut ConfigState) -> z_loaned_config_t {
+        z_loaned_config_t {
+            handle: state as *mut ConfigState as *mut core::ffi::c_void,
+            _pad: [core::ptr::null_mut(); 3],
+        }
+    }
+
+    /// A whole statement of this build's size.
+    fn statement(
+        width: zext_sn_resolution_t,
+        origin: Option<u64>,
+        carrier: zext_link_carrier_t,
+    ) -> zext_link_settings_t {
+        zext_link_settings_t {
+            sn_resolution: width,
+            carrier,
+            initial_sn_stated: u8::from(origin.is_some()),
+            initial_sn: origin.unwrap_or(0),
+            ..zext_link_settings_t::DEFAULT
+        }
+    }
+
+    /// The door's answer for `raw` stated for `locator` of `cfg`.
+    fn state(cfg: &mut ConfigState, locator: &CStr, raw: &zext_link_settings_t) -> ZResult {
+        let mut config = loaned(cfg);
+        // SAFETY: a live config, a NUL-terminated locator and a whole statement.
+        unsafe { zext_config_link_settings(&mut config, locator.as_ptr(), raw) }
+    }
+
+    fn held(cfg: &ConfigState, locator: &CStr) -> Option<LinkSettings> {
+        cfg.link_settings.of(locator.to_str().ok())
+    }
+
+    /// A config that dials `DIAL`, and listens on `LISTEN` when `listens`.
+    fn config(listens: bool) -> ConfigState {
+        let mut cfg = ConfigState::default();
+        assert_eq!(
+            cfg.insert(Z_CONFIG_CONNECT_KEY, DIAL.to_str().unwrap()),
+            Z_OK
+        );
+        if listens {
+            assert_eq!(
+                cfg.insert(Z_CONFIG_LISTEN_KEY, LISTEN.to_str().unwrap()),
+                Z_OK
+            );
+        }
+        cfg
+    }
+
+    /// What the open admits of `cfg`'s statements under the default policies.
+    fn admitted(cfg: &ConfigState) -> Result<LinkStatements, ZResult> {
+        let open = open_config(cfg).expect("a mode pico has a role for");
+        admit_at_open(cfg, &open, &SessionPolicy::defaults())
+    }
+
+    /// What `z_open`'s reading of `cfg` answers.
+    fn read(cfg: &ConfigState) -> Result<(), OpenRefused> {
+        let mut stated = Stated::OPENING;
+        read_open(cfg, &mut stated).map(|_| ())
+    }
+
+    /// The default fills every member with the session's own, no further than the program's
+    /// `struct_size`, and the door reads a statement no further than it: a default statement is
+    /// taken whole, at the base and with a zero tail, and refused short or with a byte set past
+    /// this build's struct. Turned red by a default that writes the whole struct whatever its
+    /// size, or a door that reads it whole.
+    #[test]
+    fn the_statement_is_read_and_defaulted_no_further_than_its_size() {
+        crate::sized_options::the_default_writes_no_further_than_its_size(
+            &zext_link_settings_t::DEFAULT,
+            |a, b| a == b,
+            // SAFETY: the check's buffers hold their `struct_size` bytes, or are null.
+            |at| unsafe { zext_link_settings_default(at) },
+        );
+        crate::sized_in::the_size_rule_holds(&zext_link_settings_t::DEFAULT, Z_OK, |at| {
+            let mut cfg = config(false);
+            let mut config = loaned(&mut cfg);
+            // SAFETY: a live config; the rule's buffers hold their `struct_size` bytes.
+            let code = unsafe { zext_config_link_settings(&mut config, DIAL.as_ptr(), at) };
+            assert_eq!(held(&cfg, DIAL).is_some(), code == Z_OK);
+            code
+        });
+        let mut cfg = config(false);
+        assert_eq!(state(&mut cfg, DIAL, &zext_link_settings_t::DEFAULT), Z_OK);
+        assert_eq!(
+            held(&cfg, DIAL),
+            Some(LinkSettings::default()),
+            "the default states the session's own of every member"
+        );
+    }
+
+    /// A statement is kept whole, every member as the program set it, and one stated again for the
+    /// same endpoint replaces it whole: a member the second leaves at its default is the
+    /// session's, not the first statement's. Turned red by a door that merges the two, or drops a
+    /// member on the way in.
+    #[test]
+    fn a_statement_is_kept_whole_and_replaced_whole() {
+        let mut cfg = config(true);
+        let first = statement(
+            ZEXT_SN_RESOLUTION_BITS_16,
+            Some(0x1234),
+            ZEXT_LINK_CARRIER_SYSTEM,
+        );
+        assert_eq!(state(&mut cfg, DIAL, &first), Z_OK);
+        assert_eq!(
+            held(&cfg, DIAL),
+            Some(LinkSettings {
+                sn_resolution: Some(SnResolution::Bits16),
+                initial_sn: Some(0x1234),
+                carrier: LinkCarrier::System,
+            })
+        );
+        assert_eq!(held(&cfg, LISTEN), None, "a statement names one endpoint");
+        let second = statement(
+            ZEXT_SN_RESOLUTION_SESSION,
+            Some(9),
+            ZEXT_LINK_CARRIER_CONFIG,
+        );
+        assert_eq!(state(&mut cfg, DIAL, &second), Z_OK);
+        assert_eq!(
+            held(&cfg, DIAL),
+            Some(LinkSettings {
+                sn_resolution: None,
+                initial_sn: Some(9),
+                carrier: LinkCarrier::Config,
+            }),
+            "no member of the earlier statement survives"
+        );
+    }
+
+    /// Each fault is refused by its code, and a refused call leaves the config as it was, the
+    /// earlier statement for the endpoint included. Turned red by a door that writes a member
+    /// before every member is judged, or answers a fault with another's code.
+    #[test]
+    fn each_fault_is_refused_by_its_code_and_keeps_the_earlier_statement() {
+        let mut cfg = config(false);
+        let earlier = statement(
+            ZEXT_SN_RESOLUTION_BITS_16,
+            Some(7),
+            ZEXT_LINK_CARRIER_SYSTEM,
+        );
+        assert_eq!(state(&mut cfg, DIAL, &earlier), Z_OK);
+        let kept = held(&cfg, DIAL);
+        let good = statement(ZEXT_SN_RESOLUTION_BITS_8, Some(1), ZEXT_LINK_CARRIER_CONFIG);
+        let mut config = loaned(&mut cfg);
+        // SAFETY: each pointer is null, or live and whole.
+        unsafe {
+            assert_eq!(
+                zext_config_link_settings(core::ptr::null_mut(), DIAL.as_ptr(), &good),
+                Z_ERR_NULL
+            );
+            assert_eq!(
+                zext_config_link_settings(&mut config, core::ptr::null(), &good),
+                Z_ERR_NULL
+            );
+            assert_eq!(
+                zext_config_link_settings(&mut config, DIAL.as_ptr(), core::ptr::null()),
+                Z_ERR_NULL
+            );
+            let short = zext_link_settings_t {
+                struct_size: size_of::<usize>(),
+                ..good
+            };
+            assert_eq!(
+                zext_config_link_settings(&mut config, DIAL.as_ptr(), &short),
+                Z_EINVAL
+            );
+            assert_eq!(
+                zext_config_link_settings(&mut config, c"".as_ptr(), &good),
+                Z_ERR_INVALID
+            );
+            let not_utf8 = c"tcp/\xff:7447";
+            assert_eq!(
+                zext_config_link_settings(&mut config, not_utf8.as_ptr(), &good),
+                Z_ERR_INVALID
+            );
+        }
+        let faults = [
+            (statement(5, None, ZEXT_LINK_CARRIER_CONFIG), Z_ERR_INVALID),
+            (statement(ZEXT_SN_RESOLUTION_BITS_8, None, 3), Z_ERR_INVALID),
+            (
+                zext_link_settings_t {
+                    initial_sn_stated: 2,
+                    ..good
+                },
+                Z_ERR_INVALID,
+            ),
+            (
+                zext_link_settings_t {
+                    reserved: [0, 0, 1, 0, 0],
+                    ..good
+                },
+                Z_ERR_INVALID,
+            ),
+            // The origin past the ring of the width the same statement states: 8 bits' is 0x7F.
+            (
+                statement(
+                    ZEXT_SN_RESOLUTION_BITS_8,
+                    Some(0x80),
+                    ZEXT_LINK_CARRIER_CONFIG,
+                ),
+                Z_ERR_INVALID,
+            ),
+        ];
+        for (raw, code) in faults {
+            assert_eq!(state(&mut cfg, DIAL, &raw), code, "{raw:?}");
+            assert_eq!(
+                held(&cfg, DIAL),
+                kept,
+                "a refused {raw:?} leaves the earlier"
+            );
+        }
+        let edge = statement(
+            ZEXT_SN_RESOLUTION_BITS_8,
+            Some(0x7F),
+            ZEXT_LINK_CARRIER_CONFIG,
+        );
+        assert_eq!(
+            state(&mut cfg, DIAL, &edge),
+            Z_OK,
+            "the ring's last number is on it"
+        );
+        let program = statement(ZEXT_SN_RESOLUTION_SESSION, None, ZEXT_LINK_CARRIER_PROGRAM);
+        #[cfg(feature = "app-transport")]
+        assert_eq!(state(&mut cfg, DIAL, &program), Z_OK);
+        #[cfg(not(feature = "app-transport"))]
+        {
+            assert_eq!(state(&mut cfg, DIAL, &program), ZEXT_ERR_UNSUPPORTED);
+            assert_eq!(
+                held(&cfg, DIAL).map(|held| held.initial_sn),
+                Some(Some(0x7F)),
+                "a build without the program's transport keeps the earlier statement"
+            );
+        }
+    }
+
+    /// A width the build's `sn-resolution` domain leaves out is refused as a policy the build has
+    /// off, and every width it holds is taken; each refusal of the session core's has its code.
+    /// Turned red by a door that takes a width the build holds no word for.
+    #[test]
+    fn a_width_the_domain_leaves_out_is_refused_as_a_policy_the_build_has_off() {
+        for (code, width) in [
+            (ZEXT_SN_RESOLUTION_BITS_8, SnResolution::Bits8),
+            (ZEXT_SN_RESOLUTION_BITS_16, SnResolution::Bits16),
+            (ZEXT_SN_RESOLUTION_BITS_32, SnResolution::Bits32),
+            (ZEXT_SN_RESOLUTION_BITS_64, SnResolution::Bits64),
+        ] {
+            let mut cfg = config(false);
+            let answer = state(
+                &mut cfg,
+                DIAL,
+                &statement(code, None, ZEXT_LINK_CARRIER_CONFIG),
+            );
+            let expected = match wz_session_core::sn::sn_resolution_admitted(width) {
+                Ok(()) => Z_OK,
+                Err(_) => ZEXT_ERR_POLICY_OFF,
+            };
+            assert_eq!(answer, expected, "{width:?}");
+        }
+        assert_eq!(
+            refusal_code(LinkSettingsRefused::WidthOutsideDomain {
+                width: SnResolution::Bits64
+            }),
+            ZEXT_ERR_POLICY_OFF
+        );
+        assert_eq!(
+            refusal_code(LinkSettingsRefused::OriginPastRing {
+                origin: 0x80,
+                ring: 0x7F
+            }),
+            Z_ERR_INVALID
+        );
+        assert_eq!(
+            refusal_code(LinkSettingsRefused::NoRoom),
+            Z_ERR_SYSTEM_OUT_OF_MEMORY
+        );
+    }
+
+    /// The open refuses, before anything is bound or dialled, a statement for an endpoint the
+    /// config neither dials nor listens on and an origin past the session's ring where the
+    /// statement leaves the width to the session; a config that states nothing opens as it always
+    /// has. Turned red by an open that drops a statement it cannot honour and opens the link
+    /// otherwise than stated.
+    #[test]
+    fn the_open_refuses_a_statement_it_cannot_honour() {
+        let cfg = config(false);
+        assert_eq!(admitted(&cfg).map(|held| held.is_empty()), Ok(true));
+        assert_eq!(read(&cfg), Ok(()));
+
+        let mut cfg = config(false);
+        let elsewhere = c"tcp/192.0.2.9:7447";
+        let raw = statement(ZEXT_SN_RESOLUTION_BITS_16, None, ZEXT_LINK_CARRIER_CONFIG);
+        assert_eq!(
+            state(&mut cfg, elsewhere, &raw),
+            Z_OK,
+            "the door judges no endpoint"
+        );
+        assert_eq!(admitted(&cfg).err(), Some(Z_ERR_CONFIG_INVALID_VALUE));
+        assert_eq!(
+            read(&cfg),
+            Err(OpenRefused::LinkSettings(Z_ERR_CONFIG_INVALID_VALUE))
+        );
+
+        let session = SessionPolicy::defaults().sn_resolution();
+        let past = wz_session_core::link_settings::ring_of(session) + 1;
+        let mut cfg = config(false);
+        let raw = statement(
+            ZEXT_SN_RESOLUTION_SESSION,
+            Some(past),
+            ZEXT_LINK_CARRIER_CONFIG,
+        );
+        assert_eq!(
+            state(&mut cfg, DIAL, &raw),
+            Z_OK,
+            "the session's width is the open's"
+        );
+        assert_eq!(admitted(&cfg).err(), Some(Z_ERR_CONFIG_INVALID_VALUE));
+        assert_eq!(
+            read(&cfg),
+            Err(OpenRefused::LinkSettings(Z_ERR_CONFIG_INVALID_VALUE))
+        );
+        assert_eq!(
+            OpenRefused::LinkSettings(Z_ERR_CONFIG_INVALID_VALUE).code(),
+            Z_ERR_CONFIG_INVALID_VALUE
+        );
+    }
+
+    /// The cooperative engine opens what a statement states, so the open hands it the statements
+    /// whole; the tokio engine opens every link with the session's own, so it refuses any
+    /// statement rather than open a link otherwise than stated. Turned red by an engine that takes
+    /// a statement it does not honour.
+    #[test]
+    fn the_open_hands_the_engine_what_it_honours() {
+        let mut cfg = config(true);
+        let raw = statement(
+            ZEXT_SN_RESOLUTION_BITS_16,
+            Some(5),
+            ZEXT_LINK_CARRIER_CONFIG,
+        );
+        assert_eq!(state(&mut cfg, LISTEN, &raw), Z_OK);
+        #[cfg(not(feature = "engine-tokio"))]
+        {
+            let held = admitted(&cfg).expect("the cooperative engine opens what is stated");
+            assert_eq!(
+                held.of(LISTEN.to_str().ok()),
+                Some(LinkSettings {
+                    sn_resolution: Some(SnResolution::Bits16),
+                    initial_sn: Some(5),
+                    carrier: LinkCarrier::Config,
+                })
+            );
+            assert_eq!(held.of(DIAL.to_str().ok()), None);
+        }
+        #[cfg(feature = "engine-tokio")]
+        assert_eq!(admitted(&cfg).err(), Some(ZEXT_ERR_UNSUPPORTED));
+    }
+
+    /// The stack a link rides: the program's transport stated for a config handed none is refused
+    /// at the open; a link stated onto the system's sockets is not one the transport must carry,
+    /// so the transport's refusal of a locator it does not carry does not reach it; and a session
+    /// whose links ride both stacks opens over both on the cooperative engine. Turned red by a
+    /// refusal of a locator the transport never carries, an open that rides one stack for a link
+    /// stated onto the other, or one refused for links on both.
+    #[cfg(feature = "app-transport")]
+    #[test]
+    fn each_link_rides_the_stack_stated_for_it() {
+        use crate::app_transport::{
+            zext_config_transport, zext_link_kind_t, zext_link_result_t, zext_link_t,
+            zext_owned_transport_t, zext_transport_drop, zext_transport_loan, zext_transport_move,
+            zext_transport_new, zext_transport_t, ZEXT_LINK_FAILED,
+        };
+        use crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN;
+
+        unsafe extern "C" fn refuse_open(
+            _context: *mut core::ffi::c_void,
+            _link: zext_link_t,
+            _kind: zext_link_kind_t,
+            _locator: *const c_char,
+        ) -> zext_link_result_t {
+            ZEXT_LINK_FAILED
+        }
+        unsafe extern "C" fn refuse_send(
+            _context: *mut core::ffi::c_void,
+            _link: zext_link_t,
+            _data: *const u8,
+            _len: usize,
+            _written: *mut usize,
+        ) -> zext_link_result_t {
+            ZEXT_LINK_FAILED
+        }
+        unsafe extern "C" fn ignore_close(_context: *mut core::ffi::c_void, _link: zext_link_t) {}
+
+        /// `cfg` handed a transport of the program's, whose calls the test never reaches.
+        fn handed(cfg: &mut ConfigState) {
+            let calls = zext_transport_t {
+                struct_size: size_of::<zext_transport_t>(),
+                context: core::ptr::null_mut(),
+                open: Some(refuse_open),
+                send: Some(refuse_send),
+                close: Some(ignore_close),
+                drained: None,
+                drop: None,
+            };
+            let mut owned = zext_owned_transport_t {
+                handle: core::ptr::null_mut(),
+            };
+            let mut config = loaned(cfg);
+            // SAFETY: a writable slot and a whole table; the config takes a reference of its own,
+            // so the program's is dropped here.
+            unsafe {
+                assert_eq!(zext_transport_new(&mut owned, &calls), Z_OK);
+                assert_eq!(
+                    zext_config_transport(&mut config, zext_transport_loan(&owned)),
+                    Z_OK
+                );
+                zext_transport_drop(zext_transport_move(&mut owned));
+            }
+        }
+
+        let program = statement(ZEXT_SN_RESOLUTION_SESSION, None, ZEXT_LINK_CARRIER_PROGRAM);
+        let system = statement(ZEXT_SN_RESOLUTION_SESSION, None, ZEXT_LINK_CARRIER_SYSTEM);
+
+        let mut cfg = config(false);
+        assert_eq!(state(&mut cfg, DIAL, &program), Z_OK);
+        assert_eq!(admitted(&cfg).err(), Some(Z_ERR_CONFIG_INVALID_VALUE));
+        handed(&mut cfg);
+        assert!(rides_program(&cfg, DIAL.to_str().unwrap()));
+
+        // A scheme no kind of the program's carries: refused while the link rides the transport,
+        // and not as one the transport must carry once the link is stated onto the sockets.
+        let unknown = "tls/192.0.2.1:7447";
+        let mut cfg = ConfigState::default();
+        assert_eq!(cfg.insert(Z_CONFIG_CONNECT_KEY, unknown), Z_OK);
+        handed(&mut cfg);
+        assert_eq!(
+            read(&cfg),
+            Err(OpenRefused::NotCarried(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN))
+        );
+        let named = alloc::ffi::CString::new(unknown).unwrap();
+        assert_eq!(state(&mut cfg, &named, &system), Z_OK);
+        assert!(!rides_program(&cfg, unknown));
+        assert!(!matches!(read(&cfg), Err(OpenRefused::NotCarried(_))));
+        let open = open_config(&cfg).unwrap();
+        assert_eq!(session_stacks(&cfg, &open), SessionStacks::System);
+
+        // A config handed a transport that states nothing rides the transport alone.
+        let mut cfg = config(true);
+        handed(&mut cfg);
+        let open = open_config(&cfg).unwrap();
+        assert_eq!(session_stacks(&cfg, &open), SessionStacks::Program);
+
+        // One link on the sockets and the other on the transport: both stacks, each link on its
+        // own, the dial's whichever of the two names it.
+        assert_eq!(state(&mut cfg, DIAL, &system), Z_OK);
+        #[cfg(not(feature = "engine-tokio"))]
+        assert!(admitted(&cfg).is_ok(), "the links ride both stacks");
+        let open = open_config(&cfg).unwrap();
+        assert_eq!(session_stacks(&cfg, &open), SessionStacks::Both);
+        let mut cfg = config(true);
+        handed(&mut cfg);
+        assert_eq!(state(&mut cfg, LISTEN, &system), Z_OK);
+        let open = open_config(&cfg).unwrap();
+        assert_eq!(session_stacks(&cfg, &open), SessionStacks::Both);
+        assert_eq!(state(&mut cfg, DIAL, &system), Z_OK);
+        #[cfg(not(feature = "engine-tokio"))]
+        assert!(admitted(&cfg).is_ok(), "both links on the sockets");
+        let open = open_config(&cfg).unwrap();
+        assert_eq!(session_stacks(&cfg, &open), SessionStacks::System);
+    }
+}

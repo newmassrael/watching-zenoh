@@ -576,7 +576,7 @@ class = "E"
 reason = "its git-source leg snapshots this checkout and its vendor/sce submodule with the machine's git program, which the key does not hold"
 # The fixture is a workspace of its own, which no package of crates/ names.
 packages = ["crates:wz-capi-pico-lib"]
-decl = ["examples/pinned-library/**", "configs/profiles/host-peer-ext.conf", "crates/.cargo/capi-nostd.toml"]
+decl = ["examples/pinned-library/**", "configs/profiles/host-peer-ext-admin.conf", "crates/.cargo/capi-nostd.toml"]
 
 [[lane]]
 id = "Z8"

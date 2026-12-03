@@ -93,6 +93,12 @@ pub struct QueryRef<'a> {
     /// session-local query), when it was instrumented.
     #[cfg(feature = "pubsub-ts-stack")]
     pub ts_stack: Option<&'a crate::ts_stack::TsStack>,
+    /// The node at the far end of the link the query came over, as the link's handshake named it,
+    /// when the engine that read the query states it: none for a query of this session's own.
+    /// Neither the querier the query names (`source_info`) nor the zid a link's key proved
+    /// (`requester`).
+    #[cfg(feature = "link-peer")]
+    pub link_peer: Option<crate::session_zid::SessionZid>,
 }
 
 #[cfg(feature = "storage-profile")]
@@ -122,6 +128,8 @@ impl<'a> QueryRef<'a> {
             attachment_shared: None,
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: None,
+            #[cfg(feature = "link-peer")]
+            link_peer: None,
         }
     }
 }
@@ -797,6 +805,8 @@ mod tests {
             attachment_shared: None,
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: None,
+            #[cfg(feature = "link-peer")]
+            link_peer: None,
         }
     }
 

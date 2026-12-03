@@ -62,7 +62,8 @@ pub struct ActionTrace {
     /// instead of a constant-true fallback. The verdict itself is
     /// observed indirectly via FSM state after the transition: if
     /// guard returned true the FSM advances to Established, if
-    /// false it stays at SentInitAck.
+    /// false it does not, and `handshake-stray-message` decides
+    /// whether the attempt ends or keeps waiting at SentInitAck.
     pub cookie_valid_check: u32,
     /// The pushes the session's namespace dropped on ingress, being under no
     /// namespace of its own (`session_actions::NamespaceAdmit`). A

@@ -29,15 +29,17 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use wz_capi_pico::decl_watch::{
-    zext_decl_event_t, zext_decl_watch_declare, zext_decl_watch_drop, zext_owned_decl_watch_t,
-    ZEXT_DECL_DECLARED, ZEXT_DECL_QUERYABLE, ZEXT_DECL_SUBSCRIBER, ZEXT_DECL_SYNCED,
-    ZEXT_DECL_TOKEN, ZEXT_DECL_UNDECLARED,
+    zext_decl_event_t, zext_decl_watch_declare, zext_decl_watch_declare_with_options,
+    zext_decl_watch_drop, zext_decl_watch_options_default, zext_decl_watch_options_t,
+    zext_owned_decl_watch_t, ZEXT_DECL_DECLARED, ZEXT_DECL_PHASE_INITIAL, ZEXT_DECL_PHASE_LIVE,
+    ZEXT_DECL_QUERYABLE, ZEXT_DECL_SUBSCRIBER, ZEXT_DECL_SYNCED, ZEXT_DECL_TOKEN,
+    ZEXT_DECL_UNDECLARED,
 };
 use wz_capi_pico::liveliness::{
     z_liveliness_declare_token, z_liveliness_token_move, z_liveliness_undeclare_token,
     z_owned_liveliness_token_t,
 };
-use wz_capi_pico::result::{Z_ERR_INVALID, Z_ERR_SESSION_CLOSED};
+use wz_capi_pico::result::{ZEXT_ERR_UNSUPPORTED, Z_ERR_INVALID, Z_ERR_SESSION_CLOSED};
 use wz_capi_pico::zid::z_info_zid;
 use wz_capi_pico::{
     z_close, z_closure_query, z_closure_query_move, z_closure_sample, z_closure_sample_move,
@@ -62,6 +64,7 @@ struct Seen {
     key: Option<String>,
     zid_len: u8,
     zid: [u8; 16],
+    phase: u8,
 }
 
 /// What a watch's callback and drop write into.
@@ -119,6 +122,7 @@ unsafe extern "C" fn on_event(context: *mut c_void, event: *const zext_decl_even
         key,
         zid_len: event.zid_len,
         zid: event.zid,
+        phase: event.phase,
     });
 }
 
@@ -146,6 +150,31 @@ unsafe fn watch(
         z_session_loan(session),
         &mut watch,
         entity,
+        Some(on_event),
+        Some(on_drop),
+        context_of(log),
+    );
+    (watch, rc)
+}
+
+/// Declare a watch of `entity` on `session` narrowed to `key`, through the options door.
+unsafe fn watch_on(
+    session: &z_owned_session_t,
+    entity: u8,
+    key: &CStr,
+    log: &Log,
+) -> (zext_owned_decl_watch_t, i8) {
+    let view = keyexpr(key);
+    let mut options: zext_decl_watch_options_t = std::mem::zeroed();
+    options.struct_size = std::mem::size_of::<zext_decl_watch_options_t>();
+    zext_decl_watch_options_default(&mut options);
+    options.keyexpr = z_view_keyexpr_loan(&view);
+    let mut watch: zext_owned_decl_watch_t = std::mem::zeroed();
+    let rc = zext_decl_watch_declare_with_options(
+        z_session_loan(session),
+        &mut watch,
+        entity,
+        &options,
         Some(on_event),
         Some(on_drop),
         context_of(log),
@@ -318,6 +347,7 @@ fn a_watch_hears_its_kind_declared_and_undeclared_by_the_peer_that_declared_it()
             let seen = log.declared(key).unwrap();
             assert_eq!(seen.entity, *entity, "the record says what the watch is of");
             assert!(seen.key.as_deref().is_some_and(|k| k == *key));
+            assert_eq!(seen.phase, ZEXT_DECL_PHASE_LIVE, "declared after the watch");
             if peer_built {
                 assert!(seen.zid_len > 0, "the peer is named: {seen:?}");
                 assert_eq!(
@@ -346,14 +376,18 @@ fn a_watch_hears_its_kind_declared_and_undeclared_by_the_peer_that_declared_it()
         z_undeclare_subscriber(z_subscriber_move(&mut declared.subscriber));
         z_undeclare_queryable(z_queryable_move(&mut declared.queryable));
         z_liveliness_undeclare_token(z_liveliness_token_move(&mut declared.token));
-        for ((_, key), log) in kinds.iter().zip(&logs) {
+        for ((entity, key), log) in kinds.iter().zip(&logs) {
             let id = log.declared(key).unwrap().id;
             until(
                 &format!("the watch of {key} is told its undeclaration"),
                 || log.undeclared(id).is_some(),
             );
             let seen = log.undeclared(id).unwrap();
-            assert_eq!(seen.key, None, "an undeclaration names no key");
+            // The peer's table of its subscribers and queryables names the key a retraction's
+            // declaration was made on; the session keeps no table of a peer's tokens.
+            let named = (*entity != ZEXT_DECL_TOKEN).then(|| (*key).to_owned());
+            assert_eq!(seen.key, named, "the key it was declared on, where known");
+            assert_eq!(seen.phase, ZEXT_DECL_PHASE_LIVE);
             if peer_built {
                 assert_eq!(seen.zid, declarer_zid);
             } else {
@@ -471,6 +505,10 @@ fn a_watch_declared_after_the_peer_declared_is_told_what_the_peer_holds_first() 
             });
             let seen = log.declared(key).unwrap();
             assert_eq!(seen.entity, *entity);
+            assert_eq!(
+                seen.phase, ZEXT_DECL_PHASE_INITIAL,
+                "held by the peer when the watch came"
+            );
             if peer_built {
                 assert_eq!(seen.zid, declarer_zid, "named by the peer that holds it");
             }
@@ -516,6 +554,64 @@ fn a_watch_declared_after_the_peer_declared_is_told_what_the_peer_holds_first() 
             zext_decl_watch_drop(handle);
         }
         zext_decl_watch_drop(&mut witness_watch);
+        close(&mut declarer);
+        close(&mut watcher);
+    }
+}
+
+/// A watch narrowed to a key is told the peer's subscriber on a key that intersects it and its
+/// retraction, with the key; a watch narrowed to another key is told neither; a keyed watch of
+/// tokens is refused, its drop run once. Turned red by the key not passed to the engine, or a
+/// retraction a keyed watch is not told.
+#[test]
+fn a_watch_narrowed_to_a_key_is_told_what_intersects_it_alone() {
+    let _program = crate::programs::admit();
+    let port = free_port();
+    let endpoint = CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
+    // SAFETY: as the tests above.
+    unsafe {
+        let mut watcher = open(&[(Z_CONFIG_LISTEN_KEY, endpoint.as_c_str())]);
+        let (on_key, elsewhere, token) = (Log::default(), Log::default(), Log::default());
+        let (mut on_key_watch, rc) =
+            watch_on(&watcher, ZEXT_DECL_SUBSCRIBER, c"demo/watch/*", &on_key);
+        assert_eq!(rc, Z_OK);
+        let (mut elsewhere_watch, rc) =
+            watch_on(&watcher, ZEXT_DECL_SUBSCRIBER, c"demo/other/**", &elsewhere);
+        assert_eq!(rc, Z_OK);
+        let (refused, rc) = watch_on(&watcher, ZEXT_DECL_TOKEN, c"demo/watch/*", &token);
+        assert_eq!(
+            rc, ZEXT_ERR_UNSUPPORTED,
+            "a token's retraction names no key"
+        );
+        assert!(refused._val.is_null());
+        assert_eq!(token.drops(), 1, "the refused watch's drop ran");
+
+        let mut declarer = open_declarer(&endpoint);
+        let mut declared = declare_all(&declarer);
+        until("the keyed watch is told the subscriber", || {
+            on_key.declared("demo/watch/sub").is_some()
+        });
+        let id = on_key.declared("demo/watch/sub").unwrap().id;
+        z_undeclare_subscriber(z_subscriber_move(&mut declared.subscriber));
+        until("the keyed watch is told its retraction", || {
+            on_key.undeclared(id).is_some()
+        });
+        assert_eq!(
+            on_key.undeclared(id).unwrap().key.as_deref(),
+            Some("demo/watch/sub")
+        );
+        std::thread::sleep(Duration::from_millis(300));
+        let told: Vec<Seen> = elsewhere
+            .events()
+            .into_iter()
+            .filter(|e| e.kind != ZEXT_DECL_SYNCED)
+            .collect();
+        assert!(told.is_empty(), "a watch of another key: {told:?}");
+
+        z_undeclare_queryable(z_queryable_move(&mut declared.queryable));
+        z_liveliness_undeclare_token(z_liveliness_token_move(&mut declared.token));
+        zext_decl_watch_drop(&mut on_key_watch);
+        zext_decl_watch_drop(&mut elsewhere_watch);
         close(&mut declarer);
         close(&mut watcher);
     }

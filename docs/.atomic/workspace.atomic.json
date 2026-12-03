@@ -12093,6 +12093,106 @@
       "carry_forward_bullets": [
         "D6.5b deletes the round form next, then S3 and the rest of S1f/S1g; cut-hang follows D6.5b; win-size moves to the (c) plan walk; S11.5r fixes the Zephyr loopback image."
       ]
+    },
+    "Round 4872": {
+      "decision_summary": "Repay the Windows split-package red and make the fleet provision what the lanes declare. The split form's additional pico library loads core files through #[path], whose spelling the compiler keeps with its .. parts and Windows separators, so the remap now walks those attributes and maps each spelling to its owning package; the prebuilt std's rustc-demangle locations under /rust/deps/<crate>-<version>/ are read as the toolchain's public paths, as /rustc/<commit>/library already is. cargo-mutants is asked its version as cargo's subcommand, and the Cmut lane names no need a --version probe cannot answer.",
+      "changes_bullets": [
+        "build_normalization: module_files maps #[path] spellings to their package",
+        "shipped_names: /rust/deps/<crate>-<version>/ is a toolchain public path",
+        "bx.toml: cargo-mutants version_args; runci_plan: Cmut needs dropped"
+      ],
+      "verification_bullets": [
+        "The round-fed gate bundle passed with no finding on the merged tree; build_normalization --selftest 63/63 and shipped_names --selftest 27/27 passed, runci_plan --selftest 22 cases passed. bx-provision --apply through the fleet journal returned 0 on all four build machines that take this repository, with the C1bnl codecs, gcc-multilib, clang and cargo-mutants 27.1.0 present. The Windows split package is judged by the hosted Platform jobs."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"
+      ],
+      "carry_forward_bullets": [
+        "Read the Platform split-package jobs of this landing; a finding other than the two causes repaid here is a new debt item."
+      ]
+    },
+    "Round 4873": {
+      "decision_summary": "The Windows release library of the pico ABI gathers its lanes on one integration branch and lands as one item: the doors of 12-02 each behind a capability of its own, the cooperative engine's application listener, the refused cookie judged as zenoh-pico judges it, the package's names, and the size rows that count a door's own bytes over the doors it brings (size-doors).\n\nThe pico ABI revision moves to 10 (`crates/wz-capi-pico/src/revision.rs`): `zext.h` becomes an umbrella over the `zext/` headers and `zext/errors.h` names, as `ZEXT_ERR_*`, the codes zenoh-pico defines; every change is an addition, so a program built against 8 keeps working. The final zext form (owner's ruling R0) re-baselines once before the first release, in a later landing.\n\nA pico header is rendered for its target platform. zenoh-pico 1.10.2's TLS stream header declares Mbed TLS 3's C internals, which no wz build implements: the `tls/` link is wz's own plane (`tls-mbedtls` provides `link-tls`). So a wz header states `Z_FEATURE_LINK_TLS` 0 and the capability by `WZ_FEATURE_LINK_TLS`.\n\nThe admin space is a layout axis of the header: the arms frozen on 2026-12-02 (host-peer, host-peer-ext) keep their layout; the release and its twin are host-peer-ext-admin and host-peer-admin. The admin arms state zenoh-pico's host value switches (FRAG_MAX_SIZE 300000, BATCH_UNICAST 65535, BATCH_MULTICAST 8192; owner's delegated ruling 2026-12-03), and the single-threaded arm is a package of its own (host-peer-ext-admin-st, host-peer-admin-st), read from the exports `zp_start_read_task` / `zp_spin_once`. zenoh-pico's default-off switches stay off.\n\nA tls locator's own keys lay over the session's per key, and a dial checks the server's name unless its key reads as no, as zenoh-pico reads them; the upstream TLS scripts pass 6/6 beside zenoh-pico's 6/6.\n\nFuzz targets drive the pico doors no target drove; what they found is repaired at its cause: a region head adopted with only its mark word zero, and a watch drop that waited forever on a session a step had ended. A session a step ended now lets every undeclaration, cancel and held release take its row at once, as zenoh-pico unregisters at undeclare.\n\norigin/main is merged in at 1cf0d6e01a. Scope is closed at these contents; behaviour-policy, the second TLS parity pass and the zext final form land next.",
+      "changes_bullets": [
+        "wz-capi-pico: ABI revision 10; zext/ headers; zext/errors.h codes.",
+        "wz-capi-pico: admin arms' value switches; single-threaded arms.",
+        "wz-capi-pico: tls locator keys over the session's; name checked.",
+        "wz-capi-pico: region head taken only when all zero; fuzz doors.",
+        "wz-capi-coop: an ended session lets undeclarations take their rows.",
+        "wz-session-core: lent-at-open tests read their quotas.",
+        "tests: pipe event threads joined before a transport drop.",
+        "docs/abi/capi-pico: 30 baselines at revision 10.",
+        "release-proof: lanes L23 to L27; coverage floor rows per door.",
+        "Generated config, Kconfig, schema and statement vectors.",
+        "Merge of origin/main at 1cf0d6e01a."
+      ],
+      "verification_bullets": [
+        "capi_abi_baseline_gate --check: PASS revision 10, 30 baselines.",
+        "pico_windows_package, fuzz_seeds, changed gate selftests: OK.",
+        "wz_config --check current; drop-in header, pinned lint: PASS.",
+        "ledger, soft-job, prose-name, census, citation: on budget.",
+        "upstream pico scripts 47/47 on wz beside zenoh-pico's own.",
+        "package_check on the Linux release build: 36 checks, 0 fail.",
+        "fuzz regress 8/8 targets; 60 s runs of each new target.",
+        "asan and coverage kit units 9/9; library units after repair.",
+        "library-unit cargo tests: runtime-coop 531, session-core 4213."
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "thumbv6m pico image: Arc in wz-capi-port blocks the build.",
+        "Upstream accept past MAX_ACCEPT_PENDING is not compared.",
+        "stab-send probe residual is open.",
+        "Release proof on the landed SHA: 4 packages, 1800 s stability, 152 mock cells, Windows single-threaded --test.",
+        "Value switches and st packages: size and memory remeasured on pc3-win at the landed SHA (C01/W04, W05/C03).",
+        "Doors over their approved Windows budget: app-transport, config-policy, config-document, shared-key-ids, time-base, remote-declaration-watch, device-requires, e2e-supervision, switch-doors (11,404 B over 9,086).",
+        "zext final form (R0): revision 11 re-baseline and the Wave 2 lanes.",
+        "TLS parity pass 2: unreadable material, row lookup, one judgment.",
+        "registry rows test red where groups are not beside links.",
+        "Fuzz harness build in the release profile's features.",
+        "Fuzz inputs of the region and watch defects are not committed: binary files the session's write guard refuses.",
+        "Large Transfer of the application plane: a wz door (transfer).",
+        "Linux package SONAME at its first link.",
+        "Layer S stability and allocation_faults lanes: control run due."
+      ]
+    },
+    "Round 4874": {
+      "decision_summary": "The capture analyzer steps a live handle about 20,000 rows a second, and its cost per step grew with the number of flows and sessions rather than with the new rows: every row-facts call wrote every flow object with its whole head (all of `ended_chains`, `context`, network, tcp, ...), and every session-table call wrote every session. Three additions on the live handle, all opt-in, the existing doors unchanged byte for byte:\n\n1. `wz_dissect_live_row_facts_since_flagged` with `WZ_DISSECT_ROW_FACTS_CHANGED_HEADS`: a flow whose head is the one this door last handed the consumer is written as its `list_id`, `\"head_unchanged\":true` and its new rows. The heads held are the ones the consumer was GIVEN: a document left untaken, a failed call, another declaration text, a cursor below the last ceiling, a stopped call or a move to the next container lets them go. Flags 0 is the old door, which is now a thin call of the shared body. Measured in release, two new rows a step: 512 flows 1,317,042 B / 5.27 ms per call without the flag, 34,442 B / 2.93 ms with it; 64 flows 166,561 B / 1.76 ms against 10,309 B / 1.51 ms.\n2. A flow's identity across documents is its `list_id`; the order rule (first sight, survivors keep their order when a ceiling drops flows, new flows at the end) is written into the header. A replaced list whose counter had caught up with the old one is now told apart by its birth stamp.\n3. `wz_dissect_live_session_table_since(handle, after_seq, out)`: the rows moved after a cursor, each with `row_id` and `change_seq`, the rows a ceiling or a released container took under `gone`, and the new cursor; cursor 0 writes the full door's rows in its order.\n\nRevisions: fields 97, row_facts 37, session_table 18, ABI 69. A failed row-facts call now also drops the document the handle held, as the door's documentation always said.",
+      "changes_bullets": [
+        "wz-capture: changed-heads walk (`Heads`, per-flow revision and birth stamps), session table since writer with change sequence and `gone`; fields 97, row_facts 37, session_table 18.",
+        "wz-capi-dissect: `wz_dissect_live_row_facts_since_flagged`, `wz_dissect_live_session_table_since`, ABI 69; header and C consumer follow; a failed row-facts call drops the held document.",
+        "wz-fuzz live target, capi_abi_pin and analysis_surface_parity list the new doors."
+      ],
+      "verification_bullets": [
+        "wz-capture tests and clippy with `dissect`; wz-capi-dissect tests (298 lib, 4 memory gate) and clippy; wz-fuzz bins check.",
+        "Layer C1bo (C consumer against the header, release ABI pin) pass; Layer C1cap pass.",
+        "doc_revision_consumer_pin, capi_unknown_value_policy, analysis_surface_parity: pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does"
+      ],
+      "carry_forward_bullets": [
+        "The heads map and the session-table memory are not counted in the handle's `memory` document, so its figures stay a floor.",
+        "A decryption pass or a reopened list restamps every flow, so the next flagged call writes every head (correct, not minimal)."
+      ]
+    },
+    "Round 4875": {
+      "decision_summary": "Round 4874 landed the live-handle doors for unchanged flow heads and moved session rows, and with them five removal sites in wz-capture that discard_site_lint had not seen: the flow table's revision stamps leaving with their row, the session-table since-memory moving its held rows and letting go of gone rows a consumer was told of, and two test consumers applying a since document. None drops evidence read from a capture; each is now registered in the lint's ALLOWED list with the reason it owes nothing. The other static-gate reds measured on the same main belong to other landings and are repaid in another lane.",
+      "changes_bullets": [
+        "scripts/lib/discard_site_lint.py: five ALLOWED entries for the round-4874 sites, each with its reason."
+      ],
+      "verification_bullets": [
+        "discard_site_lint: OK (150 sites, 111 registered); its selftest passes."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {

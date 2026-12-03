@@ -177,6 +177,41 @@ fn a_group_the_stack_does_not_join_fails_the_open_by_name() {
     );
 }
 
+/// A group the stack does not join is judged as a port the open could not listen on, in a session
+/// the library drives as in one the program drives: where the open requires it (the default) it
+/// fails the open by its row, and where it does not, beside a group the stack joins, the open goes
+/// on without it. The CONTROL is the other group, joined and beaconed on. Turned red by a refusal
+/// that fails the open whatever the persistence (`Core::join_groups` not asking
+/// `Core::goes_on_without`).
+#[cfg(feature = "multicast-beside-unicast")]
+#[test]
+fn a_group_the_stack_does_not_join_is_passed_over_where_the_open_goes_on_without_it() {
+    let refused = "udp/239.9.9.9:7447#iface=lan9";
+    let config = |listen_required| {
+        let mut config = member_config(1, GROUP);
+        let mut other = config.groups[0].clone();
+        other.endpoint = refused.to_owned();
+        config.groups.push(other);
+        config.persistence.listen_required = listen_required;
+        config
+    };
+    let network = Arc::new(Network::default());
+    match open_member(&network, 1, config(true)) {
+        Err(OpenError::Group(why)) => {
+            assert_eq!(why.endpoint, crate::EndpointAt::Group(1), "{why}");
+        }
+        Err(other) => panic!("refused as {other:?}"),
+        Ok(_) => panic!("opened"),
+    }
+
+    let network = Arc::new(Network::default());
+    let member = open_member(&network, 1, config(false)).expect("the open goes on without it");
+    assert_eq!(network.joins_of(1), 1, "CONTROL: the group the stack joins");
+    SessionDrive::start_read_task(&*member).expect("the read task starts");
+    eventually("the beacon of the open", || network.beacons_of(1) == 1);
+    SessionDrive::close(&*member);
+}
+
 /// An endpoint that names no group a session joins is refused by the reading of it, by its
 /// reason, before the stack is asked: no multicast address, metadata a group does not keep, an
 /// extra group of the other family. The CONTROL is [`GROUP`], which is joined. Turned red by a
@@ -1475,6 +1510,7 @@ mod asked {
                 WireKey::literal(),
                 None,
                 wz_capi_port::EntityOrder::Queryable {
+                    history: false,
                     complete: false,
                     allowed_origin: Locality::Remote,
                     sink: QueryableSink::shared(
@@ -1653,6 +1689,7 @@ mod asked {
                 WireKey::literal(),
                 None,
                 wz_capi_port::EntityOrder::Queryable {
+                    history: false,
                     complete: false,
                     allowed_origin: Locality::Remote,
                     sink: QueryableSink::shared(
@@ -3349,7 +3386,7 @@ mod woken {
         };
         let bare = declare();
         assert_eq!(
-            member.publish_filtered(bare, b"general", None),
+            member.publish_filtered(bare, b"general", crate::tests::bare()),
             wz_capi_port::FilteredPut::NotPlain,
             "CONTROL: a row that keeps no plain way sends nothing itself"
         );
@@ -3365,7 +3402,7 @@ mod woken {
         );
         assert!(
             matches!(
-                member.publish_filtered(filter, b"plain", None),
+                member.publish_filtered(filter, b"plain", crate::tests::bare()),
                 wz_capi_port::FilteredPut::Sent(Ok(_))
             ),
             "the bare put is sent the plain way"
@@ -4831,6 +4868,184 @@ mod link_slots {
             "the second group is slot 33"
         );
         SessionDrive::close(&*engine);
+    }
+}
+
+/// A member let go of for a jump of its reliable channel (`reliable-gap-reconnect`) took with it
+/// the declarations this session retracted at its departure, and zenoh-pico asks nothing of a
+/// member that arrives: on its return the session asks the group again what its write filters
+/// asked at their declaration, and nothing more often. The member is a peer of the test's hand,
+/// its beacon and its numbered frames handed to the session as the group's stack hands them in;
+/// what the session asks is read off what its stack wrote on the group.
+mod gap_return {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use wz_capi_port::group::GroupDeclarations;
+    use wz_capi_port::{FilterPlane, PeerLists, SessionDrive, SessionEngine, WireKey};
+    use wz_session_core::frame_encode::encode_frame_with_push;
+    use wz_session_core::handshake_encode::encode_multicast_close_into_slice;
+    use wz_session_core::policy::{ReliableGapReconnect, SessionPolicy, WriteFilterScope};
+    use wz_session_core::push_build::build_push_literal;
+
+    use super::in_place::{beacon, hand_in};
+    use super::{eventually, member_config, Engine, EngineHold, Network, GROUP};
+    use crate::tests::group_stack::open_member_under;
+
+    /// The key the session's write filter asks the group for.
+    const KEY: &str = "demo/gap/filtered";
+
+    /// The member the test's hand plays.
+    const MEMBER: u8 = 9;
+
+    /// The policies of the build's defaults with every jump of a reliable channel letting its
+    /// member go, and the write filters' asks at `scope`. The test build keeps every value of a
+    /// policy in its domain (`policy-selection` among the crate's dev-dependencies).
+    fn under(scope: WriteFilterScope) -> SessionPolicy {
+        let mut policy = SessionPolicy::defaults();
+        policy
+            .select_reliable_gap_reconnect(ReliableGapReconnect::Always)
+            .expect("the test build keeps every value of reliable-gap-reconnect in its domain");
+        policy
+            .select_write_filter_scope(scope)
+            .expect("the test build keeps every value of write-filter-scope in its domain");
+        policy
+    }
+
+    /// Member 1's session under `policy`, its read task started, with a write filter on [`KEY`],
+    /// on a group told the session's declarations, the one a write filter asks
+    /// (`GroupDeclarations::asks_for_filters`).
+    fn open_filtering(network: &Arc<Network>, policy: SessionPolicy) -> EngineHold<Engine> {
+        let mut config = member_config(1, GROUP);
+        config.groups[0].declarations = GroupDeclarations::Mapped;
+        let session = open_member_under(network, 1, config, policy).expect("the member joins");
+        SessionDrive::start_read_task(&*session).expect("the read task starts");
+        session
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                KEY,
+                &WireKey::literal(),
+                None,
+                false,
+                None,
+            )
+            .expect("a session with ids left declares a filter");
+        session
+    }
+
+    /// How many datagrams the session wrote on the group that name [`KEY`]: each an Interest of
+    /// its filter, as nothing else it sends names the key.
+    fn asked(network: &Network) -> usize {
+        network
+            .datagrams
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(from, datagram)| {
+                *from == 1 && datagram.windows(KEY.len()).any(|at| at == KEY.as_bytes())
+            })
+            .count()
+    }
+
+    /// One reliable frame of the member's numbered `sn`.
+    fn numbered(sn: u64) -> Vec<u8> {
+        let put = build_push_literal("demo/gap/put", b"x").expect("a put");
+        encode_frame_with_push(sn, put, true)
+    }
+
+    /// The member's beacon and its first frame, which make it a member the session knows.
+    fn arrive(network: &Network, session: &Engine) {
+        let mut datagram = beacon(MEMBER);
+        datagram.extend_from_slice(&numbered(0));
+        hand_in(network, 1, MEMBER, &datagram);
+        eventually("the member to be known", || {
+            session.group_member_zids().len() == 1
+        });
+    }
+
+    /// The member's reliable channel jumps from 0 to 5, which lets it go.
+    fn jump(network: &Network, session: &Engine) {
+        hand_in(network, 1, MEMBER, &numbered(5));
+        eventually("the member to be let go for the gap", || {
+            session.group_member_zids().is_empty()
+        });
+    }
+
+    /// The member beacons again, which makes it a member again.
+    fn come_back(network: &Network, session: &Engine) {
+        hand_in(network, 1, MEMBER, &beacon(MEMBER));
+        eventually("the member to be known again", || {
+            session.group_member_zids().len() == 1
+        });
+    }
+
+    /// Long enough for a read that owed an ask to have made it.
+    fn settle() {
+        std::thread::sleep(Duration::from_millis(300));
+    }
+
+    /// The return of a member let go of for a gap asks the group again for its members'
+    /// subscribers on the filter's key, once; its first arrival asked nothing again. CONTROL: the
+    /// filter's Interest at its declaration. Turned red by a return that owes nothing
+    /// (`FaceCells::note_members`), a renewed ask that leaves the filters out
+    /// (`Core::ask_filters_of` not called where `GroupFace::renew_asks` answers `true`), or
+    /// a mark of the return left standing, which asks at every read.
+    #[test]
+    fn a_member_let_go_for_a_gap_is_asked_again_on_its_return_what_the_filters_asked() {
+        let network = Arc::new(Network::default());
+        let session = open_filtering(&network, under(WriteFilterScope::Session));
+        eventually("CONTROL: the filter's Interest at its declaration", || {
+            asked(&network) == 1
+        });
+        arrive(&network, &session);
+        settle();
+        assert_eq!(asked(&network), 1, "a first arrival asks nothing again");
+        jump(&network, &session);
+        come_back(&network, &session);
+        eventually("the filter's Interest again on the member's return", || {
+            asked(&network) == 2
+        });
+        settle();
+        assert_eq!(asked(&network), 2, "asked again once");
+        SessionDrive::close(&*session);
+    }
+
+    /// A member that left by its close returns as any first member does, and declares what it
+    /// holds to the session as to every new peer: nothing is asked again. Turned red by a
+    /// departure of another reason than a gap kept as one (`FaceCells::note_members`).
+    #[test]
+    fn a_member_that_closed_and_returns_is_asked_nothing_again() {
+        let network = Arc::new(Network::default());
+        let session = open_filtering(&network, under(WriteFilterScope::Session));
+        eventually("CONTROL: the filter's Interest at its declaration", || {
+            asked(&network) == 1
+        });
+        arrive(&network, &session);
+        let mut close = [0u8; 8];
+        let len = encode_multicast_close_into_slice(&mut close).expect("a close");
+        hand_in(&network, 1, MEMBER, &close[..len]);
+        eventually("the member to leave", || {
+            session.group_member_zids().is_empty()
+        });
+        come_back(&network, &session);
+        settle();
+        assert_eq!(asked(&network), 1, "a member that closed is asked nothing");
+        SessionDrive::close(&*session);
+    }
+
+    /// Under `write-filter-scope = off` a filter asks no group at its declaration, and so none on
+    /// a gap-lost member's return either. Turned red by `Core::ask_filters_of` asking under
+    /// `off`.
+    #[test]
+    fn under_filters_that_ask_nothing_a_return_asks_nothing() {
+        let network = Arc::new(Network::default());
+        let session = open_filtering(&network, under(WriteFilterScope::Off));
+        arrive(&network, &session);
+        jump(&network, &session);
+        come_back(&network, &session);
+        settle();
+        assert_eq!(asked(&network), 0, "nothing asked under off");
+        SessionDrive::close(&*session);
     }
 }
 

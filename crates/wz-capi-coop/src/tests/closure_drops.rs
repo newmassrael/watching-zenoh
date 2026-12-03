@@ -190,6 +190,7 @@ fn the_close_lets_go_of_each_kind_the_build_keeps() {
                 WireKey::literal(),
                 None,
                 wz_capi_port::EntityOrder::Queryable {
+                    history: false,
                     complete: false,
                     allowed_origin: Locality::Any,
                     sink
@@ -365,6 +366,7 @@ fn a_queryables_callback_is_dropped_once_on_each_end() {
                 WireKey::literal(),
                 None,
                 wz_capi_port::EntityOrder::Queryable {
+                    history: false,
                     complete: false,
                     allowed_origin: Locality::Remote,
                     sink: sink(counts),
@@ -445,6 +447,7 @@ fn a_queryable_undeclared_while_a_query_owes_it_a_call_is_let_go_of_after_it() {
                 WireKey::literal(),
                 None,
                 wz_capi_port::EntityOrder::Queryable {
+                    history: false,
                     complete: false,
                     allowed_origin: Locality::Remote,
                     sink: sink(me),

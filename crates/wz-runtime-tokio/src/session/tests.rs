@@ -3087,6 +3087,17 @@ fn a_publish_refused_for_want_of_the_push_codec_projects_as_itself() {
     assert!(projected.to_string().contains("codec-push"), "{projected}");
 }
 
+/// A blocking publish that expired on a kept session keeps that reason through the aliased
+/// surface's projection, apart from a link that is down. Turned red by a projection that folds it
+/// into `TransportUnavailable`.
+#[test]
+fn a_publish_expired_on_a_kept_session_projects_as_itself() {
+    let projected = PublishAliasError::from(PublishError::Expired);
+    assert_eq!(projected, PublishAliasError::Expired);
+    assert_ne!(projected, PublishAliasError::TransportUnavailable);
+    assert!(projected.to_string().contains("deadline"), "{projected}");
+}
+
 #[test]
 fn publish_aliased_auto_error_display_names_the_violating_id() {
     // Display impl must surface the id so a logged error line is
@@ -15305,8 +15316,13 @@ fn remote_subscriber_listener_delivers_decl_and_undecl_events() {
                 id: 5,
                 keyexpr: "home/temp".to_string(),
                 peer: None,
+                initial: false,
             },
-            DeclEvent::Undeclared { id: 5, peer: None },
+            DeclEvent::Undeclared {
+                id: 5,
+                keyexpr: "home/temp".to_string(),
+                peer: None,
+            },
         ],
         "both directions arrive as owned events in wire order"
     );
@@ -15372,8 +15388,13 @@ fn remote_queryable_listener_delivers_decl_and_undecl_events() {
                 id: 7,
                 keyexpr: "home/temp".to_string(),
                 peer: None,
+                initial: false,
             },
-            DeclEvent::Undeclared { id: 7, peer: None },
+            DeclEvent::Undeclared {
+                id: 7,
+                keyexpr: "home/temp".to_string(),
+                peer: None,
+            },
         ]
     );
     assert!(listener.undeclare());
@@ -15417,26 +15438,30 @@ fn remote_queryable_listener_from_held_tells_what_the_peer_holds_first() {
     declare(&make_decl_queryable(4, "home/live"));
     declare(&make_undecl_queryable(3));
     session.drain_deferred_fires();
-    let declared = |id: u64, key: &str| DeclEvent::Declared {
+    let declared = |id: u64, key: &str, initial: bool| DeclEvent::Declared {
         id,
         keyexpr: key.to_string(),
+        peer: None,
+        initial,
+    };
+    // The retraction names the key the held declaration was made on, which the wire omits.
+    let retracted = DeclEvent::Undeclared {
+        id: 3,
+        keyexpr: "home/held".to_string(),
         peer: None,
     };
     assert_eq!(
         *held.lock().unwrap(),
         vec![
-            declared(3, "home/held"),
-            declared(4, "home/live"),
-            DeclEvent::Undeclared { id: 3, peer: None },
+            declared(3, "home/held", true),
+            declared(4, "home/live", false),
+            retracted.clone(),
         ],
         "what was held, ahead of what came after"
     );
     assert_eq!(
         *plain.lock().unwrap(),
-        vec![
-            declared(4, "home/live"),
-            DeclEvent::Undeclared { id: 3, peer: None },
-        ],
+        vec![declared(4, "home/live", false), retracted],
         "the plain form is told only what came after"
     );
     assert!(from_held.undeclare());
@@ -15474,6 +15499,7 @@ fn remote_subscriber_listener_from_held_tells_what_the_peer_holds_first() {
             id: 8,
             keyexpr: "home/sub".to_string(),
             peer: None,
+            initial: true,
         }]
     );
     assert!(listener.undeclare());
@@ -15551,8 +15577,14 @@ fn remote_token_listener_delivers_decl_and_undecl_events() {
                 id: 9,
                 keyexpr: "liveliness/x".to_string(),
                 peer: None,
+                initial: false,
             },
-            DeclEvent::Undeclared { id: 9, peer: None },
+            // The session keeps no table of a peer's tokens, so the retraction names no key.
+            DeclEvent::Undeclared {
+                id: 9,
+                keyexpr: String::new(),
+                peer: None,
+            },
         ]
     );
     assert!(listener.undeclare());
@@ -15632,6 +15664,7 @@ fn decl_listener_callback_may_reenter_session_apis() {
             id: 2,
             keyexpr: "home/temp".to_string(),
             peer: None,
+            initial: false,
         }],
         "callback ran once without deadlocking"
     );
@@ -15646,7 +15679,11 @@ fn decl_listener_callback_may_reenter_session_apis() {
     );
     assert_eq!(
         *inner_log.lock().unwrap(),
-        vec![DeclEvent::Undeclared { id: 2, peer: None }],
+        vec![DeclEvent::Undeclared {
+            id: 2,
+            keyexpr: "home/temp".to_string(),
+            peer: None,
+        }],
         "the listener registered from inside a callback is live"
     );
 }
@@ -16338,6 +16375,7 @@ fn dispatch_iteration_event_fans_and_drains_in_one_call() {
             id: 4,
             keyexpr: "home/temp".to_string(),
             peer: None,
+            initial: false,
         }],
         "one SSOT call fanned the declare AND drained the deferred fire"
     );
@@ -18099,6 +18137,7 @@ fn a_driver_refusal_charges_n_dropped_and_no_sent_counter() {
         LinkDropCause::Oversize,
         LinkDropCause::WriterGone,
         LinkDropCause::NoTxSlot,
+        LinkDropCause::NoRoom,
     ] {
         let (actions, driver) = crate::test_fixtures::refusing_actions(cause);
         actions
@@ -18291,13 +18330,19 @@ fn a_writer_gone_refusal_closes_the_f2_send_gate() {
 /// this frame at this moment (the lend-only profile's refusal of a send whose
 /// slot pool is dry) refills its pool as frames are written, so the next send
 /// finds a slot, and closing the gate on it would turn a dry pool into a dead
-/// session. Both causes run through the one body.
+/// session. [`LinkDropCause::NoRoom`] is the third: a datagram the link had no
+/// room for now is lost, and the link takes the next once it has room. The
+/// causes run through the one body.
 #[cfg(feature = "codec-push")]
 #[test]
 fn an_oversize_refusal_leaves_the_f2_send_gate_open() {
     use wz_session_core::link::LinkDropCause;
 
-    for cause in [LinkDropCause::Oversize, LinkDropCause::NoTxSlot] {
+    for cause in [
+        LinkDropCause::Oversize,
+        LinkDropCause::NoTxSlot,
+        LinkDropCause::NoRoom,
+    ] {
         let (actions, driver) = crate::test_fixtures::refusing_actions(cause);
 
         for attempt in ["first", "second"] {

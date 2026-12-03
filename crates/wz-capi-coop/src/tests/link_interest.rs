@@ -163,6 +163,7 @@ fn a_listener_answers_the_interest_of_a_pico_clients_querier() {
                     None,
                     wz_capi_port::EntityOrder::Queryable {
                         complete: false,
+                        history: false,
                         allowed_origin: Locality::Any,
                         sink: QueryableSink::shared(
                             |_query: &QueryRef<'_>,
@@ -224,6 +225,7 @@ fn a_coop_clients_queriers_match_a_coop_listeners_queryable_as_its_completeness_
                     None,
                     wz_capi_port::EntityOrder::Queryable {
                         complete: false,
+                        history: false,
                         allowed_origin: Locality::Any,
                         sink: QueryableSink::shared(
                             |_query: &QueryRef<'_>,

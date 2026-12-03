@@ -1101,6 +1101,7 @@ impl Engine {
                     tokio_engine::wire_key_of(0, None),
                     None,
                     wz_capi_port::EntityOrder::Queryable {
+                        history: false,
                         complete: ADMIN_QUERYABLE_COMPLETE,
                         allowed_origin: tokio_engine::engine_locality(Locality::Any),
                         sink,
@@ -1447,6 +1448,7 @@ impl Engine {
                         links,
                         None,
                         wz_capi_port::EntityOrder::Queryable {
+                            history: false,
                             complete,
                             allowed_origin: tokio_engine::engine_locality(origin),
                             sink: tokio_engine::queryable_sink(
@@ -4439,6 +4441,19 @@ mod tokio_engine {
             FanoutError::HeldConduit => zerror!(
                 "the publication on {} was dropped: another sender held its conduit and the \
                  session's queue profile drops such a publication at once and reports it",
+                publication.key
+            )
+            .into(),
+            FanoutError::Expired => zerror!(
+                "the publication on {} was dropped: its link took nothing of it within the \
+                 deadline, and the session's tx-expiry-keeps-session policy kept the session",
+                publication.key
+            )
+            .into(),
+            FanoutError::RetriedChain => zerror!(
+                "the publication on {} states a retry, and on a link it is a chain of \
+                 fragments longer than that link's queue holds, which only a send that waits \
+                 begins: it was not sent on that link",
                 publication.key
             )
             .into(),

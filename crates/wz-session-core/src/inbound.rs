@@ -928,7 +928,11 @@ impl<'f> Iterator for ReadEntries<'f> {
 #[derive(Clone, Copy)]
 pub struct ReadChain<'a> {
     list: ReadList<'a>,
-    #[cfg(any(feature = "codec-init-body", feature = "codec-open-body"))]
+    // Kept where a reader of it is linked: an Init's patch and region, an Open's bound.
+    #[cfg(any(
+        feature = "codec-init-body",
+        all(feature = "codec-open-body", feature = "handshake-regions")
+    ))]
     answers: ChainAnswers<'a>,
 }
 
@@ -937,13 +941,35 @@ pub struct ReadChain<'a> {
     feature = "codec-frame",
     feature = "session-unicast"
 ))]
-impl ReadChain<'_> {
+impl<'a> ReadChain<'a> {
     /// The chain of a message that hands none to the judgement.
     const EMPTY: Self = Self {
         list: None,
-        #[cfg(any(feature = "codec-init-body", feature = "codec-open-body"))]
+        #[cfg(any(
+            feature = "codec-init-body",
+            all(feature = "codec-open-body", feature = "handshake-regions")
+        ))]
         answers: ChainAnswers::NONE,
     };
+
+    /// The chain `list` of an Init or an Open, with what the one walk of its read found for its
+    /// readers (`answers`), of which a build that links none of those readers keeps nothing.
+    #[cfg(any(feature = "codec-init-body", feature = "codec-open-body"))]
+    fn read(list: ReadList<'a>, answers: ChainAnswers<'a>) -> Self {
+        #[cfg(not(any(
+            feature = "codec-init-body",
+            all(feature = "codec-open-body", feature = "handshake-regions")
+        )))]
+        let _ = answers;
+        Self {
+            list,
+            #[cfg(any(
+                feature = "codec-init-body",
+                all(feature = "codec-open-body", feature = "handshake-regions")
+            ))]
+            answers,
+        }
+    }
 }
 
 /// What the one read of a handshake chain where it lies answers for the readers every build links
@@ -2373,7 +2399,7 @@ pub(crate) fn read_control(bytes: &[u8]) -> Result<(ControlRead<'_>, usize), Inb
                         s: view.body.s,
                         cookie: view.body.cookie.as_ref().map(|cookie| *cookie.inner()),
                     }),
-                    ReadChain { list, answers },
+                    ReadChain::read(list, answers),
                     admission,
                 )
             }
@@ -2401,7 +2427,7 @@ pub(crate) fn read_control(bytes: &[u8]) -> Result<(ControlRead<'_>, usize), Inb
                         initial_sn: view.body.initial_sn,
                         cookie: view.body.cookie.as_ref().map(|cookie| *cookie.inner()),
                     }),
-                    ReadChain { list, answers },
+                    ReadChain::read(list, answers),
                     admission,
                 )
             }

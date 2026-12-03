@@ -836,7 +836,7 @@ pub(crate) fn open_router_blocking(
                 dial,
                 listen,
                 listen_phase,
-                tls,
+                SessionTls::from(tls),
                 link_conf,
                 offer,
                 node_forwarder,
@@ -942,7 +942,7 @@ async fn run_router(
     dial: DialPhase,
     listen: Vec<String>,
     listen_phase: ListenPhase,
-    tls: CapiTlsConfig,
+    tls: SessionTls,
     link_conf: LinkConf,
     offer: SessionOffer,
     forwarder: Arc<RouterForwarder>,
@@ -1069,7 +1069,10 @@ async fn run_router(
             }
         }
     }
-    let dial_config = match connect.first().map(|endpoint| dial_config(&tls, endpoint)) {
+    let dial_config = match connect
+        .first()
+        .map(|endpoint| dial_config(tls.for_link(TlsRole::Dial, endpoint), endpoint))
+    {
         None => DialConfig::default(),
         Some(Ok(config)) => config,
         Some(Err(error)) => {

@@ -61,12 +61,13 @@ import elf_facts  # noqa: E402
 #   declared-node    deploy/host-slot-node/src/bin/declared_node.rs   SURFACE_REVISION
 EXPECTED = {
     "capi-pico": {
-        "revision": 7,
+        "revision": 9,
         "layout": {
             "multi_thread": True,
             "unstable_api": True,
             "local_subscriber": False,
             "local_queryable": False,
+            "admin_space": False,
         },
     },
     "capi-c": {

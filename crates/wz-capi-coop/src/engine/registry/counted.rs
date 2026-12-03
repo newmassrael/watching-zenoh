@@ -88,7 +88,7 @@ mod tests {
             0
         };
         let queryables = if cfg!(feature = "queryable") {
-            rows.queryables
+            rows.queryable_rows()
         } else {
             0
         };

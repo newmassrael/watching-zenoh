@@ -1,0 +1,298 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! How a session holds the endpoints it dials (`CoopConfig::dial_set`): as alternatives, the
+//! first that answers its dial role's link, or each as a peer of its own, the others dialled once
+//! as faces beside the dial role's once its link is up (`DialSet::Every`).
+//!
+//! The tests of two answering nodes run in the simulated world (`tests::sim`) under each seed of
+//! its list, its two nodes the world's stand-ins; the tests of an endpoint that refuses its dial,
+//! of the open's persistence past one (`CoopConfig::persistence`) and of a port held elsewhere
+//! run over the host's loopback, whose refused connect and held port are the host's own.
+
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+use super::sim::{each_seed, Sim, STAND_IN_AT};
+use super::{config, open_with, open_with_result, CatchAll, Router, LOOPBACK};
+use crate::{
+    CoopConfig, DialSet, EndpointAt, EndpointRefusal, OpenError, OpenPersistence, OpenRetry,
+    Refusal,
+};
+use wz_session_core::WhatAmI;
+
+/// The second node is another node: a session holds one face for each zid.
+const SECOND_ZID: u8 = 0xc5;
+
+/// Where the world's second stand-in accepts, beside the first's address.
+const SECOND_AT: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3)), 7447);
+
+/// A peer's config in the world that dials both stand-ins, the first first, held as `dial_set`.
+fn both(sim: &Sim, dial_set: DialSet) -> CoopConfig {
+    CoopConfig {
+        endpoints: vec![format!("udp/{STAND_IN_AT}"), format!("udp/{SECOND_AT}")],
+        dial_set,
+        whatami: WhatAmI::Peer,
+        ..sim.config()
+    }
+}
+
+/// A peer that holds each endpoint as a peer of its own opens with a face up to each: the open
+/// returns once the face dialled beside the dial role's answered, as zenoh-pico's peer open adds
+/// each peer before it returns. Turned red by an open that dials the first endpoint alone, or one
+/// that returns before the endpoint dialled beside it answered.
+#[test]
+fn a_peer_opens_with_a_face_up_to_each_endpoint_it_dials() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _first = sim.stand_in(CatchAll::None);
+        let _second = sim.stand_in_as(SECOND_AT, SECOND_ZID, CatchAll::None);
+        let engine = sim.open(both(&sim, DialSet::Every));
+        assert_eq!(engine.faces_up(), 2, "seed {seed:#x}");
+    });
+}
+
+/// Alternatives open to the first that answers and dial no other, whatever the session steps
+/// after: the CONTROL of the test above, and a client's endpoints. Turned red by alternatives
+/// dialled as peers of their own.
+#[test]
+fn alternatives_open_to_the_first_that_answers_alone() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _first = sim.stand_in(CatchAll::None);
+        let _second = sim.stand_in_as(SECOND_AT, SECOND_ZID, CatchAll::None);
+        let engine = sim.open(both(&sim, DialSet::FirstAnswering));
+        assert_eq!(engine.faces_up(), 1, "seed {seed:#x}");
+        sim.rest(&engine);
+        assert_eq!(
+            engine.faces_up(),
+            1,
+            "seed {seed:#x}: no endpoint is dialled after"
+        );
+    });
+}
+
+/// A session whose open only begins its dial (`OpenUntil::DialBegun`) dials the endpoints beside
+/// the dial role's from the step whose look brought that link up: no face is up at the open, and
+/// the steps bring one up to each. Turned red by a read that leaves the endpoints besides it owed.
+#[test]
+fn a_session_stepped_from_its_first_dial_adds_the_others_once_its_link_is_up() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _first = sim.stand_in(CatchAll::None);
+        let _second = sim.stand_in_as(SECOND_AT, SECOND_ZID, CatchAll::None);
+        let engine = sim.open_begun(both(&sim, DialSet::Every));
+        assert_eq!(engine.faces_up(), 0, "CONTROL: the open waited for no link");
+        sim.steps_until(&engine, 0, "a face up to each endpoint", || {
+            engine.faces_up() == 2
+        });
+    });
+}
+
+/// A session that admits no face beside its dial role's opens to the first endpoint that answers
+/// and passes the others over: the face each would take is refused as one past `max_faces`, and
+/// the open goes on. Turned red by an open that fails on a face it could not add.
+#[test]
+fn a_peer_with_no_face_to_spare_opens_on_its_dial_alone() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _first = sim.stand_in(CatchAll::None);
+        let _second = sim.stand_in_as(SECOND_AT, SECOND_ZID, CatchAll::None);
+        let engine = sim.open(CoopConfig {
+            max_faces: 0,
+            ..both(&sim, DialSet::Every)
+        });
+        assert_eq!(engine.faces_up(), 1, "seed {seed:#x}");
+    });
+}
+
+/// An endpoint that refuses its dial is passed over twice: the dial role's link goes on to the
+/// next endpoint, and the refused one, dialled again beside it once that link is up, as
+/// zenoh-pico's peer adds every connect locator still pending, takes its face with its refusal
+/// and the open returns on the one face up. Turned red by an open that fails, or waits on, an
+/// endpoint dialled beside the dial role's that does not answer.
+#[test]
+fn an_endpoint_that_refuses_its_dial_is_passed_over_and_the_open_goes_on() {
+    let refused = refused_port();
+    let router = Router::start(CatchAll::None);
+    let engine = open_with(CoopConfig {
+        endpoints: vec![format!("tcp/127.0.0.1:{refused}"), router.endpoint()],
+        dial_set: DialSet::Every,
+        whatami: WhatAmI::Peer,
+        ..config(&router)
+    });
+    assert_eq!(engine.faces_up(), 1);
+}
+
+/// A loopback port nothing listens on: a TCP dial to it is refused by the host at once.
+fn refused_port() -> u16 {
+    std::net::TcpListener::bind(SocketAddr::from((LOOPBACK, 0)))
+        .and_then(|taken| taken.local_addr())
+        .expect("a free loopback port")
+        .port()
+}
+
+/// A peer that listens and dials `endpoint`, under `persistence`.
+fn listening_peer(router: &Router, endpoint: String, persistence: OpenPersistence) -> CoopConfig {
+    CoopConfig {
+        endpoints: vec![endpoint],
+        dial_set: DialSet::Every,
+        persistence,
+        whatami: WhatAmI::Peer,
+        listen: vec!["tcp/127.0.0.1:0".to_owned()],
+        ..config(router)
+    }
+}
+
+/// A peer that listens and whose endpoints to dial all refuse opens on its port, as zenoh-pico's
+/// peer whose listener opened leaves its connect locators to its background task; told to fail
+/// on them, it fails with partial connectivity, as pico's does. The CONTROL is the same peer that
+/// does not listen, whose open fails as unreachable whatever it is told. Turned red by a dial
+/// role that ends the session of a listening peer (`Core::rest_or_require`), by an open that
+/// waits on a resting face (`UnicastLink::open_settled`), or by the refusal not mapped
+/// (`dial_refusal`).
+#[test]
+fn a_listening_peer_whose_endpoints_all_refuse_opens_unless_told_to_fail() {
+    let router = Router::start(CatchAll::None);
+    let refused = format!("tcp/127.0.0.1:{}", refused_port());
+    let engine = open_with(listening_peer(
+        &router,
+        refused.clone(),
+        OpenPersistence::default(),
+    ));
+    assert_eq!(engine.faces_up(), 0);
+    assert_eq!(engine.listening().len(), 1, "the peer listens");
+    drop(engine);
+    let required = OpenPersistence {
+        connect_required: true,
+        ..OpenPersistence::default()
+    };
+    assert_eq!(
+        open_with_result(listening_peer(&router, refused.clone(), required)),
+        Some(OpenError::PartialConnectivity)
+    );
+    let dialling_only = |persistence| CoopConfig {
+        listen: Vec::new(),
+        ..listening_peer(&router, refused.clone(), persistence)
+    };
+    for persistence in [OpenPersistence::default(), required] {
+        assert!(
+            matches!(
+                open_with_result(dialling_only(persistence)),
+                Some(OpenError::Unreachable(_))
+            ),
+            "CONTROL: {persistence:?}"
+        );
+    }
+}
+
+/// An open told to fail on an endpoint it does not reach fails with partial connectivity when one
+/// dialled besides the dial role's refuses, where the open not told so goes on (the test above
+/// it). Turned red by an open that does not count the faces dialled besides that came up
+/// (`Core::besides_short`).
+#[test]
+fn a_required_endpoint_dialled_beside_the_dial_role_that_refuses_fails_the_open() {
+    let router = Router::start(CatchAll::None);
+    let refused = refused_port();
+    assert_eq!(
+        open_with_result(CoopConfig {
+            endpoints: vec![format!("tcp/127.0.0.1:{refused}"), router.endpoint()],
+            dial_set: DialSet::Every,
+            persistence: OpenPersistence {
+                connect_required: true,
+                ..OpenPersistence::default()
+            },
+            whatami: WhatAmI::Peer,
+            ..config(&router)
+        }),
+        Some(OpenError::PartialConnectivity)
+    );
+}
+
+/// An endpoint dialled besides the dial role's that does not answer yet is dialled again at the
+/// retry's pace while what is left of the open's retry lasts: told to fail on it, the open waits
+/// and returns with a face up to each once its node answers; with no retry it fails. Turned red
+/// by a face dialled besides that goes at its first refusal (`LinkRole::Added`), by a retry not
+/// handed down from the dial role (`UnicastLink::retry_left`), or by an open that does not wait
+/// for a face waiting to dial again (`Core::besides_pending`). Each open dials a router of its
+/// own: a stand-in answers one session.
+#[test]
+fn an_endpoint_dialled_beside_is_dialled_again_while_the_retry_lasts() {
+    let late = super::router_port();
+    let config = |router: &Router, connect| CoopConfig {
+        endpoints: vec![router.endpoint(), format!("udp/127.0.0.1:{late}")],
+        dial_set: DialSet::Every,
+        persistence: OpenPersistence {
+            connect,
+            connect_required: true,
+            ..OpenPersistence::default()
+        },
+        whatami: WhatAmI::Peer,
+        open_timeout_ms: 300,
+        ..super::config(router)
+    };
+    let router = Router::start(CatchAll::None);
+    assert_eq!(
+        open_with_result(config(&router, OpenRetry::Once)),
+        Some(OpenError::PartialConnectivity),
+        "CONTROL: no node answers the second endpoint and it is dialled once"
+    );
+    let (stop, stopped) = std::sync::mpsc::channel::<()>();
+    let second = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        let _second = Router::start_on_as(late, SECOND_ZID, CatchAll::None);
+        let _ = stopped.recv();
+    });
+    let router = Router::start(CatchAll::None);
+    let engine = open_with(config(&router, OpenRetry::For { ms: 5_000 }));
+    assert_eq!(engine.faces_up(), 2);
+    drop(engine);
+    drop(stop);
+    second.join().expect("the second router ran");
+}
+
+/// A port another socket holds is listened on again while the listen's retry lasts, and the open
+/// goes on once it is let go of; with no retry the open fails on it where the port is required,
+/// and goes on without it where it is not, dialling as a peer that does not listen. Turned red by
+/// a listen tried once whatever its retry (`Core::listen_retrying`), or a port not required that
+/// fails the open (`Core::open_ports`). Each open that dials dials a router of its own: a
+/// stand-in answers one session.
+#[test]
+fn a_port_held_elsewhere_is_listened_on_again_while_the_retry_lasts() {
+    let held =
+        std::net::TcpListener::bind(SocketAddr::from((LOOPBACK, 0))).expect("a free loopback port");
+    let port = held.local_addr().expect("its address").port();
+    let config = |router: &Router, listen, listen_required| CoopConfig {
+        listen: vec![format!("tcp/127.0.0.1:{port}")],
+        persistence: OpenPersistence {
+            listen,
+            listen_required,
+            ..OpenPersistence::default()
+        },
+        whatami: WhatAmI::Peer,
+        ..super::config(router)
+    };
+    let router = Router::start(CatchAll::None);
+    assert!(
+        matches!(
+            open_with_result(config(&router, OpenRetry::Once, true)),
+            Some(OpenError::Listen(EndpointRefusal {
+                endpoint: EndpointAt::Listen(0),
+                why: Refusal::Link(_),
+            }))
+        ),
+        "CONTROL: the port is held"
+    );
+    let engine = open_with(config(&router, OpenRetry::Once, false));
+    assert!(engine.listening().is_empty(), "the port is passed over");
+    assert_eq!(engine.faces_up(), 1, "the peer opens on its dial");
+    drop(engine);
+    let freed = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        drop(held);
+    });
+    let router = Router::start(CatchAll::None);
+    let engine = open_with(config(&router, OpenRetry::For { ms: 5_000 }, true));
+    assert_eq!(engine.listening().len(), 1);
+    assert_eq!(engine.faces_up(), 1);
+    freed.join().expect("the port was let go of");
+}

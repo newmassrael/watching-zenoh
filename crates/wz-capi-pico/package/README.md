@@ -3,19 +3,34 @@ SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseR
 SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 
-# wz pico C ABI library for Windows
+# pico C ABI library for Windows
 
 This package holds `wz_capi_pico.dll`, a library that exports zenoh-pico's C API (`z_*`, `zp_*`)
-with watching-zenoh's session engine behind it, and wz's own extension doors (`zext_*`). A
-program written for zenoh-pico compiles against the headers of this package and links this
-library in place of zenoh-pico's. The packaging script is `scripts/lib/pico_windows_package.py`
-in the watching-zenoh repository; this file is `crates/wz-capi-pico/package/README.md` there.
+with a session engine of its own behind it, and extension doors of its own (`zext_*`). A program
+written for zenoh-pico compiles against the headers of this package and links this library in
+place of zenoh-pico's.
 
 The library is made for one width of Windows, which the package's name (`windows-x64` or
 `windows-x86`) and the `target` of its `manifest.json` (`x86_64-pc-windows-msvc` or
 `i686-pc-windows-msvc`) both state. A 64-bit program links the x64 package and a 32-bit program
-the x86 one; a program cannot load a library of the other width. The two packages are made from
-the same commit and profile and carry the same headers.
+the x86 one; a program cannot load a library of the other width. The packages of one profile are
+made from the same commit and carry the same headers.
+
+The library is made in each of zenoh-pico's two threading arms, each in packages of its own whose
+name says its profile: `host-peer-ext-admin`, the multi-threaded arm, and
+`host-peer-ext-admin-st`, the single-threaded one ("Threads and callbacks"). The two arms give the
+types a program allocates other sizes, so a program links the package of the arm whose headers it
+compiles against, and the library of one arm in place of the other's is a program reading its own
+memory wrongly. Both have one file name; `build-statement.json` says which arm a package is, and
+the packaging script's `--verify` holds its `config.h` and its library to that arm.
+<!-- arm: multi-threaded -->
+
+This package is the multi-threaded arm (`host-peer-ext-admin`).
+<!-- arm: end -->
+<!-- arm: single-threaded -->
+
+This package is the single-threaded arm (`host-peer-ext-admin-st`).
+<!-- arm: end -->
 
 ## What is in the package
 
@@ -25,7 +40,8 @@ the same commit and profile and carry the same headers.
 | `release/lib/wz_capi_pico.lib` | its import library, which a program links |
 | `debug/bin/`, `debug/lib/` | the same two files of the debug build |
 | `include/zenoh-pico.h`, `include/zenoh-pico/` | zenoh-pico's own headers, with the `config.h` of this library's build |
-| `include/zext.h` | the declarations of wz's own doors |
+| `include/zext.h` | the declarations of the library's own doors |
+| `include/zext/` | the headers `zext.h` includes, one per domain of those doors |
 | `examples/` | C programs that use the library, each a complete exchange that checks itself |
 | `config/` | a message catalog sample and the schemas of the catalog and of the run-time configuration |
 | `build-statement.json` | what this build is: every capability with whether it is in, every limit and policy value |
@@ -53,7 +69,7 @@ cl /std:c11 /DZENOH_WINDOWS /I include my_program.c release\lib\wz_capi_pico.lib
   compiler in GNU mode reads as a keyword. The package's own test compiles every example with `cl`.
 * Compile against THIS package's `include\` and no other zenoh-pico installation.
   `include\zenoh-pico\config.h` states the switches this library was built with (its unstable API,
-  its multi-threaded arm, its planes and sizes), which decide the size of every type a program
+  its threading arm, its planes and sizes), which decide the size of every type a program
   allocates. A program compiled against another `config.h` allocates structs of another size, and
   the library writes past them.
 * A program that calls a `zext_*` door includes `zext.h` after `zenoh-pico.h`. A program that
@@ -87,60 +103,75 @@ are built from the same sources and the same profile, and a program is written t
   a core of another major version of the interface, whose `zext_interface_major_<n>` it does not
   find.
 
-A release carries the one library only. The split form is built with Rust's standard library, to
-compare against: its additional library has no form without it.
+A release carries the one library only. The split form is built to compare against, and no release
+carries it.
 
-## With or without Rust's standard library
+## Without Rust's standard library
 
-A package's name and the `stdlib` of its `manifest.json` say which library it holds. A release
-carries the library without Rust's standard library (`-nostd` in the name, `nostd` in the
-manifest): it is built over the system's own calls (Winsock, the Win32 locks, threads and clocks,
-the system's random number generator), takes its memory from the process heap, and does not
-unwind, so a panic inside it ends the process. A package without that word holds the library with
-Rust's standard library, built to compare and measure against, which no release carries. A program
-is written, compiled, linked and run the same against either.
+The library is built without Rust's standard library, the one way it is built and the library a
+release carries: `-nostd` in the package's name and `nostd` in the `stdlib` of its
+`manifest.json` say so. It is built over the system's own calls (Winsock, the Win32 locks, threads
+and clocks, the system's random number generator), takes its memory from the process heap, and
+does not unwind, so a panic inside it ends the process.
 
 ## Running a program
 
 Put `wz_capi_pico.dll` beside the program's executable or on its `PATH`. The symbols of each
 build (`.pdb`) are not in the package: they are kept with the build that made it, and a crash dump
-is read against them there. The library links the Microsoft C runtime dynamically (`vcruntime140.dll`
-and the Universal C runtime), which a machine has with the Visual C++ Redistributable of the
-package's width (x64, or x86 for the x86 package, which a 64-bit Windows runs a 32-bit program
-with).
+is read against them there. The one library imports the system's own DLLs and the Universal C
+runtime's API sets alone, which Windows carries since Windows 10, and no DLL of Visual Studio's
+(`vcruntime140.dll`), so it loads without the Visual C++ Redistributable. An x86 package's
+library runs in a 32-bit program, which a 64-bit Windows runs.
 
 ## Threads and callbacks
 
 The library's engine is the cooperative one: a session moves only when it is stepped, as a
 zenoh-pico session does. zenoh-pico has two arms, and so does this library. In the single-threaded
 arm the program steps the session itself with `zp_read` and `zp_spin_once`, and every callback
-runs inside those calls. In the multi-threaded arm, which is this package's (its `config.h` defines
-`Z_FEATURE_MULTI_THREAD`), the session is stepped by its read task: a thread `z_open` starts
-unless the open's options set `auto_start_read_task` to false, and which `zp_start_read_task` and
-`zp_stop_read_task` start and stop. The read task reads, keeps the lease and runs every callback;
+runs inside those calls. In the multi-threaded arm the session is stepped by its read task: a thread
+`z_open` starts unless the open's options set `auto_start_read_task` to false, and which
+`zp_start_read_task` and `zp_stop_read_task` start and stop. A program written for one arm links a
+build of that arm: the two arms differ in the size of types a program allocates.
+<!-- arm: multi-threaded -->
+
+This package is the multi-threaded arm (its `config.h` defines `Z_FEATURE_MULTI_THREAD` 1). The
+read task reads, keeps the lease and runs every callback;
 while it is stopped the session reads nothing and sends no keep-alive, and a put still writes, on
 the caller's thread. A callback runs with no lock of the library held, so it may call into the
 session; what it shares with the program's own thread the program locks, or it reads samples
-through a ring or fifo channel and pulls them with the channel's `try_recv`. A program written for
-the single-threaded arm links a build of that arm, which this package is not: the two arms differ
-in the size of types a program allocates. The order a program with its own scheduler calls the
-run API in is written in `zext.h`, in the section "the periodic run API", and
+through a ring or fifo channel and pulls them with the channel's `try_recv`. The order a program
+with its own scheduler calls the
+run API in is written in `zext/session.h`, in the section "the periodic run API", and
 `examples\periodic.c` runs it. A program that opens its session without the read task steps it
 itself, once a cycle or more, with `zext_session_step`, whose bound is how long the step may wait
 for input; `examples\periodic_step.c` does, on a time base the program moves (`zext_time_base_*`).
+<!-- arm: end -->
+<!-- arm: single-threaded -->
+
+This package is the single-threaded arm (its `config.h` defines `Z_FEATURE_MULTI_THREAD` 0). The
+library starts no thread: the program's own loop reads what arrived with `zp_read`, keeps the lease
+with `zp_send_keep_alive` (and a group's with `zp_send_join`) and runs what is due with
+`zp_spin_once`, and every callback runs on the program's thread inside one of those calls. A
+session that dials waits in `z_open` for the far end's answer, so a second session of the same
+thread can never give it: two sessions that talk to each other are two processes, or two threads
+each stepping its own session. zenoh-pico's mutex, condition variable and task doors and the read
+and lease task doors are declared in the multi-threaded arm alone, and so are the library's own
+doors that step a session in place of the read task (`zext_session_step`, `zext_config_drive`),
+which this build does not have: here the program steps every session itself.
+<!-- arm: end -->
 
 A build on the cooperative engine (`os-host`) hands a put to the session's own subscribers
 inside the put, as zenoh-pico does. A subscriber's callback is called with no lock of the library
 held, so it may run on two threads at once, and a put made inside a subscriber's callback that
 reaches that same subscriber calls the callback again from inside itself, before the put returns,
-as zenoh-pico's recursion does. The order of the callbacks is `zext.h`'s section "callbacks".
+as zenoh-pico's recursion does. The order of the callbacks is `zext/handles.h`'s section "callbacks".
 
 A liveliness subscriber declared with history is handed the tokens the session already knows
 inside the declaration, before its peers are asked for the rest, as zenoh-pico's is: on the
 declaring thread, one at a time with no lock of the library held, every one of them whatever their
 number, and from inside a callback as well.
 
-## wz's own doors in this build
+## The library's own doors in this build
 
 Every door is declared in `zext.h` with its arguments, its results and its refusals; a door of a
 capability this build does not have is declared there too and does not link. The capabilities of
@@ -160,7 +191,14 @@ this build are listed in `RELEASE-NOTES.md` and `build-statement.json`. Its exte
 | replay-cache | `zext_replay_publisher_*`, `zext_replay_subscriber_*` | what each publisher last sent, replayed to a subscriber that arrives later |
 | replay-cache | `zext_decl_watch_*` | the declarations a session's peers make and retract, told to the program |
 | shared-key-ids | `zext_config_key_ids`, `zext_config_key_wire_form_for` | key ids every node of a deployment shares, used with no declaration first |
-| switch-doors | `zext_link_set_from_slots`, `zext_declare_publisher_on_links`, `zext_declare_subscriber_on_links`, `zext_declare_queryable_on_links`, `zext_liveliness_declare_token_on_links`, `zext_liveliness_declare_subscriber_on_links`, `zext_declare_querier_on_links`, `zext_get_on_links`, `zext_put_on_links` | an entity, a get or a put limited to a set of the session's links, each the upstream call with one more argument; refused with `ZEXT_ERR_POLICY_OFF` until a config states `entity-link-restriction` on (`zext_config_policy`) |
+| switch-doors | `zext_link_set_from_slots`, `zext_declare_publisher_on_links`, `zext_declare_subscriber_on_links`, `zext_declare_queryable_on_links`, `zext_liveliness_declare_token_on_links`, `zext_liveliness_declare_subscriber_on_links`, `zext_declare_querier_on_links`, `zext_get_on_links`, `zext_put_on_links` | an entity, a get or a put limited to a set of the session's links, each the upstream call with one more argument, refused with `ZEXT_ERR_POLICY_OFF` until a config states `entity-link-restriction` on (`zext_config_policy`) |
+| keyexpr-on-links | `zext_declare_keyexpr_on_links`, `zext_keyexpr_link_set` | a key expression declared to the nodes behind a set of links only, and the set a declared key was told to, read back; with switch-doors |
+| matching-links | `zext_publisher_get_matching_links`, `zext_querier_get_matching_links` | where a publisher's or a querier's key is matched and routed, link by link |
+| link-set-reads | `zext_publisher_link_set`, `zext_subscriber_link_set`, `zext_queryable_link_set`, `zext_querier_link_set`, `zext_liveliness_token_link_set` | the set each entity was declared on, read back; with switch-doors |
+| entity-link-table | `zext_config_entity_links` | a config's table of rows that gives an entity declared with no set the set of the first row whose key includes its key, lent by the program or stated by the config's document (`zext/entity-links`); with switch-doors |
+| publish-retry | `zext_put_with_retry`, `zext_delete_with_retry`, `zext_publisher_put_with_retry`, `zext_publisher_delete_with_retry` | a put or a delete, on a session or through a declared publisher, with a bounded retry for links that have no room, each the upstream call with one more argument; refused with `ZEXT_ERR_POLICY_OFF` until a config states `publisher-admission-retry` on (`zext_config_policy`), and with `ZEXT_ERR_UNSUPPORTED` on a link where the put is a chain of fragments longer than its queue |
+| key-set-closed | `zext_config_key_set` | the closed key set a program lays out for the sessions a config opens: a session whose `key-set` policy resolves `closed` takes a peer's message, a key a peer declares, a reply and a local declaration only as the set admits them, a declaration outside it refused with `ZEXT_ERR_KEY_OUTSIDE_SET` and one in a role the set does not declare with `ZEXT_ERR_KEY_ROLE_UNDECLARED` |
+| token-state | `zext_liveliness_token_state` | where a liveliness token stands with the peers of the links it may use: pending, opening, active or closed, and the links that hold it, named by the slots of a `zext_link_set_t` |
 | conformance-digest | `zext_conformance_digest` | the digest of this build's configuration, equal to `build-statement.json`'s `digest` |
 | config-policy | `zext_config_policy`, `zext_config_profile` | one policy, or the profile, of the sessions a config opens, stated from code |
 | device-requires | `zext_config_device_requires` | what an open of a config would ask of the operating system |
@@ -169,7 +207,7 @@ this build are listed in `RELEASE-NOTES.md` and `build-statement.json`. Its exte
 | (multi-threaded arm) | `zext_session_step`, `zext_session_step_report` | one step of a session opened without its read task, made on the program's own cycle, and what it left: when the session is next due, the links up, what was not sent |
 | (multi-threaded arm) | `zext_config_drive` | a session the application drives: no read task, every call into the program's transport on the thread that opened it, an open that waits for nothing |
 
-Each door returns zenoh-pico's result codes, and wz's own two outside their range:
+Each door returns zenoh-pico's result codes, and two of the library's own outside their range:
 `ZEXT_ERR_POLICY_OFF` (-2), a call the build's policy does not allow, and
 `ZEXT_ERR_UNSUPPORTED` (-3), a call this engine or build does not do; `zext_session_step`
 answers `ZEXT_ERR_READ_TASK_RUNS` (-26) while the session's read task runs, and a session the
@@ -177,7 +215,8 @@ application drives answers `ZEXT_ERR_APP_DRIVEN` (-27) to a start of the read ta
 `ZEXT_ERR_NOT_DRIVE_THREAD` (-28) to a step or a close off its drive thread and
 `ZEXT_ERR_STEP_REENTERED` (-29) to a step from inside a step or a transport call; `z_open` answers
 `ZEXT_ERR_NO_OWNED_ADDRESS` (-30) for a zid to derive from the node's own address with none
-stated (below). A door that refuses a text
+stated (below); a declaration a closed key set refuses answers `ZEXT_ERR_KEY_OUTSIDE_SET` (-31)
+or `ZEXT_ERR_KEY_ROLE_UNDECLARED` (-32). A door that refuses a text
 it reads (a profile, a catalog) writes why into the `z_owned_string_t` it is handed, which the
 program drops. The message payload's doors answer a refused call with `ZEXT_ERR_PAYLOAD_PATH`
 (-20), `_TYPE` (-21), `_RANGE` (-22), `_ABSENT` (-23) or `_WIRE` (-24), and
@@ -187,7 +226,7 @@ program drops. The message payload's doors answer a refused call with `ZEXT_ERR_
 
 A session is configured as zenoh-pico configures it: `z_config_default`, then `zp_config_insert`
 with zenoh-pico's keys (`Z_CONFIG_MODE_KEY`, `Z_CONFIG_CONNECT_KEY`, `Z_CONFIG_LISTEN_KEY`, ...).
-What is wz's own is in `config\`:
+The library's own files are in `config\`:
 
 * `message-catalog.sample.json5`: a message catalog of two nodes, a protected and supervised
   periodic message and an event message with a replay depth and a segment profile. Every name and
@@ -195,7 +234,7 @@ What is wz's own is in `config\`:
   reads it through `zext_message_catalog_new` of the library it ships with. A program passes the
   text of its own catalog to that door.
 * `message-catalog.schema.json`: the shape of a catalog, with the words of each refusal.
-* `wz-config.schema.json`: the policies and limits a stage after the build may decide, the shape
+* `config.schema.json`: the policies and limits a stage after the build may decide, the shape
   of the `zext` member of a configuration document (next section). Their values in this build are
   in `build-statement.json`.
 
@@ -218,7 +257,7 @@ z_open(&session, z_config_move(&config), NULL);
 The document is the zenoh JSON5 document a zenoh-c program opens with; this library reads only
 its `zext` member, so one file configures both. A program reads the file and hands its text to
 `zext_config_document`; a second call replaces the first. The members of `zext`, whose every
-name and value `config\wz-config.schema.json` lists:
+name and value `config\config.schema.json` lists:
 
 * `profile`: a named set of policy values the session starts from. `standard` states every
   policy at upstream's behaviour, whatever this build's defaults are. `fixed-keys` is
@@ -266,6 +305,7 @@ hands it four refused documents and checks that each leaves the config as it was
 
 ## Examples
 
+<!-- arm: multi-threaded -->
 Each example is one C file that exchanges between sessions of one process, over the loopback
 or, in `own_transport.c` and `pico_app_transport.c`, over a stack the program implements, and
 exits 0 when every check held. An example whose comment states `expect-line:` lines prints each as
@@ -288,26 +328,38 @@ a line of its output, and the package's test holds its run to them. Every exampl
 | `keyed.c` | a keyed topic: two instances of one message on one key expression, told apart by a field of the payload, with the last value of each |
 | `history.c` | history for a late subscriber: the last frames a publisher sent, replayed oldest first, then the live ones, each judged by an end-to-end receiver |
 | `redial.c` | a client whose link is lost: the node it dialled closes, a new node listens on the same port, and the client dials it by itself, its put and its subscription going on over the new link |
+<!-- arm: end -->
+<!-- arm: single-threaded -->
+The example is one C file of the single-threaded arm, run as two processes on one port, since a
+session of one thread that dials waits in `z_open` for an answer only another process can give.
+Each process exits 0 when every check of its role held, and the package's test runs the two and
+holds both to it. Build it as above, for instance
+`cl /std:c11 /DZENOH_WINDOWS /I include examples\pico_coop_single_thread.c release\lib\wz_capi_pico.lib`,
+then run `pico_coop_single_thread listen <port>` and, beside it, `pico_coop_single_thread dial <port>`.
+
+| File | What it shows |
+|---|---|
+| `pico_coop_single_thread.c` | a listening session with a subscriber and a queryable, and a client of it that puts, steps its session in its own loop (`zp_read`, `zp_send_keep_alive`, `zp_spin_once`) and gets until the answer says the put arrived |
+<!-- arm: end -->
 
 ## Checking the package
 
 `manifest.json` lists every other file with its size and SHA-256. In PowerShell,
 `Get-FileHash -Algorithm SHA256 release\bin\wz_capi_pico.dll` prints the hash to compare. The
-repository's `scripts/lib/pico_windows_package.py --verify <package>` checks every file at once,
-and reports a file that differs, one that is missing and one the manifest does not list.
+packaging script's `--verify` checks every file of an extracted package at once, and reports a
+file that differs, one that is missing and one the manifest does not list.
 
 ## Where a release's packages are
 
-A release of watching-zenoh (a `v<version>` tag) carries two packages, x64 and x86, each the one
-library without Rust's standard library (`-nostd` in the name), as assets of its GitHub release,
-each zip with its `.zip.sha256`, and one `SHA256SUMS` naming the two. `sha256sum -c SHA256SUMS`
+A release of the library (a `v<version>` tag) carries four packages, x64 and x86 of each threading
+arm (`host-peer-ext-admin` and `host-peer-ext-admin-st` in the name), each the one library without
+Rust's standard library (`-nostd` in the name), as assets of its GitHub release, each zip with its
+`.zip.sha256`, and one `SHA256SUMS` naming the four. `sha256sum -c SHA256SUMS`
 in the download directory (or `Get-FileHash -Algorithm SHA256` of a zip, compared with its line)
 checks that a download is the zip
-the release workflow built and tested; `docs/release.md` in the repository says how a release is
-made and how to check one.
 
 ## Licence
 
-The library is watching-zenoh, under the watching-zenoh Non-Commercial License 1.0 (`LICENSE`) or a
+The library is under the watching-zenoh Non-Commercial License 1.0 (`LICENSE`) or a
 commercial licence (`LICENSE-COMMERCIAL.md`). Read section 4 of `LICENSE` before using it in or
 for an organisation. The packages it links keep their own licences: `THIRD-PARTY-NOTICES.md`.

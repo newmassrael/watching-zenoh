@@ -344,14 +344,15 @@ pub enum ReplayDeclarationsError {
 
 impl ReplayDeclarationsError {
     /// Whether the replay was refused because the transport did not take the declaration now
-    /// (`TransportUnavailable`): what a paced replay may try again
+    /// (`TransportUnavailable`, or an Interest its link did not take within its deadline,
+    /// `Expired`): what a paced replay may try again
     /// ([`crate::replay_pacing::ReplayPacing::after_refusal`]). A builder's rejection would be the
     /// same on every try, and is not.
     pub const fn is_transport_refusal(&self) -> bool {
         matches!(
             self,
             Self::Declare(SendDeclareError::TransportUnavailable)
-                | Self::Interest(SendWireError::TransportUnavailable)
+                | Self::Interest(SendWireError::TransportUnavailable | SendWireError::Expired)
         )
     }
 }

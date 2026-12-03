@@ -330,6 +330,19 @@ impl AppTransport {
         Ok(())
     }
 
+    /// The program says `link` failed for `cause`: stated and closed in one step under the
+    /// table's lock ([`AppLinkTable::fail`]), so no reach of the session finds the link ended
+    /// before its cause is there.
+    pub fn failed(
+        &self,
+        link: LinkHandle,
+        cause: crate::link::LinkCause,
+    ) -> Result<(), InboundRefusal> {
+        let effects = self.with(|table| table.fail(link, cause))?;
+        self.perform(effects);
+        Ok(())
+    }
+
     /// The program accepted a stream on `listener`, whose remote end it names `remote`: the
     /// handle of the new link, which it uses for the stream from here on.
     pub fn accepted(

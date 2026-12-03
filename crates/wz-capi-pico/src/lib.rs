@@ -117,11 +117,11 @@ mod prelude {
 }
 
 /// What the C library's artifact (`wz-capi-pico-lib`) defines in `std`'s place, named by
-/// [`c_library_runtime!`]: the host's heap and the abort a panic ends in.
+/// [`c_library_runtime!`]: the host's heap, the report a panic writes and the abort it ends in.
 #[cfg(feature = "os-host")]
 #[doc(hidden)]
 pub mod c_runtime {
-    pub use crate::os::{abort, Heap};
+    pub use crate::os::{abort, panicked, Heap};
 }
 
 /// The items a program without `std` needs from its last Rust crate: none in a build without
@@ -215,6 +215,18 @@ compile_error!(
      which `wz-runtime-posix` opens on Linux and Android only, and a Zephyr image has no serial \
      line in src/coop_host.rs: drop the feature from this library, or give that file the \
      target's serial lines"
+);
+// `link-tls` is the tls/ link zenoh-pico's `Z_FEATURE_LINK_TLS` names, and carries no code of its
+// own: a secure channel provides it. A build that names it with none would have the switch on and
+// no link behind it, so it is refused by name.
+#[cfg(all(
+    feature = "link-tls",
+    not(any(feature = "tls-mbedtls", feature = "transport-link-tls"))
+))]
+compile_error!(
+    "wz-capi-pico: `link-tls` is the tls/ link a secure channel provides, and this build names \
+     none: add `tls-mbedtls` (the cooperative engine) or `transport-link-tls` (the tokio engine), \
+     or drop `link-tls`"
 );
 #[cfg(all(
     feature = "transport-link-tls",
@@ -421,11 +433,19 @@ pub mod admin_space;
 pub mod advanced;
 #[cfg(feature = "advanced")]
 mod advanced_block;
+// The history doors: an advanced publisher's cache in bytes the program lends, and a clock one
+// session's history stamps are read from (`zext.h`).
+#[cfg(feature = "advanced")]
+pub mod history_storage;
 // A transport the program supplies, in place of the system's sockets: wz doors (`zext.h`) of the
 // unstable surface, over the links of the program's stack of whichever engine the build has.
 #[cfg(feature = "app-transport")]
 pub mod app_transport;
+// The local binding of a group link read for the program's stack: a wz door (`zext.h`) of the
+// program's transport.
 pub mod bytes;
+#[cfg(feature = "app-transport")]
+pub mod group_binding;
 // The width of pico's C enums in the structs a C program allocates, read from the target's C ABI.
 pub mod c_enum;
 // The conformance digest of this build (decision C15), handed out by `zext_conformance_digest`:
@@ -495,6 +515,17 @@ pub mod redeclare;
 // The node's event log, written and read from C: wz doors (`zext.h`) of the unstable surface
 // (the event ring of the observation plane).
 pub mod encoding;
+// An encoding read as its id, its text and its schema, in place: a wz door (`zext.h`) of the
+// unstable surface.
+#[cfg(feature = "encoding-parts")]
+pub mod encoding_parts;
+// What one write states beside upstream's options and what became of it: wz doors (`zext.h`) of
+// the unstable surface; the statements every write's body takes are here in every build.
+pub mod publication;
+// A live publisher's settings, read and changed, and its declared encoding read as its parts: wz
+// doors (`zext.h`) of the unstable surface.
+#[cfg(feature = "publisher-settings")]
+pub mod publisher_settings;
 // zenoh-pico's reading of an endpoint's text, for the cooperative engine's open and the link a
 // group is reported by.
 #[cfg(any(not(feature = "engine-tokio"), feature = "connectivity"))]
@@ -525,6 +556,10 @@ mod door_links;
 mod ffi;
 #[cfg(feature = "query")]
 pub mod get;
+// How a get ended, told to a program that asks (`zext_get`, `zext_liveliness_get`): wz doors
+// (`zext.h`); what the twins' one body is handed beside, in every build with the query plane.
+#[cfg(feature = "query")]
+pub mod get_end;
 // The record a pending get of the program's keeps in its place.
 #[cfg(feature = "query")]
 mod get_row;
@@ -545,16 +580,45 @@ pub mod instance_key;
 // The key ids every node of a deployment shares: a wz door (`zext.h`) of the unstable surface
 // with the capability, and in every build the open's judgement of the key-wire form.
 pub mod key_ids;
+// The closed key set a program states for its sessions: a wz door (`zext.h`) of the unstable
+// surface.
+#[cfg(feature = "key-set-closed")]
+pub mod key_set;
 pub mod keyexpr;
 mod last_timestamp;
 #[cfg(any(feature = "app-transport", feature = "link-event-cause"))]
 pub mod link_cause;
+// Which end opened each link of a session and whether its declarations are synced: wz doors
+// (`zext.h`) of the unstable surface, read beside pico's link through the session.
+#[cfg(feature = "link-facts")]
+pub mod link_facts;
 #[cfg(any(feature = "connectivity", feature = "admin-space"))]
 mod link_properties;
+// What one link is opened with apart from the session's: a wz door (`zext.h`) of the unstable
+// surface.
+#[cfg(feature = "link-settings")]
+pub mod link_settings;
+// What a program reads of its session's links: wz doors (`zext.h`) of the unstable surface, each
+// family a capability of its own (a write filter link by link, an entity's or a key's set).
+#[cfg(any(
+    feature = "matching-links",
+    feature = "link-set-reads",
+    feature = "keyexpr-on-links"
+))]
+pub mod link_reads;
 // An entity limited to a set of links: wz doors (`zext.h`) of the unstable surface, refused
 // while the session's `entity-link-restriction` policy is off.
 #[cfg(feature = "switch-doors")]
 pub mod link_sets;
+#[cfg(any(
+    feature = "switch-doors",
+    feature = "token-state",
+    feature = "matching-links"
+))]
+mod link_slots;
+// The table of a config that gives an entity declared with no set of links its set.
+#[cfg(feature = "entity-link-table")]
+pub mod link_table;
 #[cfg(feature = "liveliness")]
 pub mod liveliness;
 pub mod locality;
@@ -573,11 +637,22 @@ pub mod message_payload;
 // (`zext.h`) of the unstable surface.
 #[cfg(feature = "object-pool")]
 pub mod object_pool;
+// The node at the far end of the link each sample, query and reply came over: wz doors
+// (`zext.h`).
+#[cfg(feature = "link-peer")]
+pub mod link_peer;
+// A session opened with its declarations and closed with them: wz doors (`zext.h`).
+#[cfg(feature = "open-declared")]
+pub mod open_declared;
 // Where an object a program holds outside a session is placed and let go: a slot of the process
 // pools where the build has them, the heap's otherwise.
 mod object_slot;
 mod option_fields;
 mod os;
+// Channels for samples, queries and replies laid out over memory the program hands over, with a
+// receive that waits until a deadline: wz doors (`zext.h`).
+#[cfg(feature = "placed-channels")]
+pub mod placed_channel;
 pub mod platform;
 // The places of the objects a program holds that no session holds for it, reserved once for the
 // process: in every library without the tokio engine, and in one with it that has their doors.
@@ -592,6 +667,10 @@ mod process_pool;
 ))]
 #[cfg(not(wz_additional_apart))]
 pub mod proto_file;
+// A put or a delete with a bounded retry for links with no room: wz doors (`zext.h`) of the
+// unstable surface, refused while the session's `publisher-admission-retry` policy is off.
+#[cfg(feature = "publish-retry")]
+pub mod publish_retry;
 pub mod pubsub;
 pub mod qos;
 #[cfg(feature = "query")]
@@ -629,6 +708,14 @@ mod session_place;
 // (`zext.h`) of the unstable surface, over the session core's rows.
 #[cfg(feature = "session-memory")]
 pub mod session_memory;
+// The rows of a session's queryables kept for history caches: a wz door (`zext.h`) of the
+// unstable surface, over the session's tables.
+#[cfg(feature = "queryable")]
+pub mod history_queryables;
+// A session's arena over memory the program hands over: wz doors (`zext.h`) of the unstable
+// surface, over the cooperative engine's arena.
+#[cfg(feature = "object-pool-region")]
+pub mod session_region;
 // How the session a config opens is driven, and the drive thread of one the application drives:
 // a wz door (`zext.h`) of the multi-threaded arm, beside the step.
 #[cfg(feature = "multi-thread")]
@@ -638,6 +725,14 @@ pub mod drive_mode;
 // needs none of it.
 #[cfg(feature = "session-step")]
 pub mod session_step;
+// The tasks of a session, run on threads the program makes: wz doors (`zext.h`) of the
+// multi-threaded arm, beside the step.
+#[cfg(feature = "session-step")]
+pub mod session_task;
+// A hold of every link's transmit admission kept across the program's calls, for a test: a wz door
+// (`zext.h`) of the multi-threaded arm.
+#[cfg(feature = "transmit-hold")]
+pub mod transmit_hold;
 // The simulated world behind this ABI: sessions over a transport the program supplies, stepped
 // from the test's thread, for the tests of a listener's faces (`connectivity::history_tests`).
 #[cfg(all(
@@ -652,11 +747,22 @@ pub mod session_step;
 mod sim_world;
 // The structs the doors write into memory the program sized: each starts with its size.
 #[cfg(any(
+    feature = "advanced",
+    feature = "encoding-parts",
+    feature = "publication-options",
+    feature = "publisher-settings",
+    feature = "app-transport",
     feature = "link-event-cause",
+    feature = "link-facts",
     feature = "object-pool",
+    feature = "placed-channels",
     feature = "session-memory",
     feature = "event-ring",
     feature = "segment-sender",
+    feature = "matching-links",
+    feature = "link-set-reads",
+    feature = "keyexpr-on-links",
+    feature = "token-state",
     feature = "session-step",
     all(
         not(wz_additional_apart),
@@ -671,10 +777,20 @@ mod sim_world;
 mod sized;
 // The structs the doors read from memory the program sized: each starts with its size.
 #[cfg(any(
+    feature = "advanced",
     feature = "app-transport",
+    feature = "publication-options",
+    feature = "publisher-settings",
+    feature = "key-set-closed",
     feature = "link-event-cause",
+    feature = "placed-channels",
+    feature = "link-settings",
     feature = "time-base",
     feature = "segment-sender",
+    feature = "publish-retry",
+    feature = "get-options",
+    feature = "remote-declaration-watch",
+    feature = "declarations-synced-event",
     all(
         not(wz_additional_apart),
         any(
@@ -689,7 +805,13 @@ mod sized;
 mod sized_in;
 // The options structs of the doors: the defaults written into one the program sized.
 #[cfg(any(
+    feature = "placed-channels",
+    feature = "link-settings",
     feature = "segment-sender",
+    feature = "get-options",
+    feature = "remote-declaration-watch",
+    feature = "declarations-synced-event",
+    feature = "publication-options",
     all(
         not(wz_additional_apart),
         any(
@@ -720,6 +842,21 @@ pub mod sync;
 // whichever engine the build has.
 #[cfg(feature = "time-base")]
 pub mod time_base;
+// Where a liveliness token stands with the peers of its links: a wz door (`zext.h`) of the
+// unstable surface, a family of its own apart from the doors that state a set.
+#[cfg(feature = "token-state")]
+pub mod token_state;
+// The memory the TLS library's arena lies in, which the program may place before the library
+// starts: wz doors (`zext.h`) of the unstable surface, over `wz-capi-coop`'s `tls`.
+#[cfg(feature = "tls-mbedtls")]
+pub mod tls_memory;
+// zenoh-pico's TLS keys, of the session and of a `tls/` locator, read into a session's material.
+#[cfg(any(
+    feature = "engine-tokio",
+    feature = "tls-mbedtls",
+    feature = "device-requires"
+))]
+mod tls_config;
 pub mod whatami;
 mod write_filter;
 pub mod zid;

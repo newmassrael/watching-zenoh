@@ -308,8 +308,10 @@ impl Default for CacheConfig {
 #[cfg(any(test, feature = "cache-heap"))]
 const HEAP_POISONED: &str = "advanced cache heap mutex poisoned";
 
+mod lent;
 pub(crate) mod ring;
 
+pub use lent::{lent_span_bytes, LentCache, Overflow};
 use ring::{RecordRing, Room, Stamps};
 
 /// A sample as a put hands it to its cache, borrowed where the put holds it: a session's ring
@@ -488,6 +490,8 @@ enum Samples {
     Heap(Mutex<HeapSamples>),
     /// In the session's ring.
     Ring(RingCache),
+    /// In bytes a program lent the cache alone.
+    Lent(LentCache),
 }
 
 impl Samples {
@@ -509,6 +513,7 @@ impl Samples {
                     })
                 });
             }
+            Self::Lent(cache) => cache.with_held(with),
         }
     }
 
@@ -544,6 +549,10 @@ impl Samples {
                 });
                 None
             }
+            Self::Lent(cache) => {
+                cache.keep(body, source_info, timestamp);
+                None
+            }
         }
     }
 
@@ -557,6 +566,7 @@ impl Samples {
                 cache.with_ring(&mut |ring| live = ring.live(owner));
                 live
             }
+            Self::Lent(cache) => cache.len(),
         }
     }
 }
@@ -648,6 +658,22 @@ impl CacheStore {
         ))
     }
 
+    /// A store of the samples `cache` keeps in the bytes a program lent it, answering with
+    /// `config`'s QoS. Its owner gives the bytes back after [`Self::let_go`], which a handler
+    /// still holding a clone of the store does not delay.
+    pub fn lent(config: CacheConfig, cache: LentCache) -> Self {
+        Self::over(Samples::Lent(cache), None, config)
+    }
+
+    /// Let the samples of a store in lent bytes go and give the bytes back
+    /// ([`LentCache::let_go`]); nothing for a store on the heap or in the session's ring, whose
+    /// samples go with the last clone.
+    pub fn let_go(&self) {
+        if let Samples::Lent(cache) = &*self.samples {
+            cache.let_go();
+        }
+    }
+
     /// A store of `samples`, answering with `config`'s QoS.
     fn over(samples: Samples, ring_bytes: Option<usize>, config: CacheConfig) -> Self {
         Self {
@@ -706,7 +732,26 @@ impl CacheStore {
     /// records make for it. A put asks before it takes a time or a sequence number and refuses a
     /// sample the cache cannot keep, sending nothing: a sample sent and not kept would leave empty
     /// a recovering subscriber's `get` that upstream's cache answers.
+    ///
+    /// A store in lent bytes answers as its cache does ([`LentCache::check_room`]), and a sample
+    /// it admitted is kept ([`Self::retain`]) or withdrawn ([`Self::withdraw`]) once.
     pub fn check_room(&self, body: &SampleBody<'_>) -> Result<(), PublishError> {
+        if let Samples::Lent(cache) = &*self.samples {
+            return cache.check_room(body);
+        }
+        self.fits(body)
+    }
+
+    /// Take back what [`Self::check_room`] admitted for `body`, which a put that failed after it
+    /// does not keep; nothing for a store that admits by the record's length alone.
+    pub fn withdraw(&self, body: &SampleBody<'_>) {
+        if let Samples::Lent(cache) = &*self.samples {
+            cache.withdraw(body);
+        }
+    }
+
+    /// Whether `body`'s record is no longer than the session's whole ring, for a store in one.
+    fn fits(&self, body: &SampleBody<'_>) -> Result<(), PublishError> {
         match self.ring_bytes {
             Some(ring_bytes)
                 if !ring::record_bytes(body).is_some_and(|bytes| bytes <= ring_bytes) =>
@@ -718,7 +763,8 @@ impl CacheStore {
     }
 
     /// Keep a sample a put published, with the stamps it went out with, letting the oldest go
-    /// when the cache is full. A sample [`Self::check_room`] refuses is not kept.
+    /// when the cache is full, or, in lent bytes that refuse a new sample, in the room
+    /// [`Self::check_room`] admitted it to. A sample [`Self::check_room`] refuses is not kept.
     ///
     /// What the heap let go of is dropped AFTER the heap's lock is released: what it
     /// [retains](Retained) may re-enter the session as it goes (a key's retraction does), and this
@@ -729,7 +775,7 @@ impl CacheStore {
         source_info: Option<&SourceInfo>,
         timestamp: &TimestampHint,
     ) {
-        if self.check_room(&body).is_err() {
+        if self.fits(&body).is_err() {
             wz_session_core::diag_warn!(
                 "AdvancedCache{{}} a sample longer than the ring is not kept"
             );
@@ -760,6 +806,10 @@ impl CacheStore {
                 drop(evicted);
                 return;
             }
+        }
+        // A lent cache keeps only what it admitted, so its count of admitted puts holds.
+        if matches!(&*self.samples, Samples::Lent(_)) && self.check_room(&sample.body()).is_err() {
+            return;
         }
         self.retain(
             sample.body(),

@@ -1,0 +1,451 @@
+/*
+ * SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+ * SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+ *
+ * zext/payload.h -- the payload of a catalog message, and the instance a
+ * sample is, read from fields of its payload.
+ *
+ * Part of zext.h, whose opening comment states the rules every declaration
+ * here follows; a program includes zext.h after zenoh-pico.h.
+ */
+
+#ifndef INCLUDE_ZEXT_PAYLOAD_H
+#define INCLUDE_ZEXT_PAYLOAD_H
+
+#include "errors.h"
+#include "e2e.h"
+#include "catalog.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* ---- Instance keys (instance-key) --------------------------------------- */
+
+/* Which instance of a message a sample is, read from fields of its payload.
+ * A message is published on one key expression whatever its instance; a
+ * KEYER names up to the build's INSTANCE_KEY_FIELDS fields of the payload's
+ * protobuf message (integers, enumerations by their numbers, or strings), read
+ * through the program's schema, and the values each may take. The
+ * instance of a sample is the position of its values in the product of those
+ * lists, row-major (the last field varies fastest), at most
+ * INSTANCES_PER_MESSAGE of them; it is never on the wire. A node makes one
+ * keyer per message and direction, with the values it sends or receives.
+ *
+ * A sample of no instance is DROPPED and counted: its payload is not a message
+ * of the schema, a key field that has presence is absent (a field without
+ * presence reads as 0 or the empty string), or a value is in no list. Drops are
+ * reported at the rate the description states: the first after a quiet
+ * interval carries the count since the last report, and with the event-ring
+ * capability each report is also an event of ZEXT_EVENT_SOURCE_
+ * INSTANCE_KEY_DROPPED.
+ *
+ * The instance is the STREAM of the end-to-end doors: with e2e-receiver,
+ * zext_instance_keyer_judge judges a frame in the receiver's stream of the
+ * instance its payload is; with e2e-sender, zext_instance_keyer_protect
+ * protects a payload on the sender's counter stream of its instance. A receiver
+ * that keeps its streams per sender (e2e-sender-demux) is refused: instance
+ * keys and sender slots are exclusive on one message. The last value of each
+ * instance is kept in storage the program gives.
+ *
+ * THE SCHEMA is the FileDescriptorSet protoc compiles the program's .proto
+ * files into when the program is built (protoc --include_imports -o), handed
+ * over as bytes. A build with the proto-text capability (WZ_FEATURE_PROTO_TEXT
+ * of the config.h of the library's build) also reads the files' text itself,
+ * through zext_proto_file_t; a build without it links no text reader, and
+ * those declarations are not made.
+ *
+ * OWNERSHIP AND THREADS. As for the end-to-end doors. The judging and
+ * protecting doors hold the keyer's lock, then the receiver's or the
+ * sender's. Part of the unstable surface. */
+
+#if defined(WZ_FEATURE_PROTO_TEXT) && WZ_FEATURE_PROTO_TEXT == 1
+/* One .proto file: the name other files import it by, and its text, both
+ * NUL-terminated UTF-8, borrowed for the call. Its size is fixed with this
+ * header, as an array of files the program allocates is strided by it: a
+ * file that needs more is a new type. */
+typedef struct zext_proto_file_t {
+  const char *name;
+  const char *text;
+} zext_proto_file_t;
+#endif
+
+typedef struct zext_owned_instance_keyer_t {
+  void *_handle;
+} zext_owned_instance_keyer_t;
+typedef struct zext_loaned_instance_keyer_t {
+  void *_handle;
+} zext_loaned_instance_keyer_t;
+typedef struct zext_moved_instance_keyer_t {
+  zext_owned_instance_keyer_t _this;
+} zext_moved_instance_keyer_t;
+
+typedef struct zext_instance_keyer_options_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
+  uint8_t *storage;      /* the last values, value_capacity bytes per
+                            instance; the program's, valid and untouched until
+                            the keyer is dropped */
+  size_t storage_len;
+  size_t value_capacity; /* 0 keeps no last values */
+} zext_instance_keyer_options_t;
+
+/* What became of one sample. */
+#define ZEXT_INSTANCE_KEY_INDEXED 0     /* instance is its index */
+#define ZEXT_INSTANCE_KEY_UNDECODABLE 1 /* not a message of the schema, or a
+                                             frame shorter than its header */
+#define ZEXT_INSTANCE_KEY_ABSENT 2      /* field names the absent key field */
+#define ZEXT_INSTANCE_KEY_NOT_LISTED 3  /* field names the key field whose
+                                             value is in no list */
+
+/* What became of the instance's last value. */
+#define ZEXT_INSTANCE_KEY_LAST_NOT_KEPT 0   /* none kept, or dropped */
+#define ZEXT_INSTANCE_KEY_LAST_RECORDED 1   /* the payload is now its last */
+#define ZEXT_INSTANCE_KEY_LAST_NOT_INTACT 2 /* the frame is not intact */
+#define ZEXT_INSTANCE_KEY_LAST_TOO_LONG 3   /* longer than an instance's room */
+
+typedef struct zext_instance_key_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
+  uint8_t status;   /* ZEXT_INSTANCE_KEY_* */
+  uint8_t reported; /* 1 when this drop carries the report of the drops since
+                       the last one */
+  uint8_t last;     /* ZEXT_INSTANCE_KEY_LAST_* */
+  uint8_t reserved;
+  uint32_t field;   /* for _ABSENT and _NOT_LISTED, in the description's order */
+  uint64_t dropped; /* when reported, the drops since the last report */
+  size_t instance;  /* for _INDEXED */
+} zext_instance_key_t;
+
+#if defined(WZ_FEATURE_INSTANCE_KEY) && WZ_FEATURE_INSTANCE_KEY == 1
+void zext_instance_keyer_options_default(
+    zext_instance_keyer_options_t *this_);
+
+/* A keyer of the message description names, over the schema in the len
+ * bytes at bytes, a FileDescriptorSet. description is JSON:
+ *   {"message": "<full name, package included>",
+ *    "fields": [{"path": "<field>" or "<holder>.<field>",
+ *                "values": [<integer>, {"range": [<low>, <high>]}, ...]
+ *                          or ["<string>", ...]}, ...],
+ *    "report_interval_ms": <n>}
+ * options may be NULL (no last values). On ZEXT_ERR_CONFIG_INVALID_VALUE (-89),
+ * for a schema, a description or storage that is refused, refusal (which may
+ * be NULL) holds the reason, beginning schema, description or storage, or
+ * naming the limit exceeded. ZEXT_ERR_NULL (-127) for a NULL argument the call
+ * needs, NULL bytes with a length, or NULL storage with a value_capacity;
+ * Z_EINVAL (-75) for a description that is not UTF-8. */
+z_result_t zext_instance_keyer_from_descriptor_set(
+    zext_owned_instance_keyer_t *this_, const uint8_t *bytes, size_t len,
+    const char *description, const zext_instance_keyer_options_t *options,
+    z_owned_string_t *refusal);
+#if defined(WZ_FEATURE_PROTO_TEXT) && WZ_FEATURE_PROTO_TEXT == 1
+/* The same keyer over the file_count .proto files (every one is read, with
+ * what it imports), in a build with proto-text. ZEXT_ERR_NULL also for NULL files
+ * with a count or a file with a NULL name or text; Z_EINVAL for any text that
+ * is not UTF-8. */
+z_result_t zext_instance_keyer_new(
+    zext_owned_instance_keyer_t *this_, const zext_proto_file_t *files,
+    size_t file_count, const char *description,
+    const zext_instance_keyer_options_t *options,
+    z_owned_string_t *refusal);
+#endif
+z_result_t zext_instance_keyer_instances(
+    const zext_loaned_instance_keyer_t *this_, size_t *out);
+/* The instance payload, received or about to be sent at now_ms, is; an
+ * indexed payload becomes the instance's last value. Z_OK whatever out says. */
+z_result_t zext_instance_keyer_index(
+    const zext_loaned_instance_keyer_t *this_, const uint8_t *payload,
+    size_t len, uint64_t now_ms, zext_instance_key_t *out);
+/* The report of the drops held since the last one, when the interval has
+ * passed: true, out naming the latest drop's reason and the count. */
+bool zext_instance_keyer_flush(const zext_loaned_instance_keyer_t *this_,
+                                 uint64_t now_ms, zext_instance_key_t *out);
+z_result_t zext_instance_keyer_counts(
+    const zext_loaned_instance_keyer_t *this_, uint64_t *undecodable,
+    uint64_t *absent, uint64_t *not_listed);
+/* Copy an instance's last value: Z_OK; Z_CHANNEL_NODATA (2) before its first;
+ * ZEXT_ERR_OVERFLOW (-74) when capacity is short (len is the value's length);
+ * Z_EINVAL for an instance the keyer has not or a keyer without storage. */
+z_result_t zext_instance_keyer_last(
+    const zext_loaned_instance_keyer_t *this_, size_t instance, uint8_t *out,
+    size_t capacity, size_t *len);
+/* Make value an instance's last value (what a publisher sends before its
+ * first, say). ZEXT_ERR_OVERFLOW for a value longer than an instance's room. */
+z_result_t zext_instance_keyer_set_last(
+    const zext_loaned_instance_keyer_t *this_, size_t instance,
+    const uint8_t *value, size_t len);
+/* With e2e-receiver: judge frame in receiver's stream of the instance its
+ * payload (what follows the receiver's header) is. Z_OK whatever key and
+ * verdict say; verdict is zeroed for a dropped frame, which moves nothing.
+ * ZEXT_ERR_CONFIG_INVALID_VALUE for a receiver kept per sender or with fewer
+ * streams than the keyer has instances. */
+#if defined(WZ_FEATURE_E2E_RECEIVER) && WZ_FEATURE_E2E_RECEIVER == 1
+z_result_t zext_instance_keyer_judge(
+    const zext_loaned_instance_keyer_t *this_,
+    const zext_loaned_e2e_receiver_t *receiver, const uint8_t *frame,
+    size_t len, uint64_t now_ms, zext_instance_key_t *key,
+    zext_e2e_verdict_t *verdict);
+#endif
+/* With e2e-sender: protect payload on sender's counter stream of its
+ * instance. Z_EINVAL when the payload is no instance (key says why; nothing is
+ * built and no counter value consumed); ZEXT_ERR_OVERFLOW when capacity is
+ * short; ZEXT_ERR_CONFIG_INVALID_VALUE for a sender with fewer streams than the
+ * keyer has instances. */
+#if defined(WZ_FEATURE_E2E_SENDER) && WZ_FEATURE_E2E_SENDER == 1
+z_result_t zext_instance_keyer_protect(
+    const zext_loaned_instance_keyer_t *this_,
+    const zext_loaned_e2e_sender_t *sender, const uint8_t *payload,
+    size_t len, uint64_t now_ms, uint8_t *out, size_t capacity,
+    size_t *written, uint64_t *counter, zext_instance_key_t *key);
+#endif
+const zext_loaned_instance_keyer_t *zext_instance_keyer_loan(
+    const zext_owned_instance_keyer_t *this_);
+zext_moved_instance_keyer_t *zext_instance_keyer_move(
+    zext_owned_instance_keyer_t *this_);
+/* The storage of the last values is the program's again once it returns. */
+void zext_instance_keyer_drop(zext_moved_instance_keyer_t *this_);
+void zext_internal_instance_keyer_null(zext_owned_instance_keyer_t *this_);
+bool zext_internal_instance_keyer_check(
+    const zext_owned_instance_keyer_t *this_);
+#endif /* WZ_FEATURE_INSTANCE_KEY */
+
+/* ================================================ the payload of a catalog message
+ *
+ * A catalog message's payload set and read field by field, under .proto
+ * files the program hands over when it runs: a program that knows its
+ * messages by name and its fields by path, with no code generated for them.
+ * It reads a SCHEMA once (the FileDescriptorSet protoc compiled the .proto
+ * files into, or with proto-text every file of zext_proto_file_t, with what
+ * each imports), makes a PAYLOAD for message index of a catalog, naming the
+ * message type of the schema it is (its full name, package included), sets
+ * values at field paths, encodes the protobuf bytes to put on the key
+ * zext_message_payload_key_expr gives, decodes the bytes a sample carries
+ * and reads values back. Part of the unstable surface, and present only in a
+ * build with the message-payload capability, which implies message-catalog.
+ *
+ * A PATH names a field as the .proto file spells it, a field inside a message
+ * field as holder.field, and an element of a repeated field by its index:
+ * "origin.x", "path[2].y", "tags[0]". A value is set and read with an index
+ * on a repeated field, which is counted and cleared without one. An element
+ * is replaced below the list's length and appended at it. A map field and a
+ * group are not addressed; a decoded map, and every field the schema does not
+ * know, is kept as its wire bytes and encoded again.
+ *
+ * A VALUE goes into a field of its kind only: an integer into an integer or
+ * enum field it fits (a closed proto2 enum takes only its values' numbers), a
+ * double into a float or a double (a finite one a float cannot hold is
+ * refused), a string into a string or into an enum by its value's name, bytes
+ * into bytes. Setting a member of a oneof clears the others. A field that is
+ * not set reads as protobuf reads it: one without presence (a proto3 singular
+ * field not optional, not in a oneof, not a message) as its default, one with
+ * presence, or any field of a message that is not there, as
+ * ZEXT_ERR_PAYLOAD_ABSENT. The bytes are written in ascending field
+ * number, a field without presence left out at its default, repeated numbers
+ * packed in proto3 and unpacked in proto2 unless [packed = ...] says
+ * otherwise; a proto2 required field that is not set refuses the encoding.
+ *
+ * A refused call returns a ZEXT_ERR_PAYLOAD_* code (errors.h), or
+ * ZEXT_ERR_OVERFLOW (-74) for
+ * a buffer too small or a storage with no room left, and changes nothing,
+ * except a decode whose values do not fit the storage, which leaves the
+ * payload empty; zext_message_payload_refusal gives the sentence of the
+ * last refused call on the payload.
+ *
+ * STORAGE. A payload keeps its values in storage the program gives when it
+ * makes the payload, the program's until the payload is dropped: fields
+ * values (each value, each element of a repeated field, each message field
+ * holding others and each field kept as the wire wrote it takes one) and
+ * bytes bytes of strings, bytes and kept fields, in
+ * zext_message_payload_storage_size(fields, bytes) bytes. Setting,
+ * encoding, decoding and reading then take nothing from the heap.
+ *
+ * OWNERSHIP AND THREADS. A schema does not change once read and each payload
+ * holds the schema it was made from, so a schema may be dropped while its
+ * payloads live. A payload may be called from several threads, one call at a
+ * time: each call holds its lock. */
+
+typedef struct zext_owned_payload_schema_t {
+  void *_handle;
+} zext_owned_payload_schema_t;
+typedef struct zext_loaned_payload_schema_t {
+  void *_handle;
+} zext_loaned_payload_schema_t;
+typedef struct zext_moved_payload_schema_t {
+  zext_owned_payload_schema_t _this;
+} zext_moved_payload_schema_t;
+
+typedef struct zext_owned_message_payload_t {
+  void *_handle;
+} zext_owned_message_payload_t;
+typedef struct zext_loaned_message_payload_t {
+  void *_handle;
+} zext_loaned_message_payload_t;
+typedef struct zext_moved_message_payload_t {
+  zext_owned_message_payload_t _this;
+} zext_moved_message_payload_t;
+
+/* Read the len bytes at bytes, a FileDescriptorSet (what protoc
+ * --include_imports -o writes), into a schema. this_ holds the null state on
+ * every error; on ZEXT_ERR_CONFIG_INVALID_VALUE (-89) refusal (which may be
+ * NULL) holds why the bytes are refused. ZEXT_ERR_NULL (-127) for a NULL this_,
+ * or NULL bytes with a length. */
+#if defined(WZ_FEATURE_MESSAGE_PAYLOAD) && WZ_FEATURE_MESSAGE_PAYLOAD == 1
+z_result_t zext_payload_schema_from_descriptor_set(
+    zext_owned_payload_schema_t *this_, const uint8_t *bytes, size_t len,
+    z_owned_string_t *refusal);
+#endif
+#if defined(WZ_FEATURE_MESSAGE_PAYLOAD) && WZ_FEATURE_MESSAGE_PAYLOAD == 1 && \
+    defined(WZ_FEATURE_PROTO_TEXT) && WZ_FEATURE_PROTO_TEXT == 1
+/* Read every file (each with what it imports) into a schema, in a build with
+ * proto-text. As above, and refusal holds the text reader's diagnostic;
+ * ZEXT_ERR_NULL also for NULL files with a count, or a file with a NULL name or
+ * text; Z_EINVAL (-75) for text that is not UTF-8. */
+z_result_t zext_payload_schema_new(zext_owned_payload_schema_t *this_,
+                                     const zext_proto_file_t *files,
+                                     size_t file_count,
+                                     z_owned_string_t *refusal);
+#endif
+#if defined(WZ_FEATURE_MESSAGE_PAYLOAD) && WZ_FEATURE_MESSAGE_PAYLOAD == 1
+const zext_loaned_payload_schema_t *zext_payload_schema_loan(
+    const zext_owned_payload_schema_t *this_);
+zext_moved_payload_schema_t *zext_payload_schema_move(
+    zext_owned_payload_schema_t *this_);
+void zext_payload_schema_drop(zext_moved_payload_schema_t *this_);
+void zext_internal_payload_schema_null(zext_owned_payload_schema_t *this_);
+bool zext_internal_payload_schema_check(
+    const zext_owned_payload_schema_t *this_);
+#endif
+
+/* How a payload is made: storage_len bytes at storage (NULL when the size is
+ * 0), at least zext_message_payload_storage_size(fields, bytes), the
+ * program's and untouched until the payload is dropped. */
+typedef struct zext_message_payload_options_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
+  uint8_t *storage;
+  size_t storage_len;
+  size_t fields; /* values held at once */
+  size_t bytes;  /* bytes of strings, bytes and kept fields held at once */
+} zext_message_payload_options_t;
+
+/* No storage, no value and no byte. */
+#if defined(WZ_FEATURE_MESSAGE_PAYLOAD) && WZ_FEATURE_MESSAGE_PAYLOAD == 1
+void zext_message_payload_options_default(
+    zext_message_payload_options_t *this_);
+
+/* The storage a payload of fields values and bytes bytes takes, wherever it
+ * begins; 0 for one whose size overflows, and for no value and no byte. */
+size_t zext_message_payload_storage_size(size_t fields, size_t bytes);
+
+/* An empty payload of message index of catalog, of the message type named
+ * message in schema, keeping its values in the storage options gives. Z_OK;
+ * ZEXT_ERR_INVALID (-1) for a message the catalog has not;
+ * ZEXT_ERR_CONFIG_INVALID_VALUE for a name the schema has no message of, a
+ * storage shorter than zext_message_payload_storage_size gives or a size
+ * that overflows, refusal saying why; Z_EINVAL for a name that is not UTF-8;
+ * ZEXT_ERR_NULL for a NULL argument or a NULL storage of a size. this_ holds the
+ * null state on every error. */
+z_result_t zext_message_payload_new(
+    zext_owned_message_payload_t *this_,
+    const zext_loaned_message_catalog_t *catalog, size_t index,
+    const zext_loaned_payload_schema_t *schema, const char *message,
+    const zext_message_payload_options_t *options,
+    z_owned_string_t *refusal);
+
+/* The key expression the payload's message is put on, valid while the
+ * payload lives; NULL for a NULL payload. */
+const char *zext_message_payload_key_expr(
+    const zext_loaned_message_payload_t *this_);
+
+/* Set the field path names. Z_OK; ZEXT_ERR_PAYLOAD_PATH, _TYPE or _RANGE;
+ * ZEXT_ERR_OVERFLOW when the storage has no room for the value; Z_EINVAL for a
+ * path or a string that is not UTF-8; ZEXT_ERR_NULL for a NULL argument (data
+ * may be NULL with a len of 0). */
+z_result_t zext_message_payload_set_int(
+    const zext_loaned_message_payload_t *this_, const char *path,
+    int64_t value);
+z_result_t zext_message_payload_set_uint(
+    const zext_loaned_message_payload_t *this_, const char *path,
+    uint64_t value);
+z_result_t zext_message_payload_set_double(
+    const zext_loaned_message_payload_t *this_, const char *path,
+    double value);
+z_result_t zext_message_payload_set_bool(
+    const zext_loaned_message_payload_t *this_, const char *path,
+    bool value);
+z_result_t zext_message_payload_set_string(
+    const zext_loaned_message_payload_t *this_, const char *path,
+    const char *value);
+z_result_t zext_message_payload_set_bytes(
+    const zext_loaned_message_payload_t *this_, const char *path,
+    const uint8_t *data, size_t len);
+
+/* Read the field path names into out, which is written only on Z_OK.
+ * ZEXT_ERR_PAYLOAD_PATH, _TYPE, _RANGE or _ABSENT; Z_EINVAL; ZEXT_ERR_NULL.
+ * The string door writes the text and a NUL, the bytes door the bytes, and
+ * len their length (without the NUL); when capacity is too small they answer
+ * ZEXT_ERR_OVERFLOW with len set and out untouched, so a capacity of 0 asks for
+ * the length. The string door reads an enum field as its value's name. */
+z_result_t zext_message_payload_get_int(
+    const zext_loaned_message_payload_t *this_, const char *path,
+    int64_t *out);
+z_result_t zext_message_payload_get_uint(
+    const zext_loaned_message_payload_t *this_, const char *path,
+    uint64_t *out);
+z_result_t zext_message_payload_get_double(
+    const zext_loaned_message_payload_t *this_, const char *path,
+    double *out);
+z_result_t zext_message_payload_get_bool(
+    const zext_loaned_message_payload_t *this_, const char *path,
+    bool *out);
+z_result_t zext_message_payload_get_string(
+    const zext_loaned_message_payload_t *this_, const char *path,
+    char *out, size_t capacity, size_t *len);
+z_result_t zext_message_payload_get_bytes(
+    const zext_loaned_message_payload_t *this_, const char *path,
+    uint8_t *out, size_t capacity, size_t *len);
+
+/* How many elements the repeated field path names holds (0 inside a message
+ * that is not there); clear the field, or the one element, path names (the
+ * elements after it moving down); clear every field. */
+z_result_t zext_message_payload_count(
+    const zext_loaned_message_payload_t *this_, const char *path,
+    size_t *out);
+z_result_t zext_message_payload_clear(
+    const zext_loaned_message_payload_t *this_, const char *path);
+z_result_t zext_message_payload_reset(
+    const zext_loaned_message_payload_t *this_);
+
+/* The protobuf bytes of the payload into out, their count into written.
+ * ZEXT_ERR_OVERFLOW when capacity is less, written then holding the count and
+ * out untouched (a capacity of 0 asks for the size); ZEXT_ERR_PAYLOAD_ABSENT
+ * for a required field not set; ZEXT_ERR_CONFIG_INVALID_VALUE for a packed
+ * option the writer cannot act on. */
+z_result_t zext_message_payload_encode(
+    const zext_loaned_message_payload_t *this_, uint8_t *out,
+    size_t capacity, size_t *written);
+/* Replace the payload's values with those the bytes carry.
+ * ZEXT_ERR_PAYLOAD_WIRE for bytes that are not a message of the schema,
+ * the payload then as it was; ZEXT_ERR_OVERFLOW for values the storage has no
+ * room for, the payload then empty. */
+z_result_t zext_message_payload_decode(
+    const zext_loaned_message_payload_t *this_, const uint8_t *bytes,
+    size_t len);
+/* Why the last call on the payload was refused; the null state when it was
+ * not. */
+z_result_t zext_message_payload_refusal(
+    const zext_loaned_message_payload_t *this_, z_owned_string_t *out);
+
+const zext_loaned_message_payload_t *zext_message_payload_loan(
+    const zext_owned_message_payload_t *this_);
+zext_moved_message_payload_t *zext_message_payload_move(
+    zext_owned_message_payload_t *this_);
+void zext_message_payload_drop(zext_moved_message_payload_t *this_);
+void zext_internal_message_payload_null(
+    zext_owned_message_payload_t *this_);
+bool zext_internal_message_payload_check(
+    const zext_owned_message_payload_t *this_);
+#endif
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* INCLUDE_ZEXT_PAYLOAD_H */

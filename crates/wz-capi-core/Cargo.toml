@@ -369,6 +369,24 @@ rx-callback-offload = []
 # unconditionally (`SharedSession`'s `*_on_links`, the options of a publish and a query), so this
 # feature only carries the capability's name, as `lifecycle-doors` does.
 switch-doors = []
+# The pico ABI's doors of a publish's retry (`wz-capi-pico/publish-retry`), a key declared on a set
+# of links (`keyexpr-on-links`), a write filter answered link by link (`matching-links`), an
+# entity's set read back (`link-set-reads`) and a config's table of sets (`entity-link-table`).
+# The model has each unconditionally (`SharedSession`'s `*_on_links`, `write_filter_links`,
+# `entity_link_set`, the options of a publish), so these features only carry the capabilities'
+# names.
+publish-retry = []
+keyexpr-on-links = []
+matching-links = []
+link-set-reads = []
+entity-link-table = []
+# Where a liveliness token stands with the peers of its links, the pico ABI's
+# `zext_liveliness_token_state`. The model keeps the record under `liveliness`
+# (`SharedSession::token_state`), so this feature only carries the capability's name.
+token-state = []
+# The closed key set a C program states, the pico ABI's `zext_config_key_set`. The tokio
+# engine's tables keep the build's gate, so this feature only carries the capability's name.
+key-set-closed = []
 # The JSON5 document a pico config is handed for its policies (`wz-capi-pico/config-document`): the
 # reader of the document is session-core's, so this feature only carries the capability's name.
 config-document = []
@@ -651,13 +669,43 @@ connectivity = ["unstable-api"]
 # wz's link events listener, whose events tell why a link left: ABI surface the pico crate exports
 # or not, over a model that keeps each link's cause either way.
 link-event-cause = ["connectivity"]
+# wz's facts of each link beside its row (`zext_link_facts`, `zext_session_links`): the end that
+# opened it, whether both ends told each other their declarations, read off its session, and the
+# frames the link did not write, which its transmit half counts (`wz-session-core`'s
+# `link-loss-count`).
+link-facts = ["connectivity", "wz-session-core/link-loss-count"]
 # wz's own doors of the pico ABI, each a capability, so each is a feature here as every capability
 # is (`deploy/wz-config.toml`); the model has what each door reaches either way.
 session-step = ["multi-thread"]
 config-drive = ["multi-thread"]
 redeclare = ["unstable-api"]
 get-to-peer = []
+get-options = ["unstable-api"]
 callbacks-refused = []
+# The channels a program places in its own memory: ABI surface the pico crate exports or not, over a
+# model that delivers to a callback either way.
+placed-channels = []
+# wz's own doors of the pico ABI made after the ones above, each a capability off by default
+# (`docs/design/zext-publication-options.md`).
+locality-check = ["unstable-api"]
+encoding-parts = ["unstable-api"]
+publication-options = ["unstable-api"]
+publisher-settings = ["unstable-api", "encoding-parts"]
+# The tls/ link of the cooperative engine and the doors that place its TLS library's memory
+# (`deploy/wz-config.toml`, off by default). Only the cooperative engine has it, so the pico crate
+# forwards it weakly and this feature turns nothing on but the link it provides.
+tls-mbedtls = ["link-tls"]
+# The tls/ link, which a secure channel provides (`deploy/wz-config.toml`): every capability is one
+# of the core's, and this one turns nothing on here.
+link-tls = []
+# A hold of every link's transmit admission for a test, and a session opened with its
+# declarations: doors the cooperative engine of the pico ABI keeps and the model answers
+# unsupported, features here because every capability is one of the core's.
+transmit-hold = ["multi-thread"]
+open-declared = []
+# The node at the far end of each message's link, which the cooperative engine of the pico ABI
+# names and the model answers unsupported.
+link-peer = []
 # The key ids every node of a deployment shares (`deploy/wz-config.toml`, off by default: a stock
 # peer cannot read a key named by an id it was never declared). The dictionary and the rule are
 # `wz-session-core`'s; the registry hands each face session the dictionary and the key-wire form
@@ -667,6 +715,11 @@ shared-key-ids = [
     "wz-runtime-tokio/shared-key-ids",
     "wz-capi-port/shared-key-ids",
 ]
+# What one link is opened with apart from the session's (`deploy/wz-config.toml`, off by default:
+# a stock peer offers the session's width and derives the origin). The statements and their rules
+# are `wz-session-core`'s; the tokio engine opens every link as the session's, so the pico ABI
+# refuses a config that states one on it (`docs/design/zext-link-settings.md`).
+link-settings = ["wz-session-core/link-settings"]
 # pico's admin space and its session-local delivery (`deploy/wz-config.toml`, off by default
 # as upstream's are). The model behind them is here either way: the local plane, and a write
 # filter or matching listener told whether to count the session's own entities. Features here

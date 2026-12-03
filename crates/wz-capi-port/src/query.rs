@@ -283,6 +283,23 @@ pub struct RawReplyCallback {
     call: unsafe fn(context: *mut core::ffi::c_void, reply: &dyn ReplyView),
     context: *mut core::ffi::c_void,
     drop: Option<unsafe fn(context: *mut core::ffi::c_void)>,
+    told: Option<unsafe fn(context: *mut core::ffi::c_void, end: GetOutcome)>,
+}
+
+/// How a get ended, as an engine that keeps it tells the get's callback
+/// ([`ReplyCallback::note_end`]) as it retires the get, before it lets the callback go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum GetOutcome {
+    /// Every leg of it is over, its Final come or the link it was asked on gone, or it reached
+    /// nobody.
+    Answered = 0,
+    /// Its deadline passed before its legs were over.
+    TimedOut = 1,
+    /// Its fan's token, or its owner ([`crate::SessionEngine::cancel_gets_of`]), cancelled it.
+    Cancelled = 2,
+    /// Its session closed under it.
+    Closed = 3,
 }
 
 /// The parts of an owner's get an engine calls ([`ReplyCallback::Owned`]): the owner, which a
@@ -318,6 +335,27 @@ impl ReplyCallback {
             call,
             context,
             drop,
+            told: None,
+        })
+    }
+
+    /// [`Self::raw`], told how its get ended: `told` with `context` and the end, by an engine
+    /// that keeps how each get ended ([`crate::SessionEngine::tells_get_ends`]), before `drop`.
+    ///
+    /// # Safety
+    /// As [`Self::raw`]'s; `told` may be called from any thread with the engine's locks held, so
+    /// it reaches nothing of the session.
+    pub unsafe fn raw_told(
+        call: unsafe fn(context: *mut core::ffi::c_void, reply: &dyn ReplyView),
+        context: *mut core::ffi::c_void,
+        drop: Option<unsafe fn(context: *mut core::ffi::c_void)>,
+        told: unsafe fn(context: *mut core::ffi::c_void, end: GetOutcome),
+    ) -> Self {
+        Self::Raw(RawReplyCallback {
+            call,
+            context,
+            drop,
+            told: Some(told),
         })
     }
 
@@ -352,6 +390,20 @@ impl ReplyCallback {
         match self {
             Self::Owned(owned) => Some(owned.owner.cast_const()),
             _ => None,
+        }
+    }
+
+    /// Tell the callback how its get ended ([`Self::raw_told`]); nothing for one told no end.
+    /// The engine calls it as it retires the get, once, before the callback is let go of.
+    pub fn note_end(&self, end: GetOutcome) {
+        if let Self::Raw(RawReplyCallback {
+            context,
+            told: Some(told),
+            ..
+        }) = *self
+        {
+            // SAFETY: `Self::raw_told`'s contract: `told` may be called from here, now.
+            unsafe { told(context, end) };
         }
     }
 
@@ -554,6 +606,51 @@ mod tests {
             ),
             (1, 1)
         );
+    }
+
+    unsafe fn ignore_reply(_context: *mut c_void, _reply: &dyn ReplyView) {}
+
+    unsafe fn note_told(context: *mut c_void, end: GetOutcome) {
+        let counts = &*(context as *const Counts);
+        assert_eq!(
+            counts.drops.load(Ordering::SeqCst),
+            0,
+            "an end is told before the drop"
+        );
+        counts.calls.store(end as usize + 1, Ordering::SeqCst);
+    }
+
+    /// A callback made told is handed the end its engine notes, before its drop; one made plain,
+    /// and a Rust program's, are told nothing. Turned red by `note_end` not calling `told`, or by
+    /// `raw` making a callback that is told.
+    #[test]
+    fn a_reply_callback_made_told_is_handed_the_end_its_engine_notes() {
+        let told = Counts::default();
+        let context = &told as *const Counts as *mut c_void;
+        // SAFETY: `told` outlives the callback, and its counters may be touched from anywhere.
+        let callback =
+            unsafe { ReplyCallback::raw_told(ignore_reply, context, Some(count_drop), note_told) };
+        callback.note_end(GetOutcome::TimedOut);
+        assert_eq!(
+            told.calls.load(Ordering::SeqCst),
+            GetOutcome::TimedOut as usize + 1
+        );
+        drop(callback);
+        assert_eq!(told.drops.load(Ordering::SeqCst), 1);
+
+        let plain = Counts::default();
+        let context = &plain as *const Counts as *mut c_void;
+        // SAFETY: as above.
+        let callback = unsafe { ReplyCallback::raw(ignore_reply, context, Some(count_drop)) };
+        callback.note_end(GetOutcome::Cancelled);
+        drop(callback);
+        assert_eq!(
+            plain.calls.load(Ordering::SeqCst),
+            0,
+            "a plain callback is told nothing"
+        );
+        assert_eq!(plain.drops.load(Ordering::SeqCst), 1);
+        ReplyCallback::shared(|_| {}).note_end(GetOutcome::Closed);
     }
 
     /// A Rust program's closure is called with the query, the responder and the holder it is

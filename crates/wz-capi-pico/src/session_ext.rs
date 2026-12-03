@@ -61,10 +61,13 @@ pub(crate) struct PicoSessionExt {
     #[cfg(feature = "admin-space")]
     pub(crate) admin_space: crate::admin_space::AdminSpaceSlot,
     /// The policies the session runs under, as its open resolved them: what a door that takes a
-    /// statement a policy governs admits it by (`zext_get_to_peer`, the one such door today), and
-    /// what the door that reports the session's facts states of them.
+    /// statement a policy governs admits it by (`zext_get_to_peer`, a write's or a publisher's
+    /// stated destination, a set of links, a retry), and what the door that reports the session's
+    /// facts states of them. Kept in the builds whose doors read it, and no other.
     #[cfg(any(
         feature = "get-to-peer",
+        feature = "publish-retry",
+        feature = "publication-options",
         all(
             feature = "query",
             any(
@@ -94,6 +97,10 @@ pub(crate) struct PicoSessionExt {
         )
     ))]
     pub(crate) limits: SessionLimits,
+    /// The rows of the config the session was opened from that give an entity declared with no
+    /// set of links its set (`crate::link_table`).
+    #[cfg(feature = "entity-link-table")]
+    pub(crate) entity_links: crate::link_table::LinkTable,
 }
 
 impl PicoSessionExt {
@@ -141,6 +148,8 @@ impl PicoSessionExt {
             feature = "advanced",
             feature = "clock-source",
             feature = "get-to-peer",
+            feature = "publish-retry",
+            feature = "publication-options",
             all(
                 feature = "query",
                 any(
@@ -200,6 +209,8 @@ impl PicoSessionExt {
             admin_space: crate::admin_space::AdminSpaceSlot::new(None),
             #[cfg(any(
                 feature = "get-to-peer",
+                feature = "publish-retry",
+                feature = "publication-options",
                 all(
                     feature = "query",
                     any(
@@ -226,7 +237,17 @@ impl PicoSessionExt {
                 )
             ))]
             limits,
+            #[cfg(feature = "entity-link-table")]
+            entity_links: crate::link_table::LinkTable::EMPTY,
         })
+    }
+
+    /// The same session, whose entities declared with no set of links take the set of the first
+    /// row of `table` that includes their key.
+    #[cfg(feature = "entity-link-table")]
+    pub(crate) fn with_entity_links(mut self, table: crate::link_table::LinkTable) -> Self {
+        self.entity_links = table;
+        self
     }
 
     /// Why the engine would not tell the connectivity plane its faces: `None` when it watches

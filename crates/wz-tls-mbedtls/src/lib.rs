@@ -53,6 +53,10 @@ extern crate std;
 
 mod ffi;
 mod lock;
+// The tests of the entropy source the C side gives PSA Crypto on Windows
+// (`config/wz_tls_crypto_config.h` selects the program's source there, `csrc/wz_tls.c` defines it).
+#[cfg(all(test, windows, feature = "vendored"))]
+mod windows_entropy;
 mod wire;
 
 pub mod channel;
