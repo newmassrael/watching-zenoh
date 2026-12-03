@@ -446,9 +446,10 @@ def load_decl(path: pathlib.Path = DECL) -> dict:
     return decl_of(read_decl_toml(path.read_text(encoding="utf-8")))
 
 
-def decl_of(data: dict) -> dict:
-    """A read declaration, validated, in the shape the derivations take."""
-    problems = validate_decl(data)
+def decl_of(data: dict, sources: dict[str, str] | None = None) -> dict:
+    """A read declaration, validated, in the shape the derivations take; `sources` as
+    `validate_decl` takes them."""
+    problems = validate_decl(data, sources)
     if problems:
         raise ValueError("; ".join(problems))
     caps = {c["id"]: c for c in data["capability"]}
@@ -479,7 +480,9 @@ def decl_of(data: dict) -> dict:
     }
 
 
-def validate_decl(data: dict) -> list[str]:
+def validate_decl(data: dict, sources: dict[str, str] | None = None) -> list[str]:
+    """What is wrong with a read declaration. `sources`: the lib.rs of each ABI crate, by ABI, the
+    code a capability that rides on others is held to (`rider_findings`); None reads the tree's."""
     out: list[str] = []
     if data.get("schema_version") != SCHEMA_VERSION:
         out.append(f"schema_version is {data.get('schema_version')!r}, this reader is {SCHEMA_VERSION}")
@@ -495,7 +498,7 @@ def validate_decl(data: dict) -> list[str]:
     out += validate_assessed_packages(data)
     out += validate_package_features(data)
     out += validate_parity(data)
-    out += validate_caps(data)
+    out += validate_caps(data, sources)
     out += validate_platforms(data)
     out += validate_artifacts(data)
     out += validate_limits(data["limit"])
@@ -754,7 +757,7 @@ def rider_findings(cap: dict, caps: dict, sources: dict[str, str]) -> list[str]:
     return out
 
 
-def validate_caps(data: dict) -> list[str]:
+def validate_caps(data: dict, sources: dict[str, str] | None = None) -> list[str]:
     out: list[str] = []
     caps = {c["id"]: c for c in data["capability"]}
     ids = [c["id"] for c in data["capability"]]
@@ -784,7 +787,7 @@ def validate_caps(data: dict) -> list[str]:
         if "provided_by" in c:
             out += provider_findings(c, caps)
         if "rides_on_any" in c:
-            out += rider_findings(c, caps, abi_lib_sources(c["abis"]))
+            out += rider_findings(c, caps, abi_lib_sources(c["abis"]) if sources is None else sources)
         if c.get("default_off_abis") and c.get("default", "on") == "off":
             out.append(f"{c['id']}: default_off_abis is stated for a capability that is off by "
                        "default everywhere")
@@ -8056,17 +8059,20 @@ def cmd_selftest() -> int:
     expect("a capability whose lib.rs gates it beside its hosts, as it states them, validates, and "
            "Kconfig holds it to them",
            rider_findings(riding_caps["b"], riding_caps, {"pico": gated}) == []
-           and "\tdepends on WZ_CAP_A\n" in emit_kconfig_capabilities(decl_of(read_decl_toml(riding))))
+           and validate_decl(read_decl_toml(riding), {"pico": gated}) == []
+           and "\tdepends on WZ_CAP_A\n" in emit_kconfig_capabilities(
+               decl_of(read_decl_toml(riding), {"pico": gated})))
     expect("hosts other than the cfg's, no cfg at all, a host not declared and a host it brings are "
            "refused",
            any("builds it beside z" in f for f in rider_findings(
                riding_caps["b"], riding_caps, {"pico": gated.replace('feature = "a"', 'feature = "z"')}))
            and any("no lib.rs" in f for f in rider_findings(riding_caps["b"], riding_caps, {}))
+           and any("no lib.rs" in p for p in validate_decl(read_decl_toml(riding), {"pico": "mod m;\n"}))
            and any("not declared" in f for f in rider_findings(
                {**riding_caps["b"], "rides_on_any": ["z"]}, riding_caps, {"pico": gated}))
            and any("never one it brings" in f for f in rider_findings(
                {**riding_caps["b"], "implies": ["a"]}, riding_caps, {"pico": gated})))
-    riding_decl = decl_of(read_decl_toml(riding))
+    riding_decl = decl_of(read_decl_toml(riding), {"pico": gated})
 
     def rider_refusal(on: set[str]) -> str:
         try:
