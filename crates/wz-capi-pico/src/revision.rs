@@ -138,7 +138,12 @@ pub const WZ_CAPI_PICO_ABI_MAJOR: u32 = 1;
 /// `WZ_FEATURE_TESTING_DOORS` and `zext/version.h` names `ZEXT_CAP_TESTING_DOORS` (104), both
 /// additions, so a program built against 12 keeps working and one built against 13 may ask
 /// whether the library carries the test doors. No release arm carries them.
-pub const WZ_CAPI_PICO_ABI_REVISION: u32 = 13;
+///
+/// It moved to 14 with the transfer doors (`zext/transfer.h`): one message cut into protected
+/// segments and joined again whole, behind `transfer-sender` (`ZEXT_CAP_TRANSFER_SENDER`, 105)
+/// and `transfer-receiver` (`ZEXT_CAP_TRANSFER_RECEIVER`, 106), both off by default. Every door,
+/// handle and constant is an addition, so a program built against 13 keeps working.
+pub const WZ_CAPI_PICO_ABI_REVISION: u32 = 14;
 
 /// The layout switches of the stamp, by its key for each and whether this build has it: the
 /// switches that change the size of a struct a pico program allocates. The bit of the switch at

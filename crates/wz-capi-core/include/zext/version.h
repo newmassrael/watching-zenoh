@@ -49,7 +49,7 @@ extern "C" {
  * answered by zext_version_info, below, whose description gives the check a
  * program makes at start-up. */
 #define ZEXT_ABI_MAJOR 1
-#define ZEXT_ABI_REVISION 13
+#define ZEXT_ABI_REVISION 14
 
 /* THE LAYOUT. A switch of zenoh-pico's that changes the size of a struct a
  * program allocates makes the library one arm of the header among several,
