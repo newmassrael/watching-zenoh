@@ -227,7 +227,8 @@ per-plane dispatch, `hand_lent_push(_held)`, `hand_pinned`, `let_go_of_drained` 
 `RecordHand` trait (whose one implementor this becomes) are the one `on_message` and the one
 `call_all`. The drains of replies (`drain_query_replies`, `drain_declare_replies`) are the arms'
 own sends, written through the face's send place after phase one, as zenoh-pico's
-`_z_handle_request` sends its Final.
+`_z_handle_request` sends its Final. What an Interest is answered with is D4's; where it is written
+is D1.9's (8.5).
 
 ### 4.4 Calls not made by a record
 
@@ -661,6 +662,37 @@ nothing beside it.
   `two_program_threads_read_a_two_link_session_one_reader_at_a_time` and
   `two_faces_are_processed_in_parallel`; the seat's and the lent rows' own tests under `seat::`,
   the Miri lane's filter); faces processed in parallel (`two_faces_are_processed_in_parallel`).
+
+### 8.5 D1.9's boundaries with D4 and S11
+
+Fixed 2026-12-03 before any code of D1.9, read off D4's note (`docs/design/d4-declarations-once.md`
+sections 3.3, 4.1, 7 and 10, at its branch's `bba8940932`) and S11's
+(`docs/design/s11-value-records.md`, the D1 and D4 rows of its boundaries and its step S11.4).
+Neither had landed on main when this was written.
+
+- **An Interest's answer: WHAT is D4's, WHERE it is written is D1.9's.** Which declarations
+  answer an Interest, in which order, with which ids and in which dialect, and its `DeclareFinal`,
+  are D4's `transfer` (a linked peer's Interest, D4.5, under `interest-answer`) and
+  `replay::answer_member` (a group member's CURRENT Interest, D4.3c). D1's Interest arm hands the
+  received Interest to that body and nothing more (D4 section 10). What D1.9 changes is the stage
+  between them and the wire: today the answer is held as owed rows and written by a pass after the
+  step (`drain_declare_replies`, the staged `send_declare_final_reply`, `flush_pending_replies`);
+  after D1.9 the body D4 owns writes through the face's send place inside the arm, and the stage's
+  rows and drains go. Landed in either order, the second keeps the first's half: D4 first leaves
+  D1.9 one answer body to call from the arm, D1.9 first leaves D4 an arm that calls today's answer
+  with no stage behind it.
+- **A query's reply: WHERE is D1.9's, the SURFACE is S11.4's.** D1.9 writes a queryable's reply to
+  the face's wire inside the reply call (zenoh-pico's `_z_send_reply`); S11.4 turns `ReplyOut`'s
+  reply shapes into `send(ReplyParts)` and `send_err(ErrParts)`. Both rewrite `ReplyOut`'s one
+  implementor (`QueryResponder`), each its own half: where S11.4 is on main when D1.9's code begins,
+  D1.9 writes through `send` and `send_err` alone; where it is not, D1.9 writes through today's
+  shapes and S11.4 puts that one write-through body under `send`.
+- **A query's Final** is sent when the last holder of the query lets it go (D1.9). S11.5q makes the
+  held query a record (`SharedQuery`); the drop that sends the Final stays the holder's, so the
+  record carries no Final of its own.
+- **Not shared.** D4's fan-out of the session's own declarations and its transfer at a face's
+  coming up are not received records and do not pass the dispatch; S11's records of a sample and a
+  reply are what the arms hand the callbacks, read by D1's bodies as they find them.
 
 ## 9. Documents it amends, and why
 
