@@ -12471,6 +12471,30 @@
       "carry_forward_bullets": [
         "pico_option_field_reader_gate: 62 fields of the R0 options read through traits."
       ]
+    },
+    "Round 4888": {
+      "decision_summary": "- A tls/ link's stream crosses threads and fits the place a link holds its socket in.\n- The socket place is sized by the largest layered stream, checked where the host composes it.\n- Each release profile's pico library is clippied on every change (Layer C1pc).",
+      "changes_bullets": [
+        "wz-tls-mbedtls: Send for the channel's ffi owners under host-lock, SAFETY stated.",
+        "RingBytes lent and returned under the global lock, so a drop on any thread is safe.",
+        "erased_socket: SOCKET_WORDS from the larger of a platform socket and a layered stream.",
+        "capi-pico: a const assert that the host's TLS stream fits a link's socket place.",
+        "run-ci.sh Layer C1pc: clippy of wz-capi-pico for the mt and st release profiles."
+      ],
+      "verification_bullets": [
+        "Windows host: both release profiles compile and link for x86_64-pc-windows-msvc.",
+        "wz-capi-pico mt and st: check, clippy and a release lib build on Linux.",
+        "wz-tls-mbedtls lib 24 pass; wz-runtime-coop erased_socket 6 pass; clippy per crate.",
+        "Every pre-push gate: PASS after merging origin/main."
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "LayeredStream mirrors the TLS stream by its parts; the composer should size the place.",
+        "Package step refused on Windows: lld names the DLL by /OUT, not by the .def LIBRARY."
+      ]
     }
   },
   "inventory_entries": {
