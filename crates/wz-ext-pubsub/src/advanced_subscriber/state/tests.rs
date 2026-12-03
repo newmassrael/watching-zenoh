@@ -276,6 +276,7 @@ fn a_state_written_in_its_place_is_the_one_the_builder_makes() {
             1,
             usize::MAX,
             false,
+            crate::advanced_contract::AdvancedContract::Zenoh,
         )
     };
     // A state written in its place hands nothing on itself until a callback is set.
@@ -663,6 +664,96 @@ fn a_beacon_from_a_new_source_is_skipped_only_while_a_global_pull_is_running() {
         .expect("with no global pull in flight a new source must recover normally");
     // Nothing of it delivered yet: asked from no first number.
     assert_eq!((req.from_sn, req.to_sn), (None, Some(5)));
+}
+
+/// The machine of [`machine`] under `contract`, recovering, with `global` history gets out.
+#[cfg(feature = "advanced-recovery")]
+fn beacon_machine(contract: crate::advanced_contract::AdvancedContract, global: usize) -> State {
+    machine(
+        Box::new(|_| {}),
+        MissHandlers::default(),
+        true,
+        global,
+        usize::MAX,
+    )
+    .with_contract(contract)
+}
+
+/// Under zenoh a beacon from a source not met while the history get is out asks nothing but
+/// makes the source's row, so the source's next beacon, the history get still out, is a met
+/// source's and asks.
+#[cfg(feature = "advanced-history")]
+#[test]
+fn a_beacon_under_the_history_keeps_the_row_of_a_source_not_met_under_zenoh() {
+    let mut state = beacon_machine(crate::advanced_contract::AdvancedContract::Zenoh, 1);
+    assert!(state.handle_heartbeat(&[0x0D], 3, 5, NOW).is_none());
+    assert!(
+        has(&state, &src(&[0x0D], 3)),
+        "the row is made before the skip"
+    );
+    let req = state
+        .handle_heartbeat(&[0x0D], 3, 6, NOW)
+        .expect("a met source's beacon asks, the history get out or not");
+    assert_eq!((req.from_sn, req.to_sn), (None, Some(6)));
+}
+
+/// Under zenoh-pico a beacon from a source not met while the history get is out makes no row,
+/// so every beacon until the history get ends is skipped alike; after its end the source is met
+/// by its beacon and asked.
+#[cfg(feature = "advanced-history")]
+#[test]
+fn a_beacon_under_the_history_makes_no_row_under_zenoh_pico() {
+    let mut state = beacon_machine(crate::advanced_contract::AdvancedContract::ZenohPico, 1);
+    assert!(state.handle_heartbeat(&[0x0E], 3, 5, NOW).is_none());
+    assert!(
+        !has(&state, &src(&[0x0E], 3)),
+        "no row while the history get is out"
+    );
+    assert!(state.handle_heartbeat(&[0x0E], 3, 6, NOW).is_none());
+    assert!(!has(&state, &src(&[0x0E], 3)));
+    state.finish_history();
+    let req = state
+        .handle_heartbeat(&[0x0E], 3, 7, NOW)
+        .expect("with the history in, the beacon meets the source and asks");
+    assert_eq!((req.from_sn, req.to_sn), (None, Some(7)));
+}
+
+/// Under zenoh a source nothing of which was delivered asks once per get: a beacon with its get
+/// out asks nothing. Something delivered, the rule is the same in both contracts.
+#[cfg(feature = "advanced-recovery")]
+#[test]
+fn a_beacon_of_a_source_with_nothing_delivered_waits_for_its_get_under_zenoh() {
+    let mut state = beacon_machine(crate::advanced_contract::AdvancedContract::Zenoh, 0);
+    let req = state
+        .handle_heartbeat(&[0x0F], 3, 5, NOW)
+        .expect("nothing out, the beacon asks from no number");
+    assert_eq!((req.from_sn, req.to_sn), (None, Some(5)));
+    assert!(state.handle_heartbeat(&[0x0F], 3, 6, NOW).is_none());
+    assert_eq!(seq_mut(&mut state, &src(&[0x0F], 3)).pending_queries, 1);
+}
+
+/// Under zenoh-pico a source nothing of which was delivered asks on every beacon, a get of it
+/// out or not, each ask one more get counted; once something of it is delivered, a beacon with
+/// a get out asks nothing, as under zenoh.
+#[cfg(feature = "advanced-recovery")]
+#[test]
+fn a_beacon_of_a_source_with_nothing_delivered_asks_with_its_get_out_under_zenoh_pico() {
+    let mut state = beacon_machine(crate::advanced_contract::AdvancedContract::ZenohPico, 0);
+    let first = state
+        .handle_heartbeat(&[0x10], 3, 5, NOW)
+        .expect("nothing out, the beacon asks from no number");
+    assert_eq!((first.from_sn, first.to_sn), (None, Some(5)));
+    let second = state
+        .handle_heartbeat(&[0x10], 3, 6, NOW)
+        .expect("nothing delivered, the beacon asks with the first get out");
+    assert_eq!((second.from_sn, second.to_sn), (None, Some(6)));
+    assert_eq!(seq_mut(&mut state, &src(&[0x10], 3)).pending_queries, 2);
+
+    seq_mut(&mut state, &src(&[0x10], 3)).last_delivered = Some(2);
+    assert!(
+        state.handle_heartbeat(&[0x10], 3, 7, NOW).is_none(),
+        "something delivered, a get out holds the beacon back"
+    );
 }
 
 /// R311y86 history-gating unit (no session): while `history_pending`, a

@@ -29,6 +29,8 @@ use wz_session_core::sink::SampleView;
 use crate::advanced_cache::ring::sn_follows;
 #[cfg(feature = "advanced-recovery")]
 use crate::advanced_cache::ring::{Chain, Order, RecordRing};
+#[cfg(feature = "advanced-recovery")]
+use crate::advanced_contract::AdvancedContract;
 use crate::prelude::*;
 use crate::sync::{lock_or_panic, CalledGuard, Mutex};
 #[cfg(feature = "engine-host")]
@@ -604,7 +606,8 @@ struct SourceState {
     last_delivered: Option<u32>,
     /// In-flight recovery GETs for this source (zenoh `pending_queries`): a
     /// sample, a beacon or a period asks only when this is 0, a late
-    /// publisher's every token asks whatever it is, and the buffer is flushed
+    /// publisher's every token asks whatever it is, as does zenoh-pico's beacon
+    /// for a source nothing of which was delivered, and the buffer is flushed
     /// when it returns to 0. Upstream counts in a `u64`; a get in flight holds
     /// a row of the engine's table of gets, far fewer than a `u32` counts.
     #[cfg(feature = "advanced-recovery")]
@@ -1498,6 +1501,11 @@ pub struct State {
     /// of the subscriber's host over every source.
     #[cfg(feature = "engine-host")]
     source_jobs: bool,
+    /// The upstream whose rules the recovery triggers follow where zenoh and zenoh-pico differ: a
+    /// beacon's and the periodic gets'. Each preset's door hands its own, as data, so the one
+    /// machine keeps both rule sets and no build switch picks between them.
+    #[cfg(feature = "advanced-recovery")]
+    contract: AdvancedContract,
 }
 
 // SAFETY: the span the state names by its address is its own (`State::_own_span`) or one its host
@@ -1545,6 +1553,8 @@ impl State {
             max_history_depth: usize::MAX,
             #[cfg(feature = "engine-host")]
             source_jobs: false,
+            #[cfg(feature = "advanced-recovery")]
+            contract: AdvancedContract::Zenoh,
         }
     }
 
@@ -1553,6 +1563,13 @@ impl State {
     #[cfg(feature = "advanced-recovery")]
     pub fn with_retransmission(mut self, retransmission: bool) -> Self {
         self.retransmission = retransmission;
+        self
+    }
+
+    /// Follow `contract`'s rules where zenoh and zenoh-pico differ (zenoh's unless set).
+    #[cfg(feature = "advanced-recovery")]
+    pub fn with_contract(mut self, contract: AdvancedContract) -> Self {
+        self.contract = contract;
         self
     }
 
@@ -1572,7 +1589,8 @@ impl State {
     ///
     /// The span the sources hold samples back in is the host's, at `span`, written here as zeroes,
     /// the empty ring `PendingSpan::empty` is. With `source_jobs` the machine asks for a job of
-    /// each sequenced source it meets ([`Self::stage_source_periodic`]).
+    /// each sequenced source it meets ([`Self::stage_source_periodic`]); `contract` is
+    /// [`Self::with_contract`]'s.
     ///
     /// # Safety
     /// `span` is valid for reads and writes, stands while the state does, and nothing but the
@@ -1585,6 +1603,7 @@ impl State {
         global_pending_queries: usize,
         max_history_depth: usize,
         source_jobs: bool,
+        contract: AdvancedContract,
     ) -> &mut Self {
         let at = place.as_mut_ptr();
         // SAFETY: each field is written once through a pointer to it, inside the place; the span
@@ -1604,6 +1623,7 @@ impl State {
             core::ptr::addr_of_mut!((*at).global_pending_queries).write(global_pending_queries);
             core::ptr::addr_of_mut!((*at).max_history_depth).write(max_history_depth);
             core::ptr::addr_of_mut!((*at).source_jobs).write(source_jobs);
+            core::ptr::addr_of_mut!((*at).contract).write(contract);
         }
         // Every field is named here, so a field added to the state and not written above fails
         // to compile rather than leaving its place unwritten.
@@ -1622,6 +1642,7 @@ impl State {
                 global_pending_queries: _,
                 max_history_depth: _,
                 source_jobs: _,
+                contract: _,
             } = state;
         };
         // SAFETY: every field was written above.
@@ -2536,10 +2557,15 @@ impl State {
     }
 
     /// R311y84 — the heartbeat trigger: a beacon reporting the publisher's last
-    /// sn `hb_sn` for source `(zid, eid)`. When the beacon is ahead of
-    /// `last_delivered` and no GET is in flight, request a BOUNDED
-    /// `_sn=last+1..hb_sn` recovery GET (zenoh heartbeat callback,
-    /// advanced_subscriber.rs:1095-1118). No-op when retransmission is off.
+    /// sn `hb_sn` for source `(zid, eid)`. A beacon ahead of `last_delivered`
+    /// asks a BOUNDED `_sn=last+1..hb_sn` recovery GET when no GET of the source
+    /// is in flight; a source nothing of which was delivered asks `_sn=..hb_sn`.
+    /// No-op when retransmission is off.
+    ///
+    /// Two rules are the contract's ([`Self::with_contract`]): whether a beacon
+    /// from a source not met while a history get is out makes the source's row,
+    /// and whether a source nothing of which was delivered waits for its GET in
+    /// flight.
     pub fn handle_heartbeat(
         &mut self,
         zid: &[u8],
@@ -2552,21 +2578,17 @@ impl State {
         }
         // A beacon's zid is one a token decoded, 1..=16 bytes: no other names a source.
         let source = EntityGlobalId::new(zid, eid)?;
-        // R2617 — SKIP THE HEARTBEAT FOR A SOURCE THIS SUBSCRIBER HAS JUST MET
-        // WHILE A GLOBAL PULL IS STILL RUNNING. Upstream's guard, on the arm it
-        // takes only for a newly-inserted source:
-        // `zenoh-ext/src/advanced_subscriber.rs` @ `if states.global_pending_queries > 0 {`,
-        // whose trace calls it "publisher that is currently being pulled by
-        // global query". Without it the beacon fires a per-source
-        // `_sn=last+1..hb` GET for a publisher the startup history GET is
-        // already fetching in full, so the same samples are asked for twice and
-        // the per-source slot is occupied by a query the global one makes
-        // redundant.
-        //
-        // THE STATE IS STILL INSERTED BEFORE THE RETURN, exactly as upstream
-        // inserts through `get_or_insert_mut` and only then decides: the source
-        // has been SEEN, and forgetting it here would make the next beacon look
-        // new all over again.
+        // R2617 — A BEACON FROM A SOURCE NOT MET WHILE A HISTORY GET IS OUT ASKS
+        // NOTHING: the history get is already fetching that publisher in full,
+        // so a per-source `_sn=..hb` GET would ask for the same samples twice.
+        // Both upstreams skip it; they differ on whether the source is met by it.
+        // zenoh inserts the row first and then decides, so the next beacon
+        // finds a met source
+        // (`zenoh-ext/src/advanced_subscriber.rs` @ `if states.global_pending_queries > 0 {`);
+        // zenoh-pico returns before it makes a row, so every beacon until the
+        // history get ends is skipped alike
+        // (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
+        // `_Z_TRACE("Skipping heartbeat due to pending global query");`).
         //
         // The `history` cfg is the honest scope: `global_pending_queries` only
         // exists where a global pull can exist, and with history compiled out
@@ -2575,8 +2597,12 @@ impl State {
         let global_pull_in_flight = self.global_pending_queries != 0;
         #[cfg(not(feature = "advanced-history"))]
         let global_pull_in_flight = false;
+        let contract = self.contract;
         let key = SourceKey::Sequenced(source);
         let newly_seen = !self.sources.contains_key(&key);
+        if newly_seen && global_pull_in_flight && contract == AdvancedContract::ZenohPico {
+            return None;
+        }
         let sources = &mut self.sources;
         // A beacon from a source the table has no row for asks nothing: every row is busy.
         let Some((slot, SourceRow::Sequenced(state))) = sources.entry(
@@ -2593,22 +2619,31 @@ impl State {
         if newly_seen && global_pull_in_flight {
             return None;
         }
-        let caught_up = state
-            .last_delivered
-            .map(|last| !sn_follows(last, hb_sn))
-            .unwrap_or(false);
-        if !caught_up && state.pending_queries == 0 {
-            state.pending_queries += 1;
-            let from_sn = state.last_delivered.map(|s| s.wrapping_add(1));
-            Some(RecoveryRequest {
-                source,
-                tag: sources.tag(slot),
-                from_sn,
-                to_sn: Some(hb_sn),
-            })
-        } else {
-            None
+        // A source nothing of which was delivered: zenoh asks only with no GET
+        // of it in flight
+        // (`zenoh-ext/src/advanced_subscriber.rs` @
+        // `|| state.last_delivered.is_some_and(|sn| heartbeat_sn > sn))`),
+        // zenoh-pico whatever is in flight, every beacon one more GET
+        // (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
+        // `(_z_seqnumber_diff(heartbeat_sn, state->_last_delivered) > 0 && state->_pending_queries == 0)) {`).
+        let asks = match state.last_delivered {
+            Some(last) => sn_follows(last, hb_sn) && state.pending_queries == 0,
+            None => match contract {
+                AdvancedContract::Zenoh => state.pending_queries == 0,
+                AdvancedContract::ZenohPico => true,
+            },
+        };
+        if !asks {
+            return None;
         }
+        state.pending_queries += 1;
+        let from_sn = state.last_delivered.map(|s| s.wrapping_add(1));
+        Some(RecoveryRequest {
+            source,
+            tag: sources.tag(slot),
+            from_sn,
+            to_sn: Some(hb_sn),
+        })
     }
 
     /// R311y100 — the late-publisher trigger: a publisher `(zid, eid)` appeared

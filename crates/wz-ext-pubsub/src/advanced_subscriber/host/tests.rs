@@ -2507,7 +2507,17 @@ fn shared_on_key(
             handle,
             // Written as the host writes it: retransmitting, the startup get in flight, no
             // bound on the samples held back for it.
-            |cell, span| State::write_in(cell, span, true, 1, usize::MAX, false),
+            |cell, span| {
+                State::write_in(
+                    cell,
+                    span,
+                    true,
+                    1,
+                    usize::MAX,
+                    false,
+                    crate::advanced_contract::AdvancedContract::Zenoh,
+                )
+            },
             on_sample,
             None,
             base_keyexpr,

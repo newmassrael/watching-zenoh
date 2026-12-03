@@ -1273,6 +1273,7 @@ unsafe fn write_shared_part<E: EngineHolder>(
                         .and_then(|h| h.sample_depth)
                         .unwrap_or(usize::MAX),
                     period.is_some() && options.periodic_jobs == PeriodicJobs::PerSource,
+                    options.contract,
                 )
             },
             callbacks.on_sample,
