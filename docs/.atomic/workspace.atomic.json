@@ -11926,6 +11926,38 @@
       "carry_forward_bullets": [
         "The non-default legs ran on 48bd5893ef, before the last three fixes; their result is read when they end, and a red there is paid as its own item. The per-crate growth routine copies go to identical-code folding at link time, and the generated extension codec copies are SCE's (docs/design/d7-one-body-helpers.md section 8)."
       ]
+    },
+    "Round 4862": {
+      "decision_summary": "Scouting is one machine over one window: a scout's hellos are read into one table sized as storage from the build's limits, delivered in upstream order, and the scout's options are read from the caller's struct exactly as zenoh-pico reads them (what, timeout_ms). The arena's length is a block that reads the caps, so the limit gate reads it as storage; the locator-length check stays a runtime-limit read.",
+      "changes_bullets": [
+        "wz-session-core scouting_host hello_table and window modules, with their tests; wz-capi-pico scout door reading z_scout_options_t through options.as_ref() as an unsafe fn; wz-capi-coop scout; docs/zenoh-logic-as-sce-kinds files.md and S1.md rows for the new files; docs/design/scouting-one-window.md."
+      ],
+      "verification_bullets": [
+        "Gated tip 6c0cb6f2d0: the round-fed gate bundle and the upstream citation anchors, each run alone, all passed. Non-default legs on a7c1ebc264 (the tip before the gate fixes): shards 0, 1 and 2 of 4 passed. Lane checks on 6c0cb6f2d0: clippy -D warnings of wz-session-core with and without scout-rx-verdicts, of wz-capi-pico in three feature sets and of wz-capi-coop in two; tests session-core scouting_host 25, capi-pico scout 20 and tokio 10, capi-coop scout 15."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"
+      ],
+      "carry_forward_bullets": [
+        "Shard 3 of the non-default legs did not finish on this host; hosted CI reads it, and a red there is paid as its own item. The design note still names HELLO_RECORD_BYTES in section 3.3, fixed with the next scouting change."
+      ]
+    },
+    "Round 4863": {
+      "decision_summary": "The dial role's face place is the session's for its whole life, as zenoh-pico keeps _tp a field of the session that a lease end clears in place and only the session's clear releases: the face table refuses to let that place go, and only the table's drop releases it. A full table refuses a face and leaves its parts with the caller. K3 and K4 are closed with their landing SHAs, and the acceptance of r2 (one writer of the face marks) and r3 (a face's receive state in its row) is written before their code.",
+      "changes_bullets": [
+        "wz-session-core face_table let_go and its drop through one release, two tests; wz-capi-coop engine/registry.rs drops the repeated at != 0 guard; docs/design/u1-one-session-core.md sections 5.10 and the r2 and r3 acceptance."
+      ],
+      "verification_bullets": [
+        "Gated tip 118b109232: of the round-fed gate bundle and the citation anchors, all passed but discard_site_lint and self_report_lint, both red on origin/main itself at 027519cb22 in wz-capture, which this item does not touch. Lane checks: session-core face_table tests 18 of 18 and clippy -D warnings; capi-coop listen clippy -D warnings and registry tests 15 of 15."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"
+      ],
+      "carry_forward_bullets": [
+        "The two wz-capture static gate reds of origin/main are repaid as their own item. r2 and r3 wait for the receive-side lane to land."
+      ]
     }
   },
   "inventory_entries": {

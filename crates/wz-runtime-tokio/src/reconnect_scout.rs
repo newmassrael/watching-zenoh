@@ -22,15 +22,15 @@
 //! the ordinary case for a restarted node on DHCP, and the entire reason
 //! discovery exists — was never found again, because nothing scouted twice.
 //!
-//! # Why the actions are rebuilt every cycle
+//! # Why the record is rebuilt every cycle
 //!
-//! `ScoutingActions::scouted_hellos` is an ACCUMULATOR: `record_hello_and_emit`
-//! pushes and nothing clears it, which is right for a survey (the demo's
+//! A `HelloList` is an ACCUMULATOR: each Hello a window takes is pushed and
+//! nothing clears it, which is right for a survey (the demo's
 //! `--scout` reports every responder it saw across its budget) and wrong here.
-//! Reusing one binding would let a Hello from the window BEFORE the outage
+//! Reusing one record would let a Hello from the window BEFORE the outage
 //! answer the window after it — the supervisor would dial the dead peer's old
 //! address forever and report success at doing so, which is the defect this
-//! module exists to remove, reintroduced one layer up. A fresh binding per
+//! module exists to remove, reintroduced one layer up. A fresh record per
 //! cycle is also what pico does: `_z_scout_inner` allocates its hello list per
 //! call and frees it at the end of `_z_locators_by_scout`.
 //!
@@ -40,14 +40,13 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
 
 use wz_session_core::reconnect::ReconnectLocator;
 
 use crate::reconnect::ReconnectTargets;
 use crate::runtime_impl::TokioTime;
 use crate::scouting_glue::{
-    drive_scouting_until_resolved, new_scouting_engine, ScoutOutcome, ScoutParams, ScoutingActions,
+    drive_scouting_until_resolved, HelloList, ScoutOutcome, ScoutParams, ScoutWindow,
 };
 use crate::session_open::plan_endpoint;
 use crate::UdpDriver;
@@ -62,7 +61,7 @@ pub struct ScoutedGroup {
     /// The joined scouting socket. `tokio`'s mutex rather than `std`'s because
     /// the guard is held across the `await` that drives the cycle.
     driver: tokio::sync::Mutex<UdpDriver>,
-    /// The Scout this plan re-emits. Cloned into a fresh [`ScoutingActions`]
+    /// The Scout this plan re-emits. Cloned into a fresh [`ScoutWindow`]
     /// each cycle, so the identity a reconnect announces is the one the first
     /// open announced (a responder logging the scouter sees one zid).
     params: ScoutParams,
@@ -133,14 +132,14 @@ impl ReconnectTargets for ScoutedGroup {
         &'a self,
     ) -> Pin<Box<dyn Future<Output = Vec<ReconnectLocator>> + Send + 'a>> {
         Box::pin(async move {
-            // Fresh binding per cycle — the accumulator trap in the module doc.
-            let actions = Arc::new(ScoutingActions::new(self.params.clone()));
-            let mut engine = new_scouting_engine(&actions);
+            // Fresh record per cycle — the accumulator trap in the module doc.
+            let mut window = ScoutWindow::new(self.params.clone());
+            let mut hellos = HelloList::new();
             let mut driver = self.driver.lock().await;
             let outcome = drive_scouting_until_resolved(
                 &mut *driver,
-                &actions,
-                &mut engine,
+                &mut window,
+                &mut hellos,
                 &self.clock,
                 self.max_iters,
                 self.tick_interval_ms,
@@ -155,8 +154,7 @@ impl ReconnectTargets for ScoutedGroup {
                     // guaranteed by the same action that produced the outcome;
                     // the `else` arm below is unreachable rather than defensive,
                     // and says so instead of unwrapping.
-                    let hellos = actions.scouted_hellos();
-                    match hellos.first() {
+                    match hellos.hellos().first() {
                         Some(hello) => {
                             let candidates = Self::reconnectable(&hello.locators);
                             if candidates.is_empty() {

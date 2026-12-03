@@ -1080,8 +1080,13 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/scout_static.rs` | S1 | |
 | `crates/wz-session-core/src/scout_trace.rs` | S1 | |
 | `crates/wz-session-core/src/scouting_host.rs` | S1 | |
-| `crates/wz-session-core/src/scouting_host/scouting_probe.rs` | excluded: test | The scouting machine driven through whole windows for a profiler, reached only by `#[cfg(test)] mod scouting_probe` (`scouting_host.rs:1546`). |
+| `crates/wz-session-core/src/scouting_host/hello_list.rs` | S1 | |
+| `crates/wz-session-core/src/scouting_host/hello_table.rs` | S1 | |
+| `crates/wz-session-core/src/scouting_host/hello_table/tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-session-core/src/scouting_host/scouting_probe.rs` | excluded: test | The scouting machine driven through whole windows for a profiler, reached only by `#[cfg(test)] mod scouting_probe` (`scouting_host.rs:394`). |
 | `crates/wz-session-core/src/scouting_host/tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-session-core/src/scouting_host/window.rs` | S1 | |
+| `crates/wz-session-core/src/scouting_host/window/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-session-core/src/scouting_message.rs` | S1 | |
 | `crates/wz-session-core/src/scouting_message_parity.rs` | excluded: test | Parity tests of Scout and Hello against their documents, compiled only under `#[cfg(all(test, ...))]` (`lib.rs:1139`). |
 | `crates/wz-session-core/src/sealed_command.rs` | S1 | |

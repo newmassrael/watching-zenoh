@@ -172,6 +172,91 @@ fn a_place_is_held_once_and_its_value_dropped_as_its_face_goes() {
     );
 }
 
+/// The dial role's place is not let go: its value and its kind stay, and the table's drop drops
+/// it once. The CONTROL is a taken place let go beside it. Turned red by a `let_go` that reads no
+/// kind (`FaceTable::let_go`), or by a drop that leaves the dial role's place undropped.
+#[test]
+fn the_dial_roles_place_is_kept_until_the_table_goes() {
+    let dropped = Rc::new(Cell::new(0));
+    let (mut lender, _) = arena(4096);
+    let store = strided(&mut lender, 2, 0);
+    let mut table = FaceTable::<Place, _, 2>::over(store);
+    assert_eq!(
+        put(&mut table, 0, FaceKind::Dial, 10, &dropped),
+        (true, true)
+    );
+    assert_eq!(
+        put(&mut table, 1, FaceKind::Taken, 11, &dropped),
+        (true, true)
+    );
+    assert!(!table.let_go(0), "the dial role's place is refused");
+    assert_eq!(dropped.get(), 0, "its value is not dropped");
+    assert_eq!(table.kind(0), Some(FaceKind::Dial));
+    assert_eq!(table.get(0).map(|place| place.row.tag), Some(10));
+    assert!(table.let_go(1), "CONTROL: a taken place goes");
+    assert_eq!(dropped.get(), 1);
+    drop(table);
+    assert_eq!(
+        dropped.get(),
+        2,
+        "the table's drop drops the dial role's value once"
+    );
+}
+
+/// A table every place of which is held refuses a take at each place, past them too, and runs no
+/// maker, so the parts a maker would have moved in stay the caller's. The CONTROL is the same take
+/// once a place is free. Turned red by a take that runs its maker for a held place
+/// (`FaceTable::take`).
+#[test]
+fn a_full_table_refuses_a_face_and_leaves_its_parts_with_the_caller() {
+    let dropped = Rc::new(Cell::new(0));
+    let (mut lender, _) = arena(4096);
+    let store = strided(&mut lender, 3, 0);
+    let mut table = FaceTable::<Place, _, 3>::over(store);
+    for (at, kind) in [
+        (0, FaceKind::Dial),
+        (1, FaceKind::Taken),
+        (2, FaceKind::Group),
+    ] {
+        assert_eq!(put(&mut table, at, kind, 10, &dropped), (true, true));
+    }
+    let take_with_parts =
+        |table: &mut FaceTable<Place, Strided<Place>, 3>, at: usize, parts: &mut Option<Row>| {
+            // SAFETY: the maker writes the place whole.
+            unsafe {
+                table.take(at, FaceKind::Taken, |place, _| {
+                    place.write(FacePlace {
+                        row: parts.take().expect("the parts are handed once"),
+                        told: 0,
+                        record: (),
+                    });
+                })
+            }
+            .is_some()
+        };
+    let mut parts = Some(Row {
+        tag: 20,
+        dropped: Rc::clone(&dropped),
+    });
+    for at in 0..4 {
+        assert!(
+            !take_with_parts(&mut table, at, &mut parts),
+            "place {at} refused"
+        );
+        assert!(
+            parts.is_some(),
+            "the parts are still the caller's after place {at}"
+        );
+    }
+    assert_eq!(dropped.get(), 0, "nothing was dropped by a refusal");
+    assert!(table.let_go(1));
+    assert!(
+        take_with_parts(&mut table, 1, &mut parts) && parts.is_none(),
+        "CONTROL: a free place takes the parts"
+    );
+    assert_eq!(table.get(1).map(|place| place.row.tag), Some(20));
+}
+
 /// A place lent as a span of the arena is written only when a face takes it: the spans of the
 /// places no face took stay as the arena was handed, all zero. The CONTROL is the taken place's
 /// span, which its value wrote. Turned red by places that are not one span each, apart, or by a
