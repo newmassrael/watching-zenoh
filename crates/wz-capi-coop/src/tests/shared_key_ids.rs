@@ -376,8 +376,8 @@ mod shared_get_allocations {
     /// key, the rest read where the key lies, so it is asked with no allocation. The CONTROL is the
     /// form the link names this key in: the dictionary's prefix and the rest, not the literal.
     ///
-    /// Turned red by a key on the link that copies the rest (`WireKey::aliased` over `String::from`
-    /// in `wz_capi_port::wire_on_link`).
+    /// Turned red by a key on the link that copies the rest (a `String` made of the choice's rest in
+    /// the engine's `get_names_on_link`).
     #[test]
     fn a_get_by_a_shared_id_and_the_rest_allocates_nothing() {
         each_seed(|seed| {

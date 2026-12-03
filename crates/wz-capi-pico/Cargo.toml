@@ -703,11 +703,11 @@ unstable-api = ["wz-capi-core?/unstable-api", "wz-session-core/pubsub-source-inf
 # statement. Both engines take the policies the open hands them, so it selects neither. The doors
 # select policies after the build, so their domains keep every value the build does not leave out
 # (`wz-session-core/policy-selection`); without them each such policy is its build default alone.
-# A stated limit sizes the session's arena, so the cooperative engine lays out at the open a session
-# no region the build lays out admits (`wz-capi-coop`'s `runtime-plan`).
+# A policy states no limit, so the cooperative engine opens every session by the regions the build
+# lays out when it is compiled, laid out under each value of the one policy a session's shape reads;
+# only a config that states a limit is laid out at its open (`config-limits`, `config-document`).
 config-policy = [
     "wz-capi-core?/config-policy",
-    "wz-capi-coop?/runtime-plan",
     "wz-session-core/policy-selection",
 ]
 # `tables-on-use`: the cooperative engine's sessions take their tables' memory at each table's
@@ -990,8 +990,10 @@ face-send-places = ["peer", "wz-capi-core?/face-send-places", "wz-capi-coop?/fac
 # config is a set of numbered keys and reads no document, and the door links a JSON5 reader a
 # build that states its policies through `zext_config_policy` and `zext_config_profile` does
 # not need. The open resolves the document's statements as it resolves the doors', so it implies
-# `config-policy`.
-config-document = ["config-policy", "wz-capi-core?/config-document"]
+# `config-policy`. Its `zext/limits` member states the session's limits, which size its arena, so
+# the cooperative engine lays out at the open a session no region the build lays out admits
+# (`wz-capi-coop`'s `runtime-plan`).
+config-document = ["config-policy", "wz-capi-core?/config-document", "wz-capi-coop?/runtime-plan"]
 # `connectivity` (`Z_FEATURE_CONNECTIVITY`): the transport and link snapshots and the event
 # listeners of pico's connectivity plane. Upstream declares it only with the unstable API. Both
 # engines report their faces through the port, so it selects neither. Its doors are `core` and
