@@ -1532,7 +1532,8 @@ tx-expiry-run = []
 # as zenoh-pico's does, with the sequence number of the fragment that did not leave given back.
 tx-fragment-credit = []
 # `tx-held-wait`: a droppable message that finds its conduit held by another sender waits for room
-# out of its own `wait_before_drop` (`HeldDrop::WaitForRoom`, zenoh's queue). Without it the
+# out of its own `wait_before_drop` (`HeldDrop::WaitForRoom`: zenoh's queue, and pico's under the
+# policy of the same name, whose `on` the `carries-` feature admits). Without it the
 # message is dropped at once and the sender told (`HeldDrop::DropAtOnce`), whatever the queue
 # profile, as zenoh-pico's dropping send fails on a transmit lock another send holds.
 tx-held-wait = []

@@ -789,9 +789,9 @@ tx-fragment-credit = [
     "wz-capi-coop?/tx-fragment-credit",
     "wz-session-core/carries-tx-fragment-credit",
 ]
-# `tx-held-wait`: a droppable message behind another send waits for room under zenoh's queue
-# profile. The sessions of this ABI open under pico's, which drops it at once, so off it links no
-# wait it never takes.
+# `tx-held-wait`: a droppable message behind another send waits for room, as under zenoh's queue
+# profile, when the policy of the same name is on. The sessions of this ABI open under pico's,
+# which with the policy off drops it at once, so off the build links no wait it never takes.
 tx-held-wait = [
     "wz-capi-core?/tx-held-wait",
     "wz-capi-coop?/tx-held-wait",

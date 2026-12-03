@@ -692,15 +692,18 @@ impl TxQueueConf {
     /// `wait_before_close`.
     ///
     /// The lock half of that send is kept as it is: a DROP message whose conduit another sender
-    /// holds is dropped at once, with nothing asked of the link ([`HeldDrop::DropAtOnce`]). The
-    /// long drop deadline is the socket's half, the wait of a sender that holds the conduit.
+    /// holds is dropped at once, with nothing asked of the link ([`HeldDrop::DropAtOnce`]), unless
+    /// the `tx-held-wait` policy has it wait for room as zenoh's queue does
+    /// ([`HeldDrop::WaitForRoom`]). The long drop deadline is the socket's half, the wait of a
+    /// sender that holds the conduit.
     ///
     /// The queue holds `PICO_TX_QUEUE_SIZE` batches per priority and not upstream's two: a put of
     /// pico writes on its own thread, where here a second thread writes, and a lane of four
     /// frames of 1 KiB made the two wait for each other after every four.
     ///
-    /// The two policies the queue carries, and `tx-fragment-credit`, which decides whether its
-    /// chains end as zenoh's do, are taken from `policy`, and the queue size and the window of
+    /// The two policies the queue carries, `tx-fragment-credit`, which decides whether its chains
+    /// end as zenoh's do, and `tx-held-wait`, which decides what a held conduit costs, are taken
+    /// from `policy`, and the queue size and the window of
     /// `tx-no-progress-deadline` from `limits`, the two snapshots of the session the queue is
     /// built for.
     pub const fn pico_of_snapshot(policy: &SessionPolicy, limits: &SessionLimits) -> Self {
@@ -714,7 +717,11 @@ impl TxQueueConf {
             batching: true,
             batching_time_limit_us: crate::link::BATCHING_TIME_LIMIT_US,
             allocation: crate::link::QueueAllocation::Lazy,
-            held_drop: HeldDrop::DropAtOnce,
+            held_drop: if policy.tx_held_wait() {
+                HeldDrop::WaitForRoom
+            } else {
+                HeldDrop::DropAtOnce
+            },
             fragment_credit: policy.tx_fragment_credit(),
         }
     }
@@ -1151,7 +1158,45 @@ mod no_progress_tests {
         use super::HeldDrop;
         assert_eq!(TxQueueConf::upstream().held_drop, HeldDrop::WaitForRoom);
         assert_eq!(zenoh_queue().held_drop, HeldDrop::WaitForRoom);
-        assert_eq!(pico_queue().held_drop, HeldDrop::DropAtOnce);
+        assert_eq!(
+            pico_queue().held_drop,
+            if SessionPolicy::defaults().tx_held_wait() {
+                HeldDrop::WaitForRoom
+            } else {
+                HeldDrop::DropAtOnce
+            }
+        );
+    }
+
+    /// pico's queue waits for room behind a held conduit only under the `tx-held-wait` policy, and
+    /// drops at once with it off, as zenoh-pico's try-lock does; zenoh's queue waits whatever the
+    /// snapshot says. Turned red by `pico_of_snapshot` reading anything but the policy, or
+    /// `of_snapshot` reading it.
+    #[test]
+    fn a_pico_queue_waits_behind_a_held_conduit_only_under_its_policy() {
+        use super::HeldDrop;
+        use crate::policy::TxHeldWait;
+        let limits = crate::limits::SessionLimits::BUILD;
+        for (value, held_drop) in [
+            (TxHeldWait::On, HeldDrop::WaitForRoom),
+            (TxHeldWait::Off, HeldDrop::DropAtOnce),
+        ] {
+            let mut policy = SessionPolicy::defaults();
+            // A value outside the build's domain has nothing to select.
+            if policy.select_tx_held_wait(value).is_err() {
+                continue;
+            }
+            assert_eq!(
+                TxQueueConf::pico_of_snapshot(&policy, &limits).held_drop,
+                held_drop,
+                "pico's queue under {value:?}"
+            );
+            assert_eq!(
+                TxQueueConf::of_snapshot(&policy, &limits).held_drop,
+                HeldDrop::WaitForRoom,
+                "zenoh's queue under {value:?}"
+            );
+        }
     }
 
     /// zenoh's queue credits its fragments whatever the snapshot says, as zenoh's chain ends with
