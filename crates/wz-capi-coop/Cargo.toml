@@ -521,11 +521,14 @@ tls-mbedtls = ["host-sys", "dep:wz-host-sync", "dep:wz-tls-mbedtls", "wz-tls-mbe
 # no room for is otherwise a closed connection to the peer and nothing to the program. Without
 # `tls-mbedtls` there is no listener to tell it, and the feature adds only the log.
 event-ring = ["wz-capi-port/event-ring"]
-# Delivery of the session's own get to the session's own queryables (`Z_FEATURE_LOCAL_QUERYABLE`):
-# a get reaches the queryables of the session that made it, after it has gone out on the link,
-# and a querier's write filter or matching listener that counts the session's own entities counts
-# them. A queryable is the answering end and a get the requesting end, so it needs both planes.
-local-queryable = ["query", "queryable"]
+# Delivery of the session's own get to the session's own queryables (`Z_FEATURE_LOCAL_QUERYABLE`),
+# carried into the build: a session whose `local-queryable` policy is on has a get reach the
+# queryables of the session that made it, after it has gone out on the link, and a querier's write
+# filter or matching listener that counts the session's own entities count them. With the policy
+# off, as pico's default build, or without the feature, the session asks none of its own. The
+# feature puts `on` in the policy's domain (`wz-session-core`'s `carries-local-queryable`). A
+# queryable is the answering end and a get the requesting end, so it needs both planes.
+local-queryable = ["query", "queryable", "wz-session-core/carries-local-queryable"]
 # The faces the session stands on, as a connectivity plane reads them: a snapshot of each
 # transport and its links, and the events a watcher is told when one comes up or goes down. What
 # `wz-capi-core`'s `connectivity` names on its runtime. It needs nothing of session-core that the

@@ -2056,6 +2056,10 @@ pub struct CoopEngine<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> 
     /// off, as upstream's, takes the lock no more often than in a build without the delivery.
     #[cfg(feature = "local-subscriber")]
     local_subscribers: bool,
+    /// Whether the session's own get asks its own queryables, as the `local-queryable` policy it
+    /// opened under says: read with no take of its lock, as `local_subscribers` is.
+    #[cfg(feature = "local-queryable")]
+    local_queryables: bool,
     /// How the session reads which reply keys a query accepts ([`CoopConfig::reply_keys`]).
     #[cfg(any(feature = "query", feature = "queryable"))]
     reply_keys: ReplyKeyDialect,
@@ -6778,12 +6782,15 @@ fn filter_rank(tables: &CoopTables, handle: WriteFilterHandle) -> Option<usize> 
 const CALLED_TABLES: &[DeclaredTable] = &[DeclaredTable::Subscribers];
 
 /// Whether the session's own entities of `plane`'s kind count for a write filter or a matching
-/// listener: only for one that asked them to, and where the session delivers to them locally,
-/// its subscribers in a build carrying them while `policy` turns `local-subscriber` on.
+/// listener: only for one that asked them to, and where the session delivers to them locally:
+/// its subscribers and its queryables in a build carrying each while `policy` turns
+/// `local-subscriber` and `local-queryable` on.
 fn counts_own(plane: FilterPlane, count_local: bool, policy: &SessionPolicy) -> bool {
     let delivers_locally = match plane {
         FilterPlane::Subscribers => cfg!(feature = "local-subscriber") && policy.local_subscriber(),
-        FilterPlane::Queryables { .. } => cfg!(feature = "local-queryable"),
+        FilterPlane::Queryables { .. } => {
+            cfg!(feature = "local-queryable") && policy.local_queryable()
+        }
     };
     delivers_locally && count_local
 }
@@ -12504,6 +12511,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let held_drop = core.config.tx_queue.held_drop;
         #[cfg(feature = "local-subscriber")]
         let local_subscribers = core.policy.local_subscriber();
+        #[cfg(feature = "local-queryable")]
+        let local_queryables = core.policy.local_queryable();
         #[cfg(any(feature = "query", feature = "queryable"))]
         let reply_keys = core.config.reply_keys;
         let longest_key = resolve_limits(&core.config).max_keyexpr_bytes();
@@ -12573,6 +12582,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             addr_of_mut!((*at).held_drop).write(held_drop);
             #[cfg(feature = "local-subscriber")]
             addr_of_mut!((*at).local_subscribers).write(local_subscribers);
+            #[cfg(feature = "local-queryable")]
+            addr_of_mut!((*at).local_queryables).write(local_queryables);
             #[cfg(any(feature = "query", feature = "queryable"))]
             addr_of_mut!((*at).reply_keys).write(reply_keys);
             addr_of_mut!((*at).sending_on).write(AtomicU64::new(Holder::Step.mark()));
@@ -12683,6 +12694,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 held_drop: _,
                 #[cfg(feature = "local-subscriber")]
                     local_subscribers: _,
+                #[cfg(feature = "local-queryable")]
+                    local_queryables: _,
                 #[cfg(any(feature = "query", feature = "queryable"))]
                     reply_keys: _,
                 sending_on: _,
@@ -13593,13 +13606,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         }
     }
 
+    /// Whether the session's own get asks its own queryables: in a build carrying them, as the
+    /// session's `local-queryable` policy says.
+    #[inline]
+    fn asks_own_queryables(&self) -> bool {
+        #[cfg(feature = "local-queryable")]
+        {
+            self.local_queryables
+        }
+        #[cfg(not(feature = "local-queryable"))]
+        {
+            false
+        }
+    }
+
     /// Whether an entity of `table` is one a matching listener may count as the session's own: a
     /// subscriber while the session delivers to its own ([`Self::delivers_to_own_subscribers`]),
-    /// a queryable with `local-queryable`. Its declaration and its undeclaration read the
-    /// listeners again and deliver what they owe.
+    /// a queryable while its own get asks them ([`Self::asks_own_queryables`]). Its declaration
+    /// and its undeclaration read the listeners again and deliver what they owe.
     fn counted_locally(&self, table: DeclaredTable) -> bool {
         (self.delivers_to_own_subscribers() && table == DeclaredTable::Subscribers)
-            || (cfg!(feature = "local-queryable") && table == DeclaredTable::Queryables)
+            || (self.asks_own_queryables() && table == DeclaredTable::Queryables)
     }
 
     /// The session's state, for one operation. `None` once the session is closed.
@@ -16862,9 +16889,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         get: &mut Option<PendingGetHandle>,
     ) -> Result<usize, Declined> {
         // One leg for each face whose link is up, when the destination admits a peer, and for a
-        // query one to the session's own queryables, when it admits the session and the build has
-        // them (`local-queryable`: zenoh-pico's default build asks none,
-        // `Z_FEATURE_LOCAL_QUERYABLE` 0), and one to each group that asks queries. A snapshot asks
+        // query one to the session's own queryables, when it admits the session, the build has
+        // them and the session's `local-queryable` policy is on (zenoh-pico's default build asks
+        // none, `Z_FEATURE_LOCAL_QUERYABLE` 0), and one to each group that asks queries. A snapshot asks
         // every face whose link is up and nothing else. A get that reaches nobody, because its
         // destination admits neither or because no link is up, is over at once. Each leg is issued
         // under the session's lock and no lock is held between two of them.
@@ -16984,9 +17011,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                         refused = true;
                         return LegTurn::Done;
                     }
-                    // The session's own queryables are not the node a query is addressed to.
+                    // The session's own queryables are not the node a query is addressed to, and
+                    // are asked only while its `local-queryable` policy is on, which upstream
+                    // leaves off.
                     #[cfg(feature = "local-queryable")]
-                    if !reach.addresses_a_node()
+                    if self.local_queryables
+                        && !reach.addresses_a_node()
                         && asked_for
                             .opts
                             .is_some_and(|opts| opts.allowed_destination.allows_local())
@@ -19381,8 +19411,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         plane: FilterPlane,
         keyexpr: &str,
         sink: MatchingSink,
-        // The session's own subscribers count with `local-subscriber` and its own queryables with
-        // `local-queryable`, and nothing of its own does otherwise: zenoh-pico's default build
+        // The session's own subscribers count under the `local-subscriber` policy and its own
+        // queryables under `local-queryable`, and nothing of its own does otherwise: zenoh-pico's default build
         // (`Z_FEATURE_LOCAL_SUBSCRIBER` and `Z_FEATURE_LOCAL_QUERYABLE` 0) delivers nothing
         // locally.
         count_local: bool,
@@ -20729,7 +20759,7 @@ mod row_id_tests {
     use super::{counts_own, entity_row, plane_of, row_id, row_id_of, row_of};
     use core::num::NonZeroU32;
     use wz_capi_port::FilterPlane;
-    use wz_session_core::policy::{LocalSubscriber, SessionPolicy};
+    use wz_session_core::policy::{LocalQueryable, LocalSubscriber, SessionPolicy};
     use wz_session_core::session_tables::{kind, DeclaredRow, Plane, WriteFilterHandle};
 
     /// A row's id is its handle's bits and names that handle back; an id no handle is made of
@@ -20773,10 +20803,11 @@ mod row_id_tests {
     }
 
     /// The session's own entities count only for a filter or a listener that asked them to, and
-    /// only where the session delivers to them locally: its subscribers in a build carrying them
-    /// while its policy turns `local-subscriber` on, none with the policy off as upstream's;
-    /// never for one that did not ask. Turned red by a count of the session's own subscribers
-    /// read off the build alone, or by one the policy turned on that no longer counts them.
+    /// only where the session delivers to them locally: its subscribers and its queryables in a
+    /// build carrying each while its policy turns `local-subscriber` and `local-queryable` on,
+    /// none with the policies off as upstream's; never for one that did not ask. Turned red by a
+    /// count of the session's own entities read off the build alone, or by one the policy turned
+    /// on that no longer counts them.
     #[test]
     fn the_sessions_own_entities_count_only_where_asked_and_delivered() {
         let querier = FilterPlane::Queryables {
@@ -20786,15 +20817,18 @@ mod row_id_tests {
         upstream
             .select_local_subscriber(LocalSubscriber::Off)
             .expect("every build admits local-subscriber off");
+        upstream
+            .select_local_queryable(LocalQueryable::Off)
+            .expect("every build admits local-queryable off");
         assert!(!counts_own(FilterPlane::Subscribers, false, &upstream));
         assert!(!counts_own(querier, false, &upstream));
         assert!(
             !counts_own(FilterPlane::Subscribers, true, &upstream),
             "with the policy off no subscriber of the session counts, whatever the build"
         );
-        assert_eq!(
-            counts_own(querier, true, &upstream),
-            cfg!(feature = "local-queryable")
+        assert!(
+            !counts_own(querier, true, &upstream),
+            "with the policy off no queryable of the session counts, whatever the build"
         );
         #[cfg(feature = "local-subscriber")]
         {
@@ -20808,6 +20842,21 @@ mod row_id_tests {
             );
             assert!(
                 !counts_own(FilterPlane::Subscribers, false, &delivering),
+                "CONTROL: only for one that asked"
+            );
+        }
+        #[cfg(feature = "local-queryable")]
+        {
+            let mut asking = upstream;
+            asking
+                .select_local_queryable(LocalQueryable::On)
+                .expect("a build carrying local-queryable admits it on");
+            assert!(
+                counts_own(querier, true, &asking),
+                "with the policy on the session's own queryables count"
+            );
+            assert!(
+                !counts_own(querier, false, &asking),
                 "CONTROL: only for one that asked"
             );
         }

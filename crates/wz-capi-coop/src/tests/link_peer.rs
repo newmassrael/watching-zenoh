@@ -163,7 +163,7 @@ fn a_message_names_the_node_at_the_far_end_of_its_link() {
 fn a_query_of_the_sessions_own_names_no_link_peer() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (listener, at) = world_listening(&sim, |_| {});
+        let (listener, at) = super::listen::world_listening_delivering(&sim, |_| {});
         let client = world_client(&sim, &at, 3, 0xc1);
         sim.turns_until("the node to hold the face", || listener.faces_up() == 1);
         let asked = answering(&*listener);

@@ -1451,21 +1451,33 @@ fn open_with(config: CoopConfig) -> EngineHold<Engine> {
 }
 
 /// The policy a session opened on `config` runs under, with its own put reaching its own
-/// subscribers (`local-subscriber` on, which upstream leaves off): what a test of that delivery
-/// opens under.
-#[cfg(feature = "local-subscriber")]
+/// subscribers and its own get its own queryables, as far as the build carries each
+/// (`local-subscriber` and `local-queryable` on, which upstream leaves off): what a test of that
+/// delivery opens under.
+#[cfg(any(feature = "local-subscriber", feature = "local-queryable"))]
 fn delivering_locally(config: &CoopConfig) -> wz_session_core::policy::SessionPolicy {
     let mut policy = crate::engine::resolve_policy(config);
+    #[cfg(feature = "local-subscriber")]
     policy
         .select_local_subscriber(wz_session_core::policy::LocalSubscriber::On)
         .expect("a build carrying local-subscriber admits it on");
+    #[cfg(feature = "local-queryable")]
+    policy
+        .select_local_queryable(wz_session_core::policy::LocalQueryable::On)
+        .expect("a build carrying local-queryable admits it on");
     policy
 }
 
-/// [`open`] under [`delivering_locally`]: a session whose own put reaches its own subscribers.
-#[cfg(feature = "local-subscriber")]
+/// [`open`] under [`delivering_locally`]: a session whose own put and get reach its own
+/// subscribers and queryables.
+#[cfg(any(feature = "local-subscriber", feature = "local-queryable"))]
 fn open_delivering(router: &Router) -> EngineHold<Engine> {
-    let config = config(router);
+    open_delivering_with(config(router))
+}
+
+/// [`open_with`] under [`delivering_locally`].
+#[cfg(any(feature = "local-subscriber", feature = "local-queryable"))]
+fn open_delivering_with(config: CoopConfig) -> EngineHold<Engine> {
     let policy = delivering_locally(&config);
     Engine::open_with_policy(
         host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
