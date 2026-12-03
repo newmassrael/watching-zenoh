@@ -12532,6 +12532,26 @@
       "carry_forward_bullets": [
         "None from this item."
       ]
+    },
+    "Round 4891": {
+      "decision_summary": "- The shipped DLL is linked under the name it ships as, by /OUT, on lld-link and link.exe.",
+      "changes_bullets": [
+        "named_link hands /DEF, /OUT, /IMPLIB and /PDB into scratch after rustc's own.",
+        "The packager reads the linked files from scratch, never cargo's stale first link.",
+        "A selftest arm drives a linker that names the DLL by its output file.",
+        "zext-conventions V5 states how the name is built."
+      ],
+      "verification_bullets": [
+        "Windows host: host-peer-ext-admin and its st arm package with rc 0, x64 and x86.",
+        "pico_windows_package --selftest OK; every pre-push gate PASS."
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The release proof on the landed SHA: stability, mock cells and size reads."
+      ]
     }
   },
   "inventory_entries": {
