@@ -16,7 +16,8 @@
 //! stays one text for every host.
 
 use wz_session_core::text_out::{FixedText, TextOut};
-use wz_session_core::zid_hex::write_zenoh_hex;
+
+use crate::advanced_contract::AdvancedContract;
 
 use crate::prelude::*;
 
@@ -98,14 +99,15 @@ pub fn entity_adv_ke(
     meta: Option<&str>,
 ) -> String {
     let mut ke = String::new();
-    write_entity_adv_ke(&mut ke, base, kind, zid, eid, meta);
+    write_entity_adv_ke(&mut ke, AdvancedContract::Zenoh, base, kind, zid, eid, meta);
     ke
 }
 
-/// [`entity_adv_ke`] written into `out`, with no memory of its own: the key a door that keeps its
-/// keys in fixed memory declares an advanced entity on.
+/// [`entity_adv_ke`] written into `out`, with no memory of its own, the zid in `contract`'s text:
+/// the key a door that keeps its keys in fixed memory declares an advanced entity on.
 pub fn write_entity_adv_ke(
     out: &mut dyn TextOut,
+    contract: AdvancedContract,
     base: &str,
     kind: &str,
     zid: &[u8],
@@ -118,7 +120,7 @@ pub fn write_entity_adv_ke(
     out.push('/');
     out.push_str(kind);
     out.push('/');
-    write_zenoh_hex(zid, out);
+    contract.write_zid(zid, out);
     out.push('/');
     match eid {
         Some(eid) => out.push_u64(u64::from(eid)),
@@ -176,14 +178,20 @@ pub fn recovery_get_ke(base: &str, zid_hex: &str, eid: u32) -> String {
     adv_ke(base, &["*", zid_hex, eid_text(eid).prefix(), "**"])
 }
 
-/// [`recovery_get_ke`] written into `out`, the source named by its zid's bytes, with no memory
-/// of its own: the key a host that asks its gets from fixed memory sends.
-pub fn write_recovery_get_ke(out: &mut dyn TextOut, base: &str, zid: &[u8], eid: u32) {
+/// [`recovery_get_ke`] written into `out`, the source named by its zid's bytes in `contract`'s
+/// text, with no memory of its own: the key a host that asks its gets from fixed memory sends.
+pub fn write_recovery_get_ke(
+    out: &mut dyn TextOut,
+    contract: AdvancedContract,
+    base: &str,
+    zid: &[u8],
+    eid: u32,
+) {
     out.push_str(base);
     out.push('/');
     out.push_str(KE_ADV_PREFIX);
     out.push_str("/*/");
-    write_zenoh_hex(zid, out);
+    contract.write_zid(zid, out);
     out.push('/');
     out.push_u64(u64::from(eid));
     out.push_str("/**");
@@ -279,9 +287,11 @@ mod tests {
 
     use super::{
         adv_ke_is_outbound_safe, entity_adv_ke, history_get_ke, publisher_adv_ke,
-        publisher_detection_ke, recovery_get_ke, subscriber_adv_ke, write_history_get_ke,
-        write_publisher_detection_ke, write_recovery_get_ke, KE_ADV_PUB, KE_ADV_SUB, KE_ADV_UHLC,
+        publisher_detection_ke, recovery_get_ke, subscriber_adv_ke, write_entity_adv_ke,
+        write_history_get_ke, write_publisher_detection_ke, write_recovery_get_ke, KE_ADV_PUB,
+        KE_ADV_SUB, KE_ADV_UHLC,
     };
+    use crate::advanced_contract::AdvancedContract;
 
     /// An entity's key written from its zid's bytes and its id is the text the hex spellings
     /// make, for the publisher's two discriminators and the subscriber's, with and without
@@ -345,7 +355,7 @@ mod tests {
     fn the_written_get_keys_are_the_owned_ones() {
         for zid in [&[0x02][..], &[0xAB, 0xCD, 0xEF, 0x01][..]] {
             let mut written: FixedText<128> = FixedText::new();
-            write_recovery_get_ke(&mut written, "demo/data", zid, 7);
+            write_recovery_get_ke(&mut written, AdvancedContract::Zenoh, "demo/data", zid, 7);
             assert_eq!(
                 written.finish(),
                 Ok(recovery_get_ke("demo/data", &zid_to_zenoh_hex(zid), 7).as_str())
@@ -377,6 +387,40 @@ mod tests {
         let mut short: FixedText<12> = FixedText::new();
         write_history_get_ke(&mut short, "demo/data");
         assert!(short.finish().is_err(), "a key past the buffer is refused");
+    }
+
+    /// Under zenoh-pico's contract every key a door writes spells the zid as zenoh-pico does, 32
+    /// digits with the leading zeros, and under zenoh's as zenoh does. Turned red by a writer that
+    /// takes zenoh's text whatever the contract.
+    #[test]
+    fn each_contract_writes_the_zid_in_its_own_text() {
+        let zid = [0x02];
+        let wide = "00000000000000000000000000000002";
+        for (contract, text) in [
+            (AdvancedContract::Zenoh, "2"),
+            (AdvancedContract::ZenohPico, wide),
+        ] {
+            let mut written: FixedText<128> = FixedText::new();
+            write_entity_adv_ke(
+                &mut written,
+                contract,
+                "demo",
+                KE_ADV_PUB,
+                &zid,
+                Some(7),
+                None,
+            );
+            assert_eq!(
+                written.finish(),
+                Ok(publisher_adv_ke("demo", text, "7", None).as_str())
+            );
+            let mut written: FixedText<128> = FixedText::new();
+            write_recovery_get_ke(&mut written, contract, "demo", &zid, 7);
+            assert_eq!(
+                written.finish(),
+                Ok(recovery_get_ke("demo", text, 7).as_str())
+            );
+        }
     }
 
     /// R311y544 — this test used to assert the OPPOSITE, and pinned the

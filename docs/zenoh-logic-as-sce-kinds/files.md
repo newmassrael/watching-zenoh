@@ -454,6 +454,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-ext-pubsub/src/advanced_cache.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_cache/ring.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_cache/tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-ext-pubsub/src/advanced_contract.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_ke.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_publisher.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_publisher/tests.rs` | excluded: test | Test-only file by its name. |

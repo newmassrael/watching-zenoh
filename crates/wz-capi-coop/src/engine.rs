@@ -17829,15 +17829,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> wz_capi_port::Tic
         let hold = ticker::JobHold;
         // A table of the build's `MAX_TICKERS` rows, reserved at the open: a start past them is
         // refused as a full table.
-        if core
+        let started = core
             .0
             .engine
             .tickers
-            .start(id, period_ms, tick, hold, now_ms)
-        {
-            Ok(id)
-        } else {
-            Err(Declined::TableFull)
+            .start(id, period_ms, tick, hold, now_ms);
+        // A refused job is let go of with no lock held, as a stopped one is: what it holds may
+        // take the session's lock as it goes.
+        drop(core);
+        match started {
+            Ok(()) => Ok(id),
+            Err(refused) => {
+                drop(refused);
+                Err(Declined::TableFull)
+            }
         }
     }
 

@@ -33,6 +33,8 @@ pub enum Side {
 pub enum Job {
     /// The periodic ask of each source for what followed its last sample.
     Periodic,
+    /// The periodic ask of one source, named by its tag ([`JobOut::Start`]).
+    Source(u64),
     /// The sweep of the sources nobody heard from.
     Retention,
 }
@@ -66,7 +68,7 @@ pub enum Entry<'a> {
 }
 
 // What a walk asks and where, shared with the round that holds it for a later hand-out.
-pub use wz_session_core::column_out::{Ask, AskOn, ColumnOut};
+pub use wz_session_core::column_out::{Ask, AskOn, ColumnOut, JobOut, SnRange};
 
 /// What a walk stages for the engine to hand on after its lock, in the order staged. Each call
 /// answers whether the engine took it now: `false` leaves it to the machine, which keeps it in the
@@ -84,6 +86,8 @@ pub trait Staged {
     fn tell_miss(&mut self, source: EntityGlobalId, nb: u32) -> bool;
     /// Ask a get.
     fn ask(&mut self, ask: Ask) -> bool;
+    /// Start or stop a source's periodic job.
+    fn job(&mut self, job: JobOut) -> bool;
 }
 
 /// What a column hands on after the engine's lock: the entry a walk handed, or what it staged.
@@ -357,6 +361,10 @@ mod tests {
         }
         fn ask(&mut self, _ask: Ask) -> bool {
             self.0.push("ask");
+            true
+        }
+        fn job(&mut self, _job: JobOut) -> bool {
+            self.0.push("job");
             true
         }
     }

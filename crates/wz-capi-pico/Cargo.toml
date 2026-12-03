@@ -136,6 +136,8 @@ default = [
     "advanced-node-clock",
     "advanced-time-grammar",
     "advanced-miss-self-retract",
+    "advanced-number-after-time",
+    "advanced-periodic-at-declare",
     "udp-listen",
     "interest-answer",
     "interest-future",
@@ -889,6 +891,24 @@ advanced-miss-self-retract = [
     "wz-capi-core?/advanced-miss-self-retract",
     "wz-capi-port/ext-listeners-reentrant",
 ]
+# `advanced-number-after-time`: an advanced publisher takes a sample's sequence number after its
+# time, so a sample refused its time takes no number and no subscriber reads a miss for it, which
+# zenoh-pico's publisher does not (it takes the number first,
+# `vendor/zenoh-pico/src/api/advanced_publisher.c` @ `_ze_advanced_publisher_sequencing_options`).
+# On in a build that names nothing, which has had it with `advanced`, and off in the zenoh-pico
+# preset, whose publisher then spends a number on a refused time. The door hands the order to the
+# one put body as data (`wz-ext-pubsub`'s `NumberOrder`), on either engine.
+advanced-number-after-time = ["wz-capi-core?/advanced-number-after-time"]
+# `advanced-periodic-at-declare`: an advanced subscriber given a period runs one periodic job from
+# its declaration, which asks every source it has met each period, a source met by a recovered
+# sample or a beacon included. zenoh-pico's runs one job for each sequenced source, started when a
+# live sample or its publisher's token first names it, or at the end of the history get
+# (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
+# `static z_result_t __unsafe_ze_advanced_subscriber_spawn_periodic_query(`), and a source met
+# otherwise is not asked. On in a build that names nothing, which has had it with `advanced`, and
+# off in the zenoh-pico preset. The door hands the choice to the one host as data
+# (`wz-ext-pubsub`'s `PeriodicJobs`), on either engine.
+advanced-periodic-at-declare = ["wz-capi-core?/advanced-periodic-at-declare"]
 # `scout-group-socket`: a scouting window's socket joined to the scouting group beside its ask
 # sockets, which zenoh-pico's scout does not open (it reads on a link per interface alone): it hears
 # a Hello sent to the group rather than to the asker, and asks itself when no interface could be

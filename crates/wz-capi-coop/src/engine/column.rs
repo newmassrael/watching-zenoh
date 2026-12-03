@@ -31,7 +31,7 @@ use wz_platform::os;
 
 #[cfg(wz_round)]
 use wz_capi_port::column::ColumnOut;
-use wz_capi_port::column::{Ask, Column, ColumnHold, Finisher, Staged};
+use wz_capi_port::column::{Ask, Column, ColumnHold, Finisher, JobOut, Staged};
 use wz_capi_port::DeferredLetGo;
 #[cfg(wz_round)]
 use wz_session_core::row_callback::RowCallback;
@@ -286,6 +286,10 @@ impl Staged for RoundStaged<'_, '_> {
     fn ask(&mut self, ask: Ask) -> bool {
         self.offer(ColumnOut::Ask(ask))
     }
+
+    fn job(&mut self, job: JobOut) -> bool {
+        self.offer(ColumnOut::Job(job))
+    }
 }
 
 /// What a walk stages where the build keeps no round: all of it left to the machine, which the
@@ -309,6 +313,10 @@ impl Staged for KeepStaged {
     }
 
     fn ask(&mut self, _ask: Ask) -> bool {
+        false
+    }
+
+    fn job(&mut self, _job: JobOut) -> bool {
         false
     }
 }

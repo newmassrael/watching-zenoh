@@ -6,6 +6,8 @@
 #[cfg(feature = "advanced-recovery")]
 use super::*;
 #[cfg(feature = "advanced-recovery")]
+use crate::advanced_contract::AdvancedContract::{Zenoh, ZenohPico};
+#[cfg(feature = "advanced-recovery")]
 use wz_session_core::zid_hex::zid_to_zenoh_hex;
 
 /// The zid `bytes` held in place, as a parsed token holds it.
@@ -27,7 +29,7 @@ fn parse_heartbeat_source_round_trips_and_rejects_malformed() {
     let zid = vec![0x09u8, 0xAB];
     let ke = format!("demo/data/@adv/pub/{}/7/_", zid_to_zenoh_hex(&zid));
     assert_eq!(
-        parse_heartbeat_source(&ke),
+        parse_heartbeat_source(Zenoh, &ke),
         Some(AdvPublisherSource::Sequenced {
             zid: held(&zid),
             eid: 7
@@ -36,7 +38,7 @@ fn parse_heartbeat_source_round_trips_and_rejects_malformed() {
     // The shape wz's own publisher emits for `Sequencing::{Timestamp,None}`.
     let uhlc_ke = format!("demo/data/@adv/pub/{}/uhlc/_", zid_to_zenoh_hex(&zid));
     assert_eq!(
-        parse_heartbeat_source(&uhlc_ke),
+        parse_heartbeat_source(Zenoh, &uhlc_ke),
         Some(AdvPublisherSource::Timestamped { zid: held(&zid) })
     );
     // R2555 — an `@adv/pub` token whose ZID does not decode is the THIRD
@@ -44,7 +46,7 @@ fn parse_heartbeat_source_round_trips_and_rejects_malformed() {
     // cache. `zz` is not hex, so `zenoh_hex_to_zid` refuses it exactly
     // where upstream's `ZenohId::from_str` refuses.
     assert_eq!(
-        parse_heartbeat_source("demo/@adv/pub/zz/7/_"),
+        parse_heartbeat_source(Zenoh, "demo/@adv/pub/zz/7/_"),
         Some(AdvPublisherSource::Unidentified),
         "an unreadable zid must be DISTINGUISHABLE from a non-token: one is \
          a publisher whose history is still recoverable, the other is not"
@@ -52,14 +54,14 @@ fn parse_heartbeat_source_round_trips_and_rejects_malformed() {
     // ... and the discriminator is not even reached in that case, so a
     // `uhlc` token with an unreadable zid is the same shape.
     assert_eq!(
-        parse_heartbeat_source("demo/@adv/pub/zz/uhlc/_"),
+        parse_heartbeat_source(Zenoh, "demo/@adv/pub/zz/uhlc/_"),
         Some(AdvPublisherSource::Unidentified)
     );
     // Malformed: no @adv, wrong marker, discriminator neither uhlc nor u32.
     // These are the ONLY cases left that mean "nothing to query".
-    assert_eq!(parse_heartbeat_source("demo/data"), None);
-    assert_eq!(parse_heartbeat_source("demo/@adv/sub/ff/7/_"), None);
-    assert_eq!(parse_heartbeat_source("demo/@adv/pub/ff/xx/_"), None);
+    assert_eq!(parse_heartbeat_source(Zenoh, "demo/data"), None);
+    assert_eq!(parse_heartbeat_source(Zenoh, "demo/@adv/sub/ff/7/_"), None);
+    assert_eq!(parse_heartbeat_source(Zenoh, "demo/@adv/pub/ff/xx/_"), None);
 }
 
 /// The key is read from its first `@adv` chunk on, and a key that ends before a chunk the
@@ -71,26 +73,112 @@ fn a_heartbeat_key_is_read_from_its_first_adv_chunk_and_ends_with_the_key() {
     let first = zid_to_zenoh_hex(&[0x09, 0xAB]);
     let second = zid_to_zenoh_hex(&[0xFF]);
     assert_eq!(
-        parse_heartbeat_source(&format!("a/@adv/pub/{first}/7/_/@adv/pub/{second}/9/_")),
+        parse_heartbeat_source(
+            Zenoh,
+            &format!("a/@adv/pub/{first}/7/_/@adv/pub/{second}/9/_")
+        ),
         Some(AdvPublisherSource::Sequenced {
             zid: held(&[0x09, 0xAB]),
             eid: 7
         })
     );
     assert_eq!(
-        parse_heartbeat_source(&format!("a/@adv/sub/@adv/pub/{second}/9/_")),
+        parse_heartbeat_source(Zenoh, &format!("a/@adv/sub/@adv/pub/{second}/9/_")),
         None
     );
-    assert_eq!(parse_heartbeat_source("a/@adv"), None);
-    assert_eq!(parse_heartbeat_source("a/@adv/pub"), None);
+    assert_eq!(parse_heartbeat_source(Zenoh, "a/@adv"), None);
+    assert_eq!(parse_heartbeat_source(Zenoh, "a/@adv/pub"), None);
     assert_eq!(
-        parse_heartbeat_source(&format!("a/@adv/pub/{second}")),
+        parse_heartbeat_source(Zenoh, &format!("a/@adv/pub/{second}")),
         None
     );
     assert_eq!(
-        parse_heartbeat_source(&format!("a/@adv/pub/{second}/uhlc")),
+        parse_heartbeat_source(Zenoh, &format!("a/@adv/pub/{second}/uhlc")),
         Some(AdvPublisherSource::Timestamped { zid: held(&[0xFF]) })
     );
+}
+
+/// zenoh-pico's reader takes the key's last five chunks from the back: 32 digits of zid that are
+/// not all zero, an id `strtoul` reads whole that is not 0, or `uhlc`, and `@adv` four chunks
+/// before the end; any other key is dropped, an unreadable zid included, and zenoh's text of a
+/// zid with fewer digits is one. Turned red by the zenoh-pico arm reading forward, keeping
+/// zenoh's unidentified arm, or taking the id 0.
+#[cfg(feature = "advanced-recovery")]
+#[test]
+fn zenoh_picos_reader_takes_five_chunks_from_the_back_and_drops_the_rest() {
+    let wide = "000000000000000000000000000009ab";
+    let zid = held(&[0xAB, 0x09]);
+    assert_eq!(
+        parse_heartbeat_source(ZenohPico, &format!("demo/@adv/pub/{wide}/7/_")),
+        Some(AdvPublisherSource::Sequenced {
+            zid: zid.clone(),
+            eid: 7
+        })
+    );
+    assert_eq!(
+        parse_heartbeat_source(ZenohPico, &format!("a/b/@adv/pub/{wide}/uhlc/m")),
+        Some(AdvPublisherSource::Timestamped { zid: zid.clone() })
+    );
+    // The greatest id in its ten digits; a sign would make it eleven, which is refused below.
+    assert_eq!(
+        parse_heartbeat_source(ZenohPico, &format!("demo/@adv/pub/{wide}/4294967295/_")),
+        Some(AdvPublisherSource::Sequenced {
+            zid: zid.clone(),
+            eid: u32::MAX
+        })
+    );
+    for dropped in [
+        // zenoh's text of the same zid, which zenoh's reader takes.
+        "demo/@adv/pub/9ab/7/_".to_owned(),
+        format!("demo/@adv/pub/{}/7/_", wide.to_uppercase()),
+        format!("demo/@adv/pub/0{wide}/7/_"),
+        "demo/@adv/pub/00000000000000000000000000000000/7/_".to_owned(),
+        format!("demo/@adv/pub/{wide}/0/_"),
+        format!("demo/@adv/pub/{wide}/12345678901/_"),
+        format!("demo/@adv/pub/{wide}/+4294967295/_"),
+        format!("demo/@adv/pub/{wide}/7x/_"),
+        // A metadata of two chunks moves the zid out of its place.
+        format!("demo/@adv/pub/{wide}/7/m/n"),
+        format!("demo/adv/pub/{wide}/7/_"),
+        format!("@adv/pub/{wide}/7"),
+    ] {
+        assert_eq!(
+            parse_heartbeat_source(ZenohPico, &dropped),
+            None,
+            "{dropped}"
+        );
+    }
+    // The kind is not read.
+    assert!(parse_heartbeat_source(ZenohPico, &format!("demo/@adv/sub/{wide}/7/_")).is_some());
+    // zenoh's reader keeps its own reading of the same keys.
+    assert_eq!(
+        parse_heartbeat_source(Zenoh, "demo/@adv/pub/9ab/7/_"),
+        Some(AdvPublisherSource::Sequenced { zid, eid: 7 })
+    );
+}
+
+/// `strtoul`'s reading, whole text or none: white space and a sign before the digits, a
+/// negative number negated in `unsigned long`. Turned red by a reader that refuses what C's
+/// takes, or takes text after the digits.
+#[cfg(feature = "advanced-recovery")]
+#[test]
+fn an_id_is_read_as_strtoul_reads_it() {
+    assert_eq!(c_strtoul_u32("7"), Some(7));
+    assert_eq!(c_strtoul_u32(" \t7"), Some(7));
+    assert_eq!(c_strtoul_u32("+7"), Some(7));
+    assert_eq!(c_strtoul_u32("0000000007"), Some(7));
+    assert_eq!(c_strtoul_u32("-0"), Some(0));
+    let minus_one = if core::mem::size_of::<core::ffi::c_ulong>() == 4 {
+        Some(u32::MAX)
+    } else {
+        None
+    };
+    assert_eq!(c_strtoul_u32("-1"), minus_one);
+    // Past `unsigned long` it reads as its greatest, which a `u32` holds only where they are one.
+    assert_eq!(c_strtoul_u32("4294967296"), minus_one);
+    for refused in ["", " ", "+", "7 ", "x7", "0x7", "12345678901"] {
+        assert_eq!(c_strtoul_u32(refused), None, "{refused:?}");
+    }
 }
 
 /// R311y92 (review S1) — the `@adv` namespace SSOT round-trip: a KE built by the
@@ -110,7 +198,7 @@ fn publisher_adv_ke_round_trips_through_parse() {
         "the publisher @adv KE has the @adv/pub/.../_ shape, got {ke}"
     );
     assert_eq!(
-        parse_heartbeat_source(&ke),
+        parse_heartbeat_source(Zenoh, &ke),
         Some(AdvPublisherSource::Sequenced {
             zid: held(&zid),
             eid: 7
@@ -128,7 +216,7 @@ fn publisher_adv_ke_round_trips_through_parse() {
         None,
     );
     assert_eq!(
-        parse_heartbeat_source(&uhlc_ke),
+        parse_heartbeat_source(Zenoh, &uhlc_ke),
         Some(AdvPublisherSource::Timestamped { zid: held(&zid) }),
         "a timestamped publisher's own KE parses back to the timestamped shape"
     );
@@ -207,7 +295,7 @@ fn an_age_is_written_as_the_seconds_it_is() {
     ] {
         let age = Duration::from_millis(ms);
         assert_eq!(
-            GetParameters::history(None, Some(age)).as_str(),
+            GetParameters::history(Zenoh, None, Some(age)).as_str(),
             format!("_time=[now(-{}s)..]", ms as f64 / 1000.0),
             "{ms} ms"
         );
@@ -219,7 +307,7 @@ fn an_age_is_written_as_the_seconds_it_is() {
         (Duration::new(7, 999_999_999), "7.999999999"),
     ] {
         assert_eq!(
-            GetParameters::history(None, Some(age)).as_str(),
+            GetParameters::history(Zenoh, None, Some(age)).as_str(),
             format!("_time=[now(-{seconds}s)..]"),
         );
     }
@@ -242,7 +330,7 @@ fn a_cache_reads_the_age_as_the_range_the_seconds_named() {
         Duration::from_micros(2_500),
         Duration::from_nanos(1_234_567_891),
     ] {
-        let written = GetParameters::history(None, Some(age));
+        let written = GetParameters::history(Zenoh, None, Some(age));
         let range = of_parameters(written.as_str(), now);
         assert!(range.is_some(), "{} is a range", written.as_str());
         assert_eq!(
@@ -260,19 +348,34 @@ fn a_cache_reads_the_age_as_the_range_the_seconds_named() {
 #[cfg(feature = "advanced-history")]
 #[test]
 fn get_parameters_write_the_selector_and_the_longest_values_fit() {
-    assert_eq!(GetParameters::history(None, None).as_bytes(), b"");
+    assert_eq!(GetParameters::history(Zenoh, None, None).as_bytes(), b"");
     assert_eq!(
-        GetParameters::history(Some(2), Some(Duration::from_secs(30))).as_str(),
+        GetParameters::history(Zenoh, Some(2), Some(Duration::from_secs(30))).as_str(),
         "_max=2;_time=[now(-30s)..]"
     );
     assert_eq!(
-        GetParameters::history(None, Some(Duration::ZERO)).as_str(),
+        GetParameters::history(Zenoh, None, Some(Duration::ZERO)).as_str(),
         "_time=[now()..]"
     );
-    assert_eq!(GetParameters::recovery(7, None).as_str(), "_sn=7..");
-    assert_eq!(GetParameters::recovery(7, Some(9)).as_str(), "_sn=7..9");
     assert_eq!(
-        GetParameters::history(Some(usize::MAX), Some(Duration::MAX)).as_str(),
+        GetParameters::recovery(Zenoh, Some(7), None).as_str(),
+        "_sn=7.."
+    );
+    assert_eq!(
+        GetParameters::recovery(Zenoh, Some(7), Some(9)).as_str(),
+        "_sn=7..9"
+    );
+    // An open start is left out of the text, as zenoh and zenoh-pico write it.
+    assert_eq!(
+        GetParameters::recovery(Zenoh, None, None).as_str(),
+        "_sn=.."
+    );
+    assert_eq!(
+        GetParameters::recovery(Zenoh, None, Some(9)).as_str(),
+        "_sn=..9"
+    );
+    assert_eq!(
+        GetParameters::history(Zenoh, Some(usize::MAX), Some(Duration::MAX)).as_str(),
         format!(
             "_max={};_time=[now(-{}.999999999s)..]",
             usize::MAX,
@@ -281,8 +384,54 @@ fn get_parameters_write_the_selector_and_the_longest_values_fit() {
         "the longest values are written whole"
     );
     assert_eq!(
-        GetParameters::recovery(u32::MAX, Some(u32::MAX)).as_str(),
+        GetParameters::recovery(Zenoh, Some(u32::MAX), Some(u32::MAX)).as_str(),
         format!("_sn={}..{}", u32::MAX, u32::MAX)
+    );
+}
+
+/// Under zenoh-pico's contract every get's parameters open with the flag, as zenoh-pico writes
+/// them, so the get writes no second one; a bound of zero is no bound, and the age is the
+/// `%.17f` text of its milliseconds in seconds, the longest of each still written whole. Turned
+/// red by the flag written after the parameters or not at all, a zero bound written, or the age
+/// written in zenoh's text.
+#[cfg(feature = "advanced-history")]
+#[test]
+fn zenoh_picos_parameters_open_with_the_flag_and_write_the_age_as_printf_does() {
+    let history = |depth, age| GetParameters::history(ZenohPico, depth, age);
+    assert_eq!(history(None, None).as_str(), "_anyke");
+    assert!(history(None, None).carries_anyke());
+    assert_eq!(
+        history(Some(4), Some(Duration::from_millis(100))).as_str(),
+        "_anyke;_max=4;_time=[now(-0.10000000000000001s)..]"
+    );
+    assert_eq!(
+        history(Some(0), Some(Duration::from_micros(999))).as_str(),
+        "_anyke",
+        "a zero depth and an age under a millisecond bound nothing"
+    );
+    assert_eq!(
+        GetParameters::recovery(ZenohPico, Some(7), None).as_str(),
+        "_anyke;_sn=7.."
+    );
+    assert_eq!(
+        GetParameters::recovery(ZenohPico, None, Some(9)).as_str(),
+        "_anyke;_sn=..9"
+    );
+    assert_eq!(
+        history(Some(usize::MAX), Some(Duration::MAX)).as_str(),
+        format!(
+            "_anyke;_max={};_time=[now(-18446744073709552s)..]",
+            usize::MAX
+        ),
+        "the longest values are written whole"
+    );
+    assert!(
+        !GetParameters::recovery(Zenoh, Some(7), None).carries_anyke(),
+        "under zenoh's contract the get writes the flag"
+    );
+    assert_eq!(
+        GetParameters::history(Zenoh, Some(4), Some(Duration::from_millis(100))).as_str(),
+        "_max=4;_time=[now(-0.1s)..]"
     );
 }
 
@@ -417,7 +566,7 @@ fn a_heartbeat_number_is_read_as_the_serializer_writes_it() {
 fn a_token_key_is_read_with_its_zid_held_in_place() {
     let ke = format!("demo/data/@adv/pub/{}/7/_", zid_to_zenoh_hex(&[0x09, 0xAB]));
     let before = crate::test_alloc::allocations();
-    let parsed = parse_heartbeat_source(&ke);
+    let parsed = parse_heartbeat_source(Zenoh, &ke);
     let during = crate::test_alloc::allocations() - before;
     assert_eq!(during, 0, "the zid is held in place");
     assert_eq!(
