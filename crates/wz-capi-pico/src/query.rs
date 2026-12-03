@@ -57,6 +57,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use wz_capi_port::{QueryHolder, QueryableSink};
 use wz_session_core::keyexpr_canon::CanonKey;
 use wz_session_core::query_sink::{QueryView, ReplyMeta, ReplyOut};
+use wz_session_core::value_records::QueryRef;
 
 use crate::abi::{
     impl_handle_ownership7, z_loaned_bytes_t, z_loaned_keyexpr_t, z_moved_bytes_t, z_view_string_t,
@@ -421,31 +422,32 @@ impl QueryMarshal {
     /// # Safety
     /// The marshal is dropped before the borrow of `view` ends.
     unsafe fn new(view: &dyn QueryView) -> Self {
+        let view = QueryRef::of(view);
         // Read where the view holds them, as the payload is: the marshal is dropped before the
         // view's borrow ends, and an escaped copy keeps copies of its own.
-        let parameters = view.parameters().unwrap_or_default();
+        let parameters = view.parameters.unwrap_or_default();
         Self {
-            keyexpr: view.keyexpr() as *const str,
+            keyexpr: view.keyexpr as *const str,
             parameters: parameters as *const [u8],
             // Absence collapses to EMPTY here, not to a flag: the accessors
             // must hand C a pointer either way (see the field docs).
             payload: view
-                .payload()
+                .payload
                 .map(|payload| crate::bytes::ByteBuf::lent(payload))
                 .unwrap_or_default(),
             attachment: view
-                .attachment()
+                .attachment
                 .map(|attachment| crate::bytes::ByteBuf::lent(attachment))
                 .unwrap_or_default(),
             // Read where the view holds it, as the payload is: the marshal is dropped before the
             // view's borrow ends, and an escaped copy keeps a copy of its own.
             encoding: view
-                .encoding_parts()
+                .encoding
                 .map(|(packed_id, schema)| crate::encoding::EncodingState::lent(packed_id, schema)),
             // R311y559 — carried through the SAME projection the sample plane
             // uses, so a `(zid, eid, sn)` read off a query and one read off a
             // sample cannot render differently.
-            source_info: view.source_info().map(crate::pubsub::source_info_of),
+            source_info: view.source_info.map(crate::pubsub::source_info_of),
             loaned_keyexpr: z_loaned_keyexpr_t::borrowed(core::ptr::null(), 0),
             loaned_payload: z_loaned_bytes_t {
                 handle: core::ptr::null_mut(),
@@ -456,11 +458,11 @@ impl QueryMarshal {
                 _pad: [core::ptr::null_mut(); 3],
             },
             loaned_encoding: crate::encoding::z_loaned_encoding_t::unbound(),
-            rid: view.rid(),
-            qos: view.qos(),
+            rid: view.rid,
+            qos: view.qos,
             holder: None,
             session: None,
-            is_local: view.is_local(),
+            is_local: view.is_local,
             deferred: None,
             responder: Cell::new(None),
             own_verdict: Cell::new(KeyVerdict::Unread),
