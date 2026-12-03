@@ -5400,7 +5400,7 @@ mod rx_sn_gate_tests {
     #[cfg(feature = "reassembly")]
     #[test]
     fn a_fragment_with_no_router_passes_its_gates_and_is_dropped() {
-        use wz_session_core::drive::{dispatch_datagram, CopyReason, DatagramPath, DatagramReader};
+        use wz_session_core::drive::{dispatch_datagram, DatagramPath, DatagramReader};
         use wz_session_core::driver_loop::{DriverLoopOutcome, IterationEvent};
 
         let (actions, _driver) =
@@ -5423,7 +5423,7 @@ mod rx_sn_gate_tests {
             0,
             &mut sink,
         );
-        assert_eq!(path, DatagramPath::Copied(CopyReason::Fragment));
+        assert_eq!(path, DatagramPath::FragmentUnstaged);
         assert_eq!(dropped, 1, "told once, with nothing handed on");
         let mut rejected = 0usize;
         let mut sink = |e: IterationEvent<'_, '_>| {

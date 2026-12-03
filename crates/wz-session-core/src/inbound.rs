@@ -1680,7 +1680,20 @@ pub(crate) fn parse_frame_in_place(
     if header & 0x1F != wire_const::T_MID_FRAME {
         return None;
     }
-    Some(decode_frame_head(unit))
+    Some(frame_head_in_place(unit))
+}
+
+/// [`parse_frame_in_place`] of a unit whose header its reader has read already and found to name
+/// a `Frame`: the session's receive reads a unit's message id once and hands it on by it.
+#[cfg(all(
+    feature = "codec-frame",
+    feature = "storage-profile",
+    any(feature = "session-unicast", wz_group_frames)
+))]
+pub(crate) fn frame_head_in_place(
+    unit: &[u8],
+) -> Result<(FrameHead<InPlaceExtChain>, usize), InboundParseError> {
+    decode_frame_head(unit)
 }
 
 /// What a `Fragment` says about itself before its payload, with its own
@@ -1783,8 +1796,6 @@ impl FragmentHead<InPlaceExtChain> {
     feature = "reassembly",
     any(feature = "session-unicast", wz_group_frames)
 ))]
-// Out of line: the unicast and the group reads each inlined the head's parse.
-#[inline(never)]
 pub(crate) fn parse_fragment_in_place(
     unit: &[u8],
 ) -> Option<Result<(FragmentHead<InPlaceExtChain>, usize), InboundParseError>> {
@@ -1792,7 +1803,21 @@ pub(crate) fn parse_fragment_in_place(
     if header & 0x1F != wire_const::T_MID_FRAGMENT {
         return None;
     }
-    Some(decode_fragment_head(unit))
+    Some(fragment_head_in_place(unit))
+}
+
+/// [`parse_fragment_in_place`] of a unit whose header its reader has read already and found to
+/// name a `Fragment`: the session's receive reads a unit's message id once and hands it on by it.
+#[cfg(all(
+    feature = "reassembly",
+    any(feature = "session-unicast", wz_group_frames)
+))]
+// Out of line: the unicast and the group reads each inlined the head's parse.
+#[inline(never)]
+pub(crate) fn fragment_head_in_place(
+    unit: &[u8],
+) -> Result<(FragmentHead<InPlaceExtChain>, usize), InboundParseError> {
+    decode_fragment_head(unit)
 }
 
 /// The conduit and channel a `Frame` or a `Fragment` at the front of a unit was numbered on, and
