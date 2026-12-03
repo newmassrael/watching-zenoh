@@ -1352,17 +1352,18 @@ def library_name(library: tuple[str, ...]) -> str:
 
 def feature_builds(bases: dict[str, list[tuple[str, ...]]]) -> list[tuple[str, ...]]:
     """The libraries `--size-features` builds for a width, each named by the features held apart
-    over the like-for-like library (`held_closure`): the like-for-like library itself first, then,
-    for each feature of `HELD_APART` in its order, each base it is read over (`case_bases`) and that
-    base with it, each library once, so a base that is another feature's own library is built for
-    both."""
+    over the like-for-like library (`held_closure`): the like-for-like library and, for each feature
+    of `HELD_APART` in its order, each base it is read over (`case_bases`) and that base with it,
+    each library once, so a base that is another feature's own library is built for both. They are
+    built fewest features first, in that order among as many, so every base is built before any
+    library over it, whichever feature first named it."""
     libraries: list[tuple[str, ...]] = [()]
     for feature in HELD_APART:
         for base in bases[feature]:
             for library in (base, with_feature(base, feature)):
                 if library not in libraries:
                     libraries.append(library)
-    return libraries
+    return sorted(libraries, key=len)
 
 
 def provided(decl: dict) -> dict[str, list[str]]:
@@ -3432,9 +3433,10 @@ def selftest() -> int:
            and bases["proto-text"] == [("message-payload",), ("instance-key",)]
            and bases["switch-doors"] == [()] and base_findings(bases) == [])
     libraries = feature_builds(bases)
-    expect("each library is built once, a base before the feature over it, and a base that is "
-           "another feature's own library is that library",
+    expect("each library is built once, fewest features first, a base before the feature over it, "
+           "and a base that is another feature's own library is that library",
            len(libraries) == len(set(libraries)) and libraries[0] == ()
+           and [len(library) for library in libraries] == sorted(len(library) for library in libraries)
            and libraries.count(("switch-doors",)) == 1
            and all(libraries.index(base) < libraries.index(with_feature(base, feature))
                    for feature, feature_bases in bases.items() for base in feature_bases)

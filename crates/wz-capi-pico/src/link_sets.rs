@@ -29,7 +29,9 @@ use core::ffi::c_char;
 
 use wz_session_core::link_restriction::{LinkRestriction, LinkRestrictionError, LINK_SLOTS};
 
-use crate::abi::{z_loaned_keyexpr_t, z_moved_bytes_t, z_owned_keyexpr_t};
+#[cfg(feature = "keyexpr-on-links")]
+use crate::abi::z_owned_keyexpr_t;
+use crate::abi::{z_loaned_keyexpr_t, z_moved_bytes_t};
 use crate::door_links::DoorLinks;
 use crate::get::{z_get_options_t, z_moved_closure_reply_t, GetFrom};
 use crate::liveliness::{
