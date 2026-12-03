@@ -119,9 +119,9 @@ fn zenoh_picos_reader_takes_five_chunks_from_the_back_and_drops_the_rest() {
         parse_heartbeat_source(ZenohPico, &format!("a/b/@adv/pub/{wide}/uhlc/m")),
         Some(AdvPublisherSource::Timestamped { zid: zid.clone() })
     );
-    // White space and a sign, as `strtoul` reads them.
+    // The greatest id in its ten digits; a sign would make it eleven, which is refused below.
     assert_eq!(
-        parse_heartbeat_source(ZenohPico, &format!("demo/@adv/pub/{wide}/+4294967295/_")),
+        parse_heartbeat_source(ZenohPico, &format!("demo/@adv/pub/{wide}/4294967295/_")),
         Some(AdvPublisherSource::Sequenced {
             zid: zid.clone(),
             eid: u32::MAX
@@ -135,6 +135,7 @@ fn zenoh_picos_reader_takes_five_chunks_from_the_back_and_drops_the_rest() {
         "demo/@adv/pub/00000000000000000000000000000000/7/_".to_owned(),
         format!("demo/@adv/pub/{wide}/0/_"),
         format!("demo/@adv/pub/{wide}/12345678901/_"),
+        format!("demo/@adv/pub/{wide}/+4294967295/_"),
         format!("demo/@adv/pub/{wide}/7x/_"),
         // A metadata of two chunks moves the zid out of its place.
         format!("demo/@adv/pub/{wide}/7/m/n"),
