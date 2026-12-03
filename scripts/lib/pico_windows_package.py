@@ -91,8 +91,9 @@ names, both when it names none, and prints each DLL's sizes, read from its own s
 `size` reads a library on Linux. That gate reads ELF libraries on Linux; a Windows DLL is measured only on Windows, so these
 cases are printed here and gate nothing.
 
-`--size-plan` and `--size-judge` hold the DLL a release ships, of each width, against zenoh-pico built
-as the same build on Windows, by its row of `deploy/pico_host_ceiling.json` (`CEILING_CASES`,
+`--size-plan` and `--size-judge` hold the DLL a release ships, of each of zenoh-pico's threading arms
+(the one its package's build statement states) and each width, against zenoh-pico built as the same
+build in that arm on Windows, by its row of `deploy/pico_host_ceiling.json` (`CEILING_CASES`,
 docs/upstream-parity.md D9), the table and the rule of a row the Linux size gate holds its pico cases
 by (`pico_host_ceiling.py`). The release DLL carries wz's own doors, which zenoh-pico has no switch
 of, so it has no win target: its row is a ratchet that only refuses growth (`CASE_TARGETS`, D9 rule
@@ -129,7 +130,8 @@ adds over a base, so a row counts its own door's bytes and none of a door it bri
 at its reading until it is within the budget and then by a lock at it, and each behaviour to a
 ratchet that only refuses growth (`CASE_TARGETS`). It refuses
 a reading whose zenoh-pico is not the same build of a library it builds (a feature that turns a
-switch of zenoh-pico's on), and the release's features that are not `LIKE_PROFILE`'s and exactly
+switch of zenoh-pico's on), a reading of the single-threaded library, whose twin is not built here
+(`features_arm_refusal`), and the release's features that are not `LIKE_PROFILE`'s and exactly
 `HELD_APART` are a finding.
 
 `--verify` re-hashes a package (a directory, or a zip it extracts first) against its manifest: a
@@ -293,9 +295,13 @@ SIZE_CASES = (
     ("pico-client-coop-nostd-windows", f"{ENGINE_FEATURE},link-udp",
      ["--profile", NOSTD_PROFILE, "--config", NOSTD_CONFIG]),
 )
-# The DLL a release ships, of each width, held against zenoh-pico by its row of
-# `deploy/pico_host_ceiling.json`: the case -> its width.
-CEILING_CASES = {f"pico-release-windows-{arch}": arch for arch in ARCHES}
+# The DLL a release ships, of each of zenoh-pico's threading arms and each width, held against
+# zenoh-pico built as the same build, in the same arm, by its row of `deploy/pico_host_ceiling.json`:
+# the case -> its width. The stem names the arm (true for the multi-threaded one), which a package's
+# build statement states (`statement_multi_threaded`), so the case is read from the package and not
+# from its name (`ceiling_case`).
+CEILING_STEMS = {True: "pico-release-windows", False: "pico-release-st-windows"}
+CEILING_CASES = {f"{CEILING_STEMS[multi]}-{arch}": arch for multi in (True, False) for arch in ARCHES}
 # The release DLL's like-for-like twin: zenoh-pico's preset with every switch of zenoh-pico's the
 # release turns on (the peer role, the advanced plane, the unstable API, connectivity and the admin
 # space), and nothing zenoh-pico has no switch of, so the reference derived from its features is the
@@ -1540,9 +1546,13 @@ def unwind_bytes(image: bytes) -> int:
     return sum(size for name, size, _ in pe_sections(image) if name == ".pdata")
 
 
-def ceiling_case(arch: str) -> str:
-    """The ceiling case of the release DLL of the width `arch`."""
-    return next(case for case, width in CEILING_CASES.items() if width == arch)
+def ceiling_case(arch: str, multi: bool) -> str:
+    """The ceiling case of the release DLL of the width `arch` in zenoh-pico's multi-threaded arm
+    (`multi`) or its single-threaded one."""
+    case = f"{CEILING_STEMS[multi]}-{arch}"
+    if CEILING_CASES.get(case) != arch:
+        raise Refusal(f"no release DLL is of the width {arch}")
+    return case
 
 
 def size_facts(manifest: dict, table: dict, decl: dict) -> dict:
@@ -1552,9 +1562,13 @@ def size_facts(manifest: dict, table: dict, decl: dict) -> dict:
     performance matrix's derivation) and every value switch its build statement's limits state
     otherwise than zenoh-pico's default (`reference_facts`), with the CMake platform of the width
     and `REFERENCE_CMAKE`.
+    The case is the one of the threading arm the package's build statement states
+    (`statement_multi_threaded`), each arm's library a release ships read alike, and zenoh-pico is
+    built in that arm: the switch of the arm (`THREAD_MACRO`) derived from the package's features
+    must say the statement's arm.
     `table` is the feature table of wz-capi-pico, `decl` the declaration. A package of another form
-    than the one a release ships, a preset's package, a package of the single-threaded library, whose
-    rows are not declared, and one naming a feature the crate does not have, are refused."""
+    than the one a release ships, a preset's package, one whose statement states no arm or one its
+    features do not build, and one naming a feature the crate does not have, are refused."""
     arch = arch_of_target(manifest.get("target", ""))
     stdlib, form = stdlib_of(manifest), form_of(manifest)
     if form not in RELEASE_FORMS:
@@ -1563,15 +1577,19 @@ def size_facts(manifest: dict, table: dict, decl: dict) -> dict:
     if manifest.get("preset") is not None:
         raise Refusal(f"the ceiling holds the DLL a release ships, and this package is "
                       f"{manifest['preset']}'s preset")
-    if manifest.get("profile") in THREAD_ARMS:
-        raise Refusal(f"the ceiling's rows hold the multi-threaded release DLL, and this package is "
-                      f"{manifest['profile']}, the single-threaded library, whose rows are not declared "
-                      "(docs/release-proof-pico-windows.md W04)")
     features = manifest.get("features")
     if not isinstance(features, list) or not features or not all(isinstance(f, str) for f in features):
         raise Refusal("the package's manifest lists no features of its build")
-    limits = statement_limits(manifest.get("statement"), "the package's build statement")
-    return {"case": ceiling_case(arch), **reference_facts(arch, features, table, decl, limits)}
+    statement = manifest.get("statement")
+    limits = statement_limits(statement, "the package's build statement")
+    multi = statement_multi_threaded(statement)
+    facts = reference_facts(arch, features, table, decl, limits)
+    derived = facts["reference_switches"].get(THREAD_MACRO)
+    if derived != int(multi):
+        raise Refusal(f"the package's build statement states the {THREAD_WORDS[multi]} arm, and its features "
+                      f"ask zenoh-pico for {THREAD_MACRO} {derived}: its reference would not be built in "
+                      f"the package's arm")
+    return {"case": ceiling_case(arch, multi), **facts}
 
 
 def statement_limits(statement: object, said: str) -> dict[str, int]:
@@ -1603,6 +1621,19 @@ def reference_facts(arch: str, features: list[str], table: dict, decl: dict, lim
             "reference_switches": {**wz_config.pico_reference(decl, enabled, ARCHES[arch][0]),
                                    **wz_config.pico_reference_values(decl, limits)},
             "reference_cmake": list(REFERENCE_CMAKE), "reference_config": REFERENCE_CONFIG}
+
+
+def features_arm_refusal(plan: dict) -> str | None:
+    """Why `--size-features` cannot grade the reading of `plan`, or None: the like-for-like library
+    and every feature held apart over it are built from `LIKE_PROFILE`, of zenoh-pico's multi-threaded
+    arm, so only a reading of the release DLL of that arm is a same build of them. A reading of the
+    single-threaded library is graded by `--size-judge` alone."""
+    arch = plan.get("arch")
+    if arch in ARCHES and plan.get("case") == ceiling_case(arch, True):
+        return None
+    return (f"the reading is of {plan.get('case')}, and the like-for-like library and the features over it "
+            f"are read beside the release DLL of the multi-threaded arm ({LIKE_PROFILE}): grade this "
+            f"reading with --size-judge alone")
 
 
 def plan_mismatch(plan: dict, facts: dict) -> list[str]:
@@ -2530,6 +2561,9 @@ def size_features(reading_dir: pathlib.Path) -> int:
         raise Refusal(f"{reading_dir.name}/{SIZE_PLAN} names no width a package is made for")
     if not isinstance(release, list) or not release or not all(isinstance(f, str) for f in release):
         raise Refusal(f"{reading_dir.name}/{SIZE_PLAN} lists no features of the release DLL")
+    unread = features_arm_refusal(plan)
+    if unread:
+        raise Refusal(f"{reading_dir.name}/{SIZE_PLAN}: {unread}")
     decl = wz_config.load_decl()
     table = wz_config.manifest_features(wz_config.MANIFESTS["pico"])
     like_plan = resolve_profile(decl, LIKE_PROFILE)
@@ -3891,9 +3925,11 @@ def selftest() -> int:
 
     # The size ceiling of the release DLL: its cases, the headers it reads, the derivation of the
     # reference, and what keeps a reading from being a figure.
-    expect("one ceiling case per width, named by it, with its machine and CMake platform",
-           CEILING_CASES == {"pico-release-windows-x64": "x64", "pico-release-windows-x86": "x86"}
-           and ceiling_case("x86") == "pico-release-windows-x86"
+    expect("one ceiling case per threading arm and width, named by both, with its machine and CMake platform",
+           CEILING_CASES == {"pico-release-windows-x64": "x64", "pico-release-windows-x86": "x86",
+                             "pico-release-st-windows-x64": "x64", "pico-release-st-windows-x86": "x86"}
+           and ceiling_case("x86", True) == "pico-release-windows-x86"
+           and ceiling_case("x86", False) == "pico-release-st-windows-x86"
            and set(MACHINES) == set(ARCHES) == set(CMAKE_PLATFORMS)
            and CMAKE_PLATFORMS["x86"] == "Win32" and MACHINES["x86"] == 0x014C)
     expect("a PE image's machine and linker are read from its own headers",
@@ -3913,13 +3949,14 @@ def selftest() -> int:
     expect("the text of a DLL counts its unwind data and not its relocations",
            pe_sizes(wz_dll)["text"] == 6120 and pe_sizes(pico_dll)["text"] == 4100)
 
-    feature_table = {"os-host": [], "query": [], "link-udp": [], "std": []}
+    feature_table = {"os-host": [], "query": [], "link-udp": [], "std": [], THREAD_SWITCH: []}
     drop_in = wz_config.PICO_DROP_IN
     switch_rows = {"switches": [
         {"original": "zenoh-pico", "switch": "Z_FEATURE_QUERY", "class": "maps", "anchor": drop_in + "query"},
         {"original": "zenoh-pico", "switch": "Z_FEATURE_LINK_UDP_UNICAST", "class": "maps",
          "anchor": drop_in + "link-udp"},
         {"original": "zenoh-pico", "switch": "Z_FEATURE_LIVELINESS", "class": "always"},
+        {"original": "zenoh-pico", "switch": THREAD_MACRO, "class": "maps", "anchor": drop_in + THREAD_SWITCH},
         {"original": "zenoh-pico", "switch": "Z_FEATURE_RAWETH_TRANSPORT", "class": "never"},
         {"original": "zenoh-pico", "switch": "FRAG_MAX_SIZE", "class": "maps", "anchor": drop_in + "query"},
         {"original": "zenoh-pico", "switch": "Z_FEATURE_LINK_TLS", "class": "maps", "anchor": drop_in + "query",
@@ -3929,19 +3966,39 @@ def selftest() -> int:
         "limits": [{"id": "UNICAST", "default": 2048}],
         "platforms": [{"id": "windows-x86_64-msvc", "triple": "x86_64-pc-windows-msvc"},
                       {"id": "windows-x86-msvc", "triple": "i686-pc-windows-msvc"}]}
-    at_defaults = {"limits": [{"id": "UNICAST", "value": 2048, "default": 2048}]}
+    at_defaults = {"limits": [{"id": "UNICAST", "value": 2048, "default": 2048}],
+                   "arm": [{"id": THREAD_SWITCH, "on": True}]}
     shipped = {"target": "x86_64-pc-windows-msvc", "stdlib": "nostd", "form": "single",
-               "features": ["query", "os-host"], "statement": at_defaults}
+               "features": ["query", "os-host", THREAD_SWITCH], "statement": at_defaults}
     asked = {"Z_FEATURE_QUERY": 1, "Z_FEATURE_LINK_UDP_UNICAST": 0, "Z_FEATURE_LIVELINESS": 1,
-             "Z_FEATURE_RAWETH_TRANSPORT": 0, "Z_FEATURE_LINK_TLS": 0}
+             THREAD_MACRO: 1, "Z_FEATURE_RAWETH_TRANSPORT": 0, "Z_FEATURE_LINK_TLS": 0}
     facts = size_facts(shipped, feature_table, switch_rows)
     expect("the reference of a release package is its width's, its switches derived from its features, "
            "and a switch zenoh-pico's Windows port has not off though the feature it maps is on",
            facts == {"case": "pico-release-windows-x64", "arch": "x64", "vcvars": "x64",
-                     "cmake_platform": "x64", "features": ["os-host", "query"],
+                     "cmake_platform": "x64", "features": ["multi-thread", "os-host", "query"],
                      "reference_switches": asked, "reference_cmake": list(REFERENCE_CMAKE),
                      "reference_config": "Release"})
-    raised = {**shipped, "statement": {"limits": [{"id": "UNICAST", "value": 65535, "default": 2048}]}}
+    # The single-threaded library is read as the multi-threaded one is, by the arm its statement
+    # states and not by its profile's name, beside zenoh-pico built in that arm.
+    single = {**shipped, "profile": RELEASE_PROFILES[1], "features": ["query", "os-host"],
+              "statement": {**at_defaults, "arm": [{"id": THREAD_SWITCH, "on": False}]}}
+    single_facts = size_facts(single, feature_table, switch_rows)
+    expect("a package of the single-threaded library is read by its own case, its zenoh-pico built in "
+           "that arm and otherwise as the multi-threaded package's",
+           single_facts == {**facts, "case": "pico-release-st-windows-x64", "features": ["os-host", "query"],
+                            "reference_switches": {**asked, THREAD_MACRO: 0}})
+    expect("the single-threaded x86 package is read by the single-threaded x86 case",
+           size_facts({**single, "target": "i686-pc-windows-msvc"}, feature_table, switch_rows)["case"]
+           == "pico-release-st-windows-x86")
+    expect("a package's case is the arm its statement states, whatever its profile is named",
+           size_facts({**shipped, "profile": RELEASE_PROFILES[1]}, feature_table, switch_rows)["case"]
+           == "pico-release-windows-x64")
+    expect("only a reading of the multi-threaded release DLL is graded by the like-for-like rows",
+           features_arm_refusal({"arch": "x64", "case": "pico-release-windows-x64"}) is None
+           and "--size-judge alone" in (features_arm_refusal({"arch": "x64", "case": single_facts["case"]}) or "")
+           and features_arm_refusal({"arch": "arm", "case": "pico-release-windows-arm"}) is not None)
+    raised = {**shipped, "statement": {**at_defaults, "limits": [{"id": "UNICAST", "value": 65535, "default": 2048}]}}
     expect("a package whose statement states a value switch's limit otherwise than its default asks "
            "zenoh-pico for that number beside its on/off switches",
            size_facts(raised, feature_table, switch_rows)["reference_switches"]
@@ -3955,7 +4012,9 @@ def selftest() -> int:
     for manifest, word in (({**shipped, "stdlib": "std"}, "std"),
                            ({**shipped, "form": "split"}, "split"),
                            ({**shipped, "preset": "zenoh-pico"}, "preset"),
-                           ({**shipped, "profile": RELEASE_PROFILES[1]}, "single-threaded"),
+                           ({**single, "features": ["query", "os-host", THREAD_SWITCH]}, "single-threaded"),
+                           ({**shipped, "features": ["query", "os-host"]}, "multi-threaded"),
+                           ({**shipped, "statement": {"limits": at_defaults["limits"]}}, "arm switch 0 times"),
                            ({**shipped, "features": ["query", "absent"]}, "absent"),
                            ({**shipped, "features": []}, "features"),
                            ({**shipped, "statement": {}}, "limits"),
@@ -3978,7 +4037,7 @@ def selftest() -> int:
            reference_mismatch(plan, {**facts, "reference_switches": {**asked, "Z_FEATURE_QUERY": 0},
                                      "cmake_platform": "Win32"}) == ["cmake_platform", "reference_switches"])
     expect("the reference of a DLL is derived from its features as the release package's is",
-           reference_facts("x64", ["query", "os-host"], feature_table, switch_rows, {"UNICAST": 2048})
+           reference_facts("x64", ["query", "os-host", THREAD_SWITCH], feature_table, switch_rows, {"UNICAST": 2048})
            == {key: value for key, value in facts.items() if key != "case"})
     built = "\n".join(f"#define {s} {v}" for s, v in asked.items()) + "\n"
     asked_cache = dict(a.removeprefix("-D").split("=", 1) for a in REFERENCE_CMAKE)
@@ -4042,7 +4101,7 @@ def selftest() -> int:
            size_findings(valued, wz_dll, pico_dll, built + "#define Z_BATCH_UNICAST_SIZE 65535\n", asked_cache)
            == ([], []))
     committed_rows = ceiling.ceiling_rows(ceiling.load_ceiling())
-    expect("the committed ceiling table has a well-formed row for the release DLL of each width",
+    expect("the committed ceiling table has a well-formed row for the release DLL of each arm and width",
            all(case in committed_rows
                and ceiling.row_findings(case, committed_rows[case], CASE_TARGETS[case]) == []
                for case in CEILING_CASES))
@@ -4148,7 +4207,7 @@ def selftest() -> int:
     # The release DLL's row refuses growth and nothing more: read against its committed row, a DLL
     # over zenoh-pico at its ratchet passes with no note, one that grew past the tolerance fails,
     # and one that reads WIN passes with no lock asked of it.
-    release_case = ceiling_case("x64")
+    release_case = ceiling_case("x64", True)
     release_row = committed_rows[release_case]
     then = release_row["reading"]
 
