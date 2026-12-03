@@ -26,7 +26,7 @@ use wz_capi_pico::proto_file::zext_proto_file_t;
 use wz_capi_pico::result::{
     ZResult, ZEXT_ERR_PAYLOAD_ABSENT, ZEXT_ERR_PAYLOAD_PATH, ZEXT_ERR_PAYLOAD_RANGE,
     ZEXT_ERR_PAYLOAD_TYPE, ZEXT_ERR_PAYLOAD_WIRE, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL,
-    Z_ERR_OVERFLOW, Z_OK,
+    Z_ERR_OVERFLOW, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
 };
 use wz_capi_pico::{
     z_internal_string_check, z_owned_string_t, z_string_data, z_string_drop, z_string_len,
@@ -234,7 +234,7 @@ fn payload_holding(
     fields: usize,
     bytes: usize,
 ) -> Result<Made, (ZResult, String)> {
-    let mut storage = vec![0u8; zext_message_payload_storage_size(fields, bytes)];
+    let mut storage = vec![0u8; storage_size(fields, bytes).expect("a storage size")];
     let options = zext_message_payload_options_t {
         struct_size: core::mem::size_of::<zext_message_payload_options_t>(),
         storage: storage.as_mut_ptr(),
@@ -343,7 +343,7 @@ fn get_uint(p: &Owned, at: &str) -> Result<u64, ZResult> {
 fn count(p: &Owned, at: &str) -> Result<usize, ZResult> {
     let at = text(at);
     let mut out = 0usize;
-    match unsafe { zext_message_payload_count(loan(p), at.as_ptr(), &mut out) } {
+    match unsafe { zext_message_payload_get_count(loan(p), at.as_ptr(), &mut out) } {
         Z_OK => Ok(out),
         rc => Err(rc),
     }
@@ -411,7 +411,7 @@ fn a_payload_of_a_catalog_message_keeps_its_key_and_its_schema() {
     let mut s = schema(SCHEMA_SET).expect("the schema reads");
     let mut p = payload(&c, POSE, &s, "syn.door.Pose").expect("the payload is made");
     unsafe {
-        let key = zext_message_payload_key_expr(loan(&p));
+        let key = zext_message_payload_get_key_expr(loan(&p));
         assert!(!key.is_null());
         assert_eq!(CStr::from_ptr(key).to_str(), Ok(POSE_KEY));
     }
@@ -422,7 +422,7 @@ fn a_payload_of_a_catalog_message_keeps_its_key_and_its_schema() {
     assert_eq!(encoded(&p), [0x08, 0x96, 0x01]);
     drop_payload(&mut p);
     unsafe {
-        assert!(zext_message_payload_key_expr(loan(&p)).is_null());
+        assert!(zext_message_payload_get_key_expr(loan(&p)).is_null());
     }
 }
 
@@ -719,6 +719,20 @@ fn a_list_is_counted_and_an_element_cleared() {
     drop_catalog(&mut c);
 }
 
+/// The storage a payload of `fields` values and `bytes` bytes takes, or the door's refusal, the
+/// size it wrote then being 0.
+fn storage_size(fields: usize, bytes: usize) -> Result<usize, ZResult> {
+    let mut size = usize::MAX;
+    // SAFETY: a local out.
+    match unsafe { zext_message_payload_storage_size(fields, bytes, &mut size) } {
+        Z_OK => Ok(size),
+        refused => {
+            assert_eq!(size, 0, "a refused size writes 0");
+            Err(refused)
+        }
+    }
+}
+
 /// A payload keeps its values in the storage the program sized: the storage is refused short of
 /// its size, a value past its slots or its bytes is refused with nothing changed, and bytes whose
 /// values do not fit it leave the payload empty.
@@ -728,20 +742,25 @@ fn a_payload_holds_what_its_storage_was_sized_for_and_refuses_past_it() {
     let mut c = catalog();
     let mut s = schema(SCHEMA_SET).expect("the schema reads");
 
-    assert_eq!(zext_message_payload_storage_size(0, 0), 0);
-    assert_eq!(zext_message_payload_storage_size(0, 9), 9);
+    assert_eq!(storage_size(0, 0), Ok(0));
+    assert_eq!(storage_size(0, 9), Ok(9));
     assert!(
-        zext_message_payload_storage_size(2, 9) > zext_message_payload_storage_size(1, 9),
+        storage_size(2, 9).unwrap() > storage_size(1, 9).unwrap(),
         "each value takes room"
     );
     assert_eq!(
-        zext_message_payload_storage_size(usize::MAX, 1),
-        0,
+        storage_size(usize::MAX, 1),
+        Err(Z_ERR_SYSTEM_OUT_OF_MEMORY),
         "a size past the address space"
+    );
+    // SAFETY: no out is named.
+    assert_eq!(
+        unsafe { zext_message_payload_storage_size(2, 8, std::ptr::null_mut()) },
+        Z_ERR_NULL
     );
 
     // The storage short of its size, and no options at all, are refused with the gravestone.
-    let size = zext_message_payload_storage_size(2, 8);
+    let size = storage_size(2, 8).unwrap();
     let mut short = vec![0u8; size - 1];
     let options = zext_message_payload_options_t {
         struct_size: core::mem::size_of::<zext_message_payload_options_t>(),

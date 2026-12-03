@@ -720,15 +720,16 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # `_get_supervision_rows` and `_supervise`, with the types and constants they take,
         # declared in `zext.h`; off by default, as upstream has no such doors.
         # `instance-key` gates `pub mod instance_key`, whose public items are wz's own doors
-        # `zext_instance_keyer_from_descriptor_set`, `_instances`, `_index`, `_flush`, `_counts`, `_last`,
-        # `_set_last`, `_loan`, `_move`, `_drop`, `zext_instance_keyer_options_default` and the
+        # `zext_instance_keyer_from_descriptor_set`, `_get_instances`, `_index`, `_flush`,
+        # `_get_counts`, `_get_last`, `_set_last`, `_loan`, `_move`, `_drop`,
+        # `zext_instance_keyer_options_default` and the
         # two `zext_internal_instance_keyer_*` doors, and the types and constants they take,
         # declared in `zext.h`; `e2e-receiver` and `e2e-sender` gate its `_judge` and `_protect`
         # doors inside it. Off by default, as upstream has no such doors.
         # `message-payload` gates `pub mod message_payload`, whose public items are wz's own doors
         # `zext_payload_schema_from_descriptor_set`, `_loan`, `_move`, `_drop`, `zext_message_payload_new`,
-        # `_options_default`, `_storage_size`, `_key_expr`, the six `_set_*` and six `_get_*` doors, `_count`, `_clear`, `_reset`,
-        # `_encode`, `_decode`, `_refusal`, `_loan`, `_move`, `_drop`, the four `zext_internal_*`
+        # `_options_default`, `_storage_size`, `_get_key_expr`, the six `_set_*` and six `_get_*`
+        # doors, `_get_count`, `_clear`, `_reset`, `_encode`, `_decode`, `_refusal`, `_loan`, `_move`, `_drop`, the four `zext_internal_*`
         # doors of the two handles, and the types they take, declared in `zext.h`; off by
         # default, as upstream has no such doors.
         # `proto-text` gates the doors `zext_payload_schema_new` (inside `message-payload`'s

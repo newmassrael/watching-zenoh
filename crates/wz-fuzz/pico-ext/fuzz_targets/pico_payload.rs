@@ -120,7 +120,11 @@ fuzz_target!(|data: &[u8]| {
     let index = usize::from(choices & 3).min(2);
     let catalog_loan = unsafe { zext_message_catalog_loan(&catalog) };
     // The program's storage, which outlives the payload: it is dropped after the payload is.
-    let mut storage = vec![0u8; zext_message_payload_storage_size(FIELDS, BYTES)];
+    let mut size = 0usize;
+    // SAFETY: `size` is a local out.
+    let rc = unsafe { zext_message_payload_storage_size(FIELDS, BYTES, &mut size) };
+    assert_eq!(rc, Z_OK, "message_payload_storage_size: answered {rc}");
+    let mut storage = vec![0u8; size];
     let options = zext_message_payload_options_t {
         struct_size: core::mem::size_of::<zext_message_payload_options_t>(),
         storage: storage.as_mut_ptr(),
@@ -205,7 +209,7 @@ fn key_is_the_catalogs(p: &Payload, catalog: *const zext_loaned_message_catalog_
         Z_OK
     );
     // SAFETY: `p` is a live payload.
-    let key = unsafe { zext_message_payload_key_expr(loan(p)) };
+    let key = unsafe { zext_message_payload_get_key_expr(loan(p)) };
     assert!(!key.is_null(), "a live payload has no key");
     // SAFETY: both are NUL-terminated keys their handles keep.
     let (key, expected) = unsafe { (CStr::from_ptr(key), CStr::from_ptr(entry.key_expr)) };
@@ -427,7 +431,7 @@ fn read_every_kind(p: &Payload, path: &CString) {
             zext_message_payload_get_uint(loan(p), at, &mut u),
             zext_message_payload_get_double(loan(p), at, &mut d),
             zext_message_payload_get_bool(loan(p), at, &mut b),
-            zext_message_payload_count(loan(p), at, &mut n),
+            zext_message_payload_get_count(loan(p), at, &mut n),
         ]
     };
     for rc in answers {
@@ -512,7 +516,7 @@ fn drop_payload(p: &mut Payload) {
         );
         zext_message_payload_drop(zext_message_payload_move(p));
         assert!(
-            zext_message_payload_key_expr(loan(p)).is_null(),
+            zext_message_payload_get_key_expr(loan(p)).is_null(),
             "a dropped payload has a key"
         );
         let rc = zext_message_payload_decode(loan_mut(p), core::ptr::null(), 0);

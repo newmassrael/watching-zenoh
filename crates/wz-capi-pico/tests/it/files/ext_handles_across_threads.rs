@@ -319,7 +319,7 @@ fn a_keyer_shared_by_threads_keeps_each_instances_last_value() {
                         );
                         let mut out = [0u8; ROOM];
                         let mut len = 0usize;
-                        let rc = zext_instance_keyer_last(
+                        let rc = zext_instance_keyer_get_last(
                             keyer,
                             instance,
                             out.as_mut_ptr(),
@@ -337,16 +337,11 @@ fn a_keyer_shared_by_threads_keeps_each_instances_last_value() {
             }
         });
 
-        let mut undecodable = 0u64;
-        let rc = zext_instance_keyer_counts(
-            zext_instance_keyer_loan(&keyer),
-            &mut undecodable,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-        );
+        let mut counts = zext_instance_keyer_counts_t::default();
+        let rc = zext_instance_keyer_get_counts(zext_instance_keyer_loan(&keyer), &mut counts);
         assert_eq!(rc, Z_OK);
         assert_eq!(
-            undecodable,
+            counts.undecodable,
             (THREADS * ROUNDS) as u64,
             "every drop of every thread is counted"
         );
@@ -384,7 +379,12 @@ fn a_catalog_and_a_schema_are_read_by_threads_at_once() {
                     let path = CString::new("serial").unwrap();
                     // The thread's storage, which outlives its payload.
                     let (fields, bytes) = (8, 64);
-                    let mut storage = vec![0u8; zext_message_payload_storage_size(fields, bytes)];
+                    let mut size = 0usize;
+                    assert_eq!(
+                        zext_message_payload_storage_size(fields, bytes, &mut size),
+                        Z_OK
+                    );
+                    let mut storage = vec![0u8; size];
                     let options = zext_message_payload_options_t {
                         struct_size: core::mem::size_of::<zext_message_payload_options_t>(),
                         storage: storage.as_mut_ptr(),

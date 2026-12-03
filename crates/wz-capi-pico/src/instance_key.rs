@@ -42,23 +42,27 @@ use crate::result::{
 };
 use crate::sized::{Out, SizedOut};
 
+/// What became of one sample (`zext_instance_key_t::status`).
+pub type zext_instance_key_status_t = u8;
 /// The sample is an instance: `instance` is its index.
-pub const ZEXT_INSTANCE_KEY_INDEXED: u8 = 0;
+pub const ZEXT_INSTANCE_KEY_INDEXED: zext_instance_key_status_t = 0;
 /// The payload is not a message of the schema, or the frame is shorter than its header.
-pub const ZEXT_INSTANCE_KEY_UNDECODABLE: u8 = 1;
+pub const ZEXT_INSTANCE_KEY_UNDECODABLE: zext_instance_key_status_t = 1;
 /// A key field that has presence is not in the payload: `field` says which.
-pub const ZEXT_INSTANCE_KEY_ABSENT: u8 = 2;
+pub const ZEXT_INSTANCE_KEY_ABSENT: zext_instance_key_status_t = 2;
 /// A key value is in no list: `field` says which.
-pub const ZEXT_INSTANCE_KEY_NOT_LISTED: u8 = 3;
+pub const ZEXT_INSTANCE_KEY_NOT_LISTED: zext_instance_key_status_t = 3;
 
+/// What became of the instance's last value (`zext_instance_key_t::last`).
+pub type zext_instance_key_last_t = u8;
 /// No last values are kept, or the sample was dropped.
-pub const ZEXT_INSTANCE_KEY_LAST_NOT_KEPT: u8 = 0;
+pub const ZEXT_INSTANCE_KEY_LAST_NOT_KEPT: zext_instance_key_last_t = 0;
 /// The payload is now the instance's last value.
-pub const ZEXT_INSTANCE_KEY_LAST_RECORDED: u8 = 1;
+pub const ZEXT_INSTANCE_KEY_LAST_RECORDED: zext_instance_key_last_t = 1;
 /// The frame is not intact, so the instance's last value is the one before.
-pub const ZEXT_INSTANCE_KEY_LAST_NOT_INTACT: u8 = 2;
+pub const ZEXT_INSTANCE_KEY_LAST_NOT_INTACT: zext_instance_key_last_t = 2;
 /// The payload is longer than an instance's room, so its last value is the one before.
-pub const ZEXT_INSTANCE_KEY_LAST_TOO_LONG: u8 = 3;
+pub const ZEXT_INSTANCE_KEY_LAST_TOO_LONG: zext_instance_key_last_t = 3;
 
 /// An owned keyer: the handle in its one word, null for the gravestone. `Debug` shows the word,
 /// so a test can unwrap the refusal of a door that answers one or the other.
@@ -124,15 +128,15 @@ pub struct zext_instance_key_t {
     /// on every target.
     pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
     /// A `ZEXT_INSTANCE_KEY_*` status.
-    pub status: u8,
-    /// 1 when this drop carries the report of the drops since the last one (`dropped`).
-    pub reported: u8,
+    pub status: zext_instance_key_status_t,
+    /// True when this drop carries the report of the drops since the last one (`dropped`).
+    pub reported: bool,
     /// A `ZEXT_INSTANCE_KEY_LAST_*` value: what became of the instance's last value.
-    pub last: u8,
+    pub last: zext_instance_key_last_t,
     pub reserved: u8,
     /// For `_ABSENT` and `_NOT_LISTED`, the key field, in the order the description lists them.
     pub field: u32,
-    /// When `reported` is 1, how many samples were dropped since the last report, this one
+    /// When `reported` is true, how many samples were dropped since the last report, this one
     /// included.
     pub dropped: u64,
     /// For `_INDEXED`, the instance.
@@ -147,6 +151,8 @@ const _: () = {
     use core::mem::{offset_of, size_of};
     const W: usize = size_of::<usize>();
     assert!(offset_of!(zext_instance_key_t, status) == 8);
+    assert!(offset_of!(zext_instance_key_t, reported) == 9);
+    assert!(offset_of!(zext_instance_key_t, last) == 10);
     assert!(offset_of!(zext_instance_key_t, reserved) == 11);
     assert!(offset_of!(zext_instance_key_t, field) == 12);
     assert!(offset_of!(zext_instance_key_t, dropped) == 16);
@@ -164,13 +170,59 @@ impl Default for zext_instance_key_t {
             reserved: 0,
             struct_size: core::mem::size_of::<Self>(),
             status: 0,
-            reported: 0,
+            reported: false,
             last: 0,
             field: 0,
             dropped: 0,
             instance: 0,
         }
     }
+}
+
+/// How many samples a keyer dropped, by reason, written into a struct the program sized
+/// (`crate::sized`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct zext_instance_keyer_counts_t {
+    /// The bytes of the struct the program was compiled with; the door sets it to the bytes it
+    /// wrote.
+    pub struct_size: usize,
+    /// Zero: `struct_size` takes 8 bytes on every target, so the fields after it lie at one offset
+    /// on every target.
+    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
+    /// Payloads that are not a message of the schema, or frames shorter than their header.
+    pub undecodable: u64,
+    /// Payloads without a key field that has presence.
+    pub absent: u64,
+    /// Payloads with a key value in no list.
+    pub not_listed: u64,
+}
+
+// The C header's layout, with no padding, on every target.
+const _: () = {
+    use core::mem::{offset_of, size_of};
+    assert!(offset_of!(zext_instance_keyer_counts_t, undecodable) == 8);
+    assert!(offset_of!(zext_instance_keyer_counts_t, absent) == 16);
+    assert!(offset_of!(zext_instance_keyer_counts_t, not_listed) == 24);
+    assert!(size_of::<zext_instance_keyer_counts_t>() == 32);
+};
+
+impl Default for zext_instance_keyer_counts_t {
+    /// Nothing counted, in a struct of this build's size.
+    fn default() -> Self {
+        Self {
+            struct_size: core::mem::size_of::<Self>(),
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
+            undecodable: 0,
+            absent: 0,
+            not_listed: 0,
+        }
+    }
+}
+
+// SAFETY: `#[repr(C)]`, `struct_size` first.
+unsafe impl SizedOut for zext_instance_keyer_counts_t {
+    const BASE: usize = core::mem::size_of::<Self>();
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
@@ -224,7 +276,7 @@ fn refused(out: &mut zext_instance_key_t, refusal: Refusal) {
 
 /// Write a report into `out`, and into the node's event log in a build that has one.
 fn write_report(out: &mut zext_instance_key_t, due: Report) {
-    out.reported = 1;
+    out.reported = true;
     out.dropped = due.dropped;
     #[cfg(feature = "event-ring")]
     {
@@ -455,7 +507,7 @@ pub unsafe extern "C" fn zext_instance_keyer_new(
 /// # Safety
 /// `this_` is null or a loaned keyer; `out` is null or writable.
 #[no_mangle]
-pub unsafe extern "C" fn zext_instance_keyer_instances(
+pub unsafe extern "C" fn zext_instance_keyer_get_instances(
     this_: *const zext_loaned_instance_keyer_t,
     out: *mut usize,
 ) -> ZResult {
@@ -554,33 +606,32 @@ pub unsafe extern "C" fn zext_instance_keyer_flush(
     })
 }
 
-/// How many samples were dropped, by reason. Any out may be null. `Z_ERR_NULL` for a null keyer or
-/// the gravestone.
+/// How many samples were dropped, by reason, written to `out`. `Z_ERR_NULL` for a null keyer, the
+/// gravestone or a null `out`; `Z_EINVAL` for a `struct_size` short of the struct, nothing
+/// written then.
 ///
 /// # Safety
-/// `this_` is null or a loaned keyer; `undecodable`, `absent` and `not_listed` are null or
-/// writable.
+/// `this_` is null or a loaned keyer; `out` is null or a struct of `struct_size` writable bytes.
 #[no_mangle]
-pub unsafe extern "C" fn zext_instance_keyer_counts(
+pub unsafe extern "C" fn zext_instance_keyer_get_counts(
     this_: *const zext_loaned_instance_keyer_t,
-    undecodable: *mut u64,
-    absent: *mut u64,
-    not_listed: *mut u64,
+    out: *mut zext_instance_keyer_counts_t,
 ) -> ZResult {
     guarded(|| {
+        let out = match Out::of(out) {
+            Ok(out) => out,
+            Err(code) => return code,
+        };
         let Some(held) = behind::<Held>(word(this_)) else {
             return Z_ERR_NULL;
         };
         let counts = locked(held).keyer.counts();
-        for (out, value) in [
-            (undecodable, counts.undecodable),
-            (absent, counts.absent),
-            (not_listed, counts.not_listed),
-        ] {
-            if !out.is_null() {
-                *out = value;
-            }
-        }
+        out.put(&zext_instance_keyer_counts_t {
+            undecodable: counts.undecodable,
+            absent: counts.absent,
+            not_listed: counts.not_listed,
+            ..zext_instance_keyer_counts_t::default()
+        });
         Z_OK
     })
 }
@@ -597,7 +648,7 @@ pub unsafe extern "C" fn zext_instance_keyer_counts(
 /// `this_` is null or a loaned keyer; `out` is writable for `capacity` bytes; `len` is null or
 /// writable.
 #[no_mangle]
-pub unsafe extern "C" fn zext_instance_keyer_last(
+pub unsafe extern "C" fn zext_instance_keyer_get_last(
     this_: *const zext_loaned_instance_keyer_t,
     instance: usize,
     out: *mut u8,
@@ -967,6 +1018,19 @@ mod tests {
                 unsafe { zext_instance_keyer_flush(core::ptr::null(), 0, out) }
             },
             false,
+        );
+    }
+
+    /// The counts are refused, untouched, to a struct a byte short of their own, before the keyer
+    /// is read. Turned red by a write before the size is read.
+    #[test]
+    fn counts_short_of_their_struct_are_refused_untouched() {
+        a_short_struct_is_refused_untouched::<zext_instance_keyer_counts_t, _>(
+            |out| {
+                // SAFETY: `out` is a live struct of this build's size; no keyer is named.
+                unsafe { zext_instance_keyer_get_counts(core::ptr::null(), out) }
+            },
+            Z_EINVAL,
         );
     }
 

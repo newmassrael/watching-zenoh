@@ -197,7 +197,7 @@ unsafe fn last(
 ) -> (ZResult, Vec<u8>) {
     let mut out = vec![0u8; capacity];
     let mut len = usize::MAX;
-    let rc = zext_instance_keyer_last(
+    let rc = zext_instance_keyer_get_last(
         zext_instance_keyer_loan(k),
         instance,
         out.as_mut_ptr(),
@@ -228,7 +228,7 @@ fn every_combination_is_its_place_in_the_product_and_its_last_value_is_the_progr
         let k = keyer(SCHEMA_SET, DESCRIPTION, Some(&options)).expect("made");
         let mut instances = 0usize;
         assert_eq!(
-            zext_instance_keyer_instances(zext_instance_keyer_loan(&k), &mut instances),
+            zext_instance_keyer_get_instances(zext_instance_keyer_loan(&k), &mut instances),
             Z_OK
         );
         assert_eq!(instances, 6);
@@ -244,7 +244,7 @@ fn every_combination_is_its_place_in_the_product_and_its_last_value_is_the_progr
                 assert_eq!(key.status, ZEXT_INSTANCE_KEY_INDEXED, "{bay} {tilt}");
                 assert_eq!(key.instance, bi * 2 + ti, "{bay} {tilt}");
                 assert_eq!(key.last, ZEXT_INSTANCE_KEY_LAST_RECORDED);
-                assert_eq!(key.reported, 0);
+                assert!(!key.reported);
                 let (rc, value) = last(&k, key.instance, 16);
                 assert_eq!(rc, Z_OK);
                 assert_eq!(value, payload);
@@ -257,7 +257,7 @@ fn every_combination_is_its_place_in_the_product_and_its_last_value_is_the_progr
         let mut tiny = [0xAAu8; 2];
         let mut len = 0usize;
         assert_eq!(
-            zext_instance_keyer_last(
+            zext_instance_keyer_get_last(
                 zext_instance_keyer_loan(&k),
                 0,
                 tiny.as_mut_ptr(),
@@ -282,12 +282,12 @@ fn a_sample_of_no_instance_is_dropped_counted_and_reported_once_per_interval() {
         assert_eq!(outside.field, 1, "the tilt");
         assert_eq!(
             (outside.reported, outside.dropped),
-            (1, 1),
+            (true, 1),
             "the first is reported"
         );
         let held = index(&k, &reading(31, 5, b""), 5_100);
         assert_eq!((held.status, held.field), (ZEXT_INSTANCE_KEY_NOT_LISTED, 0));
-        assert_eq!(held.reported, 0, "within the interval it is held");
+        assert!(!held.reported, "within the interval it is held");
         let mut no_bay = Vec::new();
         varint(2 << 3, &mut no_bay);
         varint(10, &mut no_bay);
@@ -313,20 +313,23 @@ fn a_sample_of_no_instance_is_dropped_counted_and_reported_once_per_interval() {
         ));
         assert_eq!(
             (report.status, report.reported, report.dropped),
-            (ZEXT_INSTANCE_KEY_UNDECODABLE, 1, 3),
+            (ZEXT_INSTANCE_KEY_UNDECODABLE, true, 3),
             "the latest drop's reason and the three held"
         );
-        let (mut undecodable, mut absent_n, mut not_listed) = (0u64, 0u64, 0u64);
+        let mut counts = zext_instance_keyer_counts_t::default();
         assert_eq!(
-            zext_instance_keyer_counts(
-                zext_instance_keyer_loan(&k),
-                &mut undecodable,
-                &mut absent_n,
-                &mut not_listed
-            ),
+            zext_instance_keyer_get_counts(zext_instance_keyer_loan(&k), &mut counts),
             Z_OK
         );
-        assert_eq!((undecodable, absent_n, not_listed), (1, 1, 2));
+        assert_eq!(
+            (counts.undecodable, counts.absent, counts.not_listed),
+            (1, 1, 2)
+        );
+        assert_eq!(
+            zext_instance_keyer_get_counts(zext_instance_keyer_loan(&k), std::ptr::null_mut()),
+            Z_ERR_NULL,
+            "a null out is refused"
+        );
         drop_keyer(k);
     }
 }
@@ -427,7 +430,7 @@ fn a_keyer_is_refused_by_a_code_and_a_reason() {
         // The doors of the gravestone refuse it.
         let mut instances = 0usize;
         assert_eq!(
-            zext_instance_keyer_instances(zext_instance_keyer_loan(&this), &mut instances),
+            zext_instance_keyer_get_instances(zext_instance_keyer_loan(&this), &mut instances),
             Z_ERR_NULL
         );
         let mut out = zext_instance_key_t::default();
@@ -496,7 +499,7 @@ fn a_report_of_drops_is_an_event_of_the_nodes_log() {
         let k = keyer(SCHEMA_SET, DESCRIPTION, None).expect("made");
         // A tilt in no list, reported at once as the first drop.
         let key = index(&k, &reading(12, 9, b""), 0);
-        assert_eq!(key.reported, 1);
+        assert!(key.reported);
         let mut cursor = 0u64;
         let mut found = false;
         for _ in 0..4096 {
@@ -741,15 +744,13 @@ mod streams {
             assert_eq!(rc, Z_ERR_CONFIG_INVALID_VALUE);
             assert_eq!(key, zext_instance_key_t::default());
             assert_eq!(verdict, zext_e2e_verdict_t::default());
-            let (mut undecodable, mut absent, mut not_listed) = (9u64, 9u64, 9u64);
-            zext_instance_keyer_counts(
-                zext_instance_keyer_loan(&k),
-                &mut undecodable,
-                &mut absent,
-                &mut not_listed,
+            let mut counts = zext_instance_keyer_counts_t::default();
+            assert_eq!(
+                zext_instance_keyer_get_counts(zext_instance_keyer_loan(&k), &mut counts),
+                Z_OK
             );
             assert_eq!(
-                (undecodable, absent, not_listed),
+                (counts.undecodable, counts.absent, counts.not_listed),
                 (0, 0, 0),
                 "a refusal counts nothing"
             );
@@ -770,7 +771,7 @@ fn a_keyer_made_from_the_schemas_text_is_the_compiled_ones() {
         let k = keyer_text(SCHEMA, DESCRIPTION).expect("made");
         let mut instances = 0usize;
         assert_eq!(
-            zext_instance_keyer_instances(zext_instance_keyer_loan(&k), &mut instances),
+            zext_instance_keyer_get_instances(zext_instance_keyer_loan(&k), &mut instances),
             Z_OK
         );
         assert_eq!(instances, 6);

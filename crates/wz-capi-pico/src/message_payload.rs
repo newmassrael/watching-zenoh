@@ -70,7 +70,7 @@ use crate::proto_file::{proto_files, zext_proto_file_t};
 use crate::result::{
     ZResult, ZEXT_ERR_PAYLOAD_ABSENT, ZEXT_ERR_PAYLOAD_PATH, ZEXT_ERR_PAYLOAD_RANGE,
     ZEXT_ERR_PAYLOAD_TYPE, ZEXT_ERR_PAYLOAD_WIRE, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL,
-    Z_ERR_OVERFLOW, Z_OK,
+    Z_ERR_OVERFLOW, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
 };
 
 /// An owned schema: the handle in its one word, null for the gravestone.
@@ -117,9 +117,9 @@ pub struct zext_moved_message_payload_t {
 pub struct zext_message_payload_options_t {
     /// The bytes of the struct the program was compiled with (`crate::sized_options`).
     pub struct_size: usize,
-    /// `storage_len` bytes the payload keeps its values in, at least
-    /// `zext_message_payload_storage_size(fields, bytes)`. The PROGRAM's, and it must stay valid
-    /// and untouched until the payload is dropped. May be null when that size is 0.
+    /// `storage_len` bytes the payload keeps its values in, at least what
+    /// `zext_message_payload_storage_size` gives for `fields` and `bytes`. The PROGRAM's, and it
+    /// must stay valid and untouched until the payload is dropped. May be null when that size is 0.
     pub storage: *mut u8,
     /// How many bytes `storage` has.
     pub storage_len: usize,
@@ -564,10 +564,34 @@ pub unsafe extern "C" fn zext_message_payload_options_default(
 }
 
 /// How many bytes of storage a payload of `fields` values and `bytes` bytes takes, wherever the
-/// storage begins; 0 for one whose size overflows, and for a payload of no value and no byte.
+/// storage begins, written to `out`: 0 for a payload of no value and no byte, and on every error.
+///
+/// Returns `Z_OK`; `Z_ERR_NULL` for a null `out`; `ZEXT_ERR_SYSTEM_OUT_OF_MEMORY` for a size past
+/// what an object may take.
+///
+/// # Safety
+/// `out` is null or writable.
 #[no_mangle]
-pub extern "C" fn zext_message_payload_storage_size(fields: usize, bytes: usize) -> usize {
-    storage_size(fields, bytes).unwrap_or(0)
+pub unsafe extern "C" fn zext_message_payload_storage_size(
+    fields: usize,
+    bytes: usize,
+    out: *mut usize,
+) -> ZResult {
+    guarded(|| {
+        if out.is_null() {
+            return Z_ERR_NULL;
+        }
+        match storage_size(fields, bytes) {
+            Some(size) => {
+                *out = size;
+                Z_OK
+            }
+            None => {
+                *out = 0;
+                Z_ERR_SYSTEM_OUT_OF_MEMORY
+            }
+        }
+    })
 }
 
 /// An empty payload of message `index` of `catalog`, of the message type `message` of `schema`
@@ -659,7 +683,7 @@ pub unsafe extern "C" fn zext_message_payload_new(
 /// # Safety
 /// `this_` is null or a loaned payload.
 #[no_mangle]
-pub unsafe extern "C" fn zext_message_payload_key_expr(
+pub unsafe extern "C" fn zext_message_payload_get_key_expr(
     this_: *const zext_loaned_message_payload_t,
 ) -> *const c_char {
     guard_val(|| {
@@ -986,7 +1010,7 @@ pub unsafe extern "C" fn zext_message_payload_get_bytes(
 /// # Safety
 /// `this_` is null or a loaned payload; `path` is null or a C string; `out` is null or writable.
 #[no_mangle]
-pub unsafe extern "C" fn zext_message_payload_count(
+pub unsafe extern "C" fn zext_message_payload_get_count(
     this_: *const zext_loaned_message_payload_t,
     path: *const c_char,
     out: *mut usize,

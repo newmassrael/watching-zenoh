@@ -1024,9 +1024,15 @@ impl MessagePayload {
             Z_OK,
             "the synthetic schema reads"
         );
-        let size = wz_capi_pico::message_payload::zext_message_payload_storage_size(
-            PAYLOAD_FIELDS,
-            PAYLOAD_BYTES,
+        let mut size = 0usize;
+        assert_eq!(
+            wz_capi_pico::message_payload::zext_message_payload_storage_size(
+                PAYLOAD_FIELDS,
+                PAYLOAD_BYTES,
+                &mut size,
+            ),
+            Z_OK,
+            "the payload's storage has a size"
         );
         let mut storage = [vec![0u8; size], vec![0u8; size]];
         let [sending_at, receiving_at] = &mut storage;
