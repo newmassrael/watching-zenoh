@@ -1347,6 +1347,7 @@ mod state_look_tests {
         redial_ms: Some(5000),
         dial_look_ms: 1,
         accept_timeout_ms: 2000,
+        open_retry: OpenRetry::Once,
     };
 
     /// Rows that hold no callback, of no optional kind.
