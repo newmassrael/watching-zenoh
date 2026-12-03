@@ -604,7 +604,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
 
     /// How many faces left the view for a refusal and hold their links still
     /// (`CoopEngine::excluded_faces`).
-    #[cfg(all(test, feature = "std", feature = "declaration-refusal-excludes"))]
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "declaration-refusal-excludes",
+        feature = "query"
+    ))]
     pub(super) fn excluded_faces(&mut self) -> usize {
         self.engine
             .transport

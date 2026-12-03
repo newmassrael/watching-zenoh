@@ -12366,8 +12366,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         self.core.lock().0.replay_totals()
     }
 
-    /// How many faces left the view for a refusal and hold their links still.
-    #[cfg(all(test, feature = "std", feature = "declaration-refusal-excludes"))]
+    /// How many faces left the view for a refusal and hold their links still: what the test of a
+    /// refusal at a link reads, which declares a queryable (`tests::entity_tables`).
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "declaration-refusal-excludes",
+        feature = "query"
+    ))]
     pub(crate) fn excluded_faces(&self) -> usize {
         self.core.lock().0.excluded_faces()
     }
