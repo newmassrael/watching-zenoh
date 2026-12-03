@@ -54,7 +54,7 @@ const char *zext_conformance_digest(void);
  * side allocates is freed by the other. */
 
 #define ZEXT_INTERFACE_MAJOR 1
-#define ZEXT_INTERFACE_MINOR 4
+#define ZEXT_INTERFACE_MINOR 5
 
 typedef struct zext_interface_version_t {
     uint32_t struct_size;
@@ -78,9 +78,13 @@ z_result_t zext_interface_version(zext_interface_version_t *out);
  * on and 0 off, replay-live-before-answer), whether a get it asks may be
  * addressed to one node (targeted-query on, in a build whose domain of it
  * holds on), how many queries one querier of it may have in flight (0 for no
- * bound), and how many frames one instance's ring of a replay cache made on it
- * may keep (REPLAY_DEPTH_MAX, 0 for no bound; added in minor version 1). 32
- * bytes on a 64-bit target, 24 on a 32-bit one.
+ * bound), how many frames one instance's ring of a replay cache made on it
+ * may keep (REPLAY_DEPTH_MAX, 0 for no bound; added in minor version 1), and
+ * whether it holds a key it declares, asks or sends to the outbound key gate
+ * (outbound-key-canon on, in a build that has the gate; a door that judges a
+ * key before it reaches the session judges it then, and only then; added in
+ * minor version 5, in the first byte reserved before). 32 bytes on a 64-bit
+ * target, 24 on a 32-bit one.
  *
  * Z_OK; ZEXT_ERR_NULL for a NULL out, a NULL session or the gravestone;
  * Z_EINVAL as above. */
@@ -91,7 +95,8 @@ typedef struct zext_session_facts_t {
     uint8_t replay_serve_holds_sends;
     uint8_t replay_live_before_answer;
     uint8_t targeted_query;
-    uint8_t reserved[7];
+    bool outbound_key_canon;
+    uint8_t reserved[6];
     size_t querier_max_pending_queries;
     size_t replay_depth_max;
 } zext_session_facts_t;

@@ -683,7 +683,7 @@ pub(crate) unsafe fn declare_advanced_publisher(
         // The same outbound gate every declare in this crate hoists, so a key
         // no peer could take is refused with the code a plain publisher gives
         // it before anything is declared.
-        if let Err(code) = crate::keyexpr::outbound_key(ke) {
+        if let Err(code) = crate::keyexpr::outbound_key(ke, handle.ext.key_gate()) {
             return code;
         }
         let session = PicoSession::of(handle);

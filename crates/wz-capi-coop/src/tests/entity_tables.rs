@@ -1338,15 +1338,25 @@ fn a_wild_key_is_declared_and_reaches_the_router() {
 /// any link is told, nothing is sent for it, the session keeps no row or block of it, and the
 /// replay is left as it was, so the next declaration is the one the link is told. The CONTROL is a
 /// key the link takes, declared after, and the client's session, which a refusal of its one link
-/// would fail as well. A build without the outbound key gate refuses nothing for the key: it is
-/// declared and told as it is held, as zenoh-pico sends it. Turned red by the gate's switch and the
-/// session's refusal disagreeing, or by a peer's session that stores the key and tells no link
-/// (the judgement left to each link's send).
+/// would fail as well. That is a session whose `outbound-key-canon` policy is on; one whose policy
+/// is off, and every session of a build without the gate, refuses nothing for the key: it is
+/// declared and told as it is held, as zenoh-pico sends it. Turned red by a gate read from the
+/// build and not from the session's policy, or by a peer's session that stores the key and tells
+/// no link (the judgement left to each link's send).
 #[test]
 fn a_key_expression_no_link_could_carry_is_not_declared() {
+    use wz_session_core::policy::OutboundKeyCanon;
     each_seed(|seed| {
         for whatami in [WhatAmI::Client, WhatAmI::Peer] {
-            refuses_a_key_no_link_could_carry(seed, whatami);
+            let mut opened = 0;
+            for value in [OutboundKeyCanon::Off, OutboundKeyCanon::On] {
+                opened += usize::from(refuses_a_key_no_link_could_carry(seed, whatami, value));
+            }
+            assert_eq!(
+                opened,
+                1 + usize::from(cfg!(feature = "outbound-key-canon")),
+                "off opens in every build, on where the build has the gate"
+            );
         }
     });
 }
@@ -1517,25 +1527,37 @@ fn key_refused_by_the_link(seed: u64, whatami: WhatAmI) {
     counts_held("after the second key");
 }
 
-/// [`a_key_expression_no_link_could_carry_is_not_declared`] for a session that is `whatami`.
-fn refuses_a_key_no_link_could_carry(seed: u64, whatami: WhatAmI) {
+/// [`a_key_expression_no_link_could_carry_is_not_declared`] for a session that is `whatami`,
+/// under the `outbound-key-canon` value `canon`; `false` when the build's domain does not hold
+/// the value, and nothing was opened.
+fn refuses_a_key_no_link_could_carry(
+    seed: u64,
+    whatami: WhatAmI,
+    canon: wz_session_core::policy::OutboundKeyCanon,
+) -> bool {
     let sim = Sim::new(seed);
-    let router = sim.stand_in(CatchAll::None);
-    let engine = sim.open(CoopConfig {
+    let config = CoopConfig {
         whatami,
         ..sim.config()
-    });
+    };
+    let mut policy = crate::engine::resolve_policy(&config);
+    if policy.select_outbound_key_canon(canon).is_err() {
+        return false;
+    }
+    let judged = wz_session_core::session_init_params::OutboundKeyGate::of_policy(&policy).judges();
+    let router = sim.stand_in(CatchAll::None);
+    let engine = sim.open_under(config, policy);
     let used = engine.key_counts().used;
     let seen = router.seen(|s| s.declares);
     // A key zenoh-pico's canonizer aborts on (a one-byte chunk between `**` and `*`): no link
     // could send its declaration where the build has the gate.
     let aborting = engine.acquire_keyexpr("**/a/*");
-    if !wz_session_core::keyexpr_canon::OUTBOUND_KEY_GATE {
-        let _held = aborting.expect("a build without the gate declares the key as it is held");
+    if !judged {
+        let _held = aborting.expect("a session without the gate declares the key as it is held");
         sim.reads_until(&engine, "the router to see the declaration", || {
             router.seen(|s| s.declares) > seen
         });
-        return;
+        return true;
     }
     assert_eq!(aborting, Err(Refusal::ExceedsCapacity), "{whatami:?}");
     assert_eq!(
@@ -1555,6 +1577,7 @@ fn refuses_a_key_no_link_could_carry(seed: u64, whatami: WhatAmI) {
     sim.reads_until(&engine, "the router to see the declaration", || {
         router.seen(|s| s.declares) > seen
     });
+    true
 }
 
 /// A write filter's id names its row and no row that takes the slot after it: once undeclared,

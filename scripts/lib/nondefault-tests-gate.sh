@@ -423,7 +423,15 @@ multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,mul
 unstable-api,connectivity,shared-key-ids,object-pool|files::key_ids::"
     "wz-capi-pico|lane|-default,engine-tokio,serial-drive-own-thread,rx-busy-poll,link-udp,peer,\
 multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,multi-thread,\
-unstable-api,connectivity,replay-cache,object-pool|files::replay_cache_doors::"
+unstable-api,connectivity,replay-cache,config-policy,outbound-key-canon,object-pool|\
+files::replay_cache_doors::"
+    # A session's outbound key policy at its door and at its faces on the tokio engine
+    # (`files::outbound_key_policy_faces::`): the whole-crate legs above name neither the gate nor,
+    # beside it, the policy's selection, so the file is named here with both. NOT YET MEASURED.
+    "wz-capi-pico|lane|-default,engine-tokio,serial-drive-own-thread,rx-busy-poll,link-udp,peer,\
+multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,multi-thread,\
+unstable-api,connectivity,config-policy,outbound-key-canon,object-pool|\
+files::outbound_key_policy_faces::"
     "wz-capi-pico|lane|-default,engine-tokio,serial-drive-own-thread,rx-busy-poll,link-udp,peer,\
 multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,multi-thread,\
 unstable-api,connectivity,placed-channels,object-pool|placed_channel"
@@ -692,9 +700,9 @@ object-pool|files::ext_handles_across_threads::"
     # default build does not name), an arena the memory cannot give pico's out of memory and a
     # session limit over the build's value an invalid value; the limits key recorded unread
     # (`config::tests::`, gated `not(feature = "config-limits")`); and the doors without the
-    # outbound key gate (`outbound-key-canon`), which read the session core's switch, so a key not
-    # in canon form or one a zenoh-pico peer's canonizer aborts on is declared, asked and sent as it
-    # is held
+    # outbound key gate (`outbound-key-canon`), whose sessions hold no key to it whatever their
+    # policy states, so a key not in canon form or one a zenoh-pico peer's canonizer aborts on is
+    # declared, asked and sent as it is held
     # (`keyexpr::door_reading_tests::`), and a view past the key bound is read as it is held while
     # a stored key is still refused past it (`keyexpr::bound_tests::`). The pools' door is left out,
     # as the whole-crate legs leave it, so the library is tested in the form that ships.

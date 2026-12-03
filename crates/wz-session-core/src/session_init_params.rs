@@ -284,6 +284,17 @@ pub enum OutboundKeyGate {
 }
 
 impl OutboundKeyGate {
+    /// The gate of a session whose ABI leaves it to the session's `outbound-key-canon` policy, as
+    /// the zenoh-pico ABI does on either engine: [`Self::Canon`] where the policy is on,
+    /// [`Self::AsHeld`], zenoh-pico's behaviour, where it is off.
+    pub const fn of_policy(policy: &SessionPolicy) -> Self {
+        if policy.outbound_key_canon() {
+            Self::Canon
+        } else {
+            Self::AsHeld
+        }
+    }
+
     /// Whether a session under this gate judges the keys it declares, in this build.
     pub const fn judges(self) -> bool {
         cfg!(feature = "outbound-key-canon") && matches!(self, Self::Canon)
@@ -974,6 +985,42 @@ mod shape_tests {
         let shaped = configured.shape(true, 65535, 65535).pipeline;
         assert_eq!(shaped.batching_time_limit_us, 3_000);
         assert_eq!(shaped.allocation, crate::link::QueueAllocation::Init);
+    }
+}
+
+#[cfg(test)]
+mod key_gate_tests {
+    use super::OutboundKeyGate;
+    use crate::policy::{OutboundKeyCanon, SessionPolicy};
+
+    /// A session whose ABI leaves the gate to its policy holds keys to it only where the policy
+    /// is on: the defaults state zenoh-pico's `off`, and each value the build's domain admits
+    /// gives its own gate.
+    #[test]
+    fn a_policy_gives_the_canon_gate_only_where_it_is_on() {
+        let mut policy = SessionPolicy::defaults();
+        assert!(
+            !policy.outbound_key_canon(),
+            "upstream's off is the default"
+        );
+        assert_eq!(OutboundKeyGate::of_policy(&policy), OutboundKeyGate::AsHeld);
+        let mut stated = 0;
+        for value in [OutboundKeyCanon::Off, OutboundKeyCanon::On] {
+            if policy.select_outbound_key_canon(value).is_ok() {
+                stated += 1;
+                let canon = matches!(value, OutboundKeyCanon::On);
+                assert_eq!(
+                    OutboundKeyGate::of_policy(&policy),
+                    if canon {
+                        OutboundKeyGate::Canon
+                    } else {
+                        OutboundKeyGate::AsHeld
+                    },
+                    "{value:?}"
+                );
+            }
+        }
+        assert!(stated >= 1, "the default is in the domain");
     }
 }
 

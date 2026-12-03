@@ -192,7 +192,7 @@ pub mod ext_interface {
     /// The major version of the interface these doors were written against.
     pub const ZEXT_INTERFACE_MAJOR: u16 = 1;
     /// The minor version of the interface these doors were written against.
-    pub const ZEXT_INTERFACE_MINOR: u16 = 4;
+    pub const ZEXT_INTERFACE_MINOR: u16 = 5;
 
     /// `replay_reply_shape`: one reply per frame, as it was sent.
     pub const ZEXT_REPLAY_SHAPE_FRAME_PER_SAMPLE: u8 = 0;
@@ -222,7 +222,8 @@ pub mod ext_interface {
         pub replay_serve_holds_sends: u8,
         pub replay_live_before_answer: u8,
         pub targeted_query: u8,
-        pub reserved: [u8; 7],
+        pub outbound_key_canon: bool,
+        pub reserved: [u8; 6],
         pub querier_max_pending_queries: usize,
         pub replay_depth_max: usize,
     }

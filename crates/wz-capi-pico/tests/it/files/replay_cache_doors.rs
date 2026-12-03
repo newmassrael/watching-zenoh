@@ -138,6 +138,18 @@ unsafe fn close(session: &mut z_owned_session_t) {
     z_session_drop(z_session_move(session));
 }
 
+/// Whether `session` holds the keys a door names to the outbound key gate, as its facts say.
+unsafe fn key_gate_of(session: &z_owned_session_t) -> bool {
+    use wz_capi_pico::ext_interface::{zext_interface_session_facts, zext_session_facts_t};
+    let mut facts: zext_session_facts_t = std::mem::zeroed();
+    facts.struct_size = std::mem::size_of::<zext_session_facts_t>() as u32;
+    assert_eq!(
+        zext_interface_session_facts(z_session_loan(session), &mut facts),
+        Z_OK
+    );
+    facts.outbound_key_canon
+}
+
 unsafe fn view(text: &CStr) -> z_view_keyexpr_t {
     let mut ke: z_view_keyexpr_t = std::mem::zeroed();
     assert_eq!(z_view_keyexpr_from_str(&mut ke, text.as_ptr()), Z_OK);
@@ -217,6 +229,11 @@ impl Peer {
     /// Serve, with the segment profile the build's `segmented` reads and `frame-per-sample` does
     /// not.
     unsafe fn serve(&self) {
+        assert_eq!(self.serve_on(SUFFIX), Z_OK);
+    }
+
+    /// [`Self::serve`] on [`KEY`] followed by `suffix`, answering what the door answers.
+    unsafe fn serve_on(&self, suffix: &CStr) -> wz_capi_pico::ZResult {
         let ke = view(KEY);
         let profile = CString::new(SEGMENTS).unwrap();
         let values = CString::new(SEGMENT_VALUES).unwrap();
@@ -227,16 +244,13 @@ impl Peer {
         options.segment_values = values.as_ptr();
         options.first_transfer = 1;
         options.chunk_bytes = CHUNK;
-        assert_eq!(
-            zext_replay_publisher_serve(
-                zext_replay_publisher_loan(&self.cache),
-                z_view_keyexpr_loan(&ke),
-                SUFFIX.as_ptr(),
-                &options,
-                std::ptr::null_mut(),
-            ),
-            Z_OK
-        );
+        zext_replay_publisher_serve(
+            zext_replay_publisher_loan(&self.cache),
+            z_view_keyexpr_loan(&ke),
+            suffix.as_ptr(),
+            &options,
+            std::ptr::null_mut(),
+        )
     }
 
     unsafe fn finish(mut self) {
@@ -560,8 +574,12 @@ fn the_publisher_doors_refuse_by_name() {
                 std::ptr::null(),
                 std::ptr::null_mut(),
             ),
-            Z_ERR_INVALID,
-            "an empty chunk is no key expression"
+            if key_gate_of(&peer.session) {
+                Z_ERR_INVALID
+            } else {
+                Z_EINVAL
+            },
+            "an empty chunk is no key expression: the session's gate refuses it, or else the view"
         );
         peer.serve();
         assert_eq!(
@@ -663,4 +681,78 @@ fn the_core_reports_a_session_s_facts_through_the_extension_interface() {
         assert_eq!(facts.closed, 1, "a closed session is answered too");
         z_session_drop(z_session_move(&mut session));
     }
+}
+
+/// A session that listens on `endpoint` under `outbound-key-canon = value`; `None` when the
+/// build's domain of the policy does not hold the value.
+#[cfg(feature = "config-policy")]
+unsafe fn open_under_key_policy(endpoint: &CStr, value: &CStr) -> Option<z_owned_session_t> {
+    let mut cfg: z_owned_config_t = std::mem::zeroed();
+    assert_eq!(z_config_default(&mut cfg), Z_OK);
+    assert_eq!(
+        zp_config_insert(
+            z_config_loan_mut(&mut cfg),
+            Z_CONFIG_LISTEN_KEY,
+            endpoint.as_ptr()
+        ),
+        Z_OK
+    );
+    if wz_capi_pico::config_policy::zext_config_policy(
+        z_config_loan_mut(&mut cfg),
+        c"outbound-key-canon".as_ptr(),
+        value.as_ptr(),
+    ) != Z_OK
+    {
+        wz_capi_pico::z_config_drop(z_config_move(&mut cfg));
+        return None;
+    }
+    let mut session: z_owned_session_t = std::mem::zeroed();
+    assert_eq!(
+        z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
+        Z_OK
+    );
+    Some(session)
+}
+
+/// The publisher's door judges the key it serves on by its session's outbound key gate, which the
+/// session's facts state: under `outbound-key-canon = on` a key a zenoh-pico peer's canonizer
+/// aborts on is refused with `Z_ERR_INVALID` before anything is declared, and under `off`, as
+/// zenoh-pico, it is served, the session sending the key as it is held. The CONTROL is the key's
+/// own judgement, which refuses it. Turned red by a door, or a session, that judges the key by the
+/// build and not by the session's policy.
+#[cfg(feature = "config-policy")]
+#[test]
+fn the_publisher_door_judges_its_key_by_its_sessions_gate() {
+    let _program = crate::programs::admit();
+    let aborting = c"/**/a/*";
+    let whole = format!("{}{}", KEY.to_str().unwrap(), aborting.to_str().unwrap());
+    assert!(
+        wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(&whole).is_err(),
+        "CONTROL: a zenoh-pico peer's canonizer aborts on {whole}"
+    );
+    let mut opened = 0;
+    for (value, on) in [(c"off", false), (c"on", true)] {
+        let endpoint = CString::new(format!("tcp/127.0.0.1:{}", free_port())).unwrap();
+        // SAFETY: one session of this library, finished before the next is opened.
+        unsafe {
+            let Some(session) = open_under_key_policy(&endpoint, value) else {
+                assert!(on, "off is in the domain of every build");
+                continue;
+            };
+            opened += 1;
+            let peer = Peer::on(session);
+            let gated = on && cfg!(feature = "outbound-key-canon");
+            assert_eq!(key_gate_of(&peer.session), gated, "{value:?}: the facts");
+            assert_eq!(
+                peer.serve_on(aborting),
+                if gated { Z_ERR_INVALID } else { Z_OK },
+                "{value:?}"
+            );
+            peer.finish();
+        }
+    }
+    assert_eq!(
+        opened,
+        1 + usize::from(cfg!(feature = "outbound-key-canon"))
+    );
 }

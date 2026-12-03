@@ -456,10 +456,15 @@ ext-body-rules = ["wz-session-core/ext-body-rules"]
 # reads past where its ask says (the session's policy of that name). Without it such a message is
 # refused, as zenoh-pico's scouting decode refuses it.
 scouting-ext-read-past = ["wz-session-core/scouting-ext-read-past"]
-# `outbound-key-canon`: the outbound key gate, the session core's feature of the same name: a key
-# a face is told a declaration of is refused when it is not in canon form or when a zenoh-pico
-# peer's canonizer aborts on it. Without it every key is sent as the program holds it.
-outbound-key-canon = ["wz-session-core/outbound-key-canon"]
+# `outbound-key-canon`: the outbound key gate, the session core's feature of the same name: in a
+# session whose `outbound-key-canon` policy is on, a key a face is told a declaration of is
+# refused when it is not in canon form or when a zenoh-pico peer's canonizer aborts on it. The
+# feature puts `on` in the policy's domain (`wz-session-core`'s `carries-outbound-key-canon`).
+# Without it, or with the policy off, every key is sent as the program holds it.
+outbound-key-canon = [
+    "wz-session-core/outbound-key-canon",
+    "wz-session-core/carries-outbound-key-canon",
+]
 # `declaration-refusal-excludes`: a destination whose link refuses a change of the session's
 # declarations leaves the view, its link ended, so no later change reaches it and its return is a
 # join whose transfer repairs what it missed (`engine::replay::exclude_refusing`). Without it a

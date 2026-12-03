@@ -164,6 +164,16 @@ pub(crate) unsafe fn session_facts(
     }
 }
 
+/// Whether the outbound key gate of a session refuses `key`, a key a door names before it reaches
+/// the session: `canon` is the session's fact (`zext_session_facts_t::outbound_key_canon`), and
+/// only a session that holds its keys to the gate refuses one, with the judgement its own session
+/// makes per face. A door refuses such a key up front, with the code it would answer whichever
+/// layer met it first.
+#[cfg(feature = "replay-cache")]
+pub(crate) fn refused_by_the_key_gate(canon: bool, key: &str) -> bool {
+    canon && wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(key).is_err()
+}
+
 /// The replay policies of a session, as the core reports them.
 #[cfg(feature = "replay-cache")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -241,6 +251,21 @@ mod tests {
         }
     }
 
+    /// A door refuses a key up front only for a session that holds its keys to the gate, and then
+    /// as the gate judges it: a key a zenoh-pico peer's canonizer aborts on and one not in canon
+    /// form refused, one in canon form taken; a session that holds its keys to none takes every
+    /// key. Turned red by a door that judges by the build and not by the session's fact.
+    #[cfg(feature = "replay-cache")]
+    #[test]
+    fn a_door_refuses_a_key_only_for_a_session_that_holds_keys_to_the_gate() {
+        for key in ["**/a/*", "home//temp"] {
+            assert!(super::refused_by_the_key_gate(true, key), "{key}");
+            assert!(!super::refused_by_the_key_gate(false, key), "{key}");
+        }
+        assert!(!super::refused_by_the_key_gate(true, "home/temp"));
+        assert!(!super::refused_by_the_key_gate(false, "home/temp"));
+    }
+
     #[cfg(feature = "replay-cache")]
     fn facts(shape: u8, holds: u8, live: u8) -> crate::ext_interface::zext_session_facts_t {
         crate::ext_interface::zext_session_facts_t {
@@ -250,7 +275,8 @@ mod tests {
             replay_serve_holds_sends: holds,
             replay_live_before_answer: live,
             targeted_query: 0,
-            reserved: [0; 7],
+            outbound_key_canon: false,
+            reserved: [0; 6],
             querier_max_pending_queries: 0,
             replay_depth_max: 0,
         }

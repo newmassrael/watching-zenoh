@@ -49,7 +49,7 @@ use wz_session_core::limit_binding::Quota;
 /// The major version of this interface.
 pub const ZEXT_INTERFACE_MAJOR: u16 = 1;
 /// The minor version of this interface.
-pub const ZEXT_INTERFACE_MINOR: u16 = 4;
+pub const ZEXT_INTERFACE_MINOR: u16 = 5;
 
 /// `replay_reply_shape` of the session facts: one reply per frame, as it was sent.
 pub const ZEXT_REPLAY_SHAPE_FRAME_PER_SAMPLE: u8 = 0;
@@ -88,7 +88,11 @@ pub struct zext_session_facts_t {
     /// 1 when a get the session asks may be addressed to one node (`zext_get_to_peer`): the
     /// session's `targeted-query` is on, in a build whose domain of it holds on.
     pub targeted_query: u8,
-    pub reserved: [u8; 7],
+    /// Whether the session holds a key it declares, asks or sends to the outbound key gate: its
+    /// `outbound-key-canon` policy is on, in a build that has the gate. A door that judges a key
+    /// before it reaches the session judges it then, and only then. Added in minor version 5.
+    pub outbound_key_canon: bool,
+    pub reserved: [u8; 6],
     /// How many queries one querier of the session may have in flight at once, 0 for no bound.
     pub querier_max_pending_queries: usize,
     /// How many frames one instance's ring of a replay cache made on the session may keep
@@ -206,7 +210,8 @@ pub unsafe extern "C" fn zext_interface_session_facts(
                 ReplayLiveBeforeAnswer::HoldBack => ZEXT_REPLAY_LIVE_HOLD_BACK,
             },
             targeted_query: u8::from(crate::get_to_peer::targeted_by(policy)),
-            reserved: [0; 7],
+            outbound_key_canon: handle.ext.key_gate().judges(),
+            reserved: [0; 6],
             querier_max_pending_queries: count_of_quota(
                 handle.ext.limits.querier_max_pending_queries(),
             ),
@@ -339,6 +344,10 @@ mod tests {
         assert_eq!(
             core::mem::offset_of!(zext_session_facts_t, targeted_query),
             8
+        );
+        assert_eq!(
+            core::mem::offset_of!(zext_session_facts_t, outbound_key_canon),
+            9
         );
         assert_eq!(
             core::mem::offset_of!(zext_session_facts_t, querier_max_pending_queries),
@@ -495,7 +504,8 @@ mod tests {
             replay_serve_holds_sends: 7,
             replay_live_before_answer: 7,
             targeted_query: 7,
-            reserved: [7; 7],
+            outbound_key_canon: true,
+            reserved: [7; 6],
             querier_max_pending_queries: 7,
             replay_depth_max: 7,
         };

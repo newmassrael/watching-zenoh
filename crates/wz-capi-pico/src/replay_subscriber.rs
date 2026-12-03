@@ -77,7 +77,8 @@ use crate::decl_watch::{
     ZEXT_DECL_DECLARED, ZEXT_DECL_LOST, ZEXT_DECL_QUERYABLE, ZEXT_DECL_UNDECLARED,
 };
 use crate::e2e::{
-    bytes_arg, keyexpr_text, locked, session_facts, unlocked, utf8_arg, Mutex, ReplayPolicies,
+    bytes_arg, keyexpr_text, locked, refused_by_the_key_gate, session_facts, unlocked, utf8_arg,
+    Mutex, ReplayPolicies,
 };
 use crate::e2e_receiver::{to_c, zext_e2e_verdict_t, zext_moved_e2e_receiver_t};
 use crate::ext_interface::{zext_interface_bytes_view, zext_interface_run_in_callback};
@@ -894,7 +895,9 @@ pub unsafe extern "C" fn zext_replay_subscriber_options_default(
 /// `Z_ERR_SESSION_CLOSED` for a closed session; `Z_EINVAL` for a suffix that is not UTF-8, no
 /// slot, a deadline of 0 or past 2147483647, a depth of 0, a hold-back store with no room for one
 /// cell, a cell past 2^32 - 1, or a segment profile that is not UTF-8; `Z_ERR_INVALID` for a
-/// suffixed key that is not a key expression; under `replay-reply-shape = segmented`, `Z_ERR_NULL`
+/// suffixed key the session's outbound key gate refuses (its `outbound-key-canon` on), and
+/// otherwise what the checked view constructor answers of one that is not a key expression
+/// (`Z_EINVAL`); under `replay-reply-shape = segmented`, `Z_ERR_NULL`
 /// for no segment profile and `_Z_ERR_CONFIG_INVALID_VALUE` for one refused;
 /// `ZEXT_ERR_UNSUPPORTED` for a session whose replay policy has a value this door does not know
 /// (a core of a later extension interface); otherwise what declaring the subscriber or the watch
@@ -955,8 +958,19 @@ pub unsafe extern "C" fn zext_replay_subscriber_new(
             return refuse(Z_EINVAL);
         };
         let replay_key = format!("{key}{suffix}");
-        if wz_session_core::keyexpr_canon::outbound_key_gate(&replay_key).is_err() {
+        if refused_by_the_key_gate(facts.outbound_key_canon, &replay_key) {
             return refuse(Z_ERR_INVALID);
+        }
+        // Every round asks under this key: a text no view holds is refused now, as the round would
+        // find it, and not left to rounds that ask nothing.
+        let mut asked: z_view_keyexpr_t = core::mem::zeroed();
+        let made = z_view_keyexpr_from_substr(
+            &mut asked,
+            replay_key.as_ptr().cast::<c_char>(),
+            replay_key.len(),
+        );
+        if made != Z_OK {
+            return refuse(made);
         }
         let options = match crate::sized_in::read_in(options) {
             Ok(options) => options,
