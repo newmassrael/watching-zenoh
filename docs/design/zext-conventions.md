@@ -621,7 +621,13 @@ section of their own, before the types and doors that use them.
 ### H7. `ZEXT_API` and `ZEXT_CALL` on every declaration
 
 **Rule.** Every door is `ZEXT_API <ret> ZEXT_CALL zext_X(...)`, and every
-`zext_pfn_X_t` is a pointer of convention `ZEXT_CALL`. `ZEXT_API`
+function type that crosses the ABI has the convention `ZEXT_CALL`: each
+`zext_pfn_X_t`, and each function the program hands the library, which the
+library calls back: a closure's call (`zext_closure_<event>_callback_t`), a
+vtable member (`zext_transport_t`, `zext_time_base_t`), a `zext_*_fn`
+typedef and a function parameter (`zext_interface_run_in_callback`'s
+`body`). The drop of a closure keeps zenoh-pico's
+`z_closure_drop_callback_t`, which this library does not declare. `ZEXT_API`
 expands to `__declspec(dllimport)` on Windows and to nothing elsewhere; a
 program that links the library statically defines it empty first. The
 library's build needs no `dllexport` and no visibility attribute: its doors

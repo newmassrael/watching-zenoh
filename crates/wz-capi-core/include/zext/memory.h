@@ -598,7 +598,7 @@ zext_session_memory_row(const z_loaned_session_t *session, size_t index,
 #define ZEXT_HISTORY_EVICT_OLDEST 0 /* a full cache lets its oldest go */
 #define ZEXT_HISTORY_REFUSE_NEW 1   /* a full cache refuses the new sample */
 
-typedef void zext_history_release_fn(void *context, void *bytes);
+typedef void ZEXT_CALL zext_history_release_fn(void *context, void *bytes);
 
 typedef struct zext_history_storage_t {
   size_t struct_size; /* sizeof this struct, set by the program */

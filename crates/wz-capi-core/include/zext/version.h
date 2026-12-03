@@ -417,7 +417,8 @@ zext_interface_bytes_view(const z_loaned_bytes_t *bytes, const uint8_t **data,
  * threads in callbacks in a table of fixed room (a build without std) and
  * other threads fill it (zext_callbacks_get_refused). */
 ZEXT_API z_result_t ZEXT_CALL
-zext_interface_run_in_callback(void (*body)(void *context), void *context);
+zext_interface_run_in_callback(void (ZEXT_CALL *body)(void *context),
+                               void *context);
 
 /* z_declare_queryable, but as a history cache's (a replay publisher's): the
  * queryable's row is one the session's open kept for caches

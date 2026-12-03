@@ -95,7 +95,7 @@ struct zext_replay_sample_t;
 
 /* declaration_event: what a peer declared or retracted, told to a
  * declaration listener. */
-typedef void (*zext_closure_declaration_event_callback_t)(
+typedef void (ZEXT_CALL *zext_closure_declaration_event_callback_t)(
     const struct zext_declaration_event_t *event, void *context);
 typedef struct zext_loaned_closure_declaration_event_t {
   void *context;
@@ -111,7 +111,7 @@ typedef struct zext_moved_closure_declaration_event_t {
 
 /* link_event_with_cause: a link that came or left, with why it left, lent to
  * a link events listener. */
-typedef void (*zext_closure_link_event_with_cause_callback_t)(
+typedef void (ZEXT_CALL *zext_closure_link_event_with_cause_callback_t)(
     const struct zext_loaned_link_event_with_cause_t *event, void *context);
 typedef struct zext_loaned_closure_link_event_with_cause_t {
   void *context;
@@ -127,7 +127,7 @@ typedef struct zext_moved_closure_link_event_with_cause_t {
 
 /* supervision: a checkpoint of the node's supervisor that missed its
  * deadline. */
-typedef void (*zext_closure_supervision_callback_t)(
+typedef void (ZEXT_CALL *zext_closure_supervision_callback_t)(
     const struct zext_supervision_expiry_t *event, void *context);
 typedef struct zext_loaned_closure_supervision_t {
   void *context;
@@ -142,7 +142,7 @@ typedef struct zext_moved_closure_supervision_t {
 } zext_moved_closure_supervision_t;
 
 /* stream_loss: a periodic stream a stream supervisor judged lost. */
-typedef void (*zext_closure_stream_loss_callback_t)(
+typedef void (ZEXT_CALL *zext_closure_stream_loss_callback_t)(
     const struct zext_stream_loss_t *event, void *context);
 typedef struct zext_loaned_closure_stream_loss_t {
   void *context;
@@ -157,7 +157,7 @@ typedef struct zext_moved_closure_stream_loss_t {
 } zext_moved_closure_stream_loss_t;
 
 /* replay_sample: a sample, live or replayed, handed by a replay subscriber. */
-typedef void (*zext_closure_replay_sample_callback_t)(
+typedef void (ZEXT_CALL *zext_closure_replay_sample_callback_t)(
     const struct zext_replay_sample_t *event, void *context);
 typedef struct zext_loaned_closure_replay_sample_t {
   void *context;
@@ -389,8 +389,8 @@ typedef bool (ZEXT_CALL *zext_pfn_internal_closure_replay_sample_check_t)(
 typedef struct zext_time_base_t {
   size_t struct_size; /* sizeof this struct, set by the program */
   void *context;
-  uint64_t (*now_ns)(void *context);
-  void (*drop)(void *context);
+  uint64_t (ZEXT_CALL *now_ns)(void *context);
+  void (ZEXT_CALL *drop)(void *context);
 } zext_time_base_t;
 
 typedef struct zext_owned_time_base_t {

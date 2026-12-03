@@ -32,8 +32,8 @@ extern "C" {
  * set, not yet synchronised, its bus silent. It is called from whichever
  * thread stamps, possibly several at once, and must be safe to call that way;
  * context must stay valid for as long as the source is registered. */
-typedef int8_t zext_clock_read_fn(void *context, uint64_t *secs,
-                                    uint32_t *nanos);
+typedef int8_t ZEXT_CALL zext_clock_read_fn(void *context, uint64_t *secs,
+                                            uint32_t *nanos);
 
 /* Register a clock after those already registered: the first that can say
  * what time it is answers. If every registered clock is unable to, the library
@@ -185,7 +185,8 @@ ZEXT_API uint32_t ZEXT_CALL zext_event_dropped(void);
 /* The program's expiry hook. It runs on the thread that called
  * zext_supervision_check, with no lock of the library held, so it may call
  * any of these functions. */
-typedef void zext_supervision_hook_fn(void *context, uint8_t checkpoint);
+typedef void ZEXT_CALL zext_supervision_hook_fn(void *context,
+                                                uint8_t checkpoint);
 
 /* The state of a checkpoint. */
 #define ZEXT_SUPERVISION_DISARMED 0 /* not supervised */
@@ -270,8 +271,8 @@ typedef struct zext_resource_reading_t {
  * it cannot answer at all, which takes the snapshot with no part available. It
  * runs on the thread that called zext_snapshot_poll, with no lock of the
  * library held, so it may call any of these functions. */
-typedef int8_t zext_snapshot_source_fn(void *context,
-                                         zext_resource_reading_t *out);
+typedef int8_t ZEXT_CALL zext_snapshot_source_fn(void *context,
+                                                 zext_resource_reading_t *out);
 
 /* Set the source, or clear it with NULL. With none set, a snapshot is still
  * taken, with the message counts and no part of the platform's. The source must

@@ -3,8 +3,11 @@
  * SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
  *
  * zext/api.h -- the two marks every door of this library is declared with,
- * ZEXT_API <ret> ZEXT_CALL zext_X(...), and every zext_pfn_X_t pointer type
- * with ZEXT_CALL (rule H7 of docs/design/zext-conventions.md).
+ * ZEXT_API <ret> ZEXT_CALL zext_X(...), and every function type that crosses
+ * the ABI with ZEXT_CALL: each zext_pfn_X_t, and each function the program
+ * hands the library (a closure's call, a vtable member such as
+ * zext_transport_t's, a zext_*_fn, a function parameter) (rule H7 of
+ * docs/design/zext-conventions.md).
  *
  * ZEXT_API is __declspec(dllimport) on Windows, where a program reaches the
  * library in its DLL: the compiler calls a door through the import address
@@ -20,10 +23,11 @@
  * defines ZEXT_API empty before it includes zext.h.
  *
  * ZEXT_CALL is __cdecl on 32-bit x86 Windows, the convention the doors are
- * compiled with (Rust's extern "C" there), so a program whose default
- * convention is another (/Gz, /Gr, /Gv) still calls them as they are
- * compiled, and a function of another convention given to a zext_pfn_X_t
- * does not compile. Every other target has one C convention, and ZEXT_CALL
+ * compiled with and the library calls the program's functions with (Rust's
+ * extern "C" there), so a program whose default convention is another (/Gz,
+ * /Gr, /Gv) still calls the doors as they are compiled, and a function of
+ * another convention handed to the library, or given to a zext_pfn_X_t, does
+ * not compile. Every other target has one C convention, and ZEXT_CALL
  * is empty there.
  */
 

@@ -105,11 +105,11 @@ typedef struct zext_decl_event_t {
  *
  * The program's callback. It runs where the session hands out its callbacks,
  * with no lock of the library held, so it may call into the session. */
-typedef void zext_decl_watch_fn(void *context,
-                                  const zext_decl_event_t *event);
+typedef void ZEXT_CALL zext_decl_watch_fn(void *context,
+                                          const zext_decl_event_t *event);
 
 /* Runs once, after the last call, when the watch lets go of context. */
-typedef void zext_decl_watch_drop_fn(void *context);
+typedef void ZEXT_CALL zext_decl_watch_drop_fn(void *context);
 
 /* An owned watch; NULL in _val when it holds none. */
 typedef struct zext_owned_decl_watch_t {
@@ -228,7 +228,7 @@ zext_get_to_peer(const z_loaned_session_t *session,
 #define ZEXT_GET_CLOSED 3
 #define ZEXT_GET_REFUSED 4
 
-typedef void zext_get_end_fn(void *context, uint8_t end);
+typedef void ZEXT_CALL zext_get_end_fn(void *context, uint8_t end);
 
 typedef struct zext_get_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */

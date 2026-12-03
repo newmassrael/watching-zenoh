@@ -211,7 +211,7 @@ typedef struct zext_replay_publisher_slot_t {
 
 /* The program's clock: writes the milliseconds of a monotonic source and
  * returns 0, or returns anything else when it cannot say what time it is. */
-typedef int8_t zext_replay_clock_fn(void *context, uint32_t *now_ms);
+typedef int8_t ZEXT_CALL zext_replay_clock_fn(void *context, uint32_t *now_ms);
 
 /* One sample handed to the program: 136 bytes on a 64-bit target. It and the
  * frame it points to are valid only for the call; struct_size states the
@@ -229,9 +229,9 @@ typedef struct zext_replay_sample_t {
   uint8_t zid[16];
 } zext_replay_sample_t;
 
-typedef void zext_replay_deliver_fn(void *context,
-                                      const zext_replay_sample_t *sample);
-typedef void zext_replay_drop_fn(void *context);
+typedef void ZEXT_CALL
+zext_replay_deliver_fn(void *context, const zext_replay_sample_t *sample);
+typedef void ZEXT_CALL zext_replay_drop_fn(void *context);
 
 typedef struct zext_replay_subscriber_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */

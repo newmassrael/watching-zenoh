@@ -72,7 +72,7 @@ typedef struct zext_stream_slot_t {
 
 /* The program's clock: writes the milliseconds of a monotonic source and
  * returns 0, or returns anything else when it cannot say what time it is. */
-typedef int8_t zext_stream_clock_fn(void *context, uint32_t *now_ms);
+typedef int8_t ZEXT_CALL zext_stream_clock_fn(void *context, uint32_t *now_ms);
 
 /* One loss, as the callback reads it: 40 bytes on a 64-bit target, 24 on a
  * 32-bit one. It and the value it points to are valid only for the call. */
@@ -90,8 +90,8 @@ typedef struct zext_stream_loss_t {
   size_t value_len;
 } zext_stream_loss_t;
 
-typedef void zext_stream_loss_fn(void *context,
-                                   const zext_stream_loss_t *loss);
+typedef void ZEXT_CALL zext_stream_loss_fn(void *context,
+                                           const zext_stream_loss_t *loss);
 
 /* Where the two gates stand. */
 #define ZEXT_STREAM_UNCLOCKED 0 /* no poll has had a clock */

@@ -84,8 +84,8 @@ typedef struct zext_segment_put_options_t {
 
 /* What a split hands each piece to. piece is valid only during the call.
  * Anything but Z_OK stops the split, which returns it. */
-typedef z_result_t zext_segment_piece_fn(void *context, const uint8_t *piece,
-                                           size_t len);
+typedef z_result_t ZEXT_CALL
+zext_segment_piece_fn(void *context, const uint8_t *piece, size_t len);
 
 /* A sender for the profile profile_json describes, with the program's fields in
  * values_json, whose first message carries first_transfer. this_ holds the null

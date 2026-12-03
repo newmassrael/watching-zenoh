@@ -166,14 +166,15 @@ typedef uint8_t zext_link_event_t;
 typedef struct zext_transport_t {
   size_t struct_size; /* sizeof this struct, set by the program */
   void *context;
-  zext_link_result_t (*open)(void *context, zext_link_t link,
-                               zext_link_kind_t kind, const char *locator);
-  zext_link_result_t (*send)(void *context, zext_link_t link,
-                               const uint8_t *data, size_t len,
-                               size_t *written);
-  void (*close)(void *context, zext_link_t link);
-  void (*drained)(void *context, zext_link_t link);
-  void (*drop)(void *context);
+  zext_link_result_t (ZEXT_CALL *open)(void *context, zext_link_t link,
+                                       zext_link_kind_t kind,
+                                       const char *locator);
+  zext_link_result_t (ZEXT_CALL *send)(void *context, zext_link_t link,
+                                       const uint8_t *data, size_t len,
+                                       size_t *written);
+  void (ZEXT_CALL *close)(void *context, zext_link_t link);
+  void (ZEXT_CALL *drained)(void *context, zext_link_t link);
+  void (ZEXT_CALL *drop)(void *context);
 } zext_transport_t;
 
 typedef struct zext_owned_transport_t {

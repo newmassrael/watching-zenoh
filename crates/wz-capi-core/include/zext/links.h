@@ -378,8 +378,10 @@ typedef struct zext_link_event_with_cause_t {
 
 typedef struct zext_link_event_with_cause_callback_t {
   size_t struct_size;
-  void (*call)(const zext_link_event_with_cause_t *event, void *context);
-  void (*drop)(void *context); /* once, after the last call; may be NULL */
+  void (ZEXT_CALL *call)(const zext_link_event_with_cause_t *event,
+                         void *context);
+  void (ZEXT_CALL *drop)(void *context); /* once, after the last call;
+                                            may be NULL */
   void *context;
 } zext_link_event_with_cause_callback_t;
 
