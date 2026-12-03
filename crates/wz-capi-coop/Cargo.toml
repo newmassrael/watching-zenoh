@@ -478,9 +478,14 @@ query-replies-with-final = ["wz-session-core/query-replies-with-final"]
 # socket within its own wait (`wz-session-mcu`'s `group_drive::GroupDriver`). A behaviour of a
 # group's sends that zenoh-pico's does not have. Off, a send waits on the socket until it takes the
 # datagram, as zenoh-pico's group send blocks on its socket, and the driver keeps no held slot. A
-# session's group holds only while its policy of the same name is on (`with_send_hold`). It
-# changes nothing in a build that joins no group.
-multicast-send-hold = ["wz-session-mcu/multicast-send-hold"]
+# session's group holds only while its policy of the same name is on (`with_send_hold`), whose
+# `on` this feature puts in the policy's domain (`wz-session-core`'s
+# `carries-multicast-send-hold`): the build carries the hold's code, so a session of it, a test's
+# among them, may turn it on. It changes nothing in a build that joins no group.
+multicast-send-hold = [
+    "wz-session-mcu/multicast-send-hold",
+    "wz-session-core/carries-multicast-send-hold",
+]
 # `accept-cookie`: the stateless acceptor, the session core's feature of the same name and the
 # runtime's draw it asks of the session's source for each accepted link: the InitAck carries what
 # the handshake negotiated, sealed under a key drawn for each attempt, and only an OpenSyn that

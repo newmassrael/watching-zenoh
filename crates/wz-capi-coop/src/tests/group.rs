@@ -2681,8 +2681,10 @@ mod mapped {
 /// its socket takes next, not one numbered ahead of it.
 ///
 /// Both behaviours it reads are the build's: the socket is held full while the put is made, which
-/// returns only where the group's driver holds a frame the socket refused (`multicast-send-hold`;
-/// without it the send waits on the socket until it takes the frame, as zenoh-pico's does), and
+/// returns only where the group's driver holds a frame the socket refused (`multicast-send-hold`,
+/// the build's feature and the session's policy of that name on; under the policy off the send
+/// waits on the socket until it takes the frame, as zenoh-pico's does, which the tests opened
+/// with the policy off read with another thread freeing the socket), and
 /// the chain ends with the drop marker only where the session sends the stop fragment
 /// (`tx-fragment-credit`; without it the chain ends where it was cut, as zenoh-pico's does).
 #[cfg(all(feature = "multicast-send-hold", feature = "tx-fragment-credit"))]
@@ -2694,6 +2696,7 @@ mod cut {
 
     use wz_session_core::inbound::{parse_inbound, InboundFrame};
     use wz_session_core::join_decode::decode_join;
+    use wz_session_core::policy::MulticastSendHold;
     use wz_session_core::qos::{CongestionControl, Priority};
     use wz_session_core::session_init_params::TxQueueConf;
 
@@ -2708,10 +2711,11 @@ mod cut {
 
     /// A member's stack whose group socket can be made full: while it is, the socket takes nothing
     /// and answers would-block; otherwise it is the member's stack. It keeps each datagram it
-    /// takes, in order.
+    /// takes, and each it refused, in order.
     struct Gated {
         stack: MemberStack,
         full: Arc<AtomicBool>,
+        refused: Arc<Mutex<Vec<Vec<u8>>>>,
         wire: Arc<Mutex<Vec<Vec<u8>>>>,
         link: Arc<Mutex<Option<LinkHandle>>>,
     }
@@ -2727,6 +2731,7 @@ mod cut {
 
         fn send(&self, link: LinkHandle, bytes: &[u8]) -> ProgramSend {
             if self.full.load(Ordering::SeqCst) {
+                self.refused.lock().unwrap().push(bytes.to_vec());
                 return ProgramSend::WouldBlock;
             }
             self.wire.lock().unwrap().push(bytes.to_vec());
@@ -2738,28 +2743,32 @@ mod cut {
         }
     }
 
-    /// A member over a [`Gated`] stack, whose lanes hold one batch each.
+    /// A member over a [`Gated`] stack, whose lanes hold one batch each, and whose group holds
+    /// what its full socket refuses as its `multicast-send-hold` says.
     struct GatedMember {
         engine: EngineHold<Engine>,
         transport: Arc<AppTransport>,
         full: Arc<AtomicBool>,
+        refused: Arc<Mutex<Vec<Vec<u8>>>>,
         wire: Arc<Mutex<Vec<Vec<u8>>>>,
         link: Arc<Mutex<Option<LinkHandle>>>,
     }
 
     impl GatedMember {
-        fn open(network: &Arc<Network>, member: u8) -> Self {
-            Self::open_with(network, member, |_| {})
+        fn open(network: &Arc<Network>, member: u8, hold: MulticastSendHold) -> Self {
+            Self::open_with(network, member, hold, |_| {})
         }
 
         /// [`Self::open`], its config changed by `change` before the open.
         fn open_with(
             network: &Arc<Network>,
             member: u8,
+            hold: MulticastSendHold,
             change: impl FnOnce(&mut CoopConfig),
         ) -> Self {
             let own = Arc::new(Mutex::new(Weak::new()));
             let full = Arc::new(AtomicBool::new(false));
+            let refused = Arc::new(Mutex::new(Vec::new()));
             let wire = Arc::new(Mutex::new(Vec::new()));
             let link = Arc::new(Mutex::new(None));
             let transport = Arc::new(AppTransport::new(
@@ -2771,6 +2780,7 @@ mod cut {
                         transport: Arc::clone(&own),
                     },
                     full: Arc::clone(&full),
+                    refused: Arc::clone(&refused),
                     wire: Arc::clone(&wire),
                     link: Arc::clone(&link),
                 }),
@@ -2781,12 +2791,20 @@ mod cut {
                     sizes: [1; Priority::NUM],
                     wait_before_drop_us: 20_000,
                     no_progress_us: None,
+                    // A chain cut short ends with the stop fragment, zenoh's queue's, which the
+                    // test config's pico queue leaves off (`TxQueueConf::fragment_credit`).
+                    fragment_credit: true,
                     ..client_config().tx_queue
                 },
                 ..member_config(member, GROUP)
             };
             change(&mut config);
-            let engine = Engine::open(
+            let mut policy = crate::engine::resolve_policy(&config);
+            // Both values are in the domain of a build that carries the hold, as this module's.
+            policy
+                .select_multicast_send_hold(hold)
+                .expect("the build carries the hold");
+            let engine = Engine::open_with_policy(
                 app_links(SessionTransport::new(
                     Arc::clone(&transport),
                     &config.limits,
@@ -2794,12 +2812,14 @@ mod cut {
                 PosixClock,
                 PosixEntropy,
                 config,
+                policy,
             )
             .expect("the member joins");
             Self {
                 engine,
                 transport,
                 full,
+                refused,
                 wire,
                 link,
             }
@@ -2807,21 +2827,51 @@ mod cut {
 
         /// The stack takes datagrams again and says so.
         fn writable(&self) {
-            self.full.store(false, Ordering::SeqCst);
-            let link = self.link.lock().unwrap().expect("the group was joined");
-            let _ = self.transport.event(link, ProgramEvent::Writable);
+            open_gate(&self.full, &self.link, &self.transport);
+        }
+
+        /// [`Self::writable`] from another thread, `after` from now, as a program's stack says
+        /// it is writable from its own while the session's caller waits in a send.
+        fn writable_after(&self, after: Duration) -> std::thread::JoinHandle<()> {
+            let full = Arc::clone(&self.full);
+            let link = Arc::clone(&self.link);
+            let transport = Arc::clone(&self.transport);
+            std::thread::spawn(move || {
+                std::thread::sleep(after);
+                open_gate(&full, &link, &transport);
+            })
         }
     }
 
-    /// A put whose frame the group's socket refused, made by a thread that is not the reader, marks
-    /// the group's row due at once, so the reader, whose wait reads the row's due, offers the
-    /// frame again on the group's tick and not at the next beacon a minute away. CONTROL: before
-    /// the put the row is due at that beacon, and the put's frame is held, not sent nor dropped.
-    /// Turned red by a put that leaves its group's row due as it was (`CoopEngine::group_sent`).
+    /// The gate of [`Gated`] takes datagrams again, and its transport is told the group's link
+    /// is writable.
+    fn open_gate(full: &AtomicBool, link: &Mutex<Option<LinkHandle>>, transport: &AppTransport) {
+        full.store(false, Ordering::SeqCst);
+        let link = link.lock().unwrap().expect("the group was joined");
+        let _ = transport.event(link, ProgramEvent::Writable);
+    }
+
+    /// How long a test's socket stays full under a put that waits for it.
+    const FULL_FOR: Duration = Duration::from_millis(100);
+
+    /// Whether `wire` holds a datagram that carries `payload`.
+    fn carried(wire: &Mutex<Vec<Vec<u8>>>, payload: &[u8]) -> bool {
+        wire.lock()
+            .unwrap()
+            .iter()
+            .any(|datagram| datagram.windows(payload.len()).any(|at| at == payload))
+    }
+
+    /// Under the policy on, a put whose frame the group's socket refused, made by a thread that is
+    /// not the reader, marks the group's row due at once, so the reader, whose wait reads the
+    /// row's due, offers the frame again on the group's tick and not at the next beacon a minute
+    /// away. CONTROL: before the put the row is due at that beacon, and the put's frame is held,
+    /// not sent nor dropped. Turned red by a put that leaves its group's row due as it was
+    /// (`CoopEngine::group_sent`).
     #[test]
     fn a_put_whose_frame_the_socket_refused_marks_its_groups_row_due_at_once() {
         let network = Arc::new(Network::default());
-        let first = GatedMember::open_with(&network, 1, |config| {
+        let first = GatedMember::open_with(&network, 1, MulticastSendHold::On, |config| {
             config.groups[0].profile.lease_ms = 180_000;
             config.groups[0].profile.join_interval_ms = 60_000;
         });
@@ -2844,12 +2894,7 @@ mod cut {
         );
         assert!(sent.is_ok(), "the put is taken: {sent:?}");
         assert!(
-            !first
-                .wire
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|datagram| datagram.windows(18).any(|at| at == b"held-by-the-driver")),
+            !carried(&first.wire, b"held-by-the-driver"),
             "CONTROL: the put's frame is not sent while the socket is full"
         );
         assert_eq!(
@@ -2861,6 +2906,50 @@ mod cut {
         assert!(
             marked.saturating_add(30_000_000) < at_the_beacon,
             "the row is due at once, not at the beacon: {marked} against {at_the_beacon}"
+        );
+        SessionDrive::close(&*first.engine);
+    }
+
+    /// Under the policy off, upstream's, a blocking put on a full socket returns only once the
+    /// socket takes its frame, as zenoh-pico's group send blocks on its socket: the frame is
+    /// neither held nor dropped. Another thread frees the socket, as a program's stack says it is
+    /// writable from its own. Turned red by a driver that holds under the policy off (the
+    /// session's `multicast-send-hold` not told to it, `GroupLinkDriver::with_send_hold`), the put
+    /// then returning before the socket took its frame.
+    #[test]
+    fn without_the_hold_a_put_on_a_full_socket_returns_once_the_socket_takes_its_frame() {
+        let network = Arc::new(Network::default());
+        let first = GatedMember::open(&network, 1, MulticastSendHold::Off);
+        first.full.store(true, Ordering::SeqCst);
+        let freeing = first.writable_after(FULL_FOR);
+        let started = Instant::now();
+        let sent = first.engine.publish_on_wire_all(
+            "demo/group/waited",
+            &WireKey::literal(),
+            b"waited-for-the-socket",
+            &PublishOptions::put()
+                .with_locality(Locality::Remote)
+                .with_congestion_control(CongestionControl::Block),
+        );
+        let took = started.elapsed();
+        freeing.join().expect("the socket is freed");
+        assert!(sent.is_ok(), "the put is taken: {sent:?}");
+        assert!(
+            carried(&first.refused, b"waited-for-the-socket"),
+            "CONTROL: the full socket refused the put's frame first"
+        );
+        assert!(
+            took >= FULL_FOR,
+            "the put returned after {took:?}, before the socket took its frame"
+        );
+        assert!(
+            carried(&first.wire, b"waited-for-the-socket"),
+            "the frame left once the socket took datagrams"
+        );
+        assert_eq!(
+            first.engine.group_congestion_drops(Priority::DEFAULT),
+            0,
+            "a put that waited for the socket is no drop"
         );
         SessionDrive::close(&*first.engine);
     }
@@ -2912,6 +3001,22 @@ mod cut {
             .count()
     }
 
+    /// The fragments of `datagrams`, in order: each one's sequence number, whether more follows
+    /// it and whether it is the drop marker.
+    fn fragments_on(datagrams: &Mutex<Vec<Vec<u8>>>) -> Vec<(u64, bool, bool)> {
+        datagrams
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|datagram| match parse_inbound(datagram) {
+                Ok(InboundFrame::Fragment {
+                    sn, more, markers, ..
+                }) => Some((sn, more, markers.dropped)),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// The sequence number of a datagram on the reliable channel: a frame's, or a fragment's.
     fn reliable_sn(datagram: &[u8]) -> Option<u64> {
         match parse_inbound(datagram) {
@@ -2925,14 +3030,14 @@ mod cut {
         }
     }
 
-    /// The first member's socket is full when it puts a chain: the first fragment is queued, the
-    /// group's writer takes it and finds no room, the second takes the room that made, and the
-    /// third finds the lane full for the whole of the put's wait, so the chain is cut with the
-    /// drop marker and the put counted as a congestion drop. Once the socket takes datagrams
-    /// again, the second member reads two fragments and the marker, and drops the chain: it hears
-    /// the put that follows and never the large one. Every JOIN the first sent advertises the
-    /// sequence number of the next reliable datagram its socket took, the one asked for while the
-    /// socket was full among them.
+    /// Under the policy on, the first member's socket is full when it puts a chain: the socket
+    /// refuses the first fragment, which the driver holds in its slot, and the next finds no room
+    /// behind it for the whole of the put's wait, so the chain is cut with the drop marker, held
+    /// behind the fragment, and the put counted as a congestion drop. Once the socket takes
+    /// datagrams again, the held fragment and the marker leave and the second member drops the
+    /// chain: it hears the put that follows and never the large one. Every JOIN the first sent
+    /// advertises the sequence number of the next reliable datagram its socket took, the one
+    /// asked for while the socket was full among them.
     #[test]
     fn a_chain_the_lane_has_no_room_for_is_cut_with_the_drop_marker_and_dropped() {
         let network = Arc::new(Network::default());
@@ -2940,7 +3045,7 @@ mod cut {
         SessionDrive::start_read_task(&*second).expect("the second's read task starts");
         let heard = subscribe(&second, "demo/group/**");
         // The first's JOIN at its open admits it at the second, which reads its frames from then.
-        let first = GatedMember::open(&network, 1);
+        let first = GatedMember::open(&network, 1, MulticastSendHold::On);
         eventually("the second to list the first", || {
             second.group_member_zids() == [vec![1u8; 4]]
         });
@@ -2992,15 +3097,7 @@ mod cut {
 
         let wire = first.wire.lock().unwrap().clone();
         // The chain as the socket took it: fragments that say more follows, then the marker.
-        let fragments: Vec<(u64, bool, bool)> = wire
-            .iter()
-            .filter_map(|datagram| match parse_inbound(datagram) {
-                Ok(InboundFrame::Fragment {
-                    sn, more, markers, ..
-                }) => Some((sn, more, markers.dropped)),
-                _ => None,
-            })
-            .collect();
+        let fragments = fragments_on(&first.wire);
         let (marker, run) = fragments
             .split_last()
             .expect("the chain's fragments were sent");
@@ -3040,6 +3137,64 @@ mod cut {
         assert!(
             joins >= 2,
             "the JOIN of the open and the one asked during the cut: {joins}"
+        );
+    }
+
+    /// Under the policy off, a droppable put of a chain on a full socket waits for the socket at
+    /// each fragment rather than cutting the chain: the socket refuses the first fragment once,
+    /// and once another thread frees it the whole chain leaves, one sequence number after
+    /// another, with no drop marker, and nothing is counted dropped. Turned red by a driver that
+    /// holds or drops under the policy off, the chain then cut with the marker as under the
+    /// policy on.
+    #[test]
+    fn without_the_hold_a_chain_on_a_full_socket_waits_for_it_and_leaves_whole() {
+        let network = Arc::new(Network::default());
+        let first = GatedMember::open(&network, 1, MulticastSendHold::Off);
+        first.full.store(true, Ordering::SeqCst);
+        let freeing = first.writable_after(FULL_FOR);
+        let started = Instant::now();
+        let sent = first.engine.publish_on_wire_all(
+            "demo/group/large",
+            &WireKey::literal(),
+            &LARGE,
+            &PublishOptions::put()
+                .with_locality(Locality::Remote)
+                .with_congestion_control(CongestionControl::Drop),
+        );
+        let took = started.elapsed();
+        freeing.join().expect("the socket is freed");
+        assert!(sent.is_ok(), "the put is taken: {sent:?}");
+        assert!(
+            took >= FULL_FOR,
+            "the put returned after {took:?}, before the socket took its chain"
+        );
+        assert_eq!(
+            fragments_on(&first.refused).len(),
+            1,
+            "CONTROL: the full socket refused the chain's first fragment, once"
+        );
+        assert_eq!(
+            first.engine.group_congestion_drops(Priority::DEFAULT),
+            0,
+            "a chain that waited for the socket is no drop"
+        );
+        SessionDrive::close(&*first.engine);
+
+        let fragments = fragments_on(&first.wire);
+        let (last, run) = fragments
+            .split_last()
+            .expect("the chain's fragments were sent");
+        assert!(
+            !last.1 && !last.2 && run.iter().all(|(_, more, dropped)| *more && !*dropped),
+            "the chain ends with its last fragment, and none is the drop marker: {fragments:?}"
+        );
+        assert!(
+            fragments.len() > LARGE.len() / BATCH,
+            "the chain was sent whole: {fragments:?}"
+        );
+        assert!(
+            fragments.windows(2).all(|pair| pair[1].0 == pair[0].0 + 1),
+            "one sequence number after another: {fragments:?}"
         );
     }
 }
