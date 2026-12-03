@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/local-ci-gates", "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"]
+decision = '''
+Multicast is the session's one transport, as zenoh-pico's session holds one: a session carries its unicast links or one group, and holds a group beside links, or a second group, only with the default-on capability multicast-beside-unicast (off in the zenoh-pico preset, refused by name at the open). A group carrier's put is one leg in every form, a link's and a member's head pass one gate, and the group's send state is built in its row. The capability implies nothing: it names itself in the core ABI and forwards weakly in the pico ABI, so a profile without the group transport resolves as before. TR6 is ruled (transport-l2.md 6.10): one chart document, one instance per transport row, a link and its session one machine by refinement, the lease rule one superstate; MP2's row half goes now and its machine half at the SCE pin move that compiles the chart.
+'''
+changes = '''
+wz-capi-coop engine, arena and group carrier (one group or the links, the round form's one-leg put, the join before the face, the join's gates); wz-session-core one head gate for a link and a member, a group's JOIN stepped past by its read; wz-runtime-posix one plan for a group link's sockets; wz-capi-pico refuses a group listen that names no interface; deploy/wz-config.toml capability multicast-beside-unicast and its generated outputs; docs/design/d2-multicast-one-transport.md, group-face.md G6, multicast-parity.md MP8, transport-l2.md 6.10.
+'''
+verification = '''
+Gated tip deccfebd9b (origin/main 5f3e843c4e merged): the round-fed gate bundle passed with no finding, and the non-default test legs passed in all four shards (WZ_LEGS_SHARDS=4, each rc 0). Size on the same host at 4a73e701be: pico-api-coop-nostd 535,595 on main to 530,109 (-5,486), pico-client-coop-nostd 180,848 to 180,810 (-38). wz-capi-pico checked with only multicast-beside-unicast and os-host. Lane checks: clippy -D warnings and the lib tests of wz-capi-coop, wz-session-core and wz-runtime-posix per crate on the lane's commits; the departed face's removal fix (6689bf4c7a) cherry-picked from the group-face lane.
+'''
+carry = '''
+MP2 row half and D2-6 go to the group-face lane on this tip; MP2 machine half and U5-7 wait for the SCE pin move that compiles the transport chart. The chart document is restructured to the 6.10 superstates before SCE's review.
+'''
