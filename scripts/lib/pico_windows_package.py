@@ -3336,8 +3336,9 @@ def selftest() -> int:
     # tolerance beside it); every other door's is the owner's rule of 2026-12-03 (W04 of
     # docs/release-proof-pico-windows.md): its reading on pc3-win at e184d6f6de, the bytes it adds
     # over the like-for-like library of that width, times 1.025 and rounded up. A budget moves only
-    # by the owner's ruling. proto-text has none: its doors are built only beside message-payload or
-    # instance-key, so over the like-for-like library alone it adds no byte and exports none of them.
+    # by the owner's ruling. The five doors of 2026-12-02 split off switch-doors and proto-text, each
+    # read over its own base (`case_bases`: the closure it implies and each host it rides on), are
+    # the same rule at 8e2b907bfa; a width not read yet states none.
     approved = {
         "app-transport": (24_000, 23_000), "config-policy": (12_000, 11_000),
         "config-document": (22_000, 20_000), "device-requires": (4_000, 4_000),
@@ -3361,6 +3362,9 @@ def selftest() -> int:
         "session-memory": (5_962, 5_544), "session-step": (3_736, 3_600),
         "supervision": (4_109, 4_416), "tls-mbedtls": (250_424, 193_771),
         "token-state": (9_529, 10_505),
+        "entity-link-table": (2_694, None), "keyexpr-on-links": (542, None),
+        "link-set-reads": (1_107, None), "matching-links": (10_652, None),
+        "proto-text": (102_062, None), "publish-retry": (10_484, None),
     }
     expect("each door's committed row states the budget the owner approved for its width, or none",
            set(approved) <= set(RELEASE_DOORS)
