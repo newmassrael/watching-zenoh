@@ -18406,6 +18406,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     // is over. A last leg took the asker's own, so its end may end the get, which the
                     // delivery after the issue hands out.
                     took => {
+                        // A link that refused the leg as it was sent leaves the view, as one that
+                        // refused it at a plan's write does.
+                        if took == Some(false) {
+                            core.exclude_refused_now(at);
+                        }
                         forget_unsent_leg(core.hand(), get, at);
                         self.note_ended_gets(&core.session);
                         // A face whose link ended under it is not asked where the session passes
