@@ -10153,6 +10153,21 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         })
     }
 
+    /// Whether this link is admitted by its node in its handshake: a lease of the node's admission
+    /// is installed ([`Self::install_link_admission`]), as on every link of a node that admits
+    /// its links (a tokio peer's or router's, and a cooperative session's under its
+    /// `link-admission` policy). A peer's `MaxLinks` before the link is up then reads as the link
+    /// refused; on a link with none, a client's among them, it is any Close, as upstream's open
+    /// takes one.
+    #[cfg(all(
+        feature = "link-admission",
+        target_has_atomic = "ptr",
+        feature = "codec-close"
+    ))]
+    pub(crate) fn admits_link(&self) -> bool {
+        R::with_mutex_mut(&self.link.link_lease, |slot| slot.is_some())
+    }
+
     /// This link has left its node's admission: its place is free for the next link to the same
     /// node. The node calls it when the link's face goes; the lease's drop does it otherwise.
     #[cfg(all(feature = "link-admission", target_has_atomic = "ptr"))]

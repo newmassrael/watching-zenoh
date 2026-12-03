@@ -205,6 +205,7 @@ mod enforcement {
 
     /// Whether the build holds a table bounded by `L` to its count with nothing stated, so the
     /// entry past the count is refused.
+    #[cfg(feature = "query-queryable")]
     fn refuses_past_the_build<L: LimitSpec>() -> bool {
         L::CAPACITY.is_some()
     }
