@@ -474,15 +474,27 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "sessions when they are compiled (`session::preset_shapes`), and which the crate's own "
         "`tests::arena` holds to the shape of the config each stands for "
         "(`a_listeners_shape_is_the_shape_of_its_config`, "
-        "`a_group_members_shape_is_the_shape_of_its_config`)",
+        "`a_group_members_shape_is_the_shape_of_its_config`); `queryable` gates "
+        "`CoopEngine::history_queryables`, `share_history_queryables` and the refusal "
+        "`HistoryShareRefused`, the share of the rows an open kept for the history caches' "
+        "queryables, which the pico ABI's history-queryables door states and the crate's own "
+        "`a_history_cache_takes_a_kept_row_and_then_the_common_one` runs; `key-set-closed` "
+        "gates `CoopEngine::hold_key_set`, the closed key set an assembled engine holds before "
+        "its open, which the pico ABI's `zext_config_key_set` hands it and `tests::key_set` "
+        "runs; `link-peer` gates `LINK_PEER_CARRIED`, whether the engine's messages name the "
+        "node at the far end of their link, which the pico ABI's link-peer doors read and "
+        "`tests::link_peer` asserts",
         frozenset(
             {
                 "advanced-cache",
                 "app-transport",
                 "group",
                 "group-host",
+                "key-set-closed",
+                "link-peer",
                 "listen",
                 "query",
+                "queryable",
                 "raweth",
                 "resource-snapshot",
                 "runtime-plan",
@@ -747,6 +759,27 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # query and reply kinds, `zext_channel_*_bytes`, `_place`, `_try_recv`, `_recv`, `_counts`,
         # `_loan`, `_move`, `_drop` and the two `zext_internal_channel_*` doors, and the types and
         # constants they take, declared in `zext.h`; off by default, as upstream has no such doors.
+        # Each of the following gates wz's own doors, declared in `zext.h` and off by default, as
+        # upstream has no such doors, and the types and constants they take: `encoding-parts`
+        # `pub mod encoding_parts` (`zext_encoding_parts`); `key-set-closed` `pub mod key_set`
+        # (`zext_config_key_set`); `link-facts` `pub mod link_facts` (`zext_link_facts`,
+        # `zext_session_links`); `link-peer` `pub mod link_peer` (`zext_sample_link_peer`,
+        # `zext_query_link_peer`, `zext_reply_link_peer`); `link-settings` `pub mod link_settings`
+        # (`zext_link_settings_default`, `zext_config_link_settings`); `open-declared`
+        # `pub mod open_declared` (`zext_open_declared`, `zext_close_declared`);
+        # `publisher-settings` `pub mod publisher_settings` (`zext_publisher_settings`,
+        # `zext_publisher_set_settings`, `zext_publisher_encoding`) and, beside
+        # `publication-options`, the `ZEXT_QOS_*` mask of `pub mod publication`;
+        # `publication-options` the doors of `pub mod publication` (`zext_put`, `zext_delete`,
+        # `zext_publisher_put`, `zext_publisher_delete`, `zext_declare_publisher` and their two
+        # `*_options_default` doors) with the `ZEXT_SEND_*` outcomes; `get-options` the doors of
+        # `pub mod get_end` (`zext_get`, `zext_get_options_default` and, beside `liveliness-get`,
+        # `zext_liveliness_get`) with the `ZEXT_GET_*` ends; `locality-check` the two doors
+        # `zext_locality_allows_local` and `_remote` of `pub mod locality`; `tls-mbedtls`
+        # `pub mod tls_memory` (`zext_tls_memory_place`, `zext_tls_memory_release`), the memory
+        # of the TLS library's arena; `token-state` `pub mod token_state`
+        # (`zext_liveliness_token_state`); and `transmit-hold` `pub mod transmit_hold`
+        # (`zext_session_hold_transmit`).
         frozenset(
             {
                 "admin-space",
@@ -758,15 +791,25 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "e2e-sender",
                 "e2e-sender-demux",
                 "e2e-supervision",
+                "encoding-parts",
                 "event-ring",
+                "get-options",
                 "instance-key",
+                "key-set-closed",
                 "link-event-cause",
+                "link-facts",
+                "link-peer",
+                "link-settings",
+                "locality-check",
                 "message-catalog",
                 "message-payload",
                 "object-pool",
                 "object-pool-region",
+                "open-declared",
                 "placed-channels",
                 "proto-text",
+                "publication-options",
+                "publisher-settings",
                 "remote-declaration-watch",
                 "replay-cache",
                 "resource-snapshot",
@@ -777,6 +820,9 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "supervision",
                 "switch-doors",
                 "time-base",
+                "tls-mbedtls",
+                "token-state",
+                "transmit-hold",
             }
         ),
     ),
@@ -1004,6 +1050,13 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # (the runtime's table of gates, `SessionKey`, `SessionRead`), `CoopRuntime::held` and the
         # held sessions of `pub mod owned_session` (`held_actions`, `owned_actions`, `OwnedPump`,
         # `HeldKey`): a crate-root module and items of a module, the shapes the sites above have.
+        # Two join, each selected by `wz-capi-coop`'s feature of the same name. `link-settings`
+        # gates the session over both stacks at once (`either_links::BothStacks`, `BothWaits`,
+        # module-level sites of `pub mod either_links`) and the dial, the listener and the
+        # settings of one link by its endpoint (`LinkSupervisor::begin_dial_on`, `listen_on`,
+        # `TransportState::link_settings_of`), methods of an `impl`. `link-loss-count` gates,
+        # beside `resource-snapshot` in an `any(..)`, `faces::MessageCount` and
+        # `FaceAt::counted_by`, the count of the frames a link did not write.
         frozenset(
             {
                 "alloc",
@@ -1011,6 +1064,8 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "group",
                 "held-sessions",
                 "host-lock",
+                "link-loss-count",
+                "link-settings",
                 "listen",
                 "query",
                 "queryable",
@@ -1690,6 +1745,10 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
     # module whose method returns it, so its path is gated by `group` alone. `query`, `queryable`
     # and `shared-key-ids` join as `group`'s methods do: every site is a method of
     # `TransportState` or `LinkSupervisor`, some behind an `any(..)`, which the second clause reads.
+    # `link-settings` joins with its OFF_AXIS row: its module-level sites (`BothStacks`,
+    # `BothWaits`) are in `pub mod either_links`, which the derivation probes, as `listen`'s in
+    # `pub mod faces`; the rest are methods. `link-loss-count` joins the same way: both of its
+    # sites are behind an `any(..)` with `resource-snapshot`, which the second clause reads.
     "wz-runtime-coop": frozenset(
         {
             "alloc",
@@ -1697,6 +1756,8 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
             "group",
             "held-sessions",
             "host-lock",
+            "link-loss-count",
+            "link-settings",
             "listen",
             "query",
             "queryable",
