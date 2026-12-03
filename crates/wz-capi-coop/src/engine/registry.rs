@@ -2705,9 +2705,8 @@ pub(super) mod test_faces {
             &MatchingRead::default(),
             face,
         );
-        if face.at() != 0 {
-            state.faces.let_go(face.at());
-        }
+        // The dial role's place is kept by the table itself (`FaceTable::let_go`).
+        state.faces.let_go(face.at());
     }
 
     /// The face `face` names goes from `state`'s table of faces as the engine takes out a face
