@@ -304,6 +304,24 @@ the size ledger's explain of the same builds. Cases: `pico-api-coop-nostd` (twin
 
 A miss at the end is recorded with the bodies that hold it; the criterion is not moved.
 
+### 7.1 The round form's write (D2-4)
+
+The round form (`threads` without the value locks: each face's session a task, no send place of
+a row) keeps the one structure of the other forms. In the carrier form a put on a group session is
+one write on the group whose face lies at `GROUP_PLACE`, under the session's lock as the round
+reaches every link, with no walk of the table of groups and no face's leg; `publish_to_groups`
+and the round's `NotPlain` answer for a session that holds a group go. With the switch on, each
+group the session joined is written by the same per-group body, and the loop over them is the
+beside form's alone. Fixed before the code:
+
+| id | criterion | test |
+|---|---|---|
+| R1 | a publisher's plain put on a group session is answered `Sent`, decided and written under one take of the session's lock, no `NotPlain` answered and no general publish behind it, and carried by one datagram; in every form that builds groups | `group::a_plain_put_on_a_group_session_is_one_write` (new) |
+| R2 | a put with options on a group session takes the session once, builds no face's leg and is carried by one datagram; in every form, the round's included | `group::a_put_on_a_group_session_is_one_write`, built in the round form too, its count of the row's send place kept to the forms that hold one |
+| R3 | a datagram the group's socket refused leaves first at the next write, ahead of the message that write carries; a put behind a held group session keeps its profile's drop or wait | `tests/group_congested.rs` unchanged, in the round form as in the others |
+| R4 | a publish dropped behind a held session and handed to the next holder reaches the group by the same one write, the group's place read for the drop it skips | the round's hand-off path (`Self::fan_out_in`), through R1 and R2's write |
+| R5 | with the switch on, each joined group is sent a put once, by the per-group body | the beside form's existing group suite |
+
 ## 8. Steps
 
 Each step compiles alone, deletes its old path in the same commit, keeps every test, and is
