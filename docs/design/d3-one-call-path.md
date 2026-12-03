@@ -689,3 +689,43 @@ evidence.
   under its `time-base` feature. The process's runtime limits go to
   `wz-session-core::process_limits` under `process-runtime`, over `wz-platform`'s lock (L3 over L0).
   The port keeps no re-export: callers name the owners, and the port's features forward.
+
+### 11.4 The blocks re-read on main `027519cb22` (after U1's one session core and D7)
+
+The branch merged main at `027519cb22` (`8bd38eda05`). Each block of 11.3, and each step of section 6
+that waits on another lane, read again against that tree:
+
+| step | waited on | on main `027519cb22` | verdict |
+|---|---|---|---|
+| D3-2 | the entity relation's insert (`d9-entity-relation.md`) | not on main: the note and its code stay on their branch | no code, as ruled |
+| D3-3 | D5 laying out L3's rows | not on main: the region is still placed by a walk (`crates/wz-session-core/src/key_arena.rs` @ `pub unsafe fn place_region<`, `crates/wz-capi-coop/src/engine/registry/placed.rs` @ `pub(crate) const REGISTRY_REGION_LINES: usize = APP_LINES;`) | blocked |
+| D3-4 | U6-3b (the query row) | landed: one row table per session (`crates/wz-session-core/src/query_rows.rs` @ `pub struct FinalHold {`), `FinalStage` deleted (`aed019d8b6`), a kept query answered under its caller's keep (`b718fc21f7`) | unblocked; its scope is open (below) |
+| D3-5 | U2 G1, U6-2 | neither: no `GetFacts` in the tree; the observer's two drains (`crates/wz-session-core/src/slot_observer.rs` @ `pub(crate) fn drain_query_replies<`), `Onward` and `keep_reply_copy` stand | blocked |
+| D3-6 | D5.2 | not on main (as D3-3) | blocked |
+| D3-7 | the coordinator's placement | landed as placed (`cb6120cc85`, `97a99d0066`): `wz-platform` holds `os`, `sync`, `tls_material` and the stand-ins, `time_base` is `wz-node-time`'s, `process_limits` is the session core's, and the port re-exports none of them | done |
+| D3-8 | D3-2 to D3-6 | D3-2, D3-3, D3-5, D3-6 not in | blocked |
+| D3-9 | P5's preconditions | not met | blocked |
+| D3-10 | D1.6 | D1 is not on main (its branch is at D1.5); the door's wait and the registry stand (`crates/wz-capi-pico/src/ffi.rs` @ `pub(crate) fn wait_none(&self) {`, @ `mod callback_table {`) | blocked |
+
+**D3-4's scope.** Section 6 gives D3-4 one precondition, U6-3b, which has landed. Three facts of the tree
+bear on how much the step changes:
+
+- The queryable's callback form is shared. `QueryableSink::call(query, out, holder)`
+  (`crates/wz-capi-port/src/query.rs` @ `pub fn call(&self, query: &dyn QueryView, out: &mut dyn ReplyOut, holder: &dyn QueryHolder) {`)
+  is called by the cooperative engine and by the tokio engine (`wz-capi-core`), and its forms are made by
+  the pico ABI, the zenoh-c ABI (`wz-capi-c`), the Rust API (`wz-zenoh`) and the advanced and admin
+  planes. Section 4.3 forbids `QueryHolder` and `reply_held` in every crate's source once D3-4 is in, so
+  the step reaches every one of them, unless the pico ABI's callback has a type of its own, which is
+  D3-3's `AbiCallbacks` and waits on D5.
+- A query's row holds no answer of its own. `FinalHold` is sixteen bytes on purpose ("what a reply to a
+  kept query is built from is the keeper's to carry, not the row's"); a reply inside the callback is
+  built from the view the callback is handed (`crates/wz-capi-coop/src/engine/query.rs` @
+  `pub(super) fn responder_for<'a>(`), one after a keep from the kept row. One reply path by row
+  either grows the row by the answer (a reply key acceptance and a QoS) or keeps the callback's answer
+  in the record of the thread's innermost answer (`answering::HEADS`), which the in-callback reply
+  reads.
+- `docs/design/edge-parity-2.md` DR2 names the same cut from the door's side ("a query lent to a
+  queryable is a view of the held query row and a kept query a count of it").
+
+The choice between D3-4 for every engine now, and the pico form alone after D3-3, is the coordinator's;
+until it is made the step has no code.
