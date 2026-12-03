@@ -545,6 +545,63 @@ fn a_peer_face_is_sent_the_initial_final_once_after_its_replay() {
     SessionDrive::close(&*engine);
 }
 
+/// A session assembled with its links held back and declared into before they open tells the
+/// peer of its first link every declaration in that link's replay, the Final of the initial
+/// interest after the last: what `CoopDrive::open_links` opens for a program that declares
+/// first. The CONTROL is that no link was up while the session was declared into. Turned red by
+/// an `open_links` that opens nothing, or a replay that does not read the declarations made
+/// before the link came up.
+#[cfg(any(wz_interest_answer, feature = "listen"))]
+#[test]
+fn a_session_declared_into_before_its_links_open_tells_its_first_peer_all_before_the_final() {
+    use crate::open_source::OpenSource;
+    use wz_runtime_posix::stream::PosixTcpDial;
+    use wz_runtime_posix::{PosixClock, PosixEntropy};
+    use wz_session_core::policy::SessionPolicy;
+
+    let router = peer_on(router_port());
+    let config = peer_config(&router, true);
+    let engine = (|| config)
+        .open_with(|input| {
+            Engine::assemble(
+                super::host_links(super::LOOPBACK, PosixTcpDial).waited_by_owner(),
+                PosixClock,
+                PosixEntropy,
+                input,
+                SessionPolicy::defaults(),
+                crate::OpenKeyIds::none(),
+                crate::arena::OpenStorage {
+                    memory: &crate::arena::AllocatorMemory,
+                    plan: crate::arena::PlanFrom::config(&crate::arena::HeldPlaces::NONE),
+                },
+            )
+        })
+        .expect("the session is assembled");
+    let drive = Engine::into_drive(engine.clone());
+    subscribe(&engine, "h/1");
+    subscribe(&engine, "h/2");
+    assert!(
+        engine.peer_identities().is_empty(),
+        "CONTROL: no link is up while the session is declared into"
+    );
+    drive
+        .open_links(crate::OpenUntil::LinkUp)
+        .expect("the links open");
+    until(&engine, "the replay and its Final", || told(&router) == 3);
+    step_for(&engine, Duration::from_millis(100));
+    assert_eq!(
+        initial_finals(&router),
+        vec![3],
+        "the Final follows both subscribers, once"
+    );
+    assert_eq!(
+        told_subscribers(&router).len(),
+        2,
+        "each subscriber told once"
+    );
+    SessionDrive::close(&*engine);
+}
+
 /// A paced replay sends the Final only in the turn that tells its last declaration: none while
 /// turns are owed, and one after the last. Turned red by a Final sent by the first turn of a
 /// paced replay.
@@ -848,6 +905,7 @@ fn a_query_kept_across_a_redial_is_answered_on_no_link() {
             WireKey::literal(),
             None,
             wz_capi_port::EntityOrder::Queryable {
+                history: false,
                 complete: false,
                 allowed_origin: Locality::Remote,
                 sink: QueryableSink::shared(move |query, _out, holder| {

@@ -5,7 +5,7 @@
 # Build one zenoh-pico C program against the wz cdylib on THIS host, run it, and print
 # one verdict line.
 #
-#   scripts/pico-c-program.sh <source.c> <what the program shows>
+#   scripts/pico-c-program.sh <source.c> <what the program shows> [<features> [<argument>...]]
 #
 # The program is compiled against zenoh-pico's OWN headers for the host (the ones the
 # vendored library's build installs), with the config.h of the wz library's arm in place of
@@ -44,6 +44,11 @@
 # profile and its configuration (`crates/.cargo/capi-nostd.toml`), for the host's own target, so it
 # lives in a target directory of its own. Unset, it is the engine's; a form the engine's library
 # does not have is refused.
+#
+# The words after the feature list are the program's own arguments, given to its one process as
+# they are (the package's check program takes the digest of the build's statement and a catalog);
+# a feature list must then be given, empty for the default build. A run of roles gives each process
+# its role and port instead, and is refused arguments of its own.
 #
 # WZ_PICO_PROGRAM_ROLES, when set, is a list of words the program is run with, one process each,
 # all at once, each given its role and one loopback port the script picks (`<exe> <role> <port>`):
@@ -84,8 +89,8 @@
 
 set -u
 
-if [ "$#" -lt 2 ] || [ "$#" -gt 3 ]; then
-    echo "usage: $0 <source.c> <what the program shows> [<wz-capi-pico features>]" >&2
+if [ "$#" -lt 2 ]; then
+    echo "usage: $0 <source.c> <what the program shows> [<wz-capi-pico features> [<argument>...]]" >&2
     exit 2
 fi
 src="$1"
@@ -93,6 +98,7 @@ what="$2"
 # The capabilities beyond the default build that the program's doors need (a comma list of
 # wz-capi-pico features); none for a program of the default build.
 features="${3:-}"
+program_args=("${@:4}")
 engine="${WZ_PICO_ENGINE:-tokio}"
 case "$engine" in
     tokio | coop) ;;
@@ -172,6 +178,10 @@ while IFS= read -r line; do
 done < <(sed -n 's/^[[:space:]]*\*[[:space:]]*expect-line: \(.*[^[:space:]]\)[[:space:]]*$/\1/p' "$src")
 if [ -n "$roles" ] && [ "${#expected[@]}" -gt 0 ]; then
     echo "pico-c-program: $src states the lines its run prints, which a run of roles does not read" >&2
+    exit 2
+fi
+if [ -n "$roles" ] && [ "${#program_args[@]}" -gt 0 ]; then
+    echo "pico-c-program: a run of roles gives each process its role and port, not arguments of the caller's" >&2
     exit 2
 fi
 
@@ -382,7 +392,7 @@ fi
 result=FAIL
 if [ -z "$roles" ]; then
     run_log="$temp/$(basename "${src%.c}").out"
-    PATH="$lib_dir:$PATH" "$exe" | tee "$run_log"
+    PATH="$lib_dir:$PATH" "$exe" ${program_args[@]+"${program_args[@]}"} | tee "$run_log"
     [ "${PIPESTATUS[0]}" -eq 0 ] && result=PASS
     for line in ${expected[@]+"${expected[@]}"}; do
         if ! tr -d '\r' < "$run_log" | grep -Fqx -- "$line"; then

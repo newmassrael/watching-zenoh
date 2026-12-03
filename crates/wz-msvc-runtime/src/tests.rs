@@ -288,7 +288,7 @@ fn division_pairs() -> Vec<(u64, u64)> {
 #[cfg(target_arch = "x86")]
 #[test]
 fn the_division_helpers_agree_with_the_compilers_division() {
-    use crate::div64::{alldiv, allrem, aulldiv, aullrem};
+    use crate::int64::{alldiv, allrem, aulldiv, aullrem};
     let pairs = division_pairs();
     for &(n, d) in &pairs {
         assert_eq!(aulldiv(n, d), n / d, "{n:#x} / {d:#x}");
@@ -304,6 +304,155 @@ fn the_division_helpers_agree_with_the_compilers_division() {
     );
     assert_eq!(allrem(i64::MIN, -1), 0);
     assert!(pairs.len() > 19_000, "ANTI-VACUITY: {} pairs", pairs.len());
+}
+
+/// The product helper agrees with the compiler's wrapping product, signed and unsigned alike.
+#[cfg(target_arch = "x86")]
+#[test]
+fn the_product_helper_agrees_with_the_compilers_product() {
+    use crate::int64::allmul;
+    let pairs = division_pairs();
+    for &(a, b) in &pairs {
+        assert_eq!(allmul(a, b), a.wrapping_mul(b), "{a:#x} * {b:#x}");
+        assert_eq!(
+            allmul(a, b) as i64,
+            (a as i64).wrapping_mul(b as i64),
+            "{} * {}",
+            a as i64,
+            b as i64
+        );
+    }
+    assert!(pairs.len() > 19_000, "ANTI-VACUITY: {} pairs", pairs.len());
+}
+
+/// The string searches agree with a search of the same bytes by the standard library, at every
+/// place a match or a near match can start.
+#[test]
+fn the_string_searches_agree_with_the_standard_librarys() {
+    use crate::string::{strchr, strstr};
+    let haystacks: [&[u8]; 6] = [
+        b"",
+        b"a",
+        b"-----BEGIN CERTIFICATE-----",
+        b"CN=node,O=wz,C=KR",
+        b"aaab aab ab b",
+        b"x509 x509v3 x5",
+    ];
+    let needles: [&[u8]; 8] = [b"", b"a", b"ab", b"aab", b"-----", b"O=", b"x5", b"absent"];
+    let mut checked = 0;
+    for h in haystacks {
+        let hz = [h, &b"\0"[..]].concat();
+        for c in 0u8..=255 {
+            // SAFETY: `hz` ends in a zero byte.
+            let got = unsafe { strchr(hz.as_ptr(), i32::from(c)) };
+            let want = if c == 0 {
+                Some(h.len())
+            } else {
+                h.iter().position(|&b| b == c)
+            };
+            assert_eq!(
+                (!got.is_null()).then(|| got as usize - hz.as_ptr() as usize),
+                want,
+                "strchr {h:?} {c}"
+            );
+            checked += 1;
+        }
+        for n in needles {
+            let nz = [n, &b"\0"[..]].concat();
+            // SAFETY: both end in a zero byte.
+            let got = unsafe { strstr(hz.as_ptr(), nz.as_ptr()) };
+            let want = if n.is_empty() {
+                Some(0)
+            } else {
+                h.windows(n.len()).position(|w| w == n)
+            };
+            assert_eq!(
+                (!got.is_null()).then(|| got as usize - hz.as_ptr() as usize),
+                want,
+                "strstr {h:?} {n:?}"
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked > 1500, "ANTI-VACUITY: {checked} searches");
+}
+
+/// A drawn cookie keeps the form Visual Studio's runtime gives it: on x64 its top 16 bits clear, on
+/// x86 never clear, and never the default a module holds before its attach.
+#[test]
+fn a_fresh_cookie_has_the_runtimes_form() {
+    use crate::gs::{fresh_cookie, DEFAULT_COOKIE};
+    for random in [
+        0usize,
+        1,
+        0x4711,
+        DEFAULT_COOKIE,
+        usize::MAX,
+        usize::MAX / 3,
+    ] {
+        let cookie = fresh_cookie(random);
+        assert_ne!(cookie, DEFAULT_COOKIE, "{random:#x}");
+        #[cfg(target_arch = "x86_64")]
+        assert_eq!(cookie >> 48, 0, "{random:#x}");
+        #[cfg(target_arch = "x86")]
+        assert_ne!(cookie >> 16, 0, "{random:#x}");
+    }
+    assert_eq!(fresh_cookie(DEFAULT_COOKIE), DEFAULT_COOKIE + 1);
+    assert_eq!(fresh_cookie(0x1234_5678), 0x1234_5678);
+}
+
+/// The x64 handler reads a frame's cookie where its handler data and its function's unwind data
+/// put it: at the frame plus the offset, or from the aligned base when the frame is aligned, and
+/// XORed with the frame moved by the frame register's offset.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn the_frame_cookie_is_read_where_the_handler_data_puts_it() {
+    use crate::gs::{frame_cookie, DispatcherContext, RuntimeFunction};
+    const COOKIE: u64 = 0x0000_1234_5678_9ABC;
+    // An image of one function: its unwind data at offset 16, whose fourth byte holds the frame
+    // register's offset in its high nibble.
+    for frame_offset in [0u8, 2] {
+        for aligned in [false, true] {
+            let mut image = [0u8; 64];
+            image[16 + 3] = frame_offset << 4;
+            let entry = RuntimeFunction {
+                begin: 0,
+                end: 8,
+                unwind_data: 16,
+            };
+            let mut stack = [0u64; 64];
+            let frame = stack.as_ptr() as u64 + 8 * 8;
+            let xor = frame + u64::from(frame_offset) * 16;
+            // Unaligned: the cookie at the frame plus 40. Aligned: from the frame plus 24, rounded
+            // down to 32, plus 40.
+            let base = if aligned { (frame + 24) & !31 } else { frame };
+            let slot = ((base + 40 - stack.as_ptr() as u64) / 8) as usize;
+            stack[slot] = COOKIE ^ xor;
+            // The frame as the handler is given it, taken from the stack as written.
+            let frame = stack.as_ptr() as u64 + 8 * 8;
+            let data: [i32; 3] = if aligned {
+                [40 | 4, 24, 32]
+            } else {
+                [40, 0, 0]
+            };
+            let dispatcher = DispatcherContext {
+                control_pc: 0,
+                image_base: image.as_ptr() as u64,
+                function_entry: &entry,
+                establisher_frame: frame,
+                target_ip: 0,
+                context_record: core::ptr::null_mut(),
+                language_handler: core::ptr::null_mut(),
+                handler_data: data.as_ptr(),
+            };
+            // SAFETY: every pointer the context names lies in this frame's own arrays.
+            let read = unsafe { frame_cookie(frame, &dispatcher) };
+            assert_eq!(
+                read as u64, COOKIE,
+                "frame offset {frame_offset} aligned {aligned}"
+            );
+        }
+    }
 }
 
 #[cfg(all(windows, target_env = "msvc"))]
@@ -456,19 +605,20 @@ mod labels {
             // SAFETY: the helper reads the four words pushed; the stack pointer is put back
             // whatever it popped, so a helper that pops otherwise fails the test, not the program.
             unsafe {
+                // `edi`, which the helper keeps, holds the stack pointer across the call and then the
+                // bytes the helper left on the stack, which put back the stack pointer: a register
+                // the asm names itself, since `clobber_abi` admits no output of a register class.
                 core::arch::asm!(
-                    "mov {base}, esp",
+                    "mov edi, esp",
                     "push dword ptr [{args} + 12]",
                     "push dword ptr [{args} + 8]",
                     "push dword ptr [{args} + 4]",
                     "push dword ptr [{args}]",
                     concat!("call ", $label),
-                    "mov {left}, {base}",
-                    "sub {left}, esp",
-                    "mov esp, {base}",
+                    "sub edi, esp",
+                    "add esp, edi",
                     args = in(reg) args.as_ptr(),
-                    base = out(reg) _,
-                    left = out(reg) left,
+                    out("edi") left,
                     lateout("eax") lo,
                     lateout("edx") hi,
                     clobber_abi("C"),
@@ -492,6 +642,72 @@ mod labels {
             assert_eq!((q as i64, left), (sn.wrapping_div(sd), 0), "{sn} / {sd}");
             let (r, left) = call_helper!("_wzrt__allrem", n, d);
             assert_eq!((r as i64, left), (sn.wrapping_rem(sd), 0), "{sn} % {sd}");
+            let (p, left) = call_helper!("_wzrt__allmul", n, d);
+            assert_eq!((p, left), (n.wrapping_mul(d), 0), "{n:#x} * {d:#x}");
+        }
+    }
+
+    extern "C" {
+        #[link_name = "wzrt_strchr"]
+        fn label_strchr(s: *const u8, c: i32) -> *mut u8;
+        #[link_name = "wzrt_strstr"]
+        fn label_strstr(h: *const u8, n: *const u8) -> *mut u8;
+        #[link_name = "wzrt___security_cookie"]
+        static LABEL_COOKIE: usize;
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    extern "C" {
+        #[link_name = "wzrt___security_check_cookie"]
+        fn label_check_cookie(cookie: usize);
+    }
+    #[cfg(target_arch = "x86")]
+    extern "fastcall" {
+        #[link_name = "wzrt___security_check_cookie"]
+        fn label_check_cookie(cookie: usize);
+    }
+
+    /// The string searches' C names reach their functions.
+    #[test]
+    fn the_string_labels_reach_their_functions() {
+        let text = b"CN=node,O=wz\0";
+        // SAFETY: both strings end in a zero byte.
+        unsafe {
+            assert_eq!(
+                label_strchr(text.as_ptr(), i32::from(b',')),
+                text.as_ptr().add(7).cast_mut()
+            );
+            assert!(label_strchr(text.as_ptr(), i32::from(b'#')).is_null());
+            assert_eq!(
+                label_strstr(text.as_ptr(), c"O=".as_ptr().cast()),
+                text.as_ptr().add(8).cast_mut()
+            );
+            assert!(label_strstr(text.as_ptr(), c"OU=".as_ptr().cast()).is_null());
+        }
+    }
+
+    /// The process's attach draws the cookie, and the check of a stored value equal to it returns.
+    #[test]
+    fn the_attach_draws_the_cookie_and_its_check_passes_it() {
+        // SAFETY: the entry's attach writes the cookie, which no frame of this test holds yet; the
+        // check reads it and returns when the value is equal.
+        unsafe {
+            assert_eq!(
+                label_entry(core::ptr::null_mut(), 1, core::ptr::null_mut()),
+                1
+            );
+            let cookie = core::ptr::read_volatile(&raw const LABEL_COOKIE);
+            assert_ne!(
+                cookie,
+                crate::gs::DEFAULT_COOKIE,
+                "the attach drew no cookie"
+            );
+            assert_eq!(
+                crate::gs::fresh_cookie(cookie),
+                cookie,
+                "the cookie has the runtime's form"
+            );
+            label_check_cookie(cookie);
         }
     }
 }

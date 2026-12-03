@@ -4,7 +4,8 @@
 # The pico C ABI's library, the artifact a zenoh-pico C program links (`libwz_capi_pico.so` and
 # `.a`, `wz_capi_pico.dll`): `wz-capi-pico` linked as one program, with what a program without
 # `std` takes from its last Rust crate (the global allocator over the host's heap, a panic handler
-# that aborts, the personality routine the prebuilt `core` names), which `wz-capi-pico`'s
+# that writes the panic's report and aborts, the personality routine the prebuilt `core` names),
+# which `wz-capi-pico`'s
 # `c_library_runtime!` defines here (docs/win-budget/std-heap.md, S1 and S2). The rlib stays free
 # of them, so a Rust program or test links it beside `std`.
 #

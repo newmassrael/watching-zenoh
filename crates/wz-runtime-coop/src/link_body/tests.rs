@@ -281,7 +281,8 @@ fn a_stream_link_written_where_it_lies_answers_as_its_flow() {
     assert_eq!(
         link.error(),
         Some(SocketFault {
-            lost: Some(LostCause::OsError(BROKEN_NUMBER))
+            lost: Some(LostCause::OsError(BROKEN_NUMBER)),
+            no_room: false,
         }),
         "the failed read is the link's error"
     );

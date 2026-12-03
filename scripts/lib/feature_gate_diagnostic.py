@@ -336,7 +336,12 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             # `session-unicast-accept` and `session-unicast-open` LEFT this list for
             # `DEFERRED`, by the R2386 route: the handshake-stray-message policy's
             # `SessionLinkActions::held_answer_len`, a `pub` method behind a compound cfg that
-            # names both, made the claim false. See their row there.
+            # named both, made the claim false. See `session-unicast-accept`'s row there.
+            # `session-unicast-open` came back: the held answer's condition is stated once in
+            # the build script, as the build cfg `wz_held_answer` (`build.rs`), so
+            # `held_answer_len` names no feature, and what this one gates is private items,
+            # arms and fields of the open alone.
+            "session-unicast-open",
             # R3243 — `transport-batching` LEFT this list, by the R2386 route:
             # the claim was true until the round that staged a batch window in
             # a lent slot made it false. `session_actions` (a `pub mod`) now
@@ -832,20 +837,14 @@ DEFERRED: dict[str, dict[str, str]] = {
                 # codec and admits every reply without it.
                 "reply-egress-gate",
                 "session-matching",
-                # `session-unicast-open` MOVED HERE from `NO_PUBLIC_PATH` (see the note there).
-                # The handshake-stray-message policy holds the establishment answer a link sent,
-                # to send it again on a repeated step, and `SessionLinkActions::held_answer_len`
-                # reads how much is held: a `pub` method, because the runtime's integration test
-                # of the policy (`handshake_stray_message`) asserts the hold is filled and let go,
-                # behind `all(any(codec-init-body, codec-open-body), any(session-unicast-open,
-                # session-unicast-accept))` (`session_actions.rs`). Its one public site is
-                # compound, which rustc's note does not name. `session-unicast-accept` came back
-                # from the methods list below when the stateless acceptor's cookie became its own
-                # capability: its key's reader `CookieKey::signing_key` is now behind
-                # `all(session-unicast-accept, accept-cookie)`, so both of its public sites are
-                # compound.
+                # `session-unicast-accept` came back from the methods list below when the
+                # stateless acceptor's cookie became its own capability: its key's reader
+                # `CookieKey::signing_key` is behind `all(session-unicast-accept, accept-cookie)`,
+                # a compound cfg rustc's note does not name. `session-unicast-open` left this
+                # list for `NO_PUBLIC_PATH` (see the note there) once the held answer's reader
+                # `SessionLinkActions::held_answer_len` moved behind the build cfg
+                # `wz_held_answer`, which names no feature.
                 "session-unicast-accept",
-                "session-unicast-open",
                 # `transport-batching` LEFT this list: see its own row below.
                 # `transport-tx-lend` LEFT this list: the session's count of the frames it built
                 # in a lent slot and the ones it built itself (`session_actions::FrameLendCounts`
@@ -871,6 +870,11 @@ DEFERRED: dict[str, dict[str, str]] = {
                 # it changes in this package is a match arm and the body of a method.
                 "clock-source",
                 "declare-interest",
+                # `link-loss-count` counts the frames a session handed a link that the link did
+                # not write. What it gates in public is METHODS under a simple cfg: the link's
+                # count, `LinkTx::lost_frames`, and the session's reading of it at a link,
+                # `SessionLinkActions::link_lost_frames_at`.
+                "link-loss-count",
                 "multicast-declarations",
                 # The five metadata features of a publish join: `PublishOptions` moved here
                 # from `wz-runtime-tokio` (`publish_options.rs`), and what each gates is its

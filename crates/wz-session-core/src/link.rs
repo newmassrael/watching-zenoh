@@ -491,6 +491,14 @@ pub enum LinkDropCause {
     /// finds a slot. Closing the F2 gate on it would turn a moment of
     /// congestion into a dead session.
     NoTxSlot,
+    /// The link had no room for the frame now and keeps none of it: a datagram
+    /// link whose socket would block on the datagram (its buffer full, or the
+    /// program's transport not taking it yet) loses it, as a datagram a full
+    /// socket buffer drops is lost on its way.
+    ///
+    /// Not terminal: the link takes the next frame once it has room, so closing
+    /// the F2 gate on it would turn one full buffer into a dead session.
+    NoRoom,
 }
 
 /// R2921 — what [`BoxedLinkDriver::wait_for_room`] found.

@@ -8,7 +8,7 @@ engine, each in the feature sets the shipped builds give it.
 
 A coverage figure, a sanitizer's silence and the interpreter's are claims about one build, and
 the builds this tree ships are two: the pico C library (the package's profile, resolved by the
-pinned Kconfig interpreter: `wz_config.py --resolve-features pico configs/profiles/host-peer-ext.conf`)
+pinned Kconfig interpreter: `wz_config.py --resolve-features pico configs/profiles/host-peer-ext-admin.conf`)
 and the MCU kit images (`deploy/zephyr-*/rust`). A feature list typed here would drift from both the
 day either moved, and the lanes would go on measuring a build nobody ships. So a unit names where
 its set comes from, and the set is resolved when the lane runs:
@@ -63,7 +63,7 @@ LANES = ("coverage", "tsan", "asan", "miri")
 # The C library: the package's profile, its crate, and the engine the profile must resolve to
 # (the package ships the cooperative engine; a profile that resolves to another is refused rather
 # than measured).
-LIBRARY_PROFILE = "configs/profiles/host-peer-ext.conf"
+LIBRARY_PROFILE = "configs/profiles/host-peer-ext-admin.conf"
 LIBRARY_CRATE = "wz-capi-pico"
 LIBRARY_ENGINE = "os-host"
 PROFILE_PREFIX = ("--no-default-features", "--features")

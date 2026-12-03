@@ -62,6 +62,24 @@ impl From<SessionClosed> for StepRefused {
     }
 }
 
+/// Why a hold of the links' transmit admission was not taken or let go of
+/// ([`SessionDrive::hold_transmit`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransmitHoldRefused {
+    /// The session is closed.
+    Closed,
+    /// The engine keeps no hold across the program's calls in this build.
+    Unsupported,
+    /// A link's admission was not taken within the wait: another send holds it. None is held.
+    Busy,
+    /// A hold is held already, by this thread or another.
+    AlreadyHeld,
+    /// A release was asked with no hold held.
+    NoneHeld,
+    /// A release was asked by a thread other than the one that holds the hold.
+    OtherThread,
+}
+
 /// One session as a C handle holds it, whatever engine runs it.
 ///
 /// `Send + Sync` because a C program may hand its session to any thread in pico's multi-threaded
@@ -118,6 +136,22 @@ pub trait SessionDrive: Send + Sync + 'static {
             Err(StepRefused::Closed)
         } else {
             Err(StepRefused::Unsupported)
+        }
+    }
+
+    /// Take (`hold`) or let go of the transmit admission of every link the session has up: the
+    /// place each send on the link holds, kept by the calling thread across its calls, so a send of
+    /// another thread finds the link held, as one behind a slow writer does, and answers as its
+    /// congestion control says. The take waits at most `most_ms` in all for a place another send
+    /// holds (0: one try of each) and holds none when one was not taken; the hold is let go of by
+    /// the thread that took it, or by its close of the session. The provided answer is the closed
+    /// refusal for a closed session, else [`TransmitHoldRefused::Unsupported`].
+    fn hold_transmit(&self, hold: bool, most_ms: u32) -> Result<(), TransmitHoldRefused> {
+        let _ = (hold, most_ms);
+        if self.is_closed() {
+            Err(TransmitHoldRefused::Closed)
+        } else {
+            Err(TransmitHoldRefused::Unsupported)
         }
     }
 
@@ -189,6 +223,28 @@ mod tests {
         assert_eq!(drive.step_once(u32::MAX), Err(StepRefused::Unsupported));
         drive.close();
         assert_eq!(drive.step_once(0), Err(StepRefused::Closed));
+    }
+
+    /// An engine that keeps no hold across the program's calls refuses a take and a release alike
+    /// as unsupported, and as closed once its session is.
+    #[test]
+    fn an_engine_with_no_transmit_hold_refuses_it() {
+        let drive = SelfDriven {
+            closed: AtomicBool::new(false),
+        };
+        assert_eq!(
+            drive.hold_transmit(true, 0),
+            Err(TransmitHoldRefused::Unsupported)
+        );
+        assert_eq!(
+            drive.hold_transmit(false, 0),
+            Err(TransmitHoldRefused::Unsupported)
+        );
+        drive.close();
+        assert_eq!(
+            drive.hold_transmit(true, 10),
+            Err(TransmitHoldRefused::Closed)
+        );
     }
 
     /// A closed session read by a step is the step's closed refusal.

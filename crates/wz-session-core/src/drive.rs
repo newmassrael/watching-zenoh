@@ -571,10 +571,11 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     // state, not on the triggering frame's wire payload, so
     // the engine-free FSM carries no `cond=` for them — the
     // dispatcher evaluates admission and injects the event
-    // only when it passes. Denial drops silently: no Close
-    // frame, no FSM advance (anti-amplification per the §2.7
-    // trust-class matrix). Engine-free successor of the
-    // retired Lua `cond="cookie_valid()"` transition guard.
+    // only when it passes. A denied InitSyn drops silently: no
+    // Close frame, no FSM advance (anti-amplification per the
+    // §2.7 trust-class matrix). A denied OpenSyn is answered as
+    // `handshake-stray-message` says, below. Engine-free successor
+    // of the retired Lua `cond="cookie_valid()"` transition guard.
     let admit = match event {
         // A build with no accept side has neither event (the session machine states
         // that gate), no cookie to verify and no handshake to admit: a peer's InitSyn
@@ -590,6 +591,25 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
         _ => true,
     };
     if !admit {
+        // An OpenSyn whose cookie is refused in the step that awaits it is judged as a message
+        // out of its step, so under `fail` the attempt ends INVALID as upstream's acceptor answers
+        // an unknown cookie (`io/zenoh-transport/src/unicast/establishment/accept.rs` @
+        // `"Rejecting OpenSyn on: {}. Unknown cookie."`). The Close amplifies nothing: it is
+        // shorter than the OpenSyn it answers and goes back over a link that already took this
+        // node's InitAck. Past the establishment the same refusal is a replay, dropped as
+        // upstream drops an Open that reaches a session.
+        #[cfg(all(feature = "session-unicast-accept", feature = "codec-open-body"))]
+        if matches!(event, E::OpenSynReceived)
+            && awaited == Some(crate::handshake_stray::HandshakeMessage::OpenSyn)
+        {
+            use crate::handshake_stray::{judge_refused_cookie, StrayVerdict};
+            let policy = actions.params.policy.handshake_stray_message();
+            if judge_refused_cookie(policy) == StrayVerdict::Reject {
+                *to_engine = Some(E::FramingError);
+                return DriverLoopOutcome::HandshakeStrayRejected;
+            }
+            return DriverLoopOutcome::HandshakeStrayIgnored;
+        }
         return DriverLoopOutcome::SideEffectOnly;
     }
     // An InitSyn of another protocol version is refused before any
@@ -1124,11 +1144,12 @@ fn judge_handshake_step<R: SessionRuntime, T: TimeSource>(
 fn replay_held_answer<R: SessionRuntime, T: TimeSource>(
     actions: &SessionLinkActions<R, T>,
 ) -> DriverLoopOutcome {
-    #[cfg(any(feature = "session-unicast-open", feature = "session-unicast-accept"))]
+    // A build that writes neither answer holds none, so it has nothing to send again.
+    #[cfg(wz_held_answer)]
     if actions.resend_held_answer() {
         return DriverLoopOutcome::HandshakeStrayReplayed;
     }
-    #[cfg(not(any(feature = "session-unicast-open", feature = "session-unicast-accept")))]
+    #[cfg(not(wz_held_answer))]
     let _ = actions;
     DriverLoopOutcome::HandshakeStrayNotReplayed
 }

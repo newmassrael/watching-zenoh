@@ -10351,6 +10351,9 @@ mod match_memo_position_tests {
         }
     }
 
+    // A build whose engine lends the tables at the open (`limits-lent-at-open`) states the build's
+    // count as a heap table's quota too, so its table refuses the rows this case needs.
+    #[cfg(not(feature = "limits-lent-at-open"))]
     #[test]
     fn a_key_matched_past_the_16_bit_positions_is_scanned_each_time_and_not_remembered() {
         let scans = || MATCH_SCANS.with(|count| count.get());
@@ -10487,13 +10490,15 @@ mod match_memo_position_tests {
 /// `MAX_INBOUND_SUB_INTERESTS` announces to every one of them, where a list of the build's fixed
 /// policy would stop at that many without counting the rest.
 ///
-/// Only a build whose interest tables may grow past that count has the case: a fixed build states
-/// its capacity as every table's quota, a table on the heap policy included
+/// Only a build whose interest tables may grow past that count has the case: a fixed build, and
+/// one whose engine lends the tables at the open (`limits-lent-at-open`), states the count as
+/// every table's quota, a table on the heap policy included
 /// ([`SubscriberPeer::limit_interests_to`]), so no table of it holds more rows than its lists do.
 #[cfg(all(
     test,
     feature = "alloc",
     not(feature = "bounded-heapless"),
+    not(feature = "limits-lent-at-open"),
     feature = "declare-subscriber",
     feature = "interest-future",
     any(feature = "keyexpr-wildcard-double", feature = "declare-undeclare")

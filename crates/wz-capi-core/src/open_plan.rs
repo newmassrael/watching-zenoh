@@ -1727,7 +1727,7 @@ impl OpenArguments {
         open_blocking(
             self.connect,
             self.listen,
-            self.tls,
+            self.tls.into(),
             self.role,
             self.dial,
             self.stance,

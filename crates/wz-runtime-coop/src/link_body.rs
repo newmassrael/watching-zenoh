@@ -119,19 +119,6 @@ impl<C: CellFlag> LinkBody<C> {
         }
     }
 
-    /// The link's receive buffer and the book of its slots, as a closed set's link asks of them
-    /// (`crate::ip_link::IpLink`).
-    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    pub(crate) fn stores(
-        &self,
-    ) -> crate::link_storage::LinkStores<
-        '_,
-        crate::link_storage::RxRegion<C>,
-        crate::link_storage::TxRegion<C>,
-    > {
-        on_flow!(self, flow => flow.stores())
-    }
-
     /// `sent`, what the copying send answered for a frame of this link handed over as bytes,
     /// checked as the flow's own send checks it: a closed set's link (`crate::ip_link::IpLink`)
     /// copies the frame through its own type and hands the answer here.
@@ -279,6 +266,10 @@ impl<C: CellFlag> SessionDatagramLink for LinkBody<C> {
 
     fn holds_input(&self) -> bool {
         on_flow!(self, flow => flow.holds_input())
+    }
+
+    fn holds_whole_unit(&self) -> bool {
+        on_flow!(self, flow => flow.holds_whole_unit())
     }
 
     #[cfg(feature = "session-unicast-accept")]

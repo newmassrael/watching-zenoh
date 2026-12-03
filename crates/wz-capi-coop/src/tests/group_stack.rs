@@ -226,8 +226,9 @@ pub(super) fn open_member(
 }
 
 /// [`open_member`] under `policy`, the session's policies in place of the build's defaults: what
-/// the write filter's scope tests open a member with (`tests/filter_scope.rs`, a listen build's).
-#[cfg(all(feature = "threads", feature = "listen"))]
+/// the write filter's scope tests open a member with (`tests/filter_scope.rs`, a listen build's),
+/// and the tests of a member let go of for a gap (`tests/group.rs`).
+#[cfg(feature = "threads")]
 pub(super) fn open_member_under(
     network: &Arc<Network>,
     member: u8,

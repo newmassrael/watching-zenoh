@@ -2,8 +2,8 @@
 // periodic message protected and supervised, one event message with a replay depth and a segment
 // profile. Every width, constant and name is made up for the tests and unlike any deployment's.
 //
-// scripts/lib/message_catalog.py --write turns it into catalog/synthetic_tables.rs, which the
-// reader's tests compare with what the reader makes of this text.
+// The catalog generator turns it into the tables the reader's tests compare with what the reader
+// makes of this text.
 {
   nodes: [
     {name: 'north', address: '0x0007A100'},

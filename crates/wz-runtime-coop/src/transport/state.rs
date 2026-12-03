@@ -19,12 +19,12 @@ use wz_runtime_core::TimeSource;
 use wz_session_core::bounded::Storage;
 use wz_session_core::driver_loop::{DriverOutcome, EventSink};
 #[cfg(feature = "group")]
-use wz_session_core::face_table::FaceKind;
-#[cfg(feature = "group")]
 use wz_session_core::group_locator::parse_group_locator;
 use wz_session_core::link::SessionRuntime;
 #[cfg(feature = "link-admission")]
 use wz_session_core::link_admission::LinkAdmission;
+#[cfg(feature = "link-settings")]
+use wz_session_core::link_settings::{LinkCarrier, LinkSettings, LinkStatements};
 use wz_session_core::placed::PlacedRef;
 #[cfg(all(feature = "queryable", feature = "group"))]
 use wz_session_core::response_sink::ResponseSink;
@@ -67,7 +67,7 @@ use crate::{ClockSource, CoopLocalJoinHandle, CoopLocalSet, CoopRuntime, CoopTim
 use wz_session_core::caps;
 use wz_session_core::chain_staging::ChainStaging;
 use wz_session_core::due_word::DueLend;
-use wz_session_core::link_life::{Effects, LinkPhase, LinkRole};
+use wz_session_core::link_life::{Effects, LinkRole};
 use wz_session_core::reassembly_dispatch::ChainPeers;
 use wz_session_core::row_link::{GateTable, RowGate};
 
@@ -118,6 +118,11 @@ type LinkHandle<T> =
 
 /// The session's clock over the transport of `T`.
 type LinkTime<T> = CoopTime<<T as TransportFaces>::Clock>;
+
+/// A connection taken from a port the session listens on: its link, the endpoint the port is
+/// stated for, and the port's row in the list the session listens on.
+#[cfg(feature = "listen")]
+pub type AcceptedOf<T> = (OpenedOf<T>, Option<DialEndpoint>, usize);
 
 /// What the cell of the actions of a link over the transport of `T` holds, and the place a face's
 /// row keeps for the actions of the link it places itself ([`PumpPlace::actions`]).
@@ -335,6 +340,11 @@ pub struct TransportState<T: TransportFaces> {
     /// endpoint apart from it (`shared-key-ids`).
     #[cfg(feature = "shared-key-ids")]
     pub key_forms: LinkKeyForms,
+    /// What a link the session opens states apart from the session's, by the endpoint it was
+    /// dialled to, taken on or joined on: its width and its first sequence number
+    /// (`link-settings`).
+    #[cfg(feature = "link-settings")]
+    pub link_settings: LinkStatements,
     /// The one reassembly Router of the session, which its links share: its chains are keyed by
     /// their peers where its links are several peers' (`TransportFaces::Peers`), and staged in
     /// the session's buffers for them, each claimed by a chain while it is open, lent from the
@@ -646,7 +656,17 @@ impl<T: TransportFaces> TransportState<T> {
     // cold body of the faces' dial, which writes each refusal into its answer once.
     #[inline(always)]
     pub fn begin_dial(&self, endpoint: &str) -> Result<Begun<DialOf<T>>, Refusal> {
-        self.links.begin_dial(endpoint)
+        // Over the stack its endpoint states, where the links hold more than one
+        // (`link-settings`).
+        #[cfg(feature = "link-settings")]
+        {
+            self.links
+                .begin_dial_on(endpoint, self.carrier_of(endpoint))
+        }
+        #[cfg(not(feature = "link-settings"))]
+        {
+            self.links.begin_dial(endpoint)
+        }
     }
 
     /// A link to `endpoint` refused for want of a cell of the session's tables, as one past the
@@ -776,6 +796,23 @@ impl<T: TransportFaces> TransportState<T> {
             .form_of(endpoint.map(|endpoint| endpoint.text(&self.endpoints)))
     }
 
+    /// The statement of the link dialled to or taken on `endpoint` apart from the session's, when
+    /// its endpoint has one (`link-settings`).
+    #[cfg(feature = "link-settings")]
+    pub fn link_settings_of(&self, endpoint: Option<&DialEndpoint>) -> Option<LinkSettings> {
+        self.link_settings
+            .of(endpoint.map(|endpoint| endpoint.text(&self.endpoints)))
+    }
+
+    /// The stack the link to `endpoint`, as the config writes it, rides: its statement's, or the
+    /// config's where it has none (`link-settings`).
+    #[cfg(feature = "link-settings")]
+    fn carrier_of(&self, endpoint: &str) -> LinkCarrier {
+        self.link_settings
+            .of(Some(endpoint))
+            .map_or(LinkCarrier::Config, |stated| stated.carrier)
+    }
+
     /// Spawn the task of a link's session on `local`. The link's fragmented messages are staged
     /// by the session's one Router, which its links share, keyed by their peers, in buffers of the
     /// session's one table: a chain claims one when its first fragment arrives and gives it back
@@ -831,11 +868,16 @@ impl<T: TransportFaces> TransportState<T> {
     #[inline(never)]
     pub fn open_group(&self, endpoint: &str) -> Result<GroupHalves<GroupTransportOf<T>>, Refusal> {
         let group = parse_group_locator(endpoint).map_err(Refusal::GroupEndpoint)?;
-        let mut transport = self
+        // Over the stack its endpoint states, where the links hold more than one
+        // (`link-settings`).
+        #[cfg(feature = "link-settings")]
+        let joined = self
             .links
             .links()
-            .open_group(endpoint, &group)
-            .map_err(Refusal::Link)?;
+            .open_group_on(endpoint, &group, self.carrier_of(endpoint));
+        #[cfg(not(feature = "link-settings"))]
+        let joined = self.links.links().open_group(endpoint, &group);
+        let mut transport = joined.map_err(Refusal::Link)?;
         // A group's session answers a member inside the read that delivered the ask, and a read
         // that held the transport its answer is sent on would refuse the answer: a stack's group
         // is joined with its two halves apart, as every stack of this engine gives them.
@@ -854,23 +896,29 @@ impl<T: TransportFaces> TransportState<T> {
 
     /// Whether the session holds a transport, as zenoh-pico's `_z_transport_get_common` finds
     /// one: a link that is up, a port it listens on (a peer's unicast transport stands before any
-    /// peer comes), or a group it joined. A client whose router went away holds none until a dial
-    /// of it succeeds again.
-    pub fn holds_transport(&self, rows: &FaceRowsOf<T>) -> bool {
-        // A group's place holds no face record: the place's kind says it is a group's.
+    /// peer comes; a port whose open is still under way does not listen yet), or a group it
+    /// joined (a group whose join is still under way is not joined yet,
+    /// [`GroupRecord::joined`]). A client whose router went away holds none until a dial of it
+    /// succeeds again.
+    pub fn holds_transport<#[cfg(feature = "group")] 'g>(
+        &self,
+        rows: &FaceRowsOf<T>,
+        #[cfg(feature = "group")] groups: impl IntoIterator<Item = &'g GroupOf<T>>,
+    ) -> bool {
         #[cfg(feature = "group")]
-        if (0..rows.places()).any(|at| rows.kind(at) == Some(FaceKind::Group)) {
+        if groups.into_iter().any(GroupRecord::joined) {
             return true;
         }
         #[cfg(feature = "listen")]
-        if self.listens() {
+        if self.links.ports_listening() {
             return true;
         }
         rows.placed()
             .any(|(_, place)| place.face.up(place.row).is_some())
     }
 
-    /// Whether the session listens on any port.
+    /// Whether the session holds any port: one that listens, one whose open is under way, or one
+    /// to be listened on again.
     #[cfg(feature = "listen")]
     pub fn listens(&self) -> bool {
         self.links.listens()
@@ -884,20 +932,7 @@ impl<T: TransportFaces> TransportState<T> {
         self.links.count_ports(self.endpoints.listens());
         #[cfg(feature = "listen")]
         for row in 0..self.endpoints.listens() {
-            let endpoint = self.endpoints.listen_text(row);
-            let refused =
-                |why| TransportRefusal::Listen(EndpointRefusal::new(EndpointAt::Listen(row), why));
-            let at =
-                parse_listen_locator(endpoint).map_err(|why| refused(Refusal::Locator(why)))?;
-            // The key-wire form of a link taken on the port is the one stated for its endpoint
-            // (`shared-key-ids`), which the port names by its row.
-            #[cfg(feature = "shared-key-ids")]
-            let named = Some(row);
-            #[cfg(not(feature = "shared-key-ids"))]
-            let named = None;
-            self.links
-                .listen(at, row, named)
-                .map_err(|why| refused(Refusal::Link(why)))?;
+            self.listen_row(row)?;
         }
         #[cfg(not(feature = "listen"))]
         if self.endpoints.listens() > 0 {
@@ -909,6 +944,32 @@ impl<T: TransportFaces> TransportState<T> {
         Ok(())
     }
 
+    /// Listen on the endpoint the config lists in `row`: [`TransportRefusal::Listen`] when it
+    /// does not parse, the network opens no listener for it, or its port is taken, nothing of it
+    /// bound then.
+    #[cfg(feature = "listen")]
+    pub fn listen_row(&mut self, row: usize) -> Result<(), TransportRefusal> {
+        let endpoint = self.endpoints.listen_text(row);
+        let refused =
+            |why| TransportRefusal::Listen(EndpointRefusal::new(EndpointAt::Listen(row), why));
+        let at = parse_listen_locator(endpoint).map_err(|why| refused(Refusal::Locator(why)))?;
+        // The key-wire form and the settings of a link taken on the port are the ones stated for
+        // its endpoint (`shared-key-ids`, `link-settings`), which the port names by its row.
+        #[cfg(any(feature = "shared-key-ids", feature = "link-settings"))]
+        let named = Some(row);
+        #[cfg(not(any(feature = "shared-key-ids", feature = "link-settings")))]
+        let named = None;
+        // Over the stack its endpoint states, where the links hold more than one.
+        #[cfg(feature = "link-settings")]
+        let listened = {
+            let carrier = self.carrier_of(endpoint);
+            self.links.listen_on(at, row, named, carrier)
+        };
+        #[cfg(not(feature = "link-settings"))]
+        let listened = self.links.listen(at, row, named);
+        listened.map_err(|why| refused(Refusal::Link(why)))
+    }
+
     /// Whether a link of the session holds input it has already taken from its stack: with a
     /// group that took a datagram its next step reads (`Self::group_took_input`), what makes a
     /// read's wait none ([`Self::idle_wait`]).
@@ -917,13 +978,14 @@ impl<T: TransportFaces> TransportState<T> {
     }
 
     /// Whether the dial role's face has what an open waits for: its link is up, or it stands by
-    /// for the node it reached, which another face holds (with `listen`).
+    /// for the node it reached, which another face holds (with `listen`), or the session goes on
+    /// without it past its first walk (`UnicastLink::open_settled`).
     pub fn dial_settled(&self, rows: &FaceRowsOf<T>) -> bool {
         rows.place(0).is_some_and(|place| {
             place
                 .face
                 .life(place.row)
-                .is_some_and(|life| matches!(life.phase(), LinkPhase::Up | LinkPhase::Held))
+                .is_some_and(|life| life.open_settled())
         })
     }
 
@@ -1120,6 +1182,18 @@ impl<T: TransportFaces> TransportState<T> {
             RowLend::Row { actions, .. } => Some(*actions),
             RowLend::Task => None,
         };
+        // The width the link offers and the origin it announces, where its endpoint states them
+        // apart from the session's (`link-settings`): the width in the parameters its handshake
+        // reads, the origin among its handshake's facts, read where the Open's origin is decided.
+        #[cfg(feature = "link-settings")]
+        let stated = self.link_settings_of(endpoint);
+        #[cfg(feature = "link-settings")]
+        let params = SessionInitParams {
+            seq_num_res: stated
+                .and_then(|stated| stated.sn_resolution)
+                .unwrap_or(params.seq_num_res),
+            ..params
+        };
         // Bound owner first, so a refusal below drops the actions' handle and the link's hold, whose
         // retire reads the gate, before the owner lets the actions and the gate go.
         let PlacedActions {
@@ -1127,6 +1201,10 @@ impl<T: TransportFaces> TransportState<T> {
             held,
             actions,
         } = self.place_actions(sink, params, clock.clone(), role, endpoint, row)?;
+        #[cfg(feature = "link-settings")]
+        if let Some(origin) = stated.and_then(|stated| stated.initial_sn) {
+            actions.state_initial_sn(origin);
+        }
         written.0 = at;
         // An acceptor mints a cookie at each InitAck from a nonce its binding draws from the
         // session's source, and one whose source is dry refuses every handshake (fail closed): a
@@ -1215,20 +1293,28 @@ impl<T: TransportFaces> TransportState<T> {
     /// with the endpoint its port is stated for and the port's row in the list the session listens
     /// on, which names the link whatever ports broke before it. A port that had no socket or buffer
     /// for one just now is passed, and looked at again on the next step; one that is broken for
-    /// good is let go of, and the port after it is at `*at` then. `None` once every port was
-    /// looked at.
+    /// good is let go of, and the port after it is at `*at` then. A port whose open, under way
+    /// when the session listened, was refused is let go of too, and answered as the
+    /// [`TransportRefusal::Listen`] of its endpoint, which the session judges as its open judges a
+    /// port it could not listen on. `None` once every port was looked at.
     #[cfg(feature = "listen")]
     // Always inlined: its one caller held these values in its own frame.
     #[inline(always)]
     pub fn next_accepted(
         &mut self,
         at: &mut usize,
-    ) -> Option<(OpenedOf<T>, Option<DialEndpoint>, usize)> {
+    ) -> Option<Result<AcceptedOf<T>, TransportRefusal>> {
         while let Some(accepted) = self.links.accept_at(*at) {
             match accepted {
-                Accepted::Link(opened, endpoint, row) => return Some((opened, endpoint, row)),
+                Accepted::Link(opened, endpoint, row) => return Some(Ok((opened, endpoint, row))),
                 Accepted::Idle => *at = at.saturating_add(1),
                 Accepted::Broken => {}
+                Accepted::Refused(row, why) => {
+                    return Some(Err(TransportRefusal::Listen(EndpointRefusal::new(
+                        EndpointAt::Listen(row),
+                        Refusal::Link(why),
+                    ))))
+                }
             }
         }
         None

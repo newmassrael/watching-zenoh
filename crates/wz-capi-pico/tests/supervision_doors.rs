@@ -26,6 +26,7 @@ use wz_capi_pico::supervision::{
     ZEXT_SUPERVISION_EXPIRED, ZEXT_SUPERVISION_NO_SUCH_CHECKPOINT,
 };
 use wz_session_core::caps::SUPERVISION_CHECKPOINTS;
+use wz_session_core::wrapping_ticks::MAX_TIMEOUT_TICKS;
 
 /// What the hook saw: how many times it ran, for which checkpoint, and what a stop of that
 /// checkpoint from inside the hook answered.
@@ -126,5 +127,33 @@ fn a_checkpoint_fed_in_time_stays_healthy_and_one_that_is_not_runs_the_hook_once
         zext_supervision_start(0, 0),
         Z_ERR_INVALID,
         "a timeout of 0 is refused"
+    );
+
+    // ARM 7: the longest timeout the wrapping 32-bit comparison tells from a wrap is taken, and
+    // one past it is refused with nothing started.
+    assert_eq!(
+        zext_supervision_start(0, MAX_TIMEOUT_TICKS + 1),
+        Z_ERR_INVALID,
+        "a timeout past half the counter is refused"
+    );
+    assert_eq!(zext_supervision_state(0), ZEXT_SUPERVISION_DISARMED);
+    assert_eq!(zext_supervision_start(0, MAX_TIMEOUT_TICKS), Z_OK);
+    assert_eq!(zext_supervision_state(0), ZEXT_SUPERVISION_ARMED);
+    assert_eq!(zext_supervision_stop(0), Z_OK);
+
+    // ARM 8: with the hook cleared, a missed deadline still expires the checkpoint and leaves the
+    // node unhealthy, and the hook set before does not run.
+    unsafe {
+        assert_eq!(zext_supervision_set_hook(None, std::ptr::null_mut()), Z_OK);
+    }
+    assert_eq!(zext_supervision_start(0, 100), Z_OK);
+    std::thread::sleep(Duration::from_millis(250));
+    assert_eq!(zext_supervision_check(), Z_OK);
+    assert_eq!(zext_supervision_state(0), ZEXT_SUPERVISION_EXPIRED);
+    assert_eq!(zext_supervision_healthy(), 0);
+    assert_eq!(
+        seen.calls.load(Ordering::SeqCst),
+        1,
+        "a cleared hook does not run"
     );
 }

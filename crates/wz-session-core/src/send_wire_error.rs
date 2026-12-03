@@ -172,6 +172,20 @@ pub enum SendWireError {
     /// downstream crates surface a non-exhaustive-match warning rather
     /// than silently rebind a prior variant.
     HeldConduit,
+    /// A message that may not be dropped found no room on its link within its deadline
+    /// (`wait_before_close`, or the `tx-no-progress-deadline` window), and the session's
+    /// `tx-expiry-keeps-session` policy kept the session
+    /// ([`TxExpiry::Kept`](crate::tx_deadline::TxExpiry::Kept)): the message was dropped, no byte
+    /// of it was emitted, and its sender is told so. Distinct from [`Self::TransportUnavailable`],
+    /// a link that is not up, which a sender that fans out over several links skips: this message
+    /// was refused by a link that is up, and a sender that read it as a link that is down would
+    /// answer as sent a message that never reaches the peer. The frames the link took before it
+    /// stay owed to it and leave once it has room.
+    ///
+    /// Variant ordering: appended at end so existing match arms in
+    /// downstream crates surface a non-exhaustive-match warning rather
+    /// than silently rebind a prior variant.
+    Expired,
     /// The session's owner asks its sends to try for room
     /// (`SessionLinkActions::set_room_ask`, `RoomAsk::Tries`) and the message's link had none
     /// now: nothing was emitted, no sequence number was taken, nothing was counted as a drop and
@@ -236,6 +250,11 @@ impl fmt::Display for SendWireError {
                 "send_wire: another sender held this droppable message's \
                  conduit and the queue profile drops it at once — no bytes \
                  were emitted; the drop is counted as a congestion drop",
+            ),
+            Self::Expired => f.write_str(
+                "send_wire: a message that may not be dropped found no room on its link \
+                 within its deadline and the session was kept (tx-expiry-keeps-session) — \
+                 the message was dropped and no byte of it was emitted",
             ),
             Self::NoRoom => f.write_str(
                 "send_wire: the session tries for room and the link had none \

@@ -39,7 +39,7 @@ const ZID_B: &[u8] = &[0xB2, 0xB2, 0xB2, 0xB2];
 /// and not its position, which moves when a stream flow appears.
 type ListIdentity = (crate::link::FlowKey, crate::MessageListOrigin);
 
-struct Numbered {
+pub(crate) struct Numbered {
     seqs: RefCell<BTreeMap<(ListIdentity, u64), u64>>,
     /// The identity at each position of the enumeration as it stands.
     positions: RefCell<Vec<ListIdentity>>,
@@ -51,7 +51,7 @@ struct Numbered {
 }
 
 impl Numbered {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             seqs: RefCell::new(BTreeMap::new()),
             positions: RefCell::new(Vec::new()),
@@ -62,7 +62,7 @@ impl Numbered {
 
     /// Number every row of `d` not yet numbered, in list order. Called after each
     /// packet, so the order is the order of arrival.
-    fn observe(&self, d: &Dissection) {
+    pub(crate) fn observe(&self, d: &Dissection) {
         let mut positions = self.positions.borrow_mut();
         positions.clear();
         for (flow, origin, frames) in d.message_lists_with_origin() {
@@ -87,7 +87,7 @@ impl Numbered {
     }
 
     /// The highest number issued: the cursor a consumer holds after a call.
-    fn through(&self) -> u64 {
+    pub(crate) fn through(&self) -> u64 {
         self.next.get() - 1
     }
 }
@@ -108,7 +108,7 @@ impl RowCoordinates for Numbered {
     }
 }
 
-fn init_wire(zid: &[u8]) -> Vec<u8> {
+pub(crate) fn init_wire(zid: &[u8]) -> Vec<u8> {
     let mut wire = alloc::vec![
         wz_session_core::wire_const::T_MID_INIT,
         0x09,

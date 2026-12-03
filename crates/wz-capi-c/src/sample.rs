@@ -258,14 +258,6 @@ impl SampleMarshal {
         }
     }
 
-    /// R311y568 — the sample's source identity, for the REPLY plane's
-    /// `z_reply_replier_id`, which reads the responder's `(zid, eid)` out of the
-    /// same field `z_sample_source_info` exposes.
-    #[cfg(all(feature = "query", not(feature = "zenoh-c-no-unstable-api")))]
-    pub(crate) fn source_info(&self) -> Option<&wz_runtime_tokio::sample::SourceInfo> {
-        self.source_info.as_ref()
-    }
-
     /// This marshal viewed as the borrowed `z_loaned_sample_t` the C side gets.
     pub(crate) fn as_loaned(&self) -> *const z_loaned_sample_t {
         self as *const SampleMarshal as *const z_loaned_sample_t

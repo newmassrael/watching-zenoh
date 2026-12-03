@@ -612,7 +612,7 @@ impl QueryBuilder {
         );
         assert!(
             params.len() <= REQUEST_QUERY_PARAMETERS_MAX_LEN,
-            "params slice length {} exceeds wz Query codec's max-size ({})",
+            "params slice length {} exceeds the Query codec's max-size ({})",
             params.len(),
             REQUEST_QUERY_PARAMETERS_MAX_LEN,
         );
@@ -2052,7 +2052,7 @@ mod tests {
 
     #[cfg(feature = "codec-request")]
     #[test]
-    #[should_panic(expected = "exceeds wz Query codec's max-size (256)")]
+    #[should_panic(expected = "exceeds the Query codec's max-size (256)")]
     fn build_request_query_with_parameters_rejects_over_max_size() {
         let over: Vec<u8> = vec![0u8; REQUEST_QUERY_PARAMETERS_MAX_LEN + 1];
         let _ = build_request_query_with_parameters(

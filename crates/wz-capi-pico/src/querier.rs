@@ -411,8 +411,9 @@ pub unsafe extern "C" fn z_declare_querier(
 /// [`z_declare_querier`], every get through the querier limited to the set of links `links` its
 /// door admitted, or refused with the code that admission answered: the owned block left null
 /// and the options' moved encoding let go of, as on every refusal of the declaration, and
-/// nothing declared. The set is written into the querier's place before the door returns, so the
-/// querier's first get reads it.
+/// nothing declared. The querier is declared on the set ([`declare_querier_at`]): its key and its
+/// filter's Interest are told on the set's links, and the set is in the querier's place before
+/// the door returns, so the querier's first get reads it.
 ///
 /// # Safety
 /// As [`z_declare_querier`]'s.
@@ -427,33 +428,33 @@ pub(crate) unsafe fn declare_querier_on(
     if querier.is_null() {
         return Z_ERR_NULL;
     }
+    // SAFETY: the caller's: `querier` is a writable owned block, nulled as every declaring door
+    // nulls its block before it declares.
+    unsafe {
+        core::ptr::write_bytes(
+            querier.cast::<u8>(),
+            0,
+            core::mem::size_of::<z_owned_querier_t>(),
+        );
+    }
     let links = match links.admitted() {
         Ok(links) => links,
         Err(code) => {
-            // SAFETY: the caller's: `querier` is a writable owned block, and `options` null or
-            // valid querier options, whose moved encoding is taken once, here.
-            unsafe {
-                core::ptr::write_bytes(
-                    querier.cast::<u8>(),
-                    0,
-                    core::mem::size_of::<z_owned_querier_t>(),
-                );
-                drop(querier_encoding(options));
-            }
+            // SAFETY: the caller's: `options` is null or valid querier options, whose moved
+            // encoding is taken once, here.
+            unsafe { drop(querier_encoding(options)) };
             return code;
         }
     };
     // SAFETY: the caller's.
-    let declared = unsafe { z_declare_querier(zs, querier, keyexpr, options) };
-    if declared == Z_OK {
-        // SAFETY: a querier declared just now: its block's first word is its place, a live
-        // querier no get has read yet, as its handle is not handed back before this returns.
-        unsafe {
-            let state = querier.cast::<*mut QuerierState>().read();
-            addr_of_mut!((*state).links).write(links);
+    match unsafe { declare_querier_at(zs, keyexpr, options, links) } {
+        Ok(state) => {
+            // SAFETY: the caller's: the block's first word is the querier's handle, its place.
+            unsafe { querier.cast::<*mut c_void>().write(state) };
+            Z_OK
         }
+        Err(code) => code,
     }
-    declared
 }
 
 /// The querier door's row.
@@ -478,10 +479,7 @@ unsafe fn querier_encoding(
     }
 }
 
-/// The querier's kind of the declaration body: the options' moved encoding taken, the querier's
-/// place taken from its session before anything is declared, so a session with no place left
-/// refuses the querier and nothing is declared, then its key and write filter declared and the
-/// querier written where it stays.
+/// The querier's kind of the declaration body: [`declare_querier_at`] on no set of its door's.
 ///
 /// # Safety
 /// As [`crate::door::declare`]'s, for querier options.
@@ -492,12 +490,41 @@ unsafe fn declare_querier_row(
     options: *const c_void,
     background: bool,
 ) -> Result<*mut c_void, ZResult> {
-    let options = options.cast::<z_querier_options_t>();
-    let encoding = querier_encoding(options);
     let _ = (callback, background);
+    // SAFETY: the caller's.
+    unsafe {
+        declare_querier_at(
+            zs,
+            keyexpr,
+            options.cast(),
+            wz_session_core::link_restriction::LinkRestriction::Any,
+        )
+    }
+}
+
+/// The querier's declaration: the options' moved encoding taken, the querier's place taken from
+/// its session before anything is declared, so a session with no place left refuses the querier
+/// and nothing is declared, then its key and write filter declared on its set of links and the
+/// querier written where it stays; its place answered. The set is `links`, its door's, or, for a
+/// door that states none, the one its session's config gives the key, if any: the filter's record
+/// keeps it from its declaration, its key and Interest are told on its links, and every get
+/// through the querier is asked of them.
+///
+/// # Safety
+/// As [`crate::door::declare`]'s, for querier options.
+unsafe fn declare_querier_at(
+    zs: *const z_loaned_session_t,
+    keyexpr: *const z_loaned_keyexpr_t,
+    options: *const z_querier_options_t,
+    links: wz_session_core::link_restriction::LinkRestriction,
+) -> Result<*mut c_void, ZResult> {
+    let encoding = querier_encoding(options);
     // A closed session is met by the declaration; a refusal lets the encoding taken above go.
     let (handle, ke) =
         crate::session::declaration_prologue(zs, keyexpr, crate::session::OnClosed::Declare)?;
+    // A door that stated no set takes the one its session's config gives the key, if any.
+    #[cfg(feature = "entity-link-table")]
+    let links = handle.ext.entity_links.entity_set(ke, links);
     let session = PicoSession::of(handle);
     // pico dereferences `options` only when non-null and otherwise takes the
     // defaults, so a null `options` is a valid default querier — which is
@@ -523,6 +550,7 @@ unsafe fn declare_querier_row(
         ke,
         declared_of(keyexpr),
         shape.qos.destination.allows_local(),
+        links,
     )?;
     // Written where it stays: the querier's token holds a lock made in its place.
     let write_state = |place: NonNull<QuerierState>| {
@@ -543,8 +571,7 @@ unsafe fn declare_querier_row(
             addr_of_mut!((*at).encoding).write(encoding);
             CancellationToken::init_in(NonNull::new_unchecked(addr_of_mut!((*at).cancel)));
             #[cfg(feature = "switch-doors")]
-            addr_of_mut!((*at).links)
-                .write(wz_session_core::link_restriction::LinkRestriction::Any);
+            addr_of_mut!((*at).links).write(links);
         }
     };
     let write = |at: *mut Answering<QuerierState>| {
@@ -683,6 +710,7 @@ pub(crate) unsafe fn source_of<'a>(
             links: state.links,
             #[cfg(not(feature = "switch-doors"))]
             links: wz_session_core::link_restriction::LinkRestriction::Any,
+            ext: crate::get_end::GetExt::NONE,
         },
     })
 }
@@ -745,7 +773,9 @@ pub unsafe extern "C" fn z_querier_declare_background_matching_listener(
 ///
 /// # Safety
 /// `querier` must be null or a live loaned querier, which stands for `'a`.
-unsafe fn querier_filter<'a>(querier: *const z_loaned_querier_t) -> Option<FilterOn<'a>> {
+pub(crate) unsafe fn querier_filter<'a>(
+    querier: *const z_loaned_querier_t,
+) -> Option<FilterOn<'a>> {
     let state = handle_at::<z_loaned_querier_t, QuerierState>(querier)?;
     Some(FilterOn {
         filter: &(*state).entity.filter,

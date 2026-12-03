@@ -256,8 +256,11 @@ JOB_ARMED_COMMANDS: dict[str, list[str]] = {"C1cc": ["valgrind"], "C1p32": ["cc"
 #   C1ob: "bwrap is not on PATH; the offline build is measured in a bwrap sandbox", and
 #         "the declared tool 'cc' (...) has no 'as' on PATH" for each command of the tools
 #         `deploy/offline-build.json` declares (`offline_build.py`)
-#   Cmut: "the table pins cargo-mutants <pin> and this machine runs 'none'" (`[tools.cargo-mutants]`
-#         in bx.toml provisions the pin)
+#   Cmut: "the table pins cargo-mutants <pin> and this machine runs 'none'". It is no `needs`
+#         here: a need is judged by running `<program> --version`, which cargo-mutants answers
+#         only as cargo's subcommand (`cargo-mutants mutants --version`), so every machine read
+#         as lacking it (2026-12-03). `[tools.cargo-mutants]` in bx.toml asks it that way, at the
+#         pin, for a run naming the lane (`needed_by`), and provisions it
 #   Vcov, Vtsan, Vasan, Vmiri: "verify.sh: no rustup on PATH (the lanes need its pinned nightly)"
 #         (`scripts/verify.sh`, which installs the nightly crates/wz-fuzz pins through it); Vtsan and
 #         Vasan build their C programs with `cc` and the pico headers they compile against with
@@ -277,7 +280,6 @@ LANE_COMMANDS: dict[str, list[str]] = {
     "C1st": ["bwrap", "strace"],
     "E": ["clang"],
     "C1ob": ["ar", "as", "bwrap", "c++", "cc", "ld"],
-    "Cmut": ["cargo-mutants"],
     "Vcov": ["rustup"],
     "Vtsan": ["cc", "cmake", "rustup"],
     "Vasan": ["cc", "cmake", "rustup"],

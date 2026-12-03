@@ -192,6 +192,14 @@ pub trait ReplyView {
     fn routed(&self) -> bool {
         false
     }
+    /// The node at the far end of the link the Response came over, as the link's handshake
+    /// named it, when the view carries it: none for a reply of this session's own queryable and
+    /// one whose engine states no link. Not the node that answered ([`Self::responder`]): a
+    /// routed reply's link peer is the node that forwarded it. Default `None`.
+    #[cfg(feature = "link-peer")]
+    fn link_peer(&self) -> Option<crate::session_zid::SessionZid> {
+        None
+    }
 }
 
 /// A [`ReplyView`] over loose borrowed fields — the canonical impl for a
@@ -401,6 +409,10 @@ impl ReplyView for ArrivedReply<'_> {
     }
     fn routed(&self) -> bool {
         self.inner.routed()
+    }
+    #[cfg(feature = "link-peer")]
+    fn link_peer(&self) -> Option<crate::session_zid::SessionZid> {
+        self.inner.link_peer()
     }
 }
 

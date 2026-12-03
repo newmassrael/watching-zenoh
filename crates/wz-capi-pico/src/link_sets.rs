@@ -29,6 +29,8 @@ use core::ffi::c_char;
 
 use wz_session_core::link_restriction::{LinkRestriction, LinkRestrictionError, LINK_SLOTS};
 
+#[cfg(feature = "keyexpr-on-links")]
+use crate::abi::z_owned_keyexpr_t;
 use crate::abi::{z_loaned_keyexpr_t, z_moved_bytes_t};
 use crate::door_links::DoorLinks;
 use crate::get::{z_get_options_t, z_moved_closure_reply_t, GetFrom};
@@ -44,14 +46,7 @@ use crate::query::{z_moved_closure_query_t, z_owned_queryable_t, z_queryable_opt
 use crate::result::{ZResult, ZEXT_ERR_POLICY_OFF, Z_ERR_INVALID, Z_ERR_NULL, Z_OK};
 use crate::session::{z_loaned_session_t, z_subscriber_options_t};
 
-/// A set of the session's links, one bit per slot: bit `n` names slot `n`. Made by
-/// [`zext_link_set_from_slots`]; a value that names no slot is no set, and every door refuses it.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct zext_link_set_t {
-    /// The slots of the set, bit `n` for slot `n`.
-    pub slots: u64,
-}
+pub use crate::link_slots::zext_link_set_t;
 
 /// Write into `out` the set of the `count` slots `slots` names; a slot named twice is named
 /// once. `Z_ERR_NULL` for a null `out`, or a null `slots` with a count, and `Z_ERR_INVALID`
@@ -86,9 +81,11 @@ pub unsafe extern "C" fn zext_link_set_from_slots(
 
 /// The set `links` states: no set for no pointer, `Z_ERR_INVALID` for a value that names no slot.
 fn shape(links: Option<&zext_link_set_t>) -> Result<LinkRestriction, ZResult> {
-    let Some(links) = links else {
-        return Ok(LinkRestriction::Any);
-    };
+    links.map_or(Ok(LinkRestriction::Any), restriction_of)
+}
+
+/// The set a value names, `Z_ERR_INVALID` for one that names no slot.
+pub(crate) fn restriction_of(links: &zext_link_set_t) -> Result<LinkRestriction, ZResult> {
     let mask = links.slots;
     LinkRestriction::only((0..LINK_SLOTS).filter(|slot| mask & (1u64 << *slot) != 0))
         .map_err(refusal)
@@ -117,6 +114,28 @@ unsafe fn admitted_on(zs: *const z_loaned_session_t, links: *const zext_link_set
             None => Err(Z_ERR_NULL),
         }
     }))
+}
+
+/// `z_declare_keyexpr`, the declaration told to the nodes behind the links `links` names only
+/// (null for every link): a declaration apart from one of the same key on other links or on none,
+/// shared by a later declaration of the key on the same set alone. An entity declared on the key
+/// names it by the declaration only where the entity's own set lies within this one, and a put or a
+/// get, which may go to any link, names the key whole. `declared` is written on `Z_OK` alone.
+///
+/// # Safety
+/// As `z_declare_keyexpr`; `links` must be null or a readable set.
+#[cfg(feature = "keyexpr-on-links")]
+#[no_mangle]
+pub unsafe extern "C" fn zext_declare_keyexpr_on_links(
+    zs: *const z_loaned_session_t,
+    declared: *mut z_owned_keyexpr_t,
+    keyexpr: *const z_loaned_keyexpr_t,
+    links: *const zext_link_set_t,
+) -> ZResult {
+    crate::ffi::guarded(|| {
+        // SAFETY: the caller's.
+        unsafe { crate::keyexpr::declare_keyexpr_on(zs, declared, keyexpr, admitted_on(zs, links)) }
+    })
 }
 
 /// `z_declare_publisher`, every put and delete of the publisher sent on the links `links` names
@@ -328,7 +347,7 @@ pub unsafe extern "C" fn zext_put_on_links(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A set is the slots it names, each named once, and `zext_link_set_from_slots` refuses no slot
@@ -411,7 +430,7 @@ mod tests {
         feature = "config-policy",
         feature = "config-limits"
     ))]
-    mod sessions {
+    pub(crate) mod sessions {
         use core::ffi::{c_void, CStr};
         use core::sync::atomic::{AtomicUsize, Ordering};
         use std::ffi::CString;
@@ -433,10 +452,21 @@ mod tests {
 
         /// A session opened from a config that names `locator` under `key`, its
         /// `entity-link-restriction` stated `value`, which the test build's domain holds both
-        /// values of, and room for the entities a test holds at once: four subscribers, two
+        /// values of, and room for the entities a test holds at once: four subscribers, four
         /// publishers and the keys they declare, past the one subscriber a session of this
         /// ABI opens with (`[limit.pico_open]` of `MAX_SUBSCRIPTIONS`).
-        unsafe fn open(key: u8, locator: &str, value: &CStr) -> z_owned_session_t {
+        pub(crate) unsafe fn open(key: u8, locator: &str, value: &CStr) -> z_owned_session_t {
+            let mut config = config_for(key, locator, value);
+            let mut session: z_owned_session_t = core::mem::zeroed();
+            assert_eq!(
+                z_open(&mut session, z_config_move(&mut config), core::ptr::null()),
+                Z_OK
+            );
+            session
+        }
+
+        /// The config [`open`] opens a session from.
+        pub(crate) unsafe fn config_for(key: u8, locator: &str, value: &CStr) -> z_owned_config_t {
             let locator = CString::new(locator).expect("a locator");
             let mut config: z_owned_config_t = core::mem::zeroed();
             assert_eq!(z_config_default(&mut config), Z_OK);
@@ -448,7 +478,7 @@ mod tests {
                 zp_config_insert(
                     z_config_loan_mut(&mut config),
                     crate::config_limits::ZEXT_CONFIG_LIMITS_KEY,
-                    c"MAX_SUBSCRIPTIONS=4,MAX_PUBLISHERS=2,MAX_DECLARED_KEYEXPRS=8".as_ptr(),
+                    c"MAX_SUBSCRIPTIONS=4,MAX_PUBLISHERS=4,MAX_DECLARED_KEYEXPRS=8".as_ptr(),
                 ),
                 Z_OK
             );
@@ -461,43 +491,38 @@ mod tests {
                 Z_OK,
                 "the test build's domain of entity-link-restriction holds {value:?}"
             );
-            let mut session: z_owned_session_t = core::mem::zeroed();
-            assert_eq!(
-                z_open(&mut session, z_config_move(&mut config), core::ptr::null()),
-                Z_OK
-            );
-            session
+            config
         }
 
-        unsafe fn close(mut session: z_owned_session_t) {
+        pub(crate) unsafe fn close(mut session: z_owned_session_t) {
             z_close(z_session_loan_mut(&mut session), core::ptr::null());
             z_session_drop(z_session_move(&mut session));
         }
 
-        fn listen_locator() -> String {
+        pub(crate) fn listen_locator() -> String {
             format!(
                 "tcp/127.0.0.1:{}",
                 wz_runtime_tokio_test_support::free_port()
             )
         }
 
-        unsafe extern "C" fn count_drop(context: *mut c_void) {
+        pub(crate) unsafe extern "C" fn count_drop(context: *mut c_void) {
             (*context.cast::<AtomicUsize>()).fetch_add(1, Ordering::SeqCst);
         }
 
-        unsafe extern "C" fn count_sample(
+        pub(crate) unsafe extern "C" fn count_sample(
             _sample: *const crate::z_loaned_sample_t,
             context: *mut c_void,
         ) {
             (*context.cast::<AtomicUsize>()).fetch_add(1, Ordering::SeqCst);
         }
 
-        fn key(text: &'static str) -> z_loaned_keyexpr_t {
+        pub(crate) fn key(text: &'static str) -> z_loaned_keyexpr_t {
             z_loaned_keyexpr_t::borrowed(text.as_ptr(), text.len())
         }
 
         /// Whether the bytes of `block` are all zero: the null state a refused declaration leaves.
-        fn is_null<T>(block: &T) -> bool {
+        pub(crate) fn is_null<T>(block: &T) -> bool {
             // SAFETY: `block` is a live value of `size_of::<T>()` bytes, read as bytes.
             let bytes = unsafe {
                 core::slice::from_raw_parts(
@@ -700,7 +725,7 @@ mod tests {
         }
 
         /// Wait until `done`, for at most five seconds, each session stepped by its read task.
-        fn until(what: &str, done: impl Fn() -> bool) {
+        pub(crate) fn until(what: &str, done: impl Fn() -> bool) {
             let deadline = Instant::now() + Duration::from_secs(5);
             while !done() {
                 assert!(Instant::now() < deadline, "timed out waiting for {what}");

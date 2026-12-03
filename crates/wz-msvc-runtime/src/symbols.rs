@@ -56,15 +56,19 @@ jump_label!("memmove", crate::mem::memmove);
 jump_label!("memset", crate::mem::memset);
 jump_label!("memcmp", crate::mem::memcmp);
 jump_label!("strlen", crate::mem::strlen);
+jump_label!("strchr", crate::string::strchr);
+jump_label!("strstr", crate::string::strstr);
 
 #[cfg(target_arch = "x86")]
-jump_label!("_aulldiv", crate::div64::aulldiv);
+jump_label!("_allmul", crate::int64::allmul);
 #[cfg(target_arch = "x86")]
-jump_label!("_aullrem", crate::div64::aullrem);
+jump_label!("_aulldiv", crate::int64::aulldiv);
 #[cfg(target_arch = "x86")]
-jump_label!("_alldiv", crate::div64::alldiv);
+jump_label!("_aullrem", crate::int64::aullrem);
 #[cfg(target_arch = "x86")]
-jump_label!("_allrem", crate::div64::allrem);
+jump_label!("_alldiv", crate::int64::alldiv);
+#[cfg(target_arch = "x86")]
+jump_label!("_allrem", crate::int64::allrem);
 
 // `_fltused`: the marker every object that uses floating point names, read by nothing.
 global_asm!(
@@ -89,26 +93,206 @@ global_asm!(
 );
 
 // The DLL's entry, which the linker names for a DLL: there is no C runtime to start, so every
-// notice the loader gives (attach, detach) succeeds (`TRUE`).
+// notice the loader gives (attach, detach) succeeds (`TRUE`). The process's attach (reason 1)
+// first draws the buffer security cookie (`attach`), before any function of the DLL runs.
 #[cfg(target_arch = "x86_64")]
 global_asm!(
     ".text",
     concat!(".globl ", symbol!("_DllMainCRTStartup")),
     ".p2align 4",
     concat!(symbol!("_DllMainCRTStartup"), ":"),
+    "cmp edx, 1",
+    "jne 2f",
+    // The 32 bytes of the callee's home area and the 8 that align the stack to 16 at the call.
+    "sub rsp, 40",
+    "call {attach}",
+    "add rsp, 40",
+    "2:",
     "mov eax, 1",
     "ret",
+    attach = sym attach,
 );
-// x86: `stdcall`, three arguments, so the decorated name and `ret 12`.
+// x86: `stdcall`, three arguments, so the decorated name and `ret 12`; the reason is the second.
 #[cfg(target_arch = "x86")]
 global_asm!(
     ".text",
     concat!(".globl ", symbol!("_DllMainCRTStartup"), "@12"),
     ".p2align 4",
     concat!(symbol!("_DllMainCRTStartup"), "@12:"),
+    "cmp dword ptr [esp + 8], 1",
+    "jne 2f",
+    "call {attach}",
+    "2:",
     "mov eax, 1",
     "ret 12",
+    attach = sym attach,
 );
+
+// The buffer security check's runtime (`/GS`), which the C code the library links is compiled
+// with: the cookie, its check at a function's return, the report of a refused index and, on x64,
+// the handler that checks the cookie of a frame an exception passes through (`crate::gs`).
+
+/// The symbol of the `fastcall` C name `$name` with `$bytes` of arguments, x86's decoration.
+#[cfg(all(target_arch = "x86", not(test)))]
+macro_rules! fastcall_symbol {
+    ($name:literal, $bytes:literal) => {
+        concat!("\"@", $name, "@", $bytes, "\"")
+    };
+}
+#[cfg(all(target_arch = "x86", test))]
+macro_rules! fastcall_symbol {
+    ($name:literal, $bytes:literal) => {
+        concat!("\"@wzrt_", $name, "@", $bytes, "\"")
+    };
+}
+
+// The cookie: Visual Studio's default until the process's attach draws it (`crate::gs::DEFAULT_COOKIE`).
+#[cfg(target_arch = "x86_64")]
+global_asm!(
+    ".data",
+    concat!(".globl ", symbol!("__security_cookie")),
+    ".p2align 3",
+    concat!(symbol!("__security_cookie"), ":"),
+    ".quad 0x00002B992DDFA232",
+    ".text",
+);
+#[cfg(target_arch = "x86")]
+global_asm!(
+    ".data",
+    concat!(".globl ", symbol!("__security_cookie")),
+    ".p2align 2",
+    concat!(symbol!("__security_cookie"), ":"),
+    ".long 0xBB40E64E",
+    ".text",
+);
+
+extern "C" {
+    // The label above, read and written by name (x86's leading underscore is the target's own).
+    #[cfg_attr(not(test), link_name = "__security_cookie")]
+    #[cfg_attr(test, link_name = "wzrt___security_cookie")]
+    static mut SECURITY_COOKIE: usize;
+}
+
+// The process's random generator, which the library's own random bytes come from too
+// (`bcryptprimitives.dll`, one of the package's system imports).
+#[cfg_attr(
+    target_arch = "x86",
+    link(
+        name = "bcryptprimitives.dll",
+        kind = "raw-dylib",
+        modifiers = "+verbatim",
+        import_name_type = "undecorated"
+    )
+)]
+#[cfg_attr(
+    not(target_arch = "x86"),
+    link(
+        name = "bcryptprimitives.dll",
+        kind = "raw-dylib",
+        modifiers = "+verbatim"
+    )
+)]
+extern "system" {
+    fn ProcessPrng(data: *mut u8, len: usize) -> i32;
+}
+
+/// The process's attach: the cookie drawn from the process's random generator. `ProcessPrng` is
+/// documented never to fail; were it to, the cookie would be the default's successor, which
+/// `fresh_cookie` makes of the default.
+extern "C" fn attach() {
+    let mut random = 0usize;
+    // SAFETY: the generator writes `size_of::<usize>()` bytes into `random`, which holds them.
+    let drawn = unsafe {
+        ProcessPrng(
+            core::ptr::addr_of_mut!(random).cast(),
+            core::mem::size_of::<usize>(),
+        )
+    };
+    let cookie = crate::gs::fresh_cookie(if drawn != 0 {
+        random
+    } else {
+        crate::gs::DEFAULT_COOKIE
+    });
+    // SAFETY: the loader calls the entry with its lock held, before any function of the DLL runs,
+    // so nothing reads the cookie while it is written.
+    unsafe { core::ptr::addr_of_mut!(SECURITY_COOKIE).write(cookie) };
+}
+
+/// Ends the process with the fast-fail `code`, which nothing in the process can intercept, as
+/// Visual Studio's runtime ends it on a failed check. The labels above and below raise it in their
+/// own instructions; the x64 frame handler, a Rust function, raises it here.
+#[cfg(target_arch = "x86_64")]
+fn fast_fail(code: u32) -> ! {
+    // SAFETY: the fast-fail interrupt ends the process; nothing returns.
+    unsafe { core::arch::asm!("int 0x29", in("ecx") code, options(noreturn, nostack)) }
+}
+
+// `__security_check_cookie`: the stored value in `rcx` (x64) or `ecx` (x86, `fastcall`). Equal
+// to the cookie, it returns with every register but the flags as it found them, the function's
+// return value among them; otherwise the process ends.
+#[cfg(target_arch = "x86_64")]
+global_asm!(
+    ".text",
+    concat!(".globl ", symbol!("__security_check_cookie")),
+    ".p2align 4",
+    concat!(symbol!("__security_check_cookie"), ":"),
+    concat!(
+        "cmp rcx, qword ptr [rip + ",
+        symbol!("__security_cookie"),
+        "]"
+    ),
+    "jne 2f",
+    "ret",
+    "2:",
+    "mov ecx, 2",
+    "int 0x29",
+);
+#[cfg(target_arch = "x86")]
+global_asm!(
+    ".text",
+    concat!(".globl ", fastcall_symbol!("__security_check_cookie", "4")),
+    ".p2align 4",
+    concat!(fastcall_symbol!("__security_check_cookie", "4"), ":"),
+    concat!("cmp ecx, dword ptr [", symbol!("__security_cookie"), "]"),
+    "jne 2f",
+    "ret",
+    "2:",
+    "mov ecx, 2",
+    "int 0x29",
+);
+
+// `__report_rangecheckfailure`: an index the compiler's range check refused ends the process.
+global_asm!(
+    ".text",
+    concat!(".globl ", symbol!("__report_rangecheckfailure")),
+    ".p2align 4",
+    concat!(symbol!("__report_rangecheckfailure"), ":"),
+    "mov ecx, 8",
+    "int 0x29",
+);
+
+/// `__GSHandlerCheck`, the x64 language handler of a `/GS` frame: the frame's cookie checked
+/// (`crate::gs::frame_cookie`) and the search for a handler continued (`ExceptionContinueSearch`,
+/// 1), since the frame handles no exception itself.
+///
+/// # Safety
+/// Called by the system's exception dispatcher with its context for such a frame.
+#[cfg(target_arch = "x86_64")]
+unsafe extern "C" fn gs_handler_check(
+    _record: *mut core::ffi::c_void,
+    establisher_frame: u64,
+    _context: *mut core::ffi::c_void,
+    dispatcher: *const crate::gs::DispatcherContext,
+) -> i32 {
+    if crate::gs::frame_cookie(establisher_frame, dispatcher)
+        != core::ptr::addr_of!(SECURITY_COOKIE).read()
+    {
+        fast_fail(crate::gs::FAST_FAIL_STACK_COOKIE_CHECK_FAILURE);
+    }
+    1
+}
+#[cfg(target_arch = "x86_64")]
+jump_label!("__GSHandlerCheck", gs_handler_check);
 
 // `__chkstk` on x64: touches each page from the caller's stack pointer down by `rax` bytes, in
 // order, so the system's guard page grows the stack; `rsp` is left alone, the caller lowers it.

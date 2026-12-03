@@ -216,6 +216,7 @@ impl NodeGroup {
             WireKey::literal(),
             None,
             wz_capi_port::EntityOrder::Queryable {
+                history: false,
                 complete: true,
                 allowed_origin: Locality::Any,
                 sink: answer,

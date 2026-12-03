@@ -3220,8 +3220,8 @@ mod tests {
     /// A closed link answers what it is asked of its stores as the variant it holds does, one body
     /// for both kinds: the place and length of a slot it lent, whether the slot may stay held, and
     /// whether its store has the memory for another. Turned red by a whole link that reads another
-    /// store than its variant's (`IpLink::stores`), or a stream link whose stores are not the ones
-    /// its own sends lend from.
+    /// store than its variant's, or a stream link whose stores are not the ones its own sends lend
+    /// from.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     #[test]
     fn a_closed_link_answers_its_stores_as_its_variant() {

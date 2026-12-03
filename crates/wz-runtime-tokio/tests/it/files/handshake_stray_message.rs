@@ -10,7 +10,8 @@
 //! await, driven through the real dispatch (`poll_and_dispatch_one`) with each value selected on
 //! the session's own snapshot. `fail` is upstream's (the attempt ends with `framing.error`, so a
 //! Close(INVALID)); `ignore` drops the message and the step keeps waiting, and a late Init or
-//! Open that reaches an established session is no sign of the peer's life.
+//! Open that reaches an established session is no sign of the peer's life. An OpenSyn whose cookie
+//! the acceptor refuses is judged the same way.
 //!
 //! A value the build's domain leaves out is not selectable, and its half of each test is skipped:
 //! the build cannot run a session under it.
@@ -492,4 +493,98 @@ async fn under_ignore_no_answer_is_held_or_sent_again() {
     let before = driver.snapshot().sends.len();
     let _ = deliver(&actions, &mut engine, craft_initack_wire(&[0x55; 8])).await;
     assert_eq!(driver.snapshot().sends.len(), before);
+}
+
+/// The cookie an acceptor's InitAck carried, read off the bytes it sent.
+#[cfg(feature = "session-unicast-accept")]
+fn init_ack_cookie(init_ack: &[u8]) -> Vec<u8> {
+    use wz_session_core::inbound::{parse_inbound, InboundFrame};
+    match parse_inbound(init_ack).expect("wz parses its own InitAck") {
+        InboundFrame::Init {
+            is_ack: true, body, ..
+        } => body.cookie.map(|c| c.to_vec()).unwrap_or_default(),
+        other => panic!("not an InitAck: {other:?}"),
+    }
+}
+
+/// An acceptor given the OpenSyn it awaits with a cookie it refuses (one it never minted, and
+/// none): `fail` ends the attempt with a Close(INVALID) on the wire, as upstream's acceptor
+/// answers an unknown cookie; `ignore` and `ignore-and-replay` send nothing, the step keeps
+/// waiting, and the OpenSyn echoing the minted cookie still opens the session. Red while the
+/// acceptor drops every refused cookie silently whatever the policy.
+#[cfg(feature = "session-unicast-accept")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_open_syn_with_a_refused_cookie_is_judged_by_the_policy() {
+    use wz_codecs::wire_const::{T_MID_CLOSE, T_MID_OPEN};
+    use wz_runtime_tokio::session_glue::CloseReason;
+    use wz_session_wire_fixtures::{craft_initsyn_wire, craft_opensyn_wire};
+    let mid = |bytes: &Vec<u8>| bytes.first().map(|header| header & 0x1f);
+    for refused in [&[0xFFu8; 16][..], &[][..]] {
+        for value in ALL_VALUES {
+            let Some((driver, actions, mut engine)) = recording_session_under(value) else {
+                continue;
+            };
+            engine.process_event(E::InboundStart);
+            let _ = deliver(&actions, &mut engine, craft_initsyn_wire()).await;
+            assert_eq!(engine.get_current_state(), S::SentInitAck, "{value:?}");
+            let sent = driver.snapshot().sends;
+            let minted = init_ack_cookie(&sent.last().expect("the InitAck went out").0);
+            assert_ne!(
+                minted.as_slice(),
+                refused,
+                "the refused cookie is not the minted one"
+            );
+
+            let outcome = deliver(&actions, &mut engine, craft_opensyn_wire(refused)).await;
+            let answered: Vec<Vec<u8>> = driver.snapshot().sends[sent.len()..]
+                .iter()
+                .map(|(bytes, _)| bytes.clone())
+                .collect();
+            assert!(
+                !answered.iter().any(|bytes| mid(bytes) == Some(T_MID_OPEN)),
+                "{value:?} {refused:?}: no OpenAck answers a refused cookie: {answered:?}"
+            );
+            if value == HandshakeStrayMessage::Fail {
+                assert!(
+                    matches!(outcome, DriverLoopOutcome::HandshakeStrayRejected),
+                    "fail {refused:?}: {outcome:?}"
+                );
+                assert_eq!(
+                    engine.get_current_state(),
+                    S::Closing,
+                    "fail {refused:?}: the attempt ends, as upstream's acceptor ends it"
+                );
+                let closes: Vec<&Vec<u8>> = answered
+                    .iter()
+                    .filter(|&bytes| mid(bytes) == Some(T_MID_CLOSE))
+                    .collect();
+                assert_eq!(closes.len(), 1, "fail {refused:?}: one Close: {answered:?}");
+                assert_eq!(
+                    closes[0].get(1).copied(),
+                    Some(CloseReason::Invalid as u8),
+                    "fail {refused:?}: the peer reads INVALID, upstream's reason"
+                );
+                continue;
+            }
+            assert!(
+                matches!(outcome, DriverLoopOutcome::HandshakeStrayIgnored),
+                "{value:?} {refused:?}: {outcome:?}"
+            );
+            assert_eq!(
+                engine.get_current_state(),
+                S::SentInitAck,
+                "{value:?} {refused:?}: the acceptor still awaits the OpenSyn"
+            );
+            assert!(
+                answered.is_empty(),
+                "{value:?} {refused:?}: nothing answers it: {answered:?}"
+            );
+            let _ = deliver(&actions, &mut engine, craft_opensyn_wire(&minted)).await;
+            assert_eq!(
+                engine.get_current_state(),
+                S::Established,
+                "{value:?} {refused:?}: the minted cookie still opens the session"
+            );
+        }
+    }
 }

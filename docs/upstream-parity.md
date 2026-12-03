@@ -447,7 +447,7 @@ derived from the declaration and never chosen by hand:
      so does `--check` after its findings.
   8. **The DLL a Windows release ships has its rows too.** `pico-release-windows-x64` and
      `pico-release-windows-x86` hold the release DLL of the Windows package (`--stdlib nostd`,
-     the single library, profile `host-peer-ext`) under zenoh-pico built as the same build on the
+     the single library, profile `host-peer-ext-admin`) under zenoh-pico built as the same build on the
      Windows runner, in the Platform workflow's package job, the job that builds the package: the
      table and the rule of a row are the ones above (`scripts/lib/pico_host_ceiling.py`, which
      both lanes import), and Layer C1cs holds the Windows rows to their shape and population on
@@ -479,12 +479,12 @@ derived from the declaration and never chosen by hand:
      doors, which zenoh-pico has no switch of, so its ratio is no verdict of like against like, no
      debt, and no condition of a release.
   9. **The like-for-like verdict of the release DLL, and its doors apart.** The release DLL is
-     `host-peer-ext`: zenoh-pico's features with the peer role, the advanced plane, the unstable
+     `host-peer-ext-admin`: zenoh-pico's features with the peer role, the advanced plane, the unstable
      API and connectivity, whose switches the reference turns on with them, and wz's own doors
      (`zext_*`), which zenoh-pico has no switch of. A door's bytes therefore count on wz's side
      alone, and rule 8's row is the release DLL whole, held so that it does not grow, and no
      verdict of like against like. The verdict is `pico-api-windows-x64` and
-     `pico-api-windows-x86`: the release DLL's twin (`configs/profiles/host-peer.conf`), the
+     `pico-api-windows-x86`: the release DLL's twin (`configs/profiles/host-peer-admin.conf`), the
      zenoh-pico preset with the four switches of zenoh-pico's the release turns on and none of
      wz's own doors or behaviours (owner's delegated ruling of 2026-11-28, D-API-1 form (a),
      `docs/c-abi-migration/api-size.md` section 4.1), built as the release DLL is (without `std`, the
@@ -499,7 +499,7 @@ derived from the declaration and never chosen by hand:
      `pico_windows_package.py --size-features` builds and grades them in the job that
      reads rule 8's row, against the reference that step built: it fails a library whose derived
      zenoh-pico is not that reference (a door that turns a switch of zenoh-pico's on would need a
-     reference of its own), and fails when `host-peer-ext`'s features are not `host-peer`'s and
+     reference of its own), and fails when `host-peer-ext-admin`'s features are not `host-peer-admin`'s and
      exactly the doors and behaviours that have rows (`RELEASE_DOORS`, `RELEASE_BEHAVIOURS`), so
      a feature added to the release has its rows from the commit that adds it. The library with `std` is no release form (the release
      workflow ships the one library without it, and `--release` refuses a set with `std`), so no
@@ -614,7 +614,7 @@ derived from the declaration and never chosen by hand:
   session needs is reserved at open from the configured limits, and nothing is allocated after.
   The engine and its pools are the decision record `docs/c-abi-engine-and-memory.md`; this is how
   the migration to it is held. Layer C1nh builds the release profile's library
-  (`configs/profiles/host-peer-ext.conf`, resolved as the packager resolves it) and runs `crates/wz-capi-pico/tests/no_heap_after_open.rs`: two sessions open
+  (`configs/profiles/host-peer-ext-admin.conf`, resolved as the packager resolves it) and runs `crates/wz-capi-pico/tests/no_heap_after_open.rs`: two sessions open
   over the program's own transport, and each operation family (a publisher declared and
   undeclared, a small put and one near the batch limit, the subscriber's receiving of each, a get
   and the queryable's reply, a key expression declared, a liveliness token and a liveliness get,
