@@ -1108,6 +1108,21 @@ impl<K: LockKind, X: Send + 'static> FacePlace<K, X> {
         }
         Some(PlaceHold { hold, _rank: rank })
     }
+
+    /// [`Self::hold_lent`] that waits for nothing, as [`Self::try_lend`] finds the place: the
+    /// hold, [`Lend::Empty`] while the place holds no transport, and [`Lend::Held`] while another
+    /// thread holds it or the calling thread is inside a hold of it.
+    #[inline]
+    pub fn try_hold_lent(&self) -> Lend<PlaceHold<'_, K, X>> {
+        let Some(hold) = self.place.try_lock() else {
+            return Lend::Held;
+        };
+        if hold.is_none() {
+            return Lend::Empty;
+        }
+        let rank = place_tried::<K, _>(&self.place);
+        Lend::Lent(PlaceHold { hold, _rank: rank })
+    }
 }
 
 /// A hold of a [`FacePlace`]'s values as a value of its own ([`FacePlace::hold_lent`]): the
@@ -2219,6 +2234,70 @@ mod face_place_tests {
             assert_eq!(place.try_lend(|transport| *transport), Lend::Held);
             go_tx.send(()).ok();
         });
+        assert_eq!(place.try_lend(|transport| *transport), Lend::Lent(3));
+    }
+
+    /// A hold that does not wait finds an empty place empty, a confined face inside its own lend
+    /// held, and a free one lent, which a try then finds held until the hold drops. Turned red by a
+    /// try of the place's lock that is answered while the lock is held (a second `&mut` of the
+    /// values), or a hold that keeps no lock of the place (`FacePlace::try_hold_lent`).
+    #[test]
+    fn a_hold_that_does_not_wait_finds_a_confined_face_as_a_try_does() {
+        let place = Place::empty();
+        assert!(matches!(place.try_hold_lent(), Lend::Empty));
+        place.hold(4);
+        let inside = place.lend(|_| matches!(place.try_hold_lent(), Lend::Held));
+        assert_eq!(
+            inside,
+            Some(true),
+            "a hold inside the face's own lend is refused"
+        );
+        {
+            let Lend::Lent(mut held) = place.try_hold_lent() else {
+                panic!("a free face is held");
+            };
+            if let Some(value) = held.as_mut() {
+                *value += 1;
+            }
+            assert_eq!(place.try_lend(|transport| *transport), Lend::Held);
+        }
+        assert_eq!(place.try_lend(|transport| *transport), Lend::Lent(5));
+    }
+
+    /// A hold that does not wait finds a face another thread holds and takes nothing, finds it
+    /// again once that thread lets go, and holds it then against that thread's try. Turned red by
+    /// a hold that waits (`FacePlace::try_hold_lent`), or one that takes a held face.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_hold_that_does_not_wait_finds_a_face_another_thread_holds() {
+        extern crate std;
+        let place = FacePlace::<super::Shared, u32>::empty();
+        place.hold(3);
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+        let shared = &place;
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                shared.lend(|_| {
+                    held_tx.send(()).ok();
+                    go_rx.recv().ok();
+                });
+            });
+            held_rx.recv().ok();
+            assert!(matches!(place.try_hold_lent(), Lend::Held));
+            go_tx.send(()).ok();
+        });
+        let Lend::Lent(held) = place.try_hold_lent() else {
+            panic!("the face is free once the other thread let go");
+        };
+        let tried = std::thread::scope(|scope| {
+            scope
+                .spawn(|| shared.try_lend(|transport| *transport))
+                .join()
+                .expect("the other thread tried the face")
+        });
+        assert_eq!(tried, Lend::Held);
+        drop(held);
         assert_eq!(place.try_lend(|transport| *transport), Lend::Lent(3));
     }
 }

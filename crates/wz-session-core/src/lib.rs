@@ -236,6 +236,11 @@ pub mod slot_map;
 // links it.
 pub mod session_tables;
 
+// The write filters' verdicts and plain ways, a word a row, read by a put that finds its session
+// held with nothing of the session taken. Unconditional, like [`session_tables`]; its plain ways
+// are the `alloc` profile's, as a filter's row keeps one there alone.
+pub mod filter_verdicts;
+
 // The session's state as its layer holds it, apart from the links and the engine that drives
 // them: the tables of what it declared and asked, in the engine's own types where its parts are
 // the engine's. Unconditional, like [`session_tables`]: it is a value and needs no feature.
@@ -352,6 +357,10 @@ pub mod key_gate;
 // reason the closed key set's modules are.
 #[cfg(feature = "shared-key-ids")]
 pub mod shared_key_ids;
+
+// What one link of a session is opened with apart from the session's (`link-settings`).
+#[cfg(feature = "link-settings")]
+pub mod link_settings;
 
 // The pace of a paced declaration replay: `ReplayPacing`, the burst and the interval between
 // turns, and the pace a session's snapshot states through the `declaration-sync-pacing` policy.
@@ -540,6 +549,11 @@ pub mod link_restriction;
 // Addressing a query to one node by its identity (policy `targeted-query`): the value's rules
 // and the refusal a build without the policy gives. no_std + no_alloc clean; unconditional.
 pub mod peer_target;
+
+// The node at the far end of the link a message came over, which the engine that read it states on
+// the query and reply views it hands on. no_std + no_alloc clean.
+#[cfg(feature = "link-peer")]
+pub mod link_peer;
 
 // Offering a publish again when no link had room (policy `publisher-admission-retry`): the
 // value a publish states and the refusal a build without the policy gives. no_std + no_alloc

@@ -78,10 +78,12 @@ use wz_session_core::app_link_table::{
 use wz_session_core::app_transport::{AppTransport, SessionTransport};
 use wz_session_core::byte_cells::{ByteBuf, CellFlag};
 use wz_session_core::group_locator::{GroupLocator, UdpGroup};
+use wz_session_core::link::LostCause;
 
 use crate::erased_socket::HoldsSocket;
 use crate::group_transport::{
-    GroupBuffer, GroupReceive, GroupRx, GroupSend, GroupSource, GroupTransport, SplitGroup,
+    GroupBuffer, GroupOpen, GroupReceive, GroupRx, GroupSend, GroupSource, GroupTransport,
+    SplitGroup,
 };
 use crate::ip_link::{owned_open_opened, OwnedLink};
 use crate::ip_stack::heap_link;
@@ -89,7 +91,7 @@ use crate::link_cells::{CellRc, CellSource, CountKind, OneTask};
 use crate::link_storage::{BufferSource, LinkBuffers, RxOf, TxOf};
 use crate::session_drive::{
     Dialled, LinkListener, LinkOpenError, LinkProto, LinkWait, LinkWaits, Locator, NoWaits,
-    OpenedLink, PendingDial, SessionLinks, StackWake, WaitOn,
+    OpenedLink, PendingDial, PortOpen, SessionLinks, StackWake, WaitOn,
 };
 use crate::stream_link::{
     stream_ends_fit, StreamDial, StreamDriver, StreamEnds, StreamListen, StreamSocket,
@@ -119,8 +121,9 @@ pub enum AppLinkError {
     Full,
     /// A socket of this kind is opened through [`AppLinks`], never bound on its own.
     NotCarried,
-    /// The link ended, and the program said why (`AppLinkTable::state_cause`).
-    Stated(wz_session_core::link::LinkCause),
+    /// The link ended, for the cause the event that ended it decided, or the one the program
+    /// stated (`AppLinkTable::end_cause`): what every reach that meets the end is told.
+    Ended(LostCause),
 }
 
 /// Waiting on a link: parking the waiting thread until the link's wake comes (`wait_parked`),
@@ -146,12 +149,14 @@ mod wait_parked {
 
     use wz_host_sync::{Condvar, Mutex, MutexGuard};
 
-    /// The count of the wakes a link has had, the condition variable its waiters wait on, and
-    /// whether the stack's wake was woken since a wait last took it.
+    /// The count of the wakes a link has had, the condition variable its waiters wait on,
+    /// whether the stack's wake was woken since a wait last took it, and the wake of another
+    /// stack's that each of these wakes as well ([`Waits::wake_beside`]).
     struct LinkWake {
         wakes: Mutex<u64>,
         changed: Condvar,
         woken: AtomicBool,
+        beside: Mutex<Option<Waker>>,
     }
 
     /// The stack's wake ([`Waits::stack_waker`]): it marks itself woken before it wakes the
@@ -180,6 +185,9 @@ mod wait_parked {
             *wakes = wakes.wrapping_add(1);
             drop(wakes);
             self.changed.notify_all();
+            if let Some(beside) = self.beside.lock().as_ref() {
+                beside.wake_by_ref();
+            }
         }
     }
 
@@ -240,6 +248,7 @@ mod wait_parked {
                 wakes: Mutex::new(0),
                 changed: Condvar::new(),
                 woken: AtomicBool::new(false),
+                beside: Mutex::new(None),
             });
             let waker = Waker::from(Arc::clone(&wake));
             Self { wake, waker }
@@ -256,6 +265,17 @@ mod wait_parked {
         /// Whether the stack's wake was woken since a wait last took it; taking it makes it quiet.
         pub(super) fn take_woken(&self) -> bool {
             self.wake.woken.swap(false, Ordering::AcqRel)
+        }
+
+        /// The waker every wait on these hands the program's calls.
+        pub(super) fn waker(&self) -> Option<&Waker> {
+            Some(&self.waker)
+        }
+
+        /// Wake `waker` as well at every wake of these from now on, in place of any named before.
+        pub(super) fn wake_beside(&self, waker: &Waker) -> bool {
+            *self.wake.beside.lock() = Some(waker.clone());
+            true
         }
 
         /// How many wakes the link has had: read before `pending` is asked, so a wake that comes
@@ -337,6 +357,16 @@ mod wait_turns {
             false
         }
 
+        /// None: an image's wait hands the program's calls no waker.
+        pub(super) fn waker(&self) -> Option<&Waker> {
+            None
+        }
+
+        /// No wake to chain another to: an image's wait looks and returns.
+        pub(super) fn wake_beside(&self, _waker: &Waker) -> bool {
+            false
+        }
+
         /// Look while `pending` answers `true`, for a bounded number of turns: an image's loop
         /// comes back.
         pub(super) fn wait_while(
@@ -401,6 +431,26 @@ fn socket_of(locator: &str) -> SocketAddr {
         .unwrap_or(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0))
 }
 
+/// Ask the program to open a link of `kind` for `locator`, held to the session's queue bound,
+/// with no wait for its answer: the link, under way until the program reports it up
+/// ([`Held::open_answer`]), and let go of when it drops. Every open of the links begins so: the
+/// one that waits ([`open_link`]), a port's ([`open_port`]) and a dial begun
+/// (`AppLinks::begin_initiator`).
+fn begin_link(
+    session: &SessionTransport,
+    waits: &AppWaits,
+    kind: AppLinkKind,
+    locator: &str,
+) -> Held {
+    Held {
+        transport: Arc::clone(&session.transport),
+        handle: session.begin_open(kind, locator),
+        // The transport's one wake, so the open's wait and every wait after it, on this link or
+        // on several of the transport's at once, hand the table the same waker.
+        waits: waits.wake.clone(),
+    }
+}
+
 /// Open a link of `kind` for `locator`, held to the session's queue bound, and wait until the
 /// program says it is up: for [`OPEN_WAIT_MS`] of the wall clock, or of the session's clock when
 /// `bound` gives a sleep of it.
@@ -411,11 +461,8 @@ fn open_link(
     locator: &str,
     bound: Option<&OpenBound>,
 ) -> Result<Held, LinkOpenError> {
-    let transport = &session.transport;
-    let handle = session.begin_open(kind, locator);
-    // The transport's one wake, so the open's wait and every wait after it, on this link or on
-    // several of the transport's at once, hand the table the same waker.
-    let waits = waits.wake.clone();
+    let held = begin_link(session, waits, kind, locator);
+    let (transport, handle) = (&held.transport, held.handle);
     let mut progress = OpenProgress::Opening;
     let opening = |waker: Option<&core::task::Waker>| {
         progress = transport.with(|table| table.poll_open(handle, waker));
@@ -424,22 +471,80 @@ fn open_link(
     // A bound transport's program says the link is up on the drive thread alone, after this call:
     // the open looks once and a link not up yet is refused, as one not up in time is.
     match bound {
-        _ if transport.waits_are_looks() => waits.wait_while(0, opening),
-        Some(bound) => waits.wait_while_bound(bound, OPEN_WAIT_MS, opening),
-        None => waits.wait_while(OPEN_WAIT_MS, opening),
+        _ if transport.waits_are_looks() => held.waits.wait_while(0, opening),
+        Some(bound) => held.waits.wait_while_bound(bound, OPEN_WAIT_MS, opening),
+        None => held.waits.wait_while(OPEN_WAIT_MS, opening),
     }
     match progress {
-        OpenProgress::Open => Ok(Held {
-            transport: Arc::clone(transport),
-            handle,
-            waits,
+        OpenProgress::Open => Ok(held),
+        // Not up in time, or refused: the link is let go of as it drops, and the dial is one the
+        // other end did not take, which the engine tries again later.
+        OpenProgress::Opening | OpenProgress::Closed => Err(LinkOpenError::Refused),
+    }
+}
+
+/// Open a port of `kind` for `locator`, a listener's or a group's: as [`open_link`] waits for a
+/// link, where a wait can see the program's answer. A bound transport's program says the port
+/// listens on the drive thread alone, after this call, so there the port is kept under way and its
+/// listener, or the group's receive, answers where its open stands at the session's steps
+/// ([`Port::answer`]), as a dial begun is asked (`PendingAppLink`); a port the program refused at
+/// once is refused.
+fn open_port(
+    session: &SessionTransport,
+    waits: &AppWaits,
+    kind: AppLinkKind,
+    locator: &str,
+    bound: Option<&OpenBound>,
+) -> Result<Port, LinkOpenError> {
+    if !session.transport.waits_are_looks() {
+        return open_link(session, waits, kind, locator, bound).map(Port::listening);
+    }
+    let held = begin_link(session, waits, kind, locator);
+    match held.open_answer() {
+        Some(Err(refused)) => Err(refused),
+        Some(Ok(())) => Ok(Port::listening(held)),
+        None => Ok(Port {
+            held,
+            under_way: true,
         }),
-        // Not up in time, or refused: the link is let go, and the dial is one the other end did
-        // not take, which the engine tries again later.
-        OpenProgress::Opening | OpenProgress::Closed => {
-            transport.release(handle);
-            Err(LinkOpenError::Refused)
+    }
+}
+
+/// A port of the program's transport: its link, and whether its open was under way when its
+/// listen returned ([`open_port`]).
+struct Port {
+    held: Held,
+    /// Whether the port's open is asked of the program at the session's steps: kept under way by
+    /// its listen; a port whose listen waited for it listens from the start.
+    under_way: bool,
+}
+
+impl Port {
+    /// A port whose listen waited until the program said it listens.
+    fn listening(held: Held) -> Self {
+        Self {
+            held,
+            under_way: false,
         }
+    }
+
+    /// Where the port's open stands, for its listener ([`LinkListener::opening`]), which asks
+    /// until it listens.
+    fn opening(&self) -> PortOpen {
+        match Self::answer(&self.held, self.under_way) {
+            None => PortOpen::UnderWay,
+            Some(Ok(())) => PortOpen::Listening,
+            Some(Err(refused)) => PortOpen::Refused(refused),
+        }
+    }
+
+    /// Where the open of the port `held` stands, kept under way by its open when `under_way`:
+    /// `None` until the program said how it went, and up at once for a port whose open waited.
+    fn answer(held: &Held, under_way: bool) -> Option<Result<(), LinkOpenError>> {
+        if !under_way {
+            return Some(Ok(()));
+        }
+        held.open_answer()
     }
 }
 
@@ -453,6 +558,20 @@ struct Held {
 }
 
 impl Held {
+    /// Where the program's open of the link stands, asked with no wait: `None` while it is under
+    /// way, `Ok` once the program reported the link up, and the refusal once the link closed
+    /// before it was up.
+    fn open_answer(&self) -> Option<Result<(), LinkOpenError>> {
+        match self
+            .transport
+            .with(|table| table.poll_open(self.handle, None))
+        {
+            OpenProgress::Opening => None,
+            OpenProgress::Open => Some(Ok(())),
+            OpenProgress::Closed => Some(Err(LinkOpenError::Refused)),
+        }
+    }
+
     /// Whether the program still carries the link: neither closing nor closed.
     fn carries(&self) -> bool {
         self.transport
@@ -496,7 +615,7 @@ impl Held {
                 None | Some(SendGate::Blocked | SendGate::Opening | SendGate::Busy) => {
                     return Ok(0)
                 }
-                Some(SendGate::Closed) => return Err(AppLinkError::Closed),
+                Some(SendGate::Closed) => return Err(self.ended(AppLinkError::Closed)),
             };
             let answer = self.transport.call(|port| port.send(self.handle, bytes));
             let (step, effects) = self
@@ -507,8 +626,8 @@ impl Held {
                 SendStep::Retry => {}
                 SendStep::Wrote(taken) => return Ok(taken),
                 SendStep::Blocked => return Ok(0),
-                SendStep::Closed => return Err(AppLinkError::Closed),
-                SendStep::Failed => return Err(AppLinkError::Failed),
+                SendStep::Closed => return Err(self.ended(AppLinkError::Closed)),
+                SendStep::Failed => return Err(self.ended(AppLinkError::Failed)),
             }
         }
     }
@@ -575,7 +694,7 @@ impl Held {
             .with(|table| table.hold_remainder_within(self.handle, rest))
             .map_err(|refusal| match refusal {
                 InboundRefusal::Full => AppLinkError::Full,
-                _ => AppLinkError::Closed,
+                _ => self.ended(AppLinkError::Closed),
             })?;
         Ok(bytes.len().saturating_sub(rest.len()).saturating_add(kept))
     }
@@ -631,6 +750,16 @@ impl Held {
             !room
         });
         room
+    }
+
+    /// The error a call fails with on a link the program's transport no longer carries: the cause
+    /// the table holds for the link's end (`AppLinkTable::end_cause`), so a send that meets the
+    /// end tells what a read that meets it tells; `otherwise` for a link the session closed
+    /// itself, whose end names no cause.
+    fn ended(&self, otherwise: AppLinkError) -> AppLinkError {
+        self.transport
+            .with(|table| table.end_cause(self.handle))
+            .map_or(otherwise, AppLinkError::Ended)
     }
 
     /// What a read just made let the program know of: the links it refused that are read down.
@@ -775,6 +904,22 @@ impl LinkWaits for AppWaits {
             waker: self.wake.stack_waker()?,
         })
     }
+
+    // Every wait on the transport's links hands the table the one waker of the transport's wake,
+    // so the program's call that brings a link input or room wakes `waker` through it.
+    fn wake_beside(&self, waker: &core::task::Waker) -> bool {
+        self.wake.wake_beside(waker)
+    }
+
+    // Asked as a wait is (`LinkWaits::wait`): what the drive thread owes the program is made
+    // first, and each link asked that has nothing keeps the transport's waker.
+    fn any_ready(&self, on: &[LinkWait]) -> bool {
+        self.transport.settle();
+        let waker = self.wake.waker();
+        on.iter()
+            .filter(|wait| matches!(wait.on, WaitOn::AppLink(_)))
+            .any(|wait| self.ready(*wait, waker))
+    }
 }
 
 /// A byte stream over the program's transport: this engine's [`StreamSocket`] over a link.
@@ -795,11 +940,10 @@ impl StreamSocket for AppStreamSocket {
         }
     }
 
-    /// A link the program said why it failed ends with what it said.
-    fn lost_cause_of(error: &AppLinkError) -> wz_session_core::link::LostCause {
-        use wz_session_core::link::LostCause;
+    /// A link that ended ends with the cause its end was told as; any other failure has no number.
+    fn lost_cause_of(error: &AppLinkError) -> LostCause {
         match *error {
-            AppLinkError::Stated(cause) => LostCause::Stated(cause),
+            AppLinkError::Ended(cause) => cause,
             _ => LostCause::OsError(0),
         }
     }
@@ -811,15 +955,7 @@ impl StreamSocket for AppStreamSocket {
     // write took into the remainder says nothing of the program taking bytes) meets a short take
     // only when another writer filled the remainder after the question.
     fn write(&self, bytes: &[u8]) -> Result<usize, AppLinkError> {
-        let handle = self.held.handle;
-        self.held.send_all(bytes).map_err(|error| match error {
-            AppLinkError::Failed | AppLinkError::Closed => self
-                .held
-                .transport
-                .with(|table| table.stated_cause(handle))
-                .map_or(error, AppLinkError::Stated),
-            _ => error,
-        })
+        self.held.send_all(bytes)
     }
 
     fn wait_readable(&self, timeout_ms: c_int) {
@@ -838,20 +974,20 @@ impl StreamSocket for AppStreamSocket {
         // A turn of the link's loop: what is held for the program is offered again.
         self.held.flush()?;
         let handle = self.held.handle;
-        let (read, stated) = self.held.transport.with(|table| {
+        let (read, end) = self.held.transport.with(|table| {
             (
                 table.read_stream(handle, buf, None),
-                table.stated_cause(handle),
+                table.end_cause(handle),
             )
         });
         self.held.tell_drained();
-        match (read, stated) {
+        match (read, end) {
             (StreamRead::Bytes(n), _) => Ok(Some(n)),
             (StreamRead::Empty, _) => Ok(None),
-            // An end the program said the cause of is a failure with that cause, not the peer's
-            // close.
-            (StreamRead::End, Some(cause)) => Err(AppLinkError::Stated(cause)),
-            (StreamRead::End, None) => Ok(Some(0)),
+            // The peer's close is the stream's own end, read as a socket's is.
+            (StreamRead::End, None | Some(LostCause::PeerClosed)) => Ok(Some(0)),
+            // Any other end is a failure with the cause the end was told as.
+            (StreamRead::End, Some(cause)) => Err(AppLinkError::Ended(cause)),
         }
     }
 
@@ -908,7 +1044,26 @@ impl StreamDial for AppStreamDial {
             &locator,
             self.open_bound.as_ref(),
         )?;
-        Ok(Box::new(AppStreamListener { held, at }))
+        Ok(Box::new(AppStreamListener {
+            port: Port::listening(held),
+            at,
+        }))
+    }
+}
+
+impl AppStreamDial {
+    /// A stream port on `at` as the session's links open one ([`open_port`]): kept under way on
+    /// a bound transport, whose program says it listens only at the session's steps.
+    fn port(&self, at: SocketAddr) -> Result<AppStreamListener, LinkOpenError> {
+        let locator = Locator::tcp(at).to_string();
+        let port = open_port(
+            &self.transport,
+            &self.waits,
+            AppLinkKind::StreamListen,
+            &locator,
+            self.open_bound.as_ref(),
+        )?;
+        Ok(AppStreamListener { port, at })
     }
 }
 
@@ -966,17 +1121,14 @@ where
     N::Flag: HoldsSocket<AppDatagramSocket> + HoldsSocket<AppStreamSocket>,
 {
     fn poll(&mut self) -> Option<Result<OpenedLink<AppPump<N>, N>, LinkOpenError>> {
-        let held = self.held.as_ref()?;
-        let handle = held.handle;
-        match held.transport.with(|table| table.poll_open(handle, None)) {
-            OpenProgress::Opening => None,
+        match self.held.as_ref()?.open_answer()? {
             // Refused by the program, or closed before it was up: as a waiting open that ends so.
-            OpenProgress::Closed => {
+            Err(refused) => {
                 self.held = None;
                 self.buffers = None;
-                Some(Err(LinkOpenError::Refused))
+                Some(Err(refused))
             }
-            OpenProgress::Open => {
+            Ok(()) => {
                 let held = self.held.take()?;
                 let (rx, tx) = self.buffers.take()?;
                 Some(if self.datagram {
@@ -1003,7 +1155,7 @@ where
 
 /// A stream listener over the program's transport: the streams the program accepts on it.
 pub struct AppStreamListener {
-    held: Held,
+    port: Port,
     at: SocketAddr,
 }
 
@@ -1015,14 +1167,15 @@ impl StreamListen for AppStreamListener {
     }
 
     fn accept(&self) -> Result<Option<AppStreamSocket>, LinkOpenError> {
-        let next = self.held.transport.with(|table| {
-            table.next_accepted(self.held.handle, None, |handle, remote| {
+        let held = &self.port.held;
+        let next = held.transport.with(|table| {
+            table.next_accepted(held.handle, None, |handle, remote| {
                 (handle, socket_of(remote))
             })
         });
         match next {
             AcceptRead::Accepted((handle, peer)) => Ok(Some(AppStreamSocket {
-                held: Held::accepted(&self.held.transport, &self.held.waits, handle),
+                held: Held::accepted(&held.transport, &held.waits, handle),
                 local: self.at,
                 peer,
             })),
@@ -1034,7 +1187,7 @@ impl StreamListen for AppStreamListener {
     // Ready when the program has accepted a stream on the listener, which wakes it.
     #[cfg(any(unix, windows))]
     fn input_wait(&self) -> Option<WaitOn> {
-        Some(WaitOn::AppLink(self.held.handle))
+        Some(WaitOn::AppLink(self.port.held.handle))
     }
 }
 
@@ -1108,12 +1261,8 @@ impl AppDatagramSocket {
         match read {
             DatagramRead::Datagram(taken) => Ok(Some(taken)),
             DatagramRead::Empty => Ok(None),
-            // The end of the link, with the cause the program said of it when it said one.
-            DatagramRead::End => Err(self
-                .held
-                .transport
-                .with(|table| table.stated_cause(handle))
-                .map_or(AppLinkError::Closed, AppLinkError::Stated)),
+            // The end of the link, with the cause its end was told as.
+            DatagramRead::End => Err(self.held.ended(AppLinkError::Closed)),
         }
     }
 }
@@ -1121,15 +1270,22 @@ impl AppDatagramSocket {
 impl DatagramSocket for AppDatagramSocket {
     type Error = AppLinkError;
 
-    /// A receive that found the link's end ends the link, as a stream's does: with the cause the
-    /// program said, else as the peer's close. A failed send ends nothing.
-    fn lost_cause_of(error: &AppLinkError) -> Option<wz_session_core::link::LostCause> {
-        use wz_session_core::link::LostCause;
+    /// A receive or a send that found the link's end ends the link, as a stream's does: with the
+    /// cause the end was told as, else as the peer's close. A send that failed while the link
+    /// carries on ends nothing.
+    fn lost_cause_of(error: &AppLinkError) -> Option<LostCause> {
         match *error {
-            AppLinkError::Stated(cause) => Some(LostCause::Stated(cause)),
+            AppLinkError::Ended(cause) => Some(cause),
             AppLinkError::Closed => Some(LostCause::PeerClosed),
             _ => None,
         }
+    }
+
+    /// A datagram the program does not take now is lost, as one a full socket buffer drops is,
+    /// and the link takes the next once the program has room (`send_to` below); a closed or
+    /// failed link is the writer's end.
+    fn lost_datagram(error: &AppLinkError) -> bool {
+        matches!(error, AppLinkError::WouldBlock)
     }
 
     // Its links are a stack of [`AppLinks`], whose waits are the transport's ([`AppWaits`]), made
@@ -1189,6 +1345,9 @@ pub struct AppGroupTransport {
 /// The half of an [`AppGroupTransport`] that receives.
 pub struct AppGroupReceive {
     held: Option<Rc<Held>>,
+    /// Whether the join was kept under way by its open ([`open_port`]): asked of the program
+    /// until it said how it went.
+    under_way: bool,
     /// What each datagram the program hands in is copied into, and kept until the next receive so
     /// that a datagram asked to be kept is lent again whole: a buffer the session lent, as long
     /// as the group's batch, or one of the transport's own, room for the widest datagram, both
@@ -1228,17 +1387,16 @@ impl AppGroupTransport {
         rx: GroupBuffer,
     ) -> Result<Self, LinkOpenError> {
         let rx = GroupRx::of_heap(rx, DATAGRAM_MAX).ok_or(LinkOpenError::Exhausted)?;
-        let held = Rc::new(open_link(
-            transport,
-            waits,
-            AppLinkKind::Group,
-            locator,
-            bound,
-        )?);
+        // A join the program of a bound transport answers later is kept under way, and no session
+        // is seated on the group until its receive says it joined (`GroupReceive::opening`).
+        let Port { held, under_way } =
+            open_port(transport, waits, AppLinkKind::Group, locator, bound)?;
+        let held = Rc::new(held);
         Ok(Self {
             held: Some(Rc::clone(&held)),
             receive: Some(AppGroupReceive {
                 held: Some(held),
+                under_way,
                 rx,
                 len: 0,
                 lent_from: None,
@@ -1456,6 +1614,18 @@ impl GroupReceive for AppGroupReceive {
     // Asked once the group is left, when no receive copies into the buffer again.
     fn give_back_rx(&mut self) -> Option<ByteBuf> {
         self.rx.give_back()
+    }
+
+    // A half that let go of the group's link joins nothing.
+    fn opening(&self) -> GroupOpen {
+        let Some(held) = self.held.as_deref() else {
+            return GroupOpen::Refused;
+        };
+        match Port::answer(held, self.under_way) {
+            None => GroupOpen::UnderWay,
+            Some(Ok(())) => GroupOpen::Joined,
+            Some(Err(_)) => GroupOpen::Refused,
+        }
     }
 
     fn close(&mut self) {
@@ -1703,13 +1873,9 @@ where
             LinkProto::Tls => return Err(LinkOpenError::Unsupported),
         };
         let buffers = self.lent.buffers(rx, 0, 0)?;
-        let handle = self.transport.begin_open(kind, &to.to_string());
+        let held = begin_link(&self.transport, &self.waits, kind, &to.to_string());
         Ok(AppDial(AppDialing::Pending(PendingAppLink {
-            held: Some(Held {
-                transport: Arc::clone(&self.transport.transport),
-                handle,
-                waits: self.waits.wake.clone(),
-            }),
+            held: Some(held),
             buffers: Some(buffers),
             to: ip.at,
             datagram,
@@ -1727,14 +1893,14 @@ where
         };
         match ip.proto {
             LinkProto::Tcp => Ok(Box::new(AppLinkListener {
-                listener: self.dial.listen(ip.at)?,
+                listener: self.dial.port(ip.at)?,
                 lent: self.lent,
                 owner_waits: self.owner_waits,
                 cells: self.cells,
             })),
             LinkProto::Udp => {
                 let locator = Locator::udp(ip.at).to_string();
-                let held = open_link(
+                let port = open_port(
                     &self.transport,
                     &self.waits,
                     AppLinkKind::DatagramListen,
@@ -1742,7 +1908,7 @@ where
                     self.open_bound.as_ref(),
                 )?;
                 Ok(Box::new(AppDatagramListener {
-                    held,
+                    port,
                     at: ip.at,
                     datagram_rx: self.datagram_rx,
                     lent: self.lent,
@@ -1810,7 +1976,7 @@ where
 
 /// A `udp/` listener of [`AppLinks`]: each source the program accepts on it is a datagram link.
 struct AppDatagramListener<N: CountKind> {
-    held: Held,
+    port: Port,
     at: SocketAddr,
     /// The receive buffer each accepted link reads into, as [`AppLinks::with_rx_capacity`] set it.
     datagram_rx: usize,
@@ -1831,14 +1997,15 @@ where
     }
 
     fn accept(&self) -> Result<Option<OpenedLink<AppPump<N>, N>>, LinkOpenError> {
-        let next = self.held.transport.with(|table| {
-            table.next_accepted(self.held.handle, None, |handle, remote| {
+        let held = &self.port.held;
+        let next = held.transport.with(|table| {
+            table.next_accepted(held.handle, None, |handle, remote| {
                 (handle, socket_of(remote))
             })
         });
         let socket = match next {
             AcceptRead::Accepted((handle, peer)) => {
-                AppDatagramSocket::accepted(&self.held.transport, &self.held.waits, handle, peer)
+                AppDatagramSocket::accepted(&held.transport, &held.waits, handle, peer)
             }
             AcceptRead::Empty => return Ok(None),
             AcceptRead::End => return Err(LinkOpenError::Unsupported),
@@ -1857,13 +2024,17 @@ where
     // Ready when the program has accepted a source on the listener, which wakes it.
     #[cfg(any(unix, windows))]
     fn input_wait(&self) -> Option<WaitOn> {
-        Some(WaitOn::AppLink(self.held.handle))
+        Some(WaitOn::AppLink(self.port.held.handle))
+    }
+
+    fn opening(&self) -> PortOpen {
+        self.port.opening()
     }
 }
 
 /// A `tcp/` listener of [`AppLinks`]: each stream the program accepts is a link.
 struct AppLinkListener<N: CountKind> {
-    listener: Box<dyn StreamListen<Stream = AppStreamSocket>>,
+    listener: AppStreamListener,
     /// Where each accepted link's buffers are taken, as its links' are ([`AppLinks`]).
     lent: N::Buffers,
     /// Whether each accepted link is waited on by its owner, as its links' are.
@@ -1892,6 +2063,10 @@ where
 
     fn input_wait(&self) -> Option<WaitOn> {
         self.listener.input_wait()
+    }
+
+    fn opening(&self) -> PortOpen {
+        self.listener.port.opening()
     }
 }
 
@@ -1937,6 +2112,8 @@ mod tests {
         sent: Mutex<Vec<u8>>,
         closes: Mutex<Vec<LinkHandle>>,
         answers: Mutex<Vec<ProgramSend>>,
+        /// What every open is answered; up when none is set.
+        open_answer: Mutex<Option<ProgramOpen>>,
     }
 
     struct Port(Arc<Script>);
@@ -1948,7 +2125,11 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push((link, kind, String::from(locator)));
-            ProgramOpen::Up
+            self.0
+                .open_answer
+                .lock()
+                .unwrap()
+                .unwrap_or(ProgramOpen::Up)
         }
 
         fn send(&self, _link: LinkHandle, bytes: &[u8]) -> ProgramSend {
@@ -2225,7 +2406,7 @@ mod tests {
     /// number. Turned red by an end read as the peer's close although a cause was said.
     #[test]
     fn a_stream_the_program_failed_ends_with_the_cause_it_said() {
-        use wz_session_core::link::{LinkCause, LinkCauseKind, LostCause};
+        use wz_session_core::link::{LinkCause, LinkCauseKind};
         let (_script, transport) = transport();
         let stream = AppStreamDial {
             transport: session(&transport, 64),
@@ -2244,15 +2425,99 @@ mod tests {
         let mut buf = [0u8; 8];
         assert_eq!(stream.try_read(&mut buf), Ok(Some(2)), "the bytes first");
         let end = stream.try_read(&mut buf);
-        assert_eq!(end, Err(AppLinkError::Stated(cause)));
+        assert_eq!(end, Err(AppLinkError::Ended(LostCause::Stated(cause))));
         assert_eq!(
-            AppStreamSocket::lost_cause_of(&AppLinkError::Stated(cause)),
+            AppStreamSocket::lost_cause_of(&AppLinkError::Ended(LostCause::Stated(cause))),
             LostCause::Stated(cause)
         );
         assert_eq!(
             AppStreamSocket::lost_cause_of(&AppLinkError::Failed),
             LostCause::OsError(0)
         );
+    }
+
+    /// How a stream ends in this test: by the program's close, a send it answers closed or
+    /// failed, or a failure it states with its cause.
+    #[derive(Clone, Copy, Debug)]
+    enum StreamEnd {
+        Close,
+        Send(ProgramSend),
+        Failed(wz_session_core::link::LinkCause),
+    }
+
+    /// What the stream link's loss is told as when its write meets the end: the write's error,
+    /// read as `StreamDriver` reads a failed write.
+    fn told_by_write(stream: &AppStreamSocket) -> LostCause {
+        let error = stream.write(b"late").expect_err("the link has ended");
+        AppStreamSocket::lost_cause_of(&error)
+    }
+
+    /// What the stream link's loss is told as when its read meets the end, read as
+    /// `StreamDriver`'s receive reads it: the stream's own end as the peer's close, an error by
+    /// its cause.
+    fn told_by_read(stream: &AppStreamSocket) -> LostCause {
+        let mut buf = [0u8; 8];
+        match stream.try_read(&mut buf) {
+            Ok(Some(0)) => LostCause::PeerClosed,
+            Err(error) => AppStreamSocket::lost_cause_of(&error),
+            other => panic!("the link has ended, read {other:?}"),
+        }
+    }
+
+    /// Each reach of a stream that meets its end tells the cause the event that ended the link
+    /// decided, whichever reach meets it first: the program's close and a send it answered closed
+    /// as the peer's close, a send it failed as a failure with no number, a failure it stated as
+    /// its cause, each with the write first and with the read first. The write first after the
+    /// program's close is the order a session's link lost the peer's close in. Turned red by a
+    /// write that tells its own failure in place of the end's cause (`Held::ended` not reached),
+    /// or a read that tells the peer's close of an end that was not one.
+    #[test]
+    fn each_reach_of_a_stream_tells_the_cause_its_end_was_decided_by() {
+        use wz_session_core::link::{LinkCause, LinkCauseKind};
+        let reset = LinkCause::new(LinkCauseKind::Reset, 104);
+        for (end, told) in [
+            (StreamEnd::Close, LostCause::PeerClosed),
+            (StreamEnd::Send(ProgramSend::Closed), LostCause::PeerClosed),
+            (StreamEnd::Send(ProgramSend::Failed), LostCause::OsError(0)),
+            (StreamEnd::Failed(reset), LostCause::Stated(reset)),
+        ] {
+            for write_first in [true, false] {
+                let (script, transport) = transport();
+                let stream = AppStreamDial {
+                    transport: session(&transport, 64),
+                    waits: AppWaits::new(Arc::clone(&transport)),
+                    open_bound: None,
+                }
+                .dial(PEER)
+                .unwrap();
+                let handle = stream.held.handle;
+                let order = if write_first {
+                    "write first"
+                } else {
+                    "read first"
+                };
+                match end {
+                    StreamEnd::Close => transport.event(handle, ProgramEvent::Closed).unwrap(),
+                    StreamEnd::Failed(cause) => transport.failed(handle, cause).unwrap(),
+                    // The send the program answers is the reach that meets the end first.
+                    StreamEnd::Send(answer) => {
+                        *script.answers.lock().unwrap() = vec![answer];
+                        assert_eq!(
+                            told_by_write(&stream),
+                            told,
+                            "{end:?}: the send it answered"
+                        );
+                    }
+                }
+                let (first, second) = if write_first {
+                    (told_by_write(&stream), told_by_read(&stream))
+                } else {
+                    (told_by_read(&stream), told_by_write(&stream))
+                };
+                assert_eq!(first, told, "{end:?}, {order}: the first reach");
+                assert_eq!(second, told, "{end:?}, {order}: the second reach");
+            }
+        }
     }
 
     #[test]
@@ -2288,12 +2553,38 @@ mod tests {
         assert_eq!(socket.try_recv(&mut buf), Ok(None));
     }
 
+    /// A datagram the program does not take now is lost alone, which the link's driver answers as
+    /// a full buffer and not as its writer's end; a send on a link the program closed is the
+    /// writer's end. Turned red by a `lost_datagram` that reads every refused send alike.
+    #[test]
+    fn a_datagram_the_program_does_not_take_now_is_lost_and_ends_nothing() {
+        let (script, transport) = transport();
+        let socket = AppDatagramSocket::dial(
+            &session(&transport, 64),
+            &AppWaits::new(Arc::clone(&transport)),
+            PEER,
+        )
+        .unwrap();
+        *script.answers.lock().unwrap() = vec![ProgramSend::WouldBlock];
+        let blocked = socket
+            .send_to(PEER, b"later")
+            .expect_err("the program would block");
+        assert!(AppDatagramSocket::lost_datagram(&blocked), "{blocked:?}");
+        transport
+            .event(socket.held.handle, ProgramEvent::Closed)
+            .unwrap();
+        let closed = socket
+            .send_to(PEER, b"gone")
+            .expect_err("the program closed the link");
+        assert!(!AppDatagramSocket::lost_datagram(&closed), "{closed:?}");
+    }
+
     /// A datagram link the program ends reads what it queued, then ends: with the cause the
     /// program said, else as the peer's close, which is what the link's loss is told as. Turned
     /// red by an end read with no cause although one was said, or a send failure read as an end.
     #[test]
     fn a_datagram_link_the_program_ends_ends_with_the_cause_it_said() {
-        use wz_session_core::link::{LinkCause, LinkCauseKind, LostCause};
+        use wz_session_core::link::{LinkCause, LinkCauseKind};
         let (_script, transport) = transport();
         let cause = LinkCause::new(LinkCauseKind::Unreachable, 113);
         for stated in [Some(cause), None] {
@@ -3476,6 +3767,136 @@ mod tests {
         );
     }
 
+    /// A wake of another stack's that a test parks on: the system's of a session over both stacks,
+    /// which a wait naming it waits on until it is woken or the time is up, and which the wait
+    /// that finds it woken takes.
+    #[cfg(feature = "link-settings")]
+    struct ParkedWake {
+        woken: Mutex<bool>,
+        changed: std::sync::Condvar,
+    }
+
+    #[cfg(feature = "link-settings")]
+    impl alloc::task::Wake for ParkedWake {
+        fn wake(self: Arc<Self>) {
+            self.wake_by_ref();
+        }
+
+        fn wake_by_ref(self: &Arc<Self>) {
+            *self.woken.lock().unwrap() = true;
+            self.changed.notify_all();
+        }
+    }
+
+    /// The system's waits beside the transport's: no socket of their own, and the wake above.
+    #[cfg(feature = "link-settings")]
+    #[derive(Clone)]
+    struct Parked(Arc<ParkedWake>);
+
+    #[cfg(feature = "link-settings")]
+    const PARKED: WaitOn = WaitOn::Wake(41);
+
+    #[cfg(feature = "link-settings")]
+    impl LinkWaits for Parked {
+        fn wait(&self, on: &[LinkWait], timeout_ms: u32) {
+            if !on.contains(&LinkWait::input(PARKED)) {
+                return;
+            }
+            let woken = self.0.woken.lock().unwrap();
+            let (mut woken, _) = self
+                .0
+                .changed
+                .wait_timeout_while(
+                    woken,
+                    std::time::Duration::from_millis(timeout_ms.into()),
+                    |woken| !*woken,
+                )
+                .unwrap();
+            *woken = false;
+        }
+
+        fn wait_room(&self, _on: WaitOn, _timeout_us: u64) -> bool {
+            true
+        }
+
+        fn wake(&self) -> Option<StackWake> {
+            Some(StackWake {
+                on: PARKED,
+                waker: core::task::Waker::from(Arc::clone(&self.0)),
+            })
+        }
+    }
+
+    /// One wait over the links of both stacks parks on the system's wake, which the program's
+    /// datagram wakes through the transport's own wake; a link of the program's that still holds
+    /// its datagram is found without a park; and the system's wake ends the wait as well. Before
+    /// anything comes, the wait sleeps its time. Turned red by a transport whose wake does not
+    /// wake the one beside it (`wake_beside`), by a wait over both that parks on the system's
+    /// entries alone, or by one that parks while a link of the program's has input.
+    #[cfg(feature = "link-settings")]
+    #[test]
+    fn one_wait_over_both_stacks_ends_for_either_stack() {
+        use crate::either_links::BothWaits;
+        use std::time::{Duration, Instant};
+        let (_script, transport) = transport();
+        let waits = AppWaits::new(Arc::clone(&transport));
+        let socket = AppDatagramSocket::dial(&session(&transport, 64), &waits, PEER).unwrap();
+        let system = Parked(Arc::new(ParkedWake {
+            woken: Mutex::new(false),
+            changed: std::sync::Condvar::new(),
+        }));
+        let both = BothWaits::new(system, waits.clone());
+        let program = LinkWait::input(socket.input_wait().expect("a wait for the owner"));
+        let mut set = [LinkWait::input(WaitOn::Socket(7)), program];
+        let started = Instant::now();
+        both.wait(&set, 50);
+        assert!(
+            started.elapsed() >= Duration::from_millis(40),
+            "CONTROL: nothing came for either stack"
+        );
+        let handle = socket.held.handle;
+        let handing = {
+            let transport = Arc::clone(&transport);
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(100));
+                transport
+                    .received(handle, b"d", Some("udp/198.51.100.3:50000"))
+                    .unwrap();
+            })
+        };
+        let started = Instant::now();
+        both.wait(&set, 10_000);
+        let waited = started.elapsed();
+        handing.join().expect("the program's thread");
+        assert!(
+            waited < Duration::from_secs(5),
+            "the program's datagram woke the system's wake: {waited:?}"
+        );
+        let started = Instant::now();
+        let found = both.wait_ready(&mut set, 10_000);
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "a link of the program's with input is found without a park"
+        );
+        assert!(found >= 1);
+        assert_eq!(set[0], program, "found first");
+        let mut buf = [0u8; 8];
+        assert!(matches!(socket.try_recv(&mut buf), Ok(Some(_))));
+        let waker = both.wake().expect("the system's wake").waker;
+        let waking = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            waker.wake();
+        });
+        let started = Instant::now();
+        both.wait(&set, 10_000);
+        let waited = started.elapsed();
+        waking.join().expect("the waking thread");
+        assert!(
+            waited < Duration::from_secs(5),
+            "the system's wake ended the wait: {waited:?}"
+        );
+    }
+
     /// A handle of another stack's is not this transport's to wait on: the wait ends within a
     /// look, not at its timeout. Turned red by a wait that sleeps its whole timeout on a handle
     /// it cannot name.
@@ -3789,6 +4210,141 @@ mod tests {
         stream.held.wait_readable(c_int::MAX);
         let waits = AppWaits::new(Arc::clone(&transport));
         assert!(!waits.wait_room(WaitOn::AppLink(stream.held.handle), LONG_MS * 1_000));
+        transport.release_drive(word);
+    }
+
+    /// The handle the program was asked to open for a port of `kind`.
+    fn port_of(script: &Script, kind: AppLinkKind) -> LinkHandle {
+        script
+            .opens
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(_, asked, _)| *asked == kind)
+            .map(|(handle, _, _)| *handle)
+            .expect("the program was asked to open the port")
+    }
+
+    /// The port of each kind the links open on a transport bound to the test's thread, its
+    /// program answering the open as under way: the listen returns the port under way, a
+    /// connection is asked of it only once it listens, and its listener answers where it stands
+    /// at each ask, listening once the program reports it up and refused once it reports it
+    /// closed. The CONTROL is the same port on a program that answers up at once, which listens
+    /// from its listen. Turned red by a port of a bound transport opened through the wait of
+    /// `open_link` (`open_port` refusing what is under way), and by a listener whose `opening`
+    /// answers listening whatever the program said (`Port::opening`).
+    #[test]
+    fn a_port_of_a_bound_transport_is_kept_under_way_until_the_program_reports_it() {
+        for (at, kind) in [
+            (Locator::tcp(PEER), AppLinkKind::StreamListen),
+            (Locator::udp(PEER), AppLinkKind::DatagramListen),
+        ] {
+            let (script, transport) = bindable();
+            let word = transport.bind_drive().expect("the test's thread binds");
+            let links = AppLinks::new(session(&transport, 64));
+            let up = links.open_listener(at).expect("CONTROL: a port up at once");
+            assert_eq!(up.opening(), PortOpen::Listening, "CONTROL: {kind:?}");
+            drop(up);
+
+            for (report, then) in [
+                (ProgramEvent::Connected, PortOpen::Listening),
+                (
+                    ProgramEvent::Closed,
+                    PortOpen::Refused(LinkOpenError::Refused),
+                ),
+            ] {
+                script.opens.lock().unwrap().clear();
+                *script.open_answer.lock().unwrap() = Some(ProgramOpen::Pending);
+                let listener = links
+                    .open_listener(at)
+                    .expect("a port under way is not refused");
+                assert_eq!(listener.opening(), PortOpen::UnderWay, "{kind:?}");
+                let port = port_of(&script, kind);
+                transport.event(port, report).unwrap();
+                assert_eq!(listener.opening(), then, "{kind:?} after {report:?}");
+            }
+            transport.release_drive(word);
+        }
+    }
+
+    /// A port of a bound transport that the program refuses at once is refused by its listen, as
+    /// a port of any transport is. Turned red by a port kept under way whatever the program
+    /// answered.
+    #[test]
+    fn a_port_of_a_bound_transport_the_program_refuses_at_once_is_refused() {
+        let (script, transport) = bindable();
+        let word = transport.bind_drive().expect("the test's thread binds");
+        *script.open_answer.lock().unwrap() = Some(ProgramOpen::Refused);
+        let links = AppLinks::new(session(&transport, 64));
+        for at in [Locator::tcp(PEER), Locator::udp(PEER)] {
+            assert!(matches!(
+                links.open_listener(at),
+                Err(LinkOpenError::Refused)
+            ));
+        }
+        transport.release_drive(word);
+    }
+
+    /// A stream port kept under way hands out the streams the program accepts on it once it
+    /// listens, as a port up at once does. Turned red by a listener that reads its port from
+    /// another link than the one its listen opened.
+    #[test]
+    fn a_port_reported_up_late_hands_out_the_streams_the_program_accepts() {
+        let (script, transport) = bindable();
+        let word = transport.bind_drive().expect("the test's thread binds");
+        *script.open_answer.lock().unwrap() = Some(ProgramOpen::Pending);
+        let links = AppLinks::new(session(&transport, 64));
+        let listener = links.open_listener(Locator::tcp(PEER)).expect("under way");
+        let port = port_of(&script, AppLinkKind::StreamListen);
+        transport.event(port, ProgramEvent::Connected).unwrap();
+        assert_eq!(listener.opening(), PortOpen::Listening);
+        assert!(matches!(listener.accept(), Ok(None)), "CONTROL: none yet");
+        transport.accepted(port, "tcp/198.51.100.3:50000").unwrap();
+        assert!(matches!(listener.accept(), Ok(Some(_))));
+        transport.release_drive(word);
+    }
+
+    /// A group joined on a transport bound to the test's thread, its program answering the join
+    /// as under way: the join returns the group, which is not open and whose receive answers
+    /// under way until the program reports it, joined once it reports it up and refused once it
+    /// reports it closed. The CONTROL is the same join on a transport no thread drives, which
+    /// waits for the program's answer and so is joined from its join. Turned red by a join of a
+    /// bound transport opened through the wait of `open_link` (`join_bounded` dropping
+    /// `under_way`), and by a receive whose `opening` answers joined whatever the program said.
+    #[test]
+    fn a_group_join_of_a_bound_transport_is_kept_under_way_until_the_program_reports_it() {
+        let endpoint = "udp/239.7.7.7:7447#iface=lan7";
+        let (_, unbound) = transport();
+        let mut joined = AppLinks::new(session(&unbound, 64))
+            .open_group(endpoint, &group_of(endpoint))
+            .expect("CONTROL: a group joined at once");
+        assert_eq!(
+            joined.split_receive().map(|receive| receive.opening()),
+            Some(GroupOpen::Joined),
+            "CONTROL"
+        );
+
+        let (script, transport) = bindable();
+        let word = transport.bind_drive().expect("the test's thread binds");
+        let links = AppLinks::new(session(&transport, 64));
+        for (report, then, open) in [
+            (ProgramEvent::Connected, GroupOpen::Joined, true),
+            (ProgramEvent::Closed, GroupOpen::Refused, false),
+        ] {
+            script.opens.lock().unwrap().clear();
+            *script.open_answer.lock().unwrap() = Some(ProgramOpen::Pending);
+            let mut group = links
+                .open_group(endpoint, &group_of(endpoint))
+                .expect("a join under way is not refused");
+            let receive = group.split_receive().expect("the group's receive");
+            assert_eq!(receive.opening(), GroupOpen::UnderWay, "{report:?}");
+            assert!(!group.open(), "a group under way is not open");
+            transport
+                .event(port_of(&script, AppLinkKind::Group), report)
+                .unwrap();
+            assert_eq!(receive.opening(), then, "after {report:?}");
+            assert_eq!(group.open(), open, "after {report:?}");
+        }
         transport.release_drive(word);
     }
 }

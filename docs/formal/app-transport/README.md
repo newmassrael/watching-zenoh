@@ -33,6 +33,9 @@ TLC checks the same refinement at the holding sizes.
 | `AppTransport_coop.cfg`, `AppTransport_coop_live.cfg` | Hold, the second under `LiveSpec`: the cooperative engine's writers (`Coop`), which hold what the program does not take in the link's remainder, lend its front run to one writer, and give it back by what was taken; every invariant with `OfferFromTaken` and `LentRowHeld`, the progress properties, and `Refines`. |
 | `AppTransport_two_links.cfg`, `AppTransport_two_links_live.cfg` | Hold, the second under `LiveSpec`: a stream link and a datagram link at once, one byte each way and one writer, so the host's order across links (every close before any drained, a link with a call out passed over) meets both; every invariant, the progress of each link whatever the other does, and `Refines`. |
 | `AppTransport_without_*.cfg`, `AppTransport_counter_wraps.cfg` | One part taken out each; see below. |
+| `AppTransportEndCause.tla` | Why a link ended, over the table: the cause the table decides once, in the step that ends a link that carried, and what each reach of the session tells of the end (a read, a write, the link events listener's `DELETE`). A superposition on `AppTransport` (its variables guard no step of the table), so the proofs of `proof/` stand as they are. States `EndToldAsDecided`, `EndDecidedWhileHeld`, `DecidedOnEnd` and the action property `DecidedOnce`; "Why a link ended" below. |
+| `AppTransportEndCause.cfg`, `AppTransportEndCause_datagram.cfg`, `AppTransportEndCause_coop.cfg`, `AppTransportEndCause_accept.cfg` | Hold: the bounds of `AppTransport.cfg`, `AppTransport_datagram.cfg`, `AppTransport_coop.cfg` and `AppTransport_accept.cfg`; every invariant of the table and of the cause, `DecidedOnce`, and `Refines`. |
+| `AppTransportEndCause_without_end_by_event.cfg` | Fails: each reach picks its own cause (`EndToldAsDecided`). |
 | `proof/` | The TLAPS proofs, one module per action for each step so that each is checked by a run of its own ("TLAPS" below). `AppTransportProofBase.tla`: what they assume (`Assumptions`, every part in). `AppTransportProofStep<Action>.tla`: the action keeps `IndInv`, split into the 37 typing conjuncts, the 12 global and the 43 per-link conjuncts; the three writer actions carry lemmas on how a ticket's change moves `OnLink`, `SendHeld`, `ProgramBusy` and `Busy`. `AppTransportProof.tla`: `InitIndInv`, `StepIndInv` from the actions' theorems, `IndInvSafe`, `SpecIndInv`. `AppTransportRefStep<Action>.tla`: the action keeps `RefInv`, and is a step of the promise or leaves the mapped state as it was. `AppTransportRefinement.tla`: `InitRefInv`, `StepRefInv`, `InitRef`, `StepRef`, `Refinement` (`Spec => S!Spec`) and `SpecRefines`. |
 | `apalache/AppTransportInductive.tla` | For manual runs outside the judge: the constants of three sizes (`ConstInit`, one stream link; `ConstInitWide`, a stream and a datagram link; `ConstInitAccept`, a listener and a link accepted on it), `TypeOK` with every count bounded (`IndInvA`, and `IndInvRA` with `RefInv`), and `Safety`, the six invariants `IndInv` implies. |
 | `models.json` | The manifest (`"v": 1`). |
@@ -55,6 +58,7 @@ TLC checks the same refinement at the holding sizes.
 | `OneLender` | the front run of a remainder is lent to one writer at a time | a second writer lent the same run offers bytes the program already took (`OfferFromTaken`) | broken |
 | `KeepLentRow` | no row is freed while a run of its remainder is lent | the row of a link that ended freed while a writer holds its run (`LentRowHeld`) | broken |
 | `WritableMark = "counter"` | (taken out: a count of writables compared with the ticket's copy) | at `WrapAt = 2`, two writables during one send read as none (`BlockedOwed`) | broken (progress) |
+| `EndByEvent` (`AppTransportEndCause`) | every reach tells the cause the table decided for the link's end | the link up, the program closes it, and a write that meets the end tells a failure with no number where the read tells the peer's close (`EndToldAsDecided`) | kept: the service promise states no cause; zext.h's link event does |
 
 ## The defects the model found, fixed 2026-12-01
 
@@ -69,6 +73,42 @@ that a ticket compared with its copy. The table now counts the calls it let thro
 through at a time, frees no row with one out, clears the drained a released link owed, and marks a
 writable that comes while a send is out. The tests of `app_link_table.rs` whose names say so turn
 red on the table before the fix.
+
+## Why a link ended (2026-12-02)
+
+`AppTransportEndCause.tla` adds to the table the cause of each link's end, as
+`AppLinkTable::end_cause` keeps it. The step that ends a link that carried (Opening, Open or
+Blocked, left for Closing or Closed) decides the cause, once (`Decide`): the program's close
+(`ProgramClosed`), an open it refused (`OpenHeard`) and a send it answered closed as the peer's
+close; a send it failed, or a datagram it cut short, as a failure with no number; a close the
+program made with a cause (`zext_transport_failed`, which states the cause and closes in one step)
+as that cause. The session's own close (`Release`) decides none: no reach of a link the session let
+go reads the table. Every other step of `Next` decides nothing (`NotEnding`), and
+`EndDecidedWhileHeld` is the check that no step that ends a link was left out of `Ending`.
+
+The reaches are steps of the session that change nothing of the table: a read that meets the end
+once the bytes the table took are read (`ReadEnd`), a write that meets it (`WriteEnd`), and the
+link events listener's `DELETE` (`ListenerEnd`), told the cause the session's loss of the link was
+first noted with (`first`, the link's `FirstError`). They reach only a link that was up and that
+the session holds and has not let go (`Meets`). `EndToldAsDecided` says every read and write tells
+the decided cause and the listener hears it; `DecidedOnce` says a decided cause is never decided
+again.
+
+Without `EndByEvent` each reach picks its own, as a stream's did before 2026-12-02: the read the
+peer's close, the write a failure with no number, a stated cause by both. TLC finds, in a trace of nine
+states, the link up, the program's close, and a write that meets the end telling a failure: the order in
+which a session's link events listener was told 255 for a link its peer closed. Run with TLC 1.7.4
+on 2026-12-02 (exit 0 holds, 12 an invariant violated):
+
+| Configuration | Exit | Distinct states | Found |
+|---|---|---|---|
+| `AppTransportEndCause.cfg` | 0 | 602841 | no violation |
+| `AppTransportEndCause_datagram.cfg` | 0 | 581625 | no violation |
+| `AppTransportEndCause_coop.cfg` | 0 | 116548 | no violation |
+| `AppTransportEndCause_accept.cfg` | 0 | 319848 | no violation |
+| `AppTransportEndCause_without_end_by_event.cfg` | 12 | 610 | `EndToldAsDecided` |
+
+The causes are not in `IndInv` or the TLAPS proofs: the module is checked by TLC at these bounds.
 
 ## The inductive invariant
 

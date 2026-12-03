@@ -365,6 +365,50 @@ fn a_callback_that_stops_the_split_has_used_the_number() {
     }
 }
 
+/// A message of one piece whose callback refuses that piece: the split answers what the callback
+/// returned, reports none sent of one, names the piece that did not go under the number it used,
+/// and the next message carries the number after it. Turned red by a refusal left the null state
+/// for a split that stopped before its first piece went, or by the number given back.
+#[test]
+fn a_callback_that_refuses_the_only_piece_has_used_the_number() {
+    let _program = crate::programs::admit();
+    // SAFETY: as above.
+    unsafe {
+        let mut sender = demo(1, ZEXT_SEGMENT_ROLLOVER_REFUSE);
+        let msg = message(5);
+        let mut left = 0usize;
+        let mut result = zext_segment_result_t::default();
+        let mut refusal: z_owned_string_t = std::mem::zeroed();
+        let rc = zext_segment_sender_split(
+            zext_segment_sender_loan(&sender),
+            msg.as_ptr(),
+            msg.len(),
+            8,
+            Some(stop_after),
+            (&mut left as *mut usize).cast::<c_void>(),
+            &mut result,
+            &mut refusal,
+        );
+        let refusal = take(&mut refusal);
+        assert_eq!(rc, STOPPED, "the split returns what the callback returned");
+        assert_eq!(
+            result,
+            zext_segment_result_t {
+                transfer: 1,
+                pieces: 1,
+                sent: 0,
+                ..zext_segment_result_t::default()
+            }
+        );
+        assert!(
+            refusal.contains("piece 1 of 1 of transfer 1"),
+            "the refusal names the piece that did not go: {refusal}"
+        );
+        assert_eq!(next_of(&sender), Some(2), "the number is used");
+        release(&mut sender);
+    }
+}
+
 #[test]
 fn the_number_is_refused_past_its_largest_value_unless_the_sender_restarts() {
     let _program = crate::programs::admit();

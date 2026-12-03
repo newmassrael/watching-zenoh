@@ -22,7 +22,8 @@ use crate::abi::{z_loaned_config_t, z_owned_string_t};
 use crate::config::ConfigState;
 use crate::prelude::*;
 use crate::result::{ZResult, Z_ERR_NULL, Z_OK};
-use crate::session::{read_open, tls_files_named, OpenConfig, OpenRefused};
+use crate::session::{read_open, OpenConfig, OpenRefused};
+use crate::tls_config::tls_files_named;
 
 /// What an open of `config` would ask of the operating system, as one JSON object:
 /// `{"requires": [...], "may_require": [...] or null, "unknown": [...]}`, the keys and the
@@ -93,6 +94,11 @@ fn refused(why: OpenRefused) -> Refused {
             "the open refuses this config: the build refuses the key ids or the key-wire form it \
              states"
         }
+        #[cfg(feature = "link-settings")]
+        OpenRefused::LinkSettings(_) => {
+            "the open refuses this config: what it states for one link names no endpoint of it, \
+             does not fit the session's width, or is what the build's engine does not open"
+        }
         #[cfg(not(any(feature = "scout", feature = "scout-mcu")))]
         OpenRefused::NoLocator => {
             "the open refuses this config: it names no locator and the build does not scout"
@@ -108,7 +114,28 @@ fn refused(why: OpenRefused) -> Refused {
         }
         #[cfg(not(feature = "engine-tokio"))]
         OpenRefused::Endpoint(_) => {
-            "the open refuses this config: pico's reading of an endpoint refuses it"
+            "the open refuses this config: pico's reading of an endpoint refuses it, and the open \
+             has no other endpoint to go on with"
+        }
+        OpenRefused::Listens => {
+            "the open refuses this config: it states more than one locator to listen on"
+        }
+        #[cfg(not(feature = "engine-tokio"))]
+        OpenRefused::Persistence(_) => {
+            "the open refuses this config: a value of its connect or listen timeout or of whether \
+             it fails on a locator it cannot open is not one pico's reading takes"
+        }
+        OpenRefused::KeySet(code) if code == crate::result::Z_ERR_CONFIG_INVALID_VALUE => {
+            "the open refuses this config: it states a key set and its session's key-set is open"
+        }
+        OpenRefused::KeySet(_) => {
+            "the open refuses this config: its session's key-set is one this build or engine does \
+             not install"
+        }
+        #[cfg(feature = "entity-link-table")]
+        OpenRefused::EntityLinks => {
+            "the open refuses this config: it gives entities sets of links and its session's \
+             entity-link-restriction is off"
         }
         OpenRefused::UnpinnedGroup => {
             "the open refuses this config: a group to listen on names no interface (#iface=)"
@@ -133,41 +160,58 @@ fn requirement_of(cfg: &ConfigState) -> Result<String, Refused> {
     // The config read by the body `z_open` reads it by: what that reading refuses, in the order it
     // refuses it, is refused here with its code, and what it admitted is described.
     let mut stated = crate::config_limits::Stated::OPENING;
+    let reading = read_open(cfg, &mut stated).map_err(refused)?;
+    let reads_files = !tls_files_named(cfg, &reading.open).is_empty();
     let OpenConfig {
         connect, listen, ..
-    } = read_open(cfg, &mut stated).map_err(refused)?.open;
-    let reads_files = !tls_files_named(cfg).is_empty();
+    } = reading.open;
     // The locator pico opens its one transport on, the listen locator or else the connect one, is
     // that transport when it names a group, and a connect locator beside a listened group opens
     // nothing (pico adds a peer to a unicast transport only). Both engines read it with
-    // `group_endpoint`.
-    let group = crate::session::group_endpoint(listen, connect);
+    // `opened_group`.
+    let group = crate::session::opened_group(listen, connect);
     // A config naming no locator is one the reading admits only in a build that scouts, and the
     // scout is then the only way to a node.
-    let scouting = if connect.is_none() && listen.is_none() {
+    let scouting = if connect.is_empty() && listen.is_none() {
         Scouting::OnlyWay
     } else {
         Scouting::Off
     };
+    // Beside a group the open binds nothing else and dials nothing.
+    let (listened, dials) = match group {
+        Some(_) => (None, None),
+        None => (
+            crate::session::listened_endpoint(listen),
+            Some(crate::session::dialled_endpoints(connect)),
+        ),
+    };
+    let dials = dials.into_iter().flatten();
+    // Whether the open fails on a dial that reaches nothing, or a listener or a group it cannot
+    // open, as the config tells pico's open; the tokio engine's runtime fails on either.
+    #[cfg(not(feature = "engine-tokio"))]
+    let (dial_must_succeed, bind_must_succeed) = reading.persistence.must_succeed(
+        group.is_some() || listened.is_some(),
+        dials.clone().next().is_some(),
+    );
+    #[cfg(feature = "engine-tokio")]
+    let (dial_must_succeed, bind_must_succeed) = (true, true);
     let mut requirement = RequirementReader::new(OpenTerms {
-        dial_must_succeed: true,
-        bind_must_succeed: true,
+        dial_must_succeed,
+        bind_must_succeed,
         scouting,
         reads_files,
         reads_calendar: false,
     });
-    // Each locator is read as the open reads it, the listen one before the connect one, so the
-    // first the open refuses refuses the config.
-    match group {
-        Some(group) => requirement.joined(read(group, Role::Group)?),
-        None => {
-            if let Some(listen) = listen {
-                requirement.bound(read(listen, Role::Listen)?);
-            }
-            if let Some(connect) = connect {
-                requirement.dialled(read(connect, Role::Dial)?);
-            }
-        }
+    // Each locator is read as the open reads it, what it binds before what it dials, so the first
+    // the open refuses refuses the config.
+    if let Some(group) = group {
+        requirement.joined(read(group, Role::Group)?);
+    }
+    if let Some(listen) = listened {
+        requirement.bound(read(listen, Role::Listen)?);
+    }
+    for dial in dials {
+        requirement.dialled(read(dial, Role::Dial)?);
     }
     Ok(requirement.requirement().to_json())
 }
@@ -660,6 +704,27 @@ mod against_the_open {
         }
     }
 
+    /// A dial the open refuses beside one it takes is passed over, as the open passes it over, so
+    /// the door answers the config; with every dial refused it answers the code of the last the
+    /// open tries. Turned red by a door that refuses the first dial it cannot read.
+    #[cfg(not(feature = "engine-tokio"))]
+    #[test]
+    fn a_dial_the_open_refuses_beside_one_it_takes_is_passed_over() {
+        let beside = [
+            (Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447"),
+            (Z_CONFIG_CONNECT_KEY, "quic/127.0.0.1:7447"),
+        ];
+        assert_eq!(door(&beside), Z_OK);
+        let refused = [
+            (Z_CONFIG_CONNECT_KEY, "quic/127.0.0.1:7447"),
+            (Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447#tout"),
+        ];
+        assert_eq!(
+            door(&refused),
+            crate::endpoint::checked_endpoint("quic/127.0.0.1:7447").unwrap_err()
+        );
+    }
+
     /// A name the reader hands to the resolver is answered by the door however the resolver
     /// answers it: whether `router_1` names a host is the resolver's to say (DNS restricts no
     /// byte of a label, RFC 2181 section 11, and a hosts file or a local name service may name
@@ -711,7 +776,7 @@ mod against_the_open {
     /// before any TLS material is read, by the door and by `z_open` alike: its root certificate
     /// names a file that is not there, which the same config over the system's transport is
     /// refused for. Turned red by a reading that resolves the TLS material before it judges the
-    /// transport. Only a build with a TLS backend reads that material (`resolve_tls_config` of a
+    /// transport. Only a build with a TLS backend reads that material (`resolve_session_tls` of a
     /// `tls/` or `quic/` link, or of Mbed TLS on the cooperative engine); one without resolves it
     /// to none and opens the system's config, so there is no order to hold.
     #[cfg(all(

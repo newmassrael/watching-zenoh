@@ -981,8 +981,11 @@ PICO_BARE_BUDGET = 125
 #: and needle on its bincode test dependency.
 #: 1161 -> 1160: integration wave int-1202 left one basename line citation fewer.
 #: 1160 -> 1159: S7 rows 9 and 158 no longer cite the deleted registry/owed.rs.
-#: 1159 -> 1157: two went with the code lane S11 (value records) replaced.
-BASENAME_LINE_BUDGET = 1157
+#: 1159 -> 1131: zext.h split into the zext/ headers, whose notes name the codes by ZEXT_ERR_*.
+#: 1131 -> 1129: origin/main merged into the release integration removed two.
+#: 1129 -> 1127: origin/main cfb52e6f13 merged into the release integration: two went with the
+#: code lane S11 (value records) replaced.
+BASENAME_LINE_BUDGET = 1127
 
 #: A LIVE invocation of the RESOLUTION arm. R2242 split this gate in two and,
 #: in doing so, made `--resolve` a flag someone can simply stop passing: delete

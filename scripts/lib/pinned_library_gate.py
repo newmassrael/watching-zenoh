@@ -16,8 +16,9 @@ pins wz builds wz's pico C library under its own name by reference alone
 `--lint` holds the fixture to what a pinning repository writes and nothing more: its files are
 `FIXTURE_FILES` (a profile, a patch table, a cargo configuration or a linker script would be a second
 definition of wz's, which drifts), its manifest names no profile, patch or flags, its build script is
-the one call of `wz_cdylib_build::emit_pico_library` with its library's name, and its root is the
-three items of `ROOT_ITEMS`.
+the one call of `wz_cdylib_build::emit_pico_library` with its library's name, its root is the
+three items of `ROOT_ITEMS`, and its `wz-lock` names `wz-capi-pico`'s `pinning-lock` alone (a
+list of the ABI crate's features would be a second definition of wz's too).
 
 `--run` builds, for `TARGET` and the presets, wz's own library (`wz-capi-pico-lib`) and the fixture's,
 each by the command `capi_library_build.py` resolves, and compares the two (`--compare`): the same
@@ -50,6 +51,7 @@ import tempfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import capi_library_build  # noqa: E402  (the resolved build of a pinning repository's library)
+import nondefault_feature_legs_gate  # noqa: E402  (a manifest's [features] table, read from its text)
 import elf_facts  # noqa: E402
 import pico_windows_package as windows  # noqa: E402  (a DLL's exports, imports and sizes)
 import shipped_names  # noqa: E402
@@ -122,6 +124,15 @@ def lint_findings(directory: pathlib.Path) -> list[str]:
         if any(line.strip().startswith(marker) for line in manifest.splitlines()
                if not line.strip().startswith("#")):
             findings.append(f"Cargo.toml: states {what}, which is wz's, named by path")
+    try:
+        lock = nondefault_feature_legs_gate.manifest_features(manifest).get(capi_library_build.LOCK_FEATURE)
+    except ValueError:
+        lock = None
+    key, slash, named = (lock[0] if lock and len(lock) == 1 else "").partition("/")
+    if not (key and slash and named == capi_library_build.LOCK_AGGREGATE):
+        findings.append(f"Cargo.toml: {capi_library_build.LOCK_FEATURE} is not the one name of "
+                        f"{capi_library_build.ABI_CRATE}'s {capi_library_build.LOCK_AGGREGATE}; a list of "
+                        "the ABI crate's features is a second definition of wz's, which drifts")
     config = directory / ".cargo" / "config.toml"
     if config.is_file():
         try:
@@ -425,12 +436,17 @@ def selftest() -> int:
         shutil.copytree(FIXTURE, work, ignore=shutil.ignore_patterns("target"))
         (work / ".cargo").mkdir(exist_ok=True)
         (work / ".cargo" / "config.toml").write_text("[build]\n", encoding="utf-8")
+        listed = (work / "Cargo.toml").read_text(encoding="utf-8").replace(
+            f'wz-lock = ["abi/{capi_library_build.LOCK_AGGREGATE}"]', 'wz-lock = ["abi/peer", "abi/query"]')
+        (work / "Cargo.toml").write_text(listed, encoding="utf-8")
         with open(work / "Cargo.toml", "a", encoding="utf-8") as manifest:
             manifest.write('\n[profile.release]\nlto = "fat"\n')
         (work / "build.rs").write_text('fn main() {\n    println!("cargo:rustc-link-arg=x");\n}\n', encoding="utf-8")
         (work / "src" / "lib.rs").write_text("#![no_std]\nextern crate abi;\n", encoding="utf-8")
         (work / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "stable"\n', encoding="utf-8")
         found = lint_findings(work)
+        expect("a lock feature that lists the ABI crate's features in place of its aggregate is a finding",
+               '"abi/peer"' in listed and any(f.startswith("Cargo.toml: wz-lock is not the one name") for f in found))
         expect("a toolchain file that names another toolchain than wz's is a finding",
                any(f.startswith("rust-toolchain.toml: names stable") for f in found))
         expect("a configuration, a profile, another build script and another root are each a finding",

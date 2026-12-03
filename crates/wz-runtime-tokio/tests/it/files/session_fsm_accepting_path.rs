@@ -28,6 +28,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use wz_runtime_tokio::policy::HandshakeStrayMessage;
 use wz_runtime_tokio::runtime_impl::TokioTime;
 use wz_runtime_tokio::session_fsm_unicast::{
     SessionFsmUnicastEvent as E, SessionFsmUnicastMachine, SessionFsmUnicastState as S,
@@ -88,6 +89,18 @@ fn fresh_setup_recording_with(
     let mut engine = new_session_engine(&actions);
     engine.initialize().unwrap_or_else(|never| match never {});
     (actions, engine, recording)
+}
+
+/// Fixture params under `handshake-stray-message = ignore`, where an OpenSyn whose cookie is
+/// refused is dropped and the accept stays pending, so a test can refuse one cookie and then show
+/// the same handshake admits its own; `None` when the build's domain leaves `ignore` out.
+fn params_keeping_a_refused_accept_pending() -> Option<SessionInitParams> {
+    let mut params = fixture_session_init_params();
+    params
+        .policy
+        .select_handshake_stray_message(HandshakeStrayMessage::Ignore)
+        .ok()?;
+    Some(params)
 }
 
 // R311fr — Established.onentry starts the keepalive worker only under
@@ -191,7 +204,8 @@ async fn r89_invalid_cookie_blocks_transition_to_sentopen_ack() {
     // Setup mirrors r78 happy path up through SentInitAck, then
     // stages an OpenSyn whose cookie is byte-mismatched against the
     // R86-minted HMAC. The cookie_valid() guard must reject the
-    // transition and the FSM must stay at SentInitAck.
+    // transition: the FSM must not reach Established (whether the
+    // attempt then ends is `handshake-stray-message`'s).
     let recording_driver = Arc::new(NoopOutboundDriver::default());
     let driver_arc: Arc<dyn BoxedLinkDriver + Send + Sync> = recording_driver;
     let actions = new_session_actions(driver_arc, fixture_session_init_params(), TokioTime::new())
@@ -214,12 +228,10 @@ async fn r89_invalid_cookie_blocks_transition_to_sentopen_ack() {
     )))]);
     let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
 
-    assert_eq!(
+    assert_ne!(
         engine.get_current_state(),
-        S::SentInitAck,
-        "forged cookie must NOT advance the FSM past SentInitAck \
-         (cookie_valid guard rejects); state={:?}",
-        engine.get_current_state()
+        S::Established,
+        "forged cookie must NOT open the session (cookie_valid guard rejects)"
     );
     let trace = actions.trace_snapshot();
     assert!(
@@ -254,10 +266,10 @@ async fn r89_missing_cookie_blocks_transition_to_sentopen_ack() {
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(craft_opensyn_wire(&[])))]);
     let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
 
-    assert_eq!(
+    assert_ne!(
         engine.get_current_state(),
-        S::SentInitAck,
-        "missing/empty cookie must NOT advance past SentInitAck"
+        S::Established,
+        "missing/empty cookie must NOT open the session"
     );
     let trace = actions.trace_snapshot();
     assert!(trace.cookie_valid_check >= 1);
@@ -476,7 +488,9 @@ async fn a_cookie_from_an_earlier_handshake_is_refused_by_the_next() {
     /// emitted. That is the whole point of a replay test: the attacker's
     /// capability is "I saw the wire", and a reconstruction models the mint
     /// rather than the wire.
-    async fn acceptor_at_sent_init_ack() -> (
+    async fn acceptor_at_sent_init_ack(
+        params: SessionInitParams,
+    ) -> (
         Arc<SessionLinkActions>,
         SessionFsmUnicastMachine<SessionActionsBinding>,
         Vec<u8>,
@@ -487,7 +501,7 @@ async fn a_cookie_from_an_earlier_handshake_is_refused_by_the_next() {
         let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> = recording.clone();
         let actions = SessionLinkActions::<TokioRuntime, TokioTime>::new_generic(
             outbound,
-            fixture_session_init_params(),
+            params,
             TokioTime::new(),
         )
         .expect("the heap has room");
@@ -502,11 +516,15 @@ async fn a_cookie_from_an_earlier_handshake_is_refused_by_the_next() {
         (actions, engine, cookie)
     }
 
+    // Under `ignore`, so the refusal below leaves this handshake pending for its own cookie.
+    let Some(params) = params_keeping_a_refused_accept_pending() else {
+        return;
+    };
     // Handshake 1 — the observer captures this cookie off the wire.
-    let (_first_actions, _first_engine, captured) = acceptor_at_sent_init_ack().await;
+    let (_first_actions, _first_engine, captured) = acceptor_at_sent_init_ack(params.clone()).await;
 
     // Handshake 2 — a NEW connection from the same peer, same deploy key.
-    let (actions, mut engine, own) = acceptor_at_sent_init_ack().await;
+    let (actions, mut engine, own) = acceptor_at_sent_init_ack(params).await;
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(craft_opensyn_wire(
         &captured,
     )))]);
@@ -590,7 +608,11 @@ async fn one_bundle_mints_a_different_cookie_for_each_handshake() {
         (all.len() - before, minted_cookie_opt(&all[before..]))
     }
 
-    let (actions, mut engine, recording) = fresh_setup_recording();
+    // Under `ignore`, so the first cookie's refusal leaves the second handshake pending for its own.
+    let Some(params) = params_keeping_a_refused_accept_pending() else {
+        return;
+    };
+    let (actions, mut engine, recording) = fresh_setup_recording_with(params);
     let (first_frames, first) = handshake_to_sent_init_ack(&actions, &mut engine, &recording).await;
     assert!(first_frames > 0, "the first handshake must reach the wire");
     let first = first.expect("the first handshake's InitAck carries a cookie");
@@ -1293,9 +1315,9 @@ async fn without_a_cookie_nonce_the_acceptor_admits_no_open_syn() {
         &unbound,
     )))]);
     let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
-    assert_eq!(
+    assert_ne!(
         engine.get_current_state(),
-        S::SentInitAck,
+        S::Established,
         "no nonce installed must mean no OpenSyn is admitted, not a quiet \
          fallback to the deploy-static cookie"
     );

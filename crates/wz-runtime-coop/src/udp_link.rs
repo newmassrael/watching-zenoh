@@ -148,6 +148,15 @@ pub trait DatagramSocket: Sized {
         None
     }
 
+    /// Whether `error`, from a send, lost that datagram alone: the socket had no room for it now
+    /// and takes the next once it has ([`LinkDropCause::NoRoom`]). Any other refused send ends
+    /// the link's writer ([`LinkDropCause::WriterGone`]). The provided answer is no, as a socket
+    /// that cannot tell a full buffer from a failed send answers.
+    fn lost_datagram(error: &Self::Error) -> bool {
+        let _ = error;
+        false
+    }
+
     /// Wait up to the socket's receive timeout for a datagram and take it into `buf` in the same
     /// call: `Ok(None)` when the timeout ran out, else its length and source. Only for a socket
     /// whose [`Self::times_out`] is true: without the timeout the read would block for ever.
@@ -261,6 +270,16 @@ pub trait DatagramSocket: Sized {
         let _ = (name, found);
         0
     }
+
+    /// Hands this socket to `keep`, which keeps it in what it makes: every link over a socket is
+    /// made through this ([`UdpDriver`]'s constructors). The provided form calls `keep`; a socket
+    /// type of which no value exists answers with no body ([`NoDatagram`], [`NoDatagramOf`]),
+    /// so no image compiles the making of a link over it. That making declares a link written in
+    /// its place, and an unoptimised build keeps, for a type with no value, the compiler's message
+    /// naming the type by its crate's path.
+    fn kept_by<R>(self, keep: impl FnOnce(Self) -> R) -> R {
+        keep(self)
+    }
 }
 
 /// A failed [`DatagramSocket::bind`] as the stack's refusal to open the link: permanent for an
@@ -296,6 +315,10 @@ impl DatagramSocket for NoDatagram {
 
     fn bind(_at: SocketAddr) -> Result<Self, ()> {
         Err(())
+    }
+
+    fn kept_by<R>(self, _keep: impl FnOnce(Self) -> R) -> R {
+        match self {}
     }
 
     fn local(&self) -> SocketAddr {
@@ -357,6 +380,10 @@ impl<U: DatagramSocket> DatagramSocket for NoDatagramOf<U> {
 
     fn resolve(name: &crate::locator_text::NamedHost<'_>, found: &mut [SocketAddr]) -> usize {
         U::resolve(name, found)
+    }
+
+    fn kept_by<R>(self, _keep: impl FnOnce(Self) -> R) -> R {
+        match self.never {}
     }
 
     fn local(&self) -> SocketAddr {
@@ -615,16 +642,36 @@ impl<C: CellFlag> UdpDriver<C> {
     where
         C: HoldsSocket<S>,
     {
-        let mut place = core::mem::MaybeUninit::uninit();
-        Self::with_peer_in(&mut place, socket, peer, rx_buf, tx);
-        // SAFETY: `with_peer_in` wrote every field of the driver in `place`.
-        unsafe { place.assume_init() }
+        S::kept_by(socket, |socket| {
+            let mut place = core::mem::MaybeUninit::uninit();
+            Self::write_in(&mut place, socket, peer, rx_buf, tx);
+            // SAFETY: `write_in` wrote every field of the driver in `place`.
+            unsafe { place.assume_init() }
+        })
     }
 
     /// [`Self::with_peer`] written field by field in `place`, where the link stays: a stack that
     /// opens the link in a cell writes it there, and no whole driver is built in its frame and
     /// moved into the cell.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     pub(crate) fn with_peer_in<S: DatagramSocket + 'static>(
+        place: &mut core::mem::MaybeUninit<Self>,
+        socket: S,
+        peer: Option<SocketAddr>,
+        rx_buf: RxRegion<C>,
+        tx: TxRegion<C>,
+    ) -> &mut Self
+    where
+        C: HoldsSocket<S>,
+    {
+        S::kept_by(socket, move |socket| {
+            Self::write_in(place, socket, peer, rx_buf, tx)
+        })
+    }
+
+    /// The driver over `socket` written field by field in `place`: only through
+    /// [`DatagramSocket::kept_by`], so never over a socket type with no value.
+    fn write_in<S: DatagramSocket + 'static>(
         place: &mut core::mem::MaybeUninit<Self>,
         socket: S,
         peer: Option<SocketAddr>,
@@ -866,6 +913,7 @@ impl<C: CellFlag> UdpDriver<C> {
         };
         match self.socket.send_to(peer, bytes) {
             Ok(()) => LinkSendOutcome::Sent,
+            Err(fault) if fault.no_room => LinkSendOutcome::Dropped(LinkDropCause::NoRoom),
             Err(_) => LinkSendOutcome::Dropped(LinkDropCause::WriterGone),
         }
     }
@@ -883,13 +931,6 @@ impl<C: CellFlag> UdpDriver<C> {
             "a datagram link that lends its session's slots had none for a frame"
         );
         sent
-    }
-
-    /// The link's receive buffer and the book of its slots, as a closed set's link asks of them
-    /// (`crate::ip_link::IpLink`).
-    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    pub(crate) fn stores(&self) -> crate::link_storage::LinkStores<'_, RxRegion<C>, TxRegion<C>> {
-        crate::link_storage::LinkStores::of(&self.rx_buf, &self.tx)
     }
 }
 
@@ -1852,6 +1893,13 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> DatagramSocket for
         match error {
             PortPeerError::Socket(error) => S::lost_cause_of(error),
             PortPeerError::Unbound => None,
+        }
+    }
+
+    fn lost_datagram(error: &Self::Error) -> bool {
+        match error {
+            PortPeerError::Socket(error) => S::lost_datagram(error),
+            PortPeerError::Unbound => false,
         }
     }
 
@@ -2853,6 +2901,8 @@ mod tests {
         arms: core::cell::RefCell<Vec<c_int>>,
         /// The address the socket names as its own; `None` is [`LOCAL`].
         local: Option<SocketAddr>,
+        /// What every send is refused with while set.
+        refusing: Cell<Option<Refused>>,
     }
 
     impl From<LoopState> for Loop {
@@ -2869,8 +2919,12 @@ mod tests {
         }
     }
 
+    /// Why the test socket refused a call: a send it had no room for now (`Full`), or any other.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    struct Refused;
+    enum Refused {
+        Failed,
+        Full,
+    }
 
     impl UdpDriver<Cell<bool>> {
         /// The socket the link holds, read as the type `S` it was made over.
@@ -2908,8 +2962,15 @@ mod tests {
         }
 
         fn send_to(&self, to: SocketAddr, bytes: &[u8]) -> Result<(), Refused> {
+            if let Some(why) = self.refusing.get() {
+                return Err(why);
+            }
             self.sent.borrow_mut().push((to, bytes.to_vec()));
             Ok(())
+        }
+
+        fn lost_datagram(error: &Refused) -> bool {
+            *error == Refused::Full
         }
 
         fn wait_readable(&self, _timeout_ms: c_int) {
@@ -3189,6 +3250,45 @@ mod tests {
         let mut got = None;
         link.recv_with(&mut |bytes| got = Some(bytes.to_vec()));
         got
+    }
+
+    /// A send the socket had no room for loses that datagram alone: the driver answers it as
+    /// `LinkDropCause::NoRoom`, which leaves the session's send gate open, and the next datagram
+    /// goes once the socket takes it; any other refused send is the writer's end. The CONTROL is
+    /// the send before the refusal. Turned red by a `send_datagram` that answers every refused
+    /// send as `WriterGone`, and by one that reads a failed send as a full buffer.
+    #[test]
+    fn a_datagram_the_socket_has_no_room_for_is_lost_and_the_link_goes_on() {
+        let link = driver(Loop::default());
+        assert_eq!(
+            link.send_blocking(b"first", Reliability::Reliable),
+            LinkSendOutcome::Sent,
+            "CONTROL: a send the socket takes"
+        );
+        link.socket.refusing.set(Some(Refused::Full));
+        assert_eq!(
+            link.send_blocking(b"full", Reliability::Reliable),
+            LinkSendOutcome::Dropped(LinkDropCause::NoRoom)
+        );
+        link.socket.refusing.set(None);
+        assert_eq!(
+            link.send_blocking(b"after", Reliability::Reliable),
+            LinkSendOutcome::Sent,
+            "the link goes on once the socket has room"
+        );
+        link.socket.refusing.set(Some(Refused::Failed));
+        assert_eq!(
+            link.send_blocking(b"failed", Reliability::Reliable),
+            LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
+        );
+        let sent: Vec<Vec<u8>> = link
+            .socket
+            .sent
+            .borrow()
+            .iter()
+            .map(|(_, bytes)| bytes.clone())
+            .collect();
+        assert_eq!(sent, [b"first".to_vec(), b"after".to_vec()]);
     }
 
     #[test]
@@ -3799,6 +3899,17 @@ mod tests {
         assert_eq!(link.looped().waits.get(), 1, "the loop's wait of the tick");
         // SAFETY: `with_peer_in` wrote the driver whole in `place`, dropped once, here.
         unsafe { place.assume_init_drop() };
+    }
+
+    /// A socket of a type with values is handed whole to what keeps it, the maker of every link
+    /// over a socket. Turned red by a provided `kept_by` that does not hand `keep` the socket.
+    #[test]
+    fn a_socket_is_handed_whole_to_what_keeps_it() {
+        let socket = Loop {
+            local: Some(PEER),
+            ..Loop::default()
+        };
+        assert_eq!(socket.kept_by(|kept| kept.local()), PEER);
     }
 
     #[test]

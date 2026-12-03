@@ -192,7 +192,7 @@ pub mod ext_interface {
     /// The major version of the interface these doors were written against.
     pub const ZEXT_INTERFACE_MAJOR: u16 = 1;
     /// The minor version of the interface these doors were written against.
-    pub const ZEXT_INTERFACE_MINOR: u16 = 3;
+    pub const ZEXT_INTERFACE_MINOR: u16 = 4;
 
     /// `replay_reply_shape`: one reply per frame, as it was sent.
     pub const ZEXT_REPLAY_SHAPE_FRAME_PER_SAMPLE: u8 = 0;
@@ -269,6 +269,14 @@ pub mod ext_interface {
         pub fn zext_interface_run_in_callback(
             body: Option<unsafe extern "C" fn(context: *mut core::ffi::c_void)>,
             context: *mut core::ffi::c_void,
+        ) -> crate::result::ZResult;
+        #[cfg(feature = "replay-cache")]
+        pub fn zext_interface_declare_history_queryable(
+            session: *const super::session::z_loaned_session_t,
+            queryable: *mut super::query::z_owned_queryable_t,
+            keyexpr: *const super::abi::z_loaned_keyexpr_t,
+            callback: *mut super::query::z_moved_closure_query_t,
+            options: *const super::query::z_queryable_options_t,
         ) -> crate::result::ZResult;
     }
 }
@@ -682,6 +690,8 @@ pub mod decl_watch {
         pub keyexpr: *const core::ffi::c_char,
         pub keyexpr_len: usize,
         pub zid: [u8; wz_session_core::session_zid::ZID_MAX],
+        pub phase: u8,
+        pub reserved_tail: [u8; 7],
     }
 
     /// An owned watch (`zext_owned_decl_watch_t`).

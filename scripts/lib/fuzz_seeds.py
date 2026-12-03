@@ -38,7 +38,9 @@ Each seed is the input layout its target's header comment states:
   framed so, and a few written here (an empty Frame each way, a KeepAlive)
   stand for a capture that holds none.
 - `pico_config`, `pico_e2e`, `pico_instance_key`, `pico_catalog`,
-  `pico_payload`: the pico C ABI's own doors, with the documents, profiles,
+  `pico_payload`, `pico_stream_supervisor`, `pico_node`, `pico_statements`,
+  `pico_session`, `pico_replies`, `pico_tls`, `pico_links`: the pico C ABI's own doors, with
+  the documents, profiles,
   schemas and catalogs the crate's own tests use (`crates/wz-capi-pico/tests`,
   `crates/wz-app-frame/catalog/synthetic.json5`), written here in the target's
   layout: arguments, texts each to a NUL and a schema's compiled descriptor set
@@ -75,7 +77,9 @@ INGRESS = ("ingress_frames", "codec_roundtrip", "session_unicast", "slot_session
 # The targets of the pico C ABI's own doors (`zext_*`), built as the release
 # package builds the library (`crates/wz-fuzz/pico-ext`). `pico_transport`
 # reads its input as an ingress target does.
-PICO_EXT = ("pico_transport", "pico_config", "pico_e2e", "pico_instance_key", "pico_catalog", "pico_payload")
+PICO_EXT = ("pico_transport", "pico_config", "pico_e2e", "pico_instance_key", "pico_catalog", "pico_payload",
+            "pico_stream_supervisor", "pico_node", "pico_statements", "pico_session", "pico_replies", "pico_tls",
+            "pico_links")
 
 TARGETS = ("pcap", "live", "transport", "text", "proto", "e2e", "replay", "config", "sender", "selector_term",
            *INGRESS, *PICO_EXT)
@@ -97,7 +101,7 @@ DEFAULT_PACKAGE = "wz-fuzz"
 # The packages whose features are not written in their manifest but resolved
 # when they are built, and the manifest whose `[features]` forwards each name
 # to the library unchanged. The pico C ABI's own doors are fuzzed in the build
-# the release package makes, `configs/profiles/host-peer-ext.conf` resolved by
+# the release package makes, `configs/profiles/host-peer-ext-admin.conf` resolved by
 # the resolver the verification lanes use (`verify_plan.Resolver.profile`), so
 # the targets follow the profile with no second copy of its list to drift.
 RESOLVED_PACKAGES = {"wz-fuzz-pico-ext": "crates/wz-fuzz/pico-ext/Cargo.toml"}
@@ -568,6 +572,17 @@ def sized(data: bytes) -> bytes:
     return struct.pack("<H", len(data)) + data
 
 
+# The pieces a message is cut into by the `pico_statements` seeds' segment
+# sender: a mark, a stream field and two-byte number, total and place,
+# synthetic, as `crates/wz-capi-pico/tests/it/files/replay_cache_doors.rs`
+# writes them.
+SEGMENT_PROFILE = (b'{"name":"fuzz-pieces","segments":{"fields":['
+                   b'{"name":"mark","bytes":1,"equals":"0x7E"},{"name":"source","bytes":2},'
+                   b'{"name":"seq","bytes":2},{"name":"whole","bytes":2},{"name":"pos","bytes":2}],'
+                   b'"stream":["source"],"transfer":"seq","total":"whole","offset":"pos","total_max":1024}}')
+SEGMENT_VALUES = b'{"source": 9}'
+
+
 def pico_ext_seeds(target: str) -> list[bytes]:
     if target == "pico_config":
         return [unit_stream(list(CONFIG_OPS)), unit_stream(list(CONFIG_OPS[6:])),
@@ -594,8 +609,11 @@ def pico_ext_seeds(target: str) -> list[bytes]:
         def keyed(choices: int, ops: list[bytes]) -> bytes:
             return bytes([choices]) + sized(KEYED_SET) + KEYED_DESCRIPTION + b"\0" + unit_stream(ops)
         ops = [b"\x00" + keyed_reading(12, -3, b"\0\0"), b"\x00" + keyed_reading(30, 5, b"x"), b"\x00\xff\xff",
-               b"\x01", b"\x03" + bytes([16]), b"\x07" + bytes([2]), b"\x02set", b"\x03" + bytes([16]),
-               b"\x00" + keyed_reading(99, -3, b""), b"\x05", b"\x00" + keyed_reading(44, 5, bytes(40))]
+               b"\x01", b"\x03" + bytes([16]), b"\x09" + bytes([2]), b"\x02set", b"\x03" + bytes([16]),
+               b"\x00" + keyed_reading(99, -3, b""), b"\x07", b"\x00" + keyed_reading(44, 5, bytes(40)),
+               b"\x04" + bytes(7) + keyed_reading(12, -3, b"\0\0"), b"\x04" + bytes(3),
+               b"\x05\x00" + keyed_reading(12, -3, b"\0\0"), b"\x05\x01" + keyed_reading(30, 5, b"x"),
+               b"\x05\x00" + keyed_reading(99, -3, b"")]
         # Bit 0 keeps last values; bits 1 to 3 choose the room: 16 bytes, then 1.
         return [keyed(1 | (4 << 1), ops), keyed(0, ops), keyed(1, ops)]
     if target == "pico_catalog":
@@ -615,6 +633,73 @@ def pico_ext_seeds(target: str) -> list[bytes]:
             payload(0, b"syn.door.Point", [b"\x00\x08\x01", b"\x07x\0"]),
             payload(0, b"syn.door.Tone", []),
         ]
+    if target == "pico_stream_supervisor":
+        def supervised(rows: int, cell: int, delay: int, ops: list[bytes]) -> bytes:
+            return bytes([rows, cell]) + struct.pack("<H", delay) + unit_stream(ops)
+        add = b"\x00" + struct.pack("<H", 100) + bytes([2, 1, 1])
+        ops = [add, add[:4] + bytes([2, 0]), b"\x09\x01", b"\x01\x00abc", b"\x04" + struct.pack("<H", 150),
+               b"\x06", b"\x07\x00", b"\x03\x01\x00", b"\x04" + struct.pack("<H", 400), b"\x06", b"\x08",
+               b"\x02\x01", b"\x05\x00", b"\x06", b"\x05\x01", b"\x01\x01" + bytes(20), b"\x06", b"\x09\x00"]
+        return [supervised(4, 8, 0, ops), supervised(8, 16, 50, ops), supervised(0, 0, 0, ops[:2]),
+                supervised(1, 0, 0, [add, b"\x01\x00", b"\x04\xff\xff", b"\x06"])]
+    if target == "pico_node":
+        clock = b"\x00" + struct.pack("<QI", 1_700_000_000, 5) + b"\x00"
+        event = b"\x03" + bytes([1]) + struct.pack("<H", 7) + struct.pack("<QQ", 1, 2)
+        ops = [clock, b"\x02\x00", event, b"\x04\x00\x04", b"\x04\x00\x00", b"\x05\x00", b"\x0a\x01",
+               b"\x06\x01" + struct.pack("<I", 1), b"\x07\x01", b"\x0b", b"\x09\x00", b"\x09\x01",
+               b"\x08\x01", b"\x01" + struct.pack("<I", 0) + b"\x00", b"\x0a\x00"]
+        return [unit_stream(ops), unit_stream(ops[::-1]), unit_stream([event] * 8 + [b"\x04\x00\x08"] * 9)]
+    if target == "pico_statements":
+        segments = SEGMENT_PROFILE + b"\0" + SEGMENT_VALUES + b"\0"
+        ops = [b"\x00\x00" + struct.pack("<Q", 0) + segments, b"\x01" + struct.pack("<H", 4) + b"\xff" + b"a frame",
+               b"\x01" + struct.pack("<H", 0) + b"\x01" + b"x", b"\x02" + bytes(16) + b"\x00", b"\x03" + bytes(64),
+               b"\x04" + bytes(4) + struct.pack("<Q", 0) + b"\x00" + b"tcp/127.0.0.1:7447",
+               b"\x05text/plain;utf-8", b"\x05application/json", b"\x06\x01\x01\x01\x01demo/a",
+               b"\x07\x00" + struct.pack("<H", 4096), b"\x07\x01"]
+        return [unit_stream(ops), unit_stream(ops[1:]), unit_stream([b"\x00\x01" + struct.pack("<Q", 2**64 - 1) + segments,
+                                                                    ops[1], ops[1]])]
+    if target == "pico_session":
+        write = b"\x08\x00" + bytes([0x0F, 1, 5, 0, 0, 0x05]) + b"payload"
+        ops = [b"\x02\x00", b"\x02\x01", b"\x03" + struct.pack("<H", 100), b"\x04\x00", b"\x04\x01", b"\x04\x02",
+               b"\x04\x03", b"\x05", b"\x06", b"\x07\x00\x00", b"\x07\x01\x04demo/**", b"\x07\x03\x00", b"\x07\x00\x01",
+               write, b"\x08\x01" + bytes(6), b"\x09" + bytes([0x0F, 1, 5, 0, 0, 0, 0, 0]) + bytes([0, 0, 1, 5, 0, 0, 4]),
+               b"\x0a\x00" + bytes(32), b"\x0a\x01", b"\x0a\x02" + struct.pack("<H", 4096), b"\x0b", b"\x0c\x00",
+               b"\x0c\x02", b"\x00", b"\x01\x04", b"\x03" + struct.pack("<H", 20_000)]
+        return [unit_stream(ops), unit_stream(ops[::-1]), unit_stream(list(SYNTHETIC_UNITS) + ops[:3])]
+    if target == "pico_replies":
+        get = b"\x03\x00" + struct.pack("<H", 1000) + bytes([1, 0x03]) + b"a=1"
+        ops = [get, b"\x03\x02" + struct.pack("<H", 0) + bytes([0, 0x13]), b"\x03\x01" + struct.pack("<H", 0) + bytes([2, 0x09, 1]),
+               b"\x04\x00" + struct.pack("<H", 500) + bytes([0x01]), b"\x04\x00" + struct.pack("<H", 500) + bytes([0x03]),
+               b"\x05\x00" + struct.pack("<H", 500) + bytes([1, 0]), b"\x05\x00" + struct.pack("<H", 500) + bytes([1, 2]),
+               b"\x06" + bytes([2, 4, 16, 2]) + struct.pack("<HH", 100, 1000) + bytes([0]), b"\x07", b"\x09",
+               b"\x02" + struct.pack("<H", 1500), b"\x07", b"\x08", b"\x02" + struct.pack("<H", 20_000)]
+        return [unit_stream(ops), unit_stream(ops[7:] + ops[:7]),
+                unit_stream([b"\x06" + bytes([0, 0, 0, 0]) + struct.pack("<HH", 0, 0)])]
+    if target == "pico_tls":
+        # The end, then what its peer sends: a client's record header with a body cut
+        # short, a server's alert, text that is no record, and nothing.
+        return [b"\x00\x16\x03\x01\x00\x05hello", b"\x01\x15\x03\x03\x00\x02\x02\x28",
+                b"\x00GET / HTTP/1.1\r\n\r\n", b"\x01\x16\x03\x03\xff\xff", b"\x00", b"\x01"]
+    if target == "pico_links":
+        declare = [b"\x03\x00\x00\x00", b"\x03\x01\x02\x00", b"\x03\x02\x00\x01\x01\x00",
+                   b"\x03\x03\x02\x00", b"\x03\x04\x01\x01\x01\x00",
+                   b"\x03\x05\x02\x02" + struct.pack("<Q", 1), b"\x03\x06\x01\x01\x02\x00\x01",
+                   b"\x03\x00\x00\x01\x00", b"\x03\x04\x00\x02" + struct.pack("<Q", 0)]
+        ops = declare + [
+            b"\x04\x00\x00\x00hello", b"\x04\x01\x02\x00" + struct.pack("<H", 100),
+            b"\x04\x03\x00\x01\x01\x00" + struct.pack("<H", 100) + bytes([0, 4]), b"\x05\x00", b"\x05\x01",
+            b"\x06\x00\x01" + struct.pack("<II", 3, 5) + b"\x00x", b"\x06\x01\x00\x00",
+            b"\x06\x00\x01" + struct.pack("<II", 0, 1) + b"\x00", b"\x06\x02\x10" + struct.pack("<II", 1, 1) + b"\x00p",
+            b"\x07\x01\x01" + struct.pack("<Q", 1) + b"\x01demo/**\0", b"\x07\x02\x00\x01**\0\x01" + struct.pack("<Q", 2) + b"\x00",
+            b"\x09\x02", b"\x0a\x00\x00\x02\x00\x00\x04", b"\x0a\x01\x01\x02\x00\x01\x08",
+            b"\x0b\x00" + bytes([2, 16, 1, 1, 0, 0]), b"\x0b\x01payload",
+            b"\x0b\x02" + bytes([2, 16, 1, 1, 0]), b"\x0b\x04\x00" + struct.pack("<QI", 1_700_000_000, 0) + b"\x00\x02",
+            b"\x0b\x01again", b"\x00", b"\x02" + struct.pack("<H", 1000), b"\x0a\x02\x00\x07", b"\x0a\x02\x01\x07",
+            b"\x0b\x03\x00\x00", b"\x0b\x03\x01\x01", b"\x08\x00\x02" + struct.pack("<I", 104),
+            b"\x08\x00\x09" + bytes(4), b"\x08\x01\x01" + bytes(4), b"\x02" + struct.pack("<H", 20_000), b"\x09",
+            b"\x0a\x03\x00"]
+        return [unit_stream(ops), unit_stream(ops[::-1]), unit_stream(list(SYNTHETIC_UNITS) + ops[:12]),
+                unit_stream([b"\x0b\x00" + bytes([1, 0, 0x16, 0, 1, 0]), b"\x0b\x02" + bytes([1, 0, 0x04, 0, 0])])]
     raise SystemExit(f"fuzz_seeds: no seeds of `{target}`")
 
 

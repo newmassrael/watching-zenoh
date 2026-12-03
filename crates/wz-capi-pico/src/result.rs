@@ -103,6 +103,25 @@ pub const Z_ERR_SCOUT_NO_RESULTS: ZResult = -87;
 /// in a build without its raweth transport, `reth/...`).
 pub const Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN: ZResult = -92;
 
+/// A `z_open` whose config states more than one locator to listen on, which pico's open refuses
+/// (`vendor/zenoh-pico/src/net/session.c` @
+/// `_Z_ERROR("Multiple listen locators are not supported in zenoh-pico");`), or whose every
+/// connect locator is one pico's reading of a locator refuses
+/// (`vendor/zenoh-pico/src/link/link.c` @ `ret = _Z_ERR_CONFIG_LOCATOR_INVALID;`). Matches
+/// pico `_Z_ERR_CONFIG_LOCATOR_INVALID`
+/// (`vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @
+/// `_Z_ERR_CONFIG_LOCATOR_INVALID = -91,`).
+pub const Z_ERR_CONFIG_LOCATOR_INVALID: ZResult = -91;
+
+/// A `z_open` of a peer told to fail when it cannot reach every locator it connects to
+/// (`Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY`) whose session opened, but one of those locators did
+/// not answer by the connect timeout. Matches pico `_Z_ERR_TRANSPORT_OPEN_PARTIAL_CONNECTIVITY`
+/// (`vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @
+/// `_Z_ERR_TRANSPORT_OPEN_PARTIAL_CONNECTIVITY = -104,`), which its peer open answers then
+/// (`vendor/zenoh-pico/src/net/session.c` @
+/// `return _Z_ERR_TRANSPORT_OPEN_PARTIAL_CONNECTIVITY;`).
+pub const Z_ERR_TRANSPORT_OPEN_PARTIAL_CONNECTIVITY: ZResult = -104;
+
 /// A `z_open` whose config's mode is neither `client` nor `peer` (`router` among them: pico has
 /// no router role). Matches pico `_Z_ERR_CONFIG_INVALID_MODE` (`utils/result.h`), which its
 /// open answers for such a mode (`vendor/zenoh-pico/src/net/session.c` @
@@ -166,9 +185,8 @@ pub const Z_ERR_FAILED_TO_SPAWN_TASK: ZResult = -121;
 pub const ZEXT_ERR_POLICY_OFF: ZResult = -2;
 
 /// The engine the session runs on does not do what a wz door asked: the
-/// cooperative engine watches no peer's declarations and addresses no get to one
-/// node, and a build without a plane hears no declaration of it. Nothing was
-/// declared or sent. wz's own code, for the reason [`ZEXT_ERR_POLICY_OFF`] is.
+/// cooperative engine watches no peer's declarations, and a build without a plane
+/// hears no declaration of it. Nothing was declared or sent. wz's own code, for the reason [`ZEXT_ERR_POLICY_OFF`] is.
 pub const ZEXT_ERR_UNSUPPORTED: ZResult = -3;
 
 /// A call of the program's into its transport (`zext_transport_*`) named a link the transport
@@ -247,6 +265,15 @@ pub const ZEXT_ERR_STEP_REENTERED: ZResult = -29;
 /// Nothing was dialled or bound. wz's own code, for the reason [`ZEXT_ERR_POLICY_OFF`] is.
 pub const ZEXT_ERR_NO_OWNED_ADDRESS: ZResult = -30;
 
+/// A declaration the session's closed key set refused: the key is not one of the image's set.
+/// Nothing was declared or told. wz's own code, for the reason [`ZEXT_ERR_POLICY_OFF`] is, as is
+/// the one after it.
+pub const ZEXT_ERR_KEY_OUTSIDE_SET: ZResult = -31;
+
+/// A declaration the session's closed key set refused: the key is one of the set, and the image
+/// declares no entity of this kind on it. Nothing was declared or told.
+pub const ZEXT_ERR_KEY_ROLE_UNDECLARED: ZResult = -32;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -268,6 +295,8 @@ mod tests {
             Z_EINVAL,
             Z_ERR_SCOUT_NO_RESULTS,
             Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
+            Z_ERR_CONFIG_LOCATOR_INVALID,
+            Z_ERR_TRANSPORT_OPEN_PARTIAL_CONNECTIVITY,
             Z_ERR_CONFIG_INVALID_MODE,
             Z_ERR_TRANSPORT_NOT_AVAILABLE,
             Z_ERR_TRANSPORT_OPEN_FAILED,
@@ -296,6 +325,8 @@ mod tests {
             ZEXT_ERR_NOT_DRIVE_THREAD,
             ZEXT_ERR_STEP_REENTERED,
             ZEXT_ERR_NO_OWNED_ADDRESS,
+            ZEXT_ERR_KEY_OUTSIDE_SET,
+            ZEXT_ERR_KEY_ROLE_UNDECLARED,
         ];
         for (at, code) in wz.iter().enumerate() {
             assert!(*code < 0, "{code} must read as a failure");

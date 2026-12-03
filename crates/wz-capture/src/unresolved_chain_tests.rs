@@ -130,7 +130,7 @@ impl Handshake {
 
 /// One Fragment, described by what a reader can tell apart.
 #[derive(Clone)]
-struct Frag {
+pub(crate) struct Frag {
     /// Whether the lower endpoint sent it: direction `a`.
     from_low: bool,
     reliable: bool,
@@ -145,7 +145,7 @@ struct Frag {
 
 impl Frag {
     /// A reliable, default-priority Fragment from the lower endpoint.
-    fn new(sn: u64, more: bool, first: bool, piece: &[u8]) -> Self {
+    pub(crate) fn new(sn: u64, more: bool, first: bool, piece: &[u8]) -> Self {
         Self {
             from_low: true,
             reliable: true,
@@ -174,7 +174,7 @@ impl Frag {
 
     /// The transport message: header, the VLE sequence number, the extension
     /// chain (QoS band first, then the `First` marker, in id order), the piece.
-    fn wire(&self) -> Vec<u8> {
+    pub(crate) fn wire(&self) -> Vec<u8> {
         let mut chain: Vec<Vec<u8>> = Vec::new();
         if let Some(priority) = self.priority {
             // `zextz64!(0x1, true)`: the QoS id, the z64 encoding and the
@@ -233,7 +233,7 @@ fn chain_of(message: &[u8], piece_len: usize, first_sn: u64) -> Vec<Frag> {
 }
 
 /// A `Push` of `value_len` bytes of `fill` under `key`, as the codec writes it.
-fn push_of(key: &str, fill: u8, value_len: usize) -> Vec<u8> {
+pub(crate) fn push_of(key: &str, fill: u8, value_len: usize) -> Vec<u8> {
     wz_session_core::push_build::build_push_literal(key, &vec![fill; value_len])
         .expect("a literal put builds")
         .try_as_borrowed()

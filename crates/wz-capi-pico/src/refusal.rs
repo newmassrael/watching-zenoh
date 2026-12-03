@@ -10,8 +10,9 @@
 use wz_capi_port::{DeclareRefusal, Refusal};
 
 use crate::result::{
-    ZResult, ZEXT_ERR_UNSUPPORTED, Z_ERR_GENERIC, Z_ERR_OVERFLOW, Z_ERR_SESSION_CLOSED,
-    Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_ERR_TRANSPORT_TX_FAILED,
+    ZResult, ZEXT_ERR_KEY_OUTSIDE_SET, ZEXT_ERR_KEY_ROLE_UNDECLARED, ZEXT_ERR_UNSUPPORTED,
+    Z_ERR_GENERIC, Z_ERR_OVERFLOW, Z_ERR_SESSION_CLOSED, Z_ERR_SYSTEM_OUT_OF_MEMORY,
+    Z_ERR_TRANSPORT_TX_FAILED,
 };
 
 /// The door of the C library a declaration was refused at. zenoh-pico answers one cause
@@ -63,6 +64,10 @@ pub(crate) enum Door {
 pub(crate) fn refusal_code(refusal: Refusal, door: Door) -> ZResult {
     if matches!(refusal, Refusal::NotBuilt | Refusal::NotHonoured(_)) {
         return ZEXT_ERR_UNSUPPORTED;
+    }
+    // zenoh-pico has no closed key set, so neither refusal of it has a pico code at any door.
+    if let Refusal::KeyNotDeclared(reason) = refusal {
+        return key_refusal_code(reason.key_is_of_set());
     }
     // An entity copies its key, which takes one more holder of the key's declaration, and pico
     // refuses that copy at every door with its code for a count past its bound
@@ -151,6 +156,16 @@ pub(crate) fn refusal_code(refusal: Refusal, door: Door) -> ZResult {
     }
 }
 
+/// The code of a declaration a closed key set refused: the key is outside the set, or
+/// (`of_set`) the image declares no entity of the kind on it.
+const fn key_refusal_code(of_set: bool) -> ZResult {
+    if of_set {
+        ZEXT_ERR_KEY_ROLE_UNDECLARED
+    } else {
+        ZEXT_ERR_KEY_OUTSIDE_SET
+    }
+}
+
 /// The code of an entity's declaration the engine refused
 /// ([`wz_capi_port::SessionEngine::declare_entity`], `declare_filtered`), by the step that
 /// refused it: the declaration of the entity's own key at the key's door, as zenoh-pico's declaring
@@ -204,6 +219,14 @@ mod tests {
             declare_refusal_code(DeclareRefusal::Key(Refusal::Closed), Door::WriteFilter),
             Z_ERR_SESSION_CLOSED
         );
+    }
+
+    /// A key outside a closed set and a role the image does not declare on a key of it answer
+    /// wz's two codes. Turned red by the two swapped.
+    #[test]
+    fn a_closed_key_sets_refusals_answer_wzs_codes() {
+        assert_eq!(key_refusal_code(false), ZEXT_ERR_KEY_OUTSIDE_SET);
+        assert_eq!(key_refusal_code(true), ZEXT_ERR_KEY_ROLE_UNDECLARED);
     }
 
     /// Each refusal at a write filter's door answers the code pico's door answers, and every code
@@ -347,6 +370,8 @@ mod tests {
         assert_eq!(at(Refusal::NotBuilt), ZEXT_ERR_UNSUPPORTED);
         assert_eq!(at(Refusal::Closed), Z_ERR_SESSION_CLOSED);
         assert_eq!(at(Refusal::TableFull), Z_ERR_SYSTEM_OUT_OF_MEMORY);
+        // A key a watch is narrowed to that is longer than any the session holds.
+        assert_eq!(at(Refusal::KeyTooLong), Z_ERR_SYSTEM_OUT_OF_MEMORY);
     }
 
     /// The same table at a matching listener's door.

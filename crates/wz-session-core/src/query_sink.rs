@@ -212,6 +212,14 @@ pub trait QueryView {
     fn requester(&self) -> Option<[u8; 16]> {
         None
     }
+    /// The node at the far end of the link the query came over, as the link's handshake named
+    /// it, when the view carries it: none for a query of this session's own and one whose engine
+    /// states no link. Neither the querier the query names ([`Self::source_info`]) nor the zid
+    /// a link's key proved ([`Self::requester`]). Defaults to `None`.
+    #[cfg(feature = "link-peer")]
+    fn link_peer(&self) -> Option<crate::session_zid::SessionZid> {
+        None
+    }
 }
 
 /// A query as the link it arrived on stands (decision D12): every accessor is `inner`'s, and
@@ -278,6 +286,10 @@ impl QueryView for ProvenQuery<'_> {
     }
     fn requester(&self) -> Option<[u8; 16]> {
         self.peer.or_else(|| self.inner.requester())
+    }
+    #[cfg(feature = "link-peer")]
+    fn link_peer(&self) -> Option<crate::session_zid::SessionZid> {
+        self.inner.link_peer()
     }
 }
 

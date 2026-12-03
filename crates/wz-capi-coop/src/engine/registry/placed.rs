@@ -26,7 +26,7 @@ use wz_session_core::slot_observer::ObserverRegionRows;
 #[cfg(not(wz_face_spans))]
 use super::described::FaceRowRows;
 use super::described::{AppRowsAt, APP_LINES};
-#[cfg(all(test, feature = "std"))]
+#[cfg(all(test, feature = "std", not(wz_face_spans)))]
 use super::FaceRow;
 use super::{AppHold, CoopSinks};
 #[cfg(not(wz_face_spans))]
@@ -185,6 +185,7 @@ impl<Rec: 'static> RegistryRegion<Rec> {
 
 #[cfg(all(test, feature = "std"))]
 mod tests {
+    use super::super::FaceRow;
     use super::*;
     use crate::arena::{ArenaPlan, PlanShape};
     use crate::region::StateRegion;
@@ -263,6 +264,7 @@ mod tests {
             redial_ms: None,
             dial_look_ms: 10,
             accept_timeout_ms: 1_000,
+            open_retry: wz_session_core::link_life::OpenRetry::Once,
         };
         // SAFETY: the row's face is written once, which makes it whole; it is dropped once, in
         // place, and the block goes back with the layout it was given with.
@@ -402,6 +404,7 @@ mod tests {
                 redial_ms: None,
                 dial_look_ms: 10,
                 accept_timeout_ms: 1_000,
+                open_retry: wz_session_core::link_life::OpenRetry::Once,
             };
             // SAFETY: the row's set columns were made; its number and life are written once.
             unsafe {

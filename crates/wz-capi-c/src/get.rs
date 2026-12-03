@@ -319,6 +319,11 @@ pub(crate) struct ReplyMarshal {
     err_encoding: crate::encoding::EncodingState,
     loaned_err_payload: z_loaned_bytes_t,
     loaned_err_encoding: crate::abi::z_loaned_encoding_t,
+    /// The node and entity the Response names in its responder extension, `None` for one that
+    /// names none: what `z_reply_replier_id` answers. Not the sample's source, which a router
+    /// or a queryable stating its own source info makes another node's.
+    #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+    replier: Option<crate::entity::z_entity_global_id_t>,
 }
 
 impl ReplyMarshal {
@@ -394,6 +399,13 @@ impl ReplyMarshal {
             },
             loaned_err_payload: z_loaned_bytes_t::null_value(),
             loaned_err_encoding: crate::abi::z_loaned_encoding_t::null_value(),
+            #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+            replier: view
+                .responder()
+                .map(|(zid, eid)| crate::entity::z_entity_global_id_t {
+                    zid: crate::zid::z_id_t::from_wire(zid),
+                    eid,
+                }),
         }
     }
 
@@ -418,6 +430,8 @@ impl ReplyMarshal {
             err_encoding: self.err_encoding.deep_copy(),
             loaned_err_payload: z_loaned_bytes_t::null_value(),
             loaned_err_encoding: crate::abi::z_loaned_encoding_t::null_value(),
+            #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+            replier: self.replier,
         }
     }
 }
@@ -941,14 +955,16 @@ pub unsafe extern "C" fn z_reply_take_from_loaned(
 /// The REPLIER's global entity id, if the reply carried one (zenoh-c
 /// `z_reply_replier_id`).
 ///
-/// R311y568. Returns `false` and leaves `out_id` untouched when the reply has no
-/// source identity — which is upstream's contract, and is why the id is an
-/// out-param rather than a return value: a zero id and an absent id are
-/// different facts and a by-value return could not distinguish them.
+/// Returns `false` and leaves `out_id` untouched when the Response named no
+/// responder, which is upstream's contract, and is why the id is an out-param
+/// rather than a return value: a zero id and an absent id are different facts
+/// and a by-value return could not distinguish them.
 ///
-/// Read from the reply's `source_info` (the body ext 0x01), which is where the
-/// responder's `(zid, eid)` actually arrives; the `sn` half is a per-source
-/// sequence number and has no place in an entity id.
+/// Read from the Response's responder extension, for an Ok reply and an Err
+/// alike, as upstream reads `Reply::replier_id` off it, and not from the source
+/// info of the reply's sample: a reply routed through a node, or one whose
+/// queryable stated a source info of its own, names a source other than its
+/// replier.
 ///
 /// UNSTABLE-gated, as upstream gates it and as `z_entity_global_id_t` requires.
 ///
@@ -966,17 +982,11 @@ pub unsafe extern "C" fn z_reply_replier_id(
             return false;
         }
         // SAFETY: the caller's contract, delegated.
-        let Some(info) = unsafe { reply_marshal(this_) }.and_then(|m| m.sample.source_info())
-        else {
+        let Some(replier) = unsafe { reply_marshal(this_) }.and_then(|m| m.replier) else {
             return false;
         };
         // SAFETY: `out_id` is writable per the caller's contract.
-        unsafe {
-            *out_id = crate::entity::z_entity_global_id_t {
-                zid: crate::zid::z_id_t { id: info.zid },
-                eid: info.eid,
-            };
-        }
+        unsafe { *out_id = replier };
         true
     })
 }
@@ -1985,6 +1995,101 @@ mod tests {
         assert!(consolidation_of(0).is_some());
         assert!(query_target_of(Z_QUERY_TARGET_BEST_MATCHING).is_none());
         assert!(query_target_of(2).is_some());
+    }
+
+    /// A reply whose Response names `responder` in its responder extension and whose sample
+    /// names `source` as its source.
+    #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+    struct Answered {
+        kind: ReplyKind,
+        responder: Option<(&'static [u8], u32)>,
+        source: Option<wz_runtime_tokio::sample::SourceInfo>,
+    }
+
+    #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+    impl ReplyView for Answered {
+        fn rid(&self) -> wz_session_core::wire_id::RequestId {
+            1
+        }
+        fn keyexpr(&self) -> &str {
+            "demo/answered"
+        }
+        fn kind(&self) -> ReplyKind {
+            self.kind
+        }
+        fn payload(&self) -> &[u8] {
+            b"v"
+        }
+        fn err_encoding(&self) -> Option<(u32, Option<&[u8]>)> {
+            None
+        }
+        fn source_info(&self) -> Option<&wz_runtime_tokio::sample::SourceInfo> {
+            self.source.as_ref()
+        }
+        fn responder(&self) -> Option<(&[u8], u32)> {
+            self.responder
+        }
+    }
+
+    /// What `z_reply_replier_id` answers for `marshal`: whether it named one, and the id it
+    /// left, which starts as a pattern no reply names.
+    #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+    fn replier_answer(marshal: &ReplyMarshal) -> (bool, [u8; 16], u32) {
+        let mut out = crate::entity::z_entity_global_id_t {
+            zid: crate::zid::z_id_t { id: [0xa5; 16] },
+            eid: 0xa5a5,
+        };
+        let at = marshal as *const ReplyMarshal as *const z_loaned_reply_t;
+        // SAFETY: a bound marshal, as a callback is lent it, and a writable id.
+        let named = unsafe { z_reply_replier_id(at, &mut out) };
+        (named, out.zid.id, out.eid)
+    }
+
+    /// The replier is the node and entity the Response's responder extension names, not the
+    /// source of the reply's sample, for an Ok reply and an Err alike; a kept copy names the
+    /// same one; a Response that names none has none, whatever its sample's source, and the id
+    /// is left as it was. Turned red by a door that answers the sample's source info
+    /// (`z_reply_replier_id`), by a marshal that does not read the view's responder
+    /// (`ReplyMarshal::new`), or by a copy that drops it (`ReplyMarshal::deep_copy`).
+    #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+    #[test]
+    fn a_replier_is_the_responder_the_response_names_not_the_sample_source() {
+        let mut zid = [0u8; 16];
+        zid[0] = 0x11;
+        zid[1] = 0x22;
+        let source = || {
+            Some(wz_runtime_tokio::sample::SourceInfo::new(
+                &[0x99, 0x88],
+                3,
+                1,
+            ))
+        };
+        for kind in [ReplyKind::Put, ReplyKind::Err] {
+            let routed = Answered {
+                kind,
+                responder: Some((&[0x11, 0x22][..], 7)),
+                source: source(),
+            };
+            let mut marshal = ReplyMarshal::new(&routed);
+            marshal.bind();
+            assert_eq!(replier_answer(&marshal), (true, zid, 7), "{kind:?}");
+            let mut kept = marshal.deep_copy();
+            drop(marshal);
+            kept.bind();
+            assert_eq!(replier_answer(&kept), (true, zid, 7), "a kept {kind:?}");
+        }
+        let anonymous = Answered {
+            kind: ReplyKind::Put,
+            responder: None,
+            source: source(),
+        };
+        let mut marshal = ReplyMarshal::new(&anonymous);
+        marshal.bind();
+        assert_eq!(
+            replier_answer(&marshal),
+            (false, [0xa5; 16], 0xa5a5),
+            "no replier, and the id left as it was"
+        );
     }
 
     /// A reply whose timestamp lies only as parts, carrying `encoding` on the arm its kind is.

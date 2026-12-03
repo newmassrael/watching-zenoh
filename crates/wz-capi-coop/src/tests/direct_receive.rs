@@ -152,6 +152,7 @@ fn a_query_is_handed_to_its_queryables_by_the_read_with_the_session_free() {
                     WireKey::literal(),
                     None,
                     wz_capi_port::EntityOrder::Queryable {
+                        history: false,
                         complete: false,
                         allowed_origin: Locality::Remote,
                         sink: QueryableSink::shared(move |query, out, _holder| {
@@ -230,6 +231,7 @@ fn one_hand_off_hands_each_kind_of_record_to_its_own_plane() {
                 WireKey::literal(),
                 None,
                 wz_capi_port::EntityOrder::Queryable {
+                    history: false,
                     complete: false,
                     allowed_origin: Locality::Remote,
                     sink: QueryableSink::shared(move |query, out, _holder| {
@@ -363,6 +365,7 @@ fn every_lent_kind_is_read_under_one_take_of_the_session() {
                 WireKey::literal(),
                 None,
                 wz_capi_port::EntityOrder::Queryable {
+                    history: false,
                     complete: false,
                     allowed_origin: Locality::Remote,
                     sink: QueryableSink::shared(move |_query, _out, _holder| {
@@ -489,6 +492,7 @@ fn a_frames_records_are_handed_in_its_order_whatever_their_kinds() {
                 WireKey::literal(),
                 None,
                 wz_capi_port::EntityOrder::Queryable {
+                    history: false,
                     complete: false,
                     allowed_origin: Locality::Remote,
                     sink: QueryableSink::shared(move |_query, _out, _holder| {

@@ -97,10 +97,23 @@
     },
     {
       "workflow": ".github/workflows/platform.yml",
+      "job": "capi-coop",
+      "step": "the pico ABI crate's tests in the release build without std (observed)",
+      "kind": "continue-on-error",
+      "why_soft": "the pico ABI crate's unit and integration tests, its door tests among them, in the build the Windows release DLL is made from (host-peer-ext-admin resolved with its limits and policies), on the cooperative engine without std; a new build of the crate's tests on both hosts, observed as each new step of this job starts",
+      "gate_when": "two consecutive green main runs on the Linux and the Windows row, each with its verdict line reading PASS with ran above 0",
+      "promote_after_green": 2,
+      "allowed_consecutive_red": 1,
+      "declared": "2026-12-03",
+      "expires": "2027-01-02",
+      "note": "added on 2026-12-03 with no main run read yet (docs/release-proof-pico-windows.md, W13)"
+    },
+    {
+      "workflow": ".github/workflows/platform.yml",
       "job": "pico-upstream-windows",
       "step": "zenoh-pico's own programs on the release DLL (observed)",
       "kind": "continue-on-error",
-      "why_soft": "zenoh-pico's own API tests and example programs compiled against the release package without std of each width and run beside a stock zenohd and zenoh-pico's own counterparts, with zenoh-pico itself as the control; a new lane whose first reading is its first main run, and it builds the router in the step",
+      "why_soft": "zenoh-pico's own API tests and example programs compiled against the release package without std of each width and run beside a stock zenohd and zenoh-pico's own counterparts, and its test scripts each case played as the script plays it, with zenoh-pico itself as the control; a new lane whose first reading is its first main run, and it builds the router in the step",
       "gate_when": "every verdict line of both widths reads PASS on two consecutive main runs; then the step drops continue-on-error and the release proof's rows it runs read proven",
       "promote_after_green": 2,
       "allowed_consecutive_red": 2,
@@ -120,6 +133,45 @@
       "declared": "2026-11-27",
       "expires": "2027-01-26",
       "note": "added before any hosted run of it; the package test and the sanitizer lanes run the same program from the examples directory"
+    },
+    {
+      "workflow": ".github/workflows/platform.yml",
+      "job": "pico-upstream-windows-single-thread",
+      "step": null,
+      "kind": "continue-on-error",
+      "why_soft": "zenoh-pico's programs of its single-threaded arm (the API tests that need no network, the examples of that arm of each set, tests/single_thread.py) compiled against the release's single-threaded package of each width and run beside a stock zenohd and zenoh-pico's own counterparts built in the same arm, which is the control; a new lane whose first reading is its first main run",
+      "gate_when": "every verdict line of both widths reads PASS on two consecutive main runs; then the job loses continue-on-error and the release proof's rows it runs read proven",
+      "promote_after_green": 2,
+      "allowed_consecutive_red": 2,
+      "declared": "2026-12-03",
+      "expires": "2027-02-01",
+      "note": "added before any hosted run of it; the scenarios were never run on either host when it was declared"
+    },
+    {
+      "workflow": ".github/workflows/platform.yml",
+      "job": "package-windows-single-thread",
+      "step": null,
+      "kind": "continue-on-error",
+      "why_soft": "a new package: the release's single-threaded library, built and tested per width from its own zip, whose arm of zenoh-pico's headers has not been compiled with MSVC by a hosted run yet",
+      "gate_when": "both rows read green on two consecutive main runs; then the job loses continue-on-error like package-windows",
+      "promote_after_green": 2,
+      "allowed_consecutive_red": 1,
+      "declared": "2026-12-03",
+      "expires": "2027-02-01",
+      "note": "added before any hosted run of it; the release workflow's windows-packages rows of the same arm fail a release on a red"
+    },
+    {
+      "workflow": ".github/workflows/platform.yml",
+      "job": "capi-examples",
+      "step": "the package's check program, every check run (observed)",
+      "kind": "continue-on-error",
+      "why_soft": "a new program of the job: the package's check program against the release library's multi-threaded build on Linux, every check asked to run, among them a message past one batch crossing in fragments over a loopback tcp/ link, whose timing on the hosted Linux runner has not been read yet",
+      "gate_when": "the step reads green on two consecutive main runs on the Linux row; then it drops continue-on-error like the other program steps of the job",
+      "promote_after_green": 2,
+      "allowed_consecutive_red": 1,
+      "declared": "2026-12-03",
+      "expires": "2027-02-01",
+      "note": "added before any hosted run of it; the Windows package test runs the same program against each package without --every"
     },
     {
       "workflow": ".github/workflows/release.yml",
@@ -184,7 +236,20 @@
       "allowed_consecutive_red": 10,
       "declared": "2026-11-23",
       "expires": "2027-01-22",
-      "note": "recorded in docs/verification.md under the findings of Layer Vtsan"
+      "note": "recorded in docs/verification.md under the findings of Layer Vtsan; red on the five completed main runs of 2026-12-02 (46824051105 to 46932458400) for no report of the sanitizer: the library unit of wz-capi-coop did not compile its tests in the C library's feature set (three test reads unused under -D warnings), and the 13 C programs read PASS on the last four of them"
+    },
+    {
+      "workflow": ".github/workflows/platform.yml",
+      "job": "package-windows",
+      "step": "the package's C programs under AddressSanitizer against the nostd DLL (observed)",
+      "kind": "continue-on-error",
+      "why_soft": "the examples and the check program of the release package compiled with MSVC's AddressSanitizer and run against each build's DLL as it ships, on both widths; a new step whose first reading is its first main run, and the first run of MSVC's sanitizer over these programs on either width",
+      "gate_when": "every verdict line of both widths reads PASS on two consecutive main runs; then the step drops continue-on-error and the release proof's sanitizer cells name it as a gate",
+      "promote_after_green": 2,
+      "allowed_consecutive_red": 2,
+      "declared": "2026-12-03",
+      "expires": "2027-03-02",
+      "note": "added on 2026-12-03 with no main run read yet"
     }
   ]
 }

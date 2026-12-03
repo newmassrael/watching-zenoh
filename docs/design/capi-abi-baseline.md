@@ -32,6 +32,7 @@ text for one target. So each fact is read from what a compiler or a linker produ
 | the functions declared | the compiler's AST of the shipped headers (its own frontend command, `zig cc -###`, with the action changed to a dump), kept to the declarations in the shipped include trees |
 | prototypes, layouts, enumerators | DWARF of a probe object: the shipped headers compiled with `-g`, one translation unit holding a variable of each function's pointer type (clang leaves an unused declaration out of DWARF) |
 | integer macros | the same compiler's `-E -dD`, kept to the macros the shipped headers define, each evaluated as an enumerator by the probe |
+| the linkage a C++ program asks for | the undefined symbols (`readelf --syms`) of a C++ object of the same headers (section 7) |
 
 This is how libabigail reads an ABI (DWARF of the artifact). libabigail itself is not used, because it is
 not installed here and is not pinned. The probe is the only reading that sees a header as a
@@ -145,6 +146,27 @@ From then on, the gate refuses every break of section 4, and `--check` refuses a
 unfrozen. Owner 2026-12-02: the interface is fixed first; the behaviour and size debts are repaid
 against it. The freeze was made at revision 7.
 
+**An erratum.** The freeze holds what a program can link. A function the headers declared and the
+arm never exported could not be linked by any program, so dropping its declaration from that arm
+does not break the freeze. The gate does not leave that judgement to a person. A frozen baseline
+loses functions only when all three of these hold, and both `--write` and `--check` (on a
+committed baseline's change) prove them:
+1. every break is a function's removal: no type, prototype, member, enumerator or macro changed;
+2. the extension headers (`zext.h` and the `zext/` headers it includes) still declare each
+   removed function, only under `#if` blocks of the file that declares it that name capability
+   macros (`WZ_FEATURE_*`, `Z_FEATURE_*`) and nothing else, and the arm's own `config.h` turns
+   them off. The gate proves the second half with the preprocessor: it puts a marker line before
+   each declaration in a copy of the file that declares it, places the copies of every extension
+   header ahead of the shipped ones, preprocesses them as the probe reads that arm and target, and
+   the marker must be gone;
+3. `--reason` names why.
+
+The change is recorded in the baseline's `changes` as
+`{"erratum": "declared, never exported by this arm", "functions": [...]}` with its reason. Every
+other break of a frozen baseline is refused as before. That the arm's library exports exactly what
+`zext.h` declares under its `config.h` is the export side of the same statement, and
+`scripts/pico-additional-forms.sh` holds it on the built libraries.
+
 ## 6. Tests of the gate
 
 `--selftest` drives each class of section 4 over a fixture header and a fixture symbol list, on
@@ -154,6 +176,65 @@ the host's compiler:
 - a sized struct that gained a middle member is refused;
 - a closed enum that gained a value is refused;
 - an arm with no baseline is refused;
-- a target with no compiler is reported as deferred.
+- a target with no compiler is reported as deferred;
+- a fixture declared inside `extern "C"` links every function by its C name, the same fixture
+  without it fails by the function's name, and a static inline function, which the object
+  defines, is not a finding;
+- a fixture only C reads (`restrict`) fails as a C++ compile, with the compiler's words;
+- a format 1 baseline of the same headers holds without a revision move and is rewritten as their
+  format 2 facts, and a committed change of format is judged against the headers' reading
+  (section 8);
+- a frozen function declared under a capability guard the arm turns off is dropped as an erratum;
+  the same removal is refused when the arm's `config.h` turns the guard on, when a prototype
+  changed beside it, and without a reason.
 
 The gate joins the pre-push list beside `drop_in_header_gate.py` and `run-ci.sh`.
+
+## 7. C++ linkage
+
+A C++ program includes the same headers and links the same library. It links a function by its C
+name only when the header declares it inside `extern "C"`; otherwise the compiler asks the linker
+for a mangled name the library does not export. A compile-only check (`-fsyntax-only`) does not
+see that, because the failure is the linker's. `zext.h` once shipped without the block, and a C++
+program failed to link every `zext_*` door.
+
+So `--check` reads each arm's linkage from an object:
+- **The translation unit.** One C++17 source (`-std=c++17`, without GNU extensions, as a compiler
+  other than clang or gcc reads the headers) includes `probe_head.c`, the same prelude the C probe
+  compiles, under the arm's `config.h`. It holds a global of each function's address, over the
+  functions the C probe accepted (the ones it dropped are not functions).
+- **The compiler and the target.** `zig c++` (the pinned zig) on `x86_64-linux-gnu` alone.
+  Linkage is spelled by the header text, not by the target, and that target's object is ELF, read
+  by `readelf` as the DWARF is. Its Itanium C++ ABI mangles a free function as
+  `_Z<length><name>...`, so a mangled symbol names its function without a demangler. The arms'
+  baselines record one function set on every target, so no target declares a function the others
+  do not.
+- **The verdict.** Each function must appear among the object's symbols by its C name. A function
+  the object asks for by a mangled name fails, with its name, as declared without C linkage. A
+  function the object defines (a `static inline` of the headers) asks the linker for nothing and
+  is not a finding. Headers that do not compile as C++ fail with the compiler's words.
+
+The check reads linkage only. Whether the library exports each name is the export table's
+question (section 2), and `--write` does not record linkage: a baseline holds what may change,
+and C linkage may not.
+
+## 8. The baseline's format
+
+A baseline records the format its facts are spelled in (`version`). Changing the notation is not
+changing the ABI, and the gate proves that rather than leaving it to a reading of the diff.
+
+- **Format 2** writes a pointer's own qualifier after its star, as C does (`char *const`), and
+  keys a struct, union or enum that a typedef of its own name names as `struct <T>` on every
+  target.
+- **Format 1** wrote every qualifier in front, so `char *const` and `const char *` were both
+  `const char *`, and keyed such a type by its tag. A Windows target's compiler gives an anonymous
+  struct its typedef's name as a tag, so the same struct had two keys across targets.
+
+Format 1 loses information, so its text cannot be turned back into format 2's. The probe instead
+spells the headers in both notations from one reading of their DWARF. A baseline of format 1 is
+compared with the headers' format 1 spelling, so a change of notation alone is no change, and every
+change format 1 can see is judged as before. `--write` rewrites the baseline in format 2 and
+records `format 2: notation` in its `changes`. `--check` judges a committed change of format
+against the headers' own reading in both notations: the rewritten baseline must be the headers'
+format 2 facts, and the old one must hold against their format 1 facts. Without the pinned compiler
+that judgement is deferred.

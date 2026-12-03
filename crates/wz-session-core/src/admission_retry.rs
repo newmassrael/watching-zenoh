@@ -118,6 +118,69 @@ pub const fn admit(
     }
 }
 
+/// What one link made of a pass's offer of a retried publish, as [`RetryPasses::note`] is told
+/// it. A link that took no part (down, or never told the key) is not noted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Offered {
+    /// The link queued the frame.
+    Took,
+    /// The link had no room for the frame, and was not waited on.
+    NoRoom,
+}
+
+/// The passes of one retried publish, the rule every engine makes them by: the engine offers the
+/// frame to the links of a pass, notes what each made of it ([`Self::note`]), and asks after the
+/// pass whether to wait and offer it again ([`Self::after_pass`]). The next pass offers the
+/// frame to the links that had no room in this one and to no other, which the engine keeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RetryPasses {
+    delay_ms: u16,
+    left: u8,
+    took: bool,
+    no_room: bool,
+}
+
+impl RetryPasses {
+    /// The passes `retry` allows, before the first.
+    pub const fn of(retry: AdmissionRetry) -> Self {
+        Self {
+            delay_ms: retry.delay_ms,
+            left: retry.attempts,
+            took: false,
+            no_room: false,
+        }
+    }
+
+    /// Note what one link made of this pass's offer.
+    pub fn note(&mut self, offered: Offered) {
+        match offered {
+            Offered::Took => self.took = true,
+            Offered::NoRoom => self.no_room = true,
+        }
+    }
+
+    /// After a pass: the delay to wait before the next pass, or `None` when the publish ends
+    /// here. It ends when a link took the frame (the links that had no room are passed over, as a
+    /// congestion drop passes them, since a further pass would send the frame twice to the link
+    /// that took it), when no link had no room, and when no further pass is left; once it has
+    /// ended it stays ended. What the pass noted is cleared for the next.
+    pub fn after_pass(&mut self) -> Option<u16> {
+        let wants_again = !self.took && self.no_room;
+        self.took = false;
+        self.no_room = false;
+        match self.left.checked_sub(1) {
+            Some(left) if wants_again => {
+                self.left = left;
+                Some(self.delay_ms)
+            }
+            _ => {
+                self.left = 0;
+                None
+            }
+        }
+    }
+}
+
 /// [`admit`] by the `publisher-admission-retry` policy of `policy`, the snapshot of the session
 /// the publish is made on: the call an entry point that holds that snapshot makes.
 pub const fn admit_by(
@@ -232,6 +295,52 @@ mod tests {
             admit(Some(no_attempts), false),
             Err(AdmissionRetryError::PolicyOff)
         );
+    }
+
+    /// A pass in which a link took the frame ends the publish, even if another had no room.
+    /// Turned red by a rule that retries after a link took the frame.
+    #[test]
+    fn a_pass_a_link_took_ends_the_publish() {
+        let mut passes = RetryPasses::of(retry(3, 7));
+        passes.note(Offered::NoRoom);
+        passes.note(Offered::Took);
+        assert_eq!(passes.after_pass(), None);
+        passes.note(Offered::NoRoom);
+        assert_eq!(passes.after_pass(), None, "an ended publish stays ended");
+    }
+
+    /// Passes in which no link had room wait the delay before each further pass, as many times
+    /// as the retry allows, and then end. Turned red by an off-by-one in the passes left, or by a
+    /// rule that forgets a pass's notes.
+    #[test]
+    fn passes_with_no_room_anywhere_wait_the_delay_attempts_times() {
+        let mut passes = RetryPasses::of(retry(3, 7));
+        let mut waits = 0;
+        loop {
+            passes.note(Offered::NoRoom);
+            match passes.after_pass() {
+                Some(delay) => {
+                    assert_eq!(delay, 7);
+                    waits += 1;
+                }
+                None => break,
+            }
+        }
+        assert_eq!(waits, 3);
+        // A pass that finds room after some waits ends the publish.
+        let mut found = RetryPasses::of(retry(3, 7));
+        found.note(Offered::NoRoom);
+        assert_eq!(found.after_pass(), Some(7));
+        found.note(Offered::Took);
+        assert_eq!(found.after_pass(), None);
+    }
+
+    /// A pass in which no link had no room (none took part, or each failed otherwise) has nothing
+    /// to offer again. Turned red by a rule that waits for a pass with no link to ask.
+    #[test]
+    fn a_pass_with_no_link_out_of_room_ends_the_publish() {
+        let mut passes = RetryPasses::of(retry(3, 7));
+        assert_eq!(passes.after_pass(), None);
     }
 
     #[test]
