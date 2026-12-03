@@ -9,7 +9,7 @@
 //! for every stream at once. A node that receives a transfer joins one stream
 //! per [`Reassembler`], in a fixed area it was given when it was made: what
 //! it may hold is decided before the first segment, and no segment can make
-//! it hold more (`docs/design/zext-large-transfer.md`).
+//! it hold more (`docs/design/zext-transfer.md`).
 //!
 //! # A segment
 //!

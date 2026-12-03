@@ -5,7 +5,7 @@
 //! cut into segments by a segment profile ([`crate::segment_sender`]), each
 //! segment protected on one stream of an end-to-end sender
 //! ([`crate::e2e_stream_sender`]) and handed out as its own frame
-//! (`docs/design/zext-large-transfer.md`).
+//! (`docs/design/zext-transfer.md`).
 //!
 //! The two parts keep their own rules: the segment sender numbers the
 //! messages and writes each header, the end-to-end sender counts each frame on
