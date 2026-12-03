@@ -2703,14 +2703,14 @@ mod unicast_endpoint_tests {
 /// The endpoints a region the build lays out when it is compiled holds a text row for: as many as
 /// the build dials at most (`MAX_STATIC_CONNECT`), so a session of the region's shape that dials
 /// fewer leaves rows unwritten and one that dials more is refused at its open by that limit.
-#[cfg(not(feature = "engine-tokio"))]
+#[cfg(all(not(feature = "engine-tokio"), any(wz_preset_regions, test)))]
 const REGION_DIALS: usize = wz_session_core::caps::MAX_STATIC_CONNECT;
 
 /// The shape of the dial role's session: one that dials at most the endpoints its region holds
 /// (`REGION_DIALS`), advertising the preset's batch and admitting no face besides its dial,
 /// under `policy`, as `open_on_coop` makes the config of a session that listens on nothing and
 /// joins no group, a client's and a peer's alike.
-#[cfg(not(feature = "engine-tokio"))]
+#[cfg(all(not(feature = "engine-tokio"), any(wz_preset_regions, test)))]
 const fn dial_role_shape(
     limits: &SessionLimits,
     policy: &SessionPolicy,
@@ -2726,7 +2726,11 @@ const fn dial_role_shape(
 /// as `open_on_coop` makes its config: the faces its limits admit, the one it dials among them
 /// (`faces_besides_dial`), and the handshakes they admit at once, under `policy`. Refused as the
 /// open refuses limits that admit no face or handshake.
-#[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+#[cfg(all(
+    not(feature = "engine-tokio"),
+    any(wz_preset_regions, test),
+    feature = "peer"
+))]
 const fn listener_shape(
     limits: &SessionLimits,
     dials: bool,
@@ -2750,7 +2754,11 @@ const fn listener_shape(
 }
 
 /// [`listener_shape`] on a `udp/` endpoint (`udp-listen`).
-#[cfg(all(not(feature = "engine-tokio"), feature = "udp-listen"))]
+#[cfg(all(
+    not(feature = "engine-tokio"),
+    any(wz_preset_regions, test),
+    feature = "udp-listen"
+))]
 const fn udp_listener_shape(
     limits: &SessionLimits,
     dials: bool,
@@ -2765,7 +2773,11 @@ const fn udp_listener_shape(
 /// The shape of a session that joins the group its listen endpoint names, as `open_on_coop` makes
 /// its config: no endpoint dialled or listened on, no face besides the group's, and the group's
 /// batch pico's Join advertises (`pico_multicast_batch`), under `policy`.
-#[cfg(all(not(feature = "engine-tokio"), feature = "multicast-transport"))]
+#[cfg(all(
+    not(feature = "engine-tokio"),
+    any(wz_preset_regions, test),
+    feature = "multicast-transport"
+))]
 const fn group_shape(
     limits: &SessionLimits,
     policy: &SessionPolicy,
@@ -2781,7 +2793,11 @@ const fn group_shape(
 /// `policy`, in the order an open asks their regions: the dial role's; with `peer`, a stream
 /// listener that dials and one that does not; with `udp-listen`, the same two on `udp/`; with
 /// `multicast-transport`, a group's member. A client build opens the dial role's alone.
-#[cfg(all(not(feature = "engine-tokio"), not(feature = "peer")))]
+#[cfg(all(
+    not(feature = "engine-tokio"),
+    any(wz_preset_regions, test),
+    not(feature = "peer")
+))]
 const fn preset_shapes(
     limits: &SessionLimits,
     policy: &SessionPolicy,
@@ -2791,6 +2807,7 @@ const fn preset_shapes(
 /// See the shapes of a client build.
 #[cfg(all(
     not(feature = "engine-tokio"),
+    any(wz_preset_regions, test),
     feature = "peer",
     not(feature = "udp-listen"),
     not(feature = "multicast-transport")
@@ -2808,6 +2825,7 @@ const fn preset_shapes(
 /// See the shapes of a client build.
 #[cfg(all(
     not(feature = "engine-tokio"),
+    any(wz_preset_regions, test),
     feature = "udp-listen",
     not(feature = "multicast-transport")
 ))]
@@ -2826,6 +2844,7 @@ const fn preset_shapes(
 /// See the shapes of a client build.
 #[cfg(all(
     not(feature = "engine-tokio"),
+    any(wz_preset_regions, test),
     not(feature = "udp-listen"),
     feature = "multicast-transport"
 ))]
@@ -2843,6 +2862,7 @@ const fn preset_shapes(
 /// See the shapes of a client build.
 #[cfg(all(
     not(feature = "engine-tokio"),
+    any(wz_preset_regions, test),
     feature = "udp-listen",
     feature = "multicast-transport"
 ))]
@@ -2861,7 +2881,7 @@ const fn preset_shapes(
 }
 
 /// How many shapes of session the build opens ([`preset_shapes`]).
-#[cfg(not(feature = "engine-tokio"))]
+#[cfg(all(not(feature = "engine-tokio"), any(wz_preset_regions, test)))]
 const BUILD_SHAPES: usize = preset_shapes(&opening_limits(), &opening_policy()).len();
 
 /// How many layouts of each shape the build's regions hold: one for each value of
@@ -2869,30 +2889,24 @@ const BUILD_SHAPES: usize = preset_shapes(&opening_limits(), &opening_policy()).
 /// may select it and no config states a limit, so every session opens by a region
 /// (`wz_capi_coop::arena::HELD_PUBLISH_DROP_LAYOUTS`); one, the opening policy's, where none
 /// may, or where a config that selects another value is laid out at its open.
-#[cfg(all(
-    not(feature = "engine-tokio"),
-    feature = "config-policy",
-    not(any(feature = "config-limits", feature = "config-document"))
-))]
+#[cfg(all(wz_preset_regions, feature = "config-policy"))]
 const PRESET_LAYOUTS: usize = wz_capi_coop::arena::HELD_PUBLISH_DROP_LAYOUTS;
 /// See the twin of a build whose config may select a policy and states no limit.
 #[cfg(all(
     not(feature = "engine-tokio"),
-    any(
-        not(feature = "config-policy"),
-        any(feature = "config-limits", feature = "config-document")
-    )
+    any(wz_preset_regions, test),
+    any(not(feature = "config-policy"), not(wz_preset_regions))
 ))]
 const PRESET_LAYOUTS: usize = 1;
 
 /// How many regions the build lays out: each shape in each of its layouts ([`preset_layouts`]).
-#[cfg(not(feature = "engine-tokio"))]
+#[cfg(all(not(feature = "engine-tokio"), any(wz_preset_regions, test)))]
 const PRESET_SHAPES: usize = BUILD_SHAPES.saturating_mul(PRESET_LAYOUTS);
 
 /// The shapes the build's regions are laid out for under `limits`: every shape the build opens
 /// under the opening policy first, then the same shapes under each other layout the build holds
 /// (`PRESET_LAYOUTS`).
-#[cfg(not(feature = "engine-tokio"))]
+#[cfg(all(not(feature = "engine-tokio"), any(wz_preset_regions, test)))]
 const fn preset_layouts(
     limits: &SessionLimits,
 ) -> [Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>; PRESET_SHAPES] {
@@ -2908,7 +2922,7 @@ const fn preset_layouts(
 /// `opening_policy`), held once for them all. An array of their number, which the open is made
 /// for (`wz_capi_coop::arena::RegionSet`): a client build's one shape is admitted by one
 /// comparison and no list is walked.
-#[cfg(not(feature = "engine-tokio"))]
+#[cfg(all(not(feature = "engine-tokio"), any(wz_preset_regions, test)))]
 type PresetRegions = wz_capi_coop::arena::OpenRegions<
     [Result<wz_capi_coop::arena::ShapeRegion, wz_capi_coop::arena::ArenaRefused>; PRESET_SHAPES],
 >;
@@ -2916,9 +2930,9 @@ type PresetRegions = wz_capi_coop::arena::OpenRegions<
 /// The regions of the build's shapes over the links of `S`: after each one's tables, the places
 /// its engine keeps beside them and the places of this ABI's handle and objects
 /// (`crate::object_slot::held_places`), so an open by one lays out no row. A build whose config
-/// states no limit opens every session by them; one whose config may lays out at the open each
-/// session none of them admits (`PlanFrom::RegionsElseConfig`).
-#[cfg(not(feature = "engine-tokio"))]
+/// states no limit opens every session by them; one whose config may lays every session out from
+/// its config at the open (`preset_plan`), and its tests hold that walk to them.
+#[cfg(all(not(feature = "engine-tokio"), any(wz_preset_regions, test)))]
 const fn preset_over<S: wz_capi_coop::CoopLinks>() -> PresetRegions {
     let limits = opening_limits();
     Engine::open_regions_over::<S, PRESET_SHAPES>(
@@ -2929,41 +2943,43 @@ const fn preset_over<S: wz_capi_coop::CoopLinks>() -> PresetRegions {
 }
 
 /// The build's regions over the host's links.
-#[cfg(not(feature = "engine-tokio"))]
+#[cfg(all(not(feature = "engine-tokio"), any(wz_preset_regions, test)))]
 const PRESET: PresetRegions = preset_over::<HostLinks>();
 
 /// The build's regions over the program's transport, whose links' cells are its own and not the
 /// host's (`app-transport`).
-#[cfg(all(not(feature = "engine-tokio"), feature = "app-transport"))]
+#[cfg(all(wz_preset_regions, feature = "app-transport"))]
 const PRESET_APP: PresetRegions = preset_over::<AppLinks>();
 
 // A build that opens by its regions alone and whose limits lay a shape out no arena is refused
 // when it is compiled, not at every open of that shape.
-#[cfg(all(
-    not(feature = "engine-tokio"),
-    not(any(feature = "config-limits", feature = "config-document"))
-))]
+#[cfg(wz_preset_regions)]
 const _: () = assert!(
     PRESET.refused().is_none(),
     "the pico preset lays out no arena for a shape of this build under its limits"
 );
-#[cfg(all(
-    not(feature = "engine-tokio"),
-    feature = "app-transport",
-    not(any(feature = "config-limits", feature = "config-document"))
-))]
+#[cfg(all(wz_preset_regions, feature = "app-transport"))]
 const _: () = assert!(
     PRESET_APP.refused().is_none(),
     "the pico preset lays out no arena for a shape of this build over the program's transport"
 );
 
 /// The build's regions where an open refers to them.
-#[cfg(not(feature = "engine-tokio"))]
+#[cfg(wz_preset_regions)]
 static PRESET_REGIONS: PresetRegions = PRESET;
 
 /// The build's regions over the program's transport where an open refers to them.
-#[cfg(all(not(feature = "engine-tokio"), feature = "app-transport"))]
+#[cfg(all(wz_preset_regions, feature = "app-transport"))]
 static PRESET_APP_REGIONS: PresetRegions = PRESET_APP;
+
+/// The regions an open of the build takes its rows from: those laid out when it is compiled
+/// where its config states no limit; none where it may, every open laying its rows out from its
+/// config, so its library holds no region and no admission of one.
+#[cfg(wz_preset_regions)]
+type OpenBy = PresetRegions;
+/// See the regions of a build whose config states no limit.
+#[cfg(all(not(feature = "engine-tokio"), not(wz_preset_regions)))]
+type OpenBy = wz_capi_coop::arena::NoRegions;
 
 /// Where every session of the build is opened from, which is the build's and no config's: the
 /// memory its arena is reserved of, and where its rows come from over each stack of links the
@@ -2972,16 +2988,16 @@ static PRESET_APP_REGIONS: PresetRegions = PRESET_APP;
 struct PresetOpen {
     memory: &'static dyn wz_capi_coop::arena::ArenaMemory,
     /// Over the host's links.
-    host: wz_capi_coop::arena::PlanFrom<PresetRegions>,
+    host: wz_capi_coop::arena::PlanFrom<OpenBy>,
     /// Over the program's transport, whose links' cells are its own.
     #[cfg(feature = "app-transport")]
-    app: wz_capi_coop::arena::PlanFrom<PresetRegions>,
+    app: wz_capi_coop::arena::PlanFrom<OpenBy>,
 }
 
 #[cfg(not(feature = "engine-tokio"))]
 impl PresetOpen {
     /// The storage of an open over the host's links.
-    fn over_host(&self) -> wz_capi_coop::arena::OpenStorage<PresetRegions> {
+    fn over_host(&self) -> wz_capi_coop::arena::OpenStorage<OpenBy> {
         wz_capi_coop::arena::OpenStorage {
             memory: self.memory,
             plan: self.host,
@@ -2990,7 +3006,7 @@ impl PresetOpen {
 
     /// The storage of an open over the program's transport.
     #[cfg(feature = "app-transport")]
-    fn over_app(&self) -> wz_capi_coop::arena::OpenStorage<PresetRegions> {
+    fn over_app(&self) -> wz_capi_coop::arena::OpenStorage<OpenBy> {
         wz_capi_coop::arena::OpenStorage {
             memory: self.memory,
             plan: self.app,
@@ -3002,9 +3018,14 @@ impl PresetOpen {
 #[cfg(not(feature = "engine-tokio"))]
 static PRESET_OPEN: PresetOpen = PresetOpen {
     memory: PRESET_MEMORY,
+    #[cfg(wz_preset_regions)]
     host: preset_plan(&PRESET_REGIONS),
-    #[cfg(feature = "app-transport")]
+    #[cfg(not(wz_preset_regions))]
+    host: preset_plan(),
+    #[cfg(all(wz_preset_regions, feature = "app-transport"))]
     app: preset_plan(&PRESET_APP_REGIONS),
+    #[cfg(all(not(wz_preset_regions), feature = "app-transport"))]
+    app: preset_plan(),
 };
 
 /// A host's session arena is the system's fresh pages, zero as handed, so the open writes no row
@@ -3019,49 +3040,55 @@ const PRESET_MEMORY: &dyn wz_capi_coop::arena::ArenaMemory = &crate::os::HostPag
 ))]
 const PRESET_MEMORY: &dyn wz_capi_coop::arena::ArenaMemory = &wz_capi_coop::arena::AllocatorMemory;
 
-/// Where the rows of an open over `regions` come from. A build whose config states no limit opens
-/// every session by the region of its shape, a policy it may select among the regions' layouts
-/// (`preset_layouts`), and its image carries no walk of the rows; one whose config may state a
-/// limit opens by a region each session one admits, and lays out any other from its config at the
-/// open.
-#[cfg(not(feature = "engine-tokio"))]
-const fn preset_plan(
-    regions: &'static PresetRegions,
-) -> wz_capi_coop::arena::PlanFrom<PresetRegions> {
-    #[cfg(not(any(feature = "config-limits", feature = "config-document")))]
-    return wz_capi_coop::arena::PlanFrom::Regions(regions);
-    #[cfg(any(feature = "config-limits", feature = "config-document"))]
-    return wz_capi_coop::arena::PlanFrom::RegionsElseConfig {
-        regions,
-        held: const { &crate::object_slot::held_places(SessionPlace::LAYOUT) },
-    };
+/// Where the rows of an open over `regions` come from in a build whose config states no limit:
+/// the region of its shape, a policy it may select among the regions' layouts (`preset_layouts`),
+/// and its image carries no walk of the rows.
+#[cfg(wz_preset_regions)]
+const fn preset_plan(regions: &'static PresetRegions) -> wz_capi_coop::arena::PlanFrom<OpenBy> {
+    wz_capi_coop::arena::PlanFrom::Regions(regions)
+}
+
+/// Where the rows of every open come from in a build whose config may state a limit: its config,
+/// laid out at the open, and after its rows this ABI's places, over whichever links the config
+/// chose, whose cells the open reads off them. A config makes one plan, by one path, whatever it
+/// states: a limit stated lower lays out a smaller arena, and the preset's config the region the
+/// build would have laid out for it (`preset_region_tests`).
+#[cfg(all(not(feature = "engine-tokio"), not(wz_preset_regions)))]
+const fn preset_plan() -> wz_capi_coop::arena::PlanFrom<OpenBy> {
+    wz_capi_coop::arena::PlanFrom::config(
+        const { &crate::object_slot::held_places(SessionPlace::LAYOUT) },
+    )
 }
 
 #[cfg(all(test, not(feature = "engine-tokio")))]
 mod preset_open_tests {
-    use super::{PresetRegions, PRESET_OPEN, PRESET_REGIONS};
+    use super::{OpenBy, PRESET_OPEN};
     use wz_capi_coop::arena::PlanFrom;
 
-    /// Whether `plan` opens by `laid`, the build's regions, as the build's config admits: by them
-    /// alone where it states no limit, before the config's own rows, after which this ABI's places
-    /// lie, where it may.
-    fn opens_by(plan: PlanFrom<PresetRegions>, laid: &PresetRegions) -> bool {
-        #[cfg(not(any(feature = "config-limits", feature = "config-document")))]
-        return matches!(plan, PlanFrom::Regions(regions) if core::ptr::eq(regions, laid));
-        #[cfg(any(feature = "config-limits", feature = "config-document"))]
-        return matches!(
-            plan,
-            PlanFrom::RegionsElseConfig { regions, held }
-                if core::ptr::eq(regions, laid)
-                    && *held == crate::object_slot::held_places(super::SessionPlace::LAYOUT)
-        );
+    /// Whether `plan` is the build's: by `laid`, the build's regions, where its config states no
+    /// limit.
+    #[cfg(wz_preset_regions)]
+    fn opens_by(plan: PlanFrom<OpenBy>, laid: &super::PresetRegions) -> bool {
+        matches!(plan, PlanFrom::Regions(regions) if core::ptr::eq(regions, laid))
     }
 
-    /// An open over the host's links reads the build's memory and regions: the host's fresh pages
-    /// on a host, the allocator elsewhere, and the regions laid out over the host's links. Turned
-    /// red by `PRESET_MEMORY` naming the allocator on a host or the pages off one, by
-    /// `preset_plan` choosing another plan than the build's config admits, or by `PRESET_OPEN`
-    /// naming other regions for the host's links.
+    /// Whether `plan` is the build's where its config may state a limit: the config's rows, after
+    /// which this ABI's places lie.
+    #[cfg(not(wz_preset_regions))]
+    fn walks_its_config(plan: PlanFrom<OpenBy>) -> bool {
+        matches!(
+            plan,
+            PlanFrom::Config(held)
+                if *held == crate::object_slot::held_places(super::SessionPlace::LAYOUT)
+        )
+    }
+
+    /// An open over the host's links reads the build's memory and plan: the host's fresh pages
+    /// on a host, the allocator elsewhere; the regions laid out over the host's links where the
+    /// build's config states no limit, and the config's own rows where it may. Turned red by
+    /// `PRESET_MEMORY` naming the allocator on a host or the pages off one, by `preset_plan`
+    /// choosing another plan than the build's config admits, or by `PRESET_OPEN` naming other
+    /// regions for the host's links.
     #[test]
     fn an_open_over_the_hosts_links_reads_the_builds_memory_and_regions() {
         let storage = PRESET_OPEN.over_host();
@@ -3069,12 +3096,16 @@ mod preset_open_tests {
             storage.memory.reserves_zeroed(),
             cfg!(all(feature = "os-host", any(unix, windows)))
         );
-        assert!(opens_by(storage.plan, &PRESET_REGIONS));
+        #[cfg(wz_preset_regions)]
+        assert!(opens_by(storage.plan, &super::PRESET_REGIONS));
+        #[cfg(not(wz_preset_regions))]
+        assert!(walks_its_config(storage.plan));
     }
 
-    /// An open over the program's transport reads the regions laid out over its links, whose cells
-    /// are its own, and the same memory. Turned red by `PRESET_OPEN` naming the host's regions
-    /// for the program's transport.
+    /// An open over the program's transport reads the same memory, and the regions laid out over
+    /// its links, whose cells are its own, or where the build's config may state a limit the
+    /// config's own rows, the cells read off the links it opens on. Turned red by `PRESET_OPEN`
+    /// naming the host's regions for the program's transport.
     #[cfg(feature = "app-transport")]
     #[test]
     fn an_open_over_the_programs_transport_reads_its_own_regions() {
@@ -3083,8 +3114,13 @@ mod preset_open_tests {
             storage.memory.reserves_zeroed(),
             PRESET_OPEN.over_host().memory.reserves_zeroed()
         );
-        assert!(opens_by(storage.plan, &super::PRESET_APP_REGIONS));
-        assert!(!opens_by(storage.plan, &PRESET_REGIONS));
+        #[cfg(wz_preset_regions)]
+        {
+            assert!(opens_by(storage.plan, &super::PRESET_APP_REGIONS));
+            assert!(!opens_by(storage.plan, &super::PRESET_REGIONS));
+        }
+        #[cfg(not(wz_preset_regions))]
+        assert!(walks_its_config(storage.plan));
     }
 }
 
@@ -3092,20 +3128,19 @@ mod preset_open_tests {
 mod preset_region_tests {
     use super::{
         opening_limits, opening_policy, preset_layouts, preset_shapes, PRESET, PRESET_LAYOUTS,
-        PRESET_REGIONS,
     };
 
     /// Every shape of session the build opens has its region, laid out under the limits a session
     /// opens under when its config states none, in each layout the build holds, the opening
     /// policy's first: a build whose config states no limit opens every session by them, and one
-    /// that may opens every session of those shapes and limits by them and walks no plan for it.
-    /// Turned red by a shape the build's limits refuse, which leaves every session of it to the
-    /// walk or refuses it, by regions laid out under other limits, which admit no session, or by
-    /// a layout missing or laid out twice.
+    /// that may lays every session out from its config and is held to them
+    /// (`a_listener_of_the_preset_reserves_the_arena_of_its_region`). Turned red by a shape the
+    /// build's limits refuse, by regions laid out under other limits, which admit no session, or
+    /// by a layout missing or laid out twice.
     #[test]
     fn every_shape_of_the_build_has_its_region_under_the_opening_limits() {
         assert_eq!(PRESET.refused(), None);
-        let regions: &wz_capi_coop::arena::OpenRegions = &PRESET_REGIONS;
+        let regions: &wz_capi_coop::arena::OpenRegions = &PRESET;
         assert_eq!(*regions.limits(), opening_limits());
         let shapes = preset_shapes(&opening_limits(), &opening_policy());
         assert_eq!(regions.regions().len(), shapes.len() * PRESET_LAYOUTS);
@@ -3124,8 +3159,8 @@ mod preset_region_tests {
     }
 
     /// A listener whose config selects each value of `held-publish-drop` the build allows opens:
-    /// by a region laid out for that value where no config states a limit, and by its region or
-    /// its own rows where one may. Turned red by regions laid out under the opening policy alone
+    /// by a region laid out for that value where no config states a limit, and by its own rows
+    /// where one may. Turned red by regions laid out under the opening policy alone
     /// in a build whose opens walk no plan, which refuse a session that selects another value.
     #[cfg(all(feature = "peer", feature = "config-policy"))]
     #[test]
@@ -3232,12 +3267,49 @@ mod preset_region_tests {
         }
     }
 
+    /// A session of the preset's config that listens on a stream endpoint, under the opening
+    /// limits and policy, reserves the bytes the build's region of its shape holds: by that region
+    /// where the build's config states no limit, and where it may by the walk of its config, which
+    /// lays the region's plan out (`wz-capi-coop`'s
+    /// `the_walk_of_a_config_lays_out_the_region_of_its_shape`). Turned red by a walk that lays
+    /// out a row, a cell or a place of this ABI's the region does not, or by an open whose config
+    /// differs from the region's shape in a number the plan reads.
+    #[cfg(feature = "peer")]
+    #[test]
+    fn a_listener_of_the_preset_reserves_the_arena_of_its_region() {
+        use super::{
+            engine_ref, listener_shape, listening_on_loopback, session_handle, z_session_drop,
+            z_session_loan, z_session_move,
+        };
+        use wz_capi_coop::arena::RegionSet;
+
+        let limits = opening_limits();
+        let listener = listener_shape(&limits, false, &opening_policy())
+            .expect("the build's limits admit a listener");
+        let regions: &wz_capi_coop::arena::OpenRegions = &PRESET;
+        let region = regions
+            .region_of(listener, &limits)
+            .expect("the build lays its listener out");
+        assert_eq!(
+            *region.shape(),
+            listener,
+            "CONTROL: the region is the listener's own"
+        );
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let handle = unsafe { session_handle(z_session_loan(&session)) };
+        let opened = engine_ref(handle.expect("an open session has its handle")).arena_bytes();
+        // SAFETY: the session is live and owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut session)) };
+        assert_eq!(Some(opened), region.reserved_bytes());
+    }
+
     /// The arena each session the build opens reserves, by the region of its shape: the shape, the
     /// rows of its tables under the opening limits by layer, and row by row where the build keeps a
     /// list of them (one that lays plans out at the open, `config-limits` or `config-document`); the
     /// bytes those tables take and the bytes the region reserves, the engine's places and the ABI's
     /// after the tables; then the bytes a real open of a listener reserved against its region's,
-    /// which are one where the open took the region whole. Run with `cargo test -p wz-capi-pico
+    /// which are one whether the open took the region whole or walked its config. Run with `cargo test -p wz-capi-pico
     /// --lib the_arena_a_listening_session_opens_by_row_measured -- --ignored --nocapture` under
     /// the features and limits of the build to read.
     #[cfg(feature = "peer")]
@@ -3251,7 +3323,7 @@ mod preset_region_tests {
         use wz_capi_coop::arena::{ArenaPlan, RegionSet};
 
         let limits = opening_limits();
-        let regions: &wz_capi_coop::arena::OpenRegions = &PRESET_REGIONS;
+        let regions: &wz_capi_coop::arena::OpenRegions = &PRESET;
         for (region, shape) in regions
             .regions()
             .iter()
