@@ -775,7 +775,7 @@ def render_notices(built_as: str, target: str, linked: list[dict], compile_time:
         f"{graphs} built with the features of {built_as} for `{target}` (`cargo tree`),",
         "each package joined with its manifest (`cargo metadata`) for its licence expression and its",
         "source. The texts are the licence, copyright and notice files each package ships, copied under",
-        "`licenses/`; a copy of a package carried in the watching-zenoh tree with a changed arm ships its",
+        "`licenses/`; a copy of a package carried in the library's source with a changed arm ships its",
         f"`{PATCH_NOTE}`, which says what changed.",
         "",
         f"## Linked packages ({len(linked)})",
@@ -937,9 +937,9 @@ def release_notes(template: str, facts: dict) -> str:
     policies = [f"{p['id']} = {p['value']} (upstream {p['upstream']})" for p in statement["policies"] if p["value"] != p["upstream"]]
     libraries = tuple(facts.get("libraries") or FORMS[facts.get("form", "single")])
     preset = facts.get("preset")
-    built = (f"- Preset: `{preset}`, its own default build in wz (`configs/{preset}_defconfig`), which the "
+    built = (f"- Preset: `{preset}`, the library's default build for the preset, which the "
              "performance matrix measures and no release carries" if preset is not None else
-             f"- Profile: `{facts['profile']}` (`configs/profiles/{facts['profile']}.conf`)")
+             f"- Profile: `{facts['profile']}`")
     answers = any(c["id"] == DIGEST_DOOR and c["supported"] for c in statement["capabilities"])
     form = ("one library, `" + libraries[0] + ".dll`" if len(libraries) == 1 else
             "the core and the additional library built apart from one feature list, "
@@ -1323,7 +1323,7 @@ def resolve_preset(decl: dict, original: str, with_features: tuple[str, ...] = (
         if feature in features:
             raise Refusal(f"{original}'s preset already has `{feature}`, so `--with` adds nothing")
     added = list(with_features)
-    said = f"{original}'s own default build in wz (`configs/{defconfig.name}`)"
+    said = f"the library's default build for the preset `{original}`"
     return {"features": [*features, *added], "env": parse_env_lines(env_lines), "statement": statement,
             "profile": None, "preset": original, "with": added, "word": preset_word(original, added),
             "said": said + (f" with {', '.join(added)}" if added else "")}
@@ -2397,6 +2397,9 @@ def selftest() -> int:
                                          {"release": "rustc 1.0.0", "dir": "licenses/rust-std-1.0.0",
                                           "notice": "COPYRIGHT-library.html"},
                                          {"version": "1.0", "commit": "abc", "dir": "licenses/zenoh-pico"}))
+        expect("the notices name no tree the library is built in, only its source",
+               "a copy of a package carried in the library's source" in notices
+               and "watching-zenoh tree" not in notices)
         expect("a pipe in a licence cell does not split the table", cell("A | B") == "A \\| B")
 
         stage = pathlib.Path(tmp) / "out" / "wz-capi-pico-x"
@@ -2571,15 +2574,16 @@ def selftest() -> int:
         except Refusal:
             expect(f"{bad_manifest} is refused", True)
     expect("a profile's notes name its profile, and a build without the digest's door says it has none",
-           "- Profile: `host-peer-ext` (`configs/profiles/host-peer-ext.conf`)" in notes
+           "- Profile: `host-peer-ext`" in notes and "configs/" not in notes
            and "(the build has no `zext_conformance_digest()`)" in notes and "- Preset:" not in notes)
     preset_notes = release_notes("# Notes\n", {
         "name": "n", "version": "0.1.0", "commit": "c" * 40, "tree_clean": True, "rustc": "rustc 1.0.0",
         "target": "x86_64-pc-windows-msvc", "profile": None, "preset": "zenoh-pico", "features": ["os-host"],
         "statement": {**statement, "capabilities": [{"id": DIGEST_DOOR, "supported": True}]}})
-    expect("a preset's notes name the original's defconfig and no profile, and a build with the "
+    expect("a preset's notes name the preset and no profile, and a build with the "
            "digest's door says it answers it",
-           "- Preset: `zenoh-pico`, its own default build in wz (`configs/zenoh-pico_defconfig`)" in preset_notes
+           "- Preset: `zenoh-pico`, the library's default build for the preset," in preset_notes
+           and "configs/" not in preset_notes
            and "- Profile:" not in preset_notes
            and "(what `zext_conformance_digest()` answers)" in preset_notes)
 
@@ -2690,6 +2694,7 @@ def selftest() -> int:
         expect("the preset's package states what it is, and its name says so",
                preset_plan["preset"] == "zenoh-pico" and preset_plan["profile"] is None
                and preset_plan["word"] == "zenoh-pico-preset"
+               and preset_plan["said"] == "the library's default build for the preset `zenoh-pico`"
                and preset_plan["statement"]["derived_from"] == {"kind": "presets",
                                                                 "inputs": ["zenoh-pico_defconfig"]})
     expect("no option measures every width, and --arch one",
