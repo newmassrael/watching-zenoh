@@ -3225,7 +3225,8 @@ def selftest() -> int:
     # tolerance beside it); every other door's is the owner's rule of 2026-12-03 (W04 of
     # docs/release-proof-pico-windows.md): its reading on pc3-win at e184d6f6de, the bytes it adds
     # over the like-for-like library of that width, times 1.025 and rounded up. A budget moves only
-    # by the owner's ruling.
+    # by the owner's ruling. proto-text has none: its doors are built only beside message-payload or
+    # instance-key, so over the like-for-like library alone it adds no byte and exports none of them.
     approved = {
         "app-transport": (24_000, 23_000), "config-policy": (12_000, 11_000),
         "config-document": (22_000, 20_000), "device-requires": (4_000, 4_000),
@@ -3242,7 +3243,7 @@ def selftest() -> int:
         "link-peer": (2_776, 2_862), "link-settings": (5_732, 5_294), "locality-check": (115, 111),
         "message-catalog": (129_593, 111_615), "message-payload": (249_141, 220_310),
         "object-pool": (5_720, 5_068), "object-pool-region": (7_352, 6_565),
-        "open-declared": (1_985, 1_866), "placed-channels": (6_692, 5_335), "proto-text": (0, 0),
+        "open-declared": (1_985, 1_866), "placed-channels": (6_692, 5_335),
         "publication-options": (10_054, 9_107), "publisher-settings": (1_837, 1_419),
         "redeclare": (1_612, 1_276), "replay-cache": (170_856, 156_666),
         "resource-snapshot": (22_464, 35_174), "segment-sender": (56_371, 46_367),
