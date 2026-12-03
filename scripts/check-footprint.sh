@@ -156,9 +156,13 @@ declare -A BASELINE_TEXT=(
     # growing form (which stood +1768 / +1772 / +1796 over the rows here), so the rows move down to
     # it; thumbv6m takes the sync path and read 19928 (-136, inside the band), held as read. data 4
     # on each; the mps2 bss reads 270120 (INFO). Was: 20064 / 24876 / 24924 / 25808.
-    ["thumbv6m-none-eabi"]=19928
-    ["thumbv7m-none-eabi"]=23872
-    ["thumbv7em-none-eabihf"]=23924
+    # 2026-12-03 -- the image links with rust-lld's identical code folding (its build.rs,
+    # docs/design/icf-link-folding.md section 10): read by the main session at 027519cb22 with and
+    # without it, -24 / -24 / -28 on thumbv6m / thumbv7m / thumbv7em-hf; thumbv8m.main was not
+    # read and stays, the fold expected inside its band. Was: 19928 / 23872 / 23924.
+    ["thumbv6m-none-eabi"]=19904
+    ["thumbv7m-none-eabi"]=23848
+    ["thumbv7em-none-eabihf"]=23896
     ["thumbv8m.main-none-eabi"]=24864
 )
 # shellcheck disable=SC2034  # resolved through the `declare -n _bt/_bd/_bb`
@@ -1195,8 +1199,13 @@ declare -A BASELINE_MC_TEXT=(
     # (25a67b9e0, b78f3887e), which was inside its band then. It is not split by symbol at this
     # reading, and the reading host's offset over hosted is not established: a hosted reading that
     # differs moves this again. data and bss were not read out of their bands. Old: 84480/84300.
-    ["thumbv7m-none-eabi"]=85116
-    ["thumbv7em-none-eabihf"]=85152
+    #
+    # 2026-12-03 -- thumbv7m -540, thumbv7em-hf -552: the image links with rust-lld's identical
+    # code folding (its build.rs, docs/design/icf-link-folding.md section 10), the difference the
+    # main session read at 027519cb22 with and without it. That reading's own figures (61388 and
+    # 61440 unfolded) are far under these rows, which this move does not settle. Old: 85116/85152.
+    ["thumbv7m-none-eabi"]=84576
+    ["thumbv7em-none-eabihf"]=84600
 )
 # shellcheck disable=SC2034  # resolved through the `declare -n _bt/_bd/_bb`
                             # namerefs in the `case "$artifact"` dispatch below; shellcheck

@@ -121,17 +121,26 @@ this lane's to decide.
   Windows DLL are not held to a size by it (main session, 2026-12-03). So ICF is taken only in the
   linker an MCU image already ships with, `rust-lld` for the `cortex-m-rt` binaries. The Zephyr
   images keep the kit's GNU ld, which has none; the Linux library and the DLL change nothing here.
-  An image that exports C entry points takes `--icf=all` only with every exported symbol kept
-  unique (A3), and `--icf=safe` is expected to fold close to nothing (section 5).
-- **A3, addresses.** Every symbol a C program can name keeps an address of its own. Rust's own
-  functions may fold. Data is not folded.
-- **A4, behaviour.** An MCU binary linked with ICF passes the lane that runs it (its QEMU or board
-  test) as it did without.
-- **A5, where it is written.** The flag is written where the image's link arguments already are
-  (`-Tlink.x` in each binary's `build.rs` or `.cargo/config.toml`), and a Layer Q baseline that
-  moves is rebased in the same commit, as `rust-toolchain.toml` asks of a baseline move.
+  The MCU C library (`wz-capi-pico` as a staticlib) is linked by its customer's linker, so
+  whether it folds is that link's choice, not wz's.
+- **A3, addresses.** An image that exports C entry points takes `--icf=all` only with every
+  exported symbol kept unique, and `--icf=safe` folds nothing from Rust (section 5; M2 read 0).
+  An image wz links whole takes `--icf=all` when no code linked into it compares two functions by
+  address and expects them to differ: Rust gives a function no identity (section 5), and the C
+  code of the image is read for such a comparison (section 10). Data is not folded.
+- **A4, behaviour.** An MCU binary linked with ICF passes the lane that runs it (its QEMU boot) as
+  it did without, in the lane that builds it with the flag.
+- **A5, where it is written.** In the binary's `build.rs`, beside its `-Tlink.x`: Layer Q exports
+  `RUSTFLAGS`, which replaces a `.cargo/config.toml` `rustflags` (`scripts/run-ci.sh:21477-21481`),
+  so a flag written in the configuration would not reach the build the gate reads. A Layer Q
+  baseline that moves is moved in the same commit, by the measured difference.
 - **A6, the copies it was handed.** `finish_grow` is not ICF's (section 3); its rows leave with D7
   section 9, which the one-body gate's rows hold.
+
+- **A7, which images.** An image takes the fold where a gate reads its size and the gain was
+  measured (the main session's rule: a measured gain is applied). Another image takes it when its
+  own reading is taken; one whose ELF a reader keys by function name takes it only once that
+  reader holds two names at one address (section 10).
 
 ## 9. The measurement asked of the main session
 
@@ -159,3 +168,59 @@ footprint-gated binaries, built as Layer Q builds them, three times each: as shi
   is built, or each is given a `CARGO_TARGET_DIR` of its own and read there.
 - **A4.** The `mcu-qemu-demo` build that folds boots in QEMU as Layer Q boots it (`:21739-21749`,
   `run_qemu_case` on each machine with `run`).
+
+## 10. M2 read, and what is taken
+
+The main session's reading at `027519cb22` (`arm-none-eabi-size` text, rust-lld):
+
+| binary | target | as shipped | `--icf=safe` | `--icf=all` |
+|---|---|---|---|---|
+| `mcu-qemu-demo` | thumbv6m-none-eabi | 19,928 | 19,928 | 19,904 (-24) |
+| `mcu-qemu-demo` | thumbv7m-none-eabi | 23,872 | 23,872 | 23,848 (-24) |
+| `mcu-qemu-demo` | thumbv7em-none-eabihf | 23,924 | 23,924 | 23,896 (-28) |
+| `mcu-multicast-e2e` | thumbv7m-none-eabi | 61,388 | 61,388 | 60,848 (-540) |
+| `mcu-multicast-e2e` | thumbv7em-none-eabihf | 61,440 | 61,440 | 60,888 (-552) |
+
+`--icf=safe` folds nothing, as section 5 expected. `--icf=all` takes 0.1 % of the demo and 0.9 %
+of the multicast image.
+
+**Taken.** Both binaries link with `--icf=all` (`deploy/mcu-qemu-demo/build.rs`,
+`deploy/mcu-multicast-e2e/build.rs`). They export no C entry point; the C code linked into them is
+lwIP's core, IPv4 and Ethernet files and `crates/lwip-sys/shim.c` (`crates/lwip-sys/build.rs`).
+Its one comparison of a function by address is `sys_untimeout`
+(`vendor/lwip/src/core/timeouts.c:328`, `(t->h == handler) && (t->arg == arg)`), and nothing in
+these images calls `sys_untimeout`, so two handlers sharing an address change no outcome. The
+fold reaches every build of the two crates: the default ones Layer Q gates, the fixed-memory ones
+the no-allocator gate reads and the loopback multicast build Layer Q boots (Q.6). The baselines of
+`scripts/check-footprint.sh` move by the measured difference for each target read.
+
+**Not taken.** `mcu-freertos-demo` is read by the stack gate (`scripts/lib/stack_frame_gate.py`),
+which keys its contract rules by function name; FreeRTOS's `tasks.c:2018` compares a task's code
+with `prvIdleTask` by address, though only with `configNUMBER_OF_CORES > 1`, which the demo's
+`FreeRTOSConfig.h` does not set. `mcu-session-acceptor`, `mcu-admin-node`,
+`mcu-noheap-probe` and `mcu-link-noalloc-probe` have no size reading of their own, so no gain was
+measured on them. Each takes the fold when its own reading is asked for (A7).
+
+**Not read.** The `thumbv8m.main-none-eabi` build of `mcu-qemu-demo` (Layer Q builds and gates it,
+`run-ci.sh:21682`) was not read; its baseline stays and the fold is expected to stay inside the
+band. The multicast readings above are 23,728 (v7m) and 23,712 (v7em) bytes under the gate's
+baselines (`check-footprint.sh:1198-1199`, 85,116 and 85,152), which a band of 256 does not hold:
+either the baselines are stale or the reading's build differs from Layer Q's. The baselines move by
+the fold's difference alone here, and that question is open.
+
+## 11. What the fold took, asked of the main session
+
+To name the functions behind -540 and -24, on the two builds of the same tree:
+
+1. `mcu-multicast-e2e` for `thumbv7m-none-eabi` as Layer Q builds it (section 9), once with the
+   fold and once without it (remove the `--icf=all` line of its `build.rs`, or build the commit
+   before it), each with a `CARGO_TARGET_DIR` of its own.
+2. In the folded ELF: `arm-none-eabi-nm -n -S -C --defined-only`, the function symbols
+   (`t`, `T`, `w`, `W`) grouped by address; every address with two names or more, each name with
+   its size.
+3. For each such group: the sizes of the same names in the unfolded ELF
+   (`arm-none-eabi-nm -S -C --defined-only`), and the sum over the groups of (names - 1) times the
+   size, against the text difference (540); what is left is alignment.
+4. The same for `mcu-qemu-demo` on `thumbv7m-none-eabi` (24).
+5. Optional: `-C link-arg=--print-icf-sections` on the folded build prints lld's own list of the
+   sections kept and removed, if the linker's output is shown (`-W linker-messages`).
