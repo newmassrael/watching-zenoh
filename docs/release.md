@@ -18,7 +18,8 @@ as one DLL, is the only form a release carries (owner, 2026-11-23:
 `docs/c-abi-engine-and-memory.md`, E7); the C library has no `std` form
 (`docs/win-budget/std-heap.md`, S1). `package-windows` also builds the split form, the core and
 the additional library (`wz-capi-pico-ext`) apart; no release carries it, and the attach job
-refuses a set that holds one.
+refuses a set that holds one. Each package's `RELEASE-NOTES.md` and `README.md` say which form
+its recipient has.
 
 A package that fails its build or its test fails the release run and nothing is attached: no step of
 the package jobs is soft, and the attach job needs every row.
@@ -40,7 +41,7 @@ of that commit's `release.yml`.
 
 Only the maintainer pushes a tag.
 
-1. Pick a commit on `main`. Its Platform run's `package-windows` rows `nostd` show whether the
+1. Pick a commit on `main`. Its Platform run's `package-windows` rows `single` show whether the
    packages build and pass their test there; a red build or test there will be a red release. The
    size steps of those rows grade the rows of `deploy/pico_host_ceiling.json` and the release
    workflow runs none of them: the release DLL's own rows are a ratchet that only refuses growth
