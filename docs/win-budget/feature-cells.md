@@ -446,6 +446,26 @@ alone.
   (`6677d2b8e9`): 5,776, the door 3,019 with every step inlined, `push_words` 589, `read_open`
   +158 net of `open_request`; no `GenericShunt` and no locator parser in the delta.
 
+#### 3.6.1 Acceptance: one reading of an endpoint, and the refusals' one opening
+
+- **Read on `66f0d09d2f`.** 5,776 (text 3,936, `.rodata` 1,664, `.data.rel.ro` 176). The door
+  is 3,019 with every step inlined: the reading of an endpoint (`read`, with the engine's
+  refusal of it, `refused_reading`) is inlined at each of its three callers (the group, the
+  listener, each dial), so its match on the role and its refusal's reasons are linked three
+  times. Of `.rodata`, about 1,600 is the refusals' reasons, and twenty of them open with the
+  same thirty-one bytes ("the open refuses this config: ").
+- **Design.**
+  - The reading of one endpoint is one out-of-line body that the three callers call with the
+    role, so the door links it once.
+  - A refusal names what refused, and the door writes the reason as the one opening followed by
+    that: the opening is written once in the library, not once per reason.
+- **Behaviour held.** Every answer byte for byte as before: the door's tests of each refusal's
+  code and reason and of each kind of endpoint (`device_requires::`), unchanged.
+- **Expected.** About 400 from the one reading and about 550 from the opening: 5,776 to about
+  4,800. 4,000 on Windows x64 (1.14 of Linux on `int-dll-1202`) is about 3,500 on Linux, read
+  again after this step.
+- **Confirmation.** Linux: one body of the reading in the door's delta; the row.
+
 ### 3.7 switch-doors (Linux 8,464; budget 9,086 / 11,357)
 
 - **Cause.** Eight doors `zext_*_on_links` of about 190 bytes each, `declare_on` 1,811 beside
