@@ -27,7 +27,7 @@
 
 use core::ffi::c_char;
 
-use wz_session_core::link_restriction::{LinkRestriction, LinkRestrictionError, LINK_SLOTS};
+use wz_session_core::link_restriction::{LinkRestriction, LinkRestrictionError};
 
 #[cfg(feature = "keyexpr-on-links")]
 use crate::abi::z_owned_keyexpr_t;
@@ -86,9 +86,7 @@ fn shape(links: Option<&zext_link_set_t>) -> Result<LinkRestriction, ZResult> {
 
 /// The set a value names, `Z_ERR_INVALID` for one that names no slot.
 pub(crate) fn restriction_of(links: &zext_link_set_t) -> Result<LinkRestriction, ZResult> {
-    let mask = links.slots;
-    LinkRestriction::only((0..LINK_SLOTS).filter(|slot| mask & (1u64 << *slot) != 0))
-        .map_err(refusal)
+    LinkRestriction::of_mask(links.slots).map_err(refusal)
 }
 
 /// The code a refused set answers.
@@ -104,6 +102,8 @@ fn refusal(refused: LinkRestrictionError) -> ZResult {
 ///
 /// # Safety
 /// `zs` must be null or a live loaned session, and `links` null or a readable set.
+// One body every door calls, so a door is this call and its body's, not a copy of the checks.
+#[inline(never)]
 unsafe fn admitted_on(zs: *const z_loaned_session_t, links: *const zext_link_set_t) -> DoorLinks {
     // SAFETY: the caller's.
     let stated = shape(unsafe { links.as_ref() });
