@@ -358,6 +358,22 @@ fn pico_group(
     }
 }
 
+/// What a session tells a group it joins of its own declarations, and what it asks of the group:
+/// its entities, as zenoh-pico's default build declares them over whatever transport it holds
+/// (MEASURED off the group's wire: `decl_subscriber(1, ..)`); and under the session's
+/// `multicast-declarations` policy its keyexprs and write filters as well, as zenoh-pico built
+/// with `Z_FEATURE_MULTICAST_DECLARATIONS` does (MEASURED: `decl_kexpr(1, demo/mc/zp)`,
+/// `Interest(3, .., 1:)`). Both engines' opens read it. A build without the capability holds
+/// the policy off.
+#[cfg(feature = "multicast-transport")]
+fn group_declarations(policy: &SessionPolicy) -> wz_capi_port::group::GroupDeclarations {
+    if cfg!(feature = "multicast-declarations") && policy.multicast_declarations() {
+        wz_capi_port::group::GroupDeclarations::Mapped
+    } else {
+        wz_capi_port::group::GroupDeclarations::Entities
+    }
+}
+
 /// The policies and the session limits a session [`z_open`] opens from a config runs under: the
 /// one place this ABI decides them, resolved once and handed to the engine and to the session's
 /// handle. `policies` is what the config's doors stated (`ConfigState::policies`), written over
@@ -3114,14 +3130,7 @@ unsafe fn open_on_tokio(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRe
                 endpoint,
                 profile: pico_group(sn_resolution, &limits),
                 is_shm: false,
-                // pico declares its entities over whatever transport it holds, a group too
-                // (MEASURED off the group's wire: `decl_subscriber(1, ..)`), and with
-                // `Z_FEATURE_MULTICAST_DECLARATIONS` its keyexprs and write filters as well
-                // (MEASURED: `decl_kexpr(1, demo/mc/zp)`, `Interest(3, .., 1:)`).
-                #[cfg(not(feature = "multicast-declarations"))]
-                declarations: wz_capi_port::group::GroupDeclarations::Entities,
-                #[cfg(feature = "multicast-declarations")]
-                declarations: wz_capi_port::group::GroupDeclarations::Mapped,
+                declarations: group_declarations(&policy),
             }],
         ),
         None => (listen, connect, Vec::new()),
@@ -4606,13 +4615,7 @@ unsafe fn open_on_coop(
             endpoint: String::from(endpoint),
             profile: pico_group(sn_resolution, &limits),
             is_shm: false,
-            // pico declares its entities over whatever transport it holds, a group too, and
-            // with `Z_FEATURE_MULTICAST_DECLARATIONS` its keyexprs and write filters as
-            // well, as the tokio engine's open reads it.
-            #[cfg(not(feature = "multicast-declarations"))]
-            declarations: wz_capi_port::group::GroupDeclarations::Entities,
-            #[cfg(feature = "multicast-declarations")]
-            declarations: wz_capi_port::group::GroupDeclarations::Mapped,
+            declarations: group_declarations(&policy),
         }],
         _ => Vec::new(),
     };
@@ -6676,6 +6679,40 @@ mod build_numbers {
                 width.id()
             );
         }
+    }
+
+    /// A session tells a group it joins its entities alone while its `multicast-declarations`
+    /// policy is off, zenoh-pico's default, and its keyexprs and write filters as well once a
+    /// build carrying the capability turns the policy on; a build without it refuses on. Turned
+    /// red by a join that reads the build rather than the policy (`group_declarations`).
+    #[cfg(feature = "multicast-transport")]
+    #[test]
+    fn a_group_is_told_the_sessions_keyexprs_only_under_its_policy() {
+        use wz_capi_port::group::GroupDeclarations;
+        use wz_session_core::policy::MulticastDeclarations;
+        let mut policy = SessionPolicy::defaults();
+        policy
+            .select_multicast_declarations(MulticastDeclarations::Off)
+            .expect("every build admits multicast-declarations off");
+        assert_eq!(
+            group_declarations(&policy),
+            GroupDeclarations::Entities,
+            "off, as zenoh-pico's default build"
+        );
+        #[cfg(feature = "multicast-declarations")]
+        {
+            policy
+                .select_multicast_declarations(MulticastDeclarations::On)
+                .expect("a build carrying multicast-declarations admits it on");
+            assert_eq!(group_declarations(&policy), GroupDeclarations::Mapped);
+        }
+        #[cfg(not(feature = "multicast-declarations"))]
+        assert!(
+            policy
+                .select_multicast_declarations(MulticastDeclarations::On)
+                .is_err(),
+            "a build without the capability refuses it on"
+        );
     }
 }
 
