@@ -13,7 +13,7 @@
 //!
 //! A tool that describes this library for a device it cannot run on reads the family, the revision
 //! and the layout arm from the artifact's bytes (`wz-abi-stamp`; `docs/target-build-contract.md`
-//! T6). The four layout values are the switches that change the size of a struct a pico program
+//! T6). The five layout values are the switches that change the size of a struct a pico program
 //! allocates, each documented where its feature is declared in `Cargo.toml`: a program links the
 //! library of the arm it compiled its header against.
 //!
@@ -78,7 +78,13 @@
 /// It moved to 8 when `zext.h` named `ZEXT_ERR_NO_OWNED_ADDRESS`, the refusal of an open whose
 /// derived zid needs an own address the config does not name: an addition, so a program built
 /// against 7 keeps working and one built against 8 may test for the new code.
-pub const WZ_CAPI_PICO_ABI_REVISION: u32 = 8;
+///
+/// It moved to 9 when the stamp's layout took a fifth value, `admin_space`: zenoh-pico's admin space
+/// grows the open options a program allocates (`z_open_options_t` gains `auto_start_admin_space`),
+/// so a library with it and one without are two arms of the header, and a tool that reads the stamp
+/// tells them apart. No arm changed: the arm the C ABI froze on 2026-12-02 (`host-peer-ext`) keeps
+/// the admin space off, and the arm with it is a profile of its own (`host-peer-ext-admin`).
+pub const WZ_CAPI_PICO_ABI_REVISION: u32 = 9;
 
 wz_abi_stamp::stamp!(
     family = "capi-pico",
@@ -88,6 +94,7 @@ wz_abi_stamp::stamp!(
         ("unstable_api", cfg!(feature = "unstable-api")),
         ("local_subscriber", cfg!(feature = "local-subscriber")),
         ("local_queryable", cfg!(feature = "local-queryable")),
+        ("admin_space", cfg!(feature = "admin-space")),
     ],
 );
 
