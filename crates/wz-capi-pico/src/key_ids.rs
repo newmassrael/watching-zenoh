@@ -10,7 +10,7 @@
 //! and its rules are `wz_session_core::shared_key_ids`'s; both engines hold it, and each link of a
 //! session names its keys as the form stated for its endpoint, or the session's, says.
 //!
-//! A config handed a document (`zext_config_document`, the `config-document` capability) may
+//! A config handed a document (`zext_config_apply_document`, the `config-document` capability) may
 //! state the same in the document's `zext/key-ids`; what these doors state goes over it, as the
 //! policy doors go over the document's policies.
 //!
@@ -62,7 +62,7 @@ unsafe fn state_of<'c>(config: *mut z_loaned_config_t) -> Option<&'c mut ConfigS
 /// `z_open` makes of the config holds the dictionary: it reads an id only the dictionary names,
 /// declares no key expression under one of its ids, and names a key by one as its key-wire form
 /// says. A `count` of 0 takes back a dictionary handed before. A dictionary handed here replaces
-/// the one the config's document states (`zext_config_document`, `zext/key-ids`); with none
+/// the one the config's document states (`zext_config_apply_document`, `zext/key-ids`); with none
 /// handed here, the document's stands.
 ///
 /// `Z_OK`; `Z_ERR_NULL` for a NULL config, a NULL array with entries, or a NULL key;
@@ -167,7 +167,7 @@ pub unsafe extern "C" fn zext_config_key_wire_form_for(
 
 /// The key ids a session opened from `cfg` holds, or the code `z_open` answers. What the doors
 /// state (`zext_config_key_ids`, `zext_config_key_wire_form_for`) goes over what the
-/// `zext/key-ids` of the config's document states (`zext_config_document`), the order the config's
+/// `zext/key-ids` of the config's document states (`zext_config_apply_document`), the order the config's
 /// policies are composed in: a dictionary handed through the door replaces the document's, and a
 /// form stated for an endpoint replaces the document's for that endpoint. A `count` of 0 at the
 /// door states no dictionary, so the document's stands.
@@ -464,7 +464,7 @@ mod tests {
     fn hand_document(state: &mut ConfigState, text: &CStr) -> ZResult {
         let mut config = loaned(state);
         // SAFETY: a live config and a live string.
-        unsafe { crate::config_policy::zext_config_document(&mut config, text.as_ptr()) }
+        unsafe { crate::config_policy::zext_config_apply_document(&mut config, text.as_ptr()) }
     }
 
     #[cfg(feature = "config-document")]

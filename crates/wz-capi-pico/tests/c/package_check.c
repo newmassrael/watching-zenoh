@@ -61,6 +61,9 @@
 #include <zenoh-pico.h>
 
 #include "zext.h"
+/* The extension interface the additional library reaches the core by, checked here through the
+ * DLL as that library would: a program has no need of it. */
+#include "zext_spi.h"
 
 #if (defined(WZ_FEATURE_E2E_SENDER) && WZ_FEATURE_E2E_SENDER == 1) ||               \
     (defined(WZ_FEATURE_E2E_RECEIVER) && WZ_FEATURE_E2E_RECEIVER == 1) ||             \

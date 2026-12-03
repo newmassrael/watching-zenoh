@@ -25,7 +25,7 @@
  * more than that), then the live ones: counters SENT_BEFORE - DEPTH to SENT_BEFORE + LIVE - 1,
  * each the next one, the first judged FIRST (the stream's baseline) and every later one OK.
  *
- * Both sessions state the replay-reply-shape policy in their configs (zext_config_policy):
+ * Both sessions state the replay-reply-shape policy in their configs (zext_config_set_policy):
  * frame-per-sample, one reply for each frame the cache holds. It is the build's default and is
  * stated so that a library built with another default runs this example alike. The profile is
  * made up for this example and unlike any deployed one.
@@ -142,7 +142,7 @@ static z_result_t open_session(z_owned_session_t *session, int dial, const char 
             zp_config_insert(z_config_loan_mut(&config), Z_CONFIG_LISTEN_KEY, locator);
         }
         z_result_t stated =
-            zext_config_policy(z_config_loan_mut(&config), "replay-reply-shape", "frame-per-sample");
+            zext_config_set_policy(z_config_loan_mut(&config), "replay-reply-shape", "frame-per-sample");
         if (stated != Z_OK) {
             z_config_drop(z_config_move(&config));
             return stated;

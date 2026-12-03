@@ -1136,7 +1136,7 @@ help = "A scouting window classifies each datagram it does not take as a Hello (
 # hardware clock or a time
 # master the device has, which the node reads in place of the system clock. wz's own door, with no
 # counterpart in an upstream library, so it is off in every original and part of the unstable
-# surface, as `zext_config_device_requires` is.
+# surface, as `zext_config_get_device_requires` is.
 [[capability]]
 id = "clock-source"
 # The bit this capability has in the `features` word of a resource snapshot
@@ -1929,7 +1929,7 @@ os_needs = []
 upstream_off = ["zenoh", "zenoh-c", "zenoh-pico"]
 abis = ["core", "pico", "c"]
 implies = ["unstable-api"]
-help = "A time base the program supplies in place of the system's clock: the timers of a session opened from a config that names it (lease, keep-alive, handshake and the other deadlines) run on the program's time, which the program reads to the library and says when it has moved on (zext_time_base_* and zext_config_time_base, wz_capi_c_time_base_* and wz_capi_c_config_time_base, wz-own doors)."
+help = "A time base the program supplies in place of the system's clock: the timers of a session opened from a config that names it (lease, keep-alive, handshake and the other deadlines) run on the program's time, which the program reads to the library and says when it has moved on (zext_time_base_* and zext_config_set_time_base, wz_capi_c_time_base_* and wz_capi_c_config_time_base, wz-own doors)."
 
 [[capability]]
 id = "object-pool"
@@ -1985,7 +1985,7 @@ kconfig = "WZ_CAP_SHARED_KEY_IDS"
 # zext_* and part of its unstable surface, as its other wz-own doors are; both engines hold the
 # dictionary and name each link's keys in that link's form. A configuration document states the
 # same in its zext/key-ids member, which the zenoh-c ABI reads from its config and the pico ABI from
-# zext_config_document; the doors go over the document. The zenoh-c ABI adds no door and no type.
+# zext_config_apply_document; the doors go over the document. The zenoh-c ABI adds no door and no type.
 default = "off"
 os_needs = []
 upstream_off = ["zenoh", "zenoh-c", "zenoh-pico"]
@@ -2158,7 +2158,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = []
-help = "zext_config_policy and zext_config_profile: a pico config states the policies and the profile of the sessions it opens, which the open resolves over the build's defaults (wz-own). Off, a session runs under the build's policies and limits and the open resolves none."
+help = "zext_config_set_policy and zext_config_set_profile: a pico config states the policies and the profile of the sessions it opens, which the open resolves over the build's defaults (wz-own). Off, a session runs under the build's policies and limits and the open resolves none."
 
 [[capability]]
 id = "conformance-digest"
@@ -2194,7 +2194,7 @@ id = "config-document"
 kconfig = "WZ_CAP_CONFIG_DOCUMENT"
 # Off by default: zenoh-pico's config is a set of numbered keys and reads no document, and the door
 # links a JSON5 reader. A pico build with config-policy states its policies through
-# zext_config_policy and zext_config_profile; this one hands it the zenoh JSON5 document the
+# zext_config_set_policy and zext_config_set_profile; this one hands it the zenoh JSON5 document the
 # zenoh-c ABI reads, whose zext member states the policies of both ABIs alike, resolved by the same
 # open, so it implies config-policy.
 default = "off"
@@ -2202,7 +2202,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["config-policy"]
-help = "zext_config_document: a pico config is handed the zenoh JSON5 document the zenoh-c ABI reads, and its zext member states the session's profile and policies (wz-own)."
+help = "zext_config_apply_document: a pico config is handed the zenoh JSON5 document the zenoh-c ABI reads, and its zext member states the session's profile and policies (wz-own)."
 
 [[capability]]
 id = "device-requires"
@@ -2216,7 +2216,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["unstable-api"]
-help = "zext_config_device_requires: what an open of a pico config would ask of the operating system, in the facility words of the target manifest (wz-own)."
+help = "zext_config_get_device_requires: what an open of a pico config would ask of the operating system, in the facility words of the target manifest (wz-own)."
 
 [[capability]]
 id = "tx-probe"
@@ -4128,7 +4128,7 @@ binding_fixed = "build"
 wire = "none"
 help = '''
 How deep the zenoh JSON5 document a config of the pico C ABI is handed
-(zext_config_document) may nest, the outermost object being 1: the reader
+(zext_config_apply_document) may nest, the outermost object being 1: the reader
 walks the document keeping no tree, and this bounds the values it steps over.
 A deeper document is refused with _Z_ERR_CONFIG_INVALID_VALUE and the config
 keeps what it held. From 3, which the zext member's policies and limits take.

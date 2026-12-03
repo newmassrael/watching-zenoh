@@ -280,7 +280,7 @@ fn every_value_the_doors_allocate_has_the_core_s_layout() {
     same_fields!(
         view::ext_interface::zext_interface_version_t,
         crate::ext_interface::zext_interface_version_t;
-        struct_size, major, minor
+        struct_size, major, minor, reserved
     );
     same_size!(
         view::ext_interface::zext_session_facts_t,
@@ -307,7 +307,6 @@ fn every_value_the_doors_allocate_has_the_core_s_layout() {
         view::ext_interface::zext_runtime_facts_t,
         crate::ext_interface::zext_runtime_facts_t;
         struct_size,
-        reserved,
         message_catalog_entries,
         e2e_supervised_streams,
     );

@@ -110,7 +110,7 @@ unsafe fn open_targeted(endpoint: &CStr) -> z_owned_session_t {
         Z_OK
     );
     assert_eq!(
-        wz_capi_pico::config_policy::zext_config_policy(
+        wz_capi_pico::config_policy::zext_config_set_policy(
             z_config_loan_mut(&mut cfg),
             c"targeted-query".as_ptr(),
             c"on".as_ptr(),

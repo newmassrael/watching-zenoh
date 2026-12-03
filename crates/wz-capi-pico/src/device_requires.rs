@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! `zext_config_device_requires`: what pico's open of a config would ask of the operating system
+//! `zext_config_get_device_requires`: what pico's open of a config would ask of the operating system
 //! (docs/target-build-contract.md T9), one JSON object with the manifest's keys.
 //!
 //! A door wz has and zenoh-pico does not, so it is `zext_*` and declared in `zext.h` (the
@@ -32,7 +32,7 @@ use crate::session::{read_open, tls_files_named, OpenConfig, OpenRefused};
 /// # Safety
 /// `config` must be null or a live loaned config; `out_requirement` must be valid and writable.
 #[no_mangle]
-pub unsafe extern "C" fn zext_config_device_requires(
+pub unsafe extern "C" fn zext_config_get_device_requires(
     config: *const z_loaned_config_t,
     out_requirement: *mut z_owned_string_t,
 ) -> ZResult {
@@ -604,7 +604,7 @@ mod tests {
     )
 ))]
 mod against_the_open {
-    use super::zext_config_device_requires;
+    use super::zext_config_get_device_requires;
     use crate::abi::{z_owned_config_t, z_owned_string_t};
     use crate::bytes::{z_string_drop, z_string_move};
     use crate::config::{
@@ -638,7 +638,7 @@ mod against_the_open {
     /// `config` is a live owned config of the caller's, handed over.
     unsafe fn door_of(mut config: z_owned_config_t) -> ZResult {
         let mut out = z_owned_string_t::null_value();
-        let code = zext_config_device_requires(z_config_loan(&config), &mut out);
+        let code = zext_config_get_device_requires(z_config_loan(&config), &mut out);
         z_string_drop(z_string_move(&mut out));
         z_config_drop(z_config_move(&mut config));
         code
@@ -791,7 +791,7 @@ mod against_the_open {
     #[test]
     fn a_config_refused_for_its_transport_is_refused_before_its_tls_material_is_read() {
         use crate::config::Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY;
-        use crate::config_policy::zext_config_document;
+        use crate::config_policy::zext_config_apply_document;
         use crate::result::{Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE};
         /// A config dialling one address whose root certificate names a missing file, under
         /// `document`.
@@ -808,7 +808,7 @@ mod against_the_open {
             ]);
             let document = CString::new(document).expect("no NUL");
             assert_eq!(
-                zext_config_document(z_config_loan_mut(&mut config), document.as_ptr()),
+                zext_config_apply_document(z_config_loan_mut(&mut config), document.as_ptr()),
                 Z_OK
             );
             config

@@ -1357,7 +1357,7 @@ mod sessions {
 
     use super::*;
     use crate::abi::{z_loaned_keyexpr_t, z_owned_bytes_t};
-    use crate::config_policy::zext_config_policy;
+    use crate::config_policy::zext_config_set_policy;
     use crate::result::{ZEXT_ERR_POLICY_OFF, ZEXT_ERR_UNSUPPORTED, Z_EINVAL};
     use crate::zid::z_info_zid;
     use crate::{
@@ -1414,7 +1414,7 @@ mod sessions {
             Z_OK
         );
         assert_eq!(
-            zext_config_policy(
+            zext_config_set_policy(
                 z_config_loan_mut(&mut config),
                 c"targeted-publication".as_ptr(),
                 targeted.as_ptr(),

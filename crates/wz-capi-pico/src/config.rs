@@ -533,7 +533,7 @@ impl<'a> KeyValues<'a> {
 pub(crate) struct ConfigState {
     pub(crate) entries: ConfigEntries,
     /// What wz's own doors state about the session's policies, which no numbered key carries
-    /// (`zext_config_policy`, `zext_config_profile`, `zext_config_document`); nothing in a
+    /// (`zext_config_set_policy`, `zext_config_set_profile`, `zext_config_apply_document`); nothing in a
     /// build without `config-policy`.
     pub(crate) policies: crate::config_policy::PolicyStatements,
     /// The transport the program supplies (`zext_config_set_transport`), which the session opened
@@ -549,7 +549,7 @@ pub(crate) struct ConfigState {
     /// (`zext_config_set_link_settings`), which the open hands the engine.
     #[cfg(feature = "link-settings")]
     pub(crate) link_settings: wz_session_core::link_settings::LinkStatements,
-    /// The time base the program supplies (`zext_config_time_base`), which the session opened
+    /// The time base the program supplies (`zext_config_set_time_base`), which the session opened
     /// from this config times its deadlines by in place of the system's clock.
     #[cfg(feature = "time-base")]
     pub(crate) time_base: Option<wz_node_time::time_base::TimeBaseHold>,

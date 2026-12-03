@@ -106,8 +106,8 @@ are built from the same sources and the same profile, and a program is written t
   library that did not make it; each library frees what it allocated (a refusal string a door of
   the additional library writes is the core's, dropped with `z_string_drop`; storage the program
   hands a door stays the program's); no object of a C runtime crosses between them; and
-  `zext_additional_interface` says which version of the extension interface the additional
-  library needs and whether the core answers it. The additional library is not loaded at all over
+  `zext_additional_interface` (declared in `include/zext_spi.h`, beside `include/zext.h`) says which
+  version of the extension interface the additional library needs and whether the core answers it. The additional library is not loaded at all over
   a core of another major version of the interface, whose `zext_interface_major_<n>` it does not
   find.
 
@@ -188,7 +188,7 @@ this build are listed in `RELEASE-NOTES.md` and `build-statement.json`. Its exte
 | Capability | Doors | What they do |
 |---|---|---|
 | app-transport | `zext_transport_*`, `zext_config_set_transport` | a network stack the program supplies, in place of the system's sockets |
-| config-document | `zext_config_document` | a configuration document handed to a config: the profile, policies and limits a session opens under, chosen at run time |
+| config-document | `zext_config_apply_document` | a configuration document handed to a config: the profile, policies and limits a session opens under, chosen at run time |
 | e2e-sender | `zext_e2e_sender_*` | end-to-end protection of a message: a frame built under a profile, a counter per stream |
 | e2e-receiver | `zext_e2e_receiver_*` | the receiving judge of protected frames: a verdict per frame, the payload always handed on |
 | e2e-sender-demux | options of `zext_e2e_receiver_new` | the judge kept one per sender, keyed by the frame's sender identity |
@@ -199,19 +199,19 @@ this build are listed in `RELEASE-NOTES.md` and `build-statement.json`. Its exte
 | replay-cache | `zext_replay_publisher_*`, `zext_replay_subscriber_*` | what each publisher last sent, replayed to a subscriber that arrives later |
 | replay-cache | `zext_decl_watch_*` | the declarations a session's peers make and retract, told to the program |
 | shared-key-ids | `zext_config_key_ids`, `zext_config_key_wire_form_for` | key ids every node of a deployment shares, used with no declaration first |
-| switch-doors | `zext_link_set_from_slots`, `zext_declare_publisher_on_links`, `zext_declare_subscriber_on_links`, `zext_declare_queryable_on_links`, `zext_liveliness_declare_token_on_links`, `zext_liveliness_declare_subscriber_on_links`, `zext_declare_querier_on_links`, `zext_get_on_links`, `zext_put_on_links` | an entity, a get or a put limited to a set of the session's links, each the upstream call with one more argument, refused with `ZEXT_ERR_POLICY_OFF` until a config states `entity-link-restriction` on (`zext_config_policy`) |
+| switch-doors | `zext_link_set_from_slots`, `zext_declare_publisher_on_links`, `zext_declare_subscriber_on_links`, `zext_declare_queryable_on_links`, `zext_liveliness_declare_token_on_links`, `zext_liveliness_declare_subscriber_on_links`, `zext_declare_querier_on_links`, `zext_get_on_links`, `zext_put_on_links` | an entity, a get or a put limited to a set of the session's links, each the upstream call with one more argument, refused with `ZEXT_ERR_POLICY_OFF` until a config states `entity-link-restriction` on (`zext_config_set_policy`) |
 | keyexpr-on-links | `zext_declare_keyexpr_on_links`, `zext_keyexpr_get_link_set` | a key expression declared to the nodes behind a set of links only, and the set a declared key was told to, read back; with switch-doors |
 | matching-links | `zext_publisher_get_matching_links`, `zext_querier_get_matching_links` | where a publisher's or a querier's key is matched and routed, link by link |
 | link-set-reads | `zext_publisher_get_link_set`, `zext_subscriber_get_link_set`, `zext_queryable_get_link_set`, `zext_querier_get_link_set`, `zext_liveliness_token_get_link_set` | the set each entity was declared on, read back; with switch-doors |
 | entity-link-table | `zext_config_set_entity_links` | a config's table of rows that gives an entity declared with no set the set of the first row whose key includes its key, lent by the program or stated by the config's document (`zext/entity-links`); with switch-doors |
-| publish-retry | `zext_put_with_retry`, `zext_delete_with_retry`, `zext_publisher_put_with_retry`, `zext_publisher_delete_with_retry` | a put or a delete, on a session or through a declared publisher, with a bounded retry for links that have no room, each the upstream call with one more argument; refused with `ZEXT_ERR_POLICY_OFF` until a config states `publisher-admission-retry` on (`zext_config_policy`), and with `ZEXT_ERR_UNSUPPORTED` on a link where the put is a chain of fragments longer than its queue |
+| publish-retry | `zext_put_with_retry`, `zext_delete_with_retry`, `zext_publisher_put_with_retry`, `zext_publisher_delete_with_retry` | a put or a delete, on a session or through a declared publisher, with a bounded retry for links that have no room, each the upstream call with one more argument; refused with `ZEXT_ERR_POLICY_OFF` until a config states `publisher-admission-retry` on (`zext_config_set_policy`), and with `ZEXT_ERR_UNSUPPORTED` on a link where the put is a chain of fragments longer than its queue |
 | key-set-closed | `zext_config_key_set` | the closed key set a program lays out for the sessions a config opens: a session whose `key-set` policy resolves `closed` takes a peer's message, a key a peer declares, a reply and a local declaration only as the set admits them, a declaration outside it refused with `ZEXT_ERR_KEY_OUTSIDE_SET` and one in a role the set does not declare with `ZEXT_ERR_KEY_ROLE_UNDECLARED` |
 | token-state | `zext_liveliness_token_state` | where a liveliness token stands with the peers of the links it may use: pending, opening, active or closed, and the links that hold it, named by the slots of a `zext_link_set_t` |
 | conformance-digest | `zext_conformance_digest` | the digest of this build's configuration, equal to `build-statement.json`'s `digest` |
 | capability-query | `zext_capability_present` | whether this build has a capability, asked by its stable id (`ZEXT_CAP_*`, declared in every build) |
-| config-policy | `zext_config_policy`, `zext_config_profile` | one policy, or the profile, of the sessions a config opens, stated from code |
-| device-requires | `zext_config_device_requires` | what an open of a config would ask of the operating system |
-| time-base | `zext_time_base_*`, `zext_config_time_base` | a time the program supplies in place of the system's clock, which the timers of a session opened from a config naming it run on, for a session run in a simulation |
+| config-policy | `zext_config_set_policy`, `zext_config_set_profile` | one policy, or the profile, of the sessions a config opens, stated from code |
+| device-requires | `zext_config_get_device_requires` | what an open of a config would ask of the operating system |
+| time-base | `zext_time_base_*`, `zext_config_set_time_base` | a time the program supplies in place of the system's clock, which the timers of a session opened from a config naming it run on, for a session run in a simulation |
 | (every build) | `zext_redeclare`, `zext_get_to_peer` | declarations re-sent; a get addressed to one node |
 | (every build) | `zext_version_info` | which library a program runs on: its ABI major and revision, the switches that decide its types' layout, and its engine, to compare with what the program was compiled against (`ZEXT_ABI_MAJOR`, `ZEXT_ABI_REVISION`, `ZEXT_LAYOUT`) |
 | (multi-threaded arm) | `zext_session_step`, `zext_session_step_report` | one step of a session opened without its read task, made on the program's own cycle, and what it left: when the session is next due, the links up, what was not sent |
@@ -259,7 +259,7 @@ z_owned_session_t session;
 z_owned_config_t config;
 z_config_default(&config);
 zp_config_insert(z_config_loan_mut(&config), Z_CONFIG_CONNECT_KEY, "tcp/192.0.2.1:7447");
-z_result_t rc = zext_config_document(z_config_loan_mut(&config),
+z_result_t rc = zext_config_apply_document(z_config_loan_mut(&config),
     "{ zext: { profile: \"standard\", policies: { \"entity-timestamp-opt-in\": \"on\" } } }");
 if (rc != Z_OK) { /* refused: the config is as it was */ }
 z_open(&session, z_config_move(&config), NULL);
@@ -267,7 +267,7 @@ z_open(&session, z_config_move(&config), NULL);
 
 The document is the zenoh JSON5 document a zenoh-c program opens with; this library reads only
 its `zext` member, so one file configures both. A program reads the file and hands its text to
-`zext_config_document`; a second call replaces the first. The members of `zext`, whose every
+`zext_config_apply_document`; a second call replaces the first. The members of `zext`, whose every
 name and value `config\config.schema.json` lists:
 
 * `profile`: a named set of policy values the session starts from. `standard` states every
@@ -295,14 +295,14 @@ config-document capabilities (the address and the keys are made up):
 
 ```c
 zp_config_insert(z_config_loan_mut(&config), Z_CONFIG_CONNECT_KEY, "tcp/192.0.2.1:7447");
-z_result_t rc = zext_config_document(z_config_loan_mut(&config),
+z_result_t rc = zext_config_apply_document(z_config_loan_mut(&config),
     "{ zext: { profile: \"fixed-keys\", \"owned-address\": \"192.0.2.7\","
     "  \"key-ids\": { dictionary: [ { id: 7, key: \"lab/rig/speed\" } ] } } }");
 ```
 
 A session's policies are composed lowest first: this build's defaults, the profile
-(`zext_config_profile`'s, else the document's), the document's `policies`, then each
-`zext_config_policy` statement. A config handed no document opens under this build's defaults.
+(`zext_config_set_profile`'s, else the document's), the document's `policies`, then each
+`zext_config_set_policy` statement. A config handed no document opens under this build's defaults.
 
 The door checks the document when it is handed, as the open will compose it, and answers
 `ZEXT_ERR_CONFIG_INVALID_VALUE` (-89), leaving the config with what it held before, for: text
@@ -327,7 +327,7 @@ a line of its output, and the package's test holds its run to them. Every exampl
 
 | File | What it shows |
 |---|---|
-| `profiles.c` | publication, subscription and a query under the build's defaults, then under two profiles chosen when the sessions open (`zext_config_document`), and the documents the library refuses |
+| `profiles.c` | publication, subscription and a query under the build's defaults, then under two profiles chosen when the sessions open (`zext_config_apply_document`), and the documents the library refuses |
 | `transports.c` | tcp, udp and a multicast group over the system's sockets; the group is joined only when `WZ_EXAMPLE_GROUP_IFACE` names an interface in `#iface=` form (on Windows, an adapter's interface GUID) |
 | `own_transport.c` | the same three over a network stack of the program's own, registered with `zext_transport_*`: the guide to plugging in a TCP/IP stack that is not the system's, with partial sends, would-blocks, an asynchronous connect and a refused one |
 | `pico_app_transport.c` | the same three over a transport the program supplies, with partial sends and would-blocks injected |

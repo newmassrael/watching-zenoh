@@ -13,6 +13,10 @@
 #ifndef INCLUDE_ZEXT_NODE_H
 #define INCLUDE_ZEXT_NODE_H
 
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
 #include "api.h"
 #include "errors.h"
 #include "handles.h"
@@ -21,187 +25,284 @@
 extern "C" {
 #endif
 
-/* A clock the program registers, which z_timestamp_new then stamps with in
- * place of the system clock: a disciplined hardware clock, or a time master
- * on the device's bus. Part of the unstable surface, and present only in a
- * build with the clock-source capability.
- *
- * The callback reads the time since the Unix epoch as whole seconds and the
- * nanoseconds within the second (below 1000000000). It returns 0 with both
- * written, or any other value when the clock cannot say what time it is: not
- * set, not yet synchronised, its bus silent. It is called from whichever
- * thread stamps, possibly several at once, and must be safe to call that way;
- * context must stay valid for as long as the source is registered. */
-typedef int8_t ZEXT_CALL zext_clock_read_fn(void *context, uint64_t *secs,
-                                            uint32_t *nanos);
+/* ================================================ constants */
 
-/* Register a clock after those already registered: the first that can say
- * what time it is answers. If every registered clock is unable to, the library
- * knows no date, and z_timestamp_new fails; it does not fall back to the
- * system clock of a clock the program chose. out_handle receives the handle
- * zext_clock_source_unregister takes and may be NULL.
- *
- * Z_OK; ZEXT_ERR_NULL for a NULL callback; ZEXT_ERR_OVERFLOW when the build's
- * CLOCK_SOURCES are all taken. */
-#if defined(WZ_FEATURE_CLOCK_SOURCE) && WZ_FEATURE_CLOCK_SOURCE == 1
-ZEXT_API z_result_t ZEXT_CALL
-zext_clock_source_register(zext_clock_read_fn *read, void *context,
-                           uint32_t *out_handle);
-
-/* Remove a clock registered earlier; the library then no longer calls the
- * callback. Z_EINVAL for a handle that is not registered. */
-ZEXT_API z_result_t ZEXT_CALL zext_clock_source_unregister(uint32_t handle);
-#endif
-
-/* What the program tells the library about the registered clock. The library
- * cannot know whether the clock follows a reference; the program can. A build
- * whose clock-quality-stamping policy is trusted-only stamps no data until the
- * program has reported ZEXT_CLOCK_SYNC_ACQUIRED: an advanced publisher, every
- * sample of which carries a time, refuses its put and delete until then, and
- * nothing is sent. z_timestamp_new, a program reading the clock, is given its
- * time whatever its standing. */
+/* What the program tells the library about the clock it registered
+ * (zext_clock_report). Since revision 11. */
 typedef uint8_t zext_clock_event_t;
-#define ZEXT_CLOCK_SYNC_ACQUIRED 0     /* it follows a reference */
-#define ZEXT_CLOCK_SYNC_LOST 1         /* the reference is gone */
-#define ZEXT_CLOCK_HOLDOVER_EXPIRED 2  /* the program's bound on running
-                                            without a reference has passed */
+#define ZEXT_CLOCK_SYNC_ACQUIRED ((zext_clock_event_t)0)    /* it follows a
+                                                               reference */
+#define ZEXT_CLOCK_SYNC_LOST ((zext_clock_event_t)1)        /* the reference is
+                                                               gone */
+#define ZEXT_CLOCK_HOLDOVER_EXPIRED ((zext_clock_event_t)2) /* the program's
+                                                               bound on running
+                                                               without a
+                                                               reference has
+                                                               passed */
 
-/* Z_OK; Z_EINVAL for another value. Reporting what is already so is not
- * an error. */
-#if defined(WZ_FEATURE_CLOCK_SOURCE) && WZ_FEATURE_CLOCK_SOURCE == 1
-ZEXT_API z_result_t ZEXT_CALL zext_clock_report(zext_clock_event_t event);
-#endif
+/* What a read of the event log found (zext_event_t's kind). Since revision
+ * 11. */
+typedef uint8_t zext_event_kind_t;
+#define ZEXT_EVENT_RECORD ((zext_event_kind_t)0) /* an event */
+#define ZEXT_EVENT_EMPTY ((zext_event_kind_t)1)  /* nothing newer than the
+                                                    cursor */
+#define ZEXT_EVENT_LOST ((zext_event_kind_t)2)   /* events were overwritten
+                                                    before they were read;
+                                                    sequence is how many */
 
-/* The node's event log: a ring of fixed-size records that the library and the
- * program write events into and that a program reads back. An event is a
- * level, a source and up to EVENT_RECORD_ARGS integers (a build limit); it
- * carries no text, the format it is read with is a constant the reader holds,
- * keyed by the source. Part of the unstable surface, and present only in a
- * build with the event-ring capability.
- *
- * The log is one ring for the process. When it is full, the build's
- * event-ring-full policy says which event is given up: the oldest
- * (overwrite-oldest) or the new one (drop-newest). */
-
-/* What a read found. */
-#define ZEXT_EVENT_RECORD 0 /* an event */
-#define ZEXT_EVENT_EMPTY 1  /* nothing newer than the cursor */
-#define ZEXT_EVENT_LOST 2   /* events were overwritten before they were read;
-                                 sequence is how many */
-
-/* What the library itself writes into the log. A program numbers its own
- * sources and levels; the library's events carry level 255 and a source from
- * 0xFF00 up, so a program keeps its sources below ZEXT_EVENT_SOURCE_LIBRARY
- * and a reader that filters by level keeps 255 to see what the node says about
- * itself. A source is assigned once and never reused; the integers of each are
- * written beside it. */
-#define ZEXT_EVENT_LEVEL_LIBRARY 255
-#define ZEXT_EVENT_SOURCE_LIBRARY 0xFF00
+/* What the library itself writes into the event log. A program numbers its
+ * own sources and levels; the library's events carry level 255 and a source
+ * from 0xFF00 up, so a program keeps its sources below
+ * ZEXT_EVENT_SOURCE_LIBRARY and a reader that filters by level keeps 255 to
+ * see what the node says about itself. A source is assigned once and never
+ * reused; the integers of each are written beside it. */
+#define ZEXT_EVENT_LEVEL_LIBRARY ((uint8_t)255)
+#define ZEXT_EVENT_SOURCE_LIBRARY ((uint16_t)0xFF00)
 /* A supervised checkpoint missed its deadline (a build with the supervision
  * capability too). One integer: the checkpoint's number. */
-#define ZEXT_EVENT_SOURCE_SUPERVISION_EXPIRED 0xFF00
+#define ZEXT_EVENT_SOURCE_SUPERVISION_EXPIRED ((uint16_t)0xFF00)
 /* A listener of a tls/ link took a connection and ended it without a stream
  * (the cooperative engine with the secure channel). Two integers: why, and the
  * channel's own code. This is how a program sees that the arena or the key
  * store had no room for a handshake, which a peer sees only as a closed
  * connection. */
-#define ZEXT_EVENT_SOURCE_TLS_HANDSHAKE_DROPPED 0xFF01
-#define ZEXT_EVENT_TLS_DROP_STALLED 0 /* a peer that stalled past the accept
-                                           budget; the code is 0 */
-#define ZEXT_EVENT_TLS_DROP_NO_ROOM 1 /* the arena or the key store had no
-                                           room; the code is the channel's */
-#define ZEXT_EVENT_TLS_DROP_OTHER 2   /* any other failure, or a peer the
-                                           policy refused; the code is the
-                                           channel's, 0 where it has none */
+#define ZEXT_EVENT_SOURCE_TLS_HANDSHAKE_DROPPED ((uint16_t)0xFF01)
+#define ZEXT_EVENT_TLS_DROP_STALLED ((uint64_t)0) /* a peer that stalled past
+                                                     the accept budget; the
+                                                     code is 0 */
+#define ZEXT_EVENT_TLS_DROP_NO_ROOM ((uint64_t)1) /* the arena or the key store
+                                                     had no room; the code is
+                                                     the channel's */
+#define ZEXT_EVENT_TLS_DROP_OTHER ((uint64_t)2)   /* any other failure, or a
+                                                     peer the policy refused;
+                                                     the code is the
+                                                     channel's, 0 where it has
+                                                     none */
 /* An instance key reported the samples it dropped (a build with the
  * instance-key capability too; see zext_instance_keyer_new). Three integers:
  * why the latest of them was dropped, which key field, and how many were
  * dropped since the last report. */
-#define ZEXT_EVENT_SOURCE_INSTANCE_KEY_DROPPED 0xFF02
-#define ZEXT_EVENT_INSTANCE_KEY_UNDECODABLE 0 /* the payload is not a message
-                                                   of the schema */
-#define ZEXT_EVENT_INSTANCE_KEY_ABSENT 1      /* a key field with presence is
-                                                   absent */
-#define ZEXT_EVENT_INSTANCE_KEY_NOT_LISTED 2  /* a key value is in no list */
+#define ZEXT_EVENT_SOURCE_INSTANCE_KEY_DROPPED ((uint16_t)0xFF02)
+#define ZEXT_EVENT_INSTANCE_KEY_UNDECODABLE ((uint64_t)0) /* the payload is not
+                                                             a message of the
+                                                             schema */
+#define ZEXT_EVENT_INSTANCE_KEY_ABSENT ((uint64_t)1)      /* a key field with
+                                                             presence is
+                                                             absent */
+#define ZEXT_EVENT_INSTANCE_KEY_NOT_LISTED ((uint64_t)2)  /* a key value is in
+                                                             no list */
 
+/* The state of a supervised checkpoint (zext_supervision_get_state). Since
+ * revision 11. */
+typedef uint8_t zext_supervision_state_t;
+#define ZEXT_SUPERVISION_DISARMED ((zext_supervision_state_t)0) /* not
+                                                                   supervised */
+#define ZEXT_SUPERVISION_ARMED ((zext_supervision_state_t)1)    /* supervised,
+                                                                   and fed in
+                                                                   time */
+#define ZEXT_SUPERVISION_EXPIRING ((zext_supervision_state_t)2) /* its hook is
+                                                                   running */
+#define ZEXT_SUPERVISION_EXPIRED ((zext_supervision_state_t)3)  /* its hook has
+                                                                   run */
+#define ZEXT_SUPERVISION_NO_SUCH_CHECKPOINT ((zext_supervision_state_t)255)
+
+/* Which readings a resource source answers (zext_resource_reading_t's
+ * available), one bit each. Since revision 11. */
+typedef uint8_t zext_snapshot_parts_t;
+#define ZEXT_SNAPSHOT_HAS_CPU ((zext_snapshot_parts_t)1)
+#define ZEXT_SNAPSHOT_HAS_HEAP ((zext_snapshot_parts_t)2)
+#define ZEXT_SNAPSHOT_HAS_TASKS ((zext_snapshot_parts_t)4)
+
+/* ================================================ types */
+
+/* A clock the program registers (zext_clock_source_register): it reads the
+ * time since the Unix epoch as whole seconds and the nanoseconds within the
+ * second (below 1000000000). It answers Z_OK with both written, or any other
+ * code when the clock cannot say what time it is: not set, not yet
+ * synchronised, its bus silent. It is called from whichever thread stamps,
+ * possibly several at once, and must be safe to call that way; context must
+ * stay valid for as long as the source is registered. Since revision 11. */
+typedef z_result_t ZEXT_CALL zext_clock_read_fn(uint64_t *secs,
+                                                uint32_t *nanos,
+                                                void *context);
+
+/* One event of the log, as zext_event_read writes it into a struct whose
+ * struct_size the program set (zext.h, SIZED STRUCTS). 32 bytes on every
+ * target: struct_size takes 8 on each (rule V3a). Since revision 11. */
 typedef struct zext_event_t {
   size_t struct_size; /* sizeof this struct, set by the program */
-  uint8_t kind;      /* ZEXT_EVENT_RECORD, _EMPTY or _LOST */
-  uint8_t level;     /* how serious, in the program's own scale */
-  uint8_t arg_count; /* how many integers the event carries */
-  uint8_t reserved;
-  uint16_t source;   /* what said it, in the program's own numbering */
-  uint16_t reserved2;
-  uint64_t sequence; /* the event's number in the log; for _LOST, how many are
-                        gone */
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every
+                             target */
+#endif
+  zext_event_kind_t kind; /* ZEXT_EVENT_RECORD, _EMPTY or _LOST */
+  uint8_t level;          /* how serious, in the program's own scale */
+  uint8_t arg_count;      /* how many integers the event carries */
+  uint8_t reserved;       /* zero */
+  uint16_t source;        /* what said it, in the program's own numbering */
+  uint16_t reserved2;     /* zero */
+  uint64_t sequence;  /* the event's number in the log; for _LOST, how many are
+                         gone */
   uint64_t timestamp; /* an NTP64 word, 0 where the clock did not know the
                          date */
 } zext_event_t;
 
+/* A supervised checkpoint that missed its deadline, lent to the hook
+ * (zext_owned_closure_supervision_t) for the call only. 16 bytes on a 64-bit
+ * target, 12 on a 32-bit one. struct_size is the bytes the library filled:
+ * a later revision appends members at the end, so a hook reads a member only
+ * when it ends at or under struct_size. Since revision 11. */
+typedef struct zext_supervision_expiry_t {
+  size_t struct_size;  /* the bytes the library filled */
+  uint8_t checkpoint;  /* the checkpoint's number */
+  uint8_t reserved[7]; /* zero */
+} zext_supervision_expiry_t;
+
+/* What a resource source writes: the readings it has, and which of them it
+ * has. A field whose bit in available is clear is not read, whatever the
+ * source left in it. The library hands the source the struct with struct_size
+ * set to its bytes, every field zeroed, and the source writes no byte past
+ * struct_size: a field is only ever added at the end, so a source compiled
+ * before it leaves it unanswered. 32 bytes on every target: struct_size
+ * takes 8 on each (rule V3a). Since revision 11. */
+typedef struct zext_resource_reading_t {
+  size_t struct_size; /* set by the library; see above */
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every
+                             target */
+#endif
+  zext_snapshot_parts_t available; /* the ZEXT_SNAPSHOT_HAS_* bits */
+  uint8_t reserved;                /* zero */
+  uint16_t cpu_permille; /* busy share since the last reading, in thousandths */
+  uint16_t tasks;        /* how many tasks the node runs */
+  uint16_t reserved2;    /* zero */
+  uint64_t heap_in_use;     /* bytes on the heap in use now */
+  uint64_t heap_high_water; /* the most bytes there have been in use */
+} zext_resource_reading_t;
+
+/* The program's resource source (zext_snapshot_set_source): fills out and
+ * answers Z_OK, or answers any other code when it cannot answer at all, which
+ * takes the snapshot with no part available. It runs on the thread that
+ * called zext_snapshot_poll, with no lock of the library held, so it may call
+ * any of these functions. Since revision 11. */
+typedef z_result_t ZEXT_CALL zext_snapshot_source_fn(zext_resource_reading_t *out,
+                                                     void *context);
+
+/* The time base's types (zext_time_base_t and its owned, loaned and moved
+ * forms) and the supervision closure (zext_owned_closure_supervision_t and its
+ * forms) are declared in zext/handles.h. */
+
+/* ================================================ the clock source
+ *
+ * A clock the program registers, which z_timestamp_new then stamps with in
+ * place of the system clock: a disciplined hardware clock, or a time master
+ * on the device's bus. Requires: the clock-source capability.
+ *
+ * zext_clock_source_register registers a clock after those already
+ * registered: the first that can say what time it is answers. If every
+ * registered clock is unable to, the library knows no date, and
+ * z_timestamp_new fails; it does not fall back to the system clock of a clock
+ * the program chose. out_handle receives the handle
+ * zext_clock_source_unregister takes and may be NULL. Z_OK; ZEXT_ERR_NULL for
+ * a NULL read; ZEXT_ERR_OVERFLOW when the build's CLOCK_SOURCES are all
+ * taken. Since revision 11.
+ *
+ * zext_clock_source_unregister removes a clock registered earlier; the
+ * library then no longer calls it. Z_OK; Z_EINVAL for a handle that is not
+ * registered.
+ *
+ * zext_clock_report tells the library about the registered clock. The library
+ * cannot know whether the clock follows a reference; the program can. A build
+ * whose clock-quality-stamping policy is trusted-only stamps no data until
+ * the program has reported ZEXT_CLOCK_SYNC_ACQUIRED: an advanced publisher,
+ * every sample of which carries a time, refuses its put and delete until
+ * then, and nothing is sent. z_timestamp_new, a program reading the clock, is
+ * given its time whatever its standing. Z_OK; Z_EINVAL for another value.
+ * Reporting what is already so is not an error. */
+#if defined(WZ_FEATURE_CLOCK_SOURCE) && WZ_FEATURE_CLOCK_SOURCE == 1
+ZEXT_API z_result_t ZEXT_CALL
+zext_clock_source_register(uint32_t *out_handle, zext_clock_read_fn *read,
+                           void *context);
+ZEXT_API z_result_t ZEXT_CALL zext_clock_source_unregister(uint32_t handle);
+ZEXT_API z_result_t ZEXT_CALL zext_clock_report(zext_clock_event_t event);
+#endif /* WZ_FEATURE_CLOCK_SOURCE */
+
+/* ================================================ the event log
+ *
+ * A ring of fixed-size records that the library and the program write events
+ * into and that a program reads back. An event is a level, a source and up to
+ * EVENT_RECORD_ARGS integers (a build limit); it carries no text, the format
+ * it is read with is a constant the reader holds, keyed by the source.
+ * Requires: the event-ring capability.
+ *
+ * The log is one ring for the process. When it is full, the build's
+ * event-ring-full policy says which event is given up: the oldest
+ * (overwrite-oldest) or the new one (drop-newest). */
+#if defined(WZ_FEATURE_EVENT_RING) && WZ_FEATURE_EVENT_RING == 1
 /* Write an event. args is arg_count integers (NULL when 0); the log keeps as
  * many as the build allows. The time is the clock's now: the clocks the
  * program registered, or the system clock.
  *
- * Z_OK; ZEXT_ERR_OVERFLOW when a full log under drop-newest refused the event (it
- * is counted); ZEXT_ERR_NULL for a NULL args with a count. */
-#if defined(WZ_FEATURE_EVENT_RING) && WZ_FEATURE_EVENT_RING == 1
+ * Z_OK; ZEXT_ERR_OVERFLOW when a full log under drop-newest refused the event
+ * (it is counted); ZEXT_ERR_NULL for a NULL args with a count. */
 ZEXT_API z_result_t ZEXT_CALL zext_event_emit(uint8_t level, uint16_t source,
                                               const uint64_t *args,
                                               size_t arg_count);
 
 /* Read the event at *cursor, the number the program reads next (0 at the
- * start); it moves past the event read, or past the events that were lost. out
- * receives the result, and the event's integers go to args, up to
+ * start); it moves past the event read, or past the events that were lost.
+ * out receives the result, and the event's integers go to args, up to
  * args_capacity of them (args may be NULL when that is 0). Any number of
  * programs read the same log, each with a cursor of its own. Z_OK;
- * ZEXT_ERR_NULL for a NULL cursor or out. */
+ * ZEXT_ERR_NULL for a NULL cursor or out; Z_EINVAL for a struct_size short of
+ * the struct, nothing read or written. */
 ZEXT_API z_result_t ZEXT_CALL zext_event_read(uint64_t *cursor,
                                               zext_event_t *out, uint64_t *args,
                                               size_t args_capacity);
 
-/* Say that every event before sequence number upto has been read and may be
- * overwritten. Only forward. Under overwrite-oldest nothing waits for it; under
- * drop-newest it is what makes room. */
-ZEXT_API z_result_t ZEXT_CALL zext_event_release(uint64_t upto);
+/* Move the log's read mark: every event before sequence number upto has been
+ * read and may be overwritten. Only forward. Under overwrite-oldest nothing
+ * waits for it; under drop-newest it is what makes room. Z_OK. Since
+ * revision 11. */
+ZEXT_API z_result_t ZEXT_CALL zext_event_advance(uint64_t upto);
 
-/* How many events a full log refused under drop-newest. */
-ZEXT_API uint32_t ZEXT_CALL zext_event_dropped(void);
+/* How many events a full log refused under drop-newest. Since revision 11. */
+ZEXT_API uint32_t ZEXT_CALL zext_event_get_dropped(void);
 #endif /* WZ_FEATURE_EVENT_RING */
 
-/* The node's supervisor: checkpoints a program feeds, each with a deadline, and
- * a hook that runs once for a checkpoint that missed its deadline. Part of the
- * unstable surface, and present only in a build with the supervision
+/* ================================================ the supervisor
+ *
+ * Checkpoints a program feeds, each with a deadline, and a hook that runs
+ * once for a checkpoint that missed its deadline. Requires: the supervision
  * capability. How many checkpoints there are is a limit of the process's
- * runtime (SUPERVISION_CHECKPOINTS, zext_runtime_limits_document), at most
- * the build's, numbered from 0.
+ * runtime (SUPERVISION_CHECKPOINTS, zext_runtime_limits_apply_document), at
+ * most the build's, numbered from 0.
  *
  * A program that must keep making progress starts a checkpoint with a timeout
  * and feeds it on every pass, and calls zext_supervision_check on its own
- * cadence: the library holds no thread and no timer. The supervisor is healthy
- * only while every checkpoint that is supervised has been fed in time, so a
- * node that feeds a hardware watchdog feeds it when zext_supervision_healthy
- * is 1, and from nowhere else. Time is milliseconds on the monotonic clock. */
-
-/* The program's expiry hook. It runs on the thread that called
- * zext_supervision_check, with no lock of the library held, so it may call
- * any of these functions. */
-typedef void ZEXT_CALL zext_supervision_hook_fn(void *context,
-                                                uint8_t checkpoint);
-
-/* The state of a checkpoint. */
-#define ZEXT_SUPERVISION_DISARMED 0 /* not supervised */
-#define ZEXT_SUPERVISION_ARMED 1    /* supervised, and fed in time */
-#define ZEXT_SUPERVISION_EXPIRING 2 /* its hook is running */
-#define ZEXT_SUPERVISION_EXPIRED 3  /* its hook has run */
-#define ZEXT_SUPERVISION_NO_SUCH_CHECKPOINT 255
-
-/* Set the hook, or clear it with NULL. With none set, an expired checkpoint is
- * still marked expired and makes the supervisor unhealthy. The hook must be safe
- * to call from the thread that calls zext_supervision_check, and context must
- * stay valid, for as long as it is set. Z_OK. */
+ * cadence: the library holds no thread and no timer. The supervisor is
+ * healthy only while every checkpoint that is supervised has been fed in
+ * time, so a node that feeds a hardware watchdog feeds it when
+ * zext_supervision_get_healthy is true, and from nowhere else. Time is
+ * milliseconds on the monotonic clock.
+ *
+ * THE HOOK is a closure the library owns once it is set. Its call runs on the
+ * thread that called zext_supervision_check, as one of the program's
+ * callbacks, with no lock of the library held, so it may call any of these
+ * functions. */
 #if defined(WZ_FEATURE_SUPERVISION) && WZ_FEATURE_SUPERVISION == 1
+/* Set the hook from a moved closure, or clear it with NULL. The library takes
+ * the closure on every path. With none set, an expired checkpoint is still
+ * marked expired and makes the supervisor unhealthy.
+ *
+ * The hook it replaces is dropped once, after its last call: at once when no
+ * zext_supervision_check is calling it, else when that call returns. A call
+ * made outside the program's callbacks waits until a hook replaced earlier
+ * has returned; one made from inside a callback while such a hook still runs
+ * answers ZEXT_ERR_GENERIC, the closure dropped and the hook left as it was.
+ * Z_OK. Since revision 11. */
 ZEXT_API z_result_t ZEXT_CALL
-zext_supervision_set_hook(zext_supervision_hook_fn *hook, void *context);
+zext_supervision_set_hook(zext_moved_closure_supervision_t *hook);
 
 /* Begin supervising a checkpoint, with a deadline timeout_ms after now and
  * after each feed. A checkpoint already supervised is left as it is. Z_OK;
@@ -217,88 +318,62 @@ ZEXT_API z_result_t ZEXT_CALL zext_supervision_start(uint8_t checkpoint,
  * process does not watch. */
 ZEXT_API z_result_t ZEXT_CALL zext_supervision_feed(uint8_t checkpoint);
 
-/* Stop supervising a checkpoint. Z_OK; ZEXT_ERR_GENERIC when its hook is running:
- * it does not stop until the hook returns; Z_EINVAL for a checkpoint the
- * process does not watch. */
+/* Stop supervising a checkpoint. Z_OK; ZEXT_ERR_GENERIC when its hook is
+ * running: it does not stop until the hook returns; Z_EINVAL for a checkpoint
+ * the process does not watch. */
 ZEXT_API z_result_t ZEXT_CALL zext_supervision_stop(uint8_t checkpoint);
 
 /* Look at every supervised checkpoint now and run the hook once for each whose
  * deadline has passed. Z_OK. */
 ZEXT_API z_result_t ZEXT_CALL zext_supervision_check(void);
 
-/* 1 when at least one checkpoint is supervised and every supervised one is
- * armed, 0 otherwise. Nothing under watch is not healthy. */
-ZEXT_API uint8_t ZEXT_CALL zext_supervision_healthy(void);
+/* True when at least one checkpoint is supervised and every supervised one is
+ * armed. Nothing under watch is not healthy. Since revision 11. */
+ZEXT_API bool ZEXT_CALL zext_supervision_get_healthy(void);
 
-/* The state of a checkpoint, one of the values above. */
-ZEXT_API uint8_t ZEXT_CALL zext_supervision_state(uint8_t checkpoint);
+/* The state of a checkpoint, a ZEXT_SUPERVISION_*. Since revision 11. */
+ZEXT_API zext_supervision_state_t ZEXT_CALL
+zext_supervision_get_state(uint8_t checkpoint);
 #endif /* WZ_FEATURE_SUPERVISION */
 
-/* The node's resource snapshot: a fixed-layout, versioned record of the CPU
- * use, the heap and the tasks the platform reports, and of how the messages the
- * session received were spaced. Part of the unstable surface, and present only
- * in a build with the resource-snapshot capability.
+/* ================================================ the resource snapshot
  *
- * The platform is the program's: it sets a source that answers what it can, and
- * a part it cannot answer is marked unavailable in the record, not read as zero.
- * The library holds no thread and no timer: the program calls
+ * A fixed-layout, versioned record of the CPU use, the heap and the tasks the
+ * platform reports, and of how the messages the session received were spaced.
+ * Requires: the resource-snapshot capability.
+ *
+ * The platform is the program's: it sets a source that answers what it can,
+ * and a part it cannot answer is marked unavailable in the record, not read as
+ * zero. The library holds no thread and no timer: the program calls
  * zext_snapshot_poll on its own cadence, which takes a snapshot when the
  * build's period (SNAPSHOT_PERIOD_MS) has passed since the last, and
  * zext_snapshot_read copies the latest out as bytes. */
-
-/* What the source writes: the readings it has, and which of them it has. A
- * field whose bit in available is clear is not read, whatever the source left in
- * it. The library hands the source the struct with struct_size set to its bytes,
- * every field zeroed, and the source writes no byte past struct_size: a field is
- * only ever added at the end, so a source compiled before it leaves it
- * unanswered. */
-#define ZEXT_SNAPSHOT_HAS_CPU 1
-#define ZEXT_SNAPSHOT_HAS_HEAP 2
-#define ZEXT_SNAPSHOT_HAS_TASKS 4
-
-typedef struct zext_resource_reading_t {
-  size_t struct_size;    /* set by the library; see above */
-  uint8_t available;     /* the ZEXT_SNAPSHOT_HAS_* bits */
-  uint8_t reserved;
-  uint16_t cpu_permille; /* busy share since the last reading, in thousandths */
-  uint16_t tasks;        /* how many tasks the node runs */
-  uint16_t reserved2;
-  uint64_t heap_in_use;     /* bytes on the heap in use now */
-  uint64_t heap_high_water; /* the most bytes there have been in use */
-} zext_resource_reading_t;
-
-/* The program's source: fills out and returns 0, or returns anything else when
- * it cannot answer at all, which takes the snapshot with no part available. It
- * runs on the thread that called zext_snapshot_poll, with no lock of the
- * library held, so it may call any of these functions. */
-typedef int8_t ZEXT_CALL zext_snapshot_source_fn(void *context,
-                                                 zext_resource_reading_t *out);
-
-/* Set the source, or clear it with NULL. With none set, a snapshot is still
- * taken, with the message counts and no part of the platform's. The source must
- * be safe to call from the thread that calls zext_snapshot_poll, and context
- * must stay valid, for as long as it is set. Z_OK. */
 #if defined(WZ_FEATURE_RESOURCE_SNAPSHOT) && WZ_FEATURE_RESOURCE_SNAPSHOT == 1
+/* Set the source, or clear it with a NULL read. With none set, a snapshot is
+ * still taken, with the message counts and no part of the platform's. The
+ * source must be safe to call from the thread that calls zext_snapshot_poll,
+ * and context must stay valid, for as long as it is set. Z_OK. Since
+ * revision 11. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_snapshot_set_source(zext_snapshot_source_fn *read, void *context);
 
 /* Take a snapshot if the build's period has passed since the last, of the
  * session's received messages and whatever the source answers. 1 when one was
- * taken, 0 when none was due, ZEXT_ERR_NULL for a null or spent session. The first
- * call takes one. */
+ * taken, 0 when none was due, ZEXT_ERR_NULL for a null or spent session. The
+ * first call takes one. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_snapshot_poll(const z_loaned_session_t *session);
 
 /* How many bytes zext_snapshot_read writes: the size of this build's record,
- * which grows with SNAPSHOT_HISTOGRAM_BUCKETS. */
-ZEXT_API size_t ZEXT_CALL zext_snapshot_size(void);
+ * which grows with SNAPSHOT_HISTOGRAM_BUCKETS. Since revision 11. */
+ZEXT_API size_t ZEXT_CALL zext_snapshot_get_size(void);
 
 /* Copy the latest snapshot into out, which has room for capacity bytes, and
  * write its length to length. The record is little-endian and starts with its
  * own layout version and size, so a reader of an older build can tell a newer
- * one. Z_OK; ZEXT_ERR_GENERIC before the first snapshot; ZEXT_ERR_OVERFLOW when
- * capacity is less than zext_snapshot_size; ZEXT_ERR_NULL for a null out or
- * length. */
+ * one. Z_OK; ZEXT_ERR_GENERIC before the first snapshot; ZEXT_ERR_OVERFLOW
+ * when capacity is less than zext_snapshot_get_size; ZEXT_ERR_NULL for a null
+ * out or length. */
 ZEXT_API z_result_t ZEXT_CALL zext_snapshot_read(uint8_t *out, size_t capacity,
                                                  size_t *length);
 #endif /* WZ_FEATURE_RESOURCE_SNAPSHOT */
@@ -311,8 +386,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_snapshot_read(uint8_t *out, size_t capacity,
  * the library a read of that time, and a session opened from a config given
  * it times its lease, its keep-alive, its handshake and its other deadlines
  * by it. A deadline then passes when the program's time passes it, however
- * long the wall clock has run. Part of the unstable surface, and present only
- * in a build with the time-base capability.
+ * long the wall clock has run. Requires: the time-base capability.
  *
  * THE READ. now_ns(context) answers the program's time in nanoseconds since
  * an epoch of its choosing. It is called from whichever thread reads a
@@ -335,26 +409,23 @@ ZEXT_API z_result_t ZEXT_CALL zext_snapshot_read(uint8_t *out, size_t capacity,
  * when it is not NULL, runs once, after the last read, when the last
  * reference goes.
  */
-
-/* The time base's types (zext_time_base_t and its owned, loaned and moved
- * forms) are declared in zext/handles.h. */
-
-/* A time base over the calls in time_base, which are copied. this_ holds the
- * null state on every error. Z_OK; ZEXT_ERR_NULL for a NULL this_ or time_base,
- * or a NULL now_ns; Z_EINVAL for a struct_size short of the end of now_ns;
- * ZEXT_ERR_UNSUPPORTED for a struct_size past this library's table whose
- * bytes past it are not all zero. */
 #if defined(WZ_FEATURE_TIME_BASE) && WZ_FEATURE_TIME_BASE == 1
+/* A time base over the calls in time_base, which are copied. this_ holds the
+ * null state on every error. Z_OK; ZEXT_ERR_NULL for a NULL this_ or
+ * time_base, or a NULL now_ns; Z_EINVAL for a struct_size short of the end of
+ * now_ns; ZEXT_ERR_UNSUPPORTED for a struct_size past this library's table
+ * whose bytes past it are not all zero. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_time_base_new(zext_owned_time_base_t *this_,
                    const zext_time_base_t *time_base);
 
 /* The session opened from config times its deadlines by time_base; a second
  * call replaces the first. The config holds a reference of its own. Z_OK;
- * ZEXT_ERR_NULL for a NULL config, a NULL time base or the null state. */
+ * ZEXT_ERR_NULL for a NULL config, a NULL time base or the null state. Since
+ * revision 11. */
 ZEXT_API z_result_t ZEXT_CALL
-zext_config_time_base(z_loaned_config_t *config,
-                      const zext_loaned_time_base_t *time_base);
+zext_config_set_time_base(z_loaned_config_t *config,
+                          const zext_loaned_time_base_t *time_base);
 
 /* The program's time has moved on: every wait of a session on time_base whose
  * time has come by the program's reading now ends. Z_OK; ZEXT_ERR_NULL for a
@@ -372,6 +443,64 @@ zext_internal_time_base_null(zext_owned_time_base_t *this_);
 ZEXT_API bool ZEXT_CALL
 zext_internal_time_base_check(const zext_owned_time_base_t *this_);
 #endif /* WZ_FEATURE_TIME_BASE */
+
+/* ================================================ door types
+ *
+ * The type of each door above, for a program that looks the door up in a
+ * library it loads itself (GetProcAddress, dlsym): declared in every build,
+ * as a type is. Since revision 11. */
+typedef z_result_t (ZEXT_CALL *zext_pfn_clock_source_register_t)(
+    uint32_t *out_handle, zext_clock_read_fn *read, void *context);
+typedef z_result_t (ZEXT_CALL *zext_pfn_clock_source_unregister_t)(
+    uint32_t handle);
+typedef z_result_t (ZEXT_CALL *zext_pfn_clock_report_t)(
+    zext_clock_event_t event);
+typedef z_result_t (ZEXT_CALL *zext_pfn_event_emit_t)(uint8_t level,
+                                                      uint16_t source,
+                                                      const uint64_t *args,
+                                                      size_t arg_count);
+typedef z_result_t (ZEXT_CALL *zext_pfn_event_read_t)(uint64_t *cursor,
+                                                      zext_event_t *out,
+                                                      uint64_t *args,
+                                                      size_t args_capacity);
+typedef z_result_t (ZEXT_CALL *zext_pfn_event_advance_t)(uint64_t upto);
+typedef uint32_t (ZEXT_CALL *zext_pfn_event_get_dropped_t)(void);
+typedef z_result_t (ZEXT_CALL *zext_pfn_supervision_set_hook_t)(
+    zext_moved_closure_supervision_t *hook);
+typedef z_result_t (ZEXT_CALL *zext_pfn_supervision_start_t)(
+    uint8_t checkpoint, uint32_t timeout_ms);
+typedef z_result_t (ZEXT_CALL *zext_pfn_supervision_feed_t)(
+    uint8_t checkpoint);
+typedef z_result_t (ZEXT_CALL *zext_pfn_supervision_stop_t)(
+    uint8_t checkpoint);
+typedef z_result_t (ZEXT_CALL *zext_pfn_supervision_check_t)(void);
+typedef bool (ZEXT_CALL *zext_pfn_supervision_get_healthy_t)(void);
+typedef zext_supervision_state_t (ZEXT_CALL *zext_pfn_supervision_get_state_t)(
+    uint8_t checkpoint);
+typedef z_result_t (ZEXT_CALL *zext_pfn_snapshot_set_source_t)(
+    zext_snapshot_source_fn *read, void *context);
+typedef z_result_t (ZEXT_CALL *zext_pfn_snapshot_poll_t)(
+    const z_loaned_session_t *session);
+typedef size_t (ZEXT_CALL *zext_pfn_snapshot_get_size_t)(void);
+typedef z_result_t (ZEXT_CALL *zext_pfn_snapshot_read_t)(uint8_t *out,
+                                                         size_t capacity,
+                                                         size_t *length);
+typedef z_result_t (ZEXT_CALL *zext_pfn_time_base_new_t)(
+    zext_owned_time_base_t *this_, const zext_time_base_t *time_base);
+typedef z_result_t (ZEXT_CALL *zext_pfn_config_set_time_base_t)(
+    z_loaned_config_t *config, const zext_loaned_time_base_t *time_base);
+typedef z_result_t (ZEXT_CALL *zext_pfn_time_base_advanced_t)(
+    const zext_loaned_time_base_t *time_base);
+typedef const zext_loaned_time_base_t *(ZEXT_CALL *zext_pfn_time_base_loan_t)(
+    const zext_owned_time_base_t *this_);
+typedef zext_moved_time_base_t *(ZEXT_CALL *zext_pfn_time_base_move_t)(
+    zext_owned_time_base_t *this_);
+typedef void (ZEXT_CALL *zext_pfn_time_base_drop_t)(
+    zext_moved_time_base_t *this_);
+typedef void (ZEXT_CALL *zext_pfn_internal_time_base_null_t)(
+    zext_owned_time_base_t *this_);
+typedef bool (ZEXT_CALL *zext_pfn_internal_time_base_check_t)(
+    const zext_owned_time_base_t *this_);
 
 #ifdef __cplusplus
 }

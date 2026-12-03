@@ -316,7 +316,7 @@ mod tests {
         use std::time::{Duration, Instant};
 
         use super::*;
-        use crate::config_policy::zext_config_policy;
+        use crate::config_policy::zext_config_set_policy;
         use crate::pubsub::{
             z_declare_publisher, z_delete, z_owned_publisher_t, z_owned_subscriber_t,
             z_publisher_delete, z_publisher_loan, z_publisher_move, z_publisher_put,
@@ -343,7 +343,7 @@ mod tests {
                 Z_OK
             );
             assert_eq!(
-                zext_config_policy(
+                zext_config_set_policy(
                     z_config_loan_mut(&mut config),
                     c"publisher-admission-retry".as_ptr(),
                     value.as_ptr(),

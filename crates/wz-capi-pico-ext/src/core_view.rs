@@ -207,22 +207,23 @@ pub mod ext_interface {
     #[repr(C)]
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub struct zext_interface_version_t {
-        pub struct_size: u32,
+        pub struct_size: usize,
         pub major: u16,
         pub minor: u16,
+        pub reserved: u32,
     }
 
     /// What the core says of a session (`zext_session_facts_t`).
     #[repr(C)]
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub struct zext_session_facts_t {
-        pub struct_size: u32,
-        pub closed: u8,
+        pub struct_size: usize,
+        pub closed: bool,
         pub replay_reply_shape: u8,
-        pub replay_serve_holds_sends: u8,
+        pub replay_serve_holds_sends: bool,
         pub replay_live_before_answer: u8,
-        pub targeted_query: u8,
-        pub reserved: [u8; 7],
+        pub targeted_query: bool,
+        pub reserved: [u8; 3],
         pub querier_max_pending_queries: usize,
         pub replay_depth_max: usize,
     }
@@ -231,8 +232,7 @@ pub mod ext_interface {
     #[repr(C)]
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub struct zext_runtime_facts_t {
-        pub struct_size: u32,
-        pub reserved: u32,
+        pub struct_size: usize,
         pub message_catalog_entries: usize,
         pub e2e_supervised_streams: usize,
     }

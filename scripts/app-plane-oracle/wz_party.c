@@ -46,7 +46,7 @@
 #pragma weak zext_config_key_ids
 #pragma weak zext_config_key_wire_form_for
 /* The document door is in a build with config-document only, weak for the same reason. */
-#pragma weak zext_config_document
+#pragma weak zext_config_apply_document
 
 #define MAX_FRAMES 256
 /* The entity counts every role opens with, each within the bound of every build of the library. */
@@ -318,7 +318,7 @@ static int configure_document(z_owned_config_t *config) {
     const char *owned = param("owned_address");
     const char *profile = param("profile");
     if (owned == NULL && profile == NULL) return 0;
-    if (zext_config_document == NULL) {
+    if (zext_config_apply_document == NULL) {
         printf("refused document: the library was built without config-document\n");
         return 2;
     }
@@ -329,7 +329,7 @@ static int configure_document(z_owned_config_t *config) {
                            owned != NULL ? "\"owned-address\": \"" : "", owned != NULL ? owned : "",
                            owned != NULL ? "\"" : "");
     if (written < 0 || (size_t)written >= sizeof document) return refused("document", _Z_ERR_GENERIC, NULL);
-    z_result_t rc = zext_config_document(z_config_loan_mut(config), document);
+    z_result_t rc = zext_config_apply_document(z_config_loan_mut(config), document);
     return rc == Z_OK ? 0 : refused("document", rc, NULL);
 }
 

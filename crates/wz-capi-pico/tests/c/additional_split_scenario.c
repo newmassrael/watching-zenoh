@@ -146,7 +146,7 @@ static z_result_t open_session(z_owned_session_t *session, int dial, const char 
             zp_config_insert(z_config_loan_mut(&config), Z_CONFIG_LISTEN_KEY, locator);
         }
         z_result_t stated =
-            zext_config_policy(z_config_loan_mut(&config), "replay-reply-shape", "frame-per-sample");
+            zext_config_set_policy(z_config_loan_mut(&config), "replay-reply-shape", "frame-per-sample");
         if (stated != Z_OK) {
             z_config_drop(z_config_move(&config));
             return stated;

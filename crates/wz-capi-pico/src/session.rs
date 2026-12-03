@@ -601,7 +601,7 @@ pub(crate) fn resolve_tls_config(_cfg: &ConfigState) -> Result<CapiTlsConfig, ZR
 
 /// The files [`resolve_tls_config`] reads: each of its keys that names the PEM by path, the
 /// client certificate's two only when mTLS is on, as it reads them. Read by
-/// `zext_config_device_requires` only, so it is in a build with `device-requires`.
+/// `zext_config_get_device_requires` only, so it is in a build with `device-requires`.
 #[cfg(all(
     feature = "device-requires",
     any(
@@ -1384,7 +1384,7 @@ pub(crate) struct OpenReading<'cfg> {
 
 /// The step of [`read_open`] that refused a config, with the code `z_open` answers. `z_open`
 /// answers the code ([`Self::code`]); the door that describes the open
-/// (`zext_config_device_requires`) names the step in its reason.
+/// (`zext_config_get_device_requires`) names the step in its reason.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OpenRefused {
     /// A mode pico has no role for ([`open_config`]).
@@ -1504,7 +1504,7 @@ fn key_set_refused(states_key_set: bool, policy: &SessionPolicy) -> Option<ZResu
 /// `z_open` judges it, with nothing acted on (no pool reserved, no scout, no place taken, no link
 /// opened), and what the open acts on once the config is admitted. The limits are written over
 /// `stated` where the caller holds them ([`resolve_open`]). `z_open` and the door that describes
-/// the open (`zext_config_device_requires`) read a config by this one body, so the door refuses
+/// the open (`zext_config_get_device_requires`) read a config by this one body, so the door refuses
 /// what `z_open` refuses, with its code, in its order. Not inlined where both call it; a build
 /// without the door has `z_open`'s request its one caller, which holds it inline.
 #[cfg_attr(feature = "device-requires", inline(never))]
@@ -1820,7 +1820,7 @@ unsafe fn open_request(
 }
 
 /// What a config tells pico's open, read once by the open's reading ([`read_open`]), which
-/// [`z_open`] and the door that describes the open (`zext_config_device_requires`) share, so the
+/// [`z_open`] and the door that describes the open (`zext_config_get_device_requires`) share, so the
 /// two cannot read a config differently: the locators it dials, the one it listens on, and the
 /// role it dials as. The texts are the config's own, read where it holds them.
 pub(crate) struct OpenConfig<'cfg> {

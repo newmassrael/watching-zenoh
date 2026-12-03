@@ -301,7 +301,7 @@ is left to the structural lane.
 | a dial and a listener | `Z_CONFIG_CONNECT_KEY`, `Z_CONFIG_LISTEN_KEY` (`zp_config_insert`) | upstream's config keys |
 | what one link is opened with (its sequence width, its first number, its stack) | `zext_link_settings_t`, `zext_config_link_settings(config, locator, settings)` | the per-link settings lane |
 | a group, its binding and interface | the group's locator and its `bind=` and `iface=` keys | the config keys, read per link |
-| the session's policies and limits | `zext_config_policy`, `zext_config_document` (`zext/limits`) | existing |
+| the session's policies and limits | `zext_config_set_policy`, `zext_config_apply_document` (`zext/limits`) | existing |
 | the session's arena over the program's memory | `zext_config_session_region` | section 3 |
 | the TLS library's memory | `zext_tls_memory_place` | section 2 |
 | the rows kept for history caches | `MAX_HISTORY_QUERYABLES`, `zext_session_history_queryables` | section 5 |

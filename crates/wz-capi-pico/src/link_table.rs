@@ -8,7 +8,7 @@
 //! The rows stay the program's: the config keeps the pointer and the count, and every session
 //! opened from it keeps them from its open, so a table of any size costs no copy, no heap and no
 //! limit, which a build with no heap needs. A config's document may state the same rows
-//! (`zext/entity-links`, read by `zext_config_document`), which the config then owns; rows the
+//! (`zext/entity-links`, read by `zext_config_apply_document`), which the config then owns; rows the
 //! program lends replace the document's, as a door's statement replaces what the document states. Each row is judged when the door is handed it; the
 //! program keeps the rows unchanged while a session opened from the config stands, as it keeps a
 //! buffer it lends a channel. The table is read by this ABI before a declaration reaches an
@@ -604,7 +604,7 @@ mod tests {
         #[cfg(feature = "config-document")]
         #[test]
         fn a_documents_rows_give_an_entity_its_set_unless_the_program_lends_rows() {
-            use crate::config_policy::zext_config_document;
+            use crate::config_policy::zext_config_apply_document;
             let document =
                 c"{ zext: { \"entity-links\": [ { key: \"demo/doc/a/**\", links: [1] } ] } }";
             let lent = [row(c"demo/doc/**", 1)];
@@ -614,7 +614,10 @@ mod tests {
                 for (rows, expected) in [(&lent[..0], (true, 1 << 1)), (&lent[..], (true, 1))] {
                     let mut config = config_with(c"on", rows);
                     assert_eq!(
-                        zext_config_document(z_config_loan_mut(&mut config), document.as_ptr()),
+                        zext_config_apply_document(
+                            z_config_loan_mut(&mut config),
+                            document.as_ptr()
+                        ),
                         Z_OK
                     );
                     let mut session: z_owned_session_t = core::mem::zeroed();
@@ -638,7 +641,7 @@ mod tests {
                 }
                 let mut config = config_with(c"off", &[]);
                 assert_eq!(
-                    zext_config_document(z_config_loan_mut(&mut config), document.as_ptr()),
+                    zext_config_apply_document(z_config_loan_mut(&mut config), document.as_ptr()),
                     Z_OK
                 );
                 let mut session: z_owned_session_t = core::mem::zeroed();
