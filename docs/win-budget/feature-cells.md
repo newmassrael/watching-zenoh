@@ -72,6 +72,14 @@ then Windows x64 by the same ratio as today.
   `assemble` +760, `place_link_session` +580, `pump` +451): 5,268 in the engine.
 - **Fix B (SK1).** The key-wire choice and the reply's mirror each one out-of-line body the send
   paths call.
+- **Where the sort runs.** Four times each time a dictionary is handed over: twice in
+  `dictionary_faults` (by id, by key) and twice in `KeyIds::from_given` (the rows by id, the index
+  by key), from `zext_config_key_ids` and from the document's `key-ids` member, at a door or an
+  open and never on a message's path. `n` is the entries the program hands, checked against
+  `MAX_SHARED_KEY_IDS` (default 256) after the checks, so a dictionary of the limit's size is
+  sorted in at most about 2 n log2 n = 4,100 comparisons a sort; a larger one handed in is sorted
+  before it is refused. The heapsort's comparisons are O(n log n) in every order, where the
+  quicksort's are on average about half that: a cost at the door, not on the session's path.
 - **Expected.** A: Linux about 18.5 KB. A and B: about 15 KB; the rest is the dictionary's checks
   (`KeyIds::from_given` 3,033) and the doors (1,061), read again after B.
 - **Confirmation.** Linux: no `core::slice::sort` symbol in the door's library; the door's delta.
@@ -210,12 +218,70 @@ then Windows x64 by the same ratio as today.
   through `dyn`.
 - **Fix C.** The address read by the reader the host links already use; the table's and the
   links' waits through the runtime's link waits (AT3).
-- **Expected.** A: about -15 KB; B: about -6 KB; C: about -5 KB: Linux about 58 KB. That is not
-  24 KB: the feature's own table, transport and links (about 34 KB on Linux) are more than the
-  budget's 15 KB for them (`arch-win-ext.md` 7.2), and closing that needs a design of the table and
-  the links as one machine, which is written after A to C are read.
+- **Expected of A to C alone.** About -26 KB: Linux about 58 KB. That is not 24 KB, so the door is
+  redesigned rather than trimmed: section 3.10.
 - **Confirmation.** Linux: one `StreamDriver` and one `UdpDriver` body each in the door's library,
   no `call_once` shims of `with`; Windows: the row.
+
+### 3.10 app-transport redesigned: one driver set, the program's transport behind one seam
+
+The cause the readings name is a shape, not a body: the program's transport is built as a second
+network stack (`EitherLinks<HostLinks, AppLinks>`) with sockets, listeners, waits and a remainder
+of its own, so every link driver the host's stack has is compiled again for it, and the table the
+program's calls go through is reached by a closure per call. The design takes the stack away and
+keeps the transport as what it is to a driver: a socket.
+
+- **R1, one socket seam.** In a build with the door, the host stack's stream and datagram socket
+  types are each an enum of the host's socket and the program's (`HostOrProgram<S, P>`), each of
+  the socket trait's few calls (`try_read`, `try_write`, `wait_readable`, `wait_writable`,
+  `close`) one match. The stack (`IpLinks`) dials, listens and joins by the locator's owner
+  (`kind_for_locator`, as the table reads it now), so `StreamDriver`, `UdpDriver`,
+  `GroupLinkDriver`, the dial and the faces are compiled once, and `EitherLinks`, `EitherWaits`,
+  `EitherGroup`, `EitherDial` and their engine instance are gone. A build without the door names
+  the host's socket types as today: its bodies do not change.
+- **R2, the program's waits are the stack's.** A program event (`zext_transport_received`,
+  `_event`, `_accepted`) wakes the waker the stack's idle wait registered, as a socket's
+  readiness does; `app_link`'s own waits (`wait_parked`, `OwnerWaits`, `Held::wait_*`, two
+  waker vtables) are not built.
+- **R3, the table under a guard.** `TableLock` hands a guard that lets the lock go when dropped,
+  and `AppTransport::with` is a call between the two; each table method is one body called
+  directly. No closure is handed through `dyn`, so the 40 closure bodies, vtables and shims and the
+  second copy of a method inlined into two closures (`receive` and `take`, 1,611 each) go.
+- **R4, bytes once.** What the program hands in is copied once into the link's receive ring and
+  lent to the driver's read as a host socket's kernel bytes are; a send the program took in part
+  leaves its rest to the driver's own owed bytes (`tx-stream-owed`), so the table holds no
+  `Remainder` and `send_answered` no rest. An address is read by the reader the host's links use
+  (`locator_text`), not `core::net`'s parser.
+- **R5, one machine.** The link's states and what each program event does are the compiled app-link
+  machine's (`wz_session_core::app_link`, `AppLinkCompiled::process_event`, 191 bytes today, which
+  the table's own methods decide around); the table keeps the rows (handle, kind, receive ring,
+  waker, the drive thread's due calls) and hands each event to the machine.
+- **R6, one region set.** With one stack a session over the program's links has the host's rows,
+  so `PRESET_APP_REGIONS` (3,160 bytes of `.rodata`) is the host's set.
+
+The bytes, Linux (`.text`, `.rodata`, `.data.rel.ro`), from the reading at `bbee609a95`:
+
+| part | now | after | step |
+|---|---:|---:|---|
+| drivers, dial, faces and engine compiled again, `Either*` (`stream_link` 6,641, `udp_link` 3,215, `group_drive` 1,637, `dial` 1,689, `faces` 2,466, drop glue 3,365, `engine` 1,744, `transport` 1,348, `either_links` 624, the session core's link bodies 2,696) | 25,425 | 2,000 (the socket matches) | R1 |
+| the program's waits and sockets (`app_link`) | 10,154 | 3,500 (socket calls, the listeners' accept) | R1, R2 |
+| the table's calls by closure (`core::ops` shims 4,257, vtables 4,248, a method inlined twice 1,611) | 10,116 | 0 | R3 |
+| the table and the transport's own logic (`app_link_table` 13,355, the rest of `app_transport` 9,352) | 22,707 | 9,000 | R4, R5 |
+| address text (`core::net` 2,035, `core::str` 709) | 2,744 | 0 | R4 |
+| the app regions | 3,160 | 0 | R6 |
+| doors, the session's glue, `.rodata` rest | 9,846 | 5,000 | R3 (the doors call the table directly) |
+| **total** | **84,152** | **19,500** | |
+
+19,500 on Linux is about 20,100 on x64 by today's ratio (1.03) and about 19,000 on x86 (0.97),
+under 24,000 and 23,000 with a margin of about a sixth. The figure that carries the most doubt is
+the table's 9,000 after R5: it is the budget's own allowance (`arch-win-ext.md` 7.2), and the
+machine's decisions are read from the table's methods before R5 is written; R1 to R4 and R6 are
+read alone first (expected about 62 KB taken), so the margin is known before R5.
+
+Order: R3 (self-contained, `wz-session-core`), R1 with R2 (`wz-runtime-coop`, `wz-capi-coop`,
+`wz-capi-pico`), R4, R6, then R5. Behaviour held by the app transport's door tests
+(`wz-capi-pico` `app_transport_doors`), `wz-runtime-coop`'s app link tests, the table's tests and
+the formal model's traces (`docs/formal/app-transport`).
 
 ## 4. Order
 
