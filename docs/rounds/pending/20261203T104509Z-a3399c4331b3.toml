@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/local-ci-gates", "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"]
+decision = '''
+A group's place in the face table is read by the table's kind column alone: a joined group holds no face record, is not counted among max_faces, and its handle is its place. GroupTable stays as the face table's sub-table (group-face.md 3.3, 2026-12-01). A get by a declared key waits for the member's ask answer, as zenoh-pico 1.10.2 answers a KEYEXPRS interest with JOIN, the key declare, then DeclareFinal.
+'''
+changes = '''
+wz-capi-coop engine, engine/group.rs, engine/transport.rs, engine/faces_added.rs, tests/group.rs; wz-runtime-coop faces.rs and transport/state.rs (FacePlaces::kind, no Face::group, group_place by row); docs/c-abi-migration/group-face.md G1 acceptance.
+'''
+verification = '''
+Gated a3399c4331 (G1 with origin/main 1cf0d6e01a merged): the round-fed gate bundle passed with no finding, and non-default leg shard 2 of 4 passed there; shards 0, 1 and 3 passed at 43a96b5f04 with origin/main bbee609a95. The mapped test fix was proven by a held ask that failed 1 of 1 before it.
+'''
+carry = '''
+G2 and G4 (one row turn for a group row) land next from c40a8235aa; G5b and G5c wait for D6.5b's deletion of the round form; U1 S2 starts on G4.
+'''
