@@ -223,7 +223,9 @@ udp-listen = ["alloc", "session-unicast"]
 # `tx-stream-owed`: a stream link's send that never waits for its stream (`stream_link`). The
 # part of a frame the stream did not take is owed in the frame's slot and written by the next step
 # that finds the stream room, and a question of room waits for the stream within the message's
-# own wait, as zenoh's queue does. A behaviour zenoh-pico's link does not have: its write waits
+# own wait, as zenoh's queue does, for a link whose stack is told so (`SessionLinks::owe_streams`,
+# the session's `tx-stream-owed` policy; a stack told nothing keeps it). A behaviour zenoh-pico's
+# link does not have: its write waits
 # for the socket until the batch is taken whole (`vendor/zenoh-pico/src/link/link.c` @
 # `z_result_t _z_link_send_wbuf(`). On in a build that names nothing; the pico ABI turns it on
 # through its capability of the same name (deploy/wz-config.toml), which the zenoh-pico preset
@@ -235,7 +237,9 @@ tx-stream-owed = []
 # `dial-in-flight`: a dial that does not hold whoever holds the session (`dial`, `faces`,
 # `ip_stack`). The heap profile's IP stack begins a `tcp/` or `tls/` connect without waiting
 # (`StreamDial::dial_started`) and the face asks it at each later step, and a connect the network
-# refuses once under way passes to the next address of the host the endpoint names. A behaviour
+# refuses once under way passes to the next address of the host the endpoint names, for links
+# told so (`SessionLinks::dial_in_flight`, the session's `dial-in-flight` policy; a stack told
+# nothing leaves its dials under way); links told otherwise connect in the call. A behaviour
 # zenoh-pico's link does not have: its open connects and waits in one call, walking the resolver's
 # addresses there (`vendor/zenoh-pico/src/link/transport/tcp/tcp_posix.c` @
 # `static z_result_t _z_tcp_posix_open(`). On in a build that names nothing; the pico ABI turns it
@@ -247,7 +251,9 @@ dial-in-flight = []
 
 # `dial-address-reader`: a dial reads the address its endpoint's text writes with this crate's own
 # reader (`locator_text`), held to zenoh's grammar of a socket address, and hands the network's
-# resolver host names alone, a name being a text whose last label opens with a letter. A behaviour
+# resolver host names alone, a name being a text whose last label opens with a letter, for links
+# told so (`SessionLinks::read_dial_addresses`, the session's `dial-address-reader` policy; a
+# stack told nothing reads with it); links told otherwise hand every host on. A behaviour
 # zenoh-pico's link does not have: it hands every endpoint's host, an address as well as a name, to
 # `getaddrinfo` (`vendor/zenoh-pico/src/link/endpoint.c` @ `char *_z_endpoint_parse_host(`),
 # whose grammar of an address is the C library's. On in a build that names nothing; the pico ABI

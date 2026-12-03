@@ -373,6 +373,43 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "swaps the private reader and writer of an address's text behind public paths that "
             "exist in every build, which the census re-derives every run"
         ),
+    } | {
+        # The carriers of a capability a policy turns on (`carries-<capability>`): each is read
+        # only as `cfg!(feature = ..)` in the generated domain of its policy
+        # (`policy_generated.rs`), a boolean that lets a document select the policy's other values,
+        # and the ABI's capability of the same name forwards it (`wz_config.py`, rule 11). The
+        # public paths a document is selected through exist in every build.
+        f: (
+            "no `#[cfg]` in this package attaches this feature to a publicly visible item; it "
+            "appears only as `cfg!(feature = ..)` in the generated domain of the policy whose "
+            "capability it carries, which the census re-derives every run"
+        )
+        for f in (
+            "carries-multicast-declarations",
+            "carries-local-subscriber",
+            "carries-local-queryable",
+            "carries-advanced-source-retention",
+            "carries-advanced-node-clock",
+            "carries-advanced-time-grammar",
+            "carries-advanced-miss-self-retract",
+            "carries-scout-group-socket",
+            "carries-scout-rx-verdicts",
+            "carries-scouting-ext-read-past",
+            "carries-tx-probe",
+            "carries-tx-fragment-credit",
+            "carries-tx-held-wait",
+            "carries-tx-stream-owed",
+            "carries-dial-in-flight",
+            "carries-dial-address-reader",
+            "carries-interest-future",
+            "carries-interest-answer",
+            "carries-query-replies-with-final",
+            "carries-multicast-send-hold",
+            "carries-link-admission",
+            "carries-handshake-regions",
+            "carries-ext-body-rules",
+            "carries-outbound-key-canon",
+        )
     },
     "wz-runtime-tokio": {
         f: (

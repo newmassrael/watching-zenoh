@@ -551,11 +551,6 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "listener rows a session holds for an extension's listeners, which an engine whose ABI "
         "hosts the advanced plane holds and this crate's `ext_listeners::tests` run; without it "
         "the port has no table and no entry for one. "
-        "`ext-listeners-reentrant` chooses the form of `ExtListenerRows::each`, a row's calls "
-        "counted or called with the table's lock held as zenoh-pico calls its miss handlers, and "
-        "gives `retract` and `retract_owner` the caller's word whether it may wait; the pico "
-        "ABI's `advanced-miss-self-retract` names it and this crate's `ext_listeners::tests` "
-        "run each form. "
         "`column-sides` gates `SubscriberSink::Column`, `LivelinessSink::Column` and "
         "`ColumnRoute`, a side subscription whose deliveries are walked through a subscriber's "
         "column by the route its engine's form has, which an engine whose ABI hosts the advanced "
@@ -572,7 +567,6 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "column-sides",
                 "event-ring",
                 "ext-listeners",
-                "ext-listeners-reentrant",
                 "key-anchors",
                 "os-sys",
                 "owned-key-rests",

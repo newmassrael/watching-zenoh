@@ -207,7 +207,9 @@ fn policy_value(env_name: &str, stated: Option<&str>, values: &[&str], upstream:
 /// # Panics
 ///
 /// On an ABI the declaration does not name, on a limit or policy value the code would refuse
-/// to compile with, and on a pico build that names the tokio engine beside a cooperative one.
+/// to compile with (a policy's value other than upstream's where the build lacks the capability
+/// whose code it turns on among them), and on a pico build that names the tokio engine beside a
+/// cooperative one.
 pub fn of_build(
     abi: &'static str,
     has_feature: impl Fn(&str) -> bool,
@@ -275,13 +277,31 @@ pub fn of_build(
         policies: items::POLICIES
             .iter()
             .map(|(id, env_name, values, upstream)| {
-                (
-                    *id,
-                    policy_value(env_name, stated(env_name).as_deref(), values, upstream),
-                )
+                let value = policy_value(env_name, stated(env_name).as_deref(), values, upstream);
+                refuse_uncarried(env_name, &value, values, &has_feature);
+                (*id, value)
             })
             .collect(),
     }
+}
+
+/// A value other than upstream's of a policy that turns on what a capability's code carries
+/// (`items::CARRIED`), in a build without that capability, is refused as the session core's build
+/// refuses it: there the policy's domain is upstream's value alone.
+fn refuse_uncarried(
+    env_name: &str,
+    value: &str,
+    values: &[&str],
+    has_feature: impl Fn(&str) -> bool,
+) {
+    let Some(&(_, capability)) = items::CARRIED.iter().find(|(name, _)| *name == env_name) else {
+        return;
+    };
+    assert!(
+        has_feature(capability) || values.first() == Some(&value),
+        "{env_name}={value} turns on what capability {capability} carries, which the build does \
+         not have"
+    );
 }
 
 /// The environment name cargo gives a build script for a feature of its package.
@@ -467,7 +487,15 @@ mod tests {
             // A build the declaration refuses has no statement: reading it refuses too.
             if v["refused"].as_bool() == Some(true) {
                 let read = std::panic::catch_unwind(|| {
-                    of_build(abi, |id| features.contains(&id), |_| None).digest()
+                    of_build(
+                        abi,
+                        |id| features.contains(&id),
+                        |name| {
+                            env.get(name)
+                                .map(|value| value.as_str().expect("a value is text").to_owned())
+                        },
+                    )
+                    .digest()
                 });
                 if read.is_ok() {
                     wrong.push(format!(
@@ -607,6 +635,20 @@ mod tests {
     #[should_panic(expected = "not one of its policy's choices")]
     fn a_policy_value_outside_its_choices_is_refused() {
         policy_value("WZ_POLICY_X", Some("maybe"), &["off", "on"], "off");
+    }
+
+    /// A policy that turns on what a capability carries is read at another value where the build
+    /// has the capability, and refused there where it has not.
+    #[test]
+    fn a_carried_policy_turned_on_without_its_capability_is_refused() {
+        let &(env_name, capability) = items::CARRIED
+            .first()
+            .expect("the declaration has a policy a capability carries");
+        let on = |name: &str| (name == env_name).then(|| "on".to_owned());
+        let with = of_build("pico", |id| id == capability, on);
+        assert!(with.policies.iter().any(|(_, value)| value == "on"));
+        let without = std::panic::catch_unwind(|| of_build("pico", |_| false, on));
+        assert!(without.is_err());
     }
 
     #[test]

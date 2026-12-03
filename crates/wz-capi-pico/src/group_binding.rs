@@ -17,8 +17,9 @@ use core::mem::size_of;
 use core::net::{IpAddr, SocketAddr};
 
 use wz_session_core::address_text::read_ip_addr;
+use wz_session_core::endpoint::read_endpoint;
 use wz_session_core::group_locator::{parse_group_locator, GroupLocatorError, IFACE_KEY};
-use wz_session_core::locator_grammar::{config_value, read_endpoint};
+use wz_session_core::locator_grammar::config_value;
 
 use crate::ffi::guarded;
 use crate::result::{ZResult, ZEXT_ERR_UNSUPPORTED, Z_ERR_INVALID, Z_ERR_NULL, Z_OK};

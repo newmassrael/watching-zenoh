@@ -174,14 +174,12 @@ pub struct IgnoredCounts {
     /// [`ScoutRxIgnored::LocatorlessHello`].
     #[cfg(feature = "scout-rx-verdicts")]
     pub locatorless_hello: usize,
-    /// Every datagram not taken, whatever it was.
-    #[cfg(not(feature = "scout-rx-verdicts"))]
+    /// Every datagram not taken that the window read no verdict for, whatever it was.
     not_taken: usize,
 }
 
 impl IgnoredCounts {
-    /// One more datagram not taken.
-    #[cfg(not(feature = "scout-rx-verdicts"))]
+    /// One more datagram not taken, read for no verdict.
     fn count_one(&mut self) {
         self.not_taken = self.not_taken.saturating_add(1);
     }
@@ -208,6 +206,7 @@ impl IgnoredCounts {
                 .saturating_add(self.foreign_scout)
                 .saturating_add(self.unknown_mid)
                 .saturating_add(self.locatorless_hello)
+                .saturating_add(self.not_taken)
         }
         #[cfg(not(feature = "scout-rx-verdicts"))]
         {
@@ -250,7 +249,9 @@ pub struct ScoutedHello {
 /// (`sources/codecs/scouting_hello.scxml`): the header byte, whose locators-present flag the
 /// document binds to the body's list, the body, and the extension chain the header's Z flag
 /// announces. The caller has already matched the MID. A Hello whose chain carries a mandatory
-/// extension is taken or refused as this build's preset says ([`ScoutingExtRule::BUILD`]).
+/// extension is taken or refused as this build's preset says ([`ScoutingExtRule::BUILD`]): the
+/// heap list's read, whose host reads past wherever the build does; a window over a lent table
+/// reads by the rule its host hands it ([`ScoutWindowPlace::build_over`]).
 pub fn decode_scouted_hello(bytes: &[u8]) -> Option<ScoutedHello> {
     let hello = read_hello(bytes, ScoutingExtRule::BUILD)?.body;
     // A Hello naming a zid no node has is no Hello, as for zenoh's decoder

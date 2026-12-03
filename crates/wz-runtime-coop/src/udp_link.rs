@@ -2920,7 +2920,8 @@ mod tests {
         }
     }
 
-    /// Why the test socket refused a call: a send it had no room for at the time (`Full`), or any other.
+    /// Why the test socket refused a call: a send it had no room for at that moment
+    /// (`Full`), or any other.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum Refused {
         Failed,

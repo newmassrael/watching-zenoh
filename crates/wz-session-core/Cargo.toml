@@ -138,6 +138,37 @@ log = ["dep:log", "sce-rust-runtime?/log"]
 # dev-dependency.
 policy-selection = []
 
+# `carries-<capability>`: the build carries the code of a capability of the C ABI whose behaviour
+# a policy turns on (the policy's `capability` in deploy/wz-config.toml). The generated domain of
+# that policy reads it: without it the policy allows upstream's value alone, so a document that
+# turns the behaviour on is refused rather than taken by a build that has no code to run. Each
+# carries no code of this crate; the ABI's capability of the same name forwards it
+# (`wz_config.py --check`, rule 11).
+carries-multicast-declarations = []
+carries-local-subscriber = []
+carries-local-queryable = []
+carries-advanced-source-retention = []
+carries-advanced-node-clock = []
+carries-advanced-time-grammar = []
+carries-advanced-miss-self-retract = []
+carries-scout-group-socket = []
+carries-scout-rx-verdicts = []
+carries-scouting-ext-read-past = []
+carries-tx-probe = []
+carries-tx-fragment-credit = []
+carries-tx-held-wait = []
+carries-tx-stream-owed = []
+carries-dial-in-flight = []
+carries-dial-address-reader = []
+carries-interest-future = []
+carries-interest-answer = []
+carries-query-replies-with-final = []
+carries-multicast-send-hold = []
+carries-link-admission = []
+carries-handshake-regions = []
+carries-ext-body-rules = []
+carries-outbound-key-canon = []
+
 # `south-subregions`: a node whose south is a list of subregions a remote is placed in by rule (the
 # pin's `gateway/south` given as a list): `region_partition::SouthPartition::Custom`, its filters,
 # and the bound a session decides from them and announces on its Open. Without it the one partition
@@ -155,7 +186,9 @@ south-subregions = ["alloc", "handshake-regions"]
 # decoder skips an extension that is not mandatory, so the peer's region and bound read as none and
 # a malformed value refuses nothing, and no bound is decided, so none is announced. On by default; the
 # pico ABI turns it on through its capability of the same name (deploy/wz-config.toml), which the
-# zenoh-pico preset leaves off.
+# zenoh-pico preset leaves off. A session reads them only where its link says so
+# (`LinkRxConf::handshake_regions`): zenoh's always, pico's while the session's policy of the same
+# name is on.
 handshake-regions = []
 
 # `ext-body-rules`: the rules of an extension chain's admission zenoh-pico's reader does not have
@@ -169,7 +202,8 @@ ext-body-rules = []
 
 # `scouting-ext-read-past`: a Scout or a Hello whose extension chain carries a mandatory extension,
 # which neither message declares, is read past, as zenoh's reader does (`ext_admit::ScoutingExtRule`,
-# `ReadPast`). Without it such a message is refused, as zenoh-pico's scouting decode refuses it
+# `ReadPast`): by the heap list and the responder wherever it is on, and by a window over a lent
+# table only under the session's policy of that name (`ScoutingExtRule::under`). Without it such a message is refused, as zenoh-pico's scouting decode refuses it
 # (`Refuse`): a scouting window does not take the Hello and the responder does not answer the
 # Scout. On by default; the pico ABI turns it on through its capability of the same name
 # (deploy/wz-config.toml), which the zenoh-pico preset leaves off.
@@ -1213,7 +1247,10 @@ interest-answer = []
 # (`zenoh/src/net/routing/hat/peer/interests.rs` @ `fn route_interest(`); zenoh-pico keeps none, its
 # answer reads neither the FUTURE nor the AGGREGATE flag (`vendor/zenoh-pico/src/session/interest.c`
 # @ `z_result_t _z_interest_process_interest(`), and a later declaration reaches its group as every
-# declaration does. Every crate that names `interest-answer` for a node's links names this beside
+# declaration does. Tables that hold the session's policy keep them only while they are told to
+# (`SessionTables::keep_interests`), which an engine tells them from the session's
+# `interest-future` policy and, for its links' answer, its `interest-answer` policy; tables told
+# nothing keep them. Every crate that names `interest-answer` for a node's links names this beside
 # it; an engine that answers a group's members names `interest-answer` alone, so the zenoh-pico
 # preset's group answers what is declared now and keeps no row. Gate-only.
 interest-future = ["interest-answer"]
@@ -1497,12 +1534,15 @@ tx-probe = ["alloc"]
 # compile.
 tx-expiry-run = []
 # `tx-fragment-credit`: the session's budget of fragments (`set_fragment_tx_budget`) and the stop
-# fragment that tells the peer a chain was abandoned once some of it left. Without it a chain is
+# fragment that tells the peer a chain was abandoned once some of it left, for a queue that credits
+# its fragments (`TxQueueConf::fragment_credit`: zenoh's always, pico's under the policy of the
+# same name, whose `on` the `carries-` feature admits). Without it, or off, a chain is
 # never cut for want of credit, and one cut by its link (no room, no slot) ends where it was cut,
 # as zenoh-pico's does, with the sequence number of the fragment that did not leave given back.
 tx-fragment-credit = []
 # `tx-held-wait`: a droppable message that finds its conduit held by another sender waits for room
-# out of its own `wait_before_drop` (`HeldDrop::WaitForRoom`, zenoh's queue). Without it the
+# out of its own `wait_before_drop` (`HeldDrop::WaitForRoom`: zenoh's queue, and pico's under the
+# policy of the same name, whose `on` the `carries-` feature admits). Without it the
 # message is dropped at once and the sender told (`HeldDrop::DropAtOnce`), whatever the queue
 # profile, as zenoh-pico's dropping send fails on a transmit lock another send holds.
 tx-held-wait = []
@@ -1511,7 +1551,9 @@ tx-held-wait = []
 # with the query's Final in one send. A behaviour of the query plane that zenoh-pico does not have,
 # on in a build that names nothing and named by the pico ABI's capability of the same name, which
 # the zenoh-pico preset leaves off. Without it nothing is held: each reply leaves as it is made,
-# and the Final after them, as zenoh-pico's `_z_send_reply` sends each.
+# and the Final after them, as zenoh-pico's `_z_send_reply` sends each. A queue holds them only
+# where its profile says so (`TxQueueConf::replies_with_final`): zenoh's always, pico's while the
+# session's policy of the same name is on.
 query-replies-with-final = []
 
 # `multicast-locator-keys`: a group endpoint's `#ttl=`, `#bind=` and `#dscp=`, read into the group a

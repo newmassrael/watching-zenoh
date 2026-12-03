@@ -229,12 +229,17 @@ const fn pico_batch(bytes: usize) -> u16 {
 /// ([`TcpLinkMtu::Widest`](wz_session_core::session_init_params::TcpLinkMtu::Widest)), and an
 /// opening session refuses an InitAck that names a larger batch than it offered, as pico does
 /// ([`WiderInitAckBatch::Refuse`](wz_session_core::session_init_params::WiderInitAckBatch::Refuse)).
-fn pico_link_rx(limits: &SessionLimits) -> LinkRxConf {
+///
+/// The handshake's region extensions, which zenoh-pico's transport does not have, are read only
+/// under the `handshake-regions` policy of `policy`, the open's snapshot: off, the default, the
+/// session passes them over and announces no bound, as pico does.
+fn pico_link_rx(policy: &SessionPolicy, limits: &SessionLimits) -> LinkRxConf {
     LinkRxConf {
         buffer_size: wz_session_core::session_init_params::RX_BUFFER_SIZE,
         max_message_size: limits.pico_frag_max_bytes().most().unwrap_or(usize::MAX),
         tcp_mtu: wz_session_core::session_init_params::TcpLinkMtu::Widest,
         wider_init_ack_batch: wz_session_core::session_init_params::WiderInitAckBatch::Refuse,
+        handshake_regions: policy.handshake_regions(),
     }
 }
 
@@ -351,6 +356,22 @@ fn pico_group(
         is_qos: false,
         compression: false,
         join_rule: wz_session_core::multicast_params::GroupJoinRule::Pico,
+    }
+}
+
+/// What a session tells a group it joins of its own declarations, and what it asks of the group:
+/// its entities, as zenoh-pico's default build declares them over whatever transport it holds
+/// (MEASURED off the group's wire: `decl_subscriber(1, ..)`); and under the session's
+/// `multicast-declarations` policy its keyexprs and write filters as well, as zenoh-pico built
+/// with `Z_FEATURE_MULTICAST_DECLARATIONS` does (MEASURED: `decl_kexpr(1, demo/mc/zp)`,
+/// `Interest(3, .., 1:)`). Both engines' opens read it. A build without the capability holds
+/// the policy off.
+#[cfg(feature = "multicast-transport")]
+fn group_declarations(policy: &SessionPolicy) -> wz_capi_port::group::GroupDeclarations {
+    if cfg!(feature = "multicast-declarations") && policy.multicast_declarations() {
+        wz_capi_port::group::GroupDeclarations::Mapped
+    } else {
+        wz_capi_port::group::GroupDeclarations::Entities
     }
 }
 
@@ -514,14 +535,15 @@ impl z_owned_session_t {
 /// the snapshot the open resolved from the config and hands the engine, how many links the session
 /// may hold by what it listens on, whether it dials a peer and how many faces it dials beside its
 /// dial role's (`dialled_besides`), and the numbers its links are opened with from that snapshot,
-/// `tx_queue` and what `pico_link_rx` and `pico_unicast_batch` read. The report is of the
-/// session the program holds, so it is never read from the build's values.
+/// `tx_queue` and `link_rx` (`pico_link_rx`), and what `pico_unicast_batch` reads. The report is
+/// of the session the program holds, so it is never read from the build's values.
 #[cfg(feature = "session-memory")]
 fn memory_basis(
     listen: Option<&str>,
     dials: bool,
     dialled_besides: usize,
     tx_queue: &TxQueueConf,
+    link_rx: &LinkRxConf,
     limits: &SessionLimits,
 ) -> crate::session_memory::MemoryBasis {
     crate::session_memory::MemoryBasis::of(
@@ -530,7 +552,7 @@ fn memory_basis(
         dials,
         pico_unicast_batch(limits),
         tx_queue,
-        &pico_link_rx(limits),
+        link_rx,
     )
 }
 
@@ -1204,7 +1226,7 @@ pub(crate) struct OpenReading<'cfg> {
     #[cfg(any(feature = "engine-tokio", feature = "tls-mbedtls"))]
     tls: SessionTls,
     /// The policies the session runs under ([`resolve_open`]).
-    policy: SessionPolicy,
+    pub(crate) policy: SessionPolicy,
     /// The key ids every node shares that the config states, admitted for the key-wire form.
     #[cfg(feature = "shared-key-ids")]
     key_ids: wz_session_core::shared_key_ids::KeyIdsAtOpen,
@@ -1319,8 +1341,8 @@ impl OpenRefused {
 /// stated (`states_key_set`) on a session whose `key-set` resolves open is
 /// `Z_ERR_CONFIG_INVALID_VALUE`, as it would ask nothing; `closed` in a build without the closed
 /// key set (`key-set-closed`) is `ZEXT_ERR_UNSUPPORTED`, as nothing would ask it; and the tokio
-/// engine, whose tables hold the build's gate, refuses a stated set and a `key-set` other than
-/// the build's the same way.
+/// engine, whose tables hold the gate a session opens under ([`opening_policy`]), refuses a stated
+/// set and a `key-set` other than that one the same way.
 fn key_set_refused(states_key_set: bool, policy: &SessionPolicy) -> Option<ZResult> {
     use wz_session_core::policy::KeySet;
     let closed = policy.key_set() == KeySet::Closed;
@@ -1331,7 +1353,7 @@ fn key_set_refused(states_key_set: bool, policy: &SessionPolicy) -> Option<ZResu
         return Some(crate::result::ZEXT_ERR_UNSUPPORTED);
     }
     #[cfg(feature = "engine-tokio")]
-    if states_key_set || policy.key_set() != SessionPolicy::defaults().key_set() {
+    if states_key_set || policy.key_set() != opening_policy().key_set() {
         return Some(crate::result::ZEXT_ERR_UNSUPPORTED);
     }
     None
@@ -2974,12 +2996,14 @@ unsafe fn open_on_tokio(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRe
     } = request;
     let (policy, limits) = (snapshots.policy(), snapshots.limits());
     let (tx_queue, sn_resolution) = pico_link_policy(&policy, &limits);
+    let link_rx = pico_link_rx(&policy, &limits);
     #[cfg(feature = "session-memory")]
     let memory = memory_basis(
         listen.as_deref(),
         !connect.is_empty(),
         0,
         &tx_queue,
+        &link_rx,
         &limits,
     );
     // This ABI stays on one attempt: the retry the zenoh-c open gained reads
@@ -3020,14 +3044,7 @@ unsafe fn open_on_tokio(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRe
                 endpoint,
                 profile: pico_group(sn_resolution, &limits),
                 is_shm: false,
-                // pico declares its entities over whatever transport it holds, a group too
-                // (MEASURED off the group's wire: `decl_subscriber(1, ..)`), and with
-                // `Z_FEATURE_MULTICAST_DECLARATIONS` its keyexprs and write filters as well
-                // (MEASURED: `decl_kexpr(1, demo/mc/zp)`, `Interest(3, .., 1:)`).
-                #[cfg(not(feature = "multicast-declarations"))]
-                declarations: wz_capi_port::group::GroupDeclarations::Entities,
-                #[cfg(feature = "multicast-declarations")]
-                declarations: wz_capi_port::group::GroupDeclarations::Mapped,
+                declarations: group_declarations(&policy),
             }],
         ),
         None => (listen, connect, Vec::new()),
@@ -3054,7 +3071,7 @@ unsafe fn open_on_tokio(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRe
             lease_ms: pico_lease_ms(&limits),
             keep_alive: pico_keep_alive(&limits),
             sn_resolution,
-            link_rx: pico_link_rx(&limits),
+            link_rx,
             accept: pico_accept(&limits),
             // pico negotiates no transport capability on unicast: its InitSyn
             // carries the patch ext and nothing else
@@ -4576,6 +4593,7 @@ unsafe fn open_on_coop(
     let dial_whatami = request.dial_whatami;
     let (policy, limits) = (request.snapshots.policy(), request.snapshots.limits());
     let (tx_queue, sn_resolution) = pico_link_policy(&policy, &limits);
+    let link_rx = pico_link_rx(&policy, &limits);
     // The engine takes the id in the form an INIT carries, which the door made it in.
     let zid = request.zid;
     // The locator pico's one transport is opened on, which its admin space reports as the
@@ -4596,13 +4614,7 @@ unsafe fn open_on_coop(
             endpoint: String::from(endpoint),
             profile: pico_group(sn_resolution, &limits),
             is_shm: false,
-            // pico declares its entities over whatever transport it holds, a group too, and
-            // with `Z_FEATURE_MULTICAST_DECLARATIONS` its keyexprs and write filters as
-            // well, as the tokio engine's open reads it.
-            #[cfg(not(feature = "multicast-declarations"))]
-            declarations: wz_capi_port::group::GroupDeclarations::Entities,
-            #[cfg(feature = "multicast-declarations")]
-            declarations: wz_capi_port::group::GroupDeclarations::Mapped,
+            declarations: group_declarations(&policy),
         }],
         _ => Vec::new(),
     };
@@ -4642,6 +4654,7 @@ unsafe fn open_on_coop(
         dials_stated || !found.is_empty(),
         if unicast_listens == 0 { max_faces } else { 0 },
         &tx_queue,
+        &link_rx,
         &limits,
     );
     let accept_pending = match wz_capi_coop::arena::admitted_handshakes(&limits) {
@@ -4841,7 +4854,7 @@ unsafe fn open_on_coop(
                 lease_ms: pico_lease_ms(&limits),
                 keep_alive: pico_keep_alive(&limits),
                 sn_resolution,
-                link_rx: pico_link_rx(&limits),
+                link_rx,
                 tx_queue,
                 timeouts: pico_session_timeouts(&limits),
                 open_timeout_ms: limits.pico_connect_timeout_ms() as u64,
@@ -6281,8 +6294,10 @@ mod build_numbers {
         stated(
             |limits| limits.select_pico_unicast_batch_bytes(value),
             |limits| {
-                let (tx_queue, _) = pico_link_policy(&SessionPolicy::defaults(), &limits);
-                let basis = memory_basis(None, true, 0, &tx_queue, &limits);
+                let policy = SessionPolicy::defaults();
+                let (tx_queue, _) = pico_link_policy(&policy, &limits);
+                let link_rx = pico_link_rx(&policy, &limits);
+                let basis = memory_basis(None, true, 0, &tx_queue, &link_rx, &limits);
                 assert_eq!(basis.limits, limits);
                 let memory = basis.report();
                 let queue = memory_row(&memory, c"link transmit queues");
@@ -6308,11 +6323,20 @@ mod build_numbers {
     fn session_memory_counts_the_stated_reassembly() {
         let tx_queue =
             |limits: &SessionLimits| pico_link_policy(&SessionPolicy::defaults(), limits).0;
+        let link_rx = |limits: &SessionLimits| pico_link_rx(&SessionPolicy::defaults(), limits);
         let value = another(caps::PICO_FRAG_MAX_BYTES);
         stated(
             |limits| limits.select_pico_frag_max_bytes(Quota::at_most(value)),
             |limits| {
-                let memory = memory_basis(None, true, 0, &tx_queue(&limits), &limits).report();
+                let memory = memory_basis(
+                    None,
+                    true,
+                    0,
+                    &tx_queue(&limits),
+                    &link_rx(&limits),
+                    &limits,
+                )
+                .report();
                 let reassembly = memory_row(&memory, c"link reassembly");
                 // Two for the dial's link on the tokio engine; the session's one pool on the
                 // cooperative engine.
@@ -6332,7 +6356,15 @@ mod build_numbers {
         stated(
             |limits| limits.select_pico_frag_max_bytes(Quota::UNBOUNDED),
             |limits| {
-                let memory = memory_basis(None, true, 0, &tx_queue(&limits), &limits).report();
+                let memory = memory_basis(
+                    None,
+                    true,
+                    0,
+                    &tx_queue(&limits),
+                    &link_rx(&limits),
+                    &limits,
+                )
+                .report();
                 assert_eq!(memory_row(&memory, c"link reassembly").count, None);
                 assert_eq!(memory.total(), None);
             },
@@ -6536,7 +6568,7 @@ mod build_numbers {
     #[test]
     fn pico_frag_max_bytes_with_nothing_stated_admits_what_the_build_admitted() {
         assert_eq!(
-            pico_link_rx(&SessionLimits::defaults()).max_message_size,
+            pico_link_rx(&SessionPolicy::defaults(), &SessionLimits::defaults()).max_message_size,
             caps::PICO_FRAG_MAX_BYTES
         );
     }
@@ -6549,17 +6581,50 @@ mod build_numbers {
         stated(
             |limits| limits.select_pico_frag_max_bytes(Quota::at_most(2)),
             |limits| {
-                let link_rx = pico_link_rx(&limits);
+                let policy = SessionPolicy::defaults();
+                let link_rx = pico_link_rx(&policy, &limits);
                 assert_eq!(link_rx.max_message_size, 2);
                 assert_eq!(
                     LinkRxConf {
                         max_message_size: caps::PICO_FRAG_MAX_BYTES,
                         ..link_rx
                     },
-                    pico_link_rx(&SessionLimits::defaults())
+                    pico_link_rx(&policy, &SessionLimits::defaults())
                 );
             },
         );
+    }
+
+    /// An open's links read the handshake's region extensions only under the session's
+    /// `handshake-regions` policy, off by default as zenoh-pico's transport has none, and the
+    /// policy moves nothing else they are told. Turned red by `pico_link_rx` reading anything but
+    /// the policy for them, the build or zenoh's default among them.
+    #[test]
+    fn an_opens_links_read_the_regions_only_under_the_policy() {
+        use wz_session_core::policy::HandshakeRegions;
+        let limits = SessionLimits::defaults();
+        let defaults = SessionPolicy::defaults();
+        assert_eq!(
+            pico_link_rx(&defaults, &limits).handshake_regions,
+            defaults.handshake_regions()
+        );
+        for (value, reads) in [(HandshakeRegions::On, true), (HandshakeRegions::Off, false)] {
+            let mut policy = SessionPolicy::defaults();
+            // A value outside the build's domain has nothing to select.
+            if policy.select_handshake_regions(value).is_err() {
+                continue;
+            }
+            let link_rx = pico_link_rx(&policy, &limits);
+            assert_eq!(link_rx.handshake_regions, reads, "under {value:?}");
+            assert_eq!(
+                LinkRxConf {
+                    handshake_regions: defaults.handshake_regions(),
+                    ..link_rx
+                },
+                pico_link_rx(&defaults, &limits),
+                "the policy moves the regions alone"
+            );
+        }
     }
 
     /// The tokio engine's open holds each open of an endpoint, and its handshake, to the bound the
@@ -6678,6 +6743,40 @@ mod build_numbers {
                 width.id()
             );
         }
+    }
+
+    /// A session tells a group it joins its entities alone while its `multicast-declarations`
+    /// policy is off, zenoh-pico's default, and its keyexprs and write filters as well once a
+    /// build carrying the capability turns the policy on; a build without it refuses on. Turned
+    /// red by a join that reads the build rather than the policy (`group_declarations`).
+    #[cfg(feature = "multicast-transport")]
+    #[test]
+    fn a_group_is_told_the_sessions_keyexprs_only_under_its_policy() {
+        use wz_capi_port::group::GroupDeclarations;
+        use wz_session_core::policy::MulticastDeclarations;
+        let mut policy = SessionPolicy::defaults();
+        policy
+            .select_multicast_declarations(MulticastDeclarations::Off)
+            .expect("every build admits multicast-declarations off");
+        assert_eq!(
+            group_declarations(&policy),
+            GroupDeclarations::Entities,
+            "off, as zenoh-pico's default build"
+        );
+        #[cfg(feature = "multicast-declarations")]
+        {
+            policy
+                .select_multicast_declarations(MulticastDeclarations::On)
+                .expect("a build carrying multicast-declarations admits it on");
+            assert_eq!(group_declarations(&policy), GroupDeclarations::Mapped);
+        }
+        #[cfg(not(feature = "multicast-declarations"))]
+        assert!(
+            policy
+                .select_multicast_declarations(MulticastDeclarations::On)
+                .is_err(),
+            "a build without the capability refuses it on"
+        );
     }
 }
 

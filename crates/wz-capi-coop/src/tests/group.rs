@@ -472,51 +472,75 @@ impl AppPort for LateDialStack {
 /// A session whose groups hold every task cell dials [`LATE`], which answers after the dial was
 /// begun, and then a second endpoint. The late link's session finds no task cell: a cell is not
 /// the endpoint's, so the second endpoint would be refused the same, and the dial role dials it
-/// not; the open, which redials none, ends for want of a task. Turned red by a walk that goes on
-/// to the next endpoint after a late answer whose task was refused, which dials the second
-/// endpoint and ends with that endpoint's refusal. Only where a group's session is a task (the
+/// not. Told to fail on its endpoints to dial (`OpenPersistence::connect_required`), the open,
+/// which redials none, then ends for want of a task; not told so, it goes on with the groups that
+/// stand and the dial role's face rests (`Core::rest_dial`), as a session that holds a group
+/// goes on without the endpoints it did not reach. Either way the second endpoint is dialled
+/// not. Turned red by a walk that goes on to the next endpoint after a late answer whose task was
+/// refused, which dials the second endpoint and ends with that endpoint's refusal, or by a refused
+/// task that ends a session its groups carry on. Only where a group's session is a task (the
 /// round's form) do the groups hold the cells.
 #[cfg(all(wz_round, feature = "multicast-beside-unicast"))]
 #[test]
 fn a_late_answer_refused_a_task_dials_no_further_endpoint() {
+    use crate::OpenPersistence;
     use wz_runtime_coop::executor::SpawnRefusal;
     use wz_session_core::caps::MAX_TASKS;
 
     const REFUSED: &str = "tcp/192.0.2.51:7447";
-    let network = Arc::new(Network::default());
-    let mut config = member_config(1, GROUP);
-    let join = config.groups[0].clone();
-    config.groups = vec![join; MAX_TASKS];
-    config.endpoints = vec![LATE.to_owned(), REFUSED.to_owned()];
-    config.redial_ms = None;
-    let dialled = Arc::new(Mutex::new(Vec::new()));
-    let own = Arc::new(Mutex::new(Weak::new()));
-    let transport = Arc::new(AppTransport::new(
-        Box::new(Table(Mutex::new(AppLinkTable::new()))),
-        Box::new(LateDialStack {
-            member: MemberStack {
-                network: Arc::clone(&network),
-                member: 1,
-                transport: Arc::clone(&own),
-            },
-            dialled: Arc::clone(&dialled),
-        }),
-    ));
-    *own.lock().unwrap() = Arc::downgrade(&transport);
-    let links = app_links(SessionTransport::new(transport, &config.limits));
-    let opened = Engine::open(links, PosixClock, PosixEntropy, config);
+    let open = |connect_required: bool| {
+        let network = Arc::new(Network::default());
+        let mut config = member_config(1, GROUP);
+        let join = config.groups[0].clone();
+        config.groups = vec![join; MAX_TASKS];
+        config.endpoints = vec![LATE.to_owned(), REFUSED.to_owned()];
+        config.redial_ms = None;
+        config.persistence = OpenPersistence {
+            connect_required,
+            ..OpenPersistence::default()
+        };
+        let dialled = Arc::new(Mutex::new(Vec::new()));
+        let own = Arc::new(Mutex::new(Weak::new()));
+        let transport = Arc::new(AppTransport::new(
+            Box::new(Table(Mutex::new(AppLinkTable::new()))),
+            Box::new(LateDialStack {
+                member: MemberStack {
+                    network: Arc::clone(&network),
+                    member: 1,
+                    transport: Arc::clone(&own),
+                },
+                dialled: Arc::clone(&dialled),
+            }),
+        ));
+        *own.lock().unwrap() = Arc::downgrade(&transport);
+        let links = app_links(SessionTransport::new(transport, &config.limits));
+        let opened = Engine::open(links, PosixClock, PosixEntropy, config);
+        let dialled = dialled.lock().unwrap().clone();
+        (opened, dialled)
+    };
+
+    let (opened, dialled) = open(true);
     assert_eq!(
         opened.err(),
         Some(OpenError::NoTask(SpawnRefusal::NoTaskCell)),
-        "the open ends for want of a task"
+        "told to fail on its endpoints, the open ends for want of a task"
     );
-    let dialled = dialled.lock().unwrap();
     assert_eq!(
         dialled.len(),
         1,
         "only the late endpoint is dialled: {dialled:?}"
     );
     assert!(dialled[0].starts_with(LATE), "{dialled:?}");
+
+    let (opened, dialled) = open(false);
+    let held = opened.expect("not told to fail, the session goes on with its groups");
+    assert_eq!(
+        dialled.len(),
+        1,
+        "only the late endpoint is dialled, its face resting: {dialled:?}"
+    );
+    assert!(dialled[0].starts_with(LATE), "{dialled:?}");
+    SessionDrive::close(&*held);
 }
 
 /// Declare a subscriber on `keyexpr` of `engine`, and the payloads it is handed, in order.

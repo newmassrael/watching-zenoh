@@ -116,9 +116,10 @@ wz_abi_stamp::stamp!(
 // (`wz_capi_pico_cdylib` in `wz-integration-tests`).
 //
 // And what it does beyond the zenoh-pico preset that a pico program observes: the tokio engine's
-// runtime answers a peer's Interest whatever is named, and the cooperative engine does where
-// `interest-answer` is built (`Cargo.toml`), so a harness holds a wildcard subscriber to the
-// preset's behaviour, where no Interest is answered on a unicast face, or to the extension's.
+// runtime answers a peer's Interest whatever is named, so a harness holds a wildcard subscriber to
+// the preset's behaviour, where no Interest is answered on a unicast face, or to the extension's.
+// The cooperative engine answers only where `interest-answer` is built (`Cargo.toml`) and the
+// session's policy of that name is on, which an open whose document states nothing leaves off.
 wz_abi_stamp::facts!(
     lists = [
         (
@@ -131,7 +132,7 @@ wz_abi_stamp::facts!(
         ),
         (
             wz_abi_stamp::BEYOND_PRESET_FACT,
-            if cfg!(any(feature = "engine-tokio", feature = "interest-answer")) {
+            if cfg!(feature = "engine-tokio") {
                 &[wz_abi_stamp::BEYOND_PRESET_INTEREST_ANSWER] as &[&str]
             } else {
                 &[] as &[&str]
@@ -166,7 +167,7 @@ mod tests {
             .list(wz_abi_stamp::BEYOND_PRESET_FACT)
             .expect("the note lists what the build does beyond the preset")
             .collect();
-        let answers = cfg!(any(feature = "engine-tokio", feature = "interest-answer"));
+        let answers = cfg!(feature = "engine-tokio");
         assert_eq!(
             beyond,
             if answers {
