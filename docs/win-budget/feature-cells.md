@@ -38,7 +38,7 @@ Measured (int-dll-1202 `01a607cafd`, pc3-win) and budget, in bytes the door adds
 |---|---:|---:|---:|---:|---:|
 | app-transport | 86,704 | 24,000 | 81,676 | 23,000 | 84,152 |
 | config-policy | 41,124 | 12,000 | 36,068 | 11,000 | 42,512 |
-| config-document | 31,576 | 22,000 | 25,888 | 20,000 | 72,236 |
+| config-document | 31,576 | 22,000 | 25,888 | 20,000 | 29,724 |
 | shared-key-ids | 25,208 | 11,000 | 21,912 | 10,000 | 25,040 |
 | time-base | 16,040 | 5,000 | 15,432 | 5,000 | 15,776 |
 | remote-declaration-watch | 15,560 | 7,000 | 14,116 | 7,000 | 10,784 |
@@ -46,10 +46,12 @@ Measured (int-dll-1202 `01a607cafd`, pc3-win) and budget, in bytes the door adds
 | switch-doors | 11,404 | 9,086 | 12,812 | 11,357 | 8,464 |
 | e2e-supervision | 8,836 | 8,000 | 9,568 | 8,000 | 6,208 |
 
-config-document implies config-policy, so its Linux reading holds config-policy's 42.5 KB. Its
-Windows reading (31,576) is under config-policy's own (41,124), which a door that implies the other
-cannot be: one of the two Windows readings is not of the build its row names, and the next pc3-win
-reading of both is the first fact to establish (section 4).
+A door that implies another door held apart is read over the library with that door, not over
+`host-peer` (`case_bases` in `pico_windows_package.py` as int-dll-1202 has it, owner 2026-12-03):
+its row counts its own bytes and none of the door it brings. Of the nine, only config-document has
+such a base (it implies config-policy); its Linux figure is the library with both less the library
+with config-policy (72,236 - 42,512), the same rule as its Windows row. Every other door here
+implies no door held apart and rides on none, so its base is `host-peer`.
 
 ## 3. Each cell: cause, fix, expected, confirmation
 
@@ -115,18 +117,21 @@ then Windows x64 by the same ratio as today.
 - **Confirmation.** Linux: no `ArenaPlan::lay_out` and no `SESSION_LIMITS` in the door's library;
   config-document's and config-limits' libraries still carry both. Windows: the row.
 
-### 3.3 config-document (Linux 72,236 with config-policy's; budget 22,000 / 20,000)
+### 3.3 config-document (Linux 29,724 over config-policy; budget 22,000 / 20,000)
 
 - **Cause.** Beyond config-policy: `DocumentRows::read` 6,019 and `read_limits` 2,928
   (`wz-capi-pico/src/config_policy.rs`), `compose_document` 3,182 and `compose` 2,233 (two
   composition bodies), the JSON5 lexer 6,008 (`skip_value` 2,396, `walk_string_body` 1,826),
   `zext_runtime_limits_document` 2,010, `parse_owned_address` 1,082, `core::fmt::write` 424
   (a member written through `fmt::Write`).
-- **Fix.** config-policy's fixes first (it keeps cause A and B, which it needs); then CD1 (one pass
+- **Fix.** config-policy's fixes A and B move the open-time arena and the limit tables from
+  config-policy's row into this one (the document states limits, so it needs both): about +13 to
+  +20 KB here, which this door's own steps must pay for. Then CD1 (one pass
   of the lexer into the statements, one composition body) and the address written without
   `core::fmt`.
 - **Expected.** Per the reading after config-policy's fixes; not estimated before it.
-- **Confirmation.** The Windows reading of both rows from one commit (section 2), then as above.
+- **Confirmation.** Linux: the library with both doors less the library with config-policy;
+  Windows: the row.
 
 ### 3.4 time-base (Linux 15,776; budget 5,000 / 5,000)
 
@@ -290,8 +295,6 @@ the formal model's traces (`docs/formal/app-transport`).
    app-transport A to C and config-document.
 2. After each fix: the Linux delta of its door (section 5), recorded in section 6, and the commit
    named to the main session for its pc3-win reading.
-3. The pc3-win reading of config-policy and config-document from one commit, to settle which of the
-   two readings of int-dll-1202 is not its row's build (section 2).
 
 ## 5. The Linux reading
 
@@ -309,7 +312,8 @@ abi/queryable,abi/liveliness,abi/liveliness-get,abi/advanced,abi/unstable-api,ab
 abi/multi-thread[,abi/DOOR]
 ```
 
-The door's bytes are the sections' differences (`size -A`: `.text`, every `.rodata*`,
+The door's bytes are the sections' differences over its base (`host-peer`, or `host-peer` with
+the doors it implies, section 2) (`size -A`: `.text`, every `.rodata*`,
 `.data.rel.ro`); its bodies are `nm -S -C` of the two libraries with every generic argument below
 the outermost folded, so a body renamed by a type the door brings pairs with its base twin and only
 the bytes that changed remain. A body new to the door is placed by its line table
@@ -321,7 +325,7 @@ the bytes that changed remain. A body new to the door is placed by its line tabl
 |---|---:|---:|---|
 | app-transport | 84,152 | | |
 | config-policy | 42,512 | | |
-| config-document | 72,236 | | |
+| config-document | 29,724 (over config-policy) | | |
 | shared-key-ids | 25,040 | | |
 | time-base | 15,776 | | |
 | remote-declaration-watch | 10,784 | | |
