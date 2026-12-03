@@ -12552,6 +12552,27 @@
       "carry_forward_bullets": [
         "The release proof on the landed SHA: stability, mock cells and size reads."
       ]
+    },
+    "Round 4892": {
+      "decision_summary": "- The single-threaded package is measured as the multi-threaded ones are: size and perf.",
+      "changes_bullets": [
+        "size_facts reads the arm from the package's build statement, st cases of their own.",
+        "Two st ceiling rows, empty ratchet rows the first Windows judge fills.",
+        "perf_probe steps a single-threaded session itself, zp_spin_once as pico's st examples.",
+        "capability_cost_gate and the release proof W04 follow the arms."
+      ],
+      "verification_bullets": [
+        "pico_windows_package, perf_matrix and capability_cost_gate selftests: OK.",
+        "perf_probe.c compiles warning-free against st and mt config.h.",
+        "Every pre-push gate, completeness and logic coverage: PASS."
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The st size rows and the st perf matrix are measured on the Windows host."
+      ]
     }
   },
   "inventory_entries": {
