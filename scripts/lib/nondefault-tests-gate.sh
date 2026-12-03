@@ -1692,6 +1692,12 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # The critical section of an image that states one context (`single-context`): it takes no
     # lock, runs, nests and leaves the cells' own borrow rules (`cs::single_context_tests`).
     "wz-runtime-coop|hook|single-context|cs::"
+    # The debug build's marks of the locks each thread holds (`std`): the lockset check's own cases
+    # (`lockset::`), and the session's lock order read against the marks
+    # (`sync::face_place_tests::`), whose verdicts a build without the marks does not reach. Two
+    # filters, one build: the unicast heap profile with the feature.
+    "wz-runtime-coop|hook|alloc,session-unicast,std|lockset::"
+    "wz-runtime-coop|hook|alloc,session-unicast,std|sync::face_place_tests::"
     # The high-water mark of the task table on the slot profile (`pool-monitor`): the most cells held
     # at once, which a build without the feature reports as unknown. The slot profile's row above,
     # with the feature, on its own module.

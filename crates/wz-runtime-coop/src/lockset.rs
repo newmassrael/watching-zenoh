@@ -240,18 +240,21 @@ fn report() -> bool {
 /// the type fails, so one run of a suite reads every type that would fail and not only the first.
 #[cfg(feature = "runtime")]
 fn reported(what: &'static str) -> bool {
-    static SEEN: std::sync::Mutex<std::vec::Vec<&'static str>> =
-        std::sync::Mutex::new(std::vec::Vec::new());
+    // The host's lock and not `std`'s: this file is in the graph of the C ABI, whose crates take
+    // their locks from `wz-host-sync`.
+    static SEEN: wz_host_sync::in_place::Mutex<std::vec::Vec<&'static str>> =
+        wz_host_sync::in_place::Mutex::new(std::vec::Vec::new());
     if !report() {
         return false;
     }
-    let first = SEEN.lock().is_ok_and(|mut seen| {
+    let first = {
+        let mut seen = SEEN.lock();
         let first = !seen.contains(&what);
         if first {
             seen.push(what);
         }
         first
-    });
+    };
     if first {
         let [seat, slot, place, session] = crate::sync::ranks_held();
         std::eprintln!(
