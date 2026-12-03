@@ -81,6 +81,7 @@ wz-lock = [
     "abi/message-catalog",
     "abi/message-payload",
     "abi/multi-thread",
+    "abi/multicast-beside-unicast",
     "abi/multicast-declarations",
     "abi/multicast-locator-keys",
     "abi/multicast-send-hold",

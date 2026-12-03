@@ -7403,7 +7403,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// so is one outside `reached`, the groups the put's reach takes it to as the take that decided
     /// it read them (`Core::groups_reached`, `None` for every group). What the last group that
     /// failed came to, else `Ok(0)`.
-    #[cfg(all(wz_face_places, feature = "group"))]
+    #[cfg(all(
+        wz_face_places,
+        feature = "group",
+        feature = "multicast-beside-unicast"
+    ))]
     #[inline(never)]
     pub(super) fn put_on_group_rows(
         &self,
@@ -7421,6 +7425,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             }
         }
         outcome
+    }
+
+    /// The group's leg of a publish `put` where the session's transport is its one group
+    /// (`Self::put_on_faces`): the row at the group's place, fixed at the open
+    /// (`super::GROUP_PLACE`), read with no walk of the rows and no look at a row's kind, and `put`
+    /// sent through the send part its place holds, as a face's leg is, the session's lock not
+    /// taken (`Self::group_leg`). Nothing is sent where the row's place holds no send part yet, nor
+    /// where `reached` leaves the group out. What the group's send came to, else `Ok(0)`.
+    #[cfg(all(
+        wz_face_places,
+        feature = "group",
+        not(feature = "multicast-beside-unicast")
+    ))]
+    #[inline(never)]
+    pub(super) fn put_on_group_rows(
+        &self,
+        put: GroupPut<'_>,
+        droppable: bool,
+        reached: Option<super::filter_scope::GroupPlaces>,
+    ) -> Result<usize, FanoutError> {
+        let at = super::GROUP_PLACE;
+        if reached.is_some_and(|reached| !reached.contains(at)) {
+            return Ok(0);
+        }
+        let Some(row) = self.direct.get(at) else {
+            return Ok(0);
+        };
+        self.group_leg(row, at, put, droppable).unwrap_or(Ok(0))
     }
 
     /// `put` on the group whose row `row` lies at place `at`, under a hold of the row's send
@@ -7496,7 +7528,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// of the form no other holder has a row's place while this one holds the session. Nothing is
     /// sent to a group whose session ended, nor to one `reach` does not take the put to
     /// (`Core::groups_reached`). What the last group that failed came to, else `Ok(0)`.
-    #[cfg(all(wz_one_send_place, feature = "group"))]
+    #[cfg(all(
+        wz_one_send_place,
+        feature = "group",
+        feature = "multicast-beside-unicast"
+    ))]
     pub(super) fn put_on_group_rows_held(
         &self,
         core: &Core<L, C>,
@@ -7506,28 +7542,70 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let mut outcome = Ok(0);
         let reached = core.groups_reached(reach);
         for (at, row) in self.direct.group_rows() {
-            if group_at(&core.session.faces, &core.engine.groups, at)
-                .is_none_or(|joined| joined.has_ended())
-                || reached.is_some_and(|reached| !reached.contains(at))
-            {
-                continue;
-            }
-            let _sending = SendingOn::enter(&self.sending_on, Holder::Sending(mark_of_place(at)));
-            let lent = row.site.try_lend(|parts| {
-                // SAFETY: the publish reaches the send part only as a shared borrow of the lend,
-                // which ends before it, and puts nothing into the parts.
-                let group = unsafe { parts.parts_mut() }.tx().group()?;
-                #[cfg(test)]
-                self.takes.group_places_held.fetch_add(1, Ordering::Relaxed);
-                let sent = group.publish(put);
-                self.group_sent(row, group);
-                Some(sent)
-            });
-            if let Lend::Lent(Some(sent @ Err(_))) = lent {
+            if let sent @ Err(_) = self.group_row_held(core, row, at, put, reached) {
                 outcome = sent;
             }
         }
         outcome
+    }
+
+    /// `put` on the group where the faces share one send place and the session's transport is
+    /// its one group, whose lock the caller holds (`core`): the row at the group's place, fixed at
+    /// the open (`super::GROUP_PLACE`), read with no walk of the rows (`Self::group_row_held`).
+    /// What the group's send came to, else `Ok(0)`.
+    #[cfg(all(
+        wz_one_send_place,
+        feature = "group",
+        not(feature = "multicast-beside-unicast")
+    ))]
+    pub(super) fn put_on_group_rows_held(
+        &self,
+        core: &Core<L, C>,
+        put: GroupPut<'_>,
+        reach: Reach<'_>,
+    ) -> Result<usize, FanoutError> {
+        let at = super::GROUP_PLACE;
+        let Some(row) = self.direct.get(at) else {
+            return Ok(0);
+        };
+        self.group_row_held(core, row, at, put, core.groups_reached(reach))
+    }
+
+    /// `put` on the group whose row `row` lies at place `at`, with the session's lock held
+    /// (`core`): the row's send place lent by a try, as each face's link is
+    /// (`super::send_through`), and the publish marked at the row's place. Nothing is sent to a
+    /// group whose session ended, nor to one `reached` leaves out (`Core::groups_reached`). What
+    /// the send came to, else `Ok(0)`.
+    #[cfg(all(wz_one_send_place, feature = "group"))]
+    fn group_row_held(
+        &self,
+        core: &Core<L, C>,
+        row: &DirectFace<L, C>,
+        at: usize,
+        put: GroupPut<'_>,
+        reached: Option<super::filter_scope::GroupPlaces>,
+    ) -> Result<usize, FanoutError> {
+        if group_at(&core.session.faces, &core.engine.groups, at)
+            .is_none_or(|joined| joined.has_ended())
+            || reached.is_some_and(|reached| !reached.contains(at))
+        {
+            return Ok(0);
+        }
+        let _sending = SendingOn::enter(&self.sending_on, Holder::Sending(mark_of_place(at)));
+        let lent = row.site.try_lend(|parts| {
+            // SAFETY: the publish reaches the send part only as a shared borrow of the lend,
+            // which ends before it, and puts nothing into the parts.
+            let group = unsafe { parts.parts_mut() }.tx().group()?;
+            #[cfg(test)]
+            self.takes.group_places_held.fetch_add(1, Ordering::Relaxed);
+            let sent = group.publish(put);
+            self.group_sent(row, group);
+            Some(sent)
+        });
+        match lent {
+            Lend::Lent(Some(sent @ Err(_))) => sent,
+            _ => Ok(0),
+        }
     }
 
     /// How many times a send reached a group's send part through its row's send place

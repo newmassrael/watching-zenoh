@@ -704,6 +704,13 @@ config WZ_CAP_MULTICAST_SEND_HOLD
 	  A group's send socket with no room for a datagram holds it in its slot and the send returns; the next send offers it first, waits for the socket within its own wait and is a congestion drop when the wait ends (wz-own). Off, a send waits on the socket until it takes the datagram, as zenoh-pico's group send blocks on its socket.
 	  Exported by: pico.
 
+config WZ_CAP_MULTICAST_BESIDE_UNICAST
+	bool "multicast-beside-unicast"
+	default y
+	help
+	  A session's groups held beside its unicast links, and more than one group (wz-own). Off, a session's transport is its unicast links or one group, as zenoh-pico's session holds one transport: an open that names a group beside an endpoint to dial or listen on, or a second group, is refused by name before anything is built.
+	  Exported by: pico.
+
 config WZ_CAP_UDP_LISTEN
 	bool "udp-listen"
 	default y
