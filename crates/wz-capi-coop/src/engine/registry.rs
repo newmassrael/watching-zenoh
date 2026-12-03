@@ -3266,18 +3266,31 @@ mod tests {
     /// The table of faces holds its members' rows by a handle to them and not inline: the open
     /// writes the table in a frame, and rows inline at the build's bound of every group's members
     /// carried tens of kilobytes through the frames of the open, on the stack of the program that
-    /// opens the session. Turned red by member rows held inline in the table.
+    /// opens the session. Held as the table's size not moving with that bound: the same table over
+    /// twice the members is no larger, whatever the rest of the table holds in this form. Turned
+    /// red by member rows held inline in the table.
     #[cfg(feature = "group")]
     #[test]
     fn the_face_table_holds_its_members_rows_apart() {
-        let inline = FacePeerRows::ROW_BYTES * GROUP_PEERS;
-        assert!(
-            core::mem::size_of::<FaceTable<()>>() < inline,
-            "a table of {} bytes holds the {inline} of its members' rows",
-            core::mem::size_of::<FaceTable<()>>()
+        type TwiceTheMembers = wz_session_core::face_table::FaceTable<
+            FacePlace<()>,
+            FacePlaceStore<()>,
+            FACE_PLACES,
+            Sets,
+            wz_session_core::face_table::PeerRows<
+                { GROUP_PEERS * 2 },
+                FACE_PLACES,
+                crate::FacePolicy,
+            >,
+        >;
+        assert_eq!(
+            core::mem::size_of::<FaceTable<()>>(),
+            core::mem::size_of::<TwiceTheMembers>(),
+            "the table grows with its members' bound ({GROUP_PEERS} rows of {} bytes): it holds \
+             them inline",
+            FacePeerRows::ROW_BYTES
         );
     }
-
     /// Hold what a walk lent through `lines` at `base`, a value of `size` bytes, to the lines:
     /// each sequence lies inside the value and no two share a place, each table holds its line's
     /// count, its rows lie at the offset the count of the lines before it says from the first
