@@ -1506,7 +1506,8 @@ jobs:
   # once two consecutive hosted runs read every row green, each with every verdict line of its test
   # PASS (Platform runs 44891883427 and 44895098014, from the job logs). The `single` rows are one because they are what a release ships:
   # a release run fails on the same red, so the lane that reads every push holds them to the same
-  # verdict rather than observing a form the release already judges.
+  # verdict rather than observing a form the release already judges. The one step that is not a gate
+  # is the programs under AddressSanitizer, observed until its first runs are read.
   #
   # No Rust cache: the package is built with full debug information in both profiles, which no
   # entry of the cached workspace was built with.
@@ -1564,6 +1565,28 @@ jobs:
             ${{ steps.package.outputs.symbols }}/*.zip.sha256
           if-no-files-found: error
           retention-days: 7
+
+      # The package's examples and check program compiled with MSVC's AddressSanitizer
+      # (`/fsanitize=address`) and run against each build's DLL as it ships, which is not
+      # instrumented (`pico_windows_package.py --test ZIP --sanitizer address`): a verdict line per
+      # program and build, the release form's rows alone, as they are the DLL a release ships. After
+      # the uploads, so it never keeps a package from being uploaded. OBSERVED until it reads green on
+      # two consecutive main runs on both widths, as deploy/soft_jobs.json promises.
+      - name: the package's C programs under AddressSanitizer against the nostd DLL (observed)
+        if: ${{ !cancelled() && steps.package.outcome == 'success' && matrix.form == 'single' }}
+        continue-on-error: true
+        shell: bash
+        env:
+          WZ_PACKAGE_ARCH: ${{ matrix.arch }}
+          WZ_PACKAGE_OUT: ${{ steps.package.outputs.directory }}
+        run: |
+          out="$(cygpath -u "$WZ_PACKAGE_OUT")"
+          set -- "$out"/*-windows-"$WZ_PACKAGE_ARCH"-*.zip
+          if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
+            echo "pico-package-test on Windows $WZ_PACKAGE_ARCH under AddressSanitizer: the build left no single zip in $out: FAIL" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          python scripts/lib/pico_windows_package.py --test "$(cygpath -w "$1")" --sanitizer address
 
       # The size gate's client, for this width: the DLL's sizes read from its own section table.
       # Printed, gating nothing yet; after the package's test and its upload, so a measurement never stands in for

@@ -14,7 +14,7 @@ width of Windows: x64 and x86.
     pico_windows_package.py --size-judge ZIP READING-DIR
     pico_windows_package.py --size-features READING-DIR
     pico_windows_package.py --verify DIR|ZIP
-    pico_windows_package.py --test ZIP
+    pico_windows_package.py --test ZIP [--sanitizer address]
     pico_windows_package.py --release DIR TAG
     pico_windows_package.py --selftest
 
@@ -146,6 +146,14 @@ and prints every line its source states it prints (`expect-line:`, `expected_lin
 the imports and exports `--build` holds it to (`library_findings`). The check program holds the
 DLL to the conformance digest of the package's `build-statement.json` and reads the configuration
 sample through it.
+
+`--test ZIP --sanitizer address` runs the same programs compiled with MSVC's AddressSanitizer
+(`/fsanitize=address`, `program_args`) against each build's DLL as it ships, which is not
+instrumented: what it reads is the programs' own code, their accesses to their own memory, to what
+they lend the library and to what the library hands them. Each run finds the sanitizer's runtime
+DLL of the toolset on its path (`sanitizer_runtime`); a report ends the program with a non-zero
+exit, so a run passes as a run of `--test` does. It holds nothing else of the package, which is
+`--test`'s to hold, and refuses a preset's package, whose programs are not run.
 
 `--release` holds the packages a release workflow is about to attach (the zips and their
 `.zip.sha256` files in `DIR`) to the release cut at `TAG` from the checkout's `HEAD`, on any host:
@@ -448,6 +456,13 @@ EXAMPLES_DIR = CRATES / CRATE / "examples" / "c"
 # The program the C ABI examples job runs as the example of a transport the program supplies.
 TRANSPORT_EXAMPLE = CRATES / CRATE / "tests" / "c" / "pico_app_transport.c"
 CHECK_PROGRAM = CRATES / CRATE / "tests" / "c" / "package_check.c"
+# The sanitizers `--test ZIP --sanitizer` compiles the package's programs with: MSVC's compiler has
+# AddressSanitizer alone for C (`/fsanitize=address`).
+SANITIZERS = ("address",)
+SANITIZER_NAMES = {"address": "AddressSanitizer"}
+# The AddressSanitizer runtime of each width, a DLL of the toolset since Visual Studio 17.7, which a
+# program compiled with it loads whichever C runtime it links.
+ASAN_RUNTIME = {"x64": "clang_rt.asan_dynamic-x86_64.dll", "x86": "clang_rt.asan_dynamic-i386.dll"}
 # The static assertions that hold the Rust layer's word counts to the program's header.
 LAYOUT_PINS = CRATES / CRATE / "csrc" / "pico_layout_pins.c"
 EXT_HEADER = CRATES / "wz-capi-core" / "include" / "zext.h"
@@ -2329,15 +2344,44 @@ def run_cl(vs: pathlib.Path, vcvars: str, work: pathlib.Path, name: str, args: s
     return subprocess.run(["cmd.exe", "/c", str(bat)]).returncode == 0
 
 
-def compile_program(vs: pathlib.Path, vcvars: str, package: pathlib.Path, where: str, src: pathlib.Path,
-                    work: pathlib.Path, libraries: tuple[str, ...]) -> pathlib.Path | None:
-    """The program compiled against the package's headers and linked against the import library of
-    every library of its form, as a program of that package is."""
-    exe = work / f"{where}-{src.stem}.exe"
+def program_args(package: pathlib.Path, where: str, src: pathlib.Path, exe: pathlib.Path,
+                 libraries: tuple[str, ...], sanitizer: str | None = None) -> str:
+    """The arguments of `cl` that compile `src` against the package's headers and link it against the
+    import library of every library of its form into `exe`; with `sanitizer`, compiled with it and
+    with the debug information its reports name lines by, and linked without incremental linking,
+    which the sanitizer does not take (`SANITIZERS`)."""
     imports = " ".join(f'"{package / where / "lib" / (library + ".lib")}"' for library in libraries)
+    args = f'/I"{package / "include"}" "{src}" {imports} /Fe:"{exe}"'
+    if sanitizer is None:
+        return args
+    compile_pdb = exe.parent / f"{exe.stem}-cl.pdb"
+    return f'/fsanitize={sanitizer} /Zi /Fd:"{compile_pdb}" {args} /link /INCREMENTAL:NO'
+
+
+def compile_program(vs: pathlib.Path, vcvars: str, package: pathlib.Path, where: str, src: pathlib.Path,
+                    work: pathlib.Path, libraries: tuple[str, ...],
+                    sanitizer: str | None = None) -> pathlib.Path | None:
+    """The program compiled and linked as `program_args` says, as a program of that package is."""
+    exe = work / f"{where}-{src.stem}.exe"
     built = run_cl(vs, vcvars, work, f"{where}-{src.stem}",
-                   f'/I"{package / "include"}" "{src}" {imports} /Fe:"{exe}"')
+                   program_args(package, where, src, exe, libraries, sanitizer))
     return exe if built and exe.is_file() else None
+
+
+def sanitizer_runtime(vs: pathlib.Path, vcvars: str, work: pathlib.Path, arch: str) -> pathlib.Path | None:
+    """The directory of the AddressSanitizer runtime DLL of the toolset `vcvars` sets up, where that
+    toolset's own path holds it, or None where it holds none."""
+    bat = work / "asan-runtime.bat"
+    bat.write_text("@echo off\r\n"
+                   f'call "{vs}\\VC\\Auxiliary\\Build\\vcvarsall.bat" {vcvars} > nul\r\n'
+                   f"where {ASAN_RUNTIME[arch]}\r\n", encoding="ascii")
+    found = subprocess.run(["cmd.exe", "/c", str(bat)], stdout=subprocess.PIPE, encoding="utf-8",
+                           errors="replace").stdout
+    for line in found.splitlines():
+        path = pathlib.Path(line.strip())
+        if line.strip() and path.is_file():
+            return path.parent
+    return None
 
 
 def layout_pins_hold(vs: pathlib.Path, vcvars: str, package: pathlib.Path, work: pathlib.Path) -> bool:
@@ -2348,7 +2392,7 @@ def layout_pins_hold(vs: pathlib.Path, vcvars: str, package: pathlib.Path, work:
                   f'/I"{package / "include"}" /c "{LAYOUT_PINS}" /Fo:"{work / "pico_layout_pins.obj"}"')
 
 
-def test(archive: pathlib.Path) -> int:
+def test(archive: pathlib.Path, sanitizer: str | None = None) -> int:
     if sys.platform != "win32":
         raise Refusal("the package is tested on a Windows host: its programs are compiled with MSVC's cl")
     vs = vs_root()
@@ -2369,6 +2413,20 @@ def test(archive: pathlib.Path) -> int:
         header = manifest_ext_header(manifest)
         preset = manifest_preset(manifest)
         failed = 0
+        if sanitizer is not None:
+            if preset is not None:
+                raise Refusal(f"{preset}'s preset is built without wz's own doors, which every program "
+                              "of the package calls: none is run under a sanitizer")
+            statement = json.loads((package / STATEMENT).read_text(encoding="utf-8"))
+            programs = sorted(p for p in (package / "examples").glob("*.c"))
+            if not programs:
+                raise Refusal("the package carries no example")
+            runtime = sanitizer_runtime(vs, vcvars, pathlib.Path(tmp), arch)
+            say(f"pico-package-test on Windows {arch}: {ASAN_RUNTIME[arch]} "
+                + (f"found in {runtime}" if runtime else "is not on the toolset's path"))
+            failed = run_programs(vs, vcvars, package, pathlib.Path(tmp), arch, libraries, header,
+                                  statement, programs, sanitizer, runtime)
+            return 1 if failed else 0
         # What every shipped file of the package must not hold, read from the graph of the crate
         # that built the package's libraries, as its manifest names it (`crate`; a pinning
         # repository's own): no internal name, no path of a build (the build host's own paths are
@@ -2413,24 +2471,38 @@ def test(archive: pathlib.Path) -> int:
             say(f"pico-package-test on Windows {arch}: the examples and {CHECK_PROGRAM.name}: not run, "
                 f"they call wz's own doors, which {preset}'s preset is built without")
             return 1 if failed else 0
-        for where, _ in NOSTD_BUILDS:
-            work = pathlib.Path(tmp) / f"work-{where}"
-            work.mkdir()
-            env = {**os.environ, "PATH": str(package / where / "bin") + os.pathsep + os.environ.get("PATH", "")}
-            runs = [(src, []) for src in programs]
-            # The check program as a program of this package includes wz's header by its name here.
-            check = work / CHECK_PROGRAM.name
-            copy_named(CHECK_PROGRAM, check, header)
-            runs.append((check, [statement["digest"], str(package / CATALOG_SAMPLE)]))
-            for src, args in runs:
-                exe = compile_program(vs, vcvars, package, where, src, work, libraries)
-                if exe is None:
-                    verdict = "did not compile or link: FAIL"
-                else:
-                    verdict = run_verdict(src, exe, args, env)
-                failed += not verdict.startswith("PASS")
-                say(f"pico-package-test on Windows {arch}: {where} {src.name}: {verdict}")
+        failed += run_programs(vs, vcvars, package, pathlib.Path(tmp), arch, libraries, header,
+                               statement, programs)
         return 1 if failed else 0
+
+
+def run_programs(vs: pathlib.Path, vcvars: str, package: pathlib.Path, tmp: pathlib.Path, arch: str,
+                 libraries: tuple[str, ...], header: str, statement: dict, programs: list[pathlib.Path],
+                 sanitizer: str | None = None, runtime: pathlib.Path | None = None) -> int:
+    """How many of the package's programs, the examples and the check program, failed to compile,
+    link or pass their run against each build's DLL; compiled with `sanitizer` when one is named,
+    each run then finding the sanitizer's runtime in `runtime`."""
+    failed = 0
+    under = f" under {SANITIZER_NAMES[sanitizer]}" if sanitizer else ""
+    for where, _ in NOSTD_BUILDS:
+        work = tmp / (f"work-{where}-{sanitizer}" if sanitizer else f"work-{where}")
+        work.mkdir()
+        path = [str(package / where / "bin"), *([str(runtime)] if runtime else []), os.environ.get("PATH", "")]
+        env = {**os.environ, "PATH": os.pathsep.join(path)}
+        runs = [(src, []) for src in programs]
+        # The check program as a program of this package includes wz's header by its name here.
+        check = work / CHECK_PROGRAM.name
+        copy_named(CHECK_PROGRAM, check, header)
+        runs.append((check, [statement["digest"], str(package / CATALOG_SAMPLE)]))
+        for src, args in runs:
+            exe = compile_program(vs, vcvars, package, where, src, work, libraries, sanitizer)
+            if exe is None:
+                verdict = "did not compile or link: FAIL"
+            else:
+                verdict = run_verdict(src, exe, args, env)
+            failed += not verdict.startswith("PASS")
+            say(f"pico-package-test on Windows {arch}: {where} {src.name}{under}: {verdict}")
+    return failed
 
 
 # ---------------------------------------------------------------------------
@@ -2569,6 +2641,22 @@ def selftest() -> int:
     expect("the compiler of the x86 width is set up by vcvarsall with its argument",
            '\\VC\\Auxiliary\\Build\\vcvarsall.bat" x86 > nul\r\n' in script
            and script.endswith("cl /nologo /std:c11 /DZENOH_WINDOWS /c a.c\r\n"))
+    plain = program_args(pathlib.Path("C:/p"), "release", pathlib.Path("C:/w/a.c"),
+                         pathlib.Path("C:/w/release-a.exe"), ("lib_a", "lib_b"))
+    expect("a program is compiled against the package's headers and every import library of its form",
+           plain.startswith('/I"') and '"C:/p/release/lib/lib_a.lib" "C:/p/release/lib/lib_b.lib"' in plain.replace("\\", "/")
+           and "/fsanitize" not in plain and "/link" not in plain)
+    sanitized = program_args(pathlib.Path("C:/p"), "release", pathlib.Path("C:/w/a.c"),
+                             pathlib.Path("C:/w/release-a.exe"), ("lib_a",), "address")
+    expect("a sanitized program is compiled with the sanitizer and debug information, and linked last "
+           "without incremental linking",
+           sanitized.startswith("/fsanitize=address /Zi /Fd:") and sanitized.endswith("/link /INCREMENTAL:NO")
+           and '"C:/p/release/lib/lib_a.lib"' in sanitized.replace("\\", "/"))
+    expect("each width names the AddressSanitizer runtime DLL of its own architecture",
+           set(ASAN_RUNTIME) == set(ARCHES) and ASAN_RUNTIME["x86"].endswith("-i386.dll")
+           and ASAN_RUNTIME["x64"].endswith("-x86_64.dll"))
+    expect("every sanitizer the packager takes has a name it reports runs under",
+           set(SANITIZERS) == set(SANITIZER_NAMES))
     expect("a profile name is a word list, not a path",
            PROFILE_ID_RE.match("host-peer-ext-admin") is not None and PROFILE_ID_RE.match("../x") is None
            and PROFILE_ID_RE.match("a--b") is None)
@@ -3752,6 +3840,10 @@ def main(argv: list[str]) -> int:
             return 1 if findings else 0
         if len(argv) == 3 and argv[1] == "--test":
             return test(pathlib.Path(argv[2]))
+        if len(argv) == 5 and argv[1] == "--test" and argv[3] == "--sanitizer":
+            if argv[4] not in SANITIZERS:
+                raise Refusal(f"no sanitizer {argv[4]!r}: MSVC's compiler has {', '.join(SANITIZERS)}")
+            return test(pathlib.Path(argv[2]), argv[4])
         if len(argv) == 4 and argv[1] == "--release":
             directory = pathlib.Path(argv[2])
             findings, sums = release_findings(directory, git("rev-parse", "HEAD"), argv[3])

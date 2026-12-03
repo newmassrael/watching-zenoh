@@ -197,7 +197,20 @@
       "allowed_consecutive_red": 10,
       "declared": "2026-11-23",
       "expires": "2027-01-22",
-      "note": "recorded in docs/verification.md under the findings of Layer Vtsan"
+      "note": "recorded in docs/verification.md under the findings of Layer Vtsan; red on the five completed main runs of 2026-12-02 (46824051105 to 46932458400) for no report of the sanitizer: the library unit of wz-capi-coop did not compile its tests in the C library's feature set (three test reads unused under -D warnings), and the 13 C programs read PASS on the last four of them"
+    },
+    {
+      "workflow": ".github/workflows/platform.yml",
+      "job": "package-windows",
+      "step": "the package's C programs under AddressSanitizer against the nostd DLL (observed)",
+      "kind": "continue-on-error",
+      "why_soft": "the examples and the check program of the release package compiled with MSVC's AddressSanitizer and run against each build's DLL as it ships, on both widths; a new step whose first reading is its first main run, and the first run of MSVC's sanitizer over these programs on either width",
+      "gate_when": "every verdict line of both widths reads PASS on two consecutive main runs; then the step drops continue-on-error and the release proof's sanitizer cells name it as a gate",
+      "promote_after_green": 2,
+      "allowed_consecutive_red": 2,
+      "declared": "2026-12-03",
+      "expires": "2027-03-02",
+      "note": "added on 2026-12-03 with no main run read yet"
     }
   ]
 }
