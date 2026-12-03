@@ -238,3 +238,9 @@ records `format 2: notation` in its `changes`. `--check` judges a committed chan
 against the headers' own reading in both notations: the rewritten baseline must be the headers'
 format 2 facts, and the old one must hold against their format 1 facts. Without the pinned compiler
 that judgement is deferred.
+
+An array is spelled with its length in each dimension (`uint8_t[16]`, `uint8_t[2][3]`), read from
+each subrange's `DW_AT_count`, which clang writes, or its `DW_AT_upper_bound`; `[]` is left for
+an array that states none, a flexible array member. Both notations spell arrays so. Baselines
+written while the gate read the upper bound alone spell every array `[]`, so their next rewrite
+records each array's length as a break.

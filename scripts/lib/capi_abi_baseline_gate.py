@@ -415,6 +415,28 @@ def ref(value: str | None) -> int | None:
     return int(m.group(1), 16) if m else None
 
 
+def number(value: str) -> int:
+    """An attribute's constant as readelf prints it, decimal or 0x hexadecimal."""
+    return int(value.split()[0], 0)
+
+
+def dims(die: dict) -> list[int | None]:
+    """An array's length in each dimension, None where it states none (a flexible array member).
+    clang writes a length as DW_AT_count; DWARF lets a compiler write DW_AT_upper_bound instead."""
+    out: list[int | None] = []
+    for c in die["children"]:
+        if c["tag"] != "DW_TAG_subrange_type":
+            continue
+        a = c["attrs"]
+        if "DW_AT_count" in a:
+            out.append(number(a["DW_AT_count"]))
+        elif "DW_AT_upper_bound" in a:
+            out.append(number(a["DW_AT_upper_bound"]) + 1)
+        else:
+            out.append(None)
+    return out
+
+
 class Model:
     """The layouts a probe's public names reach by value, named as C spells them."""
 
@@ -490,10 +512,8 @@ class Model:
         if tag == "DW_TAG_pointer_type":
             return self.pointer(off)
         if tag == "DW_TAG_array_type":
-            dims = "".join(f"[{int(c['attrs']['DW_AT_upper_bound'], 0) + 1}]"
-                           if "DW_AT_upper_bound" in c["attrs"] else "[]"
-                           for c in d["children"] if c["tag"] == "DW_TAG_subrange_type")
-            return self.spell(self.of(d), by_value) + dims
+            return self.spell(self.of(d), by_value) + "".join(
+                "[]" if n is None else f"[{n}]" for n in dims(d))
         if tag == "DW_TAG_subroutine_type":
             return self.subroutine(off)
         return f"<{tag}>"
@@ -1271,6 +1291,8 @@ typedef struct { int32_t a; } z_anon_t;
 int z_anon_take(z_anon_t in);
 typedef struct z_named_t { int32_t a; } z_named_t;
 int z_named_take(z_named_t in);
+typedef struct z_array_t { uint8_t id[16]; uint8_t grid[2][3]; } z_array_t;
+int z_array_take(z_array_t in);
 """
 # A door under a capability guard, one under a switch that is no capability, and one under none,
 # for the erratum of a frozen baseline; GATED_ON is the arm's config.h that turns the first on (a
@@ -1391,6 +1413,9 @@ def cmd_selftest() -> int:
     expect("a pointer to const pointers to const char is spelled as C writes it",
            spelled["functions"].get("zext_config_key_ids")
            == "int zext_config_key_ids(void *, const uint16_t *, const char *const *, size_t)")
+    expect("an array member is spelled with its length in each dimension",
+           spelled["types"].get("struct <z_array_t>")
+           == "struct <z_array_t> size=22 {id@0:uint8_t[16]; grid@16:uint8_t[2][3]}")
     expect("an anonymous struct passed by value is frozen under its typedef's key",
            "struct <z_anon_t>" in spelled["types"]
            and spelled["types"].get("z_anon_t") == "typedef z_anon_t = struct <z_anon_t>")
