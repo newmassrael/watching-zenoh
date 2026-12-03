@@ -715,7 +715,7 @@ fn an_undeclare_returns_after_its_call_on_another_thread_and_the_drop() {
     use std::time::Duration;
 
     let router = Router::start(CatchAll::Held);
-    let engine = open(&router);
+    let engine = open_delivering(&router);
     let dropped_on: Arc<Mutex<Option<std::thread::ThreadId>>> = Arc::default();
     let (entered, inside) = channel::<()>();
     let (release, released) = channel::<()>();
@@ -799,7 +799,7 @@ fn an_undeclare_returns_after_its_call_on_another_thread_and_the_drop() {
 #[test]
 fn an_undeclare_in_its_own_callback_returns_and_the_drop_follows_the_call() {
     let router = Router::start(CatchAll::Held);
-    let engine = open(&router);
+    let engine = open_delivering(&router);
     let dropped_on: Arc<Mutex<Option<std::thread::ThreadId>>> = Arc::default();
     let seen_at_return: Arc<Mutex<Option<Option<std::thread::ThreadId>>>> = Arc::default();
     let own: Arc<Mutex<Option<EntityRow>>> = Arc::default();
