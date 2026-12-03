@@ -6616,7 +6616,7 @@ def cmd_selftest() -> int:
     expect("the build script is told each policy a capability carries, by its environment name",
            "pub const CARRIED: &[(&str, &str)] = &[\n" in items
            and all(f'("{pol["kconfig"]}","{pol["capability"]}"),'
-                   in re.sub(r"\s", "", items.split("pub const CARRIED")[1])
+                   in re.sub(r"\s", "", items.split("pub const CARRIED")[1]).replace(",)", ")")
                    for pol in decl["policies"] if "capability" in pol))
     expect("a word that would need escaping is refused, never escaped",
            not _refuses_word("a-cap") and _refuses_word('a"cap') and _refuses_word("a cap"))
