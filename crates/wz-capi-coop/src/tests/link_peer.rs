@@ -12,7 +12,7 @@ use wz_capi_port::{
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::query_options::QueryOptions;
-use wz_session_core::query_sink::{QueryView, ReplyOut};
+use wz_session_core::query_sink::{AnswerParts, QueryView, ReplyOut};
 use wz_session_core::reply_sink::ReplyView;
 use wz_session_core::session_zid::SessionZid;
 use wz_session_core::sink::SampleView;
@@ -67,7 +67,7 @@ fn answering(session: &dyn SessionEngine) -> Seen {
                 sink: QueryableSink::shared(
                     move |query: &dyn QueryView, out: &mut dyn ReplyOut, _: &dyn QueryHolder| {
                         into.lock().unwrap().push(query.link_peer());
-                        out.reply_keyed("demo/t/answer", b"answer")
+                        out.send(AnswerParts::keyed("demo/t/answer", b"answer"))
                             .expect("a reply on a key under the query's");
                     },
                 ),
