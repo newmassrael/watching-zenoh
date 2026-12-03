@@ -12178,6 +12178,21 @@
         "The heads map and the session-table memory are not counted in the handle's `memory` document, so its figures stay a floor.",
         "A decryption pass or a reopened list restamps every flow, so the next flagged call writes every head (correct, not minimal)."
       ]
+    },
+    "Round 4875": {
+      "decision_summary": "Round 4874 landed the live-handle doors for unchanged flow heads and moved session rows, and with them five removal sites in wz-capture that discard_site_lint had not seen: the flow table's revision stamps leaving with their row, the session-table since-memory moving its held rows and letting go of gone rows a consumer was told of, and two test consumers applying a since document. None drops evidence read from a capture; each is now registered in the lint's ALLOWED list with the reason it owes nothing. The other static-gate reds measured on the same main belong to other landings and are repaid in another lane.",
+      "changes_bullets": [
+        "scripts/lib/discard_site_lint.py: five ALLOWED entries for the round-4874 sites, each with its reason."
+      ],
+      "verification_bullets": [
+        "discard_site_lint: OK (150 sites, 111 registered); its selftest passes."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
