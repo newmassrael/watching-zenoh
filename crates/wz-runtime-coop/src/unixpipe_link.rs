@@ -293,6 +293,9 @@ struct PipeShape<N: CountKind> {
     lent: N::Buffers,
     cells: N::Cells,
     owner_waits: bool,
+    /// Whether a link keeps what its stream did not take ([`SessionLinks::owe_streams`]).
+    #[cfg(feature = "tx-stream-owed")]
+    owes_streams: bool,
     tx_slots: usize,
     tx_capacity: usize,
 }
@@ -312,6 +315,8 @@ impl<N: CountKind> Default for PipeShape<N> {
             lent: Default::default(),
             cells: Default::default(),
             owner_waits: false,
+            #[cfg(feature = "tx-stream-owed")]
+            owes_streams: true,
             tx_slots: 0,
             tx_capacity: 0,
         }
@@ -338,6 +343,8 @@ impl<N: CountKind> PipeShape<N> {
             if self.owner_waits {
                 link.wait_by_owner();
             }
+            #[cfg(feature = "tx-stream-owed")]
+            link.owe_stream(self.owes_streams);
             link
         })?;
         Ok(T::opened(placed))
@@ -703,6 +710,8 @@ impl<S, O: FifoOpen, N: CountKind> UnixpipeLinks<S, O, N> {
                 lent: Default::default(),
                 cells: Default::default(),
                 owner_waits: self.shape.owner_waits,
+                #[cfg(feature = "tx-stream-owed")]
+                owes_streams: self.shape.owes_streams,
                 tx_slots: self.shape.tx_slots,
                 tx_capacity: self.shape.tx_capacity,
             },
@@ -795,6 +804,12 @@ where
     fn lend_cells(&mut self, cells: N::Cells) {
         self.shape.cells = cells;
         self.links.lend_cells(cells);
+    }
+
+    #[cfg(feature = "tx-stream-owed")]
+    fn owe_streams(&mut self, owes: bool) {
+        self.shape.owes_streams = owes;
+        self.links.owe_streams(owes);
     }
 
     #[cfg(feature = "udp-listen")]

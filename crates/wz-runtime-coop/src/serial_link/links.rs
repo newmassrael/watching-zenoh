@@ -1088,6 +1088,12 @@ where
         self.links.lend_cells(cells);
     }
 
+    // A serial link writes no stream of the policy's: the stack it wraps is told.
+    #[cfg(feature = "tx-stream-owed")]
+    fn owe_streams(&mut self, owes: bool) {
+        self.links.owe_streams(owes);
+    }
+
     #[cfg(feature = "udp-listen")]
     fn lend_ports(&mut self, ports: N::Ports) -> Result<(), usize> {
         self.links.lend_ports(ports)

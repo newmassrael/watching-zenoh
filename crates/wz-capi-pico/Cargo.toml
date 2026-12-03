@@ -799,8 +799,9 @@ tx-held-wait = [
 ]
 # `tx-stream-owed`: a stream link's send that never waits for its stream; what the stream did not
 # take is owed and written by a later step, and the link answers a question of room from its
-# stream within the message's wait. Off, each frame is written whole by a send that waits for the
-# stream, as zenoh-pico's link write does, and the link has room whenever it has a slot.
+# stream within the message's wait, for a session whose policy of the same name is on. Off, or with
+# the policy off, each frame is written whole by a send that waits for the stream, as zenoh-pico's
+# link write does, and the link has room whenever it has a slot.
 tx-stream-owed = [
     "wz-capi-core?/tx-stream-owed",
     "wz-capi-coop?/tx-stream-owed",

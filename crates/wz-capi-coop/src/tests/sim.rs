@@ -145,6 +145,29 @@ pub(super) const SEEDS: [u64; 8] = [
 /// Run `test` under each of [`SEEDS`] in order. The first seed it fails under fails the test,
 /// that seed named in the message: a run of one seed is a function of it, so the seed is all a
 /// failure needs to be had again.
+/// `policy` with the session's stream links keeping what their streams did not take (the
+/// `tx-stream-owed` policy on), what a test of a stream that fills stands on: a link that writes
+/// each frame whole waits inside its write for room the world withholds. `None` where the build's
+/// domain holds only off.
+#[cfg(feature = "tx-stream-owed")]
+pub(super) fn owing(
+    mut policy: wz_session_core::policy::SessionPolicy,
+) -> Option<wz_session_core::policy::SessionPolicy> {
+    policy
+        .select_tx_stream_owed(wz_session_core::policy::TxStreamOwed::On)
+        .ok()?;
+    Some(policy)
+}
+
+/// [`each_seed`] where the build selects the `tx-stream-owed` policy on ([`owing`]); nothing
+/// where its domain holds only off.
+#[cfg(feature = "tx-stream-owed")]
+pub(super) fn each_owing_seed(test: impl Fn(u64)) {
+    if owing(wz_session_core::policy::SessionPolicy::defaults()).is_some() {
+        each_seed(test);
+    }
+}
+
 pub(super) fn each_seed(test: impl Fn(u64)) {
     for seed in SEEDS {
         if let Err(failure) = std::panic::catch_unwind(AssertUnwindSafe(|| test(seed))) {
@@ -1927,6 +1950,16 @@ impl Sim {
             .expect("the session opens")
     }
 
+    /// [`Self::open_ip`] with its stream links keeping what their streams did not take
+    /// ([`owing`]), in a test run by [`each_owing_seed`].
+    #[cfg(feature = "tx-stream-owed")]
+    pub(super) fn open_ip_owing(&self, config: CoopConfig) -> EngineHold<IpEngine> {
+        let policy = owing(crate::engine::resolve_policy(&config))
+            .expect("the build selects tx-stream-owed on, as each_owing_seed found");
+        self.open_ip_keyed(SESSION_HOST, config, policy, crate::OpenKeyIds::none())
+            .expect("the session opens")
+    }
+
     /// [`Self::open_ip_on`] under `policy`, holding the key ids `key_ids` names
     /// (`CoopEngine::open_with_key_ids`): its answer handed back, so a test holds an open to its
     /// refusal as well as to the session it opens.
@@ -3304,10 +3337,10 @@ fn a_wait_is_at_rest_only_while_the_world_rests_by_its_facts() {
 
     const WAITS: usize = 256;
 
-    each_seed(|seed| {
+    each_owing_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
-        let engine = sim.open_ip(CoopConfig {
+        let engine = sim.open_ip_owing(CoopConfig {
             endpoints: vec![format!("tcp/{STAND_IN_AT}")],
             ..sim.config()
         });
@@ -4064,10 +4097,10 @@ fn an_unread_end_and_an_untaken_connection_wait_for_their_readers() {
 fn neither_input_waiting_nor_a_write_owed_is_rest() {
     use wz_session_core::publish_options::PublishOptions;
 
-    each_seed(|seed| {
+    each_owing_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
-        let engine = sim.open_ip(CoopConfig {
+        let engine = sim.open_ip_owing(CoopConfig {
             endpoints: vec![format!("tcp/{STAND_IN_AT}")],
             ..sim.config()
         });

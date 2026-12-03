@@ -1574,6 +1574,17 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         let _ = cells;
     }
 
+    /// Whether every stream link the stack opens from now on keeps the part of a frame its stream
+    /// did not take, owed for a later step, or writes each frame whole, waiting for its stream as
+    /// zenoh-pico's link write does: the `tx-stream-owed` policy of the session the links serve
+    /// (`StreamDriver::owe_stream`), told before the session dials or listens. A stack told
+    /// nothing keeps what its links owe. The default ignores it, as a stack that opens no stream
+    /// link does.
+    #[cfg(feature = "tx-stream-owed")]
+    fn owe_streams(&mut self, owes: bool) {
+        let _ = owes;
+    }
+
     /// Where every udp port the stack opens from now on keeps its peers and the datagrams it
     /// sorted for them, and reads and holds those datagrams until the links of their peers take
     /// them, for the session the ports serve

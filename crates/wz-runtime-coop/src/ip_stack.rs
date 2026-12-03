@@ -553,6 +553,8 @@ impl<N: CountKind> LinkShape<N> {
             lent: Default::default(),
             place: LinkPlace {
                 owner_waits: self.place.owner_waits,
+                #[cfg(feature = "tx-stream-owed")]
+                owes_streams: self.place.owes_streams,
                 cells: Default::default(),
             },
         }
@@ -565,6 +567,9 @@ impl<N: CountKind> LinkShape<N> {
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 struct LinkPlace<N: CountKind> {
     owner_waits: bool,
+    /// Whether a stream link keeps what its stream did not take ([`SessionLinks::owe_streams`]).
+    #[cfg(feature = "tx-stream-owed")]
+    owes_streams: bool,
     /// Where every link is placed ([`SessionLinks::lend_cells`]): in a cell of the session's
     /// table when it lent the stack one, and none on the heap; on the heap otherwise.
     cells: N::Cells,
@@ -586,6 +591,8 @@ impl<N: CountKind> Default for LinkPlace<N> {
     fn default() -> Self {
         Self {
             owner_waits: false,
+            #[cfg(feature = "tx-stream-owed")]
+            owes_streams: true,
             cells: Default::default(),
         }
     }
@@ -614,6 +621,8 @@ impl<N: CountKind> LinkPlace<N> {
             if self.owner_waits {
                 link.wait_by_owner();
             }
+            #[cfg(feature = "tx-stream-owed")]
+            link.owe_stream(self.owes_streams);
             link
         })
     }
@@ -639,6 +648,8 @@ impl<N: CountKind> LinkPlace<N> {
             if self.owner_waits {
                 link.wait_by_owner();
             }
+            #[cfg(feature = "tx-stream-owed")]
+            link.owe_stream(self.owes_streams);
             link
         })
     }
@@ -1019,6 +1030,13 @@ where
     /// after this, is placed through `cells`.
     fn lend_cells(&mut self, cells: N::Cells) {
         self.shape.place.cells = cells;
+    }
+
+    /// Every stream link these links open from now on, dialled or taken off a port that is
+    /// listened on after this, keeps what its stream did not take as `owes` says.
+    #[cfg(feature = "tx-stream-owed")]
+    fn owe_streams(&mut self, owes: bool) {
+        self.shape.place.owes_streams = owes;
     }
 
     /// Every udp port these links listen on from now on keeps its peers and their datagrams in

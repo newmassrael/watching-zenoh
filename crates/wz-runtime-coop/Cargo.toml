@@ -215,7 +215,9 @@ udp-listen = ["alloc", "session-unicast"]
 # `tx-stream-owed`: a stream link's send that never waits for its stream (`stream_link`). The
 # part of a frame the stream did not take is owed in the frame's slot and written by the next step
 # that finds the stream room, and a question of room waits for the stream within the message's
-# own wait, as zenoh's queue does. A behaviour zenoh-pico's link does not have: its write waits
+# own wait, as zenoh's queue does, for a link whose stack is told so (`SessionLinks::owe_streams`,
+# the session's `tx-stream-owed` policy; a stack told nothing keeps it). A behaviour zenoh-pico's
+# link does not have: its write waits
 # for the socket until the batch is taken whole (`vendor/zenoh-pico/src/link/link.c` @
 # `z_result_t _z_link_send_wbuf(`). On in a build that names nothing; the pico ABI turns it on
 # through its capability of the same name (deploy/wz-config.toml), which the zenoh-pico preset
