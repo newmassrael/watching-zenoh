@@ -483,7 +483,6 @@ pub fn place_next_link<T: TimeSource>(
 /// parameterised over a [`SessionActionsBinding`] wrapping a clone of
 /// `actions`. The caller retains `actions` (to read trace / observe link
 /// state) and drives the engine with [`drive_session_until_terminal`].
-/// Mirrors [`crate::scouting_glue::new_scouting_engine`].
 ///
 /// Stage 4b — the construction body moved to the runtime-agnostic
 /// [`wz_session_core::drive::new_session_engine`] so the AP profile + the

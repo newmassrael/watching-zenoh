@@ -131,7 +131,7 @@ fn scout_window(
         bind_scout_sockets, scout_interface_addresses, ScoutFanOut,
     };
     use wz_runtime_tokio::scouting_glue::{
-        drive_scouting_until_resolved, new_scouting_engine, ScoutParams, ScoutingActions,
+        drive_scouting_until_resolved, HelloList, ScoutParams, ScoutWindow,
     };
     use wz_runtime_tokio::{McastSocketConfig, UdpDriver};
 
@@ -176,7 +176,7 @@ fn scout_window(
         else {
             return Vec::new();
         };
-        let actions = ScoutingActions::new(ScoutParams {
+        let mut window = ScoutWindow::new(ScoutParams {
             what,
             zid,
             // The caller's whole budget IS the window: upstream hands its
@@ -185,17 +185,17 @@ fn scout_window(
             timeout_ms: budget_ms,
             exit_on_first,
         });
-        let mut engine = new_scouting_engine(&actions);
+        let mut hellos = HelloList::new();
 
         let _ = drive_scouting_until_resolved(
             &mut driver,
-            &actions,
-            &mut engine,
+            &mut window,
+            &mut hellos,
             &clock,
             None,
             SCOUT_TICK_MS,
         )
         .await;
-        actions.scouted_hellos()
+        hellos.into_hellos()
     })
 }

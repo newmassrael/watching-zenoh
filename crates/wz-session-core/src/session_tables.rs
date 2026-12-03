@@ -2405,6 +2405,9 @@ pub enum TakenRow<F: RowCallbacks> {
 
 impl<F: RowCallbacks> TakenRow<F> {
     /// What the caller drops of a row of the subscribers' one table, of the kind its callback is.
+    /// Out of line: every undeclaration and every end of the session hands a callback through it,
+    /// and each carried the move of every kind's callback.
+    #[inline(never)]
     fn of_listener(callback: SubscriberCallback<F>) -> Self {
         match callback {
             Listener::Samples(callback) => Self::Subscriber(callback),
@@ -2919,6 +2922,8 @@ pub type HeldKeyexprs = (Option<KeyexprHandle>, Option<KeyexprHandle>);
 
 /// Take one hold of the declaration `handle` names off it: its id when that was the last, and the
 /// declaration is gone.
+// Out of line: each undeclaration inlined the release of its prefix's hold.
+#[inline(never)]
 fn release_keyexpr<P: Storage>(
     keyexprs: &mut Keyexprs<P>,
     handle: KeyexprHandle,
@@ -3062,6 +3067,9 @@ where
 }
 
 /// `key` as the wire carries it, by the declarations of `keyexprs` ([`SessionTables::wire_of`]).
+// Out of line: each writer of a declaration and of its retraction inlined the lookup of its
+// prefix and the cut of its suffix.
+#[inline(never)]
 fn wire_form<'k, P: Storage>(keyexprs: &Keyexprs<P>, key: &'k EntityKey<P::Key>) -> WireForm<'k> {
     let whole = text(&key.key);
     let literal = WireForm {
@@ -4348,6 +4356,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// The row of the one table of entities `row` names, of the kind its table's name says, read
     /// by one lookup whichever kind it is: `None` for a row that stands no more, a row of another
     /// kind, and a table that holds no entity (the key expressions, the write filters).
+    // Out of line: each reader of an entity by its row inlined the kind check and the lookup.
+    #[inline(never)]
     fn entity_row(&self, row: DeclaredRow) -> Option<&Subscriber<F, P>> {
         let kind = row.table.listener()?;
         // A kind the tables keep no row of names none, read before the table is.
@@ -4363,7 +4373,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// undeclaration does ([`Self::undeclare_subscriber`] and its kin): one answer for every kind,
     /// what the caller drops a [`TakenRow`]. A liveliness subscriber's retraction is its
     /// Interest's Final, which names no key, so its answer names none. `None` where that kind's
-    /// undeclaration answers none, and for a row of a table that holds no entity.
+    /// undeclaration answers none, and for a row of a table that holds no entity. Out of line: an
+    /// entity's undeclaration and the session's end each take a row through it, and each carried
+    /// the answer's making again, field by field.
+    #[inline(never)]
     pub fn undeclare_row(
         &mut self,
         row: DeclaredRow,
@@ -5272,6 +5285,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// One leg of the standing get `handle` names has its Final, or will have none (its face is
     /// gone): what is left of the get. The last leg ends it answered; an ended get has no leg.
+    // Out of line: each end of a get's leg, by its answer, its timeout or its face, inlined it.
+    #[inline(never)]
     pub fn end_leg(&mut self, handle: PendingGetHandle) -> Option<LegEnded> {
         self.end_legs(handle, 1)
     }

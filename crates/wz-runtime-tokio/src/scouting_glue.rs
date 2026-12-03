@@ -18,10 +18,10 @@
 //! ## IO ownership — actions are pure, the loop owns the socket
 //!
 //! The script actions are **pure** — `scout_emit` encodes a Scout frame
-//! and stages the bytes in [`ScoutingActions::pending_scout`];
-//! `record_hello_and_emit` records the staged [`ScoutedHello`]. All socket
-//! IO lives in the async [`drive_scouting_until_resolved`] loop, which owns
-//! the `&mut` link driver. This (a) keeps the actions trivially
+//! the window ([`ScoutWindow`]) answers from `open`; `record_hello_and_emit`
+//! marks the staged Hello taken, which the window's record keeps. All socket
+//! IO lives in the async [`drive_window`] loop, which owns the `&mut` link
+//! driver. This (a) keeps the actions trivially
 //! unit-testable without a socket, and (b) makes the `link.tx_failed` arm
 //! real: a failed multicast send feeds `LinkTxFailed` instead of being
 //! unreachable.
@@ -37,18 +37,14 @@
 //! Hello (zenoh-pico `__z_scout` does the same: send the wbuf, then read
 //! replies on the same link).
 //!
-//! ## Action state sharing — the trait moves, the Arc stays
+//! ## The window and its record are the caller's
 //!
-//! [`wz_session_core::scouting::ScoutingPolicy<A>`] takes `A` (the action
-//! impl) **by value**, and the engine's policy field is private, so the
-//! drive loop cannot read the staging slots back out of the engine. The
-//! shared state therefore lives in an [`ScoutingActions`] the caller holds
-//! behind an `Arc`; the policy is parameterised over a thin
-//! [`ScoutActionsBinding`] newtype that wraps a clone of that `Arc` and
-//! impls the generated trait through the `Arc`'s interior-mutable slots.
-//! (The trait cannot be impl'd directly on `Arc<ScoutingActions>` — the
-//! orphan rule rejects `impl ForeignTrait for Arc<Local>` since `Arc` is
-//! not a fundamental type — so the local newtype carries the impl.)
+//! The window ([`ScoutWindow`]) holds the machine and the plain values its
+//! actions write, so the loop borrows it and nothing is shared behind a lock.
+//! What a window takes goes to the record the caller lends it
+//! ([`HelloRecord`]): a [`HelloList`] of decoded Hellos for
+//! [`drive_scouting_until_resolved`], or a record of the caller's own for
+//! [`drive_window`], which can hand each Hello on as the window takes it.
 //!
 //! ## Timeout ownership — the loop owns the clock
 //!
@@ -61,14 +57,12 @@
 //! Mirrors the reassembly dispatcher's deadline-sweep split (FSM owns the
 //! transition, runtime owns the clock; the value stays spec-sourced).
 
-use std::sync::Arc;
-
 #[cfg(test)]
 use wz_codecs::wire_const;
 use wz_session_core::link::{LinkEvent, TxFrame};
 use wz_session_core::reliability::Reliability;
 // R311y428 — `pub` (was a private `use`): re-exported alongside the
-// `ScoutingActions::new` it parameterises, mirroring `session_glue`'s
+// window it parameterises, mirroring `session_glue`'s
 // `SessionInitParams` / `WhatAmI` re-export (session_glue.rs:178) and for the
 // same reason. A consumer reaches this crate through the wz facade
 // (`wz::runtime_tokio::*`), which re-exports no `wz-session-core` path of its
@@ -76,78 +70,109 @@ use wz_session_core::reliability::Reliability;
 // from there — its parameter type is unnameable. The in-tree tests never hit
 // it: they carry a direct wz-session-core dev-dep the facade's consumers lack.
 // R2334 — the initiator's ignore verdict. Re-exported because it is part of
-// this module's READ surface: `ScoutingActions::ignored_datagrams` returns it,
-// so a caller must be able to name it without depending on the core crate.
+// this module's READ surface: `HelloList::ignored` returns it, so a caller
+// must be able to name it without depending on the core crate.
 // R2610 — `hello_advances_window` joins them for the same reason: it is the
 // rule the window applies to decide whether an observed Hello ends the cycle,
-// and a caller reading `ignored_datagrams` cannot interpret a
+// and a caller reading `HelloList::ignored` cannot interpret a
 // `LocatorlessHello` entry without being able to name it.
 pub use wz_session_core::scout_initiator::{
     classify_ignored_scout_rx, hello_advances_window, ScoutRxIgnored,
 };
 pub use wz_session_core::scout_params::ScoutParams;
-// The window itself (the actions, the hello decode, the machine and its pump) is the session's
+// The window itself (the machine, its actions and the hello decode) is the session's
 // (`wz_session_core::scouting_host`): it names no socket and no executor, so the cooperative
-// host pumps the same value. What stays here is this runtime's half, the drive loop that owns a
+// host runs the same value. What stays here is this runtime's half, the drive loop that owns a
 // tokio link driver and a tokio timer.
 #[cfg(test)]
 use wz_codecs::{scout::Scout, whatami::WhatAmI};
 #[cfg(test)]
-use wz_session_core::scouting::{ScoutingEvent, ScoutingHelloReceivedRef, ScoutingState};
+use wz_session_core::scouting::ScoutingState;
+pub use wz_session_core::scouting_host::hello_list::HelloList;
+pub use wz_session_core::scouting_host::window::{HelloRecord, ScoutWindow};
 pub use wz_session_core::scouting_host::{decode_scouted_hello, ScoutOutcome, ScoutedHello};
-use wz_session_core::scouting_host::{
-    open_window, window_datagram, window_outcome, window_resolved, window_sent, window_tick,
-};
 
 use wz_runtime_core::TimeSource;
 
-use crate::runtime_impl::TokioRuntime;
 use crate::LinkDriver;
 
-/// Shared host state for one active-scouting cycle, over the tokio runtime's locks unless a
-/// runtime is named: the session's own type (`wz_session_core::scouting_host::ScoutingActions`).
-pub type ScoutingActions<R = TokioRuntime> = wz_session_core::scouting_host::ScoutingActions<R>;
-
-/// The generated policy's owner of the shared state, over the tokio runtime unless a runtime is
-/// named: a binding that reaches the state through the caller's `Arc`.
-pub type ScoutActionsBinding<R = TokioRuntime> =
-    wz_session_core::scouting_host::ScoutActionsBinding<Arc<ScoutingActions<R>>>;
-
-/// Build a production scouting engine: the compiled scouting machine
-/// ([`wz_session_core::scouting_host::ScoutEngine`]) over the generated policy, parameterised
-/// over a [`ScoutActionsBinding`] wrapping a clone of `actions`.
-/// The caller retains `actions` and drives the engine with [`drive_scouting_until_resolved`].
-pub fn new_scouting_engine(
-    actions: &Arc<ScoutingActions>,
-) -> wz_session_core::scouting_host::ScoutEngine<Arc<ScoutingActions>> {
-    wz_session_core::scouting_host::new_scouting_engine(actions)
-}
-
-/// Drive one active-scouting cycle to resolution: emit a Scout on the
-/// multicast `driver`, then await a Hello until the
-/// [`ScoutParams::timeout_ms`] window elapses.
+/// Drive `window` to resolution on the multicast `driver`, recording what it takes in
+/// `record`: emit its Scout, then read the group until a Hello ends the window or its
+/// [`ScoutParams::timeout_ms`] elapses.
 ///
 /// The engine-free FSM arms no timer of its own (engine-free no_std binds
 /// `NoOpHal`, so a `<send delay>` would never fire), so this loop owns the
-/// clock: it records a monotonic start instant on entry and raises
-/// `ScoutingEvent::ScoutTimerElapsed` once `timeout_ms` has elapsed with
-/// no Hello (driving the FSM's `AwaitingHello -> Idle` timeout). A Hello
-/// datagram races the `tick_interval_ms` cadence via `poll_event`, so the
-/// common case resolves as soon as the peer replies. The window duration
-/// is the spec-sourced `ScoutParams::timeout_ms`, not duplicated here.
+/// clock: the window's budget runs from the moment its Scout was handed to the
+/// driver, and the window raises `ScoutingEvent::ScoutTimerElapsed` once it has
+/// elapsed with no Hello ending it. A Hello datagram races the
+/// `tick_interval_ms` cadence via `poll_event`, so the common case resolves as
+/// soon as the peer replies.
 ///
 /// `max_iters` bounds the select loop for tests; production passes `None`.
-/// Returns once the FSM returns to `Idle` (Hello captured or timed out) or
-/// the link is lost. With [`ScoutParams::exit_on_first`] clear the FSM
-/// self-transitions on every Hello, so only the deadline ends the cycle and
-/// every responder in the window is recorded — read them from
-/// [`ScoutingActions::scouted_hellos`] when this returns, which is where
-/// upstream reads them too (`_z_scout` drains the list `__z_scout_loop`
-/// filled, AFTER the window, `src/net/primitives.c:81-90`).
+/// `None` once the window is back in `Idle` (a Hello ended it, its budget
+/// elapsed, or its Scout could not be sent), its outcome then being the
+/// record's; the outcome that cut it short otherwise
+/// ([`ScoutOutcome::LinkLost`], [`ScoutOutcome::IterationLimit`]).
+pub async fn drive_window<D, R, T>(
+    driver: &mut D,
+    window: &mut ScoutWindow,
+    record: &mut R,
+    clock: &T,
+    max_iters: Option<usize>,
+    tick_interval_ms: u64,
+) -> Option<ScoutOutcome>
+where
+    D: LinkDriver,
+    R: HelloRecord,
+    T: TimeSource,
+{
+    // Idle -> Sending: the machine stages the Scout, and this loop transmits it. The send result
+    // drives the Sending -> AwaitingHello (tx.done) vs Sending -> Idle (tx_failed) branch; a
+    // Scout that was not staged (which should not happen) counts as a failed send, so the
+    // machine returns to Idle deterministically.
+    let sent = match window.open() {
+        Some(datagram) => {
+            let frame = TxFrame { bytes: &datagram };
+            driver.send(&frame, Reliability::BestEffort).await.is_ok()
+        }
+        None => false,
+    };
+    window.sent(clock.now_monotonic_ms(), sent);
+
+    let mut iter: usize = 0;
+    while !window.resolved() {
+        if let Some(limit) = max_iters {
+            if iter >= limit {
+                return Some(ScoutOutcome::IterationLimit);
+            }
+            iter += 1;
+        }
+        tokio::select! {
+            event = driver.poll_event() => match event {
+                // What the window takes as an answer and what it names and drops is the
+                // session's (`ScoutWindow::datagram`), the same for every host.
+                LinkEvent::Rx(rx) => window.datagram(record, &rx.bytes),
+                LinkEvent::Lost { cause } => return Some(ScoutOutcome::LinkLost(cause)),
+                LinkEvent::Ready => {}
+            },
+            _ = clock.sleep(tick_interval_ms) => window.tick(clock.now_monotonic_ms()),
+        }
+    }
+    None
+}
+
+/// Drive one active-scouting window to resolution over `driver`, recording every Hello it takes
+/// in `hellos` ([`drive_window`]), and answer how it ended: the dial target `hellos` holds, or
+/// none, or what cut the window short.
+///
+/// With [`ScoutParams::exit_on_first`] clear the FSM self-transitions on every Hello, so only
+/// the deadline ends the window and every responder in it is recorded — read them from
+/// [`HelloList::hellos`] when this returns, which is where upstream reads them too (`_z_scout`
+/// drains the list `__z_scout_loop` filled, AFTER the window, `src/net/primitives.c:81-90`).
 pub async fn drive_scouting_until_resolved<D, T>(
     driver: &mut D,
-    actions: &Arc<ScoutingActions>,
-    engine: &mut wz_session_core::scouting_host::ScoutEngine<Arc<ScoutingActions>>,
+    window: &mut ScoutWindow,
+    hellos: &mut HelloList,
     clock: &T,
     max_iters: Option<usize>,
     tick_interval_ms: u64,
@@ -156,53 +181,10 @@ where
     D: LinkDriver,
     T: TimeSource,
 {
-    // Idle -> Sending: the machine stages the Scout, and this loop transmits it. The send result
-    // drives the Sending -> AwaitingHello (tx.done) vs Sending -> Idle (tx_failed) branch; a
-    // Scout that was not staged (which should not happen) counts as a failed send, so the
-    // machine returns to Idle deterministically.
-    let sent = match open_window(actions, engine) {
-        Some(datagram) => {
-            let frame = TxFrame { bytes: &datagram };
-            driver.send(&frame, Reliability::BestEffort).await.is_ok()
-        }
-        None => false,
-    };
-    window_sent(engine, sent);
-
-    // The host owns the scout deadline (see module doc). Measure the spec-sourced window
-    // against the runtime monotonic clock.
-    let start_ms = clock.now_monotonic_ms();
-
-    let mut iter: usize = 0;
-    loop {
-        if window_resolved(engine) {
-            break;
-        }
-        if let Some(limit) = max_iters {
-            if iter >= limit {
-                return ScoutOutcome::IterationLimit;
-            }
-            iter += 1;
-        }
-        tokio::select! {
-            event = driver.poll_event() => match event {
-                // What the window takes as an answer and what it names and drops is the
-                // session's (`window_datagram`), the same for every host.
-                LinkEvent::Rx(rx) => window_datagram(actions, engine, &rx.bytes),
-                LinkEvent::Lost { cause } => return ScoutOutcome::LinkLost(cause),
-                LinkEvent::Ready => {}
-            },
-            _ = clock.sleep(tick_interval_ms) => {
-                window_tick(
-                    actions,
-                    engine,
-                    clock.now_monotonic_ms().saturating_sub(start_ms),
-                );
-            }
-        }
+    match drive_window(driver, window, hellos, clock, max_iters, tick_interval_ms).await {
+        Some(cut_short) => cut_short,
+        None => hellos.outcome(),
     }
-
-    window_outcome(actions)
 }
 
 #[cfg(test)]
@@ -211,37 +193,26 @@ mod tests {
 
     use crate::runtime_impl::TokioTime;
 
-    fn fixture_actions() -> Arc<ScoutingActions> {
-        fixture_actions_mode(true)
-    }
-
-    /// `exit_on_first` is the axis this fixture parameterises: `true` is the
-    /// session-open implicit scout (pico `net/session.c:69`), `false` the
-    /// `z_scout` survey (pico `net/primitives.c:81`).
-    fn fixture_actions_mode(exit_on_first: bool) -> Arc<ScoutingActions> {
-        ScoutingActions::new(ScoutParams {
+    /// The parameters of a window that asks for routers and peers as the zid `AA BB CC DD`, for
+    /// a second. `exit_on_first` is the axis they vary: `true` is the session-open implicit
+    /// scout (pico `net/session.c:69`), `false` the `z_scout` survey (pico
+    /// `net/primitives.c:81`).
+    fn fixture_params(exit_on_first: bool) -> ScoutParams {
+        ScoutParams {
             what: 0x03, // ROUTER | PEER
             zid: Some([0xAA, 0xBB, 0xCC, 0xDD].into()),
             timeout_ms: 1000,
             exit_on_first,
-        })
+        }
     }
 
-    /// Stage a crafted datagram the way the drive loop does — through the
-    /// real decode — and feed the FSM the typed `hello.received` its guards
-    /// read. Tests that drive the engine by hand must go through this, or
-    /// they would assert against a mode the statechart never saw.
-    fn feed_hello(
-        actions: &Arc<ScoutingActions>,
-        engine: &mut wz_session_core::scouting_host::ScoutEngine<Arc<ScoutingActions>>,
-        dgram: &[u8],
-    ) {
-        if let Some(hello) = decode_scouted_hello(dgram) {
-            *actions.record().pending_hello.lock().unwrap() = Some(hello);
-        }
-        engine.process_hello_received_with(ScoutingHelloReceivedRef {
-            exit_on_first: u8::from(actions.params.exit_on_first),
-        });
+    /// A window over [`fixture_params`] whose Scout went out at time zero: it awaits a Hello.
+    fn awaiting(exit_on_first: bool) -> ScoutWindow {
+        let mut window = ScoutWindow::new(fixture_params(exit_on_first));
+        assert!(window.open().is_some(), "the window stages its Scout");
+        window.sent(0, true);
+        assert_eq!(window.state(), ScoutingState::AwaitingHello);
+        window
     }
 
     /// `scout_emit` (Idle -> Sending entering transition) stages a
@@ -249,66 +220,52 @@ mod tests {
     /// cbyte(what|I|zid_len_m1) + zid.
     #[test]
     fn scout_emit_stages_framed_datagram() {
-        let actions = fixture_actions();
-        let mut engine = new_scouting_engine(&actions);
-        engine.initialize().unwrap_or_else(|never| match never {});
-        engine.process_event(ScoutingEvent::SessionOpenRequested);
+        let mut window = ScoutWindow::new(fixture_params(true));
+        let dgram = window.open().expect("scout_emit staged a datagram");
 
-        assert_eq!(engine.get_current_state(), ScoutingState::Sending);
-        assert_eq!(actions.trace_snapshot().scout_emit, 1);
-        let dgram = actions
-            .pending_scout
-            .lock()
-            .unwrap()
-            .expect("scout_emit staged a datagram");
+        assert_eq!(window.state(), ScoutingState::Sending);
+        assert_eq!(window.trace().scout_emit, 1);
         // [S_MID_SCOUT, version, cbyte, zid(4)]
         let cbyte = 0x03 /*what*/ | 0x08 /*I*/ | ((4 - 1) << 4) /*zid_len_m1*/;
         assert_eq!(
-            dgram,
-            vec![wire_const::S_MID_SCOUT, 0x09, cbyte, 0xAA, 0xBB, 0xCC, 0xDD]
+            &dgram[..],
+            [wire_const::S_MID_SCOUT, 0x09, cbyte, 0xAA, 0xBB, 0xCC, 0xDD]
         );
     }
 
-    /// `record_hello_and_emit` decodes a staged Hello datagram and
-    /// captures its first locator.
+    /// `record_hello_and_emit` records a Hello the window takes and its first
+    /// locator becomes the dial target.
     #[test]
     fn record_hello_extracts_first_locator() {
-        let actions = fixture_actions();
-        let mut engine = new_scouting_engine(&actions);
-        engine.initialize().unwrap_or_else(|never| match never {});
-        engine.process_event(ScoutingEvent::SessionOpenRequested);
-        engine.process_event(ScoutingEvent::ScoutTxDone);
-        assert_eq!(engine.get_current_state(), ScoutingState::AwaitingHello);
+        let mut window = awaiting(true);
+        let mut hellos = HelloList::new();
 
-        // Stage a Hello carrying one locator, then drive the FSM.
-        feed_hello(
-            &actions,
-            &mut engine,
-            &craft_hello_datagram("udp/127.0.0.1:7447"),
-        );
+        window.datagram(&mut hellos, &craft_hello_datagram("udp/127.0.0.1:7447"));
 
-        assert_eq!(engine.get_current_state(), ScoutingState::Idle);
-        assert_eq!(actions.trace_snapshot().record_hello, 1);
-        assert_eq!(
-            actions.discovered_locator().as_deref(),
-            Some("udp/127.0.0.1:7447")
-        );
+        assert_eq!(window.state(), ScoutingState::Idle);
+        assert_eq!(window.trace().record_hello, 1);
+        assert_eq!(hellos.discovered_locator(), Some("udp/127.0.0.1:7447"));
     }
 
     /// `scout.timer.elapsed` (no Hello) routes through `emit_scout_timeout`
-    /// and leaves `discovered` unset.
+    /// and leaves `discovered` unset; a tick before the budget does nothing.
     #[test]
     fn scout_timeout_leaves_no_locator() {
-        let actions = fixture_actions();
-        let mut engine = new_scouting_engine(&actions);
-        engine.initialize().unwrap_or_else(|never| match never {});
-        engine.process_event(ScoutingEvent::SessionOpenRequested);
-        engine.process_event(ScoutingEvent::ScoutTxDone);
-        engine.process_event(ScoutingEvent::ScoutTimerElapsed);
+        let mut window = awaiting(true);
+        let hellos = HelloList::new();
 
-        assert_eq!(engine.get_current_state(), ScoutingState::Idle);
-        assert_eq!(actions.trace_snapshot().scout_timeout, 1);
-        assert!(actions.discovered_locator().is_none());
+        window.tick(999);
+        assert_eq!(
+            window.state(),
+            ScoutingState::AwaitingHello,
+            "inside the budget"
+        );
+        window.tick(1000);
+
+        assert_eq!(window.state(), ScoutingState::Idle);
+        assert_eq!(window.trace().scout_timeout, 1);
+        assert!(hellos.discovered_locator().is_none());
+        assert_eq!(hellos.outcome(), ScoutOutcome::TimedOut);
     }
 
     /// Build a Hello datagram `[S_MID_HELLO|L][version][cbyte][zid][VLE
@@ -367,18 +324,13 @@ mod tests {
         dgram
     }
 
-    /// Drive one staged Hello through the FSM and hand back the recorded set.
-    fn scout_one(dgram: Vec<u8>) -> (Arc<ScoutingActions>, Vec<ScoutedHello>) {
-        let actions = fixture_actions();
-        let mut engine = new_scouting_engine(&actions);
-        engine.initialize().unwrap_or_else(|never| match never {});
-        engine.process_event(ScoutingEvent::SessionOpenRequested);
-        engine.process_event(ScoutingEvent::ScoutTxDone);
-        assert_eq!(engine.get_current_state(), ScoutingState::AwaitingHello);
-        feed_hello(&actions, &mut engine, &dgram);
-        assert_eq!(engine.get_current_state(), ScoutingState::Idle);
-        let hellos = actions.scouted_hellos();
-        (actions, hellos)
+    /// Hand one Hello to an exit-on-first window and answer what it recorded.
+    fn scout_one(dgram: Vec<u8>) -> HelloList {
+        let mut window = awaiting(true);
+        let mut hellos = HelloList::new();
+        window.datagram(&mut hellos, &dgram);
+        assert_eq!(window.state(), ScoutingState::Idle);
+        hellos
     }
 
     /// R311y520 residual 4 — EVERY locator of a multi-locator Hello survives.
@@ -389,14 +341,14 @@ mod tests {
     /// the whole array).
     #[test]
     fn a_multi_locator_hello_surfaces_every_locator() {
-        let (actions, hellos) = scout_one(craft_hello_with(
+        let hellos = scout_one(craft_hello_with(
             0x01,
             &[0x01, 0x02, 0x03],
             &["udp/127.0.0.1:7447", "tcp/127.0.0.1:7448", "tcp/[::1]:7449"],
         ));
-        assert_eq!(hellos.len(), 1, "one Hello in, one record out");
+        assert_eq!(hellos.hellos().len(), 1, "one Hello in, one record out");
         assert_eq!(
-            hellos[0].locators,
+            hellos.hellos()[0].locators,
             vec![
                 "udp/127.0.0.1:7447".to_string(),
                 "tcp/127.0.0.1:7448".to_string(),
@@ -404,11 +356,8 @@ mod tests {
             ],
             "all three locators must survive in wire order"
         );
-        // The pre-existing dial-target read is unchanged: still the first.
-        assert_eq!(
-            actions.discovered_locator().as_deref(),
-            Some("udp/127.0.0.1:7447")
-        );
+        // The dial-target read is the first.
+        assert_eq!(hellos.discovered_locator(), Some("udp/127.0.0.1:7447"));
     }
 
     /// R311y520 residual 2 — version / whatami / zid reach the caller.
@@ -420,7 +369,8 @@ mod tests {
     #[test]
     fn a_hello_surfaces_its_version_role_and_zid() {
         let zid = [0xDE, 0xAD, 0xBE, 0xEF, 0x01];
-        let (_actions, hellos) = scout_one(craft_hello_with(0x02, &zid, &["udp/127.0.0.1:7447"]));
+        let hellos = scout_one(craft_hello_with(0x02, &zid, &["udp/127.0.0.1:7447"]));
+        let hellos = hellos.hellos();
         assert_eq!(hellos.len(), 1);
         assert_eq!(hellos[0].version, 0x09);
         assert_eq!(
@@ -435,54 +385,37 @@ mod tests {
     }
 
     /// R311y520 residual 3 — a LOCATOR-LESS Hello is a discovered peer, not
-    /// silence.
-    ///
-    /// This is the sharpest of the three, because the old code and a timed-out
-    /// window were indistinguishable to every caller: both left `discovered`
-    /// at `None`. The assertion pairs the two reads deliberately — a recorded
-    /// peer WITH no dial target.
-    ///
-    /// R2610 MOVED IT TO THE SURVEY ARM, which is the only arm where upstream
-    /// makes this claim. `vendor/zenoh-pico/src/session/scout.c` @
+    /// silence, in the survey arm, which is the only arm where upstream makes
+    /// this claim: `vendor/zenoh-pico/src/session/scout.c` @
     /// `if ((locator_count == 0) && exit_on_first) {` records a locator-less
     /// Hello when it is COLLECTING and declines it when a first hello would
-    /// close the search; the test used to run the exit-on-first fixture and so
-    /// asserted the half upstream does not hold. The drive-loop twin of the
-    /// other half is
+    /// close the search. The drive-loop twin of the other half is
     /// [`a_locator_less_hello_does_not_end_an_exit_on_first_window`].
     #[test]
     fn a_locator_less_hello_is_still_a_discovered_peer() {
-        let actions = fixture_actions_mode(false);
-        let mut engine = new_scouting_engine(&actions);
-        engine.initialize().unwrap_or_else(|never| match never {});
-        engine.process_event(ScoutingEvent::SessionOpenRequested);
-        engine.process_event(ScoutingEvent::ScoutTxDone);
-        assert_eq!(engine.get_current_state(), ScoutingState::AwaitingHello);
-        feed_hello(
-            &actions,
-            &mut engine,
-            &craft_hello_with(0x00, &[0x07, 0x08], &[]),
-        );
+        let mut window = awaiting(false);
+        let mut hellos = HelloList::new();
+        window.datagram(&mut hellos, &craft_hello_with(0x00, &[0x07, 0x08], &[]));
         assert_eq!(
-            engine.get_current_state(),
+            window.state(),
             ScoutingState::AwaitingHello,
             "a survey window is closed by its deadline, not by a responder"
         );
-        let hellos = actions.scouted_hellos();
+        let peers = hellos.hellos();
         assert_eq!(
-            hellos.len(),
+            peers.len(),
             1,
             "a Hello with no locator is still a peer that answered"
         );
         assert!(
-            hellos[0].locators.is_empty(),
+            peers[0].locators.is_empty(),
             "and it advertised no address, which is what empty means"
         );
-        assert_eq!(hellos[0].whatami, Some(WhatAmI::Router));
-        assert_eq!(hellos[0].zid, vec![0x07, 0x08]);
+        assert_eq!(peers[0].whatami, Some(WhatAmI::Router));
+        assert_eq!(peers[0].zid, vec![0x07, 0x08]);
         assert!(
-            actions.discovered_locator().is_none(),
-            "no locator to dial — the old read stays honest"
+            hellos.discovered_locator().is_none(),
+            "no locator to dial — the read stays honest"
         );
     }
 
@@ -495,35 +428,30 @@ mod tests {
     ///
     /// The pair is the point — this and
     /// [`a_survey_window_records_every_responder_and_stays_awaiting`] feed the
-    /// SAME two datagrams and differ only in the mode, so neither can pass by
+    /// SAME kind of datagrams and differ only in the mode, so neither can pass by
     /// recording an amount that has nothing to do with the flag.
     #[test]
     fn an_exit_on_first_window_stops_at_the_first_hello() {
-        let actions = fixture_actions_mode(true);
-        let mut engine = new_scouting_engine(&actions);
-        engine.initialize().unwrap_or_else(|never| match never {});
-        engine.process_event(ScoutingEvent::SessionOpenRequested);
-        engine.process_event(ScoutingEvent::ScoutTxDone);
+        let mut window = awaiting(true);
+        let mut hellos = HelloList::new();
 
-        feed_hello(
-            &actions,
-            &mut engine,
+        window.datagram(
+            &mut hellos,
             &craft_hello_with(0x01, &[0xA1], &["udp/127.0.0.1:7447"]),
         );
         assert_eq!(
-            engine.get_current_state(),
+            window.state(),
             ScoutingState::Idle,
             "exit_on_first leaves AwaitingHello on the first Hello"
         );
 
-        feed_hello(
-            &actions,
-            &mut engine,
+        window.datagram(
+            &mut hellos,
             &craft_hello_with(0x01, &[0xB2], &["udp/127.0.0.1:7448"]),
         );
-        let hellos = actions.scouted_hellos();
-        assert_eq!(hellos.len(), 1, "the cycle is over; the second is not ours");
-        assert_eq!(hellos[0].zid, vec![0xA1]);
+        let peers = hellos.hellos();
+        assert_eq!(peers.len(), 1, "the cycle is over; the second is not ours");
+        assert_eq!(peers[0].zid, vec![0xA1]);
     }
 
     /// The survey arm (pico `net/primitives.c:81` passes `false`): every
@@ -531,57 +459,49 @@ mod tests {
     /// `AwaitingHello`, so the host drive loop keeps running until the
     /// deadline. This is pico's `if (!empty && exit_on_first) break;` NOT
     /// breaking (`src/session/scout.c:121-123`).
-    ///
-    /// Before the statechart carried this arm, `wz-capi-pico`'s `z_scout`
-    /// had to re-enter whole scouting CYCLES to see a second peer — which
-    /// re-sent a Scout per cycle and delayed every callback by up to one
-    /// cycle.
     #[test]
     fn a_survey_window_records_every_responder_and_stays_awaiting() {
-        let actions = fixture_actions_mode(false);
-        let mut engine = new_scouting_engine(&actions);
-        engine.initialize().unwrap_or_else(|never| match never {});
-        engine.process_event(ScoutingEvent::SessionOpenRequested);
-        engine.process_event(ScoutingEvent::ScoutTxDone);
+        let mut window = awaiting(false);
+        let mut hellos = HelloList::new();
 
         for (zid, locator) in [
             (0xA1u8, "udp/127.0.0.1:7447"),
             (0xB2, "udp/127.0.0.1:7448"),
             (0xC3, "udp/127.0.0.1:7449"),
         ] {
-            feed_hello(
-                &actions,
-                &mut engine,
-                &craft_hello_with(0x01, &[zid], &[locator]),
-            );
+            window.datagram(&mut hellos, &craft_hello_with(0x01, &[zid], &[locator]));
             assert_eq!(
-                engine.get_current_state(),
+                window.state(),
                 ScoutingState::AwaitingHello,
                 "the survey arm re-enters AwaitingHello; only the deadline ends it"
             );
         }
 
-        let hellos = actions.scouted_hellos();
-        assert_eq!(hellos.len(), 3, "every responder in the window is recorded");
         assert_eq!(
-            hellos.iter().map(|h| h.zid.to_vec()).collect::<Vec<_>>(),
+            hellos.hellos().len(),
+            3,
+            "every responder in the window is recorded"
+        );
+        assert_eq!(
+            hellos
+                .hellos()
+                .iter()
+                .map(|h| h.zid.to_vec())
+                .collect::<Vec<_>>(),
             vec![vec![0xA1], vec![0xB2], vec![0xC3]],
             "in ARRIVAL order — pico's slist is newest-first, so a consumer \
              that must match its delivery order reverses on the way out"
         );
-        // `discovered` keeps its former meaning through the survey arm too:
-        // the first locator seen, not the last.
-        assert_eq!(
-            actions.discovered_locator().as_deref(),
-            Some("udp/127.0.0.1:7447")
-        );
+        // `discovered` keeps its meaning through the survey arm too: the
+        // first locator seen, not the last.
+        assert_eq!(hellos.discovered_locator(), Some("udp/127.0.0.1:7447"));
 
         // The deadline is what closes a survey window.
-        engine.process_event(ScoutingEvent::ScoutTimerElapsed);
-        assert_eq!(engine.get_current_state(), ScoutingState::Idle);
-        assert_eq!(actions.trace_snapshot().scout_timeout, 1);
+        window.tick(1000);
+        assert_eq!(window.state(), ScoutingState::Idle);
+        assert_eq!(window.trace().scout_timeout, 1);
         assert_eq!(
-            actions.scouted_hellos().len(),
+            hellos.hellos().len(),
             3,
             "closing the window records nothing extra"
         );
@@ -596,36 +516,31 @@ mod tests {
     /// on its own, and "set once, on the first Hello" passes the second.
     #[test]
     fn the_dial_target_is_the_first_captured_locator_and_a_later_peer_cannot_move_it() {
-        let actions = fixture_actions_mode(false);
-        let mut engine = new_scouting_engine(&actions);
-        engine.initialize().unwrap_or_else(|never| match never {});
-        engine.process_event(ScoutingEvent::SessionOpenRequested);
-        engine.process_event(ScoutingEvent::ScoutTxDone);
+        let mut window = awaiting(false);
+        let mut hellos = HelloList::new();
 
-        feed_hello(&actions, &mut engine, &craft_hello_with(0x01, &[0xA1], &[]));
+        window.datagram(&mut hellos, &craft_hello_with(0x01, &[0xA1], &[]));
         assert!(
-            actions.discovered_locator().is_none(),
+            hellos.discovered_locator().is_none(),
             "a peer that advertised no address gives nothing to dial"
         );
 
-        feed_hello(
-            &actions,
-            &mut engine,
+        window.datagram(
+            &mut hellos,
             &craft_hello_with(0x01, &[0xB2], &["udp/127.0.0.1:7448"]),
         );
-        feed_hello(
-            &actions,
-            &mut engine,
+        window.datagram(
+            &mut hellos,
             &craft_hello_with(0x01, &[0xC3], &["udp/127.0.0.1:7449"]),
         );
 
         assert_eq!(
-            actions.discovered_locator().as_deref(),
+            hellos.discovered_locator(),
             Some("udp/127.0.0.1:7448"),
             "the first captured locator holds; the third peer does not re-point it"
         );
         assert_eq!(
-            actions.scouted_hellos().len(),
+            hellos.hellos().len(),
             3,
             "all three are still recorded — first-wins governs the dial target only"
         );
@@ -636,14 +551,12 @@ mod tests {
     /// cannot be satisfied by an unconditional push.
     #[test]
     fn a_timed_out_window_records_no_hello() {
-        let actions = fixture_actions();
-        let mut engine = new_scouting_engine(&actions);
-        engine.initialize().unwrap_or_else(|never| match never {});
-        engine.process_event(ScoutingEvent::SessionOpenRequested);
-        engine.process_event(ScoutingEvent::ScoutTxDone);
-        engine.process_event(ScoutingEvent::ScoutTimerElapsed);
-        assert!(actions.scouted_hellos().is_empty());
-        assert!(actions.discovered_locator().is_none());
+        let mut window = awaiting(true);
+        let hellos = HelloList::new();
+        window.tick(1000);
+        assert!(window.resolved());
+        assert!(hellos.hellos().is_empty());
+        assert!(hellos.discovered_locator().is_none());
     }
 
     // ── drive-loop level: the ingress filter and the per-Hello observer ──
@@ -704,17 +617,17 @@ mod tests {
         let malformed = vec![wire_const::S_MID_HELLO | wire_const::FLAG_S_HELLO_L, 0x09];
         let good = craft_hello_with(0x01, &[0xA1], &["udp/127.0.0.1:7447"]);
         let mut driver = ScriptedScoutLink::with([malformed, good]);
-        let actions = ScoutingActions::new(ScoutParams {
+        let mut window = ScoutWindow::new(ScoutParams {
             what: 0x03,
             zid: Some([0xAA].into()),
             timeout_ms: 400,
             exit_on_first: true,
         });
-        let mut engine = new_scouting_engine(&actions);
+        let mut hellos = HelloList::new();
         let clock = TokioTime::new();
 
         let outcome =
-            drive_scouting_until_resolved(&mut driver, &actions, &mut engine, &clock, None, 5)
+            drive_scouting_until_resolved(&mut driver, &mut window, &mut hellos, &clock, None, 5)
                 .await;
 
         assert_eq!(
@@ -722,15 +635,15 @@ mod tests {
             ScoutOutcome::Discovered("udp/127.0.0.1:7447".into()),
             "the malformed datagram must not have ended the window"
         );
-        let hellos = actions.scouted_hellos();
+        let hellos = hellos.hellos();
         assert_eq!(hellos.len(), 1, "only the well-formed Hello is a peer");
         assert_eq!(hellos[0].zid, vec![0xA1]);
         assert_eq!(
-            actions.trace_snapshot().record_hello,
+            window.trace().record_hello,
             1,
             "the action never ran for the malformed datagram"
         );
-        assert_eq!(actions.trace_snapshot().scout_timeout, 0);
+        assert_eq!(window.trace().scout_timeout, 0);
     }
 
     /// A Scout datagram carrying `zid`, built through the CODEC.
@@ -780,7 +693,7 @@ mod tests {
         ];
         let count = observed.len();
         let mut driver = ScriptedScoutLink::with(observed);
-        let actions = ScoutingActions::new(ScoutParams {
+        let mut window = ScoutWindow::new(ScoutParams {
             what: 0x03,
             zid: Some(
                 wz_session_core::session_zid::SessionZid::new(OUR_ZID)
@@ -789,13 +702,13 @@ mod tests {
             timeout_ms: 400,
             exit_on_first: false,
         });
-        let mut engine = new_scouting_engine(&actions);
+        let mut hellos = HelloList::new();
         let clock = TokioTime::new();
 
-        drive_scouting_until_resolved(&mut driver, &actions, &mut engine, &clock, None, 5).await;
+        drive_scouting_until_resolved(&mut driver, &mut window, &mut hellos, &clock, None, 5).await;
 
-        let hellos = actions.scouted_hellos();
-        let ignored = actions.ignored_datagrams();
+        let ignored = hellos.ignored();
+        let hellos = hellos.hellos();
         assert_eq!(
             hellos.len() + ignored.len(),
             count,
@@ -828,20 +741,20 @@ mod tests {
     async fn the_self_echo_verdict_follows_our_own_zid() {
         let echoed = craft_scout_with(&[0xAA]);
         let mut driver = ScriptedScoutLink::with([echoed]);
-        let actions = ScoutingActions::new(ScoutParams {
+        let mut window = ScoutWindow::new(ScoutParams {
             what: 0x03,
             // NOT the zid in the datagram above.
             zid: Some([0xBB].into()),
             timeout_ms: 200,
             exit_on_first: false,
         });
-        let mut engine = new_scouting_engine(&actions);
+        let mut hellos = HelloList::new();
         let clock = TokioTime::new();
 
-        drive_scouting_until_resolved(&mut driver, &actions, &mut engine, &clock, None, 5).await;
+        drive_scouting_until_resolved(&mut driver, &mut window, &mut hellos, &clock, None, 5).await;
 
         assert_eq!(
-            actions.ignored_datagrams(),
+            hellos.ignored(),
             vec![ScoutRxIgnored::ForeignScout],
             "a Scout carrying somebody else's zid is not our loopback",
         );
@@ -868,17 +781,17 @@ mod tests {
             craft_hello_with(0x01, &[0xA1], &[]),
             craft_hello_with(0x01, &[0xB2], &["udp/127.0.0.1:7447"]),
         ]);
-        let actions = ScoutingActions::new(ScoutParams {
+        let mut window = ScoutWindow::new(ScoutParams {
             what: 0x03,
             zid: Some([0xAA].into()),
             timeout_ms: 400,
             exit_on_first: true,
         });
-        let mut engine = new_scouting_engine(&actions);
+        let mut hellos = HelloList::new();
         let clock = TokioTime::new();
 
         let outcome =
-            drive_scouting_until_resolved(&mut driver, &actions, &mut engine, &clock, None, 5)
+            drive_scouting_until_resolved(&mut driver, &mut window, &mut hellos, &clock, None, 5)
                 .await;
 
         assert_eq!(
@@ -887,17 +800,17 @@ mod tests {
             "the empty answer must not have ended the window before the real peer",
         );
         assert_eq!(
-            actions.scouted_hellos().len(),
+            hellos.hellos().len(),
             1,
             "only the peer that advertised an address is a discovery",
         );
         assert_eq!(
-            actions.trace_snapshot().record_hello,
+            window.trace().record_hello,
             1,
             "the declined Hello never reached the FSM action",
         );
         assert_eq!(
-            actions.ignored_datagrams(),
+            hellos.ignored(),
             vec![ScoutRxIgnored::LocatorlessHello],
             "and it is ACCOUNTED for, not dropped silently",
         );
@@ -918,17 +831,17 @@ mod tests {
             craft_hello_with(0x01, &[0xA1], &["udp/127.0.0.1:7447"]),
             craft_hello_with(0x02, &[0xB2], &["udp/127.0.0.1:7448"]),
         ]);
-        let actions = ScoutingActions::new(ScoutParams {
+        let mut window = ScoutWindow::new(ScoutParams {
             what: 0x03,
             zid: Some([0xAA].into()),
             timeout_ms: 400,
             exit_on_first: false,
         });
-        let mut engine = new_scouting_engine(&actions);
+        let mut hellos = HelloList::new();
         let clock = TokioTime::new();
 
         let outcome =
-            drive_scouting_until_resolved(&mut driver, &actions, &mut engine, &clock, None, 5)
+            drive_scouting_until_resolved(&mut driver, &mut window, &mut hellos, &clock, None, 5)
                 .await;
 
         assert_eq!(
@@ -936,8 +849,8 @@ mod tests {
             ScoutOutcome::Discovered("udp/127.0.0.1:7447".into())
         );
         assert_eq!(
-            actions
-                .scouted_hellos()
+            hellos
+                .hellos()
                 .iter()
                 .map(|h| h.zid.to_vec())
                 .collect::<Vec<_>>(),
@@ -950,7 +863,7 @@ mod tests {
             "ONE Scout for the whole survey — pico sends one and listens"
         );
         assert_eq!(
-            actions.trace_snapshot().scout_timeout,
+            window.trace().scout_timeout,
             1,
             "and it is the deadline that closed it, not a peer"
         );

@@ -1321,11 +1321,11 @@ pub enum DatagramPath {
     Copied(CopyReason),
     /// The unit was a reliable `Fragment` that would open a chain the session's pool of chain
     /// buffers has none free for, left unread where the link keeps its datagram, to be read on
-    /// from once a chain gives its buffer back (`ReassemblyDispatcher::start_waits_for_buffer`).
+    /// from once a chain gives its buffer back (`ReassemblyDispatcher::waits_for_buffer`).
     FragmentHeld,
     /// The unit was a reliable `Fragment` that would open a chain the session's pool has no
     /// buffer for, on a link that keeps no datagram to read on from: the session was closed before
-    /// the fragment's SN was judged, rather than the message lost while the link went on.
+    /// the fragment's SN gate took it, rather than the message lost while the link went on.
     FragmentClosed,
     /// The unit was not read at all: the Router its session's links share was not lent to this
     /// receive (`crate::unicast_rx::RouterLend`), outside the session's step or inside another
@@ -2611,15 +2611,30 @@ where
     // the copying loop's report reads it: the markers rule and the SN ring; and the session's
     // configured message bound.
     reasm.set_fragmentation_markers(actions.rx_fragment_markers());
-    // A reliable message is not lost for want of a reassembly buffer. Asked before the fragment's
-    // SN is judged, so a fragment left unread is judged when it is read: where the link keeps the
-    // datagram, a reliable fragment that would open a chain the session's pool has no buffer for
-    // is left unread, and the link is read on from it once a chain gives its buffer back, its
-    // input held back meanwhile. A link that keeps none (or a build with no allocator) has no
-    // place to leave it in, and reading on past it would lose the message while the link goes
-    // on: the session is closed instead, as zenoh-pico closes one whose buffer it cannot
-    // allocate, so the peer sees the link end and not a gap in a reliable channel.
-    if reliable && reasm.start_waits_for_buffer(peer, true, priority, markers.first) {
+    let fragment = ReassemblyFragment {
+        peer_key: peer,
+        reliable,
+        sn,
+        more: u8::from(more),
+        payload: unit.get(payload_at..).unwrap_or_default(),
+        priority,
+        markers,
+    };
+    // A reliable message is not lost for want of a reassembly buffer. Asked once the fragment's SN
+    // gate's verdict is read and before the gate takes it, so a fragment the gate would drop is
+    // dropped, and one left unread has moved no channel and is judged again when it is read: where
+    // the link keeps the datagram, a reliable fragment that would open a chain the session's pool
+    // has no buffer for is left unread, and the link is read on from it once a chain gives its
+    // buffer back, its input held back meanwhile. A link that keeps none (or a build with no
+    // allocator) has no place to leave it in, and reading on past it would lose the message while
+    // the link goes on: the session is closed instead, as zenoh-pico closes one whose buffer it
+    // cannot allocate, so the peer sees the link end and not a gap in a reliable channel. The
+    // Router's answer is the ingest's own reading of its slots, which the ingest takes below.
+    let plan = reasm.plan(&fragment);
+    if reliable
+        && reasm.waits_for_buffer(&fragment, &plan)
+        && actions.rx_frame_sn_admits(priority, reliable, sn)
+    {
         if may_stop {
             return (DatagramPath::FragmentHeld, 0, true);
         }
@@ -2667,15 +2682,6 @@ where
     );
     #[cfg(feature = "routing-namespace")]
     let face = face.with_admission(&mut admit);
-    let fragment = ReassemblyFragment {
-        peer_key: peer,
-        reliable,
-        sn,
-        more: u8::from(more),
-        payload: unit.get(payload_at..).unwrap_or_default(),
-        priority,
-        markers,
-    };
     // Where a group's member stages its fragments too, a link's reach the one stage through its
     // sink as an object, as the member's do.
     #[cfg(all(
@@ -2687,6 +2693,7 @@ where
     crate::driver_loop::rejoin_fragment(
         reasm,
         fragment,
+        plan,
         sn_mask,
         now_ms,
         face,
@@ -2699,7 +2706,7 @@ where
         feature = "codec-join",
         feature = "codec-close",
     )))]
-    crate::driver_loop::rejoin_fragment(reasm, fragment, sn_mask, now_ms, face, on_event);
+    crate::driver_loop::rejoin_fragment(reasm, fragment, plan, sn_mask, now_ms, face, on_event);
     (DatagramPath::FragmentInPlace, unit.len(), false)
 }
 

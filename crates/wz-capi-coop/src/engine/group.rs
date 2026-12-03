@@ -51,7 +51,7 @@ use wz_session_core::driver_loop::IterationEvent;
 #[cfg(wz_round)]
 use wz_session_core::driver_loop::RecordKind;
 use wz_session_core::interest_build::InterestKinds;
-use wz_session_core::lent_control::{interest_exact, interest_final, kexpr_declaration};
+use wz_session_core::lent_control::{declare_kexpr, interest_exact, interest_final};
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::link::SessionRuntime;
 use wz_session_core::locality::Locality;
@@ -2191,7 +2191,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
                     return;
                 };
                 // A keyexpr the wire cannot carry is not sent.
-                if !told.declares_keyexprs() || kexpr_declaration(declared, keyexpr).is_err() {
+                if !told.declares_keyexprs() || declare_kexpr(declared, keyexpr).is_err() {
                     return;
                 }
                 multicast_tx_declaration(
@@ -2441,6 +2441,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// Let the group's link go, the send half of its transport, which the row's send place owns,
     /// its holder the caller: what the driver is handed after it is lost with the link. A link let
     /// go of already stays so.
+    // Out of line: each loss and leave of a group inlined the let go of its link.
+    #[inline(never)]
     pub(super) fn close_link(&self) {
         if let Some(mut link) = self.link {
             link.let_go();

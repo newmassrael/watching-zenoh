@@ -933,7 +933,7 @@ mod tests {
                 ask(44, true, Some((9, Some("x")))),
             ],
             has_ext: false,
-            extensions: Vec::new(),
+            extensions: crate::driver_loop::FrameExtensions::new(),
             priority: crate::qos::Priority::DEFAULT,
         };
         let mut answers = GroupKeyexprAnswers::default();
@@ -985,7 +985,7 @@ mod tests {
                     .expect("an interest"),
             )],
             has_ext: false,
-            extensions: Vec::new(),
+            extensions: crate::driver_loop::FrameExtensions::new(),
             priority: crate::qos::Priority::DEFAULT,
         };
         let mut answers = GroupKeyexprAnswers::default();
@@ -1036,7 +1036,7 @@ mod tests {
                     .expect("an interest"),
             )],
             has_ext: false,
-            extensions: Vec::new(),
+            extensions: crate::driver_loop::FrameExtensions::new(),
             priority: crate::qos::Priority::DEFAULT,
         };
         let mut answers = GroupKeyexprAnswers::default();
@@ -1116,7 +1116,7 @@ mod tests {
                 ask(45, true, None),
             ],
             has_ext: false,
-            extensions: Vec::new(),
+            extensions: crate::driver_loop::FrameExtensions::new(),
             priority: crate::qos::Priority::DEFAULT,
         };
         let table = [(6, "other/y"), (0, "demo/none"), (5, "demo/a/x")];

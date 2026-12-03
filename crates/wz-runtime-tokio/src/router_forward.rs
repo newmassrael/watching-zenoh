@@ -14165,9 +14165,19 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         self.timed_out.add(reaped.len());
         synthesize_expired_query_returns(
             &reaped,
-            |face| match classify_inbound(&self.tables.faces, face) {
-                InboundFace::Held(s) => s.peer_zid,
-                InboundFace::SourceOnly | InboundFace::Gone => None,
+            |face| {
+                // A branch the node's own session held (a queryable it hosts, under the `Local`
+                // face) is named by the node, as upstream's QueryCleanup names the session's own
+                // face. No link holds that face, and unnamed it sent the querier its final alone:
+                // a get of the session whose own face ran out of time after this sweep was ended
+                // with no timeout reply.
+                if face == LOCAL_FACE {
+                    return Some(self.own_zid);
+                }
+                match classify_inbound(&self.tables.faces, face) {
+                    InboundFace::Held(s) => s.peer_zid,
+                    InboundFace::SourceOnly | InboundFace::Gone => None,
+                }
             },
             |face, msg| self.send_one_to_face(face, msg),
         );
@@ -31755,6 +31765,57 @@ mod tests {
             0,
             "the branch ended with the last hold"
         );
+    }
+
+    /// A query of the node's own session that a queryable the node hosts keeps past the query's
+    /// deadline is told the timeout and then its end when the sweep reaps the branch, as any
+    /// querier is: the branch is the session's own face's, and the node names it.
+    #[test]
+    fn a_local_query_kept_past_its_deadline_is_told_the_timeout_then_its_end() {
+        let base = Instant::now();
+        let offset = Arc::new(PlainCell::new(Duration::ZERO));
+        let offset_clock = offset.clone();
+        let fwd = Arc::new(RouterForwarder::with_clock(
+            zid(0x01),
+            Box::new(move || base + offset_clock.get()),
+        ));
+        let kept = Arc::new(std::sync::Mutex::new(None));
+        let keeper = kept.clone();
+        let router = Arc::downgrade(&fwd);
+        fwd.host_queryable(
+            "demo/h",
+            true,
+            Box::new(move |_view: &dyn QueryView, _out: &mut dyn ReplyOut| {
+                let held = router.upgrade().and_then(|fwd| fwd.hold_current_query());
+                *keeper.lock().unwrap() = held;
+            }),
+        );
+        let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let told = heard.clone();
+        fwd.attach_local_face(Arc::new(move |event| told.lock().unwrap().push(event)));
+        let request = wz_session_core::request_build::build_request_query(
+            9,
+            wz_session_core::wire_key::WireKey::literal("demo/h").expect("a literal key"),
+        )
+        .expect("build request");
+        fwd.local_get(&request);
+        assert!(
+            kept.lock().unwrap().is_some(),
+            "the queryable kept the query"
+        );
+        assert!(heard.lock().unwrap().is_empty(), "nothing has ended it yet");
+
+        offset.set(RouterForwarder::DEFAULT_QUERY_TIMEOUT);
+        fwd.tick();
+        let heard = heard.lock().unwrap();
+        assert_eq!(heard.len(), 2, "the timeout, then the end: {heard:?}");
+        match &heard[0] {
+            LocalFaceEvent::Reply(response) => {
+                assert_eq!(response.request_id, 9, "under the id the face gave");
+            }
+            other => panic!("expected the timeout reply, got {other:?}"),
+        }
+        assert_eq!(heard[1], LocalFaceEvent::ReplyFinal { request_id: 9 });
     }
 
     /// Session limits that state `MAX_PENDING_REPLIES` as two, as the pico preset states it,

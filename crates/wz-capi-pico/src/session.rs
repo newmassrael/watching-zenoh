@@ -1643,6 +1643,10 @@ pub(crate) fn session_zid(open: &OpenConfig<'_>) -> Result<Option<SessionZid>, Z
 /// `Z_ERR_INVALID` for text pico's reader cannot take, as [`session_zid`] reads it. `z_scout`
 /// reads the key through this too, so a Scout names the node a later open stands on and is
 /// refused the id the open is refused.
+///
+/// Out of line: the open and the scout each read the key, and the reader inlined into each was a
+/// copy of it.
+#[inline(never)]
 pub(crate) fn stated_zid(text: Option<&str>) -> Result<Option<SessionZid>, ZResult> {
     text.map(|text| pico_uuid_wire(text).ok_or(crate::result::Z_ERR_INVALID))
         .transpose()
@@ -1658,6 +1662,8 @@ pub(crate) fn stated_zid(text: Option<&str>) -> Result<Option<SessionZid>, ZResu
 /// the string, so what it makes of it is not an id anyone named: this takes the one shape the
 /// reader was written for and refuses the rest, and an id of sixteen zero bytes, which zenoh
 /// refuses.
+// Out of line: the open and the scout each inlined the walk of the digits.
+#[inline(never)]
 fn pico_uuid_wire(text: &str) -> Option<SessionZid> {
     let digits = text.as_bytes();
     if digits.len() != 36 {

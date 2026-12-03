@@ -11889,6 +11889,91 @@
       "carry_forward_bullets": [
         "Miri units lane-arena-round, arena-cells and answer-heads were still running when this landed; their result is read when they end, and a failure is paid as its own item. The first non-default shard was rerunning on ff482b5efa; it is read the same way. The snapshot race in the router stand-in was not reproduced and is held to the next full shard. Lanes waiting on this core now merge main: U3 link steps, D6.3 to D6.5, S11 consumers, D8 listeners, PO and D2."
       ]
+    },
+    "Round 4860": {
+      "decision_summary": "Two consumer claims from the capture analyzer land together, with one red found on the way.\n\n1. A TCP segment read twice, once on each of two capture interfaces of one file, is one segment. The reassembly folds the second read instead of counting it as a duplicate, a retransmission or a SYN retry, and states how many it folded in a new key `folded_copies` of each `tcp.halves[]` entry. Copies are held in a bounded set (64 copies, 4 interfaces), so the fold costs no heap growth.\n2. The selector gains an `iface` term (`==`, `!=`, `in`). Plain `iface` holds when any interface the row was read off matches; `iface.all` holds only when every one does; `!=` is the negation of `==`; `iface.all in` is refused at parse. A row whose interface cannot be named (an unnamed IDB, sections naming an id differently, more interfaces than the row holds, classic pcap) evaluates to \"cannot evaluate\", never to false. The soundness oracle gains property I1 for this term.\n3. Layer C1bn redded on `assert_lent_as_described` (bounded.rs): its only caller, peer_tables, exists under `storage-profile`, so a test build without that feature found it dead. The function is now gated on that feature as well as test.",
+      "changes_bullets": [
+        "wz-capture: cross-interface fold in the TCP reassembly, `folded_copies` row fact; doc revisions fields 91 to 92, row_facts 31 to 32.",
+        "wz-capture selector: `iface` / `iface.all` terms, soundness oracle property I1; doc revisions selector_diagnose 13 to 14, selector_fields 9 to 10; 15 tests in selector_iface_tests.",
+        "wz-capi-dissect: header and C consumer carry the new key; ABI version unchanged.",
+        "wz-session-core: `assert_lent_as_described` gated on `all(test, feature = \"storage-profile\")`."
+      ],
+      "verification_bullets": [
+        "Touched crates: build, tests and clippy per crate (wz-capture, wz-capi-dissect, wz-analyze), all green.",
+        "Layer C1bo pass, Layer C1cap pass.",
+        "Layer C1bn red on the base (dead `assert_lent_as_described`), then pass after the gate fix (bx, exit 0 in 1765 s)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "watching-zenoh/what-it-does"
+      ],
+      "carry_forward_bullets": [
+        "None from this round."
+      ]
+    },
+    "Round 4861": {
+      "decision_summary": "A helper inlined into many bodies, and a drop the language repeats at every site, is written once and called: the session lock is taken and let go in one body, a group's reply, member lookup and receive half each have one body, a record of any kind is lent by one walk, and a frame's extensions are let go by one drop. A copy is moved out of line only where a reading of both the api and the client image shows it pays; a measured loss was taken back. A ratchet in deploy/one_body.json holds each case's duplicate instantiation bytes so the copies do not return. Copies the lane cannot remove in code are named with their owner: the per-crate growth routine goes to identical-code folding at link time, and the generated extension codec copies are SCE's.",
+      "changes_bullets": [
+        "crates/wz-session-core, wz-capi-coop, wz-capi-pico, wz-capi-port, wz-runtime-coop, wz-runtime-posix, wz-runtime-tokio, wz-session-mcu, wz-ext-pubsub, wz-host-sync, wz-ap-demo: helpers and drops in one body each (lock, member lookup, group reply and receive half, record lending, wire key rest, extensions). deploy/one_body.json: the duplicate instantiation ratchet; deploy/wz-config.toml and Kconfig.axes: its rows. scripts/lib: the one-body gate and its wiring. docs/design/d7-one-body-helpers.md: what paid, what did not, and what is left outside the lane."
+      ],
+      "verification_bullets": [
+        "Gated tip 35f1059a4e (after merging main 2eb9be5d0f): the round-fed gate bundle and the upstream citation anchors, each run alone, all passed. Sizes on the same host against main 2eb9be5d0f: pico-api-coop-nostd 584,620 to 538,453 B, pico-client-coop-nostd 186,272 to 180,740 B. Per crate on the lane: clippy -D warnings of wz-session-core in its default, no-default, alloc, capi-nostd client and twin, and group-without-unicast feature sets, of wz-capi-coop default and group,listen, and of wz-runtime-coop with its faces tests."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"
+      ],
+      "carry_forward_bullets": [
+        "The non-default legs ran on 48bd5893ef, before the last three fixes; their result is read when they end, and a red there is paid as its own item. The per-crate growth routine copies go to identical-code folding at link time, and the generated extension codec copies are SCE's (docs/design/d7-one-body-helpers.md section 8)."
+      ]
+    },
+    "Round 4862": {
+      "decision_summary": "Scouting is one machine over one window: a scout's hellos are read into one table sized as storage from the build's limits, delivered in upstream order, and the scout's options are read from the caller's struct exactly as zenoh-pico reads them (what, timeout_ms). The arena's length is a block that reads the caps, so the limit gate reads it as storage; the locator-length check stays a runtime-limit read.",
+      "changes_bullets": [
+        "wz-session-core scouting_host hello_table and window modules, with their tests; wz-capi-pico scout door reading z_scout_options_t through options.as_ref() as an unsafe fn; wz-capi-coop scout; docs/zenoh-logic-as-sce-kinds files.md and S1.md rows for the new files; docs/design/scouting-one-window.md."
+      ],
+      "verification_bullets": [
+        "Gated tip 6c0cb6f2d0: the round-fed gate bundle and the upstream citation anchors, each run alone, all passed. Non-default legs on a7c1ebc264 (the tip before the gate fixes): shards 0, 1 and 2 of 4 passed. Lane checks on 6c0cb6f2d0: clippy -D warnings of wz-session-core with and without scout-rx-verdicts, of wz-capi-pico in three feature sets and of wz-capi-coop in two; tests session-core scouting_host 25, capi-pico scout 20 and tokio 10, capi-coop scout 15."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"
+      ],
+      "carry_forward_bullets": [
+        "Shard 3 of the non-default legs did not finish on this host; hosted CI reads it, and a red there is paid as its own item. The design note still names HELLO_RECORD_BYTES in section 3.3, fixed with the next scouting change."
+      ]
+    },
+    "Round 4863": {
+      "decision_summary": "The dial role's face place is the session's for its whole life, as zenoh-pico keeps _tp a field of the session that a lease end clears in place and only the session's clear releases: the face table refuses to let that place go, and only the table's drop releases it. A full table refuses a face and leaves its parts with the caller. K3 and K4 are closed with their landing SHAs, and the acceptance of r2 (one writer of the face marks) and r3 (a face's receive state in its row) is written before their code.",
+      "changes_bullets": [
+        "wz-session-core face_table let_go and its drop through one release, two tests; wz-capi-coop engine/registry.rs drops the repeated at != 0 guard; docs/design/u1-one-session-core.md sections 5.10 and the r2 and r3 acceptance."
+      ],
+      "verification_bullets": [
+        "Gated tip 118b109232: of the round-fed gate bundle and the citation anchors, all passed but discard_site_lint and self_report_lint, both red on origin/main itself at 027519cb22 in wz-capture, which this item does not touch. Lane checks: session-core face_table tests 18 of 18 and clippy -D warnings; capi-coop listen clippy -D warnings and registry tests 15 of 15."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"
+      ],
+      "carry_forward_bullets": [
+        "The two wz-capture static gate reds of origin/main are repaid as their own item. r2 and r3 wait for the receive-side lane to land."
+      ]
+    },
+    "Round 4864": {
+      "decision_summary": "A segment copy memory that gives up a remembered segment while a copy of it could still come is counted, per direction, and the count reaches the row facts, so a later copy read as a fresh send is accounted for rather than silent. A remembered segment moved to the back by a rotation is not a removal. A census assembled with no dissection behind it says so in words that are not read as undone work.",
+      "changes_bullets": [
+        "wz-capture tcp.rs SegmentCopies counts given-up segments that owed a copy (given_up per direction), tcp_facts carries copies_given_up per connection half, the field document and row facts carry the key (fields revision 93, row_facts revision 33); node.rs doc wording; wz-capi-dissect wz_dissect.h and the C consumer test move to revision 93."
+      ],
+      "verification_bullets": [
+        "Gated tip 22cef255d2 (on origin/main 3f5b340947): the round-fed gate bundle and the citation anchors, each run alone, all passed, among them discard_site_lint and self_report_lint, red on main before it. wz-capture check and clippy -D warnings in default and dissect, tests with dissect 2007 passed; wz-capi-dissect lib tests 291 passed."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"
+      ],
+      "carry_forward_bullets": [
+        "The C consumer of the dissect ABI is compiled and run by its CI lane; its revision moved to 93 here. Consumers pinned to fields 92 or row_facts 32 read the new key when they move their pin."
+      ]
     }
   },
   "inventory_entries": {

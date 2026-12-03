@@ -68,23 +68,24 @@ pub(crate) trait OrderedFold: Clone {
     /// when each walked the capture on its own.
     const PLANES: u64 = 1;
 
-    /// Whether what this fold folds was judged by a flow's word for whether
-    /// its bytes are zenoh ([`crate::filter::Filter::reads_flow_word`]), which
-    /// moves as Inits arrive: then the fold cannot be continued across a move of
-    /// a word it has already read, and is begun again. A fold whose selector
-    /// names no such term continues as the capture grows, whatever a flow's word
-    /// does.
+    /// Which row facts that MOVE after a row was judged what this fold folds
+    /// was judged by ([`crate::filter::MovingFacts`]): a flow's word for whether
+    /// its bytes are zenoh, which moves as Inits arrive, and the interfaces a
+    /// direction was read off, which grow as its packets arrive. The fold cannot
+    /// be continued across a move of a fact it has already read, and is begun
+    /// again. A fold whose selector names no such term continues as the capture
+    /// grows, whatever those facts do.
     ///
-    /// Required of every fold, with no default: "no" is a claim about the fold,
-    /// and a plane that was never asked would claim it by silence.
-    fn reads_flow_word(&self) -> bool;
+    /// Required of every fold, with no default: "none" is a claim about the
+    /// fold, and a plane that was never asked would claim it by silence.
+    fn moving_facts(&self) -> crate::filter::MovingFacts;
 
     /// Whether what this fold folds was judged by a selector that names a path
     /// into a record's tree ([`crate::filter::Filter::reads_tree`]): then the
     /// walk hands each frame that carried a batch the bytes of its transport
     /// message, which the `Frame` around a record is read from.
     ///
-    /// Required for the reason [`Self::reads_flow_word`] is.
+    /// Required for the reason [`Self::moving_facts`] is.
     fn reads_tree(&self) -> bool;
 
     /// Whether this fold is handed the bytes of `frame`'s transport message.
@@ -343,11 +344,11 @@ impl<F: OrderedFold> Resumable<F> {
         let resumed = match &self.saved {
             Some(s)
                 if s.origin_ms == origin_ms
-                    && (s.grouping.continues_as(grouping, s.fold.reads_flow_word())
+                    && (s.grouping.continues_as(grouping, s.fold.moving_facts())
                         || (s.fold.regroups()
                             && s.grouping.regroups_as(
                                 grouping,
-                                s.fold.reads_flow_word(),
+                                s.fold.moving_facts(),
                                 |list| dissection.walked_only_transport(list, &s.marks),
                             ))) =>
             {
@@ -549,8 +550,8 @@ impl OrderedFold for CensusFold {
         1
     };
 
-    fn reads_flow_word(&self) -> bool {
-        self.keyexprs.reads_flow_word()
+    fn moving_facts(&self) -> crate::filter::MovingFacts {
+        self.keyexprs.moving_facts()
     }
 
     fn regroups(&self) -> bool {

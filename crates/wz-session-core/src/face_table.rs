@@ -348,9 +348,21 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize, M, R: FacePeerRows> FaceTable<Pl, S,
     }
 
     /// The face of place `at` goes: its value is dropped where it lies and the place is free.
-    /// Whether the place held one.
-    #[inline(never)]
+    /// Whether a face went: `false` for a free place, one past the places, and the dial role's,
+    /// which stays for as long as the table does (only its drop lets that place go), as a session
+    /// keeps its one transport while it lasts and redials into it.
     pub fn let_go(&mut self, at: usize) -> bool {
+        if self.kind(at) == Some(FaceKind::Dial) {
+            return false;
+        }
+        self.release(at)
+    }
+
+    /// The face of place `at` goes, whatever its kind: what `Self::let_go` does for every place
+    /// but the dial role's, and what the table's end does for each. Out of line, the one body both
+    /// step through.
+    #[inline(never)]
+    fn release(&mut self, at: usize) -> bool {
         let Some(slot) = self.kinds.get_mut(at) else {
             return false;
         };
@@ -455,6 +467,9 @@ pub struct Held<'a, Pl, S> {
 impl<'a, Pl: 'a, S: PlaceStore<Pl>> Iterator for Held<'a, Pl, S> {
     type Item = (usize, &'a Pl);
 
+    // Out of line, as the step it takes is: a walk of the faces is a loop in each of the session's
+    // passes, and each that inlined the step's call and its checks carried a copy of them.
+    #[inline(never)]
     fn next(&mut self) -> Option<(usize, &'a Pl)> {
         let (at, place) = next_held(self.kinds, self.store, &mut self.next, None)?;
         // SAFETY: a held place holds a whole value (`FaceTable::take`), borrowed as the table is,
@@ -475,6 +490,8 @@ pub struct HeldMut<'a, Pl, S> {
 impl<'a, Pl: 'a, S: PlaceStore<Pl>> Iterator for HeldMut<'a, Pl, S> {
     type Item = (usize, &'a mut Pl);
 
+    // Out of line, as `Held::next` is.
+    #[inline(never)]
     fn next(&mut self) -> Option<(usize, &'a mut Pl)> {
         let (at, place) = next_held(self.kinds, self.store, &mut self.next, None)?;
         // SAFETY: a held place holds a whole value (`FaceTable::take`); no two places overlap (the
@@ -519,9 +536,10 @@ impl<'a, Pl: 'a, S: PlaceStore<Pl>> Iterator for Beside<'a, Pl, S> {
 
 impl<Pl, S: PlaceStore<Pl>, const N: usize, M, R: FacePeerRows> Drop for FaceTable<Pl, S, N, M, R> {
     fn drop(&mut self) {
-        // To the count the kinds keep, not to `N`: one walk whatever the capacity.
+        // To the count the kinds keep, not to `N`: one walk whatever the capacity. The dial
+        // role's place goes here and nowhere else.
         for at in 0..self.kinds.len() {
-            self.let_go(at);
+            self.release(at);
         }
     }
 }

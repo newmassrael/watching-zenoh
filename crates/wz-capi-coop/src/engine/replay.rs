@@ -65,7 +65,7 @@ use wz_session_core::declare_form::GroupDeclaration;
 #[cfg(wz_initial_final)]
 use wz_session_core::extbound::INITIAL_INTEREST_ID;
 #[cfg(feature = "group")]
-use wz_session_core::lent_control::kexpr_declaration;
+use wz_session_core::lent_control::declare_kexpr;
 use wz_session_core::link_life::LinkPhase;
 use wz_session_core::link_restriction::{FaceLink, RowLinks};
 #[cfg(feature = "group")]
@@ -732,7 +732,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// Tell `change` to each group `links` reach, in the group's own words (`GroupFace::tell`),
     /// through what `legs` hold of the groups' rows: the one walk of the groups for every change,
     /// as [`fan_out`] is of the faces.
+    // Out of line: each change a group is told inlined the walk of the groups and their words.
     #[cfg(feature = "group")]
+    #[inline(never)]
     fn tell_groups(&self, change: &Delta<'_>, links: RowLinks, legs: &Legs<'_, C, L>) {
         let groups = self.engine.groups.joins();
         for group in groups.filter(|group| link_sets::reaches_group(links, group.row())) {
@@ -1237,7 +1239,7 @@ pub(super) fn answer_member<Q: MulticastReplyEnqueue>(
             {
                 // A keyexpr the wire cannot carry is answered with nothing, as it was announced.
                 let carried = core::num::NonZero::new(id)
-                    .filter(|&mapping_id| kexpr_declaration(mapping_id, key).is_ok());
+                    .filter(|&mapping_id| declare_kexpr(mapping_id, key).is_ok());
                 if let Some(mapping_id) = carried {
                     replies.reply(MulticastReply::Declaration(DeclarationReply::Keyexpr {
                         interest_id,

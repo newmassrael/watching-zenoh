@@ -35,6 +35,10 @@
 //!   bytes of each round trip (each FLIGHT) that follows, until the next
 //!   burst. A congestion window that restarts after an idle (RFC 5681,
 //!   section 4.1) and grows again shows as flights of 10, 20, 40 segments;
+//! * the COPIES: segments read again off another capture interface, folded
+//!   into the transmission they copy ([`crate::tcp::SegmentCopies`]) and
+//!   counted, so a connection captured on two interfaces counts no
+//!   retransmission, duplicate acknowledgement or retried SYN it did not have;
 //!
 //! and per connection ATTEMPT: how many SYNs it took and how far apart, what
 //! answered (a SYN/ACK, a RST, or nothing the capture saw), the two intervals of
@@ -335,6 +339,16 @@ pub struct Half {
     pub window_full: Option<u64>,
     /// Duplicate acknowledgements.
     pub dup_acks: u64,
+    /// Segments read again off another capture interface, folded into the
+    /// transmission they copy and observed no further
+    /// ([`TcpFacts::observe_sighting`]).
+    pub folded_copies: u64,
+    /// Segments given up from those remembered to fold copies into while a
+    /// copy of them could still be read off another interface
+    /// ([`crate::tcp::SegmentCopies::given_up`]): such a copy is observed as
+    /// a transmission, so `folded_copies` may be short by as many, and the
+    /// retransmissions and SYNs long.
+    pub copies_given_up: u64,
     /// The last acknowledgement seen.
     pub last_ack: Option<Moment>,
     /// Retransmissions by kind: timeout, fast, spurious.
@@ -462,6 +476,10 @@ pub struct TcpFacts {
     /// Whether the most recent attempt is the one held last (false when it
     /// was past the bound).
     current_held: bool,
+    /// The segments the flow remembers to tell a copy from a transmission.
+    /// The flow's and not a connection's: a SYN that begins a new connection
+    /// on the four-tuple has its copy on another interface still to come.
+    copies: crate::tcp::SegmentCopies,
 }
 
 impl TcpFacts {
@@ -507,6 +525,31 @@ impl TcpFacts {
         } else {
             None
         }
+    }
+
+    /// One segment of the flow as the capture read it, off whichever interface:
+    /// observed as [`Self::observe`] observes it when it is a transmission, and
+    /// when it is a copy of one already observed, read off another interface
+    /// ([`crate::tcp::SegmentCopies`]), counted in its direction's
+    /// [`Half::folded_copies`] and observed no further, since the segment it
+    /// copies was. A remembered segment given up while a copy of it may still
+    /// come is counted in [`Half::copies_given_up`].
+    pub fn observe_sighting(
+        &mut self,
+        s: &Segment<'_>,
+        at_ns: Option<u64>,
+    ) -> crate::tcp::Sighting {
+        let d = usize::from(!s.from_low);
+        let given_up = self.copies.given_up()[d];
+        let sighting = self.copies.sight(s);
+        match sighting {
+            crate::tcp::Sighting::Sent => self.observe(s.from_low, s, at_ns),
+            crate::tcp::Sighting::Copy => self.halves[d].folded_copies += 1,
+        }
+        // After `observe`: a SYN that begins a new connection begins its
+        // halves, and a copy given up now is misread in that connection.
+        self.halves[d].copies_given_up += self.copies.given_up()[d] - given_up;
+        sighting
     }
 
     /// One segment of the flow, travelling from `low` (`a_to_b`) or not, at the
@@ -848,9 +891,20 @@ pub(crate) mod tests {
         mss: Option<u16>,
         len: usize,
         packet: usize,
+        interface: Option<u32>,
     }
 
     fn feed(f: &mut TcpFacts, s: S, at_ns: u64) {
+        with_segment(s, |segment| f.observe(s.a_to_b, segment, Some(at_ns)));
+    }
+
+    /// `s` as the dissection hands it over, read off `s.interface`.
+    fn sight(f: &mut TcpFacts, s: S, at_ns: u64) -> crate::tcp::Sighting {
+        with_segment(s, |segment| f.observe_sighting(segment, Some(at_ns)))
+    }
+
+    /// `with` given the segment `s` describes.
+    fn with_segment<R>(s: S, with: impl FnOnce(&Segment<'_>) -> R) -> R {
         let flow = crate::link::flow_key(
             Endpoint::new(&[10, 0, 0, 1], 43210),
             Endpoint::new(&[10, 0, 0, 2], 7447),
@@ -871,7 +925,10 @@ pub(crate) mod tests {
                 tunnel: None,
             },
             tunnel: Tunnel::none(),
-            ip: IpFacts::default(),
+            ip: IpFacts {
+                interface: s.interface,
+                ..IpFacts::default()
+            },
             tcp: TcpHeader {
                 ack: s.ack,
                 window: s.window,
@@ -879,7 +936,7 @@ pub(crate) mod tests {
                 mss: s.mss,
             },
         };
-        f.observe(s.a_to_b, &segment, Some(at_ns));
+        with(&segment)
     }
 
     /// The opener's SYN, the acceptor's SYN/ACK and the opener's ACK, both
@@ -1268,5 +1325,198 @@ pub(crate) mod tests {
     fn the_words_are_the_declared_families() {
         assert_eq!(Retransmit::names(), crate::doc_revision::TCP_RETRANSMIT_R78);
         assert_eq!(SynAnswer::names(), crate::doc_revision::TCP_SYN_ANSWER_R78);
+    }
+
+    /// The opener's SYN, the acceptor's SYN/ACK, the opener's ACK and one
+    /// data segment each way with its acknowledgement, each read off every
+    /// interface of `interfaces` in turn: seven segments, four of them the
+    /// opener's.
+    fn connection_on(f: &mut TcpFacts, interfaces: &[u32]) {
+        let segments = [
+            S {
+                a_to_b: true,
+                seq: 100,
+                syn: true,
+                window: 64240,
+                ..S::default()
+            },
+            S {
+                seq: 500,
+                syn: true,
+                ack: Some(101),
+                window: 65160,
+                ..S::default()
+            },
+            S {
+                a_to_b: true,
+                seq: 101,
+                ack: Some(501),
+                window: 502,
+                ..S::default()
+            },
+            S {
+                a_to_b: true,
+                seq: 101,
+                ack: Some(501),
+                window: 502,
+                len: 10,
+                ..S::default()
+            },
+            S {
+                seq: 501,
+                ack: Some(111),
+                window: 500,
+                ..S::default()
+            },
+            S {
+                seq: 501,
+                ack: Some(111),
+                window: 500,
+                len: 20,
+                ..S::default()
+            },
+            S {
+                a_to_b: true,
+                seq: 111,
+                ack: Some(521),
+                window: 502,
+                ..S::default()
+            },
+        ];
+        // Each reading of a segment is numbered as its first is, so the
+        // connection reads the same whatever else the capture held.
+        for (k, s) in segments.into_iter().enumerate() {
+            for interface in interfaces {
+                let at = k as u64 * 1_000_000 + u64::from(*interface);
+                sight(
+                    f,
+                    S {
+                        packet: k,
+                        interface: Some(*interface),
+                        ..s
+                    },
+                    at,
+                );
+            }
+        }
+    }
+
+    /// A connection read off two interfaces is the connection read off one:
+    /// one SYN, no retransmission, no duplicate acknowledgement, and every
+    /// second reading counted as a folded copy in its direction.
+    #[test]
+    fn a_connection_read_off_two_interfaces_counts_its_copies_and_nothing_else() {
+        let mut one = TcpFacts::default();
+        connection_on(&mut one, &[0]);
+        let mut two = TcpFacts::default();
+        connection_on(&mut two, &[0, 1]);
+        for (f, folded) in [(&one, [0, 0]), (&two, [4, 3])] {
+            assert_eq!(f.attempts().len(), 1);
+            assert_eq!(f.attempts()[0].syns, 1);
+            assert_eq!(f.attempts()[0].answer, SynAnswer::SynAck);
+            for (h, folded) in f.halves().iter().zip(folded) {
+                assert_eq!(h.retransmits, [0, 0, 0]);
+                assert!(h.events.is_empty());
+                assert_eq!(h.dup_acks, 0);
+                assert_eq!(h.folded_copies, folded);
+            }
+        }
+        let unfolded = two.halves().clone().map(|mut h| {
+            h.folded_copies = 0;
+            h
+        });
+        assert_eq!(*one.halves(), unfolded);
+    }
+
+    /// The segments a direction gives up while a copy of them may still be
+    /// read off another interface are counted in that direction's half, and
+    /// not while it has been read off one interface.
+    #[test]
+    fn a_copy_given_up_is_counted_in_its_direction() {
+        let mut f = TcpFacts::default();
+        handshake(&mut f);
+        let data = |k: usize| S {
+            a_to_b: true,
+            seq: 101 + 10 * k as u32,
+            ack: Some(501),
+            window: 502,
+            len: 10,
+            packet: 10 + k,
+            interface: Some(0),
+            ..S::default()
+        };
+        for k in 0..crate::tcp::COPIES_HELD + 2 {
+            let sighting = sight(&mut f, data(k), 1_000_000 + k as u64);
+            assert_eq!(sighting, crate::tcp::Sighting::Sent);
+        }
+        assert_eq!(f.halves()[0].copies_given_up, 0, "one interface");
+        let late = S {
+            interface: Some(1),
+            packet: 100,
+            ..data(0)
+        };
+        let sighting = sight(&mut f, late, 2_000_000_000);
+        assert_eq!(
+            sighting,
+            crate::tcp::Sighting::Sent,
+            "its memory was given up"
+        );
+        // The two given up before interface 1 was read, and the one this
+        // sighting's own memory displaced.
+        assert_eq!(f.halves()[0].copies_given_up, 3);
+        assert_eq!(f.halves()[0].folded_copies, 0);
+        assert_eq!(f.halves()[1].copies_given_up, 0);
+    }
+
+    /// Read again off the SAME interface a segment is sent again, whatever the
+    /// other interface saw: a SYN retried and a data segment retransmitted are
+    /// counted as such, and their own copies fold.
+    #[test]
+    fn a_segment_read_again_off_the_same_interface_is_sent_again() {
+        let mut f = TcpFacts::default();
+        let syn = S {
+            a_to_b: true,
+            seq: 100,
+            syn: true,
+            ..S::default()
+        };
+        for (k, interface) in [0, 1, 0, 1].into_iter().enumerate() {
+            let s = S {
+                packet: k,
+                interface: Some(interface),
+                ..syn
+            };
+            sight(&mut f, s, k as u64 * 1_000_000_000);
+        }
+        assert_eq!(f.attempts()[0].syns, 2, "retried once on interface 0");
+        assert_eq!(f.halves()[0].folded_copies, 2);
+
+        let mut f = TcpFacts::default();
+        handshake(&mut f);
+        let data = S {
+            a_to_b: true,
+            seq: 101,
+            ack: Some(501),
+            window: 502,
+            len: 100,
+            ..S::default()
+        };
+        let sightings: Vec<crate::tcp::Sighting> = [0, 1, 0, 1]
+            .into_iter()
+            .enumerate()
+            .map(|(k, interface)| {
+                let s = S {
+                    packet: 10 + k,
+                    interface: Some(interface),
+                    ..data
+                };
+                sight(&mut f, s, 1_000_000 + k as u64 * 300_000_000)
+            })
+            .collect();
+        let (sent, copy) = (crate::tcp::Sighting::Sent, crate::tcp::Sighting::Copy);
+        assert_eq!(sightings, alloc::vec![sent, copy, sent, copy]);
+        assert_eq!(f.halves()[0].retransmits, [1, 0, 0], "one timeout");
+        assert_eq!(f.halves()[0].events[0].at.packet, 12);
+        assert_eq!(f.halves()[0].folded_copies, 2);
     }
 }
