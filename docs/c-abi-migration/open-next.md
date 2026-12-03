@@ -147,7 +147,7 @@ open. It goes with a measure of redials if one is made.
 377); `Registry::new` builds the registry in its frame (262), which `lend_session` then writes into
 `SessionLent`. Each is built where it lies only where the place is handed to the code that makes
 it: today the lock's cell is reached through a maker closure (`LockForm::init_at`,
-`wz_capi_port::os::mutex_in`, `OneThreadLock::init_at`), and a closure that takes the parts holds
+`wz_platform::os::mutex_in`, `OneThreadLock::init_at`), and a closure that takes the parts holds
 them moved into itself, as many copies as the frame's `Core`. The step, in order:
 
 1. The lock made in two phases: each lock form makes its lock where it stays and hands back the

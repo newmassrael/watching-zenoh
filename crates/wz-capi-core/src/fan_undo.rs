@@ -103,7 +103,7 @@ impl Drop for HeldFan {
 /// The get `callback` is asked under `fan`: an owner's get asked with no fan of its own is given
 /// one, kept under its owner ([`cancel_owned`]) and held by the get's callback, so it goes with the
 /// get, its undos forgotten; and an owner's get a subscriber's column owns holds that column until
-/// its callback is let go of ([`crate::column::held_by`]). The fan the legs are recorded under, which the caller holds for the
+/// its callback is let go of (`crate::column::held_by`). The fan the legs are recorded under, which the caller holds for the
 /// issue, and the callback to hand them.
 pub fn owned_get(
     fan: Option<&CancellableFan>,

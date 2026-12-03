@@ -103,7 +103,7 @@ beside `time_base`, copied by the config's clone as `time_base` is), and `open_r
   call the transport on that thread, so no other choice keeps P from the first call. The session's
   handle keeps it (`PicoSessionHandle`, `crates/wz-capi-pico/src/session.rs`, a field
   `drive_thread: Option<ThreadId>`, `None` for a library-driven session), with the identity of
-  `wz_capi_port::os::current`.
+  `wz_platform::os::current`.
 - **Refused off the drive thread**, with a new code `ZEXT_ERR_NOT_DRIVE_THREAD` (-28) and nothing
   done: `zext_session_step`, `zext_session_step_report` and `z_close` of an application-driven
   session. These are the calls whose work is the drive's (a step reads and dials, a close writes the
@@ -132,7 +132,7 @@ the program passes: `begin_open` (`port.open`), `perform` (`port.close`, `port.d
 cooperative link's `Held::send_once` (`port().send`). It gains a gate:
 
 - `DriveGate`: the drive thread as a word (0 when unbound) and the ABI's reader of the calling
-  thread's word (`fn() -> usize`, `wz_capi_port::os::current_word`), given by a builder,
+  thread's word (`fn() -> usize`, `wz_platform::os::current_word`), given by a builder,
   `AppTransport::with_thread_reader`, which the pico ABI's `zext_transport_new`
   (`crates/wz-capi-pico/src/app_transport.rs`) calls. `AppTransport::new` is unchanged, so its
   other callers (the tokio link, the test transports) are untouched, and a transport given no reader
@@ -356,7 +356,7 @@ is kept alive only while it is stepped at least once per keep-alive interval, wh
 ## 10. Tests
 
 The test seam for P is the program's transport itself: a `zext_transport_t` whose `open`, `send`,
-`close` and `drained` record the calling thread (`wz_capi_port::os::current`) with the call, in the
+`close` and `drained` record the calling thread (`wz_platform::os::current`) with the call, in the
 pico ABI's test world (`crates/wz-capi-pico/src/sim_world.rs`, which already opens sessions over a
 program's transport and steps them from the test's thread). Every test is deterministic: the world
 turns by counted passes, the clock is a time base the test moves, threads are joined before what

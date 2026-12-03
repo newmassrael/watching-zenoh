@@ -39,7 +39,7 @@ const NO_RUNNER: usize = 0;
 pub(super) fn runner_word() -> usize {
     #[cfg(feature = "threads")]
     {
-        wz_capi_port::os::current_word()
+        wz_platform::os::current_word()
     }
     #[cfg(not(feature = "threads"))]
     {

@@ -803,8 +803,9 @@ wz-codecs = { path = "../wz-codecs", default-features = false }
 # build `String`s; it adds nothing to any dependent, since `wz-runtime-tokio`, which every build
 # of this crate links, already turns it on. `south-subregions` the same, for the partition the
 # open plan reads (`open_plan`'s `gateway_south`), and `publish-statements` for the set of links,
-# the retry and the all-or-none form of a publish its faces honour (`faces`).
-wz-session-core = { path = "../wz-session-core", default-features = false, features = ["alloc", "south-subregions", "publish-statements"] }
+# the retry and the all-or-none form of a publish its faces honour (`faces`). `process-runtime`
+# for the limits of the process's runtime an open's document holds the process to (`open_plan`).
+wz-session-core = { path = "../wz-session-core", default-features = false, features = ["alloc", "south-subregions", "publish-statements", "process-runtime"] }
 # The usrpwd auth method a node's config asks for (`NodeAuth`). Optional — pulled only by
 # `access-extauth-usrpwd`.
 wz-auth = { path = "../wz-auth", optional = true }
@@ -813,6 +814,9 @@ wz-auth = { path = "../wz-auth", optional = true }
 # one engine of that port, and a C ABI over another engine names the same types without it.
 # `shared-sinks`: the group node hands the engine its own closure as a subscriber's callback.
 wz-capi-port = { path = "../wz-capi-port", features = ["shared-sinks"] }
+# The lock and the mutex the faces' state is held under and the TLS material an open carries:
+# the platform's, in its host build.
+wz-platform = { path = "../wz-platform" }
 tokio = { version = "1", features = ["net", "io-util", "rt-multi-thread", "macros", "sync", "time"] }
 
 [dev-dependencies]

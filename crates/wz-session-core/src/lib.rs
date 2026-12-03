@@ -290,7 +290,8 @@ pub mod limits;
 
 // What a runtime's limits give the machines a process holds apart from any session (its
 // supervisor, its reception supervisors, its message catalogs), each lent under the build's value.
-// Unconditional, no_std and no_alloc, like `limits`. Documented from inside.
+// Unconditional, no_std and no_alloc, like `limits`; the one snapshot a process holds of them is
+// `process-runtime`'s, under the platform's lock. Documented from inside.
 pub mod process_limits;
 
 // The open stage of the policies: a document's statements composed in layers over a base into one
@@ -500,6 +501,10 @@ pub mod decl_sink;
 // the `@adv` subscriber drift to `&` together while agreeing with each other,
 // and what left the same bug live in the REST bridge one crate away.
 pub mod selector_params;
+
+// Text cut at its ASCII separators by their bytes, for the readers of the wire's text grammars:
+// no character searcher of `str` and no panic for a cut off a character's boundary.
+pub mod ascii_split;
 
 // The grammar of the `_time` selector parameter, its resolution against "now" and its
 // membership test: the one reading wz-zenoh-util's upstream-shaped `TimeRange` and

@@ -40,10 +40,10 @@ use crate::prelude::Box;
 use crate::result::{ZResult, Z_ERR_NULL, Z_OK};
 
 /// The program's read of its time: nanoseconds since an epoch of its choosing.
-pub type zext_time_base_now_fn = wz_capi_port::time_base::NowFn;
+pub type zext_time_base_now_fn = wz_node_time::time_base::NowFn;
 
 /// The program's `drop(context)`, run once when the time base is gone.
-pub type zext_time_base_drop_fn = wz_capi_port::time_base::DropFn;
+pub type zext_time_base_drop_fn = wz_node_time::time_base::DropFn;
 
 /// The calls the program supplies. `now_ns` is required; `drop` may be NULL. `struct_size` is the
 /// program's `sizeof` of the struct (`crate::sized`): a call added later lies past the base, and a
@@ -128,7 +128,7 @@ pub unsafe extern "C" fn zext_time_base_new(
         };
         // The program's drop runs when the last hold goes: the program's, a config's or a
         // session's.
-        let hold = Box::new(wz_capi_port::time_base::over_calls(
+        let hold = Box::new(wz_node_time::time_base::over_calls(
             calls.context,
             now_ns,
             calls.drop,
@@ -285,7 +285,7 @@ pub(crate) fn session_clock(time_base: Option<TimeBaseHold>) -> SessionClock {
 /// reads wait on beside their links.
 #[cfg(not(feature = "engine-tokio"))]
 struct TimeBaseMoves {
-    watch: wz_capi_port::sync::Lock<Option<wz_node_time::time_base::MoveWatch>>,
+    watch: wz_platform::sync::Lock<Option<wz_node_time::time_base::MoveWatch>>,
     room: wz_node_time::time_base::TimeBaseRoom,
 }
 
@@ -312,7 +312,7 @@ impl wz_capi_coop::ClockMoves for TimeBaseMoves {
 struct TimeBaseOpenSleep {
     /// The armed wait, none between two opens. Declared before `room`, so that it leaves the time
     /// base before the room gives its slot back.
-    sleep: wz_capi_port::sync::Lock<Option<wz_node_time::time_base::ProgramSleep>>,
+    sleep: wz_platform::sync::Lock<Option<wz_node_time::time_base::ProgramSleep>>,
     room: wz_node_time::time_base::TimeBaseRoom,
     time: wz_node_time::time_base::TimeBaseRef,
 }
@@ -362,7 +362,7 @@ pub(crate) fn open_bound(
         return Ok(None);
     };
     let bound: wz_capi_coop::app_link::OpenBound = alloc::sync::Arc::new(TimeBaseOpenSleep {
-        sleep: wz_capi_port::sync::Lock::new(None),
+        sleep: wz_platform::sync::Lock::new(None),
         room: time_base.reserve(1, 0)?,
         time: time_base.time(),
     });
@@ -387,7 +387,7 @@ pub(crate) fn clock_moves(
     };
     let moves: alloc::sync::Arc<dyn wz_capi_coop::ClockMoves> =
         alloc::sync::Arc::new(TimeBaseMoves {
-            watch: wz_capi_port::sync::Lock::new(None),
+            watch: wz_platform::sync::Lock::new(None),
             room: time_base.reserve(0, 1)?,
         });
     Ok(Some(moves))
@@ -677,7 +677,7 @@ mod tests {
         program.now_ns.store(7_000_000, Ordering::SeqCst);
         let context = &program as *const Program as *mut c_void;
         // SAFETY: `program` outlives the clock and every hold of its time base.
-        let time_base = unsafe { wz_capi_port::time_base::over_calls(context, read, None) };
+        let time_base = unsafe { wz_node_time::time_base::over_calls(context, read, None) };
         let clock = session_clock(Some(time_base));
         assert_eq!(clock.now_us(), 7_000);
         std::thread::sleep(std::time::Duration::from_millis(20));
@@ -720,7 +720,7 @@ mod tests {
         let program = Program::default();
         let context = &program as *const Program as *mut c_void;
         // SAFETY: `program` outlives the clock and every hold of its time base.
-        let time_base = unsafe { wz_capi_port::time_base::over_calls(context, read, None) };
+        let time_base = unsafe { wz_node_time::time_base::over_calls(context, read, None) };
         let clock = session_clock(Some(time_base.clone()));
         let bound = open_bound(&clock)
             .expect("the heap gives the slot of the sleep")
@@ -802,7 +802,7 @@ mod tests {
         let program = Program::default();
         let context = &program as *const Program as *mut c_void;
         // SAFETY: `program` outlives the clock and every hold of its time base.
-        let time_base = unsafe { wz_capi_port::time_base::over_calls(context, read, None) };
+        let time_base = unsafe { wz_node_time::time_base::over_calls(context, read, None) };
         let clock = session_clock(Some(time_base.clone()));
         let moves = clock_moves(&clock)
             .expect("the heap gives the room of the word")

@@ -132,9 +132,6 @@ use wz_session_core::slot_map::Handle;
 // host and the kernel's on an MCU (`docs/upstream-parity.md` section 5a, E1).
 #[cfg(all(feature = "listen", wz_round))]
 use crate::admission_gate::AdmissionGate;
-use wz_capi_port::os::{self, Mutex, MutexGuard};
-#[cfg(feature = "threads")]
-use wz_capi_port::os::{JoinHandle, ThreadId};
 use wz_capi_port::EntityRow;
 use wz_capi_port::{
     BatchStep, CalledFromReadTask, Declared, EngineDeliveries, FanoutError, FilterId, FilterPlane,
@@ -143,6 +140,9 @@ use wz_capi_port::{
     SubscriberSink, WireKey,
 };
 use wz_capi_port::{HeldKey, KeyAsk, KeyNotHeld, SessionKeys};
+use wz_platform::os::{self, Mutex, MutexGuard};
+#[cfg(feature = "threads")]
+use wz_platform::os::{JoinHandle, ThreadId};
 // The port's refusal of a declaration, named apart from this crate's refusal of an endpoint.
 use wz_capi_port::Refusal as Declined;
 #[cfg(feature = "ticker")]
@@ -1030,7 +1030,7 @@ struct AbiValue {
     #[cfg(wz_on_use)]
     _block: Option<OwnHandle>,
     /// The value's drop, once the ABI kept one.
-    drop: wz_capi_port::sync::Lock<Option<AbiValueDrop>>,
+    drop: wz_platform::sync::Lock<Option<AbiValueDrop>>,
 }
 
 /// The drop of the value an ABI keeps in the engine's place for it ([`AbiValue`]).
@@ -1042,7 +1042,7 @@ impl AbiValue {
     fn at(place: Option<HandlePlace>) -> Self {
         Self {
             place,
-            drop: wz_capi_port::sync::Lock::new(None),
+            drop: wz_platform::sync::Lock::new(None),
         }
     }
 
@@ -1052,7 +1052,7 @@ impl AbiValue {
         Self {
             place: block.as_ref().map(OwnHandle::place),
             _block: block,
-            drop: wz_capi_port::sync::Lock::new(None),
+            drop: wz_platform::sync::Lock::new(None),
         }
     }
 
@@ -3079,7 +3079,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> CoreLock<L, C> {
             &'a InTurns<StateLock<Confined<Core<L, C>>>>,
         ) -> StateGuard<'a, Confined<Core<L, C>>>,
     ) -> CoreGuard<'a, L, C> {
-        let held = wz_capi_port::sync::SessionHeld::enter(core::ptr::from_ref(self).cast());
+        let held = wz_platform::sync::SessionHeld::enter(core::ptr::from_ref(self).cast());
         let rank = crate::form::rank_waited(HoldRank::Session);
         CoreGuard::taken(
             take(&self.0),
@@ -3099,7 +3099,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> CoreLock<L, C> {
         let guard = self.0.try_take()?;
         #[cfg(not(feature = "threads"))]
         let guard = <CoopForm as LockForm>::try_lock(&self.0.lock)?;
-        let held = wz_capi_port::sync::SessionHeld::enter(core::ptr::from_ref(self).cast());
+        let held = wz_platform::sync::SessionHeld::enter(core::ptr::from_ref(self).cast());
         Some(CoreGuard::taken(
             guard,
             held,
@@ -3128,7 +3128,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> CoreLock<L, C> {
 /// by the marks each hold leaves on its thread, and
 /// `true` where they cannot tell, which leaves the arena's own mark to answer.
 fn session_held_here(lock: *const ()) -> bool {
-    wz_capi_port::sync::SessionHeld::held_on_this_thread(lock).unwrap_or(true)
+    wz_platform::sync::SessionHeld::held_on_this_thread(lock).unwrap_or(true)
 }
 
 /// A hold of [`CoreLock`]: the key arena is marked held from its taking to its drop.
@@ -3136,7 +3136,7 @@ struct CoreGuard<'a, L: CoopLinks + 'static, C: ClockSource + 'static> {
     guard: StateGuard<'a, Confined<Core<L, C>>>,
     // The thread's mark of the hold, which a debug build reads: a second take of this lock on
     // this thread, or a C ABI's place given back under it, fails there instead of waiting.
-    _held: wz_capi_port::sync::SessionHeld,
+    _held: wz_platform::sync::SessionHeld,
     // The last of the session's locks (`HoldRank::Session`): a read waits for it inside its face's
     // slot and its lend of the face's place, so under it a face's slot and place are only tried,
     // never waited on, and the mark fails a debug build on such a wait.
@@ -3163,7 +3163,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + 'static> CoreGuard<'a, L, C> {
 
     fn taken(
         guard: StateGuard<'a, Confined<Core<L, C>>>,
-        held: wz_capi_port::sync::SessionHeld,
+        held: wz_platform::sync::SessionHeld,
         rank: RankHeld,
         #[cfg(all(
             not(wz_round),
@@ -15263,7 +15263,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     }
 
     /// The core's one get ([`SessionEngine::get`]), of either kind, its kind read as data: its legs
-    /// by the one walk ([`Self::ask_legs`]); then the asker's own leg, where the walk left it
+    /// by the one walk (`Self::ask_legs`); then the asker's own leg, where the walk left it
     /// standing (its fan was cancelled meanwhile, or no leg was held), ended in a hold of its own,
     /// the last leg ending the get answered; and the ends written meanwhile handed out, with no lock
     /// held, as a step hands out the ends its read wrote. Out of line: every door of every kind
@@ -18331,8 +18331,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionDrive for 
 }
 
 /// A cancelled fan names the one get it was attached for by its row
-/// ([`CoopEngine::attach_after_issue`]), which is ended as the issue would end it
-/// ([`CoopEngine::cancel_get`]): no walk of the gets, and no get names its fan.
+/// (`CoopEngine::attach_after_issue`), which is ended as the issue would end it
+/// (`CoopEngine::cancel_get`): no walk of the gets, and no get names its fan.
 #[cfg(feature = "query")]
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> FanCanceller for CoopEngine<L, C> {
     fn cancel_fan(&self, key: FanKey) {

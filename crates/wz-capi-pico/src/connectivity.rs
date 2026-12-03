@@ -92,7 +92,7 @@ use core::ffi::{c_int, c_void};
 use core::ptr::{addr_of_mut, NonNull};
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use wz_capi_port::os::{mutex_in, CalledGuard, Mutex};
+use wz_platform::os::{mutex_in, CalledGuard, Mutex};
 
 use wz_capi_port::SessionEngine;
 use wz_session_core::bounded::PlacedRows;
@@ -676,7 +676,7 @@ pub(crate) struct Delivery {
     #[cfg_attr(not(feature = "link-event-cause"), allow(dead_code))]
     shape: EventShape,
     gate: Mutex<Option<CClosure<EventCall>>>,
-    /// The word of the thread calling the closure now (`wz_capi_port::os::current_word`), `0`
+    /// The word of the thread calling the closure now (`wz_platform::os::current_word`), `0`
     /// while none does: written by the caller under `gate`, read by an undeclare, which must not
     /// wait on `gate` when the call that holds it is its own thread's.
     calling: AtomicUsize,
@@ -746,7 +746,7 @@ impl Delivery {
                     #[cfg(not(feature = "link-event-cause"))]
                     let loaned = event.as_loaned();
                     self.calling
-                        .store(wz_capi_port::os::current_word(), Ordering::Relaxed);
+                        .store(wz_platform::os::current_word(), Ordering::Relaxed);
                     // A panic unwinding out of the C callback across this
                     // `extern "C"` boundary is UB and would tear down the drive
                     // thread.
@@ -779,7 +779,7 @@ impl Delivery {
     /// this thread writes its own word into `calling`, so reading it there means the call is
     /// this thread's.
     fn retire(&self) {
-        if self.calling.load(Ordering::Relaxed) == wz_capi_port::os::current_word() {
+        if self.calling.load(Ordering::Relaxed) == wz_platform::os::current_word() {
             self.retired.store(true, Ordering::Relaxed);
         } else {
             let closure = lock(&self.gate).take();
@@ -1230,7 +1230,7 @@ fn retire_entry(entry: Entry) {
     unsafe { listener_at(entry.object) }.delivery.retire();
     // The hold may be the place's last, whose give-back takes the session's lock.
     debug_assert!(
-        !wz_capi_port::sync::SessionHeld::any_here(),
+        !wz_platform::sync::SessionHeld::any_here(),
         "a connectivity listener's place is let go of under a session's lock"
     );
     drop(entry.held);
@@ -2562,7 +2562,7 @@ listener_family! {
 }
 
 /// Declare a transport listener (pico `z_declare_transport_events_listener`): a row of the one
-/// declaration body ([`crate::door::declare`]).
+/// declaration body (`crate::door::declare`).
 ///
 /// A null or closed session refuses with `_Z_ERR_SESSION_CLOSED`. As pico does,
 /// a NULL session is refused BEFORE the closure is taken, so the caller still
@@ -2606,7 +2606,7 @@ pub unsafe extern "C" fn z_declare_background_transport_events_listener(
 }
 
 /// Declare a link listener (pico `z_declare_link_events_listener`): a row of the one declaration
-/// body ([`crate::door::declare`]).
+/// body (`crate::door::declare`).
 ///
 /// The moved transport in the options is consumed on every path. A transport it
 /// holds nothing in refuses with `_Z_ERR_INVALID`, after the closure has been
@@ -4358,7 +4358,7 @@ mod told_tests {
 
 /// The places of the transport events listeners of a session of the cooperative engine, let go
 /// of as the session ends. A place given back takes the session's lock, so one given back under
-/// it fails the debug build's mark of a held lock (`wz_capi_port::sync::SessionHeld`) at once
+/// it fails the debug build's mark of a held lock (`wz_platform::sync::SessionHeld`) at once
 /// instead of waiting on itself.
 #[cfg(all(test, not(feature = "engine-tokio"), feature = "peer"))]
 mod place_tests {

@@ -11748,6 +11748,130 @@
         "The resident set is not yet read: bx --command pico-perf-tcp with PERF_SMAPS=1 is in flight; a run on a shared host lost 11 of 12 cells to foreign CPU use.",
         "The debt is paid only when no rss_kib row of the matrix loses on Linux and Windows, multicast included."
       ]
+    },
+    "Round 4852": {
+      "decision_summary": "Three consumer claims on the dissection documents, answered in wz vocabulary. (1) A carried entry whose key travelled as a declared id now says so when the id resolved too: keyexpr_wire_id, keyexpr_wire_suffix and keyexpr_mapping (sender or receiver, the WireExpr M flag) on every entry, null for a whole key or no reference; keyexpr_id and keyexpr_suffix keep their miss-only meaning (fields 89, row_facts 29). (2) The sequence-number verdict gains reordered: each conduit keeps its open holes in a fixed array of eight runs, no heap, and a late frame inside one is judged reordered with the hole's number, the SN it filled and what the hole still lacks; gap rows name their hole, and the flow accounting adds reordered, unfilled, pending and untracked, missing unchanged (fields 90, row_facts 30, summary 12, health 8). (3) Classic pcap files joined end to end read as one capture of several sections in every one-buffer door, replay and follow, with no new export: a file header at a record boundary (a magic, version 2.4, thiszone and sigfigs zero) opens the next section, packet numbers run on, and capture_interfaces lists each classic section with section_first_packet (fields 91, row_facts 31); a pcapng joined to a classic pcap is refused by name. The integration batch also repaid main's reds it met in C1g and C1bz.",
+      "changes_bullets": [
+        "crates/wz-capture: payload_decode WireKey and KeyMapping, fields_json wire key cells and sn hole cells, pcap.rs sections and joined-file walk, pcapng section index, doc_revision fields 89-91, row_facts 29-31, summary 12, health 8.",
+        "crates/wz-session-core: passive SnVerdict::Reordered and Gap.hole, passive/sn_holes.rs (bounded hole runs), passive_messages row class 7; query/pinned.rs test hands of_link finals to its second pin (E0277 since 69a59f9f0d).",
+        "crates/wz-capi-dissect: wz_dissect.h documents the new keys, words and joined classic pcap; tests/joined_pcap.rs; c_abi_consumer.c pins 91. crates/wz-analyze rereads each classic section under its own link type.",
+        "scripts/lib/json_integer_cell_gate.py: five new integer cells. scripts/run-ci.sh C1g: slot_observer legs take session-unicast, record_walk control 8, lent_control 19."
+      ],
+      "verification_bullets": [
+        "On the integration tree (rebased on 8a8f6cd664): wz-capture --features dissect 1979 passed; wz-capi-dissect 291 unit and 4 handle-memory passed; wz-analyze 73 and 74 passed; wz-session-core passive 157 passed; wz-session-core clippy --all-targets --all-features clean; cargo doc wz-capture --all-features with -D warnings clean.",
+        "Layer C1bo passed. json_integer_cell_gate, reason_review_pin_gate and prose_named_identifier_gate passed.",
+        "Layer C1g reached 21 of 26 guards after the repairs above (it stopped at its first guard on main); C1bz still counts broken links in other crates, none in wz-capture."
+      ],
+      "impact_refs": [
+        "wire-spec-subset--watching-zenoh-mvp/5-network-routing-layer",
+        "wire-spec-subset--watching-zenoh-mvp/4-2-data-carrying-framing",
+        "wire-spec-subset--watching-zenoh-mvp/6-zenoh-payload-layer",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "C1g stops at a clippy leg of narrow session-core feature sets: HeldAnswer, OpenAckAdmission and seed_rx_sn in session_actions.rs are dead code there; five guards after it are unread.",
+        "C1bz: broken doc links in wz-session-core, wz-capi-pico, wz-capi-c and others, not from this round.",
+        "A classic pcap file with nonzero thiszone or sigfigs joined to another reads as records, by the rule's design; more than eight open SN hole runs per direction are counted untracked."
+      ]
+    },
+    "Round 4853": {
+      "decision_summary": "Layer C1g and the session planes beside it (C1d, C1own, C1h) were red on main, each in a narrow feature set where an item outlived its callers or a guard outlived its tests; every one is fixed at the cause. The frame walk's admission now has one name, wz_frame_admission (build.rs: codec-frame on the heap or in a session slot), which drive::decide_admitted and every session action only it calls read, so an acceptor image without the frame codec compiles none of them (OpenAckAdmission, seed_rx_sn and the HeldAnswer body were dead there). write_control's answer flag became the arm's own call (hold_if_answer), since a build whose every arm writes an answer left its false start unread. push_body, its CodecError import and ignore_subscriber_interest are compiled under their callers' conditions. C1own's feature union gains session-unicast and rx-push, which the own-space witnesses have needed since 3e2315471e, and C1d's match-cache guard reads 6 after 95c0410cc1 deleted the plain-put lane's three tests.",
+      "changes_bullets": [
+        "crates/wz-session-core/build.rs: wz_frame_admission cfg. src/session_actions.rs: admission actions, OpenAckAdmission, seed_rx_sn and HeldAnswer under it; write_control holds an answer by hold_if_answer. src/drive.rs: decide_admitted and its helpers under it.",
+        "crates/wz-session-core/src/frame_encode.rs: push_body and the CodecError import without the tx-lend-only arm. src/pubsub.rs: ignore_subscriber_interest under storage-profile or alloc.",
+        "scripts/run-ci.sh: C1own union adds session-unicast and rx-push; C1d match cache out 9 -> 6."
+      ],
+      "verification_bullets": [
+        "On 6f73bd8679 (origin/main e3f2adec6d plus these commits): Layers C1g, C1c, C1d, C1e, C1f, C1own and C1h each passed through bx. The eight narrow tx-lend-only clippy legs of C1g and the acceptor leg without codec-frame passed, and wz-session-core clippy --all-targets --all-features is clean."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "Layer C1cn is red in wz-capi-coop (SessionLimits not in scope in its all-features lib test) and in wz-capi-pico's zephyr set (lock, try_lock and take unused in wz-capi-coop); neither is moved by this round and neither was read further here."
+      ]
+    },
+    "Round 4854": {
+      "decision_summary": "Layer C1cn's compile and clippy reds on main are paid by taking the two fixes already written on unlanded branches by cherry-pick, keeping their Change-Ids: the registry's test watches name SessionLimits by its path, and the form's lock, try_lock and take are gated to the forms that make them.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine/registry.rs: watches_beside names wz_session_core::limits::SessionLimits.",
+        "crates/wz-capi-coop/src/form.rs and src/form/one_thread_lock.rs: lock, try_lock and take built only where a form takes them."
+      ],
+      "verification_bullets": [
+        "On c5d8c7df2b (origin/main 1b35c8053c plus these two commits) Layer C1cn through bx: 48 of 49 crates are clippy-clean with all features on (wz is excluded by gate 7) and wz-capi-pico's zephyr set builds; the layer still ends red in its nondefault-tests census."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "Layer C1cn's nondefault-tests census, reached now that the compile reds are gone, leaves 89 tests in 10 crates claimed by no leg and no SKIPS row (wz-capi-coop 32, wz-capi-pico 20, wz-session-core 14, wz-runtime-tokio 10, wz-capi-core 5, wz-tls-mbedtls 3, wz-runtime-posix 2, wz-link-cause, wz-runtime-coop and wz-session-mcu 1 each)."
+      ]
+    },
+    "Round 4855": {
+      "decision_summary": "Main's hosted reds outside dissection are paid where they were measured: a doc link to a dissect-only item, two functions built without their callers, three count guards behind the tests their filters select, and the runtime half of the C1cn census, whose rows are derived from the feature that opens each module. The queue's file-round action runs the ledger CLI it declares, which bx checks at its pinned path and does not put on PATH.",
+      "changes_bullets": [
+        "crates/wz-capture/src/doc_revision.rs: KeyMapping named in code, not linked. crates/wz-runtime-tokio/src/lib.rs and src/session/mod.rs: lost_of_io and acl_admits_group under their callers' cfgs.",
+        "scripts/run-ci.sh: C1v 22 -> 23, C1y accept_loop 38 -> 39, C1y linkstate arms 31 -> 32. scripts/file-round.sh: the pinned ledger CLI at the path the action declares goes first on PATH.",
+        "scripts/lib/nondefault-tests-gate.sh: leg rows for wz-runtime-tokio, -posix, -coop, wz-session-mcu, wz-tls-mbedtls, wz-link-cause and wz-session-core; crates/wz-session-core/src/session_actions/bundle_tests.rs: the lean lease test enters Established by its door."
+      ],
+      "verification_bullets": [
+        "On 6f27489b48 through bx: Layers C1bw, C1ao, C1v and C1y pass; wz-runtime-tokio clippy with all features, at defaults and with access-acl-multicast alone is clean. Each new leg row was run by its own command: every one selected tests and passed (the lean lease leg 11 of 11 after its fix). nondefault-tests-gate.sh --list-legs reads the table."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "Layer C1cn's census still leaves the wz-capi-coop, wz-capi-core and wz-capi-pico tests unclaimed until their rows land. Hosted reds still open: C1bnl wz-runtime-tokio tests/reassembly_lend_allocations, C1bnl wz-ap-demo group rejoin test, C1bz broken doc links in eleven crates."
+      ]
+    },
+    "Round 4856": {
+      "decision_summary": "The rest of main's hosted reds are paid at their causes: the capi half of the C1cn census by rows derived from the feature that opens each module, two pico tests whose premise was wrong, a pooled chain's slot read from its table, a test's expected link cause, and the doc links C1bz counts.",
+      "changes_bullets": [
+        "scripts/lib/nondefault-tests-gate.sh: leg and SKIPS rows for wz-capi-coop, wz-capi-core and wz-capi-pico. crates/wz-capi-pico: session_check steps its listener on a thread of its own; device_requires' TLS-order test under the builds that read TLS.",
+        "crates/wz-runtime-tokio/src/zero_copy.rs: slot_of finds a chain by the pool table. crates/wz-ap-demo/src/sessions_run.rs: the rejoin test expects OsError(0). wz-runtime-tokio end_own_query under its caller's cfg.",
+        "Doc links written as code where their target is private or gated: wz-capi-c, -core, -port, -coop, -pico, wz-session-core, wz-session-mcu, wz-runtime-coop, wz-runtime-tokio, wz-mcu-multicast-e2e."
+      ],
+      "verification_bullets": [
+        "On 2307de168e and after, through bx: Layer C1cn passed (census and clippy). Each new leg ran its tests and passed. cargo doc of every declared set of wz-session-core and wz-capi-pico reports no error; Layer C1bz's other crates counted zero on the same tree. reassembly_lend_allocations 2 of 2 and zero_copy 17 of 17 at the 90-feature leg; group_rejoin_tests 5 of 5 at the 44-feature leg."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "Layer C1bzr (docs in reduced configurations) was not judged here; a peer's read of the hosted run names compile errors in reduced sets of wz-session-core, wz-runtime-tokio and wz-session-mcu. wz-capi-core GroupLinkSpec trips clippy large_enum_variant under tokio with TLS; no lane is known to build that set."
+      ]
+    },
+    "Round 4857": {
+      "decision_summary": "Main's static gate reds are paid at their causes, each by the gate's own sentence: a read of the build moved to the snapshot or named as the storage size it is, two self-counted lists compared to the sets they name, a citation that read as this tree's path, a reader gate taught the two read forms it missed, the feature model given the feature it lacked, lane C1bnl declared class E for the machine it asks, and the nondefault legs table brought to what the legs run.",
+      "changes_bullets": [
+        "crates/wz-runtime-coop/src/faces.rs: read_node judges an untold node's link by the zid number order, which no order of an empty zid moves; a test holds both orders alike. crates/wz-runtime-tokio: query_finals no longer cuts by the build limit that BoundedVec::counted already applies. crates/wz-capi-coop/src/engine/group.rs and crates/wz-cdylib-build/src/pico.rs compare their lists to sets. crates/wz-capi-c/src/sync.rs names zenoh-c's ping example by its waits.",
+        "scripts/lib: limit_read_gate.py (MulticastReplyQueue::ENTRIES as storage, the removed owed.rs rows out), pico_option_field_reader_gate.py (a viewed reply tail and read_in's struct_size, each with a fixture and a control), lanes.toml (C1bnl class E), nondefault-tests-gate.sh and nondefault_feature_legs_gate.py (a process-runtime leg, the covered connectivity exemption dropped). docs/deterministic-tests/python-system-layer.tsv: two system rows. sources/features/wz-session-core.scxml: process-runtime."
+      ],
+      "verification_bullets": [
+        "On 66004bcdb0 (base 7e1cd6bf3e): every round-fed gate of .githooks/pre-push and the citation gate ran; all pass except silent_skip, whose one site (wz-capi-core faces.rs, the fixed-keys test) is red on main too and is paid where the fixed-keys profile lands. The selftests of every gate file this changes pass. Through bx, one crate a command: wz-runtime-tokio lib 859 passed, wz-capi-coop --features group lib 438 passed, wz-runtime-coop --features alloc,session-unicast,listen lib 421 passed, wz-session-core --features process-runtime process_limits::snapshot:: 4 passed, wz-capi-c check, wz-cdylib-build tests 10 passed."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "silent_skip stays red until the fixed-keys profile and its test's expect land (branch reds-1202, taken over from a session that is gone). The session_check row is kind system: its listener is stepped on a thread because pico's single-threaded accept runs only while stepped; a simulated world for the C doors would make it pending instead."
+      ]
+    },
+    "Round 4858": {
+      "decision_summary": "The fixed-keys policy profile lands with the branch that held it after its session ended: a profile every policy is held to, whose tests state the profile they need and fail where it is missing instead of passing silently. The branch's other repairs land with it: each engine's faces answer a queryables Interest, a queryable row keeps the id its answer reads, Layer C1co's coop listener is built with interest-answer, and the reduced doc builds name in code what they cannot link. The ABI revision moves to 8 for the one zext macro the profile adds.",
+      "changes_bullets": [
+        "deploy/wz-config.toml: the fixed-keys profile, and its generated outputs. crates/wz-capi-pico: the missing own address a derived zid needs (ZEXT_ERR_NO_OWNED_ADDRESS), a config opened under the profile, ABI revision 8 with every baseline rewritten. crates/wz-capi-core and wz-capi-coop: fixed-keys tests held to the profile; a pico client's write filter and querier Interests answered. crates/wz-session-core: queryables Interest answered on every engine's faces, a queryable row's id kept where the answer reads it, admission helpers and the Push body writer gated as their callers are. scripts/run-ci.sh: C1co's listener features. Docs of reduced builds and the logic census row of link_interest.rs."
+      ],
+      "verification_bullets": [
+        "On c7041aca8b (base 18d8d16872): every round-fed gate of .githooks/pre-push and the citation gate pass, including silent_skip, which main still failed on the fixed-keys test, and capi_abi_baseline at revision 8 with 14 baselines. wz_config.py --check and --check-presets pass. Through bx, one crate a command: wz-session-core lib 2089 passed; wz-capi-core with shared-key-ids runs both fixed-keys tests (ran 2), the default build compiles neither; wz-capi-coop hook leg tests::shared_key_ids:: 27 passed and listen,interest-answer,queryable,shared-key-ids lib 462 passed with one failure, the congestion stalled_link test that fails on main too; wz-capi-pico config_policy 30 passed and its revision test passed; wz-abi-stamp 13 passed; clippy of every changed crate clean."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"
+      ],
+      "carry_forward_bullets": [
+        "tests::congestion::stalled_link::under_the_pico_profile_a_declared_publishers_droppable_put_is_dropped_at_once fails under listen+shared-key-ids (engine.rs debug assertion that a send found its face's link held); it fails on main as well and belongs to the cooperative engine's round form lane. Layers C1g, C1co and C1bzr were not run locally; the hosted run judges them."
+      ]
     }
   },
   "inventory_entries": {

@@ -169,7 +169,7 @@ fn write_zint<S: sce_forge_runtime::codec::SceSink>(
     sink: &mut S,
     value: u64,
 ) -> Result<(), S::Error> {
-    let mut buf = [0u8; 10];
+    let mut buf = [0u8; wz_codecs::vle::VLE_LEN];
     let n = wz_codecs::vle::encode_zint(&mut buf, value);
     sink.write_bytes(buf.get(..n).unwrap_or(&buf))
 }
@@ -178,7 +178,7 @@ fn write_zint<S: sce_forge_runtime::codec::SceSink>(
 use wz_codecs::vle::zint_len;
 
 fn push_zint(out: &mut Vec<u8>, value: u64) {
-    let mut buf = [0u8; 10];
+    let mut buf = [0u8; wz_codecs::vle::VLE_LEN];
     let n = wz_codecs::vle::encode_zint(&mut buf, value);
     out.extend_from_slice(buf.get(..n).unwrap_or(&buf));
 }

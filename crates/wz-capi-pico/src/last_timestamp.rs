@@ -34,9 +34,9 @@
 //! in the handle's place the open lends from the session's arena, and its open takes no memory
 //! of the heap for it.
 
-use wz_capi_port::sync::Lock;
 #[cfg(any(feature = "advanced", feature = "clock-source"))]
 use wz_node_time::node_clock::NodeHlc;
+use wz_platform::sync::Lock;
 
 /// Every time one session gives, and the node clock that learns them; see the module doc.
 ///

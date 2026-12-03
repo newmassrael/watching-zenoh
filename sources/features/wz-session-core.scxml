@@ -83,6 +83,7 @@
   <sce:feature name="peer-row-pools" requires="storage-profile"/>
   <sce:feature name="policy-selection"/>
   <sce:feature name="pool-monitor"/>
+  <sce:feature name="process-runtime"/>
   <sce:feature name="publish-statements"/>
   <sce:feature name="pubsub-attachment" requires="attachment-bytes"/>
   <sce:feature name="pubsub-congestion-control" requires="pubsub-qos"/>

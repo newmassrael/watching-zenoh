@@ -62,6 +62,16 @@ so a configuration is identified by that set,
 and one with the identity of a largest set measures nothing the largest set has not. The scan
 over-reads (a name in a comment counts), which costs a build and never a configuration.
 
+A largest set can still hold a feature it cannot stand without. A set that gives up one side of
+a selector is the other side: `wz-runtime-coop`'s heap set gives up `session-slot`, so `alloc`
+is the one form of the task pool its runtime has, and that set without `alloc` is a runtime with
+no task pool, which the crate refuses by `compile_error!`. Such a build documents nothing, and
+what giving the feature up compiles is the other set's to measure (the slot set holds `alloc`
+and gives it up in a reduction of its own). The set names it under `keeps`, and no reduction of
+the set gives up a feature it keeps, nor a feature one it keeps reaches, which would take the
+kept one with it. So a set that names what it keeps is asked for no configuration its crate
+refuses for the want of it.
+
 What this does not reach, stated: a link into a DEPENDENCY's item that a forwarded feature
 (`dep/x`) gates, when the crate names no cfg of its own on that feature. Telling those apart
 would make a forwarded feature part of the identity, and measured when this was written that is
@@ -92,6 +102,7 @@ ALL_FEATURES = "--all-features"
 NO_DEFAULT_FEATURES = "--no-default-features"
 METADATA_KEY = "wz-docs"
 TARGETS_KEY = "clippy-targets"
+KEEPS_KEY = "keeps"
 ALL_TARGETS = "--all-targets"
 # The cargo target selectors a set may narrow its targets to.
 TARGET_SELECTORS = (ALL_TARGETS, "--lib", "--bins", "--tests", "--examples", "--benches")
@@ -161,6 +172,21 @@ def entry_targets(entry: dict) -> list[str]:
     return list(targets)
 
 
+def entry_keeps(entry: dict, members: list[str]) -> list[str]:
+    """The features a declared set keeps in every reduction: its `keeps`, or none."""
+    keeps = entry.get(KEEPS_KEY, [])
+    if (
+        not isinstance(keeps, list)
+        or any(not isinstance(k, str) or k not in members for k in keeps)
+        or len(set(keeps)) != len(keeps)
+    ):
+        raise ManifestError(
+            f"the set {entry.get('name')!r} declares {KEEPS_KEY} {keeps!r}; want a list of "
+            "distinct features the set holds"
+        )
+    return list(keeps)
+
+
 def documentation_sets(package: dict) -> list[tuple[str, list[str]]]:
     """`[(set name, [feature, ...])]` for a package, or `[]` when it documents once."""
     config = (package.get("metadata") or {}).get(METADATA_KEY)
@@ -179,7 +205,9 @@ def documentation_sets(package: dict) -> list[tuple[str, list[str]]]:
             raise ManifestError(f"a feature set is unnamed or named twice: {name!r}")
         names.add(name)
         entry_targets(entry)
-        sets.append((name, feature_set(features, list(entry.get("except", [])))))
+        members = feature_set(features, list(entry.get("except", [])))
+        entry_keeps(entry, members)
+        sets.append((name, members))
 
     # A feature in no set is either named as refused or is a hole. Both directions are checked,
     # as the budget of this lane is: a refusal that a set now holds is stale, and says so.
@@ -229,6 +257,19 @@ def declared_targets(package: dict) -> dict[str, list[str]]:
         return {"all": [ALL_TARGETS]}
     entries = package["metadata"][METADATA_KEY]["feature-sets"]
     return {entry["name"]: entry_targets(entry) for entry in entries}
+
+
+def declared_keeps(package: dict) -> dict[str, list[str]]:
+    """`set name -> features every reduction of it keeps` for every largest set of the package:
+    none for `all` when the crate declares no set."""
+    sets = documentation_sets(package)
+    if not sets:
+        return {"all": []}
+    entries = package["metadata"][METADATA_KEY]["feature-sets"]
+    return {
+        entry["name"]: entry_keeps(entry, members)
+        for entry, (_, members) in zip(entries, sets)
+    }
 
 
 def clippy_arguments(package: dict) -> list[tuple[str, list[str]]]:
@@ -292,9 +333,13 @@ def reduced_points(
     feature whose giving up compiles that crate: the one in the label, then those whose reduced
     set was dropped as its duplicate. A reader that asks "which configuration gives up `g`" finds
     `g` there even when another feature's label stands for it.
+
+    A reduction that would leave out a feature its set keeps (`keeps`) is not listed: the set
+    without that feature is no build, and the other set's reductions measure what it compiles.
     """
     features: dict[str, list[str]] = package["features"]
     largest = largest_sets(package)
+    keeps = declared_keeps(package)
 
     def identity(members: list[str]) -> frozenset[str]:
         return frozenset(named.intersection(members))
@@ -307,6 +352,8 @@ def reduced_points(
             if given_up not in named:
                 continue
             kept = [f for f in members if given_up not in implied_features(features, f)]
+            if not set(keeps[set_name]).issubset(kept):
+                continue
             key = identity(kept)
             if key in largest_identities:
                 continue
@@ -528,6 +575,44 @@ def selftest() -> int:
     assert labels == ["no-a-without-b"], labels
     # `no-b` without `a` compiles what `no-a` compiles when only `a` is named.
     assert reduced_sets(twin, {"a"}) == [], reduced_sets(twin, {"a"})
+
+    # A set that keeps a feature lists no reduction without it: `heap` keeps `alloc`, the one
+    # form of `runtime` it holds, so neither `alloc` nor `runtime`, which `alloc` reaches, is
+    # given up in it. The slot set gives both up, and the build without `runtime` is listed there.
+    def selector(keeps: object) -> dict:
+        return {
+            "features": {"runtime": [], "alloc": ["runtime"], "slot": ["runtime"], "tls": []},
+            "metadata": {
+                METADATA_KEY: {
+                    "feature-sets": [
+                        {"name": "heap", "except": ["slot"], KEEPS_KEY: keeps},
+                        {"name": "slot", "except": []},
+                    ]
+                }
+            },
+        }
+
+    every = {"runtime", "alloc", "slot", "tls"}
+    kept_labels = [label for label, _ in reduced_sets(selector(["alloc"]), every)]
+    assert kept_labels == [
+        "heap-without-tls",
+        "slot-without-runtime",
+        "slot-without-alloc",
+        "slot-without-tls",
+    ], kept_labels
+    assert declared_keeps(selector(["alloc"])) == {"heap": ["alloc"], "slot": []}
+    assert declared_keeps({"features": features}) == {"all": []}
+    # Without the declaration the heap set is asked for a runtime with no form of it.
+    free_labels = [label for label, _ in reduced_sets(selector([]), every)]
+    assert free_labels[:2] == ["heap-without-runtime", "heap-without-alloc"], free_labels
+    # A kept feature the set gives up, one the crate lacks, or a repeated one is refused.
+    for bad in (["slot"], ["nope"], ["alloc", "alloc"], "alloc"):
+        try:
+            documentation_sets(selector(bad))
+        except ManifestError as error:
+            assert "'heap'" in str(error) and KEEPS_KEY in str(error), error
+        else:
+            raise AssertionError(f"accepted {KEEPS_KEY} {bad!r}")
 
     # A set that gives up a feature the crate lacks, an unnamed set and a repeated one are refused.
     for bad in (

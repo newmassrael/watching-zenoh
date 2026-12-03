@@ -110,7 +110,7 @@ pub unsafe extern "C" fn zext_config_drive(
 /// program's transport bound to it for as long as the session holds this.
 #[cfg(not(feature = "engine-tokio"))]
 pub(crate) struct DriveThread {
-    /// The opening thread's word (`wz_capi_port::os::current_word`).
+    /// The opening thread's word (`wz_platform::os::current_word`).
     word: usize,
     /// The program's transport the session opened over, bound to `word` by this session.
     #[cfg(feature = "app-transport")]
@@ -128,7 +128,7 @@ impl DriveThread {
     pub(crate) fn bind(
         #[cfg(feature = "app-transport")] transport: Option<&Arc<AppTransport>>,
     ) -> Result<Self, ZResult> {
-        let word = wz_capi_port::os::current_word();
+        let word = wz_platform::os::current_word();
         #[cfg(feature = "app-transport")]
         if let Some(transport) = transport {
             match transport.bind_drive() {
@@ -149,7 +149,7 @@ impl DriveThread {
 
     /// Whether the calling thread is the drive thread.
     fn here(&self) -> bool {
-        wz_capi_port::os::current_word() == self.word
+        wz_platform::os::current_word() == self.word
     }
 
     /// The refusal of a call whose work is the drive's own (the close) made off the drive thread.

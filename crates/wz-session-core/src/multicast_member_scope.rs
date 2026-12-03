@@ -119,12 +119,18 @@ impl MemberKeyexprs {
         feature = "storage-profile"
     ))]
     fn undeclare(&mut self, id: crate::wire_id::ExprId) {
-        let at = self.held().iter().position(|held| *held == id);
-        // A held id was found, so at least one is held.
-        if let (Some(at), Some(last)) = (at, self.held.checked_sub(1)) {
-            self.held = last;
-            self.ids.swap(at, last);
+        let held = self.ids.get_mut(..self.held).unwrap_or_default();
+        let Some((&mut last, before)) = held.split_last_mut() else {
+            return;
+        };
+        // The last id held takes the row of the one retracted, which the scan hands back.
+        if last != id {
+            let Some(row) = before.iter_mut().find(|held| **held == id) else {
+                return;
+            };
+            *row = last;
         }
+        self.held = self.held.saturating_sub(1);
     }
 }
 
@@ -461,6 +467,42 @@ mod tests {
             [from_first],
             "the leaving member retracts its own declaration and nothing else"
         );
+    }
+
+    /// A retracted keyexpr id leaves the ids held, the last one taking its row, and an id not
+    /// held changes nothing. Turned red by a retraction that drops the last id in place of the
+    /// one retracted, or one that counts an id it does not hold.
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    #[test]
+    fn a_retracted_keyexpr_leaves_the_others_held() {
+        let mut keyexprs = MemberKeyexprs::new();
+        let ids = [4, 5, 6];
+        let held = ids.len().min(crate::caps::MAX_MEMBER_KEYEXPRS);
+        for id in ids.iter().take(held) {
+            assert!(keyexprs.declare(*id));
+        }
+        assert_eq!(
+            keyexprs.held(),
+            ids.get(..held).unwrap_or_default(),
+            "CONTROL"
+        );
+        if held < ids.len() {
+            return;
+        }
+        keyexprs.undeclare(9);
+        assert_eq!(keyexprs.held(), [4, 5, 6], "an id not held changes nothing");
+        keyexprs.undeclare(4);
+        assert_eq!(keyexprs.held(), [6, 5], "the last takes the first's row");
+        keyexprs.undeclare(5);
+        assert_eq!(keyexprs.held(), [6], "the last held goes from the end");
+        keyexprs.undeclare(6);
+        keyexprs.undeclare(6);
+        assert!(keyexprs.held().is_empty(), "none held, none retracted");
     }
 
     /// A member's undeclaration ends what it holds, so its departure retracts nothing twice.

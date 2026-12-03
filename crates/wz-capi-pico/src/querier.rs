@@ -384,7 +384,7 @@ impl_handle_ownership7!(
 // --- declare / get ---------------------------------------------------------
 
 /// Declare a querier (pico `z_declare_querier`): a row of the one declaration body
-/// ([`crate::door::declare`]). Consumes the options' moved encoding, which pico steals at declare,
+/// (`crate::door::declare`). Consumes the options' moved encoding, which pico steals at declare,
 /// on every path once `querier` is a valid out-parameter; a closed session is met by the
 /// declaration.
 ///
@@ -571,7 +571,7 @@ crate::abi::retire_doors! {
 }
 
 /// Issue a get through a querier (pico `z_querier_get`): a row of the one get body
-/// ([`crate::get::get_door`]).
+/// (`crate::get::get_door`).
 #[no_mangle]
 pub unsafe extern "C" fn z_querier_get(
     querier: *const z_loaned_querier_t,

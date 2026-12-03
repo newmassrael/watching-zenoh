@@ -19,7 +19,10 @@
 #![cfg(all(feature = "peer", feature = "query"))]
 
 use std::ffi::{c_void, CString};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc};
+use std::thread::JoinHandle;
+use std::time::Duration;
 
 #[cfg(not(feature = "multi-thread"))]
 use wz_capi_pico::session::{
@@ -61,6 +64,63 @@ unsafe fn open_role(port: u16, key: u8) -> z_owned_session_t {
     session
 }
 
+/// A session listening on `port` on a thread of its own, until dropped.
+///
+/// A peer that dials it is answered only while the listener is advanced. zenoh-pico accepts a
+/// connection in a task of its executor (`vendor/zenoh-pico/src/transport/unicast/accept.c` @
+/// `_z_fut_fn_result_t _zp_unicast_accept_task_fn(`), which its single-threaded arm runs only
+/// when the program spins the session (`vendor/zenoh-pico/src/api/api.c` @
+/// `bool zp_spin_once(`), so a
+/// listener and a dialler on one thread never finish the dialler's handshake there either. Here
+/// the thread steps the listener with `zp_read` in that arm; the read task does in the other.
+struct Listening {
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Listening {
+    fn on(port: u16) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let stopped = Arc::clone(&stop);
+        let thread = std::thread::spawn(move || unsafe {
+            let mut session = open_role(port, Z_CONFIG_LISTEN_KEY);
+            let _ = ready_tx.send(());
+            while !stopped.load(Ordering::Acquire) {
+                #[cfg(not(feature = "multi-thread"))]
+                assert_eq!(
+                    zp_read(z_session_loan(&session), std::ptr::null()),
+                    Z_OK,
+                    "the listener is open"
+                );
+                #[cfg(feature = "multi-thread")]
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            z_session_drop(z_session_move(&mut session));
+        });
+        ready_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the listener opens");
+        Self {
+            stop,
+            thread: Some(thread),
+        }
+    }
+}
+
+impl Drop for Listening {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(thread) = self.thread.take() {
+            let joined = thread.join();
+            // A test already failing keeps its own message rather than the listener's.
+            if !std::thread::panicking() {
+                joined.expect("the listener's thread ends without a failure");
+            }
+        }
+    }
+}
+
 unsafe fn payload(text: &std::ffi::CStr) -> z_owned_bytes_t {
     let mut bytes: z_owned_bytes_t = std::mem::zeroed();
     assert_eq!(z_bytes_copy_from_str(&mut bytes, text.as_ptr()), Z_OK);
@@ -78,7 +138,7 @@ fn a_closed_session_refuses_its_publisher_and_querier() {
     let _program = crate::programs::admit();
     unsafe {
         let port = free_port();
-        let mut listener = open_role(port, Z_CONFIG_LISTEN_KEY);
+        let _listener = Listening::on(port);
         let mut dialer = open_role(port, Z_CONFIG_CONNECT_KEY);
 
         let mut ke: z_view_keyexpr_t = std::mem::zeroed();
@@ -171,7 +231,6 @@ fn a_closed_session_refuses_its_publisher_and_querier() {
         z_publisher_drop(z_publisher_move(&mut publisher));
         z_querier_drop(z_querier_move(&mut querier));
         z_session_drop(z_session_move(&mut dialer));
-        z_session_drop(z_session_move(&mut listener));
     }
 }
 
@@ -183,7 +242,7 @@ fn a_closed_sessions_put_and_delete_answer_that_it_has_no_transport() {
     let _program = crate::programs::admit();
     unsafe {
         let port = free_port();
-        let mut listener = open_role(port, Z_CONFIG_LISTEN_KEY);
+        let _listener = Listening::on(port);
         let mut dialer = open_role(port, Z_CONFIG_CONNECT_KEY);
 
         let mut ke: z_view_keyexpr_t = std::mem::zeroed();
@@ -230,7 +289,6 @@ fn a_closed_sessions_put_and_delete_answer_that_it_has_no_transport() {
         );
 
         z_session_drop(z_session_move(&mut dialer));
-        z_session_drop(z_session_move(&mut listener));
     }
 }
 

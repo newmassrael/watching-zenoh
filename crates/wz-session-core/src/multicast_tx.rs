@@ -93,7 +93,7 @@ pub fn multicast_tx_token_reply<R>(
 /// ([`crate::lent_control`]): what a group's dispatch hands its reply backing
 /// ([`MulticastReply::Declaration`](crate::multicast_reply_sink::MulticastReply::Declaration)).
 /// A backing that keeps its replies encoded where they wait writes it from these
-/// ([`multicast_tx_declaration_reply`]); one that queues owned items builds the owned `Declare`
+/// (`multicast_tx_declaration_reply`); one that queues owned items builds the owned `Declare`
 /// ([`Self::owned`]). The two are the same bytes, which the `lent_control` tests hold writer by
 /// writer.
 #[cfg(all(
@@ -197,7 +197,7 @@ impl DeclarationReply<'_> {
 /// session declares to the group or undeclares. Every one is written by the one writer of the
 /// declarations a link and a group send ([`crate::lent_control::LentDeclaration`]), so the encoder
 /// of each kind is compiled once into it whoever sends it, and a send is one call of
-/// [`multicast_tx_declaration`] with this value.
+/// `multicast_tx_declaration` with this value.
 #[cfg(all(feature = "alloc", feature = "codec-declare"))]
 #[derive(Clone, Copy)]
 pub enum GroupDeclare<'a> {
@@ -650,7 +650,7 @@ pub fn multicast_tx_publication<R>(
 /// How many datagrams a push of `send` can take on a group of `params`, never fewer than it
 /// takes: one for a message that fits one frame, its fragment count for one that does not,
 /// measured over the body the push encodes and the frame budget it cuts by
-/// ([`chain_frames`](crate::frame_encode::chain_frames)). Without `transport-fragmentation` no
+/// (`chain_frames`). Without `transport-fragmentation` no
 /// message is cut, so every message counts one. What a sender that reserves the room of a whole
 /// chain on a group's lanes before it pushes asks for, as the unicast send asks its link for the
 /// room of every frame of a chain.

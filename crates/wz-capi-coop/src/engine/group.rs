@@ -4350,7 +4350,7 @@ mod awaited_alone_tests {
             awaited_alone(&mut links, 5_000, Some(WAKE), group_awaits),
             None
         );
-        assert_eq!(links.len(), 3);
+        assert_eq!(links, [other, GROUP, WAKE], "the wait is left as it was");
         let mut not_the_wake = vec![GROUP, other];
         assert_eq!(
             awaited_alone(&mut not_the_wake, 5_000, Some(WAKE), group_awaits),

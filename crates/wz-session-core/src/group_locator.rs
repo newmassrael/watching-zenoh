@@ -51,6 +51,11 @@ const DSCP_KEY: &str = "dscp";
 const RELIABILITY_KEY: &str = "rel";
 /// The one value of [`RELIABILITY_KEY`] a group's link keeps: best effort.
 const BEST_EFFORT: &str = "0";
+/// What separates two `key=value`s of an endpoint's metadata.
+const METADATA_SEPARATOR: crate::ascii_split::AsciiSep<1> =
+    crate::ascii_split::AsciiSep::of_char(';');
+/// What separates a key of an endpoint's metadata from its value.
+const METADATA_FIELD: crate::ascii_split::AsciiSep<1> = crate::ascii_split::AsciiSep::of_char('=');
 
 /// The shortest text a group endpoint's config span can follow: the shortest multicast address
 /// written (`ff00::`) on port 0.
@@ -313,10 +318,12 @@ pub fn parse_group_locator(endpoint: &str) -> Result<GroupLocator, GroupLocatorE
 
 /// Whether every `key=value` of `metadata` is one a group's link keeps.
 fn kept_metadata(metadata: &str) -> Result<(), GroupLocatorError> {
-    let kept = metadata
-        .split(';')
+    let kept = crate::ascii_split::split(metadata, METADATA_SEPARATOR)
         .filter(|pair| !pair.is_empty())
-        .all(|pair| pair.split_once('=') == Some((RELIABILITY_KEY, BEST_EFFORT)));
+        .all(|pair| {
+            crate::ascii_split::split_once(pair, METADATA_FIELD)
+                == Some((RELIABILITY_KEY, BEST_EFFORT))
+        });
     if kept {
         Ok(())
     } else {

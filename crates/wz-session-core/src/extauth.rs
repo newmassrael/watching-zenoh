@@ -19,7 +19,7 @@
 //! envelope on Init / Open. The method-agnostic dispatch (the wz mirror of
 //! zenoh `establishment/ext/auth/mod.rs`'s OpenFsm / AcceptFsm) and the
 //! concrete methods (usrpwd / pubkey) are follow-on atoms that consume these
-//! helpers. It mirrors the [`crate::attachment`] ext codec precedent (the same
+//! helpers. It mirrors the `crate::attachment` ext codec precedent (the same
 //! ExtZbuf shape on the Push / Query carriers) but is its own SSOT because the
 //! auth ext is a distinct concern on a distinct carrier (the establishment
 //! Init / Open, not the data-plane Push / Query), with its own ext id space.

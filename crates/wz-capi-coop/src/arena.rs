@@ -4031,7 +4031,7 @@ impl PlanShape {
     /// A session that listens on one stream endpoint, admitting `max_faces` faces besides its dial
     /// role's and `accept_pending` handshakes at once, and dials `dials` endpoints, advertising
     /// `batch`, joining no group, under `policy`: what a peer of an ABI that listens holds.
-    /// [`Self::over_udp`] makes the endpoint a `udp/` one.
+    /// `Self::over_udp` makes the endpoint a `udp/` one.
     pub const fn listening(
         dials: usize,
         max_faces: usize,
