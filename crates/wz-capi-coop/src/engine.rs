@@ -12203,6 +12203,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         self.core.lock().0.replay_totals()
     }
 
+    /// How many faces left the view for a refusal and hold their links still.
+    #[cfg(all(test, feature = "std", feature = "declaration-refusal-excludes"))]
+    pub(crate) fn excluded_faces(&self) -> usize {
+        self.core.lock().0.excluded_faces()
+    }
+
     /// What the session's key arena holds now, closed or not.
     #[cfg(all(test, feature = "std"))]
     pub(crate) fn key_counts(&self) -> wz_session_core::key_arena::KeyCounts {

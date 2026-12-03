@@ -602,6 +602,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         (totals, held)
     }
 
+    /// How many faces left the view for a refusal and hold their links still
+    /// (`CoopEngine::excluded_faces`).
+    #[cfg(all(test, feature = "std", feature = "declaration-refusal-excludes"))]
+    pub(super) fn excluded_faces(&mut self) -> usize {
+        self.engine
+            .transport
+            .links
+            .places_mut(&mut self.session.faces)
+            .placed_mut()
+            .filter(|(_, held)| !held.face.replay.admits_changes())
+            .count()
+    }
+
     /// [`Self::announce`] of a declaration its caller takes back when it fails whole: whether it
     /// failed under the lock. Where the session is a client ([`fails_whole`]) and the faces are
     /// told by a plan, a refusal its write finds after the lock fails it too, which the write
@@ -656,6 +669,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             Place::Made(place, declared),
             delta.as_ref(),
             links,
+            fails_whole(true, whatami),
             legs,
         );
         let failed = fails_whole(refused, whatami);
@@ -726,7 +740,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             .transport
             .links
             .places_mut(&mut self.session.faces);
-        let _ = fan_out(faces, Place::Gone(place), gone.as_ref(), links, legs);
+        let _ = fan_out(faces, Place::Gone(place), gone.as_ref(), links, false, legs);
     }
 
     /// Tell `change` to each group `links` reach, in the group's own words (`GroupFace::tell`),
@@ -1409,15 +1423,20 @@ fn transfer_rows<C: ClockSource + 'static, L: CoopLinks + 'static>(
 /// a plan has no room left to tell it, has its replay put back to the declaration's place, so its
 /// next turn tells it and what follows it. Where a refusal excludes
 /// (`declaration-refusal-excludes`) the refusing face leaves the view ([`exclude_refusing`]),
-/// and no later change is sent it.
+/// and no later change is sent it, unless a refusal fails the change whole
+/// (`refusal_fails_whole`, a client's declaration): the change then goes back, so the face missed
+/// nothing that stands and stays in the view.
 #[inline(never)]
 fn fan_out<C: ClockSource + 'static, L: CoopLinks + 'static>(
     faces: &mut impl FacePlaces<Face<C, L>, LinkCount>,
     place: Place,
     delta: Option<&Delta<'_>>,
     links: RowLinks,
+    refusal_fails_whole: bool,
     legs: &mut Legs<'_, C, L>,
 ) -> bool {
+    #[cfg(not(feature = "declaration-refusal-excludes"))]
+    let _ = refusal_fails_whole;
     // Nothing is sent through a hold that lends no link, and a walk with nothing to send only moves
     // the replays' cursors, of which a build that reaches no pace keeps none.
     let delta = delta.filter(|_| !legs.lends_no_link());
@@ -1462,7 +1481,9 @@ fn fan_out<C: ClockSource + 'static, L: CoopLinks + 'static>(
         if took == Some(false) {
             refused = true;
             #[cfg(feature = "declaration-refusal-excludes")]
-            exclude_refusing(&mut face.replay, wire);
+            if !refusal_fails_whole {
+                exclude_refusing(&mut face.replay, wire);
+            }
         }
         if let Some(made) = made.filter(|_| ReplayPacing::REACHABLE && took != Some(true)) {
             face.replay.cursor.refused(made);

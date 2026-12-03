@@ -1289,12 +1289,16 @@ fn a_key_expression_no_link_could_carry_is_not_declared() {
 /// zenoh-pico's client answers), the callback is let go of, and the row goes back, so a third
 /// declaration is refused by the link again and not as one past a table of two. In the peer's the
 /// declaration is made and its callback held; where a refusal excludes
-/// (`declaration-refusal-excludes`) the refusing link is ended. The CONTROL is the first
+/// (`declaration-refusal-excludes`) the refusing link leaves the view and is ended, while the
+/// client's, whose refused declaration went back whole, stays in it. The CONTROL is the first
 /// declaration, made in both. Turned red by a client's refused declaration kept and reported made
 /// (its take-back not reached, under the lock or after a plan's write: `CoopEngine::planned_whole`),
 /// by a row not given back (the third refused as
-/// `TableFull`), by a peer's declaration failed for one link's refusal (`fails_whole`), or by an
-/// excluding build that keeps the refusing link (`exclude_refusing`).
+/// `TableFull`), by a peer's declaration failed for one link's refusal (`fails_whole`), by an
+/// excluding build that keeps the refusing link (`exclude_refusing`), or by a client's refusal
+/// that excludes its one link, the third then made with no link told (`fan_out`'s
+/// `refusal_fails_whole`, `LegRefused::whole_refused`; the face counted as left the view
+/// where the refusal is found under the session's lock).
 #[cfg(feature = "query")]
 #[test]
 fn a_declaration_a_link_refuses_fails_a_clients_session_and_stands_in_a_peers() {
@@ -1335,6 +1339,12 @@ fn refused_by_the_link(seed: u64, whatami: WhatAmI) {
             dropped.load(Ordering::SeqCst),
             1,
             "its callback is let go of"
+        );
+        #[cfg(feature = "declaration-refusal-excludes")]
+        assert_eq!(
+            engine.excluded_faces(),
+            0,
+            "a refusal that fails the declaration whole leaves the link in the view"
         );
         assert_eq!(
             declare_subscriber(&engine, "demo/r/c", &dropped),

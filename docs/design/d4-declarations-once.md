@@ -198,7 +198,9 @@ that end, no later delta may reach the destination.
   session, whose one destination refusing is every destination it has, where the row is removed
   and the refusal is the caller's error, as zenoh-pico's client does
   (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_unregister_resource(zn, *out_id, NULL);` for a key expression,
-  `vendor/zenoh-pico/src/net/primitives.c` @ `_z_unregister_subscription(_Z_RC_IN_VAL(zn), _Z_SUBSCRIBER_KIND_SUBSCRIBER, &sp_s);` for an entity).
+  `vendor/zenoh-pico/src/net/primitives.c` @ `_z_unregister_subscription(_Z_RC_IN_VAL(zn), _Z_SUBSCRIBER_KIND_SUBSCRIBER, &sp_s);` for an entity). Such a
+  refusal excludes nothing: the declaration goes back whole, so the destination missed nothing
+  that stands, and the client's one link stays in the view.
 
 The engine's `declare_row` and `undeclare_row` become: the tables' operation, one
 `fan_out`, and what is let go of after the lock. The per-kind ask they build stays until D9's

@@ -1620,14 +1620,16 @@ enum LegsLeft {
 
 /// What the write of a leg found refused (`write_entries`): the declaration whose place the
 /// face's replay goes back to, whether the leg told the face anything before it, whether it
-/// left the replay's Final untold, and whether the declaration the plan fails whole
-/// (`Plan::whole`) is the one refused or one left untold after it.
+/// left the replay's Final untold, whether the declaration the plan fails whole
+/// (`Plan::whole`) is the one refused or one left untold after it, and whether it is the one
+/// refused, which then goes back whole and leaves the face nothing that stands to miss.
 #[cfg(wz_plans)]
 struct LegRefused {
     row: Option<DeclaredRow>,
     told: bool,
     owes_final: bool,
     whole: bool,
+    whole_refused: bool,
 }
 
 /// An operation's own message as a plan's write tells it a face: whether that face's link took it,
@@ -1690,6 +1692,7 @@ fn write_entries<C: ClockSource + 'static, D: ?Sized + DynSink>(
                 told,
                 owes_final: false,
                 whole: fails_whole,
+                whole_refused: fails_whole,
             });
         }
     }
@@ -7173,7 +7176,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// past that place, and a Final, to the replay too, so the face is told in one order; its
     /// retractions are written as they are. Where a refusal excludes
     /// (`declaration-refusal-excludes`) the face leaves the view and its link ends, as one that
-    /// refused under the lock does (`Core::excluded_at_write`). The face is marked due and the
+    /// refused under the lock does (`Core::excluded_at_write`), unless the refused declaration is
+    /// the one the operation fails whole, which goes back with the refusal. The face is marked due and the
     /// reader woken, so the turn is made. A declaration that went since it was decided is told
     /// again by nothing.
     #[cfg(wz_plans)]
@@ -7190,7 +7194,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             return;
         };
         let core = &mut live.0;
-        let excluded = core.excluded_at_write(at);
+        let excluded = !refused.whole_refused && core.excluded_at_write(at);
         let place = refused
             .row
             .and_then(|row| core.held_place(row))
