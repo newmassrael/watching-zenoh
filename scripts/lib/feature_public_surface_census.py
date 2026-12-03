@@ -791,8 +791,9 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # `zext_locality_allows_local` and `_remote` of `pub mod locality`; `tls-mbedtls`
         # `pub mod tls_memory` (`zext_tls_memory_place`, `zext_tls_memory_release`), the memory
         # of the TLS library's arena; `token-state` `pub mod token_state`
-        # (`zext_liveliness_token_get_state`); and `transmit-hold` `pub mod transmit_hold`
-        # (`zext_session_hold_transmit`).
+        # (`zext_liveliness_token_get_state`); and `testing-doors` `pub mod transmit_hold`
+        # (`zext_session_hold_transmit`), a test door of `zext_testing.h` which no release has,
+        # where `transmit-hold` is the engine's hold behind it and gates no item of this crate.
         frozenset(
             {
                 "admin-space",
@@ -839,8 +840,8 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "switch-doors",
                 "time-base",
                 "tls-mbedtls",
+                "testing-doors",
                 "token-state",
-                "transmit-hold",
             }
         ),
     ),

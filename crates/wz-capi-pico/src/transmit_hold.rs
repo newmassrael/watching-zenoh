@@ -4,13 +4,14 @@
 //! `zext_session_hold_transmit`: a hold of every link's transmit admission, kept by the calling
 //! thread across its calls, for a test.
 //!
-//! A door wz has and zenoh-pico does not, declared in `zext.h`. A test that wants another
-//! thread's puts to find their links held (as behind a slow writer) holds them here, puts from
-//! another thread, and lets go. The cooperative engine of the multi-threaded arm keeps the hold
-//! (`wz_capi_coop`'s `transmit-hold`); every other build answers `ZEXT_ERR_UNSUPPORTED`: a
-//! build of one thread has no other thread to hold the links against, and the tokio engine's path
-//! of the C library is to be removed (`docs/c-abi-engine-and-memory.md`, P5), so it keeps the
-//! port's refusal.
+//! A test door of wz, declared in `zext_testing.h` and exported only by a build with
+//! `testing-doors`, which no release has (rule H4 of `docs/design/zext-conventions.md`). A test
+//! that wants another thread's puts to find their links held (as behind a slow writer) holds them
+//! here, puts from another thread, and lets go. The cooperative engine of the multi-threaded arm
+//! keeps the hold (`transmit-hold`, `wz_capi_coop`'s of the same name); every other build answers
+//! `ZEXT_ERR_UNSUPPORTED`: a build of one thread has no other thread to hold the links against,
+//! and the tokio engine's path of the C library is to be removed
+//! (`docs/c-abi-engine-and-memory.md`, P5), so it keeps the port's refusal.
 
 use crate::result::{
     ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_GENERIC, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_OK,
@@ -94,5 +95,53 @@ mod tests {
         // SAFETY: a null session is the case the door answers without reading it.
         let code = unsafe { zext_session_hold_transmit(core::ptr::null(), true, 0) };
         assert_eq!(code, Z_ERR_NULL);
+    }
+
+    /// A build with the test doors and without the engine's hold exports the door, and a take and
+    /// a let go on an open session are both refused as a hold the engine does not keep. Turned
+    /// red by a door that takes a hold, or answers another code, where the engine keeps none.
+    #[cfg(all(
+        not(feature = "transmit-hold"),
+        not(feature = "engine-tokio"),
+        feature = "peer"
+    ))]
+    #[test]
+    fn without_the_engines_hold_the_door_answers_unsupported() {
+        use crate::abi::z_owned_config_t;
+        use crate::config::{
+            z_config_default, z_config_loan_mut, z_config_move, zp_config_insert,
+            Z_CONFIG_LISTEN_KEY,
+        };
+        use crate::session::{z_session_drop, z_session_loan, z_session_move};
+        use crate::{z_open, z_owned_session_t};
+        // SAFETY: a config and a session of this frame; the open consumes the config, and the
+        // session is loaned while it is open and dropped once.
+        unsafe {
+            let mut config: z_owned_config_t = core::mem::zeroed();
+            assert_eq!(z_config_default(&mut config), Z_OK);
+            assert_eq!(
+                zp_config_insert(
+                    z_config_loan_mut(&mut config),
+                    Z_CONFIG_LISTEN_KEY,
+                    c"tcp/127.0.0.1:0".as_ptr()
+                ),
+                Z_OK
+            );
+            let mut session: z_owned_session_t = core::mem::zeroed();
+            assert_eq!(
+                z_open(&mut session, z_config_move(&mut config), core::ptr::null()),
+                Z_OK
+            );
+            let loaned = z_session_loan(&session);
+            assert_eq!(
+                zext_session_hold_transmit(loaned, true, 0),
+                ZEXT_ERR_UNSUPPORTED
+            );
+            assert_eq!(
+                zext_session_hold_transmit(loaned, false, 0),
+                ZEXT_ERR_UNSUPPORTED
+            );
+            z_session_drop(z_session_move(&mut session));
+        }
     }
 }

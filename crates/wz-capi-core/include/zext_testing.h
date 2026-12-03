@@ -3,9 +3,10 @@
  * SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
  *
  * zext_testing.h -- the doors that exist so a test can force a state of a
- * session (rule H4 of docs/design/zext-conventions.md). A test includes this
- * header after zenoh-pico.h and zext.h; zext.h does not include it, and it is
- * not a header of a release.
+ * session (rule H4 of docs/design/zext-conventions.md): wz's test hooks, not
+ * its product API. A library exports them only when built with testing-doors,
+ * which no release profile turns on, and no package ships this header. A test
+ * includes it after zenoh-pico.h and zext.h; zext.h does not include it.
  */
 
 #ifndef ZEXT_TESTING_H
@@ -17,6 +18,8 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+#if defined(WZ_FEATURE_TESTING_DOORS) && WZ_FEATURE_TESTING_DOORS == 1
 
 /* For a test: with hold true, take the transmit admission of every link of
  * the session up now (the place each send on the link holds), on the calling
@@ -31,14 +34,14 @@ extern "C" {
  * Z_EINVAL for a take while a hold is held, a let go with none held or
  * from another thread; ZEXT_ERR_SESSION_CLOSED; ZEXT_ERR_UNSUPPORTED where the
  * engine keeps no such hold (the tokio engine, the single-threaded arm);
- * ZEXT_ERR_NULL for a NULL session.
- * Requires: transmit-hold, Z_FEATURE_MULTI_THREAD. Experimental. */
-#if defined(Z_FEATURE_MULTI_THREAD) && Z_FEATURE_MULTI_THREAD == 1 && \
-    defined(WZ_FEATURE_TRANSMIT_HOLD) && WZ_FEATURE_TRANSMIT_HOLD == 1
+ * ZEXT_ERR_NULL for a NULL session. The hold is kept by a build with
+ * transmit-hold in the multi-threaded arm (Z_FEATURE_MULTI_THREAD).
+ * Requires: testing-doors. Experimental. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_session_hold_transmit(const z_loaned_session_t *session, bool hold,
                            uint32_t timeout_ms);
-#endif
+
+#endif /* WZ_FEATURE_TESTING_DOORS */
 
 typedef z_result_t (ZEXT_CALL *zext_pfn_session_hold_transmit_t)(
     const z_loaned_session_t *session, bool hold, uint32_t timeout_ms);
