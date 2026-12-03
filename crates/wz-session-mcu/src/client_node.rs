@@ -27,8 +27,10 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
+use wz_runtime_coop::owned_session::HeldKey;
 use wz_runtime_coop::owned_session::{OwnedSetLinks, OwnedSinkOf};
-use wz_runtime_coop::session_runtime::{CoopActions, SessionEntropy, SessionHandle};
+use wz_runtime_coop::session_runtime::{SessionEntropy, SessionHandle};
+use wz_runtime_coop::sync::Shared;
 use wz_runtime_coop::{ClockSource, CoopLocalSet};
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::locality::Locality;
@@ -51,6 +53,9 @@ type DialSink<C, D> = Box<dyn FnMut(&SessionHandle<C, D>) -> EventSink>;
 /// it ([`DialSink`]).
 type NodeDialer<'a, L, C, P> = UdpDialer<'a, L, C, P, DialSink<C, OwnedSinkOf<L>>>;
 
+/// A session the node declared on, by its key, and how many of the declarations it has heard.
+type DeclaredOn<C, L> = (HeldKey<C, OwnedSinkOf<L>, Shared>, usize);
+
 /// What the application asked the node to declare on every session.
 enum Declaration {
     Queryable(String),
@@ -65,14 +70,16 @@ where
     P: FnMut() -> SessionInitParams,
 {
     observer: Rc<RefCell<ApplicationLayerObserver>>,
+    /// The set the node's sessions run on, whose runtime their keys are read through.
+    local: &'a CoopLocalSet<C>,
     manager: ConnectManager<NodeDialer<'a, L, C, P>>,
     /// The declarations, in the order they were registered. A declaration's id on the wire is its
     /// index plus one; ids are per session.
     declarations: Vec<Declaration>,
-    /// The sessions the declarations have been sent on, by identity, and how many of them each
+    /// The sessions the declarations have been sent on, by their keys, and how many of them each
     /// has heard: a declaration registered after a session established is sent to it alone, and
     /// never twice, since a router reads a second declaration of an id as a different one.
-    declared: Vec<(*const McuActions<C, OwnedSinkOf<L>>, usize)>,
+    declared: Vec<DeclaredOn<C, L>>,
 }
 
 impl<'a, L, C, P> ClientNode<'a, L, C, P>
@@ -112,6 +119,7 @@ where
         let dialer = UdpDialer::new(local, links, timeouts, dial_params, on_event, entropy);
         Self {
             observer,
+            local,
             manager: ConnectManager::new(endpoints, dialer),
             declarations: Vec::new(),
             declared: Vec::new(),
@@ -162,9 +170,13 @@ where
 
     /// Whether a session towards a router is established.
     pub fn is_established(&self) -> bool {
-        self.manager
-            .sessions()
-            .any(|(_, session)| session.actions().is_established())
+        let runtime = self.local.runtime();
+        self.manager.sessions().any(|(_, session)| {
+            runtime
+                .held(session.key())
+                .with(|actions| actions.is_established())
+                == Some(true)
+        })
     }
 
     /// Advance the node to `now_ms`: dial what is due, notice a session that ended, and declare
@@ -177,15 +189,16 @@ where
     /// Send each established session the declarations it has not heard, and forget the sessions
     /// that are gone. A declaration that cannot be sent now is tried again at the next tick.
     fn declare_on_new_sessions(&mut self) {
-        let live: Vec<&SessionHandle<C, OwnedSinkOf<L>>> =
-            self.manager.sessions().map(|(_, s)| s.actions()).collect();
+        let runtime = self.local.runtime();
+        let live: Vec<HeldKey<C, OwnedSinkOf<L>, Shared>> =
+            self.manager.sessions().map(|(_, s)| s.key()).collect();
         self.declared
-            .retain(|(done, _)| live.iter().any(|a| CoopActions::as_ptr(a) == *done));
-        for actions in live {
-            if !actions.is_established() {
+            .retain(|(done, _)| live.iter().any(|key| key == done));
+        for key in live {
+            let held = runtime.held(key);
+            if held.with(|actions| actions.is_established()) != Some(true) {
                 continue;
             }
-            let key = CoopActions::as_ptr(actions);
             let row = match self.declared.iter().position(|(done, _)| *done == key) {
                 Some(row) => row,
                 None => {
@@ -198,7 +211,8 @@ where
                 continue;
             };
             for (index, declaration) in self.declarations.iter().enumerate().skip(*sent) {
-                if !declare_one(actions, index, declaration) {
+                let went = held.with(|actions| declare_one(actions, index, declaration));
+                if went != Some(true) {
                     break;
                 }
                 // One past a place in the list, which is no longer than memory holds.
@@ -339,7 +353,7 @@ mod tests {
         let runtime = CoopRuntime::try_new(FrozenClock).expect("the heap has room");
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
 
-        let (far_actions, far_link) = owned_actions::<FrozenClock, MemoryEnd, Shared, _>(
+        let (far, far_link) = owned_actions::<FrozenClock, MemoryEnd, Shared, _>(
             far_links
                 .open_acceptor(7447)
                 .expect("bind the router's end"),
@@ -352,7 +366,6 @@ mod tests {
         let _far = spawn_owned_session(
             &local,
             far_link,
-            far_actions.clone(),
             SessionEntropy::try_new(Counting(9)).expect("the heap has room"),
             CoopTime::new(&runtime),
             SessionDriveConfig {
@@ -405,8 +418,9 @@ mod tests {
             node.is_established(),
             "the node dialled the endpoint it was built with"
         );
-        std::assert!(
-            far_actions.is_established(),
+        std::assert_eq!(
+            runtime.held(far).with(|actions| actions.is_established()),
+            Some(true),
             "and the router holds the session too"
         );
         std::assert_eq!(
@@ -445,16 +459,23 @@ mod tests {
         std::assert_eq!(seen.declares.get(), 2, "the subscriber alone is declared");
 
         // A query on the registered key is answered with a reply and its final.
-        let actions = node
+        let key = node
             .manager
             .sessions()
             .next()
-            .map(|(_, session)| session.actions().clone())
+            .map(|(_, session)| session.key())
             .expect("the session");
-        let mut on_event = dispatch_to(node.observer().clone(), actions);
-        crate::lend_frame(&get("@/test/status", 1), |event| {
-            on_event(event);
-        });
+        runtime
+            .held(key)
+            .with(|actions| {
+                crate::lend_frame(&get("@/test/status", 1), |event| {
+                    let mut observer = node.observer().borrow_mut();
+                    observer
+                        .set_unanswerable_final(actions.params.policy.query_unanswerable_final());
+                    observer.dispatch(event, actions);
+                });
+            })
+            .expect("the session's task keeps its actions");
         settle(&mut node);
         std::assert_eq!(seen.responses.get(), 1, "the router received the reply");
         std::assert_eq!(seen.finals.get(), 1, "and the final that closes the query");

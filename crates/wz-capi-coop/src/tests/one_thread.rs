@@ -860,8 +860,8 @@ mod group {
     /// A session whose one group its stack will not join is refused by the group's row, and the
     /// refused join leaves the stack holding no link of it, so the same member opens again over
     /// the same stack and joins. The CONTROL is that open. Turned red by an open that answers
-    /// with the session up and no group (`Core::join_groups` passing the carrier's one group
-    /// over), or by a refused join that leaves its link with the stack (`Core::join_group_at`).
+    /// with the session up and no group, or by a refused join that leaves its link with the stack
+    /// (`Core::join_groups`).
     #[cfg(not(feature = "multicast-beside-unicast"))]
     #[test]
     fn a_refused_join_leaves_no_carrier() {

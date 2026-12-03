@@ -2317,6 +2317,18 @@ features = ["tables-on-use"]
   there, so the C library, a cdylib built by itself, is the only graph that names it, and the guards
   below read what it resolved to.
 
+As declared (2026-12-02), two things differ from the text above. The declaration's rule is that an
+axis whose options name originals names each original once, so `on-use` names all three: zenoh
+and zenoh-c take each entity's memory as it is declared too (`zenoh/src/api/session.rs` @
+`pub(crate) subscribers: HashMap<Id, Arc<SubscriberState>>,`), and the option adds its feature
+only to a pico build on the cooperative engine (`wz_config.py` `axis_option_features`, read by
+`resolved_features` and `preset_named_features`), so the other ABIs and the tokio engine build
+as before. And `on-use` states no `requires`: a profile on the tokio engine over the zenoh-pico
+defconfig (`host-peer-raweth.conf`) would otherwise assign a symbol whose dependency fails. The
+resolver's selftest holds the zenoh-pico preset at `tables-on-use` and both release profiles
+without it, and C1nh refuses a release profile resolved to on-use before it builds (9.2, 2;
+`no_heap_ratchet_gate.py --release-form`).
+
 ### 9.2 What keeps the release at D12
 
 1. At the build: `crates/wz-capi-coop/src/lib.rs` asserts `RowPolicy::TAKEN` is `AtOpen` (N1,

@@ -77,8 +77,9 @@ fn a_job_runs_from_the_step_after_its_time_and_not_before() {
 /// looks for a due job under its own take, by its own reading of the clock, where the jobs took a
 /// take of their own. The CONTROL is a read that runs a due job: two takes more, one to take the
 /// job and one to put it back and look for the next; and where the read task keeps its wait's
-/// buffer across its passes (`threads` with `listen` or `group`), one more, as a pass that runs a
-/// job ends there and gives the buffer back under a take of its own (`CoopEngine::read_faces`).
+/// buffer across its passes (`threads` with `listen` or `group`, the read stepping each face
+/// itself), one more, as a pass that runs a job ends there and gives the buffer back under a take
+/// of its own (`CoopEngine::pump`). A read that keeps the round keeps no such buffer.
 #[test]
 fn a_read_with_no_job_due_takes_the_session_for_its_wait_and_its_step_alone() {
     let sim = Sim::new(SEED);
@@ -99,6 +100,7 @@ fn a_read_with_no_job_due_takes_the_session_for_its_wait_and_its_step_alone() {
     SessionDrive::read(&*engine, false).expect("the session is open");
     assert_eq!(runs.load(Ordering::SeqCst), 1, "the job was due and ran");
     let hand_back = usize::from(cfg!(all(
+        not(wz_round),
         feature = "threads",
         any(feature = "listen", feature = "group")
     )));

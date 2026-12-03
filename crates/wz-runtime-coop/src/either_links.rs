@@ -227,6 +227,12 @@ impl<V: LinkWaits, W: LinkWaits> LinkWaits for EitherWaits<V, W> {
         on_side!(EitherWaits, self, waits => waits.wait_ready(on, timeout_ms))
     }
 
+    // The chosen stack's: every link of the session is that stack's, so a side that registers
+    // nothing leaves its links to the pass's gathered wait, as its own waits always do.
+    fn attach(&self, on: WaitOn) {
+        on_side!(EitherWaits, self, waits => waits.attach(on))
+    }
+
     fn wait_room(&self, on: WaitOn, timeout_us: u64) -> bool {
         on_side!(EitherWaits, self, waits => waits.wait_room(on, timeout_us))
     }
@@ -425,6 +431,42 @@ mod tests {
             panic!("a link made just now has one handle");
         };
         opened
+    }
+
+    /// Waits that count the handles of the links registered with them.
+    #[derive(Default)]
+    struct Registers(core::sync::atomic::AtomicUsize);
+    impl LinkWaits for Registers {
+        fn wait(&self, _on: &[LinkWait], _timeout_ms: u32) {}
+        fn wait_room(&self, _on: WaitOn, _timeout_us: u64) -> bool {
+            true
+        }
+        fn attach(&self, on: WaitOn) {
+            if let WaitOn::Socket(handle) = on {
+                self.0
+                    .fetch_add(handle, core::sync::atomic::Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// Either stack's waits register a link's wait with the chosen stack's waits, on either side.
+    /// Turned red by an either that leaves `attach` to the provided form, which registers nothing.
+    #[test]
+    fn either_stacks_waits_register_a_link_with_the_chosen_side() {
+        use core::sync::atomic::Ordering;
+
+        let left: EitherWaits<Registers, Room<true>> = EitherWaits::Left(Registers::default());
+        left.attach(WaitOn::Socket(3));
+        let EitherWaits::Left(side) = &left else {
+            panic!("made on the left");
+        };
+        assert_eq!(side.0.load(Ordering::Relaxed), 3, "the left side's");
+        let right: EitherWaits<Room<true>, Registers> = EitherWaits::Right(Registers::default());
+        right.attach(WaitOn::Socket(5));
+        let EitherWaits::Right(side) = &right else {
+            panic!("made on the right");
+        };
+        assert_eq!(side.0.load(Ordering::Relaxed), 5, "the right side's");
     }
 
     /// Waits that find room exactly when `ROOM`.

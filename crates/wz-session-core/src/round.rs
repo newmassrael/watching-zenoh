@@ -59,9 +59,7 @@ use core::sync::atomic::AtomicU64;
 #[cfg(not(target_has_atomic = "64"))]
 use portable_atomic::AtomicU64;
 
-use crate::bounded::{
-    Arena, BoundedVec, CapacityFull, LendRefused, Lent, OnUse, Static, Storage, Taken, ZeroEmpty,
-};
+use crate::bounded::{BoundedVec, CapacityFull, Lent, OnUse, Static, Storage, Taken, ZeroEmpty};
 use crate::byte_cells::{ByteBuf, KeptBytes};
 use crate::caps;
 use crate::column_out::ColumnOut;
@@ -226,12 +224,6 @@ pub trait RecordForm: ThreadForm {
     /// ([`RoundRowCounts::key_bytes`]).
     const KEYS: usize;
 
-    /// The records of a round of `rows` records, lent from `arena` where the form lends them.
-    ///
-    /// # Errors
-    /// Refused past the build's bound of the table or past what the arena has left.
-    fn records<T>(arena: &mut Arena, rows: usize) -> Result<Self::Records<T, Lent>, LendRefused>;
-
     /// The records of a round of `rows` records, at most the build's bound, that take their rows at
     /// the round's first record where the form keeps them in rows of the session's
     /// ([`RoundRows::counted`]).
@@ -313,10 +305,6 @@ impl RecordForm for crate::row_callback::Threads {
     // messages before it ([`Round::has_room`]), so two let it take more than one.
     const KEYS: usize = 2;
 
-    fn records<T>(arena: &mut Arena, rows: usize) -> Result<Self::Records<T, Lent>, LendRefused> {
-        arena.lend(rows)
-    }
-
     fn counted<T>(rows: usize) -> Self::Records<T, OnUse> {
         BoundedVec::counted(rows)
     }
@@ -347,10 +335,6 @@ impl RecordForm for crate::row_callback::OneThread {
     // The round takes one message, whose records share its key, and the sources that write
     // records unasked key one of them a round.
     const KEYS: usize = 1;
-
-    fn records<T>(_arena: &mut Arena, _rows: usize) -> Result<Self::Records<T, Lent>, LendRefused> {
-        Ok(BoundedVec::new_static())
-    }
 
     fn counted<T>(_rows: usize) -> Self::Records<T, OnUse> {
         BoundedVec::new_static()
@@ -829,9 +813,9 @@ impl RoundRowCounts {
     }
 }
 
-/// The tables of a round, of the policy its engine names ([`RoundCalls::TablePolicy`]): lent from
-/// its session's arena ([`RoundRows::lent`]) or placed in its region ([`RoundRows::placed_in`]),
-/// or counted, each taking its rows at the round's first record ([`RoundRows::counted`]).
+/// The tables of a round, of the policy its engine names ([`RoundCalls::TablePolicy`]): placed in
+/// its session's region ([`RoundRows::placed_in`]), or counted, each taking its rows at the round's
+/// first record ([`RoundRows::counted`]).
 pub struct RoundRows<C: RoundCalls> {
     records: <C::Form as RecordForm>::Records<Entry<C>, C::TablePolicy>,
     callbacks: BoundedVec<Owed<C>, { caps::DELIVERY_LANE_CALLBACKS }, C::TablePolicy>,
@@ -853,10 +837,14 @@ impl<C: RoundCalls> RoundRows<C> {
 }
 
 impl<C: RoundCalls<TablePolicy = Lent>> RoundRows<C> {
-    /// The tables of a round of `counts`, lent from `arena` in the order the plan counts them:
-    /// the records, the callbacks, the keys. Refused past the build's bound of a table or past what
-    /// the arena has left.
-    pub fn lent(arena: &mut Arena, counts: RoundRowCounts) -> Result<Self, LendRefused> {
+    /// The tables of a round of `counts` over the rows of a region the build lays out
+    /// ([`RoundRowPlaces`]), each at most the build's bound there.
+    ///
+    /// # Safety
+    /// `at` points at rows, aligned, that hold no value, that nothing reaches but the tables handed
+    /// back, and that neither move nor are given back while those tables, or the round they are
+    /// moved into, live.
+    pub unsafe fn placed_in(at: NonNull<RoundRowPlaces<C>>, counts: RoundRowCounts) -> Self {
         const {
             // A record is aligned as its spans are: a field aligned wider pads every record of the
             // table.
@@ -869,23 +857,6 @@ impl<C: RoundCalls<TablePolicy = Lent>> RoundRows<C> {
                 "a round of one thread keeps the records of one message"
             );
         }
-        Ok(Self {
-            records: <C::Form as RecordForm>::records(arena, counts.records)?,
-            callbacks: arena.lend(counts.callbacks)?,
-            keys: arena.lend(counts.key_bytes::<C::Form>())?,
-            longest_key: counts.longest_key,
-        })
-    }
-
-    /// The tables of a round of `counts` over the rows of a region the build lays out
-    /// ([`RoundRowPlaces`]), each at most the build's bound there: what a session whose shape the
-    /// build fixes keeps in place of [`Self::lent`]'s, lent from no arena.
-    ///
-    /// # Safety
-    /// `at` points at rows, aligned, that hold no value, that nothing reaches but the tables handed
-    /// back, and that neither move nor are given back while those tables, or the round they are
-    /// moved into, live.
-    pub unsafe fn placed_in(at: NonNull<RoundRowPlaces<C>>, counts: RoundRowCounts) -> Self {
         let at = at.as_ptr();
         // SAFETY: the caller's contract, for each field of the rows, each reached by one table:
         // a field of a value at a pointer that is not null is not null either.
@@ -1510,18 +1481,9 @@ unsafe impl<C: RoundCalls> Send for Round<C> {}
 unsafe impl<C: RoundCalls> Sync for Round<C> {}
 
 impl<C: RoundCalls> Round<C> {
-    /// The session's round over `rows`, built where `arena` places it ([`Arena::place_with`]): in
-    /// the session's own memory, owned by one owner and reached by handles that count nothing.
-    /// Refused, taking nothing, past what the arena has left.
-    pub fn placed_over(arena: &mut Arena, rows: RoundRows<C>) -> Result<Placed<Self>, LendRefused> {
-        // SAFETY: `write_in` writes every field of a round at the place it is given, which
-        // `place_with` gives aligned and valid for writes of one.
-        unsafe { arena.place_with(|at: *mut Self| Self::write_in(at, rows)) }
-    }
-
-    /// The session's round over `rows`, built at `at`, a place of the session's own memory that
-    /// an arena does not lend (a field of its region): owned by one owner and reached by handles
-    /// that count nothing, as [`Self::placed_over`]'s round is.
+    /// The session's round over `rows`, built at `at`, a place of the session's own memory (a
+    /// field of its region, or a state of its own): owned by one owner and reached by handles that
+    /// count nothing.
     ///
     /// # Safety
     /// `at` is aligned and valid for writes of one round, which nothing else drops or reaches but

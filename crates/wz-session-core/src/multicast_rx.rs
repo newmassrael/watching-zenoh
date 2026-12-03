@@ -61,7 +61,6 @@ use crate::multicast_stats::MulticastStatsRecorder;
 #[cfg(feature = "reassembly")]
 use crate::reassembly_dispatch::ReassemblyDispatcher;
 use crate::wire_const;
-use wz_codecs::whatami::WhatAmI;
 
 /// Whether the walks of a whole datagram lend a group's records: every build does, the form
 /// they hand to the steps they share with the walk of a kept datagram.
@@ -553,6 +552,7 @@ where
                     let peer_offers_qos = false;
                     match judge_join(&join, params, peer_offers_qos) {
                         Ok(baseline) => {
+                            let whatami = baseline.whatami;
                             // R2728 (§5.21 `router-multicast-faces`) — KEEP the
                             // admission outcome: the `Admitted` / `Refreshed` split is
                             // the one fact that separates a new peer from a live
@@ -585,17 +585,8 @@ where
                                 on_event(IterationEvent::MulticastPeerArrived(
                                     MulticastPeerArrived {
                                         peer: MulticastPeerId::from_wire(join.zid.into_inner()),
-                                        // The role is read off the BEACON, not off
-                                        // `JoinBaseline::whatami` — that field is
-                                        // `multicast-declarations`-gated because the
-                                        // Designated-Router election is what added
-                                        // it, and this announcement is owed on every
-                                        // build that has a multicast ingress. Same
-                                        // projection either way
-                                        // (`WhatAmI::from_wire` on the 2-bit JOIN
-                                        // field, `None` for a code this node does not
-                                        // recognize), taken one step nearer the wire.
-                                        whatami: WhatAmI::from_wire(join.whatami()),
+                                        // The role the judge admitted it by.
+                                        whatami,
                                         locator: src,
                                     },
                                 ));
@@ -2424,7 +2415,7 @@ mod batch_walk_tests {
         );
         assert_eq!(
             seen[0].whatami,
-            Some(WhatAmI::Router),
+            WhatAmI::Router,
             "and the role it announced, which is what a face is classified by",
         );
     }

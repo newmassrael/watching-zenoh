@@ -89,11 +89,26 @@ const LOOPBACK: [u8; 4] = [127, 0, 0, 1];
 
 /// The identity of the advanced publisher the router stands in for, and the key its cache and its
 /// liveliness token share (`<base>/@adv/pub/<zid in hex>/<eid>/_`).
-#[cfg(all(feature = "ticker", feature = "query", feature = "liveliness"))]
+#[cfg(all(
+    feature = "advanced",
+    feature = "ticker",
+    feature = "query",
+    feature = "liveliness"
+))]
 const ADVANCED_PUBLISHER_ZID: [u8; 1] = [0x02];
-#[cfg(all(feature = "ticker", feature = "query", feature = "liveliness"))]
+#[cfg(all(
+    feature = "advanced",
+    feature = "ticker",
+    feature = "query",
+    feature = "liveliness"
+))]
 const ADVANCED_PUBLISHER_EID: u32 = 7;
-#[cfg(all(feature = "ticker", feature = "query", feature = "liveliness"))]
+#[cfg(all(
+    feature = "advanced",
+    feature = "ticker",
+    feature = "query",
+    feature = "liveliness"
+))]
 const ADVANCED_PUBLISHER_KEY: &str = "demo/data/@adv/pub/2/7/_";
 
 type Engine = CoopEngine<PosixLinks, PosixClock>;
@@ -297,7 +312,12 @@ enum Command {
     /// Hold the cache of that advanced publisher: a queryable on its `@adv` key that answers as
     /// the publisher's own cache does, out of the samples with the sequence numbers `.0`, each
     /// carrying its number as its payload. The selectors it is asked are recorded.
-    #[cfg(all(feature = "ticker", feature = "query", feature = "liveliness"))]
+    #[cfg(all(
+        feature = "advanced",
+        feature = "ticker",
+        feature = "query",
+        feature = "liveliness"
+    ))]
     HoldCache(&'static [u8]),
 }
 
@@ -354,7 +374,12 @@ struct Seen {
     #[cfg(feature = "query")]
     request_ids: Vec<wz_session_core::wire_id::RequestId>,
     /// The parameters of each query the held cache was asked, in the order they arrived.
-    #[cfg(all(feature = "ticker", feature = "query", feature = "liveliness"))]
+    #[cfg(all(
+        feature = "advanced",
+        feature = "ticker",
+        feature = "query",
+        feature = "liveliness"
+    ))]
     selectors: Vec<String>,
     /// Whether the router has done what the test told it about queries: holds the queryable it
     /// was told to, or has gone quiet.
@@ -702,12 +727,15 @@ impl<C: ClockSource + 'static> StandInSession<C> {
         let runtime = CoopRuntime::try_new(clock).expect("the heap has room");
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
         // An acceptor mints a cookie per InitAck, from the entropy it is handed.
-        let (actions, link) = owned_actions::<C, dyn BoxedLinkDriver, Shared, P>(
+        let (_key, link) = owned_actions::<C, dyn BoxedLinkDriver, Shared, P>(
             opened,
             params(node.whatami, node.zid),
             CoopTime::new(&runtime),
         )
         .expect("the heap has room");
+        // The session's own handle on its actions, which the stand-in reads while its task, which
+        // keeps them, runs: the stand-in's local set holds the task as long as it does.
+        let actions = link.actions().clone();
         let observer = std::rc::Rc::new(std::cell::RefCell::new(ApplicationLayerObserver::new()));
         if node.catch_all == CatchAll::Held {
             let samples = seen.clone();
@@ -773,7 +801,6 @@ impl<C: ClockSource + 'static> StandInSession<C> {
         let task = spawn_owned_session(
             &local,
             link,
-            actions.clone(),
             wz_runtime_coop::session_runtime::SessionEntropy::try_new(entropy)
                 .expect("the heap has room"),
             CoopTime::new(&runtime),
@@ -1271,7 +1298,12 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     .actions
                     .send_push_with_meta_literal(key, value, true, &meta);
             }
-            #[cfg(all(feature = "ticker", feature = "query", feature = "liveliness"))]
+            #[cfg(all(
+                feature = "advanced",
+                feature = "ticker",
+                feature = "query",
+                feature = "liveliness"
+            ))]
             Command::HoldCache(sns) => {
                 use wz_ext_pubsub::advanced_cache::{CacheConfig, CacheStore, CachedSample};
                 use wz_session_core::sample::{SampleKind, SourceInfo, TimestampHint};
@@ -3278,6 +3310,12 @@ impl LinkWaits for WatchedWaits {
     fn wake(&self) -> Option<StackWake> {
         PosixWaits.wake()
     }
+
+    fn attach(&self, on: WaitOn) {
+        if matches!(on, WaitOn::Socket(_)) {
+            WATCHED.attached.fetch_add(1, Ordering::Relaxed);
+        }
+    }
 }
 
 /// What the waits of [`WatchedWaits`] counted, each wait once as it began and once as it came
@@ -3294,6 +3332,8 @@ struct WaitCounts {
     bound_ms: AtomicUsize,
     /// Whether the last wait begun named a socket.
     on_socket: std::sync::atomic::AtomicBool,
+    /// The sockets registered with the waits as their links were placed.
+    attached: AtomicUsize,
 }
 
 #[cfg(feature = "threads")]
@@ -3306,6 +3346,7 @@ impl WaitCounts {
             by_bound: AtomicUsize::new(0),
             bound_ms: AtomicUsize::new(0),
             on_socket: std::sync::atomic::AtomicBool::new(false),
+            attached: AtomicUsize::new(0),
         }
     }
 
@@ -3382,7 +3423,8 @@ impl ClockSource for StoppedClock {
 /// bound since the read task was found waiting. Turned red by a read task that waits in the link's
 /// own loop or sleeps (no wait on the link's socket is found), one that polls (a wait asked a look
 /// of a millisecond or none), and a wait that leaves the link out or that its input does not end
-/// (the push waits for the wait's bound).
+/// (the push waits for the wait's bound), and a placing that registers no link with its stack's
+/// waits (`LinkWaits::attach` not called where the link is placed).
 // The read task's wait, which a build of one thread does not start.
 #[cfg(feature = "threads")]
 #[test]
@@ -3436,6 +3478,10 @@ fn a_quiet_session_waits_on_its_link_and_wakes_for_a_push() {
     assert!(
         WATCHED.on_socket.load(Ordering::Relaxed),
         "CONTROL: the read task's wait names its link's socket"
+    );
+    assert!(
+        WATCHED.attached.load(Ordering::Relaxed) >= 1,
+        "the link's socket was registered with the stack's waits as it was placed"
     );
     let bound_ms = WATCHED.bound_ms.load(Ordering::Relaxed);
     assert!(
@@ -4919,7 +4965,12 @@ fn an_open_whose_dial_is_refused_lets_go_of_the_port_it_bound() {
 
 #[cfg(feature = "link-admission")]
 mod admission_heap;
-#[cfg(all(feature = "ticker", feature = "query", feature = "liveliness"))]
+#[cfg(all(
+    feature = "advanced",
+    feature = "ticker",
+    feature = "query",
+    feature = "liveliness"
+))]
 mod advanced;
 #[cfg(all(feature = "app-transport", feature = "listen"))]
 mod app_listen;
@@ -5053,7 +5104,7 @@ pub(crate) mod redial_heap;
 mod redial_wait;
 // The state of a session whose shape the build fixes: a build that plans at the open has none,
 // and one whose tables take their memory on use holds a state of its own instead (`on_use`).
-#[cfg(not(any(wz_lent, wz_on_use)))]
+#[cfg(not(wz_on_use))]
 mod region;
 mod replay;
 #[cfg(wz_round)]

@@ -166,6 +166,7 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
         16,
     ),
     ("MAX_DECL_WATCHES", "WZ_LIMIT_MAX_DECL_WATCHES", 4),
+    ("PLAN_SLOTS", "WZ_LIMIT_PLAN_SLOTS", 4),
     (
         "MAX_TRANSPORT_EVENTS_LISTENERS",
         "WZ_LIMIT_MAX_TRANSPORT_EVENTS_LISTENERS",

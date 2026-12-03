@@ -503,7 +503,7 @@ pub fn judge_join(
         // The announcer's node role, for the member view and the on-group
         // Designated-Router election (§5.21 I3b): one of the protocol's, as a
         // Join of another is refused above.
-        whatami: Some(whatami),
+        whatami,
     })
 }
 
