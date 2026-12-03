@@ -61,6 +61,8 @@ pub struct LinkSnapshot {
     /// Whether the link was negotiated as a reliable one (`rel=` of the endpoint), `None` when it
     /// named none.
     pub reliable: Option<bool>,
+    /// Why the link went, in the snapshot of a face's departure; unstated for a link that stands.
+    pub cause: crate::link::LinkCause,
 }
 
 impl LinkSnapshot {
@@ -78,6 +80,7 @@ impl LinkSnapshot {
             cert_common_name: subject.and_then(|s| s.cert_common_name.clone()),
             priorities: None,
             reliable: None,
+            cause: crate::link::LinkCause::UNSTATED,
         }
     }
 
@@ -120,6 +123,7 @@ impl LinkSnapshot {
             cert_common_name: None,
             priorities: None,
             reliable: None,
+            cause: row.cause,
         })
     }
 
@@ -309,6 +313,9 @@ impl FaceSnapshot {
                     LinkSnapshot::unicast(e.src.as_str(), e.dst.as_str(), subject.as_ref(), mtu);
                 link.priorities = priorities;
                 link.reliable = reliable;
+                // Why the link went, in the snapshot of a face's departure: what the session was
+                // told its link ended for; unstated while it stands.
+                link.cause = actions.end_cause();
                 link
             })
             .collect();
@@ -735,6 +742,9 @@ pub struct FaceLinkRow {
     /// The endpoint the session joined the group by, for a member of a joined group: named by
     /// its row of the session's list of groups, which every row of the group's members names.
     pub group: Option<EndpointId>,
+    /// Why the link went, in a row of a face's departure; unstated in a row of a link that stands,
+    /// and where nothing said why.
+    pub cause: crate::link::LinkCause,
 }
 
 impl FaceLinkRow {
@@ -759,6 +769,7 @@ impl FaceLinkRow {
             kind: link.kind,
             mtu: link.mtu,
             group,
+            cause: link.cause,
         };
         Some((row, texts))
     }
@@ -767,6 +778,7 @@ impl FaceLinkRow {
     /// ([`Self::links`] `0`) and empty ends, which name no text.
     pub fn of_face_alone(face: &FaceSnapshot) -> Self {
         Self {
+            cause: crate::link::LinkCause::UNSTATED,
             zid: face.zid,
             whatami: face.whatami,
             is_qos: face.is_qos,
@@ -907,6 +919,7 @@ impl FaceLinkRow {
             kind,
             mtu,
             group: None,
+            cause: crate::link::LinkCause::UNSTATED,
         })
     }
 }
@@ -958,7 +971,7 @@ impl FaceLinkRow {
     /// held as the address, on a link of `kind`, the kind the group's members are reached on
     /// ([`member_link_kind`]). The row names the group's endpoint by `group`, its row of the
     /// session's list of groups, and copies no text of it, so an engine reads its members with
-    /// nothing allocated. `None` for a member whose JOIN named a role this node does not know.
+    /// nothing allocated. `None` for a member whose zid is no session's.
     pub fn of_group_member(
         member: &crate::multicast_dispatch::MulticastMember,
         group: EndpointId,
@@ -968,7 +981,7 @@ impl FaceLinkRow {
         let peer = crate::face_table::PeerFacts {
             zid: crate::session_zid::SessionZid::new(member.peer.as_slice()).ok()?,
             addr: member.locator,
-            whatami: member.whatami?,
+            whatami: member.whatami,
         };
         Some(Self::of_group_peer(&peer, group, kind, is_shm))
     }
@@ -997,6 +1010,7 @@ impl FaceLinkRow {
             kind,
             mtu: 0,
             group: Some(group),
+            cause: crate::link::LinkCause::UNSTATED,
         }
     }
 }
@@ -1254,9 +1268,7 @@ impl<'a> GroupMemberLink<'a> {
 #[cfg(feature = "session-multicast")]
 impl FaceSnapshot {
     /// One member of a group as the transport both upstreams report it as: its zid and role,
-    /// shared memory as the calling ABI says (`is_shm`), and the one link `link` labels. `None`
-    /// for a member whose JOIN named a role this node does not know, which a transport cannot
-    /// report, as a face with no role is not reported.
+    /// shared memory as the calling ABI says (`is_shm`), and the one link `link` labels.
     ///
     /// Not QoS: zenoh reports a member's QoS as its JOIN advertised it, and the member table
     /// does not keep that, so a member whose JOIN carries the QoS extension is reported without
@@ -1266,8 +1278,8 @@ impl FaceSnapshot {
         member: &crate::multicast_dispatch::MulticastMember,
         link: GroupMemberLink<'_>,
         is_shm: bool,
-    ) -> Option<Self> {
-        let whatami = member.whatami?.to_wire();
+    ) -> Self {
+        let whatami = member.whatami.to_wire();
         let peer = member.peer.as_slice();
         let mut zid = [0u8; 16];
         for (into, byte) in zid.iter_mut().zip(peer) {
@@ -1280,7 +1292,7 @@ impl FaceSnapshot {
             group,
             endpoint,
         } = link;
-        Some(Self {
+        Self {
             zid,
             whatami,
             is_qos: false,
@@ -1299,8 +1311,9 @@ impl FaceSnapshot {
                 cert_common_name: None,
                 priorities: None,
                 reliable: None,
+                cause: crate::link::LinkCause::UNSTATED,
             }],
-        })
+        }
     }
 }
 
@@ -1650,7 +1663,7 @@ mod tests {
         use crate::multicast_peer_lost::MulticastPeerId;
         let member = MulticastMember {
             peer: MulticastPeerId::from_wire(&[0x0a, 0x0b]),
-            whatami: Some(crate::WhatAmI::Peer),
+            whatami: crate::WhatAmI::Peer,
             locator: core::net::SocketAddr::from(([192, 0, 2, 9], 7447)),
         };
         let group = "udp/239.1.2.3:7447";
@@ -1659,8 +1672,7 @@ mod tests {
             &member,
             GroupMemberLink::udp(group, &member, group, endpoint),
             true,
-        )
-        .expect("a member of a known role");
+        );
         let (snapshot, held) = FaceLinkRow::of_snapshot(&face, 0).expect("its link");
         let endpoints = ["udp/224.0.0.224:7447", endpoint];
         let list = Groups(&endpoints);
@@ -1705,11 +1717,6 @@ mod tests {
             face.links.first().and_then(|link| link.group.clone()),
             "the group read off the row is the snapshot's"
         );
-        let unknown = MulticastMember {
-            whatami: None,
-            ..member
-        };
-        assert!(FaceLinkRow::of_group_member(&unknown, EndpointId::new(1), kind, true).is_none());
     }
 
     /// Every row of a group's members names the one endpoint the session's list holds by its row,
@@ -1723,7 +1730,7 @@ mod tests {
         use crate::multicast_peer_lost::MulticastPeerId;
         let member = |byte: u8| MulticastMember {
             peer: MulticastPeerId::from_wire(&[byte]),
-            whatami: Some(crate::WhatAmI::Peer),
+            whatami: crate::WhatAmI::Peer,
             locator: core::net::SocketAddr::from(([192, 0, 2, byte], 7447)),
         };
         let joined = "udp/239.1.2.3:7447?prio=1-3#iface=lo";
@@ -1781,7 +1788,7 @@ mod tests {
             use crate::multicast_peer_lost::MulticastPeerId;
             let member = MulticastMember {
                 peer: MulticastPeerId::from_wire(&[1]),
-                whatami: Some(crate::WhatAmI::Peer),
+                whatami: crate::WhatAmI::Peer,
                 locator: local,
             };
             let list = Groups(&["udp/224.0.0.1:1", "udp/239.1.2.3:7447#iface=lo"]);
@@ -1811,7 +1818,7 @@ mod tests {
         use crate::multicast_peer_lost::MulticastPeerId;
         let member = MulticastMember {
             peer: MulticastPeerId::from_wire(&[0x0a, 0x0b]),
-            whatami: Some(crate::WhatAmI::Peer),
+            whatami: crate::WhatAmI::Peer,
             locator: crate::raweth_link::member_address([0x30, 0x03, 0x8c, 0xc8, 0, 0xa1]),
         };
         let group = "reth/30:03:8c:c8:00:a2";
@@ -1971,7 +1978,7 @@ mod tests {
         use crate::multicast_peer_lost::MulticastPeerId;
         let member = MulticastMember {
             peer: MulticastPeerId::from_wire(&[0x0a, 0x0b]),
-            whatami: Some(crate::WhatAmI::Peer),
+            whatami: crate::WhatAmI::Peer,
             locator: core::net::SocketAddr::from(([192, 0, 2, 9], 7447)),
         };
         let group = "udp/239.1.2.3:7447";
@@ -1980,8 +1987,7 @@ mod tests {
             &member,
             GroupMemberLink::udp(group, &member, group, endpoint),
             false,
-        )
-        .expect("a member of a role this node knows");
+        );
         assert_eq!(&face.zid[..2], &[0x0a, 0x0b]);
         assert!(face.zid[2..].iter().all(|byte| *byte == 0));
         assert_eq!(face.whatami, crate::WhatAmI::Peer.to_wire());
@@ -1998,15 +2004,5 @@ mod tests {
                 endpoint: String::from(endpoint),
             })
         );
-        let unknown = MulticastMember {
-            whatami: None,
-            ..member
-        };
-        assert!(FaceSnapshot::of_group_member(
-            &unknown,
-            GroupMemberLink::udp(group, &unknown, group, endpoint),
-            false
-        )
-        .is_none());
     }
 }

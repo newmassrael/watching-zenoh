@@ -9,9 +9,10 @@
 //! handed to a session (a stream is placed once it is made and its channel's handshake is over).
 //! So the session holds them as its own ([`PlacedFacts`]), written by the placement and again by
 //! the placement of the link a reconnect dials, and none is borrowed from the driver: the facts are
-//! there whether or not the link they came from can still be reached. Each is a word a send reads
-//! with a load ([`FactWords`]), and a placement writes each word straight from the driver's
-//! answer ([`FactWords::place`]), with no copy of the facts between the driver and the words.
+//! there whether or not the link they came from can still be reached. Each lies in one of five
+//! words a send reads with a load ([`FactWords`]), and a placement writes each word straight from
+//! the driver's answers ([`FactWords::place`]), with no copy of the facts between the driver and
+//! the words.
 //!
 //! The link's two ends and its subject are not copied: no send and no negotiation reads them, and
 //! their readers (the faces' rows, the admin space, the stats labels, an interceptor's rule) ask
@@ -58,7 +59,8 @@ impl<R: SessionRuntime> PlacedFacts<R> {
     }
 }
 
-/// The bits of [`FactWords`]'s flag word.
+/// The flags' bits, the low byte of [`FactWords`]'s link word: a send tests one with a short
+/// immediate.
 const RELIABLE_PREFIXED: u64 = 1 << 0;
 const BEST_EFFORT_PREFIXED: u64 = 1 << 1;
 #[cfg(feature = "link-wire-reports")]
@@ -68,21 +70,30 @@ const RELIABLE_APART: u64 = 1 << 3;
 #[cfg(feature = "link-wire-reports")]
 const BEST_EFFORT_APART: u64 = 1 << 4;
 const HAS_CREDENTIAL: u64 = 1 << 5;
+/// Where the kind's byte lies in the link word: past the flags'.
+const KIND_SHIFT: u32 = 8;
+/// Where the high half of the link word lies: the receive bound's.
+const HIGH_HALF: u32 = 32;
+
+// The kind is a byte of the link word: its place in the kinds past one, `0` for none.
+const _: () = assert!(LinkKind::ALL.len() < u8::MAX as usize);
 
 /// The bytes of the credential's zid one word holds: a word's.
 const ZID_HALF: usize = core::mem::size_of::<u64>();
 
-/// A link's facts as words of the runtime's (an atomic where threads hold the link, a cell
+/// A link's facts as five words of the runtime's (an atomic where threads hold the link, a cell
 /// where one task does), so a send reads one with a load and takes no lock. Written by a
 /// placement, which runs while no frame is being sent on the link: the first before the link's
 /// half exists, a reconnect's while its send gate is closed.
+///
+/// Each class's MTU, which every send reads, is a word of its own, so its read is the load alone.
+/// `link` holds the flags' byte, then the kind's, and the receive bound in its high half, a half
+/// word. The zid takes the other two.
 pub struct FactWords<W: WordCell> {
     reliable_mtu: W,
     best_effort_mtu: W,
-    rx_capacity: W,
-    flags: W,
+    link: W,
     zid: [W; 2],
-    kind: W,
 }
 
 /// `value` as a word; a bound past a word's reads as the word's largest, which bounds nothing.
@@ -95,14 +106,25 @@ fn word_size(word: u64) -> usize {
     usize::try_from(word).unwrap_or(usize::MAX)
 }
 
-/// `kind` as a word: its place in [`LinkKind::ALL`] past one, `0` for none.
+/// `value` as a half word; a bound past a half's is held as the half's largest, four GiB, which
+/// no frame and no receive reaches.
+fn size_half(value: usize) -> u64 {
+    u64::from(u32::try_from(value).unwrap_or(u32::MAX))
+}
+
+/// The size the low half of `word` holds ([`size_half`]).
+fn half_size(word: u64) -> usize {
+    usize::try_from(word & u64::from(u32::MAX)).unwrap_or(usize::MAX)
+}
+
+/// `kind` as the kind's byte: its place in [`LinkKind::ALL`] past one, `0` for none.
 fn kind_word(kind: Option<LinkKind>) -> u64 {
     kind.and_then(|kind| LinkKind::ALL.iter().position(|each| *each == kind))
         .and_then(|at| u64::try_from(at).ok())
         .map_or(0, |at| at.saturating_add(1))
 }
 
-/// The kind a word holds ([`kind_word`]).
+/// The kind a byte holds ([`kind_word`]).
 fn word_kind(word: u64) -> Option<LinkKind> {
     let at = usize::try_from(word.checked_sub(1)?).ok()?;
     LinkKind::ALL.get(at).copied()
@@ -137,10 +159,8 @@ impl<W: WordCell> FactWords<W> {
         Self {
             reliable_mtu: W::new(0),
             best_effort_mtu: W::new(0),
-            rx_capacity: W::new(0),
-            flags: W::new(0),
+            link: W::new(0),
             zid: [W::new(0), W::new(0)],
-            kind: W::new(0),
         }
     }
 
@@ -152,7 +172,7 @@ impl<W: WordCell> FactWords<W> {
     }
 
     /// Write the facts `driver` answers now over the words: each asked of the driver once and
-    /// written once, the flag word last.
+    /// each word written once, the link word, which holds the flags, last.
     pub fn place<D: BoxedLinkDriver + ?Sized>(&self, driver: &D) {
         let zid = driver.peer_credential_zid();
         let flags = bit(
@@ -182,11 +202,13 @@ impl<W: WordCell> FactWords<W> {
             size_word(driver.link_mtu_for(Reliability::BestEffort)),
             Ordering::Release,
         );
-        self.rx_capacity
-            .store(size_word(driver.link_rx_capacity()), Ordering::Release);
         self.write_zid(zid_words(zid.unwrap_or_default()));
-        self.kind.store(kind_word(kind), Ordering::Release);
-        self.flags.store(flags, Ordering::Release);
+        self.link.store(
+            flags
+                | (kind_word(kind) << KIND_SHIFT)
+                | (size_half(driver.link_rx_capacity()) << HIGH_HALF),
+            Ordering::Release,
+        );
     }
 
     /// Write the facts of no link over the words ([`Self::none`]): a placement whose place
@@ -194,10 +216,8 @@ impl<W: WordCell> FactWords<W> {
     pub fn clear(&self) {
         self.reliable_mtu.store(0, Ordering::Release);
         self.best_effort_mtu.store(0, Ordering::Release);
-        self.rx_capacity.store(0, Ordering::Release);
         self.write_zid([0; 2]);
-        self.kind.store(0, Ordering::Release);
-        self.flags.store(0, Ordering::Release);
+        self.link.store(0, Ordering::Release);
     }
 
     /// Write the zid's two words.
@@ -207,10 +227,10 @@ impl<W: WordCell> FactWords<W> {
         zid_high.store(high, Ordering::Release);
     }
 
-    /// Whether the flag word holds `bit`.
+    /// Whether the link word holds the flag `bit`.
     #[inline]
     fn flag(&self, bit: u64) -> bool {
-        self.flags.load(Ordering::Acquire) & bit != 0
+        self.link.load(Ordering::Acquire) & bit != 0
     }
 
     /// The largest frame of `class` the link carries
@@ -227,7 +247,7 @@ impl<W: WordCell> FactWords<W> {
     /// The largest frame the link receives ([`BoxedLinkDriver::link_rx_capacity`]).
     #[inline]
     pub fn rx_capacity(&self) -> usize {
-        word_size(self.rx_capacity.load(Ordering::Acquire))
+        half_size(self.link.load(Ordering::Acquire) >> HIGH_HALF)
     }
 
     /// Whether the link writes each batch of `class` behind its length
@@ -275,11 +295,11 @@ impl<W: WordCell> FactWords<W> {
         Some(zid)
     }
 
-    /// The kind its subject names ([`LinkSubject::kind`](crate::link::LinkSubject::kind)),
+    /// The kind its subject names (`LinkSubject::kind`),
     /// `None` for a link that names no subject, as every link of a build without `alloc` is.
     #[inline]
     pub fn kind(&self) -> Option<LinkKind> {
-        word_kind(self.kind.load(Ordering::Acquire))
+        word_kind((self.link.load(Ordering::Acquire) >> KIND_SHIFT) & u64::from(u8::MAX))
     }
 }
 
@@ -433,6 +453,70 @@ mod tests {
         assert_words_hold(
             &FactWords::<core::sync::atomic::AtomicU64>::of(&link),
             &link,
+        );
+    }
+
+    /// A link whose bounds are past a half word's and whose every flag is set.
+    struct Unbounded;
+
+    impl BoxedLinkDriver for Unbounded {
+        fn send_blocking(&self, _bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
+            LinkSendOutcome::Sent
+        }
+        fn open_blocking(&self) {}
+        fn close_blocking(&self) {}
+        fn link_mtu_for(&self, class: Reliability) -> usize {
+            match class {
+                Reliability::Reliable => usize::MAX,
+                Reliability::BestEffort => 65_535,
+            }
+        }
+        fn link_rx_capacity(&self) -> usize {
+            usize::MAX
+        }
+        fn batch_length_prefixed_for(&self, _class: Reliability) -> bool {
+            true
+        }
+        #[cfg(feature = "link-wire-reports")]
+        fn reports_wire_writes(&self) -> bool {
+            true
+        }
+        #[cfg(feature = "link-wire-reports")]
+        fn carries_apart(&self, _class: Reliability) -> bool {
+            true
+        }
+        fn peer_credential_zid(&self) -> Option<[u8; CREDENTIAL_ZID_BYTES]> {
+            Some([0xFF; CREDENTIAL_ZID_BYTES])
+        }
+    }
+
+    /// A receive bound past a half word is held as the half's largest, an MTU as large as a word
+    /// as it is, and the facts that share a word keep apart: a bound at its largest leaves the
+    /// flags and the kind as they were. Turned red by a half that wraps rather than saturates (a small bound read
+    /// back), or by a half, the flags or the kind written over another's bits.
+    #[test]
+    fn a_bound_past_a_half_bounds_nothing_and_leaves_its_neighbours() {
+        let words = FactWords::<Cell<u64>>::of(&Unbounded);
+        let largest = usize::try_from(u32::MAX).unwrap_or(usize::MAX);
+        assert_eq!(words.mtu_for(Reliability::Reliable), usize::MAX);
+        assert_eq!(words.mtu_for(Reliability::BestEffort), 65_535);
+        assert_eq!(words.rx_capacity(), largest);
+        for class in [Reliability::Reliable, Reliability::BestEffort] {
+            assert!(words.length_prefixed_for(class), "{class:?}");
+            #[cfg(feature = "link-wire-reports")]
+            assert!(words.carries_apart(class), "{class:?}");
+        }
+        #[cfg(feature = "link-wire-reports")]
+        assert!(words.reports_wire_writes());
+        assert_eq!(words.kind(), None, "no subject, no kind");
+        assert_eq!(
+            words.peer_credential_zid(),
+            Some([0xFF; CREDENTIAL_ZID_BYTES])
+        );
+        assert_eq!(
+            core::mem::size_of::<FactWords<Cell<u64>>>(),
+            5 * core::mem::size_of::<u64>(),
+            "five words"
         );
     }
 
@@ -628,11 +712,9 @@ mod tests {
         for (name, word) in [
             ("reliable mtu", &words.reliable_mtu),
             ("best-effort mtu", &words.best_effort_mtu),
-            ("rx capacity", &words.rx_capacity),
-            ("flags", &words.flags),
+            ("link facts", &words.link),
             ("zid low", zid_low),
             ("zid high", zid_high),
-            ("kind", &words.kind),
         ] {
             assert_eq!(word.writes.get(), 1, "{name} written once");
         }

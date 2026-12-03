@@ -102,6 +102,7 @@ fn an_open_on_a_time_base_scouts_for_a_budget_of_the_programs_time() {
     unsafe {
         let mut time_base: zext_owned_time_base_t = std::mem::zeroed();
         let calls = zext_time_base_t {
+            struct_size: core::mem::size_of::<zext_time_base_t>(),
             context: &*time as *const AtomicU64 as *mut std::ffi::c_void,
             now_ns: Some(program_now_ns),
             drop: None,

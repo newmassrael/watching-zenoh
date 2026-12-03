@@ -1118,8 +1118,8 @@ impl UdpReadDriver {
                         buf.truncate(n);
                         LinkEvent::Rx(RxFrame::with_src(buf, src))
                     }
-                    Err(_) => LinkEvent::Lost {
-                        cause: LostCause::OsError,
+                    Err(error) => LinkEvent::Lost {
+                        cause: crate::lost_of_io(&error),
                     },
                 }
             }
@@ -1129,8 +1129,8 @@ impl UdpReadDriver {
             UdpRxSource::Socket(socket) => {
                 match crate::link_rx_datagram::recv_frame(socket).await {
                     Ok(frame) => LinkEvent::Rx(frame),
-                    Err(_) => LinkEvent::Lost {
-                        cause: LostCause::OsError,
+                    Err(error) => LinkEvent::Lost {
+                        cause: crate::lost_of_io(&error),
                     },
                 }
             }
@@ -1141,7 +1141,7 @@ impl UdpReadDriver {
             UdpRxSource::Demux { rx, peer, .. } => match rx.recv().await {
                 Some(bytes) => LinkEvent::Rx(RxFrame::with_src(bytes, *peer)),
                 None => LinkEvent::Lost {
-                    cause: LostCause::OsError,
+                    cause: LostCause::OsError(0),
                 },
             },
         }
@@ -1187,7 +1187,7 @@ impl LinkDriver for UdpReadDriver {
                 return tokio::select! {
                     biased;
                     () = self.write_fault.tripped() => LinkEvent::Lost {
-                        cause: LostCause::OsError,
+                        cause: LostCause::OsError(0),
                     },
                     event = rx.poll_event() => event,
                 };
@@ -1200,7 +1200,7 @@ impl LinkDriver for UdpReadDriver {
         tokio::select! {
             biased;
             () = self.write_fault.tripped() => LinkEvent::Lost {
-                cause: LostCause::OsError,
+                cause: LostCause::OsError(0),
             },
             event = Self::receive(&mut self.source) => event,
         }
@@ -2249,7 +2249,7 @@ mod tests {
             matches!(
                 event,
                 Ok(LinkEvent::Lost {
-                    cause: LostCause::OsError
+                    cause: LostCause::OsError(_)
                 })
             ),
             "a failed write must end the link; got {event:?}"
@@ -2329,7 +2329,7 @@ mod tests {
             matches!(
                 event,
                 Ok(LinkEvent::Lost {
-                    cause: LostCause::OsError
+                    cause: LostCause::OsError(_)
                 })
             ),
             "a refusal the writer took must still end the link; got {event:?}"
@@ -2363,7 +2363,7 @@ mod tests {
             matches!(
                 event,
                 Ok(LinkEvent::Lost {
-                    cause: LostCause::OsError
+                    cause: LostCause::OsError(_)
                 })
             ),
             "a write failure taken before the reader waited must still end the link; \
@@ -2402,7 +2402,7 @@ mod tests {
             matches!(
                 event,
                 Ok(LinkEvent::Lost {
-                    cause: LostCause::OsError
+                    cause: LostCause::OsError(_)
                 })
             ),
             "a failed write must end the face; got {event:?}"

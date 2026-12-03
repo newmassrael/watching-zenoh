@@ -57,6 +57,8 @@ pub struct zext_moved_e2e_sender_t {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct zext_e2e_sender_options_t {
+    /// The bytes of the struct the program was compiled with (`crate::sized_options`).
+    pub struct_size: usize,
     /// The counter the first frame of every stream carries.
     pub first_counter: u64,
     /// How many streams the sender keeps a counter for, at least 1.
@@ -71,12 +73,19 @@ pub struct zext_e2e_sender_options_t {
 impl Default for zext_e2e_sender_options_t {
     fn default() -> Self {
         Self {
+            struct_size: core::mem::size_of::<Self>(),
             first_counter: 0,
             streams: 1,
             rollover: ZEXT_E2E_ROLLOVER_REFUSE,
             crc_cache: false,
         }
     }
+}
+
+// SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are a valid struct (no stream, the
+// refusing rollover, no cache), which the door refuses or reads as it reads a program's.
+unsafe impl crate::sized_in::SizedIn for zext_e2e_sender_options_t {
+    const BASE: usize = core::mem::size_of::<Self>();
 }
 
 /// The handle word of a loaned sender.
@@ -95,7 +104,7 @@ pub(crate) unsafe fn sender_options(
     let options = if options.is_null() {
         zext_e2e_sender_options_t::default()
     } else {
-        *options
+        crate::sized_in::read_in(options)?
     };
     let rollover = match options.rollover {
         ZEXT_E2E_ROLLOVER_REFUSE => Rollover::Refuse,
@@ -119,12 +128,11 @@ pub(crate) fn adopt_sender(this_: &mut zext_owned_e2e_sender_t, sender: StreamSe
 /// value, no CRC cache.
 ///
 /// # Safety
-/// `this_` is null or writable.
+/// `this_` is null or holds `struct_size` writable bytes, which the defaults go no further than
+/// (`crate::sized_options::write_default`).
 #[no_mangle]
 pub unsafe extern "C" fn zext_e2e_sender_options_default(this_: *mut zext_e2e_sender_options_t) {
-    if !this_.is_null() {
-        *this_ = zext_e2e_sender_options_t::default();
-    }
+    crate::sized_options::write_default(this_, &zext_e2e_sender_options_t::default());
 }
 
 /// A sender for the profile `profile_json` describes, whose fixed header values are `values_json`
@@ -385,4 +393,33 @@ pub unsafe extern "C" fn zext_internal_e2e_sender_check(
     this_: *const zext_owned_e2e_sender_t,
 ) -> bool {
     guard_val(|| !this_.is_null() && !(*this_).handle.is_null())
+}
+
+#[cfg(test)]
+mod sized_tests {
+    use super::*;
+    use crate::result::Z_OK;
+
+    /// The options are sized by the program: the default door writes no further than the program's
+    /// `struct_size` and keeps it, and the doors' reading takes this build's struct, a struct of the
+    /// base in a buffer exactly that long and a longer one with its tail zero, and refuses one
+    /// short of the base, and a longer one with a byte set past this build's. Turned red by a
+    /// default that writes the whole struct whatever its size, or a door that reads it whole.
+    #[test]
+    fn the_options_are_read_and_defaulted_no_further_than_their_size() {
+        crate::sized_options::the_default_writes_no_further_than_its_size(
+            &zext_e2e_sender_options_t::default(),
+            |a, b| a == b,
+            // SAFETY: the check's buffers hold their `struct_size` bytes, or are null.
+            |at| unsafe { zext_e2e_sender_options_default(at) },
+        );
+        crate::sized_in::the_size_rule_holds(&zext_e2e_sender_options_t::default(), Z_OK, |at| {
+            // SAFETY: the rule's buffers hold their `struct_size` bytes.
+            unsafe { crate::sized_in::read_in(at) }.map_or_else(|code| code, |_| Z_OK)
+        });
+        crate::sized_in::the_size_rule_holds(&zext_e2e_sender_options_t::default(), Z_OK, |at| {
+            // SAFETY: as above; the door every sender's options are read by.
+            unsafe { sender_options(at) }.map_or_else(|code| code, |_| Z_OK)
+        });
+    }
 }

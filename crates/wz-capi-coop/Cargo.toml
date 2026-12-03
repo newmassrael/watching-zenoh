@@ -40,6 +40,9 @@ crate-type = ["rlib"]
 [dependencies]
 # The port, without its host half: `std` below asks for it (src/lib.rs, "Where it builds").
 wz-capi-port = { path = "../wz-capi-port", default-features = false }
+# The lock, the mutex, the condition variable and the threads the engine's state is held under, and
+# the TLS material an open carries: the platform's, its host half as the port's (`std` below).
+wz-platform = { path = "../wz-platform", default-features = false }
 # What a zenoh-pico client does on a session: publish (Put and Delete, with every
 # metadata field of pico's stable API), declare key expressions and subscribers and retract them, ask a
 # router who subscribes or answers (the write filter and the matching status),
@@ -169,14 +172,14 @@ std = ["wz-capi-port/std", "wz-runtime-coop/host-lock"]
 # on zenoh-pico's single-threaded arm.
 threads = []
 # `concurrent-reads`: reads of one session from several threads at once (a program's read beside the
-# read task, or several program threads). A read that finds another read holding the session's
-# buffer of waits or a face's read slot waits behind it, with nothing of the session held, and is
-# served by that read's pass (`HandBack`). Off, which is zenoh-pico's contract of one read task a
-# session (`vendor/zenoh-pico/src/transport/unicast/read.c` @
-# `z_result_t _zp_unicast_read(`, which reads the transport's buffer under no lock), the session
-# has one reader: the read task for its whole run, or one program read at a time, and a read beside
-# it reads nothing and answers at once (`ReadClaim`). The pico ABI's capability of the same name
-# (deploy/wz-config.toml) turns it on, which the zenoh-pico preset leaves off. Only a build with a
+# read task, or several program threads). A read that finds the reader's seat taken waits behind
+# the reader in it, with nothing of the session held, and is served by that reader's pass
+# (`HandBack`). Off, which is zenoh-pico's contract of one read task a session
+# (`vendor/zenoh-pico/src/transport/unicast/read.c` @ `z_result_t _zp_unicast_read(`, which reads
+# the transport's buffer under no lock), the session has one reader: the read task for its whole
+# run, or one program read at a time, and a read beside it finds the reader's seat taken and reads
+# nothing (`ReaderSeat`). The pico ABI's capability of the same name (deploy/wz-config.toml) turns
+# it on, which the zenoh-pico preset leaves off. Only a build with a
 # read task beside the program's calls reads from two threads, so it asks for `threads`.
 concurrent-reads = ["threads"]
 # The host without `std` (the pico C ABI's `os-host`, a POSIX host or Windows): the port's `os` and the
@@ -201,7 +204,7 @@ advanced-cache = []
 # fixed in number; and an advanced subscriber's machine, held as a column of its row
 # (`SessionEngine::attach_column`), walked under the session's lock, what it hands on held in the
 # round beside the samples. A build with no advanced plane has no row for them.
-advanced = ["advanced-cache", "wz-capi-port/ext-listeners"]
+advanced = ["advanced-cache", "wz-capi-port/ext-listeners", "wz-capi-port/column-sides"]
 # Active multicast scouting (`Z_FEATURE_SCOUTING`): one Scout asked of the group, the Hellos that
 # answer collected for a budget, on the host's sockets and the session's own window rules
 # (`wz_session_core::scouting_host`). A window needs no session, so this is a plane beside the
@@ -658,6 +661,9 @@ wz-runtime-posix = { path = "../wz-runtime-posix" }
 # The in-memory network, for a test of what one link gives the session that no socket's timing
 # decides (`admission_gate`).
 wz-session-mcu = { path = "../wz-session-mcu", default-features = false, features = ["test-support"] }
+# A test's stand-in peer is a session held over a link its test owns and read by key, which the
+# engine itself never holds, so only a test build carries the runtime's table of gates.
+wz-runtime-coop = { path = "../wz-runtime-coop", default-features = false, features = ["held-sessions"] }
 # The advanced subscriber's host, which the tests run on this engine, and the publisher's cache
 # the stand-in answers the host's gets from.
 wz-ext-pubsub = { path = "../wz-ext-pubsub", features = ["engine-host"] }

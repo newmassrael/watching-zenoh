@@ -89,11 +89,26 @@ const LOOPBACK: [u8; 4] = [127, 0, 0, 1];
 
 /// The identity of the advanced publisher the router stands in for, and the key its cache and its
 /// liveliness token share (`<base>/@adv/pub/<zid in hex>/<eid>/_`).
-#[cfg(all(feature = "ticker", feature = "query", feature = "liveliness"))]
+#[cfg(all(
+    feature = "advanced",
+    feature = "ticker",
+    feature = "query",
+    feature = "liveliness"
+))]
 const ADVANCED_PUBLISHER_ZID: [u8; 1] = [0x02];
-#[cfg(all(feature = "ticker", feature = "query", feature = "liveliness"))]
+#[cfg(all(
+    feature = "advanced",
+    feature = "ticker",
+    feature = "query",
+    feature = "liveliness"
+))]
 const ADVANCED_PUBLISHER_EID: u32 = 7;
-#[cfg(all(feature = "ticker", feature = "query", feature = "liveliness"))]
+#[cfg(all(
+    feature = "advanced",
+    feature = "ticker",
+    feature = "query",
+    feature = "liveliness"
+))]
 const ADVANCED_PUBLISHER_KEY: &str = "demo/data/@adv/pub/2/7/_";
 
 type Engine = CoopEngine<PosixLinks, PosixClock>;
@@ -283,10 +298,26 @@ enum Command {
     /// crate's `interest-answer`, which a build that listens or whose session core answers has.
     #[cfg(any(wz_interest_answer, feature = "listen"))]
     AskSubscribers(u64, &'static str),
+    /// Ask the session, as Interest `.0`, for its declarations of the kinds `.2` on the key the
+    /// stand-in declared as id `.1` of its own space, those it holds now and those it makes later,
+    /// aggregated, with the key expressions: the Interest zenoh-pico's client asks the node it
+    /// dials for the write filter of a publisher (the subscribers) or of a querier (the
+    /// queryables), which names its key by the sender's mapping with no suffix.
+    #[cfg(feature = "listen")]
+    AskAggregated(
+        u64,
+        wz_session_core::wire_id::ExprId,
+        wz_session_core::interest_build::InterestKinds,
+    ),
     /// Hold the cache of that advanced publisher: a queryable on its `@adv` key that answers as
     /// the publisher's own cache does, out of the samples with the sequence numbers `.0`, each
     /// carrying its number as its payload. The selectors it is asked are recorded.
-    #[cfg(all(feature = "ticker", feature = "query", feature = "liveliness"))]
+    #[cfg(all(
+        feature = "advanced",
+        feature = "ticker",
+        feature = "query",
+        feature = "liveliness"
+    ))]
     HoldCache(&'static [u8]),
 }
 
@@ -310,6 +341,10 @@ struct Seen {
     /// The Interest each declaration Final names, in the order they arrived.
     #[cfg(any(wz_interest_answer, feature = "listen"))]
     interest_finals: Vec<u64>,
+    /// The Interest each queryable declaration that answers one names, with whether it says the
+    /// queryable is complete, in the order they arrived (`tests::link_interest` reads it).
+    #[cfg(all(feature = "listen", feature = "interest-answer", feature = "queryable"))]
+    queryable_answers: Vec<(u64, bool)>,
     pushes: usize,
     /// What the router's catch-all subscriber received, when it holds one.
     samples: Vec<(String, Vec<u8>)>,
@@ -339,7 +374,12 @@ struct Seen {
     #[cfg(feature = "query")]
     request_ids: Vec<wz_session_core::wire_id::RequestId>,
     /// The parameters of each query the held cache was asked, in the order they arrived.
-    #[cfg(all(feature = "ticker", feature = "query", feature = "liveliness"))]
+    #[cfg(all(
+        feature = "advanced",
+        feature = "ticker",
+        feature = "query",
+        feature = "liveliness"
+    ))]
     selectors: Vec<String>,
     /// Whether the router has done what the test told it about queries: holds the queryable it
     /// was told to, or has gone quiet.
@@ -687,12 +727,15 @@ impl<C: ClockSource + 'static> StandInSession<C> {
         let runtime = CoopRuntime::try_new(clock).expect("the heap has room");
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
         // An acceptor mints a cookie per InitAck, from the entropy it is handed.
-        let (actions, link) = owned_actions::<C, dyn BoxedLinkDriver, Shared, P>(
+        let (_key, link) = owned_actions::<C, dyn BoxedLinkDriver, Shared, P>(
             opened,
             params(node.whatami, node.zid),
             CoopTime::new(&runtime),
         )
         .expect("the heap has room");
+        // The session's own handle on its actions, which the stand-in reads while its task, which
+        // keeps them, runs: the stand-in's local set holds the task as long as it does.
+        let actions = link.actions().clone();
         let observer = std::rc::Rc::new(std::cell::RefCell::new(ApplicationLayerObserver::new()));
         if node.catch_all == CatchAll::Held {
             let samples = seen.clone();
@@ -758,7 +801,6 @@ impl<C: ClockSource + 'static> StandInSession<C> {
         let task = spawn_owned_session(
             &local,
             link,
-            actions.clone(),
             wz_runtime_coop::session_runtime::SessionEntropy::try_new(entropy)
                 .expect("the heap has room"),
             CoopTime::new(&runtime),
@@ -805,6 +847,21 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                                 }
                                 wz_codecs::declare::DeclareViewVariant::CodecZenohDeclFinal(_) => {
                                     seen.interest_finals.push(interest);
+                                }
+                                #[cfg(all(
+                                    feature = "listen",
+                                    feature = "interest-answer",
+                                    feature = "queryable"
+                                ))]
+                                wz_codecs::declare::DeclareViewVariant::CodecZenohDeclQueryable(
+                                    queryable,
+                                ) => {
+                                    let info = wz_session_core::queryable_info::read_queryable_info_of(
+                                        wz_session_core::ext_view::walked(
+                                            queryable.extensions.as_ref(),
+                                        ),
+                                    );
+                                    seen.queryable_answers.push((interest, info.complete));
                                 }
                                 _ => {}
                             }
@@ -954,6 +1011,21 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 let _ = self
                     .actions
                     .send_interest_subscribers(id, true, true, 0, Some(key));
+            }
+            #[cfg(feature = "listen")]
+            Command::AskAggregated(id, key, kinds) => {
+                use wz_session_core::interest_build::InterestKinds;
+                let _ = self.actions.send_interest_kinds(
+                    id,
+                    wz_session_core::session_actions::InterestAsk {
+                        kinds: InterestKinds::KEYEXPRS | kinds,
+                        current: true,
+                        future: true,
+                        aggregate: true,
+                    },
+                    key,
+                    None,
+                );
             }
             #[cfg(feature = "liveliness-get")]
             Command::MuteInterests => {
@@ -1226,7 +1298,12 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     .actions
                     .send_push_with_meta_literal(key, value, true, &meta);
             }
-            #[cfg(all(feature = "ticker", feature = "query", feature = "liveliness"))]
+            #[cfg(all(
+                feature = "advanced",
+                feature = "ticker",
+                feature = "query",
+                feature = "liveliness"
+            ))]
             Command::HoldCache(sns) => {
                 use wz_ext_pubsub::advanced_cache::{CacheConfig, CacheStore, CachedSample};
                 use wz_session_core::sample::{SampleKind, SourceInfo, TimestampHint};
@@ -1288,6 +1365,28 @@ impl<C: ClockSource + 'static> Drop for StandInSession<C> {
 /// The time the router stamps what it is told to stamp, under its own zid.
 fn router_stamp(zid: u8) -> wz_session_core::sample::TimestampHint {
     wz_session_core::sample::TimestampHint::new(0x6000_0000_0000_0001, &[zid; 4]).unwrap()
+}
+
+/// The defaults with the values of the `fixed-keys` profile over them, the snapshot a document
+/// that names it opens a session with. The test build keeps every value of every policy in its
+/// domain (`policy-selection`, a dev-dependency), so each statement is selected.
+/// Read by the tests of the profile's key ids and of its write filter, both of a listening build.
+#[cfg(all(feature = "shared-key-ids", feature = "listen"))]
+fn fixed_keys_policy() -> wz_session_core::policy::SessionPolicy {
+    use wz_session_core::policy::POLICIES;
+    use wz_session_core::policy_document::Profile;
+    let mut policy = wz_session_core::policy::SessionPolicy::defaults();
+    let profile = Profile::find("fixed-keys").expect("the build declares the fixed-keys profile");
+    for statement in profile.statements {
+        let entry = POLICIES
+            .iter()
+            .find(|entry| entry.id() == statement.policy)
+            .expect("a profile states declared policies");
+        entry
+            .select(&mut policy, statement.value)
+            .expect("policy-selection keeps every value in the test build's domain");
+    }
+    policy
 }
 
 /// A client's config for `router`, which redials none.
@@ -3244,6 +3343,12 @@ impl LinkWaits for WatchedWaits {
     fn wake(&self) -> Option<StackWake> {
         PosixWaits.wake()
     }
+
+    fn attach(&self, on: WaitOn) {
+        if matches!(on, WaitOn::Socket(_)) {
+            WATCHED.attached.fetch_add(1, Ordering::Relaxed);
+        }
+    }
 }
 
 /// What the waits of [`WatchedWaits`] counted, each wait once as it began and once as it came
@@ -3260,6 +3365,8 @@ struct WaitCounts {
     bound_ms: AtomicUsize,
     /// Whether the last wait begun named a socket.
     on_socket: std::sync::atomic::AtomicBool,
+    /// The sockets registered with the waits as their links were placed.
+    attached: AtomicUsize,
 }
 
 #[cfg(feature = "threads")]
@@ -3272,6 +3379,7 @@ impl WaitCounts {
             by_bound: AtomicUsize::new(0),
             bound_ms: AtomicUsize::new(0),
             on_socket: std::sync::atomic::AtomicBool::new(false),
+            attached: AtomicUsize::new(0),
         }
     }
 
@@ -3348,7 +3456,8 @@ impl ClockSource for StoppedClock {
 /// bound since the read task was found waiting. Turned red by a read task that waits in the link's
 /// own loop or sleeps (no wait on the link's socket is found), one that polls (a wait asked a look
 /// of a millisecond or none), and a wait that leaves the link out or that its input does not end
-/// (the push waits for the wait's bound).
+/// (the push waits for the wait's bound), and a placing that registers no link with its stack's
+/// waits (`LinkWaits::attach` not called where the link is placed).
 // The read task's wait, which a build of one thread does not start.
 #[cfg(feature = "threads")]
 #[test]
@@ -3402,6 +3511,10 @@ fn a_quiet_session_waits_on_its_link_and_wakes_for_a_push() {
     assert!(
         WATCHED.on_socket.load(Ordering::Relaxed),
         "CONTROL: the read task's wait names its link's socket"
+    );
+    assert!(
+        WATCHED.attached.load(Ordering::Relaxed) >= 1,
+        "the link's socket was registered with the stack's waits as it was placed"
     );
     let bound_ms = WATCHED.bound_ms.load(Ordering::Relaxed);
     assert!(
@@ -4885,7 +4998,12 @@ fn an_open_whose_dial_is_refused_lets_go_of_the_port_it_bound() {
 
 #[cfg(feature = "link-admission")]
 mod admission_heap;
-#[cfg(all(feature = "ticker", feature = "query", feature = "liveliness"))]
+#[cfg(all(
+    feature = "advanced",
+    feature = "ticker",
+    feature = "query",
+    feature = "liveliness"
+))]
 mod advanced;
 #[cfg(all(feature = "app-transport", feature = "listen"))]
 mod app_listen;
@@ -4940,6 +5058,9 @@ mod held_keys;
 #[cfg(feature = "group-host")]
 mod host_group;
 mod in_place;
+// A peer's Interest on a face the listener took off its port, asked as zenoh-pico's client asks it.
+#[cfg(feature = "listen")]
+mod link_interest;
 mod link_sets;
 // The listener's tests run in the simulated world, every session handed to it or read on the
 // test's own thread.
@@ -5016,7 +5137,7 @@ pub(crate) mod redial_heap;
 mod redial_wait;
 // The state of a session whose shape the build fixes: a build that plans at the open has none,
 // and one whose tables take their memory on use holds a state of its own instead (`on_use`).
-#[cfg(not(any(wz_lent, wz_on_use)))]
+#[cfg(not(wz_on_use))]
 mod region;
 mod replay;
 #[cfg(wz_round)]

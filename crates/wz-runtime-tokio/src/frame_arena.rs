@@ -85,7 +85,7 @@
 //! `runtime-tokio-uring`'s first residual; this module is what makes either
 //! shape expressible.
 //!
-//! Upstream's RX BUFFER-SIZE KEY is likewise still on [`crate::zenoh_config`]'s
+//! Upstream's RX BUFFER-SIZE KEY is likewise still on `crate::zenoh_config`'s
 //! upstream-inert list: the arena below takes the count as an argument, but its
 //! production callers pass the upstream DEFAULT rather than a parsed value, so
 //! the row asserting wz cannot act on that key remains true. Honouring it is now

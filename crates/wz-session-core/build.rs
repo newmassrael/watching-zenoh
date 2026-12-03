@@ -45,7 +45,7 @@ fn main() {
     // `src/link.rs` under the cfg this states.
     let session_unicast = on("CARGO_FEATURE_SESSION_UNICAST");
     let unicast_runtime_items = on("CARGO_FEATURE_STORAGE_PROFILE") && session_unicast;
-    // `SessionRuntime::wrap_actions`: absent under `session-slot`, where a slot hands the
+    // `WrapsActions`: absent under `session-slot`, where a slot hands the
     // handle out and no runtime makes one of a bundle by value.
     let wrap_actions =
         on("CARGO_FEATURE_ALLOC") && session_unicast && !on("CARGO_FEATURE_SESSION_SLOT");
@@ -72,6 +72,17 @@ fn main() {
         "cargo:interest_future={}",
         u8::from(on("CARGO_FEATURE_INTEREST_FUTURE"))
     );
+
+    // Whether this build admits what a frame walk reads (`drive::decide_admitted`): a build that
+    // reads a Frame, on the heap or in a session slot. The condition of that admission and of every
+    // session action only it calls, stated once, so that a build without it (an acceptor image
+    // built without the frame codec) compiles none of them instead of actions nothing calls.
+    println!("cargo:rustc-check-cfg=cfg(wz_frame_admission)");
+    let frame_admission = on("CARGO_FEATURE_CODEC_FRAME")
+        && (on("CARGO_FEATURE_ALLOC") || on("CARGO_FEATURE_SESSION_SLOT"));
+    if frame_admission {
+        println!("cargo:rustc-cfg=wz_frame_admission");
+    }
 
     // Whether a record lent where its frame lies (`driver_loop::InPlaceRecord`) holds a record and
     // answers its kind: a build that reads a Push, a Request or a Response off the wire, or a

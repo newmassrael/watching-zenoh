@@ -16,7 +16,7 @@
 //! feature has `run_multicast_e2e_fixed` over `MulticastE2eStatics`) exercises the full
 //! MCU multicast feature profile end
 //! to end over a REAL lwIP loopback, through the Stage 4b
-//! [`wz::session_lwip::multicast_drive::run_multicast_session`] sync drive
+//! `wz::session_lwip::multicast_drive::run_multicast_session` sync drive
 //! loop. The multicast machinery is the shared [`wz_session_core`] SSOT; this
 //! crate is only the e2e TOPOLOGY + verdict, factored into one
 //! `ClockSource`-generic function so the host integration test and the

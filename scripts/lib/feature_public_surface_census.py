@@ -521,9 +521,9 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "`shared-key-ids` gates `wire_on_link` and `interest_on_link`, a key and an Interest's "
         "key as one link's key-wire form names them, which both engines call for each link, this "
         "crate's `link_form_tests` run and the cooperative engine's `shared_key_ids` tests run; "
-        "`time-base` gates `time_base`, the time base a program supplies made from the C calls "
-        "both ABIs' doors are handed, which this crate's own test and each ABI's door tests run; "
-        "`shared-sinks` gates `SubscriberSink::shared`, `MatchingSink::shared` and "
+        "`shared-sinks` gates `SubscriberSink::shared`, `MatchingSink::shared`, "
+        "`LivelinessSink::shared`, `LivelinessSink::per_leg`, `LivelinessSink::mint_leg`, "
+        "`SharedLiveliness`, `SharedLivelinessFn` and "
         "`SharedSampleFn`, a Rust program's own closure as a callback, which the engines with a "
         "Rust API name and this crate's `shared_sink_tests` and the cooperative engine's tests run. "
         "`key-anchors` gates `WireKey::keeping` and `WireKey::aliased_in`, a key that keeps an "
@@ -544,13 +544,20 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "gives `retract` and `retract_owner` the caller's word whether it may wait; the pico "
         "ABI's `advanced-miss-self-retract` names it and this crate's `ext_listeners::tests` "
         "run each form. "
-        "`os-sys` makes, for a host library built without `std`, the lock, condition variable "
-        "and threads `std` makes, of the host's own calls (`os`: the `wz-host-sync` "
-        "re-export, `StaticMutex`, `StaticCondvar`); every site is `any(std, os-sys)`, so it "
-        "gates no name a default build lacks, and the pico ABI's default `os-host` turns it on",
+        "`column-sides` gates `SubscriberSink::Column`, `LivelinessSink::Column` and "
+        "`ColumnRoute`, a side subscription whose deliveries are walked through a subscriber's "
+        "column by the route its engine's form has, which an engine whose ABI hosts the advanced "
+        "plane names, the advanced subscriber's host declares and the cooperative engine's and the "
+        "core's `column` tests run; without it each sink keeps its callback forms alone. "
+        "`os-sys` asks the platform (`wz-platform`) for the lock, condition variable and threads "
+        "`std` makes, of the host's own calls, for a host library built without `std`, and "
+        "gates the port's own `face_record` with `std`, a host's record of a face; every site "
+        "is `any(std, os-sys)`, so it gates no name a default build lacks, and the pico ABI's "
+        "default `os-host` turns it on",
         frozenset(
             {
                 "clock-source",
+                "column-sides",
                 "event-ring",
                 "ext-listeners",
                 "ext-listeners-reentrant",
@@ -561,9 +568,18 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "shared-key-ids",
                 "shared-sinks",
                 "supervision",
-                "time-base",
             }
         ),
+    ),
+    "wz-platform": (
+        "the platform the session core, the engine port, the engines and the C ABIs stand on: a "
+        "workspace-internal rlib with no path a C program names. `os-sys` makes, for a host "
+        "library built without `std`, the lock, condition variable and threads `std` makes, of "
+        "the host's own calls (`os`: the `wz-host-sync` re-export, `StaticMutex`, "
+        "`StaticCondvar`); every site is `any(std, os-sys)`, so it gates no name a default "
+        "build lacks, and the pico ABI's default `os-host` turns it on through the port's "
+        "`os-sys`",
+        frozenset({"os-sys"}),
     ),
     "wz-capi-c": (
         "a C ABI crate: its public contract is the SYMBOL SET a C program "
@@ -661,6 +677,11 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # `zext_config_transport` and the two `zext_internal_transport_*` doors, and the types
         # and constants they take, declared in `zext.h`; off by default, as upstream has no such
         # doors.
+        # `link-event-cause` gates, beside `app-transport`, `pub mod link_cause`, and inside it
+        # wz's own doors `zext_link_event_cause`, `_clone` and `_drop` and the structs
+        # `zext_link_event_with_cause_t` and `zext_link_event_with_cause_callback_t`, and in `pub mod connectivity`
+        # the door `zext_declare_link_events_listener`, declared in `zext.h`; off by default, as
+        # upstream has no such doors.
         # `time-base` gates `pub mod time_base`, whose public items are wz's own doors
         # `zext_time_base_new`, `_advanced`, `_loan`, `_move`, `_drop`,
         # `zext_config_time_base` and the two `zext_internal_time_base_*` doors, and the types
@@ -734,6 +755,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "e2e-supervision",
                 "event-ring",
                 "instance-key",
+                "link-event-cause",
                 "message-catalog",
                 "message-payload",
                 "object-pool",
@@ -848,9 +870,12 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "and `advanced-history` (the startup and late-publisher history), which the tokio "
         "runtime's `ext-pubsub-advanced-subscriber`, `-recovery` and `-history` turn on, "
         "`advanced-retention` (the sweep of the sources that went away, which the tokio "
-        "runtime's `-recovery` turns on and the pico ABI's `advanced-source-retention`), and "
+        "runtime's `-recovery` turns on and the pico ABI's `advanced-source-retention`), "
         "`engine-host` (the subscriber hosted on an engine's port, which the cooperative "
-        "engine's C ABI turns on). `host-sync` is the one this crate's tests do not turn on: its "
+        "engine's C ABI turns on), and `callback-outlet` (the subscriber's machine handing its "
+        "samples and holes to callbacks it holds itself, which the tokio runtime's subscriber "
+        "turns on and every test build of this crate keeps). `host-sync` is the one this "
+        "crate's tests do not turn on: its "
         "one public item is `advanced_cache`, the module `std` gates, behind a cfg of either, and "
         "what it changes is the lock beneath it, the host's own calls in place of `std`'s, for the "
         "C library's `os-host` form, which selects it where `advanced` builds the plane; the "
@@ -866,6 +891,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "advanced-history",
                 "advanced-retention",
                 "engine-host",
+                "callback-outlet",
                 "ext-pubsub-sample-miss-detection",
             }
         ),
@@ -968,12 +994,16 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # the faces a get or a reply is routed over (`next_up_face`, `next_group_to_ask`,
         # `write_answers`, `group_answer_sink`), and `shared-key-ids` the key-wire form of a
         # face (`TransportState::key_form_of`): methods of an `impl`, some behind an `any(..)`,
-        # which the second clause reads off the sites.
+        # which the second clause reads off the sites. `held-sessions` gates `pub mod held_gates`
+        # (the runtime's table of gates, `SessionKey`, `SessionRead`), `CoopRuntime::held` and the
+        # held sessions of `pub mod owned_session` (`held_actions`, `owned_actions`, `OwnedPump`,
+        # `HeldKey`): a crate-root module and items of a module, the shapes the sites above have.
         frozenset(
             {
                 "alloc",
                 "app-link",
                 "group",
+                "held-sessions",
                 "host-lock",
                 "listen",
                 "query",
@@ -1012,6 +1042,14 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "the trait skeleton; its one non-default feature gates the alloc-only "
         "half of that skeleton",
         frozenset({"alloc"}),
+    ),
+    "wz-link-cause": (
+        "why a link went, read by the engines: its one non-default feature gates the reading of "
+        "a `std::io::Error` (`LinkCause::of_io_error`), a method a runtime with `std` reads its "
+        "sockets' failures through; a program meets the kinds through the C ABI's "
+        "`zext_link_cause_t`, never by this path. Held to `AXIS_REACHABLE` below rather than to "
+        "this sentence",
+        frozenset({"std"}),
     ),
     # `wz-runtime-tokio` used to sit here, carrying all 62 of its
     # public-gating features. R2194 put it ON the axis, so its features are
@@ -1651,6 +1689,7 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
             "alloc",
             "app-link",
             "group",
+            "held-sessions",
             "host-lock",
             "listen",
             "query",
@@ -1734,6 +1773,9 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
     # probes, so the row is excused only while the axis could take it for free.
     "wz-app-schema": frozenset({"proto-text"}),
     "wz-runtime-core": frozenset({"alloc"}),
+    # `std` gates one site, `LinkCause::of_io_error`, a method inside `impl LinkCause`: nested,
+    # which the second clause reads off the site, as `wz-runtime-core`'s `alloc` method is.
+    "wz-link-cause": frozenset({"std"}),
     "wz-runtime-zephyr": frozenset({"session-slot"}),
     # The host profile: `session-slot` gates one crate-root `pub mod slot`, and `host-multicast`
     # three crate-root modules, the simple shape the axis names, so the row is excused only while
@@ -1936,6 +1978,10 @@ FAMILY_DIFFERENTIAL_MANIFEST = ROOT / "conformance" / "differential" / "Cargo.to
 # `wz-tls-mbedtls` as well: who consumes the crate (the cooperative engine and the deploy images)
 # is a claim no predicate above holds a row to.
 #
+# `wz-platform` as well, for the reason `wz-capi-port` is: its row's reason is who consumes the
+# crate (every crate of the stack above it) and that its one non-default feature gates no name a
+# default build lacks, which no predicate above holds a row to.
+#
 # `wz-capi-pico-ext` too: its row's reason is that the crate is a `cdylib` alone whose exports are
 # `wz-capi-pico`'s door files compiled again. `ABI_CONTRACT` reads a gated `pub mod` in the file
 # beside the crate root and refuses a re-export, and this crate's door modules are `#[path]` files
@@ -1950,6 +1996,7 @@ PROSE_ONLY: frozenset[str] = frozenset(
         "wz-host-net",
         "wz-ext-pubsub",
         "wz-node-time",
+        "wz-platform",
         "wz-tls-mbedtls",
     }
 )

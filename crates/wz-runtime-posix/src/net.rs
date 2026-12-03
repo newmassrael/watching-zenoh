@@ -97,6 +97,32 @@ pub enum PosixNetError {
     Write(c_int),
 }
 
+impl PosixNetError {
+    /// The `errno` the call left, for a failure of a call that left one.
+    pub const fn errno(&self) -> Option<c_int> {
+        match *self {
+            Self::Socket(errno)
+            | Self::ReceiveTimeout(errno)
+            | Self::Bind(errno)
+            | Self::NonBlocking(errno)
+            | Self::ReuseAddr(errno)
+            | Self::ReusePort(errno)
+            | Self::Membership(errno)
+            | Self::MulticastOption(errno)
+            | Self::Listen(errno)
+            | Self::SockName(errno)
+            | Self::Send(_, errno)
+            | Self::Poll(errno)
+            | Self::Recv(errno)
+            | Self::Connect(errno)
+            | Self::NoDelay(errno)
+            | Self::PeerName(errno)
+            | Self::Write(errno) => Some(errno),
+            Self::InterfaceFamily | Self::NoPortChosen => None,
+        }
+    }
+}
+
 wz_runtime_coop::with_heap_link_seams! {
 /// What a wait on a socket asks `poll` for: input, and room as well when `room`.
 fn wait_events(room: bool) -> libc::c_short {
@@ -1335,6 +1361,14 @@ impl Drop for PosixUdpSocket {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A POSIX datagram socket receives what is queued in the call that asks: its links post no
+    /// receive into their buffers and keep them as they did. Turned red (no build) by the constant
+    /// set on this platform's socket.
+    #[test]
+    fn a_posix_datagram_socket_names_no_completion() {
+        const { assert!(!<PosixUdpSocket as DatagramSocket>::COMPLETES_INTO_BUFFER) };
+    }
 
     /// The host's resolver answers `localhost` with its loopback addresses, each at the port the
     /// name is dialled at, and the answer is cut at the room it is given; an answer given no room

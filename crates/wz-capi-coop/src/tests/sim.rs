@@ -357,6 +357,17 @@ impl NetState {
                 .any(|listening| listening.at == at && !listening.backlog.is_empty())
     }
 
+    /// Where the newest stream `host` dialled to `to` is bound on `host`: the address the
+    /// dialling end is read at, which the stack gave it from its dynamic range.
+    #[cfg(feature = "listen")]
+    fn dialled_from(&self, host: IpAddr, to: SocketAddr) -> Option<SocketAddr> {
+        self.streams
+            .values()
+            .rev()
+            .find(|end| end.local.ip() == host && end.peer == to)
+            .map(|end| end.local)
+    }
+
     /// The datagram address `claim` names, registered with a handle of its own; `None` when it
     /// is held, or when the dynamic range of its host is full.
     fn claim(&mut self, claim: Claim) -> Option<(usize, SocketAddr)> {
@@ -965,6 +976,21 @@ impl Default for SimWaits {
     }
 }
 
+/// Turn this thread's world once, as `Sim::turn` does, where no borrow of the simulation reaches:
+/// inside what a test set beside a wait (`Sim::beside_withheld_room`), which outlives the test's.
+pub(super) fn turn_beside() {
+    turn_world();
+    WORLD.with(World::moved);
+}
+
+/// Run what was set beside a wait for room withheld (`Sim::beside_withheld_room`), once.
+fn run_beside_withheld_room() {
+    let beside = WORLD.with(|world| world.beside.borrow_mut().take());
+    if let Some(beside) = beside {
+        beside();
+    }
+}
+
 impl LinkWaits for SimWaits {
     // A wait's work is the world's, the copy of the entries it sorts among it: what it allocates
     // is not the session's.
@@ -980,10 +1006,14 @@ impl LinkWaits for SimWaits {
         uncounted(|| self.ready_after_turn(on, timeout_ms))
     }
 
-    // Room the end has not is a wait that spends its whole bound and finds none.
+    // Room the end has not is a wait that spends its whole bound and finds none; a wait with a
+    // bound runs what was set beside a wait for room withheld first (`Sim::beside_withheld_room`).
     fn wait_room(&self, on: WaitOn, timeout_us: u64) -> bool {
         let room = self.net.state().has_room(on);
         if !room {
+            if timeout_us > 0 {
+                run_beside_withheld_room();
+            }
             self.net.spend_us(timeout_us);
         }
         room
@@ -1452,8 +1482,8 @@ impl Drop for SimTcpListener {
 /// room of its peer is withheld (`Sim::withhold_room`), when it takes none, and a wait for room
 /// then spends its whole bound of the clock, as a wait on a link to a peer that reads nothing does:
 /// the owner's (`LinkWaits::wait_room` on `StreamSocket::room_wait`) and the link's own, which a
-/// sender makes holding the link's send part (`StreamSocket::wait_writable`), and inside which
-/// what the test set beside it runs (`Sim::beside_withheld_room`).
+/// sender makes holding the link's send part (`StreamSocket::wait_writable`). What the test set
+/// beside a wait runs inside the first of either made with a bound (`Sim::beside_withheld_room`).
 pub(super) struct SimStream {
     net: Net,
     id: usize,
@@ -1497,9 +1527,8 @@ impl StreamSocket for SimStream {
         if self.net.state().has_room(WaitOn::Socket(self.id)) {
             return (true, 0);
         }
-        let beside = WORLD.with(|world| world.beside.borrow_mut().take());
-        if let Some(beside) = beside {
-            beside();
+        if timeout_us > 0 {
+            run_beside_withheld_room();
         }
         self.net.spend_us(timeout_us);
         (false, timeout_us)
@@ -2133,6 +2162,53 @@ impl Sim {
         )
     }
 
+    /// A stand-in that is the node `zid`, announcing itself as `whatami`, which dials the session
+    /// listening on TCP at `to` from the host `host`, as a client dials the node it is given: its
+    /// session starts over the stream at once, as the initiator, and sends its first message when
+    /// the world next turns it. It holds no catch-all subscriber. Its links are the ones
+    /// [`Self::tcp_stand_in`] listens with.
+    #[cfg(feature = "listen")]
+    pub(super) fn tcp_stand_in_dialling(
+        &self,
+        host: IpAddr,
+        to: SocketAddr,
+        zid: u8,
+        whatami: WhatAmI,
+    ) -> StandIn {
+        let batch = usize::from(super::params(whatami, zid).batch_size);
+        let links = IpLinks::<SimUdpSocket, SimTcpDial>::new(host, SimTcpDial::on(host))
+            .with_tx_buffers(ROUTER_TX_SLOTS, batch);
+        let opened =
+            <StandInLinks as SessionLinks<OneTask>>::open_initiator(&links, Locator::tcp(to))
+                .expect("a session listens where the stand-in dials");
+        let at = self
+            .net
+            .state()
+            .dialled_from(host, to)
+            .expect("the dial made a stream");
+        // Read by the stand-in's record while the session, which owns the link, runs.
+        // SAFETY: the copy is read while the link's sink, kept beside it here, lives.
+        let link = unsafe { opened.pump().reference() };
+        let session = StandInSession::start(
+            opened,
+            StandInNode {
+                zid,
+                whatami,
+                role: SessionRole::Initiator,
+                catch_all: CatchAll::None,
+            },
+            Arc::new(Mutex::new(Seen::default())),
+            SeededEntropy(self.seed ^ STAND_IN_STREAM),
+            self.clock(),
+        );
+        let seen = session.seen.clone();
+        self.hold_stand_in(
+            at,
+            StandInLink::Running(RunningStandIn::over(session, link)),
+            seen,
+        )
+    }
+
     /// A stand-in accepting at `at` whose session is where `link` says, recording in `seen`,
     /// held by the world, which turns it until it is let go of.
     fn hold_stand_in(&self, at: SocketAddr, link: StandInLink, seen: Arc<Mutex<Seen>>) -> StandIn {
@@ -2153,8 +2229,7 @@ impl Sim {
 
     /// Turn the world: each stand-in does what it can with what it holds.
     pub(super) fn turn(&self) {
-        turn_world();
-        WORLD.with(World::moved);
+        turn_beside();
     }
 
     /// From now on the network disorders as the seed draws: a datagram may be lost, and one may
@@ -2187,11 +2262,13 @@ impl Sim {
         self.net.state().writes_lost.insert(peer);
     }
 
-    /// Run `beside` once, on this thread, inside the next wait for room withheld that a stream's
-    /// sender makes (`StreamSocket::wait_writable`), before the wait spends its bound: what a test
-    /// runs beside a blocking publish while it holds its link waiting, the one interleaving a second
-    /// thread would reach only by its schedule. The owner's wait for room (`LinkWaits::wait_room`),
-    /// which a sender makes with nothing of the link held, runs nothing.
+    /// Run `beside` once, on this thread, inside the next wait with a bound for room withheld,
+    /// before the wait spends it: a stream's sender's, made holding the link's send part
+    /// (`StreamSocket::wait_writable`), or the owner's (`LinkWaits::wait_room`), which a blocking
+    /// publish makes with nothing of the session held where the round's session is the send place
+    /// of every link. What a test runs beside a blocking publish while it waits for its link's
+    /// room, the one interleaving a second thread would reach only by its schedule. An ask with no
+    /// bound runs nothing: it waits for nothing.
     pub(super) fn beside_withheld_room(&self, beside: impl FnOnce() + 'static) {
         WORLD.with(|world| *world.beside.borrow_mut() = Some(Box::new(beside)));
     }
@@ -3483,11 +3560,11 @@ fn a_stream_whose_other_side_is_let_go_of_reads_its_end() {
 /// A stream to a peer whose room is withheld takes no byte until the room is given back: a wait
 /// for its room, the owner's or the sender's, spends its whole bound of the world's clock and finds
 /// none, and a wait for input or room finds it not ready. What the test set beside a withheld wait
-/// runs once, inside the sender's wait and not the owner's. The other way of the stream, to the end
-/// that dialled, still has room. The CONTROL is the stream before the room is withheld and after it
-/// is given back: room at once, the clock still. Turned red by a stream that writes past a peer that
-/// reads nothing, a wait for room that takes no time, or a hook run outside the sender's wait or
-/// run twice.
+/// runs once, inside the first wait with a bound, the owner's or the sender's, and an ask with no
+/// bound runs nothing. The other way of the stream, to the end that dialled, still has room. The
+/// CONTROL is the stream before the room is withheld and after it is given back: room at once, the
+/// clock still. Turned red by a stream that writes past a peer that reads nothing, a wait for room
+/// that takes no time, or a hook run by an ask with no bound, outside a wait with one, or twice.
 #[test]
 fn a_stream_to_a_peer_whose_room_is_withheld_takes_nothing_and_waits_its_bound() {
     let sim = Sim::new(0x5eed_57e6);
@@ -3515,20 +3592,29 @@ fn a_stream_to_a_peer_whose_room_is_withheld_takes_nothing_and_waits_its_bound()
     let runs = ran.clone();
     sim.beside_withheld_room(move || runs.set(runs.get() + 1));
     assert_eq!(dialled.write(b"b"), Ok(0), "no room, nothing taken");
+    assert!(!waits.wait_room(on, 0), "the owner's ask finds no room");
+    assert_eq!(dialled.wait_writable(0), (false, 0));
+    assert_eq!(ran.get(), 0, "an ask with no bound runs nothing beside it");
     assert!(
         !waits.wait_room(on, 1_000),
         "the owner's wait finds no room"
     );
-    assert_eq!(ran.get(), 0, "the owner's wait runs nothing beside it");
-    assert!(!sim.net.state().finds_ready(&LinkWait::input_or_room(on)));
-    assert_eq!(dialled.wait_writable(2_000), (false, 2_000));
     assert_eq!(
         ran.get(),
         1,
+        "what was set beside ran inside the owner's wait"
+    );
+    assert!(!sim.net.state().finds_ready(&LinkWait::input_or_room(on)));
+    assert_eq!(dialled.wait_writable(2_000), (false, 2_000));
+    assert_eq!(ran.get(), 1, "what was set beside runs once");
+    let runs = ran.clone();
+    sim.beside_withheld_room(move || runs.set(runs.get() + 1));
+    let _ = dialled.wait_writable(2_000);
+    assert_eq!(
+        ran.get(),
+        2,
         "what was set beside ran inside the sender's wait"
     );
-    let _ = dialled.wait_writable(2_000);
-    assert_eq!(ran.get(), 1, "what was set beside runs once");
     assert_eq!(
         sim.clock().now_us() - still,
         5_000,
@@ -3622,7 +3708,8 @@ fn a_handed_session_is_stepped_by_the_turns_and_closed_when_let_go_of() {
 
 /// A read's wait is recorded as the session asked it: its bound, the config's idle wait where
 /// nothing falls due sooner, and the inputs it names, the one link of a session that dials one
-/// stand-in and, in a build with `threads` and `query`, the session's wake its open made. The
+/// stand-in and, in a build with `threads`, the session's one wake its open made (`Core::wake`),
+/// which the reader's seat waits on whatever the build asks. The
 /// CONTROL is the waits of the open and of the steps that brought the session to rest, taken
 /// before the read. Turned red by a record that leaves out a wait a read asks, or one that counts
 /// its inputs otherwise than the set the wait is given.
@@ -3645,7 +3732,7 @@ fn a_reads_wait_is_recorded_with_its_bound_and_the_inputs_it_names() {
         let waits = sim.take_asked_waits();
         let lone = AskedWait {
             bound_ms: 100,
-            inputs: 1 + usize::from(cfg!(all(feature = "threads", feature = "query"))),
+            inputs: 1 + usize::from(cfg!(feature = "threads")),
         };
         assert!(
             !waits.is_empty() && waits.iter().all(|wait| *wait == lone),

@@ -100,7 +100,7 @@ fn a_state_opens_at_the_head_of_one_reservation_given_back_once() {
     let region = region_of(&config);
     let plan = plan_of(&region, &config).expect("the region admits its own");
     let (arena, at) =
-        SessionArena::reserve_after::<Region>(&plan, &OPENED).expect("the host has it");
+        SessionArena::reserve_after::<Region, _>(&plan, &OPENED).expect("the host has it");
     // SAFETY: the head is a zeroed `StateRegion` this test alone reaches, held before the arena
     // and dropped first.
     let state = unsafe { RegionBlock::within(at) };
@@ -176,7 +176,7 @@ fn a_state_refused_by_its_region_or_its_memory_reserves_nothing() {
     let bytes = plan.reserved_bytes().expect("within the address space");
     let head = Arena::span(core::mem::size_of::<Region>()).expect("a region in the space");
     assert_eq!(
-        SessionArena::reserve_after::<Region>(&plan, &NoMemory).err(),
+        SessionArena::reserve_after::<Region, _>(&plan, &NoMemory).err(),
         Some(ArenaRefused::NoMemory {
             bytes: head + bytes,
         })

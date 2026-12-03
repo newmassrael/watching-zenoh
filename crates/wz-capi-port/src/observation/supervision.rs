@@ -15,7 +15,7 @@
 //!
 //! The one supervisor is the process's. Its storage is the build's `SUPERVISION_CHECKPOINTS`
 //! checkpoints, and it watches as many of them as the process's runtime limits lend it
-//! ([`crate::runtime_limits`]), which its first door takes.
+//! ([`wz_session_core::process_limits`]), which its first door takes.
 
 use core::ffi::c_void;
 
@@ -26,7 +26,7 @@ use wz_session_core::supervision::SupervisionState;
 use wz_session_core::supervisor::{BuildSupervisor, StartRefused, Stop, MAX_CHECKPOINTS};
 
 use super::Refusal;
-use crate::os::{Mutex, MutexGuard};
+use wz_platform::os::{Mutex, MutexGuard};
 
 /// The program's hook, run once for each checkpoint that expires, with the checkpoint's number.
 pub type HookFn = unsafe extern "C" fn(context: *mut c_void, checkpoint: u8);
@@ -77,7 +77,7 @@ fn doors() -> &'static Mutex<Doors> {
         Mutex::new(Doors {
             supervisor: BuildSupervisor::of_snapshots(
                 &resolve_policy(),
-                &crate::runtime_limits::take(),
+                &wz_session_core::process_limits::snapshot::take(),
             ),
             hook: None,
             origin: Instant::now(),

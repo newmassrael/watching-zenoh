@@ -76,6 +76,14 @@ impl<W: WordCell> TimerEntry<W> {
     pub fn set_alone(&self, at_us: u64) {
         self.0.store(at_us, Ordering::Relaxed);
     }
+
+    /// Have the entry due no later than `at_us`, in a session that keeps no bound, an earlier due
+    /// the entry holds kept: what a cause of the due on another thread writes beside the holder of
+    /// the row's read slot, which writes the due a step leaves ([`Self::set_alone`]).
+    #[inline(always)]
+    pub fn lower_alone(&self, at_us: u64) {
+        move_bound(&self.0, at_us, true);
+    }
 }
 
 /// The entries of a row of a table of faces: when the face's life is next to be looked at (the
@@ -158,6 +166,16 @@ impl<W: WordCell> SessionTimers<W> {
         self.lower(at_us);
     }
 
+    /// Have `entry` due no later than `at_us`, an earlier due it holds kept, the bound lowered to
+    /// it: what a cause of the due on another thread arms beside the holder of the row's read slot,
+    /// which arms the due a step leaves ([`Self::arm`]). Lowered in the entry first, so a walk
+    /// that finds the bound lowered reads it.
+    #[inline(always)]
+    pub fn arm_earlier(&self, entry: &TimerEntry<W>, at_us: u64) {
+        move_bound(&entry.0, at_us, true);
+        self.lower(at_us);
+    }
+
     /// Write the bound anew from the entries: set to never, then lowered to what `fold` reads of
     /// them, the earliest of every entry. An entry armed while `fold` reads lowers it too. The
     /// bound as the walk leaves it.
@@ -214,6 +232,51 @@ mod tests {
             (2_000, 2_000),
             "CONTROL: a walk writes the bound from the entries"
         );
+    }
+
+    /// An earlier arm lowers its entry and the bound and never raises either: a due the entry
+    /// holds earlier is kept, where a plain arm writes over it. The one-row form lowers its entry
+    /// alone in the same way.
+    ///
+    /// # Control
+    ///
+    /// The plain arm to a later instant moves the entry later. An earlier arm that stores its
+    /// instant (and does not lower) reds the kept-due assertions.
+    fn earlier_arm_lowers_only<W: WordCell>() {
+        let timers = SessionTimers::<W>::new();
+        let row = RowTimers::<W>::never();
+        timers.arm_earlier(&row.pump, 400);
+        assert_eq!(
+            (row.pump_us(), timers.next_us()),
+            (400, 400),
+            "an entry due at no time is lowered, the bound with it"
+        );
+        timers.arm_earlier(&row.pump, 900);
+        assert_eq!(row.pump_us(), 400, "the earlier due the entry held is kept");
+        assert_eq!(timers.next_us(), 400, "the bound is not raised");
+        timers.arm_earlier(&row.pump, 0);
+        assert_eq!(
+            (row.pump_us(), timers.next_us()),
+            (0, 0),
+            "a due at once lowers both"
+        );
+        timers.arm(&row.pump, 2_000);
+        assert_eq!(
+            row.pump_us(),
+            2_000,
+            "CONTROL: a plain arm moves the entry later"
+        );
+        let alone = TimerEntry::<W>::never();
+        alone.lower_alone(300);
+        alone.lower_alone(800);
+        assert_eq!(alone.at_us(), 300, "the one-row form keeps its earlier due");
+    }
+
+    #[test]
+    fn an_earlier_arm_keeps_an_earlier_due() {
+        earlier_arm_lowers_only::<Cell<u64>>();
+        #[cfg(target_has_atomic = "64")]
+        earlier_arm_lowers_only::<core::sync::atomic::AtomicU64>();
     }
 
     #[test]

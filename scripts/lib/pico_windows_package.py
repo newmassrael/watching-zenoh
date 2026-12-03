@@ -277,10 +277,11 @@ LIKE_PROFILE = "host-peer"
 # and the release keeps, each to a ratchet only. `--size-features` holds the release's features to
 # the two lists, so a feature the release gains without its rows is a finding where they are read.
 RELEASE_DOORS = (
-    "app-transport", "config-document", "config-policy", "conformance-digest", "device-requires",
-    "e2e-receiver", "e2e-sender", "e2e-sender-demux", "e2e-supervision", "instance-key",
-    "message-catalog", "message-payload", "remote-declaration-watch", "replay-cache", "shared-key-ids",
-    "switch-doors", "time-base",
+    "app-transport", "callbacks-refused", "config-document", "config-drive", "config-policy",
+    "conformance-digest", "device-requires", "e2e-receiver", "e2e-sender", "e2e-sender-demux",
+    "e2e-supervision", "get-to-peer", "instance-key", "link-event-cause", "message-catalog",
+    "message-payload", "redeclare", "remote-declaration-watch", "replay-cache", "session-step",
+    "shared-key-ids", "switch-doors", "time-base",
 )
 RELEASE_BEHAVIOURS = (
     "accept-cookie", "advanced-node-clock", "advanced-source-retention", "advanced-time-grammar",

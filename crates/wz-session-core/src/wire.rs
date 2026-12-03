@@ -80,7 +80,7 @@ pub fn push_of_view<'f>(view: &wz_codecs::push::PushView<'f>) -> Result<PushOwne
 pub type RequestOwned = wz_codecs::request::RequestOwned<WireStorage>;
 
 /// The owned form of a Request read as its view where its frame lies, made as
-/// [`push_of_view`] makes a Push's.
+/// `push_of_view` makes a Push's.
 #[cfg(all(feature = "alloc", feature = "codec-request"))]
 pub fn request_of_view<'f>(
     view: &wz_codecs::request::RequestView<'f>,
@@ -99,7 +99,7 @@ pub type RequestOwnedVariant = wz_codecs::request::RequestOwnedVariant<WireStora
 pub type ResponseOwned = wz_codecs::response::ResponseOwned<WireStorage>;
 
 /// The owned form of a Response read as its view where its frame lies, made as
-/// [`push_of_view`] makes a Push's.
+/// `push_of_view` makes a Push's.
 #[cfg(all(feature = "alloc", feature = "codec-response"))]
 pub fn response_of_view<'f>(
     view: &wz_codecs::response::ResponseView<'f>,

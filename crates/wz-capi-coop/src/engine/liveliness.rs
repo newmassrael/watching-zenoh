@@ -86,6 +86,21 @@ impl LivelinessCall {
         self.call.0 == other.call.0
     }
 
+    /// The subscriber row whose column walks the row's changes, for a side row the engine hands by
+    /// its route; none for a callback's.
+    #[cfg(feature = "advanced")]
+    pub(crate) fn route(&self) -> Option<wz_capi_port::EntityRow> {
+        // SAFETY: as `Self::hand`'s.
+        unsafe { self.call.0.as_ref() }.sink.column_route()
+    }
+
+    /// Whether the subscriber was undeclared since the call was begun.
+    #[cfg(feature = "advanced")]
+    pub(crate) fn retired(&self) -> bool {
+        // SAFETY: as `Self::hand`'s.
+        unsafe { self.call.0.as_ref() }.latch.retired()
+    }
+
     /// Hand `sample` to the row's callback.
     pub(crate) fn hand(&self, sample: LivelinessSample<'_>) {
         // SAFETY: the row lies where the call began until its last call ended, and this one has

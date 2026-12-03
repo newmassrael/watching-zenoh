@@ -143,6 +143,11 @@ default = [
     "concurrent-reads",
     "scout-group-socket",
     "scout-rx-verdicts",
+    "session-step",
+    "config-drive",
+    "redeclare",
+    "get-to-peer",
+    "callbacks-refused",
 ]
 # The ENGINE that runs a session (`docs/capi-pico-on-coop-engine.md`, decisions D1 and D4).
 #
@@ -525,6 +530,7 @@ replay-cache = [
     "unstable-api",
     "query",
     "queryable",
+    "get-to-peer",
     "remote-declaration-watch",
     "e2e-receiver",
     "wz-app-frame/replay",
@@ -607,7 +613,6 @@ time-base = [
     "unstable-api",
     "dep:wz-node-time",
     "wz-node-time/time-base",
-    "wz-capi-port/time-base",
     "wz-capi-core?/time-base",
     "wz-capi-coop?/time-base",
 ]
@@ -694,9 +699,10 @@ config-policy = [
 # `tables-on-use`: the cooperative engine's sessions take their tables' memory at each table's
 # first row and reserve no arena, the state the one block an open takes (`wz-capi-coop`'s
 # `tables-on-use`). A form, not a capability: the library's doors are the same, and the moment
-# the memory is taken is what changes. Off in every build that names nothing and in every preset
-# until the configuration's axis of the moment names it; the tokio engine's runtime takes its
-# memory as its tables grow whatever is named, so it selects neither engine.
+# the memory is taken is what changes. Off in every build that names nothing; on where the
+# configuration's axis of the moment (`table-memory`, deploy/wz-config.toml) chooses `on-use`, as
+# the zenoh-pico defconfig does and the release profiles do not. The tokio engine's runtime takes
+# its memory as its tables grow whatever is named, so it selects neither engine.
 tables-on-use = ["wz-capi-coop?/tables-on-use"]
 # `conformance-digest`: `zext_conformance_digest`, the digest of the configuration the library
 # was built with (`src/conformance.rs`). wz's own: on in a build that names nothing and in a
@@ -956,6 +962,27 @@ config-document = ["config-policy", "wz-capi-core?/config-document"]
 # engines report their faces through the port, so it selects neither. Its doors are `core` and
 # `alloc` over the port's lock, so it selects no `std`.
 connectivity = ["unstable-api", "wz-capi-core?/connectivity", "wz-capi-coop?/connectivity"]
+# `link-event-cause`: wz's link events listener (`zext_declare_link_events_listener`), handed wz's link
+# event, pico's event and why its link left beside it, with the doors that read, clone and drop it
+# (`zext_link_event_*`). Off by default, as zenoh-pico has no such door; pico's listener keeps
+# pico's event as it is.
+link-event-cause = ["connectivity", "wz-capi-core?/link-event-cause"]
+# wz's own doors that zenoh-pico has no switch for, each its own feature so a build made as
+# zenoh-pico is links none of them (the release's twin, `configs/profiles/host-peer.conf`): on in a
+# build that names nothing, which has had each in every build, off in the zenoh-pico preset.
+# `session-step`: `zext_session_step` and `zext_session_step_report`, a step of a session the
+# program runs on its own cycle, which the read task does not need.
+session-step = ["multi-thread", "wz-capi-core?/session-step"]
+# `config-drive`: `zext_config_drive`, a session the application drives on one thread.
+config-drive = ["multi-thread", "wz-capi-core?/config-drive"]
+# `redeclare`: `zext_redeclare`, a session's declarations told to its peers again.
+redeclare = ["unstable-api", "wz-capi-core?/redeclare"]
+# `get-to-peer`: `zext_get_to_peer`, a get addressed to one node; without it a get names no
+# target and the `targeted-query` policy still refuses one by name.
+get-to-peer = ["query", "wz-capi-core?/get-to-peer"]
+# `callbacks-refused`: `zext_callbacks_refused`, how many callbacks the library did not run
+# because the threads inside callbacks filled its table.
+callbacks-refused = ["wz-capi-core?/callbacks-refused"]
 # `gossip`: a session that is told of a node by one it holds a link to dials it (see the
 # runtime's feature of the same name). Pico itself has no such plane, and the preset leaves it
 # off (decision Q7 of docs/c-abi-engine-and-memory.md).
@@ -1102,6 +1129,20 @@ required-features = ["os-host", "app-transport", "peer", "query", "queryable", "
 name = "open_heap"
 required-features = ["os-host", "peer", "multi-thread"]
 
+# The resident pages of a listening session's reservation as faces come and go: the measurement a
+# change of the open's layout (the region form against the lent one) is kept by. Its test is
+# `#[ignore]`d.
+[[test]]
+name = "region_pages"
+required-features = ["os-host", "peer", "multi-thread"]
+
+# A session that states no limit holds its build's bound of subscribers, and the one past it is
+# refused: a process of its own, as it fills the table the object pools would share with a
+# neighbour. A listening peer, so its session opens with no router to dial.
+[[test]]
+name = "subscriber_bound"
+required-features = ["peer"]
+
 # The node that `client_only_dials_a_listener` dials: a build that cannot listen needs one of
 # the full build to talk to. It asks queries and answers them, so the build has both ends of one.
 [[example]]
@@ -1151,8 +1192,12 @@ wz-runtime-zephyr = { path = "../wz-runtime-zephyr", optional = true, default-fe
 # sinks), named where they live and not through the tokio engine's re-exports of them: the ABI
 # layer knows no engine, and the engine this crate drives is a selection
 # (`docs/capi-pico-on-coop-engine.md`, decision D1). `alloc` is what those modules need; the
-# engine's own dependency on this crate unifies the rest.
-wz-session-core = { path = "../wz-session-core", default-features = false, features = ["alloc"] }
+# engine's own dependency on this crate unifies the rest. `process-runtime` for the limits of the
+# process's runtime, which the runtime document door states and the reports and facts read.
+wz-session-core = { path = "../wz-session-core", default-features = false, features = [
+    "alloc",
+    "process-runtime",
+] }
 # The wire vocabulary the ABI layer exports over: the encoding id table and the VLE codec of the
 # serialization format, named where they live for the reason above. Nothing named: both modules
 # are ungated, and a feature named here would become every dependent's (R311y614).
@@ -1174,6 +1219,10 @@ wz-app-frame = { path = "../wz-app-frame", optional = true }
 # layer is spelled in no engine's types (docs/capi-pico-on-coop-engine.md, D1). Without its
 # default features: its host half comes with `os-host` (or `std`'s with `engine-tokio`).
 wz-capi-port = { path = "../wz-capi-port", default-features = false }
+# The lock, the mutex, the condition variable and the threads the ABI's objects are held under,
+# and the TLS material an open carries: the platform's. Without its default features: the port's
+# `std` or `os-sys` names its host half, as `os-host` and `engine-tokio` ask.
+wz-platform = { path = "../wz-platform", default-features = false }
 # The tokio RUNTIME is not a dependency of this crate: it is the tokio engine's
 # (`wz-capi-core`), and the modules of the capabilities only that engine has reach
 # it through the engine, as `wz_capi_core::runtime`. An ABI depends on its engines,

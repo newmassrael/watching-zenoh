@@ -83,6 +83,7 @@ fuzz_target!(|data: &[u8]| {
         drop_keyer(&mut probe);
         storage = vec![0u8; instances * room];
         let mut options: zext_instance_keyer_options_t = unsafe { core::mem::zeroed() };
+        options.struct_size = core::mem::size_of::<zext_instance_keyer_options_t>();
         // SAFETY: `options` is writable.
         unsafe { zext_instance_keyer_options_default(&mut options) };
         options.storage = storage.as_mut_ptr();

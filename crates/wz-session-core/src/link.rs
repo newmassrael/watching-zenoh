@@ -1913,7 +1913,7 @@ pub trait ShareValues: SessionRuntime {
 pub struct LocalHeld;
 
 /// The heap had no room for a value a runtime keeps behind its pointer
-/// ([`ShareValues::share`], `SessionRuntime::wrap_actions` with `alloc` and no `session-slot`).
+/// ([`ShareValues::share`], `WrapsActions::wrap_actions` with `alloc` and no `session-slot`).
 /// The same answer from every runtime: what asked for the value refuses what it was making (an
 /// open refuses the session), and the program goes on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2092,26 +2092,6 @@ pub trait SessionRuntime: Runtime + Sized {
     #[cfg(wz_unicast_runtime_items)]
     type ActionsHandle<T: TimeSource>: Clone + Deref<Target = SessionLinkActions<Self, T>>;
 
-    /// Wrap an owned [`SessionLinkActions`] bundle in the per-profile shared
-    /// handle (tokio `Arc::new`, lwIP `Rc::new`), or [`HeapRefused`] with the bundle let
-    /// go of when the heap has no room for the handle's cell. The sole construction seam
-    /// [`SessionLinkActions::new_generic`](crate::session_actions::SessionLinkActions::new_generic)
-    /// routes through this so generic-`R` code never names the concrete
-    /// pointer type.
-    ///
-    /// Absent under `session-slot` (fixed-memory step S5), where no runtime can
-    /// make a handle out of a bundle by value: the bundle is placed in a slot of
-    /// storage somebody owns (`crate::session_slot::SessionSlots`), and the slot
-    /// hands the handle out.
-    ///
-    /// An implementor in another crate binds it where this crate's build-script metadata key
-    /// `wrap_actions` is `1` (`DEP_WZ_SESSION_CORE_WRAP_ACTIONS`), not under a feature of its
-    /// own.
-    #[cfg(wz_wrap_actions)]
-    fn wrap_actions<T: TimeSource>(
-        actions: SessionLinkActions<Self, T>,
-    ) -> Result<Self::ActionsHandle<T>, HeapRefused>;
-
     /// The type of the link driver the action methods send through. A profile that picks its
     /// driver at build time (the fixed-memory MCU profile: Kconfig names the link) says the
     /// concrete type, so every call is a direct call the compiler can inline and the stack
@@ -2138,6 +2118,30 @@ pub trait SessionRuntime: Runtime + Sized {
     /// Take the hold of `place` and resolve the link it names; `None` once that link was retired,
     /// which a send answers as a link whose writer is gone ([`LinkDropCause::WriterGone`]).
     fn hold_link(place: &Self::LinkPlace) -> Option<Self::LinkHold<'_>>;
+}
+
+/// A runtime that makes its shared handle out of an owned [`SessionLinkActions`] bundle (tokio
+/// `Arc::new`), or answers [`HeapRefused`] with the bundle let go of when the heap has no room
+/// for the handle's cell. The construction seam
+/// [`SessionLinkActions::new_generic`](crate::session_actions::SessionLinkActions::new_generic)
+/// and [`SessionLinkActions::joined`](crate::session_actions::SessionLinkActions::joined) route
+/// through, so generic-`R` code never names the concrete pointer type.
+///
+/// A capability of its own rather than a method of [`SessionRuntime`]: a runtime whose handle
+/// reads a bundle somebody else holds (the cooperative runtime's handle names a row its session's
+/// holder keeps, and counts nothing) has no handle to make of a bundle by value, so it implements
+/// none of this and the constructors that need it do not compile over it.
+///
+/// Absent under `session-slot` (fixed-memory step S5), where the bundle is placed in a slot of
+/// storage somebody owns (`crate::session_slot::SessionSlots`) and the slot hands the handle out.
+/// An implementor in another crate binds it where this crate's build-script metadata key
+/// `wrap_actions` is `1` (`DEP_WZ_SESSION_CORE_WRAP_ACTIONS`), not under a feature of its own.
+#[cfg(wz_wrap_actions)]
+pub trait WrapsActions: SessionRuntime {
+    /// `actions` in this runtime's shared handle.
+    fn wrap_actions<T: TimeSource>(
+        actions: SessionLinkActions<Self, T>,
+    ) -> Result<Self::ActionsHandle<T>, HeapRefused>;
 }
 
 /// Outbound payload to send over a link. The R51 baseline carries
@@ -2848,11 +2852,17 @@ pub enum LinkEvent {
     Lost { cause: LostCause },
 }
 
+pub use wz_link_cause::{LinkCause, LinkCauseKind};
+
+/// Why a link's session lost its link, as its driver saw it. What a face's departure tells a
+/// program of it is [`Self::link_cause`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LostCause {
     PeerClosed,
     Timeout,
-    OsError,
+    /// The stack failed the link, with the host's own number for it (`errno`, a Winsock code);
+    /// `0` when the stack gave none.
+    OsError(i32),
     /// R2608 — `close_link_on_expiration` tore this link down because the
     /// PEER'S CERTIFICATE CHAIN reached its earliest `not_after`, not because
     /// anything went wrong on the wire.
@@ -2892,11 +2902,67 @@ pub enum LostCause {
     /// that reopens the session also redoes the declaration sync the lost
     /// frames may have carried.
     ReliableGap,
+    /// The stack that carries the link said why it went: a transport the program supplies, which
+    /// names the kind and its own number (`zext_transport_failed`).
+    Stated(LinkCause),
+}
+
+impl LostCause {
+    /// What a face's departure tells a program of the loss: the peer's close, a timeout, the
+    /// host's number read by its kind ([`LinkCause::of_os_error`]), what the stack stated, and a
+    /// teardown of this side's own (a certificate's deadline, a frame the session refused) as
+    /// `Other`, there being no number of a stack for it.
+    pub fn link_cause(self) -> LinkCause {
+        match self {
+            Self::PeerClosed => LinkCause::new(LinkCauseKind::ClosedByPeer, 0),
+            Self::Timeout => LinkCause::new(LinkCauseKind::Timeout, 0),
+            Self::OsError(0) => LinkCause::new(LinkCauseKind::Other, 0),
+            Self::OsError(code) => LinkCause::of_os_error(code),
+            Self::CertificateExpired | Self::UnknownPriority | Self::ReliableGap => {
+                LinkCause::new(LinkCauseKind::Other, 0)
+            }
+            Self::Stated(cause) => cause,
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each loss is told as its kind: the peer's close and a timeout as theirs, a host's number by
+    /// its kind with the number kept, a failure with no number and this side's own teardowns as
+    /// `Other`, and what a stack stated as it stated it. Turned red by a loss told as another
+    /// kind, or a number dropped.
+    #[test]
+    fn a_loss_is_told_as_its_kind() {
+        assert_eq!(
+            LostCause::PeerClosed.link_cause(),
+            LinkCause::new(LinkCauseKind::ClosedByPeer, 0)
+        );
+        assert_eq!(
+            LostCause::Timeout.link_cause(),
+            LinkCause::new(LinkCauseKind::Timeout, 0)
+        );
+        assert_eq!(
+            LostCause::OsError(0).link_cause(),
+            LinkCause::new(LinkCauseKind::Other, 0)
+        );
+        assert_eq!(
+            LostCause::OsError(42).link_cause(),
+            LinkCause::of_os_error(42)
+        );
+        assert_eq!(LostCause::OsError(42).link_cause().native, 42);
+        for own in [
+            LostCause::CertificateExpired,
+            LostCause::UnknownPriority,
+            LostCause::ReliableGap,
+        ] {
+            assert_eq!(own.link_cause(), LinkCause::new(LinkCauseKind::Other, 0));
+        }
+        let stated = LinkCause::new(LinkCauseKind::Refused, -7);
+        assert_eq!(LostCause::Stated(stated).link_cause(), stated);
+    }
 
     /// The locator a reader writes from a link's ends is the one the kind's table gives for the
     /// address's `Display` text, for every kind and both address families, scope included, and

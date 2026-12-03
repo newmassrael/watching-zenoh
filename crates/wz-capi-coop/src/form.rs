@@ -15,20 +15,14 @@
 mod one_thread_lock;
 
 #[cfg(any(
-    all(not(wz_round), feature = "concurrent-reads"),
-    all(
-        test,
-        feature = "std",
-        feature = "threads",
-        debug_assertions,
-        not(feature = "host-sys")
-    )
+    not(wz_round),
+    all(test, feature = "std", debug_assertions, not(feature = "host-sys"))
 ))]
 use core::ops::Deref;
 use core::ops::DerefMut;
 use core::ptr::NonNull;
 
-use wz_capi_port::os::{Mutex, MutexGuard};
+use wz_platform::os::{Mutex, MutexGuard};
 use wz_runtime_coop::sync::{Confined, ConfinedOwner, HoldRank, LockKind, RankHeld};
 use wz_session_core::row_callback::{OneThread, ThreadForm, Threads};
 
@@ -70,13 +64,9 @@ pub(crate) trait LockForm: ThreadForm {
     /// `place` is valid for writes of a [`Self::Lock`] and aligned for it, and what it held is
     /// overwritten without being dropped. The lock is not moved from `place` until it is dropped
     /// there (`drop_in_place`).
-    // Its callers are the faces of the read that steps each face itself where reads run beside
-    // each other (`engine::direct`, a build without the round) and the form's own tests; every
-    // other lock is made in two steps.
-    #[cfg(any(
-        all(not(wz_round), feature = "concurrent-reads"),
-        all(test, feature = "std")
-    ))]
+    // Its callers are the faces of the read that steps each face itself (`engine::direct`, a
+    // build without the round) and the form's own tests; every other lock is made in two steps.
+    #[cfg(any(not(wz_round), all(test, feature = "std")))]
     #[inline]
     unsafe fn init_at<T>(
         place: NonNull<Self::Lock<T>>,
@@ -104,24 +94,15 @@ pub(crate) trait LockForm: ThreadForm {
     unsafe fn init_lock_at<T>(place: NonNull<Self::Lock<T>>) -> NonNull<T>;
 
     /// The value, held until the guard drops; a take while it is held waits until it is not.
-    // Every take of a form's lock is the session's where one thread makes every call, or a face's
-    // read slot's where reads run beside each other; a build of threads whose reads do not reaches
-    // its faces under the one reader's claim and its session through `SessionTurns`.
-    #[cfg(any(
-        not(feature = "threads"),
-        wz_round,
-        feature = "concurrent-reads",
-        all(test, feature = "std", debug_assertions, not(feature = "host-sys"))
-    ))]
+    // Its callers are the session's lock where every call runs on one thread, the faces of the
+    // read that steps each face itself (`engine::direct`, a build without the round) and the
+    // form's own tests: the round takes the session through its turns and no face's slot.
+    #[cfg(any(not(wz_round), all(test, feature = "std")))]
     fn lock<'a, T: 'a>(lock: &'a Self::Lock<T>) -> Self::Guard<'a, T>;
 
     /// The value, held until the guard drops; `None`, without waiting, while it is held.
-    #[cfg(any(
-        not(feature = "threads"),
-        wz_round,
-        feature = "concurrent-reads",
-        all(test, feature = "std", debug_assertions, not(feature = "host-sys"))
-    ))]
+    // Its callers are those of `Self::lock`.
+    #[cfg(any(not(wz_round), all(test, feature = "std")))]
     fn try_lock<'a, T: 'a>(lock: &'a Self::Lock<T>) -> Option<Self::Guard<'a, T>>;
 
     /// The value, through the only reference there is.
@@ -149,26 +130,16 @@ impl LockForm for Threads {
     #[inline]
     unsafe fn init_lock_at<T>(place: NonNull<Mutex<T>>) -> NonNull<T> {
         // SAFETY: the caller's contract is `mutex_place_in`'s.
-        unsafe { wz_capi_port::os::mutex_place_in(place) }
+        unsafe { wz_platform::os::mutex_place_in(place) }
     }
 
-    #[cfg(any(
-        not(feature = "threads"),
-        wz_round,
-        feature = "concurrent-reads",
-        all(test, feature = "std", debug_assertions, not(feature = "host-sys"))
-    ))]
+    #[cfg(any(not(wz_round), all(test, feature = "std")))]
     #[inline]
     fn lock<'a, T: 'a>(lock: &'a Mutex<T>) -> MutexGuard<'a, T> {
         lock.lock()
     }
 
-    #[cfg(any(
-        not(feature = "threads"),
-        wz_round,
-        feature = "concurrent-reads",
-        all(test, feature = "std", debug_assertions, not(feature = "host-sys"))
-    ))]
+    #[cfg(any(not(wz_round), all(test, feature = "std")))]
     #[inline]
     fn try_lock<'a, T: 'a>(lock: &'a Mutex<T>) -> Option<MutexGuard<'a, T>> {
         lock.try_lock()
@@ -192,23 +163,13 @@ impl LockForm for OneThread {
         unsafe { OneThreadLock::init_lock_at(place) }
     }
 
-    #[cfg(any(
-        not(feature = "threads"),
-        wz_round,
-        feature = "concurrent-reads",
-        all(test, feature = "std", debug_assertions, not(feature = "host-sys"))
-    ))]
+    #[cfg(any(not(wz_round), all(test, feature = "std")))]
     #[inline]
     fn lock<'a, T: 'a>(lock: &'a OneThreadLock<T>) -> OneThreadGuard<'a, T> {
         lock.lock()
     }
 
-    #[cfg(any(
-        not(feature = "threads"),
-        wz_round,
-        feature = "concurrent-reads",
-        all(test, feature = "std", debug_assertions, not(feature = "host-sys"))
-    ))]
+    #[cfg(any(not(wz_round), all(test, feature = "std")))]
     #[inline]
     fn try_lock<'a, T: 'a>(lock: &'a OneThreadLock<T>) -> Option<OneThreadGuard<'a, T>> {
         lock.try_lock()
@@ -252,17 +213,11 @@ pub(crate) fn rank_tried(rank: HoldRank) -> RankHeld {
 /// A hold of a [`StateLock`] at its rank in the order a session's locks are taken in
 /// ([`HoldRank`]), marked on the thread from its take to its drop, so a wait made under it on a
 /// lock of an earlier rank fails a debug build at once.
-// Its callers are the faces of the read that steps each face itself where reads run beside each
-// other (`engine::direct`, a build without the round) and the form's own tests.
+// Its callers are the faces of the read that steps each face itself (`engine::direct`, a build
+// without the round) and the form's own tests.
 #[cfg(any(
-    all(not(wz_round), feature = "concurrent-reads"),
-    all(
-        test,
-        feature = "std",
-        feature = "threads",
-        debug_assertions,
-        not(feature = "host-sys")
-    )
+    not(wz_round),
+    all(test, feature = "std", debug_assertions, not(feature = "host-sys"))
 ))]
 pub(crate) struct RankedGuard<'a, T: 'a> {
     guard: StateGuard<'a, T>,
@@ -271,14 +226,8 @@ pub(crate) struct RankedGuard<'a, T: 'a> {
 }
 
 #[cfg(any(
-    all(not(wz_round), feature = "concurrent-reads"),
-    all(
-        test,
-        feature = "std",
-        feature = "threads",
-        debug_assertions,
-        not(feature = "host-sys")
-    )
+    not(wz_round),
+    all(test, feature = "std", debug_assertions, not(feature = "host-sys"))
 ))]
 impl<'a, T: 'a> Deref for RankedGuard<'a, T> {
     type Target = T;
@@ -290,14 +239,8 @@ impl<'a, T: 'a> Deref for RankedGuard<'a, T> {
 }
 
 #[cfg(any(
-    all(not(wz_round), feature = "concurrent-reads"),
-    all(
-        test,
-        feature = "std",
-        feature = "threads",
-        debug_assertions,
-        not(feature = "host-sys")
-    )
+    not(wz_round),
+    all(test, feature = "std", debug_assertions, not(feature = "host-sys"))
 ))]
 impl<'a, T: 'a> DerefMut for RankedGuard<'a, T> {
     #[inline]
@@ -310,14 +253,8 @@ impl<'a, T: 'a> DerefMut for RankedGuard<'a, T> {
 /// holds it: a debug build fails before the wait where the calling thread holds a lock of a later
 /// rank ([`rank_waited`]).
 #[cfg(any(
-    all(not(wz_round), feature = "concurrent-reads"),
-    all(
-        test,
-        feature = "std",
-        feature = "threads",
-        debug_assertions,
-        not(feature = "host-sys")
-    )
+    not(wz_round),
+    all(test, feature = "std", debug_assertions, not(feature = "host-sys"))
 ))]
 #[inline]
 pub(crate) fn lock_ranked<'a, T: 'a>(lock: &'a StateLock<T>, rank: HoldRank) -> RankedGuard<'a, T> {
@@ -331,14 +268,8 @@ pub(crate) fn lock_ranked<'a, T: 'a>(lock: &'a StateLock<T>, rank: HoldRank) -> 
 /// The value of `lock`, a lock of `rank`, held until the guard drops; `None`, without waiting,
 /// while another holds it.
 #[cfg(any(
-    all(not(wz_round), feature = "concurrent-reads"),
-    all(
-        test,
-        feature = "std",
-        feature = "threads",
-        debug_assertions,
-        not(feature = "host-sys")
-    )
+    not(wz_round),
+    all(test, feature = "std", debug_assertions, not(feature = "host-sys"))
 ))]
 #[inline]
 pub(crate) fn try_lock_ranked<'a, T: 'a>(

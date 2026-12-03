@@ -117,6 +117,8 @@ pub enum AppLinkError {
     Full,
     /// A socket of this kind is opened through [`AppLinks`], never bound on its own.
     NotCarried,
+    /// The link ended, and the program said why (`AppLinkTable::state_cause`).
+    Stated(wz_session_core::link::LinkCause),
 }
 
 /// Waiting on a link: parking the waiting thread until the link's wake comes (`wait_parked`),
@@ -826,6 +828,15 @@ impl StreamSocket for AppStreamSocket {
         }
     }
 
+    /// A link the program said why it failed ends with what it said.
+    fn lost_cause_of(error: &AppLinkError) -> wz_session_core::link::LostCause {
+        use wz_session_core::link::LostCause;
+        match *error {
+            AppLinkError::Stated(cause) => LostCause::Stated(cause),
+            _ => LostCause::OsError(0),
+        }
+    }
+
     // What the program does not take now is held for it as far as the link's bound leaves room,
     // and a write past that room takes less: the caller waits for room (`wait_writable`) and
     // writes the rest, as it does over a socket whose send buffer is full. The write itself never
@@ -833,7 +844,15 @@ impl StreamSocket for AppStreamSocket {
     // write took into the remainder says nothing of the program taking bytes) meets a short take
     // only when another writer filled the remainder after the question.
     fn write(&self, bytes: &[u8]) -> Result<usize, AppLinkError> {
-        self.held.send_all(bytes)
+        let handle = self.held.handle;
+        self.held.send_all(bytes).map_err(|error| match error {
+            AppLinkError::Failed | AppLinkError::Closed => self
+                .held
+                .transport
+                .with(|table| table.stated_cause(handle))
+                .map_or(error, AppLinkError::Stated),
+            _ => error,
+        })
     }
 
     fn wait_readable(&self, timeout_ms: c_int) {
@@ -852,16 +871,21 @@ impl StreamSocket for AppStreamSocket {
         // A turn of the link's loop: what is held for the program is offered again.
         self.held.flush()?;
         let handle = self.held.handle;
-        let read = self
-            .held
-            .transport
-            .with(|table| table.read_stream(handle, buf, None));
+        let (read, stated) = self.held.transport.with(|table| {
+            (
+                table.read_stream(handle, buf, None),
+                table.stated_cause(handle),
+            )
+        });
         self.held.tell_drained();
-        Ok(match read {
-            StreamRead::Bytes(n) => Some(n),
-            StreamRead::Empty => None,
-            StreamRead::End => Some(0),
-        })
+        match (read, stated) {
+            (StreamRead::Bytes(n), _) => Ok(Some(n)),
+            (StreamRead::Empty, _) => Ok(None),
+            // An end the program said the cause of is a failure with that cause, not the peer's
+            // close.
+            (StreamRead::End, Some(cause)) => Err(AppLinkError::Stated(cause)),
+            (StreamRead::End, None) => Ok(Some(0)),
+        }
     }
 
     fn shutdown(&self) {
@@ -1111,13 +1135,29 @@ impl AppDatagramSocket {
         match read {
             DatagramRead::Datagram(taken) => Ok(Some(taken)),
             DatagramRead::Empty => Ok(None),
-            DatagramRead::End => Err(AppLinkError::Closed),
+            // The end of the link, with the cause the program said of it when it said one.
+            DatagramRead::End => Err(self
+                .held
+                .transport
+                .with(|table| table.stated_cause(handle))
+                .map_or(AppLinkError::Closed, AppLinkError::Stated)),
         }
     }
 }
 
 impl DatagramSocket for AppDatagramSocket {
     type Error = AppLinkError;
+
+    /// A receive that found the link's end ends the link, as a stream's does: with the cause the
+    /// program said, else as the peer's close. A failed send ends nothing.
+    fn lost_cause_of(error: &AppLinkError) -> Option<wz_session_core::link::LostCause> {
+        use wz_session_core::link::LostCause;
+        match *error {
+            AppLinkError::Stated(cause) => Some(LostCause::Stated(cause)),
+            AppLinkError::Closed => Some(LostCause::PeerClosed),
+            _ => None,
+        }
+    }
 
     // Its links are a stack of [`AppLinks`], whose waits are the transport's ([`AppWaits`]), made
     // with the stack; no stack of the platform's sockets is made of it, which is what these are.
@@ -2198,6 +2238,41 @@ mod tests {
         );
     }
 
+    /// A stream the program failed with a cause reads its bytes, then ends with the cause as its
+    /// error, which the link's loss is told as; an error with no cause is a failure with no
+    /// number. Turned red by an end read as the peer's close although a cause was said.
+    #[test]
+    fn a_stream_the_program_failed_ends_with_the_cause_it_said() {
+        use wz_session_core::link::{LinkCause, LinkCauseKind, LostCause};
+        let (_script, transport) = transport();
+        let stream = AppStreamDial {
+            transport: session(&transport, 64),
+            waits: AppWaits::new(Arc::clone(&transport)),
+            open_bound: None,
+        }
+        .dial(PEER)
+        .unwrap();
+        let handle = stream.held.handle;
+        let cause = LinkCause::new(LinkCauseKind::Reset, 104);
+        transport.received(handle, b"hi", None).unwrap();
+        transport
+            .with(|table| table.state_cause(handle, cause))
+            .unwrap();
+        transport.event(handle, ProgramEvent::Closed).unwrap();
+        let mut buf = [0u8; 8];
+        assert_eq!(stream.try_read(&mut buf), Ok(Some(2)), "the bytes first");
+        let end = stream.try_read(&mut buf);
+        assert_eq!(end, Err(AppLinkError::Stated(cause)));
+        assert_eq!(
+            AppStreamSocket::lost_cause_of(&AppLinkError::Stated(cause)),
+            LostCause::Stated(cause)
+        );
+        assert_eq!(
+            AppStreamSocket::lost_cause_of(&AppLinkError::Failed),
+            LostCause::OsError(0)
+        );
+    }
+
     #[test]
     fn a_datagram_goes_whole_or_is_dropped() {
         let (script, transport) = transport();
@@ -2229,6 +2304,46 @@ mod tests {
             Ok(Some((2, SocketAddr::from(([192, 0, 2, 10], 7000)))))
         );
         assert_eq!(socket.try_recv(&mut buf), Ok(None));
+    }
+
+    /// A datagram link the program ends reads what it queued, then ends: with the cause the
+    /// program said, else as the peer's close, which is what the link's loss is told as. Turned
+    /// red by an end read with no cause although one was said, or a send failure read as an end.
+    #[test]
+    fn a_datagram_link_the_program_ends_ends_with_the_cause_it_said() {
+        use wz_session_core::link::{LinkCause, LinkCauseKind, LostCause};
+        let (_script, transport) = transport();
+        let cause = LinkCause::new(LinkCauseKind::Unreachable, 113);
+        for stated in [Some(cause), None] {
+            let socket = AppDatagramSocket::dial(
+                &session(&transport, 64),
+                &AppWaits::new(Arc::clone(&transport)),
+                PEER,
+            )
+            .unwrap();
+            let handle = socket.held.handle;
+            transport.received(handle, b"in", None).unwrap();
+            if let Some(cause) = stated {
+                transport
+                    .with(|table| table.state_cause(handle, cause))
+                    .unwrap();
+            }
+            transport.event(handle, ProgramEvent::Closed).unwrap();
+            let mut buf = [0u8; 8];
+            assert_eq!(
+                socket.try_recv(&mut buf),
+                Ok(Some((2, PEER))),
+                "queued first"
+            );
+            let end = socket.try_recv(&mut buf).expect_err("the link's end");
+            let told = stated.map_or(LostCause::PeerClosed, LostCause::Stated);
+            assert_eq!(AppDatagramSocket::lost_cause_of(&end), Some(told));
+        }
+        assert_eq!(
+            AppDatagramSocket::lost_cause_of(&AppLinkError::WouldBlock),
+            None,
+            "a send that could not go ends nothing"
+        );
     }
 
     #[test]

@@ -159,7 +159,7 @@ impl<C: RawEthCarrier> LinkDriver for RawEthGroupDriver<C> {
                 Ok(n) => n,
                 Err(_) => {
                     return LinkEvent::Lost {
-                        cause: LostCause::OsError,
+                        cause: LostCause::OsError(0),
                     }
                 }
             };

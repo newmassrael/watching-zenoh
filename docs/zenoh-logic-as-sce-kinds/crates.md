@@ -61,6 +61,7 @@ The `Where` column holds the slices that read the crate (`S1, S2`), or
 | `wz-host-net` | S9 | |
 | `wz-host-sync` | S9 | |
 | `wz-integration-tests` | excluded: test | The merged integration test binaries. |
+| `wz-link-cause` | S9 | |
 | `wz-link-lwip` | S9 | |
 | `wz-mcu-clock` | S9 | |
 | `wz-mcu-multicast-e2e` | S9 | |
@@ -72,6 +73,7 @@ The `Where` column holds the slices that read the crate (`S1, S2`), or
 | `wz-oa-tc6` | S9 | |
 | `wz-packet-fixtures` | excluded: test | Checksum arithmetic for hand-laid test packets. |
 | `wz-packet-socket` | S9 | |
+| `wz-platform` | S7 | |
 | `wz-plugin-abi` | S10 | |
 | `wz-plugin-example` | excluded: example | An example plugin of the plugin ABI. |
 | `wz-replay` | excluded: analyzer | Capture replay; its place in the migration follows `wz-capture`. |

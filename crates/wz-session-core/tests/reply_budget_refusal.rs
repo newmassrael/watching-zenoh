@@ -34,8 +34,21 @@ use wz_session_core::locality::Locality;
 use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::query::{QueryPeer, QueryableRegistry};
 use wz_session_core::query_sink::{QuerySink, QueryView, ReplyError, ReplyOut};
-use wz_session_core::reply_stage::{FinalStage, FinalStaging, ReplyStage, ReplyStaging};
+use wz_session_core::reply_stage::{ReplyStage, ReplyStaging};
 use wz_session_core::request_build::RequestQueryBuilder;
+
+/// The Finals a test's dispatch left owed to its rows (link 1), each let go of in the order the
+/// rows lie, as a caller does once the replies are sent.
+fn owed<P: wz_session_core::bounded::Storage>(
+    rows: &mut wz_session_core::query_rows::FinalHolds<P>,
+) -> Vec<(
+    wz_session_core::wire_id::RequestId,
+    wz_session_core::sample::QosLevel,
+)> {
+    let mut owed = Vec::new();
+    rows.end_owed(1, |rid, qos| owed.push((rid, qos)));
+    owed
+}
 
 /// Counts the allocations made BY THE CURRENT THREAD.
 struct CountingAllocator;
@@ -147,14 +160,17 @@ fn no_aliases() -> hashbrown::HashMap<u64, String> {
 fn the_reply_past_pending_replies_is_refused_counted_and_costs_the_heap_nothing() {
     let n = caps::MAX_PENDING_REPLIES;
     let (mut reg, seen) = registry(vec![b"x".to_vec(); n + 1]);
-    let (mut replies, mut finals) = (ReplyStage::new(), FinalStage::new());
+    let (mut replies, mut finals) = (
+        ReplyStage::new(),
+        wz_session_core::query_rows::FinalHolds::<wz_session_core::bounded::Static>::new_static(),
+    );
     let aliases = no_aliases();
     QueryPeer::default().dispatch_messages(
         &mut reg,
         &[request(1)],
         &aliases,
         &mut replies,
-        &mut finals,
+        &mut finals.of_link(1, 0),
     );
     let seen = seen.lock().expect("not poisoned");
     let mut want: Vec<Result<(), ReplyError>> = vec![Ok(()); n];
@@ -170,7 +186,7 @@ fn the_reply_past_pending_replies_is_refused_counted_and_costs_the_heap_nothing(
         "(answers, heap allocations of the refused call, replies held, refusals counted)"
     );
     assert_eq!(
-        finals.owed(),
+        finals.len(),
         1,
         "the query was still admitted, and owes its Final"
     );
@@ -180,14 +196,17 @@ fn the_reply_past_pending_replies_is_refused_counted_and_costs_the_heap_nothing(
 fn a_payload_past_reply_payload_bytes_is_refused_not_truncated() {
     let max = caps::MAX_REPLY_PAYLOAD_BYTES;
     let (mut reg, seen) = registry(vec![vec![7u8; max], vec![7u8; max + 1], vec![7u8; max * 4]]);
-    let (mut replies, mut finals) = (ReplyStage::new(), FinalStage::new());
+    let (mut replies, mut finals) = (
+        ReplyStage::new(),
+        wz_session_core::query_rows::FinalHolds::<wz_session_core::bounded::Static>::new_static(),
+    );
     let aliases = no_aliases();
     QueryPeer::default().dispatch_messages(
         &mut reg,
         &[request(1)],
         &aliases,
         &mut replies,
-        &mut finals,
+        &mut finals.of_link(1, 0),
     );
     let seen = seen.lock().expect("not poisoned");
     assert_eq!(
@@ -227,7 +246,10 @@ fn a_payload_past_reply_payload_bytes_is_refused_not_truncated() {
 fn the_request_past_pending_finals_never_reaches_a_queryable_and_is_counted() {
     let n = caps::MAX_PENDING_FINALS;
     let (mut reg, seen) = registry(Vec::new());
-    let (mut replies, mut finals) = (ReplyStage::new(), FinalStage::new());
+    let (mut replies, mut finals) = (
+        ReplyStage::new(),
+        wz_session_core::query_rows::FinalHolds::<wz_session_core::bounded::Static>::new_static(),
+    );
     let aliases = no_aliases();
     let msgs: Vec<NetworkMessage> = (1..=n as u32 + 1).map(request).collect();
     for m in &msgs[..n] {
@@ -236,7 +258,7 @@ fn the_request_past_pending_finals_never_reaches_a_queryable_and_is_counted() {
             std::slice::from_ref(m),
             &aliases,
             &mut replies,
-            &mut finals,
+            &mut finals.of_link(1, 0),
         );
     }
     let (_, allocations) = allocations_during(|| {
@@ -245,45 +267,47 @@ fn the_request_past_pending_finals_never_reaches_a_queryable_and_is_counted() {
             &msgs[n..],
             &aliases,
             &mut replies,
-            &mut finals,
+            &mut finals.of_link(1, 0),
         );
     });
     let runs = seen.lock().expect("not poisoned").runs;
     assert_eq!(
-        (finals.owed(), finals.refusals(), runs, allocations),
+        (finals.len(), finals.refused(), runs, allocations),
         (n, 1, n, 0),
         "(finals owed, requests refused, handler runs, allocations of the refused request)"
     );
     // The Finals owed are the ones that were admitted, in order, and a drain makes room.
-    let rids: Vec<u32> = finals.drain_owed().map(|(rid, _)| rid).collect();
+    let rids: Vec<u32> = owed(&mut finals).into_iter().map(|(rid, _)| rid).collect();
     assert_eq!(rids, (1..=n as u32).collect::<Vec<_>>());
     QueryPeer::default().dispatch_messages(
         &mut reg,
         &msgs[n..],
         &aliases,
         &mut replies,
-        &mut finals,
+        &mut finals.of_link(1, 0),
     );
-    assert_eq!(
-        finals.owed(),
-        1,
-        "after a drain the refused rid is admitted"
-    );
+    assert_eq!(finals.len(), 1, "after a drain the refused rid is admitted");
 }
 
 #[test]
 fn one_session_with_full_tables_leaves_the_other_sessions_replies_and_finals_alone() {
     let (mut reg, seen) = registry(vec![b"x".to_vec()]);
     let aliases = no_aliases();
-    let (mut flooded_replies, mut flooded_finals) = (ReplyStage::new(), FinalStage::new());
-    let (mut quiet_replies, mut quiet_finals) = (ReplyStage::new(), FinalStage::new());
+    let (mut flooded_replies, mut flooded_finals) = (
+        ReplyStage::new(),
+        wz_session_core::query_rows::FinalHolds::<wz_session_core::bounded::Static>::new_static(),
+    );
+    let (mut quiet_replies, mut quiet_finals) = (
+        ReplyStage::new(),
+        wz_session_core::query_rows::FinalHolds::<wz_session_core::bounded::Static>::new_static(),
+    );
     for rid in 1..=(caps::MAX_PENDING_FINALS as u32 + 4) {
         QueryPeer::default().dispatch_messages(
             &mut reg,
             &[request(rid)],
             &aliases,
             &mut flooded_replies,
-            &mut flooded_finals,
+            &mut flooded_finals.of_link(1, 0),
         );
     }
     let runs_after_flood = seen.lock().expect("not poisoned").runs;
@@ -292,15 +316,15 @@ fn one_session_with_full_tables_leaves_the_other_sessions_replies_and_finals_alo
         &[request(1)],
         &aliases,
         &mut quiet_replies,
-        &mut quiet_finals,
+        &mut quiet_finals.of_link(1, 0),
     );
     let runs_after_quiet = seen.lock().expect("not poisoned").runs;
     assert_eq!(
         (
-            flooded_finals.owed(),
-            flooded_finals.refusals(),
-            quiet_finals.owed(),
-            quiet_finals.refusals(),
+            flooded_finals.len(),
+            flooded_finals.refused(),
+            quiet_finals.len(),
+            quiet_finals.refused(),
             quiet_replies.staged(),
             quiet_replies.refusals(),
             runs_after_quiet - runs_after_flood

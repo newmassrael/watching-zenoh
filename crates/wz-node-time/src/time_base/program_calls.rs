@@ -4,13 +4,13 @@
 //! A time base the program supplies, made from the calls a C ABI's door is handed: the read of
 //! the program's time and the program's drop of its context. Both C ABIs make theirs here (the
 //! pico ABI's `zext_time_base_new`, the zenoh-c ABI's `wz_capi_c_time_base_new`) and name only
-//! their types and result codes; what a time base is and how a session runs on it are
-//! `wz_node_time::time_base`'s.
+//! their types and result codes; what a time base is and how a session runs on it are the
+//! enclosing module's.
 
 use alloc::boxed::Box;
 use core::ffi::c_void;
 
-use wz_node_time::time_base::{ProgramTime, TimeBaseHold};
+use super::{ProgramTime, TimeBaseHold};
 
 /// The program's read of its time: nanoseconds since an epoch of its choosing.
 pub type NowFn = unsafe extern "C" fn(context: *mut c_void) -> u64;

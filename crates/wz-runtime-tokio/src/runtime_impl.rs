@@ -55,6 +55,8 @@ use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 
 use wz_runtime_core::{Runtime, RuntimeError, TimeSource, TimeoutElapsed};
+#[cfg(wz_wrap_actions)]
+use wz_session_core::link::WrapsActions;
 use wz_session_core::link::{BoxedLinkDriver, HeapRefused, LocalHeld, SessionRuntime, ShareValues};
 use wz_session_core::owned_row::OwnedRow;
 use wz_session_core::row_link::RowHold;
@@ -285,7 +287,25 @@ impl SessionRuntime for TokioRuntime {
     #[cfg(wz_unicast_runtime_items)]
     type EntropyDraw = OsEntropy;
 
-    #[cfg(wz_wrap_actions)]
+    // The transmit half owns its link's row by value: the senders of the worker threads share no
+    // lock of the session's, so each resolves the generation the row's placer moved under the
+    // row's counted hold, and a reconnect replaces the link by a retire, a reclaim once no send
+    // holds it and a placement (`OwnedRow::try_replace`).
+    type LinkPlace = LinkRow;
+
+    type LinkHold<'a> = LinkRowHold<'a>;
+
+    fn place_link(sink: Self::LinkSink) -> Self::LinkPlace {
+        OwnedRow::of(sink)
+    }
+
+    fn hold_link(place: &Self::LinkPlace) -> Option<Self::LinkHold<'_>> {
+        place.hold().map(LinkRowHold)
+    }
+}
+
+#[cfg(wz_wrap_actions)]
+impl WrapsActions for TokioRuntime {
     fn wrap_actions<T: TimeSource>(
         actions: SessionLinkActions<Self, T>,
     ) -> Result<Self::ActionsHandle<T>, HeapRefused> {
@@ -307,22 +327,6 @@ impl SessionRuntime for TokioRuntime {
             });
         }));
         Ok(actions)
-    }
-
-    // The transmit half owns its link's row by value: the senders of the worker threads share no
-    // lock of the session's, so each resolves the generation the row's placer moved under the
-    // row's counted hold, and a reconnect replaces the link by a retire, a reclaim once no send
-    // holds it and a placement (`OwnedRow::try_replace`).
-    type LinkPlace = LinkRow;
-
-    type LinkHold<'a> = LinkRowHold<'a>;
-
-    fn place_link(sink: Self::LinkSink) -> Self::LinkPlace {
-        OwnedRow::of(sink)
-    }
-
-    fn hold_link(place: &Self::LinkPlace) -> Option<Self::LinkHold<'_>> {
-        place.hold().map(LinkRowHold)
     }
 }
 
@@ -1277,13 +1281,13 @@ mod session_runtime_items {
     #[cfg(wz_wrap_actions)]
     type Actions = SessionLinkActions<TokioRuntime, TokioTime>;
 
-    /// `wrap_actions` is the trait's, and hands out the profile's `Arc`. Turned red (E0046, the
-    /// build of this test fails) by binding it on this crate's `transport-unicast` again instead
-    /// of `wz_wrap_actions`, in the same build.
+    /// `wrap_actions` is this runtime's, and hands out the profile's `Arc`. Turned red (the build
+    /// of this test fails) by binding `WrapsActions` on this crate's `transport-unicast` again
+    /// instead of `wz_wrap_actions`, in the same build.
     #[cfg(wz_wrap_actions)]
     #[test]
     fn wrap_actions_is_bound_where_the_core_declares_it() {
         let _wrap: fn(Actions) -> Result<Arc<Actions>, HeapRefused> =
-            <TokioRuntime as SessionRuntime>::wrap_actions::<TokioTime>;
+            <TokioRuntime as WrapsActions>::wrap_actions::<TokioTime>;
     }
 }

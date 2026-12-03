@@ -39,9 +39,9 @@ use alloc::sync::Arc;
 use crate::prelude::*;
 
 use core::ptr::{addr_of_mut, NonNull};
-use wz_capi_port::os::{self, Mutex};
 use wz_capi_port::Refusal as Declined;
 use wz_capi_port::{DeclPlane, DeclWatchEvent, DeclWatchId, DeclWatchSink};
+use wz_platform::os::{self, Mutex};
 use wz_session_core::bounded::{LendRefused, Storage};
 use wz_session_core::caps;
 use wz_session_core::decl_sink::{BoxedDeclSink, DeclSink, DeclView, UndeclSink};
@@ -1286,15 +1286,10 @@ fn uninstall<
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(all(wz_lent, any(feature = "query", feature = "queryable")))]
-    use crate::arena::{AllocatorMemory, SessionArena};
     #[cfg(any(feature = "query", feature = "queryable", not(wz_round)))]
     use wz_session_core::decl_sink::BorrowedDecl;
 
     use super::super::registry::CoopSinks;
-
-    #[cfg(all(wz_lent, any(feature = "query", feature = "queryable")))]
-    use super::super::registry::App;
 
     /// The application's tables as this engine binds them, in the heap profile's storage: its
     /// observers are the watches' own ([`WatchObserver`]), as the registry's are.
@@ -1625,36 +1620,6 @@ mod tests {
         assert_eq!(app.remote_subscribers.on_decl_len(), 0);
         assert_eq!(app.remote_subscribers.on_undecl_len(), 0);
         assert!(watches.undeclare(&mut app, id).is_none());
-    }
-
-    /// The observers go into and out of the application tables a session's arena lent, which the
-    /// session's registry holds, as they do into the heap profile's. Only where the open lends the
-    /// tables from its arena (`wz_lent`); a build that places them reads its region's.
-    #[cfg(all(wz_lent, any(feature = "query", feature = "queryable")))]
-    #[test]
-    fn the_observers_come_and_go_in_the_application_tables_an_arena_lent() {
-        let mut arena =
-            SessionArena::of_bytes(1 << 16, &AllocatorMemory).expect("the host has the memory");
-        let keys = arena
-            .arena_mut()
-            .lend_keys(1024, SessionLimits::defaults().max_keyexpr_bytes_held())
-            .expect("the arena holds the key arena");
-        let mut app = App::lent(
-            arena.arena_mut(),
-            keys,
-            Default::default(),
-            &SessionLimits::defaults(),
-        )
-        .expect("the arena has the rows");
-        let watches = watches_of(caps::MAX_DECL_WATCHES);
-        let (sink, _log) = recording();
-        let id = added(&watches, &mut app, DeclPlane::Queryables, sink);
-        assert_eq!(app.remote_queryables.on_decl_len(), 1);
-        assert_eq!(app.remote_queryables.on_undecl_len(), 1);
-
-        assert!(watches.undeclare(&mut app, id).is_some());
-        assert_eq!(app.remote_queryables.on_decl_len(), 0);
-        assert_eq!(app.remote_queryables.on_undecl_len(), 0);
     }
 
     /// A close hands back every sink, and the round hands nothing it still held to them.

@@ -367,7 +367,7 @@ impl<C: ReplySink, P: Storage> LivelinessGetRegistry<C, P> {
     }
 
     /// How many token replies were refused for a keyexpr past the bounded buffer
-    /// ([`crate::wireexpr_resolve::KeyexprBuf`]) and so not delivered. Only the slot
+    /// (`crate::wireexpr_resolve::KeyexprBuf`) and so not delivered. Only the slot
     /// profile's receive path, which resolves into that buffer, can refuse; a
     /// refusal is counted, never a truncated keyexpr delivered.
     pub fn oversize(&self) -> u32 {
