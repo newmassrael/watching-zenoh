@@ -9,7 +9,7 @@
 //! leave the group.
 
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use wz_capi_port::{
@@ -17,16 +17,15 @@ use wz_capi_port::{
 };
 use wz_runtime_posix::{PosixClock, PosixEntropy};
 use wz_session_core::app_link_table::{
-    AppLinkKind, AppLinkTable, LinkHandle, ProgramEvent, ProgramOpen, ProgramSend,
+    AppLinkKind, AppLinkTable, LinkHandle, ProgramOpen, ProgramSend,
 };
 use wz_session_core::app_transport::{AppPort, AppTransport, SessionTransport};
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleView;
 
-use super::client_config;
 use super::group_stack::{
-    member_config, open_member, profile, source, Engine, MemberStack, Network, Table, GROUP,
+    member_config, open_member, profile, source, Engine, Network, Table, GROUP,
 };
 use crate::tests::{app_links, AppLinks};
 use crate::EngineHold;
@@ -2102,14 +2101,26 @@ mod mapped {
 /// chain whose lane stays full between two fragments is stopped by the drop marker, and the other
 /// member drops what it had of it; and each JOIN the member sends advertises the sequence number
 /// its socket takes next, not one numbered ahead of it.
+///
+/// Both behaviours it reads are the build's: the socket is held full while the put is made, which
+/// returns only where the group's driver holds a frame the socket refused (`multicast-send-hold`;
+/// without it the send waits on the socket until it takes the frame, as zenoh-pico's does), and
+/// the chain ends with the drop marker only where the session sends the stop fragment
+/// (`tx-fragment-credit`; without it the chain ends where it was cut, as zenoh-pico's does).
+#[cfg(all(feature = "multicast-send-hold", feature = "tx-fragment-credit"))]
 mod cut {
     use std::sync::atomic::AtomicBool;
+    use std::sync::Weak;
+
+    use wz_session_core::app_link_table::ProgramEvent;
 
     use wz_session_core::inbound::{parse_inbound, InboundFrame};
     use wz_session_core::join_decode::decode_join;
     use wz_session_core::qos::{CongestionControl, Priority};
     use wz_session_core::session_init_params::TxQueueConf;
 
+    use super::super::client_config;
+    use super::super::group_stack::MemberStack;
     use super::*;
 
     /// A payload whose put is a chain of several more fragments than a lane of one batch holds.
