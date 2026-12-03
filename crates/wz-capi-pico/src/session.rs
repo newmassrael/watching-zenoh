@@ -233,12 +233,17 @@ const fn pico_batch(bytes: usize) -> u16 {
 /// ([`TcpLinkMtu::Widest`](wz_session_core::session_init_params::TcpLinkMtu::Widest)), and an
 /// opening session refuses an InitAck that names a larger batch than it offered, as pico does
 /// ([`WiderInitAckBatch::Refuse`](wz_session_core::session_init_params::WiderInitAckBatch::Refuse)).
-fn pico_link_rx(limits: &SessionLimits) -> LinkRxConf {
+///
+/// The handshake's region extensions, which zenoh-pico's transport does not have, are read only
+/// under the `handshake-regions` policy of `policy`, the open's snapshot: off, the default, the
+/// session passes them over and announces no bound, as pico does.
+fn pico_link_rx(policy: &SessionPolicy, limits: &SessionLimits) -> LinkRxConf {
     LinkRxConf {
         buffer_size: wz_session_core::session_init_params::RX_BUFFER_SIZE,
         max_message_size: limits.pico_frag_max_bytes().most().unwrap_or(usize::MAX),
         tcp_mtu: wz_session_core::session_init_params::TcpLinkMtu::Widest,
         wider_init_ack_batch: wz_session_core::session_init_params::WiderInitAckBatch::Refuse,
+        handshake_regions: policy.handshake_regions(),
     }
 }
 
@@ -689,14 +694,15 @@ impl z_owned_session_t {
 /// the snapshot the open resolved from the config and hands the engine, how many links the session
 /// may hold by what it listens on, whether it dials a peer and how many faces it dials beside its
 /// dial role's (`dialled_besides`), and the numbers its links are opened with from that snapshot,
-/// `tx_queue` and what `pico_link_rx` and `pico_unicast_batch` read. The report is of the
-/// session the program holds, so it is never read from the build's values.
+/// `tx_queue` and `link_rx` (`pico_link_rx`), and what `pico_unicast_batch` reads. The report is
+/// of the session the program holds, so it is never read from the build's values.
 #[cfg(feature = "session-memory")]
 fn memory_basis(
     listen: Option<&str>,
     dials: bool,
     dialled_besides: usize,
     tx_queue: &TxQueueConf,
+    link_rx: &LinkRxConf,
     limits: &SessionLimits,
 ) -> crate::session_memory::MemoryBasis {
     crate::session_memory::MemoryBasis::of(
@@ -705,7 +711,7 @@ fn memory_basis(
         dials,
         pico_unicast_batch(limits),
         tx_queue,
-        &pico_link_rx(limits),
+        link_rx,
     )
 }
 
@@ -3084,12 +3090,14 @@ unsafe fn open_on_tokio(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRe
     } = request;
     let (policy, limits) = (snapshots.policy(), snapshots.limits());
     let (tx_queue, sn_resolution) = pico_link_policy(&policy, &limits);
+    let link_rx = pico_link_rx(&policy, &limits);
     #[cfg(feature = "session-memory")]
     let memory = memory_basis(
         listen.as_deref(),
         !connect.is_empty(),
         0,
         &tx_queue,
+        &link_rx,
         &limits,
     );
     // This ABI stays on one attempt: the retry the zenoh-c open gained reads
@@ -3157,7 +3165,7 @@ unsafe fn open_on_tokio(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRe
             lease_ms: pico_lease_ms(&limits),
             keep_alive: pico_keep_alive(&limits),
             sn_resolution,
-            link_rx: pico_link_rx(&limits),
+            link_rx,
             accept: pico_accept(&limits),
             // pico negotiates no transport capability on unicast: its InitSyn
             // carries the patch ext and nothing else
@@ -4595,6 +4603,7 @@ unsafe fn open_on_coop(
     let dial_whatami = request.dial_whatami;
     let (policy, limits) = (request.snapshots.policy(), request.snapshots.limits());
     let (tx_queue, sn_resolution) = pico_link_policy(&policy, &limits);
+    let link_rx = pico_link_rx(&policy, &limits);
     // The engine takes the id in the form an INIT carries, which the door made it in.
     let zid = request.zid;
     // The locator pico's one transport is opened on, which its admin space reports as the
@@ -4655,6 +4664,7 @@ unsafe fn open_on_coop(
         dials_stated || !found.is_empty(),
         if unicast_listens == 0 { max_faces } else { 0 },
         &tx_queue,
+        &link_rx,
         &limits,
     );
     let accept_pending = match wz_capi_coop::arena::admitted_handshakes(&limits) {
@@ -4849,7 +4859,7 @@ unsafe fn open_on_coop(
                 lease_ms: pico_lease_ms(&limits),
                 keep_alive: pico_keep_alive(&limits),
                 sn_resolution,
-                link_rx: pico_link_rx(&limits),
+                link_rx,
                 tx_queue,
                 timeouts: pico_session_timeouts(&limits),
                 open_timeout_ms: limits.pico_connect_timeout_ms() as u64,
@@ -6282,8 +6292,10 @@ mod build_numbers {
         stated(
             |limits| limits.select_pico_unicast_batch_bytes(value),
             |limits| {
-                let (tx_queue, _) = pico_link_policy(&SessionPolicy::defaults(), &limits);
-                let basis = memory_basis(None, true, 0, &tx_queue, &limits);
+                let policy = SessionPolicy::defaults();
+                let (tx_queue, _) = pico_link_policy(&policy, &limits);
+                let link_rx = pico_link_rx(&policy, &limits);
+                let basis = memory_basis(None, true, 0, &tx_queue, &link_rx, &limits);
                 assert_eq!(basis.limits, limits);
                 let memory = basis.report();
                 let queue = memory_row(&memory, c"link transmit queues");
@@ -6309,11 +6321,20 @@ mod build_numbers {
     fn session_memory_counts_the_stated_reassembly() {
         let tx_queue =
             |limits: &SessionLimits| pico_link_policy(&SessionPolicy::defaults(), limits).0;
+        let link_rx = |limits: &SessionLimits| pico_link_rx(&SessionPolicy::defaults(), limits);
         let value = another(caps::PICO_FRAG_MAX_BYTES);
         stated(
             |limits| limits.select_pico_frag_max_bytes(Quota::at_most(value)),
             |limits| {
-                let memory = memory_basis(None, true, 0, &tx_queue(&limits), &limits).report();
+                let memory = memory_basis(
+                    None,
+                    true,
+                    0,
+                    &tx_queue(&limits),
+                    &link_rx(&limits),
+                    &limits,
+                )
+                .report();
                 let reassembly = memory_row(&memory, c"link reassembly");
                 // Two for the dial's link on the tokio engine; the session's one pool on the
                 // cooperative engine.
@@ -6333,7 +6354,15 @@ mod build_numbers {
         stated(
             |limits| limits.select_pico_frag_max_bytes(Quota::UNBOUNDED),
             |limits| {
-                let memory = memory_basis(None, true, 0, &tx_queue(&limits), &limits).report();
+                let memory = memory_basis(
+                    None,
+                    true,
+                    0,
+                    &tx_queue(&limits),
+                    &link_rx(&limits),
+                    &limits,
+                )
+                .report();
                 assert_eq!(memory_row(&memory, c"link reassembly").count, None);
                 assert_eq!(memory.total(), None);
             },
@@ -6537,7 +6566,7 @@ mod build_numbers {
     #[test]
     fn pico_frag_max_bytes_with_nothing_stated_admits_what_the_build_admitted() {
         assert_eq!(
-            pico_link_rx(&SessionLimits::defaults()).max_message_size,
+            pico_link_rx(&SessionPolicy::defaults(), &SessionLimits::defaults()).max_message_size,
             caps::PICO_FRAG_MAX_BYTES
         );
     }
@@ -6550,17 +6579,50 @@ mod build_numbers {
         stated(
             |limits| limits.select_pico_frag_max_bytes(Quota::at_most(2)),
             |limits| {
-                let link_rx = pico_link_rx(&limits);
+                let policy = SessionPolicy::defaults();
+                let link_rx = pico_link_rx(&policy, &limits);
                 assert_eq!(link_rx.max_message_size, 2);
                 assert_eq!(
                     LinkRxConf {
                         max_message_size: caps::PICO_FRAG_MAX_BYTES,
                         ..link_rx
                     },
-                    pico_link_rx(&SessionLimits::defaults())
+                    pico_link_rx(&policy, &SessionLimits::defaults())
                 );
             },
         );
+    }
+
+    /// An open's links read the handshake's region extensions only under the session's
+    /// `handshake-regions` policy, off by default as zenoh-pico's transport has none, and the
+    /// policy moves nothing else they are told. Turned red by `pico_link_rx` reading anything but
+    /// the policy for them, the build or zenoh's default among them.
+    #[test]
+    fn an_opens_links_read_the_regions_only_under_the_policy() {
+        use wz_session_core::policy::HandshakeRegions;
+        let limits = SessionLimits::defaults();
+        let defaults = SessionPolicy::defaults();
+        assert_eq!(
+            pico_link_rx(&defaults, &limits).handshake_regions,
+            defaults.handshake_regions()
+        );
+        for (value, reads) in [(HandshakeRegions::On, true), (HandshakeRegions::Off, false)] {
+            let mut policy = SessionPolicy::defaults();
+            // A value outside the build's domain has nothing to select.
+            if policy.select_handshake_regions(value).is_err() {
+                continue;
+            }
+            let link_rx = pico_link_rx(&policy, &limits);
+            assert_eq!(link_rx.handshake_regions, reads, "under {value:?}");
+            assert_eq!(
+                LinkRxConf {
+                    handshake_regions: defaults.handshake_regions(),
+                    ..link_rx
+                },
+                pico_link_rx(&defaults, &limits),
+                "the policy moves the regions alone"
+            );
+        }
     }
 
     /// The tokio engine's open holds each open of an endpoint, and its handshake, to the bound the

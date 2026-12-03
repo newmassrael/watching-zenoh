@@ -309,6 +309,14 @@ pub struct LinkRxConf {
     /// What an opening session does with an InitAck that names a larger batch
     /// than its InitSyn advertised.
     pub wider_init_ack_batch: WiderInitAckBatch,
+    /// Whether the session reads the peer's region name off its Init and its
+    /// remote bound off its Open, and decides a bound of its own to announce,
+    /// in a build with `handshake-regions`. `true` is zenoh's, whose handshake
+    /// carries both (`io/zenoh-transport/src/unicast/establishment/ext/region_name.rs`);
+    /// `false` is zenoh-pico's, whose transport has neither: the two entries are
+    /// passed over as unread, so a malformed one refuses nothing, and no bound is
+    /// announced. The pico ABI states the session's policy of the same name.
+    pub handshake_regions: bool,
 }
 
 /// Upstream's default `transport/link/rx/buffer_size`, one batch of the
@@ -322,6 +330,7 @@ impl Default for LinkRxConf {
             max_message_size: RX_MAX_MESSAGE_SIZE,
             tcp_mtu: TcpLinkMtu::HalfMssMultiple,
             wider_init_ack_batch: WiderInitAckBatch::Adopt,
+            handshake_regions: true,
         }
     }
 }

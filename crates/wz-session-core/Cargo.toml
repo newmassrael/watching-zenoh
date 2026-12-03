@@ -186,7 +186,9 @@ south-subregions = ["alloc", "handshake-regions"]
 # decoder skips an extension that is not mandatory, so the peer's region and bound read as none and
 # a malformed value refuses nothing, and no bound is decided, so none is announced. On by default; the
 # pico ABI turns it on through its capability of the same name (deploy/wz-config.toml), which the
-# zenoh-pico preset leaves off.
+# zenoh-pico preset leaves off. A session reads them only where its link says so
+# (`LinkRxConf::handshake_regions`): zenoh's always, pico's while the session's policy of the same
+# name is on.
 handshake-regions = []
 
 # `ext-body-rules`: the rules of an extension chain's admission zenoh-pico's reader does not have

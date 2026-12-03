@@ -832,8 +832,9 @@ dial-address-reader = [
 # a malformed one refusing the handshake, and the bound this node announces for the peer decided
 # before its Open. Off, neither extension is read, each skipped as one the build does not know,
 # as zenoh-pico's decoder skips it, and no bound is announced. The session core's feature of the
-# same name, through the cooperative engine's; the tokio engine's runtime reads them whatever is
-# named, so it selects neither.
+# same name, through the cooperative engine's; the tokio engine's runtime has it whatever is named.
+# Either engine reads them only while the session's policy of the same name is on; off, the
+# default, it passes them over as zenoh-pico does.
 handshake-regions = [
     "wz-capi-core?/handshake-regions",
     "wz-capi-coop?/handshake-regions",

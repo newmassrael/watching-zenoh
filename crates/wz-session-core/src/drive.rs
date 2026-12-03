@@ -671,7 +671,8 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     // baseline).
     //
     // A build without `handshake-regions` reads no bound off either Open: the chain answers none,
-    // so an OpenSyn has nothing to refuse and an OpenAck takes none.
+    // so an OpenSyn has nothing to refuse and an OpenAck takes none. A session whose link does not
+    // read the regions (`reads_handshake_regions`) passes the entry over as such a build does.
     #[cfg(all(
         feature = "codec-open-body",
         feature = "session-unicast-accept",
@@ -1018,8 +1019,9 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     // decision reads (the peer's zid, role and region name) is the
     // admitted one, and before the event, because upstream fails the
     // handshake on an error here instead of sending its Open. A build
-    // without `handshake-regions` decides none and so announces none, as
-    // zenoh-pico's Open carries none.
+    // without `handshake-regions`, or a session whose link does not read
+    // the regions, decides none and so announces none, as zenoh-pico's
+    // Open carries none.
     #[cfg(all(
         feature = "codec-init-body",
         feature = "codec-open-body",

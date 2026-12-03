@@ -358,6 +358,92 @@ fn bundle() -> (
     (actions, link)
 }
 
+/// [`bundle`] over a link that reads the handshake's region extensions where `reads` says so
+/// (`LinkRxConf::handshake_regions`): zenoh's link with `true`, pico's under the
+/// `handshake-regions` policy off with `false`.
+fn bundle_reading_regions(
+    reads: bool,
+) -> (
+    Arc<SessionLinkActions<PlainRuntime, StillClock>>,
+    Arc<CountingLink>,
+) {
+    let link = Arc::new(CountingLink::default());
+    let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+    let mut params = params();
+    params.link_rx.handshake_regions = reads;
+    let actions =
+        SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params, StillClock)
+            .expect("the heap has room");
+    (actions, link)
+}
+
+/// A session reads the region extensions of its handshake only in a build with
+/// `handshake-regions` and over a link that says so; zenoh's link does. A session that does not
+/// read them takes no remote bound off an Open and refuses none it could not read, as zenoh-pico's
+/// transport, which has no such extension. Turned red by `reads_handshake_regions` reading the
+/// build alone, or by `admit_read_peer_remote_bound` judging a bound it does not read.
+#[test]
+fn a_session_reads_the_remote_bound_only_where_its_link_reads_the_regions() {
+    use crate::extbound::{Bound, InvalidBound};
+    let built = cfg!(feature = "handshake-regions");
+    assert!(
+        LinkRxConf::default().handshake_regions,
+        "zenoh's link reads the regions"
+    );
+    for reads in [true, false] {
+        let (actions, _link) = bundle_reading_regions(reads);
+        let reading = built && reads;
+        assert_eq!(actions.reads_handshake_regions(), reading, "reads: {reads}");
+        assert_eq!(
+            actions.admit_read_peer_remote_bound(Err(InvalidBound(2))),
+            !reading,
+            "a bound that does not read refuses the Open only where it is read (reads: {reads})"
+        );
+        assert_eq!(
+            actions.peer_remote_bound(),
+            None,
+            "a refused bound is not written"
+        );
+        assert!(actions.admit_read_peer_remote_bound(Ok(Some(Bound::South))));
+        assert_eq!(
+            actions.peer_remote_bound(),
+            reading.then_some(Bound::South),
+            "the bound is taken only where it is read (reads: {reads})"
+        );
+    }
+}
+
+/// A session that does not read the region extensions decides no bound to announce, whatever its
+/// south partition would place the peer in, so its Open carries none, as zenoh-pico's. The
+/// CONTROL is the session that reads them, which places a peer its one unfiltered subregion
+/// holds in the south. Turned red by `decide_local_remote_bound` placing the peer whatever the
+/// link reads.
+#[cfg(feature = "south-subregions")]
+#[test]
+fn a_session_decides_a_bound_only_where_its_link_reads_the_regions() {
+    use crate::extbound::Bound;
+    use crate::region_partition::{SouthPartition, SouthSubregion};
+    assert_eq!(crate::WhatAmI::from_wire(2), Some(crate::WhatAmI::Peer));
+    for reads in [true, false] {
+        let (actions, _link) = bundle_reading_regions(reads);
+        actions.set_south_partition(SouthPartition::Custom(alloc::vec![
+            SouthSubregion::default()
+        ]));
+        actions.fact_peer_whatami(|slot| *slot = Some(2));
+        let decided = reads.then_some(Bound::South);
+        assert_eq!(
+            actions.decide_local_remote_bound(),
+            Ok(decided),
+            "reads: {reads}"
+        );
+        assert_eq!(
+            actions.fact_local_remote_bound(|slot| *slot),
+            decided,
+            "the decision the Open stages (reads: {reads})"
+        );
+    }
+}
+
 /// A request staged on the session from outside its loop is owed until the loop takes it, and no
 /// longer: the word the loop reads at every step follows the requests as each raise and take left
 /// them. CONTROL: a new session owes nothing. Turned red by a raise or a take that leaves the word
@@ -3845,8 +3931,8 @@ mod facts_lock {
     }
 
     /// An awaited OpenAck is admitted, ends the wait and takes the peer's lease and bound in one
-    /// hold. Turned red by an admission that asks whether one is awaited, or writes the bound, in
-    /// a hold of its own.
+    /// hold; a session that does not read the region extensions takes no bound. Turned red by an
+    /// admission that asks whether one is awaited, or writes the bound, in a hold of its own.
     #[cfg(feature = "codec-open-body")]
     #[test]
     fn an_admitted_open_ack_ends_the_wait_and_takes_the_lease() {
@@ -3871,7 +3957,11 @@ mod facts_lock {
         });
         assert!(!awaiting, "the one awaited OpenAck has been taken");
         assert_eq!(lease, Some(5), "the lease the OpenAck advertised");
-        assert_eq!(bound, Some(Bound::South), "the bound the OpenAck announced");
+        assert_eq!(
+            bound,
+            actions.reads_handshake_regions().then_some(Bound::South),
+            "the bound the OpenAck announced, where the session reads it"
+        );
     }
 
     /// An OpenAck no one awaits is dropped and takes nothing, whatever it carries: the wait, the
@@ -3900,37 +3990,53 @@ mod facts_lock {
     }
 
     /// An awaited OpenAck whose remote bound is present and invalid refuses the handshake and
-    /// takes nothing: it is still awaited, and neither its lease nor a bound is written.
+    /// takes nothing: it is still awaited, and neither its lease nor a bound is written. A session
+    /// that does not read the region extensions passes the entry over and takes the OpenAck, as
+    /// zenoh-pico's transport, which has none. Turned red by an admission that judges a bound it
+    /// does not read, or takes one it refused.
     #[cfg(feature = "codec-open-body")]
     #[test]
     fn an_awaited_open_ack_with_an_invalid_bound_takes_nothing() {
         use crate::extbound::{peer_remote_bound, InvalidBound, REMOTE_BOUND_EXT_HEADER};
         use crate::session_actions::OpenAckAdmission;
         use crate::transport_profile::{ExtEntryOwned, ExtEntryOwnedVariant};
-        let (actions, _link) = bundle();
-        actions.fact_awaiting_open_ack(|slot| *slot = true);
-        let invalid = [ExtEntryOwned {
-            header: REMOTE_BOUND_EXT_HEADER,
-            body: ExtEntryOwnedVariant::CodecZenohExtZint(wz_codecs::ext_zint::ExtZint {
-                value: 2,
-            }),
-        }];
-        let bound = peer_remote_bound(&invalid);
-        assert_eq!(bound, Err(InvalidBound(2)), "a bound of 2 is neither bound");
-        assert_eq!(
-            actions.admit_open_ack(5, 10, bound),
-            OpenAckAdmission::BoundRefused
-        );
-        let (awaiting, lease, bound) = actions.with_facts(|facts| {
-            (
-                facts.handshake.awaiting_open_ack,
-                actions.fact_peer_open_lease_ms(|slot| *slot),
-                facts.handshake.peer_remote_bound,
-            )
-        });
-        assert!(awaiting, "a refused OpenAck ends no wait");
-        assert_eq!(lease, None, "a refused OpenAck adopts no lease");
-        assert_eq!(bound, None, "a refused bound is not written");
+        for reads in [true, false] {
+            let (actions, _link) = super::bundle_reading_regions(reads);
+            actions.fact_awaiting_open_ack(|slot| *slot = true);
+            let invalid = [ExtEntryOwned {
+                header: REMOTE_BOUND_EXT_HEADER,
+                body: ExtEntryOwnedVariant::CodecZenohExtZint(wz_codecs::ext_zint::ExtZint {
+                    value: 2,
+                }),
+            }];
+            let bound = peer_remote_bound(&invalid);
+            assert_eq!(bound, Err(InvalidBound(2)), "a bound of 2 is neither bound");
+            let reading = actions.reads_handshake_regions();
+            assert_eq!(reading, reads && cfg!(feature = "handshake-regions"));
+            assert_eq!(
+                actions.admit_open_ack(5, 10, bound),
+                if reading {
+                    OpenAckAdmission::BoundRefused
+                } else {
+                    OpenAckAdmission::Taken
+                },
+                "reads: {reads}"
+            );
+            let (awaiting, lease, bound) = actions.with_facts(|facts| {
+                (
+                    facts.handshake.awaiting_open_ack,
+                    actions.fact_peer_open_lease_ms(|slot| *slot),
+                    facts.handshake.peer_remote_bound,
+                )
+            });
+            assert_eq!(awaiting, reading, "only a refused OpenAck ends no wait");
+            assert_eq!(
+                lease,
+                (!reading).then_some(5),
+                "only a taken OpenAck adopts its lease"
+            );
+            assert_eq!(bound, None, "no bound is written either way");
+        }
     }
 
     /// The chain-boundary markers are read off the negotiated patch level: none before an Init
@@ -4096,7 +4202,9 @@ mod facts_lock {
     }
 
     /// An Init whose region does not read is refused before its patch is taken; one whose region
-    /// reads writes the region and caps the patch at the peer's level.
+    /// reads writes the region and caps the patch at the peer's level. A session that does not
+    /// read the region extensions takes no region and refuses none, and caps the patch alike.
+    /// Turned red by an admission that judges a region it does not read.
     #[cfg(all(
         feature = "codec-init-body",
         any(
@@ -4106,11 +4214,28 @@ mod facts_lock {
     ))]
     #[test]
     fn an_init_whose_region_does_not_read_takes_no_patch() {
+        use crate::extregion::{RegionName, RegionNameError};
+        let (actions, _link) = super::bundle_reading_regions(false);
+        assert!(
+            actions.admit_init_region_and_patch(Err(RegionNameError::Empty), 0),
+            "a session that does not read the regions refuses no region"
+        );
+        assert_eq!(actions.fact_negotiated_patch(|slot| *slot), Some(0));
+        let south = RegionName::new("south").expect("a valid region name");
+        assert!(actions.admit_init_region_and_patch(Ok(Some(south)), 0));
+        assert!(
+            actions.fact_peer_region(|slot| slot.is_none()),
+            "a session that does not read the regions takes none"
+        );
+
         let (actions, _link) = bundle();
-        let earlier = crate::extregion::RegionName::new("south").expect("a valid region name");
+        if !actions.reads_handshake_regions() {
+            return;
+        }
+        let earlier = RegionName::new("south").expect("a valid region name");
         actions.fact_peer_region(|slot| *slot = Some(earlier));
         assert!(
-            !actions.admit_init_region_and_patch(Err(crate::extregion::RegionNameError::Empty), 0),
+            !actions.admit_init_region_and_patch(Err(RegionNameError::Empty), 0),
             "a region that does not read refuses the Init"
         );
         assert_eq!(

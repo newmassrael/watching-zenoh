@@ -7623,7 +7623,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// What an admitted Init takes of the peer's region identity and patch level, under one hold
     /// of the facts: [`Self::admit_read_peer_region`] and then
     /// [`Self::negotiate_patch_against_peer`]. A region that does not read refuses the Init
-    /// (`false`) before the patch is taken, so a refused Init merges neither.
+    /// (`false`) before the patch is taken, so a refused Init merges neither; a session that does
+    /// not read the regions ([`Self::reads_handshake_regions`]) takes none and refuses none.
     // Called from the admission of a frame walk alone (`drive::decide_admitted`) and by the
     // bundle's tests, in the builds those compile in.
     #[cfg(all(
@@ -7642,14 +7643,27 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         region: Result<Option<crate::extregion::RegionName>, crate::extregion::RegionNameError>,
         peer_patch: u8,
     ) -> bool {
-        let Ok(region) = region else {
-            return false;
+        let region = if self.reads_handshake_regions() {
+            let Ok(region) = region else {
+                return false;
+            };
+            region
+        } else {
+            None
         };
         self.with_facts(|f| {
             f.handshake.peer_region = region;
             Self::lower_patch_to(&mut f.handshake.negotiated_patch, peer_patch);
         });
         true
+    }
+
+    /// Whether this session reads the region extensions of its handshake: in a build with
+    /// `handshake-regions`, where its link says so (`LinkRxConf::handshake_regions`). A session
+    /// that does not takes no region and no bound off the peer, refuses none it cannot read, and
+    /// decides none of its own, as zenoh-pico's transport, which has neither.
+    pub fn reads_handshake_regions(&self) -> bool {
+        cfg!(feature = "handshake-regions") && self.params.link_rx.handshake_regions
     }
 
     /// This node's region identity, `None` when it has none: the one the session was opened with
@@ -7676,11 +7690,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// [`Self::admit_peer_remote_bound`] over the bound as the walk of the chain answered it
-    /// (`crate::inbound::ExtChainRead::remote_bound`), held or read where its message lies.
+    /// (`crate::inbound::ExtChainRead::remote_bound`), held or read where its message lies. A
+    /// session that does not read the regions ([`Self::reads_handshake_regions`]) takes none and
+    /// refuses none.
     pub fn admit_read_peer_remote_bound(
         &self,
         bound: Result<Option<crate::extbound::Bound>, crate::extbound::InvalidBound>,
     ) -> bool {
+        // A session that does not read the regions passes the entry over, whatever it holds.
+        let bound = if self.reads_handshake_regions() {
+            bound
+        } else {
+            Ok(None)
+        };
         match bound {
             Ok(bound) => {
                 self.fact_peer_remote_bound(|s| *s = bound);
@@ -7745,8 +7767,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn decide_local_remote_bound(
         &self,
     ) -> Result<Option<crate::extbound::Bound>, crate::region_partition::RegionError> {
+        // A session that does not read the regions announces none, as zenoh-pico's Open.
         #[cfg(feature = "south-subregions")]
-        let decided = self.place_by_south_partition();
+        let decided = if self.reads_handshake_regions() {
+            self.place_by_south_partition()
+        } else {
+            Ok(None)
+        };
         // Without subregions the one partition is `Auto`, whose rule places no remote, so
         // the decision is to announce none, whatever the peer told us.
         #[cfg(not(feature = "south-subregions"))]
@@ -9309,7 +9336,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ///
     /// The OpenAck is judged in the same hold: refused, and nothing of it taken, when no OpenAck
     /// is awaited (`open_ack_awaited`'s question) or when its `0x7` REMOTE-BOUND is present and
-    /// invalid (`admit_peer_remote_bound`'s refusal). Its bound is taken with the rest.
+    /// invalid (`admit_peer_remote_bound`'s refusal). Its bound is taken with the rest; a session
+    /// that does not read the regions takes none and refuses none.
     // Called from the admission of a frame walk alone (`drive::decide_admitted`) and by the
     // bundle's tests, in the builds those compile in.
     #[cfg(all(
@@ -9329,8 +9357,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             if !f.handshake.awaiting_open_ack {
                 return OpenAckAdmission::NotAwaited;
             }
-            let Ok(bound) = bound else {
-                return OpenAckAdmission::BoundRefused;
+            let bound = if self.reads_handshake_regions() {
+                let Ok(bound) = bound else {
+                    return OpenAckAdmission::BoundRefused;
+                };
+                bound
+            } else {
+                None
             };
             f.handshake.peer_remote_bound = bound;
             f.handshake.awaiting_open_ack = false;

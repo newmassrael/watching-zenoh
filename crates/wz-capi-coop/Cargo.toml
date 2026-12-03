@@ -417,7 +417,9 @@ dial-address-reader = ["wz-runtime-coop/dial-address-reader"]
 # feature of the same name: the peer's region name and bound read, a malformed one refusing the
 # handshake, and the bound announced for the peer decided. Without it each is an extension the
 # session does not know, skipped as zenoh-pico's decoder skips it, and no bound is announced, so
-# a face meets its peer as it would an `Auto` node's.
+# a face meets its peer as it would an `Auto` node's. With it the engine reads them only where its
+# config's link says so (`LinkRxConf::handshake_regions`), which the pico ABI takes from the
+# session's policy of the same name.
 handshake-regions = ["wz-session-core/handshake-regions"]
 # `ext-body-rules`: the rules of an extension chain's admission zenoh-pico's reader does not have,
 # the session core's feature of the same name: the reserved encoding refused, a timestamp stack
