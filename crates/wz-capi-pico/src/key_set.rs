@@ -10,7 +10,7 @@
 //! the program hands its arrays at run time, in its own memory, and the door judges the whole table
 //! when it is handed (`KeyCatalogue::try_new`), so a table a session holds is one whose reads
 //! cannot go out of range. The arrays are borrowed, not copied, as the rows of
-//! `zext_config_entity_links` are: no heap and no limit, which a build with no heap needs. A
+//! `zext_config_set_entity_links` are: no heap and no limit, which a build with no heap needs. A
 //! session whose `key-set` policy resolves `closed` takes a peer's message, a key a peer
 //! declares, a reply and a local declaration only as the table admits them; `z_open` refuses a
 //! config that states a table its session would not ask (`key-set` open).

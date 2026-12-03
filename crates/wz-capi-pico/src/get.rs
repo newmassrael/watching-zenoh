@@ -2390,7 +2390,7 @@ mod tests {
             let mut out = crate::zid::z_id_t { id: [0; 16] };
             let loaned = marshal as *const ReplyMarshal as *const z_loaned_reply_t;
             // SAFETY: a reply this crate marshalled, and an out of this frame.
-            let code = unsafe { crate::link_peer::zext_reply_link_peer(loaned, &mut out) };
+            let code = unsafe { crate::link_peer::zext_reply_get_link_peer(loaned, &mut out) };
             (code, out.id)
         };
         let mut id = [0u8; 16];

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The local binding of a group link, read for the program's stack: `zext_group_binding` reads the
+//! The local binding of a group link, read for the program's stack: `zext_group_binding_from_locator` reads the
 //! locator a `ZEXT_LINK_GROUP` open is handed with the session's own reader of a group endpoint
 //! (`wz_session_core::group_locator::parse_group_locator`, the one every engine opens a group's
 //! sockets by), and writes the group, the address the sending side binds (`bind=`) and the
@@ -24,19 +24,21 @@ use crate::ffi::guarded;
 use crate::result::{ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_NULL, Z_OK};
 use crate::sized::{Out, SizedOut};
 
+/// The family of a link's address (`ZEXT_LINK_ADDRESS_*`).
+pub type zext_link_address_family_t = u8;
 /// No address: the member is not stated.
-pub const ZEXT_LINK_ADDRESS_NONE: u8 = 0;
+pub const ZEXT_LINK_ADDRESS_NONE: zext_link_address_family_t = 0;
 /// An IPv4 address, in the first four bytes of `address`.
-pub const ZEXT_LINK_ADDRESS_IPV4: u8 = 4;
+pub const ZEXT_LINK_ADDRESS_IPV4: zext_link_address_family_t = 4;
 /// An IPv6 address.
-pub const ZEXT_LINK_ADDRESS_IPV6: u8 = 6;
+pub const ZEXT_LINK_ADDRESS_IPV6: zext_link_address_family_t = 6;
 
 /// An address and port of a link, in a form a C program's stack reads without parsing text.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct zext_link_address_t {
     /// `ZEXT_LINK_ADDRESS_*`.
-    pub family: u8,
+    pub family: zext_link_address_family_t,
     /// Zero.
     pub reserved: u8,
     /// The port, in host order; 0 where none is stated.
@@ -175,9 +177,9 @@ fn binding_of(locator: &str) -> Result<zext_group_binding_t, ZResult> {
 /// `locator` is null or a NUL-terminated string; `out` is null or holds `struct_size` writable
 /// bytes.
 #[no_mangle]
-pub unsafe extern "C" fn zext_group_binding(
-    locator: *const c_char,
+pub unsafe extern "C" fn zext_group_binding_from_locator(
     out: *mut zext_group_binding_t,
+    locator: *const c_char,
 ) -> ZResult {
     guarded(|| {
         if locator.is_null() {
@@ -215,7 +217,7 @@ mod tests {
             iface_len: 0,
         };
         // SAFETY: a NUL-terminated locator and a whole struct.
-        let code = unsafe { zext_group_binding(locator.as_ptr(), &mut out) };
+        let code = unsafe { zext_group_binding_from_locator(&mut out, locator.as_ptr()) };
         (code, out)
     }
 
@@ -318,15 +320,21 @@ mod tests {
         let mut out = read(c"udp/239.7.7.7:7447").1;
         // SAFETY: each pointer is null, or live and whole.
         unsafe {
-            assert_eq!(zext_group_binding(core::ptr::null(), &mut out), Z_ERR_NULL);
             assert_eq!(
-                zext_group_binding(c"udp/239.7.7.7:7447".as_ptr(), core::ptr::null_mut()),
+                zext_group_binding_from_locator(&mut out, core::ptr::null()),
+                Z_ERR_NULL
+            );
+            assert_eq!(
+                zext_group_binding_from_locator(
+                    core::ptr::null_mut(),
+                    c"udp/239.7.7.7:7447".as_ptr()
+                ),
                 Z_ERR_NULL
             );
         }
         crate::sized::a_short_struct_is_refused_untouched(
             // SAFETY: the check's struct holds its bytes.
-            |at| unsafe { zext_group_binding(c"udp/239.7.7.7:7447".as_ptr(), at) },
+            |at| unsafe { zext_group_binding_from_locator(at, c"udp/239.7.7.7:7447".as_ptr()) },
             crate::result::Z_EINVAL,
         );
     }
@@ -354,9 +362,9 @@ mod tests {
         };
         // SAFETY: `held` holds the `struct_size` bytes it states.
         let code = unsafe {
-            zext_group_binding(
-                c"udp/239.7.7.7:7447".as_ptr(),
+            zext_group_binding_from_locator(
                 (&mut held as *mut Later).cast(),
+                c"udp/239.7.7.7:7447".as_ptr(),
             )
         };
         assert_eq!(code, Z_OK);

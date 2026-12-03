@@ -6241,7 +6241,7 @@ mod tests {
         let read = |loaned: *const z_loaned_sample_t| {
             let mut out = crate::zid::z_id_t { id: [0; 16] };
             // SAFETY: a loaned sample of this crate, and an out of this frame.
-            let code = unsafe { crate::link_peer::zext_sample_link_peer(loaned, &mut out) };
+            let code = unsafe { crate::link_peer::zext_sample_get_link_peer(loaned, &mut out) };
             (code, out.id)
         };
         let mut id = [0u8; 16];

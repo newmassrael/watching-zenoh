@@ -782,6 +782,7 @@ mod sized;
     feature = "get-options",
     feature = "remote-declaration-watch",
     feature = "declarations-synced-event",
+    feature = "open-declared",
     all(
         not(wz_additional_apart),
         any(
@@ -803,6 +804,7 @@ mod sized_in;
     feature = "remote-declaration-watch",
     feature = "declarations-synced-event",
     feature = "publication-options",
+    feature = "open-declared",
     all(
         not(wz_additional_apart),
         any(

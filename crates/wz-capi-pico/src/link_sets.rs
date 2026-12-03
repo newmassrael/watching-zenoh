@@ -56,9 +56,9 @@ pub use crate::link_slots::zext_link_set_t;
 /// `out` must be null or writable; `slots` null or readable for `count` bytes.
 #[no_mangle]
 pub unsafe extern "C" fn zext_link_set_from_slots(
+    out: *mut zext_link_set_t,
     slots: *const u8,
     count: usize,
-    out: *mut zext_link_set_t,
 ) -> ZResult {
     if out.is_null() || (slots.is_null() && count != 0) {
         return Z_ERR_NULL;
@@ -360,28 +360,28 @@ pub(crate) mod tests {
         // SAFETY: live values of this frame.
         unsafe {
             assert_eq!(
-                zext_link_set_from_slots(named.as_ptr(), named.len(), &mut out),
+                zext_link_set_from_slots(&mut out, named.as_ptr(), named.len()),
                 Z_OK
             );
             assert_eq!(out.slots, 1 | (1 << 32) | (1 << 63));
             let mut kept = zext_link_set_t { slots: 0xAA };
             assert_eq!(
-                zext_link_set_from_slots(named.as_ptr(), 0, &mut kept),
+                zext_link_set_from_slots(&mut kept, named.as_ptr(), 0),
                 Z_EINVAL,
                 "no slot is no set"
             );
             assert_eq!(
-                zext_link_set_from_slots([1u8, 64].as_ptr(), 2, &mut kept),
+                zext_link_set_from_slots(&mut kept, [1u8, 64].as_ptr(), 2),
                 Z_EINVAL,
                 "slot 64 is past the slots"
             );
             assert_eq!(kept.slots, 0xAA, "a refusal writes nothing");
             assert_eq!(
-                zext_link_set_from_slots(core::ptr::null(), 1, &mut kept),
+                zext_link_set_from_slots(&mut kept, core::ptr::null(), 1),
                 Z_ERR_NULL
             );
             assert_eq!(
-                zext_link_set_from_slots(named.as_ptr(), 1, core::ptr::null_mut()),
+                zext_link_set_from_slots(core::ptr::null_mut(), named.as_ptr(), 1),
                 Z_ERR_NULL
             );
         }

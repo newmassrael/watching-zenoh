@@ -98,7 +98,7 @@ static z_result_t step_out_cycle(const z_loaned_session_t *session, z_clock_t *d
     for (;;) {
         z_clock_t now = z_clock_now();
         unsigned long left = zp_clock_elapsed_ms_since(deadline, &now);
-        z_result_t stepped = zext_session_step(session, (uint32_t)left);
+        z_result_t stepped = zext_session_step(session, (uint32_t)left, NULL);
         if (stepped != Z_OK || left == 0) return stepped;
     }
 }
@@ -219,12 +219,12 @@ int main(void) {
     CHECK(in_order, "the cycles' samples were received out of order");
     CHECK(program_time_reads() > reads_before, "the session's steps never read the program's time");
 
-    rc = zext_session_step(z_session_loan(&listener), 0);
+    rc = zext_session_step(z_session_loan(&listener), 0, NULL);
     CHECK(rc == ZEXT_ERR_READ_TASK_RUNS, "a step of a session whose read task runs answered %d", (int)rc);
 
     z_subscriber_drop(z_subscriber_move(&subscriber));
     z_close(z_session_loan_mut(&dialer), NULL);
-    rc = zext_session_step(z_session_loan(&dialer), 0);
+    rc = zext_session_step(z_session_loan(&dialer), 0, NULL);
     CHECK(rc == _Z_ERR_SESSION_CLOSED, "a step of the closed session answered %d", (int)rc);
     z_session_drop(z_session_move(&dialer));
     ex_close(&listener);

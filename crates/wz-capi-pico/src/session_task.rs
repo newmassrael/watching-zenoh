@@ -57,7 +57,7 @@ fn task_of(handle: &PicoSessionHandle, index: usize) -> Result<(), ZResult> {
 /// # Safety
 /// `session` is a loaned session of this library, or null; `out` is null or writable.
 #[no_mangle]
-pub unsafe extern "C" fn zext_session_task_count(
+pub unsafe extern "C" fn zext_session_get_task_count(
     session: *const z_loaned_session_t,
     out: *mut usize,
 ) -> ZResult {
@@ -86,7 +86,7 @@ pub unsafe extern "C" fn zext_session_task_count(
 /// # Safety
 /// `session` is a loaned session of this library, or null; `out` is null or writable.
 #[no_mangle]
-pub unsafe extern "C" fn zext_session_task_name(
+pub unsafe extern "C" fn zext_session_get_task_name(
     session: *const z_loaned_session_t,
     index: usize,
     out: *mut *const c_char,
@@ -226,11 +226,11 @@ mod tests {
         // SAFETY: null is the case each door handles itself; the outs are this frame's.
         unsafe {
             assert_eq!(
-                zext_session_task_count(core::ptr::null(), &mut count),
+                zext_session_get_task_count(core::ptr::null(), &mut count),
                 Z_ERR_NULL
             );
             assert_eq!(
-                zext_session_task_name(core::ptr::null(), 0, &mut name),
+                zext_session_get_task_name(core::ptr::null(), 0, &mut name),
                 Z_ERR_NULL
             );
             assert_eq!(zext_session_task_arm(core::ptr::null(), 0), Z_ERR_NULL);
