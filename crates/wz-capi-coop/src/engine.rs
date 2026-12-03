@@ -14136,11 +14136,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         })
     }
 
-    /// The session's state for what a step that ended the session left to hand out: reached past
-    /// that end, which [`Self::live`] refuses, until the program's close lets go of what the
-    /// session holds (`Core::released`). `None` once it has: the close ended every get itself,
-    /// and nothing of the session is handed out after it.
-    #[cfg(feature = "query")]
+    /// The session's state for what a step that ended the session left to hand out, and for what
+    /// the program lets go of there: reached past that end, which [`Self::live`] refuses, until
+    /// the program's close lets go of what the session holds (`Core::released`). `None` once it
+    /// has: the close ended every get and let go of every watch itself, and nothing of the session
+    /// is handed out after it.
+    #[cfg(any(
+        feature = "query",
+        feature = "remote-declaration-watch",
+        feature = "declarations-synced-event"
+    ))]
     fn unreleased(&self) -> Option<CoreGuard<'_, L, C>> {
         let guard = self.core.lock();
         #[cfg(test)]
@@ -19752,8 +19757,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         feature = "declarations-synced-event"
     ))]
     fn undeclare_decl_watch(&self, id: DeclWatchId) -> bool {
-        // A closed session let go of every watch at its close.
-        let sink = match self.live() {
+        // A session a step ended keeps its watches until the program's close lets them go, and the
+        // watch's owner waits for its sink to be let go of: the watch leaves its table all the
+        // same. A session the close released holds no watch.
+        let sink = match self.unreleased() {
             Some(mut core) => self.decl_watches.undeclare(&mut core.0.session.app, id),
             None => None,
         };

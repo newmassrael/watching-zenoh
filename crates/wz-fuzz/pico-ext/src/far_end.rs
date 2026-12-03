@@ -16,9 +16,11 @@
 //!
 //! What the far end holds whatever the input: the handshake opens the session (a failure is the
 //! harness's, and every input shows it); every call of the program's answers a code its
-//! documentation states; every link the session opens on the program is closed on it exactly once,
-//! no call reaches the program after its `drop(context)`, and that drop runs once, once the session
-//! and the program let the transport go.
+//! documentation states; every link the session opens on the program ends there exactly once,
+//! closed on it by the session or ended by the program (`zext_transport_failed`), and one the
+//! program ended is never closed on it (`NoCloseOnGone` in `docs/formal/app-transport`); no call
+//! reaches the program after its `drop(context)`, and that drop runs once, once the session and the
+//! program let the transport go.
 
 use std::collections::HashSet;
 use std::ffi::{c_char, c_void, CStr};
@@ -100,9 +102,9 @@ struct Far {
     /// The replies the far end still owes the link it was dialled on last, in order.
     replies: Mutex<Vec<Vec<u8>>>,
     opens: AtomicUsize,
-    closes: AtomicUsize,
-    /// The links the session closed on the program, each recorded before its close returns.
-    closed_links: Mutex<HashSet<zext_link_t>>,
+    /// How each link the session dialled ended on the program, each close recorded before it
+    /// returns.
+    links: Mutex<LinkLedger>,
     drops: AtomicUsize,
     dropped: AtomicBool,
 }
@@ -122,6 +124,68 @@ impl Far {
             !self.dropped.load(Ordering::SeqCst),
             "the program's {what} was called after its drop"
         );
+    }
+
+    fn ledger(&self) -> std::sync::MutexGuard<'_, LinkLedger> {
+        self.links.lock().expect("the links' ledger")
+    }
+}
+
+/// The links the session dialled on the program, and how each ended there: closed by the session
+/// (the program's `close`) or ended by the program (`zext_transport_failed` answered `Z_OK`). The
+/// transport lets a link the program ended go without a close, and closes every other link it
+/// lets go once, so each link dialled ends in exactly one of the two ways.
+#[derive(Default)]
+struct LinkLedger {
+    opened: Vec<zext_link_t>,
+    closed: HashSet<zext_link_t>,
+    gone: HashSet<zext_link_t>,
+}
+
+impl LinkLedger {
+    fn opened(&mut self, link: zext_link_t) {
+        self.opened.push(link);
+    }
+
+    fn closed(&mut self, link: zext_link_t) {
+        assert!(
+            !self.gone.contains(&link),
+            "the session closed link {link} on the program after the program ended it"
+        );
+        assert!(
+            self.closed.insert(link),
+            "the session closed link {link} on the program twice"
+        );
+    }
+
+    fn gone(&mut self, link: zext_link_t) {
+        assert!(
+            !self.closed.contains(&link),
+            "the program ended link {link} after its close, and the transport took it"
+        );
+        self.gone.insert(link);
+    }
+
+    /// Whether `link` has ended on the program, so a call naming it may meet a handle the
+    /// transport no longer holds.
+    fn ended(&self, link: zext_link_t) -> bool {
+        self.closed.contains(&link) || self.gone.contains(&link)
+    }
+
+    /// Hold every link dialled to having ended once, and every close to a link dialled.
+    fn settled(&self) {
+        for link in &self.opened {
+            assert!(
+                self.ended(*link),
+                "link {link} the session dialled was neither closed on the program nor ended by it"
+            );
+        }
+        for link in &self.closed {
+            assert!(
+                self.opened.contains(link),
+                "the session closed link {link}, which it never dialled, on the program"
+            );
+        }
     }
 }
 
@@ -153,6 +217,7 @@ unsafe extern "C" fn on_open(
         return ZEXT_LINK_FAILED;
     }
     far.opens.fetch_add(1, Ordering::SeqCst);
+    far.ledger().opened(link);
     far.link.store(link, Ordering::SeqCst);
     *far.replies.lock().expect("the replies' lock") = handshake();
     ZEXT_LINK_OK
@@ -196,13 +261,7 @@ unsafe extern "C" fn on_send(
 unsafe extern "C" fn on_close(context: *mut c_void, link: zext_link_t) {
     let far = far(context);
     far.called("close");
-    far.closes.fetch_add(1, Ordering::SeqCst);
-    let fresh = far
-        .closed_links
-        .lock()
-        .expect("the closed links' lock")
-        .insert(link);
-    assert!(fresh, "the session closed link {link} on the program twice");
+    far.ledger().closed(link);
 }
 
 unsafe extern "C" fn on_drop(context: *mut c_void) {
@@ -248,8 +307,7 @@ impl FarEnd {
             link: AtomicU64::new(0),
             replies: Mutex::new(Vec::new()),
             opens: AtomicUsize::new(0),
-            closes: AtomicUsize::new(0),
-            closed_links: Mutex::new(HashSet::new()),
+            links: Mutex::new(LinkLedger::default()),
             drops: AtomicUsize::new(0),
             dropped: AtomicBool::new(false),
         });
@@ -403,9 +461,9 @@ impl FarEnd {
     }
 
     /// Tell the session the link it dialled last failed, for `cause` (read no further than its
-    /// `struct_size`), and step it: the session closes the link on the program as it lets it go,
-    /// and a dialled session dials again on its schedule, which the far end answers as it answered
-    /// the first dial. The program's call's answer.
+    /// `struct_size`), and step it: a link the call ended (`Z_OK`) the session lets go without
+    /// closing it on the program, and a dialled session dials again on its schedule, which the far
+    /// end answers as it answered the first dial. The program's call's answer.
     pub fn fail(&mut self, cause: &zext_link_cause_t) -> ZResult {
         let link = self.far.link.load(Ordering::SeqCst);
         // SAFETY: the program's live transport; `cause` is readable for its `struct_size`.
@@ -421,15 +479,13 @@ impl FarEnd {
                 ZEXT_ERR_LINK_UNKNOWN,
             ],
         );
-        if rc == ZEXT_ERR_LINK_UNKNOWN {
-            assert!(
-                self.far
-                    .closed_links
-                    .lock()
-                    .expect("the closed links' lock")
-                    .contains(&link),
-                "transport_failed: link {link} is unknown and the session never closed it"
-            );
+        match rc {
+            Z_OK => self.far.ledger().gone(link),
+            ZEXT_ERR_LINK_UNKNOWN => assert!(
+                self.far.ledger().ended(link),
+                "transport_failed: link {link} is unknown and has not ended on the program"
+            ),
+            _ => {}
         }
         self.step();
         rc
@@ -486,8 +542,8 @@ impl FarEnd {
                 }
                 ZEXT_ERR_LINK_UNKNOWN => {
                     assert!(
-                        self.far.closed_links.lock().expect("the closed links' lock").contains(&link),
-                        "transport_received: link {link} is unknown and the session never closed it"
+                        self.far.ledger().ended(link),
+                        "transport_received: link {link} is unknown and has not ended on the program"
                     );
                     return;
                 }
@@ -528,10 +584,71 @@ impl FarEnd {
             1,
             "the program's drop ran more than once"
         );
-        assert_eq!(
-            self.far.closes.load(Ordering::SeqCst),
-            self.far.opens.load(Ordering::SeqCst),
-            "the links opened on the program are not each closed once"
-        );
+        self.far.ledger().settled();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::LinkLedger;
+
+    /// A link the program ended and a link the session closed each settle, the way a dial, its
+    /// failure and the dial after it end. Turned red by a ledger that holds every link dialled to a
+    /// close, as the transport's contract does not.
+    #[test]
+    fn a_link_closed_and_a_link_the_program_ended_each_settle() {
+        let mut ledger = LinkLedger::default();
+        ledger.opened(1);
+        ledger.gone(1);
+        ledger.opened(2);
+        ledger.closed(2);
+        assert!(ledger.ended(1) && ledger.ended(2));
+        ledger.settled();
+    }
+
+    #[test]
+    #[should_panic(expected = "after the program ended it")]
+    fn a_close_of_a_link_the_program_ended_is_refused() {
+        let mut ledger = LinkLedger::default();
+        ledger.opened(1);
+        ledger.gone(1);
+        ledger.closed(1);
+    }
+
+    #[test]
+    #[should_panic(expected = "twice")]
+    fn a_second_close_is_refused() {
+        let mut ledger = LinkLedger::default();
+        ledger.opened(1);
+        ledger.closed(1);
+        ledger.closed(1);
+    }
+
+    #[test]
+    #[should_panic(expected = "after its close")]
+    fn an_end_the_transport_took_after_the_close_is_refused() {
+        let mut ledger = LinkLedger::default();
+        ledger.opened(1);
+        ledger.closed(1);
+        ledger.gone(1);
+    }
+
+    #[test]
+    #[should_panic(expected = "neither closed on the program nor ended by it")]
+    fn a_link_dialled_and_never_ended_is_refused() {
+        let mut ledger = LinkLedger::default();
+        ledger.opened(1);
+        ledger.opened(2);
+        ledger.closed(2);
+        assert!(!ledger.ended(1));
+        ledger.settled();
+    }
+
+    #[test]
+    #[should_panic(expected = "which it never dialled")]
+    fn a_close_of_a_link_never_dialled_is_refused() {
+        let mut ledger = LinkLedger::default();
+        ledger.closed(7);
+        ledger.settled();
     }
 }

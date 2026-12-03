@@ -4,9 +4,11 @@
 //! The records a peer sends over a `tls/` link, into the library's Mbed TLS channel on the
 //! cooperative engine (`tls-mbedtls`): the bytes of a client that dialled a session's `tls/`
 //! listener, and the bytes of a server a session dialled over `tls/`, each from the far end of a
-//! loopback socket, as a C program's peer would send them. The listener is opened once for the
-//! process and every input reaches it on a connection of its own, so what one input leaves in the
-//! listener (a held accept, a partial record) is what the next one meets.
+//! loopback socket, as a C program's peer would send them. Each input opens the session it reaches
+//! and closes it before it ends, the listener among them: a session keeps its state in the
+//! system's pages (`wz-capi-pico`'s `os::pages`), which the leak checker does not read, so a
+//! session left open past an input would have every block of the allocator it still holds read as
+//! lost.
 //!
 //! Input: the first byte chooses the end (even: a client of the listener; odd: the server a session
 //! dials), the rest is what that peer sends, written as it is and the connection then shut for
@@ -20,7 +22,6 @@
 use std::ffi::{CStr, CString};
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
-use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use libfuzzer_sys::fuzz_target;
@@ -42,12 +43,6 @@ const PRIVATE_KEY: &CStr = c"LS0tLS1CRUdJTiBQUklWQVRFIEtFWS0tLS0tCk1JR0hBZ0VBTUJ
 /// How long the far end waits for what it reads, and a connection for its end.
 const PATIENCE: Duration = Duration::from_secs(2);
 
-/// The listening session, opened once, and the port it listens on.
-struct Listening {
-    session: usize,
-    port: u16,
-}
-
 /// A free loopback port: bound, read and let go, which the session then binds.
 fn free_port() -> u16 {
     let probe = TcpListener::bind(("127.0.0.1", 0)).expect("a loopback port");
@@ -66,38 +61,33 @@ unsafe fn insert(config: &mut z_owned_config_t, key: u8, value: &CStr) {
     );
 }
 
-fn listening() -> &'static Listening {
-    static LISTENING: OnceLock<Listening> = OnceLock::new();
-    LISTENING.get_or_init(|| {
-        let port = free_port();
-        let endpoint = CString::new(format!("tls/127.0.0.1:{port}")).expect("no NUL");
-        // SAFETY: a fresh config and session, kept for the process.
-        unsafe {
-            let mut config: z_owned_config_t = core::mem::zeroed();
-            assert_eq!(z_config_default(&mut config), Z_OK);
-            insert(&mut config, Z_CONFIG_LISTEN_KEY, &endpoint);
-            insert(
-                &mut config,
-                Z_CONFIG_TLS_LISTEN_CERTIFICATE_BASE64_KEY,
-                CERTIFICATE,
-            );
-            insert(
-                &mut config,
-                Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_BASE64_KEY,
-                PRIVATE_KEY,
-            );
-            let session: &'static mut z_owned_session_t = Box::leak(Box::new(core::mem::zeroed()));
-            let rc = z_open(session, z_config_move(&mut config), core::ptr::null());
-            assert_eq!(
-                rc, Z_OK,
-                "the listener opens on {endpoint:?}: the harness is wrong"
-            );
-            Listening {
-                session: session as *mut z_owned_session_t as usize,
-                port,
-            }
-        }
-    })
+/// A session that listens with the target's identity on a free loopback port, and the port.
+fn listener() -> (z_owned_session_t, u16) {
+    let port = free_port();
+    let endpoint = CString::new(format!("tls/127.0.0.1:{port}")).expect("no NUL");
+    // SAFETY: a fresh config and session, which the caller closes and drops.
+    unsafe {
+        let mut config: z_owned_config_t = core::mem::zeroed();
+        assert_eq!(z_config_default(&mut config), Z_OK);
+        insert(&mut config, Z_CONFIG_LISTEN_KEY, &endpoint);
+        insert(
+            &mut config,
+            Z_CONFIG_TLS_LISTEN_CERTIFICATE_BASE64_KEY,
+            CERTIFICATE,
+        );
+        insert(
+            &mut config,
+            Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_BASE64_KEY,
+            PRIVATE_KEY,
+        );
+        let mut session: z_owned_session_t = core::mem::zeroed();
+        let rc = z_open(&mut session, z_config_move(&mut config), core::ptr::null());
+        assert_eq!(
+            rc, Z_OK,
+            "the listener opens on {endpoint:?}: the harness is wrong"
+        );
+        (session, port)
+    }
 }
 
 /// Write `bytes` on `stream` and shut it for writing, then read what the other end sends until
@@ -122,10 +112,10 @@ fn send_and_drain(mut stream: TcpStream, bytes: &[u8]) {
     }
 }
 
-/// A client of the listener that sends `bytes`.
+/// A client of a listener that sends `bytes`.
 fn client(bytes: &[u8]) {
-    let listening = listening();
-    let stream = TcpStream::connect(("127.0.0.1", listening.port)).expect("the listener accepts");
+    let (mut session, port) = listener();
+    let stream = TcpStream::connect(("127.0.0.1", port)).expect("the listener accepts");
     send_and_drain(stream, bytes);
     let mut links = zext_session_links_t {
         struct_size: core::mem::size_of::<zext_session_links_t>(),
@@ -135,13 +125,13 @@ fn client(bytes: &[u8]) {
         accepted_synced: usize::MAX,
         lost_frames: u64::MAX,
     };
-    // SAFETY: the listening session lives for the process; `links` is writable.
-    let rc = unsafe {
-        zext_session_links(
-            z_session_loan(listening.session as *const z_owned_session_t),
-            &mut links,
-        )
-    };
+    // SAFETY: the listening session is live until it is dropped below; `links` is writable.
+    let rc = unsafe { zext_session_links(z_session_loan(&session), &mut links) };
+    // SAFETY: the session this input opened, closed and dropped once.
+    unsafe {
+        z_close(z_session_loan_mut(&mut session), core::ptr::null());
+        z_session_drop(z_session_move(&mut session));
+    }
     assert_eq!(rc, Z_OK, "session_links of the listener");
     assert_eq!(
         links.accepted, 0,
