@@ -4924,8 +4924,9 @@ int main(void) {
      * interface. A key arrives; nothing retires.
      * 94: each `network` direction gains `vlan_ids_more` and
      * `interface_ids_more`, each list's own overflow beside their union
-     * `ids_more`. Keys arrive; nothing retires. */
-    revisioned[2].revision = 94;
+     * `ids_more`. Keys arrive; nothing retires.
+     * 95: `ids_more` is announced for retirement; 96 drops it. */
+    revisioned[2].revision = 96;
     revisioned[2].doc = NULL;
     rc = wz_dissect_pcap_fields(pcap, sizeof pcap, 0, &revisioned[2].doc);
     CHECK(rc == WZ_DISSECT_OK, "fields rc=%d", rc);

@@ -12025,6 +12025,40 @@
       "carry_forward_bullets": [
         "MP2 machine half waits for the SCE pin move that compiles the transport chart; MP11 carries D5.5's member rows."
       ]
+    },
+    "Round 4868": {
+      "decision_summary": "`ids_more` in each flow direction's `network` entry is retired by the two-step dance the document revision table prescribes, both steps in one landing. Revision 95 of the field document (row_facts 35) announces it in `retiring`; revision 96 (row_facts 36) drops it.\n\nThe previous round kept it as the union of `vlan_ids_more` and `interface_ids_more` and left its removal to its consumer. That consumer has since moved to the two per-list keys and reports that it reads `ids_more` nowhere, so no reader remains to be given a window between the announcement and the drop. A reader that wants the union reads `vlan_ids_more || interface_ids_more`. This also pays the previous round's carry.",
+      "changes_bullets": [
+        "wz-capture doc_revision: fields 95 (announce `ids_more`) and 96 (drop it), row_facts 35 and 36 likewise.",
+        "wz-capture fields_json: `ids_more` no longer written; the test asserts the per-list keys alone.",
+        "wz-capi-dissect: header text and the C consumer's pinned revision (96) follow; ABI version unchanged."
+      ],
+      "verification_bullets": [
+        "wz-capture lib tests with `dissect` (2008 passed) and without, clippy with `dissect` on all targets, wz-capi-dissect tests: all green.",
+        "Layer C1bo pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 4869": {
+      "decision_summary": "A group's place in the face table is read by the table's kind column alone: a joined group holds no face record, is not counted among max_faces, and its handle is its place. GroupTable stays as the face table's sub-table (group-face.md 3.3, 2026-12-01). A get by a declared key waits for the member's ask answer, as zenoh-pico 1.10.2 answers a KEYEXPRS interest with JOIN, the key declare, then DeclareFinal.",
+      "changes_bullets": [
+        "wz-capi-coop engine, engine/group.rs, engine/transport.rs, engine/faces_added.rs, tests/group.rs; wz-runtime-coop faces.rs and transport/state.rs (FacePlaces::kind, no Face::group, group_place by row); docs/c-abi-migration/group-face.md G1 acceptance."
+      ],
+      "verification_bullets": [
+        "Gated a3399c4331 (G1 with origin/main 1cf0d6e01a merged): the round-fed gate bundle passed with no finding, and non-default leg shard 2 of 4 passed there; shards 0, 1 and 3 passed at 43a96b5f04 with origin/main bbee609a95. The mapped test fix was proven by a held ask that failed 1 of 1 before it."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"
+      ],
+      "carry_forward_bullets": [
+        "G2 and G4 (one row turn for a group row) land next from c40a8235aa; G5b and G5c wait for D6.5b's deletion of the round form; U1 S2 starts on G4."
+      ]
     }
   },
   "inventory_entries": {

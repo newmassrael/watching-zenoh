@@ -1886,7 +1886,7 @@
  *
  * Every family in `value_families` now carries a `carries` axis:
  *
- *     {"name":"fields","revision":94,"key":"kind","values":[...],
+ *     {"name":"fields","revision":96,"key":"kind","values":[...],
  *      "carries":[{"word":"bits",
  *                  "shapes":[["end","name","selector_path","start","value"]]},
  *                 {"word":"opaque",
@@ -3675,8 +3675,7 @@ int wz_dissect_pcap_census_where_limited(const unsigned char *bytes, size_t len,
  *
  *   "network":[{"direction":"a","packets":40,"ttl":{"min":64,"max":64},
  *               "rst_ttl":null,"vlan_ids":[10],"interface_ids":[0],
- *               "ids_more":false,"vlan_ids_more":false,
- *               "interface_ids_more":false,
+ *               "vlan_ids_more":false,"interface_ids_more":false,
  *               "ip_checksum":{"valid":40,"invalid":0,"absent":0},
  *               "transport_checksum":{"valid":40,"invalid":0,"absent":0,
  *                                     "partial":0},
@@ -3689,11 +3688,11 @@ int wz_dissect_pcap_census_where_limited(const unsigned char *bytes, size_t len,
  * packet; a datagram reassembled from IP fragments has no one header and
  * gives no TTL. `vlan_ids` are the VLAN ids of the outermost 802.1Q or 802.1ad
  * tags and `interface_ids` the capture interfaces the packets were read off,
- * four of each at most, `ids_more` saying either list left one out. From
- * field-document revision 94 (row_facts 34) `vlan_ids_more` and
- * `interface_ids_more` say it of their own list: a fifth VLAN moves
- * `ids_more` and `vlan_ids_more` and not `interface_ids_more`, so a reader
- * of the interfaces reads that one. The two
+ * four of each at most, `vlan_ids_more` and `interface_ids_more`
+ * (field-document revision 94, row_facts 34) saying their own list left one
+ * out: a fifth VLAN moves `vlan_ids_more` and not `interface_ids_more`. Their
+ * union `ids_more`, which said either, was announced at revision 95 (row_facts
+ * 35) and dropped at 96 (row_facts 36). The two
  * checksum objects count each packet's verdict, as `health.streams` counts the
  * capture's (`partial` is a transport checksum left to the sender's offload).
  * `reassembled` counts the datagrams that arrived as IP fragments; `over_mtu`
@@ -7160,7 +7159,7 @@ int wz_dissect_transport_layout_e2e(const unsigned char *bytes, size_t len,
  *
  * R2175 -- the document is at REVISION 3, and the fourth key is `value_families`:
  *
- *     "value_families":[{"name":"fields","revision":94,"key":"state",
+ *     "value_families":[{"name":"fields","revision":96,"key":"state",
  *                        "values":["decoded","encoding_mismatch",…]}, …]
  *
  * every key in every document whose VALUE this build draws from a closed set,

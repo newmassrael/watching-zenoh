@@ -35,11 +35,6 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> TransportFaces for Face<C
     #[cfg(not(wz_round))]
     type Router = ();
     type Policy = crate::StatePolicy;
-
-    #[cfg(feature = "group")]
-    fn is_group(face: &Self) -> bool {
-        face.group.is_some()
-    }
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> {
