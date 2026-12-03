@@ -828,11 +828,15 @@ impl StreamSocket for AppStreamSocket {
         }
     }
 
-    /// A link the program said why it failed ends with what it said.
+    /// A link the program said why it failed ends with what it said. One it closed with no cause
+    /// (its event, or a send it answered closed) ends as the peer's close, as the read of its end
+    /// does: which of the session's write and read meets the close first says nothing of why the
+    /// link went. A send that failed ends as a failure with no number.
     fn lost_cause_of(error: &AppLinkError) -> wz_session_core::link::LostCause {
         use wz_session_core::link::LostCause;
         match *error {
             AppLinkError::Stated(cause) => LostCause::Stated(cause),
+            AppLinkError::Closed => LostCause::PeerClosed,
             _ => LostCause::OsError(0),
         }
     }
@@ -2270,6 +2274,42 @@ mod tests {
         assert_eq!(
             AppStreamSocket::lost_cause_of(&AppLinkError::Failed),
             LostCause::OsError(0)
+        );
+    }
+
+    /// A stream the program closed with no cause ends as the peer's close whichever of the
+    /// session's write and read meets its end first: the write is refused as closed, which the
+    /// link's loss is told as the peer's close, as the read of the end is (the CONTROL). Turned
+    /// red by a closed write told as a failure with no number, which tells one close two ways by
+    /// the order the session's step met it.
+    #[test]
+    fn a_stream_the_program_closed_ends_as_the_peers_close_at_a_write_too() {
+        use wz_session_core::link::LostCause;
+        let (_script, transport) = transport();
+        let stream = AppStreamDial {
+            transport: session(&transport, 64),
+            waits: AppWaits::new(Arc::clone(&transport)),
+            open_bound: None,
+        }
+        .dial(PEER)
+        .unwrap();
+        transport
+            .event(stream.held.handle, ProgramEvent::Closed)
+            .unwrap();
+        let end = stream
+            .write(b"late")
+            .expect_err("a write to a stream the program closed");
+        assert_eq!(end, AppLinkError::Closed);
+        assert_eq!(
+            AppStreamSocket::lost_cause_of(&end),
+            LostCause::PeerClosed,
+            "the write meets the peer's close"
+        );
+        let mut buf = [0u8; 8];
+        assert_eq!(
+            stream.try_read(&mut buf),
+            Ok(Some(0)),
+            "CONTROL: the read meets the end of the stream, the peer's close"
         );
     }
 
