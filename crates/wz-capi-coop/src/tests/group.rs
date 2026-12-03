@@ -667,13 +667,13 @@ fn a_put_on_a_group_holds_the_group_rows_send_place() {
     SessionDrive::close(&*member);
 }
 
-/// A put on a group session is one write: the session taken once to decide it, the group's row's
-/// send place held once, no face's send place tried where each face's leg is sent apart, and one
-/// datagram of the member's on the group. The first put, the CONTROL, takes the group's first JOIN
+/// A put on a group session is one write in every form, the round's included: the session taken
+/// once to decide it, the group's row's send place held once where the form holds one, no face's
+/// send place tried where each face's leg is sent apart, and one datagram of the member's on the
+/// group. The first put, the CONTROL, takes the group's first JOIN
 /// out ahead of it. Turned red by a put that takes the session again after its decision, by a
 /// group's leg written beside a face's leg (`CoopEngine::put_on_faces`), or by a face's place tried
 /// on a session that holds no link (`CoopEngine::on_face_legs`).
-#[cfg(not(wz_round))]
 #[test]
 fn a_put_on_a_group_session_is_one_write() {
     use wz_session_core::wire_const::T_MID_JOIN;
@@ -696,6 +696,7 @@ fn a_put_on_a_group_session_is_one_write() {
             .count()
     };
     let takes = member.takes.core.load(Ordering::SeqCst);
+    #[cfg(not(wz_round))]
     let held = member.takes.group_places_held.load(Ordering::Relaxed);
     #[cfg(wz_face_places)]
     let tried = member.takes.place_tries.load(Ordering::Relaxed);
@@ -706,6 +707,7 @@ fn a_put_on_a_group_session_is_one_write() {
         takes + 1,
         "the session was taken once"
     );
+    #[cfg(not(wz_round))]
     assert_eq!(
         member.takes.group_places_held.load(Ordering::Relaxed),
         held + 1,
@@ -716,6 +718,72 @@ fn a_put_on_a_group_session_is_one_write() {
         member.takes.place_tries.load(Ordering::Relaxed),
         tried,
         "no face's send place was tried"
+    );
+    assert_eq!(
+        frames(),
+        sent + 1,
+        "one datagram of the member's carries the put"
+    );
+    SessionDrive::close(&*member);
+}
+
+/// A publisher's plain put on a group session is one write in every form, the round's included:
+/// answered `Sent` by the one take that decides it, with no `NotPlain` left to the general
+/// publish, and carried by one datagram of the member's. The first put, the CONTROL, takes the
+/// group's first JOIN out ahead of it. Turned red by a plain put a session that holds a group
+/// answers `NotPlain` (`CoopEngine::decide_put`), or by one written on the group and again by a
+/// second leg.
+#[test]
+fn a_plain_put_on_a_group_session_is_one_write() {
+    use wz_capi_port::{FilterPlane, FilteredPut};
+    use wz_session_core::wire_const::T_MID_JOIN;
+
+    let network = Arc::new(Network::default());
+    let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+    let filter = member
+        .declare_write_filter(
+            FilterPlane::Subscribers,
+            "demo/group/plain",
+            &WireKey::literal(),
+            None,
+            false,
+            None,
+        )
+        .expect("a session with ids left declares")
+        .id;
+    let params = PublishOptions::put()
+        .plain_put_params()
+        .expect("a plain put");
+    assert_eq!(
+        member.put_plain_filtered(filter, b"control", &params),
+        FilteredPut::Sent(Ok(0)),
+        "CONTROL: the first plain put is sent"
+    );
+    let frames = || {
+        network
+            .datagrams
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(from, datagram)| {
+                *from == 1
+                    && datagram
+                        .first()
+                        .is_some_and(|head| head & 0x1f != T_MID_JOIN)
+            })
+            .count()
+    };
+    let takes = member.takes.core.load(Ordering::SeqCst);
+    let sent = frames();
+    assert_eq!(
+        member.put_plain_filtered(filter, b"plain", &params),
+        FilteredPut::Sent(Ok(0)),
+        "the plain put is sent by its own leg, not left to the general publish"
+    );
+    assert_eq!(
+        member.takes.core.load(Ordering::SeqCst),
+        takes + 1,
+        "the session was taken once"
     );
     assert_eq!(
         frames(),

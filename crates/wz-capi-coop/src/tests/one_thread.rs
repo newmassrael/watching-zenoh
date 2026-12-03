@@ -735,6 +735,57 @@ mod group {
         assert_eq!(tried, 0, "no face's send place was tried");
     }
 
+    /// A publisher's plain put of a member of one thread is one write: answered `Sent` by the one
+    /// take that decides it, with no `NotPlain` left to the general publish. Counted inside one call
+    /// on the member's thread, which no read steps meanwhile. Twin of
+    /// `group::a_plain_put_on_a_group_session_is_one_write`.
+    #[test]
+    fn a_plain_put_of_a_member_of_one_thread_is_one_write() {
+        let network = Arc::new(Network::default());
+        let member = {
+            let network = Arc::clone(&network);
+            OwnThread::open(move || {
+                open_member(&network, 1, member_config(1, GROUP)).expect("the member joins")
+            })
+        };
+        let (control, answered, took) = member.call(|engine| {
+            use wz_capi_port::{FilterPlane, FilteredPut};
+            let filter = engine
+                .declare_write_filter(
+                    FilterPlane::Subscribers,
+                    "demo/group/plain",
+                    &WireKey::literal(),
+                    None,
+                    false,
+                    None,
+                )
+                .expect("a session with ids left declares")
+                .id;
+            let params = PublishOptions::put()
+                .plain_put_params()
+                .expect("a plain put");
+            let control = engine.put_plain_filtered(filter, b"control", &params);
+            let before = engine.takes.core.load(Ordering::SeqCst);
+            let answered = engine.put_plain_filtered(filter, b"plain", &params);
+            let took = engine
+                .takes
+                .core
+                .load(Ordering::SeqCst)
+                .saturating_sub(before);
+            (
+                control == FilteredPut::Sent(Ok(0)),
+                answered == FilteredPut::Sent(Ok(0)),
+                took,
+            )
+        });
+        assert!(control, "CONTROL: the first plain put is sent");
+        assert!(
+            answered,
+            "the plain put is sent by its own leg, not left to the general publish"
+        );
+        assert_eq!(took, 1, "the session was taken once");
+    }
+
     /// A member of one thread that joins a group after another declared a keyexpr on it asks the
     /// group for its members' keyexprs as it comes up, from its own reads, and so takes a put named
     /// by that declaration, which it never heard declared. Turned red by a read that leaves a

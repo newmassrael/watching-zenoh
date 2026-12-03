@@ -13541,9 +13541,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// answered here, by a take of its own. A link that is down skips it, as a send over it would.
     ///
     /// `Suppressed` with nothing sent when the put's filter holds it back, `NotPlain` with
-    /// nothing sent for a plain put this node does not send plain (no plain way kept, a
-    /// subscriber of the session that wants it, a group the general publish reaches), for the
-    /// caller to send it the general way.
+    /// nothing sent for a plain put this node does not send plain (no plain way kept, or a
+    /// subscriber of the session that wants it), for the caller to send it the general way.
     // Out of line: the doors' three entries send through this one body.
     #[inline(never)]
     fn put_on_links(&self, put: &PutOn<'_>) -> FilteredPut {
@@ -13778,12 +13777,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         }
         if !params.destination.allows_remote() {
             return PutGoes::Unsent(Answer::Through(key.keyexpr));
-        }
-        // A group is sent a put by the general publish, which pushes it onto the group's stage,
-        // where no leg of the put is the groups' own.
-        #[cfg(all(wz_round, feature = "group"))]
-        if first && core.engine.groups.joins().next().is_some() {
-            return PutGoes::Unsent(Answer::NotPlain);
         }
         PutGoes::Sent(SentPut {
             plain: Some(params),
@@ -14705,8 +14698,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     }
 
     /// `leg`, the leg `put` is sent each link by (`Self::leg_of`), sent as `Self::fan_out_in`
-    /// sends it: to the faces by `pass`, then to each group the session joined unless a face's link
-    /// found no outbound slot for it.
+    /// sends it: on a session whose transport is its group, to that group alone; otherwise to the
+    /// faces by `pass`, then to each group beside them unless a face's link found no outbound slot
+    /// for it.
     // Inlined whole: a put's leg sends through it in its own body, with no call added.
     #[cfg(not(wz_face_places))]
     #[inline(always)]
@@ -14720,23 +14714,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         tx: LinkTxOf<'_, C, L>,
     ) -> (Result<usize, FanoutError>, Option<u64>) {
         // A session whose transport is its group has no link to send the put on: the put is the
-        // group's one write.
-        #[cfg(all(
-            feature = "group",
-            not(feature = "multicast-beside-unicast"),
-            not(wz_round)
-        ))]
-        if self.joins_groups {
-            let sent = self.put_on_group_rows_held(core, Self::group_put(put, leg.send), leg.reach);
+        // group's one write, on the group whose face lies at its fixed place.
+        #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
+        if !core.engine.config.groups.is_empty() {
+            let group_put = Self::group_put(put, leg.send);
+            #[cfg(wz_round)]
+            let sent = self.publish_to_carrier(core, group_put, skip, leg.reach);
+            #[cfg(not(wz_round))]
+            let sent = self.put_on_group_rows_held(core, group_put, leg.reach);
             return (sent, None);
         }
         let (outcome, stuck) = self.send_on_links(core, leg, skip, pass, tx);
         if stuck.is_some() {
             return (outcome, stuck);
         }
-        // Each group is sent the put where the put's reach takes it (`Reach::groups`).
-        #[cfg(all(feature = "group", wz_round))]
-        if let sent @ Err(_) = self.publish_to_groups(core, put, leg.send, skip, leg.reach) {
+        // Each group beside the links is sent the put where the put's reach takes it
+        // (`Reach::groups`).
+        #[cfg(all(feature = "group", feature = "multicast-beside-unicast", wz_round))]
+        if let sent @ Err(_) =
+            self.publish_beside_links(core, Self::group_put(put, leg.send), skip, leg.reach)
+        {
             return (sent, None);
         }
         #[cfg(all(feature = "group", feature = "multicast-beside-unicast", not(wz_round)))]
@@ -14745,7 +14742,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         {
             return (sent, None);
         }
-        #[cfg(not(feature = "group"))]
+        #[cfg(not(all(feature = "group", feature = "multicast-beside-unicast")))]
         let _ = put;
         (outcome, None)
     }
@@ -14808,22 +14805,44 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         }
     }
 
-    /// Send `put` as `send` says to each group the session joined where each face's session is
-    /// a task, which keeps no send place of a row: each group's task frames and sends it, but a
-    /// group a dropped publish passes over (`skip`). What the last group that failed came to,
-    /// else `Ok(0)`.
-    #[cfg(all(feature = "group", wz_round))]
-    fn publish_to_groups(
+    /// `put` on the session's group where each face's session is a task and the session's
+    /// transport is its one group: the group whose face lies at `GROUP_PLACE`, fixed at the open,
+    /// read with no walk of the table of groups, and written by the one per-group body
+    /// (`Self::publish_on_group`). What the group's send came to, else `Ok(0)`.
+    #[cfg(all(feature = "group", wz_round, not(feature = "multicast-beside-unicast")))]
+    fn publish_to_carrier(
         &self,
         core: &mut Core<L, C>,
-        put: &Publication<'_>,
-        send: wz_session_core::session_actions::SendAs,
+        put: GroupPut<'_>,
         skip: Option<&DroppedOn>,
         reach: Reach<'_>,
     ) -> Result<usize, FanoutError> {
-        let put = Self::group_put(put, send);
-        let mut outcome = Ok(0);
-        // The groups the put's reach takes it to, read before the session is lent for a send.
+        // Read before the session is lent for the send.
+        let reached = core.groups_reached(reach);
+        let Core {
+            engine: EngineHalf { groups, .. },
+            session,
+            registry_lend,
+            ..
+        } = core;
+        let Some(group) = group_at(&session.faces, groups, GROUP_PLACE) else {
+            return Ok(0);
+        };
+        self.publish_on_group(group, session, registry_lend, put, skip, reached)
+    }
+
+    /// `put` on each group the session joined beside its links where each face's session is a
+    /// task, each by the one per-group body (`Self::publish_on_group`). What the last group that
+    /// failed came to, else `Ok(0)`.
+    #[cfg(all(feature = "group", wz_round, feature = "multicast-beside-unicast"))]
+    fn publish_beside_links(
+        &self,
+        core: &mut Core<L, C>,
+        put: GroupPut<'_>,
+        skip: Option<&DroppedOn>,
+        reach: Reach<'_>,
+    ) -> Result<usize, FanoutError> {
+        // Read before the session is lent for a send.
         let reached = core.groups_reached(reach);
         // The groups are read by their rows of the table of groups, apart from the face table lent
         // beside the registry.
@@ -14833,26 +14852,45 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             registry_lend,
             ..
         } = core;
+        let mut outcome = Ok(0);
         for group in groups.joins() {
-            if skip.is_some_and(|dropped| self.rooms.skips(dropped, group.at()))
-                || reached.is_some_and(|reached| !reached.contains(group.at()))
+            if let sent @ Err(_) =
+                self.publish_on_group(group, session, registry_lend, put, skip, reached)
             {
-                continue;
-            }
-            let _sending =
-                SendingOn::enter(&self.sending_on, Holder::Sending(mark_of_place(group.at())));
-            // A group whose queue is full runs the session's tasks while it waits for room
-            // (`group::SessionPace`): what they dispatch reaches the registry and the face
-            // table lent for that wait.
-            // SAFETY: the borrows of the session's state and of the face table stand across
-            // the lend below, and nothing else reaches either meanwhile.
-            let mut registered = unsafe { Registered::over(session) };
-            let sent = registry_lend.lend_for(&mut registered, || group.publish(put));
-            if sent.is_err() {
                 outcome = sent;
             }
         }
         outcome
+    }
+
+    /// `put` on `group` where each face's session is a task, which keeps no send place of a row:
+    /// framed and sent by the group's send part under the session's lock (`GroupFace::publish`),
+    /// marked at the group's place while it is sent. Nothing is sent to a group a dropped publish
+    /// passes over (`skip`), nor to one `reached` leaves out (`Core::groups_reached`). A group
+    /// whose socket has no room runs the session's tasks while it waits (`group::SessionPace`),
+    /// with the registry and the face table lent for that wait. What the send came to, else
+    /// `Ok(0)`.
+    #[cfg(all(feature = "group", wz_round))]
+    fn publish_on_group(
+        &self,
+        group: &GroupFace<SinkOf<L>, C, GroupOf<L>>,
+        session: &mut SessionState<FaceRec<C, L>>,
+        registry_lend: &RegistryLend<FaceRec<C, L>>,
+        put: GroupPut<'_>,
+        skip: Option<&DroppedOn>,
+        reached: Option<filter_scope::GroupPlaces>,
+    ) -> Result<usize, FanoutError> {
+        let at = group.at();
+        if skip.is_some_and(|dropped| self.rooms.skips(dropped, at))
+            || reached.is_some_and(|reached| !reached.contains(at))
+        {
+            return Ok(0);
+        }
+        let _sending = SendingOn::enter(&self.sending_on, Holder::Sending(mark_of_place(at)));
+        // SAFETY: the borrows of the session's state and of the face table stand across the lend
+        // below, and nothing else reaches either meanwhile.
+        let mut registered = unsafe { Registered::over(session) };
+        registry_lend.lend_for(&mut registered, || group.publish(put))
     }
 
     /// A blocking publish's leg on the one face `tx` holds alone, whose wire is `alone`
