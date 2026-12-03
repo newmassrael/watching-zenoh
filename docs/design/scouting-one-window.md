@@ -369,3 +369,92 @@ Each commit is checked by the lane one crate at a time, with the feature sets it
 - No image of `scout-mcu` and no tokio image was measured for this note.
 - The targets of section 5 are estimates from the bodies of section 2; the arena's read and the
   pump's `dyn` calls are not measured until S3.
+
+## 11. After S5: where the job's bytes lie, and S6
+
+### 11.1 The reading [measured]
+
+`pico-api-coop-nostd` at `6f6faedabc` (S5), the coordinator's explain report on the host of every
+other reading: the `scouting` job 7,673 B against zenoh-pico's 3,197 (+4,476); the image
+584,457 B (-1,982 from 586,439). Section 8's conditions 1 (at most 6,400) and the image's 3,400
+are not met. By owner and body (bytes of the job, whole body in brackets):
+
+| owner | B | bodies |
+|---|---:|---|
+| `wz_capi_pico::scout` (and its sub-owners) | 3,371 | `z_scout` 949 (1,945), `ScoutConfig::read` 630 (1,091), the open's lookup in `open_request` 443 and `z_open` 92, `z_hello_clone` 433 (529), `hold_table` 366 (544), `config_number` 225, the hello doors 233 |
+| `wz_session_core::scouting_host::hello_table` (and subs) | 1,091 | the delivery inlined in `z_scout` 358, `TableHello::read` 312 (519), `stage` 200 (225), `commit` 144 |
+| `wz_session_core::scouting_host` (and subs) | 811 | `z_scout` 251, `parse_multicast_locator` 212, `read_hello` 201 (761) |
+| `wz_runtime_posix::scouting` | 815 | `<HostIo as ScoutIo>::drain` 539 (739), `ScoutMembers::open` in `window_hellos` 276 |
+| `wz_session_core::scouting_host::window` | 662 | `ScoutWindow::run` in `window_hellos` 485 (1,696) |
+| `wz_capi_coop::scout` (and subs) | 430 | `window_hellos` 300, `HostIo` 102 |
+| `wz_codecs::{scouting_hello, hello, scout, scouting_scout}` | 366 | the Hello decode in `read_hello`, the Scout encode in the machine |
+| `wz_session_core::scouting` (the machine) | 127 | |
+
+zenoh-pico's 3,197: `src/session/scout.c` 2,361 (`_z_scout_inner` 1,992, `_z_scout_process_hello`
+255, the four `_z_scout_wait_readable_*` 114) and the `z_scout`/hello names of `src/api/api.c`
+836 (`z_scout` 451, 21 hello and closure doors 385).
+
+What the inline frames of `z_scout` show (1,945 B whole): the drop of an owned `HelloState`
+(120) and of an owned `StringArrayState` (110) for the lent hello and array of every delivery,
+which own nothing but whose address the callback is handed; the delivery's reversed iterator of
+entries, each bound checked twice (351); a second copy of `parse_multicast_locator` (264) beside
+its own body; the claim's lock and wake (128), again in `open_request` (107). `ScoutConfig::read`
+holds the config lookup and the ASCII trim three times (about 420) and a copy of `stated_zid`
+(313) that `open_request` holds too. `TableHello::read` checks and copies the zid `stage` already
+checked (`SessionZid::new`, 142 with the copies it inlines).
+
+### 11.2 What the job holds that zenoh-pico counts elsewhere (B, the ruler)
+
+The ledger places a byte by its owner, and wz's owners of this work are named `scout`, where
+pico's are not (`deploy/size_ledger.json` @ `{"job":"scouting","owner":"scout|hello"}`, the wz
+row before `^wz_codecs` and `wz_runtime_posix`). The same work, pico's side counted in another job:
+
+| work | wz B in the job | zenoh-pico (file @ needle) | its job |
+|---|---:|---|---|
+| Hello decode, Scout encode | 366 | `src/protocol/codec/message.c` @ `z_result_t _z_hello_decode(_z_s_msg_hello_t *msg, _z_zbuf_t *zbf, uint8_t header) {` | `codec` |
+| the scout's sockets: open, send, read | 815 | `src/session/scout.c` @ `return _z_open_link(link, locator, NULL);`; `src/link/link.c` @ `size_t _z_link_recv_zbuf(const _z_link_t *link, _z_zbuf_t *zbf, _z_slice_t *addr) {` | `links` |
+| the group's parse | 212 | `src/session/scout.c` @ `_Z_RETURN_IF_ERR(_z_endpoint_from_string(&endpoint, locator));` | `text` |
+| the open's lookup | 601 | `src/net/session.c` @ `static z_result_t _z_locators_by_scout(` | `session` |
+| sum | 1,994 | | |
+
+### 11.3 What wz does that zenoh-pico does not (A, the contract)
+
+| difference | wz B in the job | basis (file @ needle) |
+|---|---:|---|
+| the claim on the static table and buffer (D5): no heap, so one table a window at a time | 366 | zenoh-pico's window lives in its caller's frame and heap: `vendor/zenoh-pico/src/session/scout.c` @ `_z_scout_t scout;`, `*hellos = _z_hello_slist_push_empty(*hellos);` |
+| `z_hello_clone` into a slot of the process pool | 433 | pico copies on the heap, counted in `codec`: `vendor/zenoh-pico/src/protocol/core.c` @ `z_result_t _z_hello_copy(_z_hello_t *dst, const _z_hello_t *src) {` |
+| the config's numbers read by the image | 225 | pico calls the C library's reader, outside its text: `vendor/zenoh-pico/src/api/api.c` @ `timeout = (uint32_t)strtoul(opt_as_str, NULL, 10);` |
+| sum | 1,024 | |
+
+Like for like, the job is 7,673 - 1,994 - 1,024 = 4,655 against 3,197: +1,458, which is the
+structure's to take.
+
+### 11.4 S6: every body once, and nothing a lent value never holds
+
+| part | crate | change | job [estimate] | image [estimate] |
+|---|---|---|---:|---:|
+| a | `wz-capi-pico` | the lent array and the lent hello of a delivery are `ManuallyDrop`: they own nothing, so no drop of an owned one is linked | -220 | -220 |
+| b | `wz-session-core` | `HelloTable::deliver_in_upstream_order` walks the ends from the last down, each Hello starting where the one before it ends | -270 | -270 |
+| c | `wz-session-core` | `parse_multicast_locator` out of line: one body for the scout and the open's lookup | -250 | -250 |
+| d | `wz-capi-pico` | one out-of-line `config_text` (lookup and trim) for the scout's three keys; `stated_zid` out of line, one body for the open and the scout | -280 | -580 |
+| e | `wz-capi-pico` | the claim's release out of line, one body for the scout and the open's lookup | -160 | -160 |
+| f | `wz-capi-pico` | `z_scout` over `scout_for`, which answers a code: the closure's drop at one place for every exit | -40 | -40 |
+| g | `wz-session-core` | `HelloSummary::zid` lends the zid where the table keeps it, which `stage` checked: no second check or copy | -80 | -200 |
+| sum | | | about -1,300 | about -1,700 |
+
+The job about 6,370 B and the image about 3,700 B under the lane's base `18d8d16872` (586,439)
+[estimate]; both at the edge of section 8, so the reading decides. No behaviour changes: the refusals (a stated id the open
+refuses, a group no window can scout on, a config whose policies the open refuses) each run the
+closure's drop once, as before, and a test of each holds it; the delivery order is tested over
+Hellos of different lengths.
+
+### 11.5 Not taken in S6
+
+- The table's second decode: `TableHello::read` reads the Hello's bytes again where `stage`
+  read them. A record of the decoded Hello reads it once, about -300, and is D2's alternative
+  (decoded rows); it is the coordinator's to reopen.
+- `ScoutMembers::drain` compacting the members a failed read lost (739 whole, B): zenoh-pico
+  keeps a link whose read failed (`vendor/zenoh-pico/src/session/scout.c` @
+  `_Z_ERROR("Failed to receive scouting message from link %zu: %d", i, ret);`); keeping a lost
+  member out of the wait instead of moving the rest is a change of `wz-runtime-posix`, and its
+  bytes are counted in pico's `links`.
