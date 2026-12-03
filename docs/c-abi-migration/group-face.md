@@ -165,6 +165,36 @@ the merged G0 point; the plan's A row (-47,300) was priced from `1a462b7ffa`, be
 one fragment stage, TR1, TR2 and the lane tip's rows landed, so main's reading at G0 says how much of
 A is left for G1 to G6.
 
+**G6's acceptance, fixed before its code (2026-12-03).** What is one: the head of a `Frame` or a
+`Fragment`, a link's or a member's, is judged by one body, `PeerRx::admit_head` over one value of
+what the gate reads (`RxHead`: the priority, the channel, the wire SN), on the row's gates and the
+row's ring. A link reaches it from `admit_head_in_place` through the session's door; a member
+through one door of the dispatcher for a frame and a fragment alike, which answers the gate's whole
+verdict (`RxAdmit`) with the member's row and ring, and replaces `ingest_frame_by_src`,
+`ingest_fragment_by_src`, their `_qos` twins, `FrameIngest` and `FragmentIngest`. What stays each
+transport's, and why:
+
+- where the receipt is stamped: a link's on the link's own stamps (a session that aggregates links
+  keeps a lease per link), a member's on its row (`PeerRx::heard`); both before the gate, as
+  zenoh-pico marks the peer received before its SN check
+  (`vendor/zenoh-pico/src/transport/multicast/rx.c` @ `entry->common._received = true;`);
+- what a verdict does: a link ends on a priority its session did not negotiate and, under
+  `reliable-gap-reconnect`, on a reliable gap; a member's stale head is dropped, its fragment's
+  chain aborted, and a gap passes, as zenoh-pico's `_z_multicast_handle_frame` does. No member is
+  reconnected, so the member arm takes neither of the link's reactions.
+
+Tests, each with what turns it red:
+
+- `a_link_and_a_member_judge_one_sn_sequence_alike` (wz-session-core): a link seeded by its
+  admitted Open and a member by its JOIN, on the seven-bit ring with the same next numbers, judge
+  one table of heads (the next, a duplicate, a step back, a gap, the edge of half the ring, a step
+  past it, a step across the ring's seam, the other channel) with the same verdict at every step;
+  red if either arm judges a stale, a gap or a wrap otherwise.
+- the member's frame and fragment tests of `multicast_dispatch`, moved onto the one door with
+  each verdict named (`frame_sn_half_window_rule` names the gap it admitted); red if a stale head
+  stops refreshing the member's lease, or a fragment's verdict leaves the frame's ring.
+- the link's `rx_sn_gate` tests through the session's door, their verdicts unchanged.
+
 ### 5.1 U5: the group to its end state
 
 What the feature keeps after G6 (`twin-sessions.md` section 5): the link at U3's form, the JOIN (its

@@ -1392,8 +1392,13 @@ impl Departed {
     /// its place after (`SessionTables::forget_face_legs`); what its set holds is read by no walk
     /// of the faces from here, and goes with the face's record, which its caller drops or keeps
     /// with its place while it still owes its departure or its lost link's tokens. The dial role's
-    /// face never goes.
-    #[cfg(any(feature = "listen", feature = "group"))]
+    /// face never goes. A group's face goes only where its join's first step can end it, a task's
+    /// (`wz_round`): elsewhere the join is refused before its face is made.
+    #[cfg(any(
+        feature = "listen",
+        all(feature = "group", wz_round),
+        all(test, feature = "group", any(wz_face_spans, wz_on_use))
+    ))]
     pub(super) fn remove_face(
         &mut self,
         #[cfg(feature = "query")] tables: &mut super::CoopTables,
@@ -2753,9 +2758,8 @@ pub(super) mod test_faces {
             &MatchingRead::default(),
             face,
         );
-        if face.at() != 0 {
-            state.faces.let_go(face.at());
-        }
+        // The dial role's place is kept by the table itself (`FaceTable::let_go`).
+        state.faces.let_go(face.at());
     }
 
     /// The face `face` names goes from `state`'s table of faces as the engine takes out a face

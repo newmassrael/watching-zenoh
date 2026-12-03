@@ -83,7 +83,7 @@ use wz_runtime_tokio::policy::MulticastLoopback;
 use wz_runtime_tokio::retry_period::RetryPolicy;
 use wz_runtime_tokio::runtime_impl::TokioTime;
 use wz_runtime_tokio::scouting_autoconnect::{serve_autoconnect, AutoconnectPlan, AutoconnectStep};
-use wz_runtime_tokio::scouting_glue::{new_scouting_engine, ScoutingActions};
+use wz_runtime_tokio::scouting_glue::{HelloList, ScoutWindow};
 use wz_runtime_tokio::scouting_responder::{serve, ResponderIdentity, ScoutingResponder};
 use wz_runtime_tokio::session_open::{BoundListener, SessionOffer, DEFAULT_OPEN_TICK_MS};
 use wz_runtime_tokio::{McastSocketConfig, UdpDriver};
@@ -201,7 +201,7 @@ async fn leg(port: u16, matcher: WhatAmIMatcher) -> AcceptLoopSummary {
     let mut scout_driver = UdpDriver::bind_multicast_tx(GROUP, port, loopback_on())
         .await
         .expect("bind the scouting sender");
-    let actions = ScoutingActions::new(ScoutParams {
+    let mut window = ScoutWindow::new(ScoutParams {
         what: 0x03, // ROUTER | PEER — what this node is looking for.
         zid: Some(
             wz_session_core::session_zid::SessionZid::new(SCOUT_ZID)
@@ -212,7 +212,7 @@ async fn leg(port: u16, matcher: WhatAmIMatcher) -> AcceptLoopSummary {
         // the arm `autoconnect_all` runs in; `--scout` uses the other one.
         exit_on_first: false,
     });
-    let mut engine = new_scouting_engine(&actions);
+    let mut hellos = HelloList::new();
 
     let policy = AutoConnect::with_strategies(
         Zid::from_slice(SCOUT_ZID),
@@ -237,8 +237,8 @@ async fn leg(port: u16, matcher: WhatAmIMatcher) -> AcceptLoopSummary {
     let scouting = async {
         serve_autoconnect(
             &mut scout_driver,
-            &actions,
-            &mut engine,
+            &mut window,
+            &mut hellos,
             &TokioTime::new(),
             AutoconnectPlan {
                 policy: &policy,

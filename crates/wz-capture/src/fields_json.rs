@@ -5965,7 +5965,8 @@ pub(crate) fn write_icmp_errors<W: DocOut>(errors: &crate::control::FlowErrors, 
 /// ```text
 /// "network":[{"direction":"a","packets":40,"ttl":{"min":64,"max":64},
 ///             "rst_ttl":null,"vlan_ids":[10],"interface_ids":[0],
-///             "ids_more":false,
+///             "ids_more":false,"vlan_ids_more":false,
+///             "interface_ids_more":false,
 ///             "ip_checksum":{"valid":40,"invalid":0,"absent":0},
 ///             "transport_checksum":{"valid":40,"invalid":0,"absent":0,
 ///                                   "partial":0},
@@ -5978,8 +5979,11 @@ pub(crate) fn write_icmp_errors<W: DocOut>(errors: &crate::control::FlowErrors, 
 /// TTL is not the peer's came from something between the two. Each is `null`
 /// with no such packet. `vlan_ids` are the outermost tags' VLAN ids and
 /// `interface_ids` the capture interfaces the packets were read off (the
-/// document's `capture_interfaces` names them), four of each at most, and
-/// `ids_more` is `true` when either list left an id out. The two checksum
+/// document's `capture_interfaces` names them), four of each at most.
+/// `vlan_ids_more` and `interface_ids_more` (revision 94) are `true` when
+/// their own list left an id out, and `ids_more` when either did: a reader
+/// of the interfaces reads `interface_ids_more`, which a fifth VLAN does not
+/// move. The two checksum
 /// objects count each packet's verdict. `reassembled` counts the datagrams
 /// that arrived as IP fragments, `over_mtu` the packets whose IP header
 /// stated more than 1500 bytes, which a capture taken on the sending host
@@ -6020,6 +6024,11 @@ fn write_network<W: DocOut>(facts: &crate::ip_facts::FlowFacts, out: &mut W) {
         }
         out.key("ids_more");
         out.bool(half.vlans.more || half.interfaces.more);
+        // Revision 94: each list's own.
+        out.key("vlan_ids_more");
+        out.bool(half.vlans.more);
+        out.key("interface_ids_more");
+        out.bool(half.interfaces.more);
         out.key("ip_checksum");
         out.open_map();
         for (key, n) in ["valid", "invalid", "absent"].iter().zip(half.ip_checksum) {
@@ -6062,7 +6071,7 @@ fn write_network<W: DocOut>(facts: &crate::ip_facts::FlowFacts, out: &mut W) {
 ///                   "retransmits":{"timeout":0,"fast":0,"spurious":0,
 ///                                  "events":[]},
 ///                   "ack_gap_ns":{"samples":0,"median":null,"max":null},
-///                   "more":0,"folded_copies":0,
+///                   "more":0,"folded_copies":0,"copies_given_up":0,
 ///                   "send_bursts":{"bursts":[{"packet":5,"at_ns":...,
 ///                                             "idle_ns":300000000,
 ///                                             "flights":[{"segments":10,
@@ -6108,6 +6117,13 @@ fn write_network<W: DocOut>(facts: &crate::ip_facts::FlowFacts, out: &mut W) {
 /// retransmissions and SYNs it had and not one per interface. A segment read
 /// again off the same interface is a retransmission. Counted for the
 /// connection, as the other members are.
+///
+/// `copies_given_up` (revision 93) counts the segments the direction gave up
+/// remembering, to stay within its last 64 distinct ones, while a copy of them
+/// could still be read off another interface: one it was read off had seen
+/// the segment fewer times than another had. Such a copy read later counts as
+/// a transmission, so `folded_copies` may be short by as many and the
+/// retransmissions and retried SYNs long. Always 0 on one interface.
 fn write_tcp<W: DocOut>(facts: Option<&crate::tcp_facts::TcpFacts>, out: &mut W) {
     use crate::tcp_facts::Moment;
     out.key("tcp");
@@ -6235,6 +6251,9 @@ fn write_tcp<W: DocOut>(facts: Option<&crate::tcp_facts::TcpFacts>, out: &mut W)
         // Revision 92.
         out.key("folded_copies");
         out.uint(h.folded_copies);
+        // Revision 93.
+        out.key("copies_given_up");
+        out.uint(h.copies_given_up);
         out.key("send_bursts");
         out.open_map();
         out.key("bursts");

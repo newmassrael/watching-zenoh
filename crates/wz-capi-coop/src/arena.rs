@@ -2382,7 +2382,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         // group has no table of them in its plan.
         #[cfg(feature = "group")]
         if shape.groups > 0 {
-            let buffers = least(shape.groups, caps::MAX_TASKS);
+            let buffers = group_rows(shape.groups);
             let bytes = least(shape.group_batch, limits.pico_multicast_batch_bytes());
             self.transport.group_rx = (buffers, bytes);
             // A row of the face table's peers for each member each group may hold, lent apart
@@ -3502,7 +3502,7 @@ pub(crate) const GROUP_FACE_ALIASES: usize =
 /// and none in another.
 const fn member_alias_groups(groups: usize) -> usize {
     if cfg!(feature = "multicast-declarations") {
-        least(groups, caps::MAX_TASKS)
+        group_rows(groups)
     } else {
         0
     }
@@ -3690,7 +3690,7 @@ pub(crate) const fn dials_of(endpoints: usize, listens: usize, groups: usize) ->
 
 /// The most faces a session's plan counts ([`PlanShape::faces`]), and so the most sets of face tables
 /// its arena lends: the dial role's, each face the build admits besides it (`MAX_FACES`), and in
-/// a build that joins groups one for each group the session's task cells hold (`MAX_TASKS`). A
+/// a build that joins groups one for each group it counts (`GROUP_FACES`). A
 /// session that dials nothing counts no dial face but is lent a set of no rows for it
 /// ([`FacePeers::sets`]), so the bound is the same.
 pub(crate) const MAX_FACE_SETS: usize = 1 + caps::MAX_FACES + GROUP_FACES;
@@ -3712,13 +3712,40 @@ pub(crate) type HandedTable =
 #[cfg(all(wz_round, any(feature = "listen", feature = "group"), not(wz_on_use)))]
 pub(crate) type Handed = wz_session_core::handed::HandedLeg<FACE_SLOT_WORDS>;
 
-/// The groups a session's plan counts at most: as many as its task cells hold in a build that
-/// joins groups, none in one that does not.
-pub(crate) const GROUP_FACES: usize = if cfg!(feature = "group") {
+/// The groups a session's plan counts at most: none in a build that joins no group; one, the
+/// session's transport, in a build whose session holds one group or its links, as zenoh-pico's
+/// holds one transport (docs/design/d2-multicast-one-transport.md); and as many as its task cells
+/// hold with `multicast-beside-unicast`. A group past them is refused at its join
+/// (`OpenError::NoTask`), so none is counted.
+pub(crate) const GROUP_FACES: usize = if !cfg!(feature = "group") {
+    0
+} else if cfg!(feature = "multicast-beside-unicast") {
     caps::MAX_TASKS
 } else {
-    0
+    least(1, caps::MAX_TASKS)
 };
+
+/// The groups of a session that names `groups` its plan counts and its open makes a place for
+/// (`GROUP_FACES`).
+pub(crate) const fn group_rows(groups: usize) -> usize {
+    least(groups, GROUP_FACES)
+}
+
+/// The faces a session admits beside its dial role's and its groups': the `max_faces` it states,
+/// or none in a session whose transport is a group, which a build without
+/// `multicast-beside-unicast` holds no link beside (`engine::admit_carrier`), so no face is
+/// accepted or attached there and no link's place, buffer or task cell is laid out for one.
+pub(crate) const fn faces_beside(max_faces: usize, groups: usize) -> usize {
+    if cfg!(all(
+        feature = "group",
+        not(feature = "multicast-beside-unicast")
+    )) && groups > 0
+    {
+        0
+    } else {
+        max_faces
+    }
+}
 
 /// The links a session `config` opens may hold at once, whose buffers its open reserves: the dial
 /// role's when it dials (the endpoints it lists, or none with neither a port nor a group), as many
@@ -3730,7 +3757,7 @@ pub(crate) const GROUP_FACES: usize = if cfg!(feature = "group") {
 pub fn links_of(config: &CoopConfig<impl EndpointList>) -> Option<usize> {
     links_for(
         dials(config),
-        config.max_faces,
+        faces_beside(config.max_faces, config.groups.len()),
         config.listen.count(),
         config.accept_pending,
     )
@@ -3902,17 +3929,13 @@ impl PlanShape {
     }
 
     /// The faces the session may hold at once: the dial role's when it dials, as many besides as
-    /// `max_faces` admits, a link still in its handshake among them, and one for each group it
-    /// joins. A group past the task cells has no task to join it on, and the open refuses it at
-    /// its join (`OpenError::NoTask`), as a build without `group` refuses any by name, so neither
-    /// is counted. `None` past the address space.
+    /// `max_faces` admits where a link may lie beside its groups ([`faces_beside`]), a link still
+    /// in its handshake among them, and one for each group it joins up to [`GROUP_FACES`]. A
+    /// group past them is refused at its join (`OpenError::NoTask`), as a build without `group`
+    /// refuses any by name, so neither is counted. `None` past the address space.
     const fn faces(&self) -> Option<usize> {
-        let groups = if cfg!(feature = "group") {
-            least(self.groups, caps::MAX_TASKS)
-        } else {
-            0
-        };
-        match (self.dial_role() as usize).checked_add(self.max_faces) {
+        let groups = group_rows(self.groups);
+        match (self.dial_role() as usize).checked_add(faces_beside(self.max_faces, self.groups)) {
             Some(faces) => faces.checked_add(groups),
             None => None,
         }
@@ -3922,7 +3945,7 @@ impl PlanShape {
     const fn links(&self) -> Option<usize> {
         links_for(
             self.dial_role(),
-            self.max_faces,
+            faces_beside(self.max_faces, self.groups),
             self.listens,
             self.accept_pending,
         )

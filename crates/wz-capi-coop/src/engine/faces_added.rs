@@ -536,6 +536,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let Some(mut guard) = self.live() else {
             return Err(refused(Refusal::SessionClosed));
         };
+        // A session whose transport is its group holds no unicast link beside it where the build
+        // holds a group or links, not both.
+        #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
+        if !guard.0.engine.config.groups.is_empty() {
+            return Err(refused(Refusal::GroupBesideLinks));
+        }
         // The dial keeps the endpoint's text as its own, in a row's length, as the open keeps the
         // config's: no memory of the heap after the open.
         let Ok(named) = LocatorText::try_from(endpoint) else {
