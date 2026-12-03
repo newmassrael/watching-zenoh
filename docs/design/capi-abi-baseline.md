@@ -29,10 +29,17 @@ text for one target. So each fact is read from what a compiler or a linker produ
 | Fact | Read from |
 |---|---|
 | exported names | the built library: `nm -D --defined-only` (ELF), the export table (PE) |
-| the functions declared | the compiler's AST of the shipped headers (its own frontend command, `zig cc -###`, with the action changed to a dump), kept to the declarations in the shipped include trees |
+| the functions declared | the compiler's AST of the shipped headers (its own frontend command, `zig cc -###`, with the action changed to a JSON dump), kept to the declarations whose names are expanded in the shipped include trees |
 | prototypes, layouts, enumerators | DWARF of a probe object: the shipped headers compiled with `-g`, one translation unit holding a variable of each function's pointer type (clang leaves an unused declaration out of DWARF) |
 | integer macros | the same compiler's `-E -dD`, kept to the macros the shipped headers define, each evaluated as an enumerator by the probe |
 | the linkage a C++ program asks for | the undefined symbols (`readelf --syms`) of a C++ object of the same headers (section 7) |
+
+A declaration belongs to the header its name is expanded in. Neither the start of its source range
+nor the spelling of its name says that: a function returning `bool` starts with stdbool.h's macro,
+spelled in the compiler's own header, and a name a macro pastes (`z_internal_##name##_check`) is
+spelled in the compiler's scratch space. Reading the range's start once kept every function that
+returns `bool` out of the population. The JSON dump states each macro location's expansion beside
+its spelling, so the gate reads the expansion of the name.
 
 This is how libabigail reads an ABI (DWARF of the artifact). libabigail itself is not used, because it is
 not installed here and is not pinned. The probe is the only reading that sees a header as a
@@ -184,6 +191,10 @@ the host's compiler:
 - a format 1 baseline of the same headers holds without a revision move and is rewritten as their
   format 2 facts, and a committed change of format is judged against the headers' reading
   (section 8);
+- a function returning stdbool.h's `bool`, one a shipped macro declares under a pasted name, and
+  one a macro of a header outside the shipped tree declares in a shipped header are read; one that
+  outside header declares itself is not;
+- an array member is spelled with its length in each dimension;
 - a frozen function declared under a capability guard the arm turns off is dropped as an erratum;
   the same removal is refused when the arm's `config.h` turns the guard on, when a prototype
   changed beside it, and without a reason.

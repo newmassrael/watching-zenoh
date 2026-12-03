@@ -97,6 +97,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Iterable, Iterator
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts" / "lib"))
@@ -259,8 +260,8 @@ def in_shipped(path: str, dirs: list[str]) -> bool:
 
 def cc1_ast_dump(target_flags: list[str], flags: list[str], work: pathlib.Path) -> list[str]:
     """The compiler's own frontend command for probe_head.c (zig cc -###), its action changed from
-    an object to a dump of the declarations whose names hold a 'z': the same include paths, macros
-    and target the probe is compiled with."""
+    an object to a JSON dump of the declarations whose names hold a 'z': the same include paths,
+    macros and target the probe is compiled with."""
     done = subprocess.run([ZIG, "cc", "-###", *target_flags, *flags, "-c", "probe_head.c", "-o",
                            "unused.o"], cwd=work, capture_output=True, text=True)
     lines = [l for l in done.stderr.splitlines() if '"-cc1"' in l]
@@ -273,42 +274,79 @@ def cc1_ast_dump(target_flags: list[str], flags: list[str], work: pathlib.Path) 
         elif arg in ("-o", "-dependency-file", "-MT"):
             skip = True
         elif arg not in ("-sys-header-deps", "-MD"):
-            out.append("-ast-dump" if arg == "-emit-obj" else arg)
+            out.append("-ast-dump=json" if arg == "-emit-obj" else arg)
     return [*out, "-ast-dump-filter", "z"]
 
 
-# A source location as clang's AST dump prints it: 'FILE:LINE:COL', or 'line:L:C' and 'col:C' for one
-# in the file printed last.
-LOC_RE = re.compile(r"(?:Spelling=)?([^\s<>,]+):(\d+):(\d+)")
+# The kinds of declaration the dump is read for, and the text by which an object of the dump that
+# holds a public name is found before it is parsed: every public prefix begins with the filter's 'z'.
+AST_KINDS = frozenset({"FunctionDecl", "TypedefDecl", "RecordDecl", "EnumDecl", "VarDecl"})
+NAME_MARKS = tuple(f'"name": "{p}' for p in FN_PREFIXES)
 
 
-def dumped_functions(dump: str, work: pathlib.Path, dirs: list[str]) -> set[str]:
-    """The public functions an AST dump declares in the shipped headers. The dump prints a file
-    only where it changes, so the file in force is carried along every location in order."""
-    current, pending, found = "", None, set()
-    for line in dump.splitlines():
-        if line.startswith("Dumping "):
-            pending = line[len("Dumping "):].rstrip(":")
+def ast_objects(lines: Iterable[str]) -> Iterator[dict]:
+    """Each object of a JSON AST dump that holds a public name. The dump writes one object per
+    declaration the filter matched, each opening with a line '{' and closing with a line '}' of its
+    own, so an object is read alone and the dump, every name that holds a 'z', is never held whole."""
+    held: list[str] | None = None
+    for line in lines:
+        bare = line.rstrip("\n")
+        if held is None:
+            if bare == "{":
+                held = [line]
             continue
-        locs = [m.group(1) for m in LOC_RE.finditer(line) if m.group(1) != "line"]
-        if line.startswith("FunctionDecl ") and pending and pending.startswith(FN_PREFIXES):
-            first = LOC_RE.search(line)
-            where = first.group(1) if first and first.group(1) != "line" else current
-            if in_shipped(os.path.join(work, where), dirs):
-                found.add(pending)
-        if locs:
-            current = locs[-1]
-        pending = None if line.startswith(("FunctionDecl ", "TypedefDecl ", "RecordDecl ",
-                                           "EnumDecl ", "VarDecl ")) else pending
+        held.append(line)
+        if bare == "}":
+            text, held = "".join(held), None
+            if any(mark in text for mark in NAME_MARKS):
+                yield json.loads(text)
+
+
+def declared_at(obj: dict) -> tuple[str, int]:
+    """The file and line a dumped declaration is written at: where its name is expanded. Its first
+    token can come from a macro another file defines (stdbool.h's bool, a shipped macro that writes
+    declarations), and a name a macro pastes is spelled in the compiler's scratch space, so neither
+    the start of its range nor the spelling of its name says which header declares it; the
+    expansion of its name does. The dump starts each object afresh and writes a file and a line only
+    where they differ from the location it wrote before, a macro location's spelling first."""
+    loc = obj.get("loc", {})
+    file, line = "", 0
+    for part in ((loc.get("spellingLoc", {}), loc["expansionLoc"]) if "expansionLoc" in loc
+                 else (loc,)):
+        file, line = part.get("file", file), part.get("line", line)
+    return file, line
+
+
+def ast_declarations(cmd: list[str], work: pathlib.Path,
+                     dirs: list[str]) -> list[tuple[str, str, str, int]]:
+    """(kind, name, file, line) of each public declaration the JSON AST dump 'cmd' (cc1_ast_dump)
+    writes in the shipped include trees, read as the compiler streams it."""
+    found = []
+    err_path = work / "ast_dump.err"
+    with open(err_path, "w", encoding="utf-8") as err, \
+            subprocess.Popen(cmd, cwd=work, stdout=subprocess.PIPE, stderr=err,
+                             encoding="utf-8") as proc:
+        for obj in ast_objects(proc.stdout):
+            kind, name = obj.get("kind"), obj.get("name", "")
+            if kind not in AST_KINDS or not name.startswith(FN_PREFIXES):
+                continue
+            file, line = declared_at(obj)
+            path = os.path.realpath(os.path.join(work, file)) if file else ""
+            if path and in_shipped(path, dirs):
+                found.append((kind, name, path, line))
+    if proc.returncode != 0:
+        stderr = err_path.read_text(encoding="utf-8")
+        errors = [l for l in stderr.splitlines() if "error:" in l] or [stderr.strip()]
+        raise Refusal(f"the AST dump of {cmd[0]} failed: {' | '.join(errors[:5])[:800]}")
     return found
 
 
 def declarations(target_flags: list[str], flags: list[str], work: pathlib.Path, dirs: list[str]):
-    """Public functions and object-like macros the shipped headers declare. The functions are the
-    compiler's own reading (its AST: every function the translation unit declares, with the file
-    that declares it), so a typedef of a function type or a macro of a call is never taken for one;
-    the macros come from 'cc -E -dD', each attributed to the file its line marker names."""
-    functions = dumped_functions(run(cc1_ast_dump(target_flags, flags, work), work), work, dirs)
+    """Public declarations and object-like macros the shipped headers make. The declarations are
+    the compiler's own reading (its AST: every declaration of the translation unit, with where it
+    is written), so a typedef of a function type or a macro of a call is never taken for a
+    function; the macros come from 'cc -E -dD', each attributed to the file its line marker names."""
+    decls = ast_declarations(cc1_ast_dump(target_flags, flags, work), work, dirs)
     macros = {}
     text = run([ZIG, "cc", *target_flags, "-E", "-dD", *flags, "probe_head.c"], work)
     shipped = False
@@ -322,7 +360,7 @@ def declarations(target_flags: list[str], flags: list[str], work: pathlib.Path, 
             m = re.match(r"#define\s+([A-Za-z_]\w*)(\(?)\s*(.*)", line)
             if m and not m.group(2) and m.group(1).startswith(MACRO_PREFIXES):
                 macros[m.group(1)] = " ".join(m.group(3).split())
-    return functions, macros
+    return decls, macros
 
 
 def probe_source(functions: set[str], ints: dict[str, str]) -> str:
@@ -610,7 +648,8 @@ def spelled_facts(model: Model, functions: set[str], ints: dict[str, str],
 
 
 def probe_in(work: pathlib.Path, target_flags: list[str], flags: list[str], dirs: list[str]) -> dict:
-    functions, macros = declarations(target_flags, flags, work, dirs)
+    decls, macros = declarations(target_flags, flags, work, dirs)
+    functions = {name for kind, name, _, _ in decls if kind == "FunctionDecl"}
     obj, functions, ints, texts = compile_probe(target_flags, flags, work, functions, macros)
     return facts_of(read_dies(obj), functions, ints, texts)
 
@@ -1294,6 +1333,23 @@ int z_named_take(z_named_t in);
 typedef struct z_array_t { uint8_t id[16]; uint8_t grid[2][3]; } z_array_t;
 int z_array_take(z_array_t in);
 """
+# Declarations a shipped header makes whose first token a macro of another file writes: stdbool.h's
+# bool, and a shipped macro that pastes the declared name. Through SELFTEST_OUTSIDE, outside.h in
+# an include directory outside the shipped tree: a declaration its macro writes in the shipped
+# header, which is the shipped header's, and one outside.h makes itself, which is not.
+SELFTEST_BOOL = SELFTEST_INCLUDES + """#include <stdbool.h>
+#include "outside.h"
+#define Z_DECLARE_CHECK(name) bool z_internal_##name##_check(const int32_t *obj);
+bool z_flag(int32_t a);
+Z_DECLARE_CHECK(thing)
+Z_OUTSIDE_DECLARE(made)
+int z_plain(void);
+"""
+SELFTEST_OUTSIDE = """#include <stdbool.h>
+#include <stdint.h>
+#define Z_OUTSIDE_DECLARE(name) int z_##name##_here(void);
+bool z_outside(void);
+"""
 # A door under a capability guard, one under a switch that is no capability, and one under none,
 # for the erratum of a frozen baseline; GATED_ON is the arm's config.h that turns the first on (a
 # WZ_ macro, which no baseline records, so turning it off changes no recorded macro).
@@ -1340,11 +1396,17 @@ SELFTEST_LINKED = (SELFTEST_INCLUDES + '#ifdef __cplusplus\nextern "C" {\n#endif
                    + "#ifdef __cplusplus\n}\n#endif\n")
 
 
-def selftest_facts(header: str) -> dict:
-    with tempfile.TemporaryDirectory() as tmp:
+def selftest_facts(header: str, outside: str | None = None) -> dict:
+    """The facts of a fixture header; 'outside', when given, is outside.h in an include directory
+    the probe does not hold as shipped."""
+    with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as other:
         work = pathlib.Path(tmp)
         (work / "probe_head.c").write_text(header, encoding="utf-8")
-        return probe_in(work, TARGETS["x86_64-linux-gnu"]["flags"], [], [str(work.resolve())])
+        flags = []
+        if outside is not None:
+            (pathlib.Path(other) / "outside.h").write_text(outside, encoding="utf-8")
+            flags = [f"-I{other}"]
+        return probe_in(work, TARGETS["x86_64-linux-gnu"]["flags"], flags, [str(work.resolve())])
 
 
 def selftest_prover(header: str, included: dict[str, str] | None = None):
@@ -1501,6 +1563,15 @@ def cmd_selftest() -> int:
     proof = selftest_prover(SELFTEST_GUARDED)(["z_gated", "z_other", "z_kept", "z_absent"])
     expect("only a declaration under capability guards the arm turns off is proven",
            proof["z_gated"] is None and all(proof[n] for n in ("z_other", "z_kept", "z_absent")))
+    declared = selftest_facts(SELFTEST_BOOL, SELFTEST_OUTSIDE)["functions"]
+    expect("a function whose return type is stdbool.h's bool is read",
+           declared.get("z_flag") == "_Bool z_flag(int32_t)")
+    expect("a function a shipped macro declares under a pasted name is read",
+           declared.get("z_internal_thing_check") == "_Bool z_internal_thing_check(const int32_t *)")
+    expect("a function an outside macro declares in a shipped header is the shipped header's",
+           declared.get("z_made_here") == "int z_made_here(void)")
+    expect("a function an outside header declares is not the shipped headers'",
+           "z_outside" not in declared and declared.get("z_plain") == "int z_plain(void)")
     first = selftest_facts(SELFTEST_HEADER)
     expect("the function was read", first["functions"].get("z_take")
            == "int z_take(const z_sized_t *, z_plain_t)")
