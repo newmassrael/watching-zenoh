@@ -298,7 +298,8 @@ mod window {
         _limits: &SessionLimits,
         on_hello: impl FnMut(&ScoutedHello),
     ) -> Result<usize, ZResult> {
-        // This engine's runtime reads the group's socket whatever the policy says: the tokio
+        // This engine's runtime reads the group's socket and each datagram's verdict whatever the
+        // policies say: the tokio
         // engine is the reference the cooperative one is measured against until it leaves.
         let ScoutAsk {
             group,
@@ -307,6 +308,7 @@ mod window {
             zid,
             budget_ms,
             on_group: _,
+            rx_verdicts: _,
         } = ask;
         Ok(wz_capi_core::scouting::run_scout(
             *clock, group, port, what, zid, budget_ms, policy, on_hello,
@@ -321,7 +323,8 @@ mod window {
         policy: &SessionPolicy,
         _limits: &SessionLimits,
     ) -> Result<Option<ScoutedHello>, ZResult> {
-        // This engine's runtime reads the group's socket whatever the policy says: the tokio
+        // This engine's runtime reads the group's socket and each datagram's verdict whatever the
+        // policies say: the tokio
         // engine is the reference the cooperative one is measured against until it leaves.
         let ScoutAsk {
             group,
@@ -330,6 +333,7 @@ mod window {
             zid,
             budget_ms,
             on_group: _,
+            rx_verdicts: _,
         } = ask;
         Ok(wz_capi_core::scouting::scout_first(
             *clock, group, port, what, zid, budget_ms, policy,
@@ -1084,7 +1088,8 @@ pub(crate) fn locators_by_scout(
 
 /// The window a scout of `what` naming `zid` asks of `at` for `budget_ms`, under `policy`: a
 /// window that reads the scouting group's own socket beside its ask sockets only under the
-/// session's `scout-group-socket` policy, which zenoh-pico's scout leaves off.
+/// session's `scout-group-socket` policy, and a datagram it does not take for its verdict only
+/// under its `scout-rx-verdicts` policy, both of which zenoh-pico's scout leaves off.
 fn scout_ask(
     (group, port): (core::net::IpAddr, u16),
     what: u8,
@@ -1099,6 +1104,7 @@ fn scout_ask(
         zid,
         budget_ms,
         on_group: policy.scout_group_socket(),
+        rx_verdicts: policy.scout_rx_verdicts(),
     }
 }
 
@@ -1433,6 +1439,38 @@ mod tests {
         assert!(
             policy
                 .select_scout_group_socket(ScoutGroupSocket::On)
+                .is_err(),
+            "a build without the capability refuses it on"
+        );
+    }
+
+    /// A scout reads a datagram it does not take for its verdict only under the session's
+    /// `scout-rx-verdicts` policy: off, zenoh-pico's one error, its ask reads none; a build
+    /// carrying the capability turns it on, and one without it refuses on. Turned red by an ask
+    /// that reads the build rather than the policy (`scout_ask`).
+    #[test]
+    fn a_scout_reads_verdicts_only_under_its_policy() {
+        use wz_session_core::policy::ScoutRxVerdicts;
+        let at = (core::net::IpAddr::from([224, 0, 0, 224]), 7446);
+        let mut policy = SessionPolicy::defaults();
+        policy
+            .select_scout_rx_verdicts(ScoutRxVerdicts::Off)
+            .expect("every build admits scout-rx-verdicts off");
+        assert!(
+            !scout_ask(at, 3, None, 100, &policy).rx_verdicts,
+            "off, as zenoh-pico"
+        );
+        #[cfg(feature = "scout-rx-verdicts")]
+        {
+            policy
+                .select_scout_rx_verdicts(ScoutRxVerdicts::On)
+                .expect("a build carrying scout-rx-verdicts admits it on");
+            assert!(scout_ask(at, 3, None, 100, &policy).rx_verdicts);
+        }
+        #[cfg(not(feature = "scout-rx-verdicts"))]
+        assert!(
+            policy
+                .select_scout_rx_verdicts(ScoutRxVerdicts::On)
                 .is_err(),
             "a build without the capability refuses it on"
         );

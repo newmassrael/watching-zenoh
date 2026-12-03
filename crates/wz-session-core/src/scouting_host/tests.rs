@@ -323,6 +323,19 @@ fn without_verdicts_a_window_counts_what_it_did_not_take_in_one_count() {
     assert_eq!(counts.total(), 2);
 }
 
+/// A datagram a window read for no verdict (its `scout-rx-verdicts` policy off) is counted in one
+/// count beside the verdicts, and the total holds both. Turned red by a total that leaves the
+/// unread count out.
+#[cfg(feature = "scout-rx-verdicts")]
+#[test]
+fn a_datagram_read_for_no_verdict_is_counted_in_the_total() {
+    let mut counts = IgnoredCounts::default();
+    counts.count_one();
+    counts.count(&ScoutRxIgnored::SelfEcho);
+    assert_eq!(counts.self_echo, 1);
+    assert_eq!(counts.total(), 2);
+}
+
 /// With the verdicts each datagram not taken is counted under its own, and the total is their sum.
 /// Turned red by a verdict counted under another, or left out of the total.
 #[cfg(feature = "scout-rx-verdicts")]

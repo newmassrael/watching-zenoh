@@ -69,18 +69,20 @@ fn run_window<S: MulticastSocket + ReadableAmong, C: ClockSource + Clone + 'stat
 
 /// [`run_window`] recording its Hellos in `table` and reading each datagram into `buffer`, both
 /// the host's where it keeps the scout's state, which the window clears and holds only until it
-/// returns. Its own state lies in this frame's place: the window makes no allocation.
+/// returns, and reading a datagram it does not take for its verdict when `verdicts`. Its own
+/// state lies in this frame's place: the window makes no allocation.
 fn run_window_over<S: MulticastSocket + ReadableAmong, C: ClockSource + Clone + 'static>(
     clock: &C,
     members: ScoutMembers<S>,
     params: ScoutParams,
+    verdicts: bool,
     table: &mut HelloTable,
     buffer: &mut [u8],
 ) {
     let mut place = ScoutWindowPlace::<LentWindowState<CoopRuntime<C>>>::empty();
     // SAFETY: `table` outlives the place, which this frame drops before it returns, nothing else
     // reaches it while the window is pumped, and the window is pumped where the place holds it.
-    let window = unsafe { place.build_over(params, table) };
+    let window = unsafe { place.build_over(params, table, verdicts) };
     pump(clock, members, window, buffer);
 }
 
@@ -178,7 +180,7 @@ fn window_hellos<S: MulticastSocket + ReadableAmong, C: ClockSource + Clone + 's
         timeout_ms: ask.budget_ms,
         exit_on_first,
     };
-    run_window_over(clock, members, params, table, buffer);
+    run_window_over(clock, members, params, ask.rx_verdicts, table, buffer);
 }
 
 // The tests run responders on threads of `std`.

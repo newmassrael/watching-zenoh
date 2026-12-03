@@ -9,7 +9,8 @@ use wz_session_core::session_zid::SessionZid;
 
 /// One scout as the ABI asks it: the multicast group and port the Scout is sent to, the kinds of
 /// node it asks for, the zid it names as the asker (`None` for none), how long the window stays
-/// open, and whether it reads the scouting group's own socket.
+/// open, whether it reads the scouting group's own socket, and whether it reads a datagram it
+/// does not take for its verdict.
 #[derive(Clone, Copy)]
 pub struct ScoutAsk {
     /// The multicast group the Scout is sent to.
@@ -27,4 +28,9 @@ pub struct ScoutAsk {
     /// policy. Off, as zenoh-pico's scout, it reads its ask sockets alone. A window of one socket
     /// (a host with no interface walk) has no other to read.
     pub on_group: bool,
+    /// Whether a datagram the window does not take as a Hello is read for its verdict (our own
+    /// Scout looped back, another node's, a Hello with no locator, bytes that do not decode): the
+    /// session's `scout-rx-verdicts` policy. Off, as zenoh-pico's scout, it is counted in one
+    /// count.
+    pub rx_verdicts: bool,
 }

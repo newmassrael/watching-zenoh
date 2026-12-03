@@ -69,6 +69,7 @@ fn ask(
         zid,
         budget_ms,
         on_group: false,
+        rx_verdicts: false,
     }
 }
 
@@ -512,7 +513,7 @@ fn the_collection_has_no_bound_and_a_lent_table_counts_past_its_rows() {
         let mut place = ScoutWindowPlace::<LentWindowState<CoopRuntime<PosixClock>>>::empty();
         // SAFETY: `lent` outlives the place, dropped at the end of this block, and nothing else
         // reaches it meanwhile.
-        let window = unsafe { place.build_over(params, &mut lent) };
+        let window = unsafe { place.build_over(params, &mut lent, false) };
         pump(window, &hellos);
         assert_eq!(window.actions().hellos_refused(), 2);
     }
@@ -565,7 +566,13 @@ fn a_window_over_a_lent_table_holds_its_state_in_its_place() {
     let mut place = ScoutWindowPlace::<LentWindowState<CoopRuntime<PosixClock>>>::empty();
     // SAFETY: `lent` outlives the place, nothing else reaches it meanwhile, and the window is
     // pumped where the place holds it.
-    let window = unsafe { place.build_over(params(1_000, false), &mut lent) };
+    let window = unsafe {
+        place.build_over(
+            params(1_000, false),
+            &mut lent,
+            cfg!(feature = "scout-rx-verdicts"),
+        )
+    };
     let scout = window.open().expect("a window opens with a Scout");
     assert_eq!(Some(scout), by_value.open(), "the same Scout either way");
     window.sent(0, true);
@@ -595,6 +602,38 @@ fn a_window_over_a_lent_table_holds_its_state_in_its_place() {
         "the answer is recorded in the table it was lent"
     );
     assert_eq!(lent.first().map(|row| row.zid[0]), Some(0x44));
+}
+
+/// A window over a lent table reads a datagram it does not take for its verdict only when its host
+/// asks (the session's `scout-rx-verdicts` policy): off, as zenoh-pico's one error, its own Scout
+/// looped back and a Hello cut short are counted in one count and under no verdict; on, each under
+/// its own. Turned red by a window that reads verdicts whatever `build_over` was told, or never.
+#[cfg(feature = "scout-rx-verdicts")]
+#[test]
+fn a_window_reads_verdicts_only_where_its_host_asks() {
+    for verdicts in [false, true] {
+        let mut lent = table();
+        let mut place = ScoutWindowPlace::<LentWindowState<CoopRuntime<PosixClock>>>::empty();
+        // SAFETY: `lent` outlives the place, nothing else reaches it meanwhile, and the window is
+        // pumped where the place holds it.
+        let window = unsafe { place.build_over(params(1_000, false), &mut lent, verdicts) };
+        let scout = window.open().expect("a window opens with a Scout");
+        window.sent(0, true);
+        window.datagram(&scout);
+        window.datagram(&[0x22, 0x09]);
+        let counts = window.actions().ignored_counts();
+        assert_eq!(
+            counts.total(),
+            2,
+            "every datagram not taken is counted once"
+        );
+        let by_verdict = if verdicts { (1, 1) } else { (0, 0) };
+        assert_eq!(
+            (counts.self_echo, counts.undecodable),
+            by_verdict,
+            "verdicts read: {verdicts}"
+        );
+    }
 }
 
 /// The window reads each datagram into the buffer its caller lends and no further: a Hello longer

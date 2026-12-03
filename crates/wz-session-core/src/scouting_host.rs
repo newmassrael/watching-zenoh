@@ -117,6 +117,12 @@ pub struct ScoutingActions<R: Runtime, K = HelloList<R>> {
     /// inbound datagrams CONSERVATIVE: every datagram the window receives lands in exactly one of
     /// them, so a future silent drop is a broken count and not a missing log line.
     ignored_counts: R::Mutex<IgnoredCounts>,
+    /// Whether a datagram not taken is read for its verdict: the heap collection's window reads
+    /// them wherever they are compiled, and a window over a lent table as its host asks
+    /// ([`ScoutWindowPlace::build_over`]), the pico ABI's under its session's `scout-rx-verdicts`
+    /// policy. Off, the datagram is counted in one count, as zenoh-pico names one error.
+    #[cfg(feature = "scout-rx-verdicts")]
+    verdicts: bool,
 }
 
 /// Where a window records the Hellos it takes, and, with `scout-rx-verdicts`, what it keeps of
@@ -293,8 +299,8 @@ impl PartialEq<Vec<u8>> for ScoutFrame {
 }
 
 /// How many datagrams a window observed and did not take as a Hello: the record a window over a
-/// lent table keeps in place of a list. By verdict (`ScoutRxIgnored`) with `scout-rx-verdicts`;
-/// without it in one count, as zenoh-pico's scout names one error for each
+/// lent table keeps in place of a list. By verdict (`ScoutRxIgnored`) where the window reads them
+/// (`scout-rx-verdicts`); otherwise in one count, as zenoh-pico's scout names one error for each
 /// (`vendor/zenoh-pico/src/session/scout.c` @ `ret = _Z_ERR_MESSAGE_UNEXPECTED;`), and no datagram
 /// is classified.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -314,14 +320,12 @@ pub struct IgnoredCounts {
     /// [`ScoutRxIgnored::LocatorlessHello`].
     #[cfg(feature = "scout-rx-verdicts")]
     pub locatorless_hello: usize,
-    /// Every datagram not taken, whatever it was.
-    #[cfg(not(feature = "scout-rx-verdicts"))]
+    /// Every datagram not taken that the window read no verdict for, whatever it was.
     not_taken: usize,
 }
 
 impl IgnoredCounts {
-    /// One more datagram not taken.
-    #[cfg(not(feature = "scout-rx-verdicts"))]
+    /// One more datagram not taken, read for no verdict.
     fn count_one(&mut self) {
         self.not_taken = self.not_taken.saturating_add(1);
     }
@@ -348,6 +352,7 @@ impl IgnoredCounts {
                 .saturating_add(self.foreign_scout)
                 .saturating_add(self.unknown_mid)
                 .saturating_add(self.locatorless_hello)
+                .saturating_add(self.not_taken)
         }
         #[cfg(not(feature = "scout-rx-verdicts"))]
         {
@@ -904,14 +909,24 @@ impl<R: Runtime> ScoutingActions<R> {
 impl<R: Runtime> ScoutingActions<R, LentTable> {
     /// The state bundle for one window that records its Hellos in `table`, which it clears: the
     /// form of a host with no heap, whose table lies where it keeps the scout's state. The bundle
-    /// holds a pointer to the table and none of it.
+    /// holds a pointer to the table and none of it, and reads a datagram it does not take for its
+    /// verdict when `verdicts`.
     ///
     /// # Safety
     /// `table` outlives every use of the bundle, and nothing else reads or writes it until the
     /// window is over: its holder reads it once the window has resolved.
-    unsafe fn over_table(params: ScoutParams, table: &mut HelloTable) -> Self {
+    unsafe fn over_table(params: ScoutParams, table: &mut HelloTable, verdicts: bool) -> Self {
         table.clear();
-        Self::with(params, LentTable(NonNull::from(table)))
+        #[cfg(not(feature = "scout-rx-verdicts"))]
+        debug_assert!(
+            !verdicts,
+            "a build without scout-rx-verdicts holds the policy off"
+        );
+        Self {
+            #[cfg(feature = "scout-rx-verdicts")]
+            verdicts,
+            ..Self::with(params, LentTable(NonNull::from(table)))
+        }
     }
 
     /// How many Hellos the window took and did not record, past the lent table's rows.
@@ -929,6 +944,8 @@ impl<R: Runtime, K: HelloRecord<R>> ScoutingActions<R, K> {
             pending_scout: R::new_mutex(None),
             record,
             ignored_counts: R::new_mutex(IgnoredCounts::default()),
+            #[cfg(feature = "scout-rx-verdicts")]
+            verdicts: true,
         }
     }
 
@@ -991,8 +1008,7 @@ impl<R: Runtime, K: HelloRecord<R>> ScoutingActions<R, K> {
     }
 
     /// Record one datagram the window observed and did not take as a Hello, in the one count a
-    /// window keeps without the verdicts.
-    #[cfg(not(feature = "scout-rx-verdicts"))]
+    /// window keeps where it reads no verdict.
     fn count_not_taken(&self) {
         R::with_mutex_mut(&self.ignored_counts, IgnoredCounts::count_one);
     }
@@ -1312,11 +1328,13 @@ pub fn window_datagram<R: Runtime, K: HelloRecord<R>, A: ActionsReach>(
     };
     if !advanced {
         #[cfg(feature = "scout-rx-verdicts")]
-        actions.record_ignored(classify_ignored_scout_rx(
-            actions.params.zid.as_deref().unwrap_or(&[]),
-            bytes,
-        ));
-        #[cfg(not(feature = "scout-rx-verdicts"))]
+        if actions.verdicts {
+            actions.record_ignored(classify_ignored_scout_rx(
+                actions.params.zid.as_deref().unwrap_or(&[]),
+                bytes,
+            ));
+            return;
+        }
         actions.count_not_taken();
     }
 }
@@ -1556,7 +1574,9 @@ impl<R: Runtime> ScoutWindowPlace<SharedWindowState<R>> {
 impl<R: Runtime> ScoutWindowPlace<LentWindowState<R>> {
     /// A window over `params` that records its Hellos in `table`, which it clears, built in this
     /// place as [`ScoutWindowPlace::build`] builds one, its state held in the place beside its
-    /// machine: the window makes no allocation.
+    /// machine: the window makes no allocation. It reads each datagram it does not take for its
+    /// verdict when `verdicts` (the `scout-rx-verdicts` policy, which only a build with the
+    /// switch can turn on), and counts it in one count otherwise.
     ///
     /// # Safety
     /// `table` outlives this place, and nothing else reads or writes it until the window has
@@ -1566,9 +1586,10 @@ impl<R: Runtime> ScoutWindowPlace<LentWindowState<R>> {
         &mut self,
         params: ScoutParams,
         table: &mut HelloTable,
+        verdicts: bool,
     ) -> &mut ScoutWindow<LentWindowState<R>> {
         // SAFETY: the caller's.
-        unsafe { self.build_with(ScoutingActions::over_table(params, table)) }
+        unsafe { self.build_with(ScoutingActions::over_table(params, table, verdicts)) }
     }
 }
 
