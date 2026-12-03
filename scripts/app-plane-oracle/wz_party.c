@@ -377,7 +377,7 @@ static int protect_plan(const zext_loaned_e2e_sender_t *tx, size_t *longest) {
     *longest = 0;
     for (size_t i = 0; i < plan_count; i++) {
         size_t size = 0;
-        z_result_t rc = zext_e2e_sender_frame_size(tx, plan_len[i], &size);
+        z_result_t rc = zext_e2e_sender_get_frame_size(tx, plan_len[i], &size);
         if (rc != Z_OK) return refused("frame size", rc, NULL);
         frames[i] = malloc(size == 0 ? 1 : size);
         if (frames[i] == NULL) return refused("frame storage", _Z_ERR_GENERIC, NULL);

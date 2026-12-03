@@ -762,7 +762,7 @@ pub unsafe extern "C" fn zext_instance_keyer_judge(
 ///
 /// Returns `Z_OK`; `Z_EINVAL` when the payload is no instance of the keyer (`key` says why; it was
 /// counted, no frame was built and no counter value consumed) or the sender refuses the frame, and
-/// for a `struct_size` of `key` short of its struct, nothing written then; `Z_ERR_OVERFLOW` when `capacity` is less than the frame (`zext_e2e_sender_frame_size`);
+/// for a `struct_size` of `key` short of its struct, nothing written then; `Z_ERR_OVERFLOW` when `capacity` is less than the frame (`zext_e2e_sender_get_frame_size`);
 /// `_Z_ERR_CONFIG_INVALID_VALUE` for a sender that keeps fewer streams than the keyer has
 /// instances; `Z_ERR_NULL` for a null keyer, sender, `out`, `written` or `key`, the gravestone, or
 /// a null payload with a length. A call that does not return `Z_OK` writes nothing to `out`.

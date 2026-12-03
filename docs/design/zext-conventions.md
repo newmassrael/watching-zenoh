@@ -932,7 +932,7 @@ A parameter written as `zext_loaned_X_t *` without `const` is an L1 change.
 | `zext_stream_supervisor_stream_errors` | zext/e2e.h | `z_result_t zext_stream_supervisor_get_stream_errors(const zext_loaned_stream_supervisor_t *this_, uint32_t stream, uint8_t *out)` | L7 | e2e-supervision | W2-features |
 | `zext_stream_supervisor_node_errors` | zext/e2e.h | `uint8_t zext_stream_supervisor_get_node_errors(const zext_loaned_stream_supervisor_t *this_)` | L7 | e2e-supervision | W2-features |
 | `zext_stream_supervisor_phase` | zext/e2e.h | `zext_stream_phase_t zext_stream_supervisor_get_phase(const zext_loaned_stream_supervisor_t *this_)` | L7 S3 | e2e-supervision | W2-features |
-| `zext_stream_supervisor_notify` | zext/e2e.h | `uint8_t zext_stream_supervisor_get_notify(const zext_loaned_stream_supervisor_t *this_)` | L7 | e2e-supervision | W2-features |
+| `zext_stream_supervisor_notify` | zext/e2e.h | `zext_stream_notify_t zext_stream_supervisor_get_notify(const zext_loaned_stream_supervisor_t *this_)` | L7 S3 (`ZEXT_STREAM_NO_SUPERVISOR` split per family: `ZEXT_STREAM_NOTIFY_NO_SUPERVISOR`, 255) | e2e-supervision | W2-features |
 | `zext_stream_supervisor_start_task` | zext/e2e.h | as today | - | e2e-supervision, Z_FEATURE_MULTI_THREAD | W2-features |
 | `zext_stream_supervisor_stop_task` | zext/e2e.h | as today | - | e2e-supervision, Z_FEATURE_MULTI_THREAD | W2-features |
 | `zext_stream_supervisor_loan` | zext/e2e.h | as today | L2 | e2e-supervision | W2-features |

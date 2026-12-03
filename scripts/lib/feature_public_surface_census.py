@@ -667,8 +667,8 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # whose public items are wz's own doors `zext_e2e_sender_*` and `zext_e2e_receiver_*`,
         # the types and constants they take, declared in `zext.h` (what both share is the
         # private `mod e2e`); `e2e-sender-demux` gates the receiver's two slot doors
-        # `zext_e2e_receiver_counts` and `_slot_sender` inside it. Off by default in this ABI,
-        # as upstream has no such doors.
+        # `zext_e2e_receiver_get_counts` and `_get_slot_sender` inside it. Off by default in
+        # this ABI, as upstream has no such doors.
         # `scout-mcu` gates `pub mod scout` beside the default `scout`: the same module, whose
         # public items are pico's `z_scout`, `z_hello_*` and `z_closure_hello*` doors, each
         # `#[no_mangle] extern "C"`, and the types they take; the feature only changes the window
