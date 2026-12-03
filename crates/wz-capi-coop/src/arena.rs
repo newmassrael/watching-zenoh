@@ -521,8 +521,9 @@ const fn kinds_with_places() -> usize {
 }
 
 /// The most rows the build keeps of `kind`: its limit's build value ([`entity_rows`] holds the
-/// session's under it), none for a kind the build keeps none of ([`build_keeps`]).
-#[cfg(any(wz_on_use, test))]
+/// session's under it), none for a kind the build keeps none of ([`build_keeps`]). The tests'
+/// reference: a table reads its count from the plan its creator's snapshot made.
+#[cfg(test)]
 const fn kind_bound(kind: EntityKind) -> usize {
     if !build_keeps(kind) {
         return 0;
@@ -4083,23 +4084,22 @@ impl EntityPlaces {
 #[derive(Debug, Default)]
 struct OwnKind {
     bytes: usize,
-    /// How many places the kind's count lies under the kind's build bound ([`kind_bound`]), never
-    /// more than the bound: zero for a kind counted to its bound, so a kind of all zero bytes holds
-    /// the build's bound of places, none of them lent.
-    lowered: usize,
+    /// How many places of the kind may be lent at once: the rows the plan counted of it from the
+    /// limits snapshot the session's creator resolved (`EntityRows`), none for a kind the build
+    /// keeps none of.
+    rows: usize,
     lent: core::cell::Cell<usize>,
 }
 
 #[cfg(wz_on_use)]
 impl OwnKind {
-    /// How many places of `kind`, this kind, may be lent at once: none of a kind the plan names no
-    /// place of, as the arena's form holds no table of it.
-    fn count(&self, kind: EntityKind) -> usize {
+    /// How many places of the kind may be lent at once: none of a kind the plan names no place of,
+    /// as the arena's form holds no table of it.
+    fn count(&self) -> usize {
         if self.bytes == 0 {
             return 0;
         }
-        // `lowered` never passes the bound.
-        kind_bound(kind).wrapping_sub(self.lowered)
+        self.rows
     }
 }
 
@@ -4109,8 +4109,8 @@ impl OwnKind {
 /// place starts [`ARENA_ALIGN`] bytes into its allocation, past the address of the table that
 /// lent it, so a place is taken back by the session that lent it alone. Lent and given back under
 /// the session's lock, as the arena's places are; the table lies in the session's state, which
-/// does not move while a place is lent. `Default` counts every kind to its build bound and names
-/// no place's bytes.
+/// does not move while a place is lent. `Default`, as all zero bytes, names no place's bytes and
+/// lends none.
 #[cfg(wz_on_use)]
 #[derive(Debug, Default)]
 pub(crate) struct EntityPlaces {
@@ -4119,12 +4119,12 @@ pub(crate) struct EntityPlaces {
 
 #[cfg(wz_on_use)]
 impl EntityPlaces {
-    /// The places the plan names (`places`), as many of a kind as `rows` counts of it, held to
-    /// the kind's build bound. Nothing is taken now.
+    /// The places the plan names (`places`), as many of a kind as `rows` counts of it. Nothing is
+    /// taken now.
     pub(crate) fn counted(places: &PlaceRows, rows: EntityRows) -> Self {
         let mut made = Self::default();
         for (own, kind) in made.kinds.iter_mut().zip(EntityKind::ALL) {
-            own.lowered = kind_bound(kind).saturating_sub(rows.of_kind(kind));
+            own.rows = rows.of_kind(kind);
         }
         for at in places.held.places() {
             if let (Some(kind), Some(&bytes)) =
@@ -4151,7 +4151,7 @@ impl EntityPlaces {
     /// ABI's until it gives it back ([`Self::give_back`]).
     pub(crate) fn claim(&self, kind: EntityKind) -> Option<EntityPlace> {
         let of = self.kinds.get(kind as usize)?;
-        if of.lent.get() >= of.count(kind) {
+        if of.lent.get() >= of.count() {
             return None;
         }
         // The layout is of some bytes, the owner's address before the place.
@@ -4197,7 +4197,7 @@ impl EntityPlaces {
     pub(crate) fn counts(&self, kind: EntityKind) -> (usize, usize) {
         self.kinds
             .get(kind as usize)
-            .map_or((0, 0), |of| (of.lent.get(), of.count(kind)))
+            .map_or((0, 0), |of| (of.lent.get(), of.count()))
     }
 }
 
@@ -4797,9 +4797,9 @@ mod tests {
         assert_eq!(held, [Some((48, 3)), None, Some((64, 3))]);
     }
 
-    /// Each kind's build bound is what the session's rows of it are at the build's limits, so a
-    /// count lowered under the bound reads back the session's. Turned red by a bound named for
-    /// another kind or limit than `entity_rows` holds the kind's rows under.
+    /// Each kind's build bound is what the session's rows of it are at the build's limits, the
+    /// reference the tests of the places read the plan's counts against. Turned red by a bound
+    /// named for another kind or limit than `entity_rows` holds the kind's rows under.
     #[test]
     fn each_kinds_bound_is_its_rows_at_the_builds_limits() {
         let rows = entity_rows(&SessionLimits::BUILD).expect("the build's limits");
@@ -4808,15 +4808,14 @@ mod tests {
         }
     }
 
-    /// The ABI's places on use, each kind counted to its build bound, are zero counts past the
-    /// places' sizes: zeroed places of a kind that names a place's bytes count it to its bound
-    /// with none lent, a kind that names no place lends none, as the arena's form holds no table
-    /// of it, and a kind counted under its bound holds that count. Turned red by a count kept as
-    /// itself (zero a table of no places), a lowered count read the wrong way round, or a kind of
+    /// The ABI's places on use lend as many of a kind as the plan counted of it from the session's
+    /// limits: at the build's limits each kind's build bound, under them the count the limits give,
+    /// and none of a kind whose rows are none or that names no place's bytes; all zero bytes lend
+    /// none. Turned red by a count read from the build rather than the plan's rows, or a kind of
     /// no place counted as one that lends.
     #[cfg(wz_on_use)]
     #[test]
-    fn the_on_use_places_of_the_bound_are_zero_counts() {
+    fn the_on_use_places_lend_the_plans_count_of_each_kind() {
         /// `places` with a place of a few bytes named for every kind.
         fn naming_each(mut places: EntityPlaces) -> EntityPlaces {
             for own in &mut places.kinds {
@@ -4824,32 +4823,28 @@ mod tests {
             }
             places
         }
-        let at_bound = EntityPlaces::counted(
+        let at_bound = naming_each(EntityPlaces::counted(
             &PlaceRows::default(),
             entity_rows(&SessionLimits::BUILD).expect("the build's limits"),
-        );
+        ));
         // SAFETY: `EntityPlaces` is plain counts and `Cell`s of counts, any zero of which is valid.
         let zeroed: EntityPlaces = unsafe { core::mem::zeroed() };
         // SAFETY: as above.
         let named = naming_each(unsafe { core::mem::zeroed() });
         for kind in EntityKind::ALL {
-            let own = &at_bound.kinds[kind as usize];
             assert_eq!(
-                (own.lowered, own.lent.get()),
-                (0, 0),
+                at_bound.counts(kind),
+                (0, kind_bound(kind)),
                 "{kind:?} at its bound"
             );
-            assert_eq!(named.counts(kind), (0, kind_bound(kind)), "{kind:?}");
+            assert_eq!(named.counts(kind), (0, 0), "{kind:?} counted no rows");
             assert_eq!(zeroed.counts(kind), (0, 0), "{kind:?} names no place");
             assert!(zeroed.claim(kind).is_none(), "{kind:?} names no place");
         }
         let mut rows = EntityRows::NONE;
         rows.kinds[EntityKind::Querier as usize] = 1;
         let lowered = naming_each(EntityPlaces::counted(&PlaceRows::default(), rows));
-        assert_eq!(
-            lowered.counts(EntityKind::Querier),
-            (0, 1.min(kind_bound(EntityKind::Querier)))
-        );
+        assert_eq!(lowered.counts(EntityKind::Querier), (0, 1));
         assert_eq!(
             lowered.counts(EntityKind::Publisher),
             (0, 0),
