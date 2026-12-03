@@ -682,30 +682,27 @@ mod tests {
     }
 
     impl ReplyOut for RecordingReplies {
-        fn reply(&mut self, _payload: &[u8]) {
-            self.plain += 1;
-        }
-        fn reply_del(&mut self) {}
-        fn reply_err(
+        fn send(
             &mut self,
-            _encoding_id: Option<u32>,
-            _schema: Option<&[u8]>,
-            _payload: &[u8],
-        ) {
-        }
-        fn reply_keyed_attached(
-            &mut self,
-            keyexpr: &str,
-            payload: &[u8],
-            encoding: Option<&EncodingHint>,
-            attachment: &[u8],
+            parts: wz_session_core::query_sink::AnswerParts<'_>,
         ) -> Result<(), wz_session_core::query_sink::ReplyError> {
-            self.keyed_attached.push((
-                keyexpr.to_string(),
-                payload.to_vec(),
-                encoding.map(|e| e.packed_id),
-                attachment.to_vec(),
-            ));
+            // A Put with an attachment is the aligner's own answer; any other Put is plain.
+            match (parts.body.bytes(), parts.attachment) {
+                (Some(payload), Some(attachment)) => self.keyed_attached.push((
+                    parts.key.unwrap_or_default().to_string(),
+                    payload.to_vec(),
+                    parts.encoding.map(|e| e.packed_id),
+                    attachment.to_vec(),
+                )),
+                (Some(_), None) => self.plain += 1,
+                (None, _) => {}
+            }
+            Ok(())
+        }
+        fn send_err(
+            &mut self,
+            _parts: wz_session_core::query_sink::ErrParts<'_>,
+        ) -> Result<(), wz_session_core::query_sink::ReplyError> {
             Ok(())
         }
         fn with_responder(&mut self, _zid: &[u8], _eid: u32) {}

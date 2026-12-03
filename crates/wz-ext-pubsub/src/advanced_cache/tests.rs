@@ -1,5 +1,5 @@
 use super::*;
-use wz_session_core::query_sink::{BorrowedQuery, ReplyError};
+use wz_session_core::query_sink::{AnswerParts, BorrowedQuery, ErrParts, ReplyError};
 use wz_session_core::reply_stage::ReplyStage;
 
 /// A recorded source identity `(zid_prefix, eid, sn)`, or `None` when the
@@ -38,82 +38,47 @@ struct Rec {
     metas: Vec<RecMeta>,
 }
 impl ReplyOut for Rec {
-    fn reply(&mut self, payload: &[u8]) {
-        self.keyed.push((String::new(), payload.to_vec()));
-        self.arms.push("put");
-    }
-    fn reply_keyed_sourced(
-        &mut self,
-        keyexpr: &str,
-        payload: &[u8],
-        _encoding: Option<&EncodingHint>,
-        _timestamp: &TimestampHint,
-        source_info: Option<&SourceInfo>,
-    ) -> Result<(), ReplyError> {
-        self.keyed.push((keyexpr.to_string(), payload.to_vec()));
-        self.sourced
-            .push(source_info.map(|si| (si.zid_prefix().to_vec(), si.eid, si.sn)));
-        self.arms.push("put");
+    fn send(&mut self, parts: AnswerParts<'_>) -> Result<(), ReplyError> {
+        let Some(keyexpr) = parts.key else {
+            // An answer under the query's own key is not the cache's: recorded by arm alone.
+            match parts.body.bytes() {
+                Some(payload) => {
+                    self.keyed.push((String::new(), payload.to_vec()));
+                    self.arms.push("put");
+                }
+                None => self.arms.push("bare-del"),
+            }
+            return Ok(());
+        };
+        self.metas.push((
+            parts
+                .encoding
+                .map(|e| (e.packed_id, e.schema.map(<[u8]>::to_vec))),
+            parts.attachment.map(<[u8]>::to_vec),
+        ));
+        let source = parts
+            .source_info
+            .map(|si| (si.zid_prefix().to_vec(), si.eid, si.sn));
+        let time = parts
+            .timestamp
+            .expect("the cache always stamps a timestamp")
+            .time;
+        match parts.body.bytes() {
+            Some(payload) => {
+                self.keyed.push((keyexpr.to_string(), payload.to_vec()));
+                self.sourced.push(source);
+                self.arms.push("put");
+            }
+            None => {
+                self.dels.push((keyexpr.to_string(), time, source));
+                self.arms.push("del");
+            }
+        }
         Ok(())
     }
-    fn reply_keyed_del_sourced(
-        &mut self,
-        keyexpr: &str,
-        timestamp: &TimestampHint,
-        source_info: Option<&SourceInfo>,
-    ) -> Result<(), ReplyError> {
-        self.dels.push((
-            keyexpr.to_string(),
-            timestamp.time,
-            source_info.map(|si| (si.zid_prefix().to_vec(), si.eid, si.sn)),
-        ));
-        self.arms.push("del");
+    fn send_err(&mut self, _: ErrParts<'_>) -> Result<(), ReplyError> {
         Ok(())
     }
-    fn reply_keyed_meta(
-        &mut self,
-        keyexpr: &str,
-        payload: &[u8],
-        meta: ReplyMeta<'_>,
-    ) -> Result<(), ReplyError> {
-        self.metas.push((
-            meta.encoding
-                .map(|e| (e.packed_id, e.schema.map(<[u8]>::to_vec))),
-            meta.attachment.map(<[u8]>::to_vec),
-        ));
-        // Delegate the identity bookkeeping to the arm the pre-y562 tests
-        // already assert on, so `arms` / `keyed` / `sourced` keep their
-        // meaning and those tests keep measuring what they measured.
-        self.reply_keyed_sourced(
-            keyexpr,
-            payload,
-            meta.encoding
-                .map(wz_session_core::sample::EncodingRef::to_hint)
-                .as_ref(),
-            meta.timestamp.expect("the cache always stamps a timestamp"),
-            meta.source_info,
-        )
-    }
-    fn reply_keyed_del_meta(
-        &mut self,
-        keyexpr: &str,
-        meta: ReplyMeta<'_>,
-    ) -> Result<(), ReplyError> {
-        self.metas.push((
-            meta.encoding
-                .map(|e| (e.packed_id, e.schema.map(<[u8]>::to_vec))),
-            meta.attachment.map(<[u8]>::to_vec),
-        ));
-        self.reply_keyed_del_sourced(
-            keyexpr,
-            meta.timestamp.expect("the cache always stamps a timestamp"),
-            meta.source_info,
-        )
-    }
-    fn reply_del(&mut self) {
-        self.arms.push("bare-del");
-    }
-    fn reply_err(&mut self, _: Option<u32>, _: Option<&[u8]>, _: &[u8]) {}
     fn with_responder(&mut self, _: &[u8], _: u32) {}
     fn clear_responder(&mut self) {}
     fn responder(&self) -> Option<(&[u8], u32)> {

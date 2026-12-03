@@ -6965,31 +6965,19 @@ mod tests {
         #[derive(Default)]
         struct EveryCall(usize);
         impl wz_session_core::query_sink::ReplyOut for EveryCall {
-            fn reply(&mut self, _: &[u8]) {
-                self.0 += 1;
-            }
-            fn reply_keyed(
+            fn send(
                 &mut self,
-                _: &str,
-                _: &[u8],
+                _: wz_session_core::query_sink::AnswerParts<'_>,
             ) -> Result<(), wz_session_core::query_sink::ReplyError> {
                 self.0 += 1;
                 Ok(())
             }
-            fn reply_keyed_encoded(
+            fn send_err(
                 &mut self,
-                _: &str,
-                _: &[u8],
-                _: Option<&wz_session_core::sample::EncodingHint>,
+                _: wz_session_core::query_sink::ErrParts<'_>,
             ) -> Result<(), wz_session_core::query_sink::ReplyError> {
                 self.0 += 1;
                 Ok(())
-            }
-            fn reply_del(&mut self) {
-                self.0 += 1;
-            }
-            fn reply_err(&mut self, _: Option<u32>, _: Option<&[u8]>, _: &[u8]) {
-                self.0 += 1;
             }
             fn with_responder(&mut self, _: &[u8], _: u32) {}
             fn clear_responder(&mut self) {}
@@ -7347,31 +7335,29 @@ mod tests {
         encodings: Vec<Option<wz_session_core::sample::EncodingHint>>,
     }
     impl wz_session_core::query_sink::ReplyOut for RecordingReply {
-        fn reply(&mut self, payload: &[u8]) {
-            self.replies.push((String::new(), payload.to_vec()));
-            self.encodings.push(None);
-        }
-        fn reply_keyed(
+        fn send(
             &mut self,
-            keyexpr: &str,
-            payload: &[u8],
+            parts: wz_session_core::query_sink::AnswerParts<'_>,
         ) -> Result<(), wz_session_core::query_sink::ReplyError> {
-            self.replies.push((keyexpr.to_string(), payload.to_vec()));
-            self.encodings.push(None);
+            // A Del is not recorded; a Put under the query's own key is recorded under none.
+            let Some(payload) = parts.body.bytes() else {
+                return Ok(());
+            };
+            self.replies
+                .push((parts.key.unwrap_or_default().to_string(), payload.to_vec()));
+            self.encodings.push(
+                parts
+                    .encoding
+                    .map(wz_session_core::sample::EncodingRef::to_hint),
+            );
             Ok(())
         }
-        fn reply_keyed_encoded(
+        fn send_err(
             &mut self,
-            keyexpr: &str,
-            payload: &[u8],
-            encoding: Option<&wz_session_core::sample::EncodingHint>,
+            _: wz_session_core::query_sink::ErrParts<'_>,
         ) -> Result<(), wz_session_core::query_sink::ReplyError> {
-            self.replies.push((keyexpr.to_string(), payload.to_vec()));
-            self.encodings.push(encoding.cloned());
             Ok(())
         }
-        fn reply_del(&mut self) {}
-        fn reply_err(&mut self, _: Option<u32>, _: Option<&[u8]>, _: &[u8]) {}
         fn with_responder(&mut self, _: &[u8], _: u32) {}
         fn clear_responder(&mut self) {}
         fn responder(&self) -> Option<(&[u8], u32)> {

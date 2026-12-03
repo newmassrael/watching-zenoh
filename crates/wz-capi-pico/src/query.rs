@@ -2302,30 +2302,26 @@ mod tests {
     }
 
     impl ReplyOut for QosTap {
-        fn reply(&mut self, _payload: &[u8]) {}
-        fn reply_del(&mut self) {}
-        fn reply_err(&mut self, _id: Option<u32>, _schema: Option<&[u8]>, _payload: &[u8]) {}
+        fn send(
+            &mut self,
+            parts: wz_session_core::query_sink::AnswerParts<'_>,
+        ) -> Result<(), wz_session_core::query_sink::ReplyError> {
+            // The ABI's answers are keyed; a QoS is what each was sent at.
+            if parts.key.is_some() {
+                self.seen.push(parts.qos);
+            }
+            Ok(())
+        }
+        fn send_err(
+            &mut self,
+            _parts: wz_session_core::query_sink::ErrParts<'_>,
+        ) -> Result<(), wz_session_core::query_sink::ReplyError> {
+            Ok(())
+        }
         fn with_responder(&mut self, _zid: &[u8], _eid: u32) {}
         fn clear_responder(&mut self) {}
         fn responder(&self) -> Option<(&[u8], u32)> {
             None
-        }
-        fn reply_keyed_meta(
-            &mut self,
-            _keyexpr: &str,
-            _payload: &[u8],
-            meta: ReplyMeta<'_>,
-        ) -> Result<(), wz_session_core::query_sink::ReplyError> {
-            self.seen.push(meta.qos);
-            Ok(())
-        }
-        fn reply_keyed_del_meta(
-            &mut self,
-            _keyexpr: &str,
-            meta: ReplyMeta<'_>,
-        ) -> Result<(), wz_session_core::query_sink::ReplyError> {
-            self.seen.push(meta.qos);
-            Ok(())
         }
     }
 
@@ -2451,30 +2447,25 @@ mod tests {
     }
 
     impl ReplyOut for KeyTap {
-        fn reply(&mut self, _payload: &[u8]) {}
-        fn reply_del(&mut self) {}
-        fn reply_err(&mut self, _id: Option<u32>, _schema: Option<&[u8]>, _payload: &[u8]) {}
+        fn send(
+            &mut self,
+            parts: wz_session_core::query_sink::AnswerParts<'_>,
+        ) -> Result<(), wz_session_core::query_sink::ReplyError> {
+            if let Some(keyexpr) = parts.key {
+                self.keys.push(keyexpr.to_owned());
+            }
+            Ok(())
+        }
+        fn send_err(
+            &mut self,
+            _parts: wz_session_core::query_sink::ErrParts<'_>,
+        ) -> Result<(), wz_session_core::query_sink::ReplyError> {
+            Ok(())
+        }
         fn with_responder(&mut self, _zid: &[u8], _eid: u32) {}
         fn clear_responder(&mut self) {}
         fn responder(&self) -> Option<(&[u8], u32)> {
             None
-        }
-        fn reply_keyed_meta(
-            &mut self,
-            keyexpr: &str,
-            _payload: &[u8],
-            _meta: ReplyMeta<'_>,
-        ) -> Result<(), wz_session_core::query_sink::ReplyError> {
-            self.keys.push(keyexpr.to_owned());
-            Ok(())
-        }
-        fn reply_keyed_del_meta(
-            &mut self,
-            keyexpr: &str,
-            _meta: ReplyMeta<'_>,
-        ) -> Result<(), wz_session_core::query_sink::ReplyError> {
-            self.keys.push(keyexpr.to_owned());
-            Ok(())
         }
     }
 
@@ -2557,30 +2548,17 @@ mod tests {
     }
 
     impl ReplyOut for FormTap {
-        fn reply(&mut self, _payload: &[u8]) {}
-        fn reply_del(&mut self) {}
-        fn reply_err(&mut self, _id: Option<u32>, _schema: Option<&[u8]>, _payload: &[u8]) {
-            self.seen.push(("err", String::new()));
-        }
-        fn with_responder(&mut self, _zid: &[u8], _eid: u32) {}
-        fn clear_responder(&mut self) {}
-        fn responder(&self) -> Option<(&[u8], u32)> {
-            None
-        }
-        fn reply_keyed_meta(
+        fn send(
             &mut self,
-            keyexpr: &str,
-            _payload: &[u8],
-            _meta: ReplyMeta<'_>,
+            parts: wz_session_core::query_sink::AnswerParts<'_>,
         ) -> Result<(), wz_session_core::query_sink::ReplyError> {
-            self.seen.push(("put", keyexpr.to_owned()));
-            Ok(())
-        }
-        fn reply_keyed_del_meta(
-            &mut self,
-            keyexpr: &str,
-            _meta: ReplyMeta<'_>,
-        ) -> Result<(), wz_session_core::query_sink::ReplyError> {
+            let Some(keyexpr) = parts.key else {
+                return Ok(());
+            };
+            if parts.body.bytes().is_some() {
+                self.seen.push(("put", keyexpr.to_owned()));
+                return Ok(());
+            }
             // The responder's own judgement of the key, as the session's refuses one outside the
             // query it answers.
             if keyexpr != "demo/q" {
@@ -2588,6 +2566,18 @@ mod tests {
             }
             self.seen.push(("del", keyexpr.to_owned()));
             Ok(())
+        }
+        fn send_err(
+            &mut self,
+            _parts: wz_session_core::query_sink::ErrParts<'_>,
+        ) -> Result<(), wz_session_core::query_sink::ReplyError> {
+            self.seen.push(("err", String::new()));
+            Ok(())
+        }
+        fn with_responder(&mut self, _zid: &[u8], _eid: u32) {}
+        fn clear_responder(&mut self) {}
+        fn responder(&self) -> Option<(&[u8], u32)> {
+            None
         }
     }
 
@@ -2679,30 +2669,30 @@ mod tests {
     }
 
     impl ReplyOut for AttachmentTap {
-        fn reply(&mut self, _payload: &[u8]) {}
-        fn reply_del(&mut self) {}
-        fn reply_err(&mut self, _id: Option<u32>, _schema: Option<&[u8]>, _payload: &[u8]) {}
+        fn send(
+            &mut self,
+            parts: wz_session_core::query_sink::AnswerParts<'_>,
+        ) -> Result<(), wz_session_core::query_sink::ReplyError> {
+            if parts.key.is_some() {
+                let arm = if parts.body.bytes().is_some() {
+                    "put"
+                } else {
+                    "del"
+                };
+                self.seen.push((arm, parts.attachment.map(<[u8]>::to_vec)));
+            }
+            Ok(())
+        }
+        fn send_err(
+            &mut self,
+            _parts: wz_session_core::query_sink::ErrParts<'_>,
+        ) -> Result<(), wz_session_core::query_sink::ReplyError> {
+            Ok(())
+        }
         fn with_responder(&mut self, _zid: &[u8], _eid: u32) {}
         fn clear_responder(&mut self) {}
         fn responder(&self) -> Option<(&[u8], u32)> {
             None
-        }
-        fn reply_keyed_meta(
-            &mut self,
-            _keyexpr: &str,
-            _payload: &[u8],
-            meta: ReplyMeta<'_>,
-        ) -> Result<(), wz_session_core::query_sink::ReplyError> {
-            self.seen.push(("put", meta.attachment.map(<[u8]>::to_vec)));
-            Ok(())
-        }
-        fn reply_keyed_del_meta(
-            &mut self,
-            _keyexpr: &str,
-            meta: ReplyMeta<'_>,
-        ) -> Result<(), wz_session_core::query_sink::ReplyError> {
-            self.seen.push(("del", meta.attachment.map(<[u8]>::to_vec)));
-            Ok(())
         }
     }
 

@@ -778,7 +778,7 @@ mod tests {
     use super::*;
     use crate::lifecycle_monitor::Grant;
     use crate::peer_connection::PeerConnectionState;
-    use crate::query_sink::{BorrowedQuery, ProvenQuery};
+    use crate::query_sink::{AnswerParts, BorrowedQuery, ErrParts, PartsBody, ProvenQuery};
     use crate::sample::{EncodingHint, QosLevel};
     use crate::zid_hex::zenoh_hex_to_zid;
     use alloc::vec;
@@ -799,15 +799,15 @@ mod tests {
     }
 
     impl ReplyOut for Recorder {
-        fn reply(&mut self, _payload: &[u8]) {}
-        fn reply_del(&mut self) {}
-        fn reply_keyed_encoded(
-            &mut self,
-            keyexpr: &str,
-            payload: &[u8],
-            encoding: Option<&EncodingHint>,
-        ) -> Result<(), ReplyError> {
-            let packed_id = encoding.expect("a lifecycle reply is typed").packed_id;
+        fn send(&mut self, parts: AnswerParts<'_>) -> Result<(), ReplyError> {
+            // Every lifecycle answer is a Put under the key it is about.
+            let (Some(keyexpr), PartsBody::Put(payload)) = (parts.key, parts.body) else {
+                return Ok(());
+            };
+            let packed_id = parts
+                .encoding
+                .expect("a lifecycle reply is typed")
+                .packed_id;
             if packed_id == EncodingHint::APPLICATION_CBOR.packed_id {
                 self.sealed.push((String::from(keyexpr), payload.to_vec()));
                 return Ok(());
@@ -819,7 +819,9 @@ mod tests {
             ));
             Ok(())
         }
-        fn reply_err(&mut self, _id: Option<u32>, _schema: Option<&[u8]>, _payload: &[u8]) {}
+        fn send_err(&mut self, _parts: ErrParts<'_>) -> Result<(), ReplyError> {
+            Ok(())
+        }
         fn with_responder(&mut self, _zid: &[u8], _eid: u32) {}
         fn clear_responder(&mut self) {}
         fn responder(&self) -> Option<(&[u8], u32)> {

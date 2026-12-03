@@ -829,41 +829,32 @@ mod tests {
     struct Staged(Vec<(alloc::string::String, Vec<u8>, Option<u32>)>);
 
     impl ReplyOut for Staged {
-        fn reply(&mut self, payload: &[u8]) {
-            self.0
-                .push((alloc::string::String::new(), payload.to_vec(), None));
-        }
-        fn reply_keyed(
+        fn send(
             &mut self,
-            keyexpr: &str,
-            payload: &[u8],
+            parts: wz_session_core::query_sink::AnswerParts<'_>,
         ) -> Result<(), wz_session_core::query_sink::ReplyError> {
-            self.0
-                .push((alloc::string::String::from(keyexpr), payload.to_vec(), None));
-            Ok(())
-        }
-        fn reply_keyed_encoded_parts(
-            &mut self,
-            keyexpr: &str,
-            payload: &[u8],
-            packed_id: u32,
-            schema: Option<&str>,
-        ) -> Result<(), wz_session_core::query_sink::ReplyError> {
-            assert_eq!(schema, None, "a document names no schema");
+            let Some(payload) = parts.body.bytes() else {
+                self.0
+                    .push((alloc::string::String::new(), Vec::new(), None));
+                return Ok(());
+            };
+            if let Some(encoding) = parts.encoding {
+                assert_eq!(encoding.schema, None, "a document names no schema");
+            }
             self.0.push((
-                alloc::string::String::from(keyexpr),
+                alloc::string::String::from(parts.key.unwrap_or_default()),
                 payload.to_vec(),
-                Some(packed_id),
+                parts.encoding.map(|encoding| encoding.packed_id),
             ));
             Ok(())
         }
-        fn reply_del(&mut self) {
+        fn send_err(
+            &mut self,
+            parts: wz_session_core::query_sink::ErrParts<'_>,
+        ) -> Result<(), wz_session_core::query_sink::ReplyError> {
             self.0
-                .push((alloc::string::String::new(), Vec::new(), None));
-        }
-        fn reply_err(&mut self, _encoding_id: Option<u32>, _schema: Option<&[u8]>, payload: &[u8]) {
-            self.0
-                .push((alloc::string::String::new(), payload.to_vec(), None));
+                .push((alloc::string::String::new(), parts.payload.to_vec(), None));
+            Ok(())
         }
         fn with_responder(&mut self, _zid: &[u8], _eid: u32) {}
         fn clear_responder(&mut self) {}

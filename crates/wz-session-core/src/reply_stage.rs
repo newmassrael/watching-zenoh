@@ -127,18 +127,8 @@ pub trait ReplyClock {
     fn next_stamp(&self) -> Option<ReplyStamp>;
 }
 
-/// The body of a staged data reply, borrowed.
-#[derive(Clone, Copy)]
-pub enum PartsBody<'a> {
-    /// A Put with these payload bytes.
-    Put(&'a [u8]),
-    /// A Del: no payload.
-    Del,
-    /// A Put whose payload is a buffer of shared memory, staged as the handle and
-    /// not as a copy of its bytes.
-    #[cfg(feature = "transport-shm")]
-    Shared(&'a crate::extshm::ShmSendHandle),
-}
+/// The body of a staged data reply, borrowed: the body of the answer it was staged from.
+pub use crate::query_sink::PartsBody;
 
 /// What kind of reply is staged, borrowed.
 #[derive(Clone, Copy)]

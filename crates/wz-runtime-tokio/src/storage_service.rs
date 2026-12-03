@@ -491,42 +491,32 @@ mod tests {
         stamped: Vec<(String, Option<u32>, u64, Vec<u8>)>,
     }
     impl ReplyOut for RecordingReplyOut {
-        fn reply(&mut self, payload: &[u8]) {
-            self.keyed.push((String::new(), payload.to_vec()));
-        }
-        fn reply_keyed(
+        fn send(
             &mut self,
-            keyexpr: &str,
-            payload: &[u8],
+            parts: wz_session_core::query_sink::AnswerParts<'_>,
         ) -> Result<(), wz_session_core::query_sink::ReplyError> {
-            self.keyed.push((keyexpr.to_string(), payload.to_vec()));
-            Ok(())
-        }
-        fn reply_keyed_stamped(
-            &mut self,
-            keyexpr: &str,
-            payload: &[u8],
-            encoding: Option<&wz_session_core::sample::EncodingHint>,
-            timestamp: &TimestampHint,
-        ) -> Result<(), wz_session_core::query_sink::ReplyError> {
+            let Some(payload) = parts.body.bytes() else {
+                return Ok(());
+            };
+            let keyexpr = parts.key.unwrap_or_default();
             // Keep `keyed` populated (per-key fan assertions) AND record the
-            // full metadata separately (per-version encoding + timestamp).
+            // full metadata of a stamped answer separately (per-version encoding + timestamp).
             self.keyed.push((keyexpr.to_string(), payload.to_vec()));
-            self.stamped.push((
-                keyexpr.to_string(),
-                encoding.map(|e| e.packed_id),
-                timestamp.time,
-                payload.to_vec(),
-            ));
+            if let Some(timestamp) = parts.timestamp {
+                self.stamped.push((
+                    keyexpr.to_string(),
+                    parts.encoding.map(|e| e.packed_id),
+                    timestamp.time,
+                    payload.to_vec(),
+                ));
+            }
             Ok(())
         }
-        fn reply_del(&mut self) {}
-        fn reply_err(
+        fn send_err(
             &mut self,
-            _encoding_id: Option<u32>,
-            _schema: Option<&[u8]>,
-            _payload: &[u8],
-        ) {
+            _parts: wz_session_core::query_sink::ErrParts<'_>,
+        ) -> Result<(), wz_session_core::query_sink::ReplyError> {
+            Ok(())
         }
         fn with_responder(&mut self, _zid: &[u8], _eid: u32) {}
         fn clear_responder(&mut self) {}

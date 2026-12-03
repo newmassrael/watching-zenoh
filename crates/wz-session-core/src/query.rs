@@ -122,7 +122,7 @@ use crate::reply_acceptance::ReplyKeyExpr;
 // on the growable backing and tables that refuse and count on the fixed one.
 #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
 use crate::reply_stage::{
-    EncodingParts, PartsBody, PartsKind, ReplyParts, ReplyStage, RequestFinals, StagesReplies,
+    EncodingParts, PartsKind, ReplyParts, ReplyStage, RequestFinals, StagesReplies,
 };
 // The owned dispatch, the heap profile's, takes each request as an arrival of its own.
 #[cfg(all(feature = "codec-request", feature = "alloc"))]
@@ -203,7 +203,7 @@ use crate::query_sink::ReplyMeta;
 // `ReplyError` is what `QueryResponder`'s keyed staging methods return, so it
 // carries their gate for the same reason `ReplyMeta` does.
 #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
-use crate::query_sink::ReplyError;
+use crate::query_sink::{AnswerParts, ErrParts, ReplyError};
 use crate::query_sink::{QuerySink, QueryView, ReplyOut};
 #[cfg(all(feature = "codec-response", feature = "alloc"))]
 // R311y315 — `ResponseErrBuilder` is deliberately NOT imported here.
@@ -1745,6 +1745,29 @@ impl<'a> QueryResponder<'a> {
         })
     }
 
+    /// Stage the answer `parts` describe ([`ReplyOut::send`]): under the query's own key, or under
+    /// one the query admits; stamped by the responder's clock where the parts ask for it and carry
+    /// no timestamp of their own; at the QoS they override, or the query's.
+    ///
+    /// Fallible: a key the query does not admit is refused with [`ReplyError::KeyExprNotMatch`],
+    /// and on the fixed backing a payload longer than [`caps::MAX_REPLY_PAYLOAD_BYTES`] or a stage
+    /// with no room is refused ([`ReplyError::PayloadTooLarge`], [`ReplyError::StagingFull`]) and
+    /// counted. Nothing is staged for a refused answer.
+    pub fn send(&mut self, parts: AnswerParts<'_>) -> Result<(), ReplyError> {
+        self.stage(Asked {
+            key: parts.key,
+            qos: parts.qos,
+            stamped: parts.auto_stamp,
+            kind: PartsKind::Reply {
+                body: parts.body,
+                encoding: parts.encoding,
+                timestamp: parts.timestamp,
+                attachment: parts.attachment,
+                source_info: parts.source_info,
+            },
+        })
+    }
+
     /// Emit a Put-form data reply with the given payload bytes.
     /// Multiple calls accumulate; the registry passes the
     /// caller-owned `Vec<QueryReply>` back so each push is one
@@ -1756,18 +1779,7 @@ impl<'a> QueryResponder<'a> {
     /// ([`ReplyError::PayloadTooLarge`], [`ReplyError::StagingFull`]) and
     /// counted, and nothing is staged. The growable backing refuses nothing.
     pub fn send_reply(&mut self, payload: &[u8]) -> Result<(), ReplyError> {
-        self.stage(Asked {
-            key: None,
-            qos: None,
-            stamped: true,
-            kind: PartsKind::Reply {
-                body: PartsBody::Put(payload),
-                encoding: None,
-                timestamp: None,
-                attachment: None,
-                source_info: None,
-            },
-        })
+        self.send(AnswerParts::put(payload))
     }
 
     /// Emit a Put-form reply stamped with an explicit, concrete
@@ -1783,18 +1795,7 @@ impl<'a> QueryResponder<'a> {
     /// refused with [`ReplyError::KeyExprNotMatch`] unless the query carried
     /// `_anyke`, and nothing is staged — as for every keyed method here.
     pub fn send_reply_keyed(&mut self, keyexpr: &str, payload: &[u8]) -> Result<(), ReplyError> {
-        self.stage(Asked {
-            key: Some(keyexpr),
-            qos: None,
-            stamped: true,
-            kind: PartsKind::Reply {
-                body: PartsBody::Put(payload),
-                encoding: None,
-                timestamp: None,
-                attachment: None,
-                source_info: None,
-            },
-        })
+        self.send(AnswerParts::keyed(keyexpr, payload))
     }
 
     /// Emit a Put-form reply carrying the full stored-value metadata: an
@@ -1815,18 +1816,12 @@ impl<'a> QueryResponder<'a> {
         encoding: Option<&EncodingHint>,
         timestamp: &TimestampHint,
     ) -> Result<(), ReplyError> {
-        self.stage(Asked {
-            key: Some(keyexpr),
-            qos: None,
-            stamped: false,
-            kind: PartsKind::Reply {
-                body: PartsBody::Put(payload),
-                encoding: encoding.map(EncodingParts::of),
-                timestamp: Some(TimestampParts::of(timestamp)),
-                attachment: None,
-                source_info: None,
-            },
-        })
+        self.send(AnswerParts::keyed_stamped(
+            keyexpr,
+            payload,
+            encoding.map(EncodingParts::of),
+            TimestampParts::of(timestamp),
+        ))
     }
 
     /// R311y75 — emit a Put-form recovery reply carrying the full recovery
@@ -1850,18 +1845,13 @@ impl<'a> QueryResponder<'a> {
         timestamp: &TimestampHint,
         source_info: Option<&SourceInfo>,
     ) -> Result<(), ReplyError> {
-        self.stage(Asked {
-            key: Some(keyexpr),
-            qos: None,
-            stamped: false,
-            kind: PartsKind::Reply {
-                body: PartsBody::Put(payload),
-                encoding: encoding.map(EncodingParts::of),
-                timestamp: Some(TimestampParts::of(timestamp)),
-                attachment: None,
-                source_info,
-            },
-        })
+        self.send(AnswerParts::keyed_sourced(
+            keyexpr,
+            payload,
+            encoding.map(EncodingParts::of),
+            TimestampParts::of(timestamp),
+            source_info,
+        ))
     }
 
     /// Emit a Put-form reply carrying an opaque `attachment` side-band (and
@@ -1887,18 +1877,12 @@ impl<'a> QueryResponder<'a> {
         encoding: Option<&EncodingHint>,
         attachment: &[u8],
     ) -> Result<(), ReplyError> {
-        self.stage(Asked {
-            key: Some(keyexpr),
-            qos: None,
-            stamped: false,
-            kind: PartsKind::Reply {
-                body: PartsBody::Put(payload),
-                encoding: encoding.map(EncodingParts::of),
-                timestamp: None,
-                attachment: Some(attachment),
-                source_info: None,
-            },
-        })
+        self.send(AnswerParts::keyed_attached(
+            keyexpr,
+            payload,
+            encoding.map(EncodingParts::of),
+            attachment,
+        ))
     }
 
     /// Emit a Put-form reply under an explicit `keyexpr` carrying a value
@@ -1917,18 +1901,11 @@ impl<'a> QueryResponder<'a> {
         payload: &[u8],
         encoding: Option<&EncodingHint>,
     ) -> Result<(), ReplyError> {
-        self.stage(Asked {
-            key: Some(keyexpr),
-            qos: None,
-            stamped: false,
-            kind: PartsKind::Reply {
-                body: PartsBody::Put(payload),
-                encoding: encoding.map(EncodingParts::of),
-                timestamp: None,
-                attachment: None,
-                source_info: None,
-            },
-        })
+        self.send(AnswerParts::keyed_encoded(
+            keyexpr,
+            payload,
+            encoding.map(EncodingParts::of),
+        ))
     }
 
     /// `Self::send_reply_keyed_encoded` with the encoding given as borrowed
@@ -1940,18 +1917,7 @@ impl<'a> QueryResponder<'a> {
         payload: &[u8],
         encoding: EncodingParts<'_>,
     ) -> Result<(), ReplyError> {
-        self.stage(Asked {
-            key: Some(keyexpr),
-            qos: None,
-            stamped: false,
-            kind: PartsKind::Reply {
-                body: PartsBody::Put(payload),
-                encoding: Some(encoding),
-                timestamp: None,
-                attachment: None,
-                source_info: None,
-            },
-        })
+        self.send(AnswerParts::keyed_encoded(keyexpr, payload, Some(encoding)))
     }
 
     /// Emit a Del-form reply — the queryable signals that the value
@@ -1959,18 +1925,7 @@ impl<'a> QueryResponder<'a> {
     /// (the inner `MsgDel` body carries only a header + optional
     /// timestamp). Fallible for the reason [`Self::send_reply`] is.
     pub fn send_reply_del(&mut self) -> Result<(), ReplyError> {
-        self.stage(Asked {
-            key: None,
-            qos: None,
-            stamped: true,
-            kind: PartsKind::Reply {
-                body: PartsBody::Del,
-                encoding: None,
-                timestamp: None,
-                attachment: None,
-                source_info: None,
-            },
-        })
+        self.send(AnswerParts::del())
     }
 
     /// R311y294 — the Del-arm mirror of [`Self::send_reply_keyed`]: emit a
@@ -1996,18 +1951,7 @@ impl<'a> QueryResponder<'a> {
     /// counterpart takes an arbitrary keyexpr
     /// (`~/zenoh-pico/include/zenoh-pico/api/primitives.h:2846`).
     pub fn send_reply_keyed_del(&mut self, keyexpr: &str) -> Result<(), ReplyError> {
-        self.stage(Asked {
-            key: Some(keyexpr),
-            qos: None,
-            stamped: true,
-            kind: PartsKind::Reply {
-                body: PartsBody::Del,
-                encoding: None,
-                timestamp: None,
-                attachment: None,
-                source_info: None,
-            },
-        })
+        self.send(AnswerParts::keyed_del(keyexpr))
     }
 
     /// R311y247 — the Del-arm mirror of [`Self::send_reply_keyed_sourced`]:
@@ -2028,18 +1972,7 @@ impl<'a> QueryResponder<'a> {
         &mut self,
         source_info: Option<&SourceInfo>,
     ) -> Result<(), ReplyError> {
-        self.stage(Asked {
-            key: None,
-            qos: None,
-            stamped: false,
-            kind: PartsKind::Reply {
-                body: PartsBody::Del,
-                encoding: None,
-                timestamp: None,
-                attachment: None,
-                source_info,
-            },
-        })
+        self.send(AnswerParts::del_sourced(source_info))
     }
 
     /// The Del-arm mirror of [`Self::send_reply_keyed_sourced`]: a Del-form
@@ -2066,18 +1999,11 @@ impl<'a> QueryResponder<'a> {
         timestamp: &TimestampHint,
         source_info: Option<&SourceInfo>,
     ) -> Result<(), ReplyError> {
-        self.stage(Asked {
-            key: Some(keyexpr),
-            qos: None,
-            stamped: false,
-            kind: PartsKind::Reply {
-                body: PartsBody::Del,
-                encoding: None,
-                timestamp: Some(TimestampParts::of(timestamp)),
-                attachment: None,
-                source_info,
-            },
-        })
+        self.send(AnswerParts::keyed_del_sourced(
+            keyexpr,
+            TimestampParts::of(timestamp),
+            source_info,
+        ))
     }
 
     /// R311y562 — stage a Put-form reply under an explicit `keyexpr` carrying
@@ -2100,30 +2026,7 @@ impl<'a> QueryResponder<'a> {
         payload: &[u8],
         meta: ReplyMeta<'_>,
     ) -> Result<(), ReplyError> {
-        // R3062 -- a payload that is a buffer of shared memory is staged AS the buffer, not as
-        // a copy of its bytes: the copy is what the descriptor exists to avoid, and the
-        // bytes stay one call away on the handle for a peer that cannot map the segment.
-        #[cfg(feature = "transport-shm")]
-        let body = match meta.shared {
-            Some(shared) => PartsBody::Shared(shared),
-            None => PartsBody::Put(payload),
-        };
-        #[cfg(not(feature = "transport-shm"))]
-        let body = PartsBody::Put(payload);
-        self.stage(Asked {
-            key: Some(keyexpr),
-            // R2596 — a per-reply override BEATS the query's QoS; absent one,
-            // the reply inherits, which is what R2594 built.
-            qos: meta.qos,
-            stamped: false,
-            kind: PartsKind::Reply {
-                body,
-                encoding: meta.encoding,
-                timestamp: meta.timestamp.map(TimestampParts::of),
-                attachment: meta.attachment,
-                source_info: meta.source_info,
-            },
-        })
+        self.send(AnswerParts::keyed_meta(keyexpr, payload, meta))
     }
 
     /// R311y562 — the Del-arm mirror of [`Self::send_reply_keyed_meta`].
@@ -2156,20 +2059,7 @@ impl<'a> QueryResponder<'a> {
         keyexpr: &str,
         meta: ReplyMeta<'_>,
     ) -> Result<(), ReplyError> {
-        self.stage(Asked {
-            key: Some(keyexpr),
-            // R2596 — the Del arm honours the override too: a cache replays a
-            // cached DELETE on its own terms exactly as it replays a Put.
-            qos: meta.qos,
-            stamped: false,
-            kind: PartsKind::Reply {
-                body: PartsBody::Del,
-                encoding: None,
-                timestamp: meta.timestamp.map(TimestampParts::of),
-                attachment: meta.attachment,
-                source_info: meta.source_info,
-            },
-        })
+        self.send(AnswerParts::keyed_del_meta(keyexpr, meta))
     }
 
     /// Emit an Err reply. `encoding_id` (with optional `schema`)
@@ -2184,19 +2074,14 @@ impl<'a> QueryResponder<'a> {
     /// public bypass of the very gate the trait-level
     /// [`ReplyOut::reply_err`] forwarding was enforcing.
     #[cfg(feature = "query-reply-err")]
-    pub fn send_err(
-        &mut self,
-        encoding_id: Option<u32>,
-        schema: Option<&[u8]>,
-        payload: &[u8],
-    ) -> Result<(), ReplyError> {
+    pub fn send_err(&mut self, parts: ErrParts<'_>) -> Result<(), ReplyError> {
         self.stage(Asked {
             key: None,
             qos: None,
             stamped: false,
             kind: PartsKind::Err {
-                encoding: encoding_id.map(|id| (id, schema)),
-                payload,
+                encoding: parts.encoding,
+                payload: parts.payload,
             },
         })
     }
@@ -2358,118 +2243,19 @@ fn responder_parts(responder: &Option<(heapless::Vec<u8, 16>, u32)>) -> Option<(
 /// only the `codec-push` wire arms).
 #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
 impl ReplyOut for QueryResponder<'_> {
-    fn reply(&mut self, payload: &[u8]) {
-        // The refusal is counted by the stage; a handler that must KNOW calls
-        // `try_reply`, which hands it back.
-        let _ = self.send_reply(payload);
+    fn send(&mut self, parts: AnswerParts<'_>) -> Result<(), ReplyError> {
+        QueryResponder::send(self, parts)
     }
-    fn try_reply(&mut self, payload: &[u8]) -> Result<(), ReplyError> {
-        self.send_reply(payload)
-    }
-    fn try_reply_del(&mut self) -> Result<(), ReplyError> {
-        self.send_reply_del()
-    }
-    fn reply_keyed(&mut self, keyexpr: &str, payload: &[u8]) -> Result<(), ReplyError> {
-        self.send_reply_keyed(keyexpr, payload)
-    }
-    fn reply_keyed_del(&mut self, keyexpr: &str) -> Result<(), ReplyError> {
-        self.send_reply_keyed_del(keyexpr)
-    }
-    #[cfg(feature = "alloc")]
-    fn reply_keyed_stamped(
-        &mut self,
-        keyexpr: &str,
-        payload: &[u8],
-        encoding: Option<&EncodingHint>,
-        timestamp: &TimestampHint,
-    ) -> Result<(), ReplyError> {
-        self.send_reply_keyed_stamped(keyexpr, payload, encoding, timestamp)
-    }
-    #[cfg(feature = "alloc")]
-    fn reply_keyed_encoded(
-        &mut self,
-        keyexpr: &str,
-        payload: &[u8],
-        encoding: Option<&EncodingHint>,
-    ) -> Result<(), ReplyError> {
-        self.send_reply_keyed_encoded(keyexpr, payload, encoding)
-    }
-    fn reply_keyed_encoded_parts(
-        &mut self,
-        keyexpr: &str,
-        payload: &[u8],
-        packed_id: u32,
-        schema: Option<&str>,
-    ) -> Result<(), ReplyError> {
-        self.send_reply_keyed_encoded_parts(
-            keyexpr,
-            payload,
-            EncodingParts {
-                packed_id,
-                schema: schema.map(str::as_bytes),
-            },
-        )
-    }
-    #[cfg(feature = "alloc")]
-    fn reply_keyed_attached(
-        &mut self,
-        keyexpr: &str,
-        payload: &[u8],
-        encoding: Option<&EncodingHint>,
-        attachment: &[u8],
-    ) -> Result<(), ReplyError> {
-        self.send_reply_keyed_attached(keyexpr, payload, encoding, attachment)
-    }
-    #[cfg(feature = "alloc")]
-    fn reply_keyed_sourced(
-        &mut self,
-        keyexpr: &str,
-        payload: &[u8],
-        encoding: Option<&EncodingHint>,
-        timestamp: &TimestampHint,
-        source_info: Option<&SourceInfo>,
-    ) -> Result<(), ReplyError> {
-        self.send_reply_keyed_sourced(keyexpr, payload, encoding, timestamp, source_info)
-    }
-    fn reply_del(&mut self) {
-        let _ = self.send_reply_del();
-    }
-    #[cfg(feature = "alloc")]
-    fn reply_del_sourced(&mut self, source_info: Option<&SourceInfo>) {
-        let _ = self.send_reply_del_sourced(source_info);
-    }
-    #[cfg(feature = "alloc")]
-    fn reply_keyed_del_sourced(
-        &mut self,
-        keyexpr: &str,
-        timestamp: &TimestampHint,
-        source_info: Option<&SourceInfo>,
-    ) -> Result<(), ReplyError> {
-        self.send_reply_keyed_del_sourced(keyexpr, timestamp, source_info)
-    }
-    #[cfg(feature = "alloc")]
-    fn reply_keyed_meta(
-        &mut self,
-        keyexpr: &str,
-        payload: &[u8],
-        meta: ReplyMeta<'_>,
-    ) -> Result<(), ReplyError> {
-        self.send_reply_keyed_meta(keyexpr, payload, meta)
-    }
-    #[cfg(feature = "alloc")]
-    fn reply_keyed_del_meta(
-        &mut self,
-        keyexpr: &str,
-        meta: ReplyMeta<'_>,
-    ) -> Result<(), ReplyError> {
-        self.send_reply_keyed_del_meta(keyexpr, meta)
-    }
-    fn reply_err(&mut self, encoding_id: Option<u32>, schema: Option<&[u8]>, payload: &[u8]) {
+    fn send_err(&mut self, parts: ErrParts<'_>) -> Result<(), ReplyError> {
         #[cfg(feature = "query-reply-err")]
-        let _ = self.send_err(encoding_id, schema, payload);
+        {
+            QueryResponder::send_err(self, parts)
+        }
+        // A build without Err replies stages none: there is no staged Err to hold one.
         #[cfg(not(feature = "query-reply-err"))]
         {
-            let _ = (encoding_id, schema, payload);
+            let _ = parts;
+            Ok(())
         }
     }
     fn with_responder(&mut self, zid: &[u8], eid: u32) {
@@ -7366,6 +7152,59 @@ mod tests {
                 (Ok(()), 1),
                 "arm {arm} admits a key inside the query and stages it"
             );
+        }
+    }
+
+    /// Answer `arm` of the ten keyed answers, under `key`, as the parts `ReplyOut::send` takes.
+    fn keyed_answer(key: &str, arm: usize) -> AnswerParts<'_> {
+        let ts = TimestampParts {
+            time: 1,
+            zid: &[0x0a],
+        };
+        match arm {
+            0 => AnswerParts::keyed(key, b"p"),
+            1 => AnswerParts::keyed_stamped(key, b"p", None, ts),
+            2 => AnswerParts::keyed_encoded(key, b"p", None),
+            3 => AnswerParts::keyed_encoded_parts(key, b"p", 13, None),
+            4 => AnswerParts::keyed_attached(key, b"p", None, b"a"),
+            5 => AnswerParts::keyed_sourced(key, b"p", None, ts, None),
+            6 => AnswerParts::keyed_meta(key, b"p", ReplyMeta::new()),
+            7 => AnswerParts::keyed_del(key),
+            8 => AnswerParts::keyed_del_sourced(key, ts, None),
+            9 => AnswerParts::keyed_del_meta(key, ReplyMeta::new()),
+            _ => unreachable!("there are ten keyed answers"),
+        }
+    }
+
+    /// Every keyed answer sent whole, through the one call a handler holds: a key past the query's
+    /// is refused and stages nothing, whatever the answer carries, and the same answer under a key
+    /// inside the query is staged. Turned red by a `QueryResponder::send` that drops the parts'
+    /// key (it would stage under the query's own) or stages before `QueryResponder::stage` admits it.
+    #[test]
+    fn a_reply_past_the_querys_key_is_refused() {
+        for arm in 0..10 {
+            for (key, verdict, rows) in [
+                ("other/outside", Err(ReplyError::KeyExprNotMatch), 0),
+                ("demo/inside", Ok(()), 1),
+            ] {
+                let mut replies = ReplyStage::new();
+                let result = {
+                    let mut responder = QueryResponder::new(
+                        7,
+                        "demo/**".to_string(),
+                        ReplyKeyExpr::MatchingQuery,
+                        QosLevel::DEFAULT,
+                        &mut replies,
+                    );
+                    let out: &mut dyn ReplyOut = &mut responder;
+                    out.send(keyed_answer(key, arm))
+                };
+                assert_eq!(
+                    (result, replies.len()),
+                    (verdict, rows),
+                    "answer {arm} under {key}"
+                );
+            }
         }
     }
 

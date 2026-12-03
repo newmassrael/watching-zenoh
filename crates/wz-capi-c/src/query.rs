@@ -2054,30 +2054,26 @@ mod tests {
     }
 
     impl ReplyOut for QosTap {
-        fn reply(&mut self, _payload: &[u8]) {}
-        fn reply_del(&mut self) {}
-        fn reply_err(&mut self, _id: Option<u32>, _schema: Option<&[u8]>, _payload: &[u8]) {}
+        fn send(
+            &mut self,
+            parts: wz_runtime_tokio::query_sink::AnswerParts<'_>,
+        ) -> Result<(), wz_runtime_tokio::query_sink::ReplyError> {
+            // The ABI's answers are keyed; a QoS is what each was sent at.
+            if parts.key.is_some() {
+                self.seen.push(parts.qos);
+            }
+            Ok(())
+        }
+        fn send_err(
+            &mut self,
+            _parts: wz_runtime_tokio::query_sink::ErrParts<'_>,
+        ) -> Result<(), wz_runtime_tokio::query_sink::ReplyError> {
+            Ok(())
+        }
         fn with_responder(&mut self, _zid: &[u8], _eid: u32) {}
         fn clear_responder(&mut self) {}
         fn responder(&self) -> Option<(&[u8], u32)> {
             None
-        }
-        fn reply_keyed_meta(
-            &mut self,
-            _keyexpr: &str,
-            _payload: &[u8],
-            meta: ReplyMeta<'_>,
-        ) -> Result<(), wz_runtime_tokio::query_sink::ReplyError> {
-            self.seen.push(meta.qos);
-            Ok(())
-        }
-        fn reply_keyed_del_meta(
-            &mut self,
-            _keyexpr: &str,
-            meta: ReplyMeta<'_>,
-        ) -> Result<(), wz_runtime_tokio::query_sink::ReplyError> {
-            self.seen.push(meta.qos);
-            Ok(())
         }
     }
 
@@ -2156,30 +2152,31 @@ mod tests {
         not(feature = "zenoh-c-no-unstable-api")
     ))]
     impl ReplyOut for SharedTap {
-        fn reply(&mut self, _payload: &[u8]) {}
-        fn reply_del(&mut self) {}
-        fn reply_err(&mut self, _id: Option<u32>, _schema: Option<&[u8]>, _payload: &[u8]) {}
+        fn send(
+            &mut self,
+            parts: wz_runtime_tokio::query_sink::AnswerParts<'_>,
+        ) -> Result<(), wz_runtime_tokio::query_sink::ReplyError> {
+            // What was sent as a buffer of shared memory: its bytes, or `None` for a copied Put.
+            if parts.key.is_some() && parts.body.bytes().is_some() {
+                self.seen.push(match parts.body {
+                    wz_runtime_tokio::query_sink::PartsBody::Shared(shared) => {
+                        Some(shared.bytes().to_vec())
+                    }
+                    _ => None,
+                });
+            }
+            Ok(())
+        }
+        fn send_err(
+            &mut self,
+            _parts: wz_runtime_tokio::query_sink::ErrParts<'_>,
+        ) -> Result<(), wz_runtime_tokio::query_sink::ReplyError> {
+            Ok(())
+        }
         fn with_responder(&mut self, _zid: &[u8], _eid: u32) {}
         fn clear_responder(&mut self) {}
         fn responder(&self) -> Option<(&[u8], u32)> {
             None
-        }
-        fn reply_keyed_meta(
-            &mut self,
-            _keyexpr: &str,
-            _payload: &[u8],
-            meta: ReplyMeta<'_>,
-        ) -> Result<(), wz_runtime_tokio::query_sink::ReplyError> {
-            self.seen
-                .push(meta.shared.map(|shared| shared.bytes().to_vec()));
-            Ok(())
-        }
-        fn reply_keyed_del_meta(
-            &mut self,
-            _keyexpr: &str,
-            _meta: ReplyMeta<'_>,
-        ) -> Result<(), wz_runtime_tokio::query_sink::ReplyError> {
-            Ok(())
         }
     }
 
