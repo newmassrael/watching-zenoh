@@ -17335,8 +17335,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// On a session a step ended the row goes all the same, with nothing told ([`Self::unreleased`]):
     /// zenoh-pico unregisters a subscriber and a queryable whatever their retraction's send answered
     /// (`vendor/zenoh-pico/src/net/primitives.c` @
-    /// `_z_unregister_subscription(zn, _Z_SUBSCRIBER_KIND_SUBSCRIBER, &s);`, and @
-    /// `_z_unregister_session_queryable(zn, &q);`), its closure dropped with the last hold of its
+    /// `_z_unregister_subscription(zn, _Z_SUBSCRIBER_KIND_SUBSCRIBER, &s);`;
+    /// `vendor/zenoh-pico/src/net/primitives.c` @ `_z_unregister_session_queryable(zn, &q);`), its closure dropped with the last hold of its
     /// record (`vendor/zenoh-pico/src/session/subscription.c` @ `_z_subscription_rc_drop(sub);`),
     /// and takes a token out before it sends (`vendor/zenoh-pico/src/net/liveliness.c` @
     /// `ke = _z_declared_keyexpr_intmap_extract(&zn->_local_tokens, token->_id);`). Its liveliness

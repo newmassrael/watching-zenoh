@@ -80,14 +80,10 @@ fn let_go_of_after_the_end(
     let dropped = Arc::new(AtomicUsize::new(0));
     let id = declare(&engine, key, order(Dropped(dropped.clone())));
     end_by_a_step(router, &engine);
-    assert_eq!(
-        rows(&*engine),
-        1,
-        "CONTROL: the ended session holds the row"
-    );
+    assert_eq!(rows(&engine), 1, "CONTROL: the ended session holds the row");
     assert_eq!(drops(&dropped), 0, "CONTROL: and its callback");
     engine.undeclare_entity(id);
-    assert_eq!(rows(&*engine), 0, "the row left its table");
+    assert_eq!(rows(&engine), 0, "the row left its table");
     assert_eq!(
         drops(&dropped),
         1,
@@ -168,12 +164,12 @@ fn a_token_undeclared_after_a_step_ended_the_session_leaves_its_table() {
     let tokens = |engine: &Engine| engine.read_tables(|tables| tables.tokens().iter().count());
     end_by_a_step(router, &engine);
     assert_eq!(
-        tokens(&*engine),
+        tokens(&engine),
         1,
         "CONTROL: the ended session holds the token"
     );
     engine.undeclare_entity(id);
-    assert_eq!(tokens(&*engine), 0, "the token left its table");
+    assert_eq!(tokens(&engine), 0, "the token left its table");
     SessionDrive::close(&*engine);
 }
 
@@ -277,11 +273,11 @@ fn a_key_released_after_a_step_ended_the_session_leaves_its_table() {
     };
     end_by_a_step(router, &engine);
     assert!(
-        declared(&*engine),
+        declared(&engine),
         "CONTROL: the ended session holds the declaration"
     );
     hold.release(&*engine);
-    assert!(!declared(&*engine), "the last hold took the row with it");
+    assert!(!declared(&engine), "the last hold took the row with it");
     SessionDrive::close(&*engine);
 }
 
