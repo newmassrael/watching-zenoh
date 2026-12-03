@@ -32,7 +32,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// The key log that opens the capture: the client's application secret.
-fn key_log() -> String {
+pub(super) fn key_log() -> String {
     format!(
         "CLIENT_TRAFFIC_SECRET_0 {} {}\n",
         hex(&RANDOM),
@@ -118,7 +118,7 @@ fn secrets_block(text: &str) -> Vec<u8> {
 /// A pcapng of one TLS flow: a ClientHello and three sealed KeepAlives in one
 /// TCP segment, and, when `carried` names one, the key log in the file's own
 /// Decryption Secrets Block.
-fn tls_capture(carried: Option<&str>) -> Vec<u8> {
+pub(super) fn tls_capture(carried: Option<&str>) -> Vec<u8> {
     let mut enc = sealer();
     let mut stream = client_hello();
     for n in 0..3u64 {
@@ -747,7 +747,7 @@ fn no_door_writes_a_byte_of_a_key() {
 const QUIC_RANDOM: [u8; 32] = [0x4d; 32];
 
 /// The key log that opens the QUIC connection below.
-fn quic_key_log() -> String {
+pub(super) fn quic_key_log() -> String {
     wz_tls_record::quic::fixture::log_text(&QUIC_RANDOM, 1)
 }
 
@@ -827,7 +827,7 @@ fn quic_instant_us(i: usize) -> u64 {
 
 /// The connection as a pcapng file, and when `carried` names a key log, the
 /// file's own Decryption Secrets Block after the packets.
-fn quic_capture(carried: Option<&str>) -> Vec<u8> {
+pub(super) fn quic_capture(carried: Option<&str>) -> Vec<u8> {
     let packets = quic_packets();
     let refs: Vec<(u32, u64, &[u8])> = packets
         .iter()
