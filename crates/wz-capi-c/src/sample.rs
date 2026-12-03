@@ -97,10 +97,7 @@ impl SampleMeta {
                 .timestamp
                 .map(|(time, zid)| crate::timestamp::z_timestamp_t::from_parts(time, zid)),
             source_info: sample.source_info.cloned(),
-            encoding: sample.encoding.map(|(packed_id, schema)| EncodingHint {
-                packed_id,
-                schema: schema.map(<[u8]>::to_vec),
-            }),
+            encoding: sample.encoding.map(EncodingHint::of),
             qos: sample.qos,
             reliability: Some(sample.reliability),
         }
