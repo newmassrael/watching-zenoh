@@ -2546,7 +2546,10 @@ pub(crate) struct Takes {
     ))]
     pub(crate) kept_turns: core::sync::atomic::AtomicUsize,
     /// The rows a pass of the pump walked to turn (`direct`, `CoopEngine::face_pass`).
-    #[cfg(not(wz_round))]
+    #[cfg(all(
+        not(wz_round),
+        any(not(wz_leaders), feature = "listen", feature = "group")
+    ))]
     pub(crate) face_passes: core::sync::atomic::AtomicUsize,
     /// The waits the read task made on its kept set, with nothing gathered under the session's
     /// lock (`direct`, `CoopEngine::pass_on_kept`).
