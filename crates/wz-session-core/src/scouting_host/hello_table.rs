@@ -36,27 +36,42 @@ const fn vle_bytes(mut value: usize) -> usize {
     bytes
 }
 
-/// The wire length of the largest Hello a window kept whole before it kept bytes: its header,
-/// version and role byte, a zid of [`ZID_MAX`] bytes, the count, and `SCOUT_HELLO_LOCATORS`
-/// locators of `MAX_LOCATOR_LEN` bytes with their lengths. The table holds `MAX_SCOUT_HELLOS`
-/// of them, so a window whose every Hello is that large records as many as before.
-pub const HELLO_RECORD_BYTES: usize = 3
-    + ZID_MAX
-    + vle_bytes(caps::SCOUT_HELLO_LOCATORS)
-    + caps::SCOUT_HELLO_LOCATORS * (vle_bytes(caps::MAX_LOCATOR_LEN) + caps::MAX_LOCATOR_LEN);
+/// The wire length of a Hello with a zid of [`ZID_MAX`] bytes and `locators` locators of
+/// `locator_len` bytes each: its header, version and role byte, the zid, the count, and each
+/// locator with its length.
+pub const fn hello_wire_bytes(locators: usize, locator_len: usize) -> usize {
+    let locator = vle_bytes(locator_len).saturating_add(locator_len);
+    3usize
+        .saturating_add(ZID_MAX)
+        .saturating_add(vle_bytes(locators))
+        .saturating_add(locators.saturating_mul(locator))
+}
+
+/// A table's arena: storage, which only the build can size, so its length reads the build's
+/// bounds. It holds `MAX_SCOUT_HELLOS` of the largest Hello a window kept whole before it kept
+/// bytes, `SCOUT_HELLO_LOCATORS` locators of the build's `MAX_LOCATOR_LEN`, so a window whose
+/// every Hello is that large records as many as before. It judges no locator: a reader lends one
+/// by the runtime limits' longest ([`TableHello::read`]).
+type Arena = [u8; {
+    // The bounds named in the length's own block, where a reader of limits sees them size the
+    // array and nothing else.
+    let locators = caps::SCOUT_HELLO_LOCATORS;
+    let locator_len = caps::MAX_LOCATOR_LEN;
+    caps::MAX_SCOUT_HELLOS * hello_wire_bytes(locators, locator_len)
+}];
 
 /// The bytes of a table's arena.
-const TABLE_BYTES: usize = caps::MAX_SCOUT_HELLOS * HELLO_RECORD_BYTES;
+pub const ARENA_BYTES: usize = core::mem::size_of::<Arena>();
 
 /// The Hellos a window records, in arrival order, as the bytes each arrived in: at most
-/// `MAX_SCOUT_HELLOS` of them within `MAX_SCOUT_HELLOS * HELLO_RECORD_BYTES` bytes. A Hello the
-/// table has no room for is counted and not recorded.
+/// `MAX_SCOUT_HELLOS` of them within [`ARENA_BYTES`]. A Hello the table has no room for is
+/// counted and not recorded.
 ///
 /// Every field of an empty table is zero, so a `static` of one ([`Self::new`]) is memory the
 /// image reserves and its file holds none of; a window clears the table it is lent
 /// ([`Self::clear`]) and writes only the bytes of the Hellos it takes.
 pub struct HelloTable {
-    bytes: [u8; TABLE_BYTES],
+    bytes: Arena,
     /// Where each recorded Hello ends in `bytes`; the first begins at zero and each other where
     /// the one before it ends.
     ends: [usize; caps::MAX_SCOUT_HELLOS],
@@ -77,7 +92,7 @@ impl HelloTable {
     /// A table of no Hello, which a `static` can hold.
     pub const fn new() -> Self {
         Self {
-            bytes: [0; TABLE_BYTES],
+            bytes: [0; ARENA_BYTES],
             ends: [0; caps::MAX_SCOUT_HELLOS],
             held: 0,
             staged: 0,

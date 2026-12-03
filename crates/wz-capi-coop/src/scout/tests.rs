@@ -22,7 +22,7 @@ use wz_session_core::caps;
 use wz_session_core::scout_initiator::ScoutRxIgnored;
 use wz_session_core::scouting_host::decode_scouted_hello;
 use wz_session_core::scouting_host::hello_list::HelloList;
-use wz_session_core::scouting_host::hello_table::{HelloSummary, HelloTable, HELLO_RECORD_BYTES};
+use wz_session_core::scouting_host::hello_table::{hello_wire_bytes, HelloSummary, HelloTable};
 use wz_session_core::scouting_host::window::{HelloRecord, ScoutWindow};
 
 use super::*;
@@ -528,9 +528,10 @@ fn the_collection_has_no_bound_and_a_table_counts_past_its_count() {
 #[test]
 fn a_window_holds_no_table() {
     let window = core::mem::size_of::<ScoutWindow>();
+    let record = hello_wire_bytes(caps::SCOUT_HELLO_LOCATORS, caps::MAX_LOCATOR_LEN);
     assert!(
-        window < HELLO_RECORD_BYTES,
-        "the window ({window} B) is smaller than one Hello's record ({HELLO_RECORD_BYTES} B)"
+        window < record,
+        "the window ({window} B) is smaller than one Hello's record ({record} B)"
     );
 }
 

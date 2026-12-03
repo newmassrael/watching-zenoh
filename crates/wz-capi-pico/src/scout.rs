@@ -1201,7 +1201,7 @@ pub unsafe extern "C" fn z_scout(
     let config_handle = (*config)._this.handle;
     (*config)._this = crate::abi::z_owned_config_t::null_value();
     let cfg = crate::object_slot::Placed::from_raw(config_handle as *mut ConfigState);
-    let scouted = scout_for(cfg.as_deref(), options.as_ref(), |hello| {
+    let scouted = scout_for(cfg.as_deref(), options, |hello| {
         // The callback takes a MUTABLE loaned pointer (pico's signature), but
         // this side keeps ownership: the state lives in `lend_hello`'s frame
         // for the call, matching upstream, where the hello is owned by the
@@ -1228,9 +1228,12 @@ pub unsafe extern "C" fn z_scout(
 /// The scout `z_scout` asks of `cfg` and `options`, each Hello handed to `on_hello`: `Z_OK`, or
 /// the code of a config the scout refuses or of a window that could not be run. The caller lets
 /// go of the config and the closure after it, whatever it answers.
-fn scout_for(
+///
+/// # Safety
+/// `options` is null or a live `z_scout_options_t` the program handed `z_scout`.
+unsafe fn scout_for(
     cfg: Option<&ConfigState>,
-    options: Option<&z_scout_options_t>,
+    options: *const z_scout_options_t,
     on_hello: impl FnMut(&mut HelloState),
 ) -> ZResult {
     let read = match ScoutConfig::read(cfg) {
@@ -1249,7 +1252,10 @@ fn scout_for(
     // The window's clock: the time base the config names, which `cfg` holds and the caller
     // keeps for the window, or the system's.
     let clock = window::clock_of(cfg);
-    let (what, budget_ms) = match options {
+    // The program's options name the roles the Scout asks for and the window's budget, over the
+    // config's, as pico's `z_scout` reads them (`vendor/zenoh-pico/src/api/api.c` @
+    // `what = options->what;` and `timeout = options->timeout_ms;`).
+    let (what, budget_ms) = match options.as_ref() {
         // Widened first: the field is one byte on a bare Arm core and a word elsewhere.
         Some(o) => (i64::from(o.what) as u8, u64::from(o.timeout_ms)),
         None => (read.what, read.budget_ms),

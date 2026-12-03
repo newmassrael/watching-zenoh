@@ -139,7 +139,7 @@ fn a_hello_past_the_bytes_is_refused_and_counted() {
     let refs: Vec<&str> = locators.iter().map(String::as_str).collect();
     let large = |zid: u8| hello_wire(0, &[zid], &refs);
     let size = large(1).len();
-    let arena = caps::MAX_SCOUT_HELLOS * HELLO_RECORD_BYTES;
+    let arena = ARENA_BYTES;
     let fit = arena / size;
     assert!(
         fit < caps::MAX_SCOUT_HELLOS,
