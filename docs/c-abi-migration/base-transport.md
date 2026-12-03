@@ -471,14 +471,17 @@ tokio runtime name. Without it:
   admission was asked about (`link_admission_node`), which the engine reads of a listening
   session's faces either way, is none;
 - the dispatch asks nothing, so every link that ends its handshake is a face of its own;
-- a peer's `MaxLinks` Close before the establishment is a Close like any other, where a build with
-  it reports the link refused (`DriverLoopOutcome::LinkRefused`).
+- a peer's `MaxLinks` Close before the establishment is a Close like any other. A build with it
+  reports the link refused (`DriverLoopOutcome::LinkRefused`) only on a link whose node admits it,
+  one that carries a lease: every link of a tokio peer or router, and a cooperative session's only under
+  its `link-admission` policy, off by default as upstream's pico has it.
 
 The node's tables (`link_admission::LinkRegistry`, `LinkBook`) and the tie rule stay in
 `link_admission`, ungated: they are the node's, which a build that links none of the session's
 questions does not instantiate. The test is
 `session_actions::bundle_tests::unicast_transport::a_peers_max_links_close_is_a_refused_link_only_where_links_are_admitted`,
-which states both builds and runs without the feature in a leg of
+which states both builds, and a link with and without a lease in the build with it, and runs
+without the feature in a leg of
 `scripts/lib/nondefault-tests-gate.sh`; the engine's own tests of one face to a node and of a
 face per link are the peer lane's (`tests::one_face`, `tests::one_thread::listen`).
 

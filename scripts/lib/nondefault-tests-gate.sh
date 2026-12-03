@@ -2534,7 +2534,7 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # engine names only with its capability of the same name), every other default spelled out,
     # over the accepting lend-only row's build: a peer's `MaxLinks` Close before the
     # establishment is a Close like any other, where the build with it reports the link refused
-    # (`session_actions::bundle_tests::unicast_transport::`). The test hands its Close to the
+    # on a link with a lease (`session_actions::bundle_tests::unicast_transport::`). The test hands its Close to the
     # receive in place (`rx-in-place`), the one a link's datagram is read through. NOT YET MEASURED.
     "wz-session-core|hook|\
         -default,\
@@ -2554,6 +2554,44 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         tx-held-wait,\
         multicast-locator-keys,\
         link-wire-reports,\
+        query-replies-with-final,\
+        declaration-sync-watch,\
+        codec-close,\
+        codec-frame,\
+        codec-init-body,\
+        codec-keep-alive,\
+        codec-open-body,\
+        codec-push,\
+        pubsub-put,\
+        rx-in-place,\
+        session-unicast,\
+        session-unicast-accept,\
+        session-unicast-open,\
+        transport-keepalive,\
+        tx-lend-only\
+        |session_actions::bundle_tests::unicast_transport::a_peers_max_links_close_is_a_refused_link_only_where_links_are_admitted"
+    # The same build with the link admission: a peer's `MaxLinks` Close before the establishment
+    # reports the link refused on a link that carries a lease of its node's admission, and is any
+    # Close on one that carries none. NOT YET MEASURED.
+    "wz-session-core|hook|\
+        -default,\
+        alloc,\
+        keyexpr-wildcard-single,\
+        keyexpr-wildcard-double,\
+        keyexpr-dollar-star,\
+        keyexpr-includes,\
+        request-put-del,\
+        log,\
+        south-subregions,\
+        interest-answer,\
+        policy-selection,\
+        tx-probe,\
+        tx-expiry-run,\
+        tx-fragment-credit,\
+        tx-held-wait,\
+        multicast-locator-keys,\
+        link-wire-reports,\
+        link-admission,\
         query-replies-with-final,\
         declaration-sync-watch,\
         codec-close,\

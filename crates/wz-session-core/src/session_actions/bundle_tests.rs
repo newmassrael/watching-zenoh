@@ -5740,40 +5740,68 @@ mod unicast_transport {
     }
 
     /// A peer's Close with `MAX_LINKS` before the session is established is the peer refusing the
-    /// link in its handshake: a build that admits its links (`link-admission`) reports it as the
-    /// link refused, and one without takes it as any Close, as zenoh-pico's open takes one. Turned
-    /// red by the refusal's arm compiled where the admission is not, or left out where it is.
+    /// link in its handshake: a link its node admits (a lease of the node's admission installed,
+    /// as a tokio peer or router installs on each link and a cooperative session under its
+    /// `link-admission` policy) reports it as the link refused, and a link with none, every link
+    /// of a build without `link-admission` among them, takes it as any Close, as zenoh-pico's open
+    /// takes one. Turned red by the refusal read off the build alone (a link with no lease
+    /// refused), or left out where a lease is installed.
     #[cfg(all(feature = "alloc", feature = "codec-close", feature = "rx-in-place"))]
     #[test]
     fn a_peers_max_links_close_is_a_refused_link_only_where_links_are_admitted() {
         use crate::driver_loop::DriverLoopOutcome;
 
-        let (actions, _link) = bundle();
-        let mut engine = engine(&actions);
-        let close = [
-            wz_codecs::wire_const::T_MID_CLOSE,
-            crate::close_reason::CloseReason::MaxLinks as u8,
-        ];
-        let mut reader = crate::drive::DatagramReader::new();
-        let mut refused = false;
-        let _ = crate::drive::dispatch_datagram(
-            &close,
-            &*actions,
-            &mut engine,
-            &mut reader,
-            0,
-            &mut |event: IterationEvent<'_, '_>| {
-                if let IterationEvent::Poll(DriverLoopOutcome::LinkRefused) = event {
-                    refused = true;
-                }
-            },
-        );
-        assert!(!actions.is_established(), "no handshake ran");
-        assert_eq!(
-            refused,
-            cfg!(feature = "link-admission"),
-            "the Close reads as a refused link exactly where links are admitted"
-        );
+        /// A node's admission that admits every link: what is read is only whether one is
+        /// installed.
+        #[cfg(all(feature = "link-admission", target_has_atomic = "ptr"))]
+        struct AdmitsEvery;
+
+        #[cfg(all(feature = "link-admission", target_has_atomic = "ptr"))]
+        impl crate::link_admission::LinkAdmission for AdmitsEvery {
+            fn open(&self, _dialled: bool) -> u64 {
+                1
+            }
+            fn reserve(&self, _token: u64, _remote_zid: &[u8]) -> bool {
+                true
+            }
+            fn confirm(&self, _token: u64) -> bool {
+                true
+            }
+            fn release(&self, _token: u64) {}
+        }
+
+        let admits_a_link = cfg!(all(feature = "link-admission", target_has_atomic = "ptr"));
+        for admitted in [false, true].into_iter().filter(|a| !a || admits_a_link) {
+            let (actions, _link) = bundle();
+            #[cfg(all(feature = "link-admission", target_has_atomic = "ptr"))]
+            if admitted {
+                actions.install_link_admission(Arc::new(AdmitsEvery), true);
+            }
+            let mut engine = engine(&actions);
+            let close = [
+                wz_codecs::wire_const::T_MID_CLOSE,
+                crate::close_reason::CloseReason::MaxLinks as u8,
+            ];
+            let mut reader = crate::drive::DatagramReader::new();
+            let mut refused = false;
+            let _ = crate::drive::dispatch_datagram(
+                &close,
+                &*actions,
+                &mut engine,
+                &mut reader,
+                0,
+                &mut |event: IterationEvent<'_, '_>| {
+                    if let IterationEvent::Poll(DriverLoopOutcome::LinkRefused) = event {
+                        refused = true;
+                    }
+                },
+            );
+            assert!(!actions.is_established(), "no handshake ran");
+            assert_eq!(
+                refused, admitted,
+                "the Close reads as a refused link exactly on a link its node admits"
+            );
+        }
     }
 
     /// A transport message other than a `Frame` that the in-place receive reads (a KeepAlive
