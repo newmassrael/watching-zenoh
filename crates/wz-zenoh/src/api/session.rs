@@ -7468,7 +7468,6 @@ mod tests {
         entry
             .values()
             .iter()
-            .copied()
             .find(|value| *value != held && entry.domain().contains(value))
             .expect(
                 "a hosted build allows a second value of `subscriber-overload`; \
