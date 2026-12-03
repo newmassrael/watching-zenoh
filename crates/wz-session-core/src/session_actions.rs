@@ -338,7 +338,7 @@ use crate::accept_cookie::encode_accept_cookie;
 use crate::wireexpr_resolve::OwnMappingSpace;
 
 // inbound parse (handle_inbound)
-use crate::inbound::{parse_inbound_consuming, InboundFrame};
+use crate::inbound::InboundFrame;
 use crate::parse_error::InboundParseError;
 
 // metadata carriers for the *_with_meta action methods. Codec-agnostic on
@@ -9640,7 +9640,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ) -> Result<(InboundFrame, usize), InboundParseError> {
         // Returned where it lies: `?` and an `Ok` around it would be two more copies of
         // the 712-byte frame in the frame of whatever inlines this.
-        let parsed = parse_inbound_consuming(bytes);
+        let parsed = crate::inbound::parse_inbound_consuming_under(self.chain_rules(), bytes);
         if let Ok((frame, _)) = &parsed {
             self.observe_inbound(frame, ReadClock);
         }
@@ -9661,7 +9661,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         out: &mut InboundFrame,
         receipt: X,
     ) -> Result<usize, InboundParseError> {
-        let used = crate::inbound::parse_inbound_consuming_into(bytes, out)?;
+        let used = crate::inbound::parse_inbound_consuming_into(self.chain_rules(), bytes, out)?;
         self.observe_inbound(out, receipt);
         Ok(used)
     }

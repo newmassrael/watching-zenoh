@@ -69,8 +69,13 @@ fn allocations_during<R>(f: impl FnOnce() -> R) -> (R, usize) {
 /// held to reading the whole message as a refused one.
 fn costs(wire: &[u8], mid: u8) -> (usize, usize) {
     let mut slot = InboundFrame::Unknown { mid: 0 };
-    let (into, into_allocations) =
-        allocations_during(|| parse_inbound_consuming_into(wire, &mut slot));
+    let (into, into_allocations) = allocations_during(|| {
+        parse_inbound_consuming_into(
+            wz_session_core::ext_admit::ChainRules::BUILD,
+            wire,
+            &mut slot,
+        )
+    });
     assert_eq!(into.expect("the receive reads it"), wire.len());
     assert!(
         matches!(slot, InboundFrame::Refused { mid: read } if read == mid),

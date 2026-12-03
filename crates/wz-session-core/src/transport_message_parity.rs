@@ -560,14 +560,17 @@ fn a_refused_entry_past_eight_others_is_judged() {
     assert_keep_alive_read_alike(&wire);
     let frame = parse_inbound(&wire).expect("the chain is read");
     assert_eq!(
-        frame.ext_admission(),
+        frame.ext_admission(crate::ext_admit::ChainRules::BUILD),
         ExtAdmission::UnknownMandatory { eid: 0x1C }
     );
 
     // CONTROL: without the mandatory bit the same chain is admissible.
     *wire.last_mut().expect("a chain") = 0x0C;
     let frame = parse_inbound(&wire).expect("the chain is read");
-    assert_eq!(frame.ext_admission(), ExtAdmission::Admissible);
+    assert_eq!(
+        frame.ext_admission(crate::ext_admit::ChainRules::BUILD),
+        ExtAdmission::Admissible
+    );
 }
 
 /// A chain that carries the patch level, or the remote bound, twice (two entries

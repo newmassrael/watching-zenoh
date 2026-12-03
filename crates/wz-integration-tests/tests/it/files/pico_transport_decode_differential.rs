@@ -262,7 +262,7 @@ fn wz_verdict(bytes: &[u8]) -> WzVerdict {
     use wz_session_core::inbound::{parse_inbound, InboundFrame};
     match parse_inbound(bytes) {
         Ok(InboundFrame::Unknown { .. }) => WzVerdict::Unnamed,
-        Ok(frame) => match frame.ext_admission() {
+        Ok(frame) => match frame.ext_admission(wz_session_core::ext_admit::ChainRules::BUILD) {
             ExtAdmission::UnknownMandatory { .. } => WzVerdict::Inadmissible,
             ExtAdmission::ReservedEncoding { .. } => WzVerdict::ReservedEncoding,
             // A transport chain is judged by its headers alone, so no transport frame answers

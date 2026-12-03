@@ -4669,7 +4669,10 @@ fn walk_unit(
         // R311y630 — the per-frame verdict and the counter bump that goes with
         // it, in ONE place because both ingestion paths need both and a fact
         // recorded at one site and counted at another is how the two drift.
-        let undefined_mandatory_ext = match frame.as_ref().map(InboundFrame::ext_admission) {
+        let undefined_mandatory_ext = match frame
+            .as_ref()
+            .map(|frame| frame.ext_admission(crate::ext_admit::ChainRules::BUILD))
+        {
             Ok(crate::ext_admit::ExtAdmission::UnknownMandatory { eid }) => {
                 judge.count_undefined_mandatory_ext(seat);
                 Some(eid)
@@ -9441,7 +9444,7 @@ mod tests {
         // extension this carrier declares, so a reader can say the message is
         // admissible instead of reporting a reach limit.
         assert_eq!(
-            frame.ext_admission(),
+            frame.ext_admission(crate::ext_admit::ChainRules::BUILD),
             crate::ext_admit::ExtAdmission::Admissible
         );
 

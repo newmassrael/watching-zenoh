@@ -339,7 +339,8 @@ fn decide_unit_in<R: SessionRuntime, T: TimeSource>(
         Ok(_) => {
             // Made once for the event and the checks: making them reads the zid.
             let facts = frame.control_facts();
-            match crate::inbound::control_event(frame.ext_admission(), &facts) {
+            match crate::inbound::control_event(frame.ext_admission(actions.chain_rules()), &facts)
+            {
                 Some(event) => decide_admitted(
                     event,
                     &facts,
@@ -2152,13 +2153,15 @@ fn refused_data_unit<R: SessionRuntime, T: TimeSource>(
             note_rx_transport_message(actions);
             DriverLoopOutcome::AdvancedFsm
         }
-        CopyReason::FrameHeadUndecodable => match crate::inbound::parse_frame_in_place(unit) {
-            Some(Err(err)) => DriverLoopOutcome::ParseError(err),
-            _ => DriverLoopOutcome::AdvancedFsm,
-        },
+        CopyReason::FrameHeadUndecodable => {
+            match crate::inbound::parse_frame_in_place(actions.chain_rules(), unit) {
+                Some(Err(err)) => DriverLoopOutcome::ParseError(err),
+                _ => DriverLoopOutcome::AdvancedFsm,
+            }
+        }
         #[cfg(feature = "reassembly")]
         CopyReason::FragmentHeadUndecodable => {
-            match crate::inbound::parse_fragment_in_place(unit) {
+            match crate::inbound::parse_fragment_in_place(actions.chain_rules(), unit) {
                 Some(Err(err)) => DriverLoopOutcome::ParseError(err),
                 _ => DriverLoopOutcome::AdvancedFsm,
             }
@@ -2217,7 +2220,7 @@ fn read_control_in_place<R: SessionRuntime, T: TimeSource>(
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
     // Judged where the read left it: the message and its facts are borrowed out of the read's
     // answer, not moved out of it.
-    let read = crate::inbound::read_control(unit);
+    let read = crate::inbound::read_control(actions.chain_rules(), unit);
     let (message, used) = match &read {
         Ok((message, used)) => (message, *used),
         Err(err) => {
@@ -2783,9 +2786,7 @@ fn in_place_unit<R: SessionRuntime, T: TimeSource>(
             Err(CopyReason::NotAFrame)
         };
     }
-    #[cfg(not(feature = "transport-lowlatency"))]
-    let _ = actions;
-    if let Some(head) = crate::inbound::parse_frame_in_place(unit) {
+    if let Some(head) = crate::inbound::parse_frame_in_place(actions.chain_rules(), unit) {
         let (head, payload_at) = head.map_err(|_| CopyReason::FrameHeadUndecodable)?;
         return match head.ext_admission() {
             ExtAdmission::Admissible => Ok(InPlaceUnit::Frame(head, payload_at)),
@@ -2793,7 +2794,7 @@ fn in_place_unit<R: SessionRuntime, T: TimeSource>(
         };
     }
     #[cfg(feature = "reassembly")]
-    if let Some(head) = crate::inbound::parse_fragment_in_place(unit) {
+    if let Some(head) = crate::inbound::parse_fragment_in_place(actions.chain_rules(), unit) {
         let (head, payload_at) = head.map_err(|_| CopyReason::FragmentHeadUndecodable)?;
         return match head.ext_admission() {
             ExtAdmission::Admissible => Ok(InPlaceUnit::Fragment(head, payload_at)),
