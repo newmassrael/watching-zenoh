@@ -287,25 +287,36 @@ fn push_json_string(out: &mut String, text: &str) {
         .and_then(|at| rest.split_at_checked(at))
     {
         out.push_str(run);
-        match escaped.as_bytes().first().copied().unwrap_or_default() {
-            b'"' => out.push_str("\\\""),
-            b'\\' => out.push_str("\\\\"),
-            control => {
-                let code = u32::from(control);
-                out.push_str("\\u00");
-                out.push(hex_digit(code.wrapping_shr(4)));
-                out.push(hex_digit(code));
-            }
-        }
+        out.push_str(escape_of(
+            escaped.as_bytes().first().copied().unwrap_or_default(),
+        ));
         rest = escaped.get(1..).unwrap_or_default();
     }
     out.push_str(rest);
     out.push('"');
 }
 
-/// The lower-case hexadecimal digit of the low four bits of `nibble`.
-fn hex_digit(nibble: u32) -> char {
-    char::from_digit(nibble & 0xf, 16).unwrap_or('0')
+/// Each control character's escape in a JSON string, in the order of their codes: six bytes each.
+const CONTROL_ESCAPES: &str = concat!(
+    "\\u0000\\u0001\\u0002\\u0003\\u0004\\u0005\\u0006\\u0007",
+    "\\u0008\\u0009\\u000a\\u000b\\u000c\\u000d\\u000e\\u000f",
+    "\\u0010\\u0011\\u0012\\u0013\\u0014\\u0015\\u0016\\u0017",
+    "\\u0018\\u0019\\u001a\\u001b\\u001c\\u001d\\u001e\\u001f",
+);
+
+/// What a JSON string holds for `byte`, one a string must escape: a quote, a backslash or a
+/// control character.
+fn escape_of(byte: u8) -> &'static str {
+    match byte {
+        b'"' => "\\\"",
+        b'\\' => "\\\\",
+        control => {
+            let at = usize::from(control).saturating_mul(6);
+            CONTROL_ESCAPES
+                .get(at..at.saturating_add(6))
+                .unwrap_or_default()
+        }
+    }
 }
 
 /// `endpoint` and the reason after it.
