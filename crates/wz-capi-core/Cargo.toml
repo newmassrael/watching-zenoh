@@ -464,20 +464,22 @@ multicast-send-hold = []
 # capability's name.
 multicast-beside-unicast = []
 # The advanced subscriber's sweep of the sources that went away
-# (`wz-capi-pico/advanced-source-retention`): this engine's runtime runs it with `advanced`
-# whatever is named, so the feature only carries the capability's name.
+# (`wz-capi-pico/advanced-source-retention`): this engine's runtime compiles it with `advanced`
+# whatever is named, and a pico session asks for it by its policy, so the feature only carries
+# the capability's name.
 advanced-source-retention = []
 # The node clock an advanced publisher stamps from (`wz-capi-pico/advanced-node-clock`): this
-# engine's `advanced` holds it through `timestamping` whatever is named, so the feature only
-# carries the capability's name.
+# engine's `advanced` compiles it through `timestamping` whatever is named, and a pico session
+# holds it by its policy, so the feature only carries the capability's name.
 advanced-node-clock = []
 # The advanced cache's reading of zenoh's whole `_time` grammar
-# (`wz-capi-pico/advanced-time-grammar`): this engine's cache reads the grammar whatever is named,
-# so the feature only carries the capability's name.
+# (`wz-capi-pico/advanced-time-grammar`): a pico session's cache on this engine reads it by its
+# policy, and the reader is the pico ABI's, so the feature only carries the capability's name.
 advanced-time-grammar = []
 # A miss listener undeclared from inside a callback (`wz-capi-pico/advanced-miss-self-retract`): the
 # listener rows are the port's, whose form the pico ABI's feature chooses
-# (`wz-capi-port/ext-listeners-reentrant`), so the feature only carries the capability's name.
+# (`wz-capi-port/ext-listeners-reentrant`), so the feature only carries the capability's name; a
+# session's rows are reentrant only under its policy of that name.
 advanced-miss-self-retract = []
 # A sample's number taken after its time (`wz-capi-pico/advanced-number-after-time`): the pico
 # ABI's door hands the order to the put on either engine, so the feature only carries the

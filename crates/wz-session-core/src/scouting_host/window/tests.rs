@@ -278,6 +278,32 @@ fn what_is_no_answer_is_counted_and_the_window_goes_on() {
     assert_eq!(window.ignored_counts().total(), 0);
 }
 
+/// A window told to read no verdict (its session's `scout-rx-verdicts` policy off) counts what is
+/// no answer in one count, as zenoh-pico names one error, and hands its record no verdict; the
+/// total is the same. Turned red by a window that classifies a datagram whatever it was told.
+#[cfg(feature = "scout-rx-verdicts")]
+#[test]
+fn a_window_told_to_read_no_verdict_counts_what_is_no_answer_in_one_count() {
+    let own = ScoutWindow::new(params(1, true))
+        .open()
+        .expect("a window opens with a Scout")
+        .to_vec();
+    let mut io = Script::new(vec![vec![
+        own,
+        vec![wire_const::S_MID_HELLO, 0x09],
+        hello_wire(0, &[0x44], &["tcp/10.0.0.4:7447"]),
+    ]]);
+    let mut window = ScoutWindow::new(params(5_000, true));
+    window.read_verdicts(false);
+    let mut list = HelloList::new();
+    window.run(&mut io, &mut list, &mut [0u8; 256]);
+    assert_eq!(zids(&list), [0x44]);
+    let counts = window.ignored_counts();
+    assert_eq!(counts.total(), 2);
+    assert_eq!((counts.self_echo, counts.undecodable), (0, 0));
+    assert!(list.ignored().is_empty(), "no verdict reaches the record");
+}
+
 /// A Hello the machine takes is committed to the record in the call that hands it over, and one
 /// handed to a window that is not waiting for one is staged and not committed. Turned red by a
 /// commit that does not follow the machine's action.

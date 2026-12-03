@@ -147,8 +147,14 @@ fn refused(why: OpenRefused) -> Refused {
 /// What the open does with an endpoint, which decides the grammar it is read by.
 #[derive(Clone, Copy)]
 enum Role {
-    /// An endpoint dialled.
-    Dial,
+    /// An endpoint dialled, read with wz's reader of addresses as the session's
+    /// `dial-address-reader` policy says (`locator_text::dial_reader`).
+    Dial {
+        // Read by the cooperative engine's reading alone: the tokio engine's runtime hands every
+        // host a dial names to its resolver, the policy's off, whatever the policy says.
+        #[cfg(not(feature = "engine-tokio"))]
+        reads_addresses: bool,
+    },
     /// A unicast endpoint listened on.
     Listen,
     /// A multicast group joined.
@@ -161,6 +167,8 @@ fn requirement_of(cfg: &ConfigState) -> Result<String, Refused> {
     // refuses it, is refused here with its code, and what it admitted is described.
     let mut stated = crate::config_limits::Stated::OPENING;
     let reading = read_open(cfg, &mut stated).map_err(refused)?;
+    #[cfg(not(feature = "engine-tokio"))]
+    let reads_addresses = reading.policy.dial_address_reader();
     let files = tls_files_named(cfg, &reading.open);
     let OpenConfig {
         connect, listen, ..
@@ -197,7 +205,13 @@ fn requirement_of(cfg: &ConfigState) -> Result<String, Refused> {
     let (dial_must_succeed, bind_must_succeed) = (true, true);
     let listen = read_all(&listens, Role::Listen)?;
     let groups = read_all(&groups, Role::Group)?;
-    let connect = read_all(&dials, Role::Dial)?;
+    let connect = read_all(
+        &dials,
+        Role::Dial {
+            #[cfg(not(feature = "engine-tokio"))]
+            reads_addresses,
+        },
+    )?;
     Ok(device_requires_of(&ReadFacts {
         connect,
         dial_must_succeed,
@@ -231,18 +245,18 @@ fn read(endpoint: &str, _role: Role) -> Result<EndpointReading, Refused> {
 /// The cooperative engine's reading of one endpoint, which pico's reading already admitted
 /// (`read_open`): a unicast endpoint is the text that reading keeps (`engine_text`,
 /// the one the engine is handed), read by the engine's own grammar (`locator_text`), which
-/// dials an address or a host name (`read_dial_target`, the function the open's dial reads with,
-/// over the same network), listens on an address, and refuses a config or metadata part and a port
-/// it cannot use (a scheme the build has no link for that reading refused already); `z_open`
-/// answers that refusal as a link it could not open ([`refused_reading`]). A host name asks for
-/// the resolver where the build's network has one; whether the name names a host is the
-/// resolver's to answer, after the door. An address the dial hands the resolver too (a build
-/// without `dial-address-reader`, as zenoh-pico hands every host to `getaddrinfo`) asks for no
-/// name resolution, whichever reading handed it on (`NamedHost::is_name`). A group is read by the
-/// grammar its host joiner reads it with.
+/// dials an address or a host name (by the reader `dial_reader` picks for the open's dial, over
+/// the same network and under the same `dial-address-reader` policy), listens on an address,
+/// and refuses a config or metadata part and a port it cannot use (a scheme the build has no link
+/// for that reading refused already); `z_open` answers that refusal as a link it could not open
+/// ([`refused_reading`]). A host name asks for the resolver where the build's network has one;
+/// whether the name names a host is the resolver's to answer, after the door. An address the
+/// dial hands the resolver too (under the policy off, as zenoh-pico hands every host to
+/// `getaddrinfo`) asks for no name resolution, whichever reading handed it on
+/// (`NamedHost::is_name`). A group is read by the grammar its host joiner reads it with.
 #[cfg(not(feature = "engine-tokio"))]
 fn read(endpoint: &str, role: Role) -> Result<EndpointReading, Refused> {
-    use wz_capi_coop::locator_text::{parse_listen_locator, read_dial_target, DialTarget};
+    use wz_capi_coop::locator_text::{dial_reader, parse_listen_locator, DialTarget};
     use wz_capi_coop::{LinkProto, LocatorKind};
     use wz_session_core::facilities::Endpoint;
     use wz_session_core::locator::Proto;
@@ -250,10 +264,10 @@ fn read(endpoint: &str, role: Role) -> Result<EndpointReading, Refused> {
     // is its kind; the address a resolver answers is no part of what the open asks for.
     let mut kept = wz_session_core::locator_directory::LocatorText::new();
     let parsed = match role {
-        Role::Dial => {
+        Role::Dial { reads_addresses } => {
             let text = crate::endpoint::engine_text(endpoint, &mut kept);
             let resolves = resolves::<crate::coop_host::Links>();
-            read_dial_target(text, resolves).map(|target| match target {
+            dial_reader(resolves, reads_addresses)(text).map(|target| match target {
                 DialTarget::At(at) => (at, false),
                 DialTarget::Named(name) => (
                     name.locator(core::net::SocketAddr::from(([0, 0, 0, 0], name.port()))),
@@ -492,32 +506,38 @@ mod tests {
         }
     }
 
-    /// The door reads a dial with the function the open's dial reads it with
-    /// (`read_dial_target`), over the build's network: a host name is a dial that asks for the
-    /// resolver on a host, an address one that asks for none, and a `tls/` host is refused with
-    /// the code of a link the open could not open and the reason it is refused for; each refusal
-    /// of the reading answers that code with its own reason. Turned red by a door that reads a
-    /// name apart from the open, or that answers a refusal of a name with the words of another.
+    /// The door reads a dial with the function the open's dial reads it with (`dial_reader`),
+    /// over the build's network and under the session's `dial-address-reader` policy: a host name
+    /// is a dial that asks for the resolver on a host, an address one that asks for none, and a
+    /// `tls/` host is refused with the code of a link the open could not open and the reason it is
+    /// refused for; each refusal of the reading answers that code with its own reason. Under the
+    /// policy off `127.1` is the C library's resolver's to read, an address; under it on it is no
+    /// address by zenoh's grammar and no name, and is refused. Turned red by a door that reads a
+    /// name apart from the open, that reads by another policy than the session's, or that answers
+    /// a refusal of a name with the words of another.
     #[cfg(not(feature = "engine-tokio"))]
     #[test]
     fn the_door_reads_a_dial_as_the_open_reads_it() {
         use wz_capi_coop::locator_text::DialRefused;
         use wz_session_core::facilities::Endpoint;
         use wz_session_core::locator::Proto;
+        const OFF: Role = Role::Dial {
+            reads_addresses: false,
+        };
 
         assert!(
             resolves::<crate::coop_host::Links>(),
             "a host build resolves"
         );
         assert_eq!(
-            read("tcp/router.example:7447", Role::Dial),
+            read("tcp/router.example:7447", OFF),
             Ok(Ok(Endpoint::Ip {
                 proto: Proto::Tcp,
                 named: true,
             }))
         );
         assert_eq!(
-            read("tcp/192.0.2.1:7447", Role::Dial),
+            read("tcp/192.0.2.1:7447", OFF),
             Ok(Ok(Endpoint::Ip {
                 proto: Proto::Tcp,
                 named: false,
@@ -526,21 +546,31 @@ mod tests {
         // An address is no name whichever reading hands it on, the resolver's in a build without
         // the reader of addresses: a `tls/` one is dialled, and asks for no name resolution.
         assert_eq!(
-            read("tls/192.0.2.1:7447", Role::Dial),
+            read("tls/192.0.2.1:7447", OFF),
             Ok(Ok(Endpoint::Ip {
                 proto: Proto::Tls,
                 named: false,
             }))
         );
-        #[cfg(not(feature = "dial-address-reader"))]
         assert_eq!(
-            read("tcp/127.1:7447", Role::Dial),
+            read("tcp/127.1:7447", OFF),
             Ok(Ok(Endpoint::Ip {
                 proto: Proto::Tcp,
                 named: false,
             }))
         );
-        let (code, reason) = read("tls/router.example:7447", Role::Dial).unwrap_err();
+        #[cfg(feature = "dial-address-reader")]
+        assert_eq!(
+            read(
+                "tcp/127.1:7447",
+                Role::Dial {
+                    reads_addresses: true
+                }
+            ),
+            Err(refused_reading(DialRefused::BadAddress)),
+            "the policy on reads no address in 127.1"
+        );
+        let (code, reason) = read("tls/router.example:7447", OFF).unwrap_err();
         assert_eq!(code, crate::result::Z_ERR_TRANSPORT_OPEN_FAILED);
         assert!(reason.contains("by the address"), "{reason}");
         for (why, words) in [
@@ -679,24 +709,21 @@ mod against_the_open {
         unsafe { open_of(config(entries)) }
     }
 
-    /// A dial the open refuses before any link: a scheme the engine has no link for, a text that
-    /// names neither an address nor a host by zenoh's grammar (`127.1`, in a build that reads
-    /// addresses by it), a port it cannot dial, and a config pair pico's reading refuses. A host
-    /// name is not among them on a host, nor is `127.1` where the C library's resolver reads it:
-    /// the open hands it on, and what the network answers comes after the door
-    /// (`a_name_the_reader_hands_on_is_the_resolvers_to_judge`).
+    /// A dial the open refuses before any link: a scheme the engine has no link for, a port it
+    /// cannot dial, a config pair pico's reading refuses, and, under the `dial-address-reader`
+    /// policy on, a text that names neither an address nor a host by zenoh's grammar (`127.1`). A
+    /// host name is not among them on a host, nor is `127.1` under the policy off, where the C
+    /// library's resolver reads it: the open hands it on, and what the network answers comes after
+    /// the door (`a_name_the_reader_hands_on_is_the_resolvers_to_judge`). Turned red by a door
+    /// that reads a dial by another policy than the open's.
     #[cfg(not(feature = "engine-tokio"))]
     #[test]
     fn a_dial_the_open_refuses_is_refused_with_its_code() {
-        let unread = cfg!(feature = "dial-address-reader").then_some("tcp/127.1:7447");
         for endpoint in [
             "quic/127.0.0.1:7447",
             "udp/127.0.0.1:0",
             "tcp/127.0.0.1:7447#tout",
-        ]
-        .into_iter()
-        .chain(unread)
-        {
+        ] {
             let entries = [(Z_CONFIG_CONNECT_KEY, endpoint)];
             let opened = open(&entries);
             assert_ne!(opened, Z_OK, "z_open of {endpoint} is refused");
@@ -705,6 +732,44 @@ mod against_the_open {
                 opened,
                 "the door answers {endpoint} as z_open does"
             );
+        }
+        #[cfg(feature = "config-policy")]
+        {
+            let entries = [(Z_CONFIG_CONNECT_KEY, "tcp/127.1:7447")];
+            let reading = || config_under(&entries, "dial-address-reader", "on");
+            if let Some(opening) = reading() {
+                let asking = reading().expect("selected as for the open");
+                // SAFETY: both configs are made here and handed over, each consumed by its call.
+                let (opened, answered) = unsafe { (open_of(opening), door_of(asking)) };
+                assert_ne!(opened, Z_OK, "z_open of 127.1 under the reader is refused");
+                assert_eq!(answered, opened, "the door answers 127.1 as z_open does");
+            }
+        }
+    }
+
+    /// A config holding `entries` under the session's `policy` at `value`, or `None` where the
+    /// build's domain holds no such value.
+    #[cfg(all(not(feature = "engine-tokio"), feature = "config-policy"))]
+    fn config_under(entries: &[(u8, &str)], policy: &str, value: &str) -> Option<z_owned_config_t> {
+        let (policy, value) = (
+            CString::new(policy).expect("no NUL"),
+            CString::new(value).expect("no NUL"),
+        );
+        // SAFETY: the config is made here and handed back, or let go of here when the policy is
+        // refused; the two strings live across the call.
+        unsafe {
+            let mut config = config(entries);
+            let selected = crate::config_policy::zext_config_set_policy(
+                z_config_loan_mut(&mut config),
+                policy.as_ptr(),
+                value.as_ptr(),
+            );
+            if selected == Z_OK {
+                Some(config)
+            } else {
+                z_config_drop(z_config_move(&mut config));
+                None
+            }
         }
     }
 
@@ -739,11 +804,11 @@ mod against_the_open {
     #[test]
     fn a_name_the_reader_hands_on_is_the_resolvers_to_judge() {
         assert_eq!(door(&[(Z_CONFIG_CONNECT_KEY, "tcp/router_1:7447")]), Z_OK);
-        // A build without the reader of addresses hands `127.1` to the C library's resolver as
-        // zenoh-pico does (`vendor/zenoh-pico/src/link/transport/tcp/tcp_posix.c` @
-        // `hints.ai_flags = 0;`, no `AI_NUMERICHOST`), which reads it as an address: the open
-        // dials it, and what it reaches is the network's to answer.
-        #[cfg(not(feature = "dial-address-reader"))]
+        // Under the `dial-address-reader` policy off, the default, a dial hands `127.1` to the C
+        // library's resolver as zenoh-pico does
+        // (`vendor/zenoh-pico/src/link/transport/tcp/tcp_posix.c` @ `hints.ai_flags = 0;`, no
+        // `AI_NUMERICHOST`), which reads it as an address: the open dials it, and what it reaches
+        // is the network's to answer.
         assert_eq!(door(&[(Z_CONFIG_CONNECT_KEY, "tcp/127.1:7447")]), Z_OK);
     }
 

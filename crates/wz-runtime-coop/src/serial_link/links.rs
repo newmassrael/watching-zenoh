@@ -1088,6 +1088,29 @@ where
         self.links.lend_cells(cells);
     }
 
+    // A serial link writes no stream of the policy's: the stack it wraps is told.
+    #[cfg(feature = "tx-stream-owed")]
+    fn owe_streams(&mut self, owes: bool) {
+        self.links.owe_streams(owes);
+    }
+
+    // A serial dial is the stack's own; the stack it wraps is told.
+    #[cfg(feature = "dial-in-flight")]
+    fn dial_in_flight(&mut self, in_flight: bool) {
+        self.links.dial_in_flight(in_flight);
+    }
+
+    // A dial the wrapped stack plans reads its endpoint as that stack was told.
+    #[cfg(feature = "dial-address-reader")]
+    fn read_dial_addresses(&mut self, reads: bool) {
+        self.links.read_dial_addresses(reads);
+    }
+
+    #[cfg(feature = "dial-address-reader")]
+    fn reads_dial_addresses(&self) -> bool {
+        self.links.reads_dial_addresses()
+    }
+
     #[cfg(feature = "udp-listen")]
     fn lend_ports(&mut self, ports: N::Ports) -> Result<(), usize> {
         self.links.lend_ports(ports)

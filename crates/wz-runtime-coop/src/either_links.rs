@@ -683,6 +683,56 @@ where
         }
     }
 
+    #[cfg(feature = "tx-stream-owed")]
+    fn owe_streams(&mut self, owes: bool) {
+        match self {
+            Self::Left(links) => links.owe_streams(owes),
+            Self::Right(links) => links.owe_streams(owes),
+            #[cfg(feature = "link-settings")]
+            Self::Both(both) => {
+                both.system.owe_streams(owes);
+                both.program.owe_streams(owes);
+            }
+        }
+    }
+
+    #[cfg(feature = "dial-in-flight")]
+    fn dial_in_flight(&mut self, in_flight: bool) {
+        match self {
+            Self::Left(links) => links.dial_in_flight(in_flight),
+            Self::Right(links) => links.dial_in_flight(in_flight),
+            #[cfg(feature = "link-settings")]
+            Self::Both(both) => {
+                both.system.dial_in_flight(in_flight);
+                both.program.dial_in_flight(in_flight);
+            }
+        }
+    }
+
+    #[cfg(feature = "dial-address-reader")]
+    fn read_dial_addresses(&mut self, reads: bool) {
+        match self {
+            Self::Left(links) => links.read_dial_addresses(reads),
+            Self::Right(links) => links.read_dial_addresses(reads),
+            #[cfg(feature = "link-settings")]
+            Self::Both(both) => {
+                both.system.read_dial_addresses(reads);
+                both.program.read_dial_addresses(reads);
+            }
+        }
+    }
+
+    // As `resolves`: the chosen stack's answer.
+    #[cfg(feature = "dial-address-reader")]
+    fn reads_dial_addresses(&self) -> bool {
+        match self {
+            Self::Left(links) => links.reads_dial_addresses(),
+            Self::Right(links) => links.reads_dial_addresses(),
+            #[cfg(feature = "link-settings")]
+            Self::Both(both) => both.program.reads_dial_addresses(),
+        }
+    }
+
     // The udp ports that take whoever sends first are the system's.
     #[cfg(feature = "udp-listen")]
     fn lend_ports(&mut self, ports: N::Ports) -> Result<(), usize> {

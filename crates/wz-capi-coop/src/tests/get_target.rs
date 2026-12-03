@@ -125,7 +125,7 @@ fn an_addressed_get_asks_the_face_of_its_node_alone() {
 fn an_addressed_get_asks_none_of_the_sessions_own_queryables() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (listener, at) = world_listening(&sim, |_| {});
+        let (listener, at) = super::listen::world_listening_delivering(&sim, |_| {});
         let peer = world_client(&sim, &at, 3, 0xc1);
         sim.turns_until("the node to hold the face", || listener.faces_up() == 1);
         answering(&*peer, "demo/t/peer");

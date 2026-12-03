@@ -98,7 +98,8 @@ pub struct TransportTx<R: SessionRuntime> {
     /// `usize::MAX` (the default) means "unbounded" and is never decremented,
     /// so a host that never calls
     /// `SessionLinkActions::set_fragment_tx_budget`
-    /// keeps the pre-existing behavior byte for byte.
+    /// keeps the pre-existing behavior byte for byte. A message whose queue does not credit its
+    /// fragments (the `tx-fragment-credit` policy off) draws on none of it.
     ///
     /// Under a lock and not an atomic: ARMv6-M has no `target_has_atomic = "ptr"`.
     #[cfg(all(
@@ -2712,8 +2713,8 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             // @ `// Otherwise, an ephemeral batch is created to send the stop fragment`).
             // The first fragment's room was asked before its SN was
             // minted. A chain that runs out mid-way is abandoned the way
-            // a spent fragment budget abandons it just below: the stop
-            // fragment, outside the queue's bound as upstream's
+            // a spent fragment budget abandons it just below: under the
+            // `tx-fragment-credit` policy the stop fragment, outside the queue's bound as upstream's
             // ephemeral batch is outside its pool, and the message is a
             // congestion drop. A chain whose every frame's room the sender reserved asks for
             // none: that room is the sender's, and asking would count its own promise.
@@ -2744,7 +2745,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             // spend an SN, which zenoh's receive-side `SeqNum::roll`
             // requires of every accepted transport message.
             #[cfg(feature = "tx-fragment-credit")]
-            if !self.tx.take_fragment_credit() {
+            if deadline.credits_fragments() && !self.tx.take_fragment_credit() {
                 break (
                     this_sn,
                     true,
@@ -2763,7 +2764,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             deadline.next_fragment();
         };
         #[cfg(feature = "tx-fragment-credit")]
-        {
+        if deadline.credits_fragments() {
             if reserve_stop {
                 self.tx.frame_sn.reserve_next(priority, reliable);
             }
@@ -2775,17 +2776,17 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                 ext_qos,
                 None,
             );
+            return abandoned;
         }
-        // Without the stop fragment the chain ends where it was cut, as zenoh-pico's does when a
+        // Without the stop fragment (the policy off, or a build without it) the chain ends where
+        // it was cut, as zenoh-pico's does when a
         // fragment's write fails: nothing more of it leaves, and the peer lets go of what it
         // staged when the next chain begins. The sequence number of the fragment that did not
         // leave is given back where it was reserved, so the conduit's ring has no gap.
         #[cfg(not(feature = "tx-fragment-credit"))]
-        {
-            let _ = stop_sn;
-            if !reserve_stop {
-                self.tx.frame_sn.unmint(priority, reliable);
-            }
+        let _ = stop_sn;
+        if !reserve_stop {
+            self.tx.frame_sn.unmint(priority, reliable);
         }
         abandoned
     }
@@ -2980,7 +2981,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         // SN and writes nothing (`common/pipeline.rs`, `ext_first.is_some()`), and so does
         // this.
         #[cfg(feature = "tx-fragment-credit")]
-        if !self.tx.take_fragment_credit() {
+        if emit.deadline.credits_fragments() && !self.tx.take_fragment_credit() {
             return Err(Err(
                 crate::send_wire_error::SendWireError::FragmentTxBudgetExhausted,
             ));

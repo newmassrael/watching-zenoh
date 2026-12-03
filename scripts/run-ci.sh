@@ -13609,9 +13609,13 @@ layer_c1co_pico_client_dials_a_listener() {
                     expect=8
                     admin=""
                 fi
+                # The build has no policy doors, so the session's own put and get reach its own
+                # subscribers and queryables by the build's statement of its `local-subscriber`
+                # and `local-queryable` policies.
                 wz_test_args wz-capi-pico client_only_dials_a_listener
                 _runci_guarded_test "C1co ${engine}${answering} on a ${listener_engine} listener" "$expect" \
-                    env WZ_PICO_LISTENER_BIN="$listener" \
+                    env WZ_PICO_LISTENER_BIN="$listener" WZ_POLICY_LOCAL_SUBSCRIBER=on \
+                    WZ_POLICY_LOCAL_QUERYABLE=on \
                     cargo test -p wz-capi-pico --no-default-features \
                     --features "${engine},link-udp,query${answering}${admin},liveliness-get,unstable-api,connectivity,local-subscriber,local-queryable,object-pool" \
                     "${WZ_TEST_ARGS[@]}" || return 1
@@ -13626,7 +13630,8 @@ layer_c1co_pico_client_dials_a_listener() {
         for engine in os-host engine-tokio; do
             wz_test_args wz-capi-pico client_only_dials_a_listener
             _runci_guarded_test "C1co ${engine} advanced on a ${listener_engine} listener" 11 \
-                env WZ_PICO_LISTENER_BIN="$listener" \
+                env WZ_PICO_LISTENER_BIN="$listener" WZ_POLICY_LOCAL_SUBSCRIBER=on \
+                WZ_POLICY_LOCAL_QUERYABLE=on \
                 cargo test -p wz-capi-pico --no-default-features \
                 --features "${engine},link-udp,query,queryable,liveliness,liveliness-get,advanced,unstable-api,connectivity,local-subscriber,local-queryable,object-pool" \
                 "${WZ_TEST_ARGS[@]}" || return 1
@@ -20347,15 +20352,20 @@ layer_e_ap_demo_round_trip() {
     # because every build is `libwz_capi_pico.so`. The pairs are the ones
     # `PicoHeaderArm` in wz-integration-tests names.
     _e_build_tokio_arms() {
-        local arm arm_features
+        local arm arm_header arm_features arm_env
         local -a arm_lib_args
         for arm in st default local; do
             # The tokio engine's build of the arm, which the cooperative arms below are compared with
-            # until the tokio engine leaves the C library (phase P5).
+            # until the tokio engine leaves the C library (phase P5). The header's switches are its
+            # features, and its environment (`--env pico`) states the policies zenoh-pico built
+            # from it runs: zenoh-pico's own, and on for each whose capability the header turns on.
+            arm_header="$WZ_ARTIFACTS/target/zenoh-pico-build-$arm/zenohpico/include/zenoh-pico/config.h"
             arm_features="$(python3 scripts/lib/wz_config.py --features pico --engine tokio \
-                "$WZ_ARTIFACTS/target/zenoh-pico-build-$arm/zenohpico/include/zenoh-pico/config.h")" || return 1
+                "$arm_header")" || return 1
+            arm_env="$(python3 scripts/lib/wz_config.py --env pico "$arm_header")" || return 1
             read -ra arm_lib_args <<< "$(pico_lib_args "$arm_features")"
-            (cd crates && cargo build -p wz-capi-pico-lib "${arm_lib_args[@]}" \
+            # shellcheck disable=SC2086 # the policies and limits are words on purpose
+            (cd crates && env $arm_env cargo build -p wz-capi-pico-lib "${arm_lib_args[@]}" \
                 --target-dir "$WZ_ARTIFACTS/crates/target/wz-capi-pico-$arm" --quiet) || return 1
         done
     }
@@ -20621,14 +20631,19 @@ layer_e_ap_demo_round_trip() {
     # Each is the C library's crate without `std` (`pico_nostd_args`), the one form the
     # cooperative engine's library has.
     _e_build_coop_reference() {
-        local coop_features nostd_args
+        local reference_header coop_features reference_env nostd_args
         local -a coop_lib_args
         nostd_args="$(pico_nostd_args)" || return 1
+        # The reference arm is zenoh-pico's own header, so its build runs the policies zenoh-pico
+        # built from it runs (`--env pico`), as the header arms below do; Layer Z builds the same
+        # path with the same environment.
+        reference_header="$WZ_ARTIFACTS/target/zenoh-pico-build/zenohpico/include/zenoh-pico/config.h"
         coop_features="$(python3 scripts/lib/wz_config.py --features pico --engine coop \
-            "$WZ_ARTIFACTS/target/zenoh-pico-build/zenohpico/include/zenoh-pico/config.h")" || return 1
+            "$reference_header")" || return 1
+        reference_env="$(python3 scripts/lib/wz_config.py --env pico "$reference_header")" || return 1
         read -ra coop_lib_args <<< "$(pico_lib_args "$coop_features,tls-mbedtls")"
-        # shellcheck disable=SC2086 # the cargo arguments are words on purpose
-        (cd crates && cargo build -p wz-capi-pico-lib "${coop_lib_args[@]}" \
+        # shellcheck disable=SC2086 # the cargo arguments, policies and limits are words on purpose
+        (cd crates && env $reference_env cargo build -p wz-capi-pico-lib "${coop_lib_args[@]}" \
             $nostd_args --target-dir "$WZ_ARTIFACTS/crates/target/wz-capi-pico-coop" --quiet) || return 1
     }
     _e_defconfig_is_the_default_arm() {
@@ -20654,16 +20669,18 @@ layer_e_ap_demo_round_trip() {
         fi
     }
     _e_build_coop_arms() {
-        local arm coop_features nostd_args
+        local arm arm_header coop_features arm_env nostd_args
         local -a coop_lib_args
         nostd_args="$(pico_nostd_args)" || return 1
         for arm in st default local; do
+            # The header's features and the policies it runs (`--env pico`), as the tokio arms.
+            arm_header="$WZ_ARTIFACTS/target/zenoh-pico-build-$arm/zenohpico/include/zenoh-pico/config.h"
             coop_features="$(python3 scripts/lib/wz_config.py --features pico --engine coop \
-                "$WZ_ARTIFACTS/target/zenoh-pico-build-$arm/zenohpico/include/zenoh-pico/config.h")" \
-                || return 1
+                "$arm_header")" || return 1
+            arm_env="$(python3 scripts/lib/wz_config.py --env pico "$arm_header")" || return 1
             read -ra coop_lib_args <<< "$(pico_lib_args "$coop_features")"
-            # shellcheck disable=SC2086 # the cargo arguments are words on purpose
-            (cd crates && cargo build -p wz-capi-pico-lib "${coop_lib_args[@]}" \
+            # shellcheck disable=SC2086 # the cargo arguments, policies and limits are words on purpose
+            (cd crates && env $arm_env cargo build -p wz-capi-pico-lib "${coop_lib_args[@]}" \
                 $nostd_args --target-dir "$WZ_ARTIFACTS/crates/target/wz-capi-pico-$arm-coop" --quiet) \
                 || return 1
         done
@@ -22903,14 +22920,19 @@ run: bash scripts/build-zenoh-pico-cli.sh)"
     tls_args="$(pico_lib_tokio_args transport-link-tls)" || return 1
     # shellcheck disable=SC2086 # the cargo arguments are words on purpose
     (cd crates && cargo build -p wz-capi-pico-lib $tls_args --quiet) || return 1
-    local mcdecl_features
-    # The multicast declarations are the tokio engine's alone (the cooperative engine takes no
-    # forward of `multicast-declarations`), so the switched-on arm is built on that engine.
+    local mcdecl_header mcdecl_features mcdecl_env
+    # The switched-on arm is built on the tokio engine here, as the reference arm these legs link
+    # is, and on the cooperative engine for the legs below. The header's switches are its
+    # features, and its environment (`--env pico`) turns on the `multicast-declarations` policy
+    # its switch carries, as every header arm's build does.
+    mcdecl_header="$WZ_ARTIFACTS/target/zenoh-pico-build-mcdecl/zenohpico/include/zenoh-pico/config.h"
     mcdecl_features=$(python3 scripts/lib/wz_config.py --features pico --engine tokio \
-        "$WZ_ARTIFACTS/target/zenoh-pico-build-mcdecl/zenohpico/include/zenoh-pico/config.h") || return 1
+        "$mcdecl_header") || return 1
+    mcdecl_env="$(python3 scripts/lib/wz_config.py --env pico "$mcdecl_header")" || return 1
     local -a mcdecl_args
     read -ra mcdecl_args <<< "$(pico_lib_args "$mcdecl_features")"
-    (cd crates && cargo build -p wz-capi-pico-lib --quiet "${mcdecl_args[@]}" \
+    # shellcheck disable=SC2086 # the policies and limits are words on purpose
+    (cd crates && env $mcdecl_env cargo build -p wz-capi-pico-lib --quiet "${mcdecl_args[@]}" \
         --target-dir "$WZ_ARTIFACTS/crates/target/wz-capi-pico-mcdecl") || return 1
     wz_test_args wz-integration-tests pico_peer_multicast_on_wz_capi
     _runci_guarded_test "M pico multicast peer test on wz" 12 \
@@ -22930,10 +22952,10 @@ run: bash scripts/build-zenoh-pico-cli.sh)"
     local -a mcdecl_coop_args
     nostd_args="$(pico_nostd_args)" || return 1
     mcdecl_coop_features="$(python3 scripts/lib/wz_config.py --features pico --engine coop \
-        "$WZ_ARTIFACTS/target/zenoh-pico-build-mcdecl/zenohpico/include/zenoh-pico/config.h")" || return 1
+        "$mcdecl_header")" || return 1
     read -ra mcdecl_coop_args <<< "$(pico_lib_args "$mcdecl_coop_features")"
-    # shellcheck disable=SC2086 # the cargo arguments are words on purpose
-    (cd crates && cargo build -p wz-capi-pico-lib "${mcdecl_coop_args[@]}" \
+    # shellcheck disable=SC2086 # the cargo arguments and the policies are words on purpose
+    (cd crates && env $mcdecl_env cargo build -p wz-capi-pico-lib "${mcdecl_coop_args[@]}" \
         $nostd_args --target-dir "$WZ_ARTIFACTS/crates/target/wz-capi-pico-mcdecl-coop" --quiet) \
         || return 1
     wz_test_args wz-integration-tests pico_peer_multicast_on_wz_capi
@@ -22983,14 +23005,18 @@ run: bash scripts/build-zenoh-pico-cli.sh)"
         fi
     fi
     if (( reth_can )); then
-        local reth_features
+        local reth_header reth_features reth_env
         # The raw Ethernet transport runs on the tokio engine alone (P3 of
-        # docs/c-abi-engine-and-memory.md), so the arm is built on that engine.
+        # docs/c-abi-engine-and-memory.md), so the arm is built on that engine, with the policies
+        # its header runs (`--env pico`), as every header arm's build.
+        reth_header="$WZ_ARTIFACTS/target/zenoh-pico-build-reth/zenohpico/include/zenoh-pico/config.h"
         reth_features=$(python3 scripts/lib/wz_config.py --features pico --engine tokio \
-            "$WZ_ARTIFACTS/target/zenoh-pico-build-reth/zenohpico/include/zenoh-pico/config.h") || return 1
+            "$reth_header") || return 1
+        reth_env="$(python3 scripts/lib/wz_config.py --env pico "$reth_header")" || return 1
         local -a reth_args
         read -ra reth_args <<< "$(pico_lib_args "$reth_features")"
-        (cd crates && cargo build -p wz-capi-pico-lib --quiet "${reth_args[@]}" \
+        # shellcheck disable=SC2086 # the policies and limits are words on purpose
+        (cd crates && env $reth_env cargo build -p wz-capi-pico-lib --quiet "${reth_args[@]}" \
             --target-dir "$WZ_ARTIFACTS/crates/target/wz-capi-pico-reth") || return 1
         wz_test_args wz-integration-tests pico_raweth_on_wz_capi
         _runci_guarded_test "M pico raweth scenario on wz" 3 \
@@ -23877,14 +23903,18 @@ layer_z_zenohd_interop() {
     # It is the cooperative engine's, as the pico base's engine is, and so the C library's crate
     # without `std` (`pico_nostd_args`), in the directory Layer E builds that engine's local arm
     # into, from the same line; the leg below reads it under `WZ_PICO_ENGINE=coop`.
-    local local_features nostd_args
+    # The header turns the local delivery on, so its environment (`--env pico`) states the
+    # policies that run it, as zenoh-pico built from that header delivers.
+    local local_header local_features local_env nostd_args
     local -a local_lib_args
     nostd_args="$(pico_nostd_args)" || return 1
+    local_header="$WZ_ARTIFACTS/target/zenoh-pico-build-local/zenohpico/include/zenoh-pico/config.h"
     local_features="$(python3 scripts/lib/wz_config.py --features pico --engine coop \
-        "$WZ_ARTIFACTS/target/zenoh-pico-build-local/zenohpico/include/zenoh-pico/config.h")" || return 1
+        "$local_header")" || return 1
+    local_env="$(python3 scripts/lib/wz_config.py --env pico "$local_header")" || return 1
     read -ra local_lib_args <<< "$(pico_lib_args "$local_features")"
-    # shellcheck disable=SC2086 # the cargo arguments are words on purpose
-    (cd crates && cargo build -p wz-capi-pico-lib "${local_lib_args[@]}" $nostd_args \
+    # shellcheck disable=SC2086 # the cargo arguments, policies and limits are words on purpose
+    (cd crates && env $local_env cargo build -p wz-capi-pico-lib "${local_lib_args[@]}" $nostd_args \
         --target-dir "$WZ_ARTIFACTS/crates/target/wz-capi-pico-local-coop" --quiet) || return 1
     # And wz's build of the INTEGRATION arm, the configuration upstream's integration workflow
     # builds its `tests/z_api_*_test.c` under: the sixteen programs of
@@ -23908,14 +23938,17 @@ layer_z_zenohd_interop() {
     # (`docs/capi-pico-on-coop-engine.md`, step L4). It carries `tls-mbedtls`, the cooperative
     # engine's secure channel, exactly as Layer E's line does and for the reason stated above for
     # `transport-link-tls`: the two lanes build ONE artifact path, and a build at another feature
-    # set would replace the one the TLS legs of Layer E link.
-    local coop_features
+    # set would replace the one the TLS legs of Layer E link. For the same reason it runs the
+    # policies of its header (`--env pico`) in the environment Layer E's line gives it.
+    local reference_header coop_features reference_env
     local -a coop_lib_args
+    reference_header="$WZ_ARTIFACTS/target/zenoh-pico-build/zenohpico/include/zenoh-pico/config.h"
     coop_features="$(python3 scripts/lib/wz_config.py --features pico --engine coop \
-        "$WZ_ARTIFACTS/target/zenoh-pico-build/zenohpico/include/zenoh-pico/config.h")" || return 1
+        "$reference_header")" || return 1
+    reference_env="$(python3 scripts/lib/wz_config.py --env pico "$reference_header")" || return 1
     read -ra coop_lib_args <<< "$(pico_lib_args "$coop_features,tls-mbedtls")"
-    # shellcheck disable=SC2086 # the cargo arguments are words on purpose
-    (cd crates && cargo build -p wz-capi-pico-lib "${coop_lib_args[@]}" \
+    # shellcheck disable=SC2086 # the cargo arguments, policies and limits are words on purpose
+    (cd crates && env $reference_env cargo build -p wz-capi-pico-lib "${coop_lib_args[@]}" \
         $nostd_args --target-dir "$WZ_ARTIFACTS/crates/target/wz-capi-pico-coop" --quiet) || return 1
     # §5.21 token cross-impl leg — the router-hat token lifecycle leg spawns the
     # pico z_sub_liveliness (the liveliness SUBSCRIBER that prints "New alive

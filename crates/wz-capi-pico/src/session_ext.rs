@@ -45,7 +45,8 @@ pub(crate) struct PicoSessionExt {
     /// The session's own role — pico's `zn->_mode`.
     pub(crate) mode: WhatAmI,
     /// The session's clock, which the advanced plane's publisher stamps with, and which
-    /// `z_timestamp_new` stamps with once a clock source is registered.
+    /// `z_timestamp_new` stamps with once a clock source is registered: no clock where
+    /// [`holds_node_clock`] says the session holds none.
     #[cfg(any(feature = "advanced", feature = "clock-source"))]
     pub(crate) hlc: NodeHlc,
     /// Every time this session gives, through `z_timestamp_new` and through its advanced
@@ -101,6 +102,26 @@ pub(crate) struct PicoSessionExt {
     /// set of links its set (`crate::link_table`).
     #[cfg(feature = "entity-link-table")]
     pub(crate) entity_links: crate::link_table::LinkTable,
+    /// Whether the session's advanced subscribers sweep the sources that went away, as its
+    /// `advanced-source-retention` policy says ([`crate::advanced::sweeps_sources`]).
+    #[cfg(feature = "advanced")]
+    pub(crate) sweeps_sources: bool,
+    /// Whether the session's advanced caches read a query's `_time` range with zenoh's whole
+    /// grammar, as its `advanced-time-grammar` policy says
+    /// ([`crate::advanced_block::reads_time_grammar`]).
+    #[cfg(feature = "advanced")]
+    pub(crate) time_grammar: bool,
+}
+
+/// Whether a session under `policy` holds a node clock. A registrable clock (`clock-source`) is
+/// read through one whatever the policy; otherwise the advanced publisher stamps from one only
+/// where `advanced-node-clock` is on, as upstream zenoh's node does. Off, as zenoh-pico's
+/// publisher, a sample takes the system clock's time ordered by the session's last time given,
+/// and `trusted-only` has no clock to withhold. A build without the capability holds only off.
+#[cfg(any(feature = "advanced", feature = "clock-source"))]
+pub(crate) fn holds_node_clock(policy: &SessionPolicy) -> bool {
+    cfg!(feature = "clock-source")
+        || (cfg!(feature = "advanced-node-clock") && policy.advanced_node_clock())
 }
 
 impl PicoSessionExt {
@@ -108,13 +129,13 @@ impl PicoSessionExt {
     /// open resolved; with the connectivity plane, over the faces of `engine`, the engine that runs
     /// it.
     ///
-    /// The clock STAMPS whatever the role, which is pico's: its timestamps come
-    /// from the session's own clock and zid unconditionally
+    /// The session holds a node clock where [`holds_node_clock`] says so, and it
+    /// STAMPS whatever the role, which is pico's: a pico session's timestamps come
+    /// from its own zid unconditionally
     /// (`vendor/zenoh-pico/src/api/api.c` @ `z_result_t z_timestamp_new(`
     /// reads no configuration), where zenoh's node clock exists only for a
-    /// router by default. An advanced publisher that stamps timestamps — a cache
-    /// without miss detection — is refused on a clock that does not exist, so
-    /// the clock a pico session has is the one it must be given.
+    /// router by default. A session that holds none stamps from the system clock,
+    /// ordered by its last time given, as zenoh-pico's publisher does.
     ///
     /// The connectivity hub is registered with the engine's faces HERE, once, and
     /// not per listener: pico dispatches a peer's arrival or departure to every
@@ -189,15 +210,23 @@ impl PicoSessionExt {
         // A pico session holds a session's limits alone: its clock runs under the build's runtime
         // limits.
         #[cfg(any(feature = "advanced", feature = "clock-source"))]
-        let hlc = NodeHlc::for_node_by(
-            zid,
-            mode,
-            TimestampingEnabled::all(true),
-            &policy,
-            &wz_session_core::limits::RuntimeLimits::BUILD,
-        );
+        let hlc = if holds_node_clock(&policy) {
+            NodeHlc::for_node_by(
+                zid,
+                mode,
+                TimestampingEnabled::all(true),
+                &policy,
+                &wz_session_core::limits::RuntimeLimits::BUILD,
+            )
+        } else {
+            NodeHlc::disabled()
+        };
         #[cfg(any(feature = "advanced", feature = "clock-source"))]
         let time = time.learned_by(hlc.clone());
+        #[cfg(feature = "advanced")]
+        let sweeps_sources = crate::advanced::sweeps_sources(&policy);
+        #[cfg(feature = "advanced")]
+        let time_grammar = crate::advanced_block::reads_time_grammar(&policy);
         Some(Self {
             mode,
             #[cfg(any(feature = "advanced", feature = "clock-source"))]
@@ -239,6 +268,10 @@ impl PicoSessionExt {
             limits,
             #[cfg(feature = "entity-link-table")]
             entity_links: crate::link_table::LinkTable::EMPTY,
+            #[cfg(feature = "advanced")]
+            sweeps_sources,
+            #[cfg(feature = "advanced")]
+            time_grammar,
         })
     }
 
@@ -415,30 +448,103 @@ mod tests {
         }
     }
 
-    /// The session's clock stamps by the `clock-quality-stamping` value of the snapshot its open
-    /// resolved: no reference is reported for it, so it withholds the stamp of data exactly when
-    /// the value is `trusted-only`.
+    /// The session keeps the sweep of its advanced subscribers' sources by the
+    /// `advanced-source-retention` value of the snapshot its open resolved. Turned red by a state
+    /// that sweeps whatever the snapshot says.
+    #[cfg(feature = "advanced")]
     #[test]
-    fn the_sessions_clock_stamps_by_the_snapshot_it_is_handed() {
-        let mut built = 0;
-        for value in [
-            ClockQualityStamping::Always,
-            ClockQualityStamping::TrustedOnly,
-        ] {
+    fn the_session_sweeps_its_subscribers_sources_by_its_snapshot() {
+        use wz_session_core::policy::AdvancedSourceRetention;
+        for value in [AdvancedSourceRetention::Off, AdvancedSourceRetention::On] {
             let mut policy = SessionPolicy::defaults();
-            if policy.select_clock_quality_stamping(value).is_err() {
+            if policy.select_advanced_source_retention(value).is_err() {
+                assert_eq!(
+                    (value, cfg!(feature = "advanced-source-retention")),
+                    (AdvancedSourceRetention::On, false),
+                    "only a build without the capability refuses, and only on"
+                );
                 continue;
             }
-            let ext = ext_under(policy);
             assert_eq!(
-                ext.hlc.data_stamp() == DataStamp::Withheld,
-                value == ClockQualityStamping::TrustedOnly,
-                "{}",
-                value.id()
+                ext_under(policy).sweeps_sources,
+                value == AdvancedSourceRetention::On
             );
-            built += 1;
+        }
+    }
+
+    /// The session holds a node clock by the `advanced-node-clock` value of the snapshot its open
+    /// resolved (or by a registrable clock), and that clock stamps by the snapshot's
+    /// `clock-quality-stamping` value: no reference is reported for it, so it withholds the stamp
+    /// of data exactly when the value is `trusted-only`. A session that holds none withholds
+    /// nothing. Turned red by a clock held whatever `advanced-node-clock` says
+    /// (`holds_node_clock`).
+    #[test]
+    fn the_sessions_clock_stamps_by_the_snapshot_it_is_handed() {
+        use wz_session_core::policy::AdvancedNodeClock;
+        let mut built = 0;
+        for clock in [AdvancedNodeClock::Off, AdvancedNodeClock::On] {
+            for value in [
+                ClockQualityStamping::Always,
+                ClockQualityStamping::TrustedOnly,
+            ] {
+                let mut policy = SessionPolicy::defaults();
+                if policy.select_clock_quality_stamping(value).is_err()
+                    || policy.select_advanced_node_clock(clock).is_err()
+                {
+                    continue;
+                }
+                let held = clock == AdvancedNodeClock::On || cfg!(feature = "clock-source");
+                assert_eq!(holds_node_clock(&policy), held, "{}", clock.id());
+                let ext = ext_under(policy);
+                assert_eq!(ext.hlc.is_stamping(), held, "{}", clock.id());
+                assert_eq!(
+                    ext.hlc.data_stamp() == DataStamp::Withheld,
+                    held && value == ClockQualityStamping::TrustedOnly,
+                    "{} {}",
+                    clock.id(),
+                    value.id()
+                );
+                built += 1;
+            }
         }
         assert!(built >= 1, "the build's domain holds at least its default");
+    }
+}
+
+/// Whether a session holds a node clock, read from its policy.
+#[cfg(all(test, any(feature = "advanced", feature = "clock-source")))]
+mod node_clock_policy_tests {
+    use super::holds_node_clock;
+    use wz_session_core::policy::{AdvancedNodeClock, SessionPolicy};
+
+    /// Off, a session holds a node clock only for a registrable clock, as zenoh-pico's publisher
+    /// stamps from the system clock; on, it holds one, as upstream zenoh's node; a build without
+    /// the capability refuses on. Turned red by a clock held by the build alone.
+    #[test]
+    fn a_session_holds_a_node_clock_only_under_its_policy() {
+        let mut policy = SessionPolicy::defaults();
+        policy
+            .select_advanced_node_clock(AdvancedNodeClock::Off)
+            .expect("every build admits advanced-node-clock off");
+        assert_eq!(
+            holds_node_clock(&policy),
+            cfg!(feature = "clock-source"),
+            "off: a registrable clock alone brings one"
+        );
+        #[cfg(feature = "advanced-node-clock")]
+        {
+            policy
+                .select_advanced_node_clock(AdvancedNodeClock::On)
+                .expect("a build carrying advanced-node-clock admits it on");
+            assert!(holds_node_clock(&policy));
+        }
+        #[cfg(not(feature = "advanced-node-clock"))]
+        assert!(
+            policy
+                .select_advanced_node_clock(AdvancedNodeClock::On)
+                .is_err(),
+            "a build without the capability refuses it on"
+        );
     }
 }
 
