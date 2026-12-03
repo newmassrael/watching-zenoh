@@ -2323,7 +2323,7 @@ extern "C" {
  * calls the function, and refuses when the two disagree.
  *
  * @unknown ABI not-an-enumeration */
-#define WZ_DISSECT_ABI_REVISION 69
+#define WZ_DISSECT_ABI_REVISION 70
 
 /* Symbol/memory-contract revision. Not a JSON-shape revision. This is the
  * revision the LOADED library reports; the block above says why it exists
@@ -9614,6 +9614,9 @@ int wz_dissect_live_row_facts_take(wz_dissect_live *h, unsigned char *out,
  *
  * @unknown ROW caller-supplied */
 #define WZ_DISSECT_ROW_FACTS_CHANGED_HEADS 1u
+/* (ABI 70) Keys written as numbers; see NUMBERED KEYS below. A library that
+ * reports a revision below 70 refuses this bit with WZ_DISSECT_ERR_INVALID_ARG. */
+#define WZ_DISSECT_ROW_FACTS_NUMBERED_KEYS 2u
 
 /* (ABI 69) -- wz_dissect_live_row_facts_since WITH FLAGS, and with
  * WZ_DISSECT_ROW_FACTS_CHANGED_HEADS, WITHOUT THE FLOW HEADS YOU ALREADY HOLD.
@@ -9662,6 +9665,56 @@ int wz_dissect_live_row_facts_take(wz_dissect_live *h, unsigned char *out,
  * the order the handle first saw them. A dropped flow leaves its list and the
  * others keep their order; a new flow is added at the end. A flow's place in
  * a document is therefore not its identity: key what you hold by `list_id`.
+ *
+ * (ABI 70) NUMBERED KEYS. With WZ_DISSECT_ROW_FACTS_NUMBERED_KEYS the same
+ * document is written with most of its key text left out. On a capture of
+ * small messages a row is mostly key text: measured on one long TCP session
+ * of 24-byte pushes under a declared key expression, a row was 1,122 bytes
+ * and 890 of them were the names of its members, the same few dozen spelled
+ * again on every row and every carried record. The rule, which is the whole
+ * of the form:
+ *
+ *   - the top-level map, and every map reached from it through maps alone
+ *     (`document`, `window`, `dropped_by_limits`, ...), keep their text
+ *     keys, so the document is named before the table is read;
+ *   - every key of a map with an array anywhere above it (a flow, a row, a
+ *     carried record, a row's `sn`, ...) is either text, which reads as
+ *     itself, or an unsigned integer `i`, which reads as the text the
+ *     top-level map `keys` gives `i` (a name the capture supplied stays
+ *     text);
+ *   - `keys` is the top-level map's LAST member (the map has one member
+ *     more than without the bit): a map from each number this document uses,
+ *     ascending, to its text;
+ *   - every value, every array and every map's member order is the text-key
+ *     document's, and the document's revision is that document's.
+ *
+ * So the consumer's algorithm is:
+ *
+ *     table = doc["keys"]                  // the last member: number -> text
+ *     for every map with an array above it, at any depth:
+ *         for every member (k, v):  name = k if k is text, else table[k]
+ *
+ * and a reader that writes each integer key back as its text and drops `keys`
+ * has the document `flags` without this bit writes, byte for byte. A reader
+ * that decodes the whole item reads the table after the rows; a reader that
+ * streams skips to it first (every length is definite). Read the table from
+ * each document: the numbers are this library's, the same from one document
+ * to the next, but another build may number a key otherwise.
+ *
+ * The handle's memory holds one form: a call with the bit after one without
+ * it (or the reverse) begins the memory again, as another declaration text
+ * does, so that document writes every head. It combines with
+ * WZ_DISSECT_ROW_FACTS_CHANGED_HEADS.
+ *
+ * The writer writes the numbers as it goes and the table once at the end, in
+ * the one pass that writes the text-key document. Measured on the capture
+ * above in an optimised build, per row over 20,000 rows asked 2,000 at a
+ * time, over five passes on a shared machine with the two forms taking turns
+ * to be asked first: the document 1,124 bytes without the bit and 358 with
+ * it; the door's time 5.4 to 7.3 us without and 4.6 to 6.2 us with, lower in
+ * every pass; a plain decode of the document into owned values in Rust 4.2
+ * to 5.5 us without and 1.9 to 2.5 us with. A document of a few rows of
+ * unlike messages carries its table each time and can be the longer.
  *
  * @bound max_rows work-ceiling -- as for wz_dissect_live_row_facts_since.
  *

@@ -520,6 +520,10 @@ pub extern "C" fn wz_dissect_abi_version() -> c_int {
     // moved to revision 97, the row-facts document to 37 (`head_unchanged`)
     // and the session table to 18 on the same step; the memory rule does not
     // move.
+    // 70, for `WZ_DISSECT_ROW_FACTS_NUMBERED_KEYS`, a flag of that door which a
+    // library before 70 refuses: no symbol moves, and a caller passes the flag
+    // only to a library that reports 70 or more. The row-facts document moved
+    // to revision 38 (`keys`); the memory rule does not move.
     WZ_DISSECT_ABI_REVISION
 }
 
@@ -537,7 +541,7 @@ pub extern "C" fn wz_dissect_abi_version() -> c_int {
 /// It lives AFTER the function rather than above it on purpose: an item placed
 /// between a doc comment and the item it documents takes that doc, which is
 /// the doc-ownership defect the C1bz budget records.
-pub const WZ_DISSECT_ABI_REVISION: c_int = 69;
+pub const WZ_DISSECT_ABI_REVISION: c_int = 70;
 
 /// R2108 (open-debt item 525) — THE RECORD'S LAYOUT, reported by the artifact.
 ///
@@ -6067,6 +6071,7 @@ pub unsafe extern "C" fn wz_dissect_live_row_facts_since(
             after_seq,
             max_rows,
             wz_capture::fields_json::Heads::Every,
+            wz_capture::numbered_keys::Keys::Text,
             out,
             cap,
             needed,
@@ -6079,8 +6084,15 @@ pub unsafe extern "C" fn wz_dissect_live_row_facts_since(
 /// its `list_id` ([`wz_capture::fields_json::Heads::Changed`]).
 pub const WZ_DISSECT_ROW_FACTS_CHANGED_HEADS: u32 = 1;
 
+/// (ABI 70) [`wz_dissect_live_row_facts_since_flagged`]'s flag: write the
+/// document in its numbered-key form ([`wz_capture::numbered_keys`]): every key
+/// under an array that the writer's table holds written as its number in the
+/// table `keys`, the top-level map's last member.
+pub const WZ_DISSECT_ROW_FACTS_NUMBERED_KEYS: u32 = 2;
+
 /// Every flag [`wz_dissect_live_row_facts_since_flagged`] knows.
-const ROW_FACTS_FLAGS: u32 = WZ_DISSECT_ROW_FACTS_CHANGED_HEADS;
+const ROW_FACTS_FLAGS: u32 =
+    WZ_DISSECT_ROW_FACTS_CHANGED_HEADS | WZ_DISSECT_ROW_FACTS_NUMBERED_KEYS;
 
 /// (ABI 69) — [`wz_dissect_live_row_facts_since`] WITH FLAGS: with `flags` 0
 /// it is that door, byte for byte, the older door being this one's body with
@@ -6096,6 +6108,17 @@ const ROW_FACTS_FLAGS: u32 = WZ_DISSECT_ROW_FACTS_CHANGED_HEADS;
 /// [`wz_dissect_live_row_facts_take`]) makes the next call write every head;
 /// so does a stopped call, another declaration text, a cursor below the last
 /// document's ceiling and a move to the next container.
+///
+/// (ABI 70) With [`WZ_DISSECT_ROW_FACTS_NUMBERED_KEYS`], the same document is
+/// written in its numbered-key form ([`wz_capture::numbered_keys`]), by the
+/// writer in the same pass: the top-level map and the maps reached from it
+/// through maps alone keep their text keys, every key under an array is text
+/// or an unsigned integer `i`, and `i` reads as the text the top-level
+/// map's last member `keys` maps it to. Every value and every member order is the text-key
+/// document's, so replacing each integer by its text and dropping `keys`
+/// gives that document byte for byte. The two flags combine. The handle's
+/// memory holds one form: a call in the other form begins it again, as
+/// another declaration text does.
 ///
 /// # Errors
 ///
@@ -6136,6 +6159,11 @@ pub unsafe extern "C" fn wz_dissect_live_row_facts_since_flagged(
     } else {
         wz_capture::fields_json::Heads::Every
     };
+    let keys = if flags & WZ_DISSECT_ROW_FACTS_NUMBERED_KEYS != 0 {
+        wz_capture::numbered_keys::Keys::Numbered
+    } else {
+        wz_capture::numbered_keys::Keys::Text
+    };
     // SAFETY: the contract above is the shared body's.
     unsafe {
         row_facts_since_door(
@@ -6146,6 +6174,7 @@ pub unsafe extern "C" fn wz_dissect_live_row_facts_since_flagged(
             after_seq,
             max_rows,
             heads,
+            keys,
             out,
             cap,
             needed,
@@ -6167,6 +6196,7 @@ unsafe fn row_facts_since_door(
     after_seq: u64,
     max_rows: u64,
     heads: wz_capture::fields_json::Heads,
+    keys: wz_capture::numbered_keys::Keys,
     out: *mut u8,
     cap: usize,
     needed: *mut usize,
@@ -6199,11 +6229,18 @@ unsafe fn row_facts_since_door(
         // SAFETY: caller contract above; non-null whenever `len` is non-zero.
         unsafe { core::slice::from_raw_parts(bytes, len) }
     };
-    let written =
-        match handle.row_facts_since_heads(capture, Some(&map), text, after_seq, max_rows, heads) {
-            None => return WZ_DISSECT_ERR_CANCELLED,
-            Some(written) => written,
-        };
+    let written = match handle.row_facts_since_heads(
+        capture,
+        Some(&map),
+        text,
+        after_seq,
+        max_rows,
+        heads,
+        keys,
+    ) {
+        None => return WZ_DISSECT_ERR_CANCELLED,
+        Some(written) => written,
+    };
     // SAFETY: null-checked above.
     unsafe { *needed = written };
     if cap >= written {
@@ -11416,7 +11453,9 @@ mod tests {
         // rule, the second a cursor in and a `char*` released by
         // `wz_dissect_string_free` out. The handle keeps the heads it handed out
         // and the session rows it wrote; no struct is new.
-        assert_eq!(wz_dissect_abi_version(), 69);
+        // 70, for `WZ_DISSECT_ROW_FACTS_NUMBERED_KEYS`: a flag value of that
+        // door and no symbol; a library before 70 refuses it.
+        assert_eq!(wz_dissect_abi_version(), 70);
     }
 
     /// R311y913 (unregistered item 435) — THE LINKED SURFACE CAN SAY WHAT IT
@@ -13949,8 +13988,21 @@ mod tests {
                 unsafe { wz_dissect_live_close(handle) };
                 wz_capture::cbor_of_json::json_of_cbor(&bytes).expect("the bytes are one item")
             })
-            .chain([row_facts_with_an_unchanged_head()])
+            .chain([row_facts_with_an_unchanged_head(), row_facts_numbered()])
             .collect()
+    }
+
+    /// A row-facts document written with numbered keys, read back with its
+    /// table kept: the population's one document that carries `keys`.
+    fn row_facts_numbered() -> String {
+        let file = protobuf_capture();
+        let h = replayed(&file);
+        let bytes = facts_under(h, &file, "", 0, 0, WZ_DISSECT_ROW_FACTS_NUMBERED_KEYS);
+        unsafe { wz_dissect_live_close(h) };
+        let doc = wz_capture::cbor_of_json::json_of_cbor(&expand_numbered(&bytes, true))
+            .expect("one item");
+        assert!(doc.contains("\"keys\":[\""), "{doc}");
+        doc
     }
 
     /// A row-facts document with flows written short: the flagged door asked
@@ -19937,7 +19989,7 @@ mod tests {
             cursor = through_of_json(&json);
         }
         let declarations = std::ffi::CString::new("").expect("no NUL");
-        for flags in [2u32, 1 << 31, u32::MAX] {
+        for flags in [4u32, 1 << 31, u32::MAX] {
             let mut needed = 999usize;
             let rc = unsafe {
                 wz_dissect_live_row_facts_since_flagged(
@@ -20397,12 +20449,408 @@ mod tests {
         }
     }
 
-    /// (ABI 69) WHERE A ROW'S BYTES GO, on a long TCP session that publishes
+    /// The numbered-key document `doc` with every integer key written as its
+    /// text and `keys` dropped, by the algorithm the header states, read here
+    /// with this module's own CBOR reader: what the text-key document must be
+    /// byte for byte. With `keep_table` the table stays, as its texts in the
+    /// order of their numbers, for a key-set pin.
+    fn expand_numbered(doc: &[u8], keep_table: bool) -> Vec<u8> {
+        fn head(major: u8, n: u64, out: &mut Vec<u8>) {
+            let mut wide = [0u8; 9];
+            let len = wz_session_core::doc_out::cbor::head_into(major << 5, n, &mut wide);
+            out.extend_from_slice(&wide[..len]);
+        }
+        fn item(
+            b: &[u8],
+            at: usize,
+            under_array: bool,
+            table: &[Option<String>],
+            out: &mut Vec<u8>,
+        ) -> usize {
+            let (major, arg, body) = cbor_head(b, at);
+            match major {
+                4 => {
+                    out.extend_from_slice(&b[at..body]);
+                    let mut i = body;
+                    for _ in 0..arg {
+                        i = item(b, i, true, table, out);
+                    }
+                    i
+                }
+                5 => {
+                    out.extend_from_slice(&b[at..body]);
+                    let mut i = body;
+                    for _ in 0..arg {
+                        let (kmajor, karg, kbody) = cbor_head(b, i);
+                        let value = if kmajor == 0 {
+                            assert!(under_array, "a number with no array above it");
+                            let text = table[karg as usize]
+                                .as_ref()
+                                .expect("a number the table names");
+                            head(3, text.len() as u64, out);
+                            out.extend_from_slice(text.as_bytes());
+                            kbody
+                        } else {
+                            assert_eq!(kmajor, 3, "a key is a number or text");
+                            let value = kbody + karg as usize;
+                            out.extend_from_slice(&b[i..value]);
+                            value
+                        };
+                        i = item(b, value, under_array, table, out);
+                    }
+                    i
+                }
+                6 => {
+                    out.extend_from_slice(&b[at..body]);
+                    item(b, body, under_array, table, out)
+                }
+                _ => {
+                    let end = cbor_item_end(b, at);
+                    out.extend_from_slice(&b[at..end]);
+                    end
+                }
+            }
+        }
+        let entries = cbor_entries(doc, 0);
+        let (last, _, table_at, _) = entries.last().cloned().expect("a member");
+        assert_eq!(last, "keys", "the table is the last member");
+        let (tmajor, numbers, mut at) = cbor_head(doc, table_at);
+        assert_eq!(tmajor, 5, "the table is a map");
+        let mut table: Vec<Option<String>> = Vec::new();
+        for _ in 0..numbers {
+            let (nmajor, number, text_at) = cbor_head(doc, at);
+            assert_eq!(nmajor, 0, "the table is keyed by number");
+            let (smajor, len, body) = cbor_head(doc, text_at);
+            assert_eq!(smajor, 3, "the table holds text");
+            if table.len() <= number as usize {
+                table.resize(number as usize + 1, None);
+            }
+            table[number as usize] =
+                Some(String::from_utf8(doc[body..body + len as usize].to_vec()).expect("utf-8"));
+            at = body + len as usize;
+        }
+        let mut out = Vec::new();
+        let kept = entries.len() as u64 - u64::from(!keep_table);
+        head(5, kept, &mut out);
+        for (key, start, value, end) in entries {
+            if key == "keys" {
+                if keep_table {
+                    // Kept as its texts in the order of their numbers: what
+                    // the key-set pin reads as JSON, which has no number keys.
+                    out.extend_from_slice(&doc[start..value]);
+                    let held: Vec<&String> = table.iter().flatten().collect();
+                    head(4, held.len() as u64, &mut out);
+                    for text in held {
+                        head(3, text.len() as u64, &mut out);
+                        out.extend_from_slice(text.as_bytes());
+                    }
+                }
+                continue;
+            }
+            out.extend_from_slice(&doc[start..value]);
+            assert_eq!(item(doc, value, false, &table, &mut out), end);
+        }
+        out
+    }
+
+    /// The flagged door from `after` under `declarations` and `flags`, at most
+    /// `max_rows` numbers, the bytes taken whichever way they came.
+    fn facts_under(
+        handle: *mut live::LiveDissection,
+        capture: &[u8],
+        declarations: &str,
+        after: u64,
+        max_rows: u64,
+        flags: u32,
+    ) -> Vec<u8> {
+        let declarations = std::ffi::CString::new(declarations).expect("no NUL");
+        let mut needed = 0usize;
+        let rc = unsafe {
+            wz_dissect_live_row_facts_since_flagged(
+                handle,
+                capture.as_ptr(),
+                capture.len(),
+                declarations.as_ptr(),
+                after,
+                max_rows,
+                flags,
+                core::ptr::null_mut(),
+                0,
+                &mut needed,
+            )
+        };
+        assert_eq!(rc, WZ_DISSECT_OK, "row_facts_since_flagged rc");
+        let mut buf = vec![0u8; needed];
+        let mut held = 0usize;
+        let rc = unsafe {
+            wz_dissect_live_row_facts_take(handle, buf.as_mut_ptr(), buf.len(), &mut held)
+        };
+        assert_eq!((rc, held), (WZ_DISSECT_OK, needed), "the take");
+        buf
+    }
+
+    /// (ABI 70) THE NUMBERED-KEY FLAG IS LOSSLESS AT THE DOOR. Over captures of
+    /// every kind the door reads -- stream rows with a scouting flow beside them,
+    /// a decoded payload, an end-to-end block, a completed fragment chain, a TLS
+    /// flow and a QUIC flow opened with the keys they carry, a published run
+    /// under a declared key, and many flows -- two replay handles stepped alike
+    /// a few numbers at a time, one with the flag and one without, each with and
+    /// without the heads a consumer holds left out, give documents the
+    /// consumer's algorithm turns one into the other byte for byte at every
+    /// step; a numbered document but its table is never the longer, and on the
+    /// run of pushes the numbered documents are the shorter even four rows at a
+    /// time, each carrying its table.
+    #[test]
+    fn the_numbered_keys_flag_expands_to_the_document_without_it() {
+        let typed = json_string(
+            &from_proto_one("demo/sensor", "Reading", READING),
+            "declarations",
+        );
+        let interleaved = interleaved_packets();
+        let many = many_flows_packets(12, 9);
+        let cases: Vec<(&str, Vec<u8>, String)> = vec![
+            (
+                "stream and scouting",
+                pcap_prefix(&interleaved, interleaved.len()),
+                String::new(),
+            ),
+            ("decoded payload", protobuf_capture(), typed),
+            ("end to end", e2e_capture(&[5, 5, 6]), E2E_RULES.to_string()),
+            (
+                "completed chain",
+                wz_capture::fixtures::completed_chain_capture().0,
+                String::new(),
+            ),
+            (
+                "tls",
+                decryption::tls_capture(Some(&decryption::key_log())),
+                String::new(),
+            ),
+            (
+                "quic",
+                decryption::quic_capture(Some(&decryption::quic_key_log())),
+                String::new(),
+            ),
+            (
+                "declared run",
+                wz_capture::fixtures::declared_push_run_capture("demo/a", 40, 24),
+                String::new(),
+            ),
+            ("many flows", pcap_prefix(&many, many.len()), String::new()),
+        ];
+        for (what, file, declarations) in &cases {
+            for base in [0, WZ_DISSECT_ROW_FACTS_CHANGED_HEADS] {
+                let (text, numbered) = (replayed(file), replayed(file));
+                let mut cursor = 0u64;
+                let mut steps = 0usize;
+                let (mut plain_bytes, mut short_bytes) = (0usize, 0usize);
+                loop {
+                    let plain = facts_under(text, file, declarations, cursor, 4, base);
+                    let short = facts_under(
+                        numbered,
+                        file,
+                        declarations,
+                        cursor,
+                        4,
+                        base | WZ_DISSECT_ROW_FACTS_NUMBERED_KEYS,
+                    );
+                    assert_eq!(
+                        expand_numbered(&short, false),
+                        plain,
+                        "{what}, flags {base}, step {steps}"
+                    );
+                    // Every key a number is no longer than its text, so the
+                    // document but its table is never the longer.
+                    let entries = cbor_entries(&short, 0);
+                    let (_, table_start, _, table_end) = entries.last().cloned().expect("a member");
+                    assert!(
+                        short.len() - (table_end - table_start) <= plain.len(),
+                        "{what}, flags {base}, step {steps}"
+                    );
+                    plain_bytes += plain.len();
+                    short_bytes += short.len();
+                    let through = through_of_json(
+                        &wz_capture::cbor_of_json::json_of_cbor(&plain).expect("one item"),
+                    );
+                    steps += 1;
+                    if through == cursor {
+                        break;
+                    }
+                    cursor = through;
+                }
+                unsafe {
+                    wz_dissect_live_close(text);
+                    wz_dissect_live_close(numbered);
+                }
+                assert!(
+                    steps > 1,
+                    "{what}: the capture must take more than one window"
+                );
+                // The table pays for itself where rows repeat their keys, as
+                // they do on a run of one kind of message; a few rows of
+                // different kinds may cost their table more than it saves.
+                if *what == "declared run" {
+                    assert!(
+                        short_bytes < plain_bytes,
+                        "{what}, flags {base}: {short_bytes} numbered, {plain_bytes} text"
+                    );
+                }
+            }
+        }
+    }
+
+    /// (ABI 70) THE FORM MAY CHANGE FROM ONE CALL TO THE NEXT, and the handle's
+    /// memory holds one form: a call in the other form writes what a handle
+    /// that never wrote a document writes from the same cursor (every head,
+    /// rows from the cursor), and the calls after it, in the same form, what
+    /// that handle writes asked alike. Each document, numbered or not, is one
+    /// the consumer can read on its own.
+    #[test]
+    fn numbered_and_text_keys_may_alternate_on_one_handle() {
+        let packets = many_flows_packets(6, 6);
+        let file = pcap_prefix(&packets, packets.len());
+        let alternating = replayed(&file);
+        let mut fresh: Option<(u32, *mut live::LiveDissection)> = None;
+        let mut cursor = 0u64;
+        let forms = [true, true, false, false, true, false];
+        for (step, numbered) in forms.into_iter().enumerate() {
+            let flags = WZ_DISSECT_ROW_FACTS_CHANGED_HEADS
+                | if numbered {
+                    WZ_DISSECT_ROW_FACTS_NUMBERED_KEYS
+                } else {
+                    0
+                };
+            // The control: a new handle at every change of form, asked
+            // alike from then on.
+            let control = match fresh {
+                Some((held, handle)) if held == flags => handle,
+                _ => {
+                    if let Some((_, handle)) = fresh {
+                        unsafe { wz_dissect_live_close(handle) };
+                    }
+                    let handle = replayed(&file);
+                    fresh = Some((flags, handle));
+                    handle
+                }
+            };
+            let got = facts_under(alternating, &file, "", cursor, 3, flags);
+            let want = facts_under(control, &file, "", cursor, 3, flags);
+            assert_eq!(got, want, "step {step}");
+            let text = if numbered {
+                expand_numbered(&got, false)
+            } else {
+                got
+            };
+            let json = wz_capture::cbor_of_json::json_of_cbor(&text).expect("one item");
+            if step == 2 || step == 4 {
+                assert!(
+                    !json.contains("\"head_unchanged\":true"),
+                    "a change of form writes every head: {json}"
+                );
+            }
+            cursor = through_of_json(&json);
+        }
+        unsafe {
+            wz_dissect_live_close(alternating);
+            if let Some((_, handle)) = fresh {
+                wz_dissect_live_close(handle);
+            }
+        }
+    }
+
+    /// What a consumer decodes a document into: every item a value, every map a
+    /// list of members, a key held as the text it reads or as the number that
+    /// stands for one.
+    enum Decoded {
+        Number(u64),
+        Text(String),
+        Simple(u8),
+        Array(Vec<Decoded>),
+        Map(Vec<(DecodedKey, Decoded)>),
+    }
+
+    enum DecodedKey {
+        Text(String),
+        Number(u64),
+    }
+
+    impl Decoded {
+        /// A digest of every value the decode made, which the measurement
+        /// prints so that no part of the decode is work nobody reads.
+        fn digest(&self) -> u64 {
+            match self {
+                Self::Number(n) => *n,
+                Self::Text(s) => s.len() as u64,
+                Self::Simple(s) => u64::from(*s),
+                Self::Array(items) => items.iter().fold(1, |d, i| d.rotate_left(5) ^ i.digest()),
+                Self::Map(members) => members.iter().fold(2, |d, (k, v)| {
+                    let key = match k {
+                        DecodedKey::Text(s) => s.len() as u64,
+                        DecodedKey::Number(n) => *n,
+                    };
+                    d.rotate_left(5) ^ key ^ v.digest()
+                }),
+            }
+        }
+    }
+
+    /// A plain CBOR decode of the item at `at` into owned values, the cost a
+    /// consumer's reader pays per byte; returns where the item ends.
+    fn decode(b: &[u8], at: usize) -> (Decoded, usize) {
+        let (major, arg, body) = cbor_head(b, at);
+        match major {
+            0 | 1 => (Decoded::Number(arg), body),
+            2 | 3 => {
+                let end = body + arg as usize;
+                (
+                    Decoded::Text(String::from_utf8_lossy(&b[body..end]).into_owned()),
+                    end,
+                )
+            }
+            4 => {
+                let mut i = body;
+                let mut items = Vec::with_capacity(arg as usize);
+                for _ in 0..arg {
+                    let (one, next) = decode(b, i);
+                    items.push(one);
+                    i = next;
+                }
+                (Decoded::Array(items), i)
+            }
+            5 => {
+                let mut i = body;
+                let mut members = Vec::with_capacity(arg as usize);
+                for _ in 0..arg {
+                    let (kmajor, karg, kbody) = cbor_head(b, i);
+                    let (key, value) = if kmajor == 3 {
+                        let end = kbody + karg as usize;
+                        (
+                            DecodedKey::Text(String::from_utf8_lossy(&b[kbody..end]).into_owned()),
+                            end,
+                        )
+                    } else {
+                        (DecodedKey::Number(karg), kbody)
+                    };
+                    let (one, next) = decode(b, value);
+                    members.push((key, one));
+                    i = next;
+                }
+                (Decoded::Map(members), i)
+            }
+            6 => decode(b, body),
+            _ => (Decoded::Simple(b[at]), body),
+        }
+    }
+
+    /// (ABI 70) WHERE A ROW'S BYTES GO, on a long TCP session that publishes
     /// small samples under a declared key expression, stepped through the
     /// flagged door with `WZ_DISSECT_ROW_FACTS_CHANGED_HEADS` many rows at a
     /// time: per member path, bytes per row and share, and what each way of
-    /// writing less could take. A measurement, not a verdict: run with
-    /// `--ignored --nocapture`, in release.
+    /// writing less could take; then the same steps on a second handle with
+    /// `WZ_DISSECT_ROW_FACTS_NUMBERED_KEYS` as well, its bytes, its door time
+    /// and a plain decode of each form, over a few passes on new handles, the
+    /// two forms taking turns to be asked first. A measurement, not a verdict:
+    /// run with `--ignored --nocapture`, in release.
     #[test]
     #[ignore = "a measurement; run with --ignored --nocapture"]
     fn where_a_row_facts_rows_bytes_go() {
@@ -20418,40 +20866,93 @@ mod tests {
             ends.push(at);
         }
         let packets = ends.len();
-        let h = open_live(WZ_DISSECT_LIMITS_NONE).expect("a handle opens");
+        const PASSES: usize = 5;
         let mut bytes = RowBytes::default();
-        let (mut cursor, mut took) = (0u64, std::time::Duration::ZERO);
         let mut example = None;
-        let mut upto = 4;
-        while upto < packets {
-            upto = (upto + PER_STEP).min(packets);
-            let prefix = &file[..ends[upto - 1]];
-            assert_eq!(
-                unsafe { wz_dissect_live_follow(h, prefix.as_ptr(), prefix.len()) },
-                WZ_DISSECT_OK
-            );
-            let started = std::time::Instant::now();
-            let doc = live_row_facts_flagged(
-                h,
-                prefix,
-                cursor,
+        let mut digest = 0u64;
+        // Per pass and form: document bytes, door time, decode time.
+        let mut passes = Vec::new();
+        for pass in 0..PASSES {
+            let handles = [
+                open_live(WZ_DISSECT_LIMITS_NONE).expect("a handle opens"),
+                open_live(WZ_DISSECT_LIMITS_NONE).expect("a handle opens"),
+            ];
+            let flags = [
                 WZ_DISSECT_ROW_FACTS_CHANGED_HEADS,
-                1 << 26,
-            );
-            took += started.elapsed();
-            bytes.document(&doc);
-            let json = wz_capture::cbor_of_json::json_of_cbor(&doc).expect("one item");
-            if example.is_none() {
-                example = json
-                    .find("\"messages\":[{")
-                    .map(|at| json[at..(at + 3000).min(json.len())].to_string());
+                WZ_DISSECT_ROW_FACTS_CHANGED_HEADS | WZ_DISSECT_ROW_FACTS_NUMBERED_KEYS,
+            ];
+            let mut cost = [(0usize, std::time::Duration::ZERO, std::time::Duration::ZERO); 2];
+            let mut cursor = 0u64;
+            let mut upto = 4;
+            let mut step = 0usize;
+            while upto < packets {
+                upto = (upto + PER_STEP).min(packets);
+                let prefix = &file[..ends[upto - 1]];
+                for h in handles {
+                    assert_eq!(
+                        unsafe { wz_dissect_live_follow(h, prefix.as_ptr(), prefix.len()) },
+                        WZ_DISSECT_OK
+                    );
+                }
+                let mut docs = [Vec::new(), Vec::new()];
+                // Each form asked first on every other step, so neither is
+                // always the one that finds the caches warm.
+                for turn in 0..2 {
+                    let form = (turn + step) % 2;
+                    let started = std::time::Instant::now();
+                    let doc =
+                        live_row_facts_flagged(handles[form], prefix, cursor, flags[form], 1 << 26);
+                    cost[form].1 += started.elapsed();
+                    let started = std::time::Instant::now();
+                    let (tree, end) = decode(&doc, 0);
+                    cost[form].2 += started.elapsed();
+                    assert_eq!(end, doc.len());
+                    digest ^= tree.digest();
+                    cost[form].0 += doc.len();
+                    docs[form] = doc;
+                }
+                assert_eq!(expand_numbered(&docs[1], false), docs[0], "lossless");
+                let json = wz_capture::cbor_of_json::json_of_cbor(&docs[0]).expect("one item");
+                if pass == 0 {
+                    bytes.document(&docs[0]);
+                    if example.is_none() {
+                        example = json
+                            .find("\"messages\":[{")
+                            .map(|at| json[at..(at + 3000).min(json.len())].to_string());
+                    }
+                }
+                cursor = through_of_json(&json);
+                step += 1;
             }
-            cursor = through_of_json(&json);
+            for h in handles {
+                unsafe { wz_dissect_live_close(h) };
+            }
+            passes.push(cost);
         }
-        unsafe { wz_dissect_live_close(h) };
+        let rows = bytes.rows as f64;
+        let us = |d: std::time::Duration| d.as_nanos() as f64 / 1_000.0 / rows;
+        let mut lines = Vec::new();
+        for (form, name) in ["text keys", "numbered keys"].into_iter().enumerate() {
+            let doors: Vec<f64> = passes.iter().map(|p| us(p[form].1)).collect();
+            let reads: Vec<f64> = passes.iter().map(|p| us(p[form].2)).collect();
+            let range = |v: &[f64]| {
+                let lo = v.iter().copied().fold(f64::INFINITY, f64::min);
+                let hi = v.iter().copied().fold(0.0, f64::max);
+                format!("{lo:.2} to {hi:.2}")
+            };
+            lines.push(format!(
+                "{name}: {:.1} B/row, door {} us/row, decode {} us/row over {PASSES} passes; \
+                 door by pass {doors:.2?}",
+                passes[0][form].0 as f64 / rows,
+                range(&doors),
+                range(&reads),
+            ));
+        }
+        let numbered_first: usize = passes.iter().filter(|p| p[1].1 <= p[0].1).count();
         eprintln!(
-            "door {:.2} us/row\n{}\none row: {}",
-            took.as_nanos() as f64 / 1_000.0 / bytes.rows as f64,
+            "{}\nthe numbered door at or below the text door in {numbered_first} of {PASSES} \
+             passes\n(decode digest {digest:x})\n{}\none row: {}",
+            lines.join("\n"),
             bytes.table(),
             example.unwrap_or_default()
         );

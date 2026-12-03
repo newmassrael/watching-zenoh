@@ -346,7 +346,7 @@ fn drain(handle: *mut LiveDissection) {
 /// The flagged row-facts door, which moves the handle's memory on every call and
 /// so is not held to a buffer door's ask-three-times contract: each document is
 /// sized and taken, from the start and then from past its end (where the heads
-/// the first one handed out are still held), with and without the flag, and a
+/// the first one handed out are still held), under each set of the flags, and a
 /// flag no build knows is refused with nothing stated.
 fn row_facts_since_flagged(
     handle: *mut LiveDissection,
@@ -356,7 +356,12 @@ fn row_facts_since_flagged(
     /// The most bytes a document is taken into, so an input cannot make the
     /// harness run out of memory.
     const MOST: usize = 1 << 22;
-    for flags in [0, WZ_DISSECT_ROW_FACTS_CHANGED_HEADS] {
+    for flags in [
+        0,
+        WZ_DISSECT_ROW_FACTS_CHANGED_HEADS,
+        WZ_DISSECT_ROW_FACTS_NUMBERED_KEYS,
+        WZ_DISSECT_ROW_FACTS_CHANGED_HEADS | WZ_DISSECT_ROW_FACTS_NUMBERED_KEYS,
+    ] {
         for after_seq in [0, u64::MAX] {
             let mut needed = usize::MAX;
             // SAFETY: a live handle, the fuzz input's bytes and a C string.
