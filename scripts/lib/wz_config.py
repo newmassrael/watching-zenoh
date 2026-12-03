@@ -91,8 +91,10 @@ itself (their Kconfig symbol, default and help). This tool is everything that de
     --env pico CONFIG             the WZ_LIMIT_<NAME>=<n> environment of the wz-capi-pico build
                                   that states the numbers a pico config.h states for its value
                                   switches (batch sizes, lease, timeouts), each where it differs
-                                  from the default; with the capabilities the --features mode
-                                  prints for the same header, the whole drop-in build
+                                  from the default, and the WZ_POLICY_<NAME>=<value> of each
+                                  policy whose zenoh-pico value is not its default; with the
+                                  capabilities the --features mode prints for the same header,
+                                  the whole drop-in build
     --original-features ORIGINAL  resolve configs/<ORIGINAL>_defconfig alone and print the cargo
                                   arguments of the ABI that original is built through
     --resolve-build ABI [PRESET...]
@@ -1458,11 +1460,16 @@ def pico_limit_values(decl: dict, text: str,
 def pico_value_env(decl: dict, text: str, macros: dict[str, str]) -> tuple[list[str], list[str]]:
     """The `WZ_LIMIT_<ID>=<n>` lines a zenoh-pico `config.h` states for the limits its value
     switches map to, each where the header's number differs from the limit's default, and the
-    problems (`pico_limit_values`)."""
+    problems (`pico_limit_values`); then the `WZ_POLICY_<NAME>=<value>` of each policy whose
+    value in zenoh-pico's own build is not its default (`pico_default`), which a header states
+    nothing of and the drop-in runs as zenoh-pico does, as the zenoh-pico defconfig chooses it."""
     defaults = {lim["id"]: lim["default"] for lim in decl["limits"]}
     values, problems = pico_limit_values(decl, text, macros)
     lines = [f"WZ_LIMIT_{lid}={values[lid]}" for _, lid in limit_rows(decl)
              if values[lid] != defaults[lid]]
+    lines += [f"{pol['kconfig']}={original_policy_default(pol, 'zenoh-pico')}"
+              for pol in decl.get("policies", [])
+              if original_policy_default(pol, "zenoh-pico") != pol["default"]]
     return lines, problems
 
 
@@ -5584,7 +5591,8 @@ def pico_header_statement(decl: dict, text: str, macros: dict[str, str], name: s
     """The conformance statement of the pico drop-in a zenoh-pico `config.h` gives (the build the
     `--features pico` and `--env pico` modes describe together), and the problems.
 
-    The header states no policy, so every policy is upstream's, which is what that build runs.
+    The header states no policy, so every policy is zenoh-pico's own (`original_policy_default`),
+    which `--env pico` states where it is not the policy's default, and so the build runs.
     `engine_features`, the pico crate's feature table, leaves out what selects the tokio engine, as
     the cooperative engine's build does; the base already names that engine.
     A Kconfig result is refused: this reads the header's own switches, and a `.config` states
@@ -5604,7 +5612,8 @@ def pico_header_statement(decl: dict, text: str, macros: dict[str, str], name: s
     derived = {"kind": "pico-header", "inputs": [name],
                "engine": statement_engine("pico", set(features))}
     return conformance_statement(decl, "pico", features, limits,
-                                 {pol["id"]: pol["default"] for pol in decl["policies"]},
+                                 {pol["id"]: original_policy_default(pol, "zenoh-pico")
+                                  for pol in decl["policies"]},
                                  derived), []
 
 
@@ -6170,6 +6179,14 @@ def cmd_selftest() -> int:
     expect("a hexadecimal value reads as its number and a header silent on a switch states nothing",
            pico_value_env(value_decl, "#define Z_BATCH_MULTICAST_SIZE 0x400\n", macros)
            == (["WZ_LIMIT_MCAST=1024"], []))
+    own_pico = dict(value_decl, policies=[{"id": "p-mode", "kconfig": "WZ_POLICY_P_MODE",
+                                            "kind": "choice", "choices": ["a", "b"],
+                                            "default": "a", "pico_default": "b"},
+                                           {"id": "p-flag", "kconfig": "WZ_POLICY_P_FLAG",
+                                            "kind": "bool", "default": "off"}])
+    expect("a header's build states each policy whose zenoh-pico value is not its default",
+           pico_value_env(own_pico, "#define Z_BATCH_MULTICAST_SIZE 1024\n", macros)
+           == (["WZ_LIMIT_MCAST=1024", "WZ_POLICY_P_MODE=b"], []))
     expect("a value macro defined to something that is not a number is a problem, not a default",
            pico_value_env(value_decl, "#define Z_TRANSPORT_LEASE LEASE_MS\n", macros)[1] != [])
     expect("a value row whose switch the template does not carry is a problem",
@@ -6597,9 +6614,10 @@ def cmd_selftest() -> int:
            and all(f'"{lim["kconfig"]}"' in items for lim in decl["limits"])
            and all(f'"{pol["kconfig"]}"' in items for pol in decl["policies"]))
     expect("the build script is told each policy a capability carries, by its environment name",
-           all(f'    ("{pol["kconfig"]}", "{pol["capability"]}"),' in items
-               for pol in decl["policies"] if "capability" in pol)
-           and "pub const CARRIED: &[(&str, &str)] = &[\n" in items)
+           "pub const CARRIED: &[(&str, &str)] = &[\n" in items
+           and all(f'("{pol["kconfig"]}","{pol["capability"]}"),'
+                   in re.sub(r"\s", "", items.split("pub const CARRIED")[1])
+                   for pol in decl["policies"] if "capability" in pol))
     expect("a word that would need escaping is refused, never escaped",
            not _refuses_word("a-cap") and _refuses_word('a"cap') and _refuses_word("a cap"))
     # The vectors the build script's test reproduces (decision C15): the environment is read as the
