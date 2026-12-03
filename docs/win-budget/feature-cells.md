@@ -158,6 +158,16 @@ then Windows x64 by the same ratio as today.
 - **Read after step 1 (`d40d2141da`).** 23,552 to 21,360 (`.data.rel.ro` 5,160 to 2,968; text
   and `.rodata` as they were): `PROFILES` holds two sets of 35 bytes and their ids, and no
   statement is linked.
+- **Read after step 2 (`2b925a65d5`, `7f88c273dc`).** 21,360 to 20,480 (`.data.rel.ro` 2,968 to
+  1,512, text 16,800 to 17,216, `.rodata` 1,592 to 1,752). A policy's names are one text of its
+  own (`PolicyValue::NAMES`, its id and each value after a NUL, checked against `POLICY` and
+  `IDS` when the row is made); a row holds that text and two counts, 40 bytes where it held 56,
+  and no array of value names is linked. The reads are one body each (`PolicyEntry::id`,
+  `ValueNames::get`, `ValueNames::position`); `PolicyEntry::is_named` is the one comparison of
+  a policy with an id. One text for every policy with a row of offsets was not taken: the tests'
+  own value types make rows the build's text does not hold, and the row would fall 8 bytes more.
+- **Measured and not taken.** `is_named` out of line: +2,608 (the resolution's callers grew
+  around the call).
 - **Confirmation.** `wz_config.py --check` and `sce_feature_model.py --check` green with the
   generator's change; a reader of a profile gets the same statements in the order of `POLICIES`;
   a document naming a profile resolves to the same policy as before.
@@ -698,7 +708,7 @@ the bytes that changed remain. A body new to the door is placed by its line tabl
 | door | before (`bbee609a95`) | after | commit |
 |---|---:|---:|---|
 | app-transport | 84,152 | | |
-| config-policy | 42,512 | 22,456 (A, B); 22,104 (CD1); 23,552 (on `0fce5e4029`); 21,360 (profiles as sets) | `5562a45eea`, `a52b7fef64`; `08609fde90`; `d40d2141da` |
+| config-policy | 42,512 | 22,456 (A, B); 22,104 (CD1); 23,552 (on `0fce5e4029`); 21,360 (profiles as sets); 20,480 (names in one text a row) | `5562a45eea`, `a52b7fef64`; `08609fde90`; `d40d2141da`; `2b925a65d5`, `7f88c273dc` |
 | config-document | 29,724 (over config-policy) | 49,844 (over config-policy after A); 46,636 (CD1); 40,884 (CD2); 36,152 (CD3, CD2's ids, CD4); 30,888 (one walk, on `cfb52e6f13`); 28,344 (the lexer) | `a52b7fef64`; `08609fde90`; `ab4697900f`, `9c2ae1ec7e`; `71eb8d309f`; `abac547319`; `67083221c3` |
 | shared-key-ids | 25,040 | 18,000 (A); 17,520 (A, B) | `a1febb2838`; `169bf353cd` |
 | time-base | 15,776 | 7,072 (TB1); 6,662 (on `0fce5e4029`); 5,318 (one wake loop, pool list); 5,126 (one read); 4,838 (one take) | `13ab09437c`; `7d5b11dd69`; `b043765b6f`; `66f0d09d2f` |
