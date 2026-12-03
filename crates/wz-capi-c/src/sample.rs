@@ -25,7 +25,7 @@
 use std::ffi::c_void;
 
 use wz_runtime_tokio::sample::{EncodingHint, QosLevel, SampleKind};
-use wz_runtime_tokio::sink::SampleView;
+use wz_runtime_tokio::sink::{SampleRef, SampleView};
 
 use crate::abi::{
     z_loaned_bytes_t, z_loaned_encoding_t, z_loaned_keyexpr_t, z_loaned_sample_t, z_sample_kind_t,
@@ -90,15 +90,19 @@ pub(crate) struct SampleMeta {
 impl SampleMeta {
     /// Every optional field a [`SampleView`] carries, read in one place.
     pub(crate) fn from_view(view: &dyn SampleView) -> Self {
+        let sample = SampleRef::of(view);
         Self {
-            attachment: view.attachment().map(<[u8]>::to_vec),
-            timestamp: view
-                .timestamp()
-                .map(crate::timestamp::z_timestamp_t::from_hint),
-            source_info: view.source_info().cloned(),
-            encoding: view.encoding().cloned(),
-            qos: view.qos(),
-            reliability: Some(view.reliability()),
+            attachment: sample.attachment.map(<[u8]>::to_vec),
+            timestamp: sample
+                .timestamp
+                .map(|(time, zid)| crate::timestamp::z_timestamp_t::from_parts(time, zid)),
+            source_info: sample.source_info.cloned(),
+            encoding: sample.encoding.map(|(packed_id, schema)| EncodingHint {
+                packed_id,
+                schema: schema.map(<[u8]>::to_vec),
+            }),
+            qos: sample.qos,
+            reliability: Some(sample.reliability),
         }
     }
 
@@ -314,6 +318,9 @@ impl SampleMarshal {
             return;
         }
         self.plain = plain;
+        // Read field by field and not as the sample's record: a record holds the key, and a view
+        // that says its key is the last one's need not hand one.
+        //
         // A stream's samples carry no attachment and no source info, and the default encoding,
         // sample after sample, so each of those is written only when this sample differs from
         // the last: assigning "nothing" over "nothing" was the larger part of this function.
@@ -330,7 +337,7 @@ impl SampleMarshal {
         self.kind = sample_kind_of(view.kind());
         self.timestamp = view
             .timestamp()
-            .map(crate::timestamp::z_timestamp_t::from_hint);
+            .map(|hint| crate::timestamp::z_timestamp_t::from_parts(hint.time, &hint.zid));
         match view.source_info() {
             Some(info) => {
                 self.source_info = Some(info.clone());
@@ -1022,6 +1029,30 @@ mod tests {
                 }
             });
         }
+    }
+
+    /// A sample that holds its timestamp and its encoding only where they lie, with no hint built
+    /// over them, reads with both when its marshal is made for it.
+    #[test]
+    fn a_sample_holding_its_timestamp_and_encoding_as_parts_reads_with_both() {
+        let text_plain = wz_capi_core::encoding_ids::lookup_id("text/plain")
+            .map(|id| (id as u32) << 1)
+            .expect("text/plain is in the table");
+        let mut view = SampleRef::new("k", b"p", SampleKind::Put, Reliability::Reliable);
+        view.timestamp = Some((0x77, &[0x0a, 0x0b][..]));
+        view.encoding = Some((text_plain | 1, Some(&b"utf8"[..])));
+        let check = |sample: *const z_loaned_sample_t| {
+            // SAFETY: `sample` is a live marshal's borrowed view, for this call.
+            unsafe {
+                let stamp = z_sample_timestamp(sample);
+                assert!(!stamp.is_null(), "the timestamp it holds as parts");
+                let stamp = *stamp;
+                assert_eq!(stamp._time, 0x77);
+                assert_eq!(stamp._id[..3], [0x0a, 0x0b, 0]);
+                assert_eq!(encoding_text(sample), b"text/plain;utf8");
+            }
+        };
+        with_marshalled(&view, check);
     }
 
     /// A view whose caller says whether its key is the last one's. A view that says it is has

@@ -41,6 +41,7 @@ use std::ptr::NonNull;
 use std::sync::{Arc, Weak};
 
 use wz_runtime_tokio::query_sink::{QueryView, ReplyMeta, ReplyOut};
+use wz_session_core::value_records::QueryRef;
 
 use crate::abi::{
     z_closure_drop_callback_t, z_closure_query_callback_t, z_loaned_bytes_t, z_loaned_keyexpr_t,
@@ -493,8 +494,9 @@ impl QueryMarshal {
     /// [`crate::sample::SampleMarshal::bind`] for why that split is
     /// load-bearing.
     fn new(view: &dyn QueryView) -> Self {
-        let parameters = view.parameters().map(<[u8]>::to_vec).unwrap_or_default();
-        let keyexpr = view.keyexpr().to_owned();
+        let query = QueryRef::of(view);
+        let parameters = query.parameters.map(<[u8]>::to_vec).unwrap_or_default();
+        let keyexpr = query.keyexpr.to_owned();
         Self {
             me: 0,
             anyke: parameters_has_anyke(&parameters),
@@ -505,16 +507,18 @@ impl QueryMarshal {
             // `z_bytes_as_loaned_shm(z_query_payload(..))` answers for a value a peer
             // sent through shared memory, as it does for a sample's payload. Only a view
             // with nothing shareable (a plain wire value, a test's) is copied.
-            payload: match view.payload_shared() {
+            payload: match query.payload_shared {
                 Some(shared) => Some(BytesState::of(Payload::Shared(shared.clone()))),
-                None => view.payload().map(|p| BytesState::whole(p.to_vec())),
+                None => query.payload.map(|p| BytesState::whole(p.to_vec())),
             },
-            attachment: view.attachment().map(|a| BytesState::whole(a.to_vec())),
-            encoding: match view.encoding() {
-                Some(hint) => crate::encoding::EncodingState::from_hint(hint),
+            attachment: query.attachment.map(|a| BytesState::whole(a.to_vec())),
+            encoding: match query.encoding {
+                Some((packed_id, schema)) => {
+                    crate::encoding::EncodingState::from_parts(packed_id, schema)
+                }
                 None => crate::encoding::EncodingState::default_encoding(),
             },
-            source_info: view.source_info().cloned(),
+            source_info: query.source_info.cloned(),
             #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
             source_info_c: crate::source_info::z_source_info_t::empty(),
             keyexpr_state: KeyexprState::new(keyexpr.clone()),
@@ -523,9 +527,9 @@ impl QueryMarshal {
             loaned_payload: z_loaned_bytes_t::null_value(),
             loaned_attachment: z_loaned_bytes_t::null_value(),
             loaned_encoding: crate::abi::z_loaned_encoding_t::null_value(),
-            rid: view.rid(),
-            qos: view.qos(),
-            is_local: view.is_local(),
+            rid: query.rid,
+            qos: query.qos,
+            is_local: query.is_local,
             holder: None,
             engine: None,
             deferred: None,
@@ -2428,6 +2432,28 @@ mod tests {
         let loaned = &marshal as *const QueryMarshal as *const z_loaned_query_t;
         // SAFETY: as above.
         assert!(unsafe { z_query_source_info(loaned) }.is_null());
+    }
+
+    /// A query whose encoding the dispatcher read where it lies, with no hint under it, reports
+    /// that encoding and not the default.
+    #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+    #[test]
+    fn a_querys_encoding_read_as_parts_reaches_the_c_accessor() {
+        let text_plain = wz_capi_core::encoding_ids::lookup_id("text/plain")
+            .map(|id| (id as u32) << 1)
+            .expect("text/plain is in the table");
+        let inner = SourcedQuery { source_info: None };
+        let view = wz_session_core::query_sink::ProvenQuery {
+            inner: &inner,
+            peer: None,
+            encoding: Some((text_plain | 1, Some(&b"utf8"[..]))),
+        };
+        let mut marshal = QueryMarshal::new(&view);
+        marshal.bind();
+        let loaned = &marshal as *const QueryMarshal as *const z_loaned_query_t;
+        // SAFETY: `loaned` aims at a live, bound marshal on this frame.
+        let label = unsafe { crate::encoding::encoding_label(z_query_encoding(loaned)) };
+        assert_eq!(label, Some("text/plain;utf8"));
     }
 
     /// An ESCAPED query keeps the querier's identity.
