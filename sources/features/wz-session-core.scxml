@@ -70,6 +70,9 @@
   <sce:feature name="lifecycle-contract"/>
   <sce:feature name="limits-lent-at-open"/>
   <sce:feature name="link-admission" requires="alloc"/>
+  <sce:feature name="link-dial-walk"/>
+  <sce:feature name="link-loss-count"/>
+  <sce:feature name="link-peer"/>
   <sce:feature name="link-sets"/>
   <sce:feature name="link-settings" requires="alloc codec-open-body"/>
   <sce:feature name="link-wire-reports"/>
@@ -139,7 +142,7 @@
   <sce:feature name="session-multicast" requires="rx-control rx-push rx-response"/>
   <sce:feature name="session-reconnect" requires="alloc"/>
   <sce:feature name="session-slot" requires="bounded-heapless session-fixed-storage storage-profile tx-lend-only"/>
-  <sce:feature name="session-unicast"/>
+  <sce:feature name="session-unicast" requires="link-dial-walk"/>
   <sce:feature name="session-unicast-accept" requires="rx-control rx-push rx-response"/>
   <sce:feature name="session-unicast-open"/>
   <sce:feature name="sha256-compact"/>
