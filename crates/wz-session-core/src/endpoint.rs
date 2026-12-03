@@ -6,10 +6,15 @@
 //! takes, the cooperative runtime's dial and listen, the scout's group and the pico ABI's reading
 //! of a link's keys. zenoh-pico reads an endpoint the same way, once, into the value its links read
 //! their fields from (`vendor/zenoh-pico/src/link/endpoint.c` @
-//! `z_result_t _z_endpoint_from_string(`).
+//! `z_result_t _z_endpoint_from_string(`). And an endpoint's text written once, by one body for
+//! every sink ([`EndpointText::write`]): a link's locator, an endpoint read and written back, and
+//! the text zenoh-pico keeps of an endpoint with its link's keys.
+
+use core::net::SocketAddr;
 
 use crate::address_text::read_port;
 use crate::locator_grammar::{split_once_byte, split_tail};
+use crate::text_out::{socket_addr_text, PieceOut, SOCKET_ADDR_TEXT_LEN};
 
 /// The scheme an endpoint's text opens with, as a tag: the name is compared once, by
 /// [`read_endpoint`], and every reader after it tests the tag. Whether a build carries a link of
@@ -152,6 +157,18 @@ impl<'a> EndpointView<'a> {
         let port = read_port(address.as_bytes().get(colon.wrapping_add(1)..)?)?;
         (port != 0).then_some((host, port))
     }
+
+    /// The text the endpoint read is written back as: its locator, its metadata after a `?` and
+    /// its config after a `#`, each as it was written; a `?` or a `#` with nothing after it is
+    /// left out, as one names nothing.
+    pub const fn text(&self) -> EndpointText<'a> {
+        EndpointText {
+            scheme: "",
+            address: AddressText::Text(self.locator),
+            metadata: self.metadata,
+            config: ConfigText::Span(self.config),
+        }
+    }
 }
 
 /// `endpoint` cut into its parts ([`EndpointView`]): the text is scanned once for the first
@@ -176,10 +193,107 @@ pub fn read_endpoint(endpoint: &str) -> EndpointView<'_> {
     }
 }
 
+/// The address an endpoint's text is written with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AddressText<'a> {
+    /// A text as it is: an address after a scheme, or a whole locator.
+    Text(&'a str),
+    /// A socket's address, written as `{at}` prints it, with no `core::fmt`
+    /// ([`crate::text_out::socket_addr_text`]).
+    Socket(SocketAddr),
+}
+
+/// The config an endpoint's text is written with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigText<'a> {
+    /// A config as it was written, after a `#`; nothing when it is empty.
+    Span(&'a str),
+    /// The pairs `key=value` of the `keys` that hold a value in `values` (the value of
+    /// `keys[i]` is `values[i]`, a key past the values holds none), in the keys' order and joined
+    /// by `;`, after `separator`; nothing when no key holds one. What zenoh-pico keeps of a config
+    /// its link reads with its keys (`vendor/zenoh-pico/src/link/endpoint.c` @
+    /// `char *_z_endpoint_config_to_string(`), behind its own separator.
+    Pairs {
+        /// Written before the first pair.
+        separator: &'a str,
+        /// The keys, in the order their pairs are written.
+        keys: &'a [&'a str],
+        /// The value each key holds, in the keys' order.
+        values: &'a [Option<&'a str>],
+    },
+}
+
+/// An endpoint's text as a writer puts it together,
+/// `[<scheme>/]<address>[?<metadata>][#<config>]`: a link's locator from its kind and its end, an
+/// endpoint read and written back ([`EndpointView::text`]), the text zenoh-pico keeps of one with
+/// its link's keys. Written by one body for every sink ([`Self::write`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EndpointText<'a> {
+    /// The scheme's name, written with a `/` after it; nothing when it is empty, for an address
+    /// that is a whole locator.
+    pub scheme: &'a str,
+    /// The address, or the whole locator.
+    pub address: AddressText<'a>,
+    /// The metadata, written after a `?`; nothing when it is empty.
+    pub metadata: &'a str,
+    /// The config.
+    pub config: ConfigText<'a>,
+}
+
+impl EndpointText<'_> {
+    /// Put the text into `out`, a piece at a time. A sink that refuses a piece refuses what
+    /// follows it as well and counts it (`crate::text_out::FixedText`), so a text past the
+    /// sink's room is refused whole and the room it needs is known. Out of line and generic over
+    /// no sink: every locator and endpoint a build writes is this body, where a writer generic
+    /// over its sink was a copy of it, the socket's address text and all, per sink.
+    #[inline(never)]
+    pub fn write(&self, out: &mut dyn PieceOut) {
+        if !self.scheme.is_empty() {
+            out.put(self.scheme);
+            out.put("/");
+        }
+        let mut text = [0u8; SOCKET_ADDR_TEXT_LEN];
+        out.put(match self.address {
+            AddressText::Text(address) => address,
+            AddressText::Socket(at) => socket_addr_text(at, &mut text),
+        });
+        if !self.metadata.is_empty() {
+            out.put("?");
+            out.put(self.metadata);
+        }
+        match self.config {
+            ConfigText::Span(config) => {
+                if !config.is_empty() {
+                    out.put("#");
+                    out.put(config);
+                }
+            }
+            ConfigText::Pairs {
+                separator,
+                keys,
+                values,
+            } => {
+                let mut before = separator;
+                for (&key, value) in keys.iter().zip(values) {
+                    let Some(value) = *value else {
+                        continue;
+                    };
+                    out.put(before);
+                    out.put(key);
+                    out.put("=");
+                    out.put(value);
+                    before = ";";
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{read_endpoint, EndpointView, Scheme};
+    use super::{read_endpoint, AddressText, ConfigText, EndpointText, EndpointView, Scheme};
     use crate::locator_grammar::split_locator_parts;
+    use crate::text_out::{FixedText, Overflow, SliceText};
 
     /// Each scheme a link is named by is read to its tag and written back by its name, and a name
     /// no link has, or none, is told apart from every named one. Turned red by a name in the table
@@ -405,6 +519,144 @@ mod tests {
             "",
         ] {
             assert_eq!(host_port(none), None, "{none}");
+        }
+    }
+
+    /// An endpoint read is written back as it was written, into a growing sink and a fixed one
+    /// alike, and a `?` or a `#` with nothing after it is left out. Turned red by a separator left
+    /// out or written where its part is empty (`EndpointText::write`'s `out.put("?")` and
+    /// `out.put("#")`), or by a metadata or a config written in the other's place.
+    #[test]
+    fn a_read_endpoint_is_written_back_as_it_was_written() {
+        for written in [
+            "tcp/127.0.0.1:7447",
+            "udp/224.0.0.224:7447#iface=lo;join=239.0.0.1",
+            "quic/[::1]:7447?rel=0",
+            "tcp/a:1?m=1;n=2#c=2;d=3",
+            "tcp/a:1#c?d",
+            "serial/ttyUSB0#baudrate=115200",
+            "quicx/x?y#z",
+            "a-locator-with-no-scheme",
+            "",
+        ] {
+            let text = read_endpoint(written).text();
+            let mut bytes = [0u8; 64];
+            let mut lent = SliceText::new(&mut bytes);
+            text.write(&mut lent);
+            assert_eq!(lent.finish(), Ok(written));
+            let mut fixed: FixedText<64> = FixedText::new();
+            text.write(&mut fixed);
+            assert_eq!(fixed.finish(), Ok(written));
+        }
+        for (written, back) in [
+            ("tcp/a:1?", "tcp/a:1"),
+            ("tcp/a:1#", "tcp/a:1"),
+            ("tcp/a:1?#c=2", "tcp/a:1#c=2"),
+        ] {
+            let mut fixed: FixedText<64> = FixedText::new();
+            read_endpoint(written).text().write(&mut fixed);
+            assert_eq!(fixed.finish(), Ok(back), "{written}");
+        }
+    }
+
+    /// A text past its sink's room is refused whole: the sink answers the room the whole text
+    /// needs and takes nothing past the first piece that did not fit, a fixed sink and a lent one
+    /// alike, and a room of the text's length takes it. Turned red by a writer that writes the
+    /// pieces that fit and passes over the one that did not, or that cuts its text to the room.
+    #[test]
+    fn a_text_past_its_room_is_refused_whole() {
+        let written = "udp/224.0.0.224:7447#iface=lo";
+        let text = read_endpoint(written).text();
+        let mut short: FixedText<24> = FixedText::new();
+        text.write(&mut short);
+        assert_eq!(
+            short.finish(),
+            Err(Overflow {
+                needed: written.len(),
+                capacity: 24
+            })
+        );
+        let mut bytes = [0u8; 64];
+        let (exact, _) = bytes.split_at_mut(written.len());
+        let mut lent = SliceText::new(exact);
+        text.write(&mut lent);
+        assert_eq!(lent.finish(), Ok(written));
+        let mut bytes = [0u8; 64];
+        let (one_short, _) = bytes.split_at_mut(written.len() - 1);
+        let mut lent = SliceText::new(one_short);
+        text.write(&mut lent);
+        assert_eq!(
+            lent.finish(),
+            Err(Overflow {
+                needed: written.len(),
+                capacity: written.len() - 1
+            })
+        );
+    }
+
+    /// The pairs of a link's keys that hold a value are written in the keys' order after the
+    /// separator, joined by `;`, a key with no value passed over, and with no key holding one the
+    /// separator is not written: zenoh-pico's text of an endpoint, behind `#` or behind nothing.
+    /// Turned red by a separator written before a later pair (`before = ";"` left out), a key
+    /// with no value written, or a separator written with no pair after it.
+    #[test]
+    fn the_pairs_a_link_keeps_are_written_in_its_keys_order() {
+        let keys = ["iface", "tout", "join"];
+        let write = |separator: &str, values: &[Option<&str>]| {
+            let mut out: FixedText<64> = FixedText::new();
+            EndpointText {
+                scheme: "",
+                address: AddressText::Text("udp/224.0.0.224:7447"),
+                metadata: "",
+                config: ConfigText::Pairs {
+                    separator,
+                    keys: &keys,
+                    values,
+                },
+            }
+            .write(&mut out);
+            alloc::string::String::from(out.finish().expect("64 bytes hold the text"))
+        };
+        let values = [Some("lo"), None, Some("239.0.0.1")];
+        assert_eq!(
+            write("#", &values),
+            "udp/224.0.0.224:7447#iface=lo;join=239.0.0.1"
+        );
+        assert_eq!(
+            write("", &values),
+            "udp/224.0.0.224:7447iface=lo;join=239.0.0.1"
+        );
+        assert_eq!(
+            write("#", &[None, Some("10")]),
+            "udp/224.0.0.224:7447#tout=10"
+        );
+        assert_eq!(write("#", &[None, None, None]), "udp/224.0.0.224:7447");
+        assert_eq!(write("#", &[]), "udp/224.0.0.224:7447");
+    }
+
+    /// A socket's address is written after its scheme as `Display` writes it, an IPv6 one with
+    /// its scope, and the metadata after it. Turned red by `AddressText::Socket` written otherwise
+    /// than `socket_addr_text` writes it, or a scheme written without its `/`.
+    #[test]
+    fn a_socket_address_is_written_after_its_scheme_as_display_writes_it() {
+        use core::net::{Ipv6Addr, SocketAddr, SocketAddrV6};
+        let v4 = SocketAddr::from(([192, 168, 1, 50], 7447));
+        let v6 = SocketAddr::V6(SocketAddrV6::new(
+            Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1),
+            7446,
+            0,
+            3,
+        ));
+        for at in [v4, v6] {
+            let mut out: FixedText<64> = FixedText::new();
+            EndpointText {
+                scheme: "udp",
+                address: AddressText::Socket(at),
+                metadata: "rel=1",
+                config: ConfigText::Span(""),
+            }
+            .write(&mut out);
+            assert_eq!(out.finish(), Ok(alloc::format!("udp/{at}?rel=1").as_str()));
         }
     }
 }

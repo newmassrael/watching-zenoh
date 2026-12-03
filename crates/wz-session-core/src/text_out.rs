@@ -84,13 +84,36 @@ pub trait TextOut: fmt::Write {
     /// IPv4, `[ip]:port` for IPv6 and `[ip%scope]:port` when it names a scope. One write of the
     /// whole text (`address_text`).
     fn push_socket_addr(&mut self, at: SocketAddr) {
-        let scope = match at {
-            SocketAddr::V4(_) => 0,
-            SocketAddr::V6(v6) => v6.scope_id(),
-        };
         let mut text = [0u8; SOCKET_ADDR_TEXT_LEN];
-        self.push_str(address_text(at.ip(), Some((at.port(), scope)), &mut text));
+        self.push_str(socket_addr_text(at, &mut text));
     }
+}
+
+/// A sink of text a piece at a time, with no `core::fmt` in it: a `&mut dyn PieceOut` has one
+/// entry, [`Self::put`], where a `&mut dyn TextOut` carries `fmt::Write`'s `write_fmt` and with
+/// it `core::fmt::write` into every image that makes one. What a writer that is one body for
+/// every sink takes ([`crate::endpoint::EndpointText::write`]). Every [`TextOut`] is one; a sink
+/// of its own (a fixed row that keeps no piece past one that did not fit) implements it alone.
+pub trait PieceOut {
+    /// Append `piece` after the pieces before it. A sink that cannot take it records the refusal
+    /// itself, as [`TextOut::push_str`] does; the call never panics.
+    fn put(&mut self, piece: &str);
+}
+
+impl<T: TextOut + ?Sized> PieceOut for T {
+    fn put(&mut self, piece: &str) {
+        self.push_str(piece);
+    }
+}
+
+/// `at` as `{at}` prints it ([`TextOut::push_socket_addr`]), written at the front of `text`: the
+/// text, for a writer that puts it into a sink as one piece.
+pub fn socket_addr_text(at: SocketAddr, text: &mut [u8; SOCKET_ADDR_TEXT_LEN]) -> &str {
+    let scope = match at {
+        SocketAddr::V4(_) => 0,
+        SocketAddr::V6(v6) => v6.scope_id(),
+    };
+    address_text(at.ip(), Some((at.port(), scope)), text)
 }
 
 /// An address written as `core::net`'s `Display` writes it, for a `write!` or a log line: through
@@ -101,7 +124,7 @@ pub struct AddrText<A>(pub A);
 
 /// The longest text [`TextOut::push_socket_addr`] writes: an IPv6 end of the longest text an
 /// address takes ([`IP_TEXT_LEN`]), the widest scope and the widest port.
-const SOCKET_ADDR_TEXT_LEN: usize =
+pub const SOCKET_ADDR_TEXT_LEN: usize =
     "[ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255%4294967295]:65535".len();
 
 impl fmt::Display for AddrText<SocketAddr> {
