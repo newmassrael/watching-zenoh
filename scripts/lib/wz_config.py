@@ -1419,7 +1419,7 @@ def validate_upstream_defaults(cap: dict) -> list[str]:
 
 
 SWITCH_KEYS = {"original", "switch", "class", "anchor", "note", "macro", "sense", "upstream_absent_on",
-               "absent_reason"}
+               "absent_reason", "header_unstated", "unstated_reason"}
 # The originals whose build switches are rows here; the zenoh crate's cargo features are
 # `upstream_feature_census.py`'s.
 SWITCH_ORIGINALS = ("zenoh-pico", "zenoh-c")
@@ -1509,6 +1509,34 @@ def pico_switches(decl: dict, cid: str) -> tuple[list[str], str]:
     return list(cap.get("pico_flags_all", [])), "all"
 
 
+def unstated_findings(where: str, row: dict) -> list[str]:
+    """What is wrong with a switch row's `header_unstated`: true where no header of wz states the
+    switch, on any platform, because the switch declares zenoh-pico's own implementation of a
+    plane wz carries as its own (its types and the headers they include), so a wz header has it 0
+    and states the capability by its `WZ_FEATURE_*` macro (`header_off_switches`).
+    `unstated_reason` cites where zenoh-pico's source says what the switch declares, in the
+    anchored form the upstream citation gate resolves at the pin. The size reference is not this
+    axis: zenoh-pico has the plane where its port does, and is measured with it
+    (`upstream_absent_on`). Only a `maps` on/off switch of zenoh-pico to a capability states it:
+    a header restates that capability, and a switch no capability answers has nothing to restate."""
+    import upstream_citation_anchor_gate as anchors
+    if "header_unstated" not in row:
+        return [f"{where}: unstated_reason with no header_unstated"] if "unstated_reason" in row else []
+    out: list[str] = []
+    if row["header_unstated"] is not True:
+        out.append(f"{where}: header_unstated is only true")
+    if (row.get("original") != "zenoh-pico" or row.get("class") != "maps"
+            or not str(row.get("switch", "")).startswith("Z_FEATURE_")
+            or str(row.get("anchor", "")).startswith(LIMIT_ANCHOR)):
+        out.append(f"{where}: only a `maps` on/off switch of zenoh-pico to a capability states "
+                   "header_unstated")
+    reason = row.get("unstated_reason")
+    if not isinstance(reason, str) or not anchors.PICO_ANCHOR_CITE.search(reason):
+        out.append(f"{where}: unstated_reason does not cite zenoh-pico's source in the anchored form "
+                   f"(`{anchors.PICO_ROOT}/<path>` @ `<needle>`)")
+    return out
+
+
 def absent_findings(where: str, row: dict, platforms: set[str]) -> list[str]:
     """What is wrong with a switch row's `upstream_absent_on`: the declared platforms (their ids)
     whose port of zenoh-pico has no such switch, so zenoh-pico built for one of them has it off
@@ -1566,6 +1594,7 @@ def validate_switches(data: dict) -> list[str]:
         if "sense" in row and (row["sense"] != "inverse" or "macro" not in row):
             out.append(f"{where}: sense is only \"inverse\", on a row that names its macro")
         out += absent_findings(where, row, {p.get("id") for p in data.get("platform", [])})
+        out += unstated_findings(where, row)
         key = (row.get("original"), row.get("switch"))
         if key in seen:
             out.append(f"{where} has two rows -- two answers to one question")
@@ -2772,6 +2801,19 @@ def absent_switches(decl: dict, platform: str | None) -> set[str]:
             if row.get("original") == "zenoh-pico" and platform in row.get("upstream_absent_on", [])}
 
 
+def header_unstated_switches(decl: dict) -> set[str]:
+    """The zenoh-pico switches no header of wz states (`header_unstated`, `unstated_findings`)."""
+    return {row["switch"] for row in decl["switches"]
+            if row.get("original") == "zenoh-pico" and row.get("header_unstated") is True}
+
+
+def header_off_switches(decl: dict, platform: str | None) -> set[str]:
+    """The zenoh-pico switches a header of wz rendered for `platform` states 0 whatever the build
+    has, the capability each names stated by its own macro instead: those the platform's port has
+    not (`absent_switches`) and those no header of wz states (`header_unstated_switches`)."""
+    return absent_switches(decl, platform) | header_unstated_switches(decl)
+
+
 def pico_reference(decl: dict, enabled: set[str], triple: str | None = None) -> dict[str, int]:
     """The zenoh-pico build that carries what a wz-capi-pico build with the features `enabled`
     carries: every pico switch the declaration answers, set from that answer.
@@ -2793,8 +2835,9 @@ def pico_reference(decl: dict, enabled: set[str], triple: str | None = None) -> 
 def pico_switch_values(decl: dict, enabled: set[str], platform: str | None) -> dict[str, int]:
     """Every `Z_FEATURE_*` switch of zenoh-pico as a build with the features `enabled` states it
     on `platform` (a declared platform's id; none for the declaration's answer alone): the
-    reference's switches (`pico_reference`) and the header's (`pico_config_header`), one rule.
-    A switch the platform's port has not (`absent_switches`) is 0 whatever the build has."""
+    reference's switches (`pico_reference`), and the header's (`pico_config_values`) before the
+    switches no wz header states. A switch the platform's port has not (`absent_switches`) is 0
+    whatever the build has."""
     absent = absent_switches(decl, platform)
     out: dict[str, int] = {}
     for row in decl["switches"]:
@@ -2997,10 +3040,12 @@ def pico_config_values(decl: dict, enabled: set[str], defaults: dict[str, str],
                        env: dict[str, str], platform: str | None = None) -> dict[str, str]:
     """The CMake variables zenoh-pico's `config.h.in` is rendered with for a wz-capi-pico build of
     the features `enabled` on `platform`: pico's own defaults (`defaults`), every `Z_FEATURE_*`
-    switch as the build carries it there (`pico_switch_values`), and each value switch a limit
-    maps to at the number the build reads from `env` (`WZ_LIMIT_<ID>`), where it states one."""
+    switch as the build carries it there (`pico_switch_values`) and 0 where no wz header states
+    it (`header_unstated_switches`), and each value switch a limit maps to at the number the
+    build reads from `env` (`WZ_LIMIT_<ID>`), where it states one."""
     values = dict(defaults)
     values.update({switch: str(on) for switch, on in pico_switch_values(decl, enabled, platform).items()})
+    values.update({switch: "0" for switch in header_unstated_switches(decl)})
     for switch, lid in limit_rows(decl):
         stated = env.get(f"WZ_LIMIT_{lid}")
         if stated is not None:
@@ -3035,10 +3080,11 @@ def pico_config_header(decl: dict, enabled: set[str], env: dict[str, str],
 
     Rendered for `platform` (a declared platform's id), a switch zenoh-pico's port for it has not
     is 0, as zenoh-pico's own header there states it: at 1 the program would compile the port's
-    absent plane (its TLS stream's Mbed TLS headers on Windows). The capability the switch names
-    is then stated by its own `WZ_FEATURE_*` macro (`wz_own_header_features`), so the header
-    still reads back as the build (`read_config`). With no platform the switches are the
-    declaration's alone."""
+    absent plane. A switch that declares zenoh-pico's own implementation of a plane wz carries as
+    its own is 0 on every platform (`header_unstated`: the tls/ link's, whose stream wz has not).
+    The capability such a switch names is stated by its own `WZ_FEATURE_*` macro
+    (`wz_own_header_features`), so the header still reads back as the build (`read_config`).
+    With no platform the switches are the declaration's, less those no wz header states."""
     import upstream_switch_map as usm
 
     template = (source / "include" / "zenoh-pico" / "config.h.in").read_text(encoding="utf-8")
@@ -3049,10 +3095,10 @@ def pico_config_header(decl: dict, enabled: set[str], env: dict[str, str],
 
 def pico_header_features(decl: dict, platform: str | None = None) -> set[str]:
     """The wz-capi-pico capabilities a pico header rendered for `platform` states by a zenoh-pico
-    `Z_FEATURE_*` switch: those a `maps` row reaches, less those with a switch the platform's
-    port has not (`absent_switches`), which the header states at 0. A capability no switch
-    states is stated by its own `WZ_FEATURE_*` macro instead (`wz_own_header_features`)."""
-    absent = absent_switches(decl, platform)
+    `Z_FEATURE_*` switch: those a `maps` row reaches, less those with a switch the header states
+    at 0 whatever the build has (`header_off_switches`). A capability no switch states is stated
+    by its own `WZ_FEATURE_*` macro instead (`wz_own_header_features`)."""
+    absent = header_off_switches(decl, platform)
     reached = {row["anchor"].removeprefix(PICO_DROP_IN) for row in decl["switches"]
                if row.get("original") == "zenoh-pico" and row.get("class") == "maps"
                and row["switch"].startswith("Z_FEATURE_")
@@ -3069,12 +3115,12 @@ def wz_feature_macro(cid: str) -> str:
 def wz_own_header_features(decl: dict, platform: str | None = None) -> list[str]:
     """The wz-capi-pico capabilities no zenoh-pico switch states in a header rendered for
     `platform`, in the declaration's order: no `maps` row reaches them and they name no
-    `pico_flags_all`, or a switch of theirs is one the platform's port has not
-    (`absent_switches`). A C program compiled against a build's header learns whether the build
-    has one from its `WZ_FEATURE_*` macro, as it learns the others from pico's `Z_FEATURE_*`
-    switches."""
+    `pico_flags_all`, or a switch of theirs is one the header states at 0 whatever the build has
+    (`header_off_switches`). A C program compiled against a build's header learns whether the
+    build has one from its `WZ_FEATURE_*` macro, as it learns the others from pico's
+    `Z_FEATURE_*` switches."""
     stated = pico_header_features(decl, platform)
-    absent = absent_switches(decl, platform)
+    absent = header_off_switches(decl, platform)
 
     def by_switches(cid: str) -> bool:
         flags_all = decl["caps"][cid].get("pico_flags_all")
@@ -3104,6 +3150,11 @@ def with_wz_features(decl: dict, enabled: set[str], rendered: str, platform: str
     if absent:
         block += [f"/* zenoh-pico's port for {platform} has not {', '.join(absent)}: each is 0 above,\n",
                   " * and a capability of this library one of them names is stated here. */\n"]
+    unstated = sorted(header_unstated_switches(decl) - set(absent))
+    if unstated:
+        block += [f"/* {', '.join(unstated)} declare zenoh-pico's own implementation of a plane this\n",
+                  " * library carries as its own: each is 0 above, and the capability it names is\n",
+                  " * stated here. */\n"]
     block += [f"#define {wz_feature_macro(cid)} {int(cid in enabled)}\n"
               for cid in wz_own_header_features(decl, platform)]
     return "".join(lines[:last] + block + ["\n"] + lines[last:])
@@ -6256,9 +6307,35 @@ def cmd_selftest() -> int:
                and cid in read_config(decl, there)
                and cid not in pico_header_features(decl, platform)
                and cid in wz_own_header_features(decl, platform))
-        expect(f"the header with no platform states {switch} as the build and {cid} by it alone",
-               f"#define {switch} 1\n" in bare and wz_feature_macro(cid) not in wz_feature_states(bare)
-               and cid in read_config(decl, bare))
+        if switch not in header_unstated_switches(decl):
+            expect(f"the header with no platform states {switch} as the build and {cid} by it alone",
+                   f"#define {switch} 1\n" in bare and wz_feature_macro(cid) not in wz_feature_states(bare)
+                   and cid in read_config(decl, bare))
+    # A switch no wz header states (`header_unstated`): 0 in the header of every platform and of
+    # none, its capability stated by its own macro and read back, while the size reference keeps
+    # the switch on wherever zenoh-pico's port has it. The tls/ link's is one: at 1 a program
+    # compiles zenoh-pico's TLS stream and its Mbed TLS 3 headers, which no wz build carries.
+    unstated = header_unstated_switches(decl)
+    expect("the tls/ switch is one no wz header states", "Z_FEATURE_LINK_TLS" in unstated)
+    for row in decl["switches"]:
+        if row.get("original") != "zenoh-pico" or row["switch"] not in unstated:
+            continue
+        switch, cid = row["switch"], row["anchor"].removeprefix(PICO_DROP_IN)
+        built = closure(caps, {cid})
+        for platform in [None, *(p["id"] for p in decl["platforms"])]:
+            try:
+                header = pico_config_header(decl, built, {}, platform=platform)
+            except (OSError, ValueError) as exc:
+                expect(f"the header of {cid} renders for {platform or 'no platform'} ({exc})", False)
+                continue
+            expect(f"the header for {platform or 'no platform'} states {switch} 0 and {cid} by its macro",
+                   f"#define {switch} 0\n" in header
+                   and wz_feature_states(header).get(wz_feature_macro(cid)) == 1
+                   and cid in read_config(decl, header)
+                   and cid in wz_own_header_features(decl, platform))
+        expect(f"the size reference keeps {switch} where zenoh-pico's port has it",
+               all(pico_reference(decl, built, p["triple"])[switch] == 1
+                   for p in decl["platforms"] if p["id"] not in row.get("upstream_absent_on", [])))
     try:
         absent_switches(decl, "no-such-platform")
         expect("a header for a platform nobody declared is refused", False)
@@ -8115,6 +8192,29 @@ def cmd_selftest() -> int:
            pico_reference(absent_decl, {"a"}, "x86_64-unknown-linux-gnu")["Z_FEATURE_A"] == 0
            and pico_reference(absent_decl, {"a"})["Z_FEATURE_A"] == 1
            and "no [[platform]]" in unknown_target(absent_decl))
+    # A switch no wz header states: true, on a maps on/off row of zenoh-pico, with its reason
+    # cited in the anchored form; a reason with no such row is refused.
+    ucite = "`vendor/zenoh-pico/include/zenoh-pico/link/transport/tls_stream.h` @ `mbedtls_ssl_context _ssl;`"
+    unstated_row = with_row.replace('note = "a"\n', f'note = "a"\nheader_unstated = true\n'
+                                    f'unstated_reason = "{ucite}"\n')
+    expect("a switch no wz header states, its reason in the anchored form, validates",
+           validate_decl(read_decl_toml(unstated_row)) == [])
+    expect("header_unstated other than true, with no anchored reason, on a row that is not a maps "
+           "row, or a reason with no header_unstated, is refused",
+           row_refused(unstated_row.replace("header_unstated = true", "header_unstated = false"),
+                       "is only true")
+           and row_refused(unstated_row.replace(" @ `mbedtls_ssl_context _ssl;`", ""), "anchored form")
+           and row_refused(unstated_row.replace('class = "maps"', 'class = "never"')
+                           .replace('anchor = "wz-capi-pico/a"\n', ""), "only a `maps` on/off switch")
+           and row_refused(unstated_row.replace("header_unstated = true\n", ""),
+                           "unstated_reason with no header_unstated"))
+    unstated_decl = decl_of(read_decl_toml(unstated_row))
+    expect("a switch no wz header states is 0 in the header's values on every platform, and the "
+           "reference keeps it",
+           header_off_switches(unstated_decl, None) == {"Z_FEATURE_A"}
+           and pico_reference(unstated_decl, {"a"})["Z_FEATURE_A"] == 1
+           and "a" in wz_own_header_features(unstated_decl)
+           and "a" not in pico_header_features(unstated_decl))
     # A capability a provider brings and turns on, which is never on without one.
     provided = SAMPLE.replace('implies = []\nos_needs = ["sockets-udp"]',
                               'implies = ["b"]\nos_needs = ["sockets-udp"]', 1).replace(

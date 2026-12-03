@@ -182,7 +182,7 @@ def arms() -> dict[str, dict]:
     each target (`headers`, by target), and the capabilities it turns on. A header is the one a
     program on that platform compiles against: a switch zenoh-pico's port there has not is 0 in it
     (`wz_config.pico_config_header`), so one arm's headers can differ by target, as the Windows
-    one has no tls/ stream of zenoh-pico's and its Mbed TLS includes."""
+    one states 0 the serial and raw Ethernet links zenoh-pico's Windows port has not."""
     import pico_windows_package as pk
     import wz_config
 

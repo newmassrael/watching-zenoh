@@ -2713,6 +2713,8 @@ anchor = "wz-capi-pico/link-tls"
 note = "the tls/ link, dial and accept"
 upstream_absent_on = ["windows-x86_64-msvc", "windows-x86-msvc"]
 absent_reason = "zenoh-pico's TLS stream is POSIX sockets only, which its Windows port has not: `vendor/zenoh-pico/src/link/transport/upper/tls_stream.c` @ `#include <sys/socket.h>`"
+header_unstated = true
+unstated_reason = "the switch declares zenoh-pico's own TLS stream, its socket of Mbed TLS 3 contexts and the Mbed TLS headers they need (`vendor/zenoh-pico/include/zenoh-pico/link/transport/tls_stream.h` @ `#include \"mbedtls/entropy.h\"`), which no wz build carries on any platform: wz's tls/ link is its own plane over the Mbed TLS it vendors (tls-mbedtls provides link-tls), so a wz header states the switch 0 and the link by WZ_FEATURE_LINK_TLS (decision of 2026-12-03)"
 
 [[upstream_switch]]
 original = "zenoh-pico"
