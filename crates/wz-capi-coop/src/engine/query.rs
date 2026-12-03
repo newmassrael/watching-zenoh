@@ -136,13 +136,13 @@ impl QueryableCall {
         self.row().ask(query, responder, holder);
     }
 
-    /// End the call: `true` when it was the last call of an undeclared queryable, whose row the
-    /// session's walk of its tables then lets go of (`SessionTables::release_drained_row`).
-    pub(crate) fn end(self) -> bool {
+    /// End the call: what its ender does of the row, the last call of an undeclared queryable
+    /// letting it go (`SessionTables::release_entity_over`) or waking its undeclaration.
+    pub(crate) fn end(self) -> super::CallEnd {
         // SAFETY: the row lies where the call began (the tables never move a row) and keeps its
         // slot until its last call ended, which this one is not yet; a call ends with no lock held
         // (`Latch::ENDS_HELD` is asserted false where the rows are chosen).
-        unsafe { <QueryableRow as RowCallback>::end(self.call) }
+        unsafe { self.call.finish() }
     }
 }
 

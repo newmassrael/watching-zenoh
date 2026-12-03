@@ -16,7 +16,6 @@ use crate::engine::GetCall;
 use crate::engine::LivelinessCall;
 #[cfg(feature = "queryable")]
 use crate::engine::QueryableCall;
-use crate::engine::SubscriberCall;
 #[cfg(all(
     any(
         feature = "remote-declaration-watch",
@@ -25,6 +24,7 @@ use crate::engine::SubscriberCall;
     wz_round
 ))]
 use crate::engine::WatchCall;
+use crate::engine::{CallEnd, SubscriberCall};
 use crate::form::CoopForm;
 #[cfg(feature = "liveliness")]
 use wz_session_core::declare::liveliness_sample::LivelinessSample;
@@ -141,9 +141,15 @@ impl LockFamily for CoopSyncLocks {
     }
 }
 
+/// Whether the round marks the row of a call it ended for its walk of the rows whose last call
+/// ended: the walk takes a row no undeclaration joined, which the latch's drained mark reads.
+fn walked(end: CallEnd) -> bool {
+    matches!(end, CallEnd::LetGo(_))
+}
+
 impl RoundCall for SubscriberCall {
     fn end(self) -> bool {
-        SubscriberCall::end(self)
+        walked(SubscriberCall::end(self))
     }
 }
 
@@ -161,7 +167,7 @@ impl SampleCall for SubscriberCall {
 #[cfg(feature = "query")]
 impl RoundCall for GetCall {
     fn end(self) -> bool {
-        GetCall::end(self)
+        walked(GetCall::end(self))
     }
 }
 
@@ -175,7 +181,7 @@ impl wz_session_core::round::ReplyCall for GetCall {
 #[cfg(feature = "liveliness")]
 impl RoundCall for LivelinessCall {
     fn end(self) -> bool {
-        LivelinessCall::end(self)
+        walked(LivelinessCall::end(self))
     }
 }
 
@@ -193,7 +199,7 @@ impl wz_session_core::round::TokenCall for LivelinessCall {
 #[cfg(feature = "queryable")]
 impl RoundCall for QueryableCall {
     fn end(self) -> bool {
-        QueryableCall::end(self)
+        walked(QueryableCall::end(self))
     }
 }
 

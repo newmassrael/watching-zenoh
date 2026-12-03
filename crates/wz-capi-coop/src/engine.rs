@@ -113,8 +113,9 @@ use wz_session_core::reassembly_dispatch::ManyPeers;
 )))]
 use wz_session_core::reassembly_dispatch::OnePeer;
 use wz_session_core::reply_acceptance::ReplyKeyDialect;
+#[cfg(wz_round)]
 use wz_session_core::round::RowReleases;
-use wz_session_core::row_callback::{RowCallback, ThreadForm};
+use wz_session_core::row_callback::{Finish, RowCallback, RowLatch, ThreadForm};
 use wz_session_core::session_state::{MatchingRead, SessionParts};
 use wz_session_core::session_tables::{
     kind, DeclaredRow, DeclaredTable, EntityAsk, FilterInterest, InterestKind, InterestName,
@@ -2105,11 +2106,6 @@ pub struct CoopEngine<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> 
     /// puts nothing in the round (`wz_round`).
     #[cfg(wz_round)]
     samples: PlacedRef<Round>,
-    /// What a walk's end of a call leaves the session to let go of, where nothing is put in the
-    /// round: each walk ends its own calls (`pinned`, `queries`) and lets their rows go itself, so
-    /// no row is marked and only the drops under way are counted.
-    #[cfg(not(wz_round))]
-    releases: RowReleases,
     /// Whether a read of the matching listeners found a change since a walk of their rows last
     /// found none owed, written under the session's lock: a delivery that reads it clear takes no
     /// lock to look for one. Without the round the producer that read the change hands it out
@@ -5165,31 +5161,85 @@ unsafe fn reply_past_the_read<'r, 'f>(
 /// go of here under the session's lock and its callback handed back to drop with no lock held, or kept until
 /// the call that runs ends. `None` once the walk is through: the cursor moves past every get it
 /// reads, so a walk the caller carries across its holds of the session ends.
+/// The latch an undeclaration said it waits on, before the row was retired, read where the row lies
+/// until that undeclaration lets the row go ([`RowCallback::join`]).
+#[cfg(feature = "threads")]
+#[derive(Clone, Copy)]
+struct Joined(NonNull<wz_session_core::row_callback::CallLatch>);
+
+#[cfg(feature = "threads")]
+impl Joined {
+    /// Whether a call of the joined row runs.
+    fn running(self) -> bool {
+        // SAFETY: a joined row keeps its slot, and its latch where it lies, until the undeclaration
+        // that joined it lets it go, which reads this first (`CoopEngine::let_go_when_joined`).
+        unsafe { self.0.as_ref() }.running()
+    }
+}
+
+/// Where every call runs on the undeclarer's own thread no undeclaration waits, so none joins.
+#[cfg(not(feature = "threads"))]
+#[derive(Clone, Copy)]
+enum Joined {}
+
+/// The latch a join answered ([`RowCallback::join`]), kept as the undeclaration waits on it.
+#[inline(always)]
+fn join_latch(latch: Option<&wz_session_core::row_callback::CallLatch>) -> Option<Joined> {
+    #[cfg(feature = "threads")]
+    {
+        latch.map(|latch| Joined(NonNull::from(latch)))
+    }
+    #[cfg(not(feature = "threads"))]
+    {
+        let _ = latch;
+        None
+    }
+}
+
+/// End the next get at or after `cursor` that `picks` names in `hand`'s tables, standing or ended,
+/// as its asker's cancellation or the session's close ends it, its callback told which (`end`):
+/// marked cancelled, so no call of it hands anything from here (`get::GetShown`), retired, what it
+/// held back and its legs' column gone with it. Its handle, how its row left, and, when `joins`,
+/// the latch its canceller waits on while a call of it runs ([`RowCallback::join`]): taken, its
+/// key let go of here under the session's lock and its callback handed back to drop with no lock
+/// held, or kept until the call that runs ends. `None` once the walk is through: the cursor moves
+/// past every get it reads, so a walk the caller carries across its holds of the session ends.
 #[cfg(feature = "query")]
 fn cancel_next_get<Rec: 'static>(
     hand: Dispatch<'_, Rec>,
     cursor: &mut usize,
     picks: impl Fn(&ReplyRow) -> bool,
     end: wz_capi_port::GetOutcome,
-) -> Option<(PendingGetHandle, Removal<ReplyRow>)> {
+    joins: bool,
+) -> Option<(PendingGetHandle, Removal<ReplyRow>, Option<Joined>)> {
+    let joined = core::cell::Cell::new(None);
     let (handle, retired) =
-        tables_mut(&mut hand.state.app)
-            .retire_next_get_of(cursor, picks, |row: &ReplyRow| row.cancel_as(end))?;
-    Some((handle, retired.map(CoopGet::into_callback)))
+        tables_mut(&mut hand.state.app).retire_next_get_of(cursor, picks, |row: &ReplyRow| {
+            if joins {
+                joined.set(join_latch(row.join()));
+            }
+            row.cancel_as(end);
+        })?;
+    Some((handle, retired.map(CoopGet::into_callback), joined.get()))
 }
 
 /// End the get `get` names under the hold `hand` is, as [`cancel_next_get`] ends each it reads:
-/// marked cancelled and retired, its legs' column with its row. How its row left, or `None` for a
-/// handle that names no live get.
+/// marked cancelled and retired, its legs' column with its row. How its row left and the latch a
+/// canceller that `joins` waits on, or `None` for a handle that names no live get.
 #[cfg(feature = "query")]
 fn cancel_get_in<Rec: 'static>(
     hand: Dispatch<'_, Rec>,
     get: PendingGetHandle,
-) -> Option<Removal<ReplyRow>> {
+    joins: bool,
+) -> Option<(Removal<ReplyRow>, Option<Joined>)> {
+    let mut joined = None;
     let retired = tables_mut(&mut hand.state.app).cancel_get(get, |row: &ReplyRow| {
-        row.cancel_as(wz_capi_port::GetOutcome::Cancelled)
+        if joins {
+            joined = join_latch(row.join());
+        }
+        row.cancel_as(wz_capi_port::GetOutcome::Cancelled);
     })?;
-    Some(retired.map(CoopGet::into_callback))
+    Some((retired.map(CoopGet::into_callback), joined))
 }
 
 /// The session's one table set, read where the application's half keeps it: the application's
@@ -6614,6 +6664,39 @@ const _: () = assert!(
 /// A call of an entity's callback, begun on its row's latch: where the row lies.
 pub(crate) struct RowCall<S, A = (), K = KeyAnchor>(NonNull<LatchedRow<S, A, K>>);
 
+/// How the end of a call left its row ([`RowCall::finish`]), for its ender to act on with no lock
+/// held.
+#[must_use = "the last call of a retired row lets it go or wakes the undeclaration that waits"]
+pub(crate) enum CallEnd {
+    /// The row stands, or another call of it still runs.
+    Running,
+    /// The last call of a row retired with no undeclaration waiting for it: the ender lets the
+    /// row go, found by where it lies (`SessionTables::release_entity_over` and its kin).
+    LetGo(NonNull<u8>),
+    /// The last call of a row an undeclaration waits for: the ender wakes it, and the row is that
+    /// undeclaration's to let go of.
+    Joined,
+}
+
+impl<S, A, K> RowCall<S, A, K> {
+    /// End the call, as its row's latch tells the end ([`Finish`]).
+    ///
+    /// # Safety
+    ///
+    /// The row lies where the call began (the tables never move a row) and keeps its slot until
+    /// its last call ended, which this one is not yet; a call ends with no lock held.
+    #[inline]
+    unsafe fn finish(self) -> CallEnd {
+        // SAFETY: the caller's.
+        match unsafe { self.0.as_ref() }.latch.finish() {
+            Finish::Running => CallEnd::Running,
+            // The row is retired and keeps its slot until its ender gives it back by this place.
+            Finish::Last => CallEnd::LetGo(self.0.cast()),
+            Finish::Joined => CallEnd::Joined,
+        }
+    }
+}
+
 impl<S, A, K> RowCallback for LatchedRow<S, A, K> {
     type Call = RowCall<S, A, K>;
 
@@ -6640,11 +6723,16 @@ impl<S, A, K> RowCallback for LatchedRow<S, A, K> {
     fn drained(&self) -> bool {
         self.latch.drained()
     }
+
+    #[inline]
+    fn join(&self) -> Option<&wz_session_core::row_callback::CallLatch> {
+        RowLatch::join(&self.latch)
+    }
 }
 
 /// A call of a subscriber's callback the session began under its lock and a delivery makes after
-/// it: where its row lies, and nothing else, since the row whose last call it ends is found by its
-/// latch and not by a handle. Neither copied nor dropped unended: each is ended once
+/// it: where its row lies, and nothing else, since the row whose last call it ends is found by
+/// where it lies and not by a handle. Neither copied nor dropped unended: each is ended once
 /// ([`Self::end`]), or its row would keep its slot for good.
 #[must_use = "a call is ended, or its row is never let go of"]
 pub(crate) struct SubscriberCall {
@@ -6715,14 +6803,14 @@ impl SubscriberCall {
         unsafe { self.call.0.as_ref() }
     }
 
-    /// End the call: `true` when it was the last call of an undeclared subscriber, whose row the
-    /// session's walk of its tables then lets go of (`SessionTables::release_drained_subscriber`).
+    /// End the call: what its ender does of the row, the last call of an undeclared subscriber
+    /// letting it go or waking its undeclaration ([`CallEnd`]).
     #[inline]
-    pub(crate) fn end(self) -> bool {
+    pub(crate) fn end(self) -> CallEnd {
         // SAFETY: the row lies where the call began (the tables never move a row, asserted above)
         // and keeps its slot until its last call ended, which this one is not yet; a call ends with
         // no lock held (asserted above).
-        unsafe { <SubscriberRow as RowCallback>::end(self.call) }
+        unsafe { self.call.finish() }
     }
 }
 
@@ -13393,8 +13481,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             addr_of_mut!((*at).reassembly_drops).write(AtomicU64::new(0));
             #[cfg(wz_round)]
             addr_of_mut!((*at).samples).write(samples);
-            #[cfg(not(wz_round))]
-            addr_of_mut!((*at).releases).write(RowReleases::new());
             #[cfg(wz_round)]
             addr_of_mut!((*at).matching_owed).write(AtomicBool::new(false));
             #[cfg(feature = "queryable")]
@@ -13510,8 +13596,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     reassembly_drops: _,
                 #[cfg(wz_round)]
                     samples: _,
-                #[cfg(not(wz_round))]
-                    releases: _,
                 #[cfg(wz_round)]
                     matching_owed: _,
                 #[cfg(feature = "queryable")]
@@ -15274,11 +15358,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// row kept retired for a call of it that runs is let go of as that call returns, which this
     /// waits for, as an entity's undeclaration does.
     fn undeclare_listener(&self, handle: MatchingListenerHandle) {
-        if self.unwatch(WatchedRow::Listener(handle)) {
-            self.wait_until_let_go(&|tables: &CoopTables| {
-                tables.matching_listeners().holds_slot(handle)
+        let kept_for_a_call = self.unwatch(WatchedRow::Listener(handle));
+        // Its callback is out of the row for the call, so no latch counts it: the row is read
+        // under the session's lock until the call that returns lets it go. With one thread the
+        // call is below on this stack.
+        #[cfg(feature = "threads")]
+        if kept_for_a_call && self.joins() {
+            self.deliveries.wait_let_go(|| {
+                let guard = self.core.lock_called();
+                tables(&guard.0.session.app)
+                    .matching_listeners()
+                    .holds_slot(handle)
             });
         }
+        #[cfg(not(feature = "threads"))]
+        let _ = kept_for_a_call;
     }
 
     /// Run the callback `call` was begun for on `query`, which arrived on the link of
@@ -17314,10 +17408,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// holds its gets until then, and ends one here as a live one does ([`Self::ending_gets`]).
     #[cfg(feature = "query")]
     fn cancel_get(&self, get: PendingGetHandle) {
-        let retired = self.ending_gets(|hand| cancel_get_in(hand, get));
+        let joins = self.joins();
+        let retired = self.ending_gets(|hand| cancel_get_in(hand, get, joins));
         match retired {
-            Some(Removal::Taken(callback)) => drop(callback),
-            Some(Removal::AfterCalls) => self.wait_for_get_release(get),
+            Some((Removal::Taken(callback), _)) => drop(callback),
+            Some((Removal::AfterCalls, joined)) => self.let_go_when_joined(joined, |tables| {
+                tables.release_get(get).map(CoopGet::into_callback)
+            }),
             None => {}
         }
     }
@@ -17356,8 +17453,50 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// go of here, with no lock held, as a Push's walk lets a subscriber's go (`pinned`).
     #[cfg(feature = "query")]
     fn end_get_call(&self, call: GetCall) {
-        if call.end() {
-            self.let_go_of_drained_gets();
+        self.get_call_ended(call.end());
+    }
+
+    /// Act on how a call of a row of the one table of entities ended ([`CallEnd`]), with no lock
+    /// held: the last call of a row retired with no undeclaration waiting lets it go, found by
+    /// where it lies, its callback dropped after the lock; the last call of one an undeclaration
+    /// waits for wakes it. The one end of every kind's call, as zenoh-pico's last drop of a
+    /// subscription's record frees it (`vendor/zenoh-pico/src/session/subscription.c` @
+    /// `_z_subscription_rc_drop(sub);`).
+    fn entity_call_ended(&self, end: CallEnd) {
+        self.call_ended(end, |tables, at| tables.release_entity_over(at));
+    }
+
+    /// [`Self::entity_call_ended`] for a call of a get's row.
+    #[cfg(feature = "query")]
+    fn get_call_ended(&self, end: CallEnd) {
+        self.call_ended(end, |tables, at| {
+            tables.release_get_over(at).map(CoopGet::into_callback)
+        });
+    }
+
+    /// The work of [`Self::entity_call_ended`] and its kin, `take` giving the row back by its place.
+    #[inline(always)]
+    fn call_ended<R>(
+        &self,
+        end: CallEnd,
+        take: impl FnOnce(&mut CoopTables, NonNull<u8>) -> Option<R>,
+    ) {
+        match end {
+            CallEnd::Running => {}
+            CallEnd::LetGo(at) => {
+                let row = {
+                    let mut guard = self.core.lock();
+                    take(tables_mut(&mut guard.0.session.app), at)
+                };
+                // The program's drop runs with no lock held.
+                drop(row);
+            }
+            // Read after the call's end, with no lock held: the undeclaration that waits reads no
+            // call running once told. With one thread no undeclaration waits on a call.
+            CallEnd::Joined => {
+                #[cfg(feature = "threads")]
+                self.deliveries.tell_let_go();
+            }
         }
     }
 
@@ -17368,16 +17507,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         self.samples.releases()
     }
 
-    /// What the ends of the calls of the session's rows leave it to let go of: the engine's own,
-    /// where nothing is put in the round.
-    #[cfg(not(wz_round))]
-    fn releases(&self) -> &RowReleases {
-        &self.releases
-    }
-
     /// Walk one table with `take`, which takes out the next row at or after its cursor whose last
     /// call ended: each row is taken under the session's lock, its drop counted as under way from
     /// there, and dropped after the lock.
+    #[cfg(wz_round)]
     fn let_go_of_drained<R>(&self, mut take: impl FnMut(&mut CoopTables, &mut usize) -> Option<R>) {
         let mut cursor = 0;
         let mut let_go = false;
@@ -17411,7 +17544,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     // call of each kind walks its own: one body for all of them, where a walk written per kind is
     // compiled again at each place. A form that does not keep the round walks one table at one
     // place, which keeps it inlined there.
-    #[cfg_attr(wz_round, inline(never))]
+    #[cfg(wz_round)]
+    #[inline(never)]
     fn let_go_of_drained_rows(&self, table: DeclaredTable) {
         self.let_go_of_drained(|tables, cursor| tables.release_drained_row(table, cursor));
     }
@@ -17419,8 +17553,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// Let go of the gets whose last call ended ([`Self::let_go_of_drained`]).
     // Out of line in the round form, as the rows' walk is: the delivery's walk and the end of a
     // get's call share it.
-    #[cfg(feature = "query")]
-    #[cfg_attr(wz_round, inline(never))]
+    #[cfg(all(feature = "query", wz_round))]
+    #[inline(never)]
     fn let_go_of_drained_gets(&self) {
         self.let_go_of_drained(|tables, cursor| {
             tables
@@ -17818,10 +17952,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     // Out of line: the port's undeclarations of every kind are this one call.
     #[inline(never)]
     fn undeclare_row(&self, row: DeclaredRow) {
+        let joins = self.joins();
         // Whether the undeclaration moved a matching listener's verdict, told once the lock is let
         // go.
         let mut matched = false;
         let undeclared = match self.planned(|core, legs| {
+            // Said before the row is retired, so the call that ends last reads it.
+            let joined = joins
+                .then(|| join_latch(tables(&core.session.app).join_entity(row)))
+                .flatten();
             let removed = core.remove_row(row, true, legs);
             // A row that stood in no slot changed nothing more.
             if removed.is_some() {
@@ -17839,20 +17978,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     matched = self.read_matching(core);
                 }
             }
-            removed
+            removed.map(|taken| (taken, joined))
         }) {
             Some(undeclared) => undeclared,
             // On a session a step ended the row goes all the same, with nothing told.
             None => self.unreleased().and_then(|mut core| {
-                tables_mut(&mut core.0.session.app)
+                let tables = tables_mut(&mut core.0.session.app);
+                let joined = joins.then(|| join_latch(tables.join_entity(row))).flatten();
+                tables
                     .undeclare_row(row)
-                    .map(|undeclared| undeclared.taken)
+                    .map(|undeclared| (undeclared.taken, joined))
             }),
         };
         match undeclared {
-            Some(Some(taken)) => drop(taken),
-            Some(None) => {
-                self.wait_until_let_go(&|tables: &CoopTables| tables.holds_row(row));
+            Some((Some(taken), _)) => drop(taken),
+            Some((None, joined)) => {
+                self.let_go_when_joined(joined, |tables| tables.release_entity(row));
             }
             None => {}
         }
@@ -17883,49 +18024,58 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         found.map(|handle| entity_row(DeclaredRow::of(handle)))
     }
 
-    /// Return once a row of the session's tables undeclared while a call of it ran is let go of:
-    /// `held` reads whether its table still holds it. At once on a thread that delivers now (see
-    /// [`Self::undeclare_row`]).
-    // Inlined whole: where every call runs on the caller's thread this is nothing, and `held` is
-    // read by nothing.
+    /// Whether an undeclaration made on this thread now waits for the calls of its row that run
+    /// (C3): only where calls run on other threads, and only on a thread no call of the session
+    /// runs on, as a call that runs there is below the undeclaration on its own stack and would be
+    /// waited on for good (C3a). Read before the session's lock is taken. With one thread every
+    /// call in flight is this thread's own, so none is waited for.
     #[inline(always)]
-    fn wait_until_let_go(&self, held: &dyn Fn(&CoopTables) -> bool) {
-        // Every call runs on this thread and is ended by the producer that made it: one that runs
-        // now is below on this stack and lets the row go as it ends, and with none running no
-        // call holds the row.
-        #[cfg(not(feature = "threads"))]
-        let _ = held;
+    fn joins(&self) -> bool {
         #[cfg(feature = "threads")]
-        self.wait_for_let_go(held);
+        {
+            !self.deliveries.delivers_here()
+        }
+        #[cfg(not(feature = "threads"))]
+        {
+            false
+        }
     }
 
-    /// [`Self::wait_until_let_go`] where calls run on other threads: the rows' calls handed out
-    /// and the table read under the session's lock until the row is out of it and no drop of a
-    /// row taken out of its table is under way.
-    // Out of line: the undeclaration of every kind of row waits through this one body, its kind
-    // read through `held`, where a body of each kind repeated the whole wait.
+    /// Return once the row an undeclaration joined has no call running, then let it go with `take`
+    /// under the session's lock and drop it after: the undeclaration returns after its row's calls
+    /// and its callback's drop (P11), as zenoh-pico's undeclare waits on its row's sync group
+    /// until no notifier is alive. Woken by the call that ends last ([`CallEnd::Joined`]); the row
+    /// keeps its slot until `take` gives it back. Nothing where no join was said: the call that
+    /// ends last lets the row go itself.
     #[cfg(feature = "threads")]
-    #[inline(never)]
-    fn wait_for_let_go(&self, held: &dyn Fn(&CoopTables) -> bool) {
-        if self.deliveries.delivers_here() {
+    fn let_go_when_joined<R>(
+        &self,
+        joined: Option<Joined>,
+        take: impl FnOnce(&mut CoopTables) -> Option<R>,
+    ) {
+        let Some(joined) = joined else {
             return;
+        };
+        self.deliveries.wait_let_go(|| joined.running());
+        let row = {
+            let mut guard = self.core.lock_called();
+            take(tables_mut(&mut guard.0.session.app))
+        };
+        // The program's drop runs with no lock held.
+        drop(row);
+    }
+
+    /// [`Self::let_go_when_joined`] where every call runs on one thread: no undeclaration joins.
+    #[cfg(not(feature = "threads"))]
+    #[inline(always)]
+    fn let_go_when_joined<R>(
+        &self,
+        joined: Option<Joined>,
+        _: impl FnOnce(&mut CoopTables) -> Option<R>,
+    ) {
+        if let Some(joined) = joined {
+            match joined {}
         }
-        // Where the round is kept, a round sealed and handed out by no delivery yet, or a query
-        // queued, may owe the row a call: handed out here, the call hands nothing to an
-        // undeclared entity and is ended, and the rows whose last call ended are let go of. A call
-        // that runs on another thread ends there, and its let-go of the row tells this wait
-        // ([`Self::let_go_of_drained`]).
-        #[cfg(wz_round)]
-        self.deliver();
-        self.deliveries.wait_let_go(|| {
-            let still_held = {
-                let guard = self.core.lock_called();
-                held(tables(&guard.0.session.app))
-            };
-            // Out of its table, the row is dropped by whoever took it, after the lock: settled,
-            // no drop is under way.
-            still_held || !self.releases().settled()
-        });
     }
 
     /// Let go of the rows of the session's own declarations, which its close emptied: each row is
@@ -17935,6 +18085,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// ([`Self::undeclare_row`]). The kinds with a callback the build keeps are walked by one
     /// loop, the kind read off each table ([`CALLED_TABLES`]).
     fn let_go_of_rows(&self) {
+        let joins = self.joins();
         for &table in CALLED_TABLES {
             loop {
                 let undeclared = {
@@ -17944,14 +18095,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                         break;
                     };
                     let row = DeclaredRow { table, row };
+                    let joined = joins.then(|| join_latch(tables.join_entity(row))).flatten();
                     tables
                         .undeclare_row(row)
-                        .map(|undeclared| (row, undeclared.taken))
+                        .map(|undeclared| (row, undeclared.taken, joined))
                 };
                 match undeclared {
-                    Some((_, Some(taken))) => drop(taken),
-                    Some((row, None)) => {
-                        self.wait_until_let_go(&|tables: &CoopTables| tables.holds_row(row));
+                    Some((_, Some(taken), _)) => drop(taken),
+                    Some((row, None, joined)) => {
+                        self.let_go_when_joined(joined, |tables| tables.release_entity(row));
                     }
                     None => {}
                 }
@@ -18000,14 +18152,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // SAFETY: no lock of the session is held, and what is handed was kept by the walk just
         // made of this column.
         unsafe { machine.hand_out(wz_capi_port::column::Handed::Kept(lent)) };
-    }
-
-    /// Return once the get `handle` named, cancelled while a call of it ran, is let go of: as an
-    /// undeclared entity's (`Self::undeclare_row`), so a cancellation returns with no call
-    /// of the get's callback running and none to come.
-    #[cfg(feature = "query")]
-    fn wait_for_get_release(&self, handle: PendingGetHandle) {
-        self.wait_until_let_go(&|tables: &CoopTables| tables.pending_gets().holds_slot(handle));
     }
 
     /// `end` the gets under the hold a cancellation takes: the session's while it is live, else
@@ -18283,8 +18427,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                             Some(hold) => own = Some(hold),
                             None => {
                                 *ask.get = None;
-                                if let Some(Removal::Taken(row)) =
-                                    cancel_get_in(Dispatch::over(&mut core.session), get)
+                                if let Some((Removal::Taken(row), _)) =
+                                    cancel_get_in(Dispatch::over(&mut core.session), get, false)
                                 {
                                     unbegun = Some(row);
                                 }
@@ -19110,9 +19254,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// of here, with no lock held, as a Push's walk lets a subscriber's go (`pinned`).
     #[cfg(all(feature = "liveliness", not(wz_round)))]
     fn end_liveliness_call(&self, call: LivelinessCall) {
-        if call.end() {
-            self.let_go_of_drained_rows(DeclaredTable::LivelinessSubscribers);
-        }
+        self.entity_call_ended(call.end());
     }
 
     /// Step the session until it has nothing more to do, move its link on, and notice a session
@@ -19495,9 +19637,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// (`queries`).
     #[cfg(all(feature = "local-queryable", not(wz_round)))]
     fn end_own_call(&self, call: QueryableCall) {
-        if call.end() {
-            self.let_go_of_drained_rows(DeclaredTable::Queryables);
-        }
+        self.entity_call_ended(call.end());
     }
 
     /// Whether write filter `id` holds what it filters back: a filter is created suppressing,
@@ -21129,19 +21269,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
     // let-go the session's walk of its tables takes.
     #[cfg(feature = "query")]
     fn cancel_gets_of(&self, owner: *const core::ffi::c_void, wait: bool) {
+        let joins = wait && self.joins();
         let mut cursor = 0;
-        while let Some((handle, retired)) = self.ending_gets(|hand| {
+        while let Some((handle, retired, joined)) = self.ending_gets(|hand| {
             cancel_next_get(
                 hand,
                 &mut cursor,
                 |row| row.owned_by(owner),
                 wz_capi_port::GetOutcome::Cancelled,
+                joins,
             )
         }) {
             match retired {
                 Removal::Taken(callback) => drop(callback),
-                Removal::AfterCalls if wait => self.wait_for_get_release(handle),
-                Removal::AfterCalls => {}
+                // Unjoined, the call that ends last lets the row go.
+                Removal::AfterCalls => self.let_go_when_joined(joined, |tables| {
+                    tables.release_get(handle).map(CoopGet::into_callback)
+                }),
             }
         }
     }
@@ -21246,9 +21390,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         };
         self.walk_kept(call.row(), entry, None);
         // A row undeclared while the walk held it is let go of by the call that ends last.
-        if call.end() {
-            self.let_go_of_drained_rows(DeclaredTable::Subscribers);
-        }
+        self.entity_call_ended(call.end());
     }
 
     #[cfg(feature = "queryable")]
@@ -21482,9 +21624,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionDrive for 
                         &mut cursor,
                         |_| true,
                         wz_capi_port::GetOutcome::Closed,
+                        false,
                     )
                 };
-                let Some((_, retired)) = cancelled else {
+                let Some((_, retired, _)) = cancelled else {
                     break;
                 };
                 drop(retired);

@@ -215,14 +215,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // without liveliness walks no row past it and keeps no such path.
         let past_close = cfg!(feature = "liveliness") && past_close;
         let mut reached: usize = 0;
-        let mut drained = false;
         // A read a callback makes reads nothing, so no record is handed out inside another's call.
         self.deliveries.within(|_| {
             loop {
                 // Pinned in the table's order, and taken in it.
                 while let Some(call) = calls.take() {
                     let open = past_close || !self.closed.load(Ordering::Acquire);
-                    drained |= match call {
+                    let end = match call {
                         ListenerCall::Samples(call) => {
                             let call = SubscriberCall::new(call);
                             if let (true, Handed::Sample(sample)) = (open, handed) {
@@ -265,13 +264,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                         // A token's row begins no call.
                         ListenerCall::Token(call) => match call {},
                         // A fan reaches no queryable's row: a call of one is ended unmade.
-                        call @ ListenerCall::Queries(_) => {
-                            // SAFETY: the call was begun on its row by the pin and is ended once.
-                            unsafe {
-                                <wz_session_core::session_tables::SubscriberCallback<CoopRows> as RowCallback>::end(call)
-                            }
+                        #[cfg(feature = "queryable")]
+                        ListenerCall::Queries(call) => {
+                            // SAFETY: the call was begun on its row by the pin and is ended once,
+                            // with no lock held.
+                            unsafe { call.finish() }
                         }
+                        #[cfg(not(feature = "queryable"))]
+                        ListenerCall::Queries(call) => match call {},
                     };
+                    // A row undeclared while this call ran is let go of as its last call ends.
+                    self.entity_call_ended(end);
                 }
                 if whole {
                     break;
@@ -282,9 +285,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     break;
                 };
                 whole = tables_mut(&mut held.0.session.app).pin_subscribers(fan, calls);
-            }
-            if drained {
-                self.let_go_of_drained_rows(DeclaredTable::Subscribers);
             }
         });
         reached

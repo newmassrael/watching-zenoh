@@ -194,7 +194,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // A read a callback makes reads nothing, so no record is handed out inside another's call.
         self.deliveries.within(|_| loop {
             // Pinned in the table's order, and taken in it.
-            let mut drained = false;
             while let Some(call) = calls.take() {
                 query.hand(|view| {
                     #[cfg(feature = "link-peer")]
@@ -208,10 +207,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 });
                 #[cfg(test)]
                 self.takes.pinned_queries.fetch_add(1, Ordering::Relaxed);
-                drained |= call.end();
-            }
-            if drained {
-                self.let_go_of_drained_rows(DeclaredTable::Queryables);
+                // A row undeclared while this call ran is let go of as its last call ends.
+                self.entity_call_ended(call.end());
             }
             if whole {
                 break;
