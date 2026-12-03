@@ -517,6 +517,84 @@ Then `KeyStep`, `Core::take_keyexpr`'s second caller and the key's naming leave 
 measured forms are kept on the branches `d3-2-two-locks` (`04d4917903`) and `d3-2-one-body`
 (`ec145765ae`); neither lands.
 
+### 6.2 D3-4: one answering model for every engine
+
+Ruled 2026-12-03 (11.4's question): D3-4 lands now, in every engine and every ABI, and the in-callback
+reply reads the thread's innermost answer record, so a query's row stays sixteen bytes. The query half of
+`edge-parity-2.md` DR2 is carried here.
+
+**The structure after the step.**
+
+- A queryable's callback is called with the query's view and the plain name of its row,
+  `QueryRow { generation, rid }` (`Copy`, no drop): `QueryableSink::call(&self, query, row)` in every
+  form (raw, C, shared). No responder object and no holder object is lent to a callback.
+- What a queryable answers is plain data of L3's, `wz_session_core::query_sink::QueryAnswer`: the kind
+  (`reply_sink::ReplyKind`: Put, Del, Err), the sample's key, the payload, the `ReplyMeta` (an Err's
+  encoding is its `encoding`), the responder's identity and, with `pubsub-ts-stack`, the timestamp stack.
+  `QueryAnswer::write_to(&mut dyn ReplyOut)` is the one body that writes any answer into a responder, so
+  the doors' own writers (`flush_one` in both C ABIs, the Rust API's `write_answer`) go.
+- Three operations of the engine name the row: `reply_query(row, query_key, &QueryAnswer)`,
+  `keep_query(row) -> Result<QueryRow, Refusal>` (the row a kept query is answered and released by,
+  which the cooperative engine answers with `row` itself and an engine that keeps a value of its own
+  names) and `release_query(row)`. A reply inside the callback and one after a keep are the same call.
+- The cooperative engine knows the query a thread's callback answers from `query::answering::HEADS`.
+  The record in the frame of `run_queryable` grows from (engine, generation, rid) to also hold the
+  query's reply key acceptance, its QoS, its key's facts and the turn's `raised` flag (a `Cell`); a
+  reply whose row is the thread's innermost answer is built from the record and raises the link's hold
+  of replies at most once a turn, so the replies and the Final still leave in one send. A reply on a kept
+  row is built from the kept answer, as today. A reply on a row neither answered nor kept is refused.
+- The tokio engine keeps the dispatch's responder in a thread's answering record of its own (a stack of
+  frames, as HEADS is) for the call, and a kept query in its `HeldSlab`, now named by `QueryRow`.
+- The pico door's query is a view and a row: the marshal holds the row and the session it came on; a
+  copy kept past the callback holds the kept row and the session weakly, counted by its clones as
+  zenoh-pico counts `_z_query_rc_t` (`vendor/zenoh-pico/src/net/query.c` @
+  `void _z_query_clear(_z_query_t *q) {`).
+
+**HEADS in every form (the Miri unit `answer-heads` covers it).** `Heads<CALLBACK_THREADS>` is a static
+table under `wz_platform::sync::Lock`: the host's lock with `std` or `os-sys`, the critical section an
+image links without them. A thread is told by `wz_platform::os::current()`: the system's thread number
+on a host, the kernel's handle (`wz_os_thread_current`) in an image. In the one-thread and cooperative
+forms one thread delivers, so one row is ever taken; with `threads`, at most `CALLBACK_THREADS` at once,
+a thread past them answering with no record (a keep and a reply by row are then refused, as today a keep
+is). No heap, no thread-local. A row holds the address of the innermost record, which lies in the frame
+of the call answering it; the step widens the record (its fields above), not the table, and reads it
+by reference inside a closure (`Heads::with_innermost`) rather than by copy, so the `raised` flag is
+written through it. Each commit that changes `answering.rs` is named to the coordinator, who runs Miri.
+
+**Commits, in order, each green alone.**
+
+1. L3 and the cooperative engine: `QueryAnswer` and its writer; `QueryRow` and the three operations on
+   the port's `SessionEngine` beside the old ones, implemented by the cooperative engine over the widened
+   HEADS record; the old in-callback responder built from the same record.
+2. The pico door: its queryable callback answers by row, `Deferred` and the door's responder cell go,
+   the three reply doors call `reply_query`; the clone and the drop of a kept query call `keep_query`
+   and `release_query`.
+3. The callback form changed for every engine and ABI: `QueryableSink::call(query, row)`, the tokio
+   engine's answering record, the zenoh-c ABI, the Rust API, the advanced and admin planes, the tests.
+4. Deleted: `QueryHolder`, `HeldQueryId`, `reply_held`, `release_held`, `CoopHolder`, the
+   responder argument of every queryable callback; the names go to the capability-cost gate's `REMOVED`
+   table in that commit.
+
+**Acceptance.** Section 7.1 on both pico cases, read on commit 2 (the pico image's change) and on
+commit 4. Equal contracts kept, each with a test: a reply keyed outside the query answers
+`Z_ERR_KEYEXPR_NOT_MATCH`; a reply on a kept query of a closed session answers `Z_ERR_SESSION_CLOSED`
+before anything is read; a reply on a loaned query after its callback returned is refused
+(`Z_ERR_GENERIC`); a cloned query's Final leaves once, after the last clone; a query refused for want
+of a row calls no queryable. New tests, each with the line whose undoing turns it red:
+
+| test | crate | red when |
+|---|---|---|
+| `one_body_writes_each_kind_of_answer` | wz-session-core | an Err is written with its packed encoding word, or a Del with an attachment, or the responder's identity is not set |
+| `a_reply_in_the_callback_and_one_after_a_keep_are_one_call` | wz-capi-coop | `reply_query` reads the kept row alone (the in-callback reply is lost) or the record alone (the kept reply is lost) |
+| `a_reply_on_a_row_no_callback_answers_and_none_keeps_is_refused` | wz-capi-coop | a reply on a released row is sent |
+| `a_keep_outside_its_callback_is_refused` | wz-capi-coop | `keep_query` takes a hold for a row that is not the thread's innermost answer |
+| `the_replies_of_one_turn_raise_the_links_hold_once` | wz-capi-coop | each reply raises the hold (the `raised` flag not written through the record) |
+| `the_innermost_record_is_read_in_place_and_written_through` | wz-capi-coop (`answering.rs`, Miri) | `with_innermost` hands a copy, or the head is put back before the frame ends |
+
+Prediction (accepts nothing): api -3 to -5 KB, client 0 (section 6's row); the cooperative engine's
+`CoopHolder as QueryHolder::keep_query` (784 B, U6-3's reading) and the door's `Deferred` and responder
+cell are the bytes expected to leave.
+
 ## 7. Acceptance (fixed before any code or measurement of this lane)
 
 ### 7.1 Criteria, for each step and for the lane
@@ -727,5 +805,4 @@ bear on how much the step changes:
 - `docs/design/edge-parity-2.md` DR2 names the same cut from the door's side ("a query lent to a
   queryable is a view of the held query row and a kept query a count of it").
 
-The choice between D3-4 for every engine now, and the pico form alone after D3-3, is the coordinator's;
-until it is made the step has no code.
+The coordinator chose D3-4 for every engine now (2026-12-03); section 6.2 holds the step.
