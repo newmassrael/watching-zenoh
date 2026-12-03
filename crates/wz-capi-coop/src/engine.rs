@@ -13992,6 +13992,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         tables(&self.core.lock().0.session.app).subscribers().len()
     }
 
+    /// `read` of the session's tables as they stand, whether or not the session is closed: what a
+    /// test of what a session a step ended still holds reads. Read under the lock, uncounted as a
+    /// take.
+    #[cfg(all(test, feature = "std"))]
+    pub(crate) fn read_tables<U>(&self, read: impl FnOnce(&CoopTables) -> U) -> U {
+        read(tables(&self.core.lock().0.session.app))
+    }
+
+    /// Whether the program keeps the query `held` names, and how many queries hold a row of the
+    /// Finals: read under their lock, which a test may take.
+    #[cfg(all(test, feature = "std", feature = "queryable"))]
+    pub(crate) fn held_query(&self, held: wz_capi_port::HeldQueryId) -> (bool, usize) {
+        self.plane.with_holds(|holds| {
+            (
+                holds.kept_answer(held.generation, held.rid).is_some(),
+                holds.len(),
+            )
+        })
+    }
+
     /// The key expression declarations the session holds, `(id, keyexpr)` in declaration order:
     /// what a test reads of the session's tables.
     #[cfg(all(test, feature = "std"))]
@@ -14208,13 +14228,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// The session's state for what a step that ended the session left to hand out, and for what
     /// the program lets go of there: reached past that end, which [`Self::live`] refuses, until
     /// the program's close lets go of what the session holds (`Core::released`). `None` once it
-    /// has: the close ended every get and let go of every watch itself, and nothing of the session
-    /// is handed out after it.
-    #[cfg(any(
-        feature = "query",
-        feature = "remote-declaration-watch",
-        feature = "declarations-synced-event"
-    ))]
+    /// has: the close ended every get and let go of every row and watch itself, and nothing of the
+    /// session is handed out after it.
+    ///
+    /// What the program undeclares there leaves the tables under this hold, with nothing sent on
+    /// the links, which are down, and the program's callback is let go of then, as zenoh-pico's
+    /// undeclaration does past such an end: its session is closed by the program's close alone
+    /// (`vendor/zenoh-pico/src/session/utils.c` @
+    /// `_z_atomic_bool_store(&zn->_is_closed, true, _z_memory_order_release);`), a lease's end
+    /// closing the transport (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
+    /// `_z_unicast_transport_close(ztu, _Z_CLOSE_EXPIRED);`), so an undeclaration still reaches
+    /// the session (`vendor/zenoh-pico/src/net/session.c` @
+    /// `if (!_Z_RC_IS_NULL(&sess_rc) && _z_session_is_closed(_Z_RC_IN_VAL(&sess_rc))) {`).
     fn unreleased(&self) -> Option<CoreGuard<'_, L, C>> {
         let guard = self.core.lock();
         #[cfg(test)]
@@ -14902,9 +14927,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     }
 
     /// A matching listener declared on the write filter `filter`, the first the table holds;
-    /// `None` once it holds none, or the session is closed.
+    /// `None` once it holds none, or the close let go of the session: one a step ended still holds
+    /// its listeners, which the filter's undeclaration lets go of ([`Self::unreleased`]).
     fn listener_of(&self, filter: WriteFilterHandle) -> Option<MatchingListenerHandle> {
-        let guard = self.live()?;
+        let guard = self.unreleased()?;
         // Bound before the guard drops: the walk's temporaries borrow the state it holds.
         let found = tables(&guard.0.session.app)
             .matching_listeners()
@@ -16954,12 +16980,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// call of it runs, so a token's `cancel` returns with no call of its callback running or to
     /// come, whether or not the session is stepped, as zenoh's cancellation token waits for its
     /// callbacks. Nothing for a get that ended and went, whose row's generation no longer names
-    /// it, nor on a closed session, whose close retired it.
+    /// it, nor once the close let go of the session, which retired it; a session a step ended
+    /// holds its gets until then, and ends one here as a live one does ([`Self::ending_gets`]).
     #[cfg(feature = "query")]
     fn cancel_get(&self, get: PendingGetHandle) {
-        let retired = self
-            .live()
-            .and_then(|mut guard| cancel_get_in(guard.0.hand(), get));
+        let retired = self.ending_gets(|hand| cancel_get_in(hand, get));
         match retired {
             Some(Removal::Taken(callback)) => drop(callback),
             Some(Removal::AfterCalls) => self.wait_for_get_release(get),
@@ -17084,42 +17109,57 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     // Out of line: the port's undeclarations of filters and listeners are this one call.
     #[inline(never)]
     fn unwatch(&self, what: WatchedRow) -> bool {
-        let gone = self
-            .planned(|core, legs| {
-                // The place and the set its Interest was told through are read while the filter
-                // stands.
-                let (place, links) = {
-                    let tables = tables(&core.session.app);
-                    let filter = tables.ending_filter(what);
-                    let links = filter.map_or(RowLinks::ANY, |filter| {
-                        tables.links_of(DeclaredRow::of(filter))
+        let gone = match self.planned(|core, legs| {
+            // The place and the set its Interest was told through are read while the filter
+            // stands.
+            let (place, links) = {
+                let tables = tables(&core.session.app);
+                let filter = tables.ending_filter(what);
+                let links = filter.map_or(RowLinks::ANY, |filter| {
+                    tables.links_of(DeclaredRow::of(filter))
+                });
+                (filter.and_then(|filter| filter_rank(tables, filter)), links)
+            };
+            let unwatched = tables_mut(&mut core.session.app).unwatch(what)?;
+            // The row went before the links are told: a send never finds the tables borrowed.
+            core.end_interest(unwatched.interest_final, place, links, legs);
+            // The key expressions come first in the replay's order, so the Interest's end
+            // moved no place of theirs.
+            if let Some(held) = unwatched.held {
+                core.let_go_of_keyexpr(held, legs);
+            }
+            // A listener's own filter asked no group; a filter's Interest on each group it
+            // asked ends by the id its row spent, which the groups were asked by whether or not
+            // the links were asked an Interest by it.
+            #[cfg(feature = "group")]
+            if let (WatchedRow::Filter(_), Some(spent)) = (what, unwatched.spent) {
+                let groups = core.engine.groups.joins();
+                for group in groups.filter(|group| link_sets::reaches_group(links, group.row())) {
+                    through_group::<L, C>(group, legs.tx(), |push| {
+                        group.end_filter(push, u64::from(spent));
                     });
-                    (filter.and_then(|filter| filter_rank(tables, filter)), links)
-                };
-                let unwatched = tables_mut(&mut core.session.app).unwatch(what)?;
-                // The row went before the links are told: a send never finds the tables borrowed.
-                core.end_interest(unwatched.interest_final, place, links, legs);
-                // The key expressions come first in the replay's order, so the Interest's end
-                // moved no place of theirs.
-                if let Some(held) = unwatched.held {
-                    core.let_go_of_keyexpr(held, legs);
                 }
-                // A listener's own filter asked no group; a filter's Interest on each group it
-                // asked ends by the id its row spent, which the groups were asked by whether or not
-                // the links were asked an Interest by it.
-                #[cfg(feature = "group")]
-                if let (WatchedRow::Filter(_), Some(spent)) = (what, unwatched.spent) {
-                    let groups = core.engine.groups.joins();
-                    for group in groups.filter(|group| link_sets::reaches_group(links, group.row()))
-                    {
-                        through_group::<L, C>(group, legs.tx(), |push| {
-                            group.end_filter(push, u64::from(spent));
-                        });
-                    }
+            }
+            Some(unwatched.row)
+        }) {
+            Some(gone) => gone,
+            // On a session a step ended the row goes all the same, with nothing told, and the
+            // declaration it held is given back in the tables alone ([`Self::unreleased`]), as
+            // zenoh-pico's listener leaves its filter's callbacks whatever its session
+            // (`vendor/zenoh-pico/src/net/matching.c` @
+            // `_z_write_filter_ctx_remove_callback(_Z_RC_IN_VAL(&write_filter), listener->_id);`)
+            // and its filter drops its listeners' callbacks with it
+            // (`vendor/zenoh-pico/src/net/filtering.c` @
+            // `_z_write_filter_ctx_remove_callbacks(_Z_RC_IN_VAL(&filter->ctx));`).
+            None => self.unreleased().and_then(|mut core| {
+                let tables = tables_mut(&mut core.0.session.app);
+                let unwatched = tables.unwatch(what)?;
+                if let Some(held) = unwatched.held {
+                    let _ = tables.undeclare_keyexpr(held);
                 }
                 Some(unwatched.row)
-            })
-            .flatten();
+            }),
+        };
         // Unwatched with no row handed back: a listener whose callback is out for a call, whose
         // row the call lets go of as it returns.
         let deferred = matches!(gone, Some(None));
@@ -17429,71 +17469,86 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// call has returned and its row was dropped. A thread that delivers now returns at once: the
     /// call that runs may be its own, below it on its stack (a callback that undeclares its own
     /// entity), whose end lets the row go as the delivery it is inside of ends.
+    ///
+    /// On a session a step ended the row goes all the same, with nothing told ([`Self::unreleased`]):
+    /// zenoh-pico unregisters a subscriber and a queryable whatever their retraction's send answered
+    /// (`vendor/zenoh-pico/src/net/primitives.c` @
+    /// `_z_unregister_subscription(zn, _Z_SUBSCRIBER_KIND_SUBSCRIBER, &s);`;
+    /// `vendor/zenoh-pico/src/net/primitives.c` @ `_z_unregister_session_queryable(zn, &q);`), its closure dropped with the last hold of its
+    /// record (`vendor/zenoh-pico/src/session/subscription.c` @ `_z_subscription_rc_drop(sub);`),
+    /// and takes a token out before it sends (`vendor/zenoh-pico/src/net/liveliness.c` @
+    /// `ke = _z_declared_keyexpr_intmap_extract(&zn->_local_tokens, token->_id);`). Its liveliness
+    /// subscriber alone returns at a failed send before it unregisters
+    /// (`vendor/zenoh-pico/src/net/liveliness.c` @ `_Z_ERROR_RETURN(_Z_ERR_TRANSPORT_TX_FAILED);`),
+    /// leaving its closure to the close; here it goes as every other kind's does.
     // Out of line: the port's undeclarations of every kind are this one call.
     #[inline(never)]
     fn undeclare_row(&self, row: DeclaredRow) {
-        let undeclared = self
-            .planned(|core, legs| {
-                // What the links are told is read while the row stands. A row of an earlier
-                // generation stands in no slot, and is retracted by nothing.
-                let (id, (prefix, named)) = tables(&core.session.app).entity_of(row)?;
-                // The links are asked while the rows stand, which are their places in the replay's
-                // order: the entity's, then the declarations', which come before every entity.
-                let place = core.place_of(row);
-                let keyexpr_place = core.prefix_retraction(prefix);
-                let named_place = core.prefix_retraction(named);
-                // The faces and groups told it are those its links admit.
-                let links = tables(&core.session.app).links_of(row);
-                // A liveliness subscriber ends what it asked the groups; any other entity is
-                // retracted from them from its row, read before the row goes: a group keeps no
-                // list of what it was told (`replay::retract_from_group`).
-                #[cfg(all(feature = "group", feature = "liveliness"))]
-                if row.table == DeclaredTable::LivelinessSubscribers {
-                    let groups = core.engine.groups.joins();
-                    for group in groups.filter(|group| link_sets::reaches_group(links, group.row()))
-                    {
-                        through_group::<L, C>(group, legs.tx(), |push| {
-                            group.end_liveliness_ask(push, id)
-                        });
-                    }
+        let undeclared = match self.planned(|core, legs| {
+            // What the links are told is read while the row stands. A row of an earlier
+            // generation stands in no slot, and is retracted by nothing.
+            let (id, (prefix, named)) = tables(&core.session.app).entity_of(row)?;
+            // The links are asked while the rows stand, which are their places in the replay's
+            // order: the entity's, then the declarations', which come before every entity.
+            let place = core.place_of(row);
+            let keyexpr_place = core.prefix_retraction(prefix);
+            let named_place = core.prefix_retraction(named);
+            // The faces and groups told it are those its links admit.
+            let links = tables(&core.session.app).links_of(row);
+            // A liveliness subscriber ends what it asked the groups; any other entity is
+            // retracted from them from its row, read before the row goes: a group keeps no
+            // list of what it was told (`replay::retract_from_group`).
+            #[cfg(all(feature = "group", feature = "liveliness"))]
+            if row.table == DeclaredTable::LivelinessSubscribers {
+                let groups = core.engine.groups.joins();
+                for group in groups.filter(|group| link_sets::reaches_group(links, group.row())) {
+                    through_group::<L, C>(group, legs.tx(), |push| {
+                        group.end_liveliness_ask(push, id)
+                    });
                 }
-                #[cfg(feature = "group")]
-                {
-                    let tables = tables(&core.session.app);
-                    let groups = core.engine.groups.joins();
-                    for group in groups.filter(|group| link_sets::reaches_group(links, group.row()))
-                    {
-                        through_group::<L, C>(group, legs.tx(), |push| {
-                            replay::retract_from_group(tables, group, push, row);
-                        });
-                    }
+            }
+            #[cfg(feature = "group")]
+            {
+                let tables = tables(&core.session.app);
+                let groups = core.engine.groups.joins();
+                for group in groups.filter(|group| link_sets::reaches_group(links, group.row())) {
+                    through_group::<L, C>(group, legs.tx(), |push| {
+                        replay::retract_from_group(tables, group, push, row);
+                    });
                 }
-                let undeclared = tables_mut(&mut core.session.app).undeclare_row(row)?;
-                // The rows went before the links are told: a send never finds the tables borrowed.
-                // The retraction names the key as the row named it, holding the key past the row.
-                let names = undeclared
-                    .retraction
-                    .as_ref()
-                    .map(|retraction| retraction.names());
-                core.retract_at(place, retraction_of(row.table, id, names), links, legs);
-                core.retract_keyexpr(keyexpr_place, undeclared.keyexpr, legs);
-                core.retract_keyexpr(named_place, undeclared.named, legs);
-                // An aggregate answer a subscriber alone stood for is retracted now, as it was
-                // declared.
-                #[cfg(wz_interest_answer)]
-                if row.table == DeclaredTable::Subscribers {
-                    core.settle_faces(legs);
-                    // A face whose link a read holds now is settled by that read's next run.
-                    #[cfg(all(wz_interest_future, not(wz_round)))]
-                    self.owe_settles();
-                }
-                // A listener that counted it may now match no more.
-                if counted_locally(row.table) {
-                    self.read_matching(core);
-                }
-                Some(undeclared.taken)
-            })
-            .flatten();
+            }
+            let undeclared = tables_mut(&mut core.session.app).undeclare_row(row)?;
+            // The rows went before the links are told: a send never finds the tables borrowed.
+            // The retraction names the key as the row named it, holding the key past the row.
+            let names = undeclared
+                .retraction
+                .as_ref()
+                .map(|retraction| retraction.names());
+            core.retract_at(place, retraction_of(row.table, id, names), links, legs);
+            core.retract_keyexpr(keyexpr_place, undeclared.keyexpr, legs);
+            core.retract_keyexpr(named_place, undeclared.named, legs);
+            // An aggregate answer a subscriber alone stood for is retracted now, as it was
+            // declared.
+            #[cfg(wz_interest_answer)]
+            if row.table == DeclaredTable::Subscribers {
+                core.settle_faces(legs);
+                // A face whose link a read holds now is settled by that read's next run.
+                #[cfg(all(wz_interest_future, not(wz_round)))]
+                self.owe_settles();
+            }
+            // A listener that counted it may now match no more.
+            if counted_locally(row.table) {
+                self.read_matching(core);
+            }
+            Some(undeclared.taken)
+        }) {
+            Some(undeclared) => undeclared,
+            None => self.unreleased().and_then(|mut core| {
+                tables_mut(&mut core.0.session.app)
+                    .undeclare_row(row)
+                    .map(|undeclared| undeclared.taken)
+            }),
+        };
         match undeclared {
             Some(Some(taken)) => drop(taken),
             Some(None) => {
@@ -17646,6 +17701,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[cfg(feature = "query")]
     fn wait_for_get_release(&self, handle: PendingGetHandle) {
         self.wait_until_let_go(&|tables: &CoopTables| tables.pending_gets().holds_slot(handle));
+    }
+
+    /// `end` the gets under the hold a cancellation takes: the session's while it is live, else
+    /// that of a session a step ended, whose gets stand, each holding the program's callback,
+    /// until the program ends them or its close does ([`Self::unreleased`]), as zenoh-pico's
+    /// cancellation and its querier's undeclaration unregister their pending queries whenever the
+    /// program's close has not closed the session (`vendor/zenoh-pico/src/session/query.c` @
+    /// `_z_unregister_pending_query(_Z_RC_IN_VAL(&s_rc), a->_qid);`, and
+    /// `vendor/zenoh-pico/src/net/primitives.c` @
+    /// `_z_unregister_pending_queries_from_querier(_Z_RC_IN_VAL(&s), querier->_id);`). `None`
+    /// once the close let go of the session, which ended every get itself.
+    #[cfg(feature = "query")]
+    fn ending_gets<U>(
+        &self,
+        end: impl FnOnce(Dispatch<'_, FaceRec<C, L>>) -> Option<U>,
+    ) -> Option<U> {
+        match self.live() {
+            Some(mut guard) => end(guard.0.hand()),
+            None => self.unreleased().and_then(|mut guard| end(guard.0.hand())),
+        }
     }
 
     /// The core's one get ([`SessionEngine::get`]), of either kind, its kind read as data: its legs
@@ -18511,6 +18586,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// go of the hold on the link's replies the turn raised (`replies`), so the replies and the
     /// Final leave in one send. Nothing is sent on a link that is no longer the session's. On a
     /// group, what the replies staged there is written by this call, on the calling thread.
+    ///
+    /// On a session a step ended, up to the program's close ([`Self::unreleased`]), the hold is let
+    /// go of all the same and nothing is sent, as zenoh-pico's query, dropped while its session is
+    /// not closed, ends its local get and lets go of what it holds whatever its Final's send
+    /// (`vendor/zenoh-pico/src/net/query.c` @
+    /// `if (!_Z_RC_IS_NULL(&q->_zn) && _z_query_send_reply_final(q) != _Z_RES_OK) {`,
+    /// `return _z_session_deliver_reply_final_locally(session, query_id);` and
+    /// `_z_query_clear_inner(q);`).
     #[cfg(feature = "queryable")]
     fn answer(
         &self,
@@ -18535,15 +18618,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // The session's own get is answered to its pending entry, which is the registry's.
         #[cfg(feature = "local-queryable")]
         if generation == query::LOCAL_QUERY {
-            let Some(mut core) = self.live() else {
-                return;
+            let end_leg = |core: &mut Core<L, C>| {
+                if due().1.is_some() {
+                    core.hand().end_local_leg(rid);
+                    // The Final may have ended its get: the delivery below hands it out.
+                    self.note_ended_gets(&core.session);
+                }
             };
-            if due().1.is_some() {
-                core.0.hand().end_local_leg(rid);
-                // The Final may have ended its get: the delivery below hands it out.
-                self.note_ended_gets(&core.0.session);
+            match self.live() {
+                Some(mut core) => end_leg(&mut core.0),
+                None => match self.unreleased() {
+                    Some(mut core) => end_leg(&mut core.0),
+                    None => return,
+                },
             }
-            drop(core);
             self.deliver();
             return;
         }
@@ -18558,7 +18646,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             actions.release_replies(replies);
             true
         };
-        let _ = self.planned_with(Some(&end), |core, legs| {
+        let answered = self.planned_with(Some(&end), |core, legs| {
             let (at, due) = due();
             // A query with no row was answered already: its turn holds no reply of the link.
             let Some(at) = at else {
@@ -18594,6 +18682,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             };
             let _ = legs.own(at, link, &mut None);
         });
+        // The session a step ended has no link to send on: its hold is let go of alone.
+        if answered.is_none() {
+            if let Some(_core) = self.unreleased() {
+                let _ = due();
+            }
+        }
         #[cfg(test)]
         if replies {
             self.takes.held_answers.fetch_add(1, Ordering::Relaxed);
@@ -19548,10 +19642,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> wz_capi_port::Key
     fn release_keyexpr(&self, row: KeyexprHandle) {
         #[cfg(test)]
         self.takes.holds.fetch_sub(1, Ordering::Relaxed);
-        let _ = self.planned(|core, legs| {
+        let released = self.planned(|core, legs| {
             // A row that went names nothing, whichever declaration took its slot or its id since.
             core.let_go_of_keyexpr(row, legs);
         });
+        // On a session a step ended the hold goes back to the tables alone, the last taking the
+        // row, with nothing told ([`Self::unreleased`]), as zenoh-pico unregisters a declaration
+        // before it sends its retraction (`vendor/zenoh-pico/src/net/primitives.c` @
+        // `z_result_t ret = _z_unregister_resource(zn, rid, NULL);`).
+        if released.is_some() {
+            return;
+        }
+        if let Some(mut core) = self.unreleased() {
+            let _ = tables_mut(&mut core.0.session.app).undeclare_keyexpr(row);
+        }
     }
 
     #[inline(never)]
@@ -20651,9 +20755,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
     #[cfg(feature = "query")]
     fn cancel_gets_of(&self, owner: *const core::ffi::c_void, wait: bool) {
         let mut cursor = 0;
-        while let Some((handle, retired)) = self.live().and_then(|mut guard| {
+        while let Some((handle, retired)) = self.ending_gets(|hand| {
             cancel_next_get(
-                guard.0.hand(),
+                hand,
                 &mut cursor,
                 |row| row.owned_by(owner),
                 wz_capi_port::GetOutcome::Cancelled,

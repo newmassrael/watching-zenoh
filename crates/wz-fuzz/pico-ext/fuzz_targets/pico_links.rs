@@ -710,12 +710,20 @@ impl<K: Kind> Channel<K> {
             Z_OK
         };
         assert_eq!(rc, expected, "{}: place", K::NAME);
-        // SAFETY: `storage` is the storage handed to the door.
-        let held = unsafe { zext_channel_storage_held(storage.as_ptr().cast()) };
-        assert_eq!(held, rc == Z_OK, "{}: storage held", K::NAME);
+        // Whether the storage is held is asked of storage a channel was placed in alone: a refused
+        // place writes nothing there, so its first byte is still this harness's fill, which reads
+        // as no answer of the library's (`docs/design/zext-channels-in-program-memory.md`).
         if rc != Z_OK {
+            assert!(
+                storage.iter().all(|chunk| chunk.0 == [0xA5; 16]),
+                "{}: a refused place wrote at the storage",
+                K::NAME
+            );
             return None;
         }
+        // SAFETY: `storage` is the storage a channel was just placed in.
+        let held = unsafe { zext_channel_storage_held(storage.as_ptr().cast()) };
+        assert!(held, "{}: storage held", K::NAME);
         Some((
             Self {
                 storage,

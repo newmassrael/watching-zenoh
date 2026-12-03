@@ -27,8 +27,8 @@
 //! arguments call for where the documentation names one; a refused making leaves the gravestone
 //! and a made one no refusal; a split refused before any piece hands the callback none and uses no
 //! transfer number, one that is not hands it the pieces it reports sending, each under the number
-//! the sender said came next; the pools a call reserves are given back by the release that
-//! follows; an encoding's text and schema lengths are zero exactly where their pointers are null,
+//! the sender said came next, and one its callback stopped names the piece that did not go; the
+//! pools a call reserves are given back by the release that follows; an encoding's text and schema lengths are zero exactly where their pointers are null,
 //! its schema lies in the text it was made from, and its text is one of the library's table; a
 //! region's state is read only from a head the library wrote or the head it refused.
 
@@ -236,10 +236,26 @@ fn split(sender: &zext_owned_segment_sender_t, a: &mut Reader) {
             );
         }
         Z_OK | STOPPED => {
-            assert!(
-                why.is_empty(),
-                "a split that cut the message left a refusal: {why}"
-            );
+            // Every piece sent leaves no refusal; a split its callback stopped names the piece
+            // that did not go, under the number it used (`zext_segment_sender_split`, as the
+            // doors' own test of a stopped split holds it).
+            if rc == Z_OK {
+                assert!(
+                    why.is_empty(),
+                    "a split that sent every piece left a refusal: {why}"
+                );
+            } else {
+                let named = format!(
+                    "piece {} of {} of transfer {}",
+                    result.sent + 1,
+                    result.pieces,
+                    result.transfer
+                );
+                assert!(
+                    why.contains(&named),
+                    "a stopped split's refusal does not name {named}: {why}"
+                );
+            }
             assert!(counted, "a sender with no number left split a message");
             assert_eq!(
                 result.transfer, next,
