@@ -4502,7 +4502,7 @@ mod wake_budget_tests {
         use wz_session_core::session_fsm_unicast::SessionFsmUnicastEvent as E;
         let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
         let clock = CoopTime::new(&runtime);
-        let (actions, _hold) = held(Null, clock.clone());
+        let (actions, _hold, _key) = held(Null, clock.clone());
         let entropy = SessionEntropy::try_new(Counting(0)).expect("the heap has room");
         let now_ms = clock.now_monotonic_ms();
         let config = SessionDriveConfig {
