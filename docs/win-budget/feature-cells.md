@@ -216,6 +216,21 @@ then Windows x64 by the same ratio as today.
   and the document's reader, -875, -734 and -837) and asking whether one states anything
   (`LimitSet::is_empty` 501, and -868 where the runtime limits' door took it inline) left.
   Together -3,760 of the row's 44,644 after the rows.
+- **Read after CD3 (`62c355d2a5`, `71eb8d309f`).** 36,152 at the last of the steps below, the
+  row read on each over config-policy's library of the same commit (22,104 throughout).
+  - CD3, 38,096: a name, id or value of the document is decoded once into room of its own
+    (`KnownText`, one body) and matched as bytes, instead of decoded again for each id it is
+    compared with (`Json5Str::eq_str`); the members of `zext` are told apart by one `match` on
+    the decoded bytes. The reader of the document was already the one the runtime limits' door
+    reads with, so no second reader was there to share.
+  - CD2's ids (`8f69cc9708` generator, `ef9db008e2` generated, `7072de2b52`), 36,984: each
+    snapshot's ids are a generated constant, joined into one text when the build is compiled
+    (`LimitIds`); a row holds where its id lies in it and how long it is, so a row is 32 bytes of
+    `.rodata` and holds no pointer (`.data.rel.ro` -3,888, `.rodata` +2,392, the one body that
+    reads an id +163). On Windows each of the 81 pointers was a base relocation as well.
+  - CD4 (`8ac969a1cc`), 36,472: the owned address is read as four decimal octets, by the rules
+    of `core::net::Ipv4Addr`, which a test holds it to; `parse_owned_address` 1,082 to 574, and
+    the formatting writer CD3 already removed with `AddressText`.
 - **The rest, a choice for the main session.** About 15.5 KB more comes only from the two parts no
   step above touches: the open's walk of a plan (7.35 KB) and the lexer (6.9 KB). Either (a) a
   config whose document states a limit opens in a region the build laid out at the limit's
@@ -474,7 +489,7 @@ the bytes that changed remain. A body new to the door is placed by its line tabl
 |---|---:|---:|---|
 | app-transport | 84,152 | | |
 | config-policy | 42,512 | 22,456 (A, B); 22,104 (CD1) | `5562a45eea`, `a52b7fef64`; `08609fde90` |
-| config-document | 29,724 (over config-policy) | 49,844 (over config-policy after A); 46,636 (CD1); 40,884 (CD2) | `a52b7fef64`; `08609fde90`; `ab4697900f`, `9c2ae1ec7e` |
+| config-document | 29,724 (over config-policy) | 49,844 (over config-policy after A); 46,636 (CD1); 40,884 (CD2); 36,152 (CD3, CD2's ids, CD4) | `a52b7fef64`; `08609fde90`; `ab4697900f`, `9c2ae1ec7e`; `71eb8d309f` |
 | shared-key-ids | 25,040 | 18,000 (A); 17,520 (A, B) | `a1febb2838`; `169bf353cd` |
 | time-base | 15,776 | 7,072 (TB1) | `13ab09437c` |
 | remote-declaration-watch | 10,784 | | |
