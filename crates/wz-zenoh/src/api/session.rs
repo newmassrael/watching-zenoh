@@ -3296,11 +3296,11 @@ mod tokio_engine {
         match answer {
             Answer::Err { payload, encoding } => {
                 let hint = encoding_hint_of(encoding);
-                out.reply_err(
+                let _ = out.send_err(wz_session_core::query_sink::ErrParts::new(
                     hint.as_ref().map(|hint| hint.packed_id >> 1),
                     hint.as_ref().and_then(|hint| hint.schema.as_deref()),
                     &payload.to_bytes(),
-                );
+                ));
                 Ok(())
             }
             Answer::Sample(sample) => {
@@ -3335,8 +3335,16 @@ mod tokio_engine {
                 let meta = meta.with_shared(shared.as_ref());
                 let key = sample.key_expr.as_str();
                 match sample.kind {
-                    SampleKind::Put => out.reply_keyed_meta(key, &sample.payload.to_bytes(), meta),
-                    SampleKind::Delete => out.reply_keyed_del_meta(key, meta),
+                    SampleKind::Put => {
+                        out.send(wz_session_core::query_sink::AnswerParts::keyed_meta(
+                            key,
+                            &sample.payload.to_bytes(),
+                            meta,
+                        ))
+                    }
+                    SampleKind::Delete => out.send(
+                        wz_session_core::query_sink::AnswerParts::keyed_del_meta(key, meta),
+                    ),
                 }
                 .map_err(|refusal| zerror!("the reply to {key} was refused: {refusal}").into())
             }

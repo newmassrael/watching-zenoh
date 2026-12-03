@@ -53,6 +53,7 @@ use core::cell::Cell;
 use core::ffi::c_void;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicU32, Ordering};
+use wz_session_core::query_sink::AnswerParts;
 
 use wz_capi_port::{QueryHolder, QueryableSink};
 use wz_session_core::keyexpr_canon::CanonKey;
@@ -184,7 +185,7 @@ fn flush_one(
     } = reply;
     if kind == ReplyKind::Err {
         // UNPACKED. `EncodingHint::packed_id` is the wire word
-        // `(id << 1) | has_schema`, while `ReplyOut::reply_err` documents its
+        // `(id << 1) | has_schema`, while `wz_session_core::query_sink::ErrParts::encoding` documents its
         // `encoding_id` as the content-type prefix and packs it itself, so the
         // packed word would be shifted twice and put a different content type
         // on the wire. The zenoh-c ABI's Err arm does the same projection.
@@ -196,7 +197,9 @@ fn flush_one(
             Some(encoding) => (Some(encoding.packed_id >> 1), encoding.schema),
             None => (None, None),
         };
-        out.reply_err(id, schema, &payload);
+        let _ = out.send_err(wz_session_core::query_sink::ErrParts::new(
+            id, schema, &payload,
+        ));
         return Z_OK;
     }
     // One seam carries every metadata arm of a sample ([`ReplyMeta`]), a Put's and a Del's, read
@@ -204,9 +207,9 @@ fn flush_one(
     // the caller's ([`send_reply`]).
     let meta = meta.view(attachment.as_ref().map(|a| a.as_slice()), query_qos);
     reply_code(if kind == ReplyKind::Put {
-        out.reply_keyed_meta(keyexpr, &payload, meta)
+        out.send(AnswerParts::keyed_meta(keyexpr, &payload, meta))
     } else {
-        out.reply_keyed_del_meta(keyexpr, meta)
+        out.send(AnswerParts::keyed_del_meta(keyexpr, meta))
     })
 }
 
@@ -1781,7 +1784,7 @@ pub unsafe extern "C" fn z_query_reply(
 /// accepted only a keyexpr STRING-EQUAL to the query's and rejected the rest as
 /// a "named divergence" — that was wrong twice over: string equality against a
 /// query key that is routinely a PATTERN rejects the ordinary wildcard case, and
-/// the seam it claimed to be blocked on ([`ReplyOut::reply_keyed_del`]) was a
+/// the seam it claimed to be blocked on ([`AnswerParts::keyed_del`](wz_session_core::query_sink::AnswerParts::keyed_del)) was a
 /// ten-line addition to the Put arm's existing keyed family, not a missing
 /// concept. It was a cost-deferral wearing a divergence's clothes; the seam is
 /// now built, so there is nothing to diverge about.

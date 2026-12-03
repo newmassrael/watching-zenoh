@@ -637,7 +637,7 @@ storage-replication = [
 # `QueryView::attachment` (without it the answer always sees `None` and replies
 # to nothing). Adds `pubsub-attachment`: the AlignmentReply rides the reply
 # attachment (the inner MsgPut body ext), emitted via
-# `ReplyOut::reply_keyed_attached` (without it the reply carries no
+# `AnswerParts::keyed_attached` (without it the reply carries no
 # AlignmentReply and the asker cannot align). Implies storage-replication.
 storage-aligner = [
     "wz-storage/storage-aligner",

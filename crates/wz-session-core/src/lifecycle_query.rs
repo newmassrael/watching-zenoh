@@ -582,12 +582,12 @@ where
             );
             return;
         };
-        let _ = out.reply_keyed_encoded_parts(
+        let _ = out.send(crate::query_sink::AnswerParts::keyed_encoded_parts(
             key,
             sealed.get(..len).unwrap_or_default(),
             crate::sample::EncodingHint::APPLICATION_CBOR.packed_id,
             None,
-        );
+        ));
     }
 }
 
@@ -682,12 +682,12 @@ fn reply_json(out: &mut dyn ReplyOut, key: &str, body: &str) -> Result<(), Reply
     // The PACKED id (`id << 1`): its low bit says a schema string follows, so the
     // bare id of `application/json` (5) would announce a schema that is not there
     // and the querier would read the reply as malformed and close the session.
-    out.reply_keyed_encoded_parts(
+    out.send(crate::query_sink::AnswerParts::keyed_encoded_parts(
         key,
         body.as_bytes(),
         crate::sample::EncodingHint::APPLICATION_JSON.packed_id,
         None,
-    )
+    ))
 }
 
 /// One session a host holds, as the close query reads it. Implemented for the

@@ -1373,7 +1373,7 @@ fn leg_encoding_name(hint: &wz_session_core::sample::EncodingHint) -> String {
 /// The media type an admin leg replies in.
 ///
 /// One value for both uses, the reply and the manifest row: the answerer hands its
-/// parts to the reply ([`wz_session_core::query_sink::ReplyOut::reply_keyed_encoded_parts`])
+/// parts to the reply ([`wz_session_core::query_sink::AnswerParts::keyed_encoded_parts`])
 /// and the manifest writes the name the encoding SSOT gives the same parts
 /// ([`wz_session_core::encoding::write_encoding_mime_parts`]), so a leg cannot say one thing
 /// and reply another. The parts are borrowed from constants, so choosing an
@@ -2571,7 +2571,7 @@ pub struct AdminAnswerCtx<'a> {
 
 /// Stage one admin-space reply, logging a refusal the way upstream logs it.
 ///
-/// Every admin reply goes through `ReplyOut::reply_keyed_encoded_parts`, which can
+/// Every admin reply goes through `AnswerParts::keyed_encoded_parts`, which can
 /// refuse a key the query does not cover, and, on the fixed backing, a reply the
 /// session's stage has no room for. The handlers below only reply under a key they
 /// have already matched against the query, so a key refusal here is a handler
@@ -2587,7 +2587,14 @@ fn reply_leg(
     encoding: AdminLegEncoding,
 ) -> Result<(), wz_session_core::query_sink::ReplyError> {
     let (packed_id, schema) = encoding.parts();
-    let staged = out.reply_keyed_encoded_parts(key, body.as_bytes(), packed_id, schema);
+    let staged = out.send(
+        wz_session_core::query_sink::AnswerParts::keyed_encoded_parts(
+            key,
+            body.as_bytes(),
+            packed_id,
+            schema,
+        ),
+    );
     if let Err(e) = &staged {
         log::error!("Error sending AdminSpace reply: {:?}", e);
     }
@@ -2821,11 +2828,11 @@ fn refuse_too_large(out: &mut dyn wz_session_core::query_sink::ReplyOut, overflo
     // whole message; if it were not, an Err reply with a cut message is the one
     // thing not worth sending.
     if let Ok(text) = message.finish() {
-        out.reply_err(
+        let _ = out.send_err(wz_session_core::query_sink::ErrParts::new(
             Some(u32::from(wz_session_core::encoding::ID_APPLICATION_JSON)),
             None,
             text.as_bytes(),
-        );
+        ));
     }
 }
 
@@ -3283,7 +3290,7 @@ where
 /// Final — zenoh's bare ResponseFinal on deny, `:462-467`) and RETURNS
 /// [`AdminAnswerOutcome::DeniedRead`], which is the host's cue to emit the deny
 /// diagnostic zenoh logs inside its own gate. The reply path is the same
-/// `reply_keyed_encoded_parts` the Session queryable uses.
+/// `AnswerParts::keyed_encoded_parts` the Session queryable uses.
 ///
 /// `plugins` is the node's compiled-in subsystem registry (surface A/B/C); it is
 /// consumed by [`AdminLocalData::plugins`] unconditionally (so the parameter is
@@ -3417,7 +3424,7 @@ pub struct AdminRouterCtx<'a> {
 /// only its one entry, so the enumerate+intersect path subsumes zenoh's `route_
 /// successor(src,dst)` perf shortcut (`:896-904`) — same observable result, no
 /// separate parse. `read=false` answers NOTHING (the dispatch SSOT still emits the
-/// terminating Final). The reply path is the same `reply_keyed_encoded` the Session
+/// terminating Final). The reply path is the same `AnswerParts::keyed_encoded` the Session
 /// queryable uses. The signature is feature-toggle-independent; the reply BODY is
 /// `#[cfg]`-gated (the caller passes an empty/`None` ctx with the feature off).
 ///
@@ -3502,7 +3509,14 @@ fn answer_wz_json(
     };
     let (packed_id, schema) = AdminLegEncoding::Json.parts();
     // A refusal here is the fixed backing's, which a router does not have; the sink counts it.
-    let _ = out.reply_keyed_encoded_parts(key, body.as_bytes(), packed_id, schema);
+    let _ = out.send(
+        wz_session_core::query_sink::AnswerParts::keyed_encoded_parts(
+            key,
+            body.as_bytes(),
+            packed_id,
+            schema,
+        ),
+    );
     AdminAnswerOutcome::Served
 }
 

@@ -403,7 +403,7 @@ mod tests {
             |body| body.push_str("{\"v\":1}"),
             |out, key, body| {
                 seen.push((String::from(key), String::from(body)));
-                out.reply_keyed_encoded_parts(key, b"sealed", 16, None)
+                out.send(AnswerParts::keyed_encoded_parts(key, b"sealed", 16, None))
             },
         );
         assert_eq!(sent, Ok(()));

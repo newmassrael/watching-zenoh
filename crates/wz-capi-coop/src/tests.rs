@@ -11,6 +11,8 @@ use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+#[cfg(feature = "query")]
+use wz_session_core::query_sink::AnswerParts;
 
 use crate::EngineHold;
 use wz_capi_port::{
@@ -1220,7 +1222,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             false,
                             BoxedQuerySink::new(
                                 move |query: &dyn QueryView, out: &mut dyn ReplyOut| {
-                                    let _ = out.reply_keyed(query.keyexpr(), value);
+                                    let _ = out.send(AnswerParts::keyed(query.keyexpr(), value));
                                 },
                             ),
                         )
@@ -1240,12 +1242,12 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             false,
                             BoxedQuerySink::new(
                                 move |query: &dyn QueryView, out: &mut dyn ReplyOut| {
-                                    let _ = out.reply_keyed_stamped(
+                                    let _ = out.send(AnswerParts::keyed_stamped(
                                         query.keyexpr(),
                                         value,
                                         None,
-                                        &stamp,
-                                    );
+                                        (&stamp).into(),
+                                    ));
                                 },
                             ),
                         )
@@ -1265,7 +1267,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             BoxedQuerySink::new(
                                 move |_query: &dyn QueryView, out: &mut dyn ReplyOut| {
                                     for answered in keys {
-                                        let _ = out.reply_keyed(answered, value);
+                                        let _ = out.send(AnswerParts::keyed(answered, value));
                                     }
                                 },
                             ),

@@ -993,11 +993,13 @@ fn send_sealed(
         let Some(len) = host.seal_reply(to, body.as_bytes(), &mut sealed[..]) else {
             return Ok(());
         };
-        out.reply_keyed_encoded_parts(
-            key,
-            sealed.get(..len).unwrap_or_default(),
-            packed_no_schema(ID_APPLICATION_CBOR),
-            None,
+        out.send(
+            wz_session_core::query_sink::AnswerParts::keyed_encoded_parts(
+                key,
+                sealed.get(..len).unwrap_or_default(),
+                packed_no_schema(ID_APPLICATION_CBOR),
+                None,
+            ),
         )
     })
 }

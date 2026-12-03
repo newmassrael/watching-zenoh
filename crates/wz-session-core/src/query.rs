@@ -49,7 +49,7 @@
 //!   no `Future` in the trait surface; the dispatch path stays
 //!   suitable for the `(c11, bare_metal)` runtime crate target.
 //! - **Separation of concerns**: "what to reply" lives in user code
-//!   (`QueryResponder::send_reply` / `_del` / `_err`); "how to
+//!   (`QueryResponder::send` / `send_err`); "how to
 //!   reply" (frame envelope, sn assignment, link write) lives in
 //!   the runtime (R121j-5c).
 //!
@@ -121,16 +121,10 @@ use crate::reply_acceptance::ReplyKeyExpr;
 // S9a — the replies a queryable stages and the Finals owed after them: a `Vec`
 // on the growable backing and tables that refuse and count on the fixed one.
 #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
-use crate::reply_stage::{
-    EncodingParts, PartsKind, ReplyParts, ReplyStage, RequestFinals, StagesReplies,
-};
+use crate::reply_stage::{PartsKind, ReplyParts, ReplyStage, RequestFinals, StagesReplies};
 // The owned dispatch, the heap profile's, takes each request as an arrival of its own.
 #[cfg(all(feature = "codec-request", feature = "alloc"))]
 use crate::reply_stage::Arrival;
-// The staging methods that take an owned hint (the timestamp) are the heap profile's: a build
-// with no allocator stages through `ReplyParts`.
-#[cfg(all(feature = "codec-request", feature = "alloc"))]
-use crate::reply_stage::TimestampParts;
 // `CodecError` is referenced only by `into_response`, which lives in the
 // `all(codec-response, alloc)` impl block (ResponseOwned is alloc-backed),
 // so the import must carry the same gate — otherwise a
@@ -195,11 +189,6 @@ use crate::network_message::NetworkMessage;
 use crate::query_sink::BorrowedQuery;
 #[cfg(feature = "alloc")]
 use crate::query_sink::BoxedQuerySink;
-// `ReplyMeta` carries `alloc`-gated hint types and its only sites here are
-// `QueryResponder`'s staging methods, so it follows `BorrowedQuery`'s gate —
-// the one that block itself carries — rather than the unconditional trio's.
-#[cfg(all(feature = "codec-request", feature = "alloc"))]
-use crate::query_sink::ReplyMeta;
 // `ReplyError` is what `QueryResponder`'s keyed staging methods return, so it
 // carries their gate for the same reason `ReplyMeta` does.
 #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
@@ -1468,8 +1457,7 @@ impl QueryReply {
 }
 
 /// Short-lived borrow handed to a user `on_query` callback. The
-/// callback uses [`Self::send_reply`] / [`Self::send_reply_del`] /
-/// [`Self::send_err`] to push outbound records into the registry-
+/// callback uses [`Self::send`] / [`Self::send_err`] to push outbound records into the registry-
 /// owned `QueryReply` queue. The Responder is dropped before the
 /// dispatch loop advances to the next matched queryable, so user
 /// closures cannot retain the borrow.
@@ -1487,7 +1475,7 @@ pub struct QueryResponder<'a> {
     keyexpr_literal: LiteralKey<'a>,
     replies: &'a mut dyn StagesReplies,
     /// R121j-3c — optional responder identity attached to every
-    /// subsequent send_reply / send_reply_del / send_err. `None`
+    /// subsequent send / send_err. `None`
     /// emits no envelope-level responder ext; `Some` stamps the
     /// tuple onto every pushed [`QueryReply`] so
     /// [`QueryReply::into_response`] threads it into
@@ -1505,7 +1493,7 @@ pub struct QueryResponder<'a> {
     /// Only the MODE is stored, not a second keyexpr: the expression to gate
     /// against is `keyexpr_literal`, which this responder already holds because
     /// it is the query's own. That is also why the check is free for the
-    /// bound-keyexpr methods ([`Self::send_reply`] and kin) — they stage under
+    /// answers under the query's own key ([`AnswerParts::put`] and kin) — they stage under
     /// `keyexpr_literal` itself, which always intersects itself, so they are
     /// deliberately not routed through the gate.
     accept: ReplyKeyExpr,
@@ -1768,311 +1756,13 @@ impl<'a> QueryResponder<'a> {
         })
     }
 
-    /// Emit a Put-form data reply with the given payload bytes.
-    /// Multiple calls accumulate; the registry passes the
-    /// caller-owned `Vec<QueryReply>` back so each push is one
-    /// outbound Response frame on the wire (per zenoh-pico's "many
-    /// replies + one final" semantics).
+    /// Stage the Err answer `parts` describe ([`ReplyOut::send_err`]) under the query's own key.
+    /// Its encoding id (with the optional schema) maps onto
+    /// `crate::response_build::ResponseErrBuilder::encoding` at frame-emit time; `None` skips the
+    /// encoding ext and leaves `payload` to the peer's default interpretation.
     ///
-    /// S9a — fallible: on the fixed backing a payload longer than
-    /// [`caps::MAX_REPLY_PAYLOAD_BYTES`] or a stage with no room is refused
-    /// ([`ReplyError::PayloadTooLarge`], [`ReplyError::StagingFull`]) and
-    /// counted, and nothing is staged. The growable backing refuses nothing.
-    pub fn send_reply(&mut self, payload: &[u8]) -> Result<(), ReplyError> {
-        self.send(AnswerParts::put(payload))
-    }
-
-    /// Emit a Put-form reply stamped with an explicit, concrete
-    /// `keyexpr` instead of the bound query keyexpr. The per-key reply
-    /// shape a queryable answering a WILDCARD query needs: each stored
-    /// key replies under its own keyexpr, not the wildcard the querier
-    /// asked under (zenoh's storage `get_matching_keys` reply per key).
-    /// The wire echo already threads a per-record keyexpr through
-    /// `QueryReply::into_response`
-    /// (`ResponseReplyBuilder` of the literal key), so
-    /// this just stages the override literal rather than the bound one.
-    /// A keyexpr the inbound query does not cover (`reply ⊆ query`) is
-    /// refused with [`ReplyError::KeyExprNotMatch`] unless the query carried
-    /// `_anyke`, and nothing is staged — as for every keyed method here.
-    pub fn send_reply_keyed(&mut self, keyexpr: &str, payload: &[u8]) -> Result<(), ReplyError> {
-        self.send(AnswerParts::keyed(keyexpr, payload))
-    }
-
-    /// Emit a Put-form reply carrying the full stored-value metadata: an
-    /// explicit `keyexpr`, the value `encoding` (the `MsgPut` E-flag), and
-    /// the value `timestamp` (the T-flag). The faithful per-version reply a
-    /// storage emits — zenoh
-    /// `q.reply(key, payload).encoding(entry.encoding).timestamp(entry.timestamp)`
-    /// (`storages_mgt/service.rs:575-577 (wildcard) / :609-611 (non-wild)`).
-    /// Both metadata fields thread through [`QueryReply::into_response`] into
-    /// [`crate::response_build::ResponseReplyBuilder`] (the encoding emitted
-    /// iff `pubsub-encoding` is on, the timestamp iff `pubsub-timestamp` is
-    /// on — the wz MsgPut metadata policy gates).
-    #[cfg(feature = "alloc")]
-    pub fn send_reply_keyed_stamped(
-        &mut self,
-        keyexpr: &str,
-        payload: &[u8],
-        encoding: Option<&EncodingHint>,
-        timestamp: &TimestampHint,
-    ) -> Result<(), ReplyError> {
-        self.send(AnswerParts::keyed_stamped(
-            keyexpr,
-            payload,
-            encoding.map(EncodingParts::of),
-            TimestampParts::of(timestamp),
-        ))
-    }
-
-    /// R311y75 — emit a Put-form recovery reply carrying the full recovery
-    /// metadata: an explicit `keyexpr`, the value `payload`, an optional
-    /// value `encoding` (the `MsgPut` E-flag), the value `timestamp` (the
-    /// T-flag), AND the sample's `source_info` (the inner-body source_info
-    /// ext id 0x01). The faithful shape an `ext-pubsub-advanced-cache`
-    /// recovery reply needs — each retransmitted sample replies under its
-    /// own key carrying the `(zid, eid, sn)` the subscriber re-keys /
-    /// reorders it by (zenoh replies the cached `Sample` whole, so its
-    /// `SourceInfo` rides back). The source_info threads through
-    /// [`QueryReply::into_response`] into
-    /// [`crate::response_build::ResponseReplyBuilder::source_info`] (emitted
-    /// iff `reply-source-info` is on, the advanced-recovery gate).
-    #[cfg(feature = "alloc")]
-    pub fn send_reply_keyed_sourced(
-        &mut self,
-        keyexpr: &str,
-        payload: &[u8],
-        encoding: Option<&EncodingHint>,
-        timestamp: &TimestampHint,
-        source_info: Option<&SourceInfo>,
-    ) -> Result<(), ReplyError> {
-        self.send(AnswerParts::keyed_sourced(
-            keyexpr,
-            payload,
-            encoding.map(EncodingParts::of),
-            TimestampParts::of(timestamp),
-            source_info,
-        ))
-    }
-
-    /// Emit a Put-form reply carrying an opaque `attachment` side-band (and
-    /// an optional value `encoding`) under an explicit `keyexpr` — the
-    /// faithful shape a storage **aligner** answers a query with: the
-    /// serialized `AlignmentReply` rides the reply attachment (the inner
-    /// `MsgPut` body ext id 0x03) while the stored value, if any, rides the
-    /// `payload` (+ its `encoding`). zenoh
-    /// `q.reply(key, value).encoding(enc).attachment(bincode(reply))`
-    /// (`replication/core/aligner_query.rs:340-358`). A metadata-only reply
-    /// passes an empty `payload` (an empty-payload Put), since the attachment
-    /// is Put-only (zenoh-pico gates `has_attachment` on `_is_put`). The
-    /// attachment threads through [`QueryReply::into_response`] into
-    /// [`crate::response_build::ResponseReplyBuilder::attachment`] (emitted
-    /// iff `pubsub-attachment` is on, the wz Put-body attachment policy gate).
-    /// No timestamp — the aligner orders by the `EventMetadata` it carries in
-    /// the attachment, not a reply T-flag.
-    #[cfg(feature = "alloc")]
-    pub fn send_reply_keyed_attached(
-        &mut self,
-        keyexpr: &str,
-        payload: &[u8],
-        encoding: Option<&EncodingHint>,
-        attachment: &[u8],
-    ) -> Result<(), ReplyError> {
-        self.send(AnswerParts::keyed_attached(
-            keyexpr,
-            payload,
-            encoding.map(EncodingParts::of),
-            attachment,
-        ))
-    }
-
-    /// Emit a Put-form reply under an explicit `keyexpr` carrying a value
-    /// `encoding` (the `MsgPut` E-flag) but NO timestamp and NO attachment —
-    /// the content-typed introspection reply the admin space needs
-    /// (`@/<zid>/<whatami>` `local_data` as `application/json`, zenoh
-    /// `adminspace.rs:697-700`). Distinct from
-    /// [`Self::send_reply_keyed_stamped`] (which always stamps a T-flag) and
-    /// [`Self::send_reply_keyed_attached`] (which always carries an attachment
-    /// ext): a queryable that types its value without versioning it gets the
-    /// E-flag alone.
-    #[cfg(feature = "alloc")]
-    pub fn send_reply_keyed_encoded(
-        &mut self,
-        keyexpr: &str,
-        payload: &[u8],
-        encoding: Option<&EncodingHint>,
-    ) -> Result<(), ReplyError> {
-        self.send(AnswerParts::keyed_encoded(
-            keyexpr,
-            payload,
-            encoding.map(EncodingParts::of),
-        ))
-    }
-
-    /// `Self::send_reply_keyed_encoded` with the encoding given as borrowed
-    /// parts, so a handler with an encoding and no owned hint stages its reply
-    /// without making one. The same reply, the same refusals.
-    pub fn send_reply_keyed_encoded_parts(
-        &mut self,
-        keyexpr: &str,
-        payload: &[u8],
-        encoding: EncodingParts<'_>,
-    ) -> Result<(), ReplyError> {
-        self.send(AnswerParts::keyed_encoded(keyexpr, payload, Some(encoding)))
-    }
-
-    /// Emit a Del-form reply — the queryable signals that the value
-    /// at this keyexpr is being deleted / cleared. No payload bytes
-    /// (the inner `MsgDel` body carries only a header + optional
-    /// timestamp). Fallible for the reason [`Self::send_reply`] is.
-    pub fn send_reply_del(&mut self) -> Result<(), ReplyError> {
-        self.send(AnswerParts::del())
-    }
-
-    /// R311y294 — the Del-arm mirror of [`Self::send_reply_keyed`]: emit a
-    /// Del-form reply stamped with an explicit, concrete reply keyexpr instead
-    /// of the query keyexpr the responder is bound to.
-    ///
-    /// This closes an ASYMMETRY, not a missing concept. The Put arm has carried
-    /// a keyed form since per-key replies landed, for the reason a wildcard
-    /// query needs it: a queryable asked under `a/**` must answer with each
-    /// CONCRETE key, not the pattern. A Del reply retracting one stored key has
-    /// exactly the same need — a storage clearing `a/b` in answer to a get on
-    /// `a/**` has no way to say so through [`Self::send_reply_del`], which can
-    /// only ever emit the bound (pattern) key.
-    ///
-    /// No codec work is involved: the `into_response` Del arm already encodes
-    /// under whatever `keyexpr_literal` the record carries, so this is that same
-    /// record with the caller's key. As with the Put arm, a keyexpr the
-    /// querier's query does not cover (the `reply ⊆ query` zenoh contract) is
-    /// refused with [`ReplyError::KeyExprNotMatch`] unless the query carried
-    /// `_anyke`.
-    ///
-    /// First consumer: `wz-capi-pico`'s `z_query_reply_del`, whose pico
-    /// counterpart takes an arbitrary keyexpr
-    /// (`~/zenoh-pico/include/zenoh-pico/api/primitives.h:2846`).
-    pub fn send_reply_keyed_del(&mut self, keyexpr: &str) -> Result<(), ReplyError> {
-        self.send(AnswerParts::keyed_del(keyexpr))
-    }
-
-    /// R311y247 — the Del-arm mirror of [`Self::send_reply_keyed_sourced`]:
-    /// emit a Del-form reply carrying the sample's `source_info` (the inner
-    /// push-body source_info ext id 0x01). A Del body shares the push-body
-    /// `_commons`, so source_info rides a Del reply exactly as it rides a Put
-    /// reply; the emission is gated `reply-source-info` at the codec
-    /// ([`crate::response_build::ResponseReplyBuilder::source_info`], reached
-    /// via [`QueryReply::into_response`]). Replies under the responder's bound
-    /// keyexpr like [`Self::send_reply_del`] — no payload / encoding (a Del
-    /// body carries neither) and no timestamp (the recovery subscriber orders
-    /// by the source_info `sn`). Closes the reply-Del handler-level gap left by
-    /// [`Self::send_reply_del`] (which stamps no source_info), so the Del
-    /// carrier is reachable without dropping to the low-level
-    /// `ResponseReplyBuilder`.
-    #[cfg(feature = "alloc")]
-    pub fn send_reply_del_sourced(
-        &mut self,
-        source_info: Option<&SourceInfo>,
-    ) -> Result<(), ReplyError> {
-        self.send(AnswerParts::del_sourced(source_info))
-    }
-
-    /// The Del-arm mirror of [`Self::send_reply_keyed_sourced`]: a Del-form
-    /// reply under an explicit concrete `keyexpr`, carrying the sample's
-    /// `timestamp` (the inner `MsgDel` T-flag) AND its `source_info` (the
-    /// push-body ext id 0x01).
-    ///
-    /// The union of what [`Self::send_reply_keyed_del`] (key, no metadata) and
-    /// [`Self::send_reply_del_sourced`] (source_info, bound key, no timestamp)
-    /// each carried half of. No codec work: the `into_response` Del arm already
-    /// threads `keyexpr_literal`, `timestamp` and `source_info` onto the
-    /// `MsgDel` body — a Del body shares the push-body `_commons` with a Put, so
-    /// each rides exactly as it does on the Put arm. What was missing was a
-    /// staging call that sets all three at once, which is precisely the record
-    /// an `ext-pubsub-advanced-cache` recovery reply for a cached DELETE needs.
-    ///
-    /// As on the Put arm, a keyexpr the querier's query does not cover (the
-    /// `reply ⊆ query` contract) is refused with
-    /// [`ReplyError::KeyExprNotMatch`] unless the query carried `_anyke`.
-    #[cfg(feature = "alloc")]
-    pub fn send_reply_keyed_del_sourced(
-        &mut self,
-        keyexpr: &str,
-        timestamp: &TimestampHint,
-        source_info: Option<&SourceInfo>,
-    ) -> Result<(), ReplyError> {
-        self.send(AnswerParts::keyed_del_sourced(
-            keyexpr,
-            TimestampParts::of(timestamp),
-            source_info,
-        ))
-    }
-
-    /// R311y562 — stage a Put-form reply under an explicit `keyexpr` carrying
-    /// every metadata arm [`ReplyMeta`] holds, in one call. The staging type
-    /// [`QueryReply::Reply`] has always had all four slots; what was missing
-    /// was a way to FILL them together, so a caller holding an options struct
-    /// (the pico ABI's `z_query_reply`) or a whole cached sample (the advanced
-    /// cache's recovery replay) had to pick the nearest per-combination arm and
-    /// lose the rest.
-    ///
-    /// Every field routes to the same [`crate::response_build::ResponseReplyBuilder`]
-    /// setter its per-combination arm used, so each stays behind its own policy
-    /// gate (`pubsub-encoding` / `pubsub-timestamp` / `pubsub-attachment` /
-    /// `reply-source-info`) — this seam adds no wire arm, it only stops
-    /// dropping the ones already built.
-    #[cfg(feature = "alloc")]
-    pub fn send_reply_keyed_meta(
-        &mut self,
-        keyexpr: &str,
-        payload: &[u8],
-        meta: ReplyMeta<'_>,
-    ) -> Result<(), ReplyError> {
-        self.send(AnswerParts::keyed_meta(keyexpr, payload, meta))
-    }
-
-    /// R311y562 — the Del-arm mirror of [`Self::send_reply_keyed_meta`].
-    ///
-    /// `meta.encoding` is dropped rather than staged, and that is the WIRE's
-    /// rule, not a shortcut: `_z_push_body_encode` reads the encoding only in
-    /// the `_is_put` branch
-    /// (`vendor/zenoh-pico/src/protocol/codec/message.c:269-276`), and zenoh's
-    /// `Del` declares no encoding field either, so staging one would put a
-    /// value into the reply record that the codec then silently discards — a
-    /// staged value that cannot reach the wire is worse than an honest drop,
-    /// because the next reader of the record believes it was sent.
-    ///
-    /// R311y769 — `meta.attachment` IS staged now, and it was the same argument
-    /// applied to a premise that turned out to be false. The `has_attachment =
-    /// _is_put && ..` gate quoted here (`message.c:263`) is pico's EMIT
-    /// behaviour; zenoh's `ReplyBody` is a `PushBody` whose `Del` declares
-    /// `ext_attachment` outright (`zenoh-protocol/src/zenoh/del.rs:47,60`), and
-    /// [`ResponseReplyBuilder`]
-    /// now emits it under the Del arm's own ext id. The drop here was the LAST
-    /// link in a chain that was otherwise already complete: `wz-capi-c`'s
-    /// `z_query_reply_del_options_t.attachment` is taken and carried, its
-    /// `flush_one` hands it over in the `ReplyMeta`, and
-    /// `QueryReply::into_response` threads it into the builder for both arms —
-    /// so a C caller's attachment travelled the whole way and died on this one
-    /// hardcoded `None`.
-    #[cfg(feature = "alloc")]
-    pub fn send_reply_keyed_del_meta(
-        &mut self,
-        keyexpr: &str,
-        meta: ReplyMeta<'_>,
-    ) -> Result<(), ReplyError> {
-        self.send(AnswerParts::keyed_del_meta(keyexpr, meta))
-    }
-
-    /// Emit an Err reply. `encoding_id` (with optional `schema`)
-    /// maps onto `crate::response_build::ResponseErrBuilder::encoding`
-    /// at frame-emit
-    /// time — pass `None` to skip the encoding ext and rely on the
-    /// peer's default interpretation of `payload`.
-    ///
-    /// R311y315 — gated on `query-reply-err` alongside the
-    /// `QueryReply::Err` variant it stages. Before this it was an
-    /// ungated `pub fn` on a `pub` type in a `pub mod`, so it was a
-    /// public bypass of the very gate the trait-level
-    /// [`ReplyOut::reply_err`] forwarding was enforcing.
+    /// Gated on `query-reply-err` alongside the `QueryReply::Err` variant it stages: an ungated
+    /// one would be a public way past the gate the trait's `send_err` keeps.
     #[cfg(feature = "query-reply-err")]
     pub fn send_err(&mut self, parts: ErrParts<'_>) -> Result<(), ReplyError> {
         self.stage(Asked {
@@ -2087,7 +1777,7 @@ impl<'a> QueryResponder<'a> {
     }
 
     /// R121j-3c — attach a responder identity that every subsequent
-    /// `send_reply` / `send_reply_del` / `send_err` call stamps onto
+    /// `send` / `send_err` call stamps onto
     /// the pushed `QueryReply`. The stamp propagates through
     /// `QueryReply::into_response` into
     /// `crate::session_glue::ResponseReplyBuilder::responder` /
@@ -2140,9 +1830,9 @@ impl<'a> QueryResponder<'a> {
 
     /// Let this responder stamp a reply its handler gave no timestamp, with the next stamp of
     /// `clock` (the `reply-auto-timestamp` policy: the host hands the node's clock to a queryable
-    /// that stamps, and nothing otherwise). It reaches the four plain reply forms:
-    /// [`Self::send_reply`], [`Self::send_reply_keyed`], [`Self::send_reply_del`] and
-    /// [`Self::send_reply_keyed_del`]. A form that carries its own timestamp keeps it, and a
+    /// that stamps, and nothing otherwise). It reaches the answers whose parts ask for it
+    /// ([`AnswerParts::auto_stamp`]: `put`, `keyed`, `del` and `keyed_del`). A form that carries its
+    /// own timestamp keeps it, and a
     /// form that is deliberately unstamped (an introspection reply, a reply a recovering
     /// subscriber orders by its own metadata, an error) stays without one. Calling it again
     /// replaces the clock (last-wins).
@@ -2206,7 +1896,7 @@ fn responder_parts(responder: &Option<(heapless::Vec<u8, 16>, u32)>) -> Option<(
 /// wrapper's `PhantomData` scaffolding used to, so the indirection (and
 /// its scaffolding) is gone.
 ///
-/// `reply_err` keeps the `query-reply-err` gate. R311y315 — it is no
+/// The trait's `send_err` keeps the `query-reply-err` gate. R311y315 — it is no
 /// longer that feature's SOLE enforcement point, and the claim that it
 /// was is what made the old wording wrong: `into_response` carries no
 /// gate of its own, so while `QueryReply::Err`, `send_err` and this
@@ -4269,6 +3959,8 @@ pub fn response_final_for(rid: crate::wire_id::RequestId) -> ResponseFinalOwned 
 ))]
 mod tests {
     use super::*;
+    use crate::query_sink::ReplyMeta;
+    use crate::reply_stage::TimestampParts;
 
     /// The Finals a test's dispatch left owed to its rows (link 1), each let go of in the order the
     /// rows lie, as a caller does once the replies are sent.
@@ -4538,13 +4230,13 @@ mod tests {
         let o = ours.clone();
         reg.register("ours/temp", move |_query, responder| {
             o.fetch_add(1, Ordering::SeqCst);
-            responder.reply(b"42.0");
+            let _ = responder.send(AnswerParts::put(b"42.0"));
         })
         .expect("no quota is stated on this table");
         let t = theirs.clone();
         reg.register("theirs/temp", move |_query, responder| {
             t.fetch_add(1, Ordering::SeqCst);
-            responder.reply(b"0.0");
+            let _ = responder.send(AnswerParts::put(b"0.0"));
         })
         .expect("no quota is stated on this table");
 
@@ -4585,13 +4277,13 @@ mod tests {
         let o = ours.clone();
         reg.register("ours/temp", move |_q, r| {
             o.fetch_add(1, Ordering::SeqCst);
-            r.reply(b"42.0");
+            let _ = r.send(AnswerParts::put(b"42.0"));
         })
         .expect("no quota is stated on this table");
         let t = theirs.clone();
         reg.register("theirs/temp", move |_q, r| {
             t.fetch_add(1, Ordering::SeqCst);
-            r.reply(b"0.0");
+            let _ = r.send(AnswerParts::put(b"0.0"));
         })
         .expect("no quota is stated on this table");
 
@@ -4669,7 +4361,7 @@ mod tests {
         let counter = invocations.clone();
         reg.register("home/temp", move |_query, responder| {
             counter.fetch_add(1, Ordering::SeqCst);
-            responder.reply(b"42.0");
+            let _ = responder.send(AnswerParts::put(b"42.0"));
         })
         .expect("no quota is stated on this table");
 
@@ -4701,7 +4393,7 @@ mod tests {
         let counter = invocations.clone();
         reg.register("home/**", move |_q, responder| {
             counter.fetch_add(1, Ordering::SeqCst);
-            responder.reply(b"ok");
+            let _ = responder.send(AnswerParts::put(b"ok"));
         })
         .expect("no quota is stated on this table");
 
@@ -4734,7 +4426,7 @@ mod tests {
         let counter = invocations.clone();
         reg.register("@zid/100a0c/3912/aligner", move |_q, responder| {
             counter.fetch_add(1, Ordering::SeqCst);
-            responder.reply(b"ok");
+            let _ = responder.send(AnswerParts::put(b"ok"));
         })
         .expect("no quota is stated on this table");
 
@@ -5148,8 +4840,8 @@ mod tests {
         // wildcard-get reply shape.
         let mut reg = QueryableRegistry::new();
         reg.register("demo/**", |_q, responder| {
-            responder.reply_keyed("demo/a", b"v1").unwrap();
-            responder.reply_keyed("demo/b", b"v2").unwrap();
+            responder.send(AnswerParts::keyed("demo/a", b"v1")).unwrap();
+            responder.send(AnswerParts::keyed("demo/b", b"v2")).unwrap();
         })
         .expect("no quota is stated on this table");
 
@@ -5230,10 +4922,10 @@ mod tests {
         {
             let mut responder = responder_over(&mut stage);
             responder.with_reply_clock(&clock);
-            responder.send_reply(b"v").unwrap();
-            responder.send_reply_keyed("demo/a", b"w").unwrap();
-            responder.send_reply_del().unwrap();
-            responder.send_reply_keyed_del("demo/a").unwrap();
+            responder.send(AnswerParts::put(b"v")).unwrap();
+            responder.send(AnswerParts::keyed("demo/a", b"w")).unwrap();
+            responder.send(AnswerParts::del()).unwrap();
+            responder.send(AnswerParts::keyed_del("demo/a")).unwrap();
         }
         assert_eq!(
             staged_timestamps(&stage),
@@ -5256,10 +4948,10 @@ mod tests {
         let mut stage = ReplyStage::new();
         {
             let mut responder = responder_over(&mut stage);
-            responder.send_reply(b"v").unwrap();
+            responder.send(AnswerParts::put(b"v")).unwrap();
             responder.with_reply_clock(&silent);
-            responder.send_reply(b"w").unwrap();
-            responder.send_reply_del().unwrap();
+            responder.send(AnswerParts::put(b"w")).unwrap();
+            responder.send(AnswerParts::del()).unwrap();
         }
         assert_eq!(staged_timestamps(&stage), [None, None, None]);
         assert_eq!(
@@ -5282,9 +4974,14 @@ mod tests {
             let mut responder = responder_over(&mut stage);
             responder.with_reply_clock(&clock);
             responder
-                .send_reply_keyed_stamped("demo/a", b"v", None, &own)
+                .send(AnswerParts::keyed_stamped(
+                    "demo/a",
+                    b"v",
+                    None,
+                    (&own).into(),
+                ))
                 .unwrap();
-            responder.send_reply(b"w").unwrap();
+            responder.send(AnswerParts::put(b"w")).unwrap();
         }
         assert_eq!(
             staged_timestamps(&stage),
@@ -5309,7 +5006,7 @@ mod tests {
             let mut responder = responder_over(&mut stage);
             responder.with_reply_clock(&clock);
             responder
-                .send_reply_keyed_attached("demo/a", b"v", None, b"meta")
+                .send(AnswerParts::keyed_attached("demo/a", b"v", None, b"meta"))
                 .unwrap();
         }
         assert_eq!(staged_timestamps(&stage), [None]);
@@ -5332,14 +5029,14 @@ mod tests {
             let mut responder = responder_over(&mut stage);
             responder.with_reply_clock(&clock);
             assert_eq!(
-                responder.send_reply_keyed("other/x", b"v"),
+                responder.send(AnswerParts::keyed("other/x", b"v")),
                 Err(crate::query_sink::ReplyError::KeyExprNotMatch)
             );
             assert_eq!(
-                responder.send_reply_keyed_del("other/x"),
+                responder.send(AnswerParts::keyed_del("other/x")),
                 Err(crate::query_sink::ReplyError::KeyExprNotMatch)
             );
-            responder.send_reply(b"w").unwrap();
+            responder.send(AnswerParts::put(b"w")).unwrap();
         }
         assert_eq!(staged_timestamps(&stage), [Some((100, vec![0x2a]))]);
         assert_eq!(
@@ -5361,7 +5058,12 @@ mod tests {
                 schema: None,
             };
             responder
-                .reply_keyed_stamped("demo/a", b"v1", Some(&enc), &ts)
+                .send(AnswerParts::keyed_stamped(
+                    "demo/a",
+                    b"v1",
+                    Some((&enc).into()),
+                    (&ts).into(),
+                ))
                 .unwrap();
         })
         .expect("no quota is stated on this table");
@@ -5407,7 +5109,7 @@ mod tests {
         }
     }
 
-    /// A8a — the aligner reply seam end-to-end: `reply_keyed_attached` stages
+    /// A8a — the aligner reply seam end-to-end: `AnswerParts::keyed_attached` stages
     /// a QueryReply carrying the attachment (the serialized AlignmentReply)
     /// alongside the value + encoding, and `into_response` threads it onto the
     /// inner MsgPut's body attachment ext (id 0x03) on the wire. Proves the
@@ -5434,7 +5136,12 @@ mod tests {
             // upstream nor wz's own aligner performs. The responder gate is what
             // surfaced it; the fixture was what was wrong.
             responder
-                .reply_keyed_attached("@zid/aligner", b"stored-value", Some(&enc), b"align-reply")
+                .send(AnswerParts::keyed_attached(
+                    "@zid/aligner",
+                    b"stored-value",
+                    Some((&enc).into()),
+                    b"align-reply",
+                ))
                 .unwrap();
         })
         .expect("no quota is stated on this table");
@@ -5499,7 +5206,7 @@ mod tests {
     fn responder_send_reply_del_emits_del_arm() {
         let mut reg = QueryableRegistry::new();
         reg.register("clear/me", |_q, responder| {
-            responder.reply_del();
+            let _ = responder.send(AnswerParts::del());
         })
         .expect("no quota is stated on this table");
 
@@ -5531,7 +5238,7 @@ mod tests {
     fn responder_send_err_emits_err_with_encoding_tuple() {
         let mut reg = QueryableRegistry::new();
         reg.register("error/path", |_q, responder| {
-            responder.reply_err(Some(4), Some(&b"schema_v1"[..]), b"oops");
+            let _ = responder.send_err(ErrParts::new(Some(4), Some(&b"schema_v1"[..]), b"oops"));
         })
         .expect("no quota is stated on this table");
 
@@ -5565,9 +5272,9 @@ mod tests {
     fn responder_supports_multiple_replies_per_query() {
         let mut reg = QueryableRegistry::new();
         reg.register("series/data", |_q, responder| {
-            responder.reply(b"sample-1");
-            responder.reply(b"sample-2");
-            responder.reply(b"sample-3");
+            let _ = responder.send(AnswerParts::put(b"sample-1"));
+            let _ = responder.send(AnswerParts::put(b"sample-2"));
+            let _ = responder.send(AnswerParts::put(b"sample-3"));
         })
         .expect("no quota is stated on this table");
 
@@ -5598,20 +5305,20 @@ mod tests {
     }
 
     /// R121j-3c — `QueryResponder::with_responder` stamps the
-    /// (zid, eid) tuple onto every subsequent `send_reply` /
-    /// `send_reply_del` push. Pushes emitted before the call carry
+    /// (zid, eid) tuple onto every subsequent `send` push, Put or
+    /// Del alike. Pushes emitted before the call carry
     /// `responder = None`; pushes after carry `Some` with the same
     /// tuple. `clear_responder` reverts to `None` for later pushes.
     #[test]
     fn query_responder_with_responder_stamps_subsequent_replies() {
         let mut reg = QueryableRegistry::new();
         reg.register("home/temp", |_q, responder| {
-            responder.reply(b"before");
+            let _ = responder.send(AnswerParts::put(b"before"));
             responder.with_responder(&[0xAA; 4], 11);
-            responder.reply(b"stamped-put");
-            responder.reply_del();
+            let _ = responder.send(AnswerParts::put(b"stamped-put"));
+            let _ = responder.send(AnswerParts::del());
             responder.clear_responder();
-            responder.reply(b"after-clear");
+            let _ = responder.send(AnswerParts::put(b"after-clear"));
         })
         .expect("no quota is stated on this table");
 
@@ -5645,7 +5352,7 @@ mod tests {
                 assert_eq!(*body, ReplyBody::Put(b"stamped-put".to_vec()));
                 assert_eq!(
                     *responder, stamped_expected,
-                    "post-with_responder send_reply stamped"
+                    "post-with_responder send stamped"
                 );
             }
             other => panic!("expected Reply::Put, got {other:?}"),
@@ -5654,10 +5361,10 @@ mod tests {
             QueryReply::Reply {
                 body, responder, ..
             } => {
-                assert_eq!(*body, ReplyBody::Del, "send_reply_del flows the same stamp");
+                assert_eq!(*body, ReplyBody::Del, "a Del answer flows the same stamp");
                 assert_eq!(
                     *responder, stamped_expected,
-                    "send_reply_del stamped identically"
+                    "a Del answer is stamped identically"
                 );
             }
             other => panic!("expected Reply::Del, got {other:?}"),
@@ -5677,7 +5384,7 @@ mod tests {
     }
 
     /// R121j-3c — `send_err` propagates the stamp identically to
-    /// `send_reply`; the responder ext lives on the outer Response
+    /// `send`; the responder ext lives on the outer Response
     /// envelope so the Reply / Err inner-body discriminant is
     /// irrelevant to the stamp.
     #[test]
@@ -5685,7 +5392,7 @@ mod tests {
         let mut reg = QueryableRegistry::new();
         reg.register("error/path", |_q, responder| {
             responder.with_responder(&[0xCC; 2], 5);
-            responder.reply_err(Some(4), Some(&b"schema_v1"[..]), b"oops");
+            let _ = responder.send_err(ErrParts::new(Some(4), Some(&b"schema_v1"[..]), b"oops"));
         })
         .expect("no quota is stated on this table");
 
@@ -5714,7 +5421,7 @@ mod tests {
     }
 
     /// R121j-3c — full end-to-end: `QueryResponder::with_responder` →
-    /// `send_reply` → `QueryReply::into_response` emits Response wire
+    /// `send` → `QueryReply::into_response` emits Response wire
     /// bytes identical to the direct `ResponseReplyBuilder.responder`
     /// path. This locks the propagation chain against future drift
     /// between the user-facing handle and the wire-build layer.
@@ -5723,7 +5430,7 @@ mod tests {
         let mut reg = QueryableRegistry::new();
         reg.register("home/temp", |_q, responder| {
             responder.with_responder(&[0xBB; 1], 1);
-            responder.reply(b"hello");
+            let _ = responder.send(AnswerParts::put(b"hello"));
         })
         .expect("no quota is stated on this table");
 
@@ -5748,7 +5455,7 @@ mod tests {
         .wire();
         assert_eq!(
             via_chain, via_builder,
-            "QueryResponder.with_responder → send_reply → into_response must equal the direct \
+            "QueryResponder.with_responder → send → into_response must equal the direct \
              ResponseReplyBuilder.responder path byte-for-byte"
         );
     }
@@ -5768,10 +5475,12 @@ mod tests {
         reg.register("home/temp", move |_q, responder| {
             responder.with_responder(&[0xBB; 1], 1);
             // The reply before the stack is given carries none.
-            responder.reply(b"before");
+            {
+                let _ = responder.send(AnswerParts::put(b"before"));
+            };
             responder.with_ts_stack(&given);
-            responder.reply(b"after");
-            responder.reply_err(None, None, b"oops");
+            let _ = responder.send(AnswerParts::put(b"after"));
+            let _ = responder.send_err(ErrParts::new(None, None, b"oops"));
         })
         .expect("no quota is stated on this table");
 
@@ -5965,7 +5674,7 @@ mod tests {
     }
 
     /// R311y75 — the full ReplyOut → QueryResponder path: a queryable that
-    /// calls `out.reply_keyed_sourced(..)` (the advanced-recovery cache) stages
+    /// sends `AnswerParts::keyed_sourced(..)` (the advanced-recovery cache) stages
     /// a `QueryReply` carrying the source_info, so `into_response` emits the
     /// source_info ext on the wire. Locks the trait-method → staging → wire
     /// chain byte-for-byte against the direct builder.
@@ -5979,7 +5688,13 @@ mod tests {
         let mut reg = QueryableRegistry::new();
         reg.register("demo/data", move |_q, responder| {
             responder
-                .reply_keyed_sourced("demo/data", b"v", None, &ts_cb, Some(&si_cb))
+                .send(AnswerParts::keyed_sourced(
+                    "demo/data",
+                    b"v",
+                    None,
+                    (&ts_cb).into(),
+                    Some(&si_cb),
+                ))
                 .unwrap();
         })
         .expect("no quota is stated on this table");
@@ -6006,14 +5721,14 @@ mod tests {
         .wire();
         assert_eq!(
             via_chain, via_builder,
-            "reply_keyed_sourced → QueryResponder → into_response must emit the \
+            "AnswerParts::keyed_sourced → QueryResponder → into_response must emit the \
              source_info ext byte-for-byte",
         );
     }
 
     /// R311y247 — the Del-arm mirror of
     /// `reply_keyed_sourced_emits_source_info_ext_through_responder`: a
-    /// queryable that calls `out.reply_del_sourced(..)` stages a Del-body
+    /// queryable that sends `AnswerParts::del_sourced(..)` stages a Del-body
     /// `QueryReply` carrying the source_info, so `into_response` emits the
     /// source_info ext on a MsgDel reply. Locks the trait-method → staging →
     /// wire chain byte-for-byte against the direct `reply_del().source_info()`
@@ -6026,7 +5741,7 @@ mod tests {
         let si_cb = si.clone();
         let mut reg = QueryableRegistry::new();
         reg.register("demo/data", move |_q, responder| {
-            responder.reply_del_sourced(Some(&si_cb));
+            let _ = responder.send(AnswerParts::del_sourced(Some(&si_cb)));
         })
         .expect("no quota is stated on this table");
         let mut replies = ReplyStage::new();
@@ -6042,13 +5757,17 @@ mod tests {
             QueryReply::Reply {
                 body, source_info, ..
             } => {
-                assert_eq!(*body, ReplyBody::Del, "reply_del_sourced stages a Del body");
+                assert_eq!(
+                    *body,
+                    ReplyBody::Del,
+                    "AnswerParts::del_sourced stages a Del body"
+                );
                 assert!(
                     source_info.is_some(),
-                    "reply_del_sourced stages the source_info onto the Del reply",
+                    "AnswerParts::del_sourced stages the source_info onto the Del reply",
                 );
             }
-            _ => panic!("reply_del_sourced must stage a QueryReply::Reply"),
+            _ => panic!("AnswerParts::del_sourced must stage a QueryReply::Reply"),
         }
         let via_chain = staged.into_response().unwrap().wire();
         let via_builder = ResponseReplyBuilder::new(
@@ -6063,7 +5782,7 @@ mod tests {
         .wire();
         assert_eq!(
             via_chain, via_builder,
-            "reply_del_sourced → QueryResponder → into_response must emit the \
+            "AnswerParts::del_sourced → QueryResponder → into_response must emit the \
              source_info ext on the MsgDel reply byte-for-byte",
         );
     }
@@ -6075,7 +5794,7 @@ mod tests {
     /// `z_query_reply_del_options_t.attachment` is taken, carried through
     /// `flush_one` into exactly this `ReplyMeta`, and everything downstream of
     /// it already threaded the value — so the single hardcoded `attachment:
-    /// None` in `send_reply_keyed_del_meta` was where a C program's attachment
+    /// None` in the keyed Del reply with metadata was where a C program's attachment
     /// died, three layers below where it was accepted.
     ///
     /// DISCRIMINATING at BOTH ends: the staged record must hold the bytes (or
@@ -6092,10 +5811,10 @@ mod tests {
         let mut reg = QueryableRegistry::new();
         reg.register("demo/**", move |_q, responder| {
             responder
-                .reply_keyed_del_meta(
+                .send(AnswerParts::keyed_del_meta(
                     "demo/data",
                     ReplyMeta::new().with_attachment(Some(&b"tombstone-meta"[..])),
-                )
+                ))
                 .unwrap();
         })
         .expect("no quota is stated on this table");
@@ -6128,7 +5847,7 @@ mod tests {
                      same claim as the attachment one",
                 );
             }
-            _ => panic!("reply_keyed_del_meta must stage a QueryReply::Reply"),
+            _ => panic!("AnswerParts::keyed_del_meta must stage a QueryReply::Reply"),
         }
         let via_chain = staged.into_response().unwrap().wire();
         let via_builder = ResponseReplyBuilder::new(
@@ -6147,18 +5866,18 @@ mod tests {
         );
     }
 
-    /// R311y561 — `reply_keyed_del_sourced` carries all three at once: an
+    /// R311y561 — `AnswerParts::keyed_del_sourced` carries all three at once: an
     /// explicit concrete keyexpr, the sample TIMESTAMP, and the source_info.
     ///
-    /// Each half already existed and neither sufficed. `reply_keyed_del` carries
-    /// the key and no metadata; `reply_del_sourced` carries the source_info but
+    /// Each half already existed and neither sufficed. `AnswerParts::keyed_del` carries
+    /// the key and no metadata; `AnswerParts::del_sourced` carries the source_info but
     /// can only ever reply under the responder's BOUND keyexpr and stamps no
     /// timestamp. An `ext-pubsub-advanced-cache` replaying a cached DELETE needs
     /// the union — the concrete key it was published under, the timestamp that
     /// versions it, and the `(zid, eid, sn)` the recovering subscriber re-keys
     /// it by. The keyexpr assertion is the discriminating one: the responder is
     /// bound to `demo/**` here and the reply must come back under `demo/data`,
-    /// which `reply_del_sourced` structurally cannot do.
+    /// which `AnswerParts::del_sourced` structurally cannot do.
     #[cfg(feature = "reply-source-info")]
     #[test]
     fn reply_keyed_del_sourced_emits_key_timestamp_and_source_info() {
@@ -6170,7 +5889,11 @@ mod tests {
         let mut reg = QueryableRegistry::new();
         reg.register("demo/**", move |_q, responder| {
             responder
-                .reply_keyed_del_sourced("demo/data", &ts_cb, Some(&si_cb))
+                .send(AnswerParts::keyed_del_sourced(
+                    "demo/data",
+                    (&ts_cb).into(),
+                    Some(&si_cb),
+                ))
                 .unwrap();
         })
         .expect("no quota is stated on this table");
@@ -6209,7 +5932,7 @@ mod tests {
                 );
                 assert!(source_info.is_some(), "the Del reply carries source_info");
             }
-            _ => panic!("reply_keyed_del_sourced must stage a QueryReply::Reply"),
+            _ => panic!("AnswerParts::keyed_del_sourced must stage a QueryReply::Reply"),
         }
         let via_chain = staged.into_response().unwrap().wire();
         let via_builder = ResponseReplyBuilder::new(
@@ -6225,7 +5948,7 @@ mod tests {
         .wire();
         assert_eq!(
             via_chain, via_builder,
-            "reply_keyed_del_sourced → QueryResponder → into_response must emit \
+            "AnswerParts::keyed_del_sourced → QueryResponder → into_response must emit \
              the keyed, timestamped, source_info-bearing MsgDel byte-for-byte",
         );
     }
@@ -6558,7 +6281,7 @@ mod tests {
         // via Drop<QueryInner>, pico via its `qle_nb == 0` branch.
         let mut reg = QueryableRegistry::new();
         reg.register("home/temp", |_q, responder| {
-            responder.reply(b"21.0");
+            let _ = responder.send(AnswerParts::put(b"21.0"));
         })
         .expect("no quota is stated on this table");
 
@@ -6650,7 +6373,7 @@ mod tests {
         // which owes nothing and stays as it was.
         let mut reg = QueryableRegistry::new();
         reg.register("home/temp", |_q, responder| {
-            responder.reply(b"21.0");
+            let _ = responder.send(AnswerParts::put(b"21.0"));
         })
         .expect("no quota is stated on this table");
 
@@ -6691,7 +6414,7 @@ mod tests {
         let mut reg = QueryableRegistry::new();
         // The plain `register` wrapper declares complete = false.
         reg.register("metrics/cpu", |_q, responder| {
-            responder.reply(b"incomplete");
+            let _ = responder.send(AnswerParts::put(b"incomplete"));
         })
         .expect("no quota is stated on this table");
 
@@ -6728,7 +6451,7 @@ mod tests {
     fn dispatch_messages_skips_final_when_keyexpr_unresolvable() {
         let mut reg = QueryableRegistry::new();
         reg.register("sensors/temp", |_q, responder| {
-            responder.reply(b"21.0");
+            let _ = responder.send(AnswerParts::put(b"21.0"));
         })
         .expect("no quota is stated on this table");
 
@@ -6763,7 +6486,7 @@ mod tests {
         use crate::policy_binding::PolicyValue;
         let mut reg = QueryableRegistry::new();
         reg.register("sensors/temp", |_q, responder| {
-            responder.reply(b"21.0");
+            let _ = responder.send(AnswerParts::put(b"21.0"));
         })
         .expect("no quota is stated on this table");
         let mut peer = QueryPeer::default();
@@ -6860,7 +6583,7 @@ mod tests {
         // not dispatched => none, ever.
         let mut reg = QueryableRegistry::new();
         reg.register("home/temp", |_q, responder| {
-            responder.reply(b"21.0");
+            let _ = responder.send(AnswerParts::put(b"21.0"));
         })
         .expect("no quota is stated on this table");
 
@@ -6936,14 +6659,14 @@ mod tests {
         let id_a = reg
             .register("metrics/cpu", move |_q, responder| {
                 order_a.lock().unwrap().push(1);
-                responder.reply(b"first");
+                let _ = responder.send(AnswerParts::put(b"first"));
             })
             .expect("no quota is stated on this table");
         let order_b = order.clone();
         let id_b = reg
             .register("metrics/cpu", move |_q, responder| {
                 order_b.lock().unwrap().push(2);
-                responder.reply(b"second");
+                let _ = responder.send(AnswerParts::put(b"second"));
             })
             .expect("no quota is stated on this table");
         assert_ne!(id_a, id_b);
@@ -7058,8 +6781,8 @@ mod tests {
         let mut reg = QueryableRegistry::new();
         reg.register("demo/**", move |_q, responder| {
             let mut seen = seen.lock().unwrap();
-            seen.push(responder.reply_keyed("demo/inside", b"in"));
-            seen.push(responder.reply_keyed("other/outside", b"out"));
+            seen.push(responder.send(AnswerParts::keyed("demo/inside", b"in")));
+            seen.push(responder.send(AnswerParts::keyed("other/outside", b"out")));
         })
         .expect("no quota is stated on this table");
 
@@ -7100,15 +6823,21 @@ mod tests {
     fn stage_keyed_arm(out: &mut dyn ReplyOut, key: &str, arm: usize) -> Result<(), ReplyError> {
         let ts = TimestampHint::new(1, &[0x0a]).unwrap();
         match arm {
-            0 => out.reply_keyed(key, b"p"),
-            1 => out.reply_keyed_stamped(key, b"p", None, &ts),
-            2 => out.reply_keyed_encoded(key, b"p", None),
-            3 => out.reply_keyed_attached(key, b"p", None, b"a"),
-            4 => out.reply_keyed_sourced(key, b"p", None, &ts, None),
-            5 => out.reply_keyed_meta(key, b"p", ReplyMeta::new()),
-            6 => out.reply_keyed_del(key),
-            7 => out.reply_keyed_del_sourced(key, &ts, None),
-            8 => out.reply_keyed_del_meta(key, ReplyMeta::new()),
+            0 => out.send(AnswerParts::keyed(key, b"p")),
+            1 => out.send(AnswerParts::keyed_stamped(key, b"p", None, (&ts).into())),
+            2 => out.send(AnswerParts::keyed_encoded(key, b"p", None)),
+            3 => out.send(AnswerParts::keyed_attached(key, b"p", None, b"a")),
+            4 => out.send(AnswerParts::keyed_sourced(
+                key,
+                b"p",
+                None,
+                (&ts).into(),
+                None,
+            )),
+            5 => out.send(AnswerParts::keyed_meta(key, b"p", ReplyMeta::new())),
+            6 => out.send(AnswerParts::keyed_del(key)),
+            7 => out.send(AnswerParts::keyed_del_sourced(key, (&ts).into(), None)),
+            8 => out.send(AnswerParts::keyed_del_meta(key, ReplyMeta::new())),
             _ => unreachable!("there are {KEYED_ARMS} keyed arms"),
         }
     }
@@ -7218,9 +6947,11 @@ mod tests {
     fn an_anyke_query_lets_a_queryable_reply_anywhere() {
         let mut reg = QueryableRegistry::new();
         reg.register("demo/**", move |_q, responder| {
-            responder.reply_keyed("demo/inside", b"in").unwrap();
             responder
-                .reply_keyed("other/outside", b"out")
+                .send(AnswerParts::keyed("demo/inside", b"in"))
+                .unwrap();
+            responder
+                .send(AnswerParts::keyed("other/outside", b"out"))
                 .expect("`_anyke` waives the gate, so nothing is refused");
         })
         .expect("no quota is stated on this table");
@@ -7259,7 +6990,7 @@ mod tests {
         reg.register("demo/**", move |_q, responder| {
             seen.lock()
                 .unwrap()
-                .push(responder.reply_keyed("other/outside", b"out"));
+                .push(responder.send(AnswerParts::keyed("other/outside", b"out")));
         })
         .expect("no quota is stated on this table");
         let query = Query {
@@ -7304,7 +7035,7 @@ mod tests {
         let counter = invocations.clone();
         reg.register("home/temp", move |_q, responder| {
             counter.fetch_add(1, Ordering::SeqCst);
-            responder.reply(b"22.5");
+            let _ = responder.send(AnswerParts::put(b"22.5"));
         })
         .expect("no quota is stated on this table");
 
@@ -7354,7 +7085,7 @@ mod tests {
         let counter = invocations.clone();
         reg.register_with_locality("home/temp", Locality::SessionLocal, move |_q, responder| {
             counter.fetch_add(1, Ordering::SeqCst);
-            responder.reply(b"22.5");
+            let _ = responder.send(AnswerParts::put(b"22.5"));
         })
         .expect("no quota is stated on this table");
 
@@ -7470,14 +7201,14 @@ mod tests {
             /*complete=*/ true,
             BoxedQuerySink::new(move |_q, responder| {
                 c.fetch_add(1, Ordering::SeqCst);
-                responder.reply(b"complete");
+                let _ = responder.send(AnswerParts::put(b"complete"));
             }),
         )
         .unwrap();
         let ic = incomplete_hits.clone();
         reg.register("home/temp", move |_q, responder| {
             ic.fetch_add(1, Ordering::SeqCst);
-            responder.reply(b"incomplete");
+            let _ = responder.send(AnswerParts::put(b"incomplete"));
         })
         .expect("no quota is stated on this table");
 
@@ -7609,7 +7340,7 @@ mod tests {
             /*complete=*/ true,
             BoxedQuerySink::new(move |_q, responder| {
                 h.fetch_add(1, Ordering::SeqCst);
-                responder.reply(b"far");
+                let _ = responder.send(AnswerParts::put(b"far"));
             }),
         )
         .unwrap();
@@ -7666,14 +7397,14 @@ mod tests {
             /*complete=*/ true,
             BoxedQuerySink::new(move |_q, responder| {
                 c.fetch_add(1, Ordering::SeqCst);
-                responder.reply(b"complete");
+                let _ = responder.send(AnswerParts::put(b"complete"));
             }),
         )
         .unwrap();
         let ic = incomplete_hits.clone();
         reg.register("metrics/cpu", move |_q, responder| {
             ic.fetch_add(1, Ordering::SeqCst);
-            responder.reply(b"incomplete");
+            let _ = responder.send(AnswerParts::put(b"incomplete"));
         })
         .expect("no quota is stated on this table");
 
@@ -7728,7 +7459,7 @@ mod tests {
         let mut reg = QueryableRegistry::new();
         reg.register("metrics/cpu", move |q, responder| {
             seen_cb.lock().unwrap().push(q.requester());
-            responder.reply(b"put");
+            let _ = responder.send(AnswerParts::put(b"put"));
         })
         .expect("no quota is stated on this table");
         let ask = |peer: &mut QueryPeer,
@@ -7769,7 +7500,7 @@ mod tests {
                     .lock()
                     .unwrap()
                     .push((query.requester(), query.keyexpr().to_string()));
-                out.reply(b"typed");
+                let _ = out.send(AnswerParts::put(b"typed"));
             }
         }
         let seen: Seen = Arc::new(Mutex::new(Vec::new()));
@@ -7821,9 +7552,9 @@ mod tests {
         let mut reg = QueryableRegistry::new();
         reg.register("metrics/cpu", move |q, responder| {
             seen_cb.lock().unwrap().push(q.qos());
-            responder.reply(b"put");
-            responder.reply_del();
-            responder.reply_err(None, None, b"err");
+            let _ = responder.send(AnswerParts::put(b"put"));
+            let _ = responder.send(AnswerParts::del());
+            let _ = responder.send_err(ErrParts::new(None, None, b"err"));
         })
         .expect("no quota is stated on this table");
         let arms = 2 + usize::from(cfg!(feature = "query-reply-err"));
@@ -7938,10 +7669,14 @@ mod tests {
     #[test]
     fn dispatch_borrowed_shares_one_reply_out_across_matched_queryables() {
         let mut reg = QueryableRegistry::new();
-        reg.register("a/**", |_q, r: &mut dyn ReplyOut| r.reply(b"from-wild"))
-            .expect("no quota is stated on this table");
-        reg.register("a/b", |_q, r: &mut dyn ReplyOut| r.reply(b"from-exact"))
-            .expect("no quota is stated on this table");
+        reg.register("a/**", |_q, r: &mut dyn ReplyOut| {
+            let _ = r.send(AnswerParts::put(b"from-wild"));
+        })
+        .expect("no quota is stated on this table");
+        reg.register("a/b", |_q, r: &mut dyn ReplyOut| {
+            let _ = r.send(AnswerParts::put(b"from-exact"));
+        })
+        .expect("no quota is stated on this table");
 
         let mut replies = ReplyStage::new();
         let mut responder = QueryResponder {
@@ -9037,6 +8772,7 @@ mod shm_reply_tests {
     use super::*;
     use crate::extshm::send_test_support::{FakeSendBuffer, Reservations};
     use crate::extshm::{decode_shm_descriptor, ShmSendHandle};
+    use crate::query_sink::AnswerParts;
     use crate::query_sink::ReplyMeta;
     use alloc::vec::Vec;
     use std::sync::Arc;
@@ -9059,11 +8795,11 @@ mod shm_reply_tests {
             QueryableRegistry::new();
         reg.register("demo/**", move |_q, responder| {
             responder
-                .reply_keyed_meta(
+                .send(AnswerParts::keyed_meta(
                     "demo/x",
                     shared.bytes(),
                     ReplyMeta::new().with_shared(Some(&shared)),
-                )
+                ))
                 .expect("the reply is admitted");
         })
         .expect("no quota is stated on this table");

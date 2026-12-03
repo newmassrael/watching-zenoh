@@ -413,6 +413,15 @@ pub struct EncodingRef<'a> {
     pub schema: Option<&'a [u8]>,
 }
 
+/// The encoding a hint holds, read where it holds it: what an answer that names an owned hint
+/// carries ([`crate::query_sink::AnswerParts`]).
+#[cfg(feature = "alloc")]
+impl<'a> From<&'a EncodingHint> for EncodingRef<'a> {
+    fn from(hint: &'a EncodingHint) -> Self {
+        hint.view()
+    }
+}
+
 impl<'a> EncodingRef<'a> {
     /// The encoding `hint` holds, read where it holds it.
     #[cfg(feature = "alloc")]

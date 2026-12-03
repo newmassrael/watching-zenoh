@@ -2142,6 +2142,7 @@ mod tests {
         use super::super::ApplicationLayerObserver;
         use super::fixtures::make_outcome;
         use crate::network_message::NetworkMessage;
+        use crate::query_sink::AnswerParts;
         use alloc::{boxed::Box, vec};
         use wz_codecs::lent::{Wireexpr, WireexprNonlocal, WireexprVariant};
 
@@ -2161,7 +2162,7 @@ mod tests {
                 .tables
                 .queryables
                 .register("home/temp", |_query, responder| {
-                    responder.reply(b"21.0");
+                    let _ = responder.send(AnswerParts::put(b"21.0"));
                 })
                 .expect("no quota is stated on this table");
 
@@ -3764,6 +3765,7 @@ mod shared_half_window_tests {
     use super::*;
     use crate::driver_loop::DriverLoopOutcome;
     use crate::network_message::NetworkMessage;
+    use crate::query_sink::AnswerParts;
     use alloc::boxed::Box;
     use alloc::sync::Arc;
     use alloc::vec;
@@ -3858,7 +3860,7 @@ mod shared_half_window_tests {
         observer
             .with_app(|app| {
                 app.queryables.register("home/temp", |_query, responder| {
-                    responder.reply(b"21.0");
+                    let _ = responder.send(AnswerParts::put(b"21.0"));
                 })
             })
             .expect("a table of the build's bound has room");

@@ -99,7 +99,14 @@ impl NodeStamp {
         }
         let stamp = wz_session_core::sample::TimestampHint::new(time, &self.zid)
             .expect("a session's zid is at most sixteen bytes");
-        Ok(out.reply_keyed_stamped(query.keyexpr(), payload, None, &stamp)?)
+        Ok(
+            out.send(wz_session_core::query_sink::AnswerParts::keyed_stamped(
+                query.keyexpr(),
+                payload,
+                None,
+                (&stamp).into(),
+            ))?,
+        )
     }
 }
 

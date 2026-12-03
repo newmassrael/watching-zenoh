@@ -770,7 +770,10 @@ fn a_query_kept_across_a_redial_is_answered_on_no_link() {
     });
     let held = kept.lock().unwrap().take().expect("the kept query");
     engine.reply_held(held, "demo/stale/a", &mut |out| {
-        let _ = out.reply_keyed("demo/stale/a", b"late");
+        let _ = out.send(wz_session_core::query_sink::AnswerParts::keyed(
+            "demo/stale/a",
+            b"late",
+        ));
     });
     engine.release_held(held);
     step_for(&engine, Duration::from_millis(200));

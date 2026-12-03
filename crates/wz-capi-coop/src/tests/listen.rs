@@ -291,7 +291,7 @@ fn a_listener_hears_and_asks_every_client_it_has_taken() {
                         move |_query: &dyn QueryView,
                               out: &mut dyn ReplyOut,
                               _holder: &dyn QueryHolder| {
-                            out.reply_keyed(key, text)
+                            out.send(wz_session_core::query_sink::AnswerParts::keyed(key, text))
                                 .expect("a reply on a key under the query's");
                         },
                     ),

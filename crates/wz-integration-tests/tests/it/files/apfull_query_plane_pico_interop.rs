@@ -55,7 +55,7 @@
 //!   keys, so a wrong build exits 2 at spawn and `spawn_on_ephemeral_port`'s
 //!   liveness check names the exit status.
 //! * The QUERYABLE leg gates on `>> Received an error:` and asserts the OK-form
-//!   `>> Received PUT` is ABSENT. `ReplyOut::reply_err` is signature-stable, so an
+//!   `>> Received PUT` is ABSENT. `ReplyOut::send_err` is signature-stable, so an
 //!   atom-off build does NOT fail to compile — it silently emits nothing. Both
 //!   halves are needed: the presence assertion catches "no reply at all", the
 //!   absence assertion catches a hypothetical degradation to an OK reply.
@@ -325,8 +325,8 @@ fn apfull_query_attachment_decoded_by_a_real_pico_queryable() {
 ///
 /// ## Why BOTH a presence and an absence assertion
 ///
-/// `ReplyOut::reply_err` is signature-STABLE — ungated on the trait — and only its
-/// emit is gated: `query.rs`'s impl calls `send_err` under
+/// `ReplyOut::send_err` is signature-STABLE — ungated on the trait — and only its
+/// emit is gated: `query.rs`'s impl stages it under
 /// `#[cfg(feature = "query-reply-err")]` and drops the call otherwise. So an
 /// atom-off build compiles fine and answers NOTHING. The presence assertion on
 /// `>> Received an error: <payload>` catches that. The absence assertion on

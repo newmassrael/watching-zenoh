@@ -1971,9 +1971,9 @@ fn install_session_handles(
             pattern,
             QueryableOptions::default().with_complete(declared_complete),
             move |query, responder| {
-                // R311y481 — the answer arm. `reply_err` is signature-stable but
+                // R311y481 — the answer arm. `send_err` is signature-stable but
                 // its emit is gated `query-reply-err` (`query.rs`'s ReplyOut impl
-                // calls `send_err` only under the cfg), so an OFF build answers
+                // stages it only under the cfg), so an OFF build answers
                 // NOTHING here rather than degrading to the OK arm — which is what
                 // makes a foreign witness of the ERR line bind to the atom's own
                 // code instead of to this dispatch.
@@ -1984,7 +1984,9 @@ fn install_session_handles(
                 // missing witness line otherwise conflates.
                 let arm = match &reply_mode {
                     QueryableReply::Ok { text, keyexprs } if keyexprs.is_empty() => {
-                        responder.reply(text.as_bytes());
+                        let _ = responder.send(wz::runtime_tokio::query_sink::AnswerParts::put(
+                            text.as_bytes(),
+                        ));
                         format!("reply='{text}'")
                     }
                     // `--reply-keyexpr`: one reply per named key, each verdict
@@ -1992,7 +1994,10 @@ fn install_session_handles(
                     // responder refused, not merely how many replies arrived.
                     QueryableReply::Ok { text, keyexprs } => {
                         for key in keyexprs {
-                            match responder.reply_keyed(key, text.as_bytes()) {
+                            match responder.send(wz::runtime_tokio::query_sink::AnswerParts::keyed(
+                                key,
+                                text.as_bytes(),
+                            )) {
                                 Ok(()) => log::info!(
                                     "wz-ap-demo: QUERYABLE REPLY ADMITTED keyexpr='{key}'"
                                 ),
@@ -2004,11 +2009,11 @@ fn install_session_handles(
                         format!("reply='{text}' under {} key(s)", keyexprs.len())
                     }
                     QueryableReply::Err(text) => {
-                        responder.reply_err(
+                        let _ = responder.send_err(wz::runtime_tokio::query_sink::ErrParts::new(
                             /*encoding_id=*/ None,
                             /*schema=*/ None,
                             text.as_bytes(),
-                        );
+                        ));
                         format!("reply-err='{text}'")
                     }
                 };

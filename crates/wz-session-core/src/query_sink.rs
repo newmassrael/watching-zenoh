@@ -345,8 +345,7 @@ pub struct ReplyMeta<'a> {
     /// SAME session is handed as the chunk. Put-only: a Del reply has no payload.
     ///
     /// An implementation that stages the reply and keeps this is the one the descriptor is
-    /// emitted from; the default of [`ReplyOut::reply_keyed_meta`] drops it, like every field it
-    /// has no parameter for.
+    /// emitted from; [`AnswerParts::keyed_meta`] stages it as the answer's body.
     #[cfg(feature = "transport-shm")]
     pub shared: Option<&'a crate::extshm::ShmSendHandle>,
 }
@@ -404,11 +403,8 @@ impl<'a> ReplyMeta<'a> {
 /// result. A void seam could only count the refusal on the responder, where
 /// the handler that made the mistake never looked.
 ///
-/// The bound-keyexpr methods ([`ReplyOut::reply`], [`ReplyOut::reply_del`],
-/// `ReplyOut::reply_del_sourced`) and [`ReplyOut::reply_err`] stay `()`:
-/// they stage under the query's own keyexpr, or under none, so no refusal is
-/// representable there and a `Result` would claim a failure mode they do not
-/// have.
+/// An answer under the query's own key, or an Err answer, is never refused for its key, as
+/// it always intersects the query's; it is refused only for room.
 ///
 /// Carries no strings, so it is the same type on the no-`alloc` MCU profile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -743,8 +739,9 @@ impl<'a> ErrParts<'a> {
 /// subsequent answer, and [`Self::responder`] reads it back. [`Self::send_err`] stays in the
 /// contract unconditionally; a build without the Err-reply feature stages nothing for it.
 ///
-/// The `reply*` methods are the answers' former shapes, each `send` of its constructor of
-/// [`AnswerParts`]; an implementation writes `send` and `send_err` and none of them.
+/// Each kind of answer is a constructor of [`AnswerParts`] (`AnswerParts::keyed`,
+/// `AnswerParts::keyed_stamped`, ...), so the contract grows by a field and not by a method when an
+/// answer carries something new.
 pub trait ReplyOut {
     /// Stage the answer `parts` describe. Refused, with nothing staged, when its key is outside
     /// the query's ([`ReplyError::KeyExprNotMatch`]), when the session cannot hold it
@@ -754,151 +751,6 @@ pub trait ReplyOut {
     /// Stage the Err answer `parts` describe, under the query's own key. Refused as
     /// [`Self::send`] is for room.
     fn send_err(&mut self, parts: ErrParts<'_>) -> Result<(), ReplyError>;
-    /// [`Self::send`] of [`AnswerParts::put`], a refusal dropped (the session counts it).
-    fn reply(&mut self, payload: &[u8]) {
-        let _ = self.send(AnswerParts::put(payload));
-    }
-    /// [`Self::send`] of [`AnswerParts::put`].
-    fn try_reply(&mut self, payload: &[u8]) -> Result<(), ReplyError> {
-        self.send(AnswerParts::put(payload))
-    }
-    /// [`Self::send`] of [`AnswerParts::del`].
-    fn try_reply_del(&mut self) -> Result<(), ReplyError> {
-        self.send(AnswerParts::del())
-    }
-    /// [`Self::send`] of [`AnswerParts::keyed`].
-    fn reply_keyed(&mut self, keyexpr: &str, payload: &[u8]) -> Result<(), ReplyError> {
-        self.send(AnswerParts::keyed(keyexpr, payload))
-    }
-    /// [`Self::send`] of [`AnswerParts::keyed_stamped`], the encoding and the timestamp read off
-    /// their owned hints.
-    #[cfg(feature = "alloc")]
-    fn reply_keyed_stamped(
-        &mut self,
-        keyexpr: &str,
-        payload: &[u8],
-        encoding: Option<&crate::sample::EncodingHint>,
-        timestamp: &crate::sample::TimestampHint,
-    ) -> Result<(), ReplyError> {
-        self.send(AnswerParts::keyed_stamped(
-            keyexpr,
-            payload,
-            encoding.map(crate::reply_stage::EncodingParts::of),
-            crate::reply_stage::TimestampParts::of(timestamp),
-        ))
-    }
-    /// [`Self::send`] of [`AnswerParts::keyed_encoded`], the encoding read off its owned hint.
-    #[cfg(feature = "alloc")]
-    fn reply_keyed_encoded(
-        &mut self,
-        keyexpr: &str,
-        payload: &[u8],
-        encoding: Option<&crate::sample::EncodingHint>,
-    ) -> Result<(), ReplyError> {
-        self.send(AnswerParts::keyed_encoded(
-            keyexpr,
-            payload,
-            encoding.map(crate::reply_stage::EncodingParts::of),
-        ))
-    }
-    /// [`Self::send`] of [`AnswerParts::keyed_encoded_parts`].
-    fn reply_keyed_encoded_parts(
-        &mut self,
-        keyexpr: &str,
-        payload: &[u8],
-        packed_id: u32,
-        schema: Option<&str>,
-    ) -> Result<(), ReplyError> {
-        self.send(AnswerParts::keyed_encoded_parts(
-            keyexpr, payload, packed_id, schema,
-        ))
-    }
-    /// [`Self::send`] of [`AnswerParts::keyed_attached`], the encoding read off its owned hint.
-    #[cfg(feature = "alloc")]
-    fn reply_keyed_attached(
-        &mut self,
-        keyexpr: &str,
-        payload: &[u8],
-        encoding: Option<&crate::sample::EncodingHint>,
-        attachment: &[u8],
-    ) -> Result<(), ReplyError> {
-        self.send(AnswerParts::keyed_attached(
-            keyexpr,
-            payload,
-            encoding.map(crate::reply_stage::EncodingParts::of),
-            attachment,
-        ))
-    }
-    /// [`Self::send`] of [`AnswerParts::keyed_sourced`], the encoding and the timestamp read off
-    /// their owned hints.
-    #[cfg(feature = "alloc")]
-    fn reply_keyed_sourced(
-        &mut self,
-        keyexpr: &str,
-        payload: &[u8],
-        encoding: Option<&crate::sample::EncodingHint>,
-        timestamp: &crate::sample::TimestampHint,
-        source_info: Option<&crate::sample::SourceInfo>,
-    ) -> Result<(), ReplyError> {
-        self.send(AnswerParts::keyed_sourced(
-            keyexpr,
-            payload,
-            encoding.map(crate::reply_stage::EncodingParts::of),
-            crate::reply_stage::TimestampParts::of(timestamp),
-            source_info,
-        ))
-    }
-    /// [`Self::send`] of [`AnswerParts::del_sourced`], a refusal dropped.
-    #[cfg(feature = "alloc")]
-    fn reply_del_sourced(&mut self, source_info: Option<&crate::sample::SourceInfo>) {
-        let _ = self.send(AnswerParts::del_sourced(source_info));
-    }
-    /// [`Self::send`] of [`AnswerParts::keyed_del_sourced`], the timestamp read off its owned
-    /// hint.
-    #[cfg(feature = "alloc")]
-    fn reply_keyed_del_sourced(
-        &mut self,
-        keyexpr: &str,
-        timestamp: &crate::sample::TimestampHint,
-        source_info: Option<&crate::sample::SourceInfo>,
-    ) -> Result<(), ReplyError> {
-        self.send(AnswerParts::keyed_del_sourced(
-            keyexpr,
-            crate::reply_stage::TimestampParts::of(timestamp),
-            source_info,
-        ))
-    }
-    /// [`Self::send`] of [`AnswerParts::keyed_meta`].
-    #[cfg(feature = "alloc")]
-    fn reply_keyed_meta(
-        &mut self,
-        keyexpr: &str,
-        payload: &[u8],
-        meta: ReplyMeta<'_>,
-    ) -> Result<(), ReplyError> {
-        self.send(AnswerParts::keyed_meta(keyexpr, payload, meta))
-    }
-    /// [`Self::send`] of [`AnswerParts::keyed_del_meta`].
-    #[cfg(feature = "alloc")]
-    fn reply_keyed_del_meta(
-        &mut self,
-        keyexpr: &str,
-        meta: ReplyMeta<'_>,
-    ) -> Result<(), ReplyError> {
-        self.send(AnswerParts::keyed_del_meta(keyexpr, meta))
-    }
-    /// [`Self::send`] of [`AnswerParts::del`], a refusal dropped.
-    fn reply_del(&mut self) {
-        let _ = self.send(AnswerParts::del());
-    }
-    /// [`Self::send`] of [`AnswerParts::keyed_del`].
-    fn reply_keyed_del(&mut self, keyexpr: &str) -> Result<(), ReplyError> {
-        self.send(AnswerParts::keyed_del(keyexpr))
-    }
-    /// [`Self::send_err`] of [`ErrParts::new`], a refusal dropped.
-    fn reply_err(&mut self, encoding_id: Option<u32>, schema: Option<&[u8]>, payload: &[u8]) {
-        let _ = self.send_err(ErrParts::new(encoding_id, schema, payload));
-    }
     /// Attach a responder identity (`zid` + entity id) to every
     /// subsequent answer.
     fn with_responder(&mut self, zid: &[u8], eid: u32);
@@ -1214,7 +1066,7 @@ mod tests {
             self.last_key_len = query.keyexpr().len();
             self.last_rid = query.rid();
             self.last_param_len = query.parameters().map(|p| p.len());
-            out.reply(b"ok");
+            let _ = out.send(AnswerParts::put(b"ok"));
         }
     }
 
@@ -1332,7 +1184,7 @@ mod tests {
                 // The fields themselves, which only a sink handed the concrete view can read.
                 self.key_len = query.keyexpr.len();
                 self.rid = query.rid;
-                out.reply(b"typed");
+                let _ = out.send(AnswerParts::put(b"typed"));
             }
         }
         let view = BorrowedQuery {
@@ -1368,18 +1220,18 @@ mod tests {
     #[test]
     fn a_keyed_answer_reaches_a_sink_that_writes_only_send_with_its_key() {
         let mut out = CountingReplyOut::default();
-        assert_eq!(out.reply_keyed("demo/a", b"value"), Ok(()));
+        assert_eq!(out.send(AnswerParts::keyed("demo/a", b"value")), Ok(()));
         assert_eq!(
             (out.replies, out.last_len, out.last_key_len),
             (1, 5, Some(6))
         );
-        out.reply(b"ab");
+        let _ = out.send(AnswerParts::put(b"ab"));
         assert_eq!(
             (out.replies, out.last_len, out.last_key_len),
             (2, 2, None),
             "a plain answer is under the query's own key"
         );
-        assert_eq!(out.reply_keyed_del("demo/b"), Ok(()));
+        assert_eq!(out.send(AnswerParts::keyed_del("demo/b")), Ok(()));
         assert_eq!((out.dels, out.last_key_len), (1, Some(6)));
     }
 
@@ -1491,10 +1343,10 @@ mod tests {
             .with_timestamp(Some(&ts))
             .with_attachment(Some(b"a"))
             .with_qos(Some(qos));
-        let stamp = Some(TimestampParts {
+        let stamp = TimestampParts {
             time: 5,
             zid: &[1, 2],
-        });
+        };
         let put = AnswerParts::keyed_meta("k", b"v", meta);
         assert!(matches!(put.body, PartsBody::Put(b"v")));
         assert_eq!(
@@ -1505,7 +1357,13 @@ mod tests {
                 put.attachment,
                 put.qos
             ),
-            (Some("k"), Some(enc), stamp, Some(&b"a"[..]), Some(qos))
+            (
+                Some("k"),
+                Some(enc),
+                Some(stamp),
+                Some(&b"a"[..]),
+                Some(qos)
+            )
         );
         let del = AnswerParts::keyed_del_meta("k", meta);
         assert!(matches!(del.body, PartsBody::Del));
@@ -1517,9 +1375,13 @@ mod tests {
                 del.attachment,
                 del.qos
             ),
-            (Some("k"), None, stamp, Some(&b"a"[..]), Some(qos))
+            (Some("k"), None, Some(stamp), Some(&b"a"[..]), Some(qos))
         );
         assert!(!put.auto_stamp && !del.auto_stamp);
+        // An owned hint reads as the same parts an answer carries.
+        let hint = enc.to_hint();
+        assert_eq!(crate::sample::EncodingRef::from(&hint), enc);
+        assert_eq!(TimestampParts::from(&ts), stamp);
     }
 
     /// An Err names an encoding only with its id, and reaches a sink that writes `send_err`.
@@ -1543,8 +1405,8 @@ mod tests {
         out.with_responder(b"node-7", 3);
         assert_eq!(out.responder(), Some((&b"node-7"[..], 3)));
 
-        out.reply_del();
-        out.reply_err(Some(1), Some(&b"text/plain"[..]), b"boom");
+        let _ = out.send(AnswerParts::del());
+        let _ = out.send_err(ErrParts::new(Some(1), Some(&b"text/plain"[..]), b"boom"));
         assert_eq!(out.dels, 1);
         assert_eq!(out.errs, 1);
         assert_eq!(out.last_len, 4);
@@ -1564,7 +1426,7 @@ mod tests {
         let seen_cb = Arc::clone(&seen);
         let mut sink = BoxedQuerySink::new(move |q: &dyn QueryView, out: &mut dyn ReplyOut| {
             seen_cb.lock().unwrap().push(q.keyexpr().to_string());
-            out.reply(b"r");
+            let _ = out.send(AnswerParts::put(b"r"));
         });
 
         let mut out = CountingReplyOut::default();

@@ -990,17 +990,22 @@ impl<V: QueryView, O: ReplyOut> QuerySinkOf<V, O> for Answer {
     fn handle_typed(&mut self, query: &V, out: &mut O) {
         match *self {
             Answer::Document(body) => {
-                let _ = out.reply_keyed_encoded_parts(
-                    query.keyexpr(),
-                    body.as_bytes(),
-                    PACKED_APPLICATION_JSON,
-                    None,
+                let _ = out.send(
+                    wz_session_core::query_sink::AnswerParts::keyed_encoded_parts(
+                        query.keyexpr(),
+                        body.as_bytes(),
+                        PACKED_APPLICATION_JSON,
+                        None,
+                    ),
                 );
             }
             Answer::Latest(cell) => cell.slots.with(cell.index, &mut |latest| {
                 // A delete is not a value to answer with.
                 if let Some(latest) = latest.filter(|l| l.kind == SampleKind::Put) {
-                    let _ = out.reply_keyed(query.keyexpr(), latest.payload);
+                    let _ = out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                        query.keyexpr(),
+                        latest.payload,
+                    ));
                 }
             }),
             #[cfg(feature = "client-verbs")]

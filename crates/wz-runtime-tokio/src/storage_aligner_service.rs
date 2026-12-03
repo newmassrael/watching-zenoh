@@ -19,7 +19,7 @@
 //! inbound query is decoded from its attachment
 //! ([`decode_alignment_query`]),
 //! answered by the kernel, and every response emitted on the reply seam
-//! ([`ReplyOut::reply_keyed_attached`]):
+//! ([`AnswerParts::keyed_attached`](wz_session_core::query_sink::AnswerParts::keyed_attached)):
 //! the serialized
 //! [`AlignmentReply`] rides
 //! the reply attachment, the retrieved value (if any) rides the payload. It
@@ -96,6 +96,7 @@
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use wz_session_core::query_sink::AnswerParts;
 
 use wz_runtime_core::TimeSource;
 use wz_session_core::link::SessionRuntime;
@@ -261,16 +262,21 @@ fn answer_alignment_into<B: StorageBackend>(
         let staged = match &response.value {
             // A Put Retrieval: the stored value rides the payload (+ encoding),
             // the AlignmentReply rides the attachment.
-            Some(value) => out.reply_keyed_attached(
+            Some(value) => out.send(AnswerParts::keyed_attached(
                 view.keyexpr(),
                 &value.payload,
-                value.encoding.as_ref(),
+                value.encoding.as_ref().map(Into::into),
                 &attachment,
-            ),
+            )),
             // A metadata-only reply (Discovery / Intervals / SubIntervals /
             // EventsMetadata / a Delete Retrieval): an empty-payload Put
             // carrying only the AlignmentReply attachment.
-            None => out.reply_keyed_attached(view.keyexpr(), &[], None, &attachment),
+            None => out.send(AnswerParts::keyed_attached(
+                view.keyexpr(),
+                &[],
+                None,
+                &attachment,
+            )),
         };
         if let Err(e) = staged {
             log::error!("Failed to reply to Query: {e:?}");
@@ -669,12 +675,12 @@ mod tests {
         ReplicationConfig::new("demo/**", None, 20, 5, 6, 30, 250)
     }
 
-    /// One recorded `reply_keyed_attached` emit:
+    /// One recorded `AnswerParts::keyed_attached` emit:
     /// `(keyexpr, payload, encoding packed_id, attachment bytes)`. Factored to
     /// a `type` per `clippy::type_complexity`.
     type RecordedReply = (String, Vec<u8>, Option<u32>, Vec<u8>);
 
-    /// A reply recorder capturing each `reply_keyed_attached` emit.
+    /// A reply recorder capturing each `AnswerParts::keyed_attached` emit.
     #[derive(Default)]
     struct RecordingReplies {
         keyed_attached: Vec<RecordedReply>,
@@ -783,7 +789,7 @@ mod tests {
         );
         assert_eq!(
             out.plain, 0,
-            "the aligner only emits via reply_keyed_attached"
+            "the aligner only emits via AnswerParts::keyed_attached"
         );
     }
 
@@ -814,7 +820,7 @@ mod tests {
         assert_eq!(
             out.keyed_attached.len(),
             expected.len(),
-            "one reply_keyed_attached per kernel response"
+            "one AnswerParts::keyed_attached per kernel response"
         );
         for (got, response) in out.keyed_attached.iter().zip(expected.iter()) {
             assert_eq!(&got.0, &ke, "reply keyexpr is the query keyexpr");

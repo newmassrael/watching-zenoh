@@ -1255,7 +1255,7 @@ impl<B: StorageBackend> StorageState<B> {
     /// Answer one inbound query from the stored set (the serve side of a
     /// storage): reply every matching key — under `History::All` every
     /// version of it — each stamped with its OWN concrete keyexpr + value
-    /// encoding + timestamp via [`ReplyOut::reply_keyed_stamped`], so a
+    /// encoding + timestamp via [`wz_session_core::query_sink::AnswerParts::keyed_stamped`](wz_session_core::query_sink::AnswerParts::keyed_stamped), so a
     /// querier gets the value back exactly as stored and can order the
     /// versions. The terminating `ResponseFinal` is the queryable dispatch
     /// path's job, not this. Runtime-agnostic (reads the query through
@@ -1268,12 +1268,12 @@ impl<B: StorageBackend> StorageState<B> {
                 // (`plugins/zenoh-plugin-storage-manager/src/storages_mgt/service.rs`
                 // @ `raised an error replying a query`); one refused version
                 // must not cost the querier the rest of the set.
-                if let Err(e) = out.reply_keyed_stamped(
+                if let Err(e) = out.send(wz_session_core::query_sink::AnswerParts::keyed_stamped(
                     &key,
                     &data.payload,
-                    data.encoding.as_ref(),
-                    &data.timestamp,
-                ) {
+                    data.encoding.as_ref().map(Into::into),
+                    (&data.timestamp).into(),
+                )) {
                     log::warn!(
                         "Storage raised an error replying a query on '{}': {}",
                         key,

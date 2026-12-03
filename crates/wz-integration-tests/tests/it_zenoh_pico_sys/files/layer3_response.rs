@@ -146,7 +146,7 @@ fn zenoh_pico_encode_response_err(
         if let Some(id) = encoding_id {
             // `_z_encoding_check` is true for a non-default id, which makes
             // `_z_err_encode` set _Z_FLAG_Z_E_E and emit the encoding bytes
-            // (message.c:550-563) -- the branch the production reply_err path takes.
+            // (message.c:550-563) -- the branch the production send_err path takes.
             msg._body._err._encoding.id = id;
         }
         let ret = _z_response_encode(&mut wbf, &msg);
@@ -192,8 +192,8 @@ fn layer3_response_err_byte_equivalent() {
 
 /// The ERR arm as PRODUCTION emits it: with an ENCODING (the E flag + encoding bytes).
 ///
-/// `build_response_err_empty` above is the minimal shape. The real `reply_err` path
-/// (`QueryResponder::reply_err` -> `send_err` -> `ResponseErrBuilder::encoding(...)`)
+/// `build_response_err_empty` above is the minimal shape. The real `send_err` path
+/// (`QueryResponder::send_err` -> `ResponseErrBuilder::encoding(...)`)
 /// always stamps an encoding, so `_z_err_encode`'s E-flag branch (message.c:550-563) is
 /// the one that actually crosses the wire in production — and it was unproven against
 /// zenoh-pico. Without this, the only err branch checked would have been the one

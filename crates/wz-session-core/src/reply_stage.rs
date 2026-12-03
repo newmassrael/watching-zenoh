@@ -86,6 +86,14 @@ impl<'a> TimestampParts<'a> {
     }
 }
 
+/// [`TimestampParts::of`], for an answer that names an owned hint.
+#[cfg(feature = "alloc")]
+impl<'a> From<&'a TimestampHint> for TimestampParts<'a> {
+    fn from(hint: &'a TimestampHint) -> Self {
+        Self::of(hint)
+    }
+}
+
 /// A timestamp a node minted for a reply its handler did not stamp: the time and the node's
 /// identity, held inline (a zid is at most 16 bytes on the wire), so minting one allocates nothing
 /// and a build without a heap can mint it.

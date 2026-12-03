@@ -30,11 +30,8 @@ struct Rec {
     arms: Vec<&'static str>,
     dels: Vec<RecDel>,
     /// R311y562 — the encoding + attachment each emission carried, in emit
-    /// order. Recorded on the META arms specifically: routing the recorder
-    /// through the DEFAULT `reply_keyed_meta` chain would drop the
-    /// attachment before it ever reached a recorder method, so a test built
-    /// on the old arms alone cannot tell "the cache dropped it" from "the
-    /// recorder dropped it".
+    /// order, read from the answer itself, so a test can tell "the cache
+    /// dropped it" from "the recorder dropped it".
     metas: Vec<RecMeta>,
 }
 impl ReplyOut for Rec {
@@ -285,7 +282,7 @@ fn answer_from_ring_filters_and_replies() {
 /// replayed on the Put arm emits `("demo/k", vec![])`, which a
 /// payload-only recorder cannot tell from a legitimate empty Put — and that
 /// mistake is exactly the one that resurrects a deleted key on the
-/// recovering subscriber. Point the reply arm at `reply_keyed_sourced`
+/// recovering subscriber. Point the reply arm at `AnswerParts::keyed_sourced`
 /// unconditionally (the pre-y561 shape) and this test fails on `arms` while
 /// `keyed` still looks plausible.
 ///
@@ -730,7 +727,7 @@ fn the_cache_replies_on_its_own_qos_not_the_querys() {
         );
         // The anti-vacuity leg, staged through the SAME responder.
         responder
-            .send_reply(b"not-from-the-cache")
+            .send(AnswerParts::put(b"not-from-the-cache"))
             .expect("the growable stage refuses nothing");
     }
 

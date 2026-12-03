@@ -480,9 +480,8 @@ mod tests {
     }
 
     // A recording ReplyOut: captures (keyexpr, payload) per reply so a
-    // test can assert the per-key fan. Uses the default `reply` for the
-    // bound-keyexpr path and the override `reply_keyed` for the per-key
-    // path.
+    // test can assert the per-key fan; an answer under the bound keyexpr
+    // is recorded with an empty key.
     #[derive(Default)]
     struct RecordingReplyOut {
         keyed: Vec<(String, Vec<u8>)>,
@@ -850,7 +849,7 @@ mod tests {
         #[test]
         fn answer_query_replies_nothing_after_a_delete_even_for_an_older_replay() {
             // R2350 through the DRIVER's own reply path (`answer_into` ->
-            // `reply_keyed_stamped`), which is what a foreign querier
+            // `AnswerParts::keyed_stamped`), which is what a foreign querier
             // actually receives. The three sibling tests here assert the
             // versions that ARE replied; this one pins the set that is not.
             let mut state = StorageState::new(HistoryStorage::new()).unwrap();

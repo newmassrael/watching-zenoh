@@ -206,7 +206,9 @@ impl NodeGroup {
             move |_view: &dyn QueryView, out: &mut dyn ReplyOut, _holder: &dyn QueryHolder| {
                 // Declared on the very key it answers under, so every query that reaches it
                 // intersects it and the reply cannot be refused.
-                let _ = out.reply_keyed(&served, &record);
+                let _ = out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                    &served, &record,
+                ));
             },
         );
         let Ok(wz_capi_port::Declared { id: queryable, .. }) = engine.declare_entity_on_wire(

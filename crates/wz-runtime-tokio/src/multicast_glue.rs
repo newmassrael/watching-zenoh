@@ -5667,7 +5667,9 @@ mod tests {
             app_half
                 .queryables
                 .register("demo/mc", |_query, responder| {
-                    responder.reply(b"reply-over-multicast");
+                    let _ = responder.send(wz_session_core::query_sink::AnswerParts::put(
+                        b"reply-over-multicast",
+                    ));
                 })
                 .expect("no quota is stated on this table")
         });
@@ -5779,7 +5781,9 @@ mod tests {
             app_half
                 .queryables
                 .register("demo/mc", |_query, responder| {
-                    responder.reply(b"reply-over-multicast");
+                    let _ = responder.send(wz_session_core::query_sink::AnswerParts::put(
+                        b"reply-over-multicast",
+                    ));
                 })
                 .expect("no quota is stated on this table")
         });

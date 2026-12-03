@@ -430,8 +430,11 @@ fn a_queryable_undeclared_while_a_query_owes_it_a_call_is_let_go_of_after_it() {
                 if let Some(both) = both {
                     undeclaring.undeclare_entity(both[1 - me]);
                 }
-                out.reply_keyed(query.keyexpr(), b"one")
-                    .expect("a reply on the query's own key");
+                out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                    query.keyexpr(),
+                    b"one",
+                ))
+                .expect("a reply on the query's own key");
             },
         )
     };
