@@ -812,7 +812,8 @@ pub struct StepReport {
     /// the next step, `u32::MAX` with nothing due. Where the links run as tasks, at most the
     /// session's idle wait, after which the round looks at its links again.
     pub next_due_ms: u32,
-    /// How many of the session's links are up.
+    /// How many links carry the session: each face whose link is up and each group it joined
+    /// ([`CoopEngine::links_up`]).
     pub faces_up: usize,
     /// How many writes were refused for want of a link since the last report
     /// ([`CoopEngine::write_unlinked`]).
@@ -13145,13 +13146,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         })
     }
 
-    /// Whether a write (a put, a delete, a get) made now is refused because no link of the session
-    /// is up, in a session opened with [`OpenUntil::DialBegun`]: such a write is counted
+    /// Whether a write (a put, a delete, a get) made now is refused because the session holds no
+    /// transport, in a session opened with [`OpenUntil::DialBegun`]: such a write is counted
     /// ([`Self::take_writes_not_sent`]) and the caller answers it as zenoh-pico answers a write
-    /// with no transport. A declaration is not a write: the session's tables keep it, and the link
-    /// that comes up is told it as a link that comes up again is. `false` in any other session.
+    /// with no transport. A transport is what the batch doors ask of the session too
+    /// (`SessionEngine::has_transport`): a link up, a port that listens or a group joined, so a
+    /// session that only joins a group takes a write once the group is joined. A declaration is
+    /// not a write: the session's tables keep it, and the link that comes up is told it as a link
+    /// that comes up again is. `false` in any other session.
     pub fn write_unlinked(&self) -> bool {
-        if !self.unlinked_writes.refused.load(Ordering::Relaxed) || self.faces_up() > 0 {
+        if !self.unlinked_writes.refused.load(Ordering::Relaxed) || self.has_transport() {
             return false;
         }
         self.unlinked_writes
@@ -13175,7 +13179,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         SessionDrive::step_once(self, most_ms)?;
         Ok(StepReport {
             next_due_ms: self.next_due_ms(),
-            faces_up: self.faces_up(),
+            faces_up: self.links_up(),
             writes_not_sent: self.take_writes_not_sent(),
         })
     }
@@ -13202,13 +13206,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
 
     /// How many faces have a link that is up, whose handshake has completed.
     pub fn faces_up(&self) -> usize {
+        self.live()
+            .map_or(0, |core| Self::faces_up_in(&core.0.session.faces))
+    }
+
+    /// How many faces of `faces` have a link that is up, whose handshake has completed.
+    fn faces_up_in(faces: &FaceTable<FaceRec<C, L>>) -> usize {
+        faces
+            .placed()
+            .filter(|(_, place)| place.face.facts(place.row).is_some())
+            .count()
+    }
+
+    /// How many links carry the session: each face whose link is up ([`Self::faces_up`]) and
+    /// each group it joined, which is a transport of the session as a face's link is
+    /// (`TransportState::holds_transport`). What a step's report counts as its links up.
+    pub fn links_up(&self) -> usize {
         self.live().map_or(0, |core| {
-            core.0
-                .session
-                .faces
-                .placed()
-                .filter(|(_, place)| place.face.facts(place.row).is_some())
-                .count()
+            let faces = Self::faces_up_in(&core.0.session.faces);
+            #[cfg(feature = "group")]
+            let groups = core
+                .0
+                .transport
+                .groups()
+                .filter(|group| group.joined())
+                .count();
+            #[cfg(not(feature = "group"))]
+            let groups = 0;
+            faces.saturating_add(groups)
         })
     }
 
