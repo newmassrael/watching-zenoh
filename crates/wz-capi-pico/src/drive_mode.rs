@@ -627,6 +627,48 @@ mod world_tests {
         }
     }
 
+    /// An application-driven session that only listens, a stream listener and a datagram one
+    /// alike, takes a write with no face once its listener listens, as zenoh-pico's peer does:
+    /// its unicast transport stands with no peer, sends to none and answers OK
+    /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
+    /// `} else if (!_z_transport_peer_unicast_slist_is_empty(zn->_tp._transport._unicast._peers)) {`),
+    /// the transport it sends on being the session's whatever its peers
+    /// (`vendor/zenoh-pico/src/transport/transport.c` @
+    /// `_z_transport_common_t *_z_transport_get_common(_z_transport_t *zt) {`). The CONTROL is
+    /// the put while the listener is under way: no transport stands, so it is refused and counted.
+    /// Turned red by a write judged by the faces up alone (`CoopEngine::write_unlinked` reading
+    /// `faces_up` for `has_transport`), and by a write refused that is not counted.
+    #[test]
+    fn a_listener_with_no_face_takes_a_write_once_it_listens() {
+        for world in worlds() {
+            let listening = world.listening_late();
+            assert_eq!(
+                put(&listening),
+                Z_ERR_TRANSPORT_NOT_AVAILABLE,
+                "CONTROL: a put with the listener under way"
+            );
+            assert_eq!(
+                writes_not_sent(&listening),
+                1,
+                "the write refused is counted"
+            );
+            world.report_listen(true);
+            assert_eq!(step(&listening), Z_OK);
+            assert_eq!(faces_up(&listening), 0, "no session dialled the listener");
+            assert_eq!(
+                put(&listening),
+                Z_OK,
+                "a listener that listens is a transport"
+            );
+            assert_eq!(
+                writes_not_sent(&listening),
+                0,
+                "a write taken is not counted"
+            );
+            world.end([listening]);
+        }
+    }
+
     /// An application-driven client whose dial the program answers as under way and then reports
     /// refused (`zext_transport_failed`): the open required its endpoints to dial (a client's
     /// default, `Z_CONFIG_CONNECT_EXIT_ON_FAILURE`) and tries none again, so the step that hears
