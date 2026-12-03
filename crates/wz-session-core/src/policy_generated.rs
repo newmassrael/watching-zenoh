@@ -4413,6 +4413,7 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         Statement::new("reliable-gap-reconnect", "off"),
         Statement::new("entity-link-restriction", "off"),
         Statement::new("targeted-query", "off"),
+        Statement::new("targeted-publication", "off"),
         Statement::new("publisher-admission-retry", "off"),
         Statement::new("multi-route-atomic-tx", "off"),
         Statement::new("entity-timestamp-opt-in", "off"),
