@@ -9,6 +9,8 @@
 //! leave the group.
 
 use std::sync::atomic::Ordering;
+#[cfg(wz_round)]
+use std::sync::Weak;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -16,6 +18,8 @@ use wz_capi_port::{
     BatchStep, FilterPlane, PeerLists, SessionDrive, SessionEngine, SubscriberSink, WireKey,
 };
 use wz_runtime_posix::{PosixClock, PosixEntropy};
+#[cfg(wz_round)]
+use wz_session_core::app_link_table::ProgramEvent;
 use wz_session_core::app_link_table::{
     AppLinkKind, AppLinkTable, LinkHandle, ProgramOpen, ProgramSend,
 };
@@ -24,6 +28,8 @@ use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleView;
 
+#[cfg(wz_round)]
+use super::group_stack::MemberStack;
 use super::group_stack::{
     member_config, open_member, profile, source, Engine, Network, Table, GROUP,
 };

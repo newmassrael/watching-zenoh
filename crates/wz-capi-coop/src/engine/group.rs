@@ -1438,8 +1438,10 @@ pub(super) struct GroupFace<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> 
     /// The generation a member's query is held and answered under (`queryable`).
     #[cfg(feature = "queryable")]
     generation: u64,
-    /// The sink a member's query is answered through and a declaration of the application's
-    /// answers the members' Interests on ([`Self::replies`]).
+    /// The sink a member's query is answered through ([`Self::replies`]); a member's Interest is
+    /// answered from the tables through the group's reads, so a build that answers no query holds
+    /// none.
+    #[cfg(feature = "queryable")]
     replies: GroupReplies<K, C, G>,
 }
 
@@ -1682,9 +1684,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
             rejoin_at_us: None,
             #[cfg(feature = "queryable")]
             generation,
-            #[cfg(wz_round)]
+            #[cfg(all(wz_round, feature = "queryable"))]
             replies: MulticastReplySink::new(tx),
-            #[cfg(not(wz_round))]
+            #[cfg(all(not(wz_round), feature = "queryable"))]
             replies: MulticastReplySink::new(RowReplies { slot }),
             #[cfg(wz_round)]
             tx,
@@ -1905,8 +1907,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         self.generation == generation && !self.has_ended()
     }
 
-    /// The sink a member's query is answered through, and what a declaration of the application's
-    /// owes the members' Interests: the group's stage, which sends each at once.
+    /// The sink a member's query is answered through: the group's stage, which sends each at once.
+    #[cfg(feature = "queryable")]
     pub(super) fn replies(&self) -> &GroupReplies<K, C, G> {
         &self.replies
     }
