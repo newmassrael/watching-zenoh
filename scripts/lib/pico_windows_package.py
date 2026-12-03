@@ -417,7 +417,7 @@ FIXED_FILES = (
     ("LICENSE-COMMERCIAL.md", ROOT / "LICENSE-COMMERCIAL.md"),
     ("config/message-catalog.sample.json5", CRATES / "wz-app-frame" / "catalog" / "synthetic.json5"),
     ("config/message-catalog.schema.json", ROOT / "deploy" / "message-catalog.schema.json"),
-    ("config/wz-config.schema.json", ROOT / "deploy" / "wz-config.schema.json"),
+    ("config/config.schema.json", ROOT / "deploy" / "wz-config.schema.json"),
 )
 # The usage notes, rendered with the package's names (`named_text`), and wz's own header, copied
 # under the name the package gives it.

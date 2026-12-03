@@ -195,7 +195,7 @@ What is wz's own is in `config\`:
   reads it through `zext_message_catalog_new` of the library it ships with. A program passes the
   text of its own catalog to that door.
 * `message-catalog.schema.json`: the shape of a catalog, with the words of each refusal.
-* `wz-config.schema.json`: the policies and limits a stage after the build may decide, the shape
+* `config.schema.json`: the policies and limits a stage after the build may decide, the shape
   of the `zext` member of a configuration document (next section). Their values in this build are
   in `build-statement.json`.
 
@@ -218,7 +218,7 @@ z_open(&session, z_config_move(&config), NULL);
 The document is the zenoh JSON5 document a zenoh-c program opens with; this library reads only
 its `zext` member, so one file configures both. A program reads the file and hands its text to
 `zext_config_document`; a second call replaces the first. The members of `zext`, whose every
-name and value `config\wz-config.schema.json` lists:
+name and value `config\config.schema.json` lists:
 
 * `profile`: a named set of policy values the session starts from. `standard` states every
   policy at upstream's behaviour, whatever this build's defaults are. `fixed-keys` is
