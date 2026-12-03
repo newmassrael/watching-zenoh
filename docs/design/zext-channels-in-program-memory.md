@@ -163,7 +163,7 @@ both. What differs is what is outside it, as for every callback:
   grow its counts, and a program that asks `zext_channel_K_bytes` at its start is right for each.
   No macro computes the size at compile time, because a macro would freeze the layout into every
   program built with it; a program with static storage reserves a buffer and checks it against
-  `bytes` once, as it checks `zext_object_pool_bytes` before `zext_object_pool_place`, whose
+  `bytes` once, as it checks `zext_object_pool_storage_size` before `zext_object_pool_place`, whose
   alignment of 16 it shares.
 - **The options and the counts are sized structs.** A behaviour of a full channel that is not
   here (a put that waits, for a producer that may) is a new value of `full`; a new count is a

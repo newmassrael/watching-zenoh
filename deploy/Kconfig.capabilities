@@ -200,7 +200,7 @@ config WZ_CAP_SESSION_MEMORY
 	default n
 	select WZ_CAP_UNSTABLE_API
 	help
-	  Report the most memory a session holds, part by part, computed from the limits it opened under: its tables, its handle and the queues and buffers of its links (zext_session_memory, zext_session_memory_row, wz-own doors).
+	  Report the most memory a session holds, part by part, computed from the limits it opened under: its tables, its handle and the queues and buffers of its links (zext_session_get_memory, zext_session_get_memory_row, wz-own doors).
 	  Exported by: pico.
 
 config WZ_CAP_DECLARATIONS_SYNCED_EVENT

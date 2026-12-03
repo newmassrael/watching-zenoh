@@ -14,7 +14,7 @@
 //!
 //! # Who holds the storage
 //!
-//! The program's handle and the callback `place` writes each hold the storage until they are dropped,
+//! The program's handle and the callback `new_in` writes each hold the storage until they are dropped,
 //! under the channel's own lock, so no counter needs memory of its own. The one dropped last ends
 //! the lock and the condition variable in place and then clears `held`, the last word the library
 //! writes there: once `zext_channel_storage_held` answers false, the storage is the program's again.
@@ -66,18 +66,19 @@ pub struct zext_channel_options_t {
     pub capacity: usize,
     /// `ZEXT_CHANNEL_FULL_REFUSE` or `ZEXT_CHANNEL_FULL_DROP_OLDEST`.
     pub full: zext_channel_full_t,
-    /// Zero.
-    pub reserved: [u8; core::mem::size_of::<usize>() - 1],
+    /// Zero; a tail of one width on every target (rule S1).
+    pub reserved: [u8; 7],
 }
 
-// The C header's layout, with no padding, on every target: a word of W bytes.
+// The C header's layout, with no padding, on every target: a word of W bytes, 8 or 4.
 const _: () = {
     use core::mem::{offset_of, size_of};
     const W: usize = size_of::<usize>();
+    assert!(W == 8 || W == 4);
     assert!(offset_of!(zext_channel_options_t, capacity) == W);
     assert!(offset_of!(zext_channel_options_t, full) == 2 * W);
     assert!(offset_of!(zext_channel_options_t, reserved) == 2 * W + 1);
-    assert!(size_of::<zext_channel_options_t>() == 3 * W);
+    assert!(size_of::<zext_channel_options_t>() == 2 * W + 8);
 };
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all zero bytes a value (a capacity of 0, which a door
@@ -86,7 +87,7 @@ unsafe impl SizedIn for zext_channel_options_t {
     const BASE: usize = size_of::<Self>();
 }
 
-/// What a channel has done, written by `zext_channel_*_counts` (`crate::sized`).
+/// What a channel has done, written by `zext_channel_*_get_counts` (`crate::sized`).
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct zext_channel_counts_t {
@@ -380,25 +381,25 @@ unsafe fn shape(options: *const zext_channel_options_t, kind: Kind) -> Result<Sh
     })
 }
 
-/// The body of every `zext_channel_*_bytes` door.
+/// The body of every `zext_channel_*_storage_size` door.
 ///
 /// # Safety
-/// As [`shape`]; `out_bytes` is null or writable.
+/// As [`shape`]; `out` is null or writable.
 #[inline(never)]
-unsafe fn bytes(
+unsafe fn storage_size(
     options: *const zext_channel_options_t,
-    out_bytes: *mut usize,
+    out: *mut usize,
     kind: Kind,
 ) -> ZResult {
-    if out_bytes.is_null() {
+    if out.is_null() {
         return Z_ERR_NULL;
     }
     // SAFETY: the caller's.
     unsafe {
-        out_bytes.write(0);
+        out.write(0);
         match shape(options, kind) {
             Ok(shape) => {
-                out_bytes.write(shape.bytes);
+                out.write(shape.bytes);
                 Z_OK
             }
             Err(code) => code,
@@ -406,7 +407,7 @@ unsafe fn bytes(
     }
 }
 
-/// The body of every `zext_channel_*_place` door: the channel laid out over the storage, the
+/// The body of every `zext_channel_*_new_in` door: the channel laid out over the storage, the
 /// callback written as a closure of the kind that puts into it, and the handle. A refusal writes
 /// nothing at `storage` and leaves the callback and the handle null.
 ///
@@ -414,7 +415,7 @@ unsafe fn bytes(
 /// `storage` is null or `len` writable bytes the program hands over; `callback` is null or a
 /// writable owned closure of the kind; `channel` is null or a writable handle.
 #[inline(never)]
-unsafe fn place(
+unsafe fn new_in(
     storage: *mut c_void,
     len: usize,
     options: *const zext_channel_options_t,
@@ -787,12 +788,12 @@ unsafe fn receive_until(
     }
 }
 
-/// The body of every `zext_channel_*_counts` door.
+/// The body of every `zext_channel_*_get_counts` door.
 ///
 /// # Safety
 /// `handle` as [`held_channel`]; `out` is null or a sized counts struct the program wrote.
 #[inline(never)]
-unsafe fn counts(
+unsafe fn get_counts(
     handle: *const *mut c_void,
     out: *mut zext_channel_counts_t,
     kind: Kind,
@@ -838,7 +839,7 @@ pub unsafe extern "C" fn zext_channel_options_default(options: *mut zext_channel
         write_default(
             options,
             &zext_channel_options_t {
-                reserved: [0; core::mem::size_of::<usize>() - 1],
+                reserved: [0; 7],
                 struct_size: size_of::<zext_channel_options_t>(),
                 capacity: DEFAULT_CAPACITY,
                 full: ZEXT_CHANNEL_FULL_REFUSE,
@@ -869,11 +870,11 @@ macro_rules! channel_doors {
         owned: $Owned:ident,
         loaned: $Loaned:ident,
         moved: $Moved:ident,
-        bytes: $bytes:ident,
-        place: $place:ident,
+        storage_size: $storage_size:ident,
+        new_in: $new_in:ident,
         try_recv: $try_recv:ident,
         recv: $recv:ident,
-        counts: $counts:ident,
+        get_counts: $get_counts:ident,
         loan: $loan:ident,
         mv: $mv:ident,
         drop: $drop:ident,
@@ -898,34 +899,35 @@ macro_rules! channel_doors {
             pub(crate) _this: $Owned,
         }
 
-        /// The bytes a channel of these options takes.
+        /// The bytes a channel of these options takes, in `out`.
         ///
         /// # Safety
         /// As the body's.
         #[no_mangle]
-        pub unsafe extern "C" fn $bytes(
+        pub unsafe extern "C" fn $storage_size(
             options: *const zext_channel_options_t,
-            out_bytes: *mut usize,
+            out: *mut usize,
         ) -> ZResult {
             // SAFETY: the caller's.
-            guarded(|| unsafe { bytes(options, out_bytes, $kind) })
+            guarded(|| unsafe { storage_size(options, out, $kind) })
         }
 
-        /// A channel laid out over `storage`, its callback and its handle written.
+        /// A channel laid out over `storage`, its callback and its handle written: the closure
+        /// first, as zenoh-pico's channels take it (rule L6).
         ///
         /// # Safety
         /// As the body's.
         #[no_mangle]
-        pub unsafe extern "C" fn $place(
+        pub unsafe extern "C" fn $new_in(
+            callback: *mut $Closure,
+            channel: *mut $Owned,
             storage: *mut c_void,
             len: usize,
             options: *const zext_channel_options_t,
-            callback: *mut $Closure,
-            channel: *mut $Owned,
         ) -> ZResult {
             // SAFETY: the caller's.
             guarded(|| unsafe {
-                place(
+                new_in(
                     storage,
                     len,
                     options,
@@ -966,12 +968,12 @@ macro_rules! channel_doors {
         /// # Safety
         /// As the body's.
         #[no_mangle]
-        pub unsafe extern "C" fn $counts(
+        pub unsafe extern "C" fn $get_counts(
             channel: *const $Loaned,
             out: *mut zext_channel_counts_t,
         ) -> ZResult {
             // SAFETY: the caller's.
-            guarded(|| unsafe { counts(channel.cast(), out, $kind) })
+            guarded(|| unsafe { get_counts(channel.cast(), out, $kind) })
         }
 
         /// The loan of a channel: a cast.
@@ -1034,11 +1036,11 @@ channel_doors! {
     owned: zext_owned_channel_sample_t,
     loaned: zext_loaned_channel_sample_t,
     moved: zext_moved_channel_sample_t,
-    bytes: zext_channel_sample_bytes,
-    place: zext_channel_sample_place,
+    storage_size: zext_channel_sample_storage_size,
+    new_in: zext_channel_sample_new_in,
     try_recv: zext_channel_sample_try_recv,
     recv: zext_channel_sample_recv,
-    counts: zext_channel_sample_counts,
+    get_counts: zext_channel_sample_get_counts,
     loan: zext_channel_sample_loan,
     mv: zext_channel_sample_move,
     drop: zext_channel_sample_drop,
@@ -1054,11 +1056,11 @@ channel_doors! {
     owned: zext_owned_channel_query_t,
     loaned: zext_loaned_channel_query_t,
     moved: zext_moved_channel_query_t,
-    bytes: zext_channel_query_bytes,
-    place: zext_channel_query_place,
+    storage_size: zext_channel_query_storage_size,
+    new_in: zext_channel_query_new_in,
     try_recv: zext_channel_query_try_recv,
     recv: zext_channel_query_recv,
-    counts: zext_channel_query_counts,
+    get_counts: zext_channel_query_get_counts,
     loan: zext_channel_query_loan,
     mv: zext_channel_query_move,
     drop: zext_channel_query_drop,
@@ -1074,11 +1076,11 @@ channel_doors! {
     owned: zext_owned_channel_reply_t,
     loaned: zext_loaned_channel_reply_t,
     moved: zext_moved_channel_reply_t,
-    bytes: zext_channel_reply_bytes,
-    place: zext_channel_reply_place,
+    storage_size: zext_channel_reply_storage_size,
+    new_in: zext_channel_reply_new_in,
     try_recv: zext_channel_reply_try_recv,
     recv: zext_channel_reply_recv,
-    counts: zext_channel_reply_counts,
+    get_counts: zext_channel_reply_get_counts,
     loan: zext_channel_reply_loan,
     mv: zext_channel_reply_move,
     drop: zext_channel_reply_drop,
@@ -1106,7 +1108,7 @@ mod tests {
 
     fn options(capacity: usize, full: zext_channel_full_t) -> zext_channel_options_t {
         zext_channel_options_t {
-            reserved: [0; core::mem::size_of::<usize>() - 1],
+            reserved: [0; 7],
             struct_size: size_of::<zext_channel_options_t>(),
             capacity,
             full,
@@ -1132,16 +1134,16 @@ mod tests {
         );
     }
 
-    /// The bytes are the state and one owned element a place, and a shape no channel has is
+    /// The storage size is the state and one owned element a place, and a shape no channel has is
     /// refused with 0 written. Turned red by a size that leaves out the state, or a capacity of 0
     /// or an unknown policy taken.
     #[test]
-    fn the_bytes_hold_the_state_and_each_place_and_refuse_a_bad_shape() {
+    fn the_storage_size_holds_the_state_and_each_place_and_refuses_a_bad_shape() {
         let mut bytes = usize::MAX;
         // SAFETY: each pointer is a live local.
         unsafe {
             assert_eq!(
-                zext_channel_sample_bytes(&options(4, ZEXT_CHANNEL_FULL_REFUSE), &mut bytes),
+                zext_channel_sample_storage_size(&options(4, ZEXT_CHANNEL_FULL_REFUSE), &mut bytes),
                 Z_OK
             );
             assert_eq!(
@@ -1150,22 +1152,25 @@ mod tests {
             );
             for refused in [options(0, ZEXT_CHANNEL_FULL_REFUSE), options(4, 7)] {
                 bytes = usize::MAX;
-                assert_eq!(zext_channel_sample_bytes(&refused, &mut bytes), Z_EINVAL);
+                assert_eq!(
+                    zext_channel_sample_storage_size(&refused, &mut bytes),
+                    Z_EINVAL
+                );
                 assert_eq!(bytes, 0, "nothing is answered for a refused shape");
             }
             assert_eq!(
-                zext_channel_sample_bytes(
+                zext_channel_sample_storage_size(
                     &options(usize::MAX, ZEXT_CHANNEL_FULL_REFUSE),
                     &mut bytes
                 ),
                 Z_ERR_SYSTEM_OUT_OF_MEMORY
             );
             assert_eq!(
-                zext_channel_sample_bytes(&options(4, 0), ptr::null_mut()),
+                zext_channel_sample_storage_size(&options(4, 0), ptr::null_mut()),
                 Z_ERR_NULL
             );
             assert_eq!(
-                zext_channel_sample_bytes(ptr::null(), &mut bytes),
+                zext_channel_sample_storage_size(ptr::null(), &mut bytes),
                 Z_ERR_NULL
             );
         }
@@ -1175,23 +1180,23 @@ mod tests {
             |at| {
                 let mut bytes = 0;
                 // SAFETY: the helper hands a sized struct of its own.
-                unsafe { zext_channel_sample_bytes(at, &mut bytes) }
+                unsafe { zext_channel_sample_storage_size(at, &mut bytes) }
             },
         );
     }
 
-    /// A place refused for its storage, its length or a null argument writes nothing at the
+    /// A `new_in` refused for its storage, its length or a null argument writes nothing at the
     /// storage and leaves the callback and the handle null. Turned red by a check made after the
     /// state is written, or outputs left as they were.
     #[test]
-    fn a_refused_place_writes_nothing_and_leaves_its_outputs_null() {
+    fn a_refused_new_in_writes_nothing_and_leaves_its_outputs_null() {
         let mut storage = Storage::boxed();
         let base = storage.at();
         let mut need = 0;
         let shape = options(2, ZEXT_CHANNEL_FULL_REFUSE);
         // SAFETY: every pointer is a live local or the boxed storage.
         unsafe {
-            assert_eq!(zext_channel_sample_bytes(&shape, &mut need), Z_OK);
+            assert_eq!(zext_channel_sample_storage_size(&shape, &mut need), Z_OK);
             let cases: [(*mut c_void, usize, ZResult); 3] = [
                 (base.cast::<u8>().add(1).cast(), need, Z_EINVAL),
                 (base, need - 1, Z_ERR_SYSTEM_OUT_OF_MEMORY),
@@ -1202,7 +1207,7 @@ mod tests {
                 callback.context = base;
                 let mut handle = zext_owned_channel_sample_t { channel: base };
                 assert_eq!(
-                    zext_channel_sample_place(at, len, &shape, &mut callback, &mut handle),
+                    zext_channel_sample_new_in(&mut callback, &mut handle, at, len, &shape),
                     answer
                 );
                 assert!(callback.call.is_none() && callback.context.is_null());
@@ -1210,14 +1215,14 @@ mod tests {
             }
             let mut callback: crate::pubsub::z_owned_closure_sample_t = core::mem::zeroed();
             assert_eq!(
-                zext_channel_sample_place(base, need, &shape, &mut callback, ptr::null_mut()),
+                zext_channel_sample_new_in(&mut callback, ptr::null_mut(), base, need, &shape),
                 Z_ERR_NULL
             );
             assert!(callback.call.is_none());
         }
         assert!(
             storage.0.iter().all(|byte| *byte == 0xA5),
-            "a refused place writes nothing at the storage"
+            "a refused new_in writes nothing at the storage"
         );
     }
 
@@ -1234,12 +1239,12 @@ mod tests {
                 let mut callback: crate::pubsub::z_owned_closure_sample_t = core::mem::zeroed();
                 let mut handle = null_sample_handle();
                 assert_eq!(
-                    zext_channel_sample_place(
+                    zext_channel_sample_new_in(
+                        &mut callback,
+                        &mut handle,
                         base,
                         4096,
-                        &options(2, ZEXT_CHANNEL_FULL_REFUSE),
-                        &mut callback,
-                        &mut handle
+                        &options(2, ZEXT_CHANNEL_FULL_REFUSE)
                     ),
                     Z_OK
                 );
@@ -1261,7 +1266,10 @@ mod tests {
                     let mut counts: zext_channel_counts_t = core::mem::zeroed();
                     counts.struct_size = size_of::<zext_channel_counts_t>();
                     assert_eq!(
-                        zext_channel_sample_counts(zext_channel_sample_loan(&handle), &mut counts),
+                        zext_channel_sample_get_counts(
+                            zext_channel_sample_loan(&handle),
+                            &mut counts
+                        ),
                         Z_OK
                     );
                     assert!(counts.closed, "the callback's drop closes the channel");
@@ -1298,18 +1306,18 @@ mod tests {
             let mut counts: zext_channel_counts_t = core::mem::zeroed();
             counts.struct_size = size_of::<zext_channel_counts_t>();
             assert_eq!(
-                zext_channel_sample_counts(zext_channel_sample_loan(&handle), &mut counts),
+                zext_channel_sample_get_counts(zext_channel_sample_loan(&handle), &mut counts),
                 Z_ERR_NULL
             );
             let mut storage = Storage::boxed();
             let mut callback: crate::pubsub::z_owned_closure_sample_t = core::mem::zeroed();
             assert_eq!(
-                zext_channel_sample_place(
+                zext_channel_sample_new_in(
+                    &mut callback,
+                    &mut handle,
                     storage.at(),
                     4096,
-                    &options(1, ZEXT_CHANNEL_FULL_REFUSE),
-                    &mut callback,
-                    &mut handle
+                    &options(1, ZEXT_CHANNEL_FULL_REFUSE)
                 ),
                 Z_OK
             );
@@ -1319,7 +1327,7 @@ mod tests {
             );
             let loaned = zext_channel_sample_loan(&handle);
             crate::sized::a_short_struct_is_refused_untouched::<zext_channel_counts_t, _>(
-                |at| zext_channel_sample_counts(loaned, at),
+                |at| zext_channel_sample_get_counts(loaned, at),
                 Z_EINVAL,
             );
             zext_channel_sample_drop(zext_channel_sample_move(&mut handle));
@@ -1357,12 +1365,12 @@ mod tests {
             let mut callback: crate::pubsub::z_owned_closure_sample_t = core::mem::zeroed();
             let mut handle = null_sample_handle();
             assert_eq!(
-                zext_channel_sample_place(
+                zext_channel_sample_new_in(
+                    &mut callback,
+                    &mut handle,
                     storage.at(),
                     4096,
-                    &options(2, ZEXT_CHANNEL_FULL_REFUSE),
-                    &mut callback,
-                    &mut handle
+                    &options(2, ZEXT_CHANNEL_FULL_REFUSE)
                 ),
                 Z_OK
             );
@@ -1447,12 +1455,12 @@ mod tests {
                 // SAFETY: every pointer is a live local or the boxed storage, which the value
                 // keeps.
                 let placed = unsafe {
-                    zext_channel_reply_place(
+                    zext_channel_reply_new_in(
+                        &mut callback,
+                        &mut handle,
                         storage.at(),
                         4096,
                         &options(capacity, full),
-                        &mut callback,
-                        &mut handle,
                     )
                 };
                 assert_eq!(placed, Z_OK);
@@ -1474,7 +1482,7 @@ mod tests {
                     let mut counts: zext_channel_counts_t = core::mem::zeroed();
                     counts.struct_size = size_of::<zext_channel_counts_t>();
                     assert_eq!(
-                        zext_channel_reply_counts(
+                        zext_channel_reply_get_counts(
                             zext_channel_reply_loan(&self.handle),
                             &mut counts
                         ),
@@ -1498,12 +1506,12 @@ mod tests {
             }
 
             fn drop_callback(&mut self) {
-                // SAFETY: the closure is the one place wrote.
+                // SAFETY: the closure is the one new_in wrote.
                 unsafe { z_closure_reply_drop(z_closure_reply_move(&mut self.callback)) };
             }
 
             fn drop_handle(&mut self) {
-                // SAFETY: the handle is the one place wrote.
+                // SAFETY: the handle is the one new_in wrote.
                 unsafe { zext_channel_reply_drop(zext_channel_reply_move(&mut self.handle)) };
             }
 
@@ -1752,7 +1760,7 @@ mod tests {
                     call,
                     drop: on_drop,
                 };
-                // SAFETY: the closure place wrote, dropped once, here.
+                // SAFETY: the closure new_in wrote, dropped once, here.
                 unsafe { z_closure_reply_drop(z_closure_reply_move(&mut callback)) };
             });
             let (answer, payload, _) = recv(&channel, None);
