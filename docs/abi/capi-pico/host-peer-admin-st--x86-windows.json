@@ -2,7 +2,7 @@
  "format": "wz-capi-abi-baseline",
  "version": 2,
  "major": 1,
- "revision": 16,
+ "revision": 17,
  "open_enums": [
   "_z_reply_tag_t",
   "z_congestion_control_t",
@@ -211,6 +211,17 @@
     "macro WZ_FEATURE_TX_PROBE removed",
     "macro WZ_FEATURE_TX_STREAM_OWED removed",
     "macro WZ_FEATURE_UDP_LISTEN removed"
+   ]
+  },
+  {
+   "major": 1,
+   "revision": 17,
+   "reason": "Revision 17 retires the tx-stream-owed and tx-probe capabilities",
+   "breaks": [
+    "macro ZEXT_CAP_TX_PROBE removed",
+    "macro ZEXT_CAP_TX_STREAM_OWED removed",
+    "macro ZEXT_FEATURE_TX_PROBE removed",
+    "macro ZEXT_FEATURE_TX_STREAM_OWED removed"
    ]
   }
  ],
@@ -2362,7 +2373,7 @@
  },
  "macros": {
   "ZEXT_ABI_MAJOR": "= 1",
-  "ZEXT_ABI_REVISION": "= 16",
+  "ZEXT_ABI_REVISION": "= 17",
   "ZEXT_API": "text __declspec(dllimport)",
   "ZEXT_CALL": "text __cdecl",
   "ZEXT_CAP_ACCEPT_COOKIE": "= 94",
@@ -2468,8 +2479,6 @@
   "ZEXT_CAP_TX_EXPIRY_RUN": "= 80",
   "ZEXT_CAP_TX_FRAGMENT_CREDIT": "= 81",
   "ZEXT_CAP_TX_HELD_WAIT": "= 82",
-  "ZEXT_CAP_TX_PROBE": "= 79",
-  "ZEXT_CAP_TX_STREAM_OWED": "= 83",
   "ZEXT_CAP_UDP_LISTEN": "= 92",
   "ZEXT_CAP_UNSTABLE_API": "= 26",
   "ZEXT_CHANNEL_FULL_DROP_OLDEST": "= 1",
@@ -2669,8 +2678,6 @@
   "ZEXT_FEATURE_TX_EXPIRY_RUN": "= 0",
   "ZEXT_FEATURE_TX_FRAGMENT_CREDIT": "= 0",
   "ZEXT_FEATURE_TX_HELD_WAIT": "= 0",
-  "ZEXT_FEATURE_TX_PROBE": "= 0",
-  "ZEXT_FEATURE_TX_STREAM_OWED": "= 0",
   "ZEXT_FEATURE_UDP_LISTEN": "= 0",
   "ZEXT_GET_ANSWERED": "= 0",
   "ZEXT_GET_CANCELLED": "= 2",
