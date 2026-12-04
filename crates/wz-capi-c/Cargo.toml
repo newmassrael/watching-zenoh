@@ -156,6 +156,8 @@ advanced = [
     # The periodic jobs this door hands without `advanced-periodic-at-declare`, one for each
     # source; that feature links the declaration's one job beside them.
     "wz-ext-pubsub/periodic-jobs-per-source",
+    # The order of a sample's number and its time this door's publisher hands, the time first.
+    "wz-ext-pubsub/number-after-time",
     "wz-ext-pubsub/ext-pubsub-sample-miss-detection",
 ]
 # `advanced-periodic-at-declare`: an advanced subscriber given a period runs one periodic job from

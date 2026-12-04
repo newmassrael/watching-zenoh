@@ -287,14 +287,74 @@ fn with_the_policy_off_every_sample_carries_the_node_clocks_time() {
 
 /// The one put body carries the time word its host's session orders, and a sample refused for
 /// want of a time sends nothing, as zenoh-pico refuses the put whose `z_timestamp_new` failed;
-/// taking the number after the time it takes none, before the time, as zenoh-pico does, it spends
-/// one. Turned red by `publish_sample` taking the number at the other place than `order` says, or
-/// the proposal sent in place of the ordered word.
+/// taking the number after the time it takes none. Turned red by `publish_sample` taking the
+/// number before the time, or the proposal sent in place of the ordered word.
+#[cfg(any(feature = "number-after-time", not(feature = "number-before-time")))]
 #[test]
-fn the_put_body_carries_the_hosts_time_and_a_refused_time_takes_a_number_as_ordered() {
-    for (order, after_refusal) in [(NumberOrder::AfterTime, 1), (NumberOrder::BeforeTime, 2)] {
-        refused_time_and_numbers(order, after_refusal);
+fn the_put_body_carries_the_hosts_time_and_a_refused_time_takes_no_number_after_it() {
+    refused_time_and_numbers(NumberOrder::AfterTime, 1);
+}
+
+/// Taking the number before the time, as zenoh-pico does, a sample refused its time spends one.
+/// Turned red by `publish_sample` taking the number after the time.
+#[cfg(any(feature = "number-before-time", not(feature = "number-after-time")))]
+#[test]
+fn a_refused_time_spends_a_number_taken_before_it() {
+    refused_time_and_numbers(NumberOrder::BeforeTime, 2);
+}
+
+/// The order each value is read as, in the form the test is built in. With both features on or
+/// neither, each value as the door handed it and the default after the time, as before the
+/// features; with one alone, that order, which is the default too. Turned red by a put body that
+/// reads another value than the one handed where both are linked, or by a build of one order
+/// whose default is the other.
+#[test]
+fn an_order_is_read_as_handed_unless_the_image_links_one_alone() {
+    use NumberOrder::{AfterTime, BeforeTime};
+    match (
+        cfg!(feature = "number-after-time"),
+        cfg!(feature = "number-before-time"),
+    ) {
+        (true, false) => {
+            assert_eq!(AfterTime.linked(), AfterTime);
+            assert_eq!(NumberOrder::default(), AfterTime);
+        }
+        (false, true) => {
+            assert_eq!(BeforeTime.linked(), BeforeTime);
+            assert_eq!(NumberOrder::default(), BeforeTime);
+        }
+        _ => {
+            assert_eq!(AfterTime.linked(), AfterTime);
+            assert_eq!(BeforeTime.linked(), BeforeTime);
+            assert_eq!(NumberOrder::default(), AfterTime);
+        }
     }
+}
+
+/// An image of the number before the time alone refuses, in a debug build, the order after it:
+/// no door of it hands that order. Turned red by `linked` reading it as handed.
+#[cfg(all(
+    feature = "number-before-time",
+    not(feature = "number-after-time"),
+    debug_assertions
+))]
+#[test]
+#[should_panic(expected = "no door of this image hands this order of a number and its time")]
+fn an_image_of_the_number_before_the_time_refuses_it_after() {
+    let _ = NumberOrder::AfterTime.linked();
+}
+
+/// An image of the number after the time alone refuses, in a debug build, the order before it.
+/// Turned red by `linked` reading it as handed.
+#[cfg(all(
+    feature = "number-after-time",
+    not(feature = "number-before-time"),
+    debug_assertions
+))]
+#[test]
+#[should_panic(expected = "no door of this image hands this order of a number and its time")]
+fn an_image_of_the_number_after_the_time_refuses_it_before() {
+    let _ = NumberOrder::BeforeTime.linked();
 }
 
 /// Three puts numbered in `order`, the second refused its time: the third's number is
@@ -362,6 +422,7 @@ fn a_sample_the_host_could_not_send_is_not_kept() {
 /// sent or numbered, and a put admitted and then refused by the send or the clock gives its room
 /// back, so the next put is admitted. Turned red by a put body that does not withdraw an admitted
 /// sample it did not keep (the third put is refused), or a cache that lets its oldest go.
+#[cfg(any(feature = "number-after-time", not(feature = "number-before-time")))]
 #[test]
 fn a_lent_cache_that_refuses_new_refuses_past_its_depth_and_a_failed_put_gives_its_room_back() {
     let mut words = vec![0u64; 1024 / 8];
@@ -484,7 +545,7 @@ fn a_puts_kept_record_carries_the_stamps_the_wire_carried() {
                 zid: &[0x01],
                 eid: 7,
                 counter: Some(&counter),
-                order: NumberOrder::AfterTime,
+                order: NumberOrder::default(),
             },
             Some(&keep),
             || Ok(42),

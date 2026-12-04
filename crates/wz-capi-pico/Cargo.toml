@@ -407,6 +407,9 @@ advanced = [
     # The periodic jobs this door hands without `advanced-periodic-at-declare`, one for each
     # source; that capability links the declaration's one job beside them.
     "wz-ext-pubsub/periodic-jobs-per-source",
+    # The order of a sample's number and its time this door hands without
+    # `advanced-number-after-time`, the number first; that capability links the other beside it.
+    "wz-ext-pubsub/number-before-time",
     "wz-ext-pubsub/ext-pubsub-sample-miss-detection",
     "wz-ext-pubsub/pubsub-qos",
     "wz-ext-pubsub/pubsub-encoding",
@@ -1102,7 +1105,10 @@ advanced-miss-self-retract = [
 # On in a build that names nothing, which has had it with `advanced`, and off in the zenoh-pico
 # preset, whose publisher then spends a number on a refused time. The door hands the order to the
 # one put body as data (`wz-ext-pubsub`'s `NumberOrder`), on either engine.
-advanced-number-after-time = ["wz-capi-core?/advanced-number-after-time"]
+advanced-number-after-time = [
+    "wz-capi-core?/advanced-number-after-time",
+    "wz-ext-pubsub?/number-after-time",
+]
 # `advanced-periodic-at-declare`: an advanced subscriber given a period runs one periodic job from
 # its declaration, which asks every source it has met each period, a source met by a recovered
 # sample or a beacon included. zenoh-pico's runs one job for each sequenced source, started when a
