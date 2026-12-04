@@ -56,8 +56,9 @@ static FN_OPENS_AT: LazyLock<Re> = LazyLock::new(|| {
         pyre::NONE,
     )
 });
-/// What follows a name that is lengthened: optional space, then a length-changing call.
-static GROWN_TAIL: LazyLock<Re> = LazyLock::new(|| Re::new(&format!(r"\s*{GROWS}"), pyre::NONE));
+/// Written before a name, a character that makes it a field or part of a longer identifier: a
+/// local measured from a field of the same name is the mistake the class exists to prevent.
+const NOT_A_FIELD: &str = r"(?<![A-Za-z0-9_.])";
 static LITERAL: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"^&?\s*(?:alloc::)?(?:vec!\[|\[)", pyre::NONE));
 static ALIAS: LazyLock<Re> =
@@ -176,31 +177,15 @@ fn shadow(name: &str, pos: usize, bindings: &[Binding], text: &str) -> Option<us
     ends.into_iter().min()
 }
 
-/// Whether `name` is lengthened between `pos` and `end` (none = the end of the text): the
-/// script's `grown.search(text, pos, endpos)`. Each occurrence of the name from `pos` is tried
-/// in place, its one character of look-behind read from the text before it, rather than by a
-/// search over the whole prefix: a look-behind makes the engine backtrack, and over a file of
-/// tens of thousands of lines that search exceeds its backtracking limit and finds nothing.
+/// Whether `name` is lengthened between `pos` and `end` (none = the end of the text).
 fn grown_before(name: &str, pos: usize, end: Option<usize>, text: &str) -> bool {
-    let end = end.unwrap_or(text.len()).min(text.len());
-    if pos > end || name.is_empty() {
-        return false;
-    }
-    text[pos..end].match_indices(name).any(|(at, _)| {
-        let start = pos + at;
-        let local = !text[..start]
-            .chars()
-            .next_back()
-            .is_some_and(extends_a_name);
-        local && GROWN_TAIL.match_(&text[start + name.len()..end]).is_some()
-    })
-}
-
-/// A character that, written before a name, makes it a field or part of a longer identifier:
-/// the script's `(?<![A-Za-z0-9_.])`. A local measured from a field of the same name is the
-/// mistake the class exists to prevent.
-fn extends_a_name(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '_' || c == '.'
+    let grown = Re::new(
+        &format!(r"{NOT_A_FIELD}{}\s*{GROWS}", pyre::escape(name)),
+        pyre::NONE,
+    );
+    grown
+        .search_in(text, pos, end.unwrap_or(text.len()))
+        .is_some()
 }
 
 fn is_source_literal(name: &str, at: usize, bindings: &[Binding], text: &str, depth: u8) -> bool {

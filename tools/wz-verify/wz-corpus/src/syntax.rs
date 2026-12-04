@@ -571,10 +571,9 @@ mod tests {
         let text = marked.replace('@', "");
         let syntax = parse(&text);
         let mut names = Vec::new();
-        let mut shift = 0;
-        for (i, _) in marked.match_indices('@') {
+        // Each mark before this one moved it one byte on.
+        for (shift, (i, _)) in marked.match_indices('@').enumerate() {
             let at = i - shift;
-            shift += 1;
             names.push(
                 syntax
                     .enclosing_item(at)

@@ -321,11 +321,15 @@ def _selftest() -> int:
     _, failures = scan(silent)
     assert any("`sweep`" in f for f in failures), failures
 
-    # A read-only method is not the population, so removing the log mention
-    # from `peek` changes nothing — the classifier is the receiver.
-    readonly = _GOOD.replace("pub fn peek(&self)", "pub fn peek(&self)")
-    _, failures = scan(readonly)
-    assert not failures, failures
+    # `peek` reads a digest source and never names the log: the good tree
+    # passes only because it takes `&self`, so the same method taking
+    # `&mut self` is an offender.
+    writer = _GOOD.replace("pub fn peek(&self)", "pub fn peek(&mut self)")
+    _, failures = scan(writer)
+    assert any("`peek`" in f for f in failures), (
+        "a read-only method passes for a reason other than its receiver",
+        failures,
+    )
 
     # The source definer disappearing is a FAIL, never an empty pass.
     renamed = _GOOD.replace("fn replication_event_stream", "fn something_else")

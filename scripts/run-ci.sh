@@ -4724,8 +4724,10 @@ layer_c0_test_discipline() {
     # needs one. The resolution arm runs in Layer Z, which builds zenohd; this
     # run PRINTS that deferral so a green form arm cannot be read as "every
     # citation resolves".
-    _runci_leg upstream_citation_anchor_gate.selftest -- python3 scripts/lib/upstream_citation_anchor_gate.py --selftest
-    _runci_leg upstream_citation_anchor_gate --after upstream_citation_anchor_gate.selftest -- python3 scripts/lib/upstream_citation_anchor_gate.py --check
+    #
+    # The gate is the wz-verify port (scripts/wz-verify.sh); its selftest's exit code is the verdict.
+    _runci_leg upstream_citation_anchor_gate.selftest -- bash scripts/wz-verify.sh upstream_citation_anchor_gate --selftest
+    _runci_leg upstream_citation_anchor_gate --after upstream_citation_anchor_gate.selftest -- bash scripts/wz-verify.sh upstream_citation_anchor_gate --check
     # R2358 — Layer E must not SELECT a test whose oracle it does not PROVISION.
     # That lane sweeps `-- --ignored` minus a hand-written token list, so it
     # ADOPTS every ignored test added to wz-integration-tests, and it builds only
@@ -13720,16 +13722,21 @@ layer_c1co_pico_client_dials_a_listener() {
         --features "os-host,peer,multi-thread,link-udp,connectivity,object-pool,link-admission" \
         "${WZ_TEST_ARGS[@]}" || return 1
     # The `tls/` link on the cooperative engine, reached through the exported `z_*` symbols (step
-    # T4 of L6, `crates/wz-capi-pico/tests/tls_coop_roundtrip.rs`): a listener presents a chain and
-    # a dial that trusts it opens a session that carries a put each way, by the inline keys and by
-    # the path keys whose files the library's host layer reads, and a dial that trusts another
-    # certificate, or names an empty roots file or none, does not open. `tls-mbedtls` is the
-    # cooperative engine's secure channel (Mbed TLS built from the pinned submodules), so there is
-    # no tokio engine in this build; with the link left out of the stack the listener itself is
-    # refused and every test fails. 4 -> 7: 04b0351293 and fe149a93e5 (2026-12-03) added the
-    # name check a dial states or leaves out, and a locator's own tls keys on a dial and a listen.
+    # T4 of L6, `crates/wz-capi-pico/tests/it/files/tls_coop_roundtrip.rs`, every test of the file
+    # as `wz_test_args` selects them): a listener presents a chain and a dial that trusts it opens
+    # a session that carries a put each way, by the inline keys and by the path keys whose files
+    # the library's host layer reads; a dial that trusts another certificate, or names an empty
+    # roots file or none, does not open; the server's name is checked unless a key turns it off; a
+    # locator's own keys make its dial and its listen; a locator that names a host is resolved and
+    # checked against that name; and two locators of one address, or that differ only in their
+    # config, each take their own keys. `tls-mbedtls` is the cooperative engine's secure channel
+    # (Mbed TLS built from the pinned submodules), so there is no tokio engine in this build; with
+    # the link left out of the stack the listener itself is refused and all twelve tests fail. 4 -> 7:
+    # 04b0351293 and fe149a93e5 (2026-12-03) added the name check a dial states or leaves out, and
+    # a locator's own tls keys on a dial and a listen; 7 -> 12: W15 added the host-name dial, the
+    # sent server name, and the keys of two locators of one address.
     wz_test_args wz-capi-pico tls_coop_roundtrip
-    _runci_guarded_test "C1co tls os-host" 7 \
+    _runci_guarded_test "C1co tls os-host" 12 \
         cargo test -p wz-capi-pico --no-default-features \
         --features "tls-mbedtls,peer,multi-thread,link-udp,object-pool" \
         "${WZ_TEST_ARGS[@]}" || return 1
@@ -15803,7 +15810,9 @@ layer_c1n_mcu_session_acceptor() {
     # without this they ran nowhere. Counted from the source, not printed: 35 in `faces::` (28
     # without `listen`).
     # 35 -> 38 (2026-11-26, printed by guarded_count_gate.py --range 913bfef90..3fccf599e): the cases this filter selects grew while the hosted lane stopped at an earlier red.
-    _runci_guarded_test "C1n coop listening faces" 38 \
+    # 38 -> 39: `faces::tests::every_address_of_a_host_is_dialled_as_its_endpoint`, compiled under
+    # `dial-in-flight`, which this leg keeps on as the crate's default.
+    _runci_guarded_test "C1n coop listening faces" 39 \
         cargo test -p wz-runtime-coop --features alloc,wz-session-core/alloc,session-unicast,listen \
         --lib faces:: --quiet || return 1
     _runci_guarded_test "C1n entropy port" 3 \
@@ -23565,7 +23574,7 @@ layer_z_zenohd_interop() {
     # SOURCE tree, and this is the lane that provisions one. C0 grades the FORM
     # (buckets and budgets, which measure identically with or without a
     # checkout) and prints that it deferred this half.
-    if ! python3 scripts/lib/upstream_citation_anchor_gate.py --check --resolve; then
+    if ! bash scripts/wz-verify.sh upstream_citation_anchor_gate --check --resolve; then
         echo "  Layer Z FAIL: an upstream citation no longer resolves at the pin" >&2
         return 1
     fi
@@ -23594,8 +23603,8 @@ layer_z_zenohd_interop() {
     # unresolved claims are STALE GRADINGS rather than citation defects: five
     # atoms graded against 1.5.0 while the tree pins 1.10.0, whose subjects
     # upstream has since restructured away. Those are re-graded a round each.
-    python3 scripts/lib/store_reason_citation_gate.py --selftest || return 1
-    if ! python3 scripts/lib/store_reason_citation_gate.py --check; then
+    bash scripts/wz-verify.sh store_reason_citation_gate --selftest || return 1
+    if ! bash scripts/wz-verify.sh store_reason_citation_gate --check; then
         echo "  Layer Z FAIL: a store atom reason's upstream claim does not resolve" >&2
         return 1
     fi

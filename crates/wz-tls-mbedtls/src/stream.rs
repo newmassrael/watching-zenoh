@@ -34,16 +34,16 @@
 
 use core::cell::{Cell, RefCell};
 use core::ffi::{c_int, CStr};
-use core::fmt::Write as _;
 use core::net::{IpAddr, SocketAddr};
 use core::sync::atomic::{AtomicBool, Ordering};
 
+use wz_runtime_coop::locator_text::HOST_NAME_MAX;
 use wz_runtime_coop::session_drive::{LinkOpenError, LinkProto};
-use wz_runtime_coop::stream_link::{StreamDial, StreamEnds, StreamListen, StreamSocket};
+use wz_runtime_coop::stream_link::{DialPeer, StreamDial, StreamEnds, StreamListen, StreamSocket};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::byte_cells::ByteSource;
 
-use crate::channel::{Identity, Role, Session, Step, TlsError, Trust, Want, Zid};
+use crate::channel::{Identity, Role, ServerName, Session, Step, TlsError, Trust, Want, Zid};
 use crate::wire::{RingBytes, Wire, RING_BYTES};
 
 /// Why a [`TlsStream`] call failed.
@@ -507,9 +507,11 @@ pub struct ChainTrust {
     /// Mutual TLS: the dialer presents `identity` and the listener requires the dialer's chain to
     /// verify against `roots`.
     pub mutual: bool,
-    /// Whether a dialer checks the server's name. The name a stream dial has is the address it
-    /// connects to, so the certificate must cover that address as an IP address (a SAN), as zenoh
-    /// does for a locator that is an address; pico checks it unless its key turns it off.
+    /// Whether a dialer checks the server's name: the host name the endpoint dialled writes
+    /// (`StreamDial::dial_for`), which the certificate must cover, or, for an endpoint that
+    /// writes an address, that address as an IP address (a SAN), as zenoh does for a locator that
+    /// is an address; pico checks it unless its key turns it off. The host name is sent either
+    /// way, and with the check off a mismatch alone is forgiven, the chain still verified.
     pub verify_name: bool,
 }
 
@@ -520,9 +522,32 @@ enum Policy {
     Chain(ChainTrust),
 }
 
+/// The name a dial knows its server by: the host name its endpoint writes, which is the server's
+/// at every address the name resolved to, as zenoh-pico sets it
+/// (`vendor/zenoh-pico/src/link/transport/upper/tls_stream.c` @
+/// `mbedret = mbedtls_ssl_set_hostname(&sock->_tls_ctx->_ssl, hostname);`); or the address it
+/// connects to, for an endpoint that writes an address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DialName<'a> {
+    Host(&'a str),
+    Address(IpAddr),
+}
+
+impl<'a> DialName<'a> {
+    /// The name of a dial of `to` as an address of `peer`.
+    fn of(to: SocketAddr, peer: DialPeer<'a>) -> Self {
+        peer.host_name()
+            .map_or(DialName::Address(to.ip()), DialName::Host)
+    }
+}
+
 impl Policy {
-    /// A session of `role`, for a dial of `addr` when it is the client.
-    fn open(&self, role: Role, addr: Option<IpAddr>) -> Result<Session<'static, Wire>, TlsError> {
+    /// A session of `role`, for a dial of the server `name` when it is the client.
+    fn open(
+        &self,
+        role: Role,
+        name: Option<DialName<'_>>,
+    ) -> Result<Session<'static, Wire>, TlsError> {
         match *self {
             Policy::Pinned(identity) => Session::open(role, identity),
             Policy::Chain(chain) => {
@@ -534,19 +559,27 @@ impl Policy {
                 match role {
                     Role::Client => {
                         let own = chain.identity.filter(|_| chain.mutual);
-                        let name = addr.filter(|_| chain.verify_name).map(AddressText::of);
-                        Session::open_chain(
-                            role,
-                            own,
-                            chain.roots,
-                            name.as_ref().map(AddressText::as_c_str),
-                        )
+                        // A host name that cannot be handed on whole is a dial refused, never one
+                        // known by no name: that would send none and check none.
+                        let host = match name {
+                            Some(DialName::Host(host)) => {
+                                Some(NameText::of(host).ok_or(TlsError::NoTrust)?)
+                            }
+                            _ => None,
+                        };
+                        let name = match (name, &host) {
+                            (_, Some(host)) => Some(ServerName::Host(host.as_c_str())),
+                            (Some(DialName::Address(at)), None) => Some(ServerName::Address(at)),
+                            _ => None,
+                        };
+                        Session::open_chain(role, own, chain.roots, name, chain.verify_name)
                     }
                     Role::Server => Session::open_chain(
                         role,
                         chain.identity,
                         chain.roots.filter(|_| chain.mutual),
                         None,
+                        false,
                     ),
                 }
             }
@@ -558,45 +591,34 @@ impl Policy {
     }
 }
 
-/// An address as the text a certificate's IP SAN is matched against, in a buffer of its own
-/// (nothing here allocates): dotted decimal for IPv4, RFC 5952 for IPv6, which mbedtls reads back
-/// into the address it compares with the SAN's bytes. The scope of a link-local end is not part
-/// of the name a certificate can carry, so it is not written.
-struct AddressText {
-    text: [u8; ADDRESS_TEXT_BYTES],
+/// A host name as the NUL-terminated text mbedtls is handed, in a buffer of its own (nothing here
+/// allocates).
+struct NameText {
+    text: [u8; NAME_TEXT_BYTES],
     len: usize,
 }
 
-/// The longest address text and its NUL: an IPv6 address with an IPv4 tail
-/// (`ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255`) is 45 bytes, `INET6_ADDRSTRLEN` with the
-/// NUL.
-const ADDRESS_TEXT_BYTES: usize = 46;
+/// The longest host name a dial reads, `HOST_NAME_MAX` bytes, and its NUL.
+const NAME_TEXT_BYTES: usize = HOST_NAME_MAX + 1;
 
-impl AddressText {
-    fn of(addr: IpAddr) -> Self {
-        let mut text = Self {
-            text: [0; ADDRESS_TEXT_BYTES],
-            len: 0,
-        };
-        // The longest text is shorter than the buffer, and the last byte stays the NUL.
-        let _ = write!(text, "{addr}");
-        text
+impl NameText {
+    /// The text of `host`; `None` for a name the buffer does not hold with its NUL, or one with a
+    /// NUL of its own, which mbedtls would read shorter.
+    fn of(host: &str) -> Option<Self> {
+        let bytes = host.as_bytes();
+        if bytes.len() >= NAME_TEXT_BYTES || bytes.contains(&0) {
+            return None;
+        }
+        let mut text = [0; NAME_TEXT_BYTES];
+        text[..bytes.len()].copy_from_slice(bytes);
+        Some(Self {
+            text,
+            len: bytes.len(),
+        })
     }
 
     fn as_c_str(&self) -> &CStr {
         CStr::from_bytes_with_nul(&self.text[..=self.len]).unwrap_or(c"")
-    }
-}
-
-impl core::fmt::Write for AddressText {
-    fn write_str(&mut self, s: &str) -> core::fmt::Result {
-        let end = self.len + s.len();
-        if end >= self.text.len() {
-            return Err(core::fmt::Error);
-        }
-        self.text[self.len..end].copy_from_slice(s.as_bytes());
-        self.len = end;
-        Ok(())
     }
 }
 
@@ -846,12 +868,18 @@ where
     const IPV6: bool = D::IPV6;
 
     fn dial(&self, to: SocketAddr) -> Result<Self::Stream, LinkOpenError> {
+        self.dial_for(to, DialPeer::NONE)
+    }
+
+    /// The server is named by the host name `peer` writes, at whichever of its addresses `to`
+    /// is, or else by `to`'s address.
+    fn dial_for(&self, to: SocketAddr, peer: DialPeer<'_>) -> Result<Self::Stream, LinkOpenError> {
         // The rings and the policy first: a dial with no room for a stream, or a policy that
         // cannot make a session, never connects.
         let wire = self.rings.claim()?;
         let session = self
             .policy
-            .open(Role::Client, Some(to.ip()))
+            .open(Role::Client, Some(DialName::of(to, peer)))
             .map_err(open_error)?;
         let mut stream = TlsStream::over(
             self.inner.dial(to)?,
@@ -896,10 +924,19 @@ where
     /// handshake as it is asked ([`StreamSocket::connected`]). The [`HandshakeBudget`] bounds
     /// the waiting [`Self::dial`] only: a begun dial is given up by whoever asks it.
     fn dial_started(&self, to: SocketAddr) -> Result<Self::Stream, LinkOpenError> {
+        self.dial_started_for(to, DialPeer::NONE)
+    }
+
+    /// [`Self::dial_started`], naming the server as [`Self::dial_for`] does.
+    fn dial_started_for(
+        &self,
+        to: SocketAddr,
+        peer: DialPeer<'_>,
+    ) -> Result<Self::Stream, LinkOpenError> {
         let wire = self.rings.claim()?;
         let session = self
             .policy
-            .open(Role::Client, Some(to.ip()))
+            .open(Role::Client, Some(DialName::of(to, peer)))
             .map_err(open_error)?;
         Ok(TlsStream::over(
             self.inner.dial_started(to)?,
@@ -1097,34 +1134,39 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core::net::{Ipv4Addr, Ipv6Addr};
+    use core::net::Ipv4Addr;
 
-    /// The name a dial checks a certificate's IP SAN against is the address's own text on either
-    /// family, NUL terminated, and the longest of each fits the buffer whole.
+    /// A dial knows its server by the host name its endpoint writes, at every address the name
+    /// resolved to, and by the address it connects to when the endpoint writes an address or no
+    /// endpoint is given.
     #[test]
-    fn the_name_a_dial_checks_is_the_address_text_on_either_family() {
-        for (ip, text) in [
-            (IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)), "10.0.0.1"),
-            (IpAddr::V4(Ipv4Addr::BROADCAST), "255.255.255.255"),
-            (IpAddr::V6(Ipv6Addr::LOCALHOST), "::1"),
+    fn a_dial_names_its_server_by_its_endpoints_host_name_else_its_address() {
+        let to = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 7447);
+        let at = DialName::Address(to.ip());
+        for (peer, named) in [
             (
-                IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1)),
-                "2001:db8::1",
+                DialPeer::of("tls/router.example:7447"),
+                DialName::Host("router.example"),
             ),
-            (
-                IpAddr::V6(Ipv6Addr::new(0, 0, 0, 0, 0, 0xffff, 0xffff, 0xffff)),
-                "::ffff:255.255.255.255",
-            ),
-            (
-                IpAddr::V6(Ipv6Addr::new(
-                    0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff,
-                )),
-                "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
-            ),
+            (DialPeer::of("tls/127.0.0.1:7447"), at),
+            (DialPeer::of("tls/[::1]:7447"), at),
+            (DialPeer::NONE, at),
         ] {
-            let name = AddressText::of(ip);
-            assert_eq!(name.as_c_str().to_str(), Ok(text), "{ip}");
+            assert_eq!(DialName::of(to, peer), named, "{peer:?}");
         }
+    }
+
+    /// The longest host name a dial reads fits with its NUL; a name past it, or one with a NUL
+    /// mbedtls would read shorter, has no text, and the session refuses to open rather than check
+    /// no name.
+    #[test]
+    fn a_host_name_that_cannot_be_handed_on_whole_has_no_text() {
+        let longest = "a".repeat(HOST_NAME_MAX);
+        let name = NameText::of(&longest).expect("the longest name fits");
+        assert_eq!(name.as_c_str().to_bytes(), longest.as_bytes());
+        let past = "a".repeat(HOST_NAME_MAX + 1);
+        assert!(NameText::of(&past).is_none());
+        assert!(NameText::of("router\0.example").is_none());
     }
 
     /// A clock source that stands at the microsecond it was made with.
