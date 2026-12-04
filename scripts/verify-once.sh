@@ -5,24 +5,34 @@
 # R3353 (no register item) -- verify a change ONCE, in the build fleet, and keep each
 # lane's verdict in the clone's author receipt store under the digest of what it read.
 #
-#   bash scripts/verify-once.sh              the lanes whose digest the branch moved from
-#                                            its merge base with origin/main and that have
-#                                            no pass at that digest here
+#   bash scripts/verify-once.sh              the landing gate (tier presubmit): the compile
+#                                            shapes of the lanes to run, then those lanes:
+#                                            the presubmit lanes whose digest the branch moved
+#                                            from its merge base with origin/main and that
+#                                            have no pass at that digest here
 #   bash scripts/verify-once.sh --only-red   only the lanes whose latest verdict at their
 #                                            current digest is a failure
 #   bash scripts/verify-once.sh --all --reason '<why>'
 #                                            every lane; refused without a reason when the
 #                                            store already judged their inputs
-#   bash scripts/verify-once.sh --plan       print what would run, and why; run nothing
+#   bash scripts/verify-once.sh --plan       print what would run, why, and its expected time
+#                                            from bx's timings (scripts/lib/unit_times.py);
+#                                            run nothing
 #   bash scripts/verify-once.sh --check      run nothing; 0 only when every lane the
 #                                            branch moved has a pass at its digest
 #   bash scripts/verify-once.sh --summary    one line per lane the branch moved: lane,
 #                                            digest, verdict, executor (a round's verification)
+#   --tier presubmit|postsubmit              the lanes of the tier (default presubmit); a
+#                                            postsubmit plan holds the lanes of both tiers,
+#                                            as the postsubmit run on main does
 #   --base <ref>                             the target of the diff (default origin/main)
-#   --preflight                              first compile the cargo build shapes of the lanes
-#                                            to run (scripts/preflight-shapes.sh --lanes), and
-#                                            run no lane while one fails
+#   --preflight                              compile the shapes first in tier postsubmit too
+#                                            (scripts/preflight-shapes.sh --lanes); tier
+#                                            presubmit always does, and runs no lane while
+#                                            one fails
 #
+# The tiers are docs/design/two-tier-verification.md's: presubmit gates a landing in minutes,
+# postsubmit judges main after it, and a lane's tier is its entry in scripts/lib/lanes.toml.
 # The lane set, each lane's class and its digest D(L, t) are scripts/lib/lane_digest.py's;
 # the author receipt store and the plans are scripts/lib/gate_ledger.py's, whose docstring
 # says why. The lanes run as units of `bx --checks ci`, one call for all of them; a lane
@@ -36,10 +46,14 @@
 # It refuses a dirty or untracked tree: bx ships the working state, and a receipt binds
 # to committed bytes.
 #
-# Exit codes: 0 every lane the branch moved has a pass at its digest; 1 a lane failed,
-# was not measured or is flaky (it passed and failed at the same digest, which no run
-# there clears), or (--plan, --check) a lane is still to run; 2 usage, a dirty tree, no bx, or a plan that could not
-# be made; 3 --all refused because the store already judged these inputs.
+# A lane deploy/quarantine.json holds at its digest still runs and blocks nothing: its
+# failure is printed with the entry that holds it (scripts/lib/gate_ledger.py, "Quarantine").
+#
+# Exit codes: 0 every lane the branch moved has a pass at its digest or is quarantined;
+# 1 a lane failed, was not measured or is flaky (it passed and failed at the same digest,
+# which no run there clears), or (--plan, --check) a lane is still to run; 2 usage, a dirty
+# tree, no bx, or a plan that could not be made; 3 --all refused because the store already
+# judged these inputs.
 set -euo pipefail
 
 repo_root="$(git rev-parse --show-toplevel)"
@@ -53,9 +67,10 @@ plan_only=0
 check_only=0
 summary_only=0
 preflight=0
+tier="presubmit"
 
 usage() {
-    sed -n '5,24p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '5,32p' "$0" | sed 's/^# \{0,1\}//'
 }
 set_mode() {
     if [[ "$mode" != "changed" ]]; then
@@ -100,6 +115,12 @@ while [[ $# -gt 0 ]]; do
         preflight=1
         shift
         ;;
+    --tier)
+        [[ $# -ge 2 && ( "$2" == presubmit || "$2" == postsubmit ) ]] \
+            || { echo "verify-once: --tier is presubmit or postsubmit" >&2; exit 2; }
+        tier="$2"
+        shift 2
+        ;;
     -h | --help)
         usage
         exit 0
@@ -111,6 +132,11 @@ while [[ $# -gt 0 ]]; do
         ;;
     esac
 done
+# The compile shapes are the presubmit tier's first step: a compile or clippy error is red in
+# minutes, where the lanes give it after their whole run.
+if [[ "$tier" == presubmit ]]; then
+    preflight=1
+fi
 if [[ -n "$reason" && "$mode" != "all" ]]; then
     echo "verify-once: --reason is the reason of a whole run; give it with --all" >&2
     exit 2
@@ -138,8 +164,8 @@ fi
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
-plan_args=(plan --mode "$mode" --base "$base" --head "$head" --ids-out "$work/ids"
-    --flaky-out "$work/flaky")
+plan_args=(plan --mode "$mode" --tier "$tier" --base "$base" --head "$head"
+    --ids-out "$work/ids" --flaky-out "$work/flaky")
 if [[ -n "$reason" ]]; then
     plan_args+=(--reason "$reason")
 fi
@@ -147,7 +173,8 @@ plan_rc=0
 python3 -I "$ledger" "${plan_args[@]}" || plan_rc=$?
 case "$plan_rc" in
 0)
-    echo "verify-once: nothing to run; every lane the branch moved has a pass at its digest"
+    echo "verify-once: nothing to run; every lane the branch moved has a pass at its digest" \
+        "or is quarantined (above)"
     exit 0
     ;;
 1) ;;
@@ -164,6 +191,15 @@ case "$plan_rc" in
     exit 2
     ;;
 esac
+if [[ $plan_only -eq 1 && -s "$work/ids" ]]; then
+    # The expected time is a report from this machine's timings: it never refuses a plan.
+    python3 -I scripts/lib/unit_times.py plan --set ci --tier "$tier" --ids "$(cat "$work/ids")" \
+        || echo "verify-once: the expected time could not be read (above)" >&2
+    if [[ $preflight -eq 1 ]]; then
+        bash scripts/preflight-shapes.sh --plan --lanes "$(cat "$work/ids")" \
+            || echo "verify-once: the compile shapes could not be planned (above)" >&2
+    fi
+fi
 if [[ $plan_only -eq 1 || $check_only -eq 1 ]]; then
     echo "verify-once: lanes are still to run (above); run \`bash scripts/verify-once.sh\`" >&2
     exit 1
@@ -205,11 +241,13 @@ if [[ $preflight -eq 1 ]]; then
     esac
 fi
 started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+started_s=$SECONDS
 echo "verify-once: running ${ids//,/ } in one \`bx --checks ci\` call"
 bx_rc=0
 "$bx_bin" --checks ci --results "$work/results.jsonl" -- \
     python3 -I "$ledger" units --head "$head" --ids "$ids" || bx_rc=$?
-echo "verify-once: bx --checks ended $bx_rc; recording what it measured"
+echo "verify-once: bx --checks ended $bx_rc after $(( (SECONDS - started_s + 59) / 60 )) min of lanes" \
+    "($(( (SECONDS + 59) / 60 )) min in all, tier $tier); recording what it measured"
 
 record_args=(record --mode "$mode" --head "$head" --started "$started"
     --results "$work/results.jsonl" --ids "$ids")
@@ -228,4 +266,4 @@ if [[ -s "$work/flaky" ]]; then
     echo "             digest (above): it passed and failed at these inputs; change its inputs" >&2
     exit 1
 fi
-echo "verify-once: every lane the branch moved has a pass at its digest"
+echo "verify-once: every lane the branch moved has a pass at its digest or is quarantined (above)"

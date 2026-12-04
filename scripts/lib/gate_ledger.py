@@ -79,6 +79,15 @@ tree, so every change would select it): the declaration is broken, and the check
 that hold it say so (`runci_plan.py --check`, `lane_digest.py --check`).
 `postsubmit`, or no tier, runs every tier, as the postsubmit runner on main does.
 
+## Quarantine (RFC 0001, 8.3; `deploy/quarantine.json`, `quarantine_gate.py`)
+
+A lane the judged tree's quarantine list holds at its digest (`quarantine_gate.active`, on the
+day of the plan) still runs and is still recorded, and its verdict blocks nothing: `record`
+prints its failure, its flake or its unmeasured run with the entry (the lane, the debt, the
+expiry) and does not count it. A changed plan that finds it already failed or flaked at these
+inputs prints it `quarantined` and does not run it again; `--all` and `--only-red` run it.
+An entry past its expiry holds nothing, so the lane gates again on that day.
+
 ## What this does NOT claim
 
 That a receipt says how many tests ran (bx's result file does not carry it). Where
@@ -114,6 +123,10 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import quarantine_gate  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 STORE_DIR = "wz-receipts"
@@ -376,12 +389,18 @@ def now() -> str:
 
 
 class Row:
-    def __init__(self, lane: dict, state: str, digest: str = "", last: dict | None = None) -> None:
+    def __init__(self, lane: dict, state: str, digest: str = "", last: dict | None = None,
+                 quarantine: dict | None = None, stands: str | None = None) -> None:
         self.lane = lane
         self.id = lane["id"]
-        self.state = state  # run | inherited | unchanged | deferred | postsubmit | flaky
+        # run | inherited | unchanged | deferred | postsubmit | flaky | quarantined
+        self.state = state
         self.digest = digest
         self.last = last
+        # the entry of deploy/quarantine.json that holds the lane at this digest, if any
+        self.quarantine = quarantine
+        # what the receipts at the digest say together (`standing`)
+        self.stands = stands
 
 
 class Plan:
@@ -416,8 +435,32 @@ def held_by(lane: dict, tier: str | None) -> bool:
     return declared == "presubmit"
 
 
+def quarantine_at(root: Path, rev: str) -> list[dict]:
+    """The entries of the quarantine list as the tree of `rev` holds it; none when it holds no
+    list. The judged tree's list is read, so what a branch quarantines is a function of it."""
+    text = git(root, "show", f"{rev}:{quarantine_gate.QUARANTINE}", check=False)
+    entries, problems = quarantine_gate.load(text or None)
+    for problem in problems:
+        print(f"gate-ledger: {problem}; no lane is quarantined at {rev[:12]}", file=sys.stderr)
+    return entries
+
+
+def today_utc() -> datetime.date:
+    return datetime.datetime.now(datetime.timezone.utc).date()
+
+
+def held_line(entry: dict) -> str:
+    """The quarantine entry a lane is held by, as a plan and a record print it."""
+    expiry = quarantine_gate.expiry_of(entry)
+    scope = entry.get("scope")
+    at = f"digest {str(entry.get('digest'))[:12]}" if scope == "digest" else "every digest"
+    return (f"quarantined by the entry of {entry.get('lane')} at {at} (debt {entry.get('debt')}), "
+            f"expires {expiry.isoformat() if expiry else '?'}; its verdict does not block")
+
+
 def make_plan(root: Path, provider, mode: str, base: str, head: str,
-              reason: str | None = None, *, tier: str | None = None) -> Plan:
+              reason: str | None = None, *, tier: str | None = None,
+              today: datetime.date | None = None) -> Plan:
     if mode not in MODES:
         raise LedgerError(f"mode {mode!r} is none of {', '.join(MODES)}")
     if tier is not None and tier not in TIERS:
@@ -426,6 +469,8 @@ def make_plan(root: Path, provider, mode: str, base: str, head: str,
     lanes = lane_table(provider, head_sha)
     base_sha = merge_base(root, base, head_sha) if mode == "changed" else ""
     base_lanes = lane_table(provider, base_sha, decls_from=head_sha) if base_sha else {}
+    entries = quarantine_at(root, head_sha)
+    today = today or today_utc()
     rows: list[Row] = []
     for lane_id in sorted(lanes):
         lane = lanes[lane_id]
@@ -454,7 +499,13 @@ def make_plan(root: Path, provider, mode: str, base: str, head: str,
             state = "run"
         if not held and state in ("run", "flaky"):
             state = "postsubmit"
-        rows.append(Row(lane, state, digest, last))
+        entry = quarantine_gate.active(entries, lane_id, digest, today) if state in ("run", "flaky") else None
+        # A quarantined lane still runs, as an observation that never blocks (RFC 0001, 8.3). Once
+        # it failed or flaked at these inputs, a changed plan has observed it there: running it
+        # again would observe the same inputs, so it is printed and not run.
+        if entry is not None and (state == "flaky" or (mode == "changed" and stands == "fail")):
+            state = "quarantined"
+        rows.append(Row(lane, state, digest, last, entry, stands))
     refused = mode == "all" and not reason and any(
         receipts(root, r.id, r.digest) for r in rows if r.state == "run"
     )
@@ -471,6 +522,10 @@ def describe(row: Row) -> str:
         return f"  flaky      {row.id}  passed and failed at digest {row.digest[:12]}; not run again here"
     if row.state == "unchanged":
         return f"  unchanged  {row.id}  same inputs as the base; judged when the base was admitted"
+    if row.state == "quarantined" and row.quarantine is not None:
+        seen = "failed" if row.stands == "fail" else "passed and failed"
+        return (f"  quarantined {row.id}  {seen} at digest {row.digest[:12]}; not run again here\n"
+                f"             {held_line(row.quarantine)}")
     if row.state == "inherited" and last is not None:
         said = f", reason: {last['reason']}" if last.get("reason") else ""
         return (f"  inherited  {row.id}  pass on {str(last.get('commit'))[:12]} "
@@ -481,6 +536,8 @@ def describe(row: Row) -> str:
         why = f"pass on {str(last.get('commit'))[:12]} already; run again by --all --reason"
     else:
         why = f"fail on {str(last.get('commit'))[:12]} at {last.get('ended')} (exit {last.get('exit')})"
+    if row.quarantine is not None:
+        why += f"\n             {held_line(row.quarantine)}"
     return f"  run        {row.id}  {why}"
 
 
@@ -542,10 +599,13 @@ def run_verdict(row: dict) -> tuple[str, int | None, str | None]:
 
 
 def record(root: Path, provider, mode: str, head: str, results: Path, ids: list[str],
-           reason: str | None, started: str, *, log: dict | None = None) -> int:
+           reason: str | None, started: str, *, log: dict | None = None,
+           today: datetime.date | None = None) -> int:
     """A receipt per lane the results name. A unit with no exit status is written
     unmeasured, which is no verdict. `log`, when the caller kept the run's log in the
-    store, is its {"sha256", "ref"} (a path under the store), named by every receipt."""
+    store, is its {"sha256", "ref"} (a path under the store), named by every receipt. A lane
+    the judged tree's quarantine list holds at its digest is recorded as any other and blocks
+    nothing: its failure, its flake and its unmeasured run are printed with the entry."""
     head_sha = resolve(root, head)
     if resolve(root, "HEAD") != head_sha or not tree_is_clean(root):
         print("verify-once: the checkout changed while the lanes ran (dirty, untracked or HEAD "
@@ -559,6 +619,8 @@ def record(root: Path, provider, mode: str, head: str, results: Path, ids: list[
                 row = json.loads(line)
                 rows[str(row.get("name"))] = row
     lanes = lane_table(provider, head_sha)
+    entries = quarantine_at(root, head_sha)
+    today = today or today_utc()
     executor = {"kind": "author", "clone": clone_id(root)}
     ended = now()
     failed = 0
@@ -602,13 +664,17 @@ def record(root: Path, provider, mode: str, head: str, results: Path, ids: list[
         write_receipt(root, receipt)
         print(f"  {verdict:10} {lane_id}" + (f" (exit {exit_status})" if is_exit(exit_status) else "")
               + (f" ({why})" if why else ""))
-        if verdict == "pass" and standing(verdicts_of(receipts(root, lane_id, receipt["digest"]))) == "flaky":
+        flaky = verdict == "pass" and standing(verdicts_of(receipts(root, lane_id, receipt["digest"]))) == "flaky"
+        if flaky:
             # A pass where these inputs also failed is a flake, not a repair (`standing`).
             print(f"  flaky      {lane_id}  passed and failed at digest {receipt['digest'][:12]}; "
                   f"change its inputs to clear it")
-            failed += 1
-        elif verdict != "pass":
-            failed += 1
+        if flaky or verdict != "pass":
+            entry = quarantine_gate.active(entries, lane_id, receipt["digest"], today)
+            if entry is not None:
+                print(f"  quarantined {lane_id}  {held_line(entry)}")
+            else:
+                failed += 1
     return 1 if failed else 0
 
 
@@ -621,7 +687,7 @@ def summary_lines(root: Path, provider, base: str, head: str) -> list[str]:
         if r.state in ("unchanged", "deferred"):
             continue
         last = r.last
-        verdict = "flaky" if r.state == "flaky" else (last.get("verdict") if last else "none")
+        verdict = r.state if r.state in ("flaky", "quarantined") else (last.get("verdict") if last else "none")
         executor = (last.get("executor") or {}).get("kind") if last else "-"
         out.append(f"{r.id} {r.digest} {verdict} {executor}")
     return out
@@ -887,6 +953,40 @@ def selftest() -> int:
         lines = summary_lines(root, lanes, base, fresh)
         expect("the round's verification names lane, digest, verdict and executor class",
                lines == [f"B {lanes.digest(fresh, 'B')} pass author"], str(lines))
+
+        # Red when a quarantined lane blocks a landing, stops running, or is held past its expiry.
+        sh("checkout", "-q", "-b", "held", fresh)
+        put("c.txt", "held\n")
+        put(quarantine_gate.QUARANTINE, json.dumps({"about": "selftest", "entries": [
+            {"lane": "C1", "scope": "lane", "why": "the selftest's flake", "flake": "-",
+             "debt": "debt-1", "declared": "2026-12-01", "expires": "2026-12-31"}]}))
+        held = commit("c moves under a quarantine")
+        on, after = datetime.date(2026, 12, 5), datetime.date(2027, 1, 1)
+        plan = make_plan(root, lanes, "changed", base, held, today=on)
+        row = next(r for r in plan.rows if r.id == "C1:p")
+        expect("a quarantined lane its change moved still runs, and says what holds it",
+               row.state == "run" and "C1:p" in plan.to_run()
+               and "quarantined by the entry of C1 at every digest (debt debt-1), expires 2026-12-31"
+               in describe(row), describe(row))
+        path = Path(scratch) / "held.jsonl"
+        path.write_text(json.dumps({"name": "C1:p", "exit": 1}) + "\n", encoding="utf-8")
+        rc = quiet(lambda: record(root, lanes, "changed", held, path, ["C1:p"], None, now(), today=on))
+        expect("a quarantined lane's failure is recorded and blocks nothing",
+               rc == 0 and (latest_verdict(root, "C1:p", lanes.digest(held, "C1:p")) or {}).get("verdict") == "fail",
+               str(rc))
+        plan = make_plan(root, lanes, "changed", base, held, today=on)
+        row = next(r for r in plan.rows if r.id == "C1:p")
+        expect("a quarantined lane that failed at these inputs is shown and not run again",
+               row.state == "quarantined" and plan.to_run() == [] and plan.flaky() == []
+               and describe(row).startswith("  quarantined C1:p  failed at digest"), describe(row))
+        got = states(make_plan(root, lanes, "only-red", base, held, today=on))
+        expect("--only-red runs a quarantined red", got.get("C1:p") == "run", str(got))
+        row = next(r for r in make_plan(root, lanes, "changed", base, held, today=after).rows
+                   if r.id == "C1:p")
+        expect("an entry past its expiry holds nothing", row.state == "run" and row.quarantine is None,
+               row.state)
+        rc = quiet(lambda: record(root, lanes, "changed", held, path, ["C1:p"], None, now(), today=after))
+        expect("past its expiry the lane's failure blocks again", rc == 1, str(rc))
 
         # Red when the adapter lets the module's error through: the plan command would
         # die with a traceback instead of exit 2 and the module's sentence.

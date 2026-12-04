@@ -55,7 +55,15 @@ no landing in a day is likely to break (an upstream suite, a sanitizer, a mutati
 2. the selected lanes: the presubmit lanes whose inputs the branch changed (section 5), minus
    those with a pass at their digest.
 
-`bash scripts/verify-once.sh` runs this tier by default (`--tier presubmit`). Target: 10 minutes
+A selected lane that `deploy/quarantine.json` holds at its digest (RFC 0001, 8.3, the entry read
+from the branch's own tree by `quarantine_gate.active`) still runs and is still recorded, and its
+failure, flake or unmeasured run blocks nothing: the run prints the lane, the entry's debt and its
+expiry. Once it has failed or flaked at a digest, a later plan prints it `quarantined` and does
+not run it again at the same inputs. On the day after its expiry the entry holds nothing, and the
+lane gates again.
+
+`bash scripts/verify-once.sh` runs this tier by default (`--tier presubmit`; `--tier postsubmit`
+runs both tiers' lanes, and their shapes first only with `--preflight`). Target: 10 minutes
 of wall time. The target is measured (`--plan` prints the expected time, section 6, and a run
 prints what it took) and is not a gate: a landing is never refused for being slow.
 
@@ -98,10 +106,11 @@ The tier is DECLARED in the lane's entry in `scripts/lib/lanes.toml`
   the check prints how many lanes and units each tier holds;
 - `lane_digest.py --check` refuses a presubmit lane that is opaque (rule 2);
 - rule 3 is a measurement, which lives on a machine and not in the tree, so it is held the way
-  Bazel holds a size: `gate_ledger.py tiers` prints, for every lane, the tier the four rules give
-  from this machine's measurements beside the declared one, and `verify-once.sh --plan` names a
-  selected presubmit unit whose expected time is over the budget (`OVER-BUDGET`). Moving a lane is
-  an edit of its entry, reviewed like any other.
+  Bazel holds a size: `unit_times.py tiers` prints, for every lane, the tier rules 1 to 3 give
+  from this machine's measurements beside the declared one (`DIFFERS` where they part), and
+  `verify-once.sh --plan` names a selected presubmit unit whose expected time is over the budget
+  (`OVER-BUDGET`). Rule 4 is bx's to say when it plans the set. Moving a lane is an edit of its
+  entry, reviewed like any other.
 
 The first declaration (2026-12-05) applied the rules to the measurements of that day: 152 lanes
 presubmit, 44 postsubmit (the 3 class S lanes, the 4 opaque lanes C0, Ero, Q and Z8, 31 lanes over
@@ -146,15 +155,22 @@ whole lane moves to presubmit, and a landing runs only the gates it touched.
 
 bx records how long each unit took where it ran, one row a run: `<where> <seconds> <key>
 <host>`, in `$BX_TIMINGS` or `$XDG_STATE_HOME/bx/timings.tsv` (`~/.local/state/bx` by
-default), the key `check <set>/<unit>`. bx schedules by them: a unit's time is the median of its
-last five runs (`unit_secs` in bx's `fanout_cmd.rs`, `KEEP` = 5). `scripts/lib/unit_times.py`
-reads the same rows by the same rule, and `verify-once.sh --plan` prints:
+default), the key `check <set>/<unit>`. bx schedules a set by a model of its rows (`speed::fit`
+in bx's `speed.rs`): a unit u takes r(u) / f(h) on machine h, fitted by least squares on the
+logarithms of each (unit, machine)'s median of its last five runs, the machine factors held to a
+geometric mean of 1; a unit the model has no row with a machine for takes the median of its last
+five runs (`unit_secs` in bx's `fanout_cmd.rs`). `scripts/lib/unit_times.py` computes the same
+model from the same rows, and `verify-once.sh --plan` prints:
 
-- each selected unit's expected seconds, or `unmeasured`;
-- the sum, the longest unit, and the machines that ran a `check ci` unit in the last 30 days;
-- the lower bound of the wall time: the longest unit, or the sum over the machines, whichever is
-  larger (one lane to a machine: every unit takes the `run-ci-lane` token), plus the same for the
-  compile shapes of `[checks.preflight]`.
+- each selected unit's expected time r(u), its time on an average machine, or `unmeasured`;
+- the sum, the longest unit, and how many machines the model measured;
+- the lower bound of the wall time, max(max r / max f, sum r / sum f): the longest unit on the
+  fastest machine, or the work spread over every machine (one lane to a machine: every unit
+  takes the `run-ci-lane` token), whichever is larger;
+- the compile shapes and their expected time, from `preflight-shapes.sh --plan` (its own history
+  of each shape's seconds).
+
+A run prints the minutes its lanes took and the minutes of the whole run.
 
 bx has no command that prints these estimates; reading its timings file is reading the format its
 `bin/bx` documents, and the request asks for a command so this reader can be dropped.
@@ -189,7 +205,8 @@ declaring its inputs is what moves it back.
 3. `gate_ledger.py plan --tier`: the presubmit selection of section 5, a moved lane of the other
    tier printed as `postsubmit` and not run.
 4. `verify-once.sh --tier presubmit` as the landing default: the compile shapes, then the lanes;
-   `--plan` with the expected time of section 6, read by `unit_times.py` (which
-   `preflight_shapes.py plan` reads too).
-5. `two-tier-verification.bx-request.md`: a receipt and cache the fleet shares, scheduling by
-   measured duration, and a command that prints the estimates.
+   `--plan` with the expected time of section 6, read by `unit_times.py`, and its `tiers`
+   report of section 4.
+5. `two-tier-verification.bx-request.md`: a command that prints bx's estimates, timings rows
+   that say how a run ended, and verdicts kept in the fleet under the caller's digest. Scheduling
+   by measured duration is built in bx (RFC 0046 section 9) and asked nothing.

@@ -3260,6 +3260,9 @@ layer_c0_test_discipline() {
     # lane set of its own and drives the plans, the link(2) publication, the refused
     # receipts and the --all refusal through their states.
     _runci_leg gate_ledger.selftest -- python3 scripts/lib/gate_ledger.py --selftest
+    # The expected time of the units verify-once --plan prints, by bx's own model of its timings;
+    # the selftest is bx's cases of that model, on fixture rows.
+    _runci_leg unit_times.selftest -- python3 scripts/lib/unit_times.py --selftest
     # The postsubmit tier of scripts/postsubmit.sh, which runs lanes and so is run by no lane: its
     # plan, its tip record and its outcomes, judged on literals.
     _runci_leg postsubmit.selftest -- python3 scripts/lib/postsubmit.py --selftest

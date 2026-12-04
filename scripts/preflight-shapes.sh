@@ -4,8 +4,9 @@
 #
 # R4954 (no register item) -- compile the cargo build shapes of the lanes, first and alone.
 #
-#   bash scripts/preflight-shapes.sh             the shapes of the lanes verify-once would run (no
-#                                                pass at their digest), as one bx --checks call
+#   bash scripts/preflight-shapes.sh             the shapes of the lanes verify-once would run (tier
+#                                                presubmit, no pass at their digest), as one bx
+#                                                --checks call
 #   bash scripts/preflight-shapes.sh --all       the shapes of every lane
 #   bash scripts/preflight-shapes.sh --lanes L,M the shapes of the lanes named (the ids
 #                                                gate_ledger.py plan --ids-out writes)
@@ -43,7 +44,7 @@ repo_root="$(git rev-parse --show-toplevel)"
 cd "$repo_root"
 
 usage() {
-    sed -n '7,18p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '7,19p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 action=run
@@ -113,8 +114,8 @@ if [[ "$select" == changed ]]; then
             || echo "preflight-shapes: could not fetch $base; it is judged as it is here" >&2
     fi
     ledger_rc=0
-    python3 -I scripts/lib/gate_ledger.py plan --mode changed --base "$base" --head HEAD \
-        --ids-out "$work/ids" >&2 || ledger_rc=$?
+    python3 -I scripts/lib/gate_ledger.py plan --mode changed --tier presubmit --base "$base" \
+        --head HEAD --ids-out "$work/ids" >&2 || ledger_rc=$?
     case "$ledger_rc" in
     0)
         echo "preflight-shapes: no lane is to run (every lane the branch moved has a pass); no shape"

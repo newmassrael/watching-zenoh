@@ -632,3 +632,147 @@ fn ledger_run_verdict_is_the_lanes_own_status() {
         Some("bx ended the run (quiet), not the lane")
     );
 }
+
+#[test]
+fn ledger_a_quarantined_lane_runs_and_blocks_nothing() {
+    let tmp = TempDir::new("wz-plan-ledger-").expect("a temporary directory");
+    let root = tmp.path.clone();
+    let repo = Repo {
+        _tmp: tmp,
+        root: root.clone(),
+        scratch: TempDir::new("wz-plan-scratch-").expect("scratch"),
+        seq: Cell::new(0),
+    };
+    let mut lanes = FakeDigest {
+        root: root.clone(),
+        spec: vec![("A", "D", "a.txt"), ("C1:p", "D", "c.txt")],
+        reads: vec![],
+        tiers: vec![],
+        opaque: vec![],
+    };
+    git(&root, &["init", "-q", "-b", "main"], true).expect("init");
+    repo.put("a.txt", "0\n");
+    repo.put("c.txt", "0\n");
+    let base = repo.commit("base");
+    repo.put("c.txt", "held\n");
+    repo.put(
+        QUARANTINE,
+        r#"{"about": "selftest", "entries": [{"lane": "C1", "scope": "lane", "why": "the selftest's flake", "flake": "-", "debt": "debt-1", "declared": "2026-12-01", "expires": "2026-12-31"}]}"#,
+    );
+    let held = repo.commit("c moves under a quarantine");
+    let (on, after) = ("2026-12-05", "2027-01-01");
+    let plan_on = |lanes: &mut FakeDigest, mode: &str, today: &str| {
+        make_plan_on(
+            &root,
+            lanes,
+            mode,
+            &base,
+            &held,
+            None,
+            None,
+            Some(today),
+            &mut |_| {},
+        )
+        .expect("a plan")
+    };
+    let row_of = |plan: &Plan| {
+        plan.rows
+            .iter()
+            .find(|r| r.id == "C1:p")
+            .cloned()
+            .expect("C1:p")
+    };
+
+    // Red when a quarantined lane stops running, or its plan line drops the entry that holds it.
+    let plan = plan_on(&mut lanes, "changed", on);
+    let row = row_of(&plan);
+    assert!(
+        row.state == "run"
+            && plan.to_run().contains(&"C1:p".to_string())
+            && describe(&row).contains(
+                "quarantined by the entry of C1 at every digest (debt debt-1), expires 2026-12-31"
+            ),
+        "a quarantined lane its change moved still runs, and says what holds it: {}",
+        describe(&row)
+    );
+    let path = repo.scratch.path.join("held.jsonl");
+    std::fs::write(&path, "{\"name\": \"C1:p\", \"exit\": 1}\n").expect("results");
+    let ids = vec!["C1:p".to_string()];
+    let mut said: Vec<String> = Vec::new();
+    let rc = record_on(
+        &root,
+        &mut lanes,
+        "changed",
+        &held,
+        &path,
+        &ids,
+        None,
+        &now(),
+        Some(on),
+        &mut |l| said.push(l.to_string()),
+        &mut |_| {},
+    )
+    .expect("a record");
+    // Red when a quarantined lane's failure blocks the landing, or is not printed with its entry.
+    assert!(
+        rc == 0
+            && said
+                .iter()
+                .any(|l| l.starts_with("  quarantined C1:p  quarantined by the entry of C1")),
+        "a quarantined lane's failure is recorded and blocks nothing: {rc} {said:?}"
+    );
+    let plan = plan_on(&mut lanes, "changed", on);
+    let row = row_of(&plan);
+    assert!(
+        row.state == "quarantined"
+            && plan.to_run().is_empty()
+            && plan.flaky().is_empty()
+            && describe(&row).starts_with("  quarantined C1:p  failed at digest"),
+        "a quarantined lane that failed at these inputs is shown and not run again: {}",
+        describe(&row)
+    );
+    assert_eq!(
+        state(&plan_on(&mut lanes, "only-red", on), "C1:p"),
+        Some("run"),
+        "--only-red runs a quarantined red"
+    );
+    // Red when an entry holds a lane past its expiry.
+    let row = row_of(&plan_on(&mut lanes, "changed", after));
+    assert!(
+        row.state == "run" && row.quarantine.is_none(),
+        "an entry past its expiry holds nothing"
+    );
+    let rc = record_on(
+        &root,
+        &mut lanes,
+        "changed",
+        &held,
+        &path,
+        &ids,
+        None,
+        &now(),
+        Some(after),
+        &mut |_| {},
+        &mut |_| {},
+    )
+    .expect("a record");
+    assert_eq!(rc, 1, "past its expiry the lane's failure blocks again");
+    // Red when the day test is not the calendar's: a lapse is the day after the expiry.
+    let entries = vec![J::from_serde(
+        &serde_json::from_str(
+            r#"{"lane": "C1", "scope": "digest", "digest": "d1", "expires": "2026-02-28"}"#,
+        )
+        .expect("json"),
+    )];
+    assert!(active(&entries, "C1:p", "d1", "2026-02-28").is_some());
+    assert!(active(&entries, "C1:p", "d1", "2026-03-01").is_none());
+    assert!(
+        active(&entries, "C1:p", "d2", "2026-02-01").is_none(),
+        "another digest"
+    );
+    assert_eq!(
+        iso_date(Some(&J::s("2026-02-29"))),
+        None,
+        "not a day of 2026"
+    );
+}
