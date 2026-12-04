@@ -98,6 +98,11 @@ pub const PARTED_LANES: &[(&str, &str, &[&str])] = &[
         "WZ_C1CS_PART",
         &["python3", "scripts/lib/capability_cost_gate.py", "--parts"],
     ),
+    (
+        "Z8",
+        "WZ_Z8_PART",
+        &["python3", "scripts/lib/z8_upstream_suite.py", "parts"],
+    ),
 ];
 
 /// `armed_oracle_census.ROWS`: flag -> (test file, oracles of (kind, name)).

@@ -162,6 +162,11 @@ Layer C1cs is the third. Its parts are shards of its cases dealt by their measur
 part builds its cases side by side on its machine, as many at once as the unit's grant allows, so
 the parts divide the lane between machines and each machine's cores divide its part.
 
+Layer Z8 is the fourth. Run whole it read 3,675 s on the fleet and about 2,550 s of rows on a
+hosted runner (run 47129797247). Its parts are shards of the rows of `docs/z8-expected.tsv`
+dealt by their measured seconds (`z8_upstream_suite.py parts`, `shard-K-of-N`), and one part
+for the scenarios of the examples bridge (`examples`); each part compiles the family once.
+
 ## A lane a schedule runs
 
 A lane is wired when a step of a hosted workflow runs it, and the hosted workflows are
@@ -332,6 +337,7 @@ PARTED_LANES: dict[str, tuple[str, list[str]]] = {
     "Qzk": ("WZ_QZK_PART", ["bash", "scripts/kit-lane.sh", "parts"]),
     "Cmut": ("WZ_CMUT_PART", ["python3", "scripts/lib/mutation_ratchet_gate.py", "--parts"]),
     "C1cs": ("WZ_C1CS_PART", ["python3", "scripts/lib/capability_cost_gate.py", "--parts"]),
+    "Z8": ("WZ_Z8_PART", ["python3", "scripts/lib/z8_upstream_suite.py", "parts"]),
 }
 
 # A part's name as a unit's name and an argument carry it: no space and no separator of either.
@@ -811,6 +817,7 @@ def selftest() -> int:
     assert PARTED_LANES["Qzk"][0] == "WZ_QZK_PART", PARTED_LANES
     assert PARTED_LANES["Cmut"][0] == "WZ_CMUT_PART", PARTED_LANES
     assert PARTED_LANES["C1cs"][0] == "WZ_C1CS_PART", PARTED_LANES
+    assert PARTED_LANES["Z8"][0] == "WZ_Z8_PART", PARTED_LANES
     cases += 1
     # A lane of the nightly workflow: wired by it alone, planned from its job there (the
     # tool installer before it, its own workflow's env, the matrix-chosen part dropped),

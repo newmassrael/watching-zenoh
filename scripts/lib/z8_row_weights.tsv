@@ -1,0 +1,44 @@
+# Layer Z8: each row's seconds in the lane, the run of its file and the compile of its own test
+# target, as z8_upstream_suite.py prints them. The family's compile (about 130 s) and the
+# ecosystem crate's graph (about 63 s) are paid once per part and are in no row. The parts of the
+# fleet (z8_upstream_suite.py parts) are dealt over these by census_shard_plan.plan: they decide
+# the balance of the parts, never which row is run.
+#
+# Read from the report of hosted run 47129797247 (2026-12-03), the whole lane on one runner.
+acl 85
+adminspace 7
+atexit 3
+attachments 2
+authentication 50
+bytes 1
+callback_drop_on_undeclare 202
+cancellation 39
+connection_retry 2
+connectivity 5
+events 1
+formatters 1
+handler 3
+interceptors 27
+interest_undeclare 2
+keyexpr 1
+liveliness 449
+low_pass 43
+matching 198
+namespace 73
+open_time 1
+qos 4
+qos_overwrite 16
+queryable 6
+regions 543
+routing 179
+scouting 2
+session 51
+shm 39
+source_info 5
+tcp_buffers 3
+timestamp_instrumentation 103
+unicity 26
+zenoh-ext.advanced 351
+zenoh-ext.lib 1
+zenoh-ext.lib-stable 1
+zenoh-ext.liveliness 18
