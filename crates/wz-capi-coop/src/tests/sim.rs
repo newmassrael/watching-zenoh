@@ -142,25 +142,24 @@ pub(super) const SEEDS: [u64; 8] = [
 
 /// `policy` with the session's stream links keeping what their streams did not take (the
 /// `tx-stream-owed` policy on), what a test of a stream that fills stands on: a link that writes
-/// each frame whole waits inside its write for room the world withholds. `None` where the build's
-/// domain holds only off.
+/// each frame whole waits inside its write for room the world withholds. The build carries the
+/// capability, so its policy admits on.
 #[cfg(feature = "tx-stream-owed")]
 pub(super) fn owing(
     mut policy: wz_session_core::policy::SessionPolicy,
-) -> Option<wz_session_core::policy::SessionPolicy> {
+) -> wz_session_core::policy::SessionPolicy {
     policy
         .select_tx_stream_owed(wz_session_core::policy::TxStreamOwed::On)
-        .ok()?;
-    Some(policy)
+        .expect("a build carrying tx-stream-owed admits it on");
+    policy
 }
 
-/// [`each_seed`] where the build selects the `tx-stream-owed` policy on ([`owing`]); nothing
-/// where its domain holds only off.
+/// [`each_seed`] for a test whose sessions open with the `tx-stream-owed` policy on
+/// ([`owing`]), which the build is held to admit before the first seed runs.
 #[cfg(feature = "tx-stream-owed")]
 pub(super) fn each_owing_seed(test: impl Fn(u64)) {
-    if owing(wz_session_core::policy::SessionPolicy::defaults()).is_some() {
-        each_seed(test);
-    }
+    let _ = owing(wz_session_core::policy::SessionPolicy::defaults());
+    each_seed(test);
 }
 
 /// Run `test` under each of [`SEEDS`] in order. The first seed it fails under fails the test,
@@ -1576,7 +1575,6 @@ pub(super) type IpEngine = CoopEngine<SimIpLinks, SetClock>;
 /// The engine a test opens over the closed set the engine composes of `SimIpLinks`
 /// (`ComposedLinks::Closed`): each link held by its sink alone where the read steps each link in
 /// its face's row.
-#[cfg(not(wz_round))]
 pub(super) type ClosedIpEngine = CoopEngine<<SimIpLinks as crate::ComposedLinks>::Closed, SetClock>;
 
 /// What the simulation of this thread holds: its stand-ins, the bounds of the waits the session
@@ -1955,8 +1953,7 @@ impl Sim {
     /// ([`owing`]), in a test run by [`each_owing_seed`].
     #[cfg(feature = "tx-stream-owed")]
     pub(super) fn open_ip_owing(&self, config: CoopConfig) -> EngineHold<IpEngine> {
-        let policy = owing(crate::engine::resolve_policy(&config))
-            .expect("the build selects tx-stream-owed on, as each_owing_seed found");
+        let policy = owing(crate::engine::resolve_policy(&config));
         self.open_ip_keyed(SESSION_HOST, config, policy, crate::OpenKeyIds::none())
             .expect("the session opens")
     }
@@ -1986,7 +1983,6 @@ impl Sim {
 
     /// [`Self::open_ip`] over the closed set the engine composes of the same links
     /// ([`ClosedIpEngine`]).
-    #[cfg(not(wz_round))]
     pub(super) fn open_ip_closed(&self, config: CoopConfig) -> EngineHold<ClosedIpEngine> {
         let engine = CoopEngine::open(
             IpLinks::new(SESSION_HOST, SimTcpDial::on(SESSION_HOST))
@@ -2319,7 +2315,7 @@ impl Sim {
     /// Have the world's links keep no datagram from now on (`SessionDatagramLink::keeps_input`):
     /// a read that stops part-way cannot read on from where it stopped, as on a link that receives
     /// into no buffer of its own.
-    #[cfg(all(not(wz_round), feature = "listen"))]
+    #[cfg(feature = "listen")]
     pub(super) fn links_keep_nothing(&self) {
         WORLD.with(|world| world.keeps_nothing.set(true));
     }
@@ -3874,7 +3870,6 @@ fn a_session_over_the_engines_own_links_meets_the_stand_in_through_the_worlds_so
 /// The same walk over the links counted (`Sim::open_ip`) passes first: a failure of the owned
 /// walk alone is the ownership's. Turned red by a drop order that lets a link go early. Run under
 /// each seed of `SEEDS`.
-#[cfg(not(wz_round))]
 #[test]
 fn a_session_over_owned_closed_links_meets_the_stand_in_again_after_a_loss() {
     // A session that dials again once its link is lost: without a redial wait it ends there. Its
@@ -3902,7 +3897,6 @@ fn a_session_over_owned_closed_links_meets_the_stand_in_again_after_a_loss() {
 /// The walk of [`a_session_over_owned_closed_links_meets_the_stand_in_again_after_a_loss`] on
 /// `engine`, up on `router`: a push heard, the link lost when `router` closes it, and the
 /// link up again on a new stand-in. `what` names the run in each failure.
-#[cfg(not(wz_round))]
 fn meets_loses_and_meets_again<L: CoopLinks + 'static>(
     sim: &Sim,
     engine: &CoopEngine<L, SetClock>,

@@ -17,7 +17,6 @@ use core::ptr::NonNull;
 
 use wz_runtime_core::TimeSource;
 use wz_session_core::bounded::Storage;
-use wz_session_core::driver_loop::{DriverOutcome, EventSink};
 #[cfg(feature = "group")]
 use wz_session_core::group_locator::parse_group_locator;
 use wz_session_core::link::SessionRuntime;
@@ -46,30 +45,28 @@ use crate::executor::SpawnRefusal;
 use crate::faces::Accepted;
 use crate::faces::{
     DialAnswer, DialEndpoint, EndpointTexts, FaceId, FacePlaces, FaceRead, FaceRecord, FaceWire,
-    HeldTaskEnd, IdleWait, LinkEnd, LinkSupervisor, OwedSlot, WaitRoom, Wire,
+    IdleWait, LinkEnd, LinkSupervisor, WaitRoom, Wire,
 };
 #[cfg(feature = "group")]
 use crate::group_transport::SplitGroup;
-use crate::link_cells::{CellOwner, CellRc, CellRef, CountKind, OneTask, PlacedHalves};
+use crate::link_cells::{CellOwner, CellRef, OneTask, PlacedHalves};
 #[cfg(feature = "listen")]
 use crate::locator_text::parse_listen_locator;
 use crate::reassembly_rx::{ChainStore, SessionReassembly, SESSION_REASSEMBLY_SLOTS};
 use crate::session_drive::{
-    place_session_with_router, spawn_session_with_router, LinkOpenError, LinkWait, OpenedLink,
-    PumpFields, SessionDatagramLink, SessionDriveConfig, SessionLinks, SessionPump, SessionRole,
-    SharedPump, WaitOn,
+    place_session_with_router, LinkOpenError, LinkWait, OpenedLink, PumpFields,
+    SessionDatagramLink, SessionDriveConfig, SessionLinks, SessionPump, SessionRole, SharedPump,
+    WaitOn,
 };
-use crate::session_runtime::{
-    CoopActions, EntropyCount, GatedHold, RowCell, SessionEntropy, SessionHandle,
-};
+use crate::session_runtime::{CoopActions, EntropyCount, RowCell, SessionEntropy, SessionHandle};
 use crate::sync::LockKind;
-use crate::{ClockSource, CoopLocalJoinHandle, CoopLocalSet, CoopRuntime, CoopTime};
+use crate::{ClockSource, CoopLocalSet, CoopRuntime, CoopTime};
 use wz_session_core::caps;
 use wz_session_core::chain_staging::ChainStaging;
 use wz_session_core::due_word::DueLend;
 use wz_session_core::link_life::{Effects, LinkRole};
 use wz_session_core::reassembly_dispatch::ChainPeers;
-use wz_session_core::row_link::{GateTable, RowGate};
+use wz_session_core::row_link::RowGate;
 
 /// The runtime of a link's session over the transport of `T`, read under the lock type of the
 /// values it lends the session and as sending through the type of its link's sink.
@@ -95,7 +92,7 @@ pub type LinkFields<T, P> =
 
 /// The session of a link over the transport of `T` whose pump its owner holds and steps itself
 /// ([`TransportState::place_link`]): it stages its fragments in the Router of the face it serves,
-/// lent through the place the link holds, as a task's pump does.
+/// lent through the place the link holds.
 pub type LinkPump<T, P> = SessionPump<
     <T as TransportFaces>::Clock,
     P,
@@ -142,17 +139,8 @@ pub struct ActionsCell<R: SessionRuntime, T: TimeSource> {
     _pinned: core::marker::PhantomPinned,
 }
 
-/// The owner of the cell of the actions of a link over the transport of `T` that runs as a task:
-/// the one handle that drops them, which the link's hold keeps until its retire has found the gate
-/// in the session's gate table. Every other handle on the actions counts nothing.
-type ActionsOwnerOf<T> = CellOwner<ActionsCellOf<T>, CountOf<T>>;
-
 /// The owner of a link over the network of `T`, as its stack hands it to the session's sink.
 type OwnerOf<T> = CellOwner<SinkOf<T>, CountOf<T>>;
-
-/// What keeps a link over the transport of `T` that runs as a task while its session runs: its
-/// owner with the gate's place on it, and the owner of the actions' cell, where the gate lies.
-pub type TaskHoldOf<T> = GatedHold<SinkOf<T>, CountOf<T>, DueWordOf<T>, ActionsOwnerOf<T>>;
 
 /// How the handles on the parts of a link over the transport of `T` are counted: as the lock kind
 /// of the values its session is lent counts them (`LockKind::LinkCount`).
@@ -320,22 +308,6 @@ pub struct TransportState<T: TransportFaces> {
     /// engine owns, which it drops after every link's actions and task.
     #[cfg(feature = "link-admission")]
     pub admission: PlacedRef<dyn LinkAdmission>,
-    /// Where each link's gates are placed when the session makes the link, where they hold the
-    /// link back (`LinkCalls::gate`): the cells the arena lent, the heap for a plan that laid out
-    /// none, or the heap alone where the links' kind lends no table ([`CountKind::Cells`]).
-    pub gate_cells: <CountOf<T> as CountKind>::Cells,
-    /// Where each link's actions are placed when the session makes the link, with the two halves
-    /// they hold beside them (its own state and the session's kernel, [`ActionsCell`]), as its
-    /// gates are.
-    pub actions_cells: <CountOf<T> as CountKind>::Cells,
-    /// The gates every send of each link that runs as a task resolves its link through, one taken
-    /// by each such link while it lives: the session's table, whose gates never move nor go back
-    /// to their first generation, so a place a send keeps past its link answers that it is gone
-    /// ([`GateTable`], the per-session gate table of ruling g2). Empty where no link runs as a
-    /// task. A gate is not kept beside the link's actions, whose cell's drop takes its value by a
-    /// unique borrow while the link's own drop still resolves through its place, nor in the face's
-    /// record, which is let go of and built again, its gate's generation with it.
-    pub row_gates: GateTable<DueWordOf<T>>,
     /// The key-wire form of each link the session opens: the session's, and the one stated for an
     /// endpoint apart from it (`shared-key-ids`).
     #[cfg(feature = "shared-key-ids")]
@@ -371,13 +343,14 @@ pub struct FaceStep {
     pub effects: Effects,
 }
 
-/// What the making of a link's session is handed beside the link ([`TransportState::make_wire`]):
+/// What the making of a link's session is handed beside the link ([`TransportState::place_wire`]):
 /// the parameters the session opens it with, and what it borrows of the session's driver (the set
-/// its task runs on, its source of entropy, its clock and the deadlines of its handshake).
+/// whose runtime the session runs on, its source of entropy, its clock and the deadlines of its
+/// handshake).
 pub struct WireMaking<'a, C: ClockSource + 'static, N: EntropyCount = OneTask> {
     /// The parameters the link's session is opened with.
     pub params: SessionInitParams,
-    /// The set the link's task is spawned on.
+    /// The set whose runtime the link's session runs on.
     pub local: &'a CoopLocalSet<C>,
     /// The session's one source of entropy, which every link's handshake draws from.
     pub entropy: &'a mut SessionEntropy<N>,
@@ -423,29 +396,20 @@ pub struct PumpPlace<'p, T: TransportFaces, E> {
     pub actions: NonNull<ActionsCellOf<T>>,
 }
 
-/// Where a link's making places its actions and the gate its sends resolve the link through
-/// ([`TransportState::place_actions`]).
-enum RowLend<'g, T: TransportFaces> {
-    /// A link its owner places in its row ([`PumpPlace`]): the word the link keeps its due in
-    /// (`None`, its own), the place its actions are written in and the row's gate.
-    Row {
-        due: Option<DueLend<DueWordOf<T>>>,
-        actions: NonNull<ActionsCellOf<T>>,
-        gate: &'g RowGate<DueWordOf<T>>,
-    },
-    /// A link that runs as a task ([`TransportState::make_wire`]): its due is its own, its actions
-    /// lie in a cell of the session's table ([`ActionsCell`]) and it sends through a gate of the
-    /// session's gate table ([`TransportState::row_gates`]).
-    Task,
+/// Where a link's making places its actions and the gate its sends resolve the link through, in
+/// its owner's row ([`PumpPlace`], [`TransportState::place_actions`]): the word the link keeps
+/// its due in (`None`, its own), the place its actions are written in and the row's gate.
+struct RowLend<'g, T: TransportFaces> {
+    due: Option<DueLend<DueWordOf<T>>>,
+    actions: NonNull<ActionsCellOf<T>>,
+    gate: &'g RowGate<DueWordOf<T>>,
 }
 
-/// The actions a link's making placed ([`TransportState::place_actions`]): the handle on them,
-/// the link's owner with the gate's place on it, and, for a link that runs as a task, the owner of
-/// the actions' cell (`None` where the owner's row holds them).
+/// The actions a link's making placed ([`TransportState::place_actions`]): the handle on them and
+/// the link's owner with the gate's place on it.
 struct PlacedActions<T: TransportFaces> {
     actions: LinkHandle<T>,
     held: HeldOf<T>,
-    owner: Option<ActionsOwnerOf<T>>,
 }
 
 /// Write at `at` the actions of a link over the transport of `T` that send through `place`,
@@ -458,7 +422,7 @@ struct PlacedActions<T: TransportFaces> {
 /// halves are written whole before the handles on them are made, the handles are kept by the
 /// actions alone, and the cell neither moves nor drops the halves while a handle on the actions
 /// lives, the actions dropped before them.
-// Always inlined: each of its two callers held these values in its own frame.
+// Always inlined: its one caller held these values in its own frame.
 #[inline(always)]
 unsafe fn write_actions<T: TransportFaces>(
     at: *mut ActionsCellOf<T>,
@@ -550,35 +514,7 @@ struct WireBuilt<T: TransportFaces, K: LinkCalls<T::Clock, T::Lock, StackLinkOf<
     input_wait: Option<WaitOn>,
     room_wait: Option<WaitOn>,
     held: HeldOf<T>,
-    actions_owner: Option<ActionsOwnerOf<T>>,
-    gate_owner: K::GateOwner,
 }
-
-/// What the end of a link over the transport of `T` that runs as a task owns, by the session's
-/// calls `K`: what owns its gates, which read the link, then the link's hold, dropped in that
-/// order after the task (`crate::faces::HeldTaskEnd`).
-pub type TaskOwnersOf<T, K> = (
-    <K as LinkCalls<
-        <T as TransportFaces>::Clock,
-        <T as TransportFaces>::Lock,
-        StackLinkOf<T>,
-        SinkOf<T>,
-    >>::GateOwner,
-    TaskHoldOf<T>,
-);
-
-/// The wire [`TransportState::make_wire`] makes of a link over the transport of `T` by the
-/// session's calls `K`: the session's half, ended by an end that owns the link and its gates.
-pub type TaskWireOf<T, K> = WireOver<
-    T,
-    <K as LinkCalls<
-        <T as TransportFaces>::Clock,
-        <T as TransportFaces>::Lock,
-        StackLinkOf<T>,
-        SinkOf<T>,
-    >>::Session,
-    HeldTaskEnd<TaskOwnersOf<T, K>>,
->;
 
 impl<T: TransportFaces> TransportState<T> {
     /// The dial role's face, which the session holds for its whole life: the first of the faces,
@@ -669,29 +605,14 @@ impl<T: TransportFaces> TransportState<T> {
         }
     }
 
-    /// A link to `endpoint` refused for want of a cell of the session's tables, as one past the
-    /// stack's buffers is. Out of line: each part of a link a cell holds is refused by it.
-    #[cold]
-    #[inline(never)]
-    pub fn cells_exhausted(&self, endpoint: Option<&DialEndpoint>) -> TransportRefusal {
-        TransportRefusal::Unreachable(EndpointRefusal::new(
-            EndpointAt::of_dial(endpoint),
-            Refusal::Link(LinkOpenError::Exhausted),
-        ))
-    }
-
     /// The actions of a link the session makes over `sink`, opened with `params` on `clock`, the
     /// two halves they hold (its own state and the session's kernel) and the gate every send of
     /// them resolves the link through, and what keeps the link while its session runs.
     ///
-    /// A link its owner places in its row (`RowLend::Row`) has its actions written in the place the
-    /// row lends and is sent through the row's gate, the handles on the actions references that
-    /// count nothing; a link that runs as a task (`RowLend::Task`) has them written in one cell of
-    /// the session's table ([`ActionsCell`]), which the last handle on the actions gives back, and
-    /// is sent through a gate of the session's gate table ([`TransportState::row_gates`]), a link
-    /// past the cells or the gates refused as one past the stack's buffers is, nothing of it made. Either way the actions reach the halves by references that count
-    /// nothing, neither half is a value of a frame on the way to its place, and nothing on the
-    /// link is counted: its owner is the hold, whose drop retires the gate before the link goes.
+    /// The actions are written in the place the owner's row lends (`RowLend::actions`) and sent
+    /// through the row's gate. They reach the halves by references that count nothing, neither
+    /// half is a value of a frame on the way to its place, and nothing on the link is counted: its
+    /// owner is the hold, whose drop retires the gate before the link goes.
     /// With `link-admission`, under the session's policy of that name, the link has its place in
     /// the session's admission before its handshake runs, which asks it once the remote's zid is
     /// known: a second link to a node the session holds is refused there, with nothing declared
@@ -705,80 +626,32 @@ impl<T: TransportFaces> TransportState<T> {
         params: SessionInitParams,
         clock: LinkTime<T>,
         role: SessionRole,
-        endpoint: Option<&DialEndpoint>,
         row: RowLend<'_, T>,
-    ) -> Result<PlacedActions<T>, TransportRefusal> {
+    ) -> PlacedActions<T> {
         // A link is asked about only where the session admits its links: off, upstream's, each
         // link that ends its handshake is a face of its own.
         #[cfg(feature = "link-admission")]
         let admits = params.policy.link_admission();
-        let placed = match row {
-            RowLend::Row { due, actions, gate } => {
-                // SAFETY: the gate lies in the owner's row, which stays where it lies longer than
-                // any link it holds; the link lies in the cell the hold keeps, whose drop retires
-                // the gate before the bytes go, and which the owner lets go of only with every hold
-                // of the link let go of (`PlacedWire::held`).
-                let place = unsafe { gate.place(NonNull::from(&*sink)) };
-                let at = actions.as_ptr();
-                // SAFETY: the row's place is aligned for a whole cell's value and holds nothing
-                // (`PumpPlace::actions`), so the actions are written whole there; the handle is a
-                // reference to their field, which the owner keeps where it lies, and drops, only
-                // once every handle on the actions is let go of.
-                let handle = unsafe {
-                    write_actions::<T>(at, place, params, clock, due);
-                    CoopActions::of_place(NonNull::new_unchecked(core::ptr::addr_of_mut!(
-                        (*at).actions
-                    )))
-                };
-                PlacedActions {
-                    actions: handle,
-                    held: RowCell::new(place, sink),
-                    owner: None,
-                }
-            }
-            RowLend::Task => {
-                // SAFETY: the table's gates lie where they lie for the session's life, longer than
-                // any link (`Self::row_gates`); the link lies in the cell the hold keeps, whose drop
-                // retires the gate before the bytes go.
-                let place = unsafe { self.row_gates.place(NonNull::from(&*sink)) }
-                    .ok_or_else(|| self.cells_exhausted(endpoint))?;
-                let claim = CellRc::<ActionsCellOf<T>, CountOf<T>>::claim_of(&self.actions_cells)
-                    .ok_or_else(|| {
-                    // The gate taken goes back: nothing was placed behind it.
-                    place.retire();
-                    self.cells_exhausted(endpoint)
-                })?;
-                // SAFETY: the maker writes the whole value and answers `Ok`: the actions over the
-                // gate's place, with their halves. The cell stays where it lies while a handle on
-                // it lives, and the hold keeps the link until the gate is retired.
-                let made = unsafe {
-                    claim.try_made(|cell: &mut MaybeUninit<ActionsCellOf<T>>| {
-                        write_actions::<T>(cell.as_mut_ptr(), place, params, clock, None);
-                        Ok::<_, core::convert::Infallible>(())
-                    })
-                };
-                let (whole, ()) = match made {
-                    Ok(made) => made,
-                    Err(never) => match never {},
-                };
-                // SAFETY: the cell was made just now, so its handle is the one on it.
-                let owner = unsafe { CellOwner::of_only_unchecked(whole) };
-                let at = NonNull::from(&*owner).as_ptr();
-                // SAFETY: the actions are a field of the owner's value, which the link's hold keeps
-                // and drops only after every handle on the actions went: the task's, ended before
-                // its end's owners go; the wire's session, dropped before its end; the gates',
-                // whose keeper goes before the hold (`TaskOwnersOf`).
-                let actions = unsafe {
-                    CoopActions::of_place(NonNull::new_unchecked(core::ptr::addr_of_mut!(
-                        (*at).actions
-                    )))
-                };
-                PlacedActions {
-                    actions,
-                    held: RowCell::new(place, sink),
-                    owner: Some(owner),
-                }
-            }
+        let RowLend { due, actions, gate } = row;
+        // SAFETY: the gate lies in the owner's row, which stays where it lies longer than
+        // any link it holds; the link lies in the cell the hold keeps, whose drop retires
+        // the gate before the bytes go, and which the owner lets go of only with every hold
+        // of the link let go of (`PlacedWire::held`).
+        let place = unsafe { gate.place(NonNull::from(&*sink)) };
+        let at = actions.as_ptr();
+        // SAFETY: the row's place is aligned for a whole cell's value and holds nothing
+        // (`PumpPlace::actions`), so the actions are written whole there; the handle is a
+        // reference to their field, which the owner keeps where it lies, and drops, only
+        // once every handle on the actions is let go of.
+        let handle = unsafe {
+            write_actions::<T>(at, place, params, clock, due);
+            CoopActions::of_place(NonNull::new_unchecked(core::ptr::addr_of_mut!(
+                (*at).actions
+            )))
+        };
+        let placed = PlacedActions {
+            actions: handle,
+            held: RowCell::new(place, sink),
         };
         #[cfg(feature = "link-admission")]
         if admits {
@@ -789,7 +662,7 @@ impl<T: TransportFaces> TransportState<T> {
         }
         #[cfg(not(feature = "link-admission"))]
         let _ = role;
-        Ok(placed)
+        placed
     }
 
     /// The key-wire form of a link dialled to or taken on `endpoint`: the one stated for the
@@ -820,30 +693,7 @@ impl<T: TransportFaces> TransportState<T> {
             .map_or(LinkCarrier::Config, |stated| stated.carrier)
     }
 
-    /// Spawn the task of a link's session on `local`. The link's fragmented messages are staged
-    /// by the session's one Router, which its links share, keyed by their peers, in buffers of the
-    /// session's one table: a chain claims one when its first fragment arrives and gives it back
-    /// when it ends, and a chain that finds none free is refused and counted. The link's task
-    /// holds the place the Router is lent in, and reads the link by references the link's end
-    /// owns. The runtime's cells were reserved at the open, one for each link the config admits: a
-    /// link past them has no task to run its session.
-    // Always inlined: its one caller held these values in its own frame.
-    #[inline(always)]
-    pub fn spawn_link<P, D>(
-        &self,
-        local: &CoopLocalSet<T::Clock>,
-        fields: LinkFields<T, P>,
-        dispatch: D,
-    ) -> Result<CoopLocalJoinHandle<DriverOutcome>, TransportRefusal>
-    where
-        P: SessionDatagramLink + 'static,
-        D: EventSink + 'static,
-    {
-        spawn_session_with_router(local, fields, self.lend.clone(), dispatch)
-            .map_err(TransportRefusal::NoTask)
-    }
-
-    /// [`Self::spawn_link`] with no task: the link's session built in `place`, which its owner
+    /// The session of a link built in `place`, which its owner
     /// holds, steps itself and drops once no step of it is under way
     /// ([`place_session_with_router`]). Its receive looks for its Router in `lend`, the place of
     /// its owner's face, for the steps its owner lends the Router around. `None` when the Router
@@ -1038,72 +888,15 @@ impl<T: TransportFaces> TransportState<T> {
     }
 
     /// The session of the link `opened` as face `face`, in `role`, dialled to or taken on
-    /// `endpoint` and opened with `making`'s parameters: its actions placed with their halves in their cell, its
-    /// pump behind the gates the session puts it behind (`calls`), placed in theirs, and its task
-    /// spawned. What the session's tables keep of the link is the session's to do (`LinkCalls`).
-    /// [`TransportRefusal::EntropyUnavailable`] when an acceptor's source is dry, since its
-    /// binding would refuse every handshake.
-    ///
-    /// The wire's end owns the link and its gates and ends the task before it lets them go; the
-    /// task and the session's half read them by references alone (`HeldTaskEnd`). An end let go
-    /// of inside its own task's pass owes them to `owed`, the face's slot, paid after the pass.
-    ///
-    /// # Safety
-    /// `owed` lies where it is, and is paid after each pass of the session's set, for as long as
-    /// the wire lives: the face's row holds both.
-    // Always inlined: its one caller is never inlined, so what is built here lies in that frame,
-    // which has returned before the link's task first runs.
-    #[inline(always)]
-    pub unsafe fn make_wire<K: LinkCalls<T::Clock, T::Lock, StackLinkOf<T>, SinkOf<T>>>(
-        &self,
-        calls: &mut K,
-        opened: OpenedOf<T>,
-        opened_as: OpenedAs<'_>,
-        making: WireMaking<'_, T::Clock, SharedOf<T>>,
-        owed: &OwedSlot<TaskOwnersOf<T, K>>,
-    ) -> Result<TaskWireOf<T, K>, TransportRefusal>
-    where
-        K::Dispatch: EventSink + 'static,
-    {
-        let local = making.local;
-        let built = self.build_wire(
-            calls,
-            opened,
-            opened_as,
-            making,
-            RowLend::Task,
-            &mut RowWritten(None),
-        )?;
-        // SAFETY: the gate the place of `built.held` names lies in the session's gate table, which
-        // outlives the hold; `built.actions_owner` owns the cell of the actions beside it.
-        let hold = unsafe { GatedHold::new(built.held, built.actions_owner) };
-        // Refused, the task's parts go first (in `spawn_link`), then the session's half and the
-        // gates, which hold handles on the actions, and the hold, which owns them, last.
-        let task = match self.spawn_link(local, built.fields, built.dispatch) {
-            Ok(task) => task,
-            Err(refused) => {
-                drop(built.session);
-                drop(built.gate_owner);
-                drop(hold);
-                return Err(refused);
-            }
-        };
-        // SAFETY: the slot outlives the wire (this function's contract).
-        let end = unsafe { HeldTaskEnd::new(task, (built.gate_owner, hold), owed) };
-        Ok(Wire::over::<K::Link>(
-            built.session,
-            end,
-            built.link,
-            built.input_wait,
-            built.room_wait,
-        ))
-    }
-
-    /// [`Self::make_wire`] with no task: the link's session built in `place`, which its owner
-    /// holds and steps itself ([`Self::place_link`]), ended by `end`. The wire, what the link's
-    /// session hands its reads to, which the owner hands each step of the pump, and the pump.
+    /// `endpoint` and opened with `making`'s parameters, built in `place`, which its owner holds
+    /// and steps itself ([`Self::place_link`]), ended by `end`: its actions placed with their
+    /// halves in the owner's row and its pump behind the gates the session puts it behind
+    /// (`calls`). What the session's tables keep of the link is the session's to do
+    /// (`LinkCalls`). The wire, what the link's session hands its reads to, which the owner hands
+    /// each step of the pump, and the pump. [`TransportRefusal::EntropyUnavailable`] when an
+    /// acceptor's source is dry, since its binding would refuse every handshake;
     /// [`TransportRefusal::NoTask`] when the pump could not be built in its place.
-    // Always inlined, as `make_wire` is: its one caller is never inlined.
+    // Always inlined: its one caller is never inlined.
     #[inline(always)]
     pub fn place_wire<'p, K, E: LinkEnd>(
         &self,
@@ -1114,14 +907,7 @@ impl<T: TransportFaces> TransportState<T> {
         place: PumpPlace<'p, T, E>,
     ) -> Result<PlacedWire<'p, T, K, E>, TransportRefusal>
     where
-        K: LinkCalls<
-            T::Clock,
-            T::Lock,
-            StackLinkOf<T>,
-            SinkOf<T>,
-            Link = StackLinkOf<T>,
-            GateOwner = (),
-        >,
+        K: LinkCalls<T::Clock, T::Lock, StackLinkOf<T>, SinkOf<T>, Link = StackLinkOf<T>>,
     {
         let runtime = making.local.runtime().retyped();
         let PumpPlace {
@@ -1132,7 +918,7 @@ impl<T: TransportFaces> TransportState<T> {
             actions,
             gate,
         } = place;
-        let row = RowLend::Row { due, actions, gate };
+        let row = RowLend { due, actions, gate };
         let mut written = RowWritten(None);
         let built = self.build_wire(calls, opened, opened_as, making, row, &mut written)?;
         let pump = self
@@ -1153,9 +939,9 @@ impl<T: TransportFaces> TransportState<T> {
         })
     }
 
-    /// What [`Self::make_wire`] and [`Self::place_wire`] share: the link's actions and their
-    /// halves placed in their cell, the session's tables told of the link, its pump behind the
-    /// gates, placed in theirs, and the parts the session's pump is built of.
+    /// What [`Self::place_wire`] builds before the link's pump is placed: the link's actions and
+    /// their halves placed in the owner's row, the session's tables told of the link, its pump
+    /// behind the gates, and the parts the session's pump is built of.
     #[inline(always)]
     fn build_wire<K: LinkCalls<T::Clock, T::Lock, StackLinkOf<T>, SinkOf<T>>>(
         &self,
@@ -1171,8 +957,10 @@ impl<T: TransportFaces> TransportState<T> {
             role,
             endpoint,
         } = opened_as;
-        // SAFETY: the pump goes to the link's task or its owner's row, and the sink to the hold
-        // beside it, which outlives every read of the pump (`PlacedWire::held`, `HeldTaskEnd`).
+        #[cfg(not(any(feature = "link-settings", feature = "shared-key-ids")))]
+        let _ = endpoint;
+        // SAFETY: the pump goes to its owner's row, and the sink to the hold beside it, which
+        // outlives every read of the pump (`PlacedWire::held`).
         let (sink, pump) = unsafe { opened.into_parts() };
         let WireMaking {
             params,
@@ -1181,14 +969,11 @@ impl<T: TransportFaces> TransportState<T> {
             clock,
             timeouts,
         } = making;
-        // The link's actions and their halves lie with the gate they send through in one cell of
-        // the session's table, or in the place and behind the gate the owner's row lends: a link
-        // made after the open takes no memory of the heap for them, and nothing on the link is
-        // counted. What is written in the row goes again if the making is refused after it.
-        let at = match &row {
-            RowLend::Row { actions, .. } => Some(*actions),
-            RowLend::Task => None,
-        };
+        // The link's actions and their halves lie in the place, and behind the gate, the owner's
+        // row lends: a link made after the open takes no memory of the heap for them, and nothing
+        // on the link is counted. What is written in the row goes again if the making is refused
+        // after it.
+        let at = row.actions;
         // The width the link offers and the origin it announces, where its endpoint states them
         // apart from the session's (`link-settings`): the width in the parameters its handshake
         // reads, the origin among its handshake's facts, read where the Open's origin is decided.
@@ -1201,18 +986,15 @@ impl<T: TransportFaces> TransportState<T> {
                 .unwrap_or(params.seq_num_res),
             ..params
         };
-        // Bound owner first, so a refusal below drops the actions' handle and the link's hold, whose
-        // retire reads the gate, before the owner lets the actions and the gate go.
-        let PlacedActions {
-            owner: actions_owner,
-            held,
-            actions,
-        } = self.place_actions(sink, params, clock.clone(), role, endpoint, row)?;
+        // Bound hold first, so a refusal below drops the actions' handle before the link's hold,
+        // whose retire reads the gate, and both before what was written in the row goes.
+        let PlacedActions { held, actions } =
+            self.place_actions(sink, params, clock.clone(), role, row);
         #[cfg(feature = "link-settings")]
         if let Some(origin) = stated.and_then(|stated| stated.initial_sn) {
             actions.state_initial_sn(origin);
         }
-        written.0 = at;
+        written.0 = Some(at);
         // An acceptor mints a cookie at each InitAck from a nonce its binding draws from the
         // session's source, and one whose source is dry refuses every handshake (fail closed): a
         // source that is dry now is not a link to accept. One that holds each accept itself
@@ -1235,11 +1017,7 @@ impl<T: TransportFaces> TransportState<T> {
         // What the session's read waits on for the link's input and its room, read off it before
         // its gates take it.
         let (input_wait, room_wait) = (pump.input_wait(), pump.room_wait());
-        // The gates take a cell of the session's table where they hold the link back, and a link
-        // past the cells is refused as one past the buffers is.
-        let (gate_owner, gate) = calls
-            .gate(pump, &actions, &self.gate_cells)
-            .ok_or_else(|| self.cells_exhausted(endpoint))?;
+        let gate = calls.gate(pump, &actions);
         let link = K::gated_link(&gate);
         let (dispatch, session) = calls.wire_parts(face, actions.clone(), &gate);
         Ok(WireBuilt {
@@ -1260,8 +1038,6 @@ impl<T: TransportFaces> TransportState<T> {
             input_wait,
             room_wait,
             held,
-            actions_owner,
-            gate_owner,
         })
     }
 

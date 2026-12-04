@@ -301,6 +301,18 @@ impl StreamSender {
         self.stream(stream).map(|s| s.next)
     }
 
+    /// How many frames the stream may still protect: `None` when it wraps and
+    /// so has no end, and `Some(0)` once it is spent. A sender that must not
+    /// stop part way through a run of frames asks before it starts.
+    pub fn frames_left(&self, stream: usize) -> Result<Option<u64>, SendError> {
+        let next = self.stream(stream)?.next;
+        Ok(match (next, self.rollover) {
+            (None, _) => Some(0),
+            (Some(_), Rollover::Wrap) => None,
+            (Some(next), Rollover::Refuse) => Some((self.max - next).saturating_add(1)),
+        })
+    }
+
     /// Make `value` the one the stream's next frame carries.
     pub fn set(&mut self, stream: usize, value: u64) -> Result<(), SendError> {
         if value > self.max {

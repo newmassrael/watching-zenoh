@@ -1594,10 +1594,13 @@ mod tests {
         let defaults = scout_ask(at, 3, None, 100, &SessionPolicy::defaults());
         for value in [ExtBodyRules::Off, ExtBodyRules::On] {
             let mut policy = SessionPolicy::defaults();
-            // A value outside the build's domain has nothing to select.
-            if policy.select_ext_body_rules(value).is_err() {
+            // A build without the capability has `on` outside its domain; one that carries it
+            // admits both, so a refusal there is a defect and not a value passed over.
+            let selected = policy.select_ext_body_rules(value);
+            if !cfg!(feature = "ext-body-rules") && selected.is_err() {
                 continue;
             }
+            selected.expect("a build carrying ext-body-rules admits each value");
             let ask = scout_ask(at, 3, None, 100, &policy);
             let has_rules = ChainRules::BUILD != ChainRules::Pico;
             assert_eq!(

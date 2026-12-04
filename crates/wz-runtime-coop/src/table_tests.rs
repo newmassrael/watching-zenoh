@@ -25,9 +25,7 @@ use wz_runtime_core::{Runtime, RuntimeError, TimeSource};
 
 use crate::executor::{yield_now, Refusals, SpawnRefusal};
 use crate::kept::Kept;
-use crate::{
-    ClockSource, CoopLocalSet, CoopRuntime, CoopTime, RuntimeForm, RuntimePlace, RuntimeRows,
-};
+use crate::{ClockSource, CoopLocalSet, CoopRuntime, CoopTime, RuntimePlace, RuntimeRows};
 use core::ptr::NonNull;
 
 /// The allocator of this test binary: the system's, counting on a thread that asked it to.
@@ -733,130 +731,6 @@ fn dropping_the_runtime_drops_its_tasks_and_their_handles_read_cancelled() {
     ));
 }
 
-/// A task too large for a cell the open did not size for: what an engine spawns while it opens
-/// and cannot name beforehand.
-#[allow(clippy::manual_async_fn)]
-fn large(bytes: [u8; 256]) -> impl Future<Output = u8> {
-    async move {
-        yield_now().await;
-        bytes[0]
-    }
-}
-
-#[allow(clippy::manual_async_fn)]
-fn larger(bytes: [u8; 1024]) -> impl Future<Output = u8> {
-    async move {
-        yield_now().await;
-        bytes[0]
-    }
-}
-
-#[test]
-fn an_opening_runtime_places_what_its_open_spawns_and_nothing_once_sealed() {
-    let runtime = CoopRuntime::try_opening(
-        Still,
-        RuntimeRows {
-            tasks: 1,
-            task_bytes: 64,
-            timers: 0,
-        },
-        1,
-    )
-    .expect("the heap has room");
-    let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
-    let small = local.try_spawn_local(forever()).expect("the reserved cell");
-    let first = local
-        .try_spawn_local(large([3; 256]))
-        .expect("while the open lasts, a cell of its own size");
-    assert_eq!(local.block_on_local(first).expect("ran"), 3);
-    assert_eq!(runtime.task_refusals(), Refusals::default());
-    runtime.seal();
-    let (again, made) = allocations(|| {
-        let handle = local
-            .try_spawn_local(large([4; 256]))
-            .expect("the cell added for it while the open lasted");
-        local.block_on_local(handle).expect("ran")
-    });
-    assert_eq!((again, made), (4, 0), "a sealed runtime takes no memory");
-    let held = local
-        .try_spawn_local(large([5; 256]))
-        .expect("the added cell, free again");
-    let Err(full) = local.try_spawn_local(forever()) else {
-        panic!("both cells are taken and the runtime is sealed");
-    };
-    assert_eq!(
-        full.why,
-        SpawnRefusal::NoTaskCell,
-        "a task a cell fits waits"
-    );
-    let Err(too_large) = local.try_spawn_local(larger([6; 1024])) else {
-        panic!("no cell fits it and the runtime is sealed");
-    };
-    assert_eq!(
-        too_large.why,
-        SpawnRefusal::TooLarge,
-        "a task no cell fits never will"
-    );
-    assert_eq!(
-        runtime.task_refusals(),
-        Refusals {
-            no_task_cell: 1,
-            too_large: 1,
-            heap_refused: 0,
-        }
-    );
-    small.abort();
-    held.abort();
-    local.run_until_idle();
-}
-
-/// An open adds no more cells than it was told it may: a task that finds every cell taken while
-/// the open lasts, the added ones too, is refused and counted as one past a reserved table's rows,
-/// and the table holds what it held.
-#[test]
-fn an_opening_runtime_adds_no_cell_past_the_ones_it_may_add() {
-    let runtime = CoopRuntime::try_opening(
-        Still,
-        RuntimeRows {
-            tasks: 1,
-            task_bytes: 64,
-            timers: 0,
-        },
-        1,
-    )
-    .expect("the heap has room");
-    let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
-    let small = local.try_spawn_local(forever()).expect("the reserved cell");
-    let added = local
-        .try_spawn_local(large([1; 256]))
-        .expect("the one cell the open may add");
-    assert_eq!(runtime.inner.executor.capacity(), 2);
-    let Err(past) = local.try_spawn_local(large([2; 256])) else {
-        panic!("the open added the one cell it may, and both are taken");
-    };
-    assert_eq!(
-        past.why,
-        SpawnRefusal::NoTaskCell,
-        "a task a cell fits waits"
-    );
-    assert_eq!(
-        runtime.inner.executor.capacity(),
-        2,
-        "no cell was added past the one"
-    );
-    assert_eq!(
-        runtime.task_refusals(),
-        Refusals {
-            no_task_cell: 1,
-            too_large: 0,
-            heap_refused: 0,
-        }
-    );
-    small.abort();
-    added.abort();
-    local.run_until_idle();
-}
-
 /// A clock that does not move and counts its drops into a static of the test: the runtime that
 /// holds it is gone when it is.
 struct Released(&'static AtomicU32);
@@ -886,18 +760,12 @@ fn a_runtime_whose_task_holds_it_is_let_go_with_the_last_handle_outside_its_tabl
         timers: 1,
     };
     type Make = fn() -> CoopRuntime<Released>;
-    let makers: [(&str, Make); 3] = [
+    let makers: [(&str, Make); 2] = [
         ("grown", || {
             CoopRuntime::try_new(Released(&RELEASED)).expect("the heap has room")
         }),
         ("reserved", || {
             CoopRuntime::try_reserved(Released(&RELEASED), ROWS).expect("the heap has room")
-        }),
-        ("opened and sealed", || {
-            let runtime =
-                CoopRuntime::try_opening(Released(&RELEASED), ROWS, 0).expect("the heap has room");
-            runtime.seal();
-            runtime
         }),
     ];
     for (kind, make) in makers {
@@ -989,92 +857,6 @@ fn a_waker_kept_past_the_runtime_still_points_at_a_cell() {
 }
 
 /// How many times the memory of a placed runtime's span was given back, in
-/// `a_placed_runtime_takes_nothing_of_the_heap_and_keeps_its_memory_to_its_last_holder`.
-static SPAN_GIVEN_BACK: AtomicU32 = AtomicU32::new(0);
-
-/// What the last count of that span's memory does: it records that it ran.
-unsafe fn span_given_back(_kept: NonNull<Kept>) {
-    SPAN_GIVEN_BACK.fetch_add(1, Ordering::SeqCst);
-}
-
-/// A runtime placed in a span of counted memory makes its tables, spawns and polls with nothing of
-/// the heap, and keeps the memory until its last holder lets go: a waker kept past the runtime and
-/// past the memory's own holder keeps it, and the waker's drop gives it back. A span one byte
-/// short of the layout places nothing. Turned red by a placed runtime that allocates, by one that
-/// gives the memory back while a waker still points into it, or by one that never gives it back.
-///
-/// The local set's owner (`local::SetOwner`) is placed in the span with the runtime, so the two
-/// counts hold the placing of both and every spawn, poll and drop after, apart.
-#[test]
-fn a_placed_runtime_takes_nothing_of_the_heap_and_keeps_its_memory_to_its_last_holder() {
-    static NOW: AtomicU64 = AtomicU64::new(0);
-    let rows = RuntimeRows {
-        tasks: 2,
-        task_bytes: 256,
-        timers: 1,
-    };
-    let form = RuntimeForm::Reserved;
-    let layout = CoopRuntime::<Hand>::placed_layout(rows, form).expect("a span of these rows");
-    // SAFETY: the layout is not of zero bytes: it holds the runtime's state.
-    let span = NonNull::new(unsafe { std::alloc::alloc(layout) }).expect("the host has the memory");
-    let memory = NonNull::from(std::boxed::Box::leak(std::boxed::Box::new(Kept::new(
-        span_given_back,
-    ))));
-    // SAFETY: the span is the layout's bytes, used by nothing else; the memory's count is live.
-    let short = unsafe { RuntimePlace::new(span, layout.size() - 1, memory) };
-    assert!(
-        CoopRuntime::placed(Hand(&NOW), rows, form, short).is_none(),
-        "a span short of the layout places nothing"
-    );
-    let kept: Rc<RefCell<Option<Waker>>> = Rc::new(RefCell::new(None));
-    let stash = Rc::clone(&kept);
-    let ((runtime, local), placing) = allocations(|| {
-        // SAFETY: as above; the span is freed only after its memory's count was given back.
-        let place = unsafe { RuntimePlace::new(span, layout.size(), memory) };
-        CoopRuntime::placed(Hand(&NOW), rows, form, place).expect("the span fits")
-    });
-    assert_eq!(
-        placing, 0,
-        "placing the runtime and its local set takes nothing of the heap"
-    );
-    assert_eq!(runtime.timers().capacity(), 1, "the entries are the span's");
-    let ((), allocated) = allocations(|| {
-        let handle = local.spawn_local(core::future::poll_fn(move |cx| {
-            *stash.borrow_mut() = Some(cx.waker().clone());
-            Poll::<()>::Pending
-        }));
-        local.run_until_idle();
-        drop(handle);
-        drop(local);
-        drop(runtime);
-    });
-    assert_eq!(
-        allocated, 0,
-        "spawning, polling and letting go take nothing of the heap"
-    );
-    // SAFETY: the memory's own holder lets go of its count, once.
-    unsafe { Kept::release(memory) };
-    assert_eq!(
-        SPAN_GIVEN_BACK.load(Ordering::SeqCst),
-        0,
-        "a waker kept past the runtime keeps the memory"
-    );
-    let waker = kept.borrow_mut().take().expect("the task kept its waker");
-    waker.wake_by_ref();
-    drop(waker);
-    assert_eq!(
-        SPAN_GIVEN_BACK.load(Ordering::SeqCst),
-        1,
-        "the last holder gives the memory back"
-    );
-    // SAFETY: the memory's last count ran; the span and the count are freed once, here.
-    unsafe {
-        std::alloc::dealloc(span.as_ptr(), layout);
-        drop(std::boxed::Box::from_raw(memory.as_ptr()));
-    }
-}
-
-/// How many times the memory of a placed runtime's span was given back, in
 /// `a_runtime_that_hosts_no_task_holds_no_cell_and_refuses_a_spawn`.
 static TASKLESS_GIVEN_BACK: AtomicU32 = AtomicU32::new(0);
 
@@ -1096,12 +878,11 @@ fn a_runtime_that_hosts_no_task_holds_no_cell_and_refuses_a_spawn() {
         task_bytes: 256,
         timers: 0,
     };
-    let form = RuntimeForm::Taskless;
-    let layout = CoopRuntime::<Hand>::placed_layout(rows, form).expect("a span of these rows");
+    let layout = CoopRuntime::<Hand>::placed_layout(rows).expect("a span of these rows");
     assert_eq!(
         Some(layout),
-        CoopRuntime::<Hand>::placed_layout(RuntimeRows { tasks: 0, ..rows }, RuntimeForm::ForOne),
-        "the span of one task of none"
+        CoopRuntime::<Hand>::placed_layout(RuntimeRows { tasks: 0, ..rows }),
+        "the span of no task, whatever the rows' count"
     );
     // SAFETY: the layout is not of zero bytes: it holds the runtime's state.
     let span = NonNull::new(unsafe { std::alloc::alloc(layout) }).expect("the host has the memory");
@@ -1111,8 +892,7 @@ fn a_runtime_that_hosts_no_task_holds_no_cell_and_refuses_a_spawn() {
     // SAFETY: the span is the layout's bytes, used by nothing else while a count of its memory is
     // held; the memory's count is live until it is given back below.
     let place = unsafe { RuntimePlace::new(span, layout.size(), memory) };
-    let (runtime, local) =
-        CoopRuntime::placed(Hand(&NOW), rows, form, place).expect("the span fits");
+    let (runtime, local) = CoopRuntime::placed(Hand(&NOW), rows, place).expect("the span fits");
     assert_eq!(
         local
             .try_spawn_local(async { 1u8 })
@@ -1151,72 +931,17 @@ fn a_runtime_that_hosts_no_task_holds_no_cell_and_refuses_a_spawn() {
     }
 }
 
-/// How many times the memory of a placed runtime's span was given back, in
-/// `a_runtime_placed_for_an_open_that_adds_cells_is_refused_by_a_full_heap`.
-static OPENING_GIVEN_BACK: AtomicU32 = AtomicU32::new(0);
-
-/// What the last count of that span's memory does: it records that it ran.
-unsafe fn opening_given_back(_kept: NonNull<Kept>) {
-    OPENING_GIVEN_BACK.fetch_add(1, Ordering::SeqCst);
-}
-
-/// A runtime placed for an open that adds cells takes the table of the added cells of the heap: a
-/// heap that refuses it places no runtime, ends nothing and keeps no count of the span, and the
-/// same span with the heap's memory places one. Turned red by added cells whose refusal ends the
-/// program, or by a refusal that keeps a count of the span.
+/// A runtime made of the heap with its local set, the twin of a placed one, hosts no task, as one
+/// placed does: it refuses a spawn for want of a cell, counted, and polls nothing; a runtime made
+/// for one task runs it. Turned red by the twin given the rows' cells.
 #[test]
-fn a_runtime_placed_for_an_open_that_adds_cells_is_refused_by_a_full_heap() {
-    static NOW: AtomicU64 = AtomicU64::new(0);
+fn a_runtime_made_of_the_heap_with_its_set_hosts_no_task() {
     let rows = RuntimeRows {
         tasks: 1,
         task_bytes: 256,
         timers: 0,
     };
-    let form = RuntimeForm::Opening { added: 1 };
-    let layout = CoopRuntime::<Hand>::placed_layout(rows, form).expect("a span of these rows");
-    // SAFETY: the layout is not of zero bytes: it holds the runtime's state.
-    let span = NonNull::new(unsafe { std::alloc::alloc(layout) }).expect("the host has the memory");
-    let memory = NonNull::from(std::boxed::Box::leak(std::boxed::Box::new(Kept::new(
-        opening_given_back,
-    ))));
-    // SAFETY: the span is the layout's bytes, used by nothing else while a count of its memory is
-    // held; the memory's count is live until it is given back below.
-    let place = || unsafe { RuntimePlace::new(span, layout.size(), memory) };
-    let placed_none = refused(|| CoopRuntime::placed(Hand(&NOW), rows, form, place()).is_none());
-    assert!(placed_none, "a full heap places no runtime");
-    let opened = CoopRuntime::placed(Hand(&NOW), rows, form, place());
-    assert!(
-        opened.is_some(),
-        "CONTROL: with the heap's memory the same span places one"
-    );
-    drop(opened);
-    // SAFETY: the memory's own holder lets go of its count, once.
-    unsafe { Kept::release(memory) };
-    assert_eq!(
-        OPENING_GIVEN_BACK.load(Ordering::SeqCst),
-        1,
-        "neither the refusal nor the runtime keeps a count of the span"
-    );
-    // SAFETY: the memory's last count ran; the span and the count are freed once, here.
-    unsafe {
-        std::alloc::dealloc(span.as_ptr(), layout);
-        drop(std::boxed::Box::from_raw(memory.as_ptr()));
-    }
-}
-
-/// A runtime made of the heap by its form holds that form's table, as one placed by it does: one
-/// that hosts no task refuses a spawn for want of a cell, counted, and polls nothing; one made for
-/// one task runs it. Turned red by a form made as another (a taskless form given the rows' cells,
-/// or one made for one task given none).
-#[test]
-fn a_runtime_made_of_the_heap_by_its_form_holds_that_forms_table() {
-    let rows = RuntimeRows {
-        tasks: 1,
-        task_bytes: 256,
-        timers: 0,
-    };
-    let (runtime, local) =
-        CoopRuntime::try_formed(Still, rows, RuntimeForm::Taskless).expect("the heap has room");
+    let (runtime, local) = CoopRuntime::try_unplaced(Still, rows).expect("the heap has room");
     assert_eq!(
         local
             .try_spawn_local(async { 1u8 })
@@ -1236,8 +961,8 @@ fn a_runtime_made_of_the_heap_by_its_form_holds_that_forms_table() {
         0,
         "nothing was placed to run"
     );
-    let (_one, local) =
-        CoopRuntime::try_formed(Still, rows, RuntimeForm::ForOne).expect("the heap has room");
+    let one = CoopRuntime::try_reserved_for_one(Still, rows).expect("the heap has room");
+    let local = CoopLocalSet::try_new(&one).expect("the heap has room");
     assert!(
         local.try_spawn_local(async { 1u8 }).is_ok(),
         "CONTROL: a runtime made for one task takes it"
@@ -1258,26 +983,19 @@ fn a_runtime_the_heap_has_no_room_for_is_not_made() {
     assert!(refused(|| CoopRuntime::try_new(Still)).is_none());
     assert!(refused(|| CoopRuntime::try_reserved(Still, rows)).is_none());
     assert!(refused(|| CoopRuntime::try_reserved_for_one(Still, rows)).is_none());
-    assert!(refused(|| CoopRuntime::try_opening(Still, rows, 1)).is_none());
     assert!(refused(|| CoopRuntime::try_taskless(Still, rows)).is_none());
-    assert!(refused(|| CoopRuntime::try_formed(Still, rows, RuntimeForm::Reserved)).is_none());
+    assert!(refused(|| CoopRuntime::try_unplaced(Still, rows)).is_none());
     assert!(CoopRuntime::try_new(Still).is_some());
     assert!(CoopRuntime::try_taskless(Still, rows).is_some());
-    assert!(CoopRuntime::try_opening(Still, rows, 1).is_some());
+    assert!(CoopRuntime::try_unplaced(Still, rows).is_some());
 }
 
-/// A spawn during an open whose added cell the heap refuses its bytes is refused as the heap's,
-/// counted apart from a task too large, and ends nothing; the same spawn with the heap's memory
-/// takes the cell. Turned red by a refusal that ends the program, or one named or counted as a
-/// task too large.
+/// A spawn on a grown table whose cells the heap refuses is refused as the heap's, counted apart
+/// from a task too large, and ends nothing; the same spawn with the heap's memory takes a cell.
+/// Turned red by a refusal that ends the program, or one named or counted as a task too large.
 #[test]
 fn a_spawn_whose_cell_bytes_the_heap_refuses_is_refused_as_the_heaps() {
-    let rows = RuntimeRows {
-        tasks: 0,
-        task_bytes: 0,
-        timers: 0,
-    };
-    let runtime = CoopRuntime::try_opening(Still, rows, 1).expect("the heap has room");
+    let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
     let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
     let spawned = refused(|| {
         local

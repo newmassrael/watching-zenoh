@@ -11,25 +11,21 @@
 # the handshake + routing a Put through it is the ultimate wire-parity check.
 # zenohd is NOT a wz dependency, so this script provisions it on demand.
 #
-# Two sources, in preference order — both produce the SAME release binary, so
-# the reference oracle has ONE identity regardless of which source ran
-# (R311pe fresh-clone reproducibility + R311pj source convergence, debt ③):
-#   A. The cargo git checkout (~/.cargo/git/checkouts/zenoh-*/.../zenohd), when
-#      present: a RELEASE build that reuses cargo's already-compiled zenoh
-#      dependency graph (incremental, the developer fast path). The checkout's
-#      version is asserted to equal ZENOHD_VERSION, so a cache that later resolves
-#      a different zenoh fails fast instead of silently building a divergent
-#      router.
-#   B. Otherwise crates.io: `cargo install zenohd@<ver> --locked`, a release build
-#      from the published, Cargo.lock-pinned source. This is what lets a fresh
-#      `git clone` of wz provision zenohd with no manual ZENOHD step (the prior
-#      script only PRINTED this command on a missing checkout and exited 1).
+# Two sources (R311pe fresh-clone reproducibility + R311pj source convergence,
+# debt ③):
+#   A. A SOURCE TREE that names the pin: ZENOHD_SRC, else the store's sealed
+#      clone of the pinned tag or a cargo git checkout that names it, else a
+#      shallow clone of the tag made once into the store. The same rule on every
+#      machine (the block that picks it says why). The tree's version is asserted
+#      to equal ZENOHD_VERSION, so a tree that resolves a different zenoh fails
+#      fast instead of silently building a divergent router.
+#   B. Only with ZENOHD_FORCE_CRATES_IO=1: `cargo install zenohd@<ver> --locked`,
+#      a release build from the published, Cargo.lock-pinned source, with no
+#      plugin cdylib and no examples (a reproducibility self-test).
 #      Reproducibility caveat: the pinned toolchain must already be installed —
 #      the rustup check below hard-errors with the install hint if it is not.
 #
-# Set ZENOHD_FORCE_CRATES_IO=1 to skip the checkout glob and force source B
-# (reproducibility self-test, and the path a fresh clone takes). Override the
-# pinned version with ZENOHD_VERSION=x.y.z.
+# Override the pinned version with ZENOHD_VERSION=x.y.z.
 #
 # Output: target/zenohd/zenohd
 #
@@ -81,13 +77,13 @@ ZENOHD_VERSION="${ZENOHD_VERSION:-1.10.2}"
 #
 # R2229 introduced this derivation reading GitHub's contents API. That fails on
 # the hosted runner: `gh` needs `GH_TOKEN`, the build step's env carries only
-# `ZENOHD_ALLOW_CLONE`, so the call runs unauthenticated, returns nothing, and
+# `ZENOHD_ALLOW_CLONE` (then the opt-in to the clone), so the call runs unauthenticated, returns nothing, and
 # the hard error below fires. MEASURED on run 33399557876 — and it takes the
 # WHOLE cross-impl job with it, so hosted Layer Z never runs at all. Layer Z was
 # being read as "red because of the config surface" while it was not executing.
 #
 # ⛔ The fix is NOT to hand the step a token. This script CLONES the pinned tag
-# (`ZENOHD_ALLOW_CLONE=1`, the path CI takes) and then builds from that tree, so
+# (the path every machine without a tree that names the pin takes) and builds from that tree, so
 # the toolchain fact is already on disk beside the source it belongs to. Asking
 # an API instead lets the two disagree — the same "two identities" trap
 # `upstream_feature_census.py::upstream_anchors` documents for the feature table,
@@ -123,8 +119,7 @@ zenohd_toolchain() {
 # `--features zenoh/transport_unixpipe`. It is installed to a SEPARATE target so the
 # default oracle's "one identity" (used by every other Layer Z test) is unchanged;
 # the wz<->zenohd unixpipe interop test points WZ_ZENOHD_UNIXPIPE_BIN at it. Enable
-# with ZENOHD_UNIXPIPE=1 (which also implies a source build — set
-# ZENOHD_ALLOW_CLONE=1 on a machine with no cargo git checkout).
+# with ZENOHD_UNIXPIPE=1 (which also implies a source build, which every machine takes).
 #
 # R311y400 — the vsock-enabled variant, the SAME pattern: zenoh's `default` also
 # OMITS transport_vsock, so a vsock zenohd needs a SOURCE build with
@@ -216,33 +211,6 @@ if take_from_store; then
     exit 0
 fi
 
-# Source A — locate the zenoh checkout (cargo git cache) that carries the
-# zenohd crate. The directory is hash-named, so glob for the one with a
-# zenohd/Cargo.toml. Skipped entirely when ZENOHD_FORCE_CRATES_IO=1.
-ZH=""
-if [[ "${ZENOHD_FORCE_CRATES_IO:-0}" -ne 1 ]]; then
-    # R311y442 — an EXPLICIT checkout override, tried before the cargo-git glob.
-    # A developer who keeps a plain `git clone` of zenoh (rather than a checkout
-    # cargo happened to materialise) otherwise falls silently to source B, and
-    # source B yields neither the storage-manager cdylib nor the zenoh-ext
-    # example oracles — so two interop families go dark on a machine that has
-    # the source right there. An env var, deliberately, not a path in this file:
-    # a committed absolute path is wrong on the next clone (the CLAUDE.md rule).
-    if [[ -n "${ZENOHD_SRC:-}" ]]; then
-        if [[ ! -f "$ZENOHD_SRC/zenohd/Cargo.toml" ]]; then
-            echo "build-zenohd: ZENOHD_SRC=$ZENOHD_SRC has no zenohd/Cargo.toml" >&2
-            exit 1
-        fi
-        ZH="$(cd "$ZENOHD_SRC" && pwd)"
-    else
-        for c in "$HOME"/.cargo/git/checkouts/zenoh-*/*/zenohd/Cargo.toml; do
-            [[ -f "$c" ]] || continue
-            ZH="$(cd "$(dirname "$c")/.." && pwd)"
-            break
-        done
-    fi
-fi
-
 # R2665 (open-debt item 758) — A SOURCE TREE THAT CANNOT NAME THE PIN CANNOT
 # PRODUCE AN ORACLE, so it is refused HERE rather than after a build.
 #
@@ -277,60 +245,75 @@ zenohd_names_the_pin() {
     python3 "$ROOT/scripts/lib/ensure_zenohd_at_pin.py" --names-the-pin "$1" "$ZENOHD_VERSION"
 }
 
-if [[ -n "$ZH" ]] && ! zenohd_names_the_pin "$ZH"; then
-    if [[ "${ZENOHD_ALLOW_CLONE:-0}" -eq 1 ]]; then
-        echo "build-zenohd: $ZH cannot name the pin (git describe says" \
-             "'$(git -C "$ZH" describe --always --dirty=-modified 2>/dev/null || echo '?')'," \
-             "pin is $ZENOHD_VERSION); falling through to the tag clone" >&2
-        ZH=""
+# No register item -- THE SOURCE IS THE PIN, ON EVERY MACHINE.
+#
+# Which tree an oracle was built from used to depend on what the machine held. A machine with
+# a cargo git checkout of zenoh took that checkout first; cargo fetches no tags into it, so it
+# cannot name the pin (R2665 above), and the script stopped there unless ZENOHD_ALLOW_CLONE=1
+# was set -- even on a machine whose store already held the sealed clone of the pinned tag.
+# Measured 2026-12-04: one build machine of the fleet had such a checkout and refused every
+# Layer Qa, Qza and Qzp run sent to it, while the machine beside it built the same oracle; the
+# lane's verdict was a function of where bx placed it.
+#
+# The rule now, the same everywhere:
+#   1. ZENOHD_SRC, when set, is the tree, and it must name the pin: a tree asked for by name
+#      that cannot is refused rather than passed over.
+#   2. Otherwise the first tree that names the pin, in this order: the store's sealed clone of
+#      the pinned tag, then each cargo git checkout that carries zenohd. A tree that cannot
+#      name the pin is passed over and said so, not fatal.
+#   3. Otherwise a shallow clone of the pinned tag, made once into the store and sealed only
+#      once it names the pin. This was opt-in (ZENOHD_ALLOW_CLONE) so that a developer's
+#      machine would not pay a clone; since R3978 a checkout cannot be used anyway, and the
+#      clone is made once per machine, so the opt-in bought nothing but the divergence.
+# Source B (crates.io) is taken only when asked, with ZENOHD_FORCE_CRATES_IO=1: it yields no
+# plugin cdylib and no examples, so a lane fed by it SKIPs legs that a source tree runs.
+ZH=""
+if [[ "${ZENOHD_FORCE_CRATES_IO:-0}" -ne 1 ]]; then
+    if [[ -n "${ZENOHD_SRC:-}" ]]; then
+        if [[ ! -f "$ZENOHD_SRC/zenohd/Cargo.toml" ]]; then
+            echo "build-zenohd: ZENOHD_SRC=$ZENOHD_SRC has no zenohd/Cargo.toml" >&2
+            exit 1
+        fi
+        ZH="$(cd "$ZENOHD_SRC" && pwd)"
+        if ! zenohd_names_the_pin "$ZH"; then
+            echo "build-zenohd: ZENOHD_SRC=$ZH cannot name the pin (git describe says" \
+                 "'$(git -C "$ZH" describe --always --dirty=-modified 2>/dev/null || echo '?')'," \
+                 "pin is $ZENOHD_VERSION), so an oracle built from it would report a commit" \
+                 "sha and the store would refuse it." >&2
+            exit 1
+        fi
     else
-        # R3978 — refused, where this used to warn and build. The binary would
-        # report a commit sha, `oracle_pin_gate` would call it STALE, and the store
-        # refuses to publish it: eleven minutes for an oracle no lane may use.
-        # The tag clone is made once per machine now, so asking for it costs one
-        # clone, not one per checkout.
-        echo "build-zenohd: $ZH cannot name the pin, so an oracle built from it" \
-             "would report a commit sha and the store would refuse it. Set" \
-             "ZENOHD_ALLOW_CLONE=1 to build from the pinned tag, or point" \
-             "ZENOHD_SRC at a checkout whose \`git describe\` says $ZENOHD_VERSION." >&2
-        exit 1
+        candidates=()
+        [[ -f "$STORE_SRC/.oracle-key" ]] && candidates+=("$STORE_SRC")
+        for c in "$HOME"/.cargo/git/checkouts/zenoh-*/*/zenohd/Cargo.toml; do
+            [[ -f "$c" ]] && candidates+=("$(cd "$(dirname "$c")/.." && pwd)")
+        done
+        for tree in ${candidates[@]+"${candidates[@]}"}; do
+            if zenohd_names_the_pin "$tree"; then
+                ZH="$tree"
+                break
+            fi
+            echo "build-zenohd: $tree cannot name the pin (git describe says" \
+                 "'$(git -C "$tree" describe --always --dirty=-modified 2>/dev/null || echo '?')'," \
+                 "pin is $ZENOHD_VERSION); not used" >&2
+        done
+        if [[ -z "$ZH" ]]; then
+            echo "build-zenohd: cloning zenoh $ZENOHD_VERSION into the store" >&2
+            rm -rf "$STORE_SRC"
+            mkdir -p "$(dirname "$STORE_SRC")"
+            git clone --depth 1 --branch "$ZENOHD_VERSION" \
+                https://github.com/eclipse-zenoh/zenoh "$STORE_SRC"
+            if ! zenohd_names_the_pin "$STORE_SRC"; then
+                echo "build-zenohd: the clone of tag $ZENOHD_VERSION does not name it" \
+                     "(git describe says '$(git -C "$STORE_SRC" describe --always --dirty=-modified)')" >&2
+                exit 1
+            fi
+            python3 "$ORACLE_STORE" seal-source
+            ZH="$STORE_SRC"
+        fi
     fi
 fi
 
-# Source A2 (R311y264) — a SOURCE TREE from a shallow clone of the pinned tag, for a
-# machine that has no cargo-git checkout to reuse (a hosted CI runner).
-#
-# Why not just fall to source B (crates.io) there: `cargo install` yields BINARIES, not
-# the storage-manager cdylib, so Layer Z's storage-replication interop test SKIPs — and a
-# SKIP is green. The lane would "run in CI" while one of its proofs never executed, which
-# is exactly the false-authority Layer A4 exists to stop (it reports proofs hosted CI
-# actually runs as a separate population precisely because a proof that never runs is not
-# a proof). Only a source tree can produce the plugin, so CI takes a source tree.
-#
-# Opt-in via ZENOHD_ALLOW_CLONE=1: a developer's machine keeps preferring the checkout it
-# already has and never pays a clone. The version assert below validates the clone the
-# same way it validates a checkout, so a mis-tagged tree fails fast rather than silently
-# building a divergent reference router.
-if [[ -z "$ZH" && "${ZENOHD_ALLOW_CLONE:-0}" -eq 1 ]]; then
-    # One clone per version in the store, shared by every oracle variant (they
-    # differ in features, not in source). It is sealed only once it names the
-    # pin, so a clone that died halfway is made again rather than read.
-    SRC_TREE="$STORE_SRC"
-    if [[ ! -f "$SRC_TREE/.oracle-key" ]]; then
-        echo "build-zenohd: cloning zenoh $ZENOHD_VERSION into the store" >&2
-        rm -rf "$SRC_TREE"
-        mkdir -p "$(dirname "$SRC_TREE")"
-        git clone --depth 1 --branch "$ZENOHD_VERSION" \
-            https://github.com/eclipse-zenoh/zenoh "$SRC_TREE"
-        if ! zenohd_names_the_pin "$SRC_TREE"; then
-            echo "build-zenohd: the clone of tag $ZENOHD_VERSION does not name it" \
-                 "(git describe says '$(git -C "$SRC_TREE" describe --always --dirty=-modified)')" >&2
-            exit 1
-        fi
-        python3 "$ORACLE_STORE" seal-source
-    fi
-    ZH="$SRC_TREE"
-fi
 
 # R2231 — the toolchain is resolved HERE, once `$ZH` names the tree this build
 # will use, so the compiler and the source come from one place. On the crates.io
@@ -350,7 +333,7 @@ if [[ -n "$ZH" ]]; then
     # than silently building a divergent reference router. Build --release so
     # source A and source B yield the SAME profile (one oracle identity).
     checkout_version="$(grep -m1 '^version' "$ZH/Cargo.toml" | cut -d'"' -f2)"
-    echo "build-zenohd: source = cargo git checkout $ZH (version $checkout_version)" >&2
+    echo "build-zenohd: source = $ZH (version $checkout_version)" >&2
     if [[ "$checkout_version" != "$ZENOHD_VERSION" ]]; then
         echo "build-zenohd: checkout version $checkout_version != pinned ZENOHD_VERSION=$ZENOHD_VERSION" >&2
         echo "  set ZENOHD_VERSION=$checkout_version, or ZENOHD_FORCE_CRATES_IO=1 for the crates.io path." >&2
@@ -510,14 +493,13 @@ else
     # no such transport. Require a source build.
     if [[ -n "$VARIANT_FEATURE" ]]; then
         echo "build-zenohd: a variant build (zenoh/$VARIANT_NAME) needs a SOURCE build" >&2
-        echo "  (crates.io cannot add a dependency feature). Set ZENOHD_ALLOW_CLONE=1 (or" >&2
-        echo "  provide a cargo git checkout) and re-run." >&2
+        echo "  (crates.io cannot add a dependency feature). Unset ZENOHD_FORCE_CRATES_IO and re-run." >&2
         exit 1
     fi
     # Source B — deterministic crates.io install (fresh-clone reproducible).
     # --locked pins to the published Cargo.lock; --root keeps the install tree
     # in this oracle's build dir in the store, beside the source builds'.
-    echo "build-zenohd: no cargo git checkout found (or forced); installing" >&2
+    echo "build-zenohd: ZENOHD_FORCE_CRATES_IO=1; installing" >&2
     echo "  zenohd@$ZENOHD_VERSION from crates.io (release, +$TOOLCHAIN, --locked) ..." >&2
     cargo "+$TOOLCHAIN" install "zenohd@$ZENOHD_VERSION" --locked \
         --root "$BUILD_DIR/cargo-install" --bin zenohd
@@ -651,3 +633,4 @@ if [[ "$DEST" != "$INSTALL_DIR" ]]; then
         exit 1
     fi
 fi
+
