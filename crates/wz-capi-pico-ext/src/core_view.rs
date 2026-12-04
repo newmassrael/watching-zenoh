@@ -192,47 +192,53 @@ pub mod ext_interface {
     /// The major version of the interface these doors were written against.
     pub const ZEXT_INTERFACE_MAJOR: u16 = 1;
     /// The minor version of the interface these doors were written against.
-    pub const ZEXT_INTERFACE_MINOR: u16 = 4;
+    pub const ZEXT_INTERFACE_MINOR: u16 = 6;
 
+    /// What `replay_reply_shape` of the session facts says.
+    pub type zext_replay_shape_kind_t = u8;
     /// `replay_reply_shape`: one reply per frame, as it was sent.
-    pub const ZEXT_REPLAY_SHAPE_FRAME_PER_SAMPLE: u8 = 0;
+    pub const ZEXT_REPLAY_SHAPE_FRAME_PER_SAMPLE: zext_replay_shape_kind_t = 0;
     /// `replay_reply_shape`: each frame as the pieces of its segment profile.
-    pub const ZEXT_REPLAY_SHAPE_SEGMENTED: u8 = 1;
+    pub const ZEXT_REPLAY_SHAPE_SEGMENTED: zext_replay_shape_kind_t = 1;
+    /// What `replay_live_before_answer` of the session facts says.
+    pub type zext_replay_live_t = u8;
     /// `replay_live_before_answer`: a live sample is handed on as it arrives.
-    pub const ZEXT_REPLAY_LIVE_DELIVER: u8 = 0;
+    pub const ZEXT_REPLAY_LIVE_DELIVER: zext_replay_live_t = 0;
     /// `replay_live_before_answer`: live samples wait for the first round.
-    pub const ZEXT_REPLAY_LIVE_HOLD_BACK: u8 = 1;
+    pub const ZEXT_REPLAY_LIVE_HOLD_BACK: zext_replay_live_t = 1;
 
     /// The version of the interface (`zext_interface_version_t`).
     #[repr(C)]
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub struct zext_interface_version_t {
-        pub struct_size: u32,
+        pub struct_size: usize,
         pub major: u16,
         pub minor: u16,
+        pub reserved: u32,
     }
 
     /// What the core says of a session (`zext_session_facts_t`).
     #[repr(C)]
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub struct zext_session_facts_t {
-        pub struct_size: u32,
-        pub closed: u8,
-        pub replay_reply_shape: u8,
-        pub replay_serve_holds_sends: u8,
-        pub replay_live_before_answer: u8,
-        pub targeted_query: u8,
-        pub reserved: [u8; 7],
+        pub struct_size: usize,
+        pub closed: bool,
+        pub replay_reply_shape: zext_replay_shape_kind_t,
+        pub replay_serve_holds_sends: bool,
+        pub replay_live_before_answer: zext_replay_live_t,
+        pub targeted_query: bool,
+        pub reserved: [u8; 3],
         pub querier_max_pending_queries: usize,
         pub replay_depth_max: usize,
+        pub outbound_key_canon: bool,
+        pub reserved_tail: [u8; 7],
     }
 
     /// What the core says of the process's runtime (`zext_runtime_facts_t`).
     #[repr(C)]
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub struct zext_runtime_facts_t {
-        pub struct_size: u32,
-        pub reserved: u32,
+        pub struct_size: usize,
         pub message_catalog_entries: usize,
         pub e2e_supervised_streams: usize,
     }
@@ -269,6 +275,16 @@ pub mod ext_interface {
         pub fn zext_interface_run_in_callback(
             body: Option<unsafe extern "C" fn(context: *mut core::ffi::c_void)>,
             context: *mut core::ffi::c_void,
+        ) -> crate::result::ZResult;
+        #[cfg(feature = "time-base")]
+        pub fn zext_interface_time_base_hold(
+            time_base: *const super::time_base::zext_loaned_time_base_t,
+            out: *mut super::time_base::zext_owned_time_base_t,
+        ) -> crate::result::ZResult;
+        #[cfg(feature = "time-base")]
+        pub fn zext_interface_time_base_now_ms32(
+            time_base: *const super::time_base::zext_loaned_time_base_t,
+            out: *mut u32,
         ) -> crate::result::ZResult;
         #[cfg(feature = "replay-cache")]
         pub fn zext_interface_declare_history_queryable(
@@ -331,8 +347,9 @@ pub mod zid {
     }
 }
 
-/// The publisher and the subscriber the replay doors drive (`crate::pubsub`).
-#[cfg(feature = "replay-cache")]
+/// The publisher and the subscriber the replay doors drive, and the publisher the transfer sender
+/// puts on (`crate::pubsub`).
+#[cfg(any(feature = "replay-cache", feature = "transfer-sender"))]
 pub mod pubsub {
     /// A loaned publisher (pico `z_loaned_publisher_t`), four words of the core's: the replay
     /// publisher keeps a copy of the loan it is handed.
@@ -637,9 +654,29 @@ pub mod get {
     }
 }
 
-/// A get addressed to one node (`crate::get_to_peer`).
+/// The get of the core addressed to one node (`crate::get_end`).
 #[cfg(feature = "replay-cache")]
-pub mod get_to_peer {
+pub mod get_end {
+    /// A set of the session's links (pico-side `zext_link_set_t`).
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct zext_link_set_t {
+        pub slots: u64,
+    }
+
+    /// `zext_get`'s options (`zext_get_options_t`), which the replay subscriber sizes, fills
+    /// with `zext_get_options_default` and names its publisher's node in.
+    #[repr(C)]
+    pub struct zext_get_options_t {
+        pub struct_size: usize,
+        pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
+        pub links: zext_link_set_t,
+        pub ended: Option<unsafe extern "C" fn(end: u8, context: *mut core::ffi::c_void)>,
+        pub destination: *const super::zid::z_id_t,
+        pub fallback: u8,
+        pub reserved: [u8; 7],
+    }
+
     #[cfg_attr(
         all(not(test), windows, target_arch = "x86"),
         link(
@@ -653,39 +690,41 @@ pub mod get_to_peer {
         link(name = "wz_capi_pico", kind = "raw-dylib")
     )]
     extern "C" {
-        pub fn zext_get_to_peer(
+        pub fn zext_get(
             session: *const super::session::z_loaned_session_t,
             keyexpr: *const super::abi::z_loaned_keyexpr_t,
             parameters: *const core::ffi::c_char,
             callback: *mut super::get::z_moved_closure_reply_t,
             options: *mut super::get::z_get_options_t,
-            peer: *const super::zid::z_id_t,
+            ext: *const zext_get_options_t,
         ) -> crate::result::ZResult;
+        pub fn zext_get_options_default(options: *mut zext_get_options_t);
     }
 }
 
-/// What the peers of a session declare, which the replay subscriber watches
-/// (`crate::decl_watch`).
+/// What the peers of a session declare, which the replay subscriber listens to
+/// (`crate::decl_watch`, the declaration listener).
 #[cfg(feature = "replay-cache")]
 pub mod decl_watch {
     /// `kind` of an event: the peer declared the entity.
-    pub const ZEXT_DECL_DECLARED: u8 = 0;
+    pub const ZEXT_DECLARATION_DECLARED: u8 = 0;
     /// `kind` of an event: the peer retracted the entity.
-    pub const ZEXT_DECL_UNDECLARED: u8 = 1;
-    /// `kind` of an event: the watch lost events, `id` of them (added in minor version 3).
-    pub const ZEXT_DECL_LOST: u8 = 3;
-    /// `entity` of a watch and an event: a queryable.
-    pub const ZEXT_DECL_QUERYABLE: u8 = 1;
+    pub const ZEXT_DECLARATION_UNDECLARED: u8 = 1;
+    /// `kind` of an event: the listener lost events, `id` of them.
+    pub const ZEXT_DECLARATION_LOST: u8 = 3;
+    /// `entity` of a listener and an event: a queryable (`zext_entity_kind_t`).
+    pub const ZEXT_ENTITY_QUERYABLE: u8 = 2;
 
-    /// One declaration or retraction a watch is told (`zext_decl_event_t`).
+    /// One declaration or retraction a listener is told (`zext_declaration_event_t`).
     #[repr(C)]
     #[derive(Debug, Clone, Copy)]
-    pub struct zext_decl_event_t {
+    pub struct zext_declaration_event_t {
         pub struct_size: usize,
+        pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
         pub kind: u8,
         pub entity: u8,
         pub zid_len: u8,
-        pub reserved: u8,
+        pub reserved: [u8; 5],
         pub id: u64,
         pub keyexpr: *const core::ffi::c_char,
         pub keyexpr_len: usize,
@@ -694,10 +733,45 @@ pub mod decl_watch {
         pub reserved_tail: [u8; 7],
     }
 
-    /// An owned watch (`zext_owned_decl_watch_t`).
+    /// The call of a declaration closure: the event, then the context.
+    pub type zext_closure_declaration_event_callback_t = Option<
+        unsafe extern "C" fn(
+            event: *const zext_declaration_event_t,
+            context: *mut core::ffi::c_void,
+        ),
+    >;
+
+    /// An owned declaration closure (`zext_owned_closure_declaration_event_t`).
     #[repr(C)]
-    pub struct zext_owned_decl_watch_t {
-        pub _val: *mut core::ffi::c_void,
+    pub struct zext_owned_closure_declaration_event_t {
+        pub context: *mut core::ffi::c_void,
+        pub call: zext_closure_declaration_event_callback_t,
+        pub drop: Option<unsafe extern "C" fn(context: *mut core::ffi::c_void)>,
+    }
+
+    /// A moved declaration closure (`zext_moved_closure_declaration_event_t`).
+    #[repr(C)]
+    pub struct zext_moved_closure_declaration_event_t {
+        pub _this: zext_owned_closure_declaration_event_t,
+    }
+
+    /// An owned listener (`zext_owned_declaration_listener_t`).
+    #[repr(C)]
+    pub struct zext_owned_declaration_listener_t {
+        pub _handle: *mut core::ffi::c_void,
+    }
+
+    /// How a listener is declared (`zext_declaration_listener_options_t`).
+    #[repr(C)]
+    pub struct zext_declaration_listener_options_t {
+        pub struct_size: usize,
+        pub keyexpr: *const super::abi::z_loaned_keyexpr_t,
+    }
+
+    /// A moved listener (`zext_moved_declaration_listener_t`).
+    #[repr(C)]
+    pub struct zext_moved_declaration_listener_t {
+        pub _this: zext_owned_declaration_listener_t,
     }
 
     #[cfg_attr(
@@ -713,19 +787,354 @@ pub mod decl_watch {
         link(name = "wz_capi_pico", kind = "raw-dylib")
     )]
     extern "C" {
-        pub fn zext_decl_watch_declare(
+        pub fn zext_declare_declaration_listener(
             session: *const super::session::z_loaned_session_t,
-            watch: *mut zext_owned_decl_watch_t,
+            listener: *mut zext_owned_declaration_listener_t,
             entity: u8,
-            call: Option<
-                unsafe extern "C" fn(
-                    context: *mut core::ffi::c_void,
-                    event: *const zext_decl_event_t,
-                ),
-            >,
+            callback: *mut zext_moved_closure_declaration_event_t,
+            options: *const zext_declaration_listener_options_t,
+        ) -> crate::result::ZResult;
+        pub fn zext_undeclare_declaration_listener(
+            listener: *mut zext_moved_declaration_listener_t,
+        );
+        pub fn zext_closure_declaration_event(
+            closure: *mut zext_owned_closure_declaration_event_t,
+            call: zext_closure_declaration_event_callback_t,
             drop: Option<unsafe extern "C" fn(context: *mut core::ffi::c_void)>,
             context: *mut core::ffi::c_void,
         ) -> crate::result::ZResult;
-        pub fn zext_decl_watch_drop(watch: *mut zext_owned_decl_watch_t);
+        pub fn zext_closure_declaration_event_move(
+            closure: *mut zext_owned_closure_declaration_event_t,
+        ) -> *mut zext_moved_closure_declaration_event_t;
+    }
+}
+
+/// The closures the doors take from the program (`crate::closures`, `zext/handles.h`): each
+/// event of no size here, the closure's three words, and the core's doors around it, through which
+/// a door calls the program and ends the closure.
+#[cfg(any(
+    feature = "e2e-supervision",
+    feature = "replay-cache",
+    feature = "transfer-receiver"
+))]
+pub mod closures {
+    use core::ffi::c_void;
+
+    /// The program's `drop(context)` of a closure.
+    pub type DropCallback = Option<unsafe extern "C" fn(context: *mut c_void)>;
+
+    /// The bytes of a loss the core states (`STREAM_LOSS_BYTES`).
+    #[cfg(feature = "e2e-supervision")]
+    pub const STREAM_LOSS_BYTES: usize = 4 * core::mem::size_of::<usize>() + 8;
+    /// The alignment of a loss the core states (`STREAM_LOSS_ALIGN`).
+    #[cfg(feature = "e2e-supervision")]
+    pub const STREAM_LOSS_ALIGN: usize = core::mem::align_of::<usize>();
+
+    /// A loss a stream supervisor tells (`zext_stream_loss_t`), storage of the core's size:
+    /// the door builds the loss whole and hands the program a pointer to it.
+    #[cfg(feature = "e2e-supervision")]
+    #[repr(C)]
+    pub struct zext_stream_loss_t {
+        _opaque: [usize; STREAM_LOSS_BYTES / core::mem::size_of::<usize>()],
+    }
+
+    #[cfg(feature = "e2e-supervision")]
+    const _: () = assert!(
+        core::mem::size_of::<zext_stream_loss_t>() == STREAM_LOSS_BYTES
+            && core::mem::align_of::<zext_stream_loss_t>() == STREAM_LOSS_ALIGN
+    );
+
+    /// The program's call: the event, then its context.
+    #[cfg(feature = "e2e-supervision")]
+    pub type zext_closure_stream_loss_callback_t =
+        Option<unsafe extern "C" fn(event: *const zext_stream_loss_t, context: *mut c_void)>;
+
+    /// An owned closure, the three words of every closure: as the program's storage, and as the
+    /// doors' tests build one.
+    #[cfg(feature = "e2e-supervision")]
+    #[repr(C)]
+    pub struct zext_owned_closure_stream_loss_t {
+        pub context: *mut c_void,
+        pub call: zext_closure_stream_loss_callback_t,
+        pub drop: DropCallback,
+    }
+
+    /// A loaned closure, only pointed at.
+    #[cfg(feature = "e2e-supervision")]
+    #[repr(C)]
+    pub struct zext_loaned_closure_stream_loss_t {
+        _opaque: [u8; 0],
+    }
+
+    /// A moved closure: the owned one it was moved from, which a door takes.
+    #[cfg(feature = "e2e-supervision")]
+    #[repr(C)]
+    pub struct zext_moved_closure_stream_loss_t {
+        pub _this: zext_owned_closure_stream_loss_t,
+    }
+
+    /// The bytes of a sample the core states (`REPLAY_SAMPLE_BYTES`).
+    #[cfg(feature = "replay-cache")]
+    pub const REPLAY_SAMPLE_BYTES: usize = 4 * core::mem::size_of::<usize>() + 104;
+    /// The alignment of a sample the core states (`REPLAY_SAMPLE_ALIGN`).
+    #[cfg(feature = "replay-cache")]
+    pub const REPLAY_SAMPLE_ALIGN: usize = core::mem::align_of::<u64>();
+
+    /// A sample a replay subscriber hands on (`zext_replay_sample_t`), storage of the core's
+    /// size: the door builds the sample whole and hands the program a pointer to it. Words of 64
+    /// bits, the alignment of the verdict's counters on every target.
+    #[cfg(feature = "replay-cache")]
+    #[repr(C)]
+    pub struct zext_replay_sample_t {
+        _opaque: [u64; REPLAY_SAMPLE_BYTES / 8],
+    }
+
+    #[cfg(feature = "replay-cache")]
+    const _: () = assert!(
+        core::mem::size_of::<zext_replay_sample_t>() == REPLAY_SAMPLE_BYTES
+            && core::mem::align_of::<zext_replay_sample_t>() == REPLAY_SAMPLE_ALIGN
+    );
+
+    /// The program's call: the event, then its context.
+    #[cfg(feature = "replay-cache")]
+    pub type zext_closure_replay_sample_callback_t =
+        Option<unsafe extern "C" fn(event: *const zext_replay_sample_t, context: *mut c_void)>;
+
+    /// An owned closure, the three words of every closure: as the program's storage, and as the
+    /// doors' tests build one.
+    #[cfg(feature = "replay-cache")]
+    #[repr(C)]
+    pub struct zext_owned_closure_replay_sample_t {
+        pub context: *mut c_void,
+        pub call: zext_closure_replay_sample_callback_t,
+        pub drop: DropCallback,
+    }
+
+    /// A loaned closure, only pointed at.
+    #[cfg(feature = "replay-cache")]
+    #[repr(C)]
+    pub struct zext_loaned_closure_replay_sample_t {
+        _opaque: [u8; 0],
+    }
+
+    /// A moved closure: the owned one it was moved from, which a door takes.
+    #[cfg(feature = "replay-cache")]
+    #[repr(C)]
+    pub struct zext_moved_closure_replay_sample_t {
+        pub _this: zext_owned_closure_replay_sample_t,
+    }
+
+    /// The bytes of a transfer the core states (`TRANSFER_EVENT_BYTES`).
+    #[cfg(feature = "transfer-receiver")]
+    pub const TRANSFER_EVENT_BYTES: usize = 4 * core::mem::size_of::<usize>() + 24;
+    /// The alignment of a transfer the core states (`TRANSFER_EVENT_ALIGN`).
+    #[cfg(feature = "transfer-receiver")]
+    pub const TRANSFER_EVENT_ALIGN: usize = core::mem::align_of::<u64>();
+
+    /// A transfer a transfer receiver tells (`zext_transfer_event_t`), storage of the core's size:
+    /// the door builds the event whole and hands the program a pointer to it. Words of 64 bits,
+    /// the alignment of its numbers on every target.
+    #[cfg(feature = "transfer-receiver")]
+    #[repr(C)]
+    pub struct zext_transfer_event_t {
+        _opaque: [u64; TRANSFER_EVENT_BYTES / 8],
+    }
+
+    #[cfg(feature = "transfer-receiver")]
+    const _: () = assert!(
+        core::mem::size_of::<zext_transfer_event_t>() == TRANSFER_EVENT_BYTES
+            && core::mem::align_of::<zext_transfer_event_t>() == TRANSFER_EVENT_ALIGN
+    );
+
+    /// The program's call: the event, then its context.
+    #[cfg(feature = "transfer-receiver")]
+    pub type zext_closure_transfer_callback_t =
+        Option<unsafe extern "C" fn(event: *const zext_transfer_event_t, context: *mut c_void)>;
+
+    /// An owned closure, the three words of every closure: as the program's storage, and as the
+    /// doors' tests build one.
+    #[cfg(feature = "transfer-receiver")]
+    #[repr(C)]
+    pub struct zext_owned_closure_transfer_t {
+        pub context: *mut c_void,
+        pub call: zext_closure_transfer_callback_t,
+        pub drop: DropCallback,
+    }
+
+    /// A loaned closure, only pointed at.
+    #[cfg(feature = "transfer-receiver")]
+    #[repr(C)]
+    pub struct zext_loaned_closure_transfer_t {
+        _opaque: [u8; 0],
+    }
+
+    /// A moved closure: the owned one it was moved from, which a door takes.
+    #[cfg(feature = "transfer-receiver")]
+    #[repr(C)]
+    pub struct zext_moved_closure_transfer_t {
+        pub _this: zext_owned_closure_transfer_t,
+    }
+
+    #[cfg_attr(
+        all(not(test), windows, target_arch = "x86"),
+        link(
+            name = "wz_capi_pico",
+            kind = "raw-dylib",
+            import_name_type = "undecorated"
+        )
+    )]
+    #[cfg_attr(
+        all(not(test), windows, not(target_arch = "x86")),
+        link(name = "wz_capi_pico", kind = "raw-dylib")
+    )]
+    extern "C" {
+        #[cfg(feature = "e2e-supervision")]
+        pub fn zext_closure_stream_loss(
+            closure: *mut zext_owned_closure_stream_loss_t,
+            call: zext_closure_stream_loss_callback_t,
+            drop: DropCallback,
+            context: *mut c_void,
+        ) -> crate::result::ZResult;
+        #[cfg(feature = "e2e-supervision")]
+        pub fn zext_closure_stream_loss_call(
+            closure: *const zext_loaned_closure_stream_loss_t,
+            event: *const zext_stream_loss_t,
+        );
+        #[cfg(feature = "e2e-supervision")]
+        pub fn zext_closure_stream_loss_loan(
+            closure: *const zext_owned_closure_stream_loss_t,
+        ) -> *const zext_loaned_closure_stream_loss_t;
+        #[cfg(feature = "e2e-supervision")]
+        pub fn zext_closure_stream_loss_move(
+            closure: *mut zext_owned_closure_stream_loss_t,
+        ) -> *mut zext_moved_closure_stream_loss_t;
+        #[cfg(feature = "e2e-supervision")]
+        pub fn zext_closure_stream_loss_drop(closure: *mut zext_moved_closure_stream_loss_t);
+        #[cfg(feature = "e2e-supervision")]
+        pub fn zext_internal_closure_stream_loss_null(
+            closure: *mut zext_owned_closure_stream_loss_t,
+        );
+        #[cfg(feature = "e2e-supervision")]
+        pub fn zext_internal_closure_stream_loss_check(
+            closure: *const zext_owned_closure_stream_loss_t,
+        ) -> bool;
+        #[cfg(feature = "replay-cache")]
+        pub fn zext_closure_replay_sample(
+            closure: *mut zext_owned_closure_replay_sample_t,
+            call: zext_closure_replay_sample_callback_t,
+            drop: DropCallback,
+            context: *mut c_void,
+        ) -> crate::result::ZResult;
+        #[cfg(feature = "replay-cache")]
+        pub fn zext_closure_replay_sample_call(
+            closure: *const zext_loaned_closure_replay_sample_t,
+            event: *const zext_replay_sample_t,
+        );
+        #[cfg(feature = "replay-cache")]
+        pub fn zext_closure_replay_sample_loan(
+            closure: *const zext_owned_closure_replay_sample_t,
+        ) -> *const zext_loaned_closure_replay_sample_t;
+        #[cfg(feature = "replay-cache")]
+        pub fn zext_closure_replay_sample_move(
+            closure: *mut zext_owned_closure_replay_sample_t,
+        ) -> *mut zext_moved_closure_replay_sample_t;
+        #[cfg(feature = "replay-cache")]
+        pub fn zext_closure_replay_sample_drop(closure: *mut zext_moved_closure_replay_sample_t);
+        #[cfg(feature = "replay-cache")]
+        pub fn zext_internal_closure_replay_sample_null(
+            closure: *mut zext_owned_closure_replay_sample_t,
+        );
+        #[cfg(feature = "replay-cache")]
+        pub fn zext_internal_closure_replay_sample_check(
+            closure: *const zext_owned_closure_replay_sample_t,
+        ) -> bool;
+        #[cfg(feature = "transfer-receiver")]
+        pub fn zext_closure_transfer(
+            closure: *mut zext_owned_closure_transfer_t,
+            call: zext_closure_transfer_callback_t,
+            drop: DropCallback,
+            context: *mut c_void,
+        ) -> crate::result::ZResult;
+        #[cfg(feature = "transfer-receiver")]
+        pub fn zext_closure_transfer_call(
+            closure: *const zext_loaned_closure_transfer_t,
+            event: *const zext_transfer_event_t,
+        );
+        #[cfg(feature = "transfer-receiver")]
+        pub fn zext_closure_transfer_loan(
+            closure: *const zext_owned_closure_transfer_t,
+        ) -> *const zext_loaned_closure_transfer_t;
+        #[cfg(feature = "transfer-receiver")]
+        pub fn zext_closure_transfer_move(
+            closure: *mut zext_owned_closure_transfer_t,
+        ) -> *mut zext_moved_closure_transfer_t;
+        #[cfg(feature = "transfer-receiver")]
+        pub fn zext_closure_transfer_drop(closure: *mut zext_moved_closure_transfer_t);
+        #[cfg(feature = "transfer-receiver")]
+        pub fn zext_internal_closure_transfer_null(closure: *mut zext_owned_closure_transfer_t);
+        #[cfg(feature = "transfer-receiver")]
+        pub fn zext_internal_closure_transfer_check(
+            closure: *const zext_owned_closure_transfer_t,
+        ) -> bool;
+    }
+}
+
+/// The program's time base, which the supervision and replay doors hold and read
+/// (`crate::time_base`, `zext/handles.h` and `zext/node.h`).
+#[cfg(feature = "time-base")]
+pub mod time_base {
+    use core::ffi::c_void;
+
+    /// The calls a program supplies (`zext_time_base_t`), as the doors' tests build them.
+    #[repr(C)]
+    pub struct zext_time_base_t {
+        pub struct_size: usize,
+        pub context: *mut c_void,
+        pub now_ns: Option<unsafe extern "C" fn(context: *mut c_void) -> u64>,
+        pub drop: Option<unsafe extern "C" fn(context: *mut c_void)>,
+    }
+
+    /// An owned time base, one word of the core's: a door keeps its hold of one.
+    #[repr(C)]
+    pub struct zext_owned_time_base_t {
+        _opaque: [*mut c_void; 1],
+    }
+
+    /// A loaned time base, only pointed at.
+    #[repr(C)]
+    pub struct zext_loaned_time_base_t {
+        _opaque: [u8; 0],
+    }
+
+    /// A moved time base, only pointed at.
+    #[repr(C)]
+    pub struct zext_moved_time_base_t {
+        _opaque: [u8; 0],
+    }
+
+    #[cfg_attr(
+        all(not(test), windows, target_arch = "x86"),
+        link(
+            name = "wz_capi_pico",
+            kind = "raw-dylib",
+            import_name_type = "undecorated"
+        )
+    )]
+    #[cfg_attr(
+        all(not(test), windows, not(target_arch = "x86")),
+        link(name = "wz_capi_pico", kind = "raw-dylib")
+    )]
+    extern "C" {
+        pub fn zext_time_base_new(
+            this_: *mut zext_owned_time_base_t,
+            time_base: *const zext_time_base_t,
+        ) -> crate::result::ZResult;
+        pub fn zext_time_base_loan(
+            this_: *const zext_owned_time_base_t,
+        ) -> *const zext_loaned_time_base_t;
+        pub fn zext_time_base_move(
+            this_: *mut zext_owned_time_base_t,
+        ) -> *mut zext_moved_time_base_t;
+        pub fn zext_time_base_drop(this_: *mut zext_moved_time_base_t);
     }
 }

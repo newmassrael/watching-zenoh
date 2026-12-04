@@ -7,17 +7,17 @@
 
 use std::sync::{Arc, Mutex};
 
-use wz_capi_port::{QueryHolder, QueryableSink, ReplyCallback, SessionEngine, WireKey};
+use wz_capi_port::{ReplyCallback, SessionEngine, WireKey};
 use wz_session_core::locality::Locality;
 use wz_session_core::query_options::QueryOptions;
-use wz_session_core::query_sink::{AnswerParts, QueryRef, ReplyOut};
+use wz_session_core::query_sink::AnswerParts;
 use wz_session_core::reply_sink::ReplyRef;
 
 use super::listen::{world_client, world_listening};
-use super::sim::{each_seed, Sim};
+use super::sim::{each_seed, HandedSession, Sim};
 
 /// Declare on `session` a queryable on `demo/t/**` that answers on `key`.
-fn answering(session: &dyn SessionEngine, key: &'static str) {
+fn answering(session: &HandedSession, key: &'static str) {
     session
         .declare_entity_on_wire(
             "demo/t/**",
@@ -27,14 +27,10 @@ fn answering(session: &dyn SessionEngine, key: &'static str) {
                 complete: false,
                 history: false,
                 allowed_origin: Locality::Any,
-                sink: QueryableSink::shared(
-                    move |_query: &QueryRef<'_>,
-                          out: &mut dyn ReplyOut,
-                          _holder: &dyn QueryHolder| {
-                        out.send(AnswerParts::keyed(key, b"answer"))
-                            .expect("a reply on a key under the query's");
-                    },
-                ),
+                sink: crate::tests::answering(session.holder(), move |_query, out| {
+                    out.send(AnswerParts::keyed(key, b"answer"))
+                        .expect("a reply on a key under the query's");
+                }),
             },
         )
         .expect("the engine has queryables in this build");
@@ -87,8 +83,8 @@ fn an_addressed_get_asks_the_face_of_its_node_alone() {
         let first = world_client(&sim, &at, 3, 0xc1);
         let second = world_client(&sim, &at, 4, 0xc2);
         sim.turns_until("the node to hold both faces", || listener.faces_up() == 2);
-        answering(&*first, "demo/t/first");
-        answering(&*second, "demo/t/second");
+        answering(&first, "demo/t/first");
+        answering(&second, "demo/t/second");
         sim.turns_to_rest();
         let remote = || {
             let mut opts = QueryOptions::get();
@@ -128,8 +124,8 @@ fn an_addressed_get_asks_none_of_the_sessions_own_queryables() {
         let (listener, at) = super::listen::world_listening_delivering(&sim, |_| {});
         let peer = world_client(&sim, &at, 3, 0xc1);
         sim.turns_until("the node to hold the face", || listener.faces_up() == 1);
-        answering(&*peer, "demo/t/peer");
-        answering(&*listener, "demo/t/own");
+        answering(&peer, "demo/t/peer");
+        answering(&listener, "demo/t/own");
         sim.turns_to_rest();
         let (_, answers) = ask(&sim, &*listener, &QueryOptions::get());
         assert_eq!(

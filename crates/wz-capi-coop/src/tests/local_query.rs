@@ -15,15 +15,15 @@ use wz_session_core::query_sink::AnswerParts;
 
 use wz_capi_port::cancellation::CancellableFan;
 use wz_capi_port::{
-    EntityRow, FilterPlane, HeldQueryId, MatchingSink, QueryHolder, QueryableSink, Refusal,
-    ReplyCallback, SessionDrive, SessionEngine, WireKey,
+    EntityRow, FilterPlane, MatchingSink, QueryRow, QueryableSink, Refusal, ReplyCallback,
+    SessionDrive, SessionEngine, WireKey,
 };
 use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::limit_binding::Quota;
 use wz_session_core::locality::Locality;
 use wz_session_core::query_mode::ConsolidationMode;
 use wz_session_core::query_options::QueryOptions;
-use wz_session_core::query_sink::{QueryRef, ReplyOut};
+use wz_session_core::query_sink::{QueryRef, ReplyError};
 use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
 use wz_session_core::sample::SourceInfo;
 
@@ -40,13 +40,15 @@ type InnerGet = Arc<Mutex<Option<(Result<usize, Refusal>, bool, Arc<Mutex<Leg>>)
 /// had an encoding.
 type Shown = Arc<Mutex<Vec<(Option<Vec<u8>>, Option<Vec<u8>>, Option<Vec<u8>>, bool)>>>;
 
-/// Declare a queryable on `keyexpr` that admits `origin` and whose callback is `answer`.
+/// Declare a queryable on `keyexpr` that admits `origin` and whose callback is `answer`, handed
+/// the session, which the queryable reaches without holding it, the query and its row.
 fn declare(
-    engine: &Engine,
+    engine: &EngineHold<Engine>,
     keyexpr: &str,
     origin: Locality,
-    answer: impl Fn(&dyn QueryHolder, &QueryRef<'_>, &mut dyn ReplyOut) + Send + Sync + 'static,
+    answer: impl Fn(&Engine, &QueryRef<'_>, QueryRow) + Send + Sync + 'static,
 ) -> EntityRow {
+    let session = EngineHold::downgrade(engine);
     engine
         .declare_entity_on_wire(
             keyexpr,
@@ -56,23 +58,37 @@ fn declare(
                 history: false,
                 complete: false,
                 allowed_origin: origin,
-                sink: QueryableSink::shared(move |query, out, holder| answer(holder, query, out)),
+                sink: QueryableSink::shared(move |query, row| {
+                    if let Some(engine) = session.upgrade() {
+                        answer(&engine, query, row);
+                    }
+                }),
             },
         )
         .expect("the engine has queryables in this build")
         .id
 }
 
+/// Answer the query `row` names, `query`, with `payload` under its own key.
+fn reply_own(
+    engine: &Engine,
+    query: &QueryRef<'_>,
+    row: QueryRow,
+    payload: &[u8],
+) -> Result<(), ReplyError> {
+    let key = query.keyexpr;
+    engine.reply_query(row, key, &AnswerParts::keyed(key, payload).into())
+}
+
 /// A queryable that answers each query with `payload`, on the query's own key.
 fn answering(
-    engine: &Engine,
+    engine: &EngineHold<Engine>,
     keyexpr: &str,
     origin: Locality,
     payload: &'static [u8],
 ) -> EntityRow {
-    declare(engine, keyexpr, origin, move |_, query, out| {
-        out.send(AnswerParts::keyed(query.keyexpr, payload))
-            .expect("a reply on the query's own key");
+    declare(engine, keyexpr, origin, move |engine, query, row| {
+        reply_own(engine, query, row, payload).expect("a reply on the query's own key");
     })
 }
 
@@ -244,9 +260,8 @@ fn an_own_answer_is_handed_inside_its_reply_and_a_held_one_at_the_end() {
         &engine,
         "demo/lq/**",
         Locality::Any,
-        move |_, query, out| {
-            out.send(AnswerParts::keyed(query.keyexpr, b"own"))
-                .expect("a reply on the query's own key");
+        move |engine, query, row| {
+            reply_own(engine, query, row, b"own").expect("a reply on the query's own key");
             seen.lock().unwrap().push(count.load(Ordering::SeqCst));
         },
     );
@@ -421,14 +436,14 @@ fn a_kept_local_query_holds_its_get_open_until_it_is_dropped() {
     let router = Router::start(CatchAll::None);
     let engine = open_delivering(&router);
     settle(&router, &engine, Command::Silence);
-    let kept: Arc<Mutex<Option<HeldQueryId>>> = Arc::new(Mutex::new(None));
+    let kept: Arc<Mutex<Option<QueryRow>>> = Arc::new(Mutex::new(None));
     let slot = kept.clone();
     declare(
         &engine,
         "demo/lq/**",
         Locality::Any,
-        move |holder, query, _out| {
-            *slot.lock().unwrap() = holder.keep_query(query).expect("room to keep the query");
+        move |engine, _query, row| {
+            *slot.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
         },
     );
 
@@ -452,10 +467,13 @@ fn a_kept_local_query_holds_its_get_open_until_it_is_dropped() {
     );
 
     let held = kept.lock().unwrap().take().expect("the kept query");
-    engine.reply_held(held, "demo/lq/a", &mut |out| {
-        out.send(AnswerParts::keyed("demo/lq/a", b"later"))
-            .expect("a reply on the query's own key");
-    });
+    engine
+        .reply_query(
+            held,
+            "demo/lq/a",
+            &AnswerParts::keyed("demo/lq/a", b"later").into(),
+        )
+        .expect("a reply on the query's own key");
     {
         let leg = leg.lock().unwrap();
         assert!(!leg.ended);
@@ -464,7 +482,7 @@ fn a_kept_local_query_holds_its_get_open_until_it_is_dropped() {
             [(ReplyKind::Put, "demo/lq/a".to_owned(), b"later".to_vec())]
         );
     }
-    engine.release_held(held);
+    engine.release_query(held);
     assert!(leg.lock().unwrap().ended, "the last hold let go: the Final");
 }
 
@@ -568,10 +586,9 @@ fn a_get_made_inside_a_queryables_own_callback_reaches_it_there_at_once() {
         &engine,
         "demo/lq/**",
         Locality::Any,
-        move |_, query, out| {
+        move |engine, query, row| {
             log.lock().unwrap().push(format!("enter {}", query.keyexpr));
-            out.send(AnswerParts::keyed(query.keyexpr, b"own"))
-                .expect("a reply on the query's own key");
+            reply_own(engine, query, row, b"own").expect("a reply on the query's own key");
             if query.keyexpr == "demo/lq/outer" {
                 if let Some(engine) = session.upgrade() {
                     let (issued, leg) = ask(
@@ -650,16 +667,16 @@ fn a_get_of_its_own_with_no_row_for_its_final_is_refused_whole() {
         ..super::config(&router)
     });
     settle(&router, &engine, Command::Silence);
-    let kept: Arc<Mutex<Option<HeldQueryId>>> = Arc::new(Mutex::new(None));
+    let kept: Arc<Mutex<Option<QueryRow>>> = Arc::new(Mutex::new(None));
     let asked = Arc::new(AtomicUsize::new(0));
     let (slot, count) = (kept.clone(), asked.clone());
     declare(
         &engine,
         "demo/lq/**",
         Locality::Any,
-        move |holder, query, _out| {
+        move |engine, _query, row| {
             count.fetch_add(1, Ordering::SeqCst);
-            *slot.lock().unwrap() = holder.keep_query(query).expect("room to keep the query");
+            *slot.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
         },
     );
     let (issued, first) = ask(
@@ -712,7 +729,7 @@ fn a_get_of_its_own_with_no_row_for_its_final_is_refused_whole() {
     assert_eq!(router.seen(|s| s.queries), 0, "nothing was sent");
 
     let held = kept.lock().unwrap().take().expect("the kept query");
-    engine.release_held(held);
+    engine.release_query(held);
     assert!(
         first.lock().unwrap().ended,
         "the kept query let go: its Final"
@@ -792,10 +809,9 @@ fn a_queryable_that_undeclares_itself_inside_an_own_get_is_let_go_of_before_the_
     let session = EngineHold::downgrade(&engine);
     let id = declare(&engine, "demo/lq/self/**", Locality::Any, {
         let own = own.clone();
-        move |_, query, out| {
+        move |engine, query, row| {
             let _held = &guard;
-            out.send(AnswerParts::keyed(query.keyexpr, b"v"))
-                .expect("a reply on the query's own key");
+            reply_own(engine, query, row, b"v").expect("a reply on the query's own key");
             let id = own.lock().unwrap().take();
             if let (Some(id), Some(engine)) = (id, session.upgrade()) {
                 engine.undeclare_entity(id);
@@ -803,10 +819,6 @@ fn a_queryable_that_undeclares_itself_inside_an_own_get_is_let_go_of_before_the_
         }
     });
     *own.lock().unwrap() = Some(id);
-    #[cfg(wz_round)]
-    let walks = || engine.takes.walks.load(Ordering::SeqCst);
-    #[cfg(wz_round)]
-    let before = walks();
     let (issued, leg) = ask(
         &engine,
         "demo/lq/self/a",
@@ -825,8 +837,6 @@ fn a_queryable_that_undeclares_itself_inside_an_own_get_is_let_go_of_before_the_
         1,
         "let go of once its own call returned, before the get did"
     );
-    #[cfg(wz_round)]
-    assert_eq!(walks() - before, 1, "one walk let the marked row go");
     let (_, leg) = ask(
         &engine,
         "demo/lq/self/b",
@@ -839,12 +849,6 @@ fn a_queryable_that_undeclares_itself_inside_an_own_get_is_let_go_of_before_the_
         "nothing is left to answer"
     );
     assert_eq!(dropped.load(Ordering::SeqCst), 1, "let go of once");
-    #[cfg(wz_round)]
-    assert_eq!(
-        walks() - before,
-        1,
-        "a get that leaves no row waiting walks no table"
-    );
 }
 
 /// A get for the session alone whose body the codec refuses (a source info that names no zid) asks

@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 640c930ea60b52b0839a192bd03b164583095d4d285af7bf72e890f7f4bb634c
+// source-hash: 8cf0619db12bfd7e06d6d950b7aaab29e76a891ae4a497fd38f4a0e820240e45
 // source: session_fsm_unicast.scxml
 
 
@@ -2572,6 +2572,10 @@ compile_error!("feature `ext-pubsub-serde-codec` requires `alloc`, which this bu
 compile_error!("feature `interest-future` requires `interest-answer`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "link-admission", not(feature = "alloc")))]
 compile_error!("feature `link-admission` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "link-settings", not(feature = "alloc")))]
+compile_error!("feature `link-settings` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "link-settings", not(feature = "codec-open-body")))]
+compile_error!("feature `link-settings` requires `codec-open-body`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "liveliness-get", not(feature = "codec-declare")))]
 compile_error!("feature `liveliness-get` requires `codec-declare`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "liveliness-get", not(feature = "rx-control")))]
@@ -2678,6 +2682,8 @@ compile_error!("feature `session-slot` requires `session-fixed-storage`, which t
 compile_error!("feature `session-slot` requires `storage-profile`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "session-slot", not(feature = "tx-lend-only")))]
 compile_error!("feature `session-slot` requires `tx-lend-only`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "session-unicast", not(feature = "link-dial-walk")))]
+compile_error!("feature `session-unicast` requires `link-dial-walk`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "session-unicast-accept", not(feature = "rx-control")))]
 compile_error!("feature `session-unicast-accept` requires `rx-control`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "session-unicast-accept", not(feature = "rx-push")))]

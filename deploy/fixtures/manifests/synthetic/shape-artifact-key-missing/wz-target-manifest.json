@@ -34,7 +34,7 @@
       "name": "libwz_capi_pico.so",
       "kind": "shared-library",
       "path": "lib/libwz_capi_pico.so",
-      "size": 784,
+      "size": 792,
       "elf": {
         "class": 64,
         "machine": "x86_64",
@@ -112,8 +112,8 @@
       "name": "wz-ap-demo",
       "kind": "executable",
       "path": "bin/wz-ap-demo",
-      "sha256": "50774be9a1ba35d733c106a02876959fead8aeaa2b0c6ee990e51029f147da13",
-      "size": 1020,
+      "sha256": "1e958d6e6056e5085a9adcadd9983f1f7d06d23c2df8942c6b8b90e0732b5d3d",
+      "size": 1032,
       "elf": {
         "class": 64,
         "machine": "x86_64",

@@ -25,7 +25,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
 use wz_capi_pico::object_pool::{
-    zext_object_pool_bytes, zext_object_pool_counts_t, zext_object_pool_reserve,
+    zext_object_pool_counts_t, zext_object_pool_reserve, zext_object_pool_storage_size,
 };
 use wz_capi_pico::Z_OK;
 use wz_session_core::caps;
@@ -230,7 +230,7 @@ fn the_share_is_one_programs_held_values_times_the_programs() {
     assert!(programs() >= 1);
     let mut bytes: usize = 0;
     // SAFETY: the counts are a live struct of this build's size, `bytes` a live word.
-    let code = unsafe { zext_object_pool_bytes(&share(programs()), &mut bytes) };
+    let code = unsafe { zext_object_pool_storage_size(&share(programs()), &mut bytes) };
     assert_eq!(code, Z_OK);
     assert!(bytes > 0);
 }

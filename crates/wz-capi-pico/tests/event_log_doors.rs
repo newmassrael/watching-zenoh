@@ -13,7 +13,7 @@
 #![cfg(feature = "event-ring")]
 
 use wz_capi_pico::event_log::{
-    zext_event_dropped, zext_event_emit, zext_event_read, zext_event_release, zext_event_t,
+    zext_event_advance, zext_event_emit, zext_event_get_dropped, zext_event_read, zext_event_t,
     ZEXT_EVENT_EMPTY, ZEXT_EVENT_LOST, ZEXT_EVENT_RECORD,
 };
 use wz_capi_pico::result::{Z_ERR_NULL, Z_OK};
@@ -93,8 +93,8 @@ fn an_event_written_through_the_door_is_read_back_whole_by_any_number_of_readers
         assert_eq!(first_left.sequence, lost.sequence);
 
         // ARM 6: nothing was refused, and releasing changes nothing a reader sees.
-        assert_eq!(zext_event_dropped(), 0);
-        assert_eq!(zext_event_release(total), Z_OK);
+        assert_eq!(zext_event_get_dropped(), 0);
+        assert_eq!(zext_event_advance(total), Z_OK);
         let mut reread = total - 1;
         assert_eq!(read(&mut reread, &mut buffer).sequence, total - 1);
 

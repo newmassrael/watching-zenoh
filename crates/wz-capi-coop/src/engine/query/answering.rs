@@ -9,24 +9,51 @@
 //! returns or unwinds. Depth costs no static memory and has no bound of its own; only the threads
 //! inside answers at once are bounded, by the table's rows. A static table rather than a
 //! thread-local, because an MCU kernel gives a Rust image none.
+//!
+//! The record is what a reply the callback makes is built from (the replies the query accepts,
+//! its QoS, its key's facts), so the query's row keeps none of it, and the turn's one hold on the
+//! link's replies, which the record's `raised` flag says is taken: a reply reads the record by
+//! reference ([`Heads::with_innermost`]) and writes the flag through it.
 
 #![deny(clippy::undocumented_unsafe_blocks)]
 
+use core::cell::Cell;
+
 use wz_platform::os::{self, ThreadId};
 use wz_platform::sync::Lock;
+use wz_session_core::keyexpr_match::KeyFacts;
+use wz_session_core::reply_acceptance::ReplyKeyExpr;
+use wz_session_core::sample::QosLevel;
 use wz_session_core::wire_id::RequestId;
 
-/// A query a callback answers: its engine (by address), the generation of its link, and its
-/// request id.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A query a callback answers: its engine (by address), the generation of its link and its request
+/// id, which name it, and what each reply the callback makes is built from.
 pub(in crate::engine) struct Answer {
     pub(in crate::engine) engine: usize,
     pub(in crate::engine) generation: u64,
     pub(in crate::engine) rid: RequestId,
+    /// The replies the query's parameters accept.
+    pub(in crate::engine) accept: ReplyKeyExpr,
+    /// The query's QoS, which its replies take.
+    pub(in crate::engine) qos: QosLevel,
+    /// The facts of the query's key, found once for the call.
+    pub(in crate::engine) facts: KeyFacts,
+    /// Whether a reply of this turn raised the hold on the link's replies, which the turn's end
+    /// lets go of.
+    pub(in crate::engine) raised: Cell<bool>,
+}
+
+impl Answer {
+    /// Whether this is the answer to the query `generation` and `rid` name on the engine at
+    /// `engine`.
+    pub(in crate::engine) fn names(&self, engine: usize, generation: u64, rid: RequestId) -> bool {
+        self.engine == engine && self.generation == generation && self.rid == rid
+    }
 }
 
 /// One thread inside answers: the thread, and the address of its innermost [`Answer`], which lies
-/// in the frame of the call answering it. `head` is never null while `thread` is set.
+/// in the frame of the caller of the call answering it. `head` is never null while `thread` is
+/// set.
 struct Row {
     thread: Option<ThreadId>,
     head: *const Answer,
@@ -58,13 +85,14 @@ impl<const N: usize> Heads<N> {
 
     /// Run `body` with `answer` as the calling thread's innermost answer, and the answer before it
     /// innermost again once `body` returns or unwinds. A thread inside no answer yet, while every
-    /// row is another thread's, runs `body` with no answer of its own: [`Self::innermost`] then
-    /// answers `None` there, so no hold is taken on a query it cannot name.
-    pub(in crate::engine) fn answering<R>(&self, answer: Answer, body: impl FnOnce() -> R) -> R {
+    /// row is another thread's, runs `body` with no answer of its own: [`Self::with_innermost`]
+    /// then answers `None` there, so no hold is taken and no reply is built on a query it cannot
+    /// name.
+    pub(in crate::engine) fn answering<R>(&self, answer: &Answer, body: impl FnOnce() -> R) -> R {
         let thread = os::current();
-        // `answer` stays in this frame, unmoved, until the guard below has put the head back: the
-        // caller's `body` cannot reach it, and the guard is dropped before it.
-        let address = core::ptr::from_ref(&answer);
+        // `answer` is borrowed for the whole call, so it lies where it is, unmoved, until the guard
+        // below has put the head back, which happens before this call returns.
+        let address = core::ptr::from_ref(answer);
         let entered = self.0.with(|rows| {
             let at = rows
                 .iter()
@@ -85,8 +113,12 @@ impl<const N: usize> Heads<N> {
         out
     }
 
-    /// The calling thread's innermost answer, `None` while it answers none.
-    pub(in crate::engine) fn innermost(&self) -> Option<Answer> {
+    /// `read` of the calling thread's innermost answer, read where it lies; `None`, `read` not
+    /// called, while the thread answers none.
+    pub(in crate::engine) fn with_innermost<R>(
+        &self,
+        read: impl FnOnce(&Answer) -> R,
+    ) -> Option<R> {
         let thread = os::current();
         let head = self.0.with(|rows| {
             rows.iter()
@@ -94,12 +126,14 @@ impl<const N: usize> Heads<N> {
                 .map(|row| row.head)
         })?;
         // SAFETY: a row names a thread only while one of its calls to `answering` runs, and its
-        // head is then the address of the answer in the frame of the innermost of those calls.
-        // Answers nest strictly (LIFO): each call's guard puts the head back to the
-        // answer before it as that call returns or unwinds, before its frame ends, and only the
-        // owning thread writes its row's head. So the head read here, by the thread that owns the
-        // row, names an answer whose frame is still live, and nothing writes it while it is read.
-        Some(unsafe { *head })
+        // head is then the address of the answer that call borrows, which outlives it. Answers
+        // nest strictly (LIFO): each call's guard puts the head back to the answer before it as
+        // that call returns or unwinds, before its borrow ends, and only the owning thread writes
+        // its row's head. So the head read here, by the thread that owns the row, names an answer
+        // still borrowed by a call this thread is inside of, for as long as `read` runs, which this
+        // thread runs before it returns from that call. The answer is only ever borrowed shared,
+        // and its one written field is a `Cell`, written by this thread alone.
+        Some(read(unsafe { &*head }))
     }
 }
 
@@ -134,7 +168,16 @@ mod tests {
             engine: 1,
             generation: 7,
             rid,
+            accept: ReplyKeyExpr::default(),
+            qos: QosLevel::DEFAULT,
+            facts: KeyFacts::default(),
+            raised: Cell::new(false),
         }
+    }
+
+    /// The request id of the calling thread's innermost answer, `None` while it answers none.
+    fn innermost<const N: usize>(heads: &Heads<N>) -> Option<RequestId> {
+        heads.with_innermost(|answer| answer.rid)
     }
 
     /// Three answers nested on one thread: each is the innermost inside its own call, and the one
@@ -143,19 +186,19 @@ mod tests {
     #[test]
     fn nested_answers_are_innermost_in_turn_three_deep() {
         static HEADS: Heads<2> = Heads::new();
-        assert_eq!(HEADS.innermost(), None, "CONTROL: no answer yet");
-        HEADS.answering(answer(1), || {
-            assert_eq!(HEADS.innermost(), Some(answer(1)));
-            HEADS.answering(answer(2), || {
-                assert_eq!(HEADS.innermost(), Some(answer(2)));
-                HEADS.answering(answer(3), || {
-                    assert_eq!(HEADS.innermost(), Some(answer(3)));
+        assert_eq!(innermost(&HEADS), None, "CONTROL: no answer yet");
+        HEADS.answering(&answer(1), || {
+            assert_eq!(innermost(&HEADS), Some(1));
+            HEADS.answering(&answer(2), || {
+                assert_eq!(innermost(&HEADS), Some(2));
+                HEADS.answering(&answer(3), || {
+                    assert_eq!(innermost(&HEADS), Some(3));
                 });
-                assert_eq!(HEADS.innermost(), Some(answer(2)));
+                assert_eq!(innermost(&HEADS), Some(2));
             });
-            assert_eq!(HEADS.innermost(), Some(answer(1)));
+            assert_eq!(innermost(&HEADS), Some(1));
         });
-        assert_eq!(HEADS.innermost(), None);
+        assert_eq!(innermost(&HEADS), None);
         assert!(
             HEADS
                 .0
@@ -170,16 +213,16 @@ mod tests {
     #[test]
     fn a_panic_in_the_innermost_answer_puts_the_head_back() {
         static HEADS: Heads<2> = Heads::new();
-        HEADS.answering(answer(1), || {
+        HEADS.answering(&answer(1), || {
             let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                HEADS.answering(answer(2), || {
-                    HEADS.answering(answer(3), || panic!("the program's callback panics"));
+                HEADS.answering(&answer(2), || {
+                    HEADS.answering(&answer(3), || panic!("the program's callback panics"));
                 });
             }));
             assert!(caught.is_err(), "CONTROL: the callback panicked");
-            assert_eq!(HEADS.innermost(), Some(answer(1)));
+            assert_eq!(innermost(&HEADS), Some(1));
         });
-        assert_eq!(HEADS.innermost(), None);
+        assert_eq!(innermost(&HEADS), None);
     }
 
     /// Each thread reads its own innermost answer, and a thread past the rows, inside no answer
@@ -194,19 +237,39 @@ mod tests {
         let (inside, entered) = mpsc::channel();
         let (leave, left) = mpsc::channel::<()>();
         let holder = std::thread::spawn(move || {
-            HEADS.answering(answer(1), || {
-                inside.send(HEADS.innermost()).expect("the test waits");
+            HEADS.answering(&answer(1), || {
+                inside.send(innermost(&HEADS)).expect("the test waits");
                 left.recv().expect("the test lets go");
             });
         });
         assert_eq!(
             entered.recv().expect("the holder entered"),
-            Some(answer(1)),
+            Some(1),
             "CONTROL: the holder took the one row"
         );
-        HEADS.answering(answer(2), || assert_eq!(HEADS.innermost(), None));
+        HEADS.answering(&answer(2), || assert_eq!(innermost(&HEADS), None));
         leave.send(()).expect("the holder waits");
         holder.join().expect("the holder returns");
-        HEADS.answering(answer(2), || assert_eq!(HEADS.innermost(), Some(answer(2))));
+        HEADS.answering(&answer(2), || assert_eq!(innermost(&HEADS), Some(2)));
+    }
+    /// The innermost record is read where its caller holds it, not as a copy: a flag a reply
+    /// writes through it is the caller's after the call, and the record read is the caller's own,
+    /// by address. Turned red by a `with_innermost` that hands `read` a copy of the record (the
+    /// turn's hold on the link's replies then raised again by each reply and never let go of).
+    #[test]
+    fn the_innermost_record_is_read_in_place_and_written_through() {
+        static HEADS: Heads<1> = Heads::new();
+        let record = answer(4);
+        HEADS.answering(&record, || {
+            assert_eq!(
+                HEADS.with_innermost(|read| core::ptr::eq(read, &record)),
+                Some(true),
+                "the caller's record, where it lies"
+            );
+            HEADS.with_innermost(|read| read.raised.set(true));
+        });
+        assert!(record.raised.get(), "written through the record");
+        assert!(record.names(1, 7, 4), "CONTROL: the record names its query");
+        assert!(!record.names(1, 8, 4), "another link's query is another");
     }
 }

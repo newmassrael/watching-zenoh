@@ -731,7 +731,7 @@ mod lent_delivery {
             _ => return false,
         };
         let mut walked = 0usize;
-        try_for_each_record(&batch, |one| {
+        try_for_each_record(crate::ext_admit::ChainRules::BUILD, &batch, |one| {
             report_lent_record(
                 one,
                 RecordPlace::of_frame(reliable, sn, priority),
@@ -2019,6 +2019,8 @@ fn member_literal(
 /// Walk `batch`, the records of a frame whose bytes the host holds itself (a capture it replays,
 /// a frame a test writes), where they lie, and hand each to `sink` as a link's receive hands a
 /// frame's records (`report_lent_record`), `reliable`, `sn` and `priority` being the frame's own.
+/// Each record's chains are judged by `rules`: the link's where the frame came over one, the
+/// build's ([`ChainRules::BUILD`](crate::ext_admit::ChainRules::BUILD)) for bytes no session read.
 /// A batch with no record is reported as a link's walk reports an empty frame. Answers how far
 /// the walk read, or the error of the record it stopped at, the records before it handed. A build
 /// that reads a link's Frame or a group's has it.
@@ -2035,6 +2037,7 @@ fn member_literal(
     )
 ))]
 pub fn lend_batch<S: EventSink + ?Sized>(
+    rules: crate::ext_admit::ChainRules,
     batch: &[u8],
     reliable: bool,
     sn: u64,
@@ -2042,7 +2045,7 @@ pub fn lend_batch<S: EventSink + ?Sized>(
     sink: &mut S,
 ) -> Result<usize, crate::parse_error::InboundParseError> {
     let mut handed = false;
-    let walked = crate::network_message::try_for_each_record(batch, |one| {
+    let walked = crate::network_message::try_for_each_record(rules, batch, |one| {
         report_lent_record(
             one,
             RecordPlace::of_frame(reliable, sn, priority),
@@ -2197,8 +2200,9 @@ pub(crate) fn walk_lent_payload<F: EventSink + ?Sized>(
 ) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
     use crate::network_message::try_for_each_record_while;
     // The record closure reads some of the walk's fields, the walk below is handed others.
-    let payload = walk.payload;
+    let (rules, payload) = (walk.rules, walk.payload);
     let (reliable, sn, priority, may_stop) = (walk.reliable, walk.sn, walk.priority, walk.may_stop);
+    let lends = walk.lends;
     #[cfg(feature = "alloc")]
     let has_ext = walk.has_ext;
     #[cfg(feature = "rx-shared-bytes")]
@@ -2233,8 +2237,13 @@ pub(crate) fn walk_lent_payload<F: EventSink + ?Sized>(
     };
     let mut dispatched = false;
     let walked = try_for_each_record_while(
+        rules,
         payload,
         |one| {
+            // A walk that lends nothing has read the record to step over it.
+            if !lends {
+                return Ok(true);
+            }
             // One place makes the record and hands it on, whichever column it goes on with.
             report_lent_record(
                 one,
@@ -2275,6 +2284,10 @@ pub(crate) fn walk_lent_payload<F: EventSink + ?Sized>(
         #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
         admit,
     );
+    // Nothing was handed, so nothing is owed and no frame is told.
+    if !lends {
+        return walked;
+    }
     // What the host put off for the records it was handed is owed whatever the walk answers.
     on_event.end_records();
     let walked = walked?;
@@ -2322,11 +2335,16 @@ pub(crate) fn walk_lent_payload<F: EventSink + ?Sized>(
     )
 ))]
 pub struct LentWalk<'a> {
+    /// The rules each record's chains are judged by: the link's ([`crate::session_init_params::LinkRxConf`]).
+    pub(crate) rules: crate::ext_admit::ChainRules,
     pub(crate) payload: &'a [u8],
     pub(crate) reliable: bool,
     pub(crate) sn: u64,
     pub(crate) priority: crate::qos::Priority,
     pub(crate) may_stop: bool,
+    /// Whether the walk lends its records: one that does not reads each only to step over it,
+    /// tells nothing and answers how far the records went ([`Self::unlent`]).
+    pub(crate) lends: bool,
     #[cfg(feature = "alloc")]
     pub(crate) has_ext: bool,
     #[cfg(all(
@@ -2381,10 +2399,11 @@ pub struct LentWalk<'a> {
     )
 ))]
 impl<'a> LentWalk<'a> {
-    /// The walk of `payload`'s records, of a frame of `reliable`, `sn` and `priority`,
-    /// stopping before a record the sink takes no further where `may_stop`; handed no member's
-    /// column and no namespace.
+    /// The walk of `payload`'s records, judged by `rules`, of a frame of `reliable`, `sn` and
+    /// `priority`, stopping before a record the sink takes no further where `may_stop`; handed no
+    /// member's column and no namespace.
     pub(crate) fn new(
+        rules: crate::ext_admit::ChainRules,
         payload: &'a [u8],
         reliable: bool,
         sn: u64,
@@ -2395,11 +2414,13 @@ impl<'a> LentWalk<'a> {
         ),
     ) -> Self {
         Self {
+            rules,
             payload,
             reliable,
             sn,
             priority,
             may_stop,
+            lends: true,
             #[cfg(feature = "alloc")]
             has_ext: false,
             #[cfg(all(
@@ -2460,6 +2481,20 @@ impl<'a> LentWalk<'a> {
     #[cfg(all(feature = "alloc", feature = "session-unicast"))]
     pub(crate) fn with_ext(self, has_ext: bool) -> Self {
         Self { has_ext, ..self }
+    }
+
+    /// The same walk reading each record only to step over it: no record is lent, asked of or
+    /// counted, no empty frame is told and the host's end of the records is not called, and the
+    /// walk answers how far into the payload the records went. Where a receive must know where a
+    /// `Frame` it dropped ends in its batch, it is read by the one record reader the records it
+    /// lends go through, and no second walk of records is built for it.
+    #[cfg(all(feature = "session-unicast", feature = "storage-profile"))]
+    pub(crate) fn unlent(self) -> Self {
+        Self {
+            lends: false,
+            may_stop: false,
+            ..self
+        }
     }
 
     /// The same walk, its payload lying in `frame`, which each record is handed with.
@@ -2539,6 +2574,8 @@ fn scope_lent_record<'a, 'f>(
     )
 ))]
 pub(crate) struct ChainFace<'a> {
+    /// The rules each record of a rejoined message is judged by: the link's, or the group's.
+    rules: crate::ext_admit::ChainRules,
     source: Option<MulticastPeerId>,
     reports_decode_error: bool,
     #[cfg(all(
@@ -2581,10 +2618,11 @@ pub(crate) struct ChainFace<'a> {
     )
 ))]
 impl<'a> ChainFace<'a> {
-    /// The face of a chain from `source` (a group's member, or none for a link's), reporting a
-    /// chain that does not decode or not, counting each record lent with `count`; handed no
-    /// member's column and no namespace.
+    /// The face of a chain from `source` (a group's member, or none for a link's), its records
+    /// judged by `rules`, reporting a chain that does not decode or not, counting each record lent
+    /// with `count`; handed no member's column and no namespace.
     pub(crate) fn new(
+        rules: crate::ext_admit::ChainRules,
         source: Option<MulticastPeerId>,
         reports_decode_error: bool,
         #[cfg(all(feature = "transport-stats", feature = "alloc"))] count: &'a mut dyn FnMut(
@@ -2592,6 +2630,7 @@ impl<'a> ChainFace<'a> {
         ),
     ) -> Self {
         Self {
+            rules,
             source,
             reports_decode_error,
             #[cfg(all(
@@ -2722,6 +2761,7 @@ pub(crate) fn rejoin_fragment<const SLOTS: usize, const CAP: usize, S, P, F>(
     use crate::reassembly_dispatch::ChainBytes;
     let (reliable, sn, priority) = (fragment.reliable, fragment.sn, fragment.priority);
     let ChainFace {
+        rules,
         source,
         reports_decode_error,
         #[cfg(all(
@@ -2787,6 +2827,7 @@ pub(crate) fn rejoin_fragment<const SLOTS: usize, const CAP: usize, S, P, F>(
             ))]
             let walked = {
                 let walk = LentWalk::new(
+                    rules,
                     chain.as_slice(),
                     reliable,
                     sn,
@@ -2837,6 +2878,7 @@ pub(crate) fn rejoin_fragment<const SLOTS: usize, const CAP: usize, S, P, F>(
                 )
             )))]
             let walked = crate::drive::walk_records_in_place(
+                rules,
                 chain.as_slice(),
                 crate::drive::RecordCarrier::rejoined(reliable, sn, priority),
                 crate::drive::UnitFrame::default(),
@@ -3327,6 +3369,7 @@ mod lend_batch_tests {
         let mut records = Vec::new();
         let mut empty = 0usize;
         let walked = lend_batch(
+            crate::ext_admit::ChainRules::BUILD,
             batch,
             false,
             7,

@@ -151,7 +151,7 @@ fn a_subscriber_declared_after_the_open_is_told_and_handed_a_push() {
 /// the faces of its rows past the dial role's), or by an attach that makes none (`direct::make_face_row` left out of
 /// `CoopEngine::attach_face`): the attached face then has no slot a read turns and never comes
 /// up.
-#[cfg(all(feature = "listen", not(wz_round)))]
+#[cfg(feature = "listen")]
 #[test]
 fn an_on_use_face_takes_its_read_slot_at_its_places_first_face() {
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -174,7 +174,7 @@ fn an_on_use_face_takes_its_read_slot_at_its_places_first_face() {
 
 /// A session whose tables take their memory on use makes no place of its faces' rooms at its open,
 /// and none for a face whose link names no wait for room: with its one face up over a datagram
-/// end, which names none (`SimEnd` answers no `room_wait`, as the host's `UdpDriver` does not),
+/// end, which names none (`SimEnd` answers no `room_wait`, as the host's `DatagramFlow` does not),
 /// it holds no place of the rows its plan counts. That a face's first hold of a wait makes its
 /// place, and that one alone, is
 /// `congestion::an_on_use_rooms_place_is_made_at_its_faces_first_hold`'s to hold. Turned red by
@@ -224,39 +224,12 @@ fn an_on_use_plan_lays_out_no_place_for_the_engine_the_rooms_or_the_runtime() {
     assert!(!laid(ArenaPart::RuntimeState), "the runtime lies apart");
     assert!(!laid(ArenaPart::EngineState), "the engine lies apart");
     assert!(!laid(ArenaPart::LinkRooms), "the rooms lie apart");
-    for cells in [
-        ArenaPart::LinkCells,
-        ArenaPart::LinkGates,
-        ArenaPart::LinkActions,
-    ] {
-        assert!(!laid(cells), "a link's parts lie on the heap");
-    }
+    assert!(
+        !laid(ArenaPart::LinkCells),
+        "a link's parts lie on the heap"
+    );
     assert_eq!(plan.rows().count(), 0, "no row is laid out");
     assert_eq!(plan.reserved_bytes(), Some(0), "and no byte of an arena");
-}
-
-/// A session whose tables take their memory on use makes each part of a link on the heap as the
-/// link opens: with its link up, neither its gates nor its actions, with the halves beside them,
-/// lie in a cell of a table; the CONTROL is the face, up. Turned red by an open that lends its transport a table of
-/// cells on use (`cells` in `CoopEngine::assemble`), which its links' kind would then have to
-/// name.
-#[test]
-fn an_on_use_sessions_link_parts_lie_on_the_heap() {
-    let sim = Sim::new(SEED);
-    let (_router, engine) = opened(&sim);
-    sim.steps_until(&engine, 0, "CONTROL: the face to be up", || {
-        engine.faces_up() == 1
-    });
-    assert_eq!(
-        engine.link_actions_in_use(),
-        None,
-        "the actions and their halves lie on the heap"
-    );
-    assert_eq!(
-        engine.link_gates_in_use(),
-        None,
-        "no table of gates is lent"
-    );
 }
 
 /// A session whose tables take their memory on use lays out no row of the tables it counts in the

@@ -394,6 +394,13 @@ fn a_read_that_takes_its_links_queries_notes_only_its_own_gets_calls() {
 fn a_request_the_heap_has_no_row_for_is_refused_and_counted() {
     let plane = plane::<LinkedOnUse>(FinalHolds::over(BoundedVec::counted(1)));
     let calls = Calls::default();
+    // The plane's lock taken once before the heap refuses: a platform whose lock is allocated at
+    // its first take (a pthread mutex on macOS) asks the heap then, which is not the call weighed.
+    assert_eq!(
+        plane.refused(),
+        0,
+        "CONTROL: nothing is refused before the heap is full"
+    );
     let refused = crate::test_heap::refused(|| plane.arrivals(5, 0).arrive(7));
     assert!(!refused, "the heap refused the row");
     assert_eq!(plane.refused(), 1, "the refusal is counted");

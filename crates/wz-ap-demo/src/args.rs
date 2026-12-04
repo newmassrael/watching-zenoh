@@ -11518,6 +11518,7 @@ pub(crate) fn session_init_params_for(
             })?
             .into(),
         region: None,
+        key_gate: wz::runtime_tokio::session_glue::OutboundKeyGate::Canon,
     })
 }
 

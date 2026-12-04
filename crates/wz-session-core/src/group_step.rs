@@ -597,7 +597,7 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
     /// One step of the session over `parts`' table and link, with its holder's parts and its
     /// members' chains: begun ([`Self::begin`]), up to `input.most` datagrams read into `events`
     /// while it takes another ([`Self::read_one`]), then ended ([`Self::settle`]): the order a
-    /// read that walks the step's reads as a face's ([`StepReads`]) keeps too. `Some(outcome)`
+    /// read that walks the step's reads as a face's (`StepReads`) keeps too. `Some(outcome)`
     /// once the session ended.
     pub fn step<L, H, Q, R, const MAX_PEERS: usize, G, W2>(
         &mut self,
@@ -1053,19 +1053,7 @@ mod tests {
     }
 
     #[cfg(feature = "session-unicast")]
-    impl crate::face_read::RecordHand for Count {
-        fn record(&mut self, _record: crate::driver_loop::InPlaceRecord<'_, '_>) {
-            self.seen += 1;
-        }
-
-        fn event(&mut self, _event: IterationEvent<'_, '_>) {
-            self.seen += 1;
-        }
-
-        fn takes_another(&mut self) -> bool {
-            self.takes()
-        }
-    }
+    impl crate::face_read::RecordHand for Count {}
 
     /// One step at `now_ms` of the session `step` keeps over `dispatcher` and `wire`, made of its
     /// parts as a read that walks its reads as a face's makes it: begun, its reads walked into
@@ -1079,7 +1067,7 @@ mod tests {
         most: usize,
         hand: &mut Count,
     ) -> Option<MulticastOutcome> {
-        use crate::face_read::{FaceRead, HandSink, ReadInput};
+        use crate::face_read::{FaceRead, ReadInput};
         let mine = params([0xAA, 0xBB, 0xCC, 0xDD]);
         let most = NonZeroUsize::new(most).expect("a bound of one or more");
         let mut table = TableRef::of(dispatcher);
@@ -1101,7 +1089,7 @@ mod tests {
         };
         let mut reads = step.reads(begun, most, parts, &());
         FaceRead::over(&mut reads).walk(ReadInput::Resume, now_ms, hand);
-        reads.settle(&mut HandSink::new(hand));
+        reads.settle(hand);
         None
     }
 

@@ -221,6 +221,10 @@ pub struct MulticastConfig {
     /// the dispatcher exists. A build without `alloc` and `codec-declare` has no member
     /// declarations to keep apart, and nothing reads it there.
     pub scope_members: bool,
+    /// The rules the records of the group's members are judged by: the group's link's
+    /// ([`crate::session_init_params::LinkRxConf::chain_rules`]) where the config is a group
+    /// session's ([`Self::of_group`]), the build's for one built of the lease alone.
+    pub chain_rules: crate::ext_admit::ChainRules,
 }
 
 impl MulticastConfig {
@@ -232,6 +236,7 @@ impl MulticastConfig {
             lease_ms,
             max_sessions: None,
             scope_members: false,
+            chain_rules: crate::ext_admit::ChainRules::BUILD,
         }
     }
 
@@ -265,6 +270,7 @@ impl MulticastConfig {
             lease_ms: params.lease_ms,
             max_sessions: params.max_sessions,
             scope_members,
+            chain_rules: params.link_rx.chain_rules,
         }
     }
 }
@@ -335,7 +341,7 @@ pub struct JoinBaseline {
     pub lease_ms: u64,
     /// The announcer's node role, from the JOIN's whatami wire field: one the
     /// protocol defines, as the judge refuses a Join of any other
-    /// ([`crate::multicast_join::judge_join`]). Stored per slot, where the member view
+    /// (`crate::multicast_join::judge_join`). Stored per slot, where the member view
     /// ([`MulticastDispatcher::members`]) reports it and the Designated-Router
     /// election (`router_member_zids`, §5.21 I3b) filters on it.
     ///
@@ -1703,6 +1709,19 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         self.ingress_gate.as_ref()
     }
 
+    /// The rules the records of the group's members are judged by
+    /// ([`MulticastConfig::chain_rules`]).
+    // Asked by the group's record walks, which the group's receive (`multicast_rx`) has.
+    #[cfg(all(
+        feature = "codec-join",
+        feature = "codec-frame",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    pub(crate) fn chain_rules(&self) -> crate::ext_admit::ChainRules {
+        self.config.chain_rules
+    }
+
     /// Whether the table admits one more member: the members that stand, with those that left
     /// whose undeclarations are not handed yet, are fewer than [`Self::member_cap`].
     fn has_room(&self) -> bool {
@@ -2831,6 +2850,7 @@ where
         }
     };
     let face = crate::driver_loop::ChainFace::new(
+        dispatcher.get().chain_rules(),
         member,
         false,
         #[cfg(all(feature = "transport-stats", feature = "alloc"))]

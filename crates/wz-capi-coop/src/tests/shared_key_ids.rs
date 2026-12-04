@@ -12,15 +12,13 @@
 use std::sync::{Arc, Mutex};
 
 use wz_capi_port::{
-    FilterPlane, FilteredPut, QueryHolder, QueryableSink, ReplyCallback, SessionEngine,
-    SubscriberSink, WireKey,
+    FilterPlane, FilteredPut, ReplyCallback, SessionEngine, SubscriberSink, WireKey,
 };
 use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::limit_binding::Quota;
 use wz_session_core::locality::Locality;
 use wz_session_core::policy::{KeyWireForm, SessionPolicy};
 use wz_session_core::publish_options::PublishOptions;
-use wz_session_core::query_sink::{QueryRef, ReplyOut};
 use wz_session_core::reply_sink::ReplyRef;
 use wz_session_core::shared_key_ids::{KeyIds, KeyIdsAtOpen, SharedKeyIds};
 use wz_session_core::sink::SampleRef;
@@ -304,18 +302,14 @@ fn a_get_by_a_shared_id_and_the_rest_is_answered_where_the_dictionary_is_held() 
                     history: false,
                     complete: false,
                     allowed_origin: Locality::Any,
-                    sink: QueryableSink::shared(
-                        move |query: &QueryRef<'_>,
-                              out: &mut dyn ReplyOut,
-                              _holder: &dyn QueryHolder| {
-                            into.lock().unwrap().push(query.keyexpr.to_owned());
-                            out.send(wz_session_core::query_sink::AnswerParts::keyed(
-                                query.keyexpr,
-                                b"answer",
-                            ))
-                            .expect("a reply on the query's own key");
-                        },
-                    ),
+                    sink: crate::tests::answering(client.holder(), move |query, out| {
+                        into.lock().unwrap().push(query.keyexpr.to_owned());
+                        out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                            query.keyexpr,
+                            b"answer",
+                        ))
+                        .expect("a reply on the query's own key");
+                    }),
                 },
             )
             .expect("the engine has queryables in this build");
@@ -691,17 +685,13 @@ fn reply_key_under(
                 history: false,
                 complete: false,
                 allowed_origin: Locality::Any,
-                sink: QueryableSink::shared(
-                    move |query: &QueryRef<'_>,
-                          out: &mut dyn ReplyOut,
-                          _holder: &dyn QueryHolder| {
-                        out.send(wz_session_core::query_sink::AnswerParts::keyed(
-                            query.keyexpr,
-                            b"answer",
-                        ))
-                        .expect("a reply on the query's own key");
-                    },
-                ),
+                sink: crate::tests::answering(&engine, move |query, out| {
+                    out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                        query.keyexpr,
+                        b"answer",
+                    ))
+                    .expect("a reply on the query's own key");
+                }),
             },
         )
         .expect("the engine has queryables in this build");

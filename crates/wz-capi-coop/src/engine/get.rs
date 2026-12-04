@@ -18,7 +18,6 @@
 
 use wz_capi_port::{GetOutcome, ReplyCallback};
 use wz_session_core::reply_sink::ReplyRef;
-use wz_session_core::row_callback::RowCallback;
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -139,12 +138,12 @@ impl GetCall {
         }
     }
 
-    /// End the call: `true` when it was the last call of a retired get, whose row the session's
-    /// walk of its tables then lets go of (`SessionTables::release_drained_get`).
-    pub(crate) fn end(self) -> bool {
+    /// End the call: what its ender does of the get's row, the last call of a retired get letting
+    /// it go (`SessionTables::release_get_over`) or waking the cancellation that waits for it.
+    pub(crate) fn end(self) -> super::CallEnd {
         // SAFETY: the row lies where the call began (the tables never move a row) and keeps its
         // slot until its last call ended, which this one is not yet; a call ends with no lock held.
-        unsafe { <ReplyRow as RowCallback>::end(self.call) }
+        unsafe { self.call.finish() }
     }
 }
 
@@ -159,6 +158,7 @@ mod tests {
     use wz_session_core::row_callback::RowCallback;
 
     use super::{GetCall, GetShown, ReplyRow};
+    use crate::engine::CallEnd;
 
     /// A get's row whose callback counts what it is handed in `handed`.
     fn counting(handed: &Arc<AtomicUsize>) -> ReplyRow {
@@ -184,7 +184,10 @@ mod tests {
         );
         call.hand(&timeout_reply(7));
         assert_eq!(handed.load(Ordering::Relaxed), 1);
-        assert!(call.end(), "the last call of a retired get lets its row go");
+        assert!(
+            matches!(call.end(), CallEnd::LetGo(_)),
+            "the last call of a retired get lets its row go"
+        );
         assert!(row.begin().is_none(), "a retired get begins no call");
     }
 
@@ -213,10 +216,10 @@ mod tests {
             "a call made after the cancellation hands nothing"
         );
         assert!(row.begin().is_none(), "a cancelled get begins no call");
-        assert!(!before.end());
+        assert!(matches!(before.end(), CallEnd::Running));
         assert!(
-            racing.end(),
-            "the last call of a cancelled get lets its row go"
+            matches!(racing.end(), CallEnd::LetGo(_)),
+            "the last call of a cancelled get no cancellation waits for lets its row go"
         );
         assert_eq!(handed.load(Ordering::Relaxed), 1);
     }

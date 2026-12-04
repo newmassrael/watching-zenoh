@@ -454,10 +454,7 @@ async fn a_lean_unit_is_read_in_place_and_handed_over_as_the_batch_decoder_reads
         0,
         &mut |_: IterationEvent<'_, '_>| {},
     );
-    assert_eq!(
-        path,
-        DatagramPath::Copied(wz_session_core::drive::CopyReason::NotAFrame)
-    );
+    assert_eq!(path, DatagramPath::Control);
 }
 
 /// A decoded record's wire bytes: what both paths are compared by.

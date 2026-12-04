@@ -298,15 +298,14 @@ fn two_members_of_one_thread_on_the_hosts_sockets_learn_each_other() {
 /// own batch, are each heard, and cost the face a few turns between them, not one a batch. The
 /// CONTROL is the face found quiet beside the group, which a look refused while any group was
 /// joined. Turned red by a look that refuses a face for a joined group
-/// (`CoopEngine::quiet_until`), or a wait that leaves the group's input out
+/// (`CoopEngine::face_pass`), or a wait that leaves the group's input out
 /// (`LinkSupervisor::idle_wait`), whose datagrams would then wait for the face's deadline.
 #[cfg(all(
     feature = "threads",
     feature = "listen",
     feature = "query",
     feature = "queryable",
-    feature = "multicast-beside-unicast",
-    not(wz_round)
+    feature = "multicast-beside-unicast"
 ))]
 #[test]
 #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]

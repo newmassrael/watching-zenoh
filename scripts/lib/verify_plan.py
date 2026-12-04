@@ -146,12 +146,12 @@ UNITS: tuple[Unit, ...] = (
     Unit("lent-records", "wz-session-core", "args", ("--no-default-features", "--features", LENT_RECORDS),
          lanes=MIRI, filters=("lent_tests",)),
     Unit("lane-arena", "wz-capi-coop", "args", (), lanes=MIRI, filters=("tests::lane::", "tests::arena::")),
-    # The same tables in the form whose links run as tasks of one set (`wz_round`: several
-    # threads, no lock of a value's own), where a link's transmit half, batching as every build of
-    # the engine does, resolves its link through the session's gate table as it is dropped: the
-    # lifetime of a gate a place outlives its link on is read by the interpreter, not only by a
-    # native run.
-    Unit("lane-arena-round", "wz-capi-coop", "args", ("--features", "threads"), lanes=MIRI,
+    # The same tables in the one-lock form (`wz_one_lock`: a read task beside the program's calls,
+    # no lock of a value's own), where every link's values lie under the session's one lock and a
+    # link's transmit half, batching as every build of the engine does, resolves its link through
+    # its row's gate as it is dropped: the lifetime of a gate a place outlives its link on is read
+    # by the interpreter, not only by a native run.
+    Unit("lane-arena-one-lock", "wz-capi-coop", "args", ("--features", "threads"), lanes=MIRI,
          filters=("tests::arena::",), env=("WZ_COOP_VALUE_LOCKS=off",)),
     # A link's one outbound region: the bodies that read a slot's bytes by stride and count, and the
     # claim of a pool's slot, read by the interpreter in each form the region holds; and a
@@ -184,6 +184,10 @@ UNITS: tuple[Unit, ...] = (
     # the head read back through an address the frame exposed.
     Unit("answer-heads", "wz-capi-coop", "args", ("--features", "queryable"), lanes=MIRI,
          filters=("engine::query::answering::",)),
+    # A watch of a time base dropped while another thread wakes its waker, and one dropped from
+    # inside its own wake: the order the time base's wake section forces, read by the interpreter.
+    Unit("time-base-watch", "wz-node-time", "args", ("--features", "time-base"), lanes=MIRI,
+         filters=("time_base::tests::an_unwatch_", "time_base::tests::a_watch_dropped_")),
 )
 
 # What a lane sets for its own builds and a resolution must not see: the feature sets are read with

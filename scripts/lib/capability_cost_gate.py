@@ -130,9 +130,9 @@ the reference's, by its row in `deploy/pico_host_ceiling.json`:
 - POPULATION. Every pico case has exactly one row and every row a pico case, so a case cannot
   join outside the ceiling. A row with `ratio_at_most` null is unfilled: it fails `--check`
   with the row this run reads, and `--measure` prints the rows of every case it builds.
-- ONE TABLE, TWO LANES. The release DLL of each width of Windows has its row in the same table
-  (`pico_windows_package.CEILING_CASES`), and so do the like-for-like library of each width and
-  each of wz's doors over it (`pico_windows_package.FEATURE_CASES`), read and graded by the
+- ONE TABLE, TWO LANES. The release DLL of each threading arm and width of Windows has its row in
+  the same table (`pico_windows_package.CEILING_CASES`), and so do the like-for-like library of
+  each width and each of wz's doors over it (`pico_windows_package.FEATURE_CASES`), read and graded by the
   Windows package job, since only a Windows host builds them. The rule of a row is
   `pico_host_ceiling.py`'s, which both lanes import; this gate holds the table to the population
   of both, each case with the target its lane holds it to (`ceiling_cases`), so a Windows row is
@@ -431,16 +431,22 @@ ON_USE_ROWS = r"wz_session_core::on_use::take_column"
 # take and refusal ends in there. A library without those doors hands a take back as it was, so it
 # links no counting body.
 POOL_COUNTS = r"wz_capi_pico::process_pool::Pools::counted"
-# The cooperative engine's answer to a link's peer's Interest (`interest-answer`,
-# docs/c-abi-migration/feature-parity.md FP-M1a): the settle of the links' Interests after a
-# declaration, out of line by `#[inline(never)]`. Off, as in the zenoh-pico preset, a link drops a
-# peer's Interest unread even where the session core answers a group's, so none of it is linked.
+# The cooperative engine's settle of the links' Interests after a declaration (`interest-answer`,
+# docs/c-abi-migration/feature-parity.md FP-M1a), which docs/design/d4-declarations-once.md D4.5
+# took out of the source: a link's Interest is answered in its own arm, from the tables, and what a
+# kept one asks for is told with each declaration, so no build links a settle.
 LINK_INTEREST_ANSWER = r"wz_capi_coop::engine::Core\b.*::settle_links\b"
 # The cooperative engine's reconcile of a face's kept Interests with what the application declared
-# since (`interest-future`, docs/c-abi-migration/feature-parity.md FP-M1b), out of line by
-# `#[inline(never)]`. Off, as in the zenoh-pico preset, a group's member is answered what is declared
-# now and nothing of its Interest is kept, so none of it is linked.
+# since (`interest-future`, docs/c-abi-migration/feature-parity.md FP-M1b), which D4.5 took out
+# with the settle: a kept Interest filters each declaration as it is told, and nothing is
+# reconciled after it.
 KEPT_INTEREST_RECONCILE = r"wz_capi_coop::engine::registry::reconcile_face\b"
+# The cooperative engine's reads that lead and follow each other (`concurrent-reads`,
+# docs/design/receive-one-reader.md C1, Leader/Followers): the read that leads a pass in the reader's
+# seat and claims the faces it owes a turn, and the turns of those faces once it stood up, each out
+# of line by `#[inline(never)]`. Off, as in the zenoh-pico preset, the session has one reader and a
+# read beside it reads nothing, so none of it is linked.
+CONCURRENT_READS = r"wz_capi_coop::engine::direct::.*::(lead_read|step_lent)\b"
 # Forbidden patterns whose control build (one that must link the pattern) is not yet a case, each
 # with why: the selftest holds every other forbidden pattern to a case that requires it, or to the
 # case it was removed from (`REMOVED`). A pattern leaves this table in the commit that adds its
@@ -448,10 +454,6 @@ KEPT_INTEREST_RECONCILE = r"wz_capi_coop::engine::registry::reconcile_face\b"
 CONTROL_PENDING: dict[str, str] = {
     POOL_COUNTS: "no case builds the pico library with `object-pool`, the doors that report the "
                  "pools: the first such case requires the counting body",
-    LINK_INTEREST_ANSWER: "no case builds the pico library with `interest-answer`: the first such "
-                          "case requires the links' settle",
-    KEPT_INTEREST_RECONCILE: "no case builds the pico library with `interest-future`: the first "
-                             "such case requires the reconcile of the kept Interests",
 }
 # The operations a session runs with every face's send place held, each wrapped in a value of its
 # own whose one method ran it (`HeldOperation`, `UnderHeldFaces`): a copy of the wrapper for each
@@ -464,15 +466,39 @@ HELD_OPERATION = r"HeldOperation|UnderHeldFaces"
 # its place inline. No build links either, so none can be required.
 LINK_TURN = r"wz_capi_coop::.*::link_turn\b"
 ONE_FACE = r"wz_runtime_coop::faces::OneFace\b"
+# The wait of one read behind another that `concurrent-reads` linked before the reads led and
+# followed each other (docs/design/receive-one-reader.md 8.4): a read that found the seat taken slept
+# until the reader in it ended a pass, served by that pass. The follower now waits for the seat and
+# leads, so no build links it, and none can be required.
+HAND_BACK = r"wz_capi_coop::engine::HandBack\b"
+# The hand-out passes a call not made by a record waited in for a delivery after its producer
+# (docs/design/receive-one-reader.md 4.4, step D1.3): a face's change, a declaration watch's event.
+# Each producer now calls them itself once it lets the session's lock go, and the form that keeps
+# the round hands its round out in one body of its own, which no case builds.
+HAND_OUT_ENTERED = r"wz_capi_coop::engine::.*::hand_out_entered\b"
+# What a queryable's callback was minted with before it was handed its query's row (D3-4,
+# docs/design/d3-one-call-path.md 6.2): the holder the callback kept a query through, the id the keep
+# was named by and the cooperative engine's holder. A callback is handed the row of its query, and
+# the engine answers, keeps and releases a query by row alone, so none of them is linked.
+QUERY_HOLDER = (r"wz_capi_port::query::(?:QueryHolder|HeldQueryId)\b"
+                r"|wz_capi_coop::.*::CoopHolder\b")
+# The engine's second way to answer and release a kept query, by the id of its keep (D3-4): a kept
+# query is answered and released by its row through the one answer every row takes.
+HELD_REPLY = r"wz_capi_port::engine::SessionEngine>?::(?:reply|release)_held\b"
 
 
 @dataclass(frozen=True)
 class Removed:
     """A body a structural step took out of the source: the case whose reading of the body the step
     counted, and the definition of it that no crate's source holds again (`removed_defined`), so a
-    commit that writes the body back fails before any case is built."""
+    commit that writes the body back fails before any case is built. `within`, where given, is the
+    one source the definition is read in, a file or a directory relative to the checkout: a name
+    another crate defines too (a namesake the removal leaves standing) would be found in every
+    crate, so its row reads the removed body's own crate alone and its symbol pattern is the one
+    qualified by that crate's path."""
     case: str
     definition: str
+    within: str | None = None
 
 
 # Names removed from the source, each forbidden for good in every case that builds the cooperative
@@ -482,17 +508,42 @@ class Removed:
 REMOVED: Mapping[str, Removed] = types.MappingProxyType({
     LINK_TURN: Removed("pico-client-coop-nostd", r"\bfn\s+link_turn\b"),
     ONE_FACE: Removed("pico-client-coop-nostd", r"\bstruct\s+OneFace\b"),
+    HAND_BACK: Removed("pico-default", r"\bstruct\s+HandBack\b"),
+    HAND_OUT_ENTERED: Removed("pico-api-coop-nostd", r"\bfn\s+hand_out_entered\b"),
     HELD_OPERATION: Removed("pico-peer-coop", r"\b(?:struct|enum|trait|type|union)\s+"
                                               r"(?:HeldOperation|UnderHeldFaces)\b"),
+    LINK_INTEREST_ANSWER: Removed("pico-api-coop-nostd", r"\bfn\s+settle_links\b"),
+    KEPT_INTEREST_RECONCILE: Removed("pico-api-coop-nostd", r"\bfn\s+reconcile_face\b"),
+    QUERY_HOLDER: Removed("pico-client-coop-query",
+                          r"\b(?:trait\s+QueryHolder|struct\s+(?:HeldQueryId|CoopHolder))\b"),
+    # The tokio runtime's router keeps a held record under the same two names, so the definition
+    # is read in the port alone, which declares the engine's operations.
+    HELD_REPLY: Removed("pico-client-coop-query", r"\bfn\s+(?:reply|release)_held\b",
+                        within="crates/wz-capi-port/src"),
 })
 COOP_REMOVED = tuple(REMOVED)
 
 
-def removed_defined(definition: str) -> list[str]:
-    """The source files of the crates (`crates/*/src`) that hold `definition`, a removed body's
-    (`Removed.definition`): none while the body stays out of the source."""
+def removed_sources(within: str | None, root: pathlib.Path = ROOT) -> list[pathlib.Path]:
+    """The Rust sources a removed body is looked for in: every crate's (`crates/*/src`), or the one
+    file or directory `within` names. A scope the checkout does not hold is refused, since reading
+    nothing would pass whatever the source holds."""
+    if within is None:
+        return sorted((root / "crates").glob("*/src/**/*.rs"))
+    scope = root / within
+    if scope.is_file():
+        return [scope]
+    if scope.is_dir():
+        return sorted(scope.glob("**/*.rs"))
+    raise FileNotFoundError(f"a removed body's scope is not in the checkout: {within}")
+
+
+def removed_defined(definition: str, within: str | None = None,
+                    root: pathlib.Path = ROOT) -> list[str]:
+    """The source files that hold `definition`, a removed body's (`Removed.definition`), read in
+    `within` (`removed_sources`): none while the body stays out of the source."""
     held = re.compile(definition)
-    return sorted(str(path.relative_to(ROOT)) for path in CRATES.glob("*/src/**/*.rs")
+    return sorted(str(path.relative_to(root)) for path in removed_sources(within, root)
                   if held.search(path.read_text(encoding="utf-8", errors="replace")))
 
 
@@ -753,7 +804,7 @@ CASES: tuple[Case, ...] = (
     # against the step's tree): every pico case +15,795 to +17,955, `capic-router-node` +9,132,
     # `capic-default` +11,920, `capic-default-lean` +11,856. TAKEN APART by symbol (one host,
     # `nm -C -S` and section sizes). Step 5 on `pico-client-coop` (+16,359): the doors
-    # `zext_config_policy` +1,359 and `zext_config_profile` +862, the composition
+    # `zext_config_set_policy` +1,359 and `zext_config_set_profile` +862, the composition
     # `policy_document::compose` +1,315 and `resolve_under` +432, `session::resolve_policy` +408,
     # one `select_at` per policy (about 28 bytes each), and the policy and profile tables the
     # composition reads, whose string pointers a shared library relocates (`.rela.dyn` +5,712,
@@ -944,7 +995,7 @@ CASES: tuple[Case, ...] = (
     # budget less 5,500.
     #
     # The three cases that carry `unstable-api` (unstable, connectivity, admin-space) read about
-    # 109,800 bytes more on pc2 once `zext_config_device_requires` (`device_requires.rs`, a
+    # 109,800 bytes more on pc2 once `zext_config_get_device_requires` (`device_requires.rs`, a
     # door of the unstable surface) joined: 934,049 to 1,043,866, 1,003,773 to 1,113,554 and
     # 1,159,421 to 1,269,025, and the five cases without `unstable-api` read about 1,100 more
     # (pico-client-coop 930,823 to 931,919), which the 5,500 holds. The attribution is by the
@@ -1325,14 +1376,12 @@ CASES: tuple[Case, ...] = (
     Case("pico-api-coop-nostd", "wz-capi-pico", "libwz_capi_pico.so", None, 1_056_200,
          # Without `accept-cookie`, one of wz's behaviours the twin leaves off: each accept is held
          # as zenoh-pico's peer holds it, so no cookie MAC is linked.
-         # Without `interest-answer`: a link answers no peer's Interest while the group's members
-         # are answered, so the links' settle is not linked. Without `interest-future`: a
-         # member's Interest is answered and not kept, so no reconcile of kept Interests is.
          # Nor `config-limits`, one of wz's doors: the twin holds the limits key unread, as
          # zenoh-pico's config holds a key it does not know, and opens each table at the bound.
+         # Nor `concurrent-reads`: the session has one reader, as zenoh-pico's one read task a
+         # session, so no read that leads others is linked.
          forbid=(SINGLE_THREADED, ACCEPT, RESPONDER, SCOUTING, GOSSIP, TOKIO_ENGINE, KECCAK,
-                 STD_RUNTIME, COOKIE_MAC, LINK_INTEREST_ANSWER, KEPT_INTEREST_RECONCILE, CONFIG_LIMITS,
-                 *COOP_REMOVED),
+                 STD_RUNTIME, COOKIE_MAC, CONFIG_LIMITS, CONCURRENT_READS, *COOP_REMOVED),
          require=(UDP, THREADED, CONNECTIVITY, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN),
          **NOSTD_RELEASE_FORM, features_from=pico_windows_package.LIKE_PROFILE,
          note="pico-client-coop-nostd's form (NOSTD_RELEASE_FORM: the profile, the configuration "
@@ -1427,14 +1476,17 @@ CASES: tuple[Case, ...] = (
          forbid=(SINGLE_THREADED, ACCEPT, RESPONDER, SCOUTING, GOSSIP, TOKIO_ENGINE, KECCAK,
                  STD_RUNTIME,
                  *COOP_REMOVED),
-         # The crate's defaults state a session's limits through the key (`config-limits`): the
-         # control that holds every other case's absence of its reader to a symbol that exists.
-         require=(UDP, THREADED, CONNECTIVITY, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN, CONFIG_LIMITS),
+         # The crate's defaults state a session's limits through the key (`config-limits`) and
+         # read from several threads at once (`concurrent-reads`): the controls that hold every
+         # other case's absence of the key's reader and of the reads that lead and follow each
+         # other to a symbol that exists.
+         require=(UDP, THREADED, CONNECTIVITY, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN, CONFIG_LIMITS,
+                  CONCURRENT_READS),
          profile="capi-nostd", cargo_configs=(NOSTD_CONFIG,),
          # Every extension door is on, so the case is no zenoh-pico bundle and has no win target:
          # it may not grow (owner, 2026-11-28, docs/upstream-parity.md D9 rule 10).
          ceiling_target=TARGET_RATCHET,
-         # 816 exports: `zext_session_step_report` and `zext_config_drive`, the report of a step
+         # 816 exports: `zext_session_step_report` and `zext_config_set_drive`, the report of a step
          # and the drive a config chooses (docs/design/app-driven-session.md), which the
          # multi-threaded arm has. 814 with `zext_session_step`, the step of a session opened
          # without its read task, which the multi-threaded arm has. 813 with `zext_callbacks_refused` (d80d315d1) and
@@ -1446,14 +1498,14 @@ CASES: tuple[Case, ...] = (
               "(`header_internals`: `_z_cancellation_token_clear`, "
               "`_z_cancellation_token_remove_on_cancel_handler`, `_z_sync_group_notifier_drop`). "
               "808 with the config "
-              "doors of the open's policies (`zext_config_policy`, `zext_config_profile`; "
-              "`zext_config_document` is behind `config-document`, off). 806 with the door that "
-              "tells a session's peers its declarations again (`zext_redeclare`, unstable "
+              "doors of the open's policies (`zext_config_set_policy`, `zext_config_set_profile`; "
+              "`zext_config_apply_document` is behind `config-document`, off). 806 with the door that "
+              "tells a session's peers its declarations again (`zext_session_redeclare`, unstable "
               "surface). 809 -> 802 when the "
               "seven single-threaded entry points left the multi-threaded arm; 804 with the "
               "conformance digest's door (`zext_conformance_digest`, decision C15); 803 with the "
               "door that answers what a configuration asks of the operating system "
-              "(`zext_config_device_requires`); 805 with the get addressed to one node "
+              "(`zext_config_get_device_requires`); 805 with the get addressed to one node "
               "(`zext_get_to_peer`, in every build with the query plane). 4,216,542 "
               "measured with the multicast transport pico's default has (open-debt item 913), "
               "3,790,610 without it. 4,301,320 measured locally on the head of the round that "
@@ -2958,7 +3010,7 @@ def report_reference(case: Case, got: Measured, ref: Reference | None) -> list[s
 def ceiling_cases() -> dict[str, str]:
     """The cases the ceiling holds, each with the target it is held to: every pico case of this
     gate, the ones `case_reference` builds a reference for, each held to WIN, and the release DLL
-    of each width of Windows with the like-for-like library and each door over it, which the
+    of each threading arm and width of Windows with the like-for-like library and each door over it, which the
     Windows package lane builds, grades and declares the target of
     (`pico_windows_package.CASE_TARGETS`). This gate holds the table to all of them, so a row of
     either lane is checked on every tree whichever host builds it."""
@@ -3993,9 +4045,41 @@ def cmd_selftest() -> int:
            all(set(REMOVED) <= set(c.forbid) for c in CASES if COOP_ENGINE in c.require))
     expect("a removed name is required of no case and waits for no control",
            not (set(REMOVED) & (required | set(CONTROL_PENDING))))
+    expect("every removed name's scope is a source the checkout holds",
+           all((ROOT / removal.within).exists()
+               for removal in REMOVED.values() if removal.within is not None))
     for pattern, removal in REMOVED.items():
+        if removal.within is not None and not (ROOT / removal.within).exists():
+            continue
         expect(f"no crate defines the removed body {pattern!r} again ({removal.case})",
-               removed_defined(removal.definition) == [])
+               removed_defined(removal.definition, removal.within) == [])
+    # A removed name with a namesake in another crate: read in every crate, the namesake is found
+    # and the row could never pass; read in its scope, only the removed body's own crate counts.
+    with tempfile.TemporaryDirectory() as tmp:
+        tree = pathlib.Path(tmp)
+        for crate in ("gone", "kept"):
+            (tree / "crates" / crate / "src").mkdir(parents=True)
+        (tree / "crates" / "gone" / "src" / "lib.rs").write_text("pub struct Twin;\n")
+        (tree / "crates" / "kept" / "src" / "twin.rs").write_text("pub enum Twin { A }\n")
+        twin = r"\b(?:struct|enum)\s+Twin\b"
+        expect("an unscoped read finds a removed name's namesake in another crate",
+               removed_defined(twin, root=tree)
+               == ["crates/gone/src/lib.rs", "crates/kept/src/twin.rs"])
+        expect("a removed name scoped to its crate reads that crate alone",
+               removed_defined(twin, "crates/gone/src", tree) == ["crates/gone/src/lib.rs"])
+        expect("a removed name scoped to a file reads that file alone",
+               removed_defined(twin, "crates/kept/src/twin.rs", tree)
+               == ["crates/kept/src/twin.rs"])
+        (tree / "crates" / "gone" / "src" / "lib.rs").write_text("pub struct Other;\n")
+        expect("a scoped removed name passes once its own crate no longer defines it, whatever "
+               "the namesake",
+               removed_defined(twin, "crates/gone/src", tree) == [])
+        try:
+            removed_defined(twin, "crates/missing/src", tree)
+            refused = False
+        except FileNotFoundError:
+            refused = True
+        expect("a removed name's scope that the checkout does not hold is refused", refused)
     expect("case ids are unique", len({c.id for c in CASES}) == len(CASES))
     expect("a patterned plane's own symbol matches its pattern",
            all(re.search(p, s) for p, s in (
@@ -4015,6 +4099,13 @@ def cmd_selftest() -> int:
                (CONFIG_VERDICT, "wz_capi_c_config_validate_topology_rows"),
                (CONFIG_VERDICT, "wz_capi_c_config_device_requires"),
                (CONFIG_LIMITS, "wz_capi_pico::config_limits::state_over"),
+               (CONCURRENT_READS, "wz_capi_coop::engine::direct::<impl wz_capi_coop::engine::"
+                                  "CoopEngine<L,C>>::lead_read"),
+               (CONCURRENT_READS, "wz_capi_coop::engine::direct::<impl wz_capi_coop::engine::"
+                                  "CoopEngine<L,C>>::step_lent"),
+               (HAND_BACK, "wz_capi_coop::engine::HandBack::wake_behind"),
+               (HAND_OUT_ENTERED, "wz_capi_coop::engine::<impl wz_capi_coop::engine::"
+                                  "CoopEngine<L,C>>::hand_out_entered"),
                (POOL_COUNTS, "wz_capi_pico::process_pool::Pools::counted"),
                (LOG_FACADE, "<log::__private_api::GlobalLogger as log::Log>::log"),
                (LOG_FACADE, "log::__private_api::log_impl"),
@@ -4033,7 +4124,15 @@ def cmd_selftest() -> int:
                           "wz_runtime_coop::link_cells::CountKind>::count"),
                (ONE_FACE, "<wz_runtime_coop::faces::FaceRows<wz_runtime_coop::faces::OneRow<F,D>> "
                           "as wz_runtime_coop::faces::FacePlaces<F>>::get"),
-               (HELD_OPERATION, "wz_capi_coop::engine::direct::FacesHeld::parts"))))
+               (HELD_OPERATION, "wz_capi_coop::engine::direct::FacesHeld::parts"),
+               (HAND_OUT_ENTERED, "wz_capi_coop::engine::<impl wz_capi_coop::engine::"
+                                  "CoopEngine<L,C>>::hand_out_ended_gets"))))
+    expect("the one reader's read and the session's turns are not the reads that lead others",
+           not any(re.search(CONCURRENT_READS, s) for s in (
+               "wz_capi_coop::engine::direct::<impl wz_capi_coop::engine::CoopEngine<L,C>>::"
+               "read_direct",
+               "wz_capi_coop::engine::SessionTurns::wait",
+               "wz_capi_coop::engine::HandBack::wait")))
     expect("a module whose name ends in log is not the log facade",
            not any(re.search(LOG_FACADE, s) for s in (
                "wz_capi_pico::event_log::zext_event_emit",
@@ -4430,14 +4529,15 @@ def cmd_selftest() -> int:
     expect("each malformed row is a finding",
            all(row_findings("t", r) for r in bad_rows))
     committed = load_ceiling()
-    expect("the committed table holds every pico case of CASES and the release DLL of each width "
-           "of Windows, one well-formed row each",
+    expect("the committed table holds every pico case of CASES and the release DLL of each threading "
+           "arm and width of Windows, one well-formed row each",
            table_findings(committed, ceiling_cases()) == []
            and set(ceiling_rows(committed)) == set(ceiling_cases())
            and {c.id for c in CASES if c.package == "wz-capi-pico"} <= set(ceiling_cases())
            and set(pico_windows_package.CEILING_CASES) <= set(ceiling_cases())
            and set(pico_windows_package.FEATURE_CASES) <= set(ceiling_cases())
-           and len(pico_windows_package.CEILING_CASES) == len(pico_windows_package.ARCHES))
+           and len(pico_windows_package.CEILING_CASES)
+           == len(pico_windows_package.ARCHES) * len(pico_windows_package.THREAD_WORDS))
     expect("an unfilled row names no command when its lane gives none",
            "prints the same row" not in grade_ceiling("t", unfilled, set_from)[0][0])
     every = [c.id for c in CASES] + [c.id for c in STATEMENT_CASES]

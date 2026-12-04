@@ -30,7 +30,7 @@ use wz_session_core::link_restriction::{LinkRestriction, LinkSlot};
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::{PlainPutParams, PublishOptions};
 use wz_session_core::query_options::QueryOptionsOf;
-use wz_session_core::query_sink::ReplyOut;
+use wz_session_core::query_sink::{QueryAnswer, ReplyError, ReplyOut};
 use wz_session_core::reply_sink::DeadlineTold;
 use wz_session_core::sample::TimestampHint;
 use wz_session_core::session_tables::{KeyexprHandle, KeyexprRef};
@@ -47,7 +47,7 @@ use crate::held_key::SessionKeys;
 use crate::peers::PeerIdentity;
 use crate::{
     BatchStep, Declared, EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut, FilteredWrite,
-    HeldQueryId, HoldRefused, KeyHold, LinksNotHonoured, MatchId, MatchingSink, Refusal,
+    HoldRefused, KeyHold, LinksNotHonoured, MatchId, MatchingSink, QueryRow, Refusal,
     ReplyCallback, Tick, TickerId, WireKey,
 };
 
@@ -61,6 +61,34 @@ pub enum RedeclareRefusal {
     /// The entity was undeclared, or the row names no entity of the session
     /// ([`SessionEngine::redeclare_entity`]).
     Undeclared,
+}
+
+/// What an undeclaration found of the entity it was asked to retract
+/// ([`SessionEngine::undeclare_entity`]), which an ABI answers its caller with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Retraction {
+    /// The entity stood, and this undeclaration ended it.
+    Retracted,
+    /// A close of the session had ended it: the call returns as one that ended it does, once its
+    /// last call has returned and its callback has been let go of.
+    Closed,
+    /// The session holds no such entity on an open session: one already retracted, or never
+    /// declared.
+    Unknown,
+}
+
+impl Retraction {
+    /// The answer of an undeclaration that ended the entity (`ended`), or found none of it: on a
+    /// session `closed` says is closed, one a close let go of ([`Self::Closed`]).
+    pub fn found(ended: bool, closed: impl FnOnce() -> bool) -> Self {
+        if ended {
+            Self::Retracted
+        } else if closed() {
+            Self::Closed
+        } else {
+            Self::Unknown
+        }
+    }
 }
 
 /// What a hold on a key expression declaration asks of its session ([`crate::KeyHold`]): the
@@ -552,8 +580,11 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     /// returns at once and leaves the callback to the call that ends last. From inside a callback of
     /// another session it waits. The engine keeps this, so every ABI over it means the same. A
     /// token's retraction tells the peers' liveliness subscribers it is gone. Retracting one
-    /// already retracted, or one never declared, does nothing.
-    fn undeclare_entity(&self, row: EntityRow);
+    /// already retracted, or one never declared, does nothing. What it found of the entity is
+    /// answered: [`Retraction::Closed`] for one a close ended, which an undeclaration made outside
+    /// any callback returns from as it does from one it ended, after the entity's last call and
+    /// its callback's drop.
+    fn undeclare_entity(&self, row: EntityRow) -> Retraction;
 
     /// Let go of what `node` names once no delivery of this engine in flight can still reach it:
     /// the session's own list of deferred let-goes, for what a retraction made inside a callback
@@ -580,7 +611,7 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     /// waits on its own. The provided answer is [`Self::undeclare_entity`]'s, which is this one
     /// for an engine whose callbacks run on no thread but the one that retracts them.
     fn undeclare_entity_detached(&self, row: EntityRow) {
-        self.undeclare_entity(row);
+        let _ = self.undeclare_entity(row);
     }
 
     /// The key of the entity `row` names as its declaration lent it ([`Declared::key`]): its text
@@ -879,24 +910,59 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     /// walk of the links for the three steps.
     fn batch_all(&self, step: BatchStep) -> usize;
 
-    /// Answer the kept query `id` ([`crate::QueryHolder::keep_query`]) now, with what `answer`
-    /// writes into a responder built as its handler's was (the replies its parameters accept and
-    /// its QoS, which the engine keeps, and `key`, the query's key, which the caller keeps), on
-    /// the route it came in on. The caller holds the keep `id` for the length of the call and
-    /// releases it only after ([`Self::release_held`]), as an owned query holds its keep until
-    /// the last of its copies is let go of, so the engine takes no keep of its own for the reply
-    /// and the query's Final cannot leave before it. A query no longer kept, one of a closed
-    /// session and one whose link has since been lost send nothing; an engine that keeps no query
-    /// answers nothing, which is the provided answer.
-    fn reply_held(&self, id: HeldQueryId, key: &str, answer: &mut dyn FnMut(&mut dyn ReplyOut)) {
-        let _ = (id, key, answer);
+    /// Answer the query `row` names with what `write` writes into a responder of it, built as
+    /// its callback's is (the replies its parameters accept, its QoS, and `query_key`, the query's
+    /// own key, which the caller holds), on the route it came in on: inside the query's callback on
+    /// the calling thread, or after a program kept it ([`Self::keep_query`]), which one call
+    /// serves alike. The engine's one way to a query's responder: a program's answer goes by
+    /// [`Self::reply_query`], and a handler that writes several replies writes them here.
+    /// Refused with [`ReplyError::NoQuery`], `write` not called, when no callback of the query
+    /// runs on the calling thread and no keep of it is held, which is the provided answer, of an
+    /// engine that answers no query by its row. A closed session, and a query whose link has since
+    /// been lost, send nothing and refuse nothing.
+    fn answer_query(
+        &self,
+        row: QueryRow,
+        query_key: &str,
+        write: &mut dyn FnMut(&mut dyn ReplyOut),
+    ) -> Result<(), ReplyError> {
+        let _ = (row, query_key, write);
+        Err(ReplyError::NoQuery)
     }
 
-    /// Let go of one keep of query `id`: its last hold sends the query's `ResponseFinal` when
-    /// its dispatch owes one, and gives back what the keep held of it. Each keep is released once;
-    /// what a closed session keeps goes with its memory. The provided answer does nothing.
-    fn release_held(&self, id: HeldQueryId) {
-        let _ = id;
+    /// Answer the query `row` names with `answer`, written by its one body
+    /// ([`QueryAnswer::write_to`]) through [`Self::answer_query`], whose refusal it answers, and
+    /// else the responder's verdict on the reply: a reply keyed outside the query's key is refused
+    /// ([`ReplyError::KeyExprNotMatch`]) unless the query accepts any. Not overridden: every
+    /// engine answers a row through `answer_query` alone.
+    fn reply_query(
+        &self,
+        row: QueryRow,
+        query_key: &str,
+        answer: &QueryAnswer<'_>,
+    ) -> Result<(), ReplyError> {
+        let mut staged = Ok(());
+        self.answer_query(row, query_key, &mut |out| staged = answer.write_to(out))?;
+        staged
+    }
+
+    /// Keep the query `row` names past its callback, which runs on the calling thread: one hold
+    /// more of its `ResponseFinal`, until the row answered is released ([`Self::release_query`]).
+    /// The row answered names the keep for its replies and its release. `Ok(None)`, keeping
+    /// nothing, when no callback of the query runs on the calling thread, a keep made anywhere
+    /// else coming after the Final it was meant to hold, which is the provided answer. Refused with
+    /// [`Refusal::TableFull`] when the query's row holds as many keeps as a count holds, and
+    /// [`Refusal::Closed`] for a closed session.
+    fn keep_query(&self, row: QueryRow) -> Result<Option<QueryRow>, Refusal> {
+        let _ = row;
+        Ok(None)
+    }
+
+    /// Let go of one keep of the query `row` names: its last hold sends the query's
+    /// `ResponseFinal` when its dispatch owes one. Each keep is released once; what a closed
+    /// session keeps goes with its memory. The provided answer does nothing.
+    fn release_query(&self, row: QueryRow) {
+        let _ = row;
     }
     /// Ask the get `ask` names, of either kind, by one issue: one leg per peer the engine reaches;
     /// for a query, one to the session's own queryables where its options admit them; for the
@@ -972,7 +1038,7 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     /// Hold `column` as the machine of the subscriber `row` names: from here every entry of the
     /// subscriber, its side subscriptions, its tokens, its gets (found by the column's place,
     /// their owner) and its jobs is walked through it under the lock the engine serializes the
-    /// row's deliveries by, and what a walk stages is made after that lock in the order staged
+    /// row's deliveries by, and what a walk keeps is handed on after that lock in the order kept
     /// ([`crate::column`]). The column stands until the row is retracted.
     ///
     /// The engine is the place's one owner from here ([`crate::column::ColumnLife`]): it holds
@@ -1341,13 +1407,6 @@ impl FilterWords {
 pub trait EngineHolder: Clone + Send + Sync + 'static + Deref<Target: SessionEngine> {
     /// What reaches the engine without keeping it standing.
     type Handle: Clone + Send + Sync;
-
-    /// Whether the engine takes a column walk's outs as the walk stages them, each in a round of
-    /// its deliveries ([`crate::column::Handed::Entry`], [`crate::column::Handed::Out`]);
-    /// otherwise it takes none, and hands the column what the walk kept once the walk is over
-    /// ([`crate::column::Handed::Kept`]). A host of a column leaves out what its engine's form
-    /// never reaches.
-    const COLUMN_ROUNDS: bool = false;
 
     /// A reach of the engine `this` holds.
     fn downgrade(this: &Self) -> Self::Handle;

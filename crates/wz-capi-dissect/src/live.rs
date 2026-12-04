@@ -1746,6 +1746,7 @@ impl LiveDissection {
             after_seq,
             max_rows,
             wz_capture::fields_json::Heads::Every,
+            wz_capture::numbered_keys::Keys::Text,
         )
     }
 
@@ -1759,6 +1760,12 @@ impl LiveDissection {
     /// the handle and never taken was not, so the next call writes every head.
     /// A stopped call, another declaration text, a cursor below the last
     /// document's ceiling and a move to the next container let them go too.
+    ///
+    /// Under `Keys::Numbered` the writer writes the document in its
+    /// numbered-key form ([`wz_capture::numbered_keys`]) in the same pass. The
+    /// memory holds one form: a call in the other form begins it again, as
+    /// another declaration text does, so that call writes every head.
+    #[allow(clippy::too_many_arguments)]
     pub fn row_facts_since_heads(
         &mut self,
         capture: &[u8],
@@ -1767,14 +1774,23 @@ impl LiveDissection {
         after_seq: u64,
         max_rows: u64,
         heads: wz_capture::fields_json::Heads,
+        keys: wz_capture::numbered_keys::Keys,
     ) -> Option<usize> {
         if !self.facts_held.is_empty() {
             self.facts_memory.forget_heads();
         }
         self.facts_held = Vec::new();
+        let write: SinceWriter<Vec<u8>> = match keys {
+            wz_capture::numbered_keys::Keys::Text => {
+                wz_capture::fields_json::fields_cbor_since_with_heads
+            }
+            wz_capture::numbered_keys::Keys::Numbered => {
+                wz_capture::fields_json::fields_numbered_cbor_since_with_heads
+            }
+        };
         self.facts_held = self.since_window(
             wz_capture::fields_json::Trees::Left,
-            wz_capture::fields_json::fields_cbor_since_with_heads,
+            write,
             heads,
             capture,
             map,

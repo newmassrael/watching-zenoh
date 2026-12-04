@@ -40,13 +40,12 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use wz_capi_pico::app_transport::{
-    zext_config_transport, zext_link_event_t, zext_link_kind_t, zext_link_result_t, zext_link_t,
-    zext_loaned_transport_t, zext_owned_transport_t, zext_transport_accepted, zext_transport_drop,
-    zext_transport_event, zext_transport_loan, zext_transport_move, zext_transport_new,
-    zext_transport_received, zext_transport_t, ZEXT_LINK_CLOSED, ZEXT_LINK_DATAGRAM,
-    ZEXT_LINK_DATAGRAM_LISTEN, ZEXT_LINK_EVENT_CLOSED, ZEXT_LINK_EVENT_CONNECTED,
-    ZEXT_LINK_EVENT_WRITABLE, ZEXT_LINK_OK, ZEXT_LINK_STREAM_DIAL, ZEXT_LINK_STREAM_LISTEN,
-    ZEXT_LINK_WOULD_BLOCK,
+    zext_config_set_transport, zext_link_event_t, zext_link_kind_t, zext_link_result_t,
+    zext_link_t, zext_loaned_transport_t, zext_owned_transport_t, zext_transport_accepted,
+    zext_transport_event, zext_transport_loan, zext_transport_received, zext_transport_t,
+    ZEXT_LINK_CLOSED, ZEXT_LINK_DATAGRAM, ZEXT_LINK_DATAGRAM_LISTEN, ZEXT_LINK_EVENT_CLOSED,
+    ZEXT_LINK_EVENT_CONNECTED, ZEXT_LINK_EVENT_WRITABLE, ZEXT_LINK_OK, ZEXT_LINK_STREAM_DIAL,
+    ZEXT_LINK_STREAM_LISTEN, ZEXT_LINK_WOULD_BLOCK,
 };
 use wz_capi_pico::liveliness::{
     z_liveliness_declare_token, z_liveliness_token_move, z_liveliness_undeclare_token,
@@ -71,6 +70,10 @@ use wz_capi_pico::{
     zp_config_insert, ZResult, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_OK,
 };
 use wz_session_core::caps;
+
+#[path = "support/program_transports.rs"]
+mod program_transports;
+use program_transports::ProgramTransports;
 
 // ---------------------------------------------------------------------------------------------
 // The allocations this process holds.
@@ -509,6 +512,10 @@ enum Side {
 }
 
 impl Side {
+    fn index(self) -> usize {
+        self as usize
+    }
+
     fn other(self) -> Self {
         match self {
             Side::Listening => Side::Dialling,
@@ -590,8 +597,8 @@ struct Pending {
 /// The pipe between the two transports, and what it saw.
 struct Pipe {
     shape: Shape,
-    /// Each side's owned transport, at a stable address, as an address.
-    owned: Mutex<HashMap<Side, usize>>,
+    /// Each side's owned transport, by `Side::index`.
+    transports: ProgramTransports,
     /// The listening side's listener link, 0 while it has none.
     listener: AtomicU64,
     /// Each open link and the link at the other end of it.
@@ -626,7 +633,7 @@ impl Pipe {
     fn start(shape: Shape, seed: u64) -> (Arc<Self>, JoinHandle<()>) {
         let pipe = Arc::new(Self {
             shape,
-            owned: Mutex::new(HashMap::new()),
+            transports: ProgramTransports::default(),
             listener: AtomicU64::new(0),
             peers: Mutex::new(HashMap::new()),
             sources: Mutex::new(HashMap::new()),
@@ -683,9 +690,9 @@ impl Pipe {
                 drop(queue);
                 for pending in due {
                     // A link closed since is refused by name; the stack's event is then moot.
-                    let _ = unsafe {
-                        zext_transport_event(self.loan(pending.side), pending.link, pending.event)
-                    };
+                    let _ = self.through(pending.side, |transport| unsafe {
+                        zext_transport_event(transport, pending.link, pending.event)
+                    });
                 }
                 queue = self.deferred.lock().unwrap();
                 continue;
@@ -709,23 +716,14 @@ impl Pipe {
         self.deferred_wake.notify_all();
     }
 
-    /// The loan of `side`'s transport, or null once the test has dropped it (every call on a null
-    /// loan is refused by name).
-    fn loan(&self, side: Side) -> *const zext_loaned_transport_t {
-        match self.owned.lock().unwrap().get(&side) {
-            Some(&raw) => unsafe { zext_transport_loan(raw as *const zext_owned_transport_t) },
-            None => std::ptr::null(),
-        }
+    /// Run `f` with a loan of `side`'s transport, counted inside it until `f` returns: a null
+    /// loan, which every call refuses by name, once the test has dropped it.
+    fn through<R>(&self, side: Side, f: impl FnOnce(*const zext_loaned_transport_t) -> R) -> R {
+        self.transports.call(side.index(), f)
     }
 
     fn owned(&self, side: Side) -> *mut zext_owned_transport_t {
-        let raw = *self
-            .owned
-            .lock()
-            .unwrap()
-            .get(&side)
-            .expect("both transports are made before any session opens");
-        raw as *mut zext_owned_transport_t
+        self.transports.owned(side.index())
     }
 
     fn peer_of(&self, side: Side, link: u64) -> Option<u64> {
@@ -791,9 +789,9 @@ impl Pipe {
             });
         }
         if let Some(peer) = peer {
-            let _ = unsafe {
-                zext_transport_event(self.loan(side.other()), peer, ZEXT_LINK_EVENT_CLOSED)
-            };
+            let _ = self.through(side.other(), |transport| unsafe {
+                zext_transport_event(transport, peer, ZEXT_LINK_EVENT_CLOSED)
+            });
         }
     }
 
@@ -814,7 +812,9 @@ impl Pipe {
         let cut = ends.len();
         for (side, link) in ends {
             self.cuts.fetch_add(1, Ordering::SeqCst);
-            let _ = unsafe { zext_transport_event(self.loan(side), link, ZEXT_LINK_EVENT_CLOSED) };
+            let _ = self.through(side, |transport| unsafe {
+                zext_transport_event(transport, link, ZEXT_LINK_EVENT_CLOSED)
+            });
         }
         cut
     }
@@ -912,12 +912,9 @@ unsafe fn accept_and_pair(pipe: &Arc<Pipe>, link: u64) -> bool {
     let remote = CString::new(pipe.shape.remote(n)).unwrap();
     let mut accepted: zext_link_t = 0;
     let listener = pipe.listener.load(Ordering::SeqCst);
-    if zext_transport_accepted(
-        pipe.loan(Side::Listening),
-        listener,
-        remote.as_ptr(),
-        &mut accepted,
-    ) != Z_OK
+    if pipe.through(Side::Listening, |transport| {
+        zext_transport_accepted(transport, listener, remote.as_ptr(), &mut accepted)
+    }) != Z_OK
     {
         return false;
     }
@@ -985,15 +982,17 @@ unsafe extern "C" fn on_send(
         .lock()
         .unwrap()
         .insert((side.other(), peer), (side, link));
-    let rc = zext_transport_received(
-        pipe.loan(side.other()),
-        peer,
-        data,
-        take,
-        source
-            .as_ref()
-            .map_or(std::ptr::null(), |source| source.as_ptr()),
-    );
+    let rc = pipe.through(side.other(), |transport| {
+        zext_transport_received(
+            transport,
+            peer,
+            data,
+            take,
+            source
+                .as_ref()
+                .map_or(std::ptr::null(), |source| source.as_ptr()),
+        )
+    });
     if rc == ZEXT_ERR_LINK_FULL && !datagram {
         // Nothing was taken; the send waits for the other end to be read down.
         pipe.fulls.fetch_add(1, Ordering::SeqCst);
@@ -1039,7 +1038,9 @@ unsafe extern "C" fn on_drained(context: *mut c_void, link: zext_link_t) {
     pipe.drains.fetch_add(1, Ordering::SeqCst);
     let waiter = pipe.waiting.lock().unwrap().remove(&(ctx.side, link));
     if let Some((side, sender)) = waiter {
-        let _ = zext_transport_event(pipe.loan(side), sender, ZEXT_LINK_EVENT_WRITABLE);
+        let _ = pipe.through(side, |transport| {
+            zext_transport_event(transport, sender, ZEXT_LINK_EVENT_WRITABLE)
+        });
     }
 }
 
@@ -1063,25 +1064,17 @@ fn make_transport(pipe: &Arc<Pipe>, side: Side) {
         drained: Some(on_drained),
         drop: Some(on_drop),
     };
-    let owned: *mut zext_owned_transport_t = Box::into_raw(Box::new(unsafe { std::mem::zeroed() }));
-    assert_eq!(unsafe { zext_transport_new(owned, &calls) }, Z_OK);
-    pipe.owned.lock().unwrap().insert(side, owned as usize);
+    pipe.transports.make(side.index(), &calls);
 }
 
-/// Release the program's reference to `side`'s transport and free its slot. The pipe forgets it
-/// first, so a late event of the pipe's finds no transport rather than a freed slot.
+/// Release the program's reference to `side`'s transport and free its slot, once no call is
+/// inside it (`ProgramTransports::drop_transport`): a late event of the pipe's finds no
+/// transport rather than a freed slot.
 fn drop_transport(pipe: &Pipe, side: Side) {
-    let raw = pipe
-        .owned
-        .lock()
-        .unwrap()
-        .remove(&side)
-        .expect("the transport was made");
-    let owned = raw as *mut zext_owned_transport_t;
-    unsafe {
-        zext_transport_drop(zext_transport_move(owned));
-        drop(Box::from_raw(owned));
-    }
+    assert!(
+        pipe.transports.drop_transport(side.index()),
+        "the transport was made"
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1286,7 +1279,7 @@ unsafe fn config_over(
         Z_OK
     );
     assert_eq!(
-        zext_config_transport(z_config_loan_mut(&mut cfg), zext_transport_loan(transport)),
+        zext_config_set_transport(z_config_loan_mut(&mut cfg), zext_transport_loan(transport)),
         Z_OK
     );
     cfg

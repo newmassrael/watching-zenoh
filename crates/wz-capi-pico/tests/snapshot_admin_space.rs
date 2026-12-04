@@ -7,7 +7,7 @@
 //! One test, in a process of its own, because the sampler is the process's and a snapshot taken
 //! here would show in any admin space of the same process. The listener starts its admin space; a
 //! dialling session asks `@/<listener zid>/pico/**` before the program has taken a snapshot and
-//! then for `@/<listener zid>/pico/wz/snapshot` after. Before, the other documents answer and this
+//! then for `zext/@/<listener zid>/snapshot` after. Before, the other documents answer and this
 //! one does not: the negative arm beside a positive one on the same pair of sessions.
 
 #![cfg(all(
@@ -169,7 +169,7 @@ unsafe fn ask_until(
     );
 }
 
-unsafe extern "C" fn platform(_context: *mut c_void, out: *mut zext_resource_reading_t) -> i8 {
+unsafe extern "C" fn platform(out: *mut zext_resource_reading_t, _context: *mut c_void) -> i8 {
     // A source writes no byte past the size the library hands it; one too short to hold the
     // readings answers nothing.
     if (*out).struct_size < std::mem::size_of::<zext_resource_reading_t>() {
@@ -199,9 +199,9 @@ fn a_peer_reads_the_snapshot_once_the_program_has_taken_one() {
         let listener_zid = zid_of(&listener);
         let everything = CString::new(format!("@/{listener_zid}/pico/**")).unwrap();
         let root = format!("@/{listener_zid}/pico");
-        // Under the wz-owned root, as the hosted admin space serves its own, and not inside pico's
+        // Under the extension root, as the hosted admin space serves its own, and not inside pico's
         // tree at `@/<zid>/pico`.
-        let key = format!("wz/@/{listener_zid}/snapshot");
+        let key = wz_session_core::wz_root::snapshot_key(&listener_zid);
         let after_key = CString::new(key.clone()).unwrap();
         assert_eq!(
             zp_start_admin_space(z_session_loan_mut(&mut listener)),
@@ -246,8 +246,8 @@ fn a_peer_reads_the_snapshot_once_the_program_has_taken_one() {
             assert!(document.contains(part), "`{part}` is not in {document}");
         }
 
-        // The property the wz root exists for: a query for pico's own documents, asked now that a
-        // snapshot exists, still meets exactly the documents pico has and not this one.
+        // The property the extension root exists for: a query for pico's own documents, asked now
+        // that a snapshot exists, still meets exactly the documents pico has and not this one.
         std::thread::sleep(Duration::from_millis(600));
         probe.replies.lock().unwrap().clear();
         let pico_documents = ask_until(&dialer, &everything, &probe, &root);

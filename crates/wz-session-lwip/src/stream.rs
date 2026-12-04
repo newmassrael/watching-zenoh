@@ -3,7 +3,7 @@
 
 //! The cooperative engine's TCP stream over lwIP (`tcp` feature): [`LwipTcpStream`] is a
 //! [`StreamSocket`] and [`LwipTcpDial`] a [`StreamDial`], so the stream link
-//! ([`StreamDriver`](wz_runtime_coop::stream_link::StreamDriver)) and everything above it, written
+//! ([`StreamFlow`](wz_runtime_coop::stream_link::StreamFlow)) and everything above it, written
 //! once for every stack with sockets, runs over `wz_link_lwip::tcp::LwipTcpSocket`.
 //!
 //! ## Blocking on a stack that has no threads
@@ -612,7 +612,7 @@ mod tests {
     fn the_stream_link_frames_a_batch_over_lwip() {
         use wz_runtime_coop::link_storage::TxRegion;
         use wz_runtime_coop::session_drive::SessionDatagramLink;
-        use wz_runtime_coop::stream_link::StreamDriver;
+        use wz_runtime_coop::stream_link::StreamFlow;
         use wz_session_core::link::BoxedLinkDriver;
         use wz_session_core::reliability::Reliability;
 
@@ -624,7 +624,11 @@ mod tests {
         let stream = dial(link)
             .dial(SocketAddr::from(([127, 0, 0, 1], 47_303)))
             .expect("dial");
-        let driver = StreamDriver::with_buffers(stream, 2_048, TxRegion::heap(2, 2_048));
+        let driver = StreamFlow::<LwipTcpStream<&'static LwipLink, RX>>::with_buffers(
+            stream,
+            2_048,
+            TxRegion::heap(2, 2_048),
+        );
 
         let batch = [7u8; 300];
         assert!(matches!(
@@ -658,7 +662,7 @@ mod tests {
     fn a_dialled_and_an_accepted_stream_carry_batches_both_ways_through_the_stream_link() {
         use wz_runtime_coop::link_storage::TxRegion;
         use wz_runtime_coop::session_drive::SessionDatagramLink;
-        use wz_runtime_coop::stream_link::StreamDriver;
+        use wz_runtime_coop::stream_link::StreamFlow;
         use wz_session_core::link::{BoxedLinkDriver, LinkSendOutcome};
         use wz_session_core::reliability::Reliability;
 
@@ -686,8 +690,9 @@ mod tests {
             SocketAddr::from(([127, 0, 0, 1], dialled_port))
         );
 
-        let client = StreamDriver::with_buffers(dialled, 2_048, TxRegion::heap(2, 2_048));
-        let server = StreamDriver::with_buffers(accepted, 2_048, TxRegion::heap(2, 2_048));
+        type Stream = LwipTcpStream<&'static LwipLink, RX>;
+        let client = StreamFlow::<Stream>::with_buffers(dialled, 2_048, TxRegion::heap(2, 2_048));
+        let server = StreamFlow::<Stream>::with_buffers(accepted, 2_048, TxRegion::heap(2, 2_048));
 
         fn carry(
             from: &impl BoxedLinkDriver,
@@ -748,7 +753,7 @@ mod tests {
     #[cfg(feature = "session-slot")]
     #[test]
     fn a_tcp_only_slot_stack_dials_and_accepts_tcp_and_refuses_udp_as_unsupported() {
-        use wz_runtime_coop::ip_stack::IpDriver;
+        use wz_runtime_coop::link_body::LinkBody;
         use wz_runtime_coop::session_drive::{Accept, Bind, Locator, SessionDatagramLink};
         use wz_session_core::link::{BoxedLinkDriver, LinkSendOutcome};
         use wz_session_core::reliability::Reliability;
@@ -775,7 +780,7 @@ mod tests {
 
         let mut acceptor = stack.acceptor(LwipTcpListen::new(link, &SLOT_LISTENER));
         let client = stack.bind(Locator::tcp(router)).expect("a tcp/ link");
-        assert!(matches!(client, IpDriver::Tcp(_)));
+        assert!(matches!(client, LinkBody::Stream(_)) && client.batch_length_prefixed());
         let mut server = None;
         for _ in 0..4_000 {
             if let Some(driver) = acceptor.accept().expect("the listener is sound") {

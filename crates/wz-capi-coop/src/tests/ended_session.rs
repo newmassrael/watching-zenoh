@@ -140,8 +140,8 @@ fn a_subscriber_undeclared_after_a_step_ended_the_session_is_let_go_of_then() {
 #[cfg(feature = "queryable")]
 #[test]
 fn a_queryable_undeclared_after_a_step_ended_the_session_is_let_go_of_then() {
-    use wz_capi_port::{QueryHolder, QueryableSink};
-    use wz_session_core::query_sink::{QueryRef, ReplyOut};
+    use wz_capi_port::QueryableSink;
+    use wz_session_core::query_sink::QueryRef;
 
     let_go_of_after_the_end(
         "demo/ended/q",
@@ -150,7 +150,7 @@ fn a_queryable_undeclared_after_a_step_ended_the_session_is_let_go_of_then() {
             complete: false,
             allowed_origin: Locality::Any,
             sink: QueryableSink::shared(
-                move |_query: &QueryRef<'_>, _out: &mut dyn ReplyOut, _holder: &dyn QueryHolder| {
+                move |_query: &QueryRef<'_>, _row: wz_capi_port::QueryRow| {
                     let _held = &guard;
                 },
             ),
@@ -324,14 +324,15 @@ fn local_get() -> wz_session_core::query_options::QueryOptions {
 /// that asked it open until the query is let go of: the kept query is left where this returns.
 #[cfg(feature = "queryable")]
 fn keeping(
-    engine: &SimEngine,
+    engine: &EngineHold<SimEngine>,
     key: &str,
-) -> Arc<std::sync::Mutex<Option<wz_capi_port::HeldQueryId>>> {
-    use wz_capi_port::{QueryHolder, QueryableSink};
-    use wz_session_core::query_sink::{QueryRef, ReplyOut};
+) -> Arc<std::sync::Mutex<Option<wz_capi_port::QueryRow>>> {
+    use wz_capi_port::{QueryRow, QueryableSink};
+    use wz_session_core::query_sink::QueryRef;
 
     let kept = Arc::new(std::sync::Mutex::new(None));
     let slot = kept.clone();
+    let reach = EngineHold::downgrade(engine);
     declare(
         engine,
         key,
@@ -339,12 +340,10 @@ fn keeping(
             history: false,
             complete: false,
             allowed_origin: Locality::Any,
-            sink: QueryableSink::shared(
-                move |query: &QueryRef<'_>, _out: &mut dyn ReplyOut, holder: &dyn QueryHolder| {
-                    *slot.lock().unwrap() =
-                        holder.keep_query(query).expect("room to keep the query");
-                },
-            ),
+            sink: QueryableSink::shared(move |_query: &QueryRef<'_>, row: QueryRow| {
+                let engine = reach.upgrade().expect("the session answering its query");
+                *slot.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
+            }),
         },
     );
     kept
@@ -392,7 +391,7 @@ fn a_get_cancelled_after_a_step_ended_the_session_is_let_go_of_then() {
             "the cancel let go of the get's callback"
         );
         assert_eq!(token.active(), 0, "and of the fan it held");
-        engine.release_held(held);
+        engine.release_query(held);
         SessionDrive::close(&*engine);
     });
 }
@@ -467,7 +466,7 @@ fn an_owners_gets_cancelled_after_a_step_ended_the_session_are_ended_then() {
             [7],
             "the cancellation ended it"
         );
-        engine.release_held(held);
+        engine.release_query(held);
         SessionDrive::close(&*engine);
         assert_eq!(*owner.ended.lock().unwrap(), [7], "once");
     });
@@ -502,13 +501,13 @@ fn a_kept_query_released_after_a_step_ended_the_session_lets_go_of_its_row() {
             (true, 1),
             "CONTROL: the ended session holds the kept query's row"
         );
-        engine.release_held(held);
+        engine.release_query(held);
         assert_eq!(
             engine.held_query(held),
             (false, 0),
             "the release let go of the keep and the row with it"
         );
-        engine.release_held(held);
+        engine.release_query(held);
         assert_eq!(engine.held_query(held), (false, 0), "nothing more");
         SessionDrive::close(&*engine);
     });
@@ -542,7 +541,7 @@ fn a_kept_query_released_after_a_step_ended_the_session_ends_the_get_it_held_ope
             engine.held_query(held).0,
             "CONTROL: and the ended session keeps the query"
         );
-        engine.release_held(held);
+        engine.release_query(held);
         assert!(
             leg.lock().unwrap().ended,
             "the release ended the get and let go of its callback"

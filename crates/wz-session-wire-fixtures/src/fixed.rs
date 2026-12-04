@@ -56,9 +56,10 @@ impl<const N: usize> Wire<N> {
     }
 }
 
-/// The room of [`opensyn`]: the header, the two VLEs, the length byte and a cookie of
-/// up to 127 bytes (a single-byte VLE length).
-pub const OPENSYN_BYTES: usize = 4 + 127;
+/// The room of [`opensyn`]: the header, the lease (a VLE of a `u32`, at most 5 bytes),
+/// the initial SN, the length byte and a cookie of up to 127 bytes (a single-byte VLE
+/// length).
+pub const OPENSYN_BYTES: usize = 1 + 5 + 1 + 1 + 127;
 /// The room of [`initsyn`].
 pub const INITSYN_BYTES: usize = 10;
 /// The room of [`frame`].
@@ -83,17 +84,27 @@ pub fn initsyn() -> Wire<INITSYN_BYTES> {
     wire
 }
 
-/// `OpenSyn` echoing `cookie` (parent flags 0x00 so the cookie carrier is present
-/// and the lease is in ms): lease VLE=0, initial_sn VLE=0, cookie_len VLE, cookie
-/// bytes.
-pub fn opensyn(cookie: &[u8]) -> Wire<OPENSYN_BYTES> {
+/// `OpenSyn` echoing `cookie` and stating the initiator's lease, `lease_ms`
+/// milliseconds (parent flags 0x00 so the cookie carrier is present and the lease is
+/// in ms): lease VLE, initial_sn VLE=0, cookie_len VLE, cookie bytes. The same bytes
+/// as `craft_opensyn_wire_with_lease`.
+pub fn opensyn(cookie: &[u8], lease_ms: u32) -> Wire<OPENSYN_BYTES> {
     assert!(
         cookie.len() < 0x80,
         "fixture: single-byte VLE cookie_len only"
     );
     let mut wire = Wire::new();
     wire.push(T_MID_OPEN);
-    wire.push(0x00); // lease VLE = 0
+    let mut lease = lease_ms;
+    loop {
+        let byte = (lease & 0x7f) as u8;
+        lease >>= 7;
+        if lease == 0 {
+            wire.push(byte);
+            break;
+        }
+        wire.push(byte | 0x80);
+    }
     wire.push(0x00); // initial_sn VLE = 0
     wire.push(cookie.len() as u8); // VLE cookie_len (< 0x80 single byte)
     wire.extend_from_slice(cookie);
@@ -137,7 +148,10 @@ pub fn fragment(reliable: bool, more: bool, sn: u64, payload: &[u8]) -> Wire<FRA
 #[cfg(all(test, feature = "alloc"))]
 mod tests {
     use super::*;
-    use crate::{craft_fragment_wire, craft_frame_wire, craft_initsyn_wire, craft_opensyn_wire};
+    use crate::{
+        craft_fragment_wire, craft_frame_wire, craft_initsyn_wire, craft_opensyn_wire,
+        craft_opensyn_wire_with_lease,
+    };
 
     /// The stack-buffer forms are the `Vec` forms: the same bytes for every shape the
     /// acceptor e2e sends (both fragment flag combinations, a cookie of every width up
@@ -148,10 +162,18 @@ mod tests {
         for len in [0usize, 1, 16, 127] {
             let cookie: alloc::vec::Vec<u8> = (0..len as u8).collect();
             assert_eq!(
-                opensyn(&cookie).as_slice(),
+                opensyn(&cookie, 0).as_slice(),
                 craft_opensyn_wire(&cookie).as_slice(),
                 "cookie of {len}"
             );
+            // Every width of the lease's VLE, to the widest a u32 takes.
+            for lease_ms in [1u32, 127, 128, 10_000, u32::MAX] {
+                assert_eq!(
+                    opensyn(&cookie, lease_ms).as_slice(),
+                    craft_opensyn_wire_with_lease(&cookie, lease_ms).as_slice(),
+                    "cookie of {len}, lease {lease_ms} ms"
+                );
+            }
         }
         for (sn, reliable) in [(0u64, true), (7, true), (127, false)] {
             assert_eq!(

@@ -1,6 +1,6 @@
 # zext: what a session's links, declarations and gets tell the program
 
-The C ABI is frozen at revision 7 and grows by additions (`docs/design/capi-abi-baseline.md`). This
+Within one ABI major the C ABI grows by additions alone (`docs/design/capi-abi-baseline.md`). This
 note fixes the doors that pay `debt-capi-ext-session-observability` before they are written: what a
 program reads of each link of its session (which side opened it, whether the two ends have told each
 other what they hold, what it lost after the session took it), batching that a link made later
@@ -104,7 +104,7 @@ typedef struct zext_link_facts_t {
   uint64_t lost_frames;        /* handed to the link and not written; past the base */
 } zext_link_facts_t;
 
-z_result_t zext_link_facts(const z_loaned_session_t *session, const z_loaned_link_t *link,
+z_result_t zext_link_get_facts(const z_loaned_session_t *session, const z_loaned_link_t *link,
                            zext_link_facts_t *out);
 
 typedef struct zext_session_links_t {
@@ -116,16 +116,16 @@ typedef struct zext_session_links_t {
   uint64_t lost_frames;    /* summed over the counted links, saturating; past the base */
 } zext_session_links_t;
 
-z_result_t zext_session_links(const z_loaned_session_t *session, zext_session_links_t *out);
+z_result_t zext_session_get_links(const z_loaned_session_t *session, zext_session_links_t *out);
 ```
 
-`zext_link_facts` reads the link a `z_info_links` callback or a link event is handed (or a clone of
+`zext_link_get_facts` reads the link a `z_info_links` callback or a link event is handed (or a clone of
 one), found among the session's links by its peer and its two ends as `z_info_links` writes them,
 and answers what the session says of it now. pico's `z_loaned_link_t` is upstream's layout and
-holds no handle on the session's link, so the door takes the session beside it. `zext_session_links`
+holds no handle on the session's link, so the door takes the session beside it. `zext_session_get_links`
 walks the session's links once, as `z_info_links` does, and counts them; nothing is sent and nothing
 waits. Both answer `Z_OK`; `Z_ERR_NULL` for a NULL argument; `Z_EINVAL` for a `struct_size` under
-the base, nothing written; `_Z_ERR_SESSION_CLOSED` for a closed session. `zext_link_facts` answers
+the base, nothing written; `_Z_ERR_SESSION_CLOSED` for a closed session. `zext_link_get_facts` answers
 `ZEXT_ERR_LINK_UNKNOWN` when no link of the session is the one named (it went since, or its ends
 were taken out of the value).
 
@@ -201,48 +201,47 @@ z_result_t zext_liveliness_token_redeclare(const z_loaned_liveliness_token_t *to
 ```
 
 Each tells the peer of every link that is up and that the entity's links admit (its link set, when it
-was declared on one) the entity's declaration again, under its id, as `zext_redeclare` tells every
-entity. Nothing the session holds changes. The answer is `zext_redeclare`'s: the number of links told
+was declared on one) the entity's declaration again, under its id, as `zext_session_redeclare` tells every
+entity. Nothing the session holds changes. The answer is `zext_session_redeclare`'s: the number of links told
 (0 when none is up), `Z_ERR_SESSION_CLOSED`, `ZEXT_ERR_UNSUPPORTED` for an engine that keeps no record
-of its declarations, `Z_ERR_NULL`; and `Z_ERR_INVALID` for an entity that was undeclared.
+of its declarations, `Z_ERR_NULL`; and `ZEXT_ERR_ENTITY_UNKNOWN` for an entity that was undeclared.
 
 **Engines.** The cooperative engine sends the row's declaration through each face's link as its replay
 does (`tell`, judged by the row's links); a face whose replay has not yet passed the row is not told
 twice, since its replay tells it, and no replay's cursor moves (`Core::reannounce`). The tokio
-engine keeps no record it tells again for `zext_redeclare` either, and answers both doors
+engine keeps no record it tells again for `zext_session_redeclare` either, and answers both doors
 `ZEXT_ERR_UNSUPPORTED` (`SessionEngine::redeclare_entity`'s provided answer).
 
 ## 4. A declaration watch narrowed to a key, with the phase of each event
 
-**Upstream.** Neither upstream has a declaration watch; wz's (`zext_decl_watch_declare`) watches one
+**Upstream.** Neither upstream has a declaration watch; wz's (`zext_declare_declaration_listener`) watches one
 kind of entity on every key, and names the peer only in a build with `remote-declaration-watch`.
 
 **The doors.**
 
 ```c
-typedef struct zext_decl_watch_options_t {
+typedef struct zext_declaration_listener_options_t {
   size_t struct_size;
   const z_loaned_keyexpr_t *keyexpr; /* NULL: every key */
-} zext_decl_watch_options_t;
+} zext_declaration_listener_options_t;
 
-void zext_decl_watch_options_default(zext_decl_watch_options_t *options);
-z_result_t zext_decl_watch_declare_with_options(const z_loaned_session_t *session,
-                                                zext_owned_decl_watch_t *watch, uint8_t entity,
-                                                const zext_decl_watch_options_t *options,
-                                                zext_decl_watch_fn *call,
-                                                zext_decl_watch_drop_fn *drop, void *context);
+void zext_declaration_listener_options_default(zext_declaration_listener_options_t *options);
+z_result_t zext_declare_declaration_listener(const z_loaned_session_t *session,
+                                             zext_owned_declaration_listener_t *listener,
+                                             zext_entity_kind_t entity,
+                                             zext_moved_closure_declaration_event_t *callback,
+                                             const zext_declaration_listener_options_t *options);
 
-#define ZEXT_DECL_PHASE_UNSTATED 0 /* a _LOST, which may span both */
-#define ZEXT_DECL_PHASE_INITIAL 1  /* held by the peer when the watch was declared */
-#define ZEXT_DECL_PHASE_LIVE 2     /* declared or retracted after, and every _SYNCED */
-/* appended to zext_decl_event_t: */
+#define ZEXT_DECLARATION_PHASE_UNSTATED 0 /* a _LOST, which may span both */
+#define ZEXT_DECLARATION_PHASE_INITIAL 1  /* held by the peer when the listener was declared */
+#define ZEXT_DECLARATION_PHASE_LIVE 2     /* declared or retracted after, and every _SYNCED */
+/* appended to zext_declaration_event_t: */
   uint8_t phase;
   uint8_t reserved_tail[7];       /* zero */
 ```
 
-`zext_decl_watch_declare` is `zext_decl_watch_declare_with_options` with NULL options. The doors are
-in every build with the watch (either capability), as `zext_decl_watch_declare` is; no capability of
-their own. A watch with a key is told a declaration whose key intersects it, the undeclaration of
+`zext_declare_declaration_listener` with NULL options listens on every key. The doors are in every
+build with the listener (either capability); no capability of their own. A watch with a key is told a declaration whose key intersects it, the undeclaration of
 each such declaration, and every `_SYNCED` and `_LOST`; the key is copied by the engine, so the
 program's key may be dropped once the door returns. An event names its peer in a build with
 `remote-declaration-watch`, as before. Every event carries its phase, the catch-up a watch is told as
@@ -322,8 +321,9 @@ after the drop. The tokio engine keeps no end of a get apart from the drop of it
 
 ## 6. A get to one node, on every engine, by its group when no link reaches it, with a report
 
-**Upstream.** Neither upstream addresses a get to one node. wz's `zext_get_to_peer` does on the tokio
-engine and refuses on the cooperative one.
+**Upstream.** Neither upstream addresses a get to one node. wz's get to one node (once a door of its own,
+now the `destination` of `zext_get`'s options) did on the tokio engine and was refused on the
+cooperative one.
 
 **The members of `zext_get_options_t`.**
 
@@ -338,7 +338,8 @@ engine and refuses on the cooperative one.
   (`docs/design/zext-publication-options.md` section 1), with the way it went: on a link, through a
   group, or not at all.
 
-The destination is admitted by the session's `targeted-query` policy, as `zext_get_to_peer`'s is.
+The destination is admitted by the session's `targeted-query` policy, in a build with `get-to-peer`;
+without it a destination is `ZEXT_ERR_UNSUPPORTED`.
 
 **Engines.** The cooperative engine honours the get's target (`QueryOptionsOf::target_peer`) in the
 fan of its legs: one leg, on the face whose peer is the node, or on the group whose member table
@@ -355,12 +356,12 @@ message's source is not the node the link reaches.
 **The doors.**
 
 ```c
-z_result_t zext_sample_link_peer(const z_loaned_sample_t *sample, z_id_t *out);
-z_result_t zext_query_link_peer(const z_loaned_query_t *query, z_id_t *out);
-z_result_t zext_reply_link_peer(const z_loaned_reply_t *reply, z_id_t *out);
+z_result_t zext_sample_get_link_peer(const z_loaned_sample_t *sample, z_id_t *out);
+z_result_t zext_query_get_link_peer(const z_loaned_query_t *query, z_id_t *out);
+z_result_t zext_reply_get_link_peer(const z_loaned_reply_t *reply, z_id_t *out);
 ```
 
-`Z_OK` with the zid the link's handshake gave; `Z_ERR_INVALID` for a message that came from the
+`Z_OK` with the zid the link's handshake gave; `ZEXT_ERR_NOT_FOUND` for a message that came from the
 session itself or that the program made, `out` left as it was; `Z_ERR_NULL`. A clone keeps it.
 
 **Engines.** The session's tables read a message off a face's records and do not know the zid the
@@ -371,10 +372,10 @@ A sample's, a query's and a reply's records carry it as a field (`SampleRef::lin
 built. A reply a consolidating get holds keeps it in its row (`HeldReply`), and a record
 with its timestamp hidden keeps it. The cooperative engine reads the
 face's peer as it hands each record out (`hand_lent_push_held`, `hand_query`, `hand_reply`,
-`hand_token`); a group's face names no node, so its messages answer `Z_ERR_INVALID`. The form that
+`hand_token`); a group's face names no node, so its messages answer `ZEXT_ERR_NOT_FOUND`. The form that
 hands messages out of the session's round (`wz_round`) keeps no face with them
 (`wz_capi_coop::LINK_PEER_CARRIED`), and the tokio engine's path of the C library is to be removed
-(P5): both answer the doors `ZEXT_ERR_UNSUPPORTED`, not `Z_ERR_INVALID`, so a program does not
+(P5): both answer the doors `ZEXT_ERR_UNSUPPORTED`, not `ZEXT_ERR_NOT_FOUND`, so a program does not
 read a message of a link as one of no link.
 
 **Size.** The capability is off by default and named by no release profile. Without it no view,
@@ -412,10 +413,12 @@ z_result_t zext_session_hold_transmit(const z_loaned_session_t *session, bool ho
 the link holds), on the calling thread, waiting at most `timeout_ms` in all (0: one try each); a put
 from another thread then finds every link held, as one behind a slow writer does, and answers as its
 congestion control says. `hold` false lets them go, from the thread that took them. `Z_OK`;
-`Z_ERR_GENERIC` (busy) when one was not taken in time, none then held; `Z_ERR_INVALID` for a hold
+`Z_ERR_GENERIC` (busy) when one was not taken in time, none then held; `Z_EINVAL` for a hold
 already held, a release with none, or a release from another thread; `Z_ERR_SESSION_CLOSED`. A link
-that comes up after is not held. A capability of its own, `transmit-hold`, which no release profile
-names.
+that comes up after is not held. A test door of `zext_testing.h` (rule H4 of
+`docs/design/zext-conventions.md`), exported by a build with `testing-doors`, wz's test hooks; the
+engine's hold is a capability of its own, `transmit-hold`, which implies `testing-doors`. No release
+profile names either.
 
 **Engines.** The cooperative engine keeps the hold where each link's send place is a lock of its own
 that a read task beside the program's calls waits on: the multi-threaded arm without the round
@@ -445,24 +448,31 @@ is to be removed (`docs/c-abi-engine-and-memory.md`, P5).
 
 typedef struct zext_declaration_t {
   size_t struct_size;
-  uint8_t kind;                        /* ZEXT_DECLARE_* */
+  /* uint32_t reserved_size on a 32-bit target (rule V3a) */
+  zext_declaration_kind_t kind;   /* ZEXT_DECLARE_* */
+  uint8_t reserved_kind[7];       /* zero */
   const z_loaned_keyexpr_t *keyexpr;
-  void *callback;                      /* the kind's moved closure; NULL for a publisher, a token */
-  void *options;                       /* the kind's upstream options; NULL for the defaults */
-  void *entity;                        /* the kind's owned handle, written when the open succeeds */
+  zext_declaration_data_t data;   /* the kind's moved closure (none for a publisher, a token),
+                                     its upstream options (NULL for the defaults) and its owned
+                                     handle, written when the open succeeds */
 } zext_declaration_t;
 
-z_result_t zext_open_declared(z_owned_session_t *session, z_moved_config_t *config,
-                              const z_open_options_t *options, zext_declaration_t *declarations,
-                              size_t count);
-z_result_t zext_close_declared(z_loaned_session_t *session, zext_declaration_t *declarations,
-                               size_t count);
+typedef struct zext_open_options_t {
+  size_t struct_size;
+  zext_declaration_t *declarations;
+  size_t count;
+} zext_open_options_t;           /* zext_close_options_t has the same members */
+
+z_result_t zext_open(z_owned_session_t *session, z_moved_config_t *config,
+                     const z_open_options_t *options, const zext_open_options_t *ext);
+z_result_t zext_close(z_loaned_session_t *session, const z_close_options_t *options,
+                      const zext_close_options_t *ext);
 ```
 
-`zext_open_declared` makes the session and declares every entity before the session's first link is
+`zext_open` makes the session and declares every entity before the session's first link is
 up, so every peer is told the whole set in its first replay; a step that fails undoes every step
 before it, in reverse, and the session is not opened: every handle is left null and every closure is
-dropped. `zext_close_declared` undeclares the entities, the last first, and closes the session; every
+dropped. `zext_close` undeclares the entities, the last first, and closes the session; every
 step is made and the call answers the first step's code that was not `Z_OK`.
 
 **Engines.** The cooperative engine assembles the session with its links held back

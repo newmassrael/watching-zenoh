@@ -34,14 +34,14 @@ use std::ffi::CString;
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard};
 
 use crate::app_transport::{
-    transport_of, zext_config_transport, zext_link_kind_t, zext_link_result_t, zext_link_t,
+    transport_of, zext_config_set_transport, zext_link_kind_t, zext_link_result_t, zext_link_t,
     zext_loaned_transport_t, zext_owned_transport_t, zext_transport_accepted, zext_transport_drop,
     zext_transport_event, zext_transport_loan, zext_transport_move, zext_transport_new,
     zext_transport_received, zext_transport_t, ZEXT_LINK_CLOSED, ZEXT_LINK_EVENT_CLOSED,
     ZEXT_LINK_EVENT_CONNECTED, ZEXT_LINK_EVENT_WRITABLE, ZEXT_LINK_OK, ZEXT_LINK_STREAM_DIAL,
     ZEXT_LINK_STREAM_LISTEN, ZEXT_LINK_WOULD_BLOCK,
 };
-use crate::drive_mode::{zext_config_drive, ZEXT_DRIVE_APPLICATION};
+use crate::drive_mode::{zext_config_set_drive, ZEXT_DRIVE_APPLICATION};
 use crate::result::{ZResult, ZEXT_ERR_LINK_FULL, Z_OK};
 use crate::session::{engine_held, session_handle};
 use crate::session_step::zext_session_step;
@@ -240,7 +240,7 @@ impl World {
     }
 
     /// A client session dialling the listening session, driven by the application
-    /// (`zext_config_drive`) on the test's thread: its open turns nothing and only begins the
+    /// (`zext_config_set_drive`) on the test's thread: its open turns nothing and only begins the
     /// dial, so its link comes up in the turns that follow.
     pub(crate) fn driven(self: &Arc<Self>) -> Node {
         self.open(Z_CONFIG_CONNECT_KEY, true)
@@ -303,7 +303,7 @@ impl World {
                 Z_OK
             );
             assert_eq!(
-                zext_config_transport(
+                zext_config_set_transport(
                     z_config_loan_mut(&mut config),
                     zext_transport_loan(transport)
                 ),
@@ -311,7 +311,7 @@ impl World {
             );
             if driven {
                 assert_eq!(
-                    zext_config_drive(z_config_loan_mut(&mut config), ZEXT_DRIVE_APPLICATION),
+                    zext_config_set_drive(z_config_loan_mut(&mut config), ZEXT_DRIVE_APPLICATION),
                     Z_OK
                 );
             }
@@ -497,7 +497,11 @@ impl World {
         for session in stepped {
             // SAFETY: a session of the world's, whose handle stands while it is stepped (`Node`).
             let step = unsafe {
-                zext_session_step(z_session_loan(session as *const z_owned_session_t), 0)
+                zext_session_step(
+                    z_session_loan(session as *const z_owned_session_t),
+                    0,
+                    core::ptr::null_mut(),
+                )
             };
             if step != Z_OK {
                 let mut state = self.state();

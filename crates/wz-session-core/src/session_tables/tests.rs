@@ -1298,6 +1298,7 @@ fn a_verdict_read_while_its_rows_slot_is_taken_again_is_its_own_or_none() {
     });
     let verdicts = FilterVerdicts::new();
     let turns = AtomicU32::new(0);
+    let read = AtomicBool::new(false);
     let done = AtomicBool::new(false);
     let first = tables
         .declare_write_filter(Plane::Subscribers, "held", false)
@@ -1307,7 +1308,10 @@ fn a_verdict_read_while_its_rows_slot_is_taken_again_is_its_own_or_none() {
     std::thread::scope(|scope| {
         let reader = scope.spawn(|| {
             let (mut own, mut none) = (0u32, 0u32);
-            while !done.load(Ordering::Acquire) {
+            loop {
+                // One read more once the last walk is published: a reader scheduled late still
+                // reads past every turn.
+                let last = done.load(Ordering::Acquire);
                 match verdicts.holds_back(first) {
                     Some(true) => own += 1,
                     Some(false) => panic!("a later row's verdict was read through the first"),
@@ -1319,9 +1323,17 @@ fn a_verdict_read_while_its_rows_slot_is_taken_again_is_its_own_or_none() {
                         none += 1;
                     }
                 }
+                read.store(true, Ordering::Release);
+                if last {
+                    break;
+                }
             }
             (own, none)
         });
+        // The turns begin once the reader has read the row, so its reads overlap them.
+        while !read.load(Ordering::Acquire) {
+            std::thread::yield_now();
+        }
         let mut row = first;
         for turn in 1..=2_000u32 {
             assert!(tables.undeclare_write_filter_quietly(row).is_some());
@@ -1333,9 +1345,13 @@ fn a_verdict_read_while_its_rows_slot_is_taken_again_is_its_own_or_none() {
             verdicts.publish(tables.kept_write_filters(), |_| false);
         }
         done.store(true, Ordering::Release);
-        let (_, none) = reader
+        let (own, none) = reader
             .join()
             .expect("the reader read every verdict it was owed");
+        assert!(
+            own > 0,
+            "CONTROL: the reader read the row's own verdict first"
+        );
         assert!(none > 0, "CONTROL: the reader read the row gone at last");
     });
     assert_eq!(verdicts.holds_back(first), None);
@@ -3292,6 +3308,158 @@ fn a_key_the_key_arena_has_no_room_for_is_refused_as_a_full_table() {
     );
 }
 
+/// A declaration of any kind refused through the one declaration body spends no entity id and
+/// keeps no key: refused for want of room for its key in the key arena, and for want of an id,
+/// it leaves the arena's blocks, the declarations and the rows as they were, and the next entity
+/// takes the id the refused one would have.
+///
+/// Turned red by `admit_key` taking an id or keeping the key of a declaration it refuses
+/// (`first id`, `no block kept`), or by an arm of `declare_entity_on` that admits a kind past
+/// its key's refusal (`refused`).
+#[test]
+fn a_refused_declaration_spends_no_id_and_keeps_no_key() {
+    let rows = small_rows();
+    let (mut tables, space) = placed::<Calls>(&rows, 16);
+    let used = space.counts().used;
+    let long = "k".repeat(64);
+    let asks: [EntityAsk<'_, Calls>; 4] = [
+        EntityAsk::Subscriber {
+            origin: Locality::Any,
+            callback: 1,
+        },
+        EntityAsk::Queryable {
+            origin: Locality::Any,
+            complete: false,
+            history: false,
+            callback: 2,
+        },
+        EntityAsk::Token,
+        EntityAsk::LivelinessSubscriber {
+            history: false,
+            callback: 3,
+        },
+    ];
+    for ask in asks {
+        let refused = tables
+            .declare_entity(&long, KeyForm::default(), ask)
+            .unwrap_err();
+        assert_eq!(refused.why, RegisterError::TableFull, "refused");
+        assert_eq!(refused.kept, (None, None));
+    }
+    assert_eq!(space.counts().used, used, "no block kept");
+    assert_eq!(tables.keyexprs().len(), 0);
+    assert_eq!(tables.subscribers().len(), 0);
+    assert_eq!(tables.next_entity_id(), Some(1), "first id");
+
+    tables.entity_ids_from(None);
+    let refused = tables
+        .declare_entity("k", KeyForm::default(), EntityAsk::Token)
+        .unwrap_err();
+    assert_eq!(refused.why, RegisterError::IdsExhausted);
+    assert_eq!(space.counts().used, used, "no block kept without an id");
+    assert_eq!(tables.subscribers().len(), 0);
+}
+
+/// A declaration refused at its entity's row gives back every hold it took: the declaration its
+/// key is named by is held as before, the one of its own key its caller handed stays the
+/// caller's, and the refusal names no hold for the caller to let go of.
+///
+/// Turned red by `Declaring::admit_if` or `EntityPlace::put` taking a hold before the row's room
+/// is known (`as before`), or by a refusal that takes the hold its caller handed (`the
+/// caller's`).
+#[test]
+fn a_refused_insert_gives_back_every_hold_it_took() {
+    let mut tables = Tables::new();
+    tables.limit_to(&TableRows {
+        subscribers: 1,
+        ..rows()
+    });
+    subscribe(&mut tables, "demo/a", Locality::Any, 1);
+    let held = tables.declare_keyexpr("demo").unwrap();
+    let holds = |tables: &Tables, handle| tables.keyexprs().get(handle).map(|row| row.holds());
+    let named = KeyForm {
+        prefix: Some(held.handle),
+        own: None,
+        retraction: Retraction::ById,
+    };
+    let refused = tables
+        .declare_entity(
+            "demo/b",
+            named,
+            EntityAsk::Subscriber {
+                origin: Locality::Any,
+                callback: 2,
+            },
+        )
+        .unwrap_err();
+    assert_eq!(refused.why, RegisterError::TableFull);
+    assert!(matches!(refused.callback, TakenRow::Subscriber(2)));
+    assert_eq!(refused.kept, (None, None));
+    assert_eq!(holds(&tables, held.handle), Some(1), "as before");
+
+    let own = tables.declare_keyexpr("demo/c").unwrap();
+    let handed = KeyForm {
+        prefix: Some(held.handle),
+        own: Some(OwnDeclaration::handed(own.handle)),
+        retraction: Retraction::ById,
+    };
+    let refused = tables
+        .declare_entity(
+            "demo/c/x",
+            handed,
+            EntityAsk::Subscriber {
+                origin: Locality::Any,
+                callback: 3,
+            },
+        )
+        .unwrap_err();
+    assert_eq!(refused.kept, (None, None));
+    assert_eq!(holds(&tables, held.handle), Some(1), "as before");
+    assert_eq!(holds(&tables, own.handle), Some(1), "the caller's");
+    assert_eq!(
+        tables.undeclare_keyexpr(own.handle),
+        Some(own.id),
+        "the caller's hold is the one left"
+    );
+}
+
+/// Each kind of the one table of entities is held to its own bound: at its bound a kind is
+/// refused while the table has room and another kind is admitted, and each kind's walk reads its
+/// own rows alone.
+///
+/// Turned red by `subscriber_kind_has_room` reading another kind's count, or by a view's walk
+/// that reads every kind.
+#[test]
+fn a_kind_at_its_bound_is_refused_while_another_kind_admits() {
+    let rows = small_rows();
+    let (mut tables, _) = placed::<Calls>(&rows, 256);
+    tables
+        .declare_queryable("q/1", Locality::Any, false, KeyForm::default(), 1)
+        .expect("CONTROL: under the queryables' bound");
+    let refused = tables
+        .declare_queryable("q/2", Locality::Any, false, KeyForm::default(), 2)
+        .unwrap_err();
+    assert_eq!(refused.why, RegisterError::TableFull);
+    assert!(tables.subscribers().len() < tables.subscribers().capacity());
+    tables
+        .declare_token("t/1", KeyForm::default())
+        .expect("another kind admits");
+    assert!(tables.declare_token("t/2", KeyForm::default()).is_err());
+    tables
+        .declare_liveliness_subscriber("l/1", false, KeyForm::default(), 3)
+        .expect("another kind admits");
+    for (n, key) in [(4, "s/1"), (5, "s/2")] {
+        tables
+            .declare_subscriber(key, Locality::Any, KeyForm::default(), n)
+            .expect("under the subscribers' bound");
+    }
+    assert_eq!(tables.tokens().iter().count(), 1);
+    assert_eq!(tables.queryables().iter().count(), 1);
+    assert_eq!(tables.liveliness_subscribers().iter().count(), 1);
+    assert_eq!(tables.subscribers_for("**", false).count(), 2);
+    assert_eq!(tables.subscribers().len(), 5);
+}
+
 /// Rows of one text take one block of the key arena between them, whoever made the first: a
 /// subscriber on a key the session declared shares the declaration's block. The CONTROL is a
 /// subscriber on another text, which takes a block of its own.
@@ -4526,13 +4694,22 @@ fn a_rows_key_carries_the_gate_judgement_made_when_the_row_was() {
     let admitted = tables.tokens().get(admitted.handle).unwrap().key();
     let named = tables.named(admitted).unwrap();
     assert!(named.is_proven());
-    assert!(named.check_outbound().is_ok());
+    assert!(named
+        .check_outbound(crate::session_init_params::OutboundKeyGate::Canon)
+        .is_ok());
     let refused = tables.tokens().get(refused.handle).unwrap().key();
     let named = tables.named(refused).unwrap();
     assert!(!named.is_proven());
     assert!(
-        named.check_outbound().is_err(),
+        named
+            .check_outbound(crate::session_init_params::OutboundKeyGate::Canon)
+            .is_err(),
         "each send judges it and refuses it"
+    );
+    assert_eq!(
+        named.check_outbound(crate::session_init_params::OutboundKeyGate::AsHeld),
+        Ok(()),
+        "a session that sends keys as held sends it"
     );
     assert!(!tables.named_by("demo/y", 0).unwrap().is_proven());
 }
@@ -4551,7 +4728,13 @@ fn without_the_outbound_gate_a_rows_key_is_sent_as_held() {
     };
     let declared = tables.declare_token("**/c/*", form).unwrap();
     let key = tables.tokens().get(declared.handle).unwrap().key();
-    assert_eq!(tables.named(key).unwrap().check_outbound(), Ok(()));
+    assert_eq!(
+        tables
+            .named(key)
+            .unwrap()
+            .check_outbound(crate::session_init_params::OutboundKeyGate::Canon),
+        Ok(())
+    );
 }
 
 #[test]
@@ -5434,6 +5617,217 @@ fn a_peers_subscriber_interest_is_answered_out_of_the_tables() {
         peer.sub_interest_reply(&tables, &SubInterestReply::Final { interest_id: 8 }),
         None
     );
+}
+
+/// A peer's Interest of a link encoded and read back where its frame lies, as the receive lends
+/// it: `kinds` on the literal `key`, CURRENT and FUTURE as given.
+#[cfg(all(
+    feature = "alloc",
+    feature = "declare-subscriber",
+    feature = "interest-future",
+    feature = "declare-undeclare"
+))]
+fn lent_interest(
+    id: u64,
+    kinds: crate::interest_build::InterestKinds,
+    (current, future, aggregate): (bool, bool, bool),
+    key: &str,
+) -> Vec<u8> {
+    crate::interest_build::build_interest_kinds_with_aggregate(
+        id,
+        kinds,
+        current,
+        future,
+        aggregate,
+        0,
+        Some(key),
+    )
+    .expect("a literal key builds")
+    .try_as_borrowed()
+    .expect("a borrowed view")
+    .encode_to_vec()
+}
+
+/// A linked peer's Interest is read for an answer written from the tables with nothing staged: a
+/// CURRENT one is handed over with its kinds, its key and, where its FUTURE half is kept, the id
+/// its row took from the tables' one space; its answer having told the aggregated declaration, the
+/// row holds it as told, so a later subscriber it meets is not told it again. Its end retires the
+/// row and is answered with nothing; a FUTURE one alone is kept and not answered. The CONTROL is
+/// the same Interest where the peer keeps nothing: handed over with no row and none kept. Turned
+/// red by an answer staged in the side, a row kept where it is not asked, an id the row took
+/// that the answer is not handed, or an end that leaves the row.
+#[cfg(all(
+    feature = "alloc",
+    feature = "declare-subscriber",
+    feature = "interest-future",
+    feature = "declare-undeclare"
+))]
+#[test]
+fn a_links_interest_is_read_for_its_answer_and_kept_for_its_future() {
+    use crate::interest_build::InterestKinds;
+    use crate::pubsub::{LinkKey, SubscriberPeer};
+    use sce_forge_runtime::codec::SceCursor;
+    let read =
+        |peer: &mut SubscriberPeer, tables: &mut SessionTables<Sinks>, wire: &[u8], keeps: bool| {
+            let view = wz_codecs::interest::InterestView::decode(&mut SceCursor::new(wire))
+                .expect("it decodes");
+            let mut answered = Vec::new();
+            peer.take_link_interest(tables, &view, 0, keeps, &mut |_, interest| {
+                assert_eq!(interest.key, LinkKey::Key("a/*"), "its key, resolved");
+                answered.push((
+                    interest.id,
+                    interest.subscribers,
+                    interest.queryables,
+                    interest.aggregate,
+                    interest.kept,
+                ));
+                interest.aggregate && interest.kept.is_some()
+            });
+            answered
+        };
+    let both = (true, true, true);
+    let asked = lent_interest(7, InterestKinds::SUBSCRIBERS, both, "a/*");
+    for keeps in [false, true] {
+        let mut tables = SessionTables::<Sinks>::new();
+        tables
+            .declare_subscriber("a/b", Locality::Any, KeyForm::default(), Counted::default())
+            .unwrap();
+        let mut peer: SubscriberPeer = SubscriberPeer::default();
+        let next = tables.next_entity_id();
+        let answered = read(&mut peer, &mut tables, &asked, keeps);
+        assert_eq!(
+            answered.len(),
+            1,
+            "keeps {keeps}: the CURRENT Interest is answered"
+        );
+        let (id, subscribers, queryables, aggregate, kept) = answered[0];
+        assert_eq!(
+            (id, subscribers, queryables, aggregate),
+            (7, true, false, true),
+            "keeps {keeps}: its id and what it asks"
+        );
+        assert!(
+            !peer.has_staged_sub_interest_replies(),
+            "keeps {keeps}: nothing is staged"
+        );
+        if !keeps {
+            assert_eq!(kept, None, "CONTROL: no row is kept");
+            assert_eq!(peer.interest_count(), 0, "CONTROL: none is held");
+            continue;
+        }
+        assert_eq!(kept, next, "the row took the tables' next id");
+        assert_eq!(peer.interest_count(), 1, "the FUTURE half is kept");
+        let mut told = Vec::new();
+        assert!(
+            !peer.ask_declared("a/c", &mut |id, key| {
+                told.push((id, std::string::String::from(key)));
+                true
+            }),
+            "an aggregated Interest asks for no subscriber by itself"
+        );
+        assert!(
+            told.is_empty(),
+            "the declaration the answer told is not told again"
+        );
+        let end = crate::interest_build::build_interest_final(7)
+            .try_as_borrowed()
+            .expect("a borrowed view")
+            .encode_to_vec();
+        assert!(
+            read(&mut peer, &mut tables, &end, keeps).is_empty(),
+            "its end is answered with nothing"
+        );
+        assert_eq!(peer.interest_count(), 0, "its end retires the row");
+        let future = lent_interest(8, InterestKinds::SUBSCRIBERS, (false, true, false), "a/**");
+        assert!(
+            read(&mut peer, &mut tables, &future, keeps).is_empty(),
+            "a FUTURE Interest alone is not answered"
+        );
+        assert_eq!(peer.interest_count(), 1, "and is kept");
+    }
+}
+
+/// The FUTURE Interests a peer's side keeps ask for a subscriber as zenoh's peer tells a
+/// south-bound face: a plain one by the subscriber's own declaration and retraction, an aggregated
+/// one by its declaration under its own key once, at the first subscriber that meets it, and its
+/// retraction after the last that met it went; a declaration its frame had no room for is held
+/// untold, for the next subscriber to tell. A subscriber neither meets is asked for by none. The
+/// CONTROL is a subscriber off both keys. Turned red by an aggregated declaration told again for
+/// each subscriber, held as told when it was not, retracted while one still meets it, or a plain
+/// Interest not asking.
+#[cfg(all(
+    feature = "alloc",
+    feature = "declare-subscriber",
+    feature = "interest-future",
+    feature = "declare-undeclare"
+))]
+#[test]
+fn a_kept_interest_asks_for_a_subscriber_by_itself_or_once_aggregated() {
+    use crate::interest_build::InterestKinds;
+    use crate::pubsub::SubscriberPeer;
+    use sce_forge_runtime::codec::SceCursor;
+    let mut tables = SessionTables::<Sinks>::new();
+    let mut peer: SubscriberPeer = SubscriberPeer::default();
+    let future = (false, true, false);
+    for wire in [
+        lent_interest(7, InterestKinds::SUBSCRIBERS, future, "a/**"),
+        lent_interest(8, InterestKinds::SUBSCRIBERS, (false, true, true), "a/*"),
+    ] {
+        let view = wz_codecs::interest::InterestView::decode(&mut SceCursor::new(&wire))
+            .expect("it decodes");
+        peer.take_link_interest(&mut tables, &view, 0, true, &mut |_, _| {
+            unreachable!("a FUTURE Interest alone is not answered")
+        });
+    }
+    assert_eq!(peer.interest_count(), 2, "both are kept");
+    let mut told = Vec::new();
+    let mut declare = |peer: &mut SubscriberPeer, key: &str, room: bool| {
+        let plain = peer.ask_declared(key, &mut |id, at| {
+            told.push((id, std::string::String::from(at)));
+            room
+        });
+        (plain, core::mem::take(&mut told))
+    };
+    assert_eq!(
+        declare(&mut peer, "b/x", true),
+        (false, Vec::new()),
+        "CONTROL: a subscriber off both keys is asked for by none"
+    );
+    let untold = declare(&mut peer, "a/b", false);
+    assert_eq!(untold.1.len(), 1, "the aggregated one is asked to be told");
+    let first = declare(&mut peer, "a/b", true);
+    assert_eq!(first.1, untold.1, "what had no room is told by the next");
+    assert!(first.0, "the plain Interest asks for it");
+    assert_eq!(first.1.len(), 1, "the aggregated one is told once");
+    let (aggregate_id, key) = first.1[0].clone();
+    assert_eq!(key, "a/*", "under its own key");
+    assert_eq!(
+        declare(&mut peer, "a/c", true),
+        (true, Vec::new()),
+        "the aggregated declaration is not told again"
+    );
+    let b = tables
+        .declare_subscriber("a/b", Locality::Any, KeyForm::default(), Counted::default())
+        .unwrap();
+    let c = tables
+        .declare_subscriber("a/c", Locality::Any, KeyForm::default(), Counted::default())
+        .unwrap();
+    let mut gone = Vec::new();
+    assert!(tables.undeclare_subscriber(b.handle).is_some());
+    assert!(
+        peer.ask_retracted(&tables, "a/b", &mut |id| {
+            gone.push(id);
+            true
+        }),
+        "the plain Interest asked for the retraction"
+    );
+    assert!(gone.is_empty(), "a/c still meets the aggregated one");
+    assert!(tables.undeclare_subscriber(c.handle).is_some());
+    assert!(peer.ask_retracted(&tables, "a/c", &mut |id| {
+        gone.push(id);
+        true
+    }));
+    assert_eq!(gone, [aggregate_id], "retracted after the last that met it");
 }
 
 /// Tables told to keep no peer's Interest (the `interest-future` policy off) answer a subscriber
@@ -6734,7 +7128,8 @@ const ONE_SESSION: RegionLines<SESSION_TABLE_LINES> = SessionTables::<Calls, Reg
 /// Tables of the region policy of all zero bytes are empty and refuse nothing they are asked to
 /// read; placed by their description, each holds its build's bound of rows and keeps its keys in
 /// the region's key arena. Turned red by a table left out of `SessionTables::places`, by the key
-/// handle's line left out, or by a zero field that is not an empty one.
+/// handle's line left out, by a zero field that is not an empty one, or, under AddressSanitizer,
+/// by a key the tables handed out still held when the block goes back.
 #[test]
 fn region_tables_of_zero_bytes_placed_by_their_description_declare_and_undeclare() {
     let layout = std::alloc::Layout::new::<OneSession>();
@@ -6785,10 +7180,18 @@ fn region_tables_of_zero_bytes_placed_by_their_description_declare_and_undeclare
     assert_eq!(refused.why, RegisterError::TableFull);
     let undeclared = tables.undeclare_subscriber(first.handle).unwrap();
     assert_eq!(undeclared.taken.unwrap(), 1);
+    // The retraction holds the subscriber's key past its row, in the block's key arena: it is let
+    // go of while that arena is still there, not after the block went back below.
+    let retraction = undeclared
+        .retraction
+        .expect("the handle named a subscriber's row");
+    assert_eq!(retraction.key(), "a/b");
+    drop(retraction);
     let declared = tables.declare_keyexpr("k/one").unwrap();
     assert_eq!(declared.id, 1, "a zero expression id mints 1 first");
-    // SAFETY: the tables are dropped once, in place, while the key arena their keys lie in is still
-    // in the block; then the block goes back with its layout.
+    // SAFETY: no key the tables handed out is held any more; the tables are dropped once, in place,
+    // while the key arena their keys lie in is still in the block; then the block goes back with
+    // its layout.
     unsafe {
         core::ptr::drop_in_place(core::ptr::addr_of_mut!((*session).tables));
         std::alloc::dealloc(block, layout);

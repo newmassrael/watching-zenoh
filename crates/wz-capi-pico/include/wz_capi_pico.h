@@ -56,7 +56,7 @@ typedef int8_t z_result_t;
 #define Z_OK ((z_result_t)0)
 #define Z_ERR_GENERIC ((z_result_t)-128)
 #define Z_ERR_NULL ((z_result_t)-127)
-#define Z_ERR_INVALID ((z_result_t)-1)
+#define Z_EINVAL ((z_result_t)-75)
 
 /* --------------------------------------------------------------- config keys */
 

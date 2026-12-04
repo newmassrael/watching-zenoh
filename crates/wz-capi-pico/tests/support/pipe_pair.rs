@@ -27,13 +27,16 @@ use std::sync::{Arc, Condvar, Mutex, Once};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+#[path = "program_transports.rs"]
+mod program_transports;
+use program_transports::ProgramTransports;
+
 use wz_capi_pico::app_transport::{
-    zext_config_transport, zext_link_kind_t, zext_link_result_t, zext_link_t,
-    zext_loaned_transport_t, zext_owned_transport_t, zext_transport_accepted, zext_transport_drop,
-    zext_transport_event, zext_transport_loan, zext_transport_move, zext_transport_new,
-    zext_transport_received, zext_transport_t, ZEXT_LINK_CLOSED, ZEXT_LINK_EVENT_CLOSED,
-    ZEXT_LINK_EVENT_CONNECTED, ZEXT_LINK_EVENT_WRITABLE, ZEXT_LINK_GROUP, ZEXT_LINK_OK,
-    ZEXT_LINK_STREAM_DIAL, ZEXT_LINK_STREAM_LISTEN, ZEXT_LINK_WOULD_BLOCK,
+    zext_config_set_transport, zext_link_kind_t, zext_link_result_t, zext_link_t,
+    zext_loaned_transport_t, zext_owned_transport_t, zext_transport_accepted, zext_transport_event,
+    zext_transport_loan, zext_transport_received, zext_transport_t, ZEXT_LINK_CLOSED,
+    ZEXT_LINK_EVENT_CLOSED, ZEXT_LINK_EVENT_CONNECTED, ZEXT_LINK_EVENT_WRITABLE, ZEXT_LINK_GROUP,
+    ZEXT_LINK_OK, ZEXT_LINK_STREAM_DIAL, ZEXT_LINK_STREAM_LISTEN, ZEXT_LINK_WOULD_BLOCK,
 };
 use wz_capi_pico::result::ZEXT_ERR_LINK_FULL;
 use wz_capi_pico::{
@@ -226,8 +229,8 @@ impl Side {
 
 #[derive(Default)]
 pub(crate) struct Pipe {
-    /// Each side's owned transport, at a stable address, as an address; 0 once dropped.
-    owned: [AtomicUsize; 2],
+    /// Each side's owned transport, by `Side::index`.
+    transports: ProgramTransports,
     /// The listening side's listener link, 0 while it has none.
     listener: AtomicU64,
     /// Each side's end of the pair, 0 while there is no pair.
@@ -269,9 +272,9 @@ impl Pipe {
             drop(connecting);
             std::thread::sleep(Duration::from_millis(1));
             // A link closed since is refused by name; the report is then moot.
-            let _ = unsafe {
-                zext_transport_event(self.loan(Side::Dialling), link, ZEXT_LINK_EVENT_CONNECTED)
-            };
+            let _ = self.through(Side::Dialling, |transport| unsafe {
+                zext_transport_event(transport, link, ZEXT_LINK_EVENT_CONNECTED)
+            });
             connecting = self.connecting.lock().unwrap();
         }
     }
@@ -285,13 +288,10 @@ impl Pipe {
         thread.join().expect("the pipe's thread ends");
     }
 
-    /// The loan of `side`'s transport, or null once it was dropped (every call on a null loan is
-    /// refused by name).
-    fn loan(&self, side: Side) -> *const zext_loaned_transport_t {
-        match self.owned[side.index()].load(Ordering::SeqCst) {
-            0 => std::ptr::null(),
-            raw => unsafe { zext_transport_loan(raw as *const zext_owned_transport_t) },
-        }
+    /// Run `f` with a loan of `side`'s transport, counted inside it until `f` returns: a null
+    /// loan, which every call refuses by name, once it was dropped.
+    fn through<R>(&self, side: Side, f: impl FnOnce(*const zext_loaned_transport_t) -> R) -> R {
+        self.transports.call(side.index(), f)
     }
 
     /// Forget the pair `link` is an end of and tell the other end it closed.
@@ -306,9 +306,9 @@ impl Pipe {
         let peer = self.ends[side.other().index()].swap(0, Ordering::SeqCst);
         self.waiting[side.other().index()].store(0, Ordering::SeqCst);
         if peer != 0 {
-            let _ = unsafe {
-                zext_transport_event(self.loan(side.other()), peer, ZEXT_LINK_EVENT_CLOSED)
-            };
+            let _ = self.through(side.other(), |transport| unsafe {
+                zext_transport_event(transport, peer, ZEXT_LINK_EVENT_CLOSED)
+            });
         }
     }
 }
@@ -342,12 +342,14 @@ unsafe extern "C" fn on_open(
             // The listening program accepts the dial, and the two ends are paired before the
             // dial is answered, so neither side sends into nothing.
             let mut accepted: zext_link_t = 0;
-            if zext_transport_accepted(
-                pipe.loan(Side::Listening),
-                pipe.listener.load(Ordering::SeqCst),
-                ACCEPTED_REMOTE.as_ptr(),
-                &mut accepted,
-            ) != Z_OK
+            if pipe.through(Side::Listening, |transport| {
+                zext_transport_accepted(
+                    transport,
+                    pipe.listener.load(Ordering::SeqCst),
+                    ACCEPTED_REMOTE.as_ptr(),
+                    &mut accepted,
+                )
+            }) != Z_OK
             {
                 return ZEXT_LINK_CLOSED;
             }
@@ -381,7 +383,9 @@ unsafe extern "C" fn on_send(
     // Registered before the bytes are handed over, so a drain that follows a full refusal at
     // once finds the sender waiting.
     pipe.waiting[side.index()].store(link, Ordering::SeqCst);
-    let rc = zext_transport_received(pipe.loan(side.other()), peer, data, len, std::ptr::null());
+    let rc = pipe.through(side.other(), |transport| {
+        zext_transport_received(transport, peer, data, len, std::ptr::null())
+    });
     if rc == ZEXT_ERR_LINK_FULL {
         // Nothing was taken; the send waits for the other end to be read down.
         return ZEXT_LINK_WOULD_BLOCK;
@@ -413,7 +417,9 @@ unsafe extern "C" fn on_drained(context: *mut c_void, _link: zext_link_t) {
     let sender = ctx.side.other();
     let waiting = pipe.waiting[sender.index()].swap(0, Ordering::SeqCst);
     if waiting != 0 {
-        let _ = zext_transport_event(pipe.loan(sender), waiting, ZEXT_LINK_EVENT_WRITABLE);
+        let _ = pipe.through(sender, |transport| {
+            zext_transport_event(transport, waiting, ZEXT_LINK_EVENT_WRITABLE)
+        });
     }
 }
 
@@ -437,25 +443,16 @@ pub(crate) fn make_transport(pipe: &Arc<Pipe>, side: Side) -> *mut zext_owned_tr
         drained: Some(on_drained),
         drop: Some(on_drop),
     };
-    let owned: *mut zext_owned_transport_t = Box::into_raw(Box::new(unsafe { std::mem::zeroed() }));
-    assert_eq!(unsafe { zext_transport_new(owned, &calls) }, Z_OK);
-    pipe.owned[side.index()].store(owned as usize, Ordering::SeqCst);
-    owned
+    pipe.transports.make(side.index(), &calls)
 }
 
-/// Release the program's reference to `side`'s transport and free its slot. The pipe forgets it
-/// first, so a late call of the pipe's finds no transport rather than a freed slot.
+/// Release the program's reference to `side`'s transport and free its slot, once no call is
+/// inside it (`ProgramTransports::drop_transport`).
 pub(crate) fn drop_transport(pipe: &Pipe, side: Side) {
-    let raw = pipe.owned[side.index()].swap(0, Ordering::SeqCst);
-    assert_ne!(
-        raw, 0,
+    assert!(
+        pipe.transports.drop_transport(side.index()),
         "the {side:?} transport was made and is dropped once"
     );
-    let owned = raw as *mut zext_owned_transport_t;
-    unsafe {
-        zext_transport_drop(zext_transport_move(owned));
-        drop(Box::from_raw(owned));
-    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -563,7 +560,7 @@ pub(crate) unsafe fn config_over(
         Z_OK
     );
     assert_eq!(
-        zext_config_transport(z_config_loan_mut(&mut cfg), zext_transport_loan(transport)),
+        zext_config_set_transport(z_config_loan_mut(&mut cfg), zext_transport_loan(transport)),
         Z_OK
     );
     cfg
@@ -874,23 +871,10 @@ const MEMBER_SOURCES: [&CStr; 2] = [c"udp/192.0.2.10:7447", c"udp/192.0.2.11:744
 /// The group as the program carries it: each member's transport and its link to the group.
 #[derive(Default)]
 pub(crate) struct Group {
-    /// Each member's owned transport, at a stable address, as an address; 0 once dropped.
-    owned: [AtomicUsize; 2],
+    /// Each member's owned transport, by member.
+    transports: ProgramTransports,
     /// Each member's group link, 0 while it has none.
     links: [AtomicU64; 2],
-}
-
-impl Group {
-    fn loan(&self, member: usize) -> *const zext_loaned_transport_t {
-        match self
-            .owned
-            .get(member)
-            .map_or(0, |owned| owned.load(Ordering::SeqCst))
-        {
-            0 => std::ptr::null(),
-            raw => unsafe { zext_transport_loan(raw as *const zext_owned_transport_t) },
-        }
-    }
 }
 
 struct MemberCtx {
@@ -932,13 +916,15 @@ unsafe extern "C" fn group_send(
     let other = 1 - ctx.member;
     let peer = ctx.group.links[other].load(Ordering::SeqCst);
     if peer != 0 {
-        let _ = zext_transport_received(
-            ctx.group.loan(other),
-            peer,
-            data,
-            len,
-            MEMBER_SOURCES[ctx.member].as_ptr(),
-        );
+        let _ = ctx.group.transports.call(other, |transport| {
+            zext_transport_received(
+                transport,
+                peer,
+                data,
+                len,
+                MEMBER_SOURCES[ctx.member].as_ptr(),
+            )
+        });
     }
     *written = len;
     ZEXT_LINK_OK
@@ -971,10 +957,7 @@ fn make_member_transport(group: &Arc<Group>, member: usize) -> *mut zext_owned_t
         drained: Some(group_drained),
         drop: Some(group_drop),
     };
-    let owned: *mut zext_owned_transport_t = Box::into_raw(Box::new(unsafe { std::mem::zeroed() }));
-    assert_eq!(unsafe { zext_transport_new(owned, &calls) }, Z_OK);
-    group.owned[member].store(owned as usize, Ordering::SeqCst);
-    owned
+    group.transports.make(member, &calls)
 }
 
 /// A peer session joined to the group over `transport`.
@@ -998,7 +981,7 @@ unsafe fn open_member(transport: *mut zext_owned_transport_t) -> z_owned_session
         Z_OK
     );
     assert_eq!(
-        zext_config_transport(z_config_loan_mut(&mut cfg), zext_transport_loan(transport)),
+        zext_config_set_transport(z_config_loan_mut(&mut cfg), zext_transport_loan(transport)),
         Z_OK
     );
     let mut session: z_owned_session_t = std::mem::zeroed();
@@ -1070,12 +1053,7 @@ impl Drop for GroupPair {
                 close(session);
             }
             for member in 0..2 {
-                let raw = self.group.owned[member].swap(0, Ordering::SeqCst);
-                if raw != 0 {
-                    let owned = raw as *mut zext_owned_transport_t;
-                    zext_transport_drop(zext_transport_move(owned));
-                    drop(Box::from_raw(owned));
-                }
+                self.group.transports.drop_transport(member);
             }
         }
     }

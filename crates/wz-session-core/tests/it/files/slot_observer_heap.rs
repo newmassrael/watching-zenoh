@@ -68,6 +68,7 @@ fn lend(messages: Vec<NetworkMessage>, mut each: impl FnMut(IterationEvent<'_, '
         })
         .collect();
     lend_batch(
+        wz_session_core::ext_admit::ChainRules::BUILD,
         &batch,
         true,
         0,

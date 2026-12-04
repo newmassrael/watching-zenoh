@@ -12,7 +12,7 @@
 //! (`io/zenoh-links/zenoh-link-unixpipe/src/unix/unicast.rs` @ `static PIPE_INVITATION: &[u8] = &[0xDE, 0xAD, 0xBE, 0xEF];`).
 //! Each end then reads the FIFO it holds the lock of and writes the other, and the batches cross
 //! it as over any stream, behind their length (`is_streamed`), through the stream link
-//! ([`StreamDriver`]) over a [`PipeStream`].
+//! ([`StreamFlow`]) over a [`PipeStream`].
 //!
 //! Both handshakes step without waiting: a dial is asked again until it is made
 //! ([`SessionLinks::begin_initiator`]), and a listener takes one invitation at a time, as
@@ -42,7 +42,7 @@ use crate::session_drive::{
     UnixpipeLocator, WaitOn,
 };
 use crate::stream_link::{
-    link_over_in, stream_ends_fit, StreamDriver, StreamEnds, StreamSocket, STREAM_RX_CAPACITY,
+    link_over_in, stream_ends_fit, StreamEnds, StreamFlow, StreamSocket, STREAM_RX_CAPACITY,
 };
 
 /// The mode a link's FIFOs are created with when its locator names none: owner only.
@@ -278,11 +278,12 @@ impl Reading {
 }
 
 /// The link over a pair of FIFOs, as a stack of the heap profile holds it: placed by the stack the
-/// unixpipe links wrap as one of its own ([`PlacesLink`]).
-pub type PipeDriver<N> = StreamDriver<<N as CountKind>::Flag>;
+/// unixpipe links wrap as one of its own ([`PlacesLink`]). Its socket's place is the pair of FIFOs
+/// `F` it runs over, which is all a link of the kind holds ([`crate::erased_socket`]).
+pub type PipeDriver<F, N> = StreamFlow<PipeStream<F>, <N as CountKind>::Flag>;
 
-/// The kind a unixpipe link is to the stack that places it.
-type PipeKindOf<N> = PipeKind<PipeDriver<N>>;
+/// The kind a unixpipe link over the FIFOs `F` is to the stack that places it.
+type PipeKindOf<F, N> = PipeKind<PipeDriver<F, N>>;
 
 /// What every unixpipe link of a [`UnixpipeLinks`] is given besides its FIFOs: the session's
 /// tables and cells when it lent them, the slots its frames are encoded into, and whether its
@@ -330,7 +331,7 @@ impl<N: CountKind> PipeShape<N> {
     where
         F: Fifo + 'static,
         N::Flag: HoldsSocket<PipeStream<F>>,
-        T: PlacesLink<PipeKindOf<N>, N>,
+        T: PlacesLink<PipeKindOf<F, N>, N>,
     {
         let (rx, tx) = self
             .lent
@@ -374,7 +375,8 @@ pub struct UnixpipeDial<O: FifoOpen, T, N: CountKind = OneTask> {
     placing: PhantomData<fn() -> T>,
 }
 
-impl<O: FifoOpen, T: PlacesLink<PipeKindOf<N>, N>, N: CountKind> UnixpipeDial<O, T, N>
+impl<O: FifoOpen, T: PlacesLink<PipeKindOf<<O as FifoOpen>::Fifo, N>, N>, N: CountKind>
+    UnixpipeDial<O, T, N>
 where
     O::Fifo: 'static,
     <N as CountKind>::Flag: HoldsSocket<PipeStream<O::Fifo>>,
@@ -470,8 +472,8 @@ where
     }
 }
 
-impl<O: FifoOpen, T: PlacesLink<PipeKindOf<N>, N>, N: CountKind> PendingDial<T::Pump, N>
-    for UnixpipeDial<O, T, N>
+impl<O: FifoOpen, T: PlacesLink<PipeKindOf<<O as FifoOpen>::Fifo, N>, N>, N: CountKind>
+    PendingDial<T::Pump, N> for UnixpipeDial<O, T, N>
 where
     O::Fifo: 'static,
     <N as CountKind>::Flag: HoldsSocket<PipeStream<O::Fifo>>,
@@ -527,7 +529,8 @@ pub struct UnixpipeListener<O: FifoOpen, T, N: CountKind> {
     placing: PhantomData<fn() -> T>,
 }
 
-impl<O: FifoOpen, T: PlacesLink<PipeKindOf<N>, N>, N: CountKind> UnixpipeListener<O, T, N>
+impl<O: FifoOpen, T: PlacesLink<PipeKindOf<<O as FifoOpen>::Fifo, N>, N>, N: CountKind>
+    UnixpipeListener<O, T, N>
 where
     O::Fifo: 'static,
     <N as CountKind>::Flag: HoldsSocket<PipeStream<O::Fifo>>,
@@ -596,8 +599,8 @@ where
     }
 }
 
-impl<O: FifoOpen, T: PlacesLink<PipeKindOf<N>, N>, N: CountKind> LinkListener<T::Pump, N>
-    for UnixpipeListener<O, T, N>
+impl<O: FifoOpen, T: PlacesLink<PipeKindOf<<O as FifoOpen>::Fifo, N>, N>, N: CountKind>
+    LinkListener<T::Pump, N> for UnixpipeListener<O, T, N>
 where
     O::Fifo: 'static,
     <N as CountKind>::Flag: HoldsSocket<PipeStream<O::Fifo>>,
@@ -636,7 +639,7 @@ where
 }
 
 /// A dial of [`UnixpipeLinks`]: the stack's, or a unixpipe one.
-// Held by value in its face's row of the dials, as `ip_stack::IpDial` is: not boxed.
+// Held by value in its face's row of the dials, as `ip_stack::LinkDial` is: not boxed.
 #[allow(clippy::large_enum_variant)]
 pub enum UnixpipeLinksDial<D, O: FifoOpen, T, N: CountKind = OneTask> {
     /// A dial of the stack the unixpipe links stand beside.
@@ -651,7 +654,7 @@ where
     O: FifoOpen,
     O::Fifo: 'static,
     <N as CountKind>::Flag: HoldsSocket<PipeStream<O::Fifo>>,
-    T: PlacesLink<PipeKindOf<N>, N>,
+    T: PlacesLink<PipeKindOf<<O as FifoOpen>::Fifo, N>, N>,
     N: CountKind,
 {
     fn poll(&mut self) -> Option<Result<OpenedLink<T::Pump, N>, LinkOpenError>> {
@@ -740,7 +743,7 @@ impl<S, O: FifoOpen, N: CountKind> UnixpipeLinks<S, O, N> {
 
 impl<S, O, N: CountKind> SessionLinks<N> for UnixpipeLinks<S, O, N>
 where
-    S: PlacesLink<PipeKindOf<N>, N> + 'static,
+    S: PlacesLink<PipeKindOf<<O as FifoOpen>::Fifo, N>, N> + 'static,
     O: FifoOpen + Clone + 'static,
     O::Fifo: 'static,
     <N as CountKind>::Flag: HoldsSocket<PipeStream<O::Fifo>>,
@@ -800,7 +803,10 @@ where
     // A stack that places its links on the heap has the unixpipe links placed there too.
     const LINK_CELL_BYTES: usize = match S::LINK_CELL_BYTES {
         0 => 0,
-        links => crate::link_cells::larger_cell(links, CellRc::<PipeDriver<N>>::cell_bytes()),
+        links => crate::link_cells::larger_cell(
+            links,
+            CellRc::<PipeDriver<<O as FifoOpen>::Fifo, N>>::cell_bytes(),
+        ),
     };
 
     fn lend_cells(&mut self, cells: N::Cells) {
@@ -875,7 +881,7 @@ where
 impl<K, S, O, N> PlacesLink<K, N> for UnixpipeLinks<S, O, N>
 where
     K: crate::ip_link::AddedKind,
-    S: PlacesLink<K, N> + PlacesLink<PipeKindOf<N>, N> + 'static,
+    S: PlacesLink<K, N> + PlacesLink<PipeKindOf<<O as FifoOpen>::Fifo, N>, N> + 'static,
     O: FifoOpen + Clone + 'static,
     O::Fifo: 'static,
     <N as CountKind>::Flag: HoldsSocket<PipeStream<O::Fifo>>,

@@ -1,0 +1,737 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+//! The planner's part of a lane's key (`scripts/lib/runci_plan.py`, with the tables of
+//! `scripts/lib/armed_oracle_census.py` it reads): the dispatch table, what each lane's hosted
+//! job does for it, what a unit asks of a machine, and the units of `bx --checks ci`.
+//!
+//! The tables below are the Python modules' constants. Python reads them from the checkout the
+//! planner runs from, never from the tree it plans, so they are constants here too; the test
+//! `runci_plan_tables_match_the_python_modules` holds them to the modules of this checkout.
+
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::sync::OnceLock;
+
+use indexmap::IndexMap;
+
+use wz_corpus::py::{self, J};
+use wz_corpus::pyre::{self, Re};
+use wz_corpus::shell::{parse_shell, ShellDefs, ShellParseError};
+use wz_corpus::yaml::Y;
+
+pub const HOSTED_WORKFLOWS: [&str; 2] =
+    [".github/workflows/ci.yml", ".github/workflows/mutation.yml"];
+pub const SANDBOX: &str = "scripts/lib/netns-sandbox.sh";
+pub const SANDBOX_CAPABILITY: &str = "userns-netns";
+pub const RO_TREE_SANDBOX: &str = "scripts/lib/read-only-tree.sh";
+pub const OFFLINE_BUILD_SANDBOX: &str = "scripts/lib/offline_build.py --build";
+pub const BUILD_TUNING_PREFIX: &str = "CARGO_";
+pub const EXCLUSIVE: &str = "run-ci-lane";
+
+pub const JOB_ARMED_COMMANDS: &[(&str, &[&str])] = &[("C1cc", &["valgrind"]), ("C1p32", &["cc"])];
+
+pub const LANE_COMMANDS: &[(&str, &[&str])] = &[
+    ("0", &["actionlint", "shellcheck"]),
+    ("C2m", &["arm-none-eabi-gcc"]),
+    ("G", &["arm-none-eabi-gcc"]),
+    ("Q", &["arm-none-eabi-gcc", "qemu-system-arm"]),
+    (
+        "Qa",
+        &[
+            "arm-none-eabi-ar",
+            "arm-none-eabi-gcc",
+            "as",
+            "cc",
+            "ld",
+            "qemu-system-arm",
+        ],
+    ),
+    ("Qz", &["qemu-system-arm"]),
+    ("Qza", &["qemu-system-arm"]),
+    ("Qzp", &["qemu-system-arm"]),
+    ("Bc", &["cc", "python3"]),
+    ("C1st", &["bwrap", "strace"]),
+    ("E", &["clang"]),
+    ("C1ob", &["ar", "as", "bwrap", "c++", "cc", "ld"]),
+    ("Vcov", &["rustup"]),
+    ("Vtsan", &["cc", "cmake", "rustup"]),
+    ("Vasan", &["cc", "cmake", "rustup"]),
+    ("Vmiri", &["rustup"]),
+    ("C1bnl", &["c++", "cmake", "curl"]),
+];
+
+pub const LANE_PACKAGES: &[(&str, &[&str])] = &[
+    ("C1ob", &["libclang-dev"]),
+    ("C1p32", &["gcc-multilib", "python3-venv"]),
+    ("C1st", &["python3-venv"]),
+    ("E", &["python3-venv"]),
+    ("Qz", &["python3-venv"]),
+    ("Vcov", &["python3-venv"]),
+    ("Vtsan", &["libclang-dev", "python3-venv"]),
+    ("Vasan", &["libclang-dev", "python3-venv"]),
+    (
+        "C1bnl",
+        &[
+            "libbz2-dev",
+            "liblz4-dev",
+            "libsnappy-dev",
+            "libzstd-dev",
+            "zlib1g-dev",
+        ],
+    ),
+];
+
+/// Lanes cut into parts: the env key the lane reads its part from, and the listing command.
+pub const PARTED_LANES: &[(&str, &str, &[&str])] = &[
+    (
+        "Qzk",
+        "WZ_QZK_PART",
+        &["bash", "scripts/kit-lane.sh", "parts"],
+    ),
+    (
+        "Cmut",
+        "WZ_CMUT_PART",
+        &["python3", "scripts/lib/mutation_ratchet_gate.py", "--parts"],
+    ),
+    (
+        "C1cs",
+        "WZ_C1CS_PART",
+        &["python3", "scripts/lib/capability_cost_gate.py", "--parts"],
+    ),
+];
+
+/// `armed_oracle_census.ROWS`: flag -> (test file, oracles of (kind, name)).
+pub const CENSUS_ROWS: &[(&str, &str, &[(&str, &str)])] = &[
+    (
+        "WZ_TCPDUMP_REQUIRE",
+        "bsd_af_tcpdump_adjudicator.rs",
+        &[("program", "tcpdump")],
+    ),
+    (
+        "WZ_DLT_HEADER_REQUIRE",
+        "pcap_dlt_header_adjudicator.rs",
+        &[("file", "/usr/include/pcap/dlt.h")],
+    ),
+    (
+        "WZ_PROTO_REGISTRY_REQUIRE",
+        "ip_protocol_opinion_split.rs",
+        &[("file", "/etc/protocols"), ("program", "tcpdump")],
+    ),
+    (
+        "WZ_PROTOC_REQUIRE",
+        "proto_door_protoc_oracle.rs",
+        &[
+            ("program", "protoc"),
+            ("file", "/usr/include/google/protobuf/descriptor.proto"),
+        ],
+    ),
+    (
+        "WZ_DEPLOY_REPORT_REQUIRE",
+        "wz-session-core/tests/it/files/session_slot_pool_deploy.rs",
+        &[("program", "python3"), ("python-module", "yaml")],
+    ),
+    (
+        "WZ_NANOPB_REFERENCE_REQUIRE",
+        "wz-capture/src/proto_nanopb_tests.rs",
+        &[
+            ("program", "python3"),
+            ("python-module", "ensurepip"),
+            ("file", "/usr/include/google/protobuf/descriptor.proto"),
+        ],
+    ),
+    (
+        "WZ_PICO_FORMS_REQUIRE",
+        "wz-integration-tests/tests/it/files/pico_additional_split_wire.rs",
+        &[("program", "cc")],
+    ),
+];
+
+/// `armed_oracle_census.PROVIDED_BY`.
+pub const PROVIDED_BY: &[((&str, &str), &str)] = &[
+    (("file", "/usr/include/pcap/dlt.h"), "libpcap-dev"),
+    (("file", "/etc/protocols"), "netbase"),
+    (
+        ("file", "/usr/include/google/protobuf/descriptor.proto"),
+        "libprotobuf-dev",
+    ),
+    (("python-module", "yaml"), "python3-yaml"),
+    (("python-module", "ensurepip"), "python3-venv"),
+];
+
+/// A table of lane -> words, as a dict.
+pub type Table = IndexMap<String, Vec<String>>;
+/// A parted-lanes table: lane -> (key, argv).
+pub type Parted = IndexMap<String, (String, Vec<String>)>;
+
+pub fn table(rows: &[(&str, &[&str])]) -> Table {
+    rows.iter()
+        .map(|(l, w)| (l.to_string(), w.iter().map(|s| s.to_string()).collect()))
+        .collect()
+}
+
+pub fn parted_lanes() -> Parted {
+    PARTED_LANES
+        .iter()
+        .map(|(l, k, argv)| {
+            (
+                l.to_string(),
+                (k.to_string(), argv.iter().map(|s| s.to_string()).collect()),
+            )
+        })
+        .collect()
+}
+
+/// `lane_commands()`: each lane's job-armed commands and its own refusals, sorted.
+pub fn lane_commands() -> Table {
+    let mut out: IndexMap<String, std::collections::BTreeSet<String>> = IndexMap::new();
+    for rows in [JOB_ARMED_COMMANDS, LANE_COMMANDS] {
+        for (lane, progs) in rows {
+            out.entry(lane.to_string())
+                .or_default()
+                .extend(progs.iter().map(|s| s.to_string()));
+        }
+    }
+    out.into_iter()
+        .map(|(l, s)| (l, s.into_iter().collect()))
+        .collect()
+}
+
+/// `DISPATCH`.
+pub fn dispatch_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    RE.get_or_init(|| {
+        Re::new(
+            r"^run_layer ([A-Za-z0-9]+) (layer_[a-z0-9_]+) \|\| overall=1$",
+            pyre::M,
+        )
+    })
+}
+
+/// The dispatch script split by the shell reader (`lane_digest._parse_shell`): its dispatch lines
+/// are left out of the code outside its functions, since each lane's key holds its own line.
+pub fn parse_runci(text: &str) -> Result<ShellDefs, ShellParseError> {
+    let mut defs = parse_shell(text)?;
+    defs.top = dispatch_re().sub_str(&defs.top, "");
+    Ok(defs)
+}
+
+/// `lanes(text)`.
+pub fn lanes(text: &str) -> Result<Vec<String>, String> {
+    let ids: Vec<String> = dispatch_re()
+        .finditer(text)
+        .iter()
+        .map(|m| m.g(1).to_string())
+        .collect();
+    if ids.is_empty() {
+        return Err(
+            "no `run_layer <id> layer_<fn> || overall=1` line in the dispatch table".into(),
+        );
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let twice: std::collections::BTreeSet<&String> =
+        ids.iter().filter(|i| !seen.insert(*i)).collect();
+    if !twice.is_empty() {
+        return Err(format!(
+            "lane id(s) registered twice: {}",
+            twice.into_iter().cloned().collect::<Vec<_>>().join(", ")
+        ));
+    }
+    Ok(ids)
+}
+
+/// `lane_bodies(text)`: each lane's function up to the first `}` in column 0.
+pub fn lane_bodies(text: &str) -> IndexMap<String, String> {
+    let mut out = IndexMap::new();
+    for m in dispatch_re().finditer(text) {
+        let body = Re::new(
+            &format!(r"^{}\(\) \{{\n(.*?)^\}}", pyre::escape(m.g(2))),
+            pyre::MS,
+        );
+        out.insert(
+            m.g(1).to_string(),
+            body.search(text)
+                .map(|b| b.g(1).to_string())
+                .unwrap_or_default(),
+        );
+    }
+    out
+}
+
+/// What one unit asks of a machine.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Asks {
+    pub needs: Vec<String>,
+    pub packages: Vec<String>,
+    pub capabilities: Vec<String>,
+}
+
+/// `census.armings(text)`.
+fn armings(text: &str) -> std::collections::BTreeSet<String> {
+    static RE: OnceLock<Re> = OnceLock::new();
+    RE.get_or_init(|| {
+        Re::new(
+            r"\b(WZ_[A-Z0-9_]*REQUIRE[A-Z0-9_]*)=1\s+cargo\b",
+            pyre::NONE,
+        )
+    })
+    .findall(text)
+    .into_iter()
+    .collect()
+}
+
+/// `census.requirements(flag)`; a flag no row names is the KeyError the Python raises.
+fn requirements(flag: &str) -> Result<(Vec<String>, Vec<String>), String> {
+    let (_, _, oracles) = CENSUS_ROWS
+        .iter()
+        .find(|(f, _, _)| *f == flag)
+        .ok_or_else(|| format!("KeyError: {}", py::py_repr_str(flag)))?;
+    let commands = oracles
+        .iter()
+        .filter(|(k, _)| *k == "program")
+        .map(|(_, n)| n.to_string())
+        .collect();
+    let mut packages = vec![];
+    for (kind, name) in oracles.iter().filter(|(k, _)| *k != "program") {
+        let pkg = PROVIDED_BY
+            .iter()
+            .find(|((k, n), _)| k == kind && n == name)
+            .ok_or_else(|| {
+                format!(
+                    "KeyError: ({}, {})",
+                    py::py_repr_str(kind),
+                    py::py_repr_str(name)
+                )
+            })?;
+        packages.push(pkg.1.to_string());
+    }
+    Ok((commands, packages))
+}
+
+/// `lane_asks`.
+pub fn lane_asks(
+    text: &str,
+    commands: &Table,
+    packages_by_lane: &Table,
+) -> Result<IndexMap<String, Asks>, String> {
+    let mut out = IndexMap::new();
+    for (lane, body) in lane_bodies(text) {
+        let mut needs: std::collections::BTreeSet<String> = commands
+            .get(&lane)
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        let mut packages: std::collections::BTreeSet<String> = packages_by_lane
+            .get(&lane)
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        for flag in armings(&body) {
+            let (progs, pkgs) = requirements(&flag)?;
+            needs.extend(progs);
+            packages.extend(pkgs);
+        }
+        let sandboxed = body.contains(SANDBOX)
+            || body.contains(RO_TREE_SANDBOX)
+            || body.contains(OFFLINE_BUILD_SANDBOX);
+        let capabilities = if sandboxed {
+            vec![SANDBOX_CAPABILITY.to_string()]
+        } else {
+            vec![]
+        };
+        out.insert(
+            lane,
+            Asks {
+                needs: needs.into_iter().collect(),
+                packages: packages.into_iter().collect(),
+                capabilities,
+            },
+        );
+    }
+    Ok(out)
+}
+
+/// An env as the hosted job gives it: ordered keys to the words a runner hands the step.
+pub type Env = IndexMap<String, String>;
+
+/// What the hosted job does for one lane.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Hosted {
+    pub env: Env,
+    pub prep: Vec<(Env, Vec<String>)>,
+}
+
+fn env_eq(a: &Env, b: &Env) -> bool {
+    a.len() == b.len() && a.iter().all(|(k, v)| b.get(k) == Some(v))
+}
+
+fn prep_contains(prep: &[(Env, Vec<String>)], p: &(Env, Vec<String>)) -> bool {
+    prep.iter().any(|q| env_eq(&q.0, &p.0) && q.1 == p.1)
+}
+
+/// `text(value)` of `_carried`.
+fn carried_text(value: &Y) -> String {
+    match value {
+        Y::Bool(b) => if *b { "true" } else { "false" }.to_string(),
+        other => other.py_str(),
+    }
+}
+
+/// `{**a, **b}` of YAML mappings, keys written with `str()`.
+fn merged(maps: &[Option<&Y>]) -> Vec<(String, Y)> {
+    let mut out: Vec<(String, Y)> = vec![];
+    for m in maps.iter().flatten() {
+        if let Y::Map(items) = m {
+            for (k, v) in items {
+                let key = k.py_str();
+                if let Some(slot) = out.iter_mut().find(|(have, _)| *have == key) {
+                    slot.1 = v.clone();
+                } else {
+                    out.push((key, v.clone()));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// `_carried`: the keys of a hosted env a unit carries.
+fn carried(env: &[(String, Y)]) -> Env {
+    let mut out: Env = env
+        .iter()
+        .filter(|(k, v)| !k.starts_with(BUILD_TUNING_PREFIX) && !carried_text(v).contains("${{"))
+        .map(|(k, v)| (k.clone(), carried_text(v)))
+        .collect();
+    for (k, v) in env {
+        let t = carried_text(v);
+        if t.contains("${{") && t.contains("matrix.") {
+            out.shift_remove(&format!("{k}S"));
+        }
+    }
+    out
+}
+
+fn or_empty(v: Option<&Y>) -> Option<&Y> {
+    v.filter(|y| y.truthy())
+}
+
+fn steps(job: &Y) -> Vec<&Y> {
+    match or_empty(job.get("steps")) {
+        Some(Y::List(items)) => items.iter().collect(),
+        _ => vec![],
+    }
+}
+
+fn jobs(workflow: &Y) -> Vec<&Y> {
+    match or_empty(workflow.get("jobs")) {
+        Some(Y::Map(items)) => items.iter().map(|(_, v)| v).collect(),
+        _ => vec![],
+    }
+}
+
+fn run_text(step: &Y) -> String {
+    match or_empty(step.get("run")) {
+        Some(v) => v.py_str(),
+        None => String::new(),
+    }
+}
+
+fn artifact_named(step: &Y, action: &str) -> Option<String> {
+    let uses = or_empty(step.get("uses"))
+        .map(Y::py_str)
+        .unwrap_or_default();
+    if uses.split('@').next() != Some(action) {
+        return None;
+    }
+    match or_empty(step.get("with")).and_then(|w| w.get("name")) {
+        None | Some(Y::Null) => None,
+        Some(name) => Some(name.py_str()),
+    }
+}
+
+fn prep_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    RE.get_or_init(|| {
+        Re::new(
+            r"^bash (scripts/(?:build|install|provision)-[\w.-]+\.sh)((?: [\w.=-]+)*)$",
+            pyre::NONE,
+        )
+    })
+}
+
+fn lane_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    RE.get_or_init(|| {
+        Re::new(
+            r"^bash scripts/run-ci\.sh --layer ([A-Za-z0-9]+)$",
+            pyre::NONE,
+        )
+    })
+}
+
+fn prep_line(m: &pyre::Caps) -> Vec<String> {
+    let mut argv = vec![m.g(1).to_string()];
+    argv.extend(py::split_ws(m.g(2)).into_iter().map(str::to_string));
+    argv
+}
+
+fn artifact_provisioning(workflows: &[Y]) -> IndexMap<String, Vec<(Env, Vec<String>)>> {
+    let mut produced: IndexMap<String, Vec<(Env, Vec<String>)>> = IndexMap::new();
+    for workflow in workflows {
+        let top = or_empty(workflow.get("env"));
+        for job in jobs(workflow) {
+            let job_env = or_empty(job.get("env"));
+            let mut prep: Vec<(Env, Vec<String>)> = vec![];
+            for step in steps(job) {
+                if let Some(name) = artifact_named(step, "actions/upload-artifact") {
+                    let list = produced.entry(name).or_default();
+                    for p in &prep {
+                        if !prep_contains(list, p) {
+                            list.push(p.clone());
+                        }
+                    }
+                    continue;
+                }
+                let env = carried(&merged(&[top, job_env, or_empty(step.get("env"))]));
+                for raw in py::splitlines(&run_text(step)) {
+                    if let Some(m) = prep_re().match_(py::strip(raw)) {
+                        prep.push((env.clone(), prep_line(&m)));
+                    }
+                }
+            }
+        }
+    }
+    produced
+}
+
+/// `hosted_runs(workflows)`.
+pub fn hosted_runs(workflows: &[Y]) -> IndexMap<String, Hosted> {
+    let mut found: IndexMap<String, Vec<Hosted>> = IndexMap::new();
+    let produced = artifact_provisioning(workflows);
+    for workflow in workflows {
+        let top = or_empty(workflow.get("env"));
+        for job in jobs(workflow) {
+            let job_env = or_empty(job.get("env"));
+            let mut prep: Vec<(Env, Vec<String>)> = vec![];
+            for step in steps(job) {
+                if let Some(taken) = artifact_named(step, "actions/download-artifact") {
+                    for p in produced.get(&taken).into_iter().flatten() {
+                        if !prep_contains(&prep, p) {
+                            prep.push(p.clone());
+                        }
+                    }
+                    continue;
+                }
+                let env = carried(&merged(&[top, job_env, or_empty(step.get("env"))]));
+                for raw in py::splitlines(&run_text(step)) {
+                    let line = py::strip(raw);
+                    if line.is_empty() || line.starts_with('#') {
+                        continue;
+                    }
+                    if let Some(m) = prep_re().match_(line) {
+                        prep.push((env.clone(), prep_line(&m)));
+                        continue;
+                    }
+                    if let Some(m) = lane_re().match_(line) {
+                        found.entry(m.g(1).to_string()).or_default().push(Hosted {
+                            env: env.clone(),
+                            prep: prep.clone(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    let mut out = IndexMap::new();
+    for (lane, runs) in found {
+        let env: Env = runs[0]
+            .env
+            .iter()
+            .filter(|(k, v)| runs[1..].iter().all(|r| r.env.get(*k) == Some(*v)))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let mut prep = vec![];
+        for run in &runs {
+            for p in &run.prep {
+                if !prep_contains(&prep, p) {
+                    prep.push(p.clone());
+                }
+            }
+        }
+        out.insert(lane, Hosted { env, prep });
+    }
+    out
+}
+
+/// `read_parts`: the parts `argv` lists, run from `cwd`.
+pub fn read_parts(lane: &str, argv: &[String], cwd: &Path) -> Result<Vec<String>, PlanError> {
+    use PlanError::Refused;
+    let shown = argv.join(" ");
+    let done = Command::new(&argv[0])
+        .args(&argv[1..])
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| PlanError::Uncaught(format!("{}: {e}", argv[0])))?;
+    let stdout = py::universal_newlines(&String::from_utf8_lossy(&done.stdout));
+    if !done.status.success() {
+        let stderr = py::universal_newlines(&String::from_utf8_lossy(&done.stderr));
+        let said = py::strip(if stderr.is_empty() { &stdout } else { &stderr }).to_string();
+        let rc = done
+            .status
+            .code()
+            .map(|c| c.to_string())
+            .unwrap_or_else(|| "-1".into());
+        return Err(Refused(format!(
+            "lane {lane}: `{shown}` failed (rc={rc}): {said}"
+        )));
+    }
+    let names: Vec<String> = py::splitlines(&stdout)
+        .into_iter()
+        .filter(|l| !py::strip(l).is_empty())
+        .map(|l| py::split_ws(l)[0].to_string())
+        .collect();
+    if names.is_empty() {
+        return Err(Refused(format!(
+            "lane {lane}: `{shown}` lists no part, and a lane with none is not planned"
+        )));
+    }
+    let twice: std::collections::BTreeSet<&String> = names
+        .iter()
+        .filter(|n| names.iter().filter(|m| m == n).count() > 1)
+        .collect();
+    if !twice.is_empty() {
+        return Err(Refused(format!(
+            "lane {lane}: `{shown}` names part(s) twice: {}",
+            twice.into_iter().cloned().collect::<Vec<_>>().join(", ")
+        )));
+    }
+    static PART: OnceLock<Re> = OnceLock::new();
+    let part_re = PART.get_or_init(|| Re::new(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$", pyre::NONE));
+    let bad: Vec<&String> = names
+        .iter()
+        .filter(|n| part_re.match_(n).is_none())
+        .collect();
+    if !bad.is_empty() {
+        return Err(Refused(format!(
+            "lane {lane}: `{shown}` names part(s) a unit cannot carry: {}",
+            bad.into_iter().cloned().collect::<Vec<_>>().join(", ")
+        )));
+    }
+    Ok(names)
+}
+
+/// `unit(lane, asks, part)`: one plan line, its keys in the Python's order.
+pub fn unit(lane: &str, asks: &Asks, part: Option<&str>) -> J {
+    let mut argv = vec![
+        "python3".to_string(),
+        "scripts/lib/runci_plan.py".into(),
+        "--layer".into(),
+        lane.to_string(),
+    ];
+    if let Some(p) = part {
+        argv.push("--part".into());
+        argv.push(p.to_string());
+    }
+    let mut u = J::Dict(vec![
+        (
+            "name".into(),
+            J::s(match part {
+                None => lane.to_string(),
+                Some(p) => format!("{lane}:{p}"),
+            }),
+        ),
+        ("argv".into(), J::strs(argv)),
+        ("exclusive".into(), J::strs([EXCLUSIVE])),
+    ]);
+    for (key, words) in [
+        ("needs", &asks.needs),
+        ("packages", &asks.packages),
+        ("capabilities", &asks.capabilities),
+    ] {
+        if !words.is_empty() {
+            u.set(key, J::strs(words.clone()));
+        }
+    }
+    u
+}
+
+/// Why a plan was not made: a ValueError the caller turns into its refusal, or an exception
+/// the Python lets through (a KeyError of the census, a listing that cannot start).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PlanError {
+    Refused(String),
+    Uncaught(String),
+}
+
+/// `plan(text, None, hosted, commands, packages, parted)`, the parts listed from `cwd`.
+pub fn plan(
+    text: &str,
+    hosted: &IndexMap<String, Hosted>,
+    commands: &Table,
+    packages_by_lane: &Table,
+    parted: &Parted,
+    cwd: &Path,
+) -> Result<Vec<J>, PlanError> {
+    use PlanError::Refused;
+    let ids = lanes(text).map_err(Refused)?;
+    let unwired: Vec<&String> = ids.iter().filter(|i| !hosted.contains_key(*i)).collect();
+    if !unwired.is_empty() {
+        return Err(Refused(format!(
+            "lane(s) no step of {} runs: {}",
+            HOSTED_WORKFLOWS.join(" or "),
+            unwired.into_iter().cloned().collect::<Vec<_>>().join(", ")
+        )));
+    }
+    let stale: std::collections::BTreeSet<&String> = commands
+        .keys()
+        .chain(packages_by_lane.keys())
+        .chain(parted.keys())
+        .filter(|l| !ids.contains(l))
+        .collect();
+    if !stale.is_empty() {
+        return Err(Refused(format!(
+            "a lane table of this planner names lane(s) the dispatch table no longer has: {}",
+            stale.into_iter().cloned().collect::<Vec<_>>().join(", ")
+        )));
+    }
+    let bodies = lane_bodies(text);
+    let mut deaf: Vec<&String> = parted
+        .iter()
+        .filter(|(lane, (key, _))| !bodies[*lane].contains(&format!("${{{key}")))
+        .map(|(l, _)| l)
+        .collect();
+    deaf.sort();
+    if !deaf.is_empty() {
+        return Err(Refused(format!(
+            "lane(s) whose function never reads its part key, so that every part's unit would run the whole lane: {}",
+            deaf.into_iter().cloned().collect::<Vec<_>>().join(", ")
+        )));
+    }
+    let asks = lane_asks(text, commands, packages_by_lane).map_err(PlanError::Uncaught)?;
+    let mut units = vec![];
+    for i in &ids {
+        if let Some((_, argv)) = parted.get(i) {
+            for part in read_parts(i, argv, cwd)? {
+                units.push(unit(i, &asks[i], Some(&part)));
+            }
+        } else {
+            units.push(unit(i, &asks[i], None));
+        }
+    }
+    Ok(units)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_runci;
+
+    #[test]
+    fn runci_plan_split_leaves_the_dispatch_lines_out_of_the_top() {
+        let text = "A=1 # set\nf() {\n  :\n}\nrun_layer F layer_f || overall=1\necho done\n";
+        let defs = parse_runci(text).unwrap();
+        assert_eq!(defs.funcs.keys().collect::<Vec<_>>(), ["f"]);
+        assert_eq!(defs.top, "A=1\n\necho done\n");
+    }
+}

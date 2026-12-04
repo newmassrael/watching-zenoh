@@ -1182,8 +1182,10 @@ round_fed_gates=(
     # selftest maps synthetic JSON with synthetic mappings and runs synthetic generators made of
     # this interpreter. A text read and a few short child processes, no build.
     "message_catalog_map.py --selftest"
-    # R3440 -- the pico drop-in header against zenoh-pico's own, and zext.h. Round-fed by
-    # the two headers and the pico submodule. MEASURED: 0.66s, three `cc -E` runs, no build.
+    # R3440 -- the pico drop-in header against zenoh-pico's own, and zext.h read after each
+    # arm's config.h and once with every switch on. Round-fed by the two headers, the pico
+    # submodule and the arms' sources (deploy/wz-config.toml, configs/profiles). MEASURED:
+    # 2.96s, one `cc -E` run per distinct config.h (32) and two more, no build.
     "drop_in_header_gate.py"
     # R4618 -- the release proof of the pico Windows DLL against zenoh-pico's own surface. Round-fed
     # by docs/release-proof-pico-windows.md, the pico submodule, zext.h and the files its lanes
@@ -1298,6 +1300,10 @@ round_fed_gates=(
     # The same rule for the Python selftests, read with ast over scripts/ and
     # docs/deterministic-tests/python-system-layer.tsv; no selftest is run, ~6s.
     "python_selftest_layer_gate.py --check"
+    # QEMU starts only through scripts/qemu-arm.sh, which gives the guest a clock that counts
+    # instructions (docs/deterministic-tests.md section 12). Fed by every tracked script, runner,
+    # hook and test; a text read with a prefilter, ~7s.
+    "qemu_guest_clock_gate.py --check"
     "expired_blocker_lint.py"
     "reason_citation_gate.py"
     # Items 221 and 255 -- a `path:LINE` citation of this tree in a source or script

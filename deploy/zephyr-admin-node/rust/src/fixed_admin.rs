@@ -413,6 +413,9 @@ impl SessionFactory<Clock, Driver> for Factory {
             link_rx: wz_session_core::session_init_params::LinkRxConf::default(),
             policy: self.policy,
             limits: self.limits,
+            key_gate: wz_session_core::session_init_params::OutboundKeyGate::of_policy(
+                &self.policy,
+            ),
             cookie_signing_key: SigningKey::from_slice(&self.key)
                 .expect("32-byte key")
                 .into(),

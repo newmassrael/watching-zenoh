@@ -3,8 +3,8 @@
 
 //! A session of the library and the far end of its one link, for the targets whose doors take a
 //! session: the session dials over a transport the program supplies (`zext_transport_*`), opened
-//! with the entities a target declares into it (`zext_open_declared`), driven by the program
-//! (`zext_config_drive`, stepped with `zext_session_step`) and timed by a time base whose time
+//! with the entities a target declares into it (`zext_open`), driven by the program
+//! (`zext_config_set_drive`, stepped with `zext_session_step`) and timed by a time base whose time
 //! only the target moves (`zext_time_base_*`), so one input takes one path every run.
 //!
 //! The far end answers each dial's handshake from inside the program's `send`, as a stack that
@@ -29,10 +29,12 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use wz_capi_pico::app_transport::*;
-use wz_capi_pico::config_policy::zext_config_policy;
-use wz_capi_pico::drive_mode::{zext_config_drive, ZEXT_DRIVE_APPLICATION};
+use wz_capi_pico::config_policy::zext_config_set_policy;
+use wz_capi_pico::drive_mode::{zext_config_set_drive, ZEXT_DRIVE_APPLICATION};
 use wz_capi_pico::link_cause::zext_link_cause_t;
-use wz_capi_pico::open_declared::{zext_close_declared, zext_declaration_t, zext_open_declared};
+use wz_capi_pico::open_declared::{
+    zext_close, zext_close_options_t, zext_declaration_t, zext_open, zext_open_options_t,
+};
 use wz_capi_pico::result::{
     ZResult, ZEXT_ERR_LINK_CLOSED, ZEXT_ERR_LINK_FULL, ZEXT_ERR_LINK_UNKNOWN, ZEXT_ERR_UNSUPPORTED,
     Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_SESSION_CLOSED, Z_OK,
@@ -294,10 +296,10 @@ impl FarEnd {
     /// each of `policies` (a policy's id and a value's) stated for it where the build's domain
     /// holds that value: one it leaves out keeps the build's, so the doors the policy admits are
     /// driven to their refusal instead. The declarations' handles are written as
-    /// `zext_open_declared` writes them.
+    /// `zext_open` writes them.
     ///
     /// # Safety
-    /// `declarations` is as `zext_open_declared` reads it, each handle and closure live.
+    /// `declarations` is as `zext_open` reads it, each handle and closure live.
     pub unsafe fn open(
         declarations: &mut [zext_declaration_t],
         policies: &[(&CStr, &CStr)],
@@ -354,35 +356,39 @@ impl FarEnd {
             Z_OK
         );
         assert_eq!(
-            zext_config_transport(loaned, zext_transport_loan(&*transport)),
+            zext_config_set_transport(loaned, zext_transport_loan(&*transport)),
             Z_OK,
-            "config_transport"
+            "config_set_transport"
         );
         assert_eq!(
-            zext_config_drive(loaned, ZEXT_DRIVE_APPLICATION),
+            zext_config_set_drive(loaned, ZEXT_DRIVE_APPLICATION),
             Z_OK,
-            "config_drive"
+            "config_set_drive"
         );
         for (policy, value) in policies {
-            let rc = zext_config_policy(loaned, policy.as_ptr(), value.as_ptr());
-            stated("config_policy", rc, &[Z_OK, Z_ERR_CONFIG_INVALID_VALUE]);
+            let rc = zext_config_set_policy(loaned, policy.as_ptr(), value.as_ptr());
+            stated("config_set_policy", rc, &[Z_OK, Z_ERR_CONFIG_INVALID_VALUE]);
         }
         assert_eq!(
-            zext_config_time_base(loaned, zext_time_base_loan(&time_base)),
+            zext_config_set_time_base(loaned, zext_time_base_loan(&time_base)),
             Z_OK,
-            "config_time_base"
+            "config_set_time_base"
         );
         let mut session: Box<z_owned_session_t> = Box::new(core::mem::zeroed());
-        let rc = zext_open_declared(
-            &mut *session,
-            z_config_move(&mut config),
-            core::ptr::null(),
-            if declarations.is_empty() {
+        let ext = zext_open_options_t {
+            struct_size: core::mem::size_of::<zext_open_options_t>(),
+            declarations: if declarations.is_empty() {
                 core::ptr::null_mut()
             } else {
                 declarations.as_mut_ptr()
             },
-            declarations.len(),
+            count: declarations.len(),
+        };
+        let rc = zext_open(
+            &mut *session,
+            z_config_move(&mut config),
+            core::ptr::null(),
+            &ext,
         );
         assert_eq!(
             rc, Z_OK,
@@ -422,6 +428,12 @@ impl FarEnd {
         &self.time
     }
 
+    /// A loan of the time base the session is timed by, for a door that reads the same time.
+    pub fn time_base(&self) -> *const zext_loaned_time_base_t {
+        // SAFETY: the time base is live while the far end is.
+        unsafe { zext_time_base_loan(&self.time_base) }
+    }
+
     /// Hand the session `body` as the network messages of one Frame, numbered after the last
     /// one of the same link, and step it.
     pub fn message(&mut self, body: &[u8], reliable: bool) {
@@ -453,7 +465,7 @@ impl FarEnd {
     /// Step the session once, with nothing waited for.
     pub fn step(&mut self) {
         // SAFETY: the session is live and this is its drive thread.
-        let rc = unsafe { zext_session_step(self.session(), 0) };
+        let rc = unsafe { zext_session_step(self.session(), 0, core::ptr::null_mut()) };
         stated("session_step", rc, &[Z_OK, Z_ERR_SESSION_CLOSED]);
         if rc == Z_ERR_SESSION_CLOSED {
             self.closed = true;
@@ -556,18 +568,23 @@ impl FarEnd {
     /// go, and hold the far end to what it promises.
     ///
     /// # Safety
-    /// `declarations` is the array the session was opened with, as `zext_close_declared` reads it.
+    /// `declarations` is the array the session was opened with, as `zext_close` reads it.
     pub unsafe fn close(mut self, declarations: &mut [zext_declaration_t]) {
-        let rc = zext_close_declared(
-            z_session_loan_mut(&mut *self.session),
-            if declarations.is_empty() {
+        let ext = zext_close_options_t {
+            struct_size: core::mem::size_of::<zext_close_options_t>(),
+            declarations: if declarations.is_empty() {
                 core::ptr::null_mut()
             } else {
                 declarations.as_mut_ptr()
             },
-            declarations.len(),
+            count: declarations.len(),
+        };
+        let rc = zext_close(
+            z_session_loan_mut(&mut *self.session),
+            core::ptr::null(),
+            &ext,
         );
-        stated("close_declared", rc, &[Z_OK, Z_ERR_SESSION_CLOSED]);
+        stated("close", rc, &[Z_OK, Z_ERR_SESSION_CLOSED]);
         z_session_drop(z_session_move(&mut *self.session));
         zext_transport_drop(zext_transport_move(&mut *self.transport));
         zext_time_base_drop(zext_time_base_move(&mut self.time_base));

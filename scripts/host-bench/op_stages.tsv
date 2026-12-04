@@ -196,7 +196,9 @@ get	P	executor	_z_executor_*
 get	P	executor	_z_background_executor_*
 get	P	executor	_z_fut_*
 # the batch read from the stream and walked to its records
-get	W	read	*StreamDriver*
+get	W	read	*LinkBody*
+get	W	read	*StreamFlow*
+get	W	read	*DatagramFlow*
 get	W	read	*UdpDriver*
 get	W	read	*LinkSession*>::take_input*
 get	W	read	*UnicastRx*

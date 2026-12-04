@@ -226,6 +226,8 @@ pub use crate::runtime_impl::OsEntropy;
 pub use wz_session_core::link::QueueAllocation;
 /// The type of [`TxQueueConf::held_drop`], named where the configuration is.
 pub use wz_session_core::session_init_params::HeldDrop;
+/// The type of [`SessionInitParams::key_gate`], named where the bundle is.
+pub use wz_session_core::session_init_params::OutboundKeyGate;
 pub use wz_session_core::session_init_params::SessionInitParams;
 /// Why [`TxQueueConf::validate`] refuses a queue, named where the configuration is, for a
 /// caller that fills one from its own input and reports the refusal in its own words.
@@ -749,7 +751,7 @@ pub use wz_session_core::driver_loop::DriverLoopOutcome;
 // what its link returned and the time, and it walks the unit where the link read it.
 use wz_session_core::drive::LentDatagram;
 use wz_session_core::driver_loop::{Admission, EventSink};
-use wz_session_core::face_read::{FaceRead, FaceRx, HandSink, ReadInput, RecordHand};
+use wz_session_core::face_read::{FaceRead, FaceRx, ReadInput, RecordHand};
 use wz_session_core::judged::JudgedFacts;
 use wz_session_core::link::LinkEvent;
 use wz_session_core::unicast_rx::UnicastRx;
@@ -1385,12 +1387,12 @@ pub struct DriveHooks<'h> {
 /// link goes to. The default of each is the host that states nothing: every record handed as it
 /// was read, where it lies.
 pub trait RecordIntake {
-    /// Whether the host judges records ([`RecordHand::judges`]).
+    /// Whether the host judges records ([`EventSink::judges`]).
     fn judges(&self) -> bool {
         false
     }
 
-    /// The host's answer for the record whose facts are `facts` ([`RecordHand::admit`]).
+    /// The host's answer for the record whose facts are `facts` ([`EventSink::admit`]).
     fn admit(&mut self, _facts: &JudgedFacts<'_>) -> Admission {
         Admission::Deliver
     }
@@ -1423,7 +1425,7 @@ impl<'a, I: RecordIntake + ?Sized> HostSink<'a, I> {
     }
 }
 
-impl<I: RecordIntake + ?Sized> RecordHand for HostSink<'_, I> {
+impl<I: RecordIntake + ?Sized> EventSink for HostSink<'_, I> {
     fn record(&mut self, record: wz_session_core::driver_loop::InPlaceRecord<'_, '_>) {
         (self.on_event)(IterationEvent::InPlace(record));
     }
@@ -1440,6 +1442,8 @@ impl<I: RecordIntake + ?Sized> RecordHand for HostSink<'_, I> {
         self.intake.admit(facts)
     }
 }
+
+impl<I: RecordIntake + ?Sized> RecordHand for HostSink<'_, I> {}
 
 /// The host that states nothing of the records it is handed.
 impl RecordIntake for () {}
@@ -1616,6 +1620,7 @@ pub(crate) fn deliver_frame_at_for_test(
         })
         .collect();
     wz_session_core::driver_loop::lend_batch(
+        wz_session_core::ext_admit::ChainRules::BUILD,
         &batch,
         reliable,
         sn,
@@ -1625,7 +1630,7 @@ pub(crate) fn deliver_frame_at_for_test(
     .expect("the frame walks");
 }
 
-impl RecordHand for DriveSink<'_> {
+impl EventSink for DriveSink<'_> {
     fn event(&mut self, event: IterationEvent<'_, '_>) {
         self.records = self.records.saturating_add(records_of(&event));
         self.host.event(event);
@@ -1648,6 +1653,8 @@ impl RecordHand for DriveSink<'_> {
         self.host.admit(facts)
     }
 }
+
+impl RecordHand for DriveSink<'_> {}
 
 /// What a caller drives a session with: its observer, its extra deadline, its intake
 /// ([`RecordIntake`]) and the stage the loop awaits after each dispatch ([`LoopStages`] and [`ExtraDeadline`]
@@ -1924,13 +1931,7 @@ impl SessionDrive {
                         &mut hand,
                     );
                 }
-                Some(event) => rx.dispatch_event(
-                    event,
-                    actions,
-                    engine,
-                    now_ms,
-                    &mut HandSink::new(&mut hand),
-                ),
+                Some(event) => rx.dispatch_event(event, actions, engine, now_ms, &mut hand),
                 None => {}
             }
             units = hand.units();
@@ -2329,8 +2330,7 @@ mod turn_tests {
     #[cfg(feature = "codec-push")]
     use {
         super::DriveSink,
-        wz_session_core::driver_loop::{DriverLoopOutcome, IterationEvent},
-        wz_session_core::face_read::{HandSink, RecordHand},
+        wz_session_core::driver_loop::{DriverLoopOutcome, EventSink, IterationEvent},
         wz_session_core::link::LostCause,
         wz_session_core::network_message::NetworkMessage,
         wz_session_core::qos::Priority,
@@ -2410,11 +2410,12 @@ mod turn_tests {
         for &records in frames {
             let batch = push.repeat(records);
             wz_session_core::driver_loop::lend_batch(
+                wz_session_core::ext_admit::ChainRules::BUILD,
                 &batch,
                 true,
                 0,
                 Priority::DEFAULT,
-                &mut HandSink::new(&mut sink),
+                &mut sink,
             )
             .expect("the frame walks");
         }
@@ -2771,7 +2772,7 @@ mod tests {
         /// An intake that hands each read a hand of its own, which keeps what it is handed.
         struct OwnHand<'a>(&'a core::cell::RefCell<Seen>);
         struct Keeps<'a>(&'a core::cell::RefCell<Seen>);
-        impl RecordHand for Keeps<'_> {
+        impl EventSink for Keeps<'_> {
             fn record(&mut self, _record: wz_session_core::driver_loop::InPlaceRecord<'_, '_>) {
                 self.0.borrow_mut().records += 1;
             }
@@ -2781,6 +2782,7 @@ mod tests {
                 }
             }
         }
+        impl RecordHand for Keeps<'_> {}
         impl RecordIntake for OwnHand<'_> {
             fn read_unit(
                 &mut self,
@@ -5400,7 +5402,7 @@ mod rx_sn_gate_tests {
     #[cfg(feature = "reassembly")]
     #[test]
     fn a_fragment_with_no_router_passes_its_gates_and_is_dropped() {
-        use wz_session_core::drive::{dispatch_datagram, CopyReason, DatagramPath, DatagramReader};
+        use wz_session_core::drive::{dispatch_datagram, DatagramPath, DatagramReader};
         use wz_session_core::driver_loop::{DriverLoopOutcome, IterationEvent};
 
         let (actions, _driver) =
@@ -5423,7 +5425,7 @@ mod rx_sn_gate_tests {
             0,
             &mut sink,
         );
-        assert_eq!(path, DatagramPath::Copied(CopyReason::Fragment));
+        assert_eq!(path, DatagramPath::FragmentUnstaged);
         assert_eq!(dropped, 1, "told once, with nothing handed on");
         let mut rejected = 0usize;
         let mut sink = |e: IterationEvent<'_, '_>| {

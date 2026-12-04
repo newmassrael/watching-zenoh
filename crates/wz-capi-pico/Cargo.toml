@@ -76,6 +76,8 @@ feature-sets = [
         "segment-sender",
         "supervision",
         "time-base",
+        "transfer-receiver",
+        "transfer-sender",
         "transport-link-serial",
         "transport-link-unixpipe",
         "transport-link-ws",
@@ -145,6 +147,7 @@ default = [
     "link-admission",
     "accept-cookie",
     "face-send-places",
+    "concurrent-reads",
     "scout-group-socket",
     "scout-rx-verdicts",
     "session-step",
@@ -174,6 +177,9 @@ default = [
 # declared key expressions on the session for every link (`session-keeps-keyexprs`).
 engine-tokio = [
     "dep:wz-capi-core",
+    # The policies this engine runs one way whatever a session states (`engine_fixed`): their
+    # domains allow that value alone, so a config that states the other is refused at its open.
+    "wz-session-core/fixed-by-engine-tokio",
     "dep:tokio",
     "dep:wz-host-sync",
     "wz-host-sync/std",
@@ -405,6 +411,9 @@ advanced = [
     # The advanced publishers and subscribers lie in places of the session's arena on the
     # cooperative engine, and their caches keep their samples in the session's ring.
     "wz-capi-coop?/advanced",
+    # The session's node clock, which the publisher stamps with, lies in the engine's place on
+    # the cooperative engine.
+    "wz-capi-coop?/node-clock",
     # The subscribers' miss listeners are rows of the session's extension listener rows, which
     # either engine's `advanced` holds.
     "wz-capi-port/ext-listeners",
@@ -420,9 +429,12 @@ clock-source = [
     "wz-node-time/clock-source",
     "wz-capi-port/clock-source",
     "wz-capi-core?/clock-source",
+    # The session's node clock, which a registered clock is read through, lies in the engine's
+    # place on the cooperative engine.
+    "wz-capi-coop?/node-clock",
 ]
 # `event-ring`: the node's event log and the doors that write and read it (`zext_event_emit`,
-# `zext_event_read`, `zext_event_dropped`). wz's own, which zenoh-pico has not, so off as the
+# `zext_event_read`, `zext_event_get_dropped`). wz's own, which zenoh-pico has not, so off as the
 # reference build is, and part of the unstable surface: it implies `unstable-api`. The ring is
 # `wz-node-time`'s.
 event-ring = [
@@ -454,10 +466,11 @@ resource-snapshot = [
     "wz-capi-coop?/resource-snapshot",
 ]
 # `session-memory`: the most memory a session holds, part by part, computed from the limits it
-# opened under (`zext_session_memory`, `zext_session_memory_row`). wz's own, which zenoh-pico
-# has not, so off as the reference build is, and part of the unstable surface. The tables' rows are
-# `wz-session-core`'s; the rows of the handle and of each link are this ABI's and read what either
-# engine is opened with, so it selects neither, and nothing of it is linked into a build without it.
+# opened under (`zext_session_get_memory`, `zext_session_get_memory_row`). wz's own, which
+# zenoh-pico has not, so off as the reference build is, and part of the unstable surface. The
+# tables' rows are `wz-session-core`'s; the rows of the handle and of each link are this ABI's and
+# read what either engine is opened with, so it selects neither, and nothing of it is linked into a
+# build without it.
 session-memory = ["unstable-api", "wz-capi-core?/session-memory"]
 # `segment-sender`: the sending side of a declared segment profile and the doors that drive it
 # (`zext_segment_sender_*`): one message of the application's own cut into the pieces the
@@ -473,8 +486,8 @@ segment-sender = [
     "wz-capi-core?/segment-sender",
 ]
 # `shared-key-ids`: the key ids every node of a deployment shares and the doors that hand a config
-# its dictionary and the key-wire form of an endpoint (`zext_config_key_ids`,
-# `zext_config_key_wire_form_for`). wz's own, which zenoh-pico has not, so off as the reference
+# its dictionary and the key-wire form of an endpoint (`zext_config_set_key_ids`,
+# `zext_config_set_key_wire_form`). wz's own, which zenoh-pico has not, so off as the reference
 # build is, and part of the unstable surface: it implies `unstable-api`. Both engines hold the
 # dictionary: each reads an id only the dictionary names and names a key on each link as that
 # link's form says. The model is session-core's.
@@ -486,7 +499,7 @@ shared-key-ids = [
     "wz-capi-coop?/shared-key-ids",
 ]
 # `link-settings`: what one link is opened with apart from the session's, the door
-# `zext_config_link_settings` (`docs/design/zext-link-settings.md`): the width it offers, its first
+# `zext_config_set_link_settings` (`docs/design/zext-link-settings.md`): the width it offers, its first
 # sequence number and the stack that carries it, stated for its endpoint. wz's own, which zenoh-pico
 # has not, so off as the reference build is, and part of the unstable surface: it implies
 # `unstable-api`. The cooperative engine opens each link and group with its statement; the tokio
@@ -497,16 +510,16 @@ link-settings = [
     "wz-capi-core?/link-settings",
     "wz-capi-coop?/link-settings",
 ]
-# `switch-doors`: an entity, a get or a put limited to a set of the session's links, the doors
-# `zext_link_set_from_slots` and the `zext_*_on_links` twins of the declaring doors, of `z_get` and
-# of `z_put` (policy `entity-link-restriction`, which refuses a set while it is off). wz's own,
-# which zenoh-pico has not, so off as the reference build is, and part of the unstable surface: it
-# implies `unstable-api` and the planes its doors declare on. A put states its set in its options
-# (`wz-session-core`'s `publish-statements`). The cooperative engine numbers its links and honours
-# a set only with its `link-sets`, which this selects where that engine is the build's; the tokio
-# engine honours one in every build. The doors a program reads a set back by, a key declared on a
-# set, a write filter answered link by link, a config's table of sets and a publish's retry are
-# capabilities of their own, below.
+# `switch-doors`: an entity, a get or a put limited to a set of the session's links, the door
+# `zext_link_set_from_slots` and the `links` member of the declaring doors' options, of `zext_get`'s
+# and of `zext_put`'s (policy `entity-link-restriction`, which refuses a set while it is off).
+# wz's own, which zenoh-pico has not, so off as the reference build is, and part of the unstable
+# surface: it implies `unstable-api` and the planes its doors declare on. A put states its set in
+# its options (`wz-session-core`'s `publish-statements`). The cooperative engine numbers its
+# links and honours a set only with its `link-sets`, which this selects where that engine is the
+# build's; the tokio engine honours one in every build. The doors a program reads a set back by, a
+# key declared on a set, a write filter answered link by link, a config's table of sets and a
+# publish's retry are capabilities of their own, below.
 switch-doors = [
     "unstable-api",
     "query",
@@ -516,7 +529,7 @@ switch-doors = [
     "wz-capi-core?/switch-doors",
     "wz-capi-coop?/link-sets",
 ]
-# `key-set-closed`: `zext_config_key_set`, the closed key set a program states for the sessions a
+# `key-set-closed`: `zext_config_set_key_set`, the closed key set a program states for the sessions a
 # config opens, and the session's `key-set` policy honoured as its open resolved it. wz's own,
 # which zenoh-pico has not, so off as the reference build is, and part of the unstable surface: it
 # implies `unstable-api`. It compiles the closed mode of `wz-session-core` in, and the
@@ -528,8 +541,8 @@ key-set-closed = [
     "wz-capi-core?/key-set-closed",
     "wz-capi-coop?/key-set-closed",
 ]
-# `publish-retry`: `zext_put_with_retry`, `zext_delete_with_retry` and their publisher twins, a put or
-# a delete with a bounded retry for links with no room (policy `publisher-admission-retry`). wz's
+# `publish-retry`: the `retry` member of the options of `zext_put`, `zext_delete` and their
+# publisher twins, a bounded retry for links with no room (policy `publisher-admission-retry`). wz's
 # own, which zenoh-pico has not, so off as the reference build is, and part of the unstable
 # surface. A publish states its retry in its options (`wz-session-core`'s `publish-statements`);
 # the cooperative engine carries one out with its `admission-retry` on the arm whose faces' legs
@@ -541,7 +554,7 @@ publish-retry = [
     "wz-capi-core?/publish-retry",
     "wz-capi-coop?/admission-retry",
 ]
-# `keyexpr-on-links`: `zext_declare_keyexpr_on_links` and `zext_keyexpr_link_set`, a key expression
+# `keyexpr-on-links`: `zext_declare_keyexpr` and `zext_keyexpr_get_link_set`, a key expression
 # declared to the nodes behind a set of links alone, and its set read back. wz's own and part of
 # the unstable surface; a set is `switch-doors`', which it implies. The declaration's body is the
 # one every key declaration takes, so the engine carries nothing of its own for it.
@@ -558,19 +571,19 @@ matching-links = [
     "wz-capi-core?/matching-links",
     "wz-capi-coop?/filter-links",
 ]
-# `link-set-reads`: `zext_publisher_link_set`, `zext_subscriber_link_set`, `zext_queryable_link_set`,
-# `zext_querier_link_set` and `zext_liveliness_token_link_set`, the set of links each entity was
+# `link-set-reads`: `zext_publisher_get_link_set`, `zext_subscriber_get_link_set`, `zext_queryable_get_link_set`,
+# `zext_querier_get_link_set` and `zext_liveliness_token_get_link_set`, the set of links each entity was
 # declared on, read back. wz's own and part of the unstable surface; a set is `switch-doors`',
 # which it implies. The cooperative engine reads a set off its rows with its `set-reads`,
 # selected here where that engine is the build's; the tokio engine reads one in every build.
 link-set-reads = ["switch-doors", "wz-capi-core?/link-set-reads", "wz-capi-coop?/set-reads"]
-# `entity-link-table`: `zext_config_entity_links` and a config document's `zext/entity-links`
+# `entity-link-table`: `zext_config_set_entity_links` and a config document's `zext/entity-links`
 # (with `config-document`), a table of a config that gives an entity declared with no set the set
 # of the first row whose key includes its key. wz's own and part of the unstable surface; a set is
 # `switch-doors`', which it implies. The table is read by this ABI before a declaration reaches
 # an engine, so neither engine carries anything of its own for it.
 entity-link-table = ["switch-doors", "wz-capi-core?/entity-link-table"]
-# `token-state`: `zext_liveliness_token_state`, where a liveliness token stands with the peers of
+# `token-state`: `zext_liveliness_token_get_state`, where a liveliness token stands with the peers of
 # the links it may use. wz's own, which zenoh-pico has not, so off as the reference build is, and
 # part of the unstable surface: it implies `unstable-api` and the liveliness plane. Its answer
 # names links by slot, which the cooperative engine numbers with its `link-sets`, selected here
@@ -614,6 +627,28 @@ e2e-receiver = [
     "unstable-api",
     "dep:wz-app-frame",
     "wz-capi-core?/e2e-receiver",
+]
+# `transfer-receiver`: the joining of a message larger than one frame (`zext_transfer_receiver_*`):
+# each frame judged by an end-to-end receiver the program hands over, its payload read as a segment
+# of a segment profile, and the segments of each stream joined in storage the program lends, with
+# no allocation per frame. wz's own, off as the reference build is, part of the unstable surface,
+# and made over the receiving judge, so it implies `e2e-receiver`. The joining is
+# `wz-app-frame`'s; like the judge it selects no `std` and neither engine.
+transfer-receiver = [
+    "unstable-api",
+    "e2e-receiver",
+    "wz-capi-core?/transfer-receiver",
+]
+# `transfer-sender`: the sending side of a message larger than one frame (`zext_transfer_sender_*`):
+# the message cut into the segments a segment profile describes, each protected on one stream of an
+# end-to-end sender the program hands over and put on a publisher or handed to a visitor, written
+# into an area the sender allocates once. wz's own, off as the reference build is, part of the
+# unstable surface, and made over the protecting sender, so it implies `e2e-sender`. The cutting
+# and the protection are `wz-app-frame`'s; like the sender it selects no `std` and neither engine.
+transfer-sender = [
+    "unstable-api",
+    "e2e-sender",
+    "wz-capi-core?/transfer-sender",
 ]
 # `replay-cache`: the replay cache of a message (`zext_replay_publisher_*`,
 # `zext_replay_subscriber_*`): a publisher's ring of the frames it sent, answered on the message's
@@ -685,7 +720,7 @@ instance-key = [
 # surface. It adds doors only beside `message-payload` or `instance-key` and turns neither on;
 # like them it selects no `std` and neither engine.
 proto-text = ["unstable-api", "wz-app-frame?/proto-text", "wz-capi-core?/proto-text"]
-# `app-transport`: a transport the program supplies (`zext_transport_*`, `zext_config_transport`),
+# `app-transport`: a transport the program supplies (`zext_transport_*`, `zext_config_set_transport`),
 # which carries every link of a session opened from the config that names it, over the program's
 # own network stack and over no socket of the system's. wz's own, which zenoh-pico has not, so off
 # as the reference build is, and part of the unstable surface as the other wz doors are. The
@@ -700,7 +735,7 @@ app-transport = [
     "wz-capi-core?/app-transport",
     "wz-capi-coop?/app-transport",
 ]
-# `time-base`: a time base the program supplies (`zext_time_base_*`, `zext_config_time_base`),
+# `time-base`: a time base the program supplies (`zext_time_base_*`, `zext_config_set_time_base`),
 # which the timers of a session opened from the config that names it run on in place of the
 # system's clock, for a program that runs its sessions on a time of its own (a simulation, paused,
 # or faster or slower than the wall clock). wz's own, which zenoh-pico has not, so off as the
@@ -730,11 +765,11 @@ object-pool = ["unstable-api", "wz-capi-core?/object-pool", "wz-capi-coop?/engin
 # `object-pool-region`: the same pools over memory the program hands over
 # (`zext_object_pool_place`), for a program that states where its memory lies.
 object-pool-region = ["object-pool", "wz-capi-core?/object-pool-region"]
-# `remote-declaration-watch` and `declarations-synced-event`: the declaration watch, the doors that
-# tell a program what a peer declares and retracts (`zext_decl_watch_declare`,
-# `zext_decl_watch_drop`). wz's own, which zenoh-pico has not, so off as the reference build is.
-# The doors are in a build that has either; the first names the peer of each event, the second
-# tells a watch once per establishment that the peer has sent everything it held. Both engines
+# `remote-declaration-watch` and `declarations-synced-event`: the declaration listener, the doors
+# that tell a program what a peer declares and retracts (`zext_declare_declaration_listener`,
+# `zext_declaration_listener_drop`). wz's own, which zenoh-pico has not, so off as the reference
+# build is. The doors are in a build that has either; the first names the peer of each event, the
+# second tells a listener once per establishment that the peer has sent everything it held. Both engines
 # watch, so they select neither: the tokio engine watches its faces, and the cooperative one the
 # dispatch of what each of its links receives. The doors are `core` and `alloc`, so they select
 # no `std`.
@@ -789,7 +824,7 @@ local-queryable = [
 # only here (`wz-session-core/pubsub-source-info`): without it the option field is absent and
 # `z_sample_source_info` is not exported, so no program could set or read one.
 unstable-api = ["wz-capi-core?/unstable-api", "wz-session-core/pubsub-source-info"]
-# `config-policy`: `zext_config_policy` and `zext_config_profile`, the doors that state the
+# `config-policy`: `zext_config_set_policy` and `zext_config_set_profile`, the doors that state the
 # policies and the profile of the sessions a config opens, and the open's resolution of what they
 # state over the build's defaults (`src/config_policy.rs`). wz's own, which zenoh-pico has not: on
 # in a build that names nothing, and off in the zenoh-pico preset (`configs/zenoh-pico_defconfig`),
@@ -816,7 +851,15 @@ tables-on-use = ["wz-capi-coop?/tables-on-use"]
 # was built with (`src/conformance.rs`). wz's own: on in a build that names nothing and in a
 # package that ships a build statement (the host-peer-ext-admin preset), off in the zenoh-pico preset.
 conformance-digest = ["wz-capi-core?/conformance-digest"]
-# `device-requires`: `zext_config_device_requires`, the door that answers what an open of a
+# `capability-query`: `zext_capability_present`, whether the library was built with a
+# capability, asked by its stable id (`ZEXT_CAP_*` of `zext/version.h`, `src/capability.rs`).
+# wz's own: off in a build that names nothing and in the MCU presets, which know their build when
+# they are compiled; on in the host profiles that carry the extension doors (host-peer-ext,
+# host-peer-ext-admin), whose program may run under a library of another build. The ids are
+# declared in every build and `zext_version_info` is exported by every build; this feature adds
+# the one door.
+capability-query = ["wz-capi-core?/capability-query"]
+# `device-requires`: `zext_config_get_device_requires`, the door that answers what an open of a
 # config would ask of the operating system (`src/device_requires.rs`). wz's own, which zenoh-pico
 # has not: on in a build that names nothing and in the host-peer-ext-admin preset, off in the zenoh-pico
 # preset. Part of the unstable surface, so it implies `unstable-api`, which alone is pico's
@@ -922,14 +965,17 @@ scouting-ext-read-past = [
     "wz-capi-coop?/scouting-ext-read-past",
     "wz-session-core/carries-scouting-ext-read-past",
 ]
-# `outbound-key-canon`: the outbound key gate (contract switch C32): a key a door declares, asks
-# or sends is refused when it is not in canon form (`Z_EINVAL`), and one a door declares or asks
-# when a zenoh-pico peer's canonizer aborts on it (`Z_ERR_INVALID`), before anything is declared,
-# as the session refuses it per face. On in a build that names nothing and off in the zenoh-pico
-# preset, which declares and sends the text a key holds. The session core's feature of the same
-# name, which the doors read (`keyexpr_canon::OUTBOUND_KEY_GATE`), so the doors' refusal and the
-# session's are one switch; the tokio engine's runtime takes the session core with its defaults,
-# so a build of that engine keeps the gate whatever is named.
+# `outbound-key-canon`: the outbound key gate (contract switch C32): in a session whose
+# `outbound-key-canon` policy is on, a key a door declares, asks or sends is refused
+# (`Z_EINVAL`) when it is not in canon form, and so is one a door declares or asks when a
+# zenoh-pico peer's canonizer aborts on it, before anything is declared, as the session refuses
+# it per face. The feature puts `on` in the policy's domain; the policy is off by default, as
+# zenoh-pico declares and sends the text a key holds. On in a build that names nothing and off in
+# the zenoh-pico preset. The doors read the session's gate (`PicoSessionExt::key_gate`) and its
+# open states the same gate in each of its sessions' parameters, on either engine, so the doors'
+# refusal and the session's are one judgement; the tokio engine's runtime takes the session core
+# with its defaults, so a build of that engine compiles the gate whatever is named, and holds a
+# session to it only where the policy says so.
 outbound-key-canon = [
     "wz-session-core/outbound-key-canon",
     "wz-capi-core?/outbound-key-canon",
@@ -956,9 +1002,10 @@ declaration-refusal-excludes = [
 # config holds the key unread as zenoh-pico's holds a key it does not know, and whose every session
 # opens each table at the preset's bound (`session::opening_limits`). This crate reads the key on
 # either engine, so the core's feature only carries the name. A stated limit sizes the session's
-# arena, so the cooperative engine lays out at the open a session whose limits no region the build
-# lays out was laid out under (`wz-capi-coop`'s `runtime-plan`); without the key no config states
-# one, and every session opens by a region.
+# arena, so the cooperative engine lays out every session's rows from its config at the open
+# (`wz-capi-coop`'s `runtime-plan`) and the library holds no region (`build.rs`,
+# `wz_preset_regions`); without the key no config states one, and every session opens by a
+# region.
 config-limits = ["wz-capi-core?/config-limits", "wz-capi-coop?/runtime-plan"]
 # `multicast-locator-keys`: a group endpoint's `#ttl=`, `#bind=` and `#dscp=`, which zenoh-pico's
 # multicast link does not read. Off, each is refused by name when the group's endpoint is read, and
@@ -973,7 +1020,7 @@ multicast-locator-keys = [
 # are. Off, each reply leaves as its callback makes it and the Final after them, possibly in a
 # later frame, as zenoh-pico's `_z_send_reply` sends each. The cooperative engine holds them only
 # while the session's policy of the same name is on; off, the default, it sends them as zenoh-pico
-# does. The tokio engine holds them whatever is named.
+# does. The tokio engine holds none whatever is named, and refuses a statement of the policy on.
 query-replies-with-final = [
     "wz-capi-core?/query-replies-with-final",
     "wz-capi-coop?/query-replies-with-final",
@@ -1160,14 +1207,25 @@ accept-cookie = ["peer", "wz-capi-core?/accept-cookie", "wz-capi-coop?/accept-co
 # multi-threaded library (`multi-thread`) keeps each face's place whatever is named. The tokio
 # engine's runtime sends whatever is named, so it selects neither engine.
 face-send-places = ["peer", "wz-capi-core?/face-send-places", "wz-capi-coop?/face-send-places"]
-# `config-document`: `zext_config_document`, the door that hands a config the zenoh JSON5 document
+# `concurrent-reads`: reads of one session from several threads at once (`wz-capi-coop`'s
+# `concurrent-reads`): a `zp_read` beside the read task, or beside another thread's, waits for the
+# reader's seat and leads the next read, while the read before it steps the faces it claimed, so
+# faces are read in parallel, each by one thread at a time. Off, as zenoh-pico runs one read task a session and
+# reads its transport's buffer under no lock (`vendor/zenoh-pico/src/transport/unicast/read.c` @
+# `z_result_t _zp_unicast_read(`), the session has one reader, the read task for its whole run or
+# one program read at a time, and a read beside it reads nothing and answers at once; the library
+# links no read that leads others. Only the multi-threaded library has a read task, so it
+# implies `multi-thread`. The tokio engine's runtime reads its links on tasks of its own whatever
+# is named, so it selects neither engine.
+concurrent-reads = ["multi-thread", "wz-capi-core?/concurrent-reads", "wz-capi-coop?/concurrent-reads"]
+# `config-document`: `zext_config_apply_document`, the door that hands a config the zenoh JSON5 document
 # the zenoh-c ABI reads, so one document states both ABIs' policies. Off by default: zenoh-pico's
 # config is a set of numbered keys and reads no document, and the door links a JSON5 reader a
-# build that states its policies through `zext_config_policy` and `zext_config_profile` does
+# build that states its policies through `zext_config_set_policy` and `zext_config_set_profile` does
 # not need. The open resolves the document's statements as it resolves the doors', so it implies
 # `config-policy`. Its `zext/limits` member states the session's limits, which size its arena, so
-# the cooperative engine lays out at the open a session no region the build lays out admits
-# (`wz-capi-coop`'s `runtime-plan`).
+# the cooperative engine lays out every session's rows from its config at the open
+# (`wz-capi-coop`'s `runtime-plan`), as `config-limits` does.
 config-document = ["config-policy", "wz-capi-core?/config-document", "wz-capi-coop?/runtime-plan"]
 # `connectivity` (`Z_FEATURE_CONNECTIVITY`): the transport and link snapshots and the event
 # listeners of pico's connectivity plane. Upstream declares it only with the unstable API. Both
@@ -1179,21 +1237,25 @@ connectivity = ["unstable-api", "wz-capi-core?/connectivity", "wz-capi-coop?/con
 # (`zext_link_event_*`). Off by default, as zenoh-pico has no such door; pico's listener keeps
 # pico's event as it is.
 link-event-cause = ["connectivity", "wz-capi-core?/link-event-cause"]
-# `link-facts`: wz's facts of each link of a session (`zext_link_facts`, `zext_session_links`):
+# `link-facts`: wz's facts of each link of a session (`zext_link_get_facts`, `zext_session_get_links`):
 # the end that opened it and whether both ends told each other their declarations. Off by
 # default, as zenoh-pico's link has no room for either.
 link-facts = ["connectivity", "wz-capi-core?/link-facts", "wz-capi-coop?/link-facts"]
-# `transmit-hold`: `zext_session_hold_transmit`, a hold of every link's transmit admission kept by
-# the calling thread across its calls, for a test that makes another thread's sends find their links
-# held. Named by no release profile; the cooperative engine keeps the hold in its multi-threaded
-# arm, and every other build answers the door unsupported.
-transmit-hold = ["multi-thread", "wz-capi-core?/transmit-hold", "wz-capi-coop?/transmit-hold"]
-# `open-declared`: `zext_open_declared` and `zext_close_declared`, a session opened with its
+# `testing-doors`: wz's test hooks, the doors of `zext_testing.h` (`zext_session_hold_transmit`),
+# which exist so a test can force a state of a session. Never on in a release: `wz_config.py
+# --check` refuses it in every release profile, and the package ships no `zext_testing.h`.
+testing-doors = ["wz-capi-core?/testing-doors"]
+# `transmit-hold`: the hold of every link's transmit admission that `zext_session_hold_transmit`
+# takes, kept by the calling thread across its calls, for a test that makes another thread's sends
+# find their links held. The cooperative engine keeps the hold in its multi-threaded arm; every
+# other build with `testing-doors` answers the door unsupported.
+transmit-hold = ["multi-thread", "testing-doors", "wz-capi-core?/transmit-hold", "wz-capi-coop?/transmit-hold"]
+# `open-declared`: `zext_open` and `zext_close`, a session opened with its
 # declarations as one step, so each link's first telling of the session's declarations carries
 # the whole set, and closed with them. Off by default, as zenoh-pico has no such door; the
 # cooperative engine opens such a session and the tokio engine answers it unsupported.
 open-declared = ["wz-capi-core?/open-declared"]
-# `link-peer`: `zext_sample_link_peer`, `zext_query_link_peer` and `zext_reply_link_peer`, the node
+# `link-peer`: `zext_sample_get_link_peer`, `zext_query_get_link_peer` and `zext_reply_get_link_peer`, the node
 # at the far end of the link each message came over, as its handshake named it. Off by default:
 # without it the views of a message keep no room for it, so the sample, query and reply objects keep
 # zenoh-pico's sizes. The cooperative engine names the peer where it reads each record off its face
@@ -1202,21 +1264,22 @@ link-peer = ["wz-capi-core?/link-peer", "wz-capi-coop?/link-peer", "wz-session-c
 # wz's own doors that zenoh-pico has no switch for, each its own feature so a build made as
 # zenoh-pico is links none of them (the release's twin, `configs/profiles/host-peer-admin.conf`): on in a
 # build that names nothing, which has had each in every build, off in the zenoh-pico preset.
-# `session-step`: `zext_session_step` and `zext_session_step_report`, a step of a session the
-# program runs on its own cycle, which the read task does not need.
+# `session-step`: `zext_session_step`, a step of a session the program runs on its own cycle,
+# with an optional report of what it did, which the read task does not need.
 session-step = ["multi-thread", "wz-capi-core?/session-step"]
-# `config-drive`: `zext_config_drive`, a session the application drives on one thread.
+# `config-drive`: `zext_config_set_drive`, a session the application drives on one thread.
 config-drive = ["multi-thread", "wz-capi-core?/config-drive"]
-# `redeclare`: `zext_redeclare`, a session's declarations told to its peers again.
+# `redeclare`: `zext_session_redeclare`, a session's declarations told to its peers again.
 redeclare = ["unstable-api", "wz-capi-core?/redeclare"]
-# `get-to-peer`: `zext_get_to_peer`, a get addressed to one node; without it a get names no
-# target and the `targeted-query` policy still refuses one by name. Both engines ask it of the one
-# node's link: the cooperative engine with its `get-to-peer`, selected here where that engine is
-# the build's.
+# `get-to-peer`: the `destination` member of `zext_get`'s options, a get addressed to one node;
+# without it a destination is `ZEXT_ERR_UNSUPPORTED` and the `targeted-query` policy still refuses
+# one by name. Both engines ask it of the one node's link: the cooperative engine with its
+# `get-to-peer`, selected here where that engine is the build's.
 get-to-peer = ["query", "wz-capi-core?/get-to-peer", "wz-capi-coop?/get-to-peer"]
-# `get-options`: `zext_get` and `zext_liveliness_get`, a get whose program is told how it ended.
+# `get-options`: the `ended` member of `zext_get`'s options and `zext_liveliness_get`, a get whose
+# program is told how it ended.
 get-options = ["unstable-api", "query", "wz-capi-core?/get-options"]
-# `callbacks-refused`: `zext_callbacks_refused`, how many callbacks the library did not run
+# `callbacks-refused`: `zext_callbacks_get_refused`, how many callbacks the library did not run
 # because the threads inside callbacks filled its table.
 callbacks-refused = ["wz-capi-core?/callbacks-refused"]
 # `placed-channels`: channels for samples, queries and replies laid out over memory the program
@@ -1232,23 +1295,26 @@ placed-channels = ["wz-capi-core?/placed-channels"]
 # predicates of a locality, which its library keeps to itself. They read no session, so they select
 # no engine.
 locality-check = ["unstable-api", "wz-capi-core?/locality-check"]
-# `encoding-parts`: `zext_encoding_parts`, an encoding read as its id, its text and its schema where
-# they lie, with no heap. It reads no session, so it selects no engine.
+# `encoding-parts`: `zext_encoding_get_parts`, an encoding read as its id, its text and its schema
+# where they lie, with no heap. It reads no session, so it selects no engine.
 encoding-parts = ["unstable-api", "wz-capi-core?/encoding-parts"]
-# `publication-options`: `zext_put`, `zext_delete`, `zext_publisher_put` and `zext_publisher_delete`,
-# a write with a QoS of its own, an attachment on a delete, one node it goes to and a report of what
-# became of it, and `zext_declare_publisher`, a publisher for one node. The node is a statement of
-# the publish (`wz-session-core`'s `publish-statements`), which the cooperative engine sends only
-# with its `publish-target`, selected here where that engine is the build's; the tokio engine sends
-# one in every build and declares no publisher for one node.
+# `publication-options`: the `qos`, `destination`, `attachment` and `report` members of the
+# options of `zext_put`, `zext_delete`, `zext_publisher_put` and `zext_publisher_delete`, a write
+# with a QoS of its own, an attachment on a delete, one node it goes to and a report of what became
+# of it, and the `destination` of `zext_declare_publisher`'s, a publisher for one node. A door of
+# several members is in a build with any capability one of them needs, and refuses a member of one
+# it lacks with `ZEXT_ERR_UNSUPPORTED`. The node is a statement of the publish (`wz-session-core`'s
+# `publish-statements`), which the cooperative engine sends only with its `publish-target`,
+# selected here where that engine is the build's; the tokio engine sends one in every build and
+# declares no publisher for one node.
 publication-options = [
     "unstable-api",
     "wz-session-core/publish-statements",
     "wz-capi-core?/publication-options",
     "wz-capi-coop?/publish-target",
 ]
-# `publisher-settings`: `zext_publisher_settings` and `zext_publisher_set_settings`, a live
-# publisher's QoS read back and changed for its next writes, and `zext_publisher_encoding`, the
+# `publisher-settings`: `zext_publisher_get_settings` and `zext_publisher_set_settings`, a live
+# publisher's QoS read back and changed for its next writes, and `zext_publisher_get_encoding`, the
 # encoding it was declared with read as `encoding-parts` reads one. The settings are the
 # publisher's own word, which every engine's publish reads alike, so it selects no engine.
 publisher-settings = ["unstable-api", "encoding-parts", "wz-capi-core?/publisher-settings"]
@@ -1378,6 +1444,8 @@ pinning-lock = [
     "e2e-sender",
     "e2e-receiver",
     "replay-cache",
+    "transfer-receiver",
+    "transfer-sender",
     "e2e-sender-demux",
     "message-catalog",
     "message-payload",
@@ -1396,6 +1464,7 @@ pinning-lock = [
     "config-policy",
     "tables-on-use",
     "conformance-digest",
+    "capability-query",
     "device-requires",
     "tx-probe",
     "tx-expiry-run",
@@ -1427,6 +1496,7 @@ pinning-lock = [
     "link-admission",
     "accept-cookie",
     "face-send-places",
+    "concurrent-reads",
     "config-document",
     "connectivity",
     "link-event-cause",
@@ -1436,6 +1506,7 @@ pinning-lock = [
     "get-to-peer",
     "callbacks-refused",
     "get-options",
+    "testing-doors",
     "transmit-hold",
     "open-declared",
     "declaration-refusal-excludes",

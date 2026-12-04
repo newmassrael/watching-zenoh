@@ -2,9 +2,8 @@
 
 Status: design note and implementation, 2026-12-02, on the base `545d27117b`; the subscriber's
 lent hold-back (§4.4) implemented 2026-12-03, on the base `6edc2edbfb`. The doors below are
-additions to `zext.h` (the pico ABI's extension namespace); no existing door, struct member, enum value
-or macro changes, and the ABI revision does not move. The door list is offered for review before it
-freezes.
+additions to `zext.h` (the pico ABI's extension namespace), in the names and shapes of the zext
+conventions (`docs/design/zext-conventions.md`).
 
 ## 1. What was missing
 
@@ -44,44 +43,68 @@ All are in `zext/memory.h`, section "an advanced publisher's history", in a libr
 `Z_FEATURE_ADVANCED_SUBSCRIPTION`.
 
 ```c
-#define ZEXT_HISTORY_STORAGE_ALIGN 8
-#define ZEXT_HISTORY_EVICT_OLDEST 0
-#define ZEXT_HISTORY_REFUSE_NEW 1
+typedef uint8_t zext_history_overflow_t;
+#define ZEXT_HISTORY_EVICT_OLDEST ((zext_history_overflow_t)0)
+#define ZEXT_HISTORY_REFUSE_NEW ((zext_history_overflow_t)1)
+#define ZEXT_HISTORY_STORAGE_ALIGN ((size_t)8)
 
-typedef void zext_history_release_fn(void *context, void *bytes);
+typedef void zext_history_release_fn(void *bytes, void *context);
 
 typedef struct zext_history_storage_t {
-  size_t struct_size;
   void *bytes;
   size_t len;
   zext_history_release_fn *release;
   void *release_context;
-  uint8_t overflow;
+  zext_history_overflow_t overflow;
+  uint8_t reserved[7];
 } zext_history_storage_t;
 
-size_t zext_history_storage_size(size_t samples, size_t sample_bytes);
+typedef struct zext_advanced_publisher_options_t {
+  size_t struct_size;
+  zext_history_storage_t storage;
+} zext_advanced_publisher_options_t;
 
-z_result_t zext_declare_advanced_publisher_in(
-    const z_loaned_session_t *session, ze_owned_advanced_publisher_t *pub,
+typedef struct zext_advanced_subscriber_options_t {
+  size_t struct_size;
+  zext_history_storage_t storage;
+} zext_advanced_subscriber_options_t;
+
+z_result_t zext_history_storage_size(size_t samples, size_t sample_bytes,
+                                     size_t *out);
+
+void zext_advanced_publisher_options_default(
+    zext_advanced_publisher_options_t *options);
+
+z_result_t zext_declare_advanced_publisher(
+    const z_loaned_session_t *session, ze_owned_advanced_publisher_t *publisher,
     const z_loaned_keyexpr_t *keyexpr,
     const ze_advanced_publisher_options_t *options,
-    const zext_history_storage_t *storage);
+    const zext_advanced_publisher_options_t *ext);
 
-size_t zext_advanced_subscriber_storage_size(size_t samples,
-                                             size_t sample_bytes);
+z_result_t zext_advanced_subscriber_storage_size(size_t samples,
+                                                 size_t sample_bytes,
+                                                 size_t *out);
 
-z_result_t zext_declare_advanced_subscriber_in(
-    const z_loaned_session_t *session, ze_owned_advanced_subscriber_t *sub,
+void zext_advanced_subscriber_options_default(
+    zext_advanced_subscriber_options_t *options);
+
+z_result_t zext_declare_advanced_subscriber(
+    const z_loaned_session_t *session,
+    ze_owned_advanced_subscriber_t *subscriber,
     const z_loaned_keyexpr_t *keyexpr, z_moved_closure_sample_t *callback,
     ze_advanced_subscriber_options_t *options,
-    const zext_history_storage_t *storage);
+    const zext_advanced_subscriber_options_t *ext);
 
-z_result_t zext_session_history_clock(const z_loaned_session_t *session,
-                                        zext_clock_read_fn *read, void *context);
+z_result_t zext_session_set_history_clock(const z_loaned_session_t *session,
+                                          zext_clock_read_fn *read,
+                                          void *context);
 ```
 
-The storage struct follows the sized-struct rule (`crates/wz-capi-pico/src/sized_in.rs`): a later
-field is added at its end, read as zero by an older program.
+The options follow the sized-struct rule (`crates/wz-capi-pico/src/sized_in.rs`): a later
+field is added at their end, read as zero by an older program. The storage is a bundle of them
+(`docs/design/zext-conventions.md`, rule N1), with no `struct_size` of its own and its reserved
+bytes zero; `bytes` NULL lends nothing, the declaration then that of zenoh-pico's door, and every
+other member of the bundle must then be zero.
 
 ## 4. Semantics
 
@@ -90,12 +113,15 @@ field is added at its end, read as zero by an older program.
 - `bytes` lies on 8 bytes and `len` is at least `zext_history_storage_size(1, 0)` (the ring's 32-byte
   state and one record header of 88 bytes). `zext_history_storage_size(n, b)` is the ring's state plus
   `n` records of `b` bytes of key, payload, encoding schema and attachment, each padded to 8.
-- The library zeroes the bytes and owns them from the call until it calls `release(release_context,
-  bytes)`, once, on every path once the struct was read: before the door returns when it refuses (no
-  cache asked, a null handle, no place, a refused key, an unknown overflow, bytes off alignment or too
-  few), and during `ze_undeclare_advanced_publisher` otherwise, after any cache answer still reading
-  them has finished (the cache's lock orders the two). A NULL struct, or one the sized-struct rule
-  refuses, is not read and not released.
+- The library zeroes the bytes and owns them from the call until it calls `release(bytes,
+  release_context)`, once, on every path once the options were read: before the door returns when it
+  refuses (no cache asked, a null handle, no place, a refused key, an unknown overflow, a reserved
+  byte set, bytes off alignment or too few), and during `ze_undeclare_advanced_publisher` otherwise,
+  after any cache answer still reading them has finished (the cache's lock orders the two). NULL
+  options, options the sized-struct rule refuses, and a bundle with no bytes but another member set
+  (refused with `Z_EINVAL`) are not taken and not released.
+- `zext_history_storage_size` and `zext_advanced_subscriber_storage_size` answer the size in an out
+  parameter (rule E4): `_Z_ERR_SYSTEM_OUT_OF_MEMORY` and 0 for one past the address space.
 - The records are the advanced cache's own (`advanced_cache/ring.rs`): key, payload, encoding and
   schema, attachment, timestamp, source info and kind. The answer is the advanced cache's
   (`answer_from_ring`): `_sn`, `_max` and `_time` filters and the cache options' reply QoS.
@@ -160,7 +186,7 @@ field is added at its end, read as zero by an older program.
   the listener would have summed.
 - A sample of no source (timestamped, or with neither number nor time) that is lost names no miss
   listener: one `ZEXT_HISTORY_REFUSE_NEW` refuses, one a round owes whose place it finds gone, one
-  whose staging has no place. The subscriber counts it, and `zext_advanced_subscriber_losses` reads the
+  whose staging has no place. The subscriber counts it, and `zext_advanced_subscriber_get_losses` reads the
   count into a sized struct (`unattributed`, saturating). The miss listener was not used: its
   `ze_miss_t` names a source, and upstream tells no miss of a timestamped source;
   `zext_stream_loss_t` is a stream's supervision, not a subscriber's samples. The count lies in the

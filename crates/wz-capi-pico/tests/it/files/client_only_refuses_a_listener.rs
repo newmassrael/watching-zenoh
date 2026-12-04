@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //
 //! A build without the `peer` feature is the client's, and says so at `z_open`: a config that
-//! asks for a listener, or for `mode=peer`, is refused with `Z_ERR_INVALID` before any thread or
+//! asks for a listener, or for `mode=peer`, is refused with `Z_EINVAL` before any thread or
 //! socket exists, and is not run as the client it was not asked to be.
 //!
 //! The file compiles to nothing in a build that has `peer`: there the same configs open, and
@@ -14,7 +14,7 @@ use std::ffi::CString;
 use wz_capi_pico::{
     z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
     z_owned_session_t, zp_config_insert, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY,
-    Z_CONFIG_MODE_KEY, Z_ERR_INVALID, Z_OK,
+    Z_CONFIG_MODE_KEY, Z_EINVAL, Z_OK,
 };
 
 /// `z_open` over a config with the given `(key, value)` entries; the code it returned.
@@ -36,7 +36,7 @@ unsafe fn open_code(entries: &[(u8, &str)]) -> i8 {
 fn a_listen_endpoint_is_refused() {
     let _program = crate::programs::admit();
     let code = unsafe { open_code(&[(Z_CONFIG_LISTEN_KEY, "tcp/127.0.0.1:0")]) };
-    assert_eq!(code, Z_ERR_INVALID);
+    assert_eq!(code, Z_EINVAL);
 }
 
 #[test]
@@ -48,7 +48,7 @@ fn a_listen_beside_a_connect_is_refused() {
             (Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:1"),
         ])
     };
-    assert_eq!(code, Z_ERR_INVALID);
+    assert_eq!(code, Z_EINVAL);
 }
 
 #[test]
@@ -60,7 +60,7 @@ fn the_peer_mode_is_refused() {
             (Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:1"),
         ])
     };
-    assert_eq!(code, Z_ERR_INVALID);
+    assert_eq!(code, Z_EINVAL);
 }
 
 /// The refusal is the role's and not the endpoint's: a client that is asked to dial a port
@@ -71,5 +71,5 @@ fn a_client_dial_is_not_refused_by_the_build() {
     let _program = crate::programs::admit();
     let code = unsafe { open_code(&[(Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:1")]) };
     assert_ne!(code, Z_OK);
-    assert_ne!(code, Z_ERR_INVALID);
+    assert_ne!(code, Z_EINVAL);
 }

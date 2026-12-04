@@ -480,7 +480,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "queryables, which the pico ABI's history-queryables door states and the crate's own "
         "`a_history_cache_takes_a_kept_row_and_then_the_common_one` runs; `key-set-closed` "
         "gates `CoopEngine::hold_key_set`, the closed key set an assembled engine holds before "
-        "its open, which the pico ABI's `zext_config_key_set` hands it and `tests::key_set` "
+        "its open, which the pico ABI's `zext_config_set_key_set` hands it and `tests::key_set` "
         "runs; `link-peer` gates `LINK_PEER_CARRIED`, whether the engine's messages name the "
         "node at the far end of their link, which the pico ABI's link-peer doors read and "
         "`tests::link_peer` asserts",
@@ -644,13 +644,13 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # `zext_clock_report`, each `#[no_mangle] extern "C"` and declared in `zext.h`. Like
         # `admin-space` it is off by default; unlike it, upstream has no name for them.
         # `event-ring` gates `pub mod event_log`, whose public items are wz's own doors
-        # `zext_event_emit`, `zext_event_read`, `zext_event_release` and
-        # `zext_event_dropped`, declared in `zext.h`, off by default as `clock-source` is.
+        # `zext_event_emit`, `zext_event_read`, `zext_event_advance` and
+        # `zext_event_get_dropped`, declared in `zext.h`, off by default as `clock-source` is.
         # `supervision` gates `pub mod supervision`, whose public items are wz's own doors
-        # `zext_supervision_set_hook`, `_start`, `_feed`, `_stop`, `_check`, `_healthy` and
-        # `_state`, declared in `zext.h`, off by default as `event-ring` is.
+        # `zext_supervision_set_hook`, `_start`, `_feed`, `_stop`, `_check`, `_get_healthy` and
+        # `_get_state`, declared in `zext.h`, off by default as `event-ring` is.
         # `resource-snapshot` gates `pub mod snapshot`, whose public items are wz's own doors
-        # `zext_snapshot_set_source`, `_poll`, `_size` and `_read`, and the types they take,
+        # `zext_snapshot_set_source`, `_poll`, `_get_size` and `_read`, and the types they take,
         # declared in `zext.h`, off by default as `supervision` is.
         # `segment-sender` gates `pub mod segment_sender`, whose public items are wz's own doors
         # `zext_segment_sender_new`, `_put`, `_split`, `_next`, `_set`, `_loan`, `_move`,
@@ -661,67 +661,78 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # whose public items are wz's own doors `zext_e2e_sender_*` and `zext_e2e_receiver_*`,
         # the types and constants they take, declared in `zext.h` (what both share is the
         # private `mod e2e`); `e2e-sender-demux` gates the receiver's two slot doors
-        # `zext_e2e_receiver_counts` and `_slot_sender` inside it. Off by default in this ABI,
-        # as upstream has no such doors.
+        # `zext_e2e_receiver_get_counts` and `_get_slot_sender` inside it. Off by default in
+        # this ABI, as upstream has no such doors.
         # `scout-mcu` gates `pub mod scout` beside the default `scout`: the same module, whose
         # public items are pico's `z_scout`, `z_hello_*` and `z_closure_hello*` doors, each
         # `#[no_mangle] extern "C"`, and the types they take; the feature only changes the window
         # the doors ask through (one datagram socket of the engine's stack, for an image).
         # `remote-declaration-watch` and `declarations-synced-event` each gate `pub mod
         # decl_watch` (either one is enough), whose public items are wz's own doors
-        # `zext_decl_watch_declare` and `zext_decl_watch_drop`, the event struct, the owned
-        # watch and the constants they take, declared in `zext.h`, off by default as the
-        # observation plane's doors are.
+        # `zext_declare_declaration_listener` and `zext_undeclare_declaration_listener`, the event
+        # struct, the owned listener and the constants they take, declared in `zext.h`, off by
+        # default as the observation plane's doors are.
         # `e2e-supervision` gates `pub mod stream_supervision`, whose public items are wz's own
         # doors `zext_stream_supervisor_new`, `_add`, `_received`, `_set_condition`,
-        # `_set_sender_present`, `_set_callback`, `_poll`, `_stream_errors`, `_node_errors`,
-        # `_phase`, `_notify`, `_start_task`, `_stop_task`, `_loan`, `_move`, `_drop` and the two
+        # `_set_sender_present`, `_set_callback`, `_poll`, `_get_stream_errors`,
+        # `_get_node_errors`, `_get_phase`, `_get_notify`, `_start_task`, `_stop_task`, `_loan`,
+        # `_loan_mut`, `_move`, `_drop` and the two
         # `zext_internal_*` doors, and the types and constants they take, declared in
         # `zext.h`; off by default, as upstream has no such doors.
         # `app-transport` gates `pub mod app_transport`, whose public items are wz's own doors
         # `zext_transport_new`, `_received`, `_event`, `_accepted`, `_loan`, `_move`, `_drop`,
-        # `zext_config_transport` and the two `zext_internal_transport_*` doors, and the types
+        # `zext_config_set_transport` and the two `zext_internal_transport_*` doors, and the types
         # and constants they take, declared in `zext.h`; off by default, as upstream has no such
         # doors.
         # `link-event-cause` gates, beside `app-transport`, `pub mod link_cause`, and inside it
-        # wz's own doors `zext_link_event_cause`, `_clone` and `_drop` and the structs
-        # `zext_link_event_with_cause_t` and `zext_link_event_with_cause_callback_t`, and in `pub mod connectivity`
-        # the door `zext_declare_link_events_listener`, declared in `zext.h`; off by default, as
-        # upstream has no such doors.
+        # wz's own doors `zext_link_event_get_cause`, `_get_event`, `zext_link_event_with_cause_*`
+        # and the owned and moved structs of the event, and in `pub mod connectivity` the door
+        # `zext_declare_link_events_listener`, declared in `zext.h`; off by default, as upstream
+        # has no such doors.
+        # `supervision`, `e2e-supervision`, `replay-cache`, `link-event-cause` and either of
+        # `remote-declaration-watch` and `declarations-synced-event` each gate in `pub mod
+        # closures` one `zext_closure_family!` call, which expands to the closure doors of its
+        # event (`zext_closure_<event>`, `_call`, `_loan`, `_move`, `_drop` and the two
+        # `zext_internal_closure_<event>_*` doors) and the event, callback and closure types they
+        # take, declared in `zext/handles.h`; `ABI_CONTRACT` reads the macro's definition.
+        # `capability-query` gates `pub mod capability`, whose public item is wz's own door
+        # `zext_capability_present`, declared in `zext.h`; off by default, as upstream has no such
+        # door and an image built for one deployment knows its capabilities when it is compiled.
         # `time-base` gates `pub mod time_base`, whose public items are wz's own doors
         # `zext_time_base_new`, `_advanced`, `_loan`, `_move`, `_drop`,
-        # `zext_config_time_base` and the two `zext_internal_time_base_*` doors, and the types
+        # `zext_config_set_time_base` and the two `zext_internal_time_base_*` doors, and the types
         # they take, declared in `zext.h`; off by default, as upstream has no such doors.
-        # `shared-key-ids` gates the doors `zext_config_key_ids` and
-        # `zext_config_key_wire_form_for` of `pub mod key_ids`, declared in `zext.h`; off by
+        # `shared-key-ids` gates the doors `zext_config_set_key_ids` and
+        # `zext_config_set_key_wire_form` of `pub mod key_ids`, declared in `zext.h`; off by
         # default, as upstream has no such doors.
-        # `config-document` gates the door `zext_config_document` of `pub mod config_policy`
+        # `config-document` gates the door `zext_config_apply_document` of `pub mod config_policy`
         # (its two siblings are in every build), declared in `zext.h`; off by default, as
         # zenoh-pico reads no document and the door links a JSON5 reader.
         # `replay-cache` gates `pub mod replay_publisher` and `pub mod replay_subscriber`, whose
         # public items are wz's own doors `zext_replay_publisher_storage_size`, `_new`,
-        # `_record`, `_put`, `_serve`, `_phase`, `_counts`, `_loan`, `_move`, `_drop`,
+        # `_record`, `_put`, `_serve`, `_get_phase`, `_get_counts`, `_loan`, `_move`, `_drop`,
         # `zext_replay_serve_options_default`, `zext_replay_subscriber_options_default`,
-        # `_new`, `_poll`, `_phase`, `_counts`, `_loan`, `_move`, `_drop` and the four
+        # `_new`, `_poll`, `_get_phase`, `_get_counts`, `_loan`, `_move`, `_drop` and the four
         # `zext_internal_replay_*` doors, and the types and constants they take, declared in
         # `zext.h`; off by default, as upstream has no such doors.
         # `message-catalog` gates `pub mod message_catalog`, whose public items are wz's own doors
-        # `zext_message_catalog_new`, `_len`, `_find`, `_find_id`, `_node`, `_entry`,
-        # `_direction`, `_supervision_start_delay`, `_loan`, `_move`, `_drop`, the two
+        # `zext_message_catalog_new`, `_len`, `_find`, `_find_id`, `_find_node`, `_get_entry`,
+        # `_get_direction`, `_get_supervision_start_delay`, `_loan`, `_move`, `_drop`, the two
         # `zext_internal_message_catalog_*` doors, and, beside `e2e-sender`, `e2e-receiver` and
-        # `e2e-supervision`, `_e2e_sender_new`, `_e2e_receiver_new`, `_supervision_rows` and
-        # `_supervise`, with the types and constants they take, declared in `zext.h`; off by
-        # default, as upstream has no such doors.
+        # `e2e-supervision`, `zext_e2e_sender_from_catalog`, `zext_e2e_receiver_from_catalog`,
+        # `_get_supervision_rows` and `_supervise`, with the types and constants they take,
+        # declared in `zext.h`; off by default, as upstream has no such doors.
         # `instance-key` gates `pub mod instance_key`, whose public items are wz's own doors
-        # `zext_instance_keyer_from_descriptor_set`, `_instances`, `_index`, `_flush`, `_counts`, `_last`,
-        # `_set_last`, `_loan`, `_move`, `_drop`, `zext_instance_keyer_options_default` and the
+        # `zext_instance_keyer_from_descriptor_set`, `_get_instances`, `_index`, `_flush`,
+        # `_get_counts`, `_get_last`, `_set_last`, `_loan`, `_move`, `_drop`,
+        # `zext_instance_keyer_options_default` and the
         # two `zext_internal_instance_keyer_*` doors, and the types and constants they take,
         # declared in `zext.h`; `e2e-receiver` and `e2e-sender` gate its `_judge` and `_protect`
         # doors inside it. Off by default, as upstream has no such doors.
         # `message-payload` gates `pub mod message_payload`, whose public items are wz's own doors
         # `zext_payload_schema_from_descriptor_set`, `_loan`, `_move`, `_drop`, `zext_message_payload_new`,
-        # `_options_default`, `_storage_size`, `_key_expr`, the six `_set_*` and six `_get_*` doors, `_count`, `_clear`, `_reset`,
-        # `_encode`, `_decode`, `_refusal`, `_loan`, `_move`, `_drop`, the four `zext_internal_*`
+        # `_options_default`, `_storage_size`, `_get_key_expr`, the six `_set_*` and six `_get_*`
+        # doors, `_get_count`, `_clear`, `_reset`, `_encode`, `_decode`, `_refusal`, `_loan`, `_move`, `_drop`, the four `zext_internal_*`
         # doors of the two handles, and the types they take, declared in `zext.h`; off by
         # default, as upstream has no such doors.
         # `proto-text` gates the doors `zext_payload_schema_new` (inside `message-payload`'s
@@ -731,7 +742,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # by default, as upstream has no such doors and a schema is otherwise read from the
         # `FileDescriptorSet` `protoc` compiled.
         # `object-pool` gates `pub mod object_pool`, whose public items are wz's own doors
-        # `zext_object_pool_bytes`, `_reserve`, `_class` and `_release`, the
+        # `zext_object_pool_storage_size`, `_reserve`, `_get_class` and `_release`, the
         # `ZEXT_OBJECT_POOL_CLASSES` constant and the two structs they take, declared in
         # `zext.h`; `object-pool-region` gates its `zext_object_pool_place` door inside it. Off
         # by default, as upstream has no such doors.
@@ -742,50 +753,71 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # `_run_in_callback`, and the types and constants they take, declared in `zext.h`; and
         # `pub mod additional`, whose public item is wz's own door `zext_additional_interface`.
         # `session-memory` gates `pub mod session_memory`, whose public items are wz's own doors
-        # `zext_session_memory` and `zext_session_memory_row` and the two structs they write,
-        # declared in `zext.h`; off by default, as upstream has no such doors.
+        # `zext_session_get_memory` and `zext_session_get_memory_row` and the two structs they
+        # write, declared in `zext.h`; off by default, as upstream has no such doors.
         # `switch-doors` gates `pub mod link_sets`, whose public items are wz's own doors
-        # `zext_link_set_from_slots` and the eight `zext_*_on_links` doors, and the
-        # `zext_link_set_t` they take, declared in `zext.h`; off by default, as upstream has no
-        # such doors.
-        # `publish-retry` gates `pub mod publish_retry`, whose public items are wz's own doors
-        # `zext_put_with_retry`, `zext_delete_with_retry` and their publisher twins, and the
-        # `zext_admission_retry_t` they take; `matching-links`, `link-set-reads` and
+        # `zext_link_set_from_slots` and the declaring doors with an options struct
+        # (`zext_declare_subscriber`, `zext_declare_queryable`, `zext_declare_querier`,
+        # `zext_liveliness_declare_token`, `zext_liveliness_declare_subscriber`), their
+        # `*_options_default` doors and structs, and the `zext_link_set_t` they take, declared in
+        # `zext.h`; off by default, as upstream has no such doors. A door of several members is
+        # gated by any capability one of them needs: `switch-doors` gates, beside
+        # `publication-options`, the doors of `pub mod publication` that take a set of links
+        # (`zext_put`, `zext_declare_publisher`) and, beside `get-options`, those of
+        # `pub mod get_end`.
+        # `publish-retry` gates, beside `publication-options`, the write doors of
+        # `pub mod publication` (`zext_put`, `zext_delete`, `zext_publisher_put`,
+        # `zext_publisher_delete`, their `*_options_default` doors) and the `zext_retry_t` they
+        # take; `matching-links`, `link-set-reads` and
         # `keyexpr-on-links` each gate `pub mod link_reads`, whose public items are the doors that
         # read a write filter link by link, an entity's set and a key's set, and the structs they
         # write; `entity-link-table` gates `pub mod link_table`, whose public items are
-        # `zext_config_entity_links` and the row it takes. All declared in `zext.h`; off by default,
-        # as upstream has no such doors.
+        # `zext_config_set_entity_links` and the row it takes. All declared in `zext.h`; off by
+        # default, as upstream has no such doors.
         # `placed-channels` gates `pub mod placed_channel`, whose public items are wz's own doors
         # `zext_channel_options_default`, `zext_channel_storage_held` and, for each of the sample,
-        # query and reply kinds, `zext_channel_*_bytes`, `_place`, `_try_recv`, `_recv`, `_counts`,
-        # `_loan`, `_move`, `_drop` and the two `zext_internal_channel_*` doors, and the types and
-        # constants they take, declared in `zext.h`; off by default, as upstream has no such doors.
+        # query and reply kinds, `zext_channel_*_storage_size`, `_new_in`, `_try_recv`, `_recv`,
+        # `_get_counts`, `_loan`, `_move`, `_drop` and the two `zext_internal_channel_*` doors, and
+        # the types and constants they take, declared in `zext.h`; off by default, as upstream has
+        # no such doors.
         # Each of the following gates wz's own doors, declared in `zext.h` and off by default, as
         # upstream has no such doors, and the types and constants they take: `encoding-parts`
-        # `pub mod encoding_parts` (`zext_encoding_parts`); `key-set-closed` `pub mod key_set`
-        # (`zext_config_key_set`); `link-facts` `pub mod link_facts` (`zext_link_facts`,
-        # `zext_session_links`); `link-peer` `pub mod link_peer` (`zext_sample_link_peer`,
-        # `zext_query_link_peer`, `zext_reply_link_peer`); `link-settings` `pub mod link_settings`
-        # (`zext_link_settings_default`, `zext_config_link_settings`); `open-declared`
-        # `pub mod open_declared` (`zext_open_declared`, `zext_close_declared`);
-        # `publisher-settings` `pub mod publisher_settings` (`zext_publisher_settings`,
-        # `zext_publisher_set_settings`, `zext_publisher_encoding`) and, beside
+        # `pub mod encoding_parts` (`zext_encoding_get_parts`); `key-set-closed` `pub mod key_set`
+        # (`zext_config_set_key_set`); `link-facts` `pub mod link_facts` (`zext_link_get_facts`,
+        # `zext_session_get_links`); `link-peer` `pub mod link_peer` (`zext_sample_get_link_peer`,
+        # `zext_query_get_link_peer`, `zext_reply_get_link_peer`); `link-settings`
+        # `pub mod link_settings` (`zext_link_settings_default`, `zext_config_set_link_settings`);
+        # `open-declared` `pub mod open_declared` (`zext_open`, `zext_close`);
+        # `publisher-settings` `pub mod publisher_settings` (`zext_publisher_get_settings`,
+        # `zext_publisher_set_settings`, `zext_publisher_get_encoding`) and, beside
         # `publication-options`, the `ZEXT_QOS_*` mask of `pub mod publication`;
         # `publication-options` the doors of `pub mod publication` (`zext_put`, `zext_delete`,
-        # `zext_publisher_put`, `zext_publisher_delete`, `zext_declare_publisher` and their two
-        # `*_options_default` doors) with the `ZEXT_SEND_*` outcomes; `get-options` the doors of
-        # `pub mod get_end` (`zext_get`, `zext_get_options_default` and, beside `liveliness-get`,
-        # `zext_liveliness_get`) with the `ZEXT_GET_*` ends; `locality-check` the two doors
+        # `zext_publisher_put`, `zext_publisher_delete`, `zext_declare_publisher` and their
+        # `*_options_default` doors) with the `ZEXT_SEND_*` outcomes and the `zext_qos_t` they
+        # take; `get-options` the doors of `pub mod get_end` (`zext_get`,
+        # `zext_get_options_default` and, beside `liveliness-get`, `zext_liveliness_get`) with the
+        # `ZEXT_GET_*` ends; `locality-check` the two doors
         # `zext_locality_allows_local` and `_remote` of `pub mod locality`; `tls-mbedtls`
         # `pub mod tls_memory` (`zext_tls_memory_place`, `zext_tls_memory_release`), the memory
         # of the TLS library's arena; `token-state` `pub mod token_state`
-        # (`zext_liveliness_token_state`); and `transmit-hold` `pub mod transmit_hold`
-        # (`zext_session_hold_transmit`).
+        # (`zext_liveliness_token_get_state`); and `testing-doors` `pub mod transmit_hold`
+        # (`zext_session_hold_transmit`), a test door of `zext_testing.h` which no release has,
+        # where `transmit-hold` is the engine's hold behind it and gates no item of this crate.
+        # `transfer-receiver` gates `pub mod transfer_receiver`, whose public items are wz's own
+        # doors `zext_transfer_receiver_storage_size`, `_options_default`, `_new_in`, `_receive`,
+        # `_poll`, `_reset`, `_get_phase`, `_get_counts`, `_loan`, `_loan_mut`, `_move`, `_drop`
+        # and the two `zext_internal_transfer_receiver_*` doors, the `transfer` closure's doors,
+        # and the types and constants they take, declared in `zext.h`; off by default, as
+        # upstream has no such doors. `transfer-sender` gates `pub mod transfer_sender`, whose
+        # public items are wz's own doors `zext_transfer_sender_options_default`, `_new`, `_put`,
+        # `_split`, `_get_frame_size`, `_get_next`, `_set_next`, `_loan`, `_loan_mut`, `_move`,
+        # `_drop` and the two `zext_internal_transfer_sender_*` doors, and the types and constants
+        # they take, declared in `zext.h`; off by default for the same reason.
         frozenset(
             {
                 "admin-space",
                 "app-transport",
+                "capability-query",
                 "clock-source",
                 "config-document",
                 "declarations-synced-event",
@@ -828,8 +860,10 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "switch-doors",
                 "time-base",
                 "tls-mbedtls",
+                "testing-doors",
                 "token-state",
-                "transmit-hold",
+                "transfer-receiver",
+                "transfer-sender",
             }
         ),
     ),
@@ -837,12 +871,16 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
     # additional capabilities compiled again, by `#[path]`, from `wz-capi-pico`'s own door files
     # into a library of their own over the core library. Each feature here is `wz-capi-pico`'s of
     # that name: `e2e-sender`, `e2e-receiver`, `e2e-supervision`, `instance-key`,
-    # `message-catalog`, `message-payload` and `replay-cache` gate the `pub mod` of their door
-    # files, and each of them but `message-payload` gates `pub mod additional` too; `proto-text`
-    # gates the two doors that read a schema from text inside those files and `pub mod proto_file`;
-    # `event-ring`
-    # and `replay-cache` gate the modules of `src/core_view.rs`, the core's C ABI as the doors
-    # import it, and their re-exports at the crate root, where the door files name them. A `#[path]` module, an inline module and a re-export are
+    # `message-catalog`, `message-payload`, `replay-cache` and `transfer-receiver` gate the
+    # `pub mod` of their door files, and each of them but `message-payload` and
+    # `transfer-receiver` (whose `e2e-receiver` does) gates `pub mod additional` too;
+    # `transfer-receiver` gates the transfer closure's view as well; `transfer-sender` gates
+    # `pub mod transfer_sender` and, with `replay-cache`, the publisher's view it puts on;
+    # `proto-text` gates the two doors that read a schema from text inside those files and `pub mod proto_file`;
+    # `event-ring`, `replay-cache` and `time-base` gate the modules of `src/core_view.rs`, the
+    # core's C ABI as the doors import it, and their re-exports at the crate root, where the door
+    # files name them; `time-base` gates too the two interface calls through which the doors hold
+    # and read the program's time base. A `#[path]` module, an inline module and a re-export are
     # shapes `ABI_CONTRACT` refuses, so the row is held to `PROSE_ONLY` below.
     "wz-capi-pico-ext": (
         "a C ABI library built as a `cdylib` alone, so no Rust consumer can take a dependency on "
@@ -860,6 +898,9 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "message-payload",
                 "proto-text",
                 "replay-cache",
+                "time-base",
+                "transfer-receiver",
+                "transfer-sender",
             }
         ),
     ),
@@ -1413,7 +1454,13 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
 #   * a `pub mod` whose every STRICTLY-`pub` `fn` carries `#[no_mangle]` — an
 #     ABI module, checked by opening the module's own file;
 #   * a `const` / `struct` / `enum` / `type` / `union` — what a C header
-#     declares, and not something a Rust caller can call.
+#     declares, and not something a Rust caller can call;
+#   * a macro call in item position whose `macro_rules!` definition, found in
+#     the calling file or else once in its crate's `src/`, expands to no
+#     strictly-`pub` fn without `#[no_mangle]` and no `pub use`, every macro
+#     it calls in item position held to the same rule — read by opening the
+#     definition, as a `pub mod` is read by opening its file. A family of C
+#     doors stamped out by one macro is the shape this admits.
 #
 # A `use` is a FINDING even though there is none today: a gated re-export IS a
 # Rust path, and the whole point of writing this down is that the population
@@ -1462,6 +1509,12 @@ ABI_DECLARATION = re.compile(r"^\s*pub\s+(?:const|static|struct|enum|type|union)
 
 #: A gated re-export. Not present today; a FINDING if it ever is.
 ABI_USE = re.compile(r"^\s*pub\s+use\b")
+
+#: A macro call in item position, `name! {`, `name!(` or a path to it
+#: (`crate::m::name!(`, `$crate::m::name!(`): group 1 is the macro's name.
+ABI_MACRO_CALL = re.compile(
+    r"^\s*(?:\$?[A-Za-z_][A-Za-z0-9_]*::)*([A-Za-z_][A-Za-z0-9_]*)!\s*[({\[]"
+)
 
 
 # R2266 (open-debt item 606) — the packages whose `OFF_AXIS` reason is the claim
@@ -2608,32 +2661,124 @@ def abi_module_is_abi(root: pathlib.Path, rel: str, module: str) -> str | None:
         if not candidate.is_file():
             continue
         lines = candidate.read_text(encoding="utf-8", errors="replace").split("\n")
-        for i, line in enumerate(lines):
-            if not ABI_PUB_FN.match(line):
-                continue
-            # Walk BACK over the attribute / doc stack in front of the fn. The
-            # attributes are what carry `#[no_mangle]`, and they sit above the
-            # signature rather than on it.
-            j = i - 1
-            marked = False
-            while j >= 0:
-                s = lines[j].strip()
-                if s.startswith("#["):
-                    marked = marked or "no_mangle" in s
-                elif s.startswith("//") or s == "":
-                    pass
-                else:
-                    break
-                j -= 1
-            if not marked:
-                rel_c = candidate.relative_to(root).as_posix()
-                return (
-                    f"`{rel_c}:{i + 1}` is a strictly-`pub` fn with no "
-                    f"`#[no_mangle]`, so `{module}` is a Rust path a caller can "
-                    f"reach, not a C ABI module"
-                )
+        i = unmarked_pub_fn(lines)
+        if i is not None:
+            rel_c = candidate.relative_to(root).as_posix()
+            return (
+                f"`{rel_c}:{i + 1}` is a strictly-`pub` fn with no "
+                f"`#[no_mangle]`, so `{module}` is a Rust path a caller can "
+                f"reach, not a C ABI module"
+            )
         return None
     return f"the file for `pub mod {module}` was not found beside `{rel}`"
+
+
+def unmarked_pub_fn(lines: list[str]) -> int | None:
+    """The index of the first strictly-`pub` fn of `lines` with no `#[no_mangle]`, or `None`.
+
+    Walks BACK over the attribute / doc stack in front of each fn: the
+    attributes are what carry `#[no_mangle]`, and they sit above the signature
+    rather than on it.
+    """
+    for i, line in enumerate(lines):
+        if not ABI_PUB_FN.match(line):
+            continue
+        j = i - 1
+        marked = False
+        while j >= 0:
+            s = lines[j].strip()
+            if s.startswith("#["):
+                marked = marked or "no_mangle" in s
+            elif s.startswith("//") or s == "":
+                pass
+            else:
+                break
+            j -= 1
+        if not marked:
+            return i
+    return None
+
+
+def crate_src(root: pathlib.Path, rel: str) -> pathlib.Path:
+    """The `src/` directory of the crate `rel` is a file of: the nearest parent so named, or
+    the file's own directory when no parent is."""
+    path = (root / rel).parent
+    for parent in (path, *path.parents):
+        if parent.name == "src":
+            return parent
+        if parent == root:
+            break
+    return path
+
+
+def abi_macro_is_abi(
+    root: pathlib.Path, rel: str, name: str, seen: frozenset[str] = frozenset()
+) -> str | None:
+    """Why the call of `name!` in `rel` is not a C ABI item — or `None`.
+
+    Opens the `macro_rules!` definition, as `abi_module_is_abi` opens a module's
+    file: a macro call in item position can expand to anything, and only its body
+    says whether that is C doors and the types they take or a Rust path. The
+    definition is the one in the calling file, which textual scoping reaches
+    first, else the one in the crate's `src/`; none, or several there, cannot be
+    read, and that is a finding, not a pass. Each macro the body calls in item
+    position is read the same way; an assertion and a call that heads an
+    expression are not items.
+    """
+    if name in seen:
+        return None
+    pattern = re.compile(r"^\s*macro_rules!\s*" + re.escape(name) + r"\s*([({\[])")
+    calling = root / rel
+    src = crate_src(root, rel)
+    defs: list[tuple[pathlib.Path, list[str], int]] = []
+    candidates = [calling] + sorted(p for p in src.rglob("*.rs") if p != calling)
+    for candidate in candidates:
+        if not candidate.is_file():
+            continue
+        lines = candidate.read_text(encoding="utf-8", errors="replace").split("\n")
+        defs.extend((candidate, lines, i) for i, line in enumerate(lines) if pattern.match(line))
+        if defs and candidate == calling:
+            break
+    src_rel = src.relative_to(root).as_posix()
+    if not defs:
+        return (
+            f"no `macro_rules! {name}` is defined in `{src_rel}`, so what the call "
+            f"of `{name}!` expands to cannot be read"
+        )
+    if len(defs) > 1:
+        where = ", ".join(f"`{p.relative_to(root).as_posix()}:{i + 1}`" for p, _, i in defs)
+        return (
+            f"`macro_rules! {name}` is defined {len(defs)} times in `{src_rel}` "
+            f"({where}), so which one the call expands to cannot be read"
+        )
+    path, lines, at = defs[0]
+    rel_d = path.relative_to(root).as_posix()
+    text = "\n".join(_without_line_comment(line) for line in lines[at:])
+    opened = pattern.match(text)
+    close = _matching_bracket(text, opened.start(1)) if opened else None
+    if close is None:
+        return f"`macro_rules! {name}` at `{rel_d}:{at + 1}` does not close"
+    body = lines[at : at + text.count("\n", 0, close) + 1]
+    bad = unmarked_pub_fn(body)
+    if bad is not None:
+        return (
+            f"`{rel_d}:{at + bad + 1}` in `macro_rules! {name}` expands to a "
+            f"strictly-`pub` fn with no `#[no_mangle]`, so the call is a Rust path "
+            f"a caller can reach"
+        )
+    for k, line in enumerate(body[1:], start=1):
+        if ABI_USE.match(line):
+            return (
+                f"`{rel_d}:{at + k + 1}` in `macro_rules! {name}` expands to a "
+                f"`pub use` — a re-export IS a Rust path"
+            )
+        call = ABI_MACRO_CALL.match(line)
+        if call is None or ASSERTION.match(line) or macro_call_is_expression(line):
+            continue
+        why = abi_macro_is_abi(root, rel_d, call.group(1), seen | {name})
+        if why:
+            return why
+    return None
 
 
 #: An item's name after its keyword, as `attached` hands back its line.
@@ -3178,6 +3323,15 @@ def abi_contract_findings(root: pathlib.Path, sites: dict[tuple[str, str], list[
                         f"`{pkg}` / `{feat}` is excused as a C ABI contract, but "
                         f"`{shape.where}` gates a `pub use` — a re-export IS a Rust path"
                     )
+                    continue
+                call = ABI_MACRO_CALL.match(item)
+                if call:
+                    why = abi_macro_is_abi(root, rel, call.group(1))
+                    if why:
+                        findings.append(
+                            f"`{pkg}` / `{feat}` is excused as a C ABI contract, but {why} "
+                            f"(`{shape.where}`)"
+                        )
                     continue
                 if ABI_DECLARATION.match(item):
                     continue
@@ -4226,7 +4380,51 @@ def abi_selftest() -> int:
             # unclassified-is-RED rule this file applies to its own scanner,
             # applied to this arm too.
             '#[cfg(feature = "abi")]\npub trait NotAnAbiThing {}\n'
+            # macro calls in item position: one whose expansion, through a macro
+            # it calls by path, is C doors and a struct (a CONTROL), one whose
+            # expansion reaches a Rust fn only through the macro it calls, one
+            # defined nowhere and one defined twice
+            '#[cfg(feature = "abi")]\ndoor_family! {\n    name: one,\n}\n'
+            '#[cfg(feature = "abi")]\nleaky_family! {\n    name: two,\n}\n'
+            '#[cfg(feature = "abi")]\nnowhere_family! {\n    name: three,\n}\n'
+            '#[cfg(feature = "abi")]\ntwice_family! {\n    name: four,\n}\n'
         ),
+        "demo/src/macros.rs": (
+            "macro_rules! door_family {\n"
+            "    (name: $name:ident $(,)?) => {\n"
+            "        /// A door.\n"
+            "        #[no_mangle]\n"
+            '        pub unsafe extern "C" fn $name() {}\n'
+            "        pub struct Event {\n            pub word: u32,\n        }\n"
+            "        crate::macros::inner_doors!($name);\n"
+            "        #[cfg(test)]\n"
+            "        mod tests {\n"
+            "            #[test]\n"
+            "            fn calls() {\n"
+            "                assert_eq!(\n                    1,\n                    1\n                );\n"
+            "            }\n"
+            "        }\n"
+            "    };\n"
+            "}\n"
+            "macro_rules! inner_doors {\n"
+            "    ($name:ident) => {\n"
+            "        #[no_mangle]\n"
+            '        pub extern "C" fn inner() {}\n'
+            "    };\n"
+            "}\n"
+            "macro_rules! leaky_family {\n"
+            "    (name: $name:ident $(,)?) => {\n"
+            "        $crate::macros::leaky_inner!($name);\n"
+            "    };\n"
+            "}\n"
+            "macro_rules! leaky_inner {\n"
+            "    ($name:ident) => {\n"
+            "        pub fn $name() {}\n"
+            "    };\n"
+            "}\n"
+            "macro_rules! twice_family {\n    ($($t:tt)*) => {};\n}\n"
+        ),
+        "demo/src/again.rs": "macro_rules! twice_family {\n    ($($t:tt)*) => {};\n}\n",
         "demo/src/good.rs": nm,
         # the shape the whole predicate exists for: a module that LOOKS like an
         # ABI module from `lib.rs` and is a Rust path once opened
@@ -4266,17 +4464,40 @@ def abi_selftest() -> int:
             got.add("reexport")
         elif "was not found beside" in f:
             got.add("missing-module")
+        elif "expands to a strictly-`pub` fn" in f and "leaky_inner" in f:
+            got.add("leaky-macro")
+        elif "no `macro_rules! nowhere_family` is defined" in f:
+            got.add("missing-macro")
+        elif "`macro_rules! twice_family` is defined 2 times" in f:
+            got.add("ambiguous-macro")
         elif "does not know" in f:
             got.add("unknown-shape")
-    want = {"loose-fn", "bad-module", "reexport", "missing-module", "unknown-shape"}
+    want = {
+        "loose-fn",
+        "bad-module",
+        "reexport",
+        "missing-module",
+        "leaky-macro",
+        "missing-macro",
+        "ambiguous-macro",
+        "unknown-shape",
+    }
     if got != want:
         print(
             f"feature-public-surface: SELFTEST FAIL -- the ABI-contract "
             f"predicate must refuse exactly {sorted(want)} and it refused "
             f"{sorted(got)} (from {findings}). The `extern \"C\"` fn, the "
-            f"`pub const` and the module whose every `pub fn` is `#[no_mangle]` "
-            f"are the CONTROLS: refusing those would refuse what an ABI crate "
-            f"is made of."
+            f"`pub const`, the module whose every `pub fn` is `#[no_mangle]` "
+            f"and the macro that expands to C doors are the CONTROLS: refusing "
+            f"those would refuse what an ABI crate is made of."
+        )
+        return 1
+    controls = [f for f in findings if "door_family" in f or "inner_doors" in f]
+    if controls:
+        print(
+            f"feature-public-surface: SELFTEST FAIL -- a macro whose expansion is C "
+            f"doors and a struct, through a macro it calls by path, is the CONTROL "
+            f"of the macro rule and was refused: {controls}"
         )
         return 1
     if not any("has no `OFF_AXIS` row" in f for f in orphan):

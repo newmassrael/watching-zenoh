@@ -362,6 +362,9 @@ impl SessionFactory<Clock, Driver> for ServerFactory {
             link_rx: wz_session_core::session_init_params::LinkRxConf::default(),
             policy: self.policy,
             limits: self.limits,
+            key_gate: wz_session_core::session_init_params::OutboundKeyGate::of_policy(
+                &self.policy,
+            ),
             cookie_signing_key: SigningKey::from_slice(&self.key)
                 .expect("32-byte key")
                 .into(),
@@ -992,6 +995,6 @@ pub extern "C" fn wz_app_main() -> i32 {
 const _: fn() = || {
     let _ = stack_usage;
     let _ = Cell::new(0u8);
-    let _: Option<IpDriver> = None;
+    let _: Option<IpDriver<()>> = None;
     let _ = (Str(""), U64(0));
 };

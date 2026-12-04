@@ -200,3 +200,92 @@ fn walking_the_faces_a_row_at_a_time_allocates_nothing() {
         assert!(snapshots > 0, "a snapshot of the same face allocates");
     });
 }
+
+/// A face's change is told by the look that made it, before the read hands out any record it reads
+/// after the change: a listener holding two clients' faces is told the first's departure before the
+/// sample the second pushed in the same turn of the world, which the read reads after it, the first
+/// face's row lying ahead of the second's. The CONTROL is each face's arrival, told as it came.
+/// Turned red by a change left to a hand-out at the end of the read's pass, which tells it after
+/// the sample.
+#[cfg(feature = "listen")]
+#[test]
+fn a_face_change_is_told_before_the_records_that_follow_it() {
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use wz_capi_port::{SubscriberSink, WireKey};
+    use wz_session_core::locality::Locality;
+    use wz_session_core::sink::SampleRef;
+    use wz_session_core::WhatAmI;
+    const LISTENER_AT: SocketAddr = SocketAddr::new(SESSION_HOST, 7447);
+    const FIRST_HOST: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
+    const SECOND_HOST: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5));
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let listener = sim.open_handed(
+            SESSION_HOST,
+            CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: super::config_zid(0xa1),
+                listen: vec![format!("tcp/{LISTENER_AT}")],
+                initial_interest: true,
+                ..super::client_config()
+            },
+        );
+        let told: Arc<Mutex<Vec<&'static str>>> = Arc::default();
+        let into = told.clone();
+        listener
+            .watch_faces(wz_session_core::face::FaceEventSink::of_arc(Arc::new(
+                move |kind: FaceEventKind, face: &FaceSnapshot| {
+                    into.lock().unwrap().push(match (kind, face.zid[0]) {
+                        (FaceEventKind::Up, _) => "up",
+                        (FaceEventKind::Down, 0xc1) => "down",
+                        (FaceEventKind::Down, _) => "down of another face",
+                    });
+                },
+            )))
+            .expect("an open session watches its faces");
+        let into = told.clone();
+        listener
+            .declare_entity_on_wire(
+                "demo/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::Subscriber {
+                    allowed_origin: Locality::Any,
+                    sink: SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                        into.lock().unwrap().push("sample");
+                    }),
+                },
+            )
+            .expect("the listener declares its subscriber");
+        let first = sim.tcp_stand_in_dialling(FIRST_HOST, LISTENER_AT, 0xc1, WhatAmI::Client);
+        sim.turns_until("the first client's face", || listener.faces_up() == 1);
+        let second = sim.tcp_stand_in_dialling(SECOND_HOST, LISTENER_AT, 0xc2, WhatAmI::Client);
+        sim.turns_until("the second client's face", || listener.faces_up() == 2);
+        sim.turns_to_rest();
+        assert_eq!(
+            core::mem::take(&mut *told.lock().unwrap()),
+            ["up", "up"],
+            "CONTROL: each face's arrival, told as it came"
+        );
+        // The first client's Close leaves it as the world turns, which steps the listener first:
+        // the listener reads it with the sample pushed after that turn, in one read.
+        first.send(Command::Close);
+        sim.turn();
+        assert!(
+            told.lock().unwrap().is_empty(),
+            "CONTROL: the Close is not read in the turn it leaves"
+        );
+        second.push("demo/after", b"x");
+        // What was told after each turn of the world, read when the order is not the one asserted.
+        let mut turns = Vec::new();
+        while told.lock().unwrap().len() < 2 && turns.len() < 64 {
+            sim.turn();
+            turns.push(told.lock().unwrap().clone());
+        }
+        assert_eq!(
+            *told.lock().unwrap(),
+            ["down", "sample"],
+            "the departure is told before the record read after it: {turns:?}"
+        );
+    });
+}

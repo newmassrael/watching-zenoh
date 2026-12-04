@@ -122,21 +122,52 @@ pub(crate) unsafe fn entity_of<'a>(block: *const core::ffi::c_void) -> Option<&'
 
 /// The one release of every entity kind's block: the entity undeclared, which returns once its
 /// callback has been let go of as the engine's undeclaration does, and the block's count of the
-/// engine given back. The caller nulls the block after ([`crate::abi::obj_drop`]).
+/// engine given back. The caller nulls the block after ([`crate::abi::obj_retire`]). Answers
+/// what the undeclaration found ([`retraction_code`]).
 ///
 /// # Safety
 /// `block` is an entity's owned block holding a live handle, let go of once, here.
-pub(crate) unsafe fn release_entity_handle(block: *mut u8) {
+pub(crate) unsafe fn release_entity_handle(block: *mut u8) -> crate::result::ZResult {
     // SAFETY: the caller's: the block holds a live handle, read out once and not used after.
     let handle = unsafe { block.cast::<EntityHandle>().read() };
-    handle
-        .engine
-        .undeclare_entity(EntityRow::from_bits(handle.row.get()));
+    retraction_code(
+        handle
+            .engine
+            .undeclare_entity(EntityRow::from_bits(handle.row.get())),
+    )
+}
+
+/// The code an undeclaration answers for what it found, zenoh-pico's: an entity a close had ended
+/// is `Z_ERR_SESSION_CLOSED`, as its undeclaration answers on a session no longer open
+/// (`vendor/zenoh-pico/src/net/primitives.c` @ `return _Z_ERR_SESSION_CLOSED;`), and one the
+/// session holds no row of is `Z_ERR_ENTITY_UNKNOWN`.
+pub(crate) fn retraction_code(found: wz_capi_port::Retraction) -> crate::result::ZResult {
+    match found {
+        wz_capi_port::Retraction::Retracted => crate::result::Z_OK,
+        wz_capi_port::Retraction::Closed => crate::result::Z_ERR_SESSION_CLOSED,
+        wz_capi_port::Retraction::Unknown => crate::result::Z_ERR_ENTITY_UNKNOWN,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each finding of an undeclaration answers its own code, a closed session's apart from an
+    /// unknown entity's.
+    #[test]
+    fn an_undeclaration_answers_the_code_of_what_it_found() {
+        use wz_capi_port::Retraction;
+        assert_eq!(retraction_code(Retraction::Retracted), crate::result::Z_OK);
+        assert_eq!(
+            retraction_code(Retraction::Closed),
+            crate::result::Z_ERR_SESSION_CLOSED
+        );
+        assert_eq!(
+            retraction_code(Retraction::Unknown),
+            crate::result::Z_ERR_ENTITY_UNKNOWN
+        );
+    }
 
     /// A handle leads with its engine, so the families' null check reads it in the block's first
     /// word, and fits the smallest block of a kind it is written into.
@@ -272,18 +303,30 @@ mod tests {
 
     /// A declaration its door refuses leaves the caller's block null, whatever it held: the door
     /// nulls it first and writes a handle only for an entity declared. Turned red by a handle
-    /// written for a refusal, or a block left as it was. The refusal is the outbound key gate's
-    /// (`outbound-key-canon`), so a build without the gate has none to make.
+    /// written for a refusal, or a block left as it was. The refusal is the outbound key gate's,
+    /// which a session holds its keys to only where its `outbound-key-canon` policy is on, so the
+    /// session is opened under it; a build without the gate has none to make.
     #[cfg(all(
         not(feature = "engine-tokio"),
         feature = "peer",
-        feature = "outbound-key-canon"
+        feature = "outbound-key-canon",
+        feature = "config-policy"
     ))]
     #[test]
     fn a_refused_declaration_leaves_the_block_null() {
-        use crate::session::{listening_on_loopback, z_session_drop, z_session_move};
+        use crate::session::{listening_on_loopback_with, z_session_drop, z_session_move};
 
-        let mut session = listening_on_loopback();
+        let mut session = listening_on_loopback_with(|config| {
+            // SAFETY: the config is live and lent mutably for the call.
+            let stated = unsafe {
+                crate::config_policy::zext_config_set_policy(
+                    config,
+                    c"outbound-key-canon".as_ptr(),
+                    c"on".as_ptr(),
+                )
+            };
+            assert_eq!(stated, crate::result::Z_OK, "on is in the gate's domain");
+        });
         // SAFETY: any bits are a block the door overwrites.
         let mut owned: crate::pubsub::z_owned_subscriber_t =
             unsafe { core::mem::transmute([0xAAusize; 4]) };

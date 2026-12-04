@@ -32,7 +32,7 @@ const COUNT: u8 = 3;
 /// nothing of it held in the round. The get consolidates nothing, so the reply is handed as it
 /// comes and not with what its leg held to its end. Turned red by a reply offered to the round
 /// (the read counts none) or handed out while the read holds the session.
-#[cfg(all(feature = "query", not(wz_round)))]
+#[cfg(feature = "query")]
 #[test]
 fn a_reply_is_handed_to_its_get_by_the_read_with_the_session_free() {
     use wz_capi_port::ReplyCallback;
@@ -85,13 +85,13 @@ fn a_reply_is_handed_to_its_get_by_the_read_with_the_session_free() {
     });
 }
 
-/// A get its Final ends is handed out by the delivery of the read that read the Final: what it
-/// held back, then its end, with no read after it. The get keeps the latest reply of each key, so
-/// its reply is held to its end and reaches the callback only as the end is handed out. The
-/// CONTROL is each read before the Final: the leg is open and handed nothing. Turned red by a
-/// Final whose dispatch leaves the engine's word of ended gets unset (`note_ended_gets` after
-/// `dispatch_reply` in `direct`), which leaves the end to a later read's sweep.
-#[cfg(all(feature = "query", not(wz_round)))]
+/// A get its Final ends is handed out by the read that read the Final: what it held back, then its
+/// end, with no read after it. The get keeps the latest reply of each key, so its reply is held to
+/// its end and reaches the callback only as the end is handed out. The CONTROL is each read before
+/// the Final: the leg is open and handed nothing. Turned red by a Final whose arm does not hand out
+/// the get its hold ended (`end_gets` after `dispatch_reply` in `direct`'s `on_record`), which
+/// leaves the end to a later read's sweep.
+#[cfg(feature = "query")]
 #[test]
 fn a_get_its_final_ends_is_handed_out_by_the_read_that_read_the_final() {
     use wz_session_core::query_mode::ConsolidationMode;
@@ -132,7 +132,7 @@ fn a_get_its_final_ends_is_handed_out_by_the_read_that_read_the_final() {
 /// the table's order with the session free, nothing of it held in the round, and its Final follows
 /// the replies. Turned red by a query offered to the round (the read counts none), handed while the
 /// read holds the session, or a Final sent before a reply.
-#[cfg(all(feature = "queryable", not(wz_round)))]
+#[cfg(feature = "queryable")]
 #[test]
 fn a_query_is_handed_to_its_queryables_by_the_read_with_the_session_free() {
     use wz_capi_port::QueryableSink;
@@ -155,16 +155,23 @@ fn a_query_is_handed_to_its_queryables_by_the_read_with_the_session_free() {
                         history: false,
                         complete: false,
                         allowed_origin: Locality::Remote,
-                        sink: QueryableSink::shared(move |query, out, _holder| {
-                            let free = session
-                                .upgrade()
+                        sink: QueryableSink::shared(move |query, row| {
+                            let engine = session.upgrade();
+                            let free = engine
+                                .as_ref()
                                 .is_some_and(|engine| engine.session_is_free());
                             seen.lock().unwrap().push((which, free));
-                            out.send(wz_session_core::query_sink::AnswerParts::keyed(
-                                query.keyexpr,
-                                b"r",
-                            ))
-                            .expect("a reply on the query's own key");
+                            if let Some(engine) = engine {
+                                engine
+                                    .answer_query(row, query.keyexpr, &mut |out| {
+                                        out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                                            query.keyexpr,
+                                            b"r",
+                                        ))
+                                        .expect("a reply on the query's own key");
+                                    })
+                                    .expect("the query has a route");
+                            }
                         }),
                     },
                 )
@@ -202,17 +209,12 @@ fn a_query_is_handed_to_its_queryables_by_the_read_with_the_session_free() {
 /// One session's read hands a peer's reply, a peer's query and a peer's token each to what it
 /// reaches through the one hand-off of a lent record, by the record's kind: the reply to its get,
 /// the query to the queryable, the token to the liveliness subscriber, none to another's plane.
-/// The CONTROL is each count before the records. Turned red by an entry of `DirectSink::entry_of`
-/// that hands a kind to another kind's plane, or reads one as nothing.
-#[cfg(all(
-    feature = "query",
-    feature = "queryable",
-    feature = "liveliness",
-    not(wz_round)
-))]
+/// The CONTROL is each count before the records. Turned red by an arm of the one dispatch
+/// (`DirectSink::on_record`) that hands a kind to another kind's plane, or reads one as nothing.
+#[cfg(all(feature = "query", feature = "queryable", feature = "liveliness"))]
 #[test]
 fn one_hand_off_hands_each_kind_of_record_to_its_own_plane() {
-    use wz_capi_port::{LivelinessSink, QueryableSink, ReplyCallback};
+    use wz_capi_port::{LivelinessSink, ReplyCallback};
     use wz_session_core::declare::liveliness_sample::LivelinessSample;
     use wz_session_core::reply_sink::ReplyRef;
 
@@ -234,7 +236,7 @@ fn one_hand_off_hands_each_kind_of_record_to_its_own_plane() {
                     history: false,
                     complete: false,
                     allowed_origin: Locality::Remote,
-                    sink: QueryableSink::shared(move |query, out, _holder| {
+                    sink: crate::tests::answering(&engine, move |query, out| {
                         asked.fetch_add(1, Ordering::Relaxed);
                         out.send(wz_session_core::query_sink::AnswerParts::keyed(
                             query.keyexpr,
@@ -315,19 +317,15 @@ fn one_hand_off_hands_each_kind_of_record_to_its_own_plane() {
 }
 
 /// Every kind of record lent to the rows after the lock is read under one take of the session by
-/// its kind's entry (`DirectSink::entry_of`) and handed: a Push to its subscriber and a peer's
-/// reply to its get, each taking the session once, a peer's query to its queryable, and a peer's
-/// token to the liveliness subscriber, whose Declare takes the session a second time, after its
+/// its kind's arm of the one dispatch (`DirectSink::on_record`) and handed: a Push to its subscriber and a peer's
+/// reply to its get, each taking the session once (a Push none of its own in the one-lock form,
+/// whose step hands it the take the step is made under), a peer's query to its queryable, and a
+/// peer's token to the liveliness subscriber, whose Declare takes the session a second time, after its
 /// read, to pin the liveliness subscribers the token reaches (`CoopEngine::hand_peer_token`). The
-/// CONTROL is the count of the records of each kind handed. Turned red by an entry that takes the
+/// CONTROL is the count of the records of each kind handed. Turned red by an arm that takes the
 /// session again for a kind (a lookup and a read each under a take of its own), or that reads a
 /// kind as nothing.
-#[cfg(all(
-    feature = "query",
-    feature = "queryable",
-    feature = "liveliness",
-    not(wz_round)
-))]
+#[cfg(all(feature = "query", feature = "queryable", feature = "liveliness"))]
 #[test]
 fn every_lent_kind_is_read_under_one_take_of_the_session() {
     use wz_capi_port::{LivelinessSink, QueryableSink, ReplyCallback};
@@ -368,7 +366,7 @@ fn every_lent_kind_is_read_under_one_take_of_the_session() {
                     history: false,
                     complete: false,
                     allowed_origin: Locality::Remote,
-                    sink: QueryableSink::shared(move |_query, _out, _holder| {
+                    sink: QueryableSink::shared(move |_query, _row| {
                         asked.fetch_add(1, Ordering::Relaxed);
                     }),
                 },
@@ -438,9 +436,17 @@ fn every_lent_kind_is_read_under_one_take_of_the_session() {
         {
             assert!(hands(kind) > before[at], "CONTROL: no {kind:?} was handed");
         }
-        for kind in [RecordKind::Push, RecordKind::Response] {
-            assert_eq!(holds(kind), 1, "a {kind:?} took the session more than once");
-        }
+        let push_holds = if cfg!(wz_one_lock) { 0 } else { 1 };
+        assert_eq!(
+            holds(RecordKind::Push),
+            push_holds,
+            "a Push took the session other than once, or than under its step's take"
+        );
+        assert_eq!(
+            holds(RecordKind::Response),
+            1,
+            "a Response took the session more than once"
+        );
         assert_eq!(
             holds(RecordKind::Declare),
             2,
@@ -450,12 +456,12 @@ fn every_lent_kind_is_read_under_one_take_of_the_session() {
 }
 
 /// The records of one frame are handed in the frame's order whatever their kinds, each by its
-/// kind's entry (`DirectSink::entry_of`): a Push, a Request and a Push carried by one frame reach
+/// kind's arm of the one dispatch (`DirectSink::on_record`): a Push, a Request and a Push carried by one frame reach
 /// the subscriber, the queryable and the subscriber again in that order, each callback with the
 /// session free. The CONTROL is that one frame carried the three (the Pushes' run is drained within
-/// it before the Request). Turned red by an entry that hands a Push's sample after a later record
+/// it before the Request). Turned red by an arm that hands a Push's sample after a later record
 /// of its frame, or that holds the session across a callback.
-#[cfg(all(feature = "queryable", feature = "std", not(wz_round)))]
+#[cfg(all(feature = "queryable", feature = "std"))]
 #[test]
 fn a_frames_records_are_handed_in_its_order_whatever_their_kinds() {
     use wz_capi_port::QueryableSink;
@@ -495,7 +501,7 @@ fn a_frames_records_are_handed_in_its_order_whatever_their_kinds() {
                     history: false,
                     complete: false,
                     allowed_origin: Locality::Remote,
-                    sink: QueryableSink::shared(move |_query, _out, _holder| {
+                    sink: QueryableSink::shared(move |_query, _row| {
                         let free = session
                             .upgrade()
                             .is_some_and(|engine| engine.session_is_free());
@@ -507,7 +513,7 @@ fn a_frames_records_are_handed_in_its_order_whatever_their_kinds() {
         sim.reads_until(&engine, "the router to see both declarations", || {
             router.seen(|s| s.declares) >= 2
         });
-        let within = engine.drains_within_frames();
+        let within = engine.runs_ended_within_frames();
         router.send(Command::QueryBetweenPushes(
             "demo/pushed",
             11,
@@ -517,7 +523,7 @@ fn a_frames_records_are_handed_in_its_order_whatever_their_kinds() {
             order.lock().unwrap().len() >= 3
         });
         assert!(
-            engine.drains_within_frames() > within,
+            engine.runs_ended_within_frames() > within,
             "CONTROL: one frame carried the three records"
         );
         assert_eq!(
@@ -760,144 +766,6 @@ fn the_answer_to_a_sample_leaves_within_the_read_that_handed_it() {
     });
 }
 
-/// A run of Pushes whose callbacks changed nothing the face's kept Interests reconcile with owes
-/// the face no settle, so the read takes no lock after the run, as zenoh-pico lets its peer's mutex
-/// go once the callback returns. The first sample's run settles what the subscriber's declaration
-/// owed where the face keeps its peer's Interests. CONTROL: every sample of the batch is handed
-/// once. Turned red by a run's end that settles the face whatever the run owed
-/// (`DirectSink::drain_pushes`).
-#[cfg(all(feature = "std", feature = "query", not(wz_round)))]
-#[test]
-fn a_run_of_pushes_that_owes_nothing_settles_no_face() {
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open(sim.config());
-        let heard = Arc::new(AtomicUsize::new(0));
-        let declares_before = router.seen(|s| s.declares);
-        engine
-            .declare_entity_on_wire(
-                "demo/in",
-                WireKey::literal(),
-                None,
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: {
-                        let heard = heard.clone();
-                        SubscriberSink::shared(move |_: &SampleRef<'_>| {
-                            heard.fetch_add(1, Ordering::SeqCst);
-                        })
-                    },
-                },
-            )
-            .expect("the session declares the subscriber");
-        sim.reads_until(&engine, "the router to see the subscriber", || {
-            router.seen(|s| s.declares) > declares_before
-        });
-        router.send(Command::Push("demo/in", b"p"));
-        sim.reads_until(&engine, "the first sample", || {
-            heard.load(Ordering::SeqCst) >= 1
-        });
-        sim.rest(&engine);
-        let settled = engine.settles();
-        router.send(Command::PushBatch("demo/in", COUNT));
-        sim.reads_until(&engine, "the batch", || {
-            heard.load(Ordering::SeqCst) > usize::from(COUNT)
-        });
-        sim.rest(&engine);
-        assert_eq!(
-            heard.load(Ordering::SeqCst),
-            1 + usize::from(COUNT),
-            "CONTROL: every sample was handed once"
-        );
-        assert_eq!(
-            engine.settles() - settled,
-            0,
-            "a run of Pushes that owed nothing settled the face"
-        );
-    });
-}
-
-/// A subscriber the program declares while a face keeps its peer's Interests owes that face's
-/// next run of Pushes one settle, which reconciles the face with the declaration where the
-/// declaration could not settle it at once (a read held its link), and the run after that owes
-/// none. CONTROL: each sample is handed once. Turned red by a declaration that owes the faces'
-/// runs nothing (`CoopEngine::owe_settles`), whose reconcile then waits for a record that is not
-/// a Push.
-#[cfg(all(feature = "std", feature = "query", not(wz_round), wz_interest_future))]
-#[test]
-fn a_declaration_owes_the_next_run_of_pushes_one_settle() {
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open(sim.config());
-        let heard = Arc::new(AtomicUsize::new(0));
-        let declares_before = router.seen(|s| s.declares);
-        engine
-            .declare_entity_on_wire(
-                "demo/in",
-                WireKey::literal(),
-                None,
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: {
-                        let heard = heard.clone();
-                        SubscriberSink::shared(move |_: &SampleRef<'_>| {
-                            heard.fetch_add(1, Ordering::SeqCst);
-                        })
-                    },
-                },
-            )
-            .expect("the session declares the subscriber");
-        sim.reads_until(&engine, "the router to see the subscriber", || {
-            router.seen(|s| s.declares) > declares_before
-        });
-        router.send(Command::Push("demo/in", b"p"));
-        sim.reads_until(&engine, "the first sample", || {
-            heard.load(Ordering::SeqCst) >= 1
-        });
-        sim.rest(&engine);
-        let declares_before = router.seen(|s| s.declares);
-        engine
-            .declare_entity_on_wire(
-                "demo/other",
-                WireKey::literal(),
-                None,
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
-                },
-            )
-            .expect("the session declares the second subscriber");
-        sim.reads_until(&engine, "the router to see the second subscriber", || {
-            router.seen(|s| s.declares) > declares_before
-        });
-        sim.rest(&engine);
-        let settled = engine.settles();
-        router.send(Command::Push("demo/in", b"q"));
-        sim.reads_until(&engine, "the second sample", || {
-            heard.load(Ordering::SeqCst) >= 2
-        });
-        sim.rest(&engine);
-        let after_declaration = engine.settles() - settled;
-        router.send(Command::Push("demo/in", b"r"));
-        sim.reads_until(&engine, "the third sample", || {
-            heard.load(Ordering::SeqCst) >= 3
-        });
-        sim.rest(&engine);
-        assert_eq!(
-            heard.load(Ordering::SeqCst),
-            3,
-            "CONTROL: each sample was handed once"
-        );
-        assert_eq!(
-            (after_declaration, engine.settles() - settled),
-            (1, 1),
-            "the run after the declaration settles the face once, the run after it none"
-        );
-    });
-}
-
 /// A read a callback makes reads no record of the link: no callback runs inside another, the read
 /// answers that the session is open, and every record of the frame is handed out once, in order,
 /// by the read that was under way. Turned red by a read from inside a callback that receives
@@ -1089,7 +957,7 @@ fn a_callback_that_closes_its_session_reads_its_key_until_it_returns() {
 /// session: a record it read would be handed to a callback inside another. The CONTROL is the
 /// put, which reaches the subscriber. Turned red by a read that steps the link from inside a
 /// delivery other than a read's.
-#[cfg(all(feature = "local-subscriber", not(wz_round)))]
+#[cfg(feature = "local-subscriber")]
 #[test]
 fn a_read_from_a_callback_of_the_sessions_own_put_reads_nothing() {
     each_seed(|seed| {
@@ -1141,7 +1009,7 @@ fn a_read_from_a_callback_of_the_sessions_own_put_reads_nothing() {
 /// and the put counts both. The CONTROL is the first subscriber, handed the sample. Turned red by
 /// a delivery that passes over a row it pinned once its subscriber was undeclared, or that holds
 /// the session while it calls.
-#[cfg(all(feature = "local-subscriber", not(wz_round)))]
+#[cfg(feature = "local-subscriber")]
 #[test]
 fn a_put_of_the_sessions_own_hands_every_row_its_hold_found() {
     each_seed(|seed| {
@@ -1271,12 +1139,18 @@ fn a_stream_of_batches_still_sends_the_keep_alive_on_time() {
 /// A session whose every read finds its link holding input, so that no read waits or works out a
 /// wait, read without a pause for several of its short leases with a get nobody answers pending:
 /// the get still ends at its deadline while the reads go on, and the router's lease of the
-/// session is still kept, since the look at the life after each read serves what fell due whether
-/// or not the read waited. Each such read reads the clock once, for that look, and none for a
-/// wait. The CONTROL is the leg halfway to its deadline: still open. Turned red by a read on held
-/// input that leaves the look at the life or the pump's due work to the next read that waits
-/// (`CoopEngine::row_turn`), or that still reads the clock for its wait (`link_wait`).
-#[cfg(all(feature = "query", not(wz_round)))]
+/// session is still kept, since what fell due is served whether or not the read waited. Where a
+/// read looks at each face it turns, each such read reads the session's clock once, for that look,
+/// and none for a wait; where it steps a face with no look (`STEPS_WITH_NO_LOOK`), it reads the
+/// session's clock not at all, its pass reading the clock with nothing of the session held, and
+/// where the session's one reader keeps its wait set across reads, each is served by that set,
+/// and what falls due ends the set for a pass gathered whole. The
+/// CONTROLs are the reads the kept set served and the leg halfway to its deadline: still open.
+/// Turned red by a read on held input that leaves the look at the life or the pump's due work to
+/// the next read that waits (`CoopEngine::row_turn`), that still reads the clock for its wait
+/// (`link_wait`), or, on the kept set, that looks at the life all the same or never ends the set
+/// for a due (`CoopEngine::pass_on_kept`).
+#[cfg(feature = "query")]
 #[test]
 fn reads_on_held_input_still_serve_what_falls_due() {
     use wz_runtime_coop::ClockSource;
@@ -1316,9 +1190,10 @@ fn reads_on_held_input_still_serve_what_falls_due() {
         });
         super::get::settle(&sim, &router, &engine, Command::Silence);
         engine.takes.input_held.store(true, Ordering::SeqCst);
-        let (clock_before, held_before) = (
+        let (clock_before, held_before, kept_before) = (
             engine.clock_reads(),
             engine.takes.held_input_reads.load(Ordering::SeqCst),
+            kept_turns(&engine.takes),
         );
         for _ in 0..READS {
             let _ = SessionDrive::read(&*engine, false);
@@ -1328,10 +1203,16 @@ fn reads_on_held_input_still_serve_what_falls_due() {
             READS,
             "a read that found the link's input held worked out a wait"
         );
+        let kept = kept_turns(&engine.takes) - kept_before;
+        assert_eq!(
+            kept,
+            if KEPT_ACROSS_READS { READS } else { 0 },
+            "CONTROL: every read is served by the set kept across reads exactly where one is"
+        );
         assert_eq!(
             engine.clock_reads() - clock_before,
-            READS,
-            "one reading of the clock for each look at the life, none for a wait"
+            if STEPS_WITH_NO_LOOK { 0 } else { READS - kept },
+            "one reading of the session's clock for each look at the life, none for a wait"
         );
         let mut opts = super::get::remote_get();
         opts.timeout_ms = 300;
@@ -1483,7 +1364,7 @@ fn a_steady_stream_runs_no_bookkeeping_per_batch() {
 /// The payload of each message of `a_stream_of_fragmented_messages_runs_no_bookkeeping`: longer
 /// than the router's batch, so the message crosses as a chain of fragments, and within the
 /// session's bound on a rejoined message.
-#[cfg(all(feature = "query", not(wz_round)))]
+#[cfg(feature = "query")]
 static LONG: [u8; 2_500] = [0x5A; 2_500];
 
 /// A stream of messages each longer than the router's batch, so each crosses as a chain of
@@ -1491,7 +1372,7 @@ static LONG: [u8; 2_500] = [0x5A; 2_500];
 /// lies is no record, and nothing the bookkeeping follows changes. CONTROL: every message reaches
 /// the subscriber whole. Turned red by a fragment told to the face's tables (`DirectSink::fragment`
 /// left to its default), which counts as a write of them and owes the bookkeeping at the next look.
-#[cfg(all(feature = "query", not(wz_round)))]
+#[cfg(feature = "query")]
 #[test]
 fn a_stream_of_fragmented_messages_runs_no_bookkeeping() {
     const MESSAGES: usize = 20;
@@ -1559,7 +1440,6 @@ fn a_stream_of_fragmented_messages_runs_no_bookkeeping() {
 /// changes anything the bookkeeping follows. CONTROL: the session is still open after several of
 /// its leases. Turned red by a timer's verdict dispatched to the face's tables (`DirectSink`),
 /// which counts as a write of them and owes the bookkeeping at the next look.
-#[cfg(not(wz_round))]
 #[test]
 fn a_keep_alive_runs_no_bookkeeping() {
     const LEASE_MS: u64 = 600;
@@ -1600,7 +1480,6 @@ fn a_keep_alive_runs_no_bookkeeping() {
 /// publish on another thread would find that place held and be dropped. CONTROL: the look ran the
 /// bookkeeping. Turned red by a look that holds every face's send place for a replay turn that is
 /// not due (`replays` in `CoopEngine::life_turn`).
-#[cfg(not(wz_round))]
 #[test]
 fn a_look_with_no_replay_turn_due_holds_no_send_place_for_one() {
     each_seed(|seed| {
@@ -1627,10 +1506,8 @@ fn a_look_with_no_replay_turn_due_holds_no_send_place_for_one() {
 }
 
 /// The records of one frame are read in one take of the link's input, each handed out as it is
-/// read, and no pass of a task runs for them: the read steps the link itself. Turned red by a read
-/// that stops the walk of a frame at each record and reads the rest of it again at a later take,
-/// or that runs the session's tasks to read it.
-#[cfg(not(wz_round))]
+/// read: the read steps the link itself. Turned red by a read that stops the walk of a frame at
+/// each record and reads the rest of it again at a later take.
 #[test]
 fn a_frame_of_n_records_is_read_in_one_take() {
     each_seed(|seed| {
@@ -1659,10 +1536,7 @@ fn a_frame_of_n_records_is_read_in_one_take() {
             router.seen(|s| s.declares) > declares_before
         });
         sim.rest(&engine);
-        let (reads, passes) = (
-            engine.takes.pump_reads.load(Ordering::SeqCst),
-            engine.task_clock_reads(),
-        );
+        let reads = engine.takes.pump_reads.load(Ordering::SeqCst);
         router.send(Command::PushBatch("demo/in", COUNT));
         sim.reads_until(&engine, "the batch", || {
             got.lock().unwrap().len() >= usize::from(COUNT)
@@ -1677,11 +1551,6 @@ fn a_frame_of_n_records_is_read_in_one_take() {
             1,
             "the frame was read in more than one take"
         );
-        assert_eq!(
-            engine.task_clock_reads(),
-            passes,
-            "a pass of the session's tasks ran for the frame"
-        );
     });
 }
 
@@ -1690,7 +1559,6 @@ fn a_frame_of_n_records_is_read_in_one_take() {
 /// does not hold. Turned red by a step that holds the send place (the retraction's hold finds it
 /// held: a debug build fails, a release build owes it and sends no retraction), or by a retraction
 /// told twice.
-#[cfg(not(wz_round))]
 #[test]
 fn an_undeclaration_inside_the_reads_step_is_told_once() {
     each_seed(|seed| {
@@ -1745,7 +1613,6 @@ fn an_undeclaration_inside_the_reads_step_is_told_once() {
 /// again: the replay's lap holds the link's send place, which the step does not hold, and nothing
 /// is left owed for a later read. Turned red by a lap handed no wire inside the step
 /// (`CoopEngine::live_on_link`), which tells nothing, or by a redeclare that counts no face.
-#[cfg(not(wz_round))]
 #[test]
 fn a_redeclare_inside_the_reads_step_is_told() {
     each_seed(|seed| {
@@ -1804,9 +1671,10 @@ fn a_redeclare_inside_the_reads_step_is_told() {
 /// (`KeptSend::wire_for`), a `FacesMark::wire_of` that compares anything but those flags, a
 /// walk that holds no place (`CoopEngine::hold_faces`), or, where the dial role's face is the
 /// only face, a hold that hands the operation no wire (`DialHeld::parts`). A build whose faces
-/// share the session's lock as their one send place holds none (its twin is
+/// share the session's lock as their one send place, or that keeps every value under that lock
+/// (`wz_one_lock`), holds none (its twin is
 /// `an_operation_holds_no_face_place_where_the_faces_share_the_sessions_lock`).
-#[cfg(not(any(wz_round, wz_one_send_place)))]
+#[cfg(not(any(wz_one_send_place, wz_one_lock)))]
 #[test]
 fn an_operation_reaches_each_face_through_the_wire_it_holds() {
     each_seed(|seed| {
@@ -1827,9 +1695,9 @@ fn an_operation_reaches_each_face_through_the_wire_it_holds() {
 /// that skips a face whose place holds a link (`CoopEngine::hold_faces`), or by a hold of
 /// the dial role's face alone that takes no place (`CoopEngine::hold_dial`) or keeps it past
 /// the operation (`DialHeld`'s drop). A build whose faces share the session's lock as their one
-/// send place holds none (its twin is
-/// `an_operation_holds_no_face_place_where_the_faces_share_the_sessions_lock`).
-#[cfg(not(any(wz_round, wz_one_send_place)))]
+/// send place, or that keeps every value under that lock (`wz_one_lock`), holds none (its twin
+/// is `an_operation_holds_no_face_place_where_the_faces_share_the_sessions_lock`).
+#[cfg(not(any(wz_one_send_place, wz_one_lock)))]
 #[test]
 fn an_operation_holds_the_place_of_every_face_with_a_link() {
     each_seed(|seed| {
@@ -1849,7 +1717,8 @@ fn an_operation_holds_the_place_of_every_face_with_a_link() {
 }
 
 /// Where the faces share the session's lock as their one send place (`wz_one_send_place`: a
-/// build of one thread without `face-send-places`, as the zenoh-pico preset's peer), an operation
+/// build of one thread without `face-send-places`, as the zenoh-pico preset's peer), or the
+/// session's lock keeps every value a link is lent (`wz_one_lock`), an operation
 /// holds no face's place: the dial role's face, which holds the session's one link, is reached by
 /// a try of its place, which is free inside the operation and after it. Twin of
 /// `an_operation_reaches_each_face_through_the_wire_it_holds` and
@@ -1857,7 +1726,7 @@ fn an_operation_holds_the_place_of_every_face_with_a_link() {
 /// form that holds a face's place before the session's lock (`CoopEngine::live_on_link` taking
 /// the dial role's or every face's), which a send then reaches through its held wire and a try
 /// finds held, or by a `FaceTx::held_wire` of that form that answers a held wire.
-#[cfg(wz_one_send_place)]
+#[cfg(any(wz_one_send_place, wz_one_lock))]
 #[test]
 fn an_operation_holds_no_face_place_where_the_faces_share_the_sessions_lock() {
     each_seed(|seed| {
@@ -1886,7 +1755,6 @@ fn an_operation_holds_no_face_place_where_the_faces_share_the_sessions_lock() {
 /// where the faces share the session's lock as their one send place no place is taken. Turned
 /// red by a hold that runs the operation on a closed session (`CoopEngine::hold_dial` without
 /// `CoopEngine::live`), or that keeps the place it took.
-#[cfg(not(wz_round))]
 #[test]
 fn an_operation_on_a_closed_session_runs_nothing_and_holds_nothing() {
     each_seed(|seed| {
@@ -1913,7 +1781,6 @@ fn an_operation_on_a_closed_session_runs_nothing_and_holds_nothing() {
 /// skips the dial role's row (`PumpRows::iter`), a leg that reaches no face
 /// (`FaceTx::reaches`, or where each face's leg is sent apart a take that finds no face up,
 /// `CoopEngine::mark_faces_up`).
-#[cfg(not(wz_round))]
 #[test]
 fn a_publish_hands_each_face_a_leg_of_its_own() {
     each_seed(|seed| {
@@ -1937,7 +1804,6 @@ fn a_publish_hands_each_face_a_leg_of_its_own() {
 /// holds the link's receive part alone, so a send made there, or by another thread meanwhile,
 /// waits for no step and no callback. Turned red by a step that holds the send place while it
 /// hands records out (`CoopEngine::pump_turn` lending the place): the try finds it held.
-#[cfg(not(wz_round))]
 #[test]
 fn a_callback_inside_the_reads_step_finds_the_send_place_free() {
     each_seed(|seed| {
@@ -1987,7 +1853,6 @@ fn a_callback_inside_the_reads_step_finds_the_send_place_free() {
 /// its table keeps for faces to come. Turned red by a read that turns a face twice, a row no face
 /// holds, or no face at all, as a dial role's row whose mark is not held for the table's life
 /// would (`DirectFace::init_at`, `CoopEngine::pump` over `CoopEngine::turned`).
-#[cfg(not(wz_round))]
 #[test]
 fn a_read_turns_every_face_once() {
     each_seed(|seed| {
@@ -2023,7 +1888,7 @@ fn a_read_turns_every_face_once() {
 /// turns a face through. Turned red by a client read that turns its face in a body of its own
 /// (a turn the body's count does not see), by a read that turns the row twice, or by a client
 /// table of more than one row.
-#[cfg(all(not(wz_round), not(any(feature = "listen", feature = "group"))))]
+#[cfg(not(any(feature = "listen", feature = "group")))]
 #[test]
 fn a_client_reads_its_one_face_through_a_table_of_one_row() {
     const {
@@ -2062,7 +1927,6 @@ fn a_client_reads_its_one_face_through_a_table_of_one_row() {
 /// the dial role's row the first of the table, so the engine holds no face of its own. Turned red by a table of one row lent from the arena (`FaceSlots`), by a build of groups
 /// without `listen` that keeps its one row inline, or by a build that keeps the dial role's row in
 /// the engine beside the rows past it (`direct::lend_face_rows` laying the rows past it alone).
-#[cfg(not(wz_round))]
 #[test]
 fn the_dial_roles_row_lies_where_the_faces_table_does() {
     each_seed(|seed| {
@@ -2082,12 +1946,42 @@ fn the_dial_roles_row_lies_where_the_faces_table_does() {
     });
 }
 
+/// Whether the session's reader keeps its wait set across reads (`direct::KeptWaits`): a build
+/// with threads that takes faces.
+const KEPT_ACROSS_READS: bool = cfg!(all(
+    feature = "threads",
+    any(feature = "listen", feature = "group")
+));
+
+/// Whether a read steps a face with no look at its life, which it looks at only where its life's
+/// entry comes (`direct::CoopEngine::row_turn`): a build with threads that takes faces. Elsewhere
+/// each read looks at the face it turns.
+const STEPS_WITH_NO_LOOK: bool = cfg!(all(
+    feature = "threads",
+    any(feature = "listen", feature = "group")
+));
+
+/// The passes the reader's kept set served (`Takes::kept_turns`): none where no set is kept.
+fn kept_turns(takes: &crate::engine::Takes) -> usize {
+    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+    {
+        takes.kept_turns.load(Ordering::SeqCst)
+    }
+    #[cfg(not(all(feature = "threads", any(feature = "listen", feature = "group"))))]
+    {
+        let _ = takes;
+        0
+    }
+}
+
 /// A read takes the read slot of the face it turns once, in the reader's seat: across its wait
 /// where its table is the dial role's one row and no group is joined, and for the face's turn
-/// elsewhere, no read on another thread ever holding it. Turned red by a read that takes the slot
-/// before its wait and again for its turn (two takes a read), as a read did while another could
-/// read beside it.
-#[cfg(not(wz_round))]
+/// elsewhere, no read on another thread ever holding it. A read the set the one reader keeps
+/// across reads serves waits with no slot held and reaches the slot of a face only where its wait
+/// found the face ready: none here, where nothing arrives. Turned red by a read that takes the
+/// slot before its wait and again for its turn (two takes a read), as a read did while another
+/// could read beside it, or by a read on the kept set that reaches a face nothing made ready
+/// (`CoopEngine::kept_turn`).
 #[test]
 fn a_read_holds_its_slot_across_its_wait_exactly_where_one_row_is_read() {
     each_seed(|seed| {
@@ -2100,28 +1994,35 @@ fn a_read_holds_its_slot_across_its_wait_exactly_where_one_row_is_read() {
             1,
             "CONTROL: the dial role's face is the one face a read turns"
         );
+        let mut last_kept = false;
         for read in 1..=3 {
-            let before = engine.takes.read_slot_takes.load(Ordering::SeqCst);
+            let (before, kept) = (
+                engine.takes.read_slot_takes.load(Ordering::SeqCst),
+                kept_turns(&engine.takes),
+            );
             let _ = SessionDrive::read(&*engine, false);
+            last_kept = kept_turns(&engine.takes) != kept;
             assert_eq!(
                 engine.takes.read_slot_takes.load(Ordering::SeqCst) - before,
-                1,
-                "read {read} takes the slot once"
+                usize::from(!last_kept),
+                "read {read} takes the slot once, or not at all on the kept set"
             );
         }
+        assert_eq!(
+            last_kept, KEPT_ACROSS_READS,
+            "CONTROL: the last read is served by the set kept across reads exactly where one is"
+        );
     });
 }
 
-/// What a read waits for is the earliest due of the faces as their rows hold it: the due is one
-/// column of each row's read half (`wz_session_core::face_read::FaceDue`), written by the holder
-/// of the face's slot and read with no lock, so a read of several faces need not hold them to
-/// wait, and the read of the one face, which holds its slot across the wait, reads it there. The
-/// session's link is up, so its pump is due at its keep-alive, never at no time. Turned red by a
-/// wait that reads a due other than its rows' (`CoopEngine::faces_due_us`,
-/// `CoopEngine::wait_due`) or hands the session another due than the one it read
-/// (`CoopEngine::link_wait`), or by a step that leaves its pump's due unwritten
+/// What a read waits for is never past the earliest due of the faces as their rows hold it: each
+/// due is an entry of the session's timers (`wz_session_core::session_timers::RowTimers`), written
+/// by the holder of the face's slot through the timers' bound, which a read of several faces waits
+/// for in their place, with no row held and none read. The session's link is up, so its pump is
+/// due at its keep-alive, never at no time. Turned red by an arm that writes its entry and lowers
+/// no bound (`CoopEngine::arm_pump`), a wait that reads a due other than the bound
+/// (`CoopEngine::wait_due`), or a step that leaves its pump's due unwritten
 /// (`CoopEngine::pump_turn`).
-#[cfg(not(wz_round))]
 #[test]
 fn a_read_waits_for_the_due_its_faces_hold() {
     each_seed(|seed| {
@@ -2131,25 +2032,32 @@ fn a_read_waits_for_the_due_its_faces_hold() {
         for _ in 0..3 {
             let _ = SessionDrive::read(&*engine, false);
             let (waited, held) = engine.faces_due_waited_and_held();
-            assert_eq!(waited, held, "the due waited for is the due the rows hold");
+            assert!(
+                waited <= held,
+                "the due waited for ({waited}) is past a due the rows hold ({held})"
+            );
             assert_ne!(held, u64::MAX, "a link that is up is due at its keep-alive");
         }
     });
 }
 
-/// A read hands out what its records left to hand out once, after every face it turned and every
-/// group it stepped: a batch of Pushes enters the deliveries once for the read, not once for the
-/// face's turn and again for the drain of the batch's run. Turned red by a drain of a run of
-/// Pushes that delivers itself (`DirectSink::drain_pushes`), or a read that delivers after each
-/// face it turns (`CoopEngine::pump`). The CONTROL is the subscriber's count of the batch.
-#[cfg(not(wz_round))]
+/// A burst of records read on a steady face reads the session's clock only as the reads that hand
+/// it out do, at most once for each read's wait, its quiet pass and its look at the one face's
+/// life: no reading belongs to a record, whose step arms its face's pump through the timers' bound
+/// and reads no clock. Turned red by a step that reads the clock (`CoopEngine::pump_turn`,
+/// `CoopEngine::walk_pump`), or a pass that reads it again for each due it serves. The CONTROLs:
+/// every record of the burst is handed out, and the burst holds more records than its reads may
+/// read the clock.
 #[test]
-fn a_read_enters_the_deliveries_once() {
+fn a_message_reads_no_clock() {
+    const BURST: u8 = 32;
+    // A read's wait, its quiet pass and its look at the face's life.
+    const READINGS_A_READ: usize = 3;
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
         let engine = sim.open(sim.config());
-        let received = Arc::new(AtomicUsize::new(0));
+        let got = Arc::new(AtomicUsize::new(0));
         let declares_before = router.seen(|s| s.declares);
         engine
             .declare_entity_on_wire(
@@ -2159,9 +2067,9 @@ fn a_read_enters_the_deliveries_once() {
                 wz_capi_port::EntityOrder::Subscriber {
                     allowed_origin: Locality::Any,
                     sink: {
-                        let received = received.clone();
+                        let got = got.clone();
                         SubscriberSink::shared(move |_: &SampleRef<'_>| {
-                            received.fetch_add(1, Ordering::SeqCst);
+                            got.fetch_add(1, Ordering::SeqCst);
                         })
                     },
                 },
@@ -2170,102 +2078,39 @@ fn a_read_enters_the_deliveries_once() {
         sim.reads_until(&engine, "the router to see the subscriber", || {
             router.seen(|s| s.declares) > declares_before
         });
-        sim.reads_until(&engine, "the declarations to be told", || {
-            engine.declarations_synced()
-        });
         sim.rest(&engine);
-        let delivers = engine.takes.delivers.load(Ordering::SeqCst);
-        router.send(Command::PushBatch("demo/in", COUNT));
-        let mut reads = 0usize;
-        sim.reads_until(&engine, "the batch", || {
-            let arrived = received.load(Ordering::SeqCst) >= usize::from(COUNT);
-            reads += usize::from(!arrived);
-            arrived
+        let clock_before = engine.clock_reads();
+        router.send(Command::PushBatch("demo/in", BURST));
+        let reads = sim.reads_until(&engine, "the burst", || {
+            got.load(Ordering::SeqCst) >= usize::from(BURST)
         });
         assert_eq!(
-            received.load(Ordering::SeqCst),
-            usize::from(COUNT),
-            "CONTROL: the batch reached the subscriber"
+            got.load(Ordering::SeqCst),
+            usize::from(BURST),
+            "CONTROL: every record of the burst was handed out once"
         );
-        assert_eq!(
-            engine.takes.delivers.load(Ordering::SeqCst) - delivers,
-            reads,
-            "one delivery a read"
+        assert!(
+            reads * READINGS_A_READ < usize::from(BURST),
+            "CONTROL: {reads} reads for a burst of {BURST} records"
         );
-    });
-}
-
-/// A read whose records were all handed in its walk enters no delivery: a batch of Pushes is
-/// handed to the subscriber as the walk reads it, and leaves nothing a delivery hands out, so each
-/// read asks for its delivery and finds nothing owed. The CONTROLs are the subscriber's count of
-/// the batch and one ask a read. Turned red by a delivery entered whatever is owed
-/// (`CoopEngine::deliver` without `CoopEngine::owes_delivery`), which reads the thread's word
-/// and takes the owner's place for nothing at every message.
-#[cfg(not(wz_round))]
-#[test]
-fn a_read_that_handed_its_records_in_its_walk_enters_no_delivery() {
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open(sim.config());
-        let received = Arc::new(AtomicUsize::new(0));
-        let declares_before = router.seen(|s| s.declares);
-        engine
-            .declare_entity_on_wire(
-                "demo/in",
-                WireKey::literal(),
-                None,
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: {
-                        let received = received.clone();
-                        SubscriberSink::shared(move |_: &SampleRef<'_>| {
-                            received.fetch_add(1, Ordering::SeqCst);
-                        })
-                    },
-                },
-            )
-            .expect("the session declares the subscriber");
-        sim.reads_until(&engine, "the router to see the subscriber", || {
-            router.seen(|s| s.declares) > declares_before
-        });
-        sim.reads_until(&engine, "the declarations to be told", || {
-            engine.declarations_synced()
-        });
-        sim.rest(&engine);
-        let delivers = engine.takes.delivers.load(Ordering::SeqCst);
-        let entered = engine.takes.deliveries_entered.load(Ordering::SeqCst);
-        router.send(Command::PushBatch("demo/in", COUNT));
-        let mut reads = 0usize;
-        sim.reads_until(&engine, "the batch", || {
-            let arrived = received.load(Ordering::SeqCst) >= usize::from(COUNT);
-            reads += usize::from(!arrived);
-            arrived
-        });
-        assert_eq!(
-            received.load(Ordering::SeqCst),
-            usize::from(COUNT),
-            "CONTROL: the batch reached the subscriber"
-        );
-        assert_eq!(
-            engine.takes.delivers.load(Ordering::SeqCst) - delivers,
-            reads,
-            "CONTROL: one ask for a delivery a read"
-        );
-        assert_eq!(
-            engine.takes.deliveries_entered.load(Ordering::SeqCst) - entered,
-            0,
-            "no delivery entered for samples handed in the walk"
+        let clocks = engine.clock_reads() - clock_before;
+        assert!(
+            clocks <= reads * READINGS_A_READ,
+            "{clocks} readings of the session's clock for {reads} reads of {BURST} records"
         );
     });
 }
 
 /// A read that finds a face's link holding input it already took from its stack waits for
-/// nothing and takes nothing of the session for that wait: the session is taken once, for the
-/// look at the face's life, where a read that waits takes it for the wait too. The CONTROL is the
-/// count of the reads that found input held. Turned red by a wait that takes the session's lock
-/// before it reads the faces' facts (`CoopEngine::link_wait`).
-#[cfg(not(wz_round))]
+/// nothing and takes nothing of the session for that wait. Where a read looks at each face it
+/// turns, the session is taken once, for that look, where a read that waits takes it for the wait
+/// too. Where it steps a face with no look (`STEPS_WITH_NO_LOOK`), the read on held input takes
+/// nothing of the session at all, where a read that waits takes it for its wait and to hand the
+/// buffer back at its pass's end; a read the set the one reader keeps across reads serves takes
+/// nothing either way. The CONTROLs are the count of the reads that found input held, the two
+/// reads served the same way, and the takes of the read that waits. Turned red by a wait that takes the session's
+/// lock before it reads the faces' facts (`CoopEngine::link_wait`), or by a pass on the kept set
+/// that takes it for a read on held input (`CoopEngine::pass_on_kept`).
 #[test]
 fn a_read_on_held_input_takes_nothing_of_the_session_for_its_wait() {
     each_seed(|seed| {
@@ -2276,34 +2121,55 @@ fn a_read_on_held_input_takes_nothing_of_the_session_for_its_wait() {
             engine.declarations_synced()
         });
         sim.rest(&engine);
-        let takes = || engine.takes.core.load(Ordering::SeqCst);
-        let before = takes();
+        // A read that settles how the next is served: where the reader keeps its set across
+        // reads, a steady read keeps it for the next.
         let _ = SessionDrive::read(&*engine, false);
-        let waiting = takes() - before;
+        let takes = || engine.takes.core.load(Ordering::SeqCst);
+        let (before, kept) = (takes(), kept_turns(&engine.takes));
+        let _ = SessionDrive::read(&*engine, false);
+        let (waiting, waited_kept) = (takes() - before, kept_turns(&engine.takes) != kept);
         engine.takes.input_held.store(true, Ordering::SeqCst);
-        let (before, held_before) = (
+        let (before, held_before, kept) = (
             takes(),
             engine.takes.held_input_reads.load(Ordering::SeqCst),
+            kept_turns(&engine.takes),
         );
         let _ = SessionDrive::read(&*engine, false);
         let on_held = takes() - before;
         let held = engine.takes.held_input_reads.load(Ordering::SeqCst) - held_before;
+        let held_kept = kept_turns(&engine.takes) != kept;
         engine.takes.input_held.store(false, Ordering::SeqCst);
         assert_eq!(held, 1, "CONTROL: the read found the input held");
         assert_eq!(
-            on_held + 1,
-            waiting,
-            "the read on held input took the session for its wait"
+            (waited_kept, held_kept),
+            (KEPT_ACROSS_READS, KEPT_ACROSS_READS),
+            "CONTROL: both reads are served by the set kept across reads exactly where one is"
         );
+        if STEPS_WITH_NO_LOOK {
+            assert_eq!(
+                waiting,
+                if waited_kept { 0 } else { 2 },
+                "CONTROL: a read that waits takes the session for its wait and its pass's end alone"
+            );
+            assert_eq!(on_held, 0, "the read on held input took the session");
+        } else {
+            assert_eq!(
+                on_held + usize::from(!held_kept),
+                waiting,
+                "the read on held input took the session for its wait"
+            );
+        }
     });
 }
 
 /// A peer's reply, its Final and a declaration are each handed by their kind's one entry with one
-/// take of the session's lock, what the read hands out after each record apart. The CONTROL is
-/// the count of the records of each kind handed. Turned red by an entry that takes the session
-/// twice for one record (a read and a dispatch each under a take of its own), or by a record
-/// handed through another kind's entry.
-#[cfg(all(feature = "query", not(wz_round)))]
+/// take of the session's lock, what the read hands out after each record apart, and each
+/// declaration reaches the face's tables through the Declare's own entry, matched once. The
+/// CONTROL is the count of the records of each kind handed. Turned red by an arm that takes the
+/// session twice for one record (a read and a dispatch each under a take of its own), or by a
+/// record handed through another kind's entry (`DirectSink::on_record`'s Declare arm calling the
+/// Interest's, or a fan of every kind's planes).
+#[cfg(feature = "query")]
 #[test]
 fn a_reply_its_final_and_a_declaration_each_take_the_session_once() {
     use wz_session_core::driver_loop::RecordKind;
@@ -2318,7 +2184,11 @@ fn a_reply_its_final_and_a_declaration_each_take_the_session_once() {
             |kind: RecordKind| engine.takes.record_hands[kind as usize].load(Ordering::SeqCst);
         let holds =
             |kind: RecordKind| engine.takes.record_holds[kind as usize].load(Ordering::SeqCst);
+        let entries =
+            |kind: RecordKind| engine.takes.record_entries[kind as usize].load(Ordering::SeqCst);
         let declares = hands(RecordKind::Declare);
+        let (declare_entries, interest_entries) =
+            (entries(RecordKind::Declare), entries(RecordKind::Interest));
         router.send(Command::DeclareSubscriber(1, "demo/s"));
         let opts = super::get::remote_get().with_consolidation(ConsolidationMode::None);
         let (issued, leg) = super::get::ask(&engine, "demo/g/a", &opts, None, None);
@@ -2334,15 +2204,23 @@ fn a_reply_its_final_and_a_declaration_each_take_the_session_once() {
             assert!(hands(kind) >= 1, "CONTROL: no {kind:?} was handed");
             assert_eq!(holds(kind), 1, "a {kind:?} took the session more than once");
         }
+        assert_eq!(
+            (
+                entries(RecordKind::Declare) - declare_entries,
+                entries(RecordKind::Interest) - interest_entries,
+            ),
+            (hands(RecordKind::Declare) - declares, 0),
+            "each declaration reached its kind's one entry once, and no other kind's"
+        );
     });
 }
 
 /// An Interest a link answers none of (a build without `interest-answer`, or the session's policy
-/// of that name off, the default) is dropped by its kind's entry with the session not taken, as a
+/// of that name off, the default) is dropped by the one dispatch with the session not taken, as a
 /// record no plane of the session reads is. The CONTROL is the count of the Interests handed.
-/// Turned red by an entry that takes the session before it reads whether the face drops the
-/// record (`DirectSink::hand_interest`), or by a link that answers under the policy off.
-#[cfg(all(wz_interest_answer, not(wz_round)))]
+/// Turned red by a dispatch that takes the session before it reads whether the face drops the
+/// record (`DirectSink::on_record`), or by a link that answers under the policy off.
+#[cfg(wz_initial_final)]
 #[test]
 fn an_interest_a_link_drops_is_handed_with_the_session_not_taken() {
     use wz_session_core::driver_loop::RecordKind;
@@ -2363,6 +2241,33 @@ fn an_interest_a_link_drops_is_handed_with_the_session_not_taken() {
             engine.takes.record_holds[RecordKind::Interest as usize].load(Ordering::SeqCst),
             0,
             "an Interest the link drops took the session"
+        );
+    });
+}
+
+/// A peer's query to a build without queryables is dropped by the one dispatch with the session
+/// not taken: nothing of the session answers it, so no plane stages a reply or a Final for it,
+/// and the engine drains none. The CONTROL is the count of the Requests handed. Turned red by a
+/// dispatch that hands the Request to the planes (`DirectSink::on_record`), which takes the
+/// session.
+#[cfg(not(feature = "queryable"))]
+#[test]
+fn a_query_a_build_without_queryables_drops_is_handed_with_the_session_not_taken() {
+    use wz_session_core::driver_loop::RecordKind;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let requests =
+            || engine.takes.record_hands[RecordKind::Request as usize].load(Ordering::SeqCst);
+        let before = requests();
+        router.send(Command::Query(9, "demo/q/a"));
+        sim.reads_until(&engine, "the Request to be handed", || requests() > before);
+        assert_eq!(
+            engine.takes.record_holds[RecordKind::Request as usize].load(Ordering::SeqCst),
+            0,
+            "a Request no queryable reads took the session"
         );
     });
 }

@@ -37,8 +37,8 @@ pub(crate) enum Door {
         all(feature = "multicast-transport", not(feature = "multi-thread"))
     ))]
     Session,
-    /// A watch of what the peers declare (`zext_decl_watch_declare`), wz's own door, which a
-    /// build without the declaration watch has none of.
+    /// A listener of what the peers declare (`zext_declare_declaration_listener`), wz's own door,
+    /// which a build without the declaration listener has none of.
     #[cfg(any(
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"
@@ -98,11 +98,8 @@ pub(crate) fn refusal_code(refusal: Refusal, door: Door) -> ZResult {
         // pico registers a key's declaration, and a token, under the session's lock taken only
         // while it is open (`vendor/zenoh-pico/src/session/resource.c` @
         // `_Z_RETURN_IF_ERR(_z_session_mutex_lock_if_open(zn));`), so a closed session refuses them
-        // with `_Z_ERR_SESSION_CLOSED`; a subscriber's or a queryable's
-        // registration on a closed session comes back empty, which its declaration answers with
-        // `_Z_ERR_SYSTEM_OUT_OF_MEMORY` as it answers one it has no room for
-        // (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_subscription_rc_t sp_s = _z_register_subscription(_Z_RC_IN_VAL(zn), _Z_SUBSCRIBER_KIND_SUBSCRIBER, &s);`).
-        // A declaration no link could carry is the failed send pico answers it with.
+        // with `_Z_ERR_SESSION_CLOSED`. A declaration no link could carry is the failed send pico
+        // answers it with.
         Door::Keyexpr => match refusal {
             Refusal::Closed => Z_ERR_SESSION_CLOSED,
             Refusal::ExceedsCapacity => Z_ERR_TRANSPORT_TX_FAILED,
@@ -132,7 +129,14 @@ pub(crate) fn refusal_code(refusal: Refusal, door: Door) -> ZResult {
             Refusal::Closed => Z_ERR_SESSION_CLOSED,
             _ => Z_ERR_GENERIC,
         },
+        // A subscriber's or a queryable's registration on a closed session comes back empty in
+        // pico, which its declaration answers with `_Z_ERR_SYSTEM_OUT_OF_MEMORY` as it answers one
+        // it has no room for (`vendor/zenoh-pico/src/net/primitives.c` @
+        // `_z_subscription_rc_t sp_s = _z_register_subscription(_Z_RC_IN_VAL(zn), _Z_SUBSCRIBER_KIND_SUBSCRIBER, &s);`).
+        // wz names the cause instead, as every other door does: an entity declared once the close
+        // has begun answers `_Z_ERR_SESSION_CLOSED`, its closure let go of before it returns.
         Door::Entity => match refusal {
+            Refusal::Closed => Z_ERR_SESSION_CLOSED,
             Refusal::ExceedsCapacity => Z_ERR_TRANSPORT_TX_FAILED,
             _ => Z_ERR_SYSTEM_OUT_OF_MEMORY,
         },
@@ -185,9 +189,10 @@ mod tests {
     use super::*;
 
     /// A refused declaration of an entity's own key answers the key's door's code whatever door
-    /// declared the entity, and a refused entity its own door's: a closed session is pico's closed
-    /// code at the key and out of memory at a subscriber's registration. Turned red by a
-    /// `declare_refusal_code` that reads both steps at the entity's door.
+    /// declared the entity, and a refused entity its own door's: a closed session is the closed
+    /// code at the key and at the entity, a filter's closed session the generic error. Turned red
+    /// by a `declare_refusal_code` that reads both steps at the entity's door, or an entity on a
+    /// closed session answered as one with no room.
     #[test]
     fn a_refused_request_answers_the_code_of_the_step_that_refused_it() {
         assert_eq!(
@@ -196,7 +201,8 @@ mod tests {
         );
         assert_eq!(
             declare_refusal_code(DeclareRefusal::Entity(Refusal::Closed), Door::Entity),
-            Z_ERR_SYSTEM_OUT_OF_MEMORY
+            Z_ERR_SESSION_CLOSED,
+            "an entity declared once the close has begun"
         );
         assert_eq!(
             declare_refusal_code(DeclareRefusal::Key(Refusal::KeyTooLong), Door::Entity),

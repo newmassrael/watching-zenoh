@@ -296,6 +296,7 @@ fn init_params(whatami: WhatAmI) -> SessionInitParams {
         limits: wz_session_core::limits::SessionLimits::BUILD,
         cookie_signing_key: SigningKey::new(vec![0xAB; 32]).expect("32-byte key").into(),
         region: None,
+        key_gate: wz_session_core::session_init_params::OutboundKeyGate::Canon,
     }
 }
 
@@ -1151,7 +1152,7 @@ fn c_get_on_a_time_base_completes_only_when_the_programs_time_passes_its_timeout
     let _program = crate::programs::admit();
     use std::sync::atomic::AtomicU64;
     use wz_capi_pico::time_base::{
-        zext_config_time_base, zext_owned_time_base_t, zext_time_base_advanced,
+        zext_config_set_time_base, zext_owned_time_base_t, zext_time_base_advanced,
         zext_time_base_drop, zext_time_base_loan, zext_time_base_move, zext_time_base_new,
         zext_time_base_t,
     };
@@ -1182,7 +1183,7 @@ fn c_get_on_a_time_base_completes_only_when_the_programs_time_passes_its_timeout
             Z_OK
         );
         assert_eq!(
-            zext_config_time_base(z_config_loan_mut(&mut cfg), zext_time_base_loan(&time_base)),
+            zext_config_set_time_base(z_config_loan_mut(&mut cfg), zext_time_base_loan(&time_base)),
             Z_OK
         );
         let mut zs: z_owned_session_t = std::mem::zeroed();

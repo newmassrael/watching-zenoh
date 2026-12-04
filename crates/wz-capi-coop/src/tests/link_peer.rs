@@ -6,19 +6,17 @@
 
 use std::sync::{Arc, Mutex};
 
-use wz_capi_port::{
-    QueryHolder, QueryableSink, ReplyCallback, SessionEngine, SubscriberSink, WireKey,
-};
+use wz_capi_port::{ReplyCallback, SessionEngine, SubscriberSink, WireKey};
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::query_options::QueryOptions;
-use wz_session_core::query_sink::{AnswerParts, QueryRef, ReplyOut};
+use wz_session_core::query_sink::AnswerParts;
 use wz_session_core::reply_sink::ReplyRef;
 use wz_session_core::session_zid::SessionZid;
 use wz_session_core::sink::SampleRef;
 
 use super::listen::{world_client, world_listening};
-use super::sim::{each_seed, Sim};
+use super::sim::{each_seed, HandedSession, Sim};
 
 // The read that hands each record out as it reads it knows its face, so this build names it.
 const _: () = assert!(crate::LINK_PEER_CARRIED);
@@ -52,7 +50,7 @@ fn subscribing(session: &dyn SessionEngine) -> Seen {
 }
 
 /// A queryable of `session` on `demo/t/**` that keeps the link peer of each query and answers it.
-fn answering(session: &dyn SessionEngine) -> Seen {
+fn answering(session: &HandedSession) -> Seen {
     let seen = Seen::default();
     let into = seen.clone();
     session
@@ -64,13 +62,11 @@ fn answering(session: &dyn SessionEngine) -> Seen {
                 complete: false,
                 history: false,
                 allowed_origin: Locality::Any,
-                sink: QueryableSink::shared(
-                    move |query: &QueryRef<'_>, out: &mut dyn ReplyOut, _: &dyn QueryHolder| {
-                        into.lock().unwrap().push(query.link_peer);
-                        out.send(AnswerParts::keyed("demo/t/answer", b"answer"))
-                            .expect("a reply on a key under the query's");
-                    },
-                ),
+                sink: crate::tests::answering(session.holder(), move |query, out| {
+                    into.lock().unwrap().push(query.link_peer);
+                    out.send(AnswerParts::keyed("demo/t/answer", b"answer"))
+                        .expect("a reply on a key under the query's");
+                }),
             },
         )
         .expect("the engine has queryables in this build");
@@ -124,7 +120,7 @@ fn a_message_names_the_node_at_the_far_end_of_its_link() {
         let client = world_client(&sim, &at, 3, 0xc1);
         sim.turns_until("the node to hold the face", || listener.faces_up() == 1);
         let heard = subscribing(&*listener);
-        let asked = answering(&*listener);
+        let asked = answering(&listener);
         sim.turns_to_rest();
         client
             .publish_on_wire_all(
@@ -166,7 +162,7 @@ fn a_query_of_the_sessions_own_names_no_link_peer() {
         let (listener, at) = super::listen::world_listening_delivering(&sim, |_| {});
         let client = world_client(&sim, &at, 3, 0xc1);
         sim.turns_until("the node to hold the face", || listener.faces_up() == 1);
-        let asked = answering(&*listener);
+        let asked = answering(&listener);
         sim.turns_to_rest();
         let mut remote = QueryOptions::get();
         remote.allowed_destination = Locality::Remote;

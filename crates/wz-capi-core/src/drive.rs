@@ -46,8 +46,8 @@ use wz_runtime_tokio::runtime_impl::TokioTime;
 use wz_runtime_tokio::session::LocalDeliveryDrain;
 use wz_runtime_tokio::session_glue::{
     drive_session_dyn_send, DriveClosures, EntropyUnavailable, IterationEvent, KeepAliveConf,
-    LinkRxConf, OsEntropy, RecordIntake, SendHostStage, SessionInitParams, SessionTimeouts,
-    SessionZid, SigningKey, TxQueueConf, WhatAmI,
+    LinkRxConf, OsEntropy, OutboundKeyGate, RecordIntake, SendHostStage, SessionInitParams,
+    SessionTimeouts, SessionZid, SigningKey, TxQueueConf, WhatAmI,
 };
 #[cfg(feature = "peer")]
 use wz_runtime_tokio::session_open::{bind_endpoint_with_config, AcceptConfig, BoundListener};
@@ -1522,6 +1522,9 @@ pub struct LinkConf {
     /// The session limits of the session the links belong to: see
     /// [`OpenStance::session_limits`]. Carried here for the reason [`Self::policy`] is.
     pub limits: SessionLimits,
+    /// What the session holds a key it declares to: see [`OpenStance::key_gate`]. Carried here
+    /// for the reason [`Self::policy`] is.
+    pub key_gate: OutboundKeyGate,
 }
 
 /// The batch size a session advertises when its config states none: zenoh's own default
@@ -1562,6 +1565,7 @@ pub(crate) fn init_params(
         limits: link_conf.limits,
         cookie_signing_key: SigningKey::from_entropy(&mut OsEntropy)?.into(),
         region: None,
+        key_gate: link_conf.key_gate,
     })
 }
 
@@ -4738,6 +4742,12 @@ pub struct OpenStance {
     /// or forwarding peer open runs reads its limits here, the directory of the locators it dials
     /// from among them.
     pub runtime_limits: wz_session_core::limits::RuntimeLimits,
+    /// What every session of the node holds a key it declares to before a face is told it, its
+    /// local plane's and each face's alike: the calling ABI states it. zenoh-c's ABI and the Rust
+    /// API state [`OutboundKeyGate::Canon`], as zenoh refuses a key not in canon form where it is
+    /// made; zenoh-pico's ABI states its session's `outbound-key-canon` policy
+    /// ([`OutboundKeyGate::of_policy`]), off as zenoh-pico sends the text its key holds.
+    pub key_gate: OutboundKeyGate,
     /// The transport the program supplies, which carries every link the session dials or listens
     /// on in place of the system's sockets; `None` opens on the sockets the locators name. A
     /// locator the transport does not carry fails the open as a scheme this build does not know.
@@ -4974,6 +4984,7 @@ pub fn open_blocking(
         session_policy,
         session_limits,
         runtime_limits,
+        key_gate,
         #[cfg(feature = "app-transport")]
         app_transport,
         ..
@@ -5043,6 +5054,7 @@ pub fn open_blocking(
         accept,
         policy: session_policy,
         limits: session_limits,
+        key_gate,
     };
     // The session's clock, which every face, its drive loop and its lease read: the program's time
     // base when the defaults name one, held by the session's state for as long as it runs, and the
@@ -5145,6 +5157,7 @@ pub fn open_blocking(
                 aggregation: session_defaults.aggregation.clone(),
                 session_policy,
                 session_limits,
+                key_gate,
                 #[cfg(feature = "shared-key-ids")]
                 key_ids,
             },
@@ -5389,7 +5402,9 @@ mod tests {
     }
 
     /// Both halves of what the links are told reach the parameters every role mints, the
-    /// receive half included: it was `LinkRxConf::default()` there whatever the ABI passed.
+    /// receive half included: it was `LinkRxConf::default()` there whatever the ABI passed. So
+    /// does the outbound key gate the calling ABI states, here zenoh-pico's `AsHeld` and not
+    /// zenoh's `Canon`.
     #[test]
     fn the_parameters_a_session_is_given_carry_both_halves_of_its_link() {
         let stated = LinkConf {
@@ -5411,6 +5426,7 @@ mod tests {
             accept: AcceptBounds::default(),
             policy: SessionPolicy::defaults(),
             limits: SessionLimits::BUILD,
+            key_gate: OutboundKeyGate::AsHeld,
         };
         let params = init_params(WhatAmI::Client, [0xC1; 4].into(), stated).expect("entropy");
         assert_eq!(params.seq_num_res, SnResolution::Bits8);
@@ -5418,6 +5434,7 @@ mod tests {
         assert_eq!(params.lease_ms, 4000);
         assert_eq!(params.keep_alive, KeepAliveConf::ZENOH);
         assert_eq!(params.link_rx, stated.rx);
+        assert_eq!(params.key_gate, OutboundKeyGate::AsHeld);
         // Control: the defaults are other values, so the equalities above are the stated ones
         // reaching the parameters and not defaults both sides share.
         assert_ne!(stated.rx, LinkRxConf::default());
@@ -5454,6 +5471,7 @@ mod tests {
             accept: AcceptBounds::default(),
             policy: handed,
             limits: SessionLimits::BUILD,
+            key_gate: OutboundKeyGate::Canon,
         };
         let params = init_params(WhatAmI::Peer, [0xC2; 4].into(), link_conf).expect("entropy");
         assert_eq!(params.policy, handed);
@@ -5490,6 +5508,7 @@ mod tests {
             accept: AcceptBounds::default(),
             policy: SessionPolicy::defaults(),
             limits: handed,
+            key_gate: OutboundKeyGate::Canon,
         };
         let params = init_params(WhatAmI::Peer, [0xC3; 4].into(), link_conf).expect("entropy");
         assert_eq!(params.limits, handed);
@@ -5872,6 +5891,7 @@ mod tests {
                         accept: AcceptBounds::default(),
                         policy: SessionPolicy::defaults(),
                         limits: SessionLimits::BUILD,
+                        key_gate: OutboundKeyGate::Canon,
                     },
                 )
                 .expect("entropy"),
@@ -6035,6 +6055,7 @@ mod tests {
                         accept: AcceptBounds::default(),
                         policy: SessionPolicy::defaults(),
                         limits: SessionLimits::BUILD,
+                        key_gate: OutboundKeyGate::Canon,
                     },
                 )
                 .expect("entropy"),
@@ -6135,6 +6156,7 @@ mod tests {
                         accept: AcceptBounds::default(),
                         policy: SessionPolicy::defaults(),
                         limits: SessionLimits::BUILD,
+                        key_gate: OutboundKeyGate::Canon,
                     },
                 )
                 .expect("entropy"),
@@ -6733,6 +6755,7 @@ mod tests {
             session_policy: SessionPolicy::defaults(),
             session_limits: wz_session_core::limits::SessionLimits::defaults(),
             runtime_limits: wz_session_core::limits::RuntimeLimits::defaults(),
+            key_gate: OutboundKeyGate::of_policy(&SessionPolicy::defaults()),
             #[cfg(feature = "app-transport")]
             app_transport: None,
         }
@@ -6768,6 +6791,30 @@ mod tests {
         assert_eq!(*state.shared.session_policy(), handed);
         assert_ne!(*state.shared.session_policy(), SessionPolicy::defaults());
         state.close();
+    }
+
+    /// The registry an open makes holds the keys its local plane declares to the gate its stance
+    /// states, zenoh's `Canon` and zenoh-pico's `AsHeld` alike, and not one of its own. Turned red
+    /// by a plane that states `Canon` whatever the calling ABI said.
+    #[cfg(feature = "peer")]
+    #[test]
+    fn the_registry_an_open_makes_holds_the_key_gate_of_its_stance() {
+        for gate in [OutboundKeyGate::Canon, OutboundKeyGate::AsHeld] {
+            let state = open_blocking(
+                Vec::new(),
+                Vec::new(),
+                SessionTls::default(),
+                WhatAmI::Peer,
+                DialPhase::ONCE,
+                OpenStance {
+                    key_gate: gate,
+                    ..peer_stance()
+                },
+            )
+            .expect("a peer with nothing to dial or bind opens alone");
+            assert_eq!(state.shared.local_session().actions().params.key_gate, gate);
+            state.close();
+        }
     }
 
     /// The node clock an open makes stamps by the `clock-quality-stamping` value of its stance's
@@ -7453,16 +7500,25 @@ mod multicast_face_tests {
         })
     }
 
-    /// A queryable that answers `pong`: what the port's one declaration is handed for it.
+    /// A queryable of `session` that answers `pong` through its port by the row of each call:
+    /// what the port's one declaration is handed for it.
     #[cfg(feature = "queryable")]
-    fn answering_queryable() -> wz_capi_port::QueryableSink {
+    fn answering_queryable(session: &Arc<SharedSession>) -> wz_capi_port::QueryableSink {
+        let session = Arc::downgrade(session);
         wz_capi_port::QueryableSink::shared(
-            |_query: &QueryRef<'_>,
-             out: &mut dyn ReplyOut,
-             _holder: &dyn wz_capi_port::QueryHolder| {
-                {
-                    let _ = out.send(wz_runtime_tokio::query_sink::AnswerParts::put(b"pong"));
-                }
+            move |query: &QueryRef<'_>, row: wz_capi_port::QueryRow| {
+                let session = session
+                    .upgrade()
+                    .expect("the session outlives the calls of its queryables");
+                wz_capi_port::SessionEngine::answer_query(
+                    &*session,
+                    row,
+                    query.keyexpr,
+                    &mut |out: &mut dyn ReplyOut| {
+                        let _ = out.send(wz_runtime_tokio::query_sink::AnswerParts::put(b"pong"));
+                    },
+                )
+                .expect("the row of a call answers its query");
             },
         )
     }
@@ -7547,7 +7603,7 @@ mod multicast_face_tests {
                         history: false,
                         complete: true,
                         allowed_origin: Locality::Any,
-                        sink: answering_queryable(),
+                        sink: answering_queryable(&b),
                     },
                 );
                 // Each admits the other from its beacon; a put before B admits A is dropped

@@ -181,7 +181,7 @@ that end, no later delta may reach the destination.
   `DeclareFinal` of the initial interest, or of the Interest answered, or none), and mark the
   destination synced. It is called by a face coming up (filter: everything, end: Final(0) where
   the peer hat applies, as now), by a group member's or a linked peer's Interest (filter: the
-  Interest's kinds and key, end: Final(id)), and by `zext_redeclare` (every destination). It
+  Interest's kinds and key, end: Final(id)), and by `zext_session_redeclare` (every destination). It
   replaces `tell_lap`, `emit`, `declared_at`, `redeclare_on` and the group stage's answer to
   a CURRENT Interest. Under a reachable `declaration-sync-pacing` the transfer runs in turns, its
   place kept by the destination's `ReplayCursor` (as now, and only there).
@@ -236,7 +236,7 @@ it.
 | K8 | per-entity link sets | no | `link-sets` | one factor | `link-sets` + `entity-link-restriction` (exist), off |
 | K9 | a declaration made while a destination's transfer is owed is told once, by the transfer | n/a (the push runs at once) | `lap_owed` | `synced`, only where the transfer is deferred | none (a correctness rule) |
 | K10 | a retraction goes only where the declaration went | no (sent to all; unknown ids are ignored) | yes | yes, the same predicate | none (no peer can tell the two apart) |
-| K11 | `zext_redeclare` | no | `redeclare` | `transfer` to every destination | `redeclare` (exists), off |
+| K11 | `zext_session_redeclare` | no | `redeclare` | `transfer` to every destination | `redeclare` (exists), off |
 | K12 | an undeclaration joins the calls in flight (P11) | yes | yes | unchanged; not this lane's | none |
 
 **Ruling R1 (2026-12-02).** The standing rule decides it: a preset matches what it replaces, and
@@ -377,7 +377,58 @@ base. The main session reads each with its readings helper.
 | D4.3b | the rest of D4.3: an entity's retraction told the groups by the same walk after its row went (`Delta::EntityGone`, its arm of `GroupFace::tell`), from the facts the undeclaration hands back, `Retracting<Key>` (D9's work taken by cherry-pick, Change-Id `Ic4d358e046dec6fe8e71f6112da88a096a5f0ad5`), which hands the entity's kind, origin, key, retraction key and the form its key was named by on the wire (`wire_form`) by value, an entity retracted by its id alone included; a group's half of them is `group::Gone` | `retract_from_group`, `with_group_entity`, `GroupFace::retract` as a body apart, `GroupEntity`, and `remove_row`'s group loop | D4.3a and D9's `Retracting<Key>`; built on D2's one transport where D2 has landed |
 | D4.3c | a member's CURRENT Interest answered by the engine from the tables, in the group's dialect (section 4.1): `replay::answer_member` by the transfer's scan, the JOIN ahead where the dialect answers; the session core's `session-multicast` without `interest-answer` | the group stage's CURRENT answer (`answer_asks`, the engine's use of `GroupKeyexprAnswers`) and the observer's answer to a coop group's member | D4.3a |
 | D4.4 | the rest of the failure rule of R1: the `excluded` factor behind `declaration-refusal-excludes`, a client's refused entity its caller's error with its row removed by the undeclaration's own body (`remove_row`, nothing of the entity told); the capability, its census row C75 and its gate row | a client's refused entity kept and reported made | D4.1 |
-| D4.5 | a linked peer's Interest and FUTURE as the filter and the `asked` factor | `settle_links` and the kept Interests' own reconcile walk | D4.2; judged on a wz profile with the switches on and on the preset (no change) |
+| D4.5 | a linked peer's Interest and FUTURE as the filter and the `asked` factor (section 7.1); built by lane D1 after D1.9's query half (`docs/design/receive-one-reader.md` section 8.5), on a main that holds D6.5b (no round left to answer in), and its answer is written in the Interest's arm | `settle_links` and the kept Interests' own reconcile walk | D4.2; judged on a wz profile with the switches on and on the preset (no change) |
+
+### 7.1 D4.5's form
+
+Fixed before its code, by lane D1, which builds D4.5 with D1.9: the answer to a linked peer's
+Interest is written where the Interest is read, with no stage between them.
+
+- **The Interest's arm.** A linked peer's Interest is read by its own arm of the one dispatch,
+  where the session answers its links' Interests (`interest-answer` and its policy); otherwise
+  the link drops it unread, as now. An Interest with neither CURRENT nor FUTURE (its end) retires
+  what the face keeps of it. A CURRENT one is answered by `answer_link`, the transfer's scan of
+  the tables in their order filtered by the Interest's kinds and key: each entity it asks for and
+  the face's link admits, written through the face's actions stamped with the Interest's id, then
+  its `DeclareFinal`. An AGGREGATE Interest is answered, for each kind it asks, by one
+  declaration under its own key where an entity of that kind meets it, by id 0 where the
+  Interest is not FUTURE, as zenoh answers one
+  (`zenoh/src/net/routing/hat/peer/interests.rs` @ `fn send_current_subscribers(`) and as a
+  zenoh-pico client's write filter reads it (it matches an aggregate's reply by key equality).
+- **The `asked` factor.** Under `interest-future` a face whose peer is a client, of a session
+  that is not one, is told a subscriber only where one of the FUTURE Interests it keeps asks for
+  it, as zenoh's peer and router tell a south-bound face only what its remote Interests ask
+  (`zenoh/src/net/routing/hat/peer/pubsub.rs` @ `fn maybe_propagate_subscriber(`); every other
+  face is told every delta, as without the switch. A delta it asks for by a plain Interest is told
+  as the declaration itself, with no Interest's id, as zenoh tells a FUTURE one; one it asks for by
+  an AGGREGATE Interest is told as that Interest's declaration under its own key, once, at the
+  first subscriber that meets it, and retracted after the last that met it went. The face keeps a
+  FUTURE Interest in the session core's rows of its peer's Interests (`interest-future`'s rows,
+  their pools and quotas); nothing is staged.
+- **What it deletes.** The settles of the faces after a declaration and after a run of Pushes
+  (`settle_faces`, `settle_links`, `Dispatch::settle`, `settle_set`), the reconcile of the
+  kept Interests (`reconcile_face`), and every drain of a stage by the engine
+  (`flush_pending_replies`, `drain_after`): the engine links none of the session core's stage of
+  answers (`drain_declare_replies`, `drain_query_replies`, the staged chains) in any build.
+- **What it leaves.** A FUTURE Interest of queryables or tokens is not kept: a face is told every
+  queryable and token as without the switch, so the `asked` factor reads subscribers alone. A
+  later step keeps them in the same rows.
+- **Its tests**, each in the commit of the branch it judges:
+  - `a_links_current_interest_is_answered_in_its_arm_with_its_final`: the declarations its kinds
+    and key ask, stamped with its id, then its `DeclareFinal`, and nothing left staged after the
+    record (the CONTROL is an Interest of no kind, answered by its Final alone).
+  - `an_aggregate_current_interest_is_answered_under_its_own_key_by_id_zero`, and its FUTURE twin
+    answered by the id its kept row took.
+  - `a_client_face_is_told_a_subscriber_only_where_a_kept_future_interest_asks_for_it`: a peer's
+    face beside it is told every subscriber (the CONTROL), the client's only the asked one, as
+    the declaration with no Interest's id.
+  - `an_aggregate_future_interest_is_told_once_and_retracted_after_the_last_match`.
+  - `an_interests_end_retires_what_the_face_keeps`: a subscriber declared after it is not told to
+    the client's face.
+  - restated on the arm: `tests.rs`'s `a_subscriber_declared_after_a_peers_interest_is_answered_by_the_declaration`
+    (on a client's face) and `tests/link_interest.rs`'s answers to a pico client's write filter and
+    querier; the preset's images byte-identical (no `interest-future`, every face told every
+    delta).
 
 ## 8. Acceptance (fixed before any code of D4)
 

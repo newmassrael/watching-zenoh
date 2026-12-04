@@ -336,7 +336,10 @@ fn refused(engine: &SimEngine) -> (Option<u64>, Option<u64>) {
 /// The CONTROL is a fragment held for that (`RxPathCounts::fragment_held`): the pool of one is
 /// contended. Turned red by a reliable
 /// start that is refused rather than left unread (`reliable_start_waits` of the drive), which
-/// loses a message and counts the refusal.
+/// loses a message and counts the refusal; and, where the session has one reader that keeps its
+/// buffer of waits across reads, by a reader that waits again on a buffer gathered while a face
+/// waited for the pool's buffer (`KeptWaits::steady`), which names no entry of that face and
+/// never finds the rest of its message.
 #[test]
 fn two_faces_rejoin_every_reliable_message_over_a_pool_of_one() {
     each_seed(|seed| {
@@ -389,8 +392,8 @@ fn two_faces_rejoin_every_reliable_message_over_a_pool_of_one() {
 /// cannot be left unread: the session of its face is closed before its SN is judged, and the
 /// other face's message reaches the subscriber whole. Nothing is refused a buffer and nothing is
 /// handed torn, so no reliable message is lost while its link goes on. Turned red by a reliable
-/// start on such a link that is ingested and refused (`dispatch_datagram_reassembling_unit`
-/// without its close), which counts a refusal and keeps both faces up.
+/// start on such a link that is ingested and refused (`drive::fragment_in_place` without its
+/// close), which counts a refusal and keeps both faces up.
 #[test]
 fn a_reliable_start_on_a_link_that_keeps_nothing_closes_its_session_rather_than_lose_it() {
     each_seed(|seed| {

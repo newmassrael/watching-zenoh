@@ -26,7 +26,7 @@ use crate::chain_staging::ChainStaging;
 #[cfg(feature = "rx-in-place")]
 use crate::drive::SessionEngine;
 #[cfg(feature = "rx-in-place")]
-use crate::drive::{CopyReason, DatagramPath, DatagramReader};
+use crate::drive::{DatagramPath, DatagramReader, Refused};
 use crate::driver_loop::EventSink;
 #[cfg(feature = "reassembly")]
 use crate::driver_loop::IterationEvent;
@@ -229,8 +229,9 @@ where
 /// The units a receive in place dispatched, by the path they took
 /// (`crate::drive::dispatch_datagram`): read in place as a `Frame`, a `Fragment` or a lean
 /// batch, or not read as one, for one of the documented reasons. A unit of the second kind is not
-/// lost: it is read where the link holds it as one transport message (a compressed batch is
-/// copied and inflated), and this is where a profile sees how often that happens.
+/// lost: it is read where the link holds it as one transport message, refused whole as the
+/// session's `framing.error`, or, a compressed batch, inflated first, and this is where a profile
+/// sees how often that happens.
 #[cfg(feature = "rx-in-place")]
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct RxPathCounts {
@@ -241,20 +242,23 @@ pub struct RxPathCounts {
     pub fragment_in_place: u32,
     /// Lean lowlatency units (a bare network message batch), read in place.
     pub low_latency_in_place: u32,
-    /// Compressed batches.
-    pub compressed: u32,
-    /// `Fragment`s on a session that does not reassemble.
-    pub fragment: u32,
+    /// Compressed batches, inflated before their units were read (`DatagramPath::Inflated`).
+    pub inflated: u32,
+    /// `Fragment`s on a receive that holds no reassembly Router, passed through their gates and
+    /// dropped (`DatagramPath::FragmentUnstaged`).
+    pub fragment_unstaged: u32,
     /// `Fragment`s whose own extension chain a participant must refuse.
     pub fragment_ext_refused: u32,
     /// `Fragment`s whose head does not decode.
-    pub fragment_head_undecodable: u32,
-    /// Handshake, KeepAlive, Close and every other non-`Frame` unit.
-    pub not_a_frame: u32,
+    pub fragment_head_refused: u32,
+    /// Transport messages that carry no data, read by the control arm (`DatagramPath::Control`):
+    /// handshake messages, KeepAlives, Closes, and every message the build reads no data from, a
+    /// `Fragment` among them where it reassembles none.
+    pub control: u32,
     /// `Frame`s whose own extension chain a participant must refuse.
     pub frame_ext_refused: u32,
     /// `Frame`s whose head does not decode.
-    pub frame_head_undecodable: u32,
+    pub frame_head_refused: u32,
     /// Units not read at all, the Router the session's links share being held by another receive
     /// (`DatagramPath::RouterHeld`), which a session's one task never makes.
     pub router_held: u32,
@@ -274,17 +278,13 @@ impl RxPathCounts {
             DatagramPath::InPlace => &mut self.in_place,
             DatagramPath::FragmentInPlace => &mut self.fragment_in_place,
             DatagramPath::LowLatencyInPlace => &mut self.low_latency_in_place,
-            DatagramPath::Copied(CopyReason::Compressed) => &mut self.compressed,
-            DatagramPath::Copied(CopyReason::Fragment) => &mut self.fragment,
-            DatagramPath::Copied(CopyReason::FragmentExtRefused) => &mut self.fragment_ext_refused,
-            DatagramPath::Copied(CopyReason::FragmentHeadUndecodable) => {
-                &mut self.fragment_head_undecodable
-            }
-            DatagramPath::Copied(CopyReason::NotAFrame) => &mut self.not_a_frame,
-            DatagramPath::Copied(CopyReason::FrameExtRefused) => &mut self.frame_ext_refused,
-            DatagramPath::Copied(CopyReason::FrameHeadUndecodable) => {
-                &mut self.frame_head_undecodable
-            }
+            DatagramPath::Inflated => &mut self.inflated,
+            DatagramPath::FragmentUnstaged => &mut self.fragment_unstaged,
+            DatagramPath::Refused(Refused::FragmentExt) => &mut self.fragment_ext_refused,
+            DatagramPath::Refused(Refused::FragmentHead) => &mut self.fragment_head_refused,
+            DatagramPath::Control => &mut self.control,
+            DatagramPath::Refused(Refused::FrameExt) => &mut self.frame_ext_refused,
+            DatagramPath::Refused(Refused::FrameHead) => &mut self.frame_head_refused,
             DatagramPath::RouterHeld => &mut self.router_held,
             DatagramPath::FragmentHeld => &mut self.fragment_held,
             DatagramPath::FragmentClosed => &mut self.fragment_closed,
@@ -292,16 +292,18 @@ impl RxPathCounts {
         *slot = slot.saturating_add(1);
     }
 
-    /// Every unit that went down the copying path, whatever the reason.
-    pub fn copied(&self) -> u32 {
+    /// Every unit that was not read in place as a `Frame`, a `Fragment` or a lean batch, whatever
+    /// the reason: inflated first, read by the control arm, dropped unstaged or refused whole. The
+    /// units held or not read at all are counts of their own.
+    pub fn not_in_place(&self) -> u32 {
         [
-            self.compressed,
-            self.fragment,
+            self.inflated,
+            self.fragment_unstaged,
             self.fragment_ext_refused,
-            self.fragment_head_undecodable,
-            self.not_a_frame,
+            self.fragment_head_refused,
+            self.control,
             self.frame_ext_refused,
-            self.frame_head_undecodable,
+            self.frame_head_refused,
         ]
         .into_iter()
         .fold(0u32, u32::saturating_add)
@@ -676,8 +678,8 @@ mod tests {
         assert_eq!(router.active_chains(), 0);
     }
 
-    /// Each path a unit takes is counted under its own name, and the copied total is the sum of
-    /// the copying reasons alone.
+    /// Each path a unit takes is counted under its own name, and the total not read in place is the
+    /// sum of those paths alone.
     #[cfg(feature = "rx-in-place")]
     #[test]
     fn each_path_is_counted_under_its_own_name() {
@@ -686,22 +688,26 @@ mod tests {
         counts.count(DatagramPath::InPlace);
         counts.count(DatagramPath::FragmentInPlace);
         counts.count(DatagramPath::LowLatencyInPlace);
-        counts.count(DatagramPath::Copied(CopyReason::NotAFrame));
-        counts.count(DatagramPath::Copied(CopyReason::Compressed));
-        counts.count(DatagramPath::Copied(CopyReason::FrameHeadUndecodable));
+        counts.count(DatagramPath::Control);
+        counts.count(DatagramPath::Inflated);
+        counts.count(DatagramPath::Refused(Refused::FrameHead));
         counts.count(DatagramPath::RouterHeld);
         assert_eq!(counts.in_place, 2);
         assert_eq!(counts.fragment_in_place, 1);
         assert_eq!(counts.low_latency_in_place, 1);
-        assert_eq!(counts.not_a_frame, 1);
-        assert_eq!(counts.compressed, 1);
-        assert_eq!(counts.frame_head_undecodable, 1);
-        assert_eq!(counts.fragment, 0);
+        assert_eq!(counts.control, 1);
+        assert_eq!(counts.inflated, 1);
+        assert_eq!(counts.frame_head_refused, 1);
+        assert_eq!(counts.fragment_unstaged, 0);
         assert_eq!(
             counts.router_held, 1,
             "a unit no Router could take is its own count"
         );
-        assert_eq!(counts.copied(), 3, "and is not one the copying path took");
+        assert_eq!(
+            counts.not_in_place(),
+            3,
+            "and is not one of the units read other than in place"
+        );
         let full = RxPathCounts {
             in_place: u32::MAX,
             ..RxPathCounts::default()

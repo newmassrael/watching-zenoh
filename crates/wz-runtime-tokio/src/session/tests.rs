@@ -15,6 +15,16 @@ use crate::runtime_impl::TokioTime;
 use crate::test_fixtures::{recording_actions, recording_actions_with_params, RecordingLinkDriver};
 use portable_atomic::{AtomicUsize, Ordering};
 use wz_runtime_tokio_test_support::fixture_session_init_params;
+// The answer a queryable's responder sends: read by the tests that register a queryable, each of
+// which also needs one of the three features named beside it.
+#[cfg(all(
+    feature = "query-queryable",
+    any(
+        feature = "query-get",
+        feature = "transport-unicast",
+        feature = "codec-response-final"
+    )
+))]
 use wz_session_core::query_sink::AnswerParts;
 
 /// R283 test helper — enter the session-FSM `Established` state without
@@ -5108,7 +5118,7 @@ fn declare_adminspace_metrics_get_returns_openmetrics_text() {
 #[test]
 fn declare_adminspace_wildcard_get_fires_local_data_and_metrics() {
     // A @/<zid>/<whatami>/** wildcard GET intersects the root key, the `/config`
-    // key (R311y40), the metrics key AND `wz/surface` (R2413) -> four replies, the
+    // key (R311y40), the metrics key AND `zext/surface` (R2413) -> four replies, the
     // faithful zenoh multi-handler fan-out (adminspace.rs:499-503 fires every
     // handler whose key intersects).
     use wz_session_core::zid_hex::zid_to_zenoh_hex;
@@ -5120,7 +5130,10 @@ fn declare_adminspace_wildcard_get_fires_local_data_and_metrics() {
     let root = format!("@/{zid_hex}/{whatami}");
     let config = format!("@/{zid_hex}/{whatami}/config");
     let metrics = format!("@/{zid_hex}/{whatami}/metrics");
-    let surface = format!("@/{zid_hex}/{whatami}/wz/surface");
+    let surface = format!(
+        "@/{zid_hex}/{whatami}/{}",
+        wz_session_core::wz_root::ADMIN_SURFACE_LEG
+    );
 
     let _admin = session
         .declare_adminspace("0.9.9", Vec::new())
@@ -5150,7 +5163,7 @@ fn declare_adminspace_wildcard_get_fires_local_data_and_metrics() {
     // least visible.
     assert!(
         keys.contains(&surface),
-        "wz/surface reply present: {keys:?}"
+        "zext/surface reply present: {keys:?}"
     );
 
     // R311y630 — the FAN-OUT is stated as a shape rather than as the literal
@@ -5213,7 +5226,10 @@ fn declare_adminspace_surface_document_arrives_over_the_query_path() {
     let (session, _driver) = build_session();
     let zid_hex = zid_to_zenoh_hex(&session.actions().params.zid);
     let whatami = session.actions().params.whatami.to_str();
-    let surface = format!("@/{zid_hex}/{whatami}/wz/surface");
+    let surface = format!(
+        "@/{zid_hex}/{whatami}/{}",
+        wz_session_core::wz_root::ADMIN_SURFACE_LEG
+    );
 
     let _admin = session
         .declare_adminspace("0.9.9", Vec::new())

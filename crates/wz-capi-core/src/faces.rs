@@ -126,8 +126,8 @@ use wz_runtime_tokio::session::{QueryableAnnouncement, QueryableOptions, Queryab
 #[cfg(feature = "peer")]
 use wz_runtime_tokio::session_glue::WhatAmI;
 use wz_runtime_tokio::session_glue::{
-    new_session_actions, BoxedLinkDriver, IterationEvent, LinkSendOutcome, SessionLinkActions,
-    SessionZid,
+    new_session_actions, BoxedLinkDriver, IterationEvent, LinkSendOutcome, OutboundKeyGate,
+    SessionLinkActions, SessionZid,
 };
 use wz_runtime_tokio::sink::SampleRef;
 use wz_runtime_tokio::sync::PlainMutex as WzMutex;
@@ -2519,11 +2519,6 @@ fn port_decl_event(event: &DeclEvent) -> Option<DeclWatchEvent<'_>> {
     }
 }
 
-/// The key a new link's barrier asks about ([`SharedSession::face_up`]): no node holds a
-/// liveliness token on it, so the answer is the final alone.
-#[cfg(all(feature = "gossip", feature = "liveliness-get"))]
-const LINK_BARRIER_KEY: &str = "wz/link/barrier";
-
 /// How long a new link's declarations wait for the faces told of it to answer. A face that is
 /// slower is let go of, and the replay goes ahead as it did before the barrier.
 #[cfg(all(feature = "gossip", feature = "liveliness-get"))]
@@ -3170,7 +3165,7 @@ pub struct SharedSession {
     /// ([`wz_capi_port::face_record`]).
     pub(crate) face_record: Arc<wz_capi_port::face_record::FaceRecord>,
     /// The queries a program keeps past their handlers on this node's faces
-    /// ([`wz_capi_port::QueryHolder::keep_query`]), each under the id its keep answers. The
+    /// ([`wz_capi_port::SessionEngine::keep_query`]), each under the row its keep answers. The
     /// faces' holders hold it weakly, so a keep the program never releases goes with the session.
     #[cfg(feature = "queryable")]
     pub(crate) kept_queries: Arc<wz_capi_port::HeldSlab<crate::engine_port::FaceKept>>,
@@ -3286,6 +3281,9 @@ pub struct SessionResources {
     /// liveliness snapshots and its queryables' replies alike: the dialect of the API it is opened
     /// through, which the ABI states and no configuration moves.
     pub reply_keys: wz_session_core::reply_acceptance::ReplyKeyDialect,
+    /// What the node's local plane holds a key it declares to, as every face of the node does
+    /// (`OpenStance::key_gate`, which the calling ABI states).
+    pub key_gate: OutboundKeyGate,
     /// R3074 -- whether the node gossips: it tells a face it meets which nodes it knows and
     /// where they are, and dials the nodes it is told of. zenoh's peer does by default, its
     /// config's gossip switch being on, and it is what makes two peers that each reached a third
@@ -3428,8 +3426,9 @@ pub struct GossipSetup {
 
 impl SessionResources {
     /// No clock, the default reader and the executor's thread for a local delivery, no
-    /// initial interest and no gossip: what a node was before it could be given any of them,
-    /// under the policies `session_policy` and the build's session limits.
+    /// initial interest and no gossip, and zenoh's dialect of reply keys and of the outbound key
+    /// gate: what a node was before it could be given any of them, under the policies
+    /// `session_policy` and the build's session limits.
     pub fn under(session_policy: SessionPolicy) -> Self {
         Self {
             node_hlc: NodeHlc::disabled(),
@@ -3438,6 +3437,7 @@ impl SessionResources {
             liveliness_to_self: false,
             initial_interest: false,
             reply_keys: wz_session_core::reply_acceptance::ReplyKeyDialect::Zenoh,
+            key_gate: OutboundKeyGate::Canon,
             #[cfg(feature = "peer")]
             gossip: None,
             auth: None,
@@ -3583,6 +3583,7 @@ impl SharedSession {
                 liveliness_to_self: _,
             initial_interest,
             reply_keys,
+            key_gate,
             #[cfg(feature = "peer")]
             gossip,
             auth,
@@ -3635,6 +3636,7 @@ impl SharedSession {
                 accept: wz_runtime_tokio::accept_bounds::AcceptBounds::default(),
                 policy: session_policy,
                 limits: session_limits,
+                key_gate,
             },
         )?;
         let actions = new_session_actions(driver, params, clock)?;
@@ -3974,8 +3976,9 @@ impl SharedSession {
     /// Wait until each of `told` has answered a question asked on its link after the
     /// announcement of a new link: the barrier of [`Self::face_up_after_links_told`].
     ///
-    /// The question is a liveliness get for a key nobody holds, which every node, `zenohd`
-    /// included, answers with its final alone; the final comes after the announcement because
+    /// The question is a liveliness get for a key nobody holds
+    /// ([`wz_session_core::wz_root::LINK_BARRIER_KEY`]), which every node, `zenohd` included,
+    /// answers with its final alone; the final comes after the announcement because
     /// the link is a FIFO. A face that does not answer within [`LINK_BARRIER_TIMEOUT_MS`] is
     /// not waited for, and neither is one that ends while it is asked: the replay goes ahead as
     /// it did before the barrier.
@@ -3991,7 +3994,7 @@ impl SharedSession {
         for (session, revised) in told {
             let answered = done.clone();
             let got = session.liveliness_get(
-                LINK_BARRIER_KEY,
+                wz_session_core::wz_root::LINK_BARRIER_KEY,
                 opts,
                 |_view: &ReplyRef<'_>| {},
                 move |_id| {
@@ -6852,7 +6855,7 @@ impl SharedSession {
     ///
     /// pico has ONE transport, so its batch control is a single call; wz holds N
     /// faces, so the window is opened on each, and on each face admitted until the window
-    /// stops ([`Inner::batching`]). Returns the number of faces that
+    /// stops (`Inner::batching`). Returns the number of faces that
     /// accepted it — a session with no peer batches nothing and reports 0. Whether
     /// that is an error is the C ABI's to say, from `has_transport`: a listening
     /// peer with no peer yet has a transport and answers `Z_OK`, a client whose
@@ -7724,11 +7727,15 @@ impl SharedSession {
             callback,
         );
         let count_remote = locality.allows_remote();
+        // Each face asked casts its peer's vote from what that peer declared already, which may
+        // flip the listener: the fire is staged while the lock is held and run on this thread once
+        // it is let go of, so the listener has heard the verdict when the call returns.
+        let staging = self.local.registration_staging();
         let mut guard = self.lock();
         let id = guard.next_match_id;
         guard.next_match_id = guard.next_match_id.wrapping_add(1);
         if let (true, Some(row)) = (count_remote, &row) {
-            // Asking a peer calls nothing, so it is made under the lock; a face that comes up
+            // Asking a peer calls no callback, so it is made under the lock; a face that comes up
             // later is asked by its replay.
             for face in guard.faces.values_mut() {
                 if let Ok(announced) = face.session.announce_matching_row(row) {
@@ -7742,6 +7749,8 @@ impl SharedSession {
             row,
             filter,
         });
+        drop(guard);
+        self.local.drain_registration_fires(staging);
         id
     }
 
@@ -8597,10 +8606,15 @@ impl SharedSession {
     /// Retract the entity `id` names, of whichever kind, and return once its callback has been let
     /// go of, unless this thread delivers for this session: the port's contract
     /// ([`wz_capi_port::SessionEngine::undeclare_entity`]). An id no list holds does nothing.
-    pub fn undeclare_entity(&self, id: EntityId) {
-        if let Some(released) = self.retract_entity(id) {
+    /// Whether a list held it.
+    pub fn undeclare_entity(&self, id: EntityId) -> bool {
+        let Some(retracted) = self.retract_entity(id) else {
+            return false;
+        };
+        if let Some(released) = retracted {
             released.wait();
         }
+        true
     }
 
     /// [`Self::undeclare_entity`], returning at once: a call of the callback in flight runs to
@@ -8615,8 +8629,8 @@ impl SharedSession {
     /// from one count (`Inner::take_entity_id`), so the id names one entity, whose kind is
     /// read off the list that holds it, and its kind's own retraction retracts it. What tells
     /// when a subscriber's callback has been let go of is handed back; the other kinds' are let
-    /// go of as they are retracted.
-    fn retract_entity(&self, id: EntityId) -> Option<SinkRelease> {
+    /// go of as they are retracted. `None` for an id no list holds.
+    fn retract_entity(&self, id: EntityId) -> Option<Option<SinkRelease>> {
         enum Kind {
             Subscriber,
             #[cfg(feature = "queryable")]
@@ -8646,7 +8660,7 @@ impl SharedSession {
             kind
         };
         // Its own retraction takes the lock again: none is held across it.
-        match kind? {
+        Some(match kind? {
             Kind::Subscriber => self.retract_subscriber(id),
             #[cfg(feature = "queryable")]
             Kind::Queryable => {
@@ -8658,7 +8672,7 @@ impl SharedSession {
                 self.undeclare_liveliness_token(id);
                 None
             }
-        }
+        })
     }
 
     /// Keep what tells when subscriber `id`'s callback has been let go of, for its undeclare to
@@ -9648,7 +9662,7 @@ mod matching_aggregate_tests {
                 history: false,
                 complete: false,
                 allowed_origin: Locality::Any,
-                sink: wz_capi_port::QueryableSink::shared(|_, _, _| {}),
+                sink: wz_capi_port::QueryableSink::shared(|_, _| {}),
             },
         )
         .expect("a session with ids left declares");
@@ -9840,7 +9854,7 @@ mod matching_aggregate_tests {
                     history: false,
                     complete: false,
                     allowed_origin: Locality::Any,
-                    sink: wz_capi_port::QueryableSink::shared(|_, _, _| {}),
+                    sink: wz_capi_port::QueryableSink::shared(|_, _| {}),
                 },
             )
             .is_err(),
@@ -10328,7 +10342,7 @@ mod matching_aggregate_tests {
     }
 
     /// Through the engine port a write filter's entry keeps the set its entity is limited to (a
-    /// publisher's, `zext_declare_publisher_on_links` of the pico ABI), and a bare write of that
+    /// publisher's, `zext_declare_publisher`'s links in the pico ABI), and a bare write of that
     /// entity is not plain, as the plain lane writes every face: the general publish that follows
     /// sends it on the set (`publish_through_filter`). No set is never refused and limits nothing;
     /// a filter gone keeps nothing and is refused. The CONTROL is the filter limited to no set,
@@ -13661,7 +13675,7 @@ mod sink_release_tests {
                     history: false,
                     complete: false,
                     allowed_origin: Locality::Any,
-                    sink: wz_capi_port::QueryableSink::shared(|_, _, _| {}),
+                    sink: wz_capi_port::QueryableSink::shared(|_, _| {}),
                 },
             )
             .expect("an open session declares")
@@ -13795,7 +13809,7 @@ mod sink_release_tests {
                 history: false,
                 complete: false,
                 allowed_origin: Locality::Any,
-                sink: wz_capi_port::QueryableSink::shared(move |_, _, _| {
+                sink: wz_capi_port::QueryableSink::shared(move |_, _| {
                     if let Some(engine) = weak.upgrade() {
                         let start = std::time::Instant::now();
                         SessionEngine::undeclare_entity(&*engine, id);
@@ -14864,7 +14878,7 @@ mod plane_half_tests {
                 history: false,
                 complete: false,
                 allowed_origin: Locality::Any,
-                sink: wz_capi_port::QueryableSink::shared(|_, _, _| {}),
+                sink: wz_capi_port::QueryableSink::shared(|_, _| {}),
             },
         )
         .expect("the id space has room")
@@ -15027,6 +15041,85 @@ mod face_match_tests {
             told(),
             [true, false],
             "the last subscribing peer's face went down with its vote"
+        );
+    }
+
+    /// zenoh-pico in peer mode answers no `Interest` on a unicast link
+    /// (`vendor/zenoh-pico/src/session/interest.c` @ `return _Z_RES_OK;  // Nothing to do on unicast`):
+    /// it pushes what it declared as it accepts the link instead, each declaration stamped with
+    /// interest id 0 and the push closed by the `DeclareFinal` of that id
+    /// (`_z_interest_push_declarations_to_peer`). A C matching listener counts what a face's peer
+    /// declared whether the listener was declared before the declaration arrived or after it, and
+    /// whether the declaration came as that push or on its own. Red when the face's peer casts no
+    /// vote on a watch registered after its declarations (`announce_matching_row` asking without
+    /// counting what the link holds): the two `after` cells are told nothing.
+    #[tokio::test]
+    async fn a_listener_counts_the_subscribers_a_pico_peer_pushes_on_accept() {
+        use wz_runtime_tokio_test_support::{establish_pair_with_responder_engine, hand_responder};
+        use wz_session_core::declare_build::{
+            build_declare_final_reply, build_declare_subscriber_reply_with_id,
+        };
+        use wz_session_core::network_message::NetworkMessage;
+        let mut verdicts = Vec::new();
+        for (listener_first, stamped) in
+            [(false, true), (true, true), (false, false), (true, false)]
+        {
+            let shared = SharedSession::new(
+                TokioTime::new(),
+                [0x11; 16].into(),
+                SessionPolicy::defaults(),
+            )
+            .expect("test host entropy");
+            let observed = Arc::new(StdMutex::new(Vec::new()));
+            let declare_listener = || {
+                let log = Arc::clone(&observed);
+                shared.declare_matching_listener(
+                    "demo/example/leg5".to_owned(),
+                    MatchingSink::shared(move |now| log.lock().unwrap().push(now)),
+                )
+            };
+            let face = LISTENER_FACE_STRIDE + 1;
+            let (pair, mut engine) = establish_pair_with_responder_engine(0x31, 0x32).await;
+            assert!(shared.face_up(face, &pair.resp_actions, false));
+            if listener_first {
+                declare_listener();
+            }
+            hand_responder(
+                &pair,
+                &mut engine,
+                |peer| {
+                    if !stamped {
+                        peer.with_outbound_key(0, Some("demo/example/**"), |key| {
+                            peer.send_declare_subscriber(1, key)
+                        })
+                        .expect("the peer declares its subscriber");
+                        return;
+                    }
+                    let pushed = [
+                        build_declare_subscriber_reply_with_id(0, 1, "demo/example/**")
+                            .expect("the pushed subscriber encodes"),
+                        build_declare_final_reply(0),
+                    ];
+                    for declare in pushed {
+                        peer.send_network_message(
+                            NetworkMessage::Declare(Box::new(declare)),
+                            true,
+                            false,
+                        )
+                        .expect("the peer pushes its declaration");
+                    }
+                },
+                &mut |event| shared.dispatch(face, event),
+            )
+            .await;
+            if !listener_first {
+                declare_listener();
+            }
+            verdicts.push((listener_first, stamped, observed.lock().unwrap().clone()));
+        }
+        assert!(
+            verdicts.iter().all(|(_, _, told)| told == &[true]),
+            "{verdicts:?}"
         );
     }
 }

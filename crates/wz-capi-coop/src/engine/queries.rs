@@ -86,7 +86,7 @@ impl<X: RecordActions> QueryFace for RecordsLent<'_, X> {
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> {
-    /// The hand-off of a lent Request (`DirectSink::hand_request`) for one the lent form does not
+    /// The hand-off of a lent Request (`DirectSink::request`) for one the lent form does not
     /// represent: its owned projection, read under `held`, handed as a lent one is. Out of line, so the lent walk's frame does not hold the projection's.
     #[inline(never)]
     pub(super) fn hand_projected_query(
@@ -151,10 +151,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let whole = self.pin_queryables(&held, query, generation, &mut calls);
         #[cfg(feature = "link-peer")]
         let link_peer = link_peer_of(&held.0.session.faces, records.face());
-        drop(held);
         // The callbacks' replies wait in the face's open frame for the Final, and the two leave
         // in one send once it is owed (`query-replies-with-final`). No window is open meanwhile:
-        // what else is sent, on this thread or another, goes at once.
+        // what else is sent, on this thread or another, goes at once. In the one-lock form the
+        // face's link is kept by the session's lock alone, so its frame is held and let go of
+        // under that lock, as every send on it is; elsewhere under the read slot the read holds.
+        #[cfg(wz_one_lock)]
+        let replies = records.hold_answers();
+        drop(held);
+        #[cfg(not(wz_one_lock))]
         let replies = records.hold_answers();
         self.call_queryables(
             &mut calls,
@@ -165,9 +170,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             link_peer,
         );
         // A session closed by a callback sends nothing more.
-        if let Some(_held) = self.live() {
+        let live = self.live();
+        if live.is_some() {
             records.owe_query_final(query.rid(), query.qos());
         }
+        #[cfg(wz_one_lock)]
+        let _closed = live.is_none().then(|| self.core.lock());
+        #[cfg(not(wz_one_lock))]
+        drop(live);
         records.release_answers(replies);
         #[cfg(test)]
         if replies {
@@ -194,7 +204,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // A read a callback makes reads nothing, so no record is handed out inside another's call.
         self.deliveries.within(|_| loop {
             // Pinned in the table's order, and taken in it.
-            let mut drained = false;
             while let Some(call) = calls.take() {
                 let record = query.record();
                 #[cfg(feature = "link-peer")]
@@ -205,10 +214,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 self.run_queryable(&call, &record, generation);
                 #[cfg(test)]
                 self.takes.pinned_queries.fetch_add(1, Ordering::Relaxed);
-                drained |= call.end();
-            }
-            if drained {
-                self.let_go_of_drained_rows(DeclaredTable::Queryables);
+                // A row undeclared while this call ran is let go of as its last call ends.
+                self.entity_call_ended(call.end());
             }
             if whole {
                 break;

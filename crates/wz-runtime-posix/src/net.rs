@@ -4,7 +4,7 @@
 //! The host profile's network seam: UDP over the kernel's own sockets, IPv4 and IPv6.
 //!
 //! [`PosixUdpSocket`] is the socket `wz_runtime_coop::udp_link` is written against
-//! ([`DatagramSocket`]); the session's link over it is that module's `UdpDriver`, and
+//! ([`DatagramSocket`]); the session's link over it is that module's `DatagramFlow`, and
 //! `slot::PosixStack` opens it, beside the stream socket of `stream`, as the stack the slot
 //! profile's session host is given. Nothing here allocates: the socket is a file descriptor and
 //! the address it is bound to.
@@ -21,31 +21,24 @@
 //! bounded by `SO_RCVTIMEO` ([`SERVICE_WAIT_MS`]), so a datagram that arrives wakes the loop in
 //! the same system call that waited for it.
 
-use core::ffi::{c_int, c_uint};
+use core::ffi::c_int;
 use core::mem::size_of;
-use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
-
-use wz_runtime_coop::group_transport::GroupInterface;
-
-/// The option that joins an IPv6 group: RFC 3493's `IPV6_JOIN_GROUP`, which Linux and Android
-/// spell `IPV6_ADD_MEMBERSHIP` (the same number), and which zenoh-pico's POSIX link sets
-/// (`vendor/zenoh-pico/src/link/transport/udp/udp_multicast_posix.c` @
-/// `IPPROTO_IPV6, IPV6_JOIN_GROUP`).
-#[cfg(any(target_os = "linux", target_os = "android"))]
-const IPV6_JOIN: c_int = libc::IPV6_ADD_MEMBERSHIP;
-/// See the Linux form of this constant.
-#[cfg(any(target_os = "nto", target_os = "macos"))]
-const IPV6_JOIN: c_int = libc::IPV6_JOIN_GROUP;
+use core::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 
 // The heap profile's readiness seam is compiled where the runtime declares it, whatever this crate's
 // own features are (`wz_runtime_coop::with_heap_link_seams!`), as is every implementation of it here.
 wz_runtime_coop::with_heap_link_seams! {
-    use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, WaitOn};
-    #[cfg(feature = "alloc")]
-    use wz_runtime_coop::session_drive::StackWake;
+    use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, SessionWake, WaitOn};
 }
 use wz_runtime_coop::locator_text::NamedHost;
 use wz_runtime_coop::udp_link::{DatagramSocket, Received, SERVICE_WAIT_MS};
+
+// A unicast socket's calls as a group's member, and as a scouting window's.
+mod multicast;
+#[cfg(feature = "host-multicast")]
+mod scouting;
+
+pub use multicast::multicast_interface;
 
 /// Why a socket call failed: the call, and the `errno` it left.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -264,15 +257,11 @@ impl LinkWaits for PosixWaits {
     }
 
     // An eventfd where the host has one, else a pipe: made once for a session, and closed when
-    // the last waker of it goes.
-    #[cfg(feature = "alloc")]
-    fn wake(&self) -> Option<StackWake> {
-        let wake = FdWake::open()?;
-        let on = WaitOn::Wake(usize::try_from(wake.read).ok()?);
-        Some(StackWake {
-            on,
-            waker: core::task::Waker::from(alloc::sync::Arc::new(wake)),
-        })
+    // the session lets go of it, after every holder of its waker.
+    type Wake = FdWake;
+
+    fn wake(&self) -> Option<FdWake> {
+        FdWake::open()
     }
 }
 
@@ -288,14 +277,14 @@ fn drain(fd: c_int) {
     }
 }
 
-/// A wake of [`PosixWaits`]: a descriptor a wait polls, ready once a waker writes to it.
-#[cfg(feature = "alloc")]
-struct FdWake {
+/// A wake of [`PosixWaits`]: a descriptor a wait polls, ready once a waker writes to it. It owns
+/// its descriptors and closes them when dropped; its waker is the write end's number and counts
+/// nothing ([`FD_WAKER`]), so it takes no memory.
+pub struct FdWake {
     read: c_int,
     write: c_int,
 }
 
-#[cfg(feature = "alloc")]
 impl FdWake {
     /// An eventfd (Linux, Android): one descriptor both read and written, which never blocks.
     #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -324,21 +313,52 @@ impl FdWake {
     }
 }
 
-#[cfg(feature = "alloc")]
-impl alloc::task::Wake for FdWake {
-    fn wake(self: alloc::sync::Arc<Self>) {
-        self.wake_by_ref();
+/// Write to the wake whose write end is `fd`. A wake that finds the descriptor full is ready
+/// already, which is all a waker is for.
+fn write_wake(fd: c_int) {
+    let one = 1u64.to_ne_bytes();
+    // SAFETY: a live buffer of its length, on a wake's non-blocking descriptor, which its owner
+    // closes only after every waker of it is let go of (`SessionWake::waker`).
+    unsafe { libc::write(fd, one.as_ptr().cast(), one.len()) };
+}
+
+/// The waker of an [`FdWake`]: its word is the write end's number, carried as the address of no
+/// allocation. A clone copies the word and a drop does nothing, so there is no count to keep.
+static FD_WAKER: core::task::RawWakerVTable =
+    core::task::RawWakerVTable::new(fd_waker_clone, fd_waker_wake, fd_waker_wake, fd_waker_drop);
+
+/// The word an [`FdWake`]'s waker carries for `fd`, a descriptor's number, which is not negative.
+fn fd_word(fd: c_int) -> *const () {
+    core::ptr::null::<()>().wrapping_byte_add(usize::try_from(fd).unwrap_or(usize::MAX))
+}
+
+unsafe fn fd_waker_clone(data: *const ()) -> core::task::RawWaker {
+    core::task::RawWaker::new(data, &FD_WAKER)
+}
+
+unsafe fn fd_waker_wake(data: *const ()) {
+    // The word is a descriptor's number (`fd_word`), so it fits a `c_int`.
+    write_wake(c_int::try_from(data as usize).unwrap_or(-1));
+}
+
+unsafe fn fd_waker_drop(_data: *const ()) {}
+
+impl SessionWake for FdWake {
+    fn on(&self) -> WaitOn {
+        WaitOn::Wake(usize::try_from(self.read).unwrap_or(usize::MAX))
     }
 
-    fn wake_by_ref(self: &alloc::sync::Arc<Self>) {
-        let one = 1u64.to_ne_bytes();
-        // SAFETY: a live buffer of its length, on this wake's non-blocking descriptor. A wake
-        // that finds the descriptor full is ready already, which is all a waker is for.
-        unsafe { libc::write(self.write, one.as_ptr().cast(), one.len()) };
+    fn wake(&self) {
+        write_wake(self.write);
+    }
+
+    unsafe fn waker(&self) -> core::task::Waker {
+        // SAFETY: the vtable's functions take the word as `fd_word` makes it and touch no
+        // memory through it; the caller lets go of every clone before this wake closes `write`.
+        unsafe { core::task::Waker::from_raw(core::task::RawWaker::new(fd_word(self.write), &FD_WAKER)) }
     }
 }
 
-#[cfg(feature = "alloc")]
 impl Drop for FdWake {
     fn drop(&mut self) {
         // SAFETY: this wake's own descriptors, each closed exactly once.
@@ -476,95 +496,6 @@ fn set_receive_timeout_ms(fd: c_int, ms: c_int) -> Result<(), c_int> {
     }
 }
 
-/// The most instructions an `OwnSourceFilter` holds: an IPv6 source's, read as four words.
-#[cfg(all(feature = "host-multicast", target_os = "linux"))]
-const OWN_FILTER_MOST: usize = 12;
-
-/// A classic socket filter that drops a UDP datagram whose source address and port are `own`'s
-/// and keeps every other (`PosixUdpSocket::drop_sent_by`): the source compared where the kernel
-/// holds it, the packet's own bytes, as upstream's link compares it with its send socket's address
-/// (`io/zenoh-links/zenoh-link-udp/src/multicast.rs` @ `if self.unicast_addr == addr {`). At a
-/// UDP socket's filter the packet begins at its UDP header, whose first two bytes are the source
-/// port, and the network header is read past `SKF_NET_OFF`: an IPv4 source at its byte 12, an
-/// IPv6 source at its bytes 8 to 24.
-#[cfg(all(feature = "host-multicast", target_os = "linux"))]
-struct OwnSourceFilter {
-    code: [libc::sock_filter; OWN_FILTER_MOST],
-    len: u16,
-}
-
-#[cfg(all(feature = "host-multicast", target_os = "linux"))]
-impl OwnSourceFilter {
-    /// What a kept datagram keeps of itself: the whole of it.
-    const KEEP: u32 = u32::MAX;
-
-    /// The filter of `own`, or `None` where the source alone does not tell `own`'s datagrams
-    /// (an IPv6 address with a scope, which a receive compares by the interface too, as
-    /// `sent_by_own` does) or no datagram has it (the unspecified address, port zero).
-    fn of(own: SocketAddr) -> Option<Self> {
-        if own.ip().is_unspecified() || own.port() == 0 {
-            return None;
-        }
-        // The source as the words a filter loads, each read in the network's order, how many of
-        // them there are, and where in the network header they start.
-        let (words, count, at): ([u32; 4], usize, u32) = match own {
-            SocketAddr::V4(v4) => ([u32::from(*v4.ip()), 0, 0, 0], 1, 12),
-            SocketAddr::V6(v6) if v6.scope_id() == 0 => {
-                let bits = u128::from(*v6.ip());
-                let words = [
-                    (bits >> 96) as u32,
-                    (bits >> 64) as u32,
-                    (bits >> 32) as u32,
-                    bits as u32,
-                ];
-                (words, 4, 8)
-            }
-            SocketAddr::V6(_) => return None,
-        };
-        let net = libc::SKF_NET_OFF as u32;
-        let load_half = (libc::BPF_LD | libc::BPF_H | libc::BPF_ABS) as u16;
-        let load_word = (libc::BPF_LD | libc::BPF_W | libc::BPF_ABS) as u16;
-        let equal = (libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K) as u16;
-        let ret = (libc::BPF_RET | libc::BPF_K) as u16;
-        let op = |code: u16, jf: usize, k: u32| libc::sock_filter {
-            code,
-            jt: 0,
-            jf: u8::try_from(jf).unwrap_or(u8::MAX),
-            k,
-        };
-        // Each comparison that fails jumps to the last instruction, which keeps the datagram; the
-        // one before it drops a datagram every comparison matched.
-        let keep_at = 2 * count + 3;
-        let mut code = [op(ret, 0, Self::KEEP); OWN_FILTER_MOST];
-        let mut len = 0usize;
-        let mut put = |instruction: libc::sock_filter| {
-            if let Some(slot) = code.get_mut(len) {
-                *slot = instruction;
-            }
-            len += 1;
-        };
-        put(op(load_half, 0, 0));
-        put(op(equal, keep_at - 2, u32::from(own.port())));
-        for (n, word) in words.iter().take(count).enumerate() {
-            let offset = net.wrapping_add(at).wrapping_add(4 * n as u32);
-            put(op(load_word, 0, offset));
-            put(op(equal, keep_at - 4 - 2 * n, *word));
-        }
-        put(op(ret, 0, 0));
-        put(op(ret, 0, Self::KEEP));
-        Some(Self {
-            code,
-            len: u16::try_from(len).ok()?,
-        })
-    }
-
-    /// The instructions written.
-    #[cfg(test)]
-    fn program(&self) -> &[libc::sock_filter] {
-        self.code.get(..usize::from(self.len)).unwrap_or_default()
-    }
-}
-
 /// Set the socket option `name` of `level` on `fd` to `value`: the `errno` when the kernel refuses.
 pub(crate) fn set_option<T>(fd: c_int, level: c_int, name: c_int, value: &T) -> Result<(), c_int> {
     // SAFETY: `value` is a live `T` and the length passed is its size.
@@ -624,106 +555,6 @@ pub(crate) fn set_close_on_exec(fd: c_int) -> Result<(), c_int> {
         return Err(errno());
     }
     Ok(())
-}
-
-/// The first interface that is up, can multicast, is not a loopback and holds an address of
-/// `group`'s family, named as a group of that family names one: by its IPv4 address, or by its
-/// index for an IPv6 group. None when there is no such interface. It is the interface to give a
-/// multicast join when routing has no answer for the group (a board with one subnet route and no
-/// default route, where joining on "the interface routing picks" fails with `ENODEV`), as upstream
-/// zenoh takes the first non-loopback multicast interface of the group's family
-/// (`io/zenoh-links/zenoh-link-udp/src/multicast.rs` @
-/// `get_unicast_addresses_of_multicast_interfaces()`). The C library's `getifaddrs` is what lists
-/// them, on every OS this crate is built for; it takes a list from the C library's own heap and
-/// gives it back before returning, and the program's own allocator, which it has none of, is not
-/// asked.
-pub fn multicast_interface(group: &SocketAddr) -> Option<GroupInterface> {
-    let mut list: *mut libc::ifaddrs = core::ptr::null_mut();
-    // SAFETY: `list` is a live pointer the call fills; it is freed below whenever the call succeeds.
-    if unsafe { libc::getifaddrs(&mut list) } != 0 {
-        return None;
-    }
-    let wanted = (libc::IFF_UP | libc::IFF_MULTICAST) as u32;
-    let mut found = None;
-    let mut at = list;
-    while !at.is_null() {
-        // SAFETY: `at` is an entry of the list `getifaddrs` returned, live until `freeifaddrs`.
-        let entry = unsafe { &*at };
-        let flags = entry.ifa_flags as u32;
-        if flags & wanted == wanted
-            && flags & (libc::IFF_LOOPBACK as u32) == 0
-            && !entry.ifa_addr.is_null()
-        {
-            // SAFETY: a non-null `ifa_addr` points at a socket address whose family field is valid.
-            let family = unsafe { (*entry.ifa_addr).sa_family } as c_int;
-            if family == libc::AF_INET && group.is_ipv4() {
-                // SAFETY: an `AF_INET` address is a `sockaddr_in`.
-                let sin = unsafe { &*(entry.ifa_addr as *const libc::sockaddr_in) };
-                let address = Ipv4Addr::from(sin.sin_addr.s_addr.to_ne_bytes());
-                if !address.is_unspecified() {
-                    found = Some(GroupInterface::V4(address));
-                    break;
-                }
-            } else if family == libc::AF_INET6 && group.is_ipv6() && !entry.ifa_name.is_null() {
-                // SAFETY: a non-null `ifa_name` is the interface's NUL-terminated name, live until
-                // `freeifaddrs`.
-                let index = unsafe { libc::if_nametoindex(entry.ifa_name) };
-                if index != 0 {
-                    found = Some(GroupInterface::Index(index));
-                    break;
-                }
-            }
-        }
-        at = entry.ifa_next;
-    }
-    // SAFETY: `list` is the list `getifaddrs` returned, freed once.
-    unsafe { libc::freeifaddrs(list) };
-    found
-}
-
-/// Whether `address` is an IPv6 unicast link-local address (`fe80::/10`), which names an
-/// interface only with its zone.
-fn unicast_link_local(address: &Ipv6Addr) -> bool {
-    let [first, second, ..] = address.octets();
-    first == 0xfe && second & 0xc0 == 0x80
-}
-
-/// The index of the interface that holds `address`, an IPv6 address read back without its zone:
-/// `None` when no interface holds it. Listed by `getifaddrs`, as [`multicast_interface`] lists
-/// them.
-fn zone_of(address: Ipv6Addr) -> Option<u32> {
-    let mut list: *mut libc::ifaddrs = core::ptr::null_mut();
-    // SAFETY: `list` is a live pointer the call fills; it is freed below whenever the call succeeds.
-    if unsafe { libc::getifaddrs(&mut list) } != 0 {
-        return None;
-    }
-    let mut found = None;
-    let mut at = list;
-    while !at.is_null() {
-        // SAFETY: `at` is an entry of the list `getifaddrs` returned, live until `freeifaddrs`.
-        let entry = unsafe { &*at };
-        if !entry.ifa_addr.is_null() && !entry.ifa_name.is_null() {
-            // SAFETY: a non-null `ifa_addr` points at a socket address whose family field is valid.
-            let family = unsafe { (*entry.ifa_addr).sa_family } as c_int;
-            if family == libc::AF_INET6 {
-                // SAFETY: an `AF_INET6` address is a `sockaddr_in6`.
-                let sin6 = unsafe { &*(entry.ifa_addr as *const libc::sockaddr_in6) };
-                if Ipv6Addr::from(sin6.sin6_addr.s6_addr) == address {
-                    // SAFETY: a non-null `ifa_name` is the interface's NUL-terminated name, live
-                    // until `freeifaddrs`.
-                    let index = unsafe { libc::if_nametoindex(entry.ifa_name) };
-                    if index != 0 {
-                        found = Some(index);
-                        break;
-                    }
-                }
-            }
-        }
-        at = entry.ifa_next;
-    }
-    // SAFETY: `list` is the list `getifaddrs` returned, freed once.
-    unsafe { libc::freeifaddrs(list) };
-    found
 }
 
 /// The kernel's family number of `at`: `AF_INET` or `AF_INET6`.
@@ -1014,201 +845,6 @@ impl PosixUdpSocket {
         self.fd
     }
 
-    /// A socket bound to `at` that other sockets of this host may bind too, as every member of a
-    /// multicast group does (zenoh-pico sets both options on its group listener
-    /// unconditionally).
-    pub fn bind_shared(at: SocketAddr) -> Result<Self, PosixNetError> {
-        Self::open(at, true)
-    }
-
-    /// The address a datagram this socket sends to `to` leaves from, learned by connecting the
-    /// socket to `to`: the kernel picks the source then, as it would for each send, under the
-    /// socket's multicast interface.
-    pub fn source_toward(&self, to: SocketAddr) -> Result<SocketAddr, PosixNetError> {
-        call_at(self.fd, to, libc::connect).map_err(PosixNetError::Connect)?;
-        let mut source = name_of(self.fd, libc::getsockname).map_err(PosixNetError::SockName)?;
-        // A socket bound to no interface reads its link-local source back with no zone (scope 0),
-        // which a bind of that source refuses (EINVAL): the zone is the interface that holds it.
-        if let SocketAddr::V6(v6) = &mut source {
-            if v6.scope_id() == 0 && unicast_link_local(v6.ip()) {
-                let zone = zone_of(*v6.ip()).ok_or(PosixNetError::SockName(libc::EADDRNOTAVAIL))?;
-                v6.set_scope_id(zone);
-            }
-        }
-        Ok(source)
-    }
-
-    /// Join `group` on `interface`: an IPv4 group through `IP_ADD_MEMBERSHIP` on the interface
-    /// that holds an address, an IPv6 one through `IPV6_JOIN_GROUP` (MLD) on the interface of an
-    /// index, either on the one the kernel's routing picks for [`GroupInterface::Routing`]. An
-    /// interface named in the other family than the group's is
-    /// [`PosixNetError::InterfaceFamily`], before the kernel is asked.
-    pub fn join_group(
-        &self,
-        group: IpAddr,
-        interface: GroupInterface,
-    ) -> Result<(), PosixNetError> {
-        match (group, interface) {
-            (IpAddr::V4(group), GroupInterface::Routing | GroupInterface::V4(_)) => {
-                let interface = match interface {
-                    GroupInterface::V4(address) => address,
-                    _ => Ipv4Addr::UNSPECIFIED,
-                };
-                // `ip_mreq`, which every kernel here takes and Neutrino has no wider form of: the
-                // group and the address of the interface (the kernel's choice when it is the
-                // unspecified one). Linux's `ip_mreqn` is this plus an interface index this code
-                // never sets.
-                let request = libc::ip_mreq {
-                    imr_multiaddr: libc::in_addr {
-                        s_addr: u32::from_ne_bytes(group.octets()),
-                    },
-                    imr_interface: libc::in_addr {
-                        s_addr: u32::from_ne_bytes(interface.octets()),
-                    },
-                };
-                set_option(self.fd, libc::IPPROTO_IP, libc::IP_ADD_MEMBERSHIP, &request)
-                    .map_err(PosixNetError::Membership)
-            }
-            (IpAddr::V6(group), GroupInterface::Routing | GroupInterface::Index(_)) => {
-                let index = match interface {
-                    GroupInterface::Index(index) => index,
-                    _ => 0,
-                };
-                // SAFETY: an all-zero `ipv6_mreq` is a valid value of it; both fields are set below.
-                let mut request: libc::ipv6_mreq = unsafe { core::mem::zeroed() };
-                request.ipv6mr_multiaddr.s6_addr = group.octets();
-                // `c_uint` on Linux, Neutrino and macOS, `c_int` on Android: an index fits either.
-                request.ipv6mr_interface = index as _;
-                set_option(self.fd, libc::IPPROTO_IPV6, IPV6_JOIN, &request)
-                    .map_err(PosixNetError::Membership)
-            }
-            _ => Err(PosixNetError::InterfaceFamily),
-        }
-    }
-
-    /// Send multicast datagrams out of `interface`: the interface that holds an IPv4 address
-    /// (`IP_MULTICAST_IF`), the interface of an index (`IPV6_MULTICAST_IF`), or, for the routing's
-    /// choice, the one the kernel picks, which needs no option.
-    pub fn set_multicast_interface(&self, interface: GroupInterface) -> Result<(), PosixNetError> {
-        match (self.local, interface) {
-            (_, GroupInterface::Routing) => Ok(()),
-            (SocketAddr::V4(_), GroupInterface::V4(address)) => {
-                let address = libc::in_addr {
-                    s_addr: u32::from_ne_bytes(address.octets()),
-                };
-                set_option(self.fd, libc::IPPROTO_IP, libc::IP_MULTICAST_IF, &address)
-                    .map_err(PosixNetError::MulticastOption)
-            }
-            (SocketAddr::V6(_), GroupInterface::Index(index)) => set_option(
-                self.fd,
-                libc::IPPROTO_IPV6,
-                libc::IPV6_MULTICAST_IF,
-                &(index as c_uint),
-            )
-            .map_err(PosixNetError::MulticastOption),
-            _ => Err(PosixNetError::InterfaceFamily),
-        }
-    }
-
-    /// The hop limit of the multicast datagrams this socket sends, in the option of its family:
-    /// `IP_MULTICAST_TTL` or `IPV6_MULTICAST_HOPS` (the kernel's default is 1: one subnet).
-    pub fn set_multicast_hops(&self, hops: u8) -> Result<(), PosixNetError> {
-        let (level, name) = match self.local {
-            SocketAddr::V4(_) => (libc::IPPROTO_IP, libc::IP_MULTICAST_TTL),
-            SocketAddr::V6(_) => (libc::IPPROTO_IPV6, libc::IPV6_MULTICAST_HOPS),
-        };
-        set_option(self.fd, level, name, &c_int::from(hops)).map_err(PosixNetError::MulticastOption)
-    }
-
-    /// Make every call of this socket return at once: a send that finds no room fails with
-    /// `EAGAIN` rather than wait for it.
-    #[cfg(feature = "host-multicast")]
-    pub(crate) fn make_nonblocking(&self) -> Result<(), PosixNetError> {
-        set_nonblocking(self.fd, true).map_err(PosixNetError::NonBlocking)
-    }
-
-    /// Make a receive that passes no flag wait again, up to the socket's receive timeout: `true`
-    /// when the kernel took it.
-    #[cfg(all(feature = "host-multicast", unix))]
-    pub(crate) fn make_receive_wait(&self) -> bool {
-        set_nonblocking(self.fd, false).is_ok()
-    }
-
-    /// Whether this host's other members of a group observe what this socket sends:
-    /// `IP_MULTICAST_LOOP` or `IPV6_MULTICAST_LOOP`, as the socket's family names it.
-    #[cfg(feature = "host-multicast")]
-    pub(crate) fn set_multicast_loopback(&self, on: bool) -> Result<(), PosixNetError> {
-        let (level, name) = match self.local {
-            SocketAddr::V4(_) => (libc::IPPROTO_IP, libc::IP_MULTICAST_LOOP),
-            SocketAddr::V6(_) => (libc::IPPROTO_IPV6, libc::IPV6_MULTICAST_LOOP),
-        };
-        set_option(self.fd, level, name, &c_int::from(on)).map_err(PosixNetError::MulticastOption)
-    }
-
-    /// Have the kernel drop every datagram `own` sent before it is queued on this socket, with a
-    /// socket filter (`SO_ATTACH_FILTER`, `OwnSourceFilter`) that reads the source's address and
-    /// port in the packet: `true` when the kernel took it. A group's own datagrams, which come back
-    /// on its joined socket while the loopback is on, then never wake its receive, where a receive
-    /// that drops them pays a system call, the source's conversion and a reading of the clock for
-    /// each. An `own` the filter cannot tell (one with an IPv6 scope, or the unspecified address)
-    /// is left to the receive, and nothing is set.
-    #[cfg(all(feature = "host-multicast", target_os = "linux"))]
-    pub(crate) fn drop_sent_by(&self, own: SocketAddr) -> bool {
-        let Some(mut filter) = OwnSourceFilter::of(own) else {
-            return false;
-        };
-        let program = libc::sock_fprog {
-            len: filter.len,
-            filter: filter.code.as_mut_ptr(),
-        };
-        // The kernel copies the program in the call, so it need not outlive it.
-        set_option(self.fd, libc::SOL_SOCKET, libc::SO_ATTACH_FILTER, &program).is_ok()
-    }
-
-    /// Mark what this socket sends with the traffic class `class`, as written: `IP_TOS` on an
-    /// IPv4 socket, `IPV6_TCLASS` on an IPv6 one. `Ok(false)` where the kernel's IPv6 socket is
-    /// not marked here (Neutrino), and nothing is set.
-    #[cfg(feature = "host-multicast")]
-    pub(crate) fn set_traffic_class(&self, class: u32) -> Result<bool, PosixNetError> {
-        let (level, name) = match self.local {
-            SocketAddr::V4(_) => (libc::IPPROTO_IP, libc::IP_TOS),
-            #[cfg(not(target_os = "nto"))]
-            SocketAddr::V6(_) => (libc::IPPROTO_IPV6, libc::IPV6_TCLASS),
-            #[cfg(target_os = "nto")]
-            SocketAddr::V6(_) => return Ok(false),
-        };
-        set_option(self.fd, level, name, &(class as c_int))
-            .map(|()| true)
-            .map_err(PosixNetError::MulticastOption)
-    }
-
-    /// Wait up to `timeout_us` microseconds for this socket to take another datagram.
-    #[cfg(feature = "host-multicast")]
-    pub(crate) fn wait_writable(&self, timeout_us: u64) -> bool {
-        poll_writable(self.fd, timeout_us)
-    }
-
-    /// This socket as an entry of a set waited on for a datagram ([`Self::wait_readable_among`]).
-    #[cfg(feature = "host-multicast")]
-    pub(crate) fn readable_entry(&self) -> libc::pollfd {
-        libc::pollfd {
-            fd: self.fd,
-            events: libc::POLLIN,
-            revents: 0,
-        }
-    }
-
-    /// Wait up to `timeout_ms` milliseconds for any socket of `set` to have a datagram: one `poll`
-    /// over the set, which with none passes the time. The set is the caller's, made once with the
-    /// sockets it watches; `poll` writes only what it found in each entry.
-    #[cfg(feature = "host-multicast")]
-    pub(crate) fn wait_readable_among(set: &mut [libc::pollfd], timeout_ms: c_int) {
-        // SAFETY: `set` is live for the call and its length is the count passed; every descriptor
-        // is one of a socket the caller holds for the call, and the timeout bounds the wait. A
-        // failed or interrupted wait returns early, and the read that follows reports the error.
-        unsafe { libc::poll(set.as_mut_ptr(), set.len() as libc::nfds_t, timeout_ms) };
-    }
-
     /// The port the kernel bound this socket to.
     fn chosen_port(&self) -> Result<u16, PosixNetError> {
         match name_of(self.fd, libc::getsockname)
@@ -1357,6 +993,13 @@ impl Drop for PosixUdpSocket {
 
 #[cfg(test)]
 mod tests {
+    use core::net::IpAddr;
+
+    use wz_runtime_coop::group_transport::GroupInterface;
+
+    use super::multicast::unicast_link_local;
+    #[cfg(all(feature = "host-multicast", target_os = "linux"))]
+    use super::multicast::OwnSourceFilter;
     use super::*;
 
     /// A POSIX datagram socket receives what is queued in the call that asks: its links post no
@@ -2104,7 +1747,7 @@ mod tests {
             let wake = PosixWaits.wake().expect("the host makes a wake");
             let set = [
                 LinkWait::input(quiet.input_wait().expect("a descriptor")),
-                LinkWait::input(wake.on),
+                LinkWait::input(wake.on()),
             ];
             let started = Instant::now();
             PosixWaits.wait(&set, 50);
@@ -2112,7 +1755,8 @@ mod tests {
                 started.elapsed() >= Duration::from_millis(40),
                 "CONTROL: nothing woke it"
             );
-            let waker = wake.waker.clone();
+            // SAFETY: the thread that takes the waker is joined before the wake is dropped.
+            let waker = unsafe { wake.waker() };
             let waking = std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(100));
                 waker.wake();
@@ -2148,8 +1792,8 @@ mod tests {
             let mut set: Vec<LinkWait> = (0..crate::WAIT_SET_SOCKETS)
                 .map(|_| LinkWait::input(quiet.input_wait().expect("a descriptor")))
                 .collect();
-            set.push(LinkWait::input(wake.on));
-            wake.waker.wake_by_ref();
+            set.push(LinkWait::input(wake.on()));
+            wake.wake();
             let started = Instant::now();
             PosixWaits.wait(&set, 5_000);
             assert!(
@@ -2157,7 +1801,7 @@ mod tests {
                 "CONTROL: a wait past the set is the bounded look"
             );
             let started = Instant::now();
-            PosixWaits.wait(&[LinkWait::input(wake.on)], 5_000);
+            PosixWaits.wait(&[LinkWait::input(wake.on())], 5_000);
             assert!(
                 started.elapsed() < Duration::from_millis(1_000),
                 "the wake the first wait did not look at was left ready, took {:?}",
@@ -2187,19 +1831,50 @@ mod tests {
                 1,
                 "CONTROL: the datagram waits on its socket"
             );
-            wake.waker.wake_by_ref();
+            wake.wake();
             let elsewhere = LinkWait::input(WaitOn::AppLink(7));
-            PosixWaits.wait(&[elsewhere, on(&ready), LinkWait::input(wake.on)], 5_000);
+            PosixWaits.wait(&[elsewhere, on(&ready), LinkWait::input(wake.on())], 5_000);
             assert_eq!(
                 PosixWaits.wait_ready(&mut [on(&ready)], 0),
                 1,
                 "the socket keeps its datagram"
             );
             assert_eq!(
-                PosixWaits.wait_ready(&mut [LinkWait::input(wake.on)], 0),
+                PosixWaits.wait_ready(&mut [LinkWait::input(wake.on())], 0),
                 0,
                 "the wake the wait found ready was read"
             );
+        }
+
+        /// A wake's waker counts nothing: a clone of it let go of leaves the wake's descriptors
+        /// open, and a clone woken makes the wake ready; the wake's own drop closes them.
+        /// CONTROL: the descriptor is open while the wake stands. Turned red by a waker whose drop
+        /// closes what it wakes, or a wake whose drop leaves its descriptors open.
+        #[test]
+        fn a_wakes_clones_count_nothing_and_its_drop_closes_its_descriptors() {
+            let wake = PosixWaits.wake().expect("the host makes a wake");
+            let WaitOn::Wake(read) = wake.on() else {
+                panic!("a wake is named as a wake");
+            };
+            let read = c_int::try_from(read).expect("a descriptor's number");
+            let open = |fd: c_int| {
+                // SAFETY: a query of a descriptor's flags, which touches no memory.
+                unsafe { libc::fcntl(fd, libc::F_GETFD) >= 0 }
+            };
+            assert!(open(read), "CONTROL: the wake's descriptor is open");
+            // SAFETY: every clone is let go of before the wake is dropped below.
+            let waker = unsafe { wake.waker() };
+            let clone = waker.clone();
+            drop(waker);
+            assert!(open(read), "a clone let go of closed nothing");
+            clone.wake();
+            assert_eq!(
+                PosixWaits.wait_ready(&mut [LinkWait::input(wake.on())], 0),
+                1,
+                "the clone made the wake ready"
+            );
+            drop(wake);
+            assert!(!open(read), "the wake's drop closed its descriptor");
         }
     }
 }

@@ -905,7 +905,7 @@ impl<C: RoundCalls<TablePolicy = Lent>> RoundRows<C> {
 impl<C: RoundCalls<TablePolicy = OnUse>> RoundRows<C> {
     /// The tables of a round of `counts` that take their rows at its first record, all of each
     /// table's count at once, and keep them: what a session whose tables take their memory on use
-    /// keeps in place of [`Self::lent`]'s. A record whose rows the allocator refuses is refused as
+    /// keeps in place of `RoundRows::lent`'s. A record whose rows the allocator refuses is refused as
     /// one with a part that found no place ([`RoundCounts::unplaced`]).
     pub fn counted(counts: RoundRowCounts) -> Self {
         const {

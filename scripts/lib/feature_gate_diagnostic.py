@@ -253,6 +253,10 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             # public site is COMPOUND -- which the census re-derives, so the
             # marker cannot rot into a permission slip.
             "codec-keep-alive",
+            # `link-dial-walk` gates the link machine's Dialing, Handshaking and Held states and
+            # their transitions (`sources/session/unicast_link.scxml`): variants and match arms
+            # of the generated module, none an item with a path of its own.
+            "link-dial-walk",
             # R2386 — `declare-final` LEFT this list. The claim was true when it
             # was written and the round that made it false is the one that
             # removed it: the feature now gates `declare_build::
@@ -372,6 +376,15 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "no `#[cfg]` in this package attaches this feature to a publicly visible item; it "
             "swaps the private reader and writer of an address's text behind public paths that "
             "exist in every build, which the census re-derives every run"
+        ),
+        # A build of the pico ABI on the tokio engine (`wz-capi-pico`'s `engine-tokio` forwards
+        # it): the generated domain and default of each policy that engine runs one way read it as
+        # `cfg!(feature = ..)`, a boolean that holds the policy at that value. The public paths a
+        # document is selected through exist in every build.
+        "fixed-by-engine-tokio": (
+            "no `#[cfg]` in this package attaches this feature to a publicly visible item; it "
+            "appears only as `cfg!(feature = ..)` in the generated domain and default of the "
+            "policies the tokio engine runs one way, which the census re-derives every run"
         ),
     } | {
         # The carriers of a capability a policy turns on (`carries-<capability>`): each is read

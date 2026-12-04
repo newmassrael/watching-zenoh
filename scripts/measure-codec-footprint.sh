@@ -536,8 +536,7 @@ declare -A CODEC_DELTA_FLOOR=(
     #     more (-6197 -> -8631 B), the "caller absorbs" case of R311y580.
     # The witness below now judges the claim by name.
     [codec-response-final]=6000 # measured 7376
-    [codec-scout]=-256         # measured -144: wz-codecs level only; negative is inline noise
-    [codec-hello]=-256         # measured -144: same
+    # codec-scout and codec-hello have no floor: CODEC_UNREACHED below judges them.
 )
 
 # R311y822 — the ELISION WITNESS. A byte delta is a PROXY for the claim the
@@ -592,6 +591,33 @@ declare -A CODEC_ELISION_WITNESS=(
     # (lent_control.rs): present with codec-response-final, absent without it.
     [codec-response-final]="wz_session_core::lent_control::response_final_len"
 )
+
+# The codecs the measurement binary does not REACH, as a pinned map from codec to the
+# pattern its code carries in a symbol name. Measured on 2026-12-04 at caf387ded6: the
+# baseline `wz-ap-demo` defines no symbol naming scouting at all (its scout role is
+# behind `scouting-active`, which the baseline profile does not name), so turning
+# codec-scout or codec-hello off removes nothing of theirs, and the byte delta is the
+# ripple of their cfg through code both builds keep: -336 B and -344 B, read from
+# 2026-11-30 on as a FLOOR FAIL against the -256 B floors these codecs carried. A
+# floor there judged that ripple, and no elision witness can exist for code the binary
+# does not hold, so the claim is judged as what it is, by name, both ways:
+#
+#   * a baseline symbol matching the pattern -> FAIL. The binary reaches the codec now;
+#     it owes an elision witness (CODEC_ELISION_WITNESS) and a measured floor, and its
+#     entry here goes;
+#   * a delta past CODEC_UNREACHED_NOISE either way -> FAIL. Code that is not there
+#     cannot move the binary by more than the ripple, so a larger move says the binary
+#     changed in a way this entry does not describe.
+#
+# An unreadable or empty baseline symbol table fails before either: absence read off
+# nothing is not absence.
+declare -A CODEC_UNREACHED=(
+    [codec-scout]="scouting"
+    [codec-hello]="scouting"
+)
+# The ripple bound of an unreached codec, in bytes, either way: about 1.5x the
+# largest measured (-344 B).
+CODEC_UNREACHED_NOISE=512
 
 # The lanes this binary CANNOT express, as a pinned SET. `wz-ap-demo` references
 # consumer features unconditionally, so an exclusion that removes them takes the
@@ -678,6 +704,32 @@ if [[ "$SKIP_THRESHOLD" -ne 1 ]]; then
         fi
         judge_skip_pin "minus-$codec" "$size" || fail=1
         delta=$((baseline - size))
+        unreached="${CODEC_UNREACHED[$codec]-}"
+        if [[ -n "$unreached" ]]; then
+            base_syms="$TARGET_DIR_BASE/.baseline.syms"
+            if [[ ! -s "$base_syms" ]]; then
+                echo "  UNREACHED UNREAD $codec ($base_syms is empty or absent)" >&2
+                echo "    The claim is that the baseline holds no symbol of this" >&2
+                echo "    codec, and an unread table holds none either." >&2
+                fail=1
+            elif grep -qE -- "$unreached" "$base_syms"; then
+                echo "  UNREACHED PIN STALE $codec (the baseline defines a symbol matching '$unreached')" >&2
+                echo "    $BIN_NAME reaches this codec now. Pin an elision witness in" >&2
+                echo "    CODEC_ELISION_WITNESS and a measured floor in CODEC_DELTA_FLOOR," >&2
+                echo "    and take its entry out of CODEC_UNREACHED." >&2
+                fail=1
+            elif (( delta < -CODEC_UNREACHED_NOISE || delta > CODEC_UNREACHED_NOISE )); then
+                echo "  UNREACHED MOVED $codec (${delta}B, past +-${CODEC_UNREACHED_NOISE}B)" >&2
+                echo "    The baseline holds none of this codec's code, so turning it off" >&2
+                echo "    can move the binary by its cfg's ripple alone. Read what moved" >&2
+                echo "    (nm -C --size-sort of both builds) before touching the bound." >&2
+                fail=1
+            else
+                printf "  unreached OK %-22s no '%s' symbol in the baseline; %sB within +-%sB\n" \
+                    "$codec:" "$unreached" "$delta" "$CODEC_UNREACHED_NOISE"
+            fi
+            continue
+        fi
         floor="${CODEC_DELTA_FLOOR[$codec]-}"
         if [[ -z "$floor" ]]; then
             # An UNPINNED codec is a failure, not a pass. A new atomic codec
@@ -756,7 +808,8 @@ if [[ "$SKIP_THRESHOLD" -ne 1 ]]; then
     # on a run, and a red here would only restate that it has not been chosen.
     unjudged=()
     for codec in ${unjudged_by_name[@]+"${unjudged_by_name[@]}"}; do
-        [[ -n "${CODEC_ELISION_WITNESS[$codec]-}" ]] || unjudged+=("$codec")
+        [[ -n "${CODEC_ELISION_WITNESS[$codec]-}" || -n "${CODEC_UNREACHED[$codec]-}" ]] \
+            || unjudged+=("$codec")
     done
     measured=0
     for codec in "${CODEC_FEATURES[@]}"; do

@@ -48,6 +48,9 @@
 //!     "offset": "at",
 //!     "total_max": 1048576
 //!   }
+//!
+//!   // optional: "offset_unit": "segments", "segment_bytes": 1024,
+//!   //           "last": "<field>"
 //! }
 //! ```
 //!
@@ -65,6 +68,14 @@
 //!   messages of one stream: a piece with a new number ends the stream's
 //!   previous transfer, joined or not. `total` is the length of the whole
 //!   message in bytes and `offset` where this piece's chunk starts in it.
+//! * `offset_unit` (optional) is `"bytes"`, the default, or `"segments"`: an
+//!   offset that counts segments, the chunk's index, which a reader scales by
+//!   `segment_bytes`. That key states a segment's bytes and is required with
+//!   `"segments"` and refused without it, so a piece is placed by its profile
+//!   alone.
+//! * `last` (optional) names a field that holds 1 on a transfer's last piece
+//!   and 0 on the others. A node that joins transfers into fixed storage
+//!   refuses a piece whose flag disagrees with where its chunk ends.
 //! * `total_max` is the largest whole this profile admits, at most
 //!   [`MAX_TOTAL_BYTES`]. It is what bounds the memory a reader keeps for one
 //!   transfer it is joining, so it is required rather than guessed.
@@ -104,6 +115,7 @@ use crate::e2e_profile::{
     field_called, optional, read_crc_object, read_field_head, read_json, read_name, CrcFields,
     DocError, Pointer, MAX_FIELDS,
 };
+use crate::json_doc::Entries;
 
 /// The largest whole message a segment profile may admit, in bytes.
 ///
@@ -119,6 +131,17 @@ pub const SEGMENTS_KEY: &str = "segments";
 
 /// The `cover` entry that stands for the chunk.
 pub const CHUNK: &str = "@chunk";
+
+/// What a piece's offset field counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OffsetUnit {
+    /// Bytes: the offset is where the chunk starts. The default.
+    #[default]
+    Bytes,
+    /// Segments: the offset is the chunk's index, every chunk before it
+    /// [`SegmentProfile::segment_bytes`] long.
+    Segments,
+}
 
 /// How a field's bytes make its value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -222,6 +245,9 @@ pub struct SegmentProfile {
     transfer: usize,
     total: usize,
     offset: usize,
+    offset_unit: OffsetUnit,
+    segment_bytes: Option<u64>,
+    last: Option<usize>,
     total_max: u64,
 }
 
@@ -315,6 +341,9 @@ impl SegmentProfile {
                 "transfer",
                 "total",
                 "offset",
+                "offset_unit",
+                "segment_bytes",
+                "last",
                 "total_max",
             ],
         )?;
@@ -361,6 +390,17 @@ impl SegmentProfile {
             }
         }
 
+        let last = match optional(body, "last") {
+            Some(value) => {
+                let last_at = path.key("last");
+                let name = last_at.read_string(value)?;
+                let index = field_called(&fields.as_slice(), name, &last_at)?;
+                claim(&fields, &mut taken, index, "last", &last_at)?;
+                Some(index)
+            }
+            None => None,
+        };
+
         let max_at = path.key("total_max");
         let total_max = max_at.read_uint(path.required(body, "total_max")?)?;
         if total_max == 0 || total_max > MAX_TOTAL_BYTES {
@@ -368,6 +408,8 @@ impl SegmentProfile {
                 "`total_max` is 1 to {MAX_TOTAL_BYTES} bytes, this one is {total_max}"
             )));
         }
+
+        let (offset_unit, segment_bytes) = read_unit(body, &path)?;
 
         Ok(Self {
             name,
@@ -378,6 +420,9 @@ impl SegmentProfile {
             transfer,
             total,
             offset,
+            offset_unit,
+            segment_bytes,
+            last,
             total_max,
         })
     }
@@ -429,11 +474,76 @@ impl SegmentProfile {
         self.offset
     }
 
+    /// What the offset field counts.
+    #[inline]
+    pub fn offset_unit(&self) -> OffsetUnit {
+        self.offset_unit
+    }
+
+    /// The bytes of a segment an offset in [`OffsetUnit::Segments`] is scaled by;
+    /// `None` for an offset in bytes.
+    #[inline]
+    pub fn segment_bytes(&self) -> Option<u64> {
+        self.segment_bytes
+    }
+
+    /// The index of the field that flags a transfer's last piece, when the
+    /// profile has one.
+    #[inline]
+    pub fn last(&self) -> Option<usize> {
+        self.last
+    }
+
     /// The largest whole message this profile admits.
     #[inline]
     pub fn total_max(&self) -> u64 {
         self.total_max
     }
+}
+
+/// The offset's unit and, for one in segments, the segment's bytes: required
+/// with `"segments"` and refused with `"bytes"`, so a value never stands
+/// unread.
+fn read_unit(body: &Entries, path: &Pointer<'_>) -> Result<(OffsetUnit, Option<u64>), DocError> {
+    let unit_at = path.key("offset_unit");
+    let unit = match optional(body, "offset_unit") {
+        None => OffsetUnit::Bytes,
+        Some(value) => match unit_at.read_string(value)? {
+            "bytes" => OffsetUnit::Bytes,
+            "segments" => OffsetUnit::Segments,
+            other => {
+                return Err(unit_at.refuse(format!(
+                    "`{other}` is not an offset unit: write \"bytes\" or \"segments\""
+                )))
+            }
+        },
+    };
+    let bytes_at = path.key("segment_bytes");
+    let bytes = match (unit, optional(body, "segment_bytes")) {
+        (OffsetUnit::Bytes, None) => None,
+        (OffsetUnit::Bytes, Some(_)) => {
+            return Err(bytes_at.refuse(
+                "`segment_bytes` scales an offset in segments, and this profile's offsets are \
+                 in bytes",
+            ))
+        }
+        (OffsetUnit::Segments, None) => {
+            return Err(path.refuse(
+                "an offset in segments needs `segment_bytes`, the bytes of the segments it \
+                 counts",
+            ))
+        }
+        (OffsetUnit::Segments, Some(value)) => {
+            let bytes = bytes_at.read_uint(value)?;
+            if bytes == 0 || bytes > MAX_TOTAL_BYTES {
+                return Err(bytes_at.refuse(format!(
+                    "`segment_bytes` is 1 to {MAX_TOTAL_BYTES} bytes, this one is {bytes}"
+                )));
+            }
+            Some(bytes)
+        }
+    };
+    Ok((unit, bytes))
 }
 
 /// Give `index` the role `role`, refusing a field that already has one or that

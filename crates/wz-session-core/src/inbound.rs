@@ -10,11 +10,10 @@
 //!
 //! Hoisted from `wz-runtime-tokio::session_glue` so both runtime profiles
 //! (tokio AP + lwIP MCU) decode through one SSOT — the MCU `#![no_std]`
-//! profile cannot depend on the tokio crate. The owned `Vec` buffers in
-//! `InboundFrame` make this the alloc-profile decoder; the no-alloc
-//! borrowed-decode variant is a deferred follow-up (the module is `alloc`-
-//! gated at the `lib.rs` declaration, mirroring `network_message` /
-//! `driver_loop`).
+//! profile cannot depend on the tokio crate. A session's receive decodes
+//! no `InboundFrame`, with an allocator or without: it reads a unit that is
+//! not a `Frame` where it lies (`read_control`), and `InboundFrame` is
+//! the owned decode a reader of a whole datagram takes.
 //!
 //! Per-import cfg gating mirrors the original session_glue placement: every
 //! symbol that is consumed only inside the codec-gated decode arms folds
@@ -362,7 +361,26 @@ impl InboundFrame {
     /// name the message, so it has no extension space to judge the chain
     /// against, and a reach limit reported as admission is exactly how an
     /// observer's blind spot becomes a participant's accepted message.
-    pub fn ext_admission(&self) -> crate::ext_admit::ExtAdmission {
+    ///
+    /// Judged by `rules`: the reading session's
+    /// ([`crate::session_init_params::LinkRxConf::chain_rules`]), or the build's for a reader
+    /// with no session ([`ChainRules::BUILD`](crate::ext_admit::ChainRules::BUILD)).
+    pub fn ext_admission(
+        &self,
+        // Read by the arm of every frame this build decodes; a build that decodes none has no
+        // chain to judge.
+        #[cfg_attr(
+            not(any(
+                feature = "alloc",
+                feature = "codec-init-body",
+                feature = "codec-open-body",
+                feature = "codec-close",
+                feature = "codec-keep-alive"
+            )),
+            allow(unused_variables)
+        )]
+        rules: crate::ext_admit::ChainRules,
+    ) -> crate::ext_admit::ExtAdmission {
         use crate::ext_admit::ExtAdmission;
         // Each arm names its own MID constant rather than deriving one from a
         // stored header byte: the variants do not carry the header, and the
@@ -370,31 +388,31 @@ impl InboundFrame {
         match self {
             #[cfg(feature = "codec-init-body")]
             InboundFrame::Init { extensions, .. } => {
-                judge_transport_chain(wire_const::T_MID_INIT, extensions)
+                judge_transport_chain(rules, wire_const::T_MID_INIT, extensions)
             }
             #[cfg(feature = "codec-open-body")]
             InboundFrame::Open { extensions, .. } => {
-                judge_transport_chain(wire_const::T_MID_OPEN, extensions)
+                judge_transport_chain(rules, wire_const::T_MID_OPEN, extensions)
             }
             #[cfg(feature = "codec-close")]
             InboundFrame::Close { extensions, .. } => {
-                judge_transport_chain(wire_const::T_MID_CLOSE, extensions)
+                judge_transport_chain(rules, wire_const::T_MID_CLOSE, extensions)
             }
             #[cfg(feature = "codec-keep-alive")]
             InboundFrame::KeepAlive { extensions, .. } => {
-                judge_transport_chain(wire_const::T_MID_KEEP_ALIVE, extensions)
+                judge_transport_chain(rules, wire_const::T_MID_KEEP_ALIVE, extensions)
             }
             #[cfg(all(feature = "alloc", feature = "codec-frame"))]
             InboundFrame::Frame { extensions, .. } => {
-                judge_transport_chain(wire_const::T_MID_FRAME, extensions)
+                judge_transport_chain(rules, wire_const::T_MID_FRAME, extensions)
             }
             #[cfg(all(feature = "alloc", feature = "reassembly"))]
             InboundFrame::Fragment { extensions, .. } => {
-                judge_transport_chain(wire_const::T_MID_FRAGMENT, extensions)
+                judge_transport_chain(rules, wire_const::T_MID_FRAGMENT, extensions)
             }
             #[cfg(all(feature = "alloc", feature = "codec-join"))]
             InboundFrame::Join { extensions, .. } => {
-                judge_transport_chain(wire_const::T_MID_JOIN, extensions)
+                judge_transport_chain(rules, wire_const::T_MID_JOIN, extensions)
             }
             // Its own `judge_ext_chain` call rather than `judge_transport_chain`:
             // that helper folds under the `codec-*` union above and
@@ -402,6 +420,7 @@ impl InboundFrame {
             // still has this variant.
             #[cfg(feature = "alloc")]
             InboundFrame::Oam { extensions, .. } => crate::ext_admit::judge_ext_chain(
+                rules,
                 crate::ext_admit::ExtCarrier::Transport(wire_const::T_MID_OAM),
                 extensions.iter().map(|e| e.header),
             ),
@@ -792,14 +811,11 @@ impl<E: crate::ext_view::ExtEntryView> core::fmt::Debug for EntryFacts<E> {
     }
 }
 
-#[cfg(all(
-    feature = "alloc",
-    feature = "codec-frame",
-    feature = "session-unicast"
-))]
+#[cfg(all(feature = "codec-frame", feature = "session-unicast"))]
 impl<'f> ExtChainRead for ReadChain<'f> {
     type Entry = wz_codecs::ext_entry::ExtEntryView<'f>;
     type Entries = ReadEntries<'f>;
+    #[cfg(feature = "alloc")]
     type Held = alloc::vec::Vec<crate::transport_profile::ExtEntryOwned>;
 
     fn entries(self) -> Self::Entries {
@@ -810,6 +826,7 @@ impl<'f> ExtChainRead for ReadChain<'f> {
     // handed what the keeper of a decoded message holds: on `session-slot` only the extensions
     // the build reads, the last of each identity. Every entry was built as the decoder builds it
     // before the message was handed out (`read_control`), so none is refused here.
+    #[cfg(feature = "alloc")]
     fn held(self) -> Self::Held {
         self.entries()
             .filter_map(|entry| crate::ext_chain::received_entry(&entry).ok())
@@ -856,11 +873,7 @@ impl<'f> ExtChainRead for ReadChain<'f> {
     }
 }
 
-#[cfg(all(
-    feature = "alloc",
-    feature = "codec-frame",
-    feature = "session-unicast"
-))]
+#[cfg(all(feature = "codec-frame", feature = "session-unicast"))]
 impl core::fmt::Debug for ReadChain<'_> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         entries_fmt(f, self.entries())
@@ -868,18 +881,10 @@ impl core::fmt::Debug for ReadChain<'_> {
 }
 
 /// The walk of a [`ReadChain`] as a judgement reads it ([`ExtChainRead::entries`]).
-#[cfg(all(
-    feature = "alloc",
-    feature = "codec-frame",
-    feature = "session-unicast"
-))]
+#[cfg(all(feature = "codec-frame", feature = "session-unicast"))]
 pub struct ReadEntries<'f>(ReadChainIter<'f>);
 
-#[cfg(all(
-    feature = "alloc",
-    feature = "codec-frame",
-    feature = "session-unicast"
-))]
+#[cfg(all(feature = "codec-frame", feature = "session-unicast"))]
 impl<'f> Iterator for ReadEntries<'f> {
     type Item = wz_codecs::ext_entry::ExtEntryView<'f>;
 
@@ -920,11 +925,7 @@ impl<'f> Iterator for ReadEntries<'f> {
 /// document read it as, walked again by a reader that takes every entry, and what the one walk of
 /// the read found for the readers every build links (`ChainAnswers`), which no reader walks it
 /// again for.
-#[cfg(all(
-    feature = "alloc",
-    feature = "codec-frame",
-    feature = "session-unicast"
-))]
+#[cfg(all(feature = "codec-frame", feature = "session-unicast"))]
 #[derive(Clone, Copy)]
 pub struct ReadChain<'a> {
     list: ReadList<'a>,
@@ -936,11 +937,7 @@ pub struct ReadChain<'a> {
     answers: ChainAnswers<'a>,
 }
 
-#[cfg(all(
-    feature = "alloc",
-    feature = "codec-frame",
-    feature = "session-unicast"
-))]
+#[cfg(all(feature = "codec-frame", feature = "session-unicast"))]
 impl<'a> ReadChain<'a> {
     /// The chain of a message that hands none to the judgement.
     const EMPTY: Self = Self {
@@ -980,7 +977,6 @@ impl<'a> ReadChain<'a> {
 // Built only by the read of a handshake chain (`ext_admit::ChainAdmission`), so it is compiled
 // where that read is.
 #[cfg(all(
-    feature = "alloc",
     feature = "codec-frame",
     feature = "session-unicast",
     any(
@@ -1006,7 +1002,6 @@ pub(crate) struct ChainAnswers<'a> {
 }
 
 #[cfg(all(
-    feature = "alloc",
     feature = "codec-frame",
     feature = "session-unicast",
     any(
@@ -1091,20 +1086,12 @@ impl<'a> ChainAnswers<'a> {
 
 /// The view of a [`ReadChain`]'s entries: an Init's or an Open's chain, whose entries one walk
 /// reads, or none for a message that hands no chain to the judgement.
-#[cfg(all(
-    feature = "alloc",
-    feature = "codec-frame",
-    feature = "session-unicast"
-))]
+#[cfg(all(feature = "codec-frame", feature = "session-unicast"))]
 type ReadList<'a> =
     Option<sce_forge_runtime::codec::ListView<'a, wz_codecs::ext_entry::ExtEntryWalk, 0>>;
 
 /// The walk of a [`ReadChain`]'s entries, or none for no chain.
-#[cfg(all(
-    feature = "alloc",
-    feature = "codec-frame",
-    feature = "session-unicast"
-))]
+#[cfg(all(feature = "codec-frame", feature = "session-unicast"))]
 type ReadChainIter<'a> =
     Option<sce_forge_runtime::codec::ListIter<'a, wz_codecs::ext_entry::ExtEntryWalk, 0>>;
 
@@ -1201,10 +1188,12 @@ impl InboundFrame {
     all(feature = "alloc", feature = "codec-join")
 ))]
 fn judge_transport_chain<C: crate::ext_chain::ChainHeaders + ?Sized>(
+    rules: crate::ext_admit::ChainRules,
     mid: u8,
     chain: &C,
 ) -> crate::ext_admit::ExtAdmission {
     crate::ext_admit::judge_ext_chain(
+        rules,
         crate::ext_admit::ExtCarrier::Transport(mid),
         chain.chain_headers(),
     )
@@ -1364,9 +1353,25 @@ pub fn parse_inbound(bytes: &[u8]) -> Result<InboundFrame, InboundParseError> {
 /// finds (`commons/zenoh-codec/src/transport/frame.rs` @ `reader.rewind(mark);`):
 /// the payload handed out here is the tail of the unit, and the reader of the
 /// batch cuts it where the walk ended and reads on from there.
+///
+/// A handshake chain the fixed profile keeps a bounded part of is judged as it is read, by the
+/// build's rules ([`ChainRules::BUILD`](crate::ext_admit::ChainRules::BUILD)): this is the read
+/// of a reader with no session. A session reads by its own ([`parse_inbound_consuming_under`]).
 pub fn parse_inbound_consuming(bytes: &[u8]) -> Result<(InboundFrame, usize), InboundParseError> {
+    parse_inbound_consuming_under(crate::ext_admit::ChainRules::BUILD, bytes)
+}
+
+/// [`parse_inbound_consuming`] of a session, which judges what it judges as it reads by
+/// `rules`, its link's ([`crate::session_init_params::LinkRxConf::chain_rules`]).
+pub(crate) fn parse_inbound_consuming_under(
+    rules: crate::ext_admit::ChainRules,
+    bytes: &[u8],
+) -> Result<(InboundFrame, usize), InboundParseError> {
     // Returned where it lies: the frame is not moved into a second `Ok`.
-    let parsed = parse_inbound_observed(bytes);
+    #[cfg(feature = "alloc")]
+    let parsed = parse_unit(rules, bytes, None);
+    #[cfg(not(feature = "alloc"))]
+    let parsed = parse_unit(rules, bytes);
     if let Ok((frame, _)) = &parsed {
         refuse_unnamed_zid(frame)?;
     }
@@ -1379,13 +1384,14 @@ pub fn parse_inbound_consuming(bytes: &[u8]) -> Result<(InboundFrame, usize), In
 /// reader reports [`InboundFrame::names_no_zid`] on its row. Every participant's
 /// read refuses the same message ([`InboundParseError::InvalidZid`]).
 pub fn parse_inbound_observed(bytes: &[u8]) -> Result<(InboundFrame, usize), InboundParseError> {
+    // An observer judges by no session's rules.
     #[cfg(feature = "alloc")]
     {
-        parse_unit(bytes, None)
+        parse_unit(crate::ext_admit::ChainRules::BUILD, bytes, None)
     }
     #[cfg(not(feature = "alloc"))]
     {
-        parse_unit(bytes)
+        parse_unit(crate::ext_admit::ChainRules::BUILD, bytes)
     }
 }
 
@@ -1417,7 +1423,11 @@ fn refuse_unnamed_zid(frame: &InboundFrame) -> Result<(), InboundParseError> {
 pub fn parse_inbound_consuming_in(
     unit: &RxBytes,
 ) -> Result<(InboundFrame, usize), InboundParseError> {
-    let parsed = parse_unit(unit.as_slice(), Some(unit));
+    let parsed = parse_unit(
+        crate::ext_admit::ChainRules::BUILD,
+        unit.as_slice(),
+        Some(unit),
+    );
     if let Ok((frame, _)) = &parsed {
         refuse_unnamed_zid(frame)?;
     }
@@ -1426,15 +1436,17 @@ pub fn parse_inbound_consuming_in(
 
 /// [`parse_inbound_consuming`] that writes the message into `out` and returns where it ended:
 /// the session's receive, which keeps the message in one slot of its own frame and lends it to
-/// each step that reads it (see `parse_unit_into`).
+/// each step that reads it (see `parse_unit_into`). What is judged as it is read is judged by
+/// `rules`, the session's ([`parse_inbound_consuming_under`]).
 pub fn parse_inbound_consuming_into(
+    rules: crate::ext_admit::ChainRules,
     bytes: &[u8],
     out: &mut InboundFrame,
 ) -> Result<usize, InboundParseError> {
     #[cfg(feature = "alloc")]
-    let used = parse_unit_into(bytes, None, out)?;
+    let used = parse_unit_into(rules, bytes, None, out)?;
     #[cfg(not(feature = "alloc"))]
-    let used = parse_unit_into(bytes, out)?;
+    let used = parse_unit_into(rules, bytes, out)?;
     refuse_unnamed_zid(out)?;
     Ok(used)
 }
@@ -1459,8 +1471,14 @@ pub fn parse_inbound_consuming_into(
 pub(crate) trait KeptChain: Sized {
     /// The chain at `cursor` of a message of the transport id `mid`, read to the entry whose `Z`
     /// flag is clear when `present` (the header's `Z` flag) and empty otherwise, the cursor left
-    /// past it. A chain the header's document refuses is refused with the document's error.
-    fn read(cursor: &mut SceCursor<'_>, mid: u8, present: bool) -> Result<Self, InboundParseError>;
+    /// past it. A chain the header's document refuses is refused with the document's error. A
+    /// form that judges the chain as it reads it judges it by `rules`.
+    fn read(
+        rules: crate::ext_admit::ChainRules,
+        cursor: &mut SceCursor<'_>,
+        mid: u8,
+        present: bool,
+    ) -> Result<Self, InboundParseError>;
 }
 
 #[cfg(all(feature = "alloc", feature = "codec-frame"))]
@@ -1469,6 +1487,7 @@ impl KeptChain for Vec<ExtEntryOwned> {
     /// checked as the document checks it before an entry is kept, so a chain the document refuses
     /// is refused with its error even where keeping an earlier entry would refuse it too.
     fn read(
+        _rules: crate::ext_admit::ChainRules,
         cursor: &mut SceCursor<'_>,
         _mid: u8,
         present: bool,
@@ -1501,8 +1520,13 @@ impl KeptChain for Vec<ExtEntryOwned> {
     any(feature = "session-unicast", wz_group_frames)
 ))]
 impl KeptChain for InPlaceExtChain {
-    fn read(cursor: &mut SceCursor<'_>, mid: u8, present: bool) -> Result<Self, InboundParseError> {
-        Self::read_folded(cursor, mid, present)
+    fn read(
+        rules: crate::ext_admit::ChainRules,
+        cursor: &mut SceCursor<'_>,
+        mid: u8,
+        present: bool,
+    ) -> Result<Self, InboundParseError> {
+        Self::read_folded(rules, cursor, mid, present)
     }
 }
 
@@ -1518,14 +1542,16 @@ impl InPlaceExtChain {
     // Out of line: the heads of a Frame and of a Fragment read their chains through one body.
     #[inline(never)]
     fn read_folded(
+        rules: crate::ext_admit::ChainRules,
         cursor: &mut SceCursor<'_>,
         mid: u8,
         present: bool,
     ) -> Result<Self, InboundParseError> {
         #[cfg(feature = "session-unicast")]
         let carrier = crate::ext_admit::ExtCarrier::Transport(mid);
+        // A group's frame keeps no verdict of its own chain: its records are judged.
         #[cfg(not(feature = "session-unicast"))]
-        let _ = mid;
+        let _ = (rules, mid);
         // The rule answers with the first entry it refuses, so that entry's header
         // is all of the chain its verdict needs.
         #[cfg(feature = "session-unicast")]
@@ -1539,7 +1565,7 @@ impl InPlaceExtChain {
             more = entry.z();
             #[cfg(feature = "session-unicast")]
             if refused.is_none()
-                && crate::ext_admit::judge_ext_chain(carrier, [entry.header]).is_refusal()
+                && crate::ext_admit::judge_ext_chain(rules, carrier, [entry.header]).is_refusal()
             {
                 refused = Some(entry.header);
             }
@@ -1559,7 +1585,7 @@ impl InPlaceExtChain {
         }
         Ok(Self {
             #[cfg(feature = "session-unicast")]
-            admission: crate::ext_admit::judge_ext_chain(carrier, refused),
+            admission: crate::ext_admit::judge_ext_chain(rules, carrier, refused),
             #[cfg(feature = "reassembly")]
             markers,
             priority: priority.unwrap_or(crate::qos::Priority::DEFAULT),
@@ -1636,6 +1662,7 @@ impl FrameHead<InPlaceExtChain> {
     )
 ))]
 fn decode_frame_head<C: KeptChain>(
+    rules: crate::ext_admit::ChainRules,
     unit: &[u8],
 ) -> Result<(FrameHead<C>, usize), InboundParseError> {
     // The fields in the document's order and with its errors
@@ -1646,6 +1673,7 @@ fn decode_frame_head<C: KeptChain>(
     cursor.advance(1)?;
     let sn = cursor.read_vle_u64()?;
     let chain = C::read(
+        rules,
         &mut cursor,
         wire_const::T_MID_FRAME,
         (header & wire_const::FLAG_T_Z) != 0,
@@ -1674,13 +1702,28 @@ fn decode_frame_head<C: KeptChain>(
     any(feature = "session-unicast", wz_group_frames)
 ))]
 pub(crate) fn parse_frame_in_place(
+    rules: crate::ext_admit::ChainRules,
     unit: &[u8],
 ) -> Option<Result<(FrameHead<InPlaceExtChain>, usize), InboundParseError>> {
     let header = *unit.first()?;
     if header & 0x1F != wire_const::T_MID_FRAME {
         return None;
     }
-    Some(decode_frame_head(unit))
+    Some(frame_head_in_place(rules, unit))
+}
+
+/// [`parse_frame_in_place`] of a unit whose header its reader has read already and found to name
+/// a `Frame`: the session's receive reads a unit's message id once and hands it on by it.
+#[cfg(all(
+    feature = "codec-frame",
+    feature = "storage-profile",
+    any(feature = "session-unicast", wz_group_frames)
+))]
+pub(crate) fn frame_head_in_place(
+    rules: crate::ext_admit::ChainRules,
+    unit: &[u8],
+) -> Result<(FrameHead<InPlaceExtChain>, usize), InboundParseError> {
+    decode_frame_head(rules, unit)
 }
 
 /// What a `Fragment` says about itself before its payload, with its own
@@ -1723,6 +1766,7 @@ pub(crate) struct FragmentHead<C> {
     any(feature = "alloc", feature = "session-unicast", wz_group_frames)
 ))]
 fn decode_fragment_head<C: KeptChain>(
+    rules: crate::ext_admit::ChainRules,
     unit: &[u8],
 ) -> Result<(FragmentHead<C>, usize), InboundParseError> {
     // As [`decode_frame_head`] reads a Frame's, by the fragment header's document
@@ -1732,6 +1776,7 @@ fn decode_fragment_head<C: KeptChain>(
     cursor.advance(1)?;
     let sn = cursor.read_vle_u64()?;
     let chain = C::read(
+        rules,
         &mut cursor,
         wire_const::T_MID_FRAGMENT,
         (header & wire_const::FLAG_T_Z) != 0,
@@ -1783,16 +1828,30 @@ impl FragmentHead<InPlaceExtChain> {
     feature = "reassembly",
     any(feature = "session-unicast", wz_group_frames)
 ))]
-// Out of line: the unicast and the group reads each inlined the head's parse.
-#[inline(never)]
 pub(crate) fn parse_fragment_in_place(
+    rules: crate::ext_admit::ChainRules,
     unit: &[u8],
 ) -> Option<Result<(FragmentHead<InPlaceExtChain>, usize), InboundParseError>> {
     let header = *unit.first()?;
     if header & 0x1F != wire_const::T_MID_FRAGMENT {
         return None;
     }
-    Some(decode_fragment_head(unit))
+    Some(fragment_head_in_place(rules, unit))
+}
+
+/// [`parse_fragment_in_place`] of a unit whose header its reader has read already and found to
+/// name a `Fragment`: the session's receive reads a unit's message id once and hands it on by it.
+#[cfg(all(
+    feature = "reassembly",
+    any(feature = "session-unicast", wz_group_frames)
+))]
+// Out of line: the unicast and the group reads each inlined the head's parse.
+#[inline(never)]
+pub(crate) fn fragment_head_in_place(
+    rules: crate::ext_admit::ChainRules,
+    unit: &[u8],
+) -> Result<(FragmentHead<InPlaceExtChain>, usize), InboundParseError> {
+    decode_fragment_head(rules, unit)
 }
 
 /// The conduit and channel a `Frame` or a `Fragment` at the front of a unit was numbered on, and
@@ -1824,7 +1883,9 @@ pub struct FrameLane {
     feature = "session-unicast"
 ))]
 pub fn frame_lane(unit: &[u8]) -> Option<FrameLane> {
-    if let Some(head) = parse_frame_in_place(unit) {
+    // The lane is read off the head; the verdict on its chain is not asked.
+    let rules = crate::ext_admit::ChainRules::BUILD;
+    if let Some(head) = parse_frame_in_place(rules, unit) {
         let (head, _) = head.ok()?;
         return Some(FrameLane {
             priority: head.priority(),
@@ -1833,7 +1894,7 @@ pub fn frame_lane(unit: &[u8]) -> Option<FrameLane> {
         });
     }
     #[cfg(feature = "reassembly")]
-    if let Some(head) = parse_fragment_in_place(unit) {
+    if let Some(head) = parse_fragment_in_place(rules, unit) {
         let (head, _) = head.ok()?;
         return Some(FrameLane {
             priority: head.priority(),
@@ -1937,6 +1998,19 @@ mod frame_lane_tests {
 /// chain is not kept (a handshake chain past the bound, or a heap chain that does not decode).
 #[inline(never)]
 fn parse_unit_into(
+    // Read by the parse of every message this build decodes; a build that decodes none has no
+    // chain to judge.
+    #[cfg_attr(
+        not(any(
+            feature = "alloc",
+            feature = "codec-init-body",
+            feature = "codec-open-body",
+            feature = "codec-close",
+            feature = "codec-keep-alive"
+        )),
+        allow(unused_variables)
+    )]
+    rules: crate::ext_admit::ChainRules,
     bytes: &[u8],
     #[cfg(feature = "alloc")] origin: Option<&RxBytes>,
     out: &mut InboundFrame,
@@ -1959,14 +2033,14 @@ fn parse_unit_into(
     // language, so the batch of transport messages waits on it.
     match mid {
         #[cfg(feature = "codec-init-body")]
-        wire_const::T_MID_INIT => parse_init(bytes, out),
+        wire_const::T_MID_INIT => parse_init(rules, bytes, out),
         #[cfg(feature = "codec-open-body")]
-        wire_const::T_MID_OPEN => parse_open(bytes, out),
+        wire_const::T_MID_OPEN => parse_open(rules, bytes, out),
         #[cfg(feature = "codec-close")]
-        wire_const::T_MID_CLOSE => parse_close(bytes, out),
+        wire_const::T_MID_CLOSE => parse_close(rules, bytes, out),
         #[cfg(all(feature = "alloc", feature = "codec-frame"))]
         wire_const::T_MID_FRAME => {
-            let (head, payload_at) = decode_frame_head::<Vec<ExtEntryOwned>>(bytes)?;
+            let (head, payload_at) = decode_frame_head::<Vec<ExtEntryOwned>>(rules, bytes)?;
             // The payload is the tail of the unit. With an origin it is a range
             // of it (a second reference to the storage when the unit is lent);
             // without one it is a copy, as it was before there was a choice.
@@ -2012,7 +2086,7 @@ fn parse_unit_into(
                     chain: extensions,
                 },
                 payload_at,
-            ) = decode_fragment_head::<Vec<ExtEntryOwned>>(bytes)?;
+            ) = decode_fragment_head::<Vec<ExtEntryOwned>>(rules, bytes)?;
             // The head was read from the unit, so its end is within it.
             let payload = bytes
                 .get(payload_at..)
@@ -2038,7 +2112,7 @@ fn parse_unit_into(
             Ok(bytes.len())
         }
         #[cfg(feature = "codec-keep-alive")]
-        wire_const::T_MID_KEEP_ALIVE => decode_keep_alive(bytes, out),
+        wire_const::T_MID_KEEP_ALIVE => decode_keep_alive(rules, bytes, out),
         // R311y605 — the MULTICAST peer announcement, and the transport OAM: a participant
         // refuses both whatever they say, so its receive reads each to its end where it lies and
         // keeps nothing of it. The observer's read decodes them whole (`parse_unit`).
@@ -2052,7 +2126,10 @@ fn parse_unit_into(
         #[cfg(feature = "alloc")]
         wire_const::T_MID_OAM => {
             let mut cursor = SceCursor::new(bytes);
-            refuse_oam(&mut cursor, &mut crate::ext_admit::transport_read_hook(mid))?;
+            refuse_oam(
+                &mut cursor,
+                &mut crate::ext_admit::transport_read_hook(rules, mid),
+            )?;
             *out = InboundFrame::Refused { mid };
             Ok(bytes.len().saturating_sub(cursor.remaining()))
         }
@@ -2069,6 +2146,7 @@ fn parse_unit_into(
 /// profiles with a heap, and whose own frame holds the message.
 #[inline(never)]
 fn parse_unit(
+    rules: crate::ext_admit::ChainRules,
     bytes: &[u8],
     #[cfg(feature = "alloc")] origin: Option<&RxBytes>,
 ) -> Result<(InboundFrame, usize), InboundParseError> {
@@ -2087,9 +2165,9 @@ fn parse_unit(
     }
     let mut frame = InboundFrame::Unknown { mid: 0 };
     #[cfg(feature = "alloc")]
-    let used = parse_unit_into(bytes, origin, &mut frame)?;
+    let used = parse_unit_into(rules, bytes, origin, &mut frame)?;
     #[cfg(not(feature = "alloc"))]
-    let used = parse_unit_into(bytes, &mut frame)?;
+    let used = parse_unit_into(rules, bytes, &mut frame)?;
     Ok((frame, used))
 }
 
@@ -2103,7 +2181,11 @@ fn parse_unit(
 /// occupies. The body is then owned and the chain kept in the form the message holds.
 #[cfg(feature = "codec-init-body")]
 #[inline(never)]
-fn parse_init(bytes: &[u8], out: &mut InboundFrame) -> Result<usize, InboundParseError> {
+fn parse_init(
+    rules: crate::ext_admit::ChainRules,
+    bytes: &[u8],
+    out: &mut InboundFrame,
+) -> Result<usize, InboundParseError> {
     let mut cursor = SceCursor::new(bytes);
     let view = TransportInitView::decode(&mut cursor)?;
     let header = view.header;
@@ -2127,6 +2209,7 @@ fn parse_init(bytes: &[u8], out: &mut InboundFrame) -> Result<usize, InboundPars
     };
     if let InboundFrame::Init { extensions, .. } = out {
         collect_handshake_ext_chain(
+            rules,
             wire_const::T_MID_INIT,
             crate::ext_view::walked(view.extensions.as_ref()),
             extensions,
@@ -2139,7 +2222,11 @@ fn parse_init(bytes: &[u8], out: &mut InboundFrame) -> Result<usize, InboundPars
 /// (`sources/codecs/transport_open.scxml`) as [`parse_init`] is.
 #[cfg(feature = "codec-open-body")]
 #[inline(never)]
-fn parse_open(bytes: &[u8], out: &mut InboundFrame) -> Result<usize, InboundParseError> {
+fn parse_open(
+    rules: crate::ext_admit::ChainRules,
+    bytes: &[u8],
+    out: &mut InboundFrame,
+) -> Result<usize, InboundParseError> {
     let mut cursor = SceCursor::new(bytes);
     let view = TransportOpenView::decode(&mut cursor)?;
     let header = view.header;
@@ -2159,6 +2246,7 @@ fn parse_open(bytes: &[u8], out: &mut InboundFrame) -> Result<usize, InboundPars
     };
     if let InboundFrame::Open { extensions, .. } = out {
         collect_handshake_ext_chain(
+            rules,
             wire_const::T_MID_OPEN,
             crate::ext_view::walked(view.extensions.as_ref()),
             extensions,
@@ -2171,7 +2259,11 @@ fn parse_open(bytes: &[u8], out: &mut InboundFrame) -> Result<usize, InboundPars
 /// (`sources/codecs/transport_close.scxml`) as [`parse_init`] is.
 #[cfg(feature = "codec-close")]
 #[inline(never)]
-fn parse_close(bytes: &[u8], out: &mut InboundFrame) -> Result<usize, InboundParseError> {
+fn parse_close(
+    rules: crate::ext_admit::ChainRules,
+    bytes: &[u8],
+    out: &mut InboundFrame,
+) -> Result<usize, InboundParseError> {
     let mut cursor = SceCursor::new(bytes);
     let view = TransportCloseView::decode(&mut cursor)?;
     *out = InboundFrame::Close {
@@ -2184,6 +2276,7 @@ fn parse_close(bytes: &[u8], out: &mut InboundFrame) -> Result<usize, InboundPar
     };
     if let InboundFrame::Close { extensions, .. } = out {
         collect_handshake_ext_chain(
+            rules,
             wire_const::T_MID_CLOSE,
             crate::ext_view::walked(view.extensions.as_ref()),
             extensions,
@@ -2218,11 +2311,16 @@ fn parse_close(bytes: &[u8], out: &mut InboundFrame) -> Result<usize, InboundPar
 /// messages, not a session-state trigger). Callers on the `None`
 /// branch route `Frame.payload` through `parse_frame_payload` to
 /// surface the in-batch `NetworkMessage` records.
+///
+/// The chain is judged by the build's rules: this is the projection of a reader with no session.
 #[cfg(feature = "session-unicast")]
 pub fn inbound_to_fsm_event(
     frame: &InboundFrame,
 ) -> Option<crate::session_fsm_unicast::SessionFsmUnicastEvent> {
-    control_event(frame.ext_admission(), &frame.control_facts())
+    control_event(
+        frame.ext_admission(crate::ext_admit::ChainRules::BUILD),
+        &frame.control_facts(),
+    )
 }
 
 /// [`inbound_to_fsm_event`] over the facts of a message, whichever read them, and the
@@ -2292,22 +2390,14 @@ pub(crate) fn control_event(
 ///
 /// Its life is the unit's: it is judged and dropped before the receive goes on to the next
 /// message of the unit.
-#[cfg(all(
-    feature = "alloc",
-    feature = "codec-frame",
-    feature = "session-unicast"
-))]
+#[cfg(all(feature = "codec-frame", feature = "session-unicast"))]
 pub(crate) struct ControlRead<'a> {
     facts: ControlFacts<'a>,
     chain: ReadChain<'a>,
     admission: crate::ext_admit::ExtAdmission,
 }
 
-#[cfg(all(
-    feature = "alloc",
-    feature = "codec-frame",
-    feature = "session-unicast"
-))]
+#[cfg(all(feature = "codec-frame", feature = "session-unicast"))]
 impl<'a> ControlRead<'a> {
     /// The message's facts ([`ControlFacts`]), borrowing the unit it was read from. Lent where
     /// the read left them: every judgement of them reads them by reference.
@@ -2336,13 +2426,17 @@ impl<'a> ControlRead<'a> {
 /// [`parse_inbound_consuming_into`] gives the same bytes, refusals and extents included, with
 /// no handshake body copied out of the unit. `0` is an extent this reader cannot know (a
 /// `Frame` or a `Fragment`, which it is not handed to read, or a message this build does not
-/// read), as it is for the decoder.
-#[cfg(all(
-    feature = "alloc",
-    feature = "codec-frame",
-    feature = "session-unicast"
-))]
-pub(crate) fn read_control(bytes: &[u8]) -> Result<(ControlRead<'_>, usize), InboundParseError> {
+/// read), as it is for the decoder. The chain is judged by `rules`, the session's.
+///
+/// Out of line, so the views it reads the message with and the hook it judges the chain by are
+/// gone before the facts are judged (`drive::read_control_in_place`): inlined there, they were
+/// slots under the judgement and under the engine's answer it leads to.
+#[cfg(all(feature = "codec-frame", feature = "session-unicast"))]
+#[inline(never)]
+pub(crate) fn read_control(
+    rules: crate::ext_admit::ChainRules,
+    bytes: &[u8],
+) -> Result<(ControlRead<'_>, usize), InboundParseError> {
     use crate::ext_admit::ExtAdmission;
     #[cfg(any(
         feature = "codec-init-body",
@@ -2360,7 +2454,7 @@ pub(crate) fn read_control(bytes: &[u8]) -> Result<(ControlRead<'_>, usize), Inb
         feature = "codec-close",
         feature = "codec-keep-alive"
     ))]
-    let mut hook = ChainAdmission::new(Transport(header & 0x1F));
+    let mut hook = ChainAdmission::new(rules, Transport(header & 0x1F));
     // Each arm names the message's facts, the chain the judgement reads beside them and the
     // admission of the chain the message carried: the message's one read shows each entry of that
     // chain to the crate's chain hook, which answers its refusals, its admission and what the
@@ -2494,7 +2588,7 @@ pub(crate) fn read_control(bytes: &[u8]) -> Result<(ControlRead<'_>, usize), Inb
                 )))]
                 refuse_oam(
                     &mut cursor,
-                    &mut crate::ext_admit::transport_read_hook(wire_const::T_MID_OAM),
+                    &mut crate::ext_admit::transport_read_hook(rules, wire_const::T_MID_OAM),
                 )?;
                 (ControlFacts::Refused, none, ExtAdmission::Unjudged)
             }
@@ -2529,7 +2623,6 @@ pub(crate) fn read_control(bytes: &[u8]) -> Result<(ControlRead<'_>, usize), Inb
 /// `scripts/measure-codec-footprint.sh` names it, because this read, not [`decode_keep_alive`],
 /// is the one such a build links (`drive::dispatch_control_in_place`).
 #[cfg(all(
-    feature = "alloc",
     feature = "codec-frame",
     feature = "session-unicast",
     feature = "codec-keep-alive"
@@ -2549,7 +2642,13 @@ fn read_keep_alive<'a>(
 /// whatever it says, so the zid is judged where it lies. The chain's refusals are its read's: an
 /// entry the view read is lent whole (`an_entry_the_view_reads_is_lent_whole`), and the owned
 /// decode stores it on the heap, which refuses no body, so a second walk of it refuses nothing.
-#[cfg(all(feature = "alloc", feature = "codec-join"))]
+#[cfg(all(
+    feature = "codec-join",
+    any(
+        feature = "alloc",
+        all(feature = "codec-frame", feature = "session-unicast")
+    )
+))]
 fn refuse_join<'a>(
     cursor: &mut SceCursor<'a>,
     hook: Option<&mut crate::ext_admit::TransportReadHook<'a>>,
@@ -2564,7 +2663,10 @@ fn refuse_join<'a>(
 /// Read the transport OAM at `cursor` to its end with the refusals its decode answers (its chain
 /// as read, the reserved encoding), keeping nothing: neither its body nor a ZBuf extension of its
 /// chain is copied. The chain's refusals are its read's, as `refuse_join`'s are.
-#[cfg(feature = "alloc")]
+#[cfg(any(
+    feature = "alloc",
+    all(feature = "codec-frame", feature = "session-unicast")
+))]
 fn refuse_oam<'a, H: wz_codecs::transport_oam::TransportOamHook<'a>>(
     cursor: &mut SceCursor<'a>,
     hook: &mut H,
@@ -2583,7 +2685,6 @@ fn refuse_oam<'a, H: wz_codecs::transport_oam::TransportOamHook<'a>>(
 /// (`CapacityExceeded`), for a build that keeps the cookie in storage of the build's size without
 /// storing the body.
 #[cfg(all(
-    feature = "alloc",
     feature = "codec-frame",
     feature = "session-unicast",
     feature = "session-fixed-storage",
@@ -2611,7 +2712,7 @@ fn refuse_unkept_cookie(cookie: Option<&[u8]>) -> Result<(), InboundParseError> 
     feature = "codec-frame",
     feature = "codec-close",
     feature = "storage-profile",
-    not(all(feature = "alloc", feature = "session-unicast"))
+    not(feature = "session-unicast")
 ))]
 fn judge_stepped_chain<'a>(
     mid: u8,
@@ -2624,8 +2725,15 @@ fn judge_stepped_chain<'a>(
     }
     #[cfg(not(all(feature = "alloc", not(feature = "session-slot"))))]
     {
+        // Only the chain's refusals are asked (its storage bound): the verdict a chain kept
+        // here would carry is not read, so it is kept by no session's rules.
         let mut extensions = ExtChainOwned::new();
-        collect_handshake_ext_chain(mid, walked, &mut extensions)
+        collect_handshake_ext_chain(
+            crate::ext_admit::ChainRules::BUILD,
+            mid,
+            walked,
+            &mut extensions,
+        )
     }
 }
 
@@ -2642,7 +2750,7 @@ fn judge_stepped_chain<'a>(
     feature = "codec-frame",
     feature = "codec-close",
     feature = "storage-profile",
-    not(all(feature = "alloc", feature = "session-unicast"))
+    not(feature = "session-unicast")
 ))]
 pub(crate) fn control_extent(bytes: &[u8]) -> Option<Result<usize, InboundParseError>> {
     let mid = bytes.first().map(|header| header & 0x1F)?;
@@ -2666,9 +2774,13 @@ pub(crate) fn control_extent(bytes: &[u8]) -> Option<Result<usize, InboundParseE
         // one reads the id as no message, and so does the caller's fallback.
         #[cfg(feature = "alloc")]
         wire_const::T_MID_OAM => extent_of(bytes, |cursor| {
+            // Refused whatever its chain says: the hook's verdict is not asked.
             refuse_oam(
                 cursor,
-                &mut crate::ext_admit::transport_read_hook(wire_const::T_MID_OAM),
+                &mut crate::ext_admit::transport_read_hook(
+                    crate::ext_admit::ChainRules::BUILD,
+                    wire_const::T_MID_OAM,
+                ),
             )
         }),
         _ => return None,
@@ -2683,7 +2795,7 @@ pub(crate) fn control_extent(bytes: &[u8]) -> Option<Result<usize, InboundParseE
     feature = "codec-frame",
     feature = "codec-close",
     feature = "storage-profile",
-    not(all(feature = "alloc", feature = "session-unicast"))
+    not(feature = "session-unicast")
 ))]
 fn extent_of<'a>(
     bytes: &'a [u8],
@@ -2712,7 +2824,11 @@ fn extent_of<'a>(
 /// measurement binary (`wz-ap-demo`) is such a build.
 #[cfg(feature = "codec-keep-alive")]
 #[inline(never)]
-fn decode_keep_alive(bytes: &[u8], out: &mut InboundFrame) -> Result<usize, InboundParseError> {
+fn decode_keep_alive(
+    rules: crate::ext_admit::ChainRules,
+    bytes: &[u8],
+    out: &mut InboundFrame,
+) -> Result<usize, InboundParseError> {
     let mut cursor = SceCursor::new(bytes);
     let view = TransportKeepAliveView::decode(&mut cursor)?;
     // The frame first, in `out`, its chain kept where it will stay (see `parse_init`).
@@ -2722,6 +2838,7 @@ fn decode_keep_alive(bytes: &[u8], out: &mut InboundFrame) -> Result<usize, Inbo
     };
     if let InboundFrame::KeepAlive { extensions, .. } = out {
         collect_handshake_ext_chain(
+            rules,
             wire_const::T_MID_KEEP_ALIVE,
             crate::ext_view::walked(view.extensions.as_ref()),
             extensions,
@@ -2910,7 +3027,7 @@ mod mandatory_ext_tests {
         let frame = parse_inbound(&frame_with_chain(&[0x14])).expect("the frame still DECODES");
         assert!(
             matches!(
-                frame.ext_admission(),
+                frame.ext_admission(crate::ext_admit::ChainRules::BUILD),
                 ExtAdmission::UnknownMandatory { eid: 0x14 }
             ),
             "the decode must name the offending extension: {frame:?}"
@@ -2927,13 +3044,76 @@ mod mandatory_ext_tests {
     /// (`commons/zenoh-codec/src/common/extension.rs` @ `let body = match self.header & iext::ENC_MASK {`).
     /// Before this rule the same frame reached the data path. The rule is one zenoh-pico's reader
     /// does not have, so a build without `ext-body-rules` admits the frame, as zenoh-pico does.
+    /// A session judges a transport message's own chain by the rules it hands the reader, in one
+    /// build: the decoded Frame, its head read in place and a KeepAlive read in place each pass an
+    /// entry of the reserved encoding with the `M` bit clear under zenoh-pico's rules and refuse
+    /// it under C33's. Turned red by a reader that judges by `ChainRules::BUILD` and not by the
+    /// rules it is handed.
+    #[cfg(feature = "ext-body-rules")]
+    #[test]
+    fn a_transport_chain_is_judged_by_the_rules_the_reader_is_handed() {
+        use crate::ext_admit::ChainRules;
+        let refused = ExtAdmission::ReservedEncoding { eid: 0x6F };
+        let rules = [
+            (ChainRules::Pico, ExtAdmission::Admissible),
+            (ChainRules::Body, refused),
+        ];
+        let wire = frame_with_chain(&[0x6F]);
+        let frame = parse_inbound(&wire).expect("the frame decodes");
+        for (rules, expected) in rules {
+            assert_eq!(frame.ext_admission(rules), expected, "{rules:?}");
+            let (head, _) = parse_frame_in_place(rules, &wire)
+                .expect("a Frame")
+                .expect("its head reads");
+            assert_eq!(head.ext_admission(), expected, "{rules:?}");
+        }
+        #[cfg(feature = "codec-keep-alive")]
+        for (rules, expected) in rules {
+            let keep_alive = [wire_const::T_MID_KEEP_ALIVE | wire_const::FLAG_T_Z, 0x6F];
+            let (message, _) = read_control(rules, &keep_alive).expect("a KeepAlive reads");
+            assert_eq!(message.ext_admission(), expected, "{rules:?}");
+        }
+    }
+
+    /// What a session's read keeps of a handshake chain is judged by the rules it reads by, so an
+    /// entry C33 refuses and zenoh-pico's reader reads past does not hide, under zenoh-pico's
+    /// rules, a later mandatory entry nothing defines; under C33's the first refusal is the
+    /// reserved encoding. The fixed profile keeps the first refused header alone, which is where a
+    /// keep judged by the build's rules (`keep_handshake_entry`) turns this red.
+    #[cfg(all(feature = "ext-body-rules", feature = "codec-keep-alive"))]
+    #[test]
+    fn a_handshake_chain_is_kept_by_the_rules_the_session_reads_by() {
+        use crate::ext_admit::ChainRules;
+        // The reserved encoding with Z set, then id 4 of the unit encoding with M set.
+        let wire = [
+            wire_const::T_MID_KEEP_ALIVE | wire_const::FLAG_T_Z,
+            0xEF,
+            0x14,
+        ];
+        for (rules, expected) in [
+            (
+                ChainRules::Pico,
+                ExtAdmission::UnknownMandatory { eid: 0x14 },
+            ),
+            (
+                ChainRules::Body,
+                ExtAdmission::ReservedEncoding { eid: 0x6F },
+            ),
+        ] {
+            let mut read = InboundFrame::Unknown { mid: 0 };
+            let used = parse_inbound_consuming_into(rules, &wire, &mut read).expect("it reads");
+            assert_eq!(used, wire.len(), "{rules:?}");
+            assert_eq!(read.ext_admission(rules), expected, "{rules:?}");
+        }
+    }
+
     #[cfg(feature = "ext-body-rules")]
     #[test]
     fn a_frame_carrying_a_reserved_encoding_extension_is_a_framing_error() {
         // id 0xF, encoding 0b11, M clear, chain terminator.
         let frame = parse_inbound(&frame_with_chain(&[0x6F])).expect("the frame still DECODES");
         assert_eq!(
-            frame.ext_admission(),
+            frame.ext_admission(crate::ext_admit::ChainRules::BUILD),
             ExtAdmission::ReservedEncoding { eid: 0x6F },
             "{frame:?}"
         );
@@ -2962,7 +3142,7 @@ mod mandatory_ext_tests {
         ] {
             let frame = parse_inbound(&frame_with_chain(chain)).expect("decode");
             assert_eq!(
-                frame.ext_admission(),
+                frame.ext_admission(crate::ext_admit::ChainRules::BUILD),
                 ExtAdmission::Admissible,
                 "chain {chain:02X?} must be admissible"
             );
@@ -3525,7 +3705,7 @@ mod init_mandatory_identity_tests {
                 let mandatory = optional | crate::ext_header::EXT_FLAG_M;
                 let frame = parse_inbound(&init_with(optional)).expect("the optional one decodes");
                 assert_eq!(
-                    frame.ext_admission(),
+                    frame.ext_admission(crate::ext_admit::ChainRules::BUILD),
                     ExtAdmission::Admissible,
                     "{optional:#04x} is not mandatory and is skipped"
                 );
@@ -3535,7 +3715,7 @@ mod init_mandatory_identity_tests {
                 ));
                 let frame = parse_inbound(&init_with(mandatory)).expect("the decode reads it");
                 assert_eq!(
-                    frame.ext_admission(),
+                    frame.ext_admission(crate::ext_admit::ChainRules::BUILD),
                     ExtAdmission::UnknownMandatory { eid: mandatory },
                     "{mandatory:#04x} is mandatory and unknown"
                 );
@@ -3827,7 +4007,7 @@ mod control_read_tests {
     fn agree_on(wire: &[u8]) {
         slot_agrees_on(wire);
         let mid = wire.first().map(|header| header & 0x1F);
-        let read = read_control(wire);
+        let read = read_control(crate::ext_admit::ChainRules::BUILD, wire);
         // A Frame or a Fragment is the in-place receive's to read; handed here it is a message
         // this reader does not take, of an extent it does not know.
         if matches!(
@@ -3868,7 +4048,10 @@ mod control_read_tests {
                 if !matches!(facts, ControlFacts::Refused | ControlFacts::Unread(_)) {
                     assert_eq!(
                         format!("{:?}", message.ext_admission()),
-                        format!("{:?}", frame.ext_admission()),
+                        format!(
+                            "{:?}",
+                            frame.ext_admission(crate::ext_admit::ChainRules::BUILD)
+                        ),
                         "{wire:02x?}"
                     );
                 }
@@ -3906,7 +4089,8 @@ mod control_read_tests {
     /// and event, or the same refusal, a JOIN and an OAM included, of which it keeps nothing.
     fn slot_agrees_on(wire: &[u8]) {
         let mut slot = InboundFrame::Unknown { mid: 0 };
-        let into = parse_inbound_consuming_into(wire, &mut slot);
+        let into =
+            parse_inbound_consuming_into(crate::ext_admit::ChainRules::BUILD, wire, &mut slot);
         match (into, parse_inbound_consuming(wire)) {
             (Ok(used), Ok((frame, decoded_used))) => {
                 assert_eq!(used, decoded_used, "{wire:02x?}");
@@ -3947,7 +4131,9 @@ mod control_read_tests {
             0xFF,
         ];
         let mut slot = InboundFrame::Unknown { mid: 0 };
-        let used = parse_inbound_consuming_into(&wire, &mut slot).expect("an OAM");
+        let used =
+            parse_inbound_consuming_into(crate::ext_admit::ChainRules::BUILD, &wire, &mut slot)
+                .expect("an OAM");
         assert_eq!(used, wire.len());
         assert!(matches!(
             slot,
@@ -3994,7 +4180,8 @@ mod control_read_tests {
                 0x02,
                 0x03,
             ];
-            let (message, used) = read_control(&wire).expect("an InitAck");
+            let (message, used) =
+                read_control(crate::ext_admit::ChainRules::BUILD, &wire).expect("an InitAck");
             assert_eq!(used, wire.len());
             match message.facts() {
                 ControlFacts::Init(init) => {
@@ -4008,7 +4195,10 @@ mod control_read_tests {
                 other => panic!("{other:?}"),
             }
             assert!(matches!(
-                read_control(&[wire_const::T_MID_INIT, 0x09, 0x01, 0x00]),
+                read_control(
+                    crate::ext_admit::ChainRules::BUILD,
+                    &[wire_const::T_MID_INIT, 0x09, 0x01, 0x00]
+                ),
                 Err(InboundParseError::InvalidZid(_))
             ));
         }
@@ -4019,7 +4209,8 @@ mod control_read_tests {
                 0x0A,
                 0x01,
             ];
-            let (message, _) = read_control(&wire).expect("an OpenAck");
+            let (message, _) =
+                read_control(crate::ext_admit::ChainRules::BUILD, &wire).expect("an OpenAck");
             match message.facts() {
                 ControlFacts::Open(open) => {
                     assert!(open.is_ack);
@@ -4031,9 +4222,11 @@ mod control_read_tests {
         }
         #[cfg(feature = "codec-close")]
         {
-            let (message, _) =
-                read_control(&[wire_const::T_MID_CLOSE | wire_const::FLAG_T_CLOSE_S, 0x07])
-                    .expect("a Close");
+            let (message, _) = read_control(
+                crate::ext_admit::ChainRules::BUILD,
+                &[wire_const::T_MID_CLOSE | wire_const::FLAG_T_CLOSE_S, 0x07],
+            )
+            .expect("a Close");
             assert!(matches!(
                 message.facts(),
                 ControlFacts::Close {
@@ -4043,10 +4236,15 @@ mod control_read_tests {
             ));
         }
         // An OAM is read to its end and refused; an id no reader takes is not read.
-        let (message, used) = read_control(&[wire_const::T_MID_OAM, 0x01]).expect("an OAM");
+        let (message, used) = read_control(
+            crate::ext_admit::ChainRules::BUILD,
+            &[wire_const::T_MID_OAM, 0x01],
+        )
+        .expect("an OAM");
         assert!(matches!(message.facts(), ControlFacts::Refused));
         assert_eq!(used, 2);
-        let (message, used) = read_control(&[0x1F]).expect("an unread id");
+        let (message, used) =
+            read_control(crate::ext_admit::ChainRules::BUILD, &[0x1F]).expect("an unread id");
         assert!(matches!(message.facts(), ControlFacts::Unread(_)));
         assert_eq!(used, 0);
     }
@@ -4076,7 +4274,8 @@ mod control_read_tests {
             b't',
             b'h',
         ];
-        let (message, used) = read_control(&wire).expect("an InitSyn with a chain");
+        let (message, used) = read_control(crate::ext_admit::ChainRules::BUILD, &wire)
+            .expect("an InitSyn with a chain");
         assert_eq!(used, wire.len());
         assert!(matches!(message.facts(), ControlFacts::Init(_)));
         let (frame, _) = parse_inbound_consuming(&wire).expect("decoded");
@@ -4153,7 +4352,8 @@ mod control_read_tests {
                 b'h',
                 0x1F,
             ];
-            let (message, used) = read_control(&wire).expect("an InitSyn with a chain");
+            let (message, used) = read_control(crate::ext_admit::ChainRules::BUILD, &wire)
+                .expect("an InitSyn with a chain");
             assert_eq!(used, wire.len());
             assert_eq!(
                 message.ext_admission(),
@@ -4181,7 +4381,8 @@ mod control_read_tests {
                 0x27,
                 last,
             ];
-            let (message, _) = read_control(&wire).expect("an OpenAck with a chain");
+            let (message, _) = read_control(crate::ext_admit::ChainRules::BUILD, &wire)
+                .expect("an OpenAck with a chain");
             assert_eq!(
                 message.ext_admission(),
                 crate::ext_admit::ExtAdmission::Admissible
@@ -4223,13 +4424,18 @@ mod control_read_tests {
             };
             let mut wire = vec![wire_const::T_MID_KEEP_ALIVE | flag];
             wire.extend_from_slice(chain);
-            let (message, used) = read_control(&wire).expect("a KeepAlive reads");
+            let (message, used) = read_control(crate::ext_admit::ChainRules::BUILD, &wire)
+                .expect("a KeepAlive reads");
             assert_eq!(used, wire.len(), "{chain:02x?}: read whole");
             assert_eq!(message.ext_admission(), expected, "{chain:02x?}");
             if !chain.is_empty() {
                 assert_eq!(
                     message.ext_admission(),
-                    judge_ext_chain(carrier, chain.iter().copied()),
+                    judge_ext_chain(
+                        crate::ext_admit::ChainRules::BUILD,
+                        carrier,
+                        chain.iter().copied()
+                    ),
                     "{chain:02x?}: as the rule judges the headers"
                 );
             }
@@ -4261,7 +4467,8 @@ mod control_read_tests {
             0x27,
             0x03,
         ];
-        let (message, used) = read_control(&wire).expect("an InitSyn with a chain");
+        let (message, used) = read_control(crate::ext_admit::ChainRules::BUILD, &wire)
+            .expect("an InitSyn with a chain");
         assert_eq!(used, wire.len());
         let region = if cfg!(feature = "handshake-regions") {
             Ok(Some(
@@ -4323,7 +4530,8 @@ mod control_read_tests {
             b't',
             b'h',
         ];
-        let (message, _) = read_control(&wire).expect("an InitSyn with a chain");
+        let (message, _) = read_control(crate::ext_admit::ChainRules::BUILD, &wire)
+            .expect("an InitSyn with a chain");
         let (frame, _) = parse_inbound_consuming(&wire).expect("decoded");
         let read: ControlFacts<'_> = *message.facts();
         let held: ControlFacts<'_> = frame.control_facts();
@@ -4346,8 +4554,11 @@ mod control_read_tests {
         assert_eq!(frame.control_chain().entries().count(), kept);
         #[cfg(feature = "codec-keep-alive")]
         {
-            let (keep_alive, _) =
-                read_control(&[wire_const::T_MID_KEEP_ALIVE]).expect("a KeepAlive");
+            let (keep_alive, _) = read_control(
+                crate::ext_admit::ChainRules::BUILD,
+                &[wire_const::T_MID_KEEP_ALIVE],
+            )
+            .expect("a KeepAlive");
             assert_eq!(keep_alive.chain().entries().count(), 0);
         }
         // A Close whose chain, behind its reason, carries one entry the admission rule lets pass
@@ -4355,7 +4566,8 @@ mod control_read_tests {
         #[cfg(feature = "codec-close")]
         {
             let wire = [wire_const::T_MID_CLOSE | wire_const::FLAG_T_Z, 0x07, 0x02];
-            let (close, _) = read_control(&wire).expect("a Close with a chain");
+            let (close, _) = read_control(crate::ext_admit::ChainRules::BUILD, &wire)
+                .expect("a Close with a chain");
             let (frame, _) = parse_inbound_consuming(&wire).expect("decoded");
             assert!(matches!(
                 close.facts(),
@@ -4393,9 +4605,10 @@ mod control_read_tests {
             wire.extend(core::iter::repeat_n(0x5A, len));
             wire
         };
-        assert!(read_control(&init_ack(COOKIE_MAX)).is_ok());
+        let rules = crate::ext_admit::ChainRules::BUILD;
+        assert!(read_control(rules, &init_ack(COOKIE_MAX)).is_ok());
         assert!(matches!(
-            read_control(&init_ack(COOKIE_MAX + 1)),
+            read_control(rules, &init_ack(COOKIE_MAX + 1)),
             Err(InboundParseError::Codec(CodecError::CapacityExceeded))
         ));
     }
@@ -4439,8 +4652,8 @@ mod head_read_tests {
 
     /// What the one-pass reader makes of `wire`, whose first byte is a Frame's.
     fn in_place(wire: &[u8]) -> HeadRead {
-        let (head, payload_at) =
-            parse_frame_in_place(wire).expect("the unit begins with a Frame")?;
+        let (head, payload_at) = parse_frame_in_place(crate::ext_admit::ChainRules::BUILD, wire)
+            .expect("the unit begins with a Frame")?;
         Ok((
             head.reliable,
             head.sn,
@@ -4461,7 +4674,12 @@ mod head_read_tests {
         let mut priority = Priority::DEFAULT;
         for entry in crate::ext_view::walked(view.extensions.as_ref()) {
             if refused.is_none()
-                && crate::ext_admit::judge_ext_chain(carrier, [entry.header]).is_refusal()
+                && crate::ext_admit::judge_ext_chain(
+                    crate::ext_admit::ChainRules::BUILD,
+                    carrier,
+                    [entry.header],
+                )
+                .is_refusal()
             {
                 refused = Some(entry.header);
             }
@@ -4475,7 +4693,11 @@ mod head_read_tests {
             (view.header & R) != 0,
             view.sn,
             priority,
-            crate::ext_admit::judge_ext_chain(carrier, refused),
+            crate::ext_admit::judge_ext_chain(
+                crate::ext_admit::ChainRules::BUILD,
+                carrier,
+                refused,
+            ),
             wire.len() - cursor.remaining(),
         ))
     }
@@ -4532,8 +4754,9 @@ mod head_read_tests {
     #[test]
     fn the_owned_chain_is_the_documents_chain() {
         for wire in WIRES {
-            let ours = decode_frame_head::<Vec<ExtEntryOwned>>(wire)
-                .map(|(head, payload_at)| (head.reliable, head.sn, head.chain, payload_at));
+            let ours =
+                decode_frame_head::<Vec<ExtEntryOwned>>(crate::ext_admit::ChainRules::BUILD, wire)
+                    .map(|(head, payload_at)| (head.reliable, head.sn, head.chain, payload_at));
             assert_eq!(ours, owned_by_the_document(wire), "the head of {wire:02x?}");
         }
     }
@@ -4580,8 +4803,8 @@ mod head_read_tests {
     /// What the one-pass reader makes of `wire`, whose first byte is a Fragment's.
     #[cfg(feature = "reassembly")]
     fn fragment_in_place(wire: &[u8]) -> Result<FragmentRead, InboundParseError> {
-        let (head, payload_at) =
-            parse_fragment_in_place(wire).expect("the unit begins with a Fragment")?;
+        let (head, payload_at) = parse_fragment_in_place(crate::ext_admit::ChainRules::BUILD, wire)
+            .expect("the unit begins with a Fragment")?;
         Ok(FragmentRead {
             reliable: head.reliable,
             sn: head.sn,
@@ -4614,5 +4837,63 @@ mod head_read_tests {
                 "the head of {wire:02x?}"
             );
         }
+    }
+}
+
+/// A JOIN reaches a participant's receive only to be refused, but a unit goes on after it: the
+/// reader of a unit that is not a `Frame` reads it to its own end, so the message behind it in the
+/// unit is read next. Built with and without an allocator, as every session's receive reads a
+/// control message by this one reader.
+#[cfg(all(
+    test,
+    feature = "codec-frame",
+    feature = "session-unicast",
+    feature = "codec-join",
+    feature = "codec-keep-alive"
+))]
+mod join_unit_tests {
+    use super::{read_control, ControlFacts};
+    use sce_forge_runtime::codec::SliceSink;
+    use wz_codecs::wire_const::{FLAG_T_JOIN_S, T_MID_JOIN, T_MID_KEEP_ALIVE};
+
+    /// A JOIN, then a KeepAlive, in one unit: the JOIN is read as refused to its own end, not as a
+    /// message of no extent that would end the unit, and the KeepAlive is read where it starts.
+    /// Turned red by a reader that takes the JOIN as an id it does not read (extent 0, the unit
+    /// read no further), or that reads past it into the KeepAlive. CONTROL: the KeepAlive alone
+    /// reads as a KeepAlive of one byte.
+    #[test]
+    fn the_message_behind_a_refused_join_is_read_next() {
+        let join = wz_codecs::join::Join {
+            version: 0x09,
+            cbyte: (3 << 4) | 0x01,
+            zid: wz_codecs::Bounded::new(&[0xA0u8, 0xA1, 0xA2, 0xA3] as &[u8]).unwrap(),
+            s: Some(wz_codecs::join::JoinS {
+                sn_res: 0x00,
+                batch_size: 0x1000,
+            }),
+            lease: 10_000,
+            next_sn_reliable: 7,
+            next_sn_best_effort: 9,
+        };
+        let mut unit = [0u8; 64];
+        unit[0] = T_MID_JOIN | FLAG_T_JOIN_S;
+        let mut sink = SliceSink::new(&mut unit[1..]);
+        join.encode(&mut sink).expect("the JOIN fits");
+        let joined = 1 + sink.position();
+        unit[joined] = T_MID_KEEP_ALIVE;
+        let unit = &unit[..=joined];
+        let rules = crate::ext_admit::ChainRules::BUILD;
+
+        let (refused, used) = read_control(rules, unit).expect("a JOIN reads to its end");
+        assert!(matches!(refused.facts(), ControlFacts::Refused));
+        assert_eq!(used, joined, "the JOIN's extent, short of the unit");
+        let (next, used) = read_control(rules, &unit[used..]).expect("a KeepAlive reads");
+        assert!(matches!(next.facts(), ControlFacts::KeepAlive));
+        assert_eq!(used, 1);
+
+        let (alone, used) =
+            read_control(rules, &[T_MID_KEEP_ALIVE]).expect("CONTROL: a KeepAlive reads");
+        assert!(matches!(alone.facts(), ControlFacts::KeepAlive));
+        assert_eq!(used, 1, "CONTROL");
     }
 }

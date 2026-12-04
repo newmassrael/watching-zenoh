@@ -253,6 +253,7 @@ async fn measure(delivery: Delivery, n: u32, us: u64, payload: usize) -> Measure
         let before = allocations_here();
         // The Put lent where its frame lies, as the receive hands it.
         wz_session_core::driver_loop::lend_batch(
+            wz_session_core::ext_admit::ChainRules::BUILD,
             frame,
             true,
             sn,
