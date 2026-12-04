@@ -57,6 +57,87 @@ pub const PICO_REVISION_SOURCE: &str = concat!(
     "/../wz-capi-pico/src/revision.rs"
 );
 
+/// The build input that names the core library the additional library (`wz-capi-pico-ext`) imports
+/// from, by its library name: the package that ships the two gives it the core's name, so the
+/// additional library of a renamed core imports that core. A build that names none imports from
+/// [`PICO_DEFAULT_CORE`].
+pub const PICO_CORE_NAME_ENV: &str = "WZ_CAPI_PICO_CORE_NAME";
+
+/// The build input that names the additional library itself, for the SONAME of an ELF target: the
+/// package that ships it under another name than its cdylib target's copies the file to
+/// `lib<name>.so`, and a program records the name the SONAME gives. A build that names none takes
+/// the target's.
+pub const PICO_EXT_NAME_ENV: &str = "WZ_CAPI_PICO_EXT_NAME";
+
+/// The core library the additional library imports from when the build names none: the library
+/// of `wz-capi-pico-lib`.
+pub const PICO_DEFAULT_CORE: &str = "wz_capi_pico";
+
+/// The source of `core_imports!`, the macro each block of the additional library's imports from
+/// the core is written in (`wz-capi-pico-ext/src/core_view.rs`): on Windows the block names the
+/// core's DLL `core` itself (`raw-dylib`, so no import library of the core is needed, by the
+/// undecorated name on 32-bit x86, which is how the core exports its C functions there), and
+/// elsewhere it names no library. `None` when `core` is no C identifier, as a library's name is
+/// to the loader and the linker.
+pub fn pico_core_imports(core: &str) -> Option<String> {
+    let mut chars = core.chars();
+    let first = chars.next()?;
+    if !(first.is_ascii_alphabetic() || first == '_')
+        || !chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return None;
+    }
+    Some(format!(
+        r#"macro_rules! core_imports {{
+    (extern "C" {{ $($items:tt)* }}) => {{
+        #[cfg_attr(
+            all(windows, target_arch = "x86"),
+            link(name = "{core}", kind = "raw-dylib", import_name_type = "undecorated")
+        )]
+        #[cfg_attr(
+            all(windows, not(target_arch = "x86")),
+            link(name = "{core}", kind = "raw-dylib")
+        )]
+        extern "C" {{ $($items)* }}
+    }};
+}}
+"#
+    ))
+}
+
+/// What the build script of the additional library emits: the SONAME of the library
+/// [`PICO_EXT_NAME_ENV`] names, `lib_name` (its cdylib target) when it names none
+/// ([`crate::emit_soname`]), and, in `OUT_DIR/core_imports.rs`, the macro [`pico_core_imports`]
+/// writes for the core [`PICO_CORE_NAME_ENV`] names, [`PICO_DEFAULT_CORE`] when it names none.
+/// Returns that core's name, which a build for a target other than Windows links by.
+///
+/// # Panics
+///
+/// As [`crate::emit_soname`] does, when the core's name is no C identifier, and when the file
+/// cannot be written into `OUT_DIR`.
+pub fn emit_pico_ext_library(lib_name: &str) -> String {
+    println!("cargo:rerun-if-env-changed={PICO_EXT_NAME_ENV}");
+    println!("cargo:rerun-if-env-changed={PICO_CORE_NAME_ENV}");
+    let named = |env: &str, default: &str| {
+        std::env::var(env)
+            .ok()
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| default.to_owned())
+    };
+    crate::emit_soname(&named(PICO_EXT_NAME_ENV, lib_name));
+    let core = named(PICO_CORE_NAME_ENV, PICO_DEFAULT_CORE);
+    let text = pico_core_imports(&core).unwrap_or_else(|| {
+        panic!("wz-cdylib-build: {PICO_CORE_NAME_ENV} names `{core}`, which is no C identifier")
+    });
+    let out = std::path::PathBuf::from(
+        std::env::var_os("OUT_DIR").expect("cargo sets OUT_DIR for a build script"),
+    )
+    .join("core_imports.rs");
+    std::fs::write(&out, text)
+        .unwrap_or_else(|err| panic!("wz-cdylib-build: {}: {err}", out.display()));
+    core
+}
+
 /// The version of the pico C library `lib_name` as the ABI crate's `source` (the text of
 /// [`PICO_REVISION_SOURCE`]) states it, or `None` when it does not state the major and the revision
 /// once each.
@@ -158,6 +239,28 @@ mod tests {
             None,
             "a source with no revision gives no version"
         );
+    }
+
+    /// The macro names the core it is given in both arms of Windows, and a name the loader could not
+    /// take is refused. Turned red by a link attribute that drops the name or the undecorated
+    /// imports of 32-bit x86, or by a check that lets a file name through.
+    #[test]
+    fn the_core_imports_name_the_core_they_are_given() {
+        let text = pico_core_imports("pinned_pico").expect("a C identifier is a core's name");
+        assert!(text.starts_with("macro_rules! core_imports {"));
+        assert!(text.contains(
+            r#"link(name = "pinned_pico", kind = "raw-dylib", import_name_type = "undecorated")"#
+        ));
+        assert!(text.contains(r#"link(name = "pinned_pico", kind = "raw-dylib")"#));
+        assert_eq!(text.matches("pinned_pico").count(), 2);
+        assert!(pico_core_imports(PICO_DEFAULT_CORE).is_some());
+        for bad in ["", "1core", "core-lib", "core.dll", "dir/core"] {
+            assert_eq!(
+                pico_core_imports(bad),
+                None,
+                "`{bad}` should have been refused"
+            );
+        }
     }
 
     #[test]

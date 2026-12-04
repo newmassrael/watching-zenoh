@@ -1245,6 +1245,12 @@ engine::sending_on_tests::a_droppable_put_is_judged_on_each_group_row_alone"
     # compiled with `time-base`): a wait for the next dial ends at the word, and the word joins a
     # wait on links and makes none where there was none.
     "wz-capi-coop|hook|time-base|clock_moves_tests::"
+    # The session's node clock the open builds from its config's ask and keeps in the engine's place
+    # (`node-clock`, which gates `NodeClockAsk` and `CoopEngine::node_clock`): an ask stamps over
+    # the session's zid and one clock, a config that asks for none leaves a clock that stamps
+    # nothing, and a bound the build does not allow opens nothing. One build for the two tests.
+    "wz-capi-coop|hook|node-clock|tests::the_open_builds_the_node_clock_its_config_asks_for_over_the_sessions_zid"
+    "wz-capi-coop|hook|node-clock|tests::an_open_whose_clock_bound_is_refused_opens_nothing"
     # The advanced publishers' and subscribers' places in the session's arena and the ring their
     # caches keep their samples in (`advanced`, which turns on `advanced-cache`): a plan with every
     # row lays out their places and the ring beside the key arena (`tests::arena::`), and an open

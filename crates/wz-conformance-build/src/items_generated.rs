@@ -9,9 +9,9 @@
 //! build script finds each answer.
 
 /// `format` of the statement.
-pub const FORMAT: &str = "wz-conformance-statement";
+pub const FORMAT: &str = "conformance-statement";
 /// `format_version` of the statement.
-pub const FORMAT_VERSION: u32 = 3;
+pub const FORMAT_VERSION: u32 = 4;
 /// The declaration's `catalog_version`.
 pub const CATALOG_VERSION: u32 = 2;
 

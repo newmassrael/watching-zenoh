@@ -1,4 +1,4 @@
-# quinn-udp 0.5.14 as patched by wz
+# quinn-udp 0.5.14 as patched here
 
 This directory is `quinn-udp` 0.5.14 from crates.io (MIT OR Apache-2.0, see `LICENSE-MIT` and
 `LICENSE-APACHE`), with changes in two files, selected by `[patch.crates-io]` in `crates/Cargo.toml`.

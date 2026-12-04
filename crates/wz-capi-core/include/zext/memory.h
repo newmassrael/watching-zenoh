@@ -158,7 +158,7 @@ typedef struct zext_object_pool_class_t {
  * ZEXT_ERR_SYSTEM_OUT_OF_MEMORY for more than the address space holds;
  * Z_EINVAL for a struct_size short of the base (THE SIZE) or a payload_bytes
  * not 0. Requires: the object-pool capability. */
-#if defined(WZ_FEATURE_OBJECT_POOL) && WZ_FEATURE_OBJECT_POOL == 1
+#if defined(ZEXT_FEATURE_OBJECT_POOL) && ZEXT_FEATURE_OBJECT_POOL == 1
 ZEXT_API z_result_t ZEXT_CALL zext_object_pool_storage_size(
     const zext_object_pool_counts_t *counts, size_t *out);
 
@@ -180,7 +180,7 @@ zext_object_pool_reserve(const zext_object_pool_counts_t *counts);
  * under what zext_object_pool_storage_size answers. A refused call writes
  * nothing at base. Requires: the object-pool and object-pool-region
  * capabilities. */
-#if defined(WZ_FEATURE_OBJECT_POOL_REGION) && WZ_FEATURE_OBJECT_POOL_REGION == 1
+#if defined(ZEXT_FEATURE_OBJECT_POOL_REGION) && ZEXT_FEATURE_OBJECT_POOL_REGION == 1
 ZEXT_API z_result_t ZEXT_CALL
 zext_object_pool_place(void *base, size_t len,
                        const zext_object_pool_counts_t *counts);
@@ -201,7 +201,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_object_pool_get_class(
  * also when none are reserved; Z_EINVAL while an object is held in them,
  * which keeps them. Requires: the object-pool capability. */
 ZEXT_API z_result_t ZEXT_CALL zext_object_pool_release(void);
-#endif /* WZ_FEATURE_OBJECT_POOL */
+#endif /* ZEXT_FEATURE_OBJECT_POOL */
 
 /* ================================================ channels in the program's memory
  *
@@ -308,7 +308,7 @@ typedef struct zext_moved_channel_reply_t {
   zext_owned_channel_reply_t _this;
 } zext_moved_channel_reply_t;
 
-#if defined(WZ_FEATURE_PLACED_CHANNELS) && WZ_FEATURE_PLACED_CHANNELS == 1
+#if defined(ZEXT_FEATURE_PLACED_CHANNELS) && ZEXT_FEATURE_PLACED_CHANNELS == 1
 /* Fill options with the defaults: 256 places, refusing when full. Written no
  * further than its struct_size, which is kept; nothing for NULL or a
  * struct_size short of the struct. Requires: the placed-channels
@@ -423,7 +423,7 @@ zext_internal_channel_reply_null(zext_owned_channel_reply_t *channel);
 ZEXT_API bool ZEXT_CALL
 zext_internal_channel_reply_check(const zext_owned_channel_reply_t *channel);
 #endif
-#endif /* WZ_FEATURE_PLACED_CHANNELS */
+#endif /* ZEXT_FEATURE_PLACED_CHANNELS */
 
 /* The numbers zext_object_pool_get_kind reports one pool by: each kind of
  * object the program holds keeps its number in every build (a number between
@@ -469,14 +469,14 @@ typedef struct zext_object_pool_kind_t {
  * ZEXT_ERR_UNSUPPORTED for a kind this build keeps no pool of (a session of
  * the cooperative engine lies in its own arena). A refusal writes nothing.
  * Requires: the object-pool capability. */
-#if defined(WZ_FEATURE_OBJECT_POOL) && WZ_FEATURE_OBJECT_POOL == 1
+#if defined(ZEXT_FEATURE_OBJECT_POOL) && ZEXT_FEATURE_OBJECT_POOL == 1
 ZEXT_API z_result_t ZEXT_CALL
 zext_object_pool_get_kind(size_t kind, zext_object_pool_kind_t *out);
 #endif
 
 /* ================================================ the TLS library's memory
  *
- * In a library built with the tls-mbedtls capability (WZ_FEATURE_TLS_MBEDTLS
+ * In a library built with the tls-mbedtls capability (ZEXT_FEATURE_TLS_MBEDTLS
  * of the build's config: the tls/ link of the cooperative engine over Mbed
  * TLS), the first tls/ link of the process starts the TLS library on an
  * arena: by default a block of the heap the library sizes (4 MiB on a host),
@@ -484,7 +484,7 @@ zext_object_pool_get_kind(size_t kind, zext_object_pool_kind_t *out);
  * on placed memory, the memory is the library's for the process: its
  * allocator is process-wide and what it made from it is lent for the
  * program's life. A build without the capability declares neither door. */
-#if defined(WZ_FEATURE_TLS_MBEDTLS) && WZ_FEATURE_TLS_MBEDTLS == 1
+#if defined(ZEXT_FEATURE_TLS_MBEDTLS) && ZEXT_FEATURE_TLS_MBEDTLS == 1
 
 /* Hand the TLS library the len bytes at base for its arena, which the
  * program must not touch until zext_tls_memory_release gives them back and,
@@ -499,7 +499,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_tls_memory_place(void *base, size_t len);
  * placed or when the library started without it; Z_EINVAL once the library
  * has started on the placed memory, which it keeps. */
 ZEXT_API z_result_t ZEXT_CALL zext_tls_memory_release(void);
-#endif /* WZ_FEATURE_TLS_MBEDTLS */
+#endif /* ZEXT_FEATURE_TLS_MBEDTLS */
 
 /* ================================================ the most memory a session holds
  *
@@ -563,7 +563,7 @@ typedef struct zext_session_memory_row_t {
  * while open. Z_OK; ZEXT_ERR_NULL for a NULL out or a NULL session; Z_EINVAL
  * for a struct_size short of the struct, nothing written then.
  * Requires: the session-memory capability. */
-#if defined(WZ_FEATURE_SESSION_MEMORY) && WZ_FEATURE_SESSION_MEMORY == 1
+#if defined(ZEXT_FEATURE_SESSION_MEMORY) && ZEXT_FEATURE_SESSION_MEMORY == 1
 ZEXT_API z_result_t ZEXT_CALL
 zext_session_get_memory(const z_loaned_session_t *session,
                         zext_session_memory_t *out);
@@ -813,7 +813,7 @@ typedef struct zext_session_region_state_t {
  * open or a session holds, or too short for the arena, answers
  * ZEXT_ERR_SYSTEM_OUT_OF_MEMORY. Requires: the object-pool-region
  * capability. */
-#if defined(WZ_FEATURE_OBJECT_POOL_REGION) && WZ_FEATURE_OBJECT_POOL_REGION == 1
+#if defined(ZEXT_FEATURE_OBJECT_POOL_REGION) && ZEXT_FEATURE_OBJECT_POOL_REGION == 1
 ZEXT_API z_result_t ZEXT_CALL zext_config_set_session_region(
     z_loaned_config_t *config, void *base, size_t len);
 

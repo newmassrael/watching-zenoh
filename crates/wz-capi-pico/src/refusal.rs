@@ -308,9 +308,9 @@ mod tests {
         );
     }
 
-    /// A key's declaration and a token on a closed session are `Z_ERR_SESSION_CLOSED`, where an
-    /// entity's registration there is out of memory, as pico answers each; a full table is out of
-    /// memory at every one of them.
+    /// A key's declaration, a token and an entity on a closed session are `Z_ERR_SESSION_CLOSED`
+    /// (pico answers an entity's there as out of memory; wz names the cause, `refusal_code`); a
+    /// full table is out of memory at every one of them.
     #[test]
     fn each_refusal_of_a_declaration_answers_picos_code() {
         for door in [Door::Keyexpr, Door::Entity] {
@@ -339,7 +339,7 @@ mod tests {
         );
         assert_eq!(
             refusal_code(Refusal::Closed, Door::Entity),
-            Z_ERR_SYSTEM_OUT_OF_MEMORY
+            Z_ERR_SESSION_CLOSED
         );
     }
 
