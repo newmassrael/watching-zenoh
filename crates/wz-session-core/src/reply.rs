@@ -6055,6 +6055,20 @@ mod decode_isolation_tests {
         Wireexpr, WireexprLocal, WireexprVariant,
     };
 
+    /// A fixture's borrowed bytes at the bounds of the field they fill.
+    fn bytes<const MAX: usize, const MIN: usize>(
+        value: &[u8],
+    ) -> sce_forge_runtime::codec::Bytes<'_, MAX, MIN> {
+        sce_forge_runtime::codec::Bytes::try_from(value).expect("a fixture is within its bound")
+    }
+
+    /// A fixture's borrowed text at the bounds of the field it fills.
+    fn text<const MAX: usize, const MIN: usize>(
+        value: &str,
+    ) -> sce_forge_runtime::codec::Text<'_, MAX, MIN> {
+        sce_forge_runtime::codec::Text::try_from(value).expect("a fixture is within its bound")
+    }
+
     /// A Put-bodied `Response(Reply)` for `suffix` (literal local
     /// wireexpr, id=0 → suffix resolves verbatim, no peer table).
     /// Constructible regardless of `pubsub-put` / `query-reply` — those
@@ -6068,16 +6082,16 @@ mod decode_isolation_tests {
         let keyexpr = Wireexpr {
             body: WireexprVariant::WireexprLocal(WireexprLocal {
                 id: 0,
-                suffix_len: Some(suffix.len() as u64),
-                suffix: Some(sce_forge_runtime::codec::Bounded::new(suffix).unwrap()),
+                suffix_len: Some(suffix.len() as u64).into(),
+                suffix: Some(text(suffix)).into(),
             }),
         };
         let reply = Reply {
             body: ReplyVariant::CodecZenohMsgPut(MsgPut {
-                payload_len: Some(payload.len() as u64),
+                payload_len: Some(payload.len() as u64).into(),
                 extensions_has_0x12: wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 {
                     extensions: None,
-                    payload: sce_forge_runtime::codec::Bounded::new(payload).unwrap(),
+                    payload: bytes(payload),
                 },
                 ..MsgPut::default()
             }),
@@ -6100,8 +6114,8 @@ mod decode_isolation_tests {
         let keyexpr = Wireexpr {
             body: WireexprVariant::WireexprLocal(WireexprLocal {
                 id: 0,
-                suffix_len: Some(suffix.len() as u64),
-                suffix: Some(sce_forge_runtime::codec::Bounded::new(suffix).unwrap()),
+                suffix_len: Some(suffix.len() as u64).into(),
+                suffix: Some(text(suffix)).into(),
             }),
         };
         let reply = Reply {
@@ -6125,18 +6139,19 @@ mod decode_isolation_tests {
         let keyexpr = Wireexpr {
             body: WireexprVariant::WireexprLocal(WireexprLocal {
                 id: 0,
-                suffix_len: Some(suffix.len() as u64),
-                suffix: Some(sce_forge_runtime::codec::Bounded::new(suffix).unwrap()),
+                suffix_len: Some(suffix.len() as u64).into(),
+                suffix: Some(text(suffix)).into(),
             }),
         };
         let err_body = ErrBody {
             encoding: Some(Encoding {
                 packed_id: 0,
-                schema_len: None,
-                schema: None,
-            }),
+                schema_len: None.into(),
+                schema: None.into(),
+            })
+            .into(),
             payload_len: payload.len() as u64,
-            payload: sce_forge_runtime::codec::Bounded::new(payload).unwrap(),
+            payload: bytes(payload),
             ..ErrBody::default()
         };
         Response {
@@ -6257,6 +6272,13 @@ mod reply_timestamp_decode_isolation_tests {
     use hashbrown::HashMap;
     use std::sync::{Arc, Mutex};
 
+    /// A fixture's borrowed bytes at the bounds of the field they fill.
+    fn bytes<const MAX: usize, const MIN: usize>(
+        value: &[u8],
+    ) -> sce_forge_runtime::codec::Bytes<'_, MAX, MIN> {
+        sce_forge_runtime::codec::Bytes::try_from(value).expect("a fixture is within its bound")
+    }
+
     /// A wire `Response(Reply(Put))` carrying an inline timestamp (time +
     /// 4-byte zid), hand-built because `ResponseReplyBuilder::timestamp` routes
     /// through `gated_reply_timestamp` and would elide it in this profile. The
@@ -6271,8 +6293,9 @@ mod reply_timestamp_decode_isolation_tests {
             timestamp: Some(wz_codecs::lent::Timestamp {
                 time: 0x0102_0304_0506_0708,
                 zid_len: zid.len() as u64,
-                zid: sce_forge_runtime::codec::Bounded::new(&zid[..]).unwrap(),
-            }),
+                zid: bytes(&zid[..]),
+            })
+            .into(),
             ..wz_codecs::lent::MsgPut::default()
         }
         .try_into_owned_in::<crate::wire::WireStorage>()
