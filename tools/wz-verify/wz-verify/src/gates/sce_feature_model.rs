@@ -4,6 +4,10 @@
 //! `sce-feature-model`: the feature model a crate's state machines are gated by is generated
 //! from the crate's own cargo features, and the committed model is the one the manifest gives.
 //!
+//! The pre-push hook and `scripts/run-ci.sh` run this gate's check as `scripts/wz-verify.sh
+//! sce_feature_model`, in place of its script. The script stays for `--write`, which writes the
+//! models, and for its selftest.
+//!
 //! The port of `scripts/lib/sce_feature_model.py`, whose docstring states what the model is and
 //! what it leaves out (`default`, a name SCE cannot spell, an implication naming another crate).
 //! `--check`, `--selftest` and `--emit CRATE` (each the whole argv, as the script compares
@@ -408,6 +412,10 @@ impl Gate for SceFeatureModel {
         "scripts/lib/sce_feature_model.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check(&self, cx: &Context) -> Report {
         let corpus = match cx.corpus() {
             Ok(corpus) => corpus,
@@ -466,6 +474,12 @@ impl Gate for SceFeatureModel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "sce_feature_model");
+    }
 
     fn arm(name: &str) {
         let corpus = Corpus::in_memory([("crates/wz-session-core/Cargo.toml", "")]);

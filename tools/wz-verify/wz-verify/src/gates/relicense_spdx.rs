@@ -3,6 +3,10 @@
 
 //! `relicense_spdx`: no tracked file still carries the SPDX expression the tree moved away from.
 //!
+//! The pre-push hook and `scripts/run-ci.sh` run this gate's check as `scripts/wz-verify.sh
+//! relicense_spdx`, in place of its script. The script stays for `--apply`, which rewrites the
+//! tree, and for its selftest.
+//!
 //! The port of `scripts/lib/relicense_spdx.py`, whose docstring says why the substitution is an
 //! exact literal, why the count is the verdict, and why a mode is required. The old expression
 //! is built by concatenation here as it is there: this file is itself a tracked file the check
@@ -306,6 +310,10 @@ impl Gate for RelicenseSpdx {
         "scripts/lib/relicense_spdx.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check(&self, cx: &Context) -> Report {
         match cx.corpus() {
             Ok(corpus) => check_corpus(corpus),
@@ -342,6 +350,12 @@ impl Gate for RelicenseSpdx {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "relicense_spdx");
+    }
 
     fn argv(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()

@@ -4,6 +4,10 @@
 //! `publish_selector_paths`: the registry of every fact the dissection's declared shape has
 //! published to a selector, kept as the append-only ledger it is.
 //!
+//! The pre-push hook and `scripts/run-ci.sh` run this gate's check as `scripts/wz-verify.sh
+//! publish_selector_paths`, in place of its script. The script stays for `--append`, which writes
+//! the ledger, and for its selftest.
+//!
 //! The port of `scripts/lib/publish_selector_paths.py`'s gate half, whose docstring (printed on a
 //! usage error) states the modes: `--check <ref>` refuses a line `<ref>` published and this
 //! tree lost or changed, `--selftest` checks the append and the comparison against fixtures. The
@@ -273,6 +277,10 @@ impl Gate for PublishSelectorPaths {
         "scripts/lib/publish_selector_paths.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &["--check", CHECK_REF]
     }
@@ -318,6 +326,12 @@ impl Gate for PublishSelectorPaths {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "publish_selector_paths");
+    }
 
     #[test]
     fn publish_selector_paths_every_selftest_check_holds() {

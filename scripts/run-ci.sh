@@ -2576,7 +2576,7 @@ layer_c0_test_discipline() {
     # row fails; a better one prints the row to commit. It reads lanes' count guards and wiring
     # here, never their runs.
     _runci_leg completeness_gate.selftest -- python3 scripts/lib/completeness_gate.py --selftest
-    _runci_leg completeness_gate --after completeness_gate.selftest -- python3 scripts/lib/completeness_gate.py --check
+    _runci_leg completeness_gate --after completeness_gate.selftest -- bash scripts/wz-verify.sh completeness_gate --check
     # R311y621 (§7.14) — the SOLO-PLANE-PAGE gate. R311y618 severed one leg of
     # `CaptureReport::is_complete` and all 229 tests stayed green: the pages
     # that should have caught it attached TWO planes, and the other plane
@@ -2960,7 +2960,7 @@ layer_c0_test_discipline() {
     # workflow file under the 500 KB past which GitHub starts no run of it
     # (OVERSIZE): every verdict of the file would be lost at once.
     _runci_leg soft_job_gate.selftest -- python3 scripts/lib/soft_job_gate.py --selftest
-    _runci_leg soft_job_gate --after soft_job_gate.selftest -- python3 scripts/lib/soft_job_gate.py --check
+    _runci_leg soft_job_gate --after soft_job_gate.selftest -- bash scripts/wz-verify.sh soft_job_gate --check
     # Every hosted job that may run on Windows lets git write paths past 260 characters before it
     # checks out: the SCE submodule holds such file names, and a job written without the step
     # fails at its checkout on every run. A text read of the workflow files.
@@ -4353,7 +4353,7 @@ layer_c0_test_discipline() {
     # element gate) is generated from the crate's own cargo features, and is held to them: a model
     # that drifted from the manifest lets a machine gate on a feature the crate does not have.
     _runci_leg sce_feature_model.selftest -- python3 scripts/lib/sce_feature_model.py --selftest
-    _runci_leg sce_feature_model --after sce_feature_model.selftest -- python3 scripts/lib/sce_feature_model.py --check
+    _runci_leg sce_feature_model --after sce_feature_model.selftest -- bash scripts/wz-verify.sh sce_feature_model --check
     # R2288 (open-debt item 610) — every refusal the framing loop can return is
     # named by a test that fires it, and the population is DERIVED from the
     # function body rather than listed.
@@ -4426,7 +4426,7 @@ layer_c0_test_discipline() {
     # a fixture `git init` tree and asserts, for every non-write arm, that the
     # fixture is UNCHANGED. Mutating either refusal reds it.
     _runci_leg relicense_spdx.selftest -- python3 scripts/lib/relicense_spdx.py --selftest
-    _runci_leg relicense_spdx --after relicense_spdx.selftest -- python3 scripts/lib/relicense_spdx.py --check
+    _runci_leg relicense_spdx --after relicense_spdx.selftest -- bash scripts/wz-verify.sh relicense_spdx --check
     # R3188 (item 747) — the upstream version CLAUDE.md states must be the pin
     # `UPSTREAM_VERSION` enforces; a bullet that states none FAILS, not passes.
     _runci_leg claude_md_upstream_pin_gate.selftest -- bash scripts/wz-verify.sh claude_md_upstream_pin_gate --selftest
@@ -4442,7 +4442,7 @@ layer_c0_test_discipline() {
     # origin/main holds that this tree lost or changed is refused (a moved field is renamed in
     # dissect_schema::RENAMED). Where origin/main is not in the clone the check says so.
     _runci_leg publish_selector_paths.selftest -- python3 scripts/lib/publish_selector_paths.py --selftest
-    _runci_leg publish_selector_paths --after publish_selector_paths.selftest -- python3 scripts/lib/publish_selector_paths.py --check origin/main
+    _runci_leg publish_selector_paths --after publish_selector_paths.selftest -- bash scripts/wz-verify.sh publish_selector_paths --check origin/main
     # The stats golden's provenance line against the oracle's lock (round 3976 moved the pin and the
     # golden kept its old versions; Layer E17 is where that showed, hosted and a build later).
     _runci_leg zenoh_stats_golden.header-selftest -- bash scripts/wz-verify.sh zenoh_stats_golden --header-selftest

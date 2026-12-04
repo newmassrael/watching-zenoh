@@ -5,6 +5,10 @@
 //! command's failure into a warning) is declared in `deploy/soft_jobs.json` with a promise and an
 //! expiry, and keeps it.
 //!
+//! The pre-push hook and `scripts/run-ci.sh` run this gate's check as `scripts/wz-verify.sh
+//! soft_job_gate`, in place of its script. The script stays for `--hosted` and `--hosted-last`,
+//! which ask GitHub, and for its selftest.
+//!
 //! The port of `scripts/lib/soft_job_gate.py` in its pure modes: `--check [--today YYYY-MM-DD]`
 //! and `--selftest`, whose hosted arms drive the hosted reading over fixtures. `--hosted` and
 //! `--hosted-last` ask GitHub's API through `gh`; they stay with the script, and the port refuses
@@ -3013,6 +3017,10 @@ impl Gate for SoftJobGate {
         "scripts/lib/soft_job_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check(&self, cx: &Context) -> Report {
         run_check(cx, today_utc())
     }
@@ -3045,6 +3053,12 @@ impl Gate for SoftJobGate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "soft_job_gate");
+    }
 
     fn arms_of(f: impl FnOnce(&mut Arms)) -> Arms {
         let mut arms = Arms::new();

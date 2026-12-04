@@ -4,6 +4,10 @@
 //! `completeness`: the completeness scoreboard, four criteria each held to a ratchet row of
 //! `deploy/completeness_ratchet.json`.
 //!
+//! The pre-push hook and `scripts/run-ci.sh` run this gate's check as `scripts/wz-verify.sh
+//! completeness_gate`, in place of its script. The script stays for the criterion that reads the
+//! catalogue `WZ_FEATURE_CATALOGUE` names, which the port refuses, and for its selftest.
+//!
 //! The port of `scripts/lib/completeness_gate.py`, whose docstring states the criteria, where
 //! each figure comes from and what the board does not claim. `--check`, `--report` and
 //! `--selftest` print what the script prints, byte for byte, on a tree where the two readers
@@ -1908,6 +1912,10 @@ impl Gate for CompletenessGate {
         "scripts/lib/completeness_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn cli(&self) -> Cli {
         CLI
     }
@@ -1950,6 +1958,12 @@ impl Gate for CompletenessGate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "completeness_gate");
+    }
 
     #[test]
     fn completeness_gate_selftest_passes_every_case() {
