@@ -3,11 +3,20 @@
 
 //! `bounded-output-parity`: every bounded read says what its ceiling cost.
 //!
-//! The port of `scripts/lib/bounded_output_parity.py`, whose docstring states the four checks and
-//! what it deliberately does not check. [`DOORS`] and [`EMITTERS`] hold the script's rows; the
-//! script's notes say which document each door emits.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh bounded_output_parity`.
+//! It is the port of the script of the same name, whose output it gave byte for byte; that script
+//! is deleted, and the rule is this file's. Each row's note says which document its door emits.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! Every bounded read says what its ceiling cost. Every entry point whose body builds a bounded
+//! dissection (`from_capture_bounded`, `from_capture_declaring_bounded`) is a row of [`DOORS`],
+//! read from the code and not from a naming convention; every row names a door that still exists
+//! and a test that exists and asserts on `dropped_by_limits`; and every emitter a bounded door
+//! writes through ([`EMITTERS`]) renders that group. That the counters are correct is the pinned
+//! tests' question, not this gate's.
+//!
+//! # Differences from the script
 //!
 //! 1. A source the script reads that is not in the tree ends the script with a Python traceback
 //!    (`read_text` raises); the port prints the traceback's last line, the `FileNotFoundError`,
@@ -332,6 +341,10 @@ impl Gate for BoundedOutputParity {
         "scripts/lib/bounded_output_parity.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     /// The script takes no argument.
     fn check_args(&self) -> &'static [&'static str] {
         &[]
@@ -359,6 +372,12 @@ mod tests {
     use super::{extern_c_bodies, fn_body, run, strip_comments, with_constants, CAPI, CLI};
     use std::path::Path;
     use wz_corpus::Corpus;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "bounded_output_parity");
+    }
 
     /// A tree whose every door and emitter holds, one file per source the gate reads.
     fn sound() -> Vec<(String, String)> {

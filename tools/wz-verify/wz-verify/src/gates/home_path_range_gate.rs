@@ -4,18 +4,24 @@
 //! `home-path-range`: a commit in the pushed range that ADDS a line naming the pusher's home
 //! directory is refused, even when a later commit removes it and the tip is clean.
 //!
-//! The port of `scripts/lib/home_path_range_gate.py`, whose docstring states the defect, the
-//! measure (per commit, per changed blob, lines naming the term against every parent; a merge
-//! charged only for what it adds itself; the ledger's files counted as one) and what it will not
-//! do. `--term <home> --range <base>..<tip> [--repo REPO]` and `--selftest` print what the script
-//! prints, on the same streams, with the same exit codes, and the argv is read as its argparse
-//! reads it.
+//! The gate `scripts/lib/home-path-scan.sh` and Layer C0 of `scripts/run-ci.sh` run, as
+//! `scripts/wz-verify.sh home_path_range_gate`. It is the port of the script of the same name,
+//! whose output it gave byte for byte; that script is deleted, and the rule is this file's. `--term
+//! <home> --range <base>..<tip> [--repo REPO]` and `--selftest` print what the script printed, on
+//! the same streams, with the same exit codes, and the argv is read as its argparse read it.
+//!
+//! # The rule
+//!
+//! A home path in a commit is published even when the tip is clean. For every commit of the pushed
+//! range and every file it changes against a parent, a commit whose count of lines naming the term
+//! is higher than every parent's added one, and is refused; a merge is charged only for what it
+//! adds itself, and the ledger's files are counted as one.
 //!
 //! It reads commits, not a tree, so its reads are git's (`rev-list`, `diff-tree`, `cat-file`),
 //! taken through `wz_corpus::git::command`; the selftest commits real fixture repositories, as
 //! the script's does, because the property is about what git stores.
 //!
-//! Deliberate differences:
+//! # Differences from the script
 //!
 //! 1. git runs without the variables that locate a repository (`GIT_DIR`, `GIT_WORK_TREE`, ...),
 //!    as every reader of `wz_corpus::git` does, so `--repo` is the repository read even inside
@@ -745,6 +751,10 @@ impl Gate for HomePathRangeGate {
         "scripts/lib/home_path_range_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &["--selftest"]
     }
@@ -788,6 +798,12 @@ impl Gate for HomePathRangeGate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "home_path_range_gate");
+    }
 
     fn arm_holds(arm: Arm) {
         let mut failures = Vec::new();

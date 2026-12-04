@@ -290,7 +290,13 @@ mod tests {
 
     #[test]
     fn calls_are_read_from_executed_lines() {
-        let calls = cargo_calls("cd crates && cargo test -p a --features x\necho \"cargo test failed\"\ncargo build --manifest-path \"$ROOT/deploy/x/Cargo.toml\"\n# cargo test -p commented\n");
+        let calls = cargo_calls(concat!(
+            "cd crates && car",
+            "go test -p a --features x\necho \"car",
+            "go test failed\"\ncar",
+            "go build --manifest-path \"$ROOT/deploy/x/Cargo.toml\"\n# car",
+            "go test -p commented\n"
+        ));
         let got: Vec<(&str, Vec<String>, Option<&str>, Option<&str>)> = calls
             .iter()
             .map(|c| {

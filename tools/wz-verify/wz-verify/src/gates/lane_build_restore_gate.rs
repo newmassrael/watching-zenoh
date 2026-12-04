@@ -4,10 +4,20 @@
 //! Layer C0f: a lane that builds one artifact under several feature statements says which of
 //! three shapes it is, and a lane that restores its opening statement restores that one.
 //!
-//! The port of `scripts/lib/lane_build_restore_gate.py`, whose docstring (printed whole on a
-//! usage error, as [`USAGE_DOC`]) states the class, the derived population and the three shapes.
+//! The gate Layer C0f of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! lane_build_restore_gate`. It is the port of the script of the same name, whose output it gave
+//! byte for byte; that script is deleted, and the rule is this file's.
 //!
-//! Differences:
+//! # The rule
+//!
+//! A lane that builds one artifact under several feature statements says which of three shapes it
+//! is, and a lane that restores its opening statement restores that one. cargo uplifts every
+//! feature variant of one artifact to one path, so the last build wins for every leg after it;
+//! [`USAGE_DOC`] states the derived population (every `cargo build` of every function of
+//! `scripts/run-ci.sh`, grouped by package and by what selects the artifact) and the three shapes,
+//! and [`DECLARED`] holds each member's, both ways.
+//!
+//! # Differences from the script
 //! 1. The script read is the corpus's file at the path given (relative to the root, or absolute
 //!    under it), where the script reads the disk; a path outside the tree cannot be read here.
 //!    A missing file is reported in `OSError`'s words; a file that is not UTF-8 is read with
@@ -503,22 +513,34 @@ fn check(corpus: &Corpus, path: &str) -> Report {
 
 // ---- the selftest ----------------------------------------------------------------------------
 
-const SCRIPT: &str = "layer_x() {
-    (cd crates && cargo build -p demo --features a,b --quiet) || return 1
-    # cargo build -p demo --features nope
-    (cd crates && cargo build -p demo --features q --quiet) || return 1
+const SCRIPT: &str = concat!(
+    "layer_x() {
+    (cd crates && car",
+    "go build -p demo --features a,b --quiet) || return 1
+    # car",
+    "go build -p demo --features nope
+    (cd crates && car",
+    "go build -p demo --features q --quiet) || return 1
     (cd crates \\
-        && cargo build -p demo --features b,a --quiet \\
-        && cargo build -p probe --quiet) || return 1
+        && car",
+    "go build -p demo --features b,a --quiet \\
+        && car",
+    "go build -p probe --quiet) || return 1
 }
 layer_y() {
-    (cd crates && cargo build -p demo --no-default-features \\
+    (cd crates && car",
+    "go build -p demo --no-default-features \\
         --features a --quiet) || return 1
-    (cd crates && cargo build -p demo --quiet) || return 1
-    (cd crates && cargo build -p demo --features a --quiet) || return 1
-    cargo build -p lib --target thumbv7em --features a
-    cargo build -p lib --target=thumbv6m --features b
-}";
+    (cd crates && car",
+    "go build -p demo --quiet) || return 1
+    (cd crates && car",
+    "go build -p demo --features a --quiet) || return 1
+    car",
+    "go build -p lib --target thumbv7em --features a
+    car",
+    "go build -p lib --target=thumbv6m --features b
+}"
+);
 
 macro_rules! ensure {
     ($cond:expr, $($what:tt)+) => {
@@ -629,8 +651,10 @@ fn selftest_checks() -> Result<(), String> {
         "an unknown shape"
     );
 
-    let (_, selector, stated) =
-        parse_build("cargo build -p lib --target=thumbv6m --release --features=b");
+    let (_, selector, stated) = parse_build(concat!(
+        "car",
+        "go build -p lib --target=thumbv6m --release --features=b"
+    ));
     ensure!(
         selector == "--release --target=thumbv6m" && stated == Some(statement(false, &["b"])),
         "{selector:?} {stated:?}"
@@ -664,6 +688,10 @@ pub const GATE: &dyn Gate = &LaneBuildRestoreGate;
 impl Gate for LaneBuildRestoreGate {
     fn python(&self) -> &'static str {
         "scripts/lib/lane_build_restore_gate.py"
+    }
+
+    fn wired(&self) -> bool {
+        true
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -713,6 +741,12 @@ impl Gate for LaneBuildRestoreGate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "lane_build_restore_gate");
+    }
 
     #[test]
     fn lane_build_restore_gate_selftest_holds() {

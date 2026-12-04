@@ -4,13 +4,24 @@
 //! `capi-c-abi-provenance`: every api-compat-c footprint is attributed to upstream's own
 //! declaration, and every one that moves across the arms derives to upstream's own number.
 //!
-//! The port of `scripts/lib/capi_c_abi_provenance.py`, whose docstring states the three checks.
-//! The crate's two source files are read through the corpus when they are under the root; the
-//! generator tables (a product of `scripts/check-capi-c-opaque-arms.sh`, under the artifact
-//! root, `pylib::artifact_root`) and zenoh-c's opaque-type source (outside the tree) are read
-//! from the disk, as the script reads them.
+//! The gate the api-compat-c job of CI and Layers C0 and C1cc of `scripts/run-ci.sh` run, as
+//! `scripts/wz-verify.sh capi_c_abi_provenance`. It is the port of the script of the same name,
+//! whose output it gave byte for byte; that script is deleted, and the rule is this file's. The
+//! crate's two source files are read through the corpus when they are under the root; the generator
+//! tables (a product of `scripts/check-capi-c-opaque-arms.sh`, under the artifact root,
+//! `pylib::artifact_root`) and zenoh-c's opaque-type source (outside the tree) are read from the
+//! disk, as the script read them.
 //!
-//! Differences:
+//! # The rule
+//!
+//! Every api-compat-c footprint is attributed to upstream's own declaration. The origin table
+//! covers exactly the layout names of `abi.rs`; every row claiming an upstream Rust type agrees
+//! with upstream's `get_opaque_type_data!` declaration; and every type whose footprint moves across
+//! the four feature arms has a composition row that evaluates to upstream's own number on each arm,
+//! the moving population derived from upstream's generated tables. An empty population on any of
+//! the three is a failure.
+//!
+//! # Differences from the script
 //! 1. A crate source under the root that is not a file of the corpus (an ignored file) is
 //!    absent here (`pylib::test_sources`, difference 1); a file that is not UTF-8 is read with
 //!    its invalid bytes replaced, where the script stops on the two crate sources.
@@ -751,6 +762,10 @@ impl Gate for CapiCAbiProvenance {
         "scripts/lib/capi_c_abi_provenance.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &[]
     }
@@ -790,6 +805,12 @@ mod tests {
     };
     use crate::gate::Report;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "capi_c_abi_provenance");
+    }
 
     #[test]
     fn capi_c_abi_provenance_selftest_passes_every_case() {

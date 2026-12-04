@@ -3,10 +3,19 @@
 
 //! `round-prose-shape`: a ledger bullet file holds one bullet per line.
 //!
-//! The port of `scripts/lib/round_prose_shape.py`, whose docstring states the defect (a
-//! wrapped paragraph becomes a bullet per physical line) and the two shapes refused.
+//! The gate `scripts/append-round.sh` and Layer C0 of `scripts/run-ci.sh` run, as
+//! `scripts/wz-verify.sh round_prose_shape`. It is the port of the script of the same name, whose
+//! output it gave byte for byte; that script is deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! A ledger bullet file holds one bullet per line, because the ledger reads each non-empty line as
+//! a bullet and a wrapped paragraph becomes a bullet per physical line. A line that continues the
+//! one before it is refused: an indented line that does not open with `- `, or a line opening
+//! lower-case after one that ends without closing punctuation. The decision file is prose and is
+//! not read.
+//!
+//! # Differences from the script
 //!
 //! 1. `--bullets` reads the files it is handed from the disk (they are a round's arguments,
 //!    not the tree's), relative to the tree's root; an unreadable one is refused with
@@ -163,6 +172,10 @@ impl Gate for RoundProseShape {
         "scripts/lib/round_prose_shape.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &["--selftest"]
     }
@@ -201,6 +214,12 @@ mod tests {
     use super::{bullets, continuations, selftest_cases, RoundProseShape, CLEAN, WRAPPED};
     use crate::gate::{Context, Gate};
     use std::path::PathBuf;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "round_prose_shape");
+    }
 
     #[test]
     fn round_prose_shape_accepts_every_clean_text() {

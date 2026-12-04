@@ -3,15 +3,23 @@
 
 //! `dissect-feature-census`: the codec space against the set the `dissect` feature selects.
 //!
-//! The port of `scripts/lib/dissect_feature_census.py`, whose docstring states why the census
-//! exists, what a missing feature costs and why it asks cargo rather than parsing TOML. Its
-//! output is that script's, byte for byte.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh dissect_feature_census`.
+//! It is the port of the script of the same name, whose output it gave byte for byte; that script
+//! is deleted, and the rule is this file's.
+//!
+//! # The rule
+//!
+//! The `dissect` feature selects the whole codec space. Every `codec-*` feature `wz-codecs`
+//! declares is selected by `dissect` or excluded with a reason in [`EXCLUDED`], and no exclusion is
+//! stale; both sides are read from `cargo metadata`, so a new codec feature is a finding until
+//! someone decides it. A MID whose codec is not in the build has a walker no generated codec
+//! confirms.
 //!
 //! The script reads no argument and has no `--selftest`: whatever its argv, it runs the census.
 //! So this gate's `main` runs it for any argv, and its `selftest` is the census too; the rules
 //! are driven over fixtures by the cargo tests below.
 //!
-//! Deliberate differences:
+//! # Differences from the script
 //!
 //! 1. The feature tables come from `Corpus::cargo_metadata` run in `crates/` with
 //!    `--format-version=1 --no-deps`, where the script names `--manifest-path crates/Cargo.toml`
@@ -252,6 +260,10 @@ impl Gate for DissectFeatureCensus {
         "scripts/lib/dissect_feature_census.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &[]
     }
@@ -274,6 +286,12 @@ impl Gate for DissectFeatureCensus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "dissect_feature_census");
+    }
 
     fn features(rows: &[(&str, &[&str])]) -> Features {
         rows.iter()

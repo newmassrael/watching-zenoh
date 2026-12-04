@@ -5,10 +5,20 @@
 //! `sce-rust-runtime`'s `no_std` or the session core's `rx-lent-only`, derived from the
 //! resolved feature graph.
 //!
-//! The port of `scripts/lib/nostd_workspace_members.py`, whose docstring states why the set is
-//! derived per member rather than from the workspace's unified graph.
+//! The gate `scripts/lib/workspace-check-gate.sh` and Layers C1, C1cap, C1ns and C2 of
+//! `scripts/run-ci.sh` run, as `scripts/wz-verify.sh nostd_workspace_members`. It is the port of
+//! the script of the same name, whose output it gave byte for byte; that script is deleted, and the
+//! rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! The members of the `crates` workspace whose own build (`cargo tree -p <member>`, its default
+//! features and its dev-dependencies) enables `sce-rust-runtime`'s `no_std` or the session core's
+//! `rx-lent-only` cannot share a feature-unified graph with `wz-runtime-tokio`, so the workspace
+//! lanes exclude them and test them on their own lanes. The set is derived per member from the
+//! resolved feature graph, never written by hand.
+//!
+//! # Differences from the script
 //!
 //! 1. `cargo metadata` and `cargo tree` are the corpus's runs, each answered once per process.
 //! 2. A cargo that cannot be started, or output that is not JSON, is named in the corpus's words,
@@ -287,6 +297,10 @@ impl Gate for NostdWorkspaceMembers {
         "scripts/lib/nostd_workspace_members.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &[]
     }
@@ -320,6 +334,12 @@ impl Gate for NostdWorkspaceMembers {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "nostd_workspace_members");
+    }
 
     #[test]
     fn nostd_workspace_members_cases_hold() {

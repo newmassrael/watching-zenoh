@@ -5,12 +5,19 @@
 //! them, and pin the reader's blind spots (a doc link a macro emits or a `#[doc]` attribute
 //! writes, naming a foreign wz crate) empty.
 //!
-//! The port of `scripts/lib/doclink_dependents.py`, whose docstring states why the link text and
-//! not the dependency graph is the population, and how an unqualified link is resolved through
-//! the file's imports and the re-export chains. Its output is that script's, byte for byte, on a
-//! tree where the two readers agree.
+//! The gate `scripts/lib/changed_crate_packages.py` and Layer C0d of `scripts/run-ci.sh` run, as
+//! `scripts/wz-verify.sh doclink_dependents`. It is the port of the script of the same name, whose
+//! output it gave byte for byte; that script is deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! A crate set expands to every workspace crate whose docs link into one of them, qualified
+//! (`[wz_x::Foo]`) or unqualified through the file's imports and the re-export chains, as rustdoc
+//! resolves them; the link text, not the dependency graph, is the population that can break. The
+//! reader's blind spots (a doc link a macro emits or a `#[doc]` attribute writes, naming a foreign
+//! wz crate) are pinned empty.
+//!
+//! # Differences from the script
 //!
 //! 1. The files read are the corpus's `crates/**.rs`: the tracked ones and the untracked ones git
 //!    does not ignore, where the Python walks the directory (an ignored file outside a `target`
@@ -388,6 +395,10 @@ impl Gate for DoclinkDependents {
         "scripts/lib/doclink_dependents.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &["--check-blind-spots"]
     }
@@ -455,6 +466,12 @@ impl Gate for DoclinkDependents {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "doclink_dependents");
+    }
 
     #[test]
     fn doclink_dependents_selftest_holds() {

@@ -1079,7 +1079,7 @@ jobs:
         # lane-parity gate reddened hosted CI for exactly that, one push later.
         # Same reason C0i / C0b / C0d / C0e are lanes here: it reads run-ci.sh
         # as text, needs only python3, and costs ~0s. Every lane, not only Z,
-        # since open-debt item 212 (scripts/lib/lane_build_restore_gate.py).
+        # since open-debt item 212 (tools/wz-verify/wz-verify/src/gates/lane_build_restore_gate.rs).
         run: bash scripts/run-ci.sh --layer C0f
 
       # Layers B and B2 are NOT here any more: R3016 peeled them, with the
@@ -4622,7 +4622,7 @@ jobs:
       - name: Layer C1bm — pico unixpipe/quic --listen admit (R311y413)
         run: bash scripts/run-ci.sh --layer C1bm
       # wz-capi-pico's default build is the cooperative engine, which Layer C1's workspace graph
-      # cannot hold beside the tokio runtime (nostd_workspace_members.py derives it out): its tests
+      # cannot hold beside the tokio runtime (nostd_workspace_members derives it out): its tests
       # and clippy run here, on the default build and on the tokio engine's until phase P5.
       - name: Layer C1pc — wz-capi-pico on each engine
         run: bash scripts/run-ci.sh --layer C1pc
@@ -5912,7 +5912,7 @@ jobs:
         run: bash scripts/run-ci.sh --layer C1n
 
       # R2948 — every member C1 excludes for no_std, tested isolated. The
-      # population is `nostd_workspace_members.py`'s, so wz-runtime-zephyr's
+      # population is `nostd_workspace_members`'s, so wz-runtime-zephyr's
       # host tests (excluded since R2940, laneless) run here.
       - name: Layer C1ns — no_std-forcing members, isolated (R2948)
         run: bash scripts/run-ci.sh --layer C1ns
@@ -6709,7 +6709,7 @@ jobs:
         # either it FAILS rather than skipping, and it refuses a read of three
         # tables out of four, because the moving-type population is derived from
         # all of them and a partial derivation under-reports it.
-        run: python3 scripts/lib/capi_c_abi_provenance.py
+        run: bash scripts/wz-verify.sh capi_c_abi_provenance
 
       # valgrind is in this job's list file, installed with the rest: Layer C1cc
       # runs zenoh-c's own tests against wz, two of them (`z_leak_pub_sub_test`,

@@ -249,7 +249,7 @@ if (( check_only == 0 )) || (( ${#prose_files[@]} > 0 )); then
     # Item 182 -- the CLI reads each line of a bullet file as one bullet, so a
     # hard-wrapped paragraph freezes as dozens of fragments.
     if (( ${#bullet_files[@]} > 0 )) \
-        && ! python3 "$repo_root/scripts/lib/round_prose_shape.py" --bullets "${bullet_files[@]}"; then
+        && ! bash scripts/wz-verify.sh round_prose_shape --bullets "${bullet_files[@]}"; then
         echo "" >&2
         echo "append-round: the entry was NOT appended; unwrap the bullet file." >&2
         exit 1

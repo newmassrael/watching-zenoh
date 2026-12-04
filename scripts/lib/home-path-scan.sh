@@ -274,7 +274,7 @@ wz_home_path_pending() {
 #
 # The measure and its reasons (a per-commit INCREASE over the parents, so the
 # 137 ledger lines already published are the floor and not a permanent red; a
-# merge charged only for what it adds itself) live in `home_path_range_gate.py`.
+# merge charged only for what it adds itself) live in `home_path_range_gate`.
 # This wrapper only keeps the TERM definition in one place: the same
 # `wz_home_path_term_state` the other three entry points use.
 wz_home_path_range() {
@@ -295,7 +295,7 @@ wz_home_path_range() {
         echo "    check scanned NOTHING and must not report green." >&2
         return 1
     fi
-    python3 scripts/lib/home_path_range_gate.py --term "$HOME" --range "$range"
+    bash scripts/wz-verify.sh home_path_range_gate --term "$HOME" --range "$range"
 }
 
 # Refuse any home-directory path in a tracked file.

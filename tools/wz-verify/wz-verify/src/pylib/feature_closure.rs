@@ -165,7 +165,11 @@ mod tests {
 
     #[test]
     fn feature_closure_reads_two_chained_builds_as_two() {
-        let text = "x() {\n    (cd crates \\\n        && cargo build -p demo --quiet --features \\\n            a,b \\\n        && cargo build -p probe --quiet) || return 1\n}\n";
+        let text = concat!(
+            "x() {\n    (cd crates \\\n        && car",
+            "go build -p demo --quiet --features \\\n            a,b \\\n        && car",
+            "go build -p probe --quiet) || return 1\n}\n"
+        );
         let builds = cargo_builds(text);
         assert_eq!(builds.len(), 2);
         assert_eq!(builds[0].1.as_deref(), Some("demo"));
@@ -176,7 +180,12 @@ mod tests {
 
     #[test]
     fn feature_closure_skips_a_commented_build_and_reads_the_equals_form() {
-        let text = "# cargo build -p nope --features z\ncargo build -p lib --features=\"wz/x,y\"\ncargo build --release\n";
+        let text = concat!(
+            "# car",
+            "go build -p nope --features z\ncar",
+            "go build -p lib --features=\"wz/x,y\"\ncar",
+            "go build --release\n"
+        );
         let builds = cargo_builds(text);
         assert_eq!(
             builds,
@@ -191,7 +200,11 @@ mod tests {
     fn feature_closure_refuses_a_shell_assembled_demo_list() {
         let corpus = Corpus::in_memory([(
             RUN_CI,
-            "a() {\n    cargo build -p wz-ap-demo --features a,b\n    cargo build -p wz-ap-demo --features \"$feats\"\n}\n",
+            concat!(
+                "a() {\n    car",
+                "go build -p wz-ap-demo --features a,b\n    car",
+                "go build -p wz-ap-demo --features \"$feats\"\n}\n"
+            ),
         )]);
         let refused = ap_demo_lane_features(&corpus).expect_err("a $ list is refused");
         assert_eq!(
@@ -201,7 +214,11 @@ mod tests {
         );
         let plain = Corpus::in_memory([(
             RUN_CI,
-            "cargo build -p wz-ap-demo --features b,a\ncargo build -p other --features z\n",
+            concat!(
+                "car",
+                "go build -p wz-ap-demo --features b,a\ncar",
+                "go build -p other --features z\n"
+            ),
         )]);
         assert_eq!(ap_demo_lane_features(&plain), Ok(strings(&["a", "b"])));
     }
@@ -209,11 +226,16 @@ mod tests {
     #[test]
     fn feature_closure_reads_each_build_of_a_lane() {
         let text = concat!(
-            "cd crates && cargo build -p wz-a --features x,y && cargo build -p wz-b\n",
-            "  # cargo build -p wz-commented --features z\n",
-            "cargo build --release --package wz-c --features \\\n",
+            "cd crates && car",
+            "go build -p wz-a --features x,y && car",
+            "go build -p wz-b\n",
+            "  # car",
+            "go build -p wz-commented --features z\n",
+            "car",
+            "go build --release --package wz-c --features \\\n",
             "    \"p,wz/transport-stats\" --bin d\n",
-            "cargo build -p wz-d --features=q,,r; echo done\n",
+            "car",
+            "go build -p wz-d --features=q,,r; echo done\n",
             "cargo build -p\n",
         );
         let builds = cargo_builds(text);
@@ -235,7 +257,10 @@ mod tests {
 
     #[test]
     fn feature_closure_offsets_bytes_and_prints_characters() {
-        let text = "# \u{e9}\ncargo build -p wz-ap-demo --features \"$feats\"\n";
+        let text = concat!(
+            "# \u{e9}\ncar",
+            "go build -p wz-ap-demo --features \"$feats\"\n"
+        );
         let builds = cargo_builds(text);
         assert_eq!(builds[0].0, 5);
         assert_eq!(&text[builds[0].0..builds[0].0 + 11], "cargo build");
@@ -251,8 +276,13 @@ mod tests {
     fn feature_closure_unions_the_demo_lanes_and_needs_the_lane_script() {
         let corpus = Corpus::in_memory([(
             RUN_CI,
-            "cargo build -p wz-ap-demo --features b,a\r\ncargo build -p wz-ap-demo --features \
-             a,c\r\ncargo build -p wz-other --features z\r\n",
+            concat!(
+                "car",
+                "go build -p wz-ap-demo --features b,a\r\ncar",
+                "go build -p wz-ap-demo --features \
+             a,c\r\ncar",
+                "go build -p wz-other --features z\r\n"
+            ),
         )]);
         assert_eq!(
             ap_demo_lane_features(&corpus),

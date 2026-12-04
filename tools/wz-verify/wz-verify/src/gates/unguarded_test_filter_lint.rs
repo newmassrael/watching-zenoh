@@ -734,39 +734,56 @@ fn check_text(text: &str) -> Report {
     report
 }
 
-const FIXTURE: &str = r#"
+const FIXTURE: &str = concat!(
+    r#"
 layer_x() {
-    # a comment naming cargo test -p p --lib commented_out
+    # a comment naming car"#,
+    r#"go test -p p --lib commented_out
     _runci_guarded_test "X guarded (with parens)" 3 \
-        cargo test -p p --lib guarded_filter --quiet || return 1
-    (cd crates && cargo test -p p --features a --lib bare_filter --quiet) \
+        car"#,
+    r#"go test -p p --lib guarded_filter --quiet || return 1
+    (cd crates && car"#,
+    r#"go test -p p --features a --lib bare_filter --quiet) \
         || return 1
-    echo "  X FAIL: \`cargo test -p p --lib in_a_string\` exited non-zero"
-    out="$( (cd crates && cargo test -p p --lib counted --quiet) 2>&1 \
+    echo "  X FAIL: \`car"#,
+    r#"go test -p p --lib in_a_string\` exited non-zero"
+    out="$( (cd crates && car"#,
+    r#"go test -p p --lib counted --quiet) 2>&1 \
         | tee /dev/stderr )" || return 1
     n="$(_runci_passed_count <<<"$out")"
-    other="$(cd crates && cargo test -p p --lib captured_uncounted --quiet 2>&1)"
+    other="$(cd crates && car"#,
+    r#"go test -p p --lib captured_uncounted --quiet 2>&1)"
     echo "$other"
-    listing="$(cd crates && cargo test -p p --lib listed -- --list 2>/dev/null)"
+    listing="$(cd crates && car"#,
+    r#"go test -p p --lib listed -- --list 2>/dev/null)"
     cat >"$stub" <<'EOF'
-cargo test -p p --lib in_a_heredoc
+car"#,
+    r#"go test -p p --lib in_a_heredoc
 EOF
-    (cd crates && cargo test -p p --quiet) || return 1
+    (cd crates && car"#,
+    r#"go test -p p --quiet) || return 1
     wz_test_args p f
-    (cd crates && cargo test -p p "${WZ_TEST_ARGS[@]}" --quiet) || return 1
-    _runci_leg one -- cargo test -p p --lib under_a_leg --quiet
+    (cd crates && car"#,
+    r#"go test -p p "${WZ_TEST_ARGS[@]}" --quiet) || return 1
+    _runci_leg one -- car"#,
+    r#"go test -p p --lib under_a_leg --quiet
     ( case "$mode" in
         a) echo one ;;
         *) echo two ;;
       esac
-      cargo test -p p --lib after_a_case -- --exact --quiet ) || return 1
-    hand="$(cd crates && cargo test -p p --lib grepped --quiet 2>&1)"
+      car"#,
+    r#"go test -p p --lib after_a_case -- --exact --quiet ) || return 1
+    hand="$(cd crates && car"#,
+    r#"go test -p p --lib grepped --quiet 2>&1)"
     grep -qE '^test result: ok\. [1-9][0-9]* passed' <<< "$hand" || return 1
 }
 layer_y() {
-    (cd crates && cargo test -p p --lib exempted --quiet && cargo test -p p --lib exempted)
+    (cd crates && car"#,
+    r#"go test -p p --lib exempted --quiet && car"#,
+    r#"go test -p p --lib exempted)
 }
-"#;
+"#
+);
 
 /// The selftest's findings; none when every case holds.
 fn selftest_findings() -> Vec<String> {

@@ -268,7 +268,7 @@ fi
 # is published. This reads the commits themselves: for each one, the lines naming
 # $HOME in every changed file against its parent's. An INCREASE is refused; the
 # lines already published (the ledger's) are the floor, not a permanent red.
-# `home_path_range_gate.py` holds the measure; the range is the one gate 0c uses.
+# `home_path_range_gate` holds the measure; the range is the one gate 0c uses.
 # With no base (a new ref and no origin/main) the range is the whole history,
 # which legitimately contains the commits that brought those lines in, so the
 # gate says it did not run rather than printing a green.

@@ -4,11 +4,20 @@
 //! `dissect-label-census`: every value a dissect `FieldValue::Label` carries is decided, and
 //! the decided vocabularies are held to the vendored zenoh-pico's numbered enum members.
 //!
-//! The port of `scripts/lib/dissect_label_census.py`, whose docstring states the three
-//! invariants. The script reads no argument and has no selftest: it runs its census whatever its
-//! argv says, and so does the port, its selftest included.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh dissect_label_census`.
+//! It is the port of the script of the same name, whose output it gave byte for byte; that script
+//! is deleted, and the rule is this file's. It reads no argument, as the script read none: it runs
+//! its census whatever its argv says, `--selftest` included.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! Every value a dissect `FieldValue::Label` carries is decided: every `label(..)` site's value
+//! expression is decided here (by a function, by a method or by zenoh-pico's numbered enum
+//! members), every literal a decided walker can emit is a pico member or is declared with a reason,
+//! and no declared exception is stale. Placement (which carriers emit a label) is `dissect.rs`'s
+//! own tests' business.
+//!
+//! # Differences from the script
 //!
 //! 1. The pico header is read from the corpus of the `vendor/zenoh-pico` submodule, the blobs of
 //!    the submodule's own HEAD (`Corpus::submodule`), where the script reads the file in the
@@ -500,6 +509,10 @@ impl Gate for DissectLabelCensus {
         "scripts/lib/dissect_label_census.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     /// The script takes no argument.
     fn check_args(&self) -> &'static [&'static str] {
         &[]
@@ -525,6 +538,12 @@ impl Gate for DissectLabelCensus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "dissect_label_census");
+    }
 
     const SRC: &str = concat!(
         "fn label(name: &'static str, span: Span, value: &'static str) {}\n",
