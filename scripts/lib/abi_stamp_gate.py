@@ -249,11 +249,11 @@ def selftest() -> int:
 
     good = EXPECTED["capi-pico"]
     clean = stamp_bytes("capi-pico", good["revision"], good["layout"])
-    elf = mini_elf([(elf_facts.STAMP_SECTION, "wz", 1, clean)])
+    elf = mini_elf([(elf_facts.STAMP_SECTION, elf_facts.STAMP_OWNER, 1, clean)])
 
     # The control: a clean stamp in every ELF shape reads back and raises no finding.
     for cls, order in [(64, "<"), (32, "<"), (64, ">"), (32, ">")]:
-        data = mini_elf([(elf_facts.STAMP_SECTION, "wz", 1, clean)], cls, order)
+        data = mini_elf([(elf_facts.STAMP_SECTION, elf_facts.STAMP_OWNER, 1, clean)], cls, order)
         stamp = elf_facts.read_abi_stamp(data)
         expect(f"a clean stamp was misread in ELF{cls} {order!r}", stamp["revision"] == good["revision"])
         expect("the clean control raised a finding", stamp_findings("capi-pico", stamp) == [])
@@ -265,23 +265,23 @@ def selftest() -> int:
             return False
         return True
 
-    s = elf_facts.STAMP_SECTION
+    s, o = elf_facts.STAMP_SECTION, elf_facts.STAMP_OWNER
     expect("a file with no note was read as a stamp", not reads(mini_elf([("other", "x", 1, b"abcd")])))
-    expect("two stamps were read as one", not reads(mini_elf([(s, "wz", 1, clean), (s, "wz", 1, clean)])))
-    expect("a stamp in the wrong section was accepted", not reads(mini_elf([("other", "wz", 1, clean)])))
+    expect("two stamps were read as one", not reads(mini_elf([(s, o, 1, clean), (s, o, 1, clean)])))
+    expect("a stamp in the wrong section was accepted", not reads(mini_elf([("other", o, 1, clean)])))
     expect("a note of another owner was read as a stamp", not reads(mini_elf([(s, "gnu", 1, clean)])))
-    expect("a note of another type was read as a stamp", not reads(mini_elf([(s, "wz", 2, clean)])))
-    expect("a stamp with no NUL was accepted", not reads(mini_elf([(s, "wz", 1, clean[:-1])])))
-    expect("schema 2 was accepted", not reads(mini_elf([(s, "wz", 1, stamp_bytes("capi-pico", 1, {}, schema=2))])))
+    expect("a note of another type was read as a stamp", not reads(mini_elf([(s, o, 2, clean)])))
+    expect("a stamp with no NUL was accepted", not reads(mini_elf([(s, o, 1, clean[:-1])])))
+    expect("schema 2 was accepted", not reads(mini_elf([(s, o, 1, stamp_bytes("capi-pico", 1, {}, schema=2))])))
     expect("a boolean revision was accepted",
-           not reads(mini_elf([(s, "wz", 1, stamp_bytes("capi-pico", True, {}))])))
+           not reads(mini_elf([(s, o, 1, stamp_bytes("capi-pico", True, {}))])))
     expect("a negative revision was accepted",
-           not reads(mini_elf([(s, "wz", 1, stamp_bytes("capi-pico", -1, {}))])))
+           not reads(mini_elf([(s, o, 1, stamp_bytes("capi-pico", -1, {}))])))
     expect("a layout of non-booleans was accepted",
-           not reads(mini_elf([(s, "wz", 1, stamp_bytes("capi-pico", 1, {"multi_thread": 1}))])))
+           not reads(mini_elf([(s, o, 1, stamp_bytes("capi-pico", 1, {"multi_thread": 1}))])))
     expect("an extra key was accepted",
-           not reads(mini_elf([(s, "wz", 1, stamp_bytes("capi-pico", 1, {}, extra={"more": 1}))])))
-    expect("a stamp that is not JSON was accepted", not reads(mini_elf([(s, "wz", 1, b"{nope\x00")])))
+           not reads(mini_elf([(s, o, 1, stamp_bytes("capi-pico", 1, {}, extra={"more": 1}))])))
+    expect("a stamp that is not JSON was accepted", not reads(mini_elf([(s, o, 1, b"{nope\x00")])))
     expect("a truncated file was read", not reads(elf[: len(elf) // 2]))
     expect("a file that is not ELF was read", not reads(b"not an elf file at all, sixteen+ bytes"))
     expect("an empty file was read", not reads(b""))

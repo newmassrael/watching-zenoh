@@ -2519,11 +2519,6 @@ fn port_decl_event(event: &DeclEvent) -> Option<DeclWatchEvent<'_>> {
     }
 }
 
-/// The key a new link's barrier asks about ([`SharedSession::face_up`]): no node holds a
-/// liveliness token on it, so the answer is the final alone.
-#[cfg(all(feature = "gossip", feature = "liveliness-get"))]
-const LINK_BARRIER_KEY: &str = "wz/link/barrier";
-
 /// How long a new link's declarations wait for the faces told of it to answer. A face that is
 /// slower is let go of, and the replay goes ahead as it did before the barrier.
 #[cfg(all(feature = "gossip", feature = "liveliness-get"))]
@@ -3981,8 +3976,9 @@ impl SharedSession {
     /// Wait until each of `told` has answered a question asked on its link after the
     /// announcement of a new link: the barrier of [`Self::face_up_after_links_told`].
     ///
-    /// The question is a liveliness get for a key nobody holds, which every node, `zenohd`
-    /// included, answers with its final alone; the final comes after the announcement because
+    /// The question is a liveliness get for a key nobody holds
+    /// ([`wz_session_core::wz_root::LINK_BARRIER_KEY`]), which every node, `zenohd` included,
+    /// answers with its final alone; the final comes after the announcement because
     /// the link is a FIFO. A face that does not answer within [`LINK_BARRIER_TIMEOUT_MS`] is
     /// not waited for, and neither is one that ends while it is asked: the replay goes ahead as
     /// it did before the barrier.
@@ -3998,7 +3994,7 @@ impl SharedSession {
         for (session, revised) in told {
             let answered = done.clone();
             let got = session.liveliness_get(
-                LINK_BARRIER_KEY,
+                wz_session_core::wz_root::LINK_BARRIER_KEY,
                 opts,
                 |_view: &dyn ReplyView| {},
                 move |_id| {

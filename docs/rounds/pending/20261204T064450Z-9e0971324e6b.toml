@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/what-it-does", "watching-zenoh/local-ci-gates"]
+decision = '''
+- Interface names move under zext: the link barrier key is zext/link/barrier, the admin surface leg is @/<zid>/<whatami>/zext/surface, and the ELF notes are owned by zext in .note.zext.abi and .note.zext.facts.
+- The refusal of the pre-zext member name is dropped: no tag and no shipped document carries it, so a top-level wz key is read like any other key.
+'''
+changes = '''
+- wz_root.rs holds LINK_BARRIER_KEY and ADMIN_SURFACE_LEG; capi-core faces, wz-admin adminspace and the tests build their keys from them.
+- Four config readers lose the retired-member path; wz-abi-stamp writes the zext notes and elf_facts, abi_stamp_gate and wz_package read them; the synthetic fixtures are written again.
+- build-zenohd.sh prose no longer names the removed clone switch (the prose-name gate refused it on main).
+'''
+verification = '''
+- cargo test once per crate: abi-stamp 14, session-core 66, capi-core 324, wz-admin 63, session-mcu 4, runtime-tokio 8, capi-pico 31, capi-c 10, zenoh 12 passed.
+- wz_package --selftest and --check-fixtures, elf_facts and abi_stamp_gate selftests, logic census, completeness, prose-name, layer-direction and public-surface census: PASS.
+- The integration test wz_peer_adminspace_to_pico_zget is ignored without the pico CLI and ran 0 tests here; the hosted lane runs it.
+'''
+carry = '''
+- The consumer reads the surface leg under wz/surface; it moves to zext/surface with this landing.
+'''

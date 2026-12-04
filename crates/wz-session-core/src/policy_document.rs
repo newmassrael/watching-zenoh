@@ -96,11 +96,6 @@ macro_rules! ext_member {
 /// reader of a document reads this one name, so one document states the same to each of them.
 pub const EXT_MEMBER: &str = crate::ext_member!();
 
-/// The name the extension member had before [`EXT_MEMBER`]. A document that states it is refused
-/// ([`Reason::RetiredMember`]): statements under it are not dropped unread, and the refusal names
-/// the member that is read.
-pub const RETIRED_MEMBER: &str = "wz";
-
 /// The version of the document's format this build reads, which `zext/version` may state; a
 /// document that states another is refused ([`Reason::UnsupportedVersion`]), so a document
 /// written for a later format is never read by the rules of this one.
@@ -817,9 +812,6 @@ pub enum Reason<'a> {
         /// The member's key.
         member: &'a str,
     },
-    /// The document states [`RETIRED_MEMBER`], the name the extension member had before
-    /// [`EXT_MEMBER`].
-    RetiredMember,
     /// `zext/version` states a version of the document's format other than
     /// [`DOCUMENT_VERSION`].
     UnsupportedVersion {
@@ -1207,11 +1199,6 @@ impl fmt::Display for Refusal<'_> {
                 f,
                 "{layer} states `{EXT_MEMBER}/transport` = `application`, and the open is handed \
                  no transport of the program's to open its links on"
-            ),
-            Reason::RetiredMember => write!(
-                f,
-                "{layer} states the member `{RETIRED_MEMBER}`, which is not read: the statements \
-                 it holds belong in the member `{EXT_MEMBER}`"
             ),
             Reason::MemberStatedTwice { member } => {
                 write!(f, "{layer} states `{member}` more than once")
@@ -1995,7 +1982,7 @@ mod from_json5 {
     use super::{
         compose_document, Base, DocumentLayers, DocumentTransport, LimitStatement, Origin,
         Overrides, Reason, Refusal, Refusals, Resolved, Stated, StatedLimits, Statement,
-        DOCUMENT_VERSION, EXT_MEMBER, RETIRED_MEMBER,
+        DOCUMENT_VERSION, EXT_MEMBER,
     };
     use crate::json5::{number_as_u64, Json5Value};
     use crate::limit_binding::{LimitValue, UNBOUNDED};
@@ -2035,8 +2022,7 @@ mod from_json5 {
     /// `zext` other than `version`, `profile`, `policies`, `limits`, `key-ids`, `owned-address`
     /// and `transport`, a member stated twice, every refusal of `zext/key-ids`
     /// ([`super::KeyIdsReason`]), a `zext/owned-address` that is not a string or names no IPv4
-    /// address of a node, and a member under [`RETIRED_MEMBER`](super::RETIRED_MEMBER). A
-    /// document with no `zext` member states nothing. Whether the policies, the limits, the
+    /// address of a node. A document with no `zext` member states nothing. Whether the policies, the limits, the
     /// values and the profile exist, and whether the open carries the transport stated, is for
     /// [`resolve_document`].
     // The refusals are held inline because the core has no heap to box them in.
@@ -2147,8 +2133,7 @@ mod from_json5 {
         });
     }
 
-    /// Every `zext` member of `tree` read, each refusal of its shape pushed onto `refusals`, and
-    /// each member under the retired name refused whatever it holds.
+    /// Every `zext` member of `tree` read, each refusal of its shape pushed onto `refusals`.
     fn read_ext_member<'a>(
         tree: &'a Json5Value,
         refusals: &mut Refusals<'a>,
@@ -2159,10 +2144,6 @@ mod from_json5 {
         };
         let mut seen = Seen::default();
         for (key, member) in members {
-            if key == RETIRED_MEMBER {
-                refuse(refusals, Reason::RetiredMember);
-                continue;
-            }
             if key != EXT_MEMBER {
                 continue;
             }
@@ -4581,32 +4562,6 @@ mod tests {
             let tree = parse(r#"{ zext: { policies: { "key-set": "open" } } }"#).unwrap();
             let read = statements_from_json5(&tree).unwrap();
             assert_eq!(read.statements, [Statement::new("key-set", "open")]);
-        }
-
-        /// A document that states the member under its retired name is refused whatever that
-        /// member holds, `null` and an empty object too, beside a `zext` member as well, and the
-        /// refusal names the member that is read. Turned red by a reader that skips the retired
-        /// name as a key of zenoh's, or reads it as the extension member.
-        #[test]
-        fn the_retired_member_is_refused_by_the_name_of_the_one_read() {
-            assert_eq!(RETIRED_MEMBER, "wz");
-            for document in [
-                r#"{ wz: { policies: { "key-set": "open" } } }"#,
-                r#"{ wz: {} }"#,
-                r#"{ wz: null }"#,
-                r#"{ zext: { policies: { "key-set": "open" } }, wz: {} }"#,
-            ] {
-                let tree = parse(document).unwrap();
-                let refusals = resolve_document(SessionPolicy::defaults(), &tree).unwrap_err();
-                let refusal = only(&refusals);
-                assert_eq!(refusal.reason, Reason::RetiredMember, "{document}");
-                assert_eq!(
-                    format!("{refusal}"),
-                    "the document states the member `wz`, which is not read: the statements it \
-                     holds belong in the member `zext`",
-                    "{document}"
-                );
-            }
         }
 
         /// A refusal of the document's shape and one of its statements are both reported.

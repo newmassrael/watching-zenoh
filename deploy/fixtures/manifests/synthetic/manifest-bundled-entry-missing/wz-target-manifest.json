@@ -36,8 +36,8 @@
       "name": "libwz_capi_pico.so",
       "kind": "shared-library",
       "path": "lib/libwz_capi_pico.so",
-      "sha256": "d47d805466c107351bd5ad752048ec6f131cca5a7d817a6f7e238217a2cb9f88",
-      "size": 664,
+      "sha256": "527047c01ee600577185c8c748e56fef2f9b0b535d19068553e8e5dcab43dc80",
+      "size": 668,
       "elf": {
         "class": 64,
         "machine": "aarch64",
