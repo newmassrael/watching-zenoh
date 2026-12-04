@@ -28,6 +28,11 @@ use crate::prelude::String;
 #[cfg(feature = "connectivity")]
 use wz_capi_port::SessionEngine;
 #[cfg(any(feature = "advanced", feature = "clock-source"))]
+use wz_node_time::node_clock::NodeHlcRef;
+#[cfg(all(
+    feature = "engine-tokio",
+    any(feature = "advanced", feature = "clock-source")
+))]
 use wz_node_time::node_clock::{NodeHlc, TimestampingEnabled};
 #[cfg(feature = "connectivity")]
 use wz_session_core::face::{FaceEventKind, FaceRowSink, NumberedRow};
@@ -45,11 +50,11 @@ use crate::session::EngineHold;
 pub(crate) struct PicoSessionExt {
     /// The session's own role — pico's `zn->_mode`.
     pub(crate) mode: WhatAmI,
-    /// The session's clock, which the advanced plane's publisher stamps with, and which
-    /// `z_timestamp_new` stamps with once a clock source is registered: no clock where
-    /// [`holds_node_clock`] says the session holds none.
+    /// How the session's clock is reached, which the advanced plane's publisher stamps with, and
+    /// which `z_timestamp_new` stamps with once a clock source is registered: a clock that stamps
+    /// nothing where [`holds_node_clock`] says the session holds none.
     #[cfg(any(feature = "advanced", feature = "clock-source"))]
-    pub(crate) hlc: NodeHlc,
+    pub(crate) clock: NodeClockHold,
     /// Every time this session gives, through `z_timestamp_new` and through its advanced
     /// publisher: the last one given, which the session's clock learns.
     pub(crate) time: crate::last_timestamp::SessionTime,
@@ -174,7 +179,7 @@ impl PicoSessionExt {
         // reads none of it.
         #[cfg(not(any(
             feature = "advanced",
-            feature = "clock-source",
+            all(feature = "engine-tokio", feature = "clock-source"),
             feature = "outbound-key-canon",
             feature = "get-to-peer",
             feature = "publish-retry",
@@ -212,13 +217,19 @@ impl PicoSessionExt {
             hub_watch(Connectivity::keep_in(engine, &limits)?),
         );
         // Without the advanced plane or a registrable clock nothing stamps, so there is no clock to
-        // build.
-        #[cfg(not(any(feature = "advanced", feature = "clock-source")))]
+        // build; the cooperative engine's open built the session's in its place.
+        #[cfg(not(all(
+            feature = "engine-tokio",
+            any(feature = "advanced", feature = "clock-source")
+        )))]
         let _ = zid;
         // A pico session holds a session's limits alone: its clock runs under the build's runtime
         // limits.
-        #[cfg(any(feature = "advanced", feature = "clock-source"))]
-        let hlc = if holds_node_clock(&policy) {
+        #[cfg(all(
+            feature = "engine-tokio",
+            any(feature = "advanced", feature = "clock-source")
+        ))]
+        let clock = NodeClockHold::over(if holds_node_clock(&policy) {
             NodeHlc::for_node_by(
                 zid,
                 mode,
@@ -228,9 +239,12 @@ impl PicoSessionExt {
             )
         } else {
             NodeHlc::disabled()
-        };
-        #[cfg(any(feature = "advanced", feature = "clock-source"))]
-        let time = time.learned_by(hlc.clone());
+        });
+        #[cfg(all(
+            not(feature = "engine-tokio"),
+            any(feature = "advanced", feature = "clock-source")
+        ))]
+        let clock = NodeClockHold {};
         #[cfg(feature = "advanced")]
         let sweeps_sources = crate::advanced::sweeps_sources(&policy);
         #[cfg(feature = "advanced")]
@@ -238,7 +252,7 @@ impl PicoSessionExt {
         Some(Self {
             mode,
             #[cfg(any(feature = "advanced", feature = "clock-source"))]
-            hlc,
+            clock,
             time,
             #[cfg(feature = "connectivity")]
             watch: (crate::session::EngineHold::clone(engine), watch_id),
@@ -317,10 +331,14 @@ impl PicoSessionExt {
 
     /// Why the session's clock was refused (`NodeHlc::clock_refused`): the bound
     /// `UHLC_MAX_DELTA_MS` states is one the clock does not honour. `None` for a clock that was
-    /// built. The open refuses a session for which this is `Some`.
-    #[cfg(any(feature = "advanced", feature = "clock-source"))]
+    /// built. The open refuses a session for which this is `Some`; the cooperative engine's open
+    /// asks the engine that built its clock (`CoopEngine::node_clock`).
+    #[cfg(all(
+        feature = "engine-tokio",
+        any(feature = "advanced", feature = "clock-source")
+    ))]
     pub(crate) fn clock_refused(&self) -> Option<&wz_node_time::node_clock::MaxDeltaRefused> {
-        self.hlc.clock_refused()
+        self.clock.hlc.clock_refused()
     }
 
     /// The session was closed: let go of its connectivity listeners, which runs their closures'
@@ -339,6 +357,39 @@ impl PicoSessionExt {
     pub(crate) fn with_transport_endpoint(mut self, transport_endpoint: Option<String>) -> Self {
         self.admin_space = crate::admin_space::AdminSpaceSlot::new(transport_endpoint);
         self
+    }
+}
+
+/// What a holder of the session keeps to reach the session's node clock. The cooperative engine
+/// keeps the clock in its place (`CoopConfig::node_clock`), so this holds nothing there and each
+/// use borrows the clock through the engine the holder reaches already, counting no holder of it;
+/// the tokio engine keeps no clock of the session's, so this holds the session's counted one.
+#[cfg(any(feature = "advanced", feature = "clock-source"))]
+#[derive(Clone)]
+pub(crate) struct NodeClockHold {
+    #[cfg(feature = "engine-tokio")]
+    hlc: NodeHlc,
+}
+
+#[cfg(any(feature = "advanced", feature = "clock-source"))]
+impl NodeClockHold {
+    /// The hold of `hlc`, the session's counted clock on the tokio engine.
+    #[cfg(feature = "engine-tokio")]
+    pub(crate) fn over(hlc: NodeHlc) -> Self {
+        Self { hlc }
+    }
+
+    /// The session's node clock, lent for one use: `engine` is the session's engine.
+    pub(crate) fn view<'a>(&'a self, engine: &'a crate::session::Engine) -> NodeHlcRef<'a> {
+        #[cfg(feature = "engine-tokio")]
+        {
+            let _ = engine;
+            self.hlc.view()
+        }
+        #[cfg(not(feature = "engine-tokio"))]
+        {
+            engine.node_clock().view()
+        }
     }
 }
 
@@ -550,9 +601,9 @@ mod tests {
                 let held = clock == AdvancedNodeClock::On || cfg!(feature = "clock-source");
                 assert_eq!(holds_node_clock(&policy), held, "{}", clock.id());
                 let ext = ext_under(policy);
-                assert_eq!(ext.hlc.is_stamping(), held, "{}", clock.id());
+                assert_eq!(ext.clock.hlc.is_stamping(), held, "{}", clock.id());
                 assert_eq!(
-                    ext.hlc.data_stamp() == DataStamp::Withheld,
+                    ext.clock.hlc.data_stamp() == DataStamp::Withheld,
                     held && value == ClockQualityStamping::TrustedOnly,
                     "{} {}",
                     clock.id(),

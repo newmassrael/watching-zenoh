@@ -162,6 +162,13 @@ pub enum Walked {
 }
 ```
 
+**Amended by D1** (`docs/design/receive-one-reader.md`, sections 4.1 to 4.5 and 8.6). The read
+half's slot and the `look` from the read are replaced by the one reader and the life on events.
+`Walked::Owed` and the `Resume` after owed calls are gone: a hand makes the calls a record pinned
+before it returns, so a walk ends `Done` or `Ended`. `RecordHand` is the receive's one sink
+(`EventSink`) plus `reads_on`, and `HandSink` is gone; the kind is matched once in the hand's
+record (`CoopEngine::on_record`), which is the `on_message` of that note.
+
 `FaceIo` is today's `link_life::LinkIo` (dial, begin the handshake, lose, take out, the departure)
 plus the write of a batch through the face's send place; `carry` stays the one carrier of the
 life's effects. `RecordHand` is where the receive's records reach the rows: the one sink keyed by
@@ -434,6 +441,12 @@ already, and no build pays a dispatch for the trait. Whether a door names the co
 methods or the trait's is then a question of structure alone, answered here with the pump-and-core
 pair, not by a step of its own; the bytes this section's deletions free are the lodge's (P2) and
 the drive's (S3).
+
+`docs/design/d3-one-call-path.md` settles the receiver. The door names the compile-time contract
+`SessionApi` over L3's types, and the pico release instantiates it once with the cooperative session,
+whose methods forward inline to the core's inherent ones (D3-8). What crosses is L3's plain data, not
+the port's vocabulary. The door is thereby written once for both engines until P5, and the pico image
+pays neither a dispatch nor a translation.
 
 ### 3.6 The open as a const region plan
 

@@ -912,7 +912,16 @@ scout-rx-verdicts = []
 # unblocks (the IScriptEngine trait the no_std runtime elides is what Lua
 # needed). The wz-runtime-tokio `transport-unicast` foundational feature
 # forwards here.
-session-unicast = ["dep:sce-rust-runtime"]
+session-unicast = ["dep:sce-rust-runtime", "link-dial-walk"]
+
+# `link-dial-walk`: the life of a face's link (`link_life`) walks the session's endpoints itself,
+# dialling each and running its handshake in the machine's `Dialing` and `Handshaking`, and stands
+# by in `Held` for a node another face holds (all three under this feature in
+# `sources/session/unicast_link.scxml`). Without it the life holds no dial and no handshake: its
+# owner opens the link in a line of its own, as zenoh-pico's `_z_open` and `_z_reopen` do, and
+# tells the life what that line came to. `session-unicast` brings it, so every build that runs a
+# link's life walks its endpoints in it.
+link-dial-walk = []
 
 # chunk-5 (SessionLinkActions struct move) — the handshake-role gates the
 # migrated `SessionFsmUnicastActionsTrait` impl carries on its wire-emit

@@ -2111,6 +2111,21 @@ impl<'a, K: 'a, T: 'a> SlotsMut<'a, K, T> {
         self.unpin(Pinned { handle })
     }
 
+    /// Give back the pin a row was retired under, the row found by an address inside it (as
+    /// [`SlotsRef::handle_over`] finds a live one): the row when that was its last pin. What the
+    /// end of a call that kept only where its row lies gives back, as [`Self::release`] gives back
+    /// by a handle. `None` for an address no retired row covers, the table left as it was.
+    pub fn release_over(&mut self, at: *const u8) -> Option<T> {
+        // SAFETY: the lend's rows are the column of the table whose made slots are `meta`.
+        let place = unsafe { self.rows.place_over(self.meta.len(), at, Self::STRIDE)? };
+        let slot = self.meta.get(place)?;
+        if slot.state != State::Retired {
+            return None;
+        }
+        let handle = Handle::at(place, slot.generation)?;
+        self.release(handle)
+    }
+
     /// A free slot taken for one row ([`Vacant`]), or `None`, nothing taken, when no slot is
     /// free: an insert in two steps, for a caller that refuses the row on more than the table's
     /// room and moves nothing the row would hold before it knows the row is kept. A slot is added
@@ -2381,6 +2396,10 @@ where
 
     pub(crate) fn release(&mut self, handle: Handle<K>) -> Option<T> {
         self.lend(Default::default()).release(handle)
+    }
+
+    pub(crate) fn release_over(&mut self, at: *const u8) -> Option<T> {
+        self.lend(Default::default()).release_over(at)
     }
 
     pub(crate) fn rank_of(&self, handle: Handle<K>) -> Option<usize> {

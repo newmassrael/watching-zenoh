@@ -330,6 +330,25 @@ impl ExtListenerRows {
         }
     }
 
+    /// Every row the table holds now, each with where it lies: its own rows first, then each
+    /// block's, the last added first, so a scan hands back the row it stops at and looks up none.
+    fn walk<'t>(&'t self, book: &'t Book) -> impl Iterator<Item = (usize, &'t Row)> + 't {
+        let first_past = self.rows.len();
+        let block = book.block;
+        let blocks =
+            core::iter::successors(book.blocks.as_deref(), |chained| chained.older.as_deref())
+                .zip((0..book.added).rev())
+                .flat_map(move |(chained, number)| {
+                    let start = first_past.saturating_add(number.saturating_mul(block));
+                    chained
+                        .rows
+                        .iter()
+                        .enumerate()
+                        .map(move |(offset, row)| (start.saturating_add(offset), row))
+                });
+        self.rows.iter().enumerate().chain(blocks)
+    }
+
     /// The row at `index`, which stays where it is while the table stands.
     fn row_at(&self, book: &Book, index: usize) -> Option<*const Row> {
         if let Some(row) = self.rows.get(index) {
@@ -369,16 +388,15 @@ impl ExtListenerRows {
     ) -> Result<ExtRow, ExtListener> {
         let mut book = self.book.lock();
         let mut held = 0usize;
-        let mut free = None;
-        for index in 0..self.len(&book) {
-            let Some(row) = self.row_at(&book, index) else {
-                break;
-            };
-            // SAFETY: the row stays while the table does; its state is read under the lock.
-            let state = unsafe { *(*row).state.get() };
+        let mut free: Option<(usize, *const Row)> = None;
+        for (index, row) in self.walk(&book) {
+            // SAFETY: the state is read under the lock.
+            let state = unsafe { *row.state.get() };
             if state.seq == 0 {
-                if free.is_none() {
-                    free = Some((index, row));
+                // The walk reaches the blocks the last added first: the free row taken is the one
+                // that lies first, so a name's index stays as small as the table lets it.
+                if free.is_none_or(|(at, _)| index < at) {
+                    free = Some((index, core::ptr::from_ref(row)));
                 }
             } else if state.owner == owner {
                 held = held.saturating_add(1);
@@ -392,12 +410,16 @@ impl ExtListenerRows {
             None if book.grows => {
                 let index = self.len(&book);
                 let older = book.blocks.take();
-                book.blocks = Some(Block::vacant(book.block, older));
+                let chained = Block::vacant(book.block, older);
+                // The table's next index lies in the block added, at its first row, which stays
+                // where it is as the block's box moves into the chain.
+                let first = chained.rows.first().map(core::ptr::from_ref);
+                book.blocks = Some(chained);
                 book.added = book.added.saturating_add(1);
-                match self.row_at(&book, index) {
-                    Some(row) => (index, row),
-                    None => return Err(listener),
-                }
+                let Some(row) = first else {
+                    return Err(listener);
+                };
+                (index, row)
             }
             None => return Err(listener),
         };
@@ -458,24 +480,28 @@ impl ExtListenerRows {
         owner: usize,
         #[cfg(feature = "ext-listeners-reentrant")] wait: bool,
     ) {
-        let mut index = 0usize;
+        // Each pass takes the lock, finds a row of the owner and leaves it, which lets the lock go;
+        // a row left is free after it, or leaving, which a pass that does not wait passes over, so
+        // the walk ends once no row of the owner is held.
         loop {
             let book = self.book.lock();
-            if index >= self.len(&book) {
-                return;
-            }
-            let Some(at) = self.row_at(&book, index) else {
+            let found = self.walk(&book).find_map(|(_, row)| {
+                // SAFETY: the state is read under the lock.
+                let state = unsafe { *row.state.get() };
+                #[cfg(feature = "ext-listeners-reentrant")]
+                let passed = !wait && state.is_leaving();
+                #[cfg(not(feature = "ext-listeners-reentrant"))]
+                let passed = state.is_leaving();
+                (state.seq != 0 && state.owner == owner && !passed)
+                    .then_some(core::ptr::from_ref(row))
+            });
+            let Some(at) = found else {
                 return;
             };
-            index = index.saturating_add(1);
-            // SAFETY: the row stays while the table does; its state is read under the lock.
-            let state = unsafe { *(*at).state.get() };
-            if state.seq != 0 && state.owner == owner {
-                #[cfg(feature = "ext-listeners-reentrant")]
-                self.leave(book, at, wait);
-                #[cfg(not(feature = "ext-listeners-reentrant"))]
-                self.leave(book, at);
-            }
+            #[cfg(feature = "ext-listeners-reentrant")]
+            self.leave(book, at, wait);
+            #[cfg(not(feature = "ext-listeners-reentrant"))]
+            self.leave(book, at);
         }
     }
 
@@ -495,7 +521,7 @@ impl ExtListenerRows {
             drop(book);
             // The callback's drop runs unlocked, as it may reach the session.
             drop(listener);
-            self.vacate(at);
+            self.vacate(at, seq);
             return;
         }
         if !wait {
@@ -556,15 +582,12 @@ impl ExtListenerRows {
         loop {
             let book = self.book.lock();
             let mut next: Option<(u64, *const Row)> = None;
-            for index in 0..self.len(&book) {
-                let Some(row) = self.row_at(&book, index) else {
-                    break;
-                };
-                // SAFETY: the row stays while the table does; its state is read under the lock.
-                let state = unsafe { *(*row).state.get() };
+            for (_, row) in self.walk(&book) {
+                // SAFETY: the state is read under the lock.
+                let state = unsafe { *row.state.get() };
                 let due = state.seq >= from && state.seq < end && state.owner == owner;
                 if due && !state.leaving && next.is_none_or(|(seq, _)| state.seq < seq) {
-                    next = Some((state.seq, row));
+                    next = Some((state.seq, core::ptr::from_ref(row)));
                 }
             }
             let Some((seq, row)) = next else {
@@ -597,15 +620,12 @@ impl ExtListenerRows {
         let mut from = 1u64;
         loop {
             let mut next: Option<(u64, *const Row)> = None;
-            for index in 0..self.len(&book) {
-                let Some(row) = self.row_at(&book, index) else {
-                    break;
-                };
-                // SAFETY: the row stays while the table does; its state is read under the lock.
-                let state = unsafe { *(*row).state.get() };
+            for (_, row) in self.walk(&book) {
+                // SAFETY: the state is read under the lock.
+                let state = unsafe { *row.state.get() };
                 let due = state.seq >= from && state.owner == owner;
                 if due && next.is_none_or(|(seq, _)| state.seq < seq) {
-                    next = Some((state.seq, row));
+                    next = Some((state.seq, core::ptr::from_ref(row)));
                 }
             }
             let Some((seq, row)) = next else {
@@ -631,23 +651,28 @@ impl ExtListenerRows {
         if !(state.leaving && state.calls == 0) {
             return;
         }
+        let seq = state.seq;
         // SAFETY: the row is leaving and this was the last call reading it.
         let listener = unsafe { (*(*at).listener.get()).take() };
         drop(book);
         drop(listener);
-        self.vacate(at);
+        self.vacate(at, seq);
     }
 
-    /// The row at `at` is gone, its callback let go of: it is free, and a retraction waiting for it
-    /// returns.
+    /// The declaration of `seq` in the row at `at` is gone, its callback let go of: the row is
+    /// free, and a retraction waiting for it returns. The lock is let go of before, so a second
+    /// retraction of the leaving row may have freed it and a declaration taken it since: that one
+    /// stays.
     #[cfg(feature = "ext-listeners-reentrant")]
-    fn vacate(&self, at: *const Row) {
+    fn vacate(&self, at: *const Row, seq: u64) {
         {
             let _book = self.book.lock();
             // SAFETY: the row stays while the table does; its state is written under the lock.
             unsafe {
                 let state = &mut *(*at).state.get();
-                *state = RowState::vacant(state.taken);
+                if state.seq == seq {
+                    *state = RowState::vacant(state.taken);
+                }
             }
         }
         self.vacated.notify_all();
@@ -702,10 +727,9 @@ impl ExtListenerRows {
     /// The rows of `owner` declared and not retracted.
     pub fn declared(&self, owner: usize) -> usize {
         let book = self.book.lock();
-        (0..self.len(&book))
-            .filter_map(|index| self.row_at(&book, index))
-            // SAFETY: the rows stay while the table does; their states are read under the lock.
-            .map(|row| unsafe { *(*row).state.get() })
+        self.walk(&book)
+            // SAFETY: the states are read under the lock.
+            .map(|(_, row)| unsafe { *row.state.get() })
             .filter(|state| state.seq != 0 && state.owner == owner && !state.is_leaving())
             .count()
     }

@@ -139,6 +139,39 @@ then Windows x64 by the same ratio as today.
   with the names' pointers, C), `write_layer` 922, the doors 1,012, `z_open` +1,847.
   12,000 needs C and about 5 KB of the engine's reads of a selectable policy.
 
+#### 3.2.1 The names (CP1)
+
+- **Read before.** 23,552 on Linux at `0fce5e4029` (text 16,800, `.rodata` 1,592,
+  `.data.rel.ro` 5,160). Of `.data.rel.ro`, the profiles' statements are 2,240 (two profiles of 35
+  statements, each two `&str` of 16 bytes) and `POLICIES` is 1,960 (35 rows of 56 bytes, an id and
+  a slice of value names each); the policy and value names themselves are in `.rodata` once.
+- **Step 1, a profile is a set.** A profile's statements are the set the resolution reads
+  (`PolicySet`, a byte a policy), evaluated when the build is compiled from the same declaration
+  (`PolicySet::declared`); a constant assertion compares the set's count with the profile's
+  statements, so a statement whose policy or value the build does not have refuses the build.
+  The statements a reader lists are the set's, by the ids of `POLICIES`.
+- **Step 2, the names by offset.** The ids of the policies and their values as one string and a
+  table of offsets, with the one lookup from a name to its row and from a row to its name kept
+  where `POLICIES` is.
+- **Expected.** Step 1 about -2.2 KB, step 2 about -1.9 KB on Linux (more on x64, where each
+  `&str` is 16 bytes too, and less on x86).
+- **Read after step 1 (`d40d2141da`).** 23,552 to 21,360 (`.data.rel.ro` 5,160 to 2,968; text
+  and `.rodata` as they were): `PROFILES` holds two sets of 35 bytes and their ids, and no
+  statement is linked.
+- **Read after step 2 (`2b925a65d5`, `7f88c273dc`).** 21,360 to 20,480 (`.data.rel.ro` 2,968 to
+  1,512, text 16,800 to 17,216, `.rodata` 1,592 to 1,752). A policy's names are one text of its
+  own (`PolicyValue::NAMES`, its id and each value after a NUL, checked against `POLICY` and
+  `IDS` when the row is made); a row holds that text and two counts, 40 bytes where it held 56,
+  and no array of value names is linked. The reads are one body each (`PolicyEntry::id`,
+  `ValueNames::get`, `ValueNames::position`); `PolicyEntry::is_named` is the one comparison of
+  a policy with an id. One text for every policy with a row of offsets was not taken: the tests'
+  own value types make rows the build's text does not hold, and the row would fall 8 bytes more.
+- **Measured and not taken.** `is_named` out of line: +2,608 (the resolution's callers grew
+  around the call).
+- **Confirmation.** `wz_config.py --check` and `sce_feature_model.py --check` green with the
+  generator's change; a reader of a profile gets the same statements in the order of `POLICIES`;
+  a document naming a profile resolves to the same policy as before.
+
 ### 3.3 config-document (Linux 29,724 over config-policy; budget 22,000 / 20,000)
 
 - **Cause.** Beyond config-policy: `DocumentRows::read` 6,019 and `read_limits` 2,928
@@ -238,6 +271,46 @@ then Windows x64 by the same ratio as today.
   open (a host's pages a session does not use are never resident; an image's allocator would hold
   the ceiling's bytes), or (b) the walk at the open and the lexer stay, and the budget is read
   again against them. Neither is taken by this lane without that decision.
+- **Decided: (c), every open of a build that reads limits walks its plan.** A build with
+  `config-limits` or `config-document` lays out the rows of every session from its config at the
+  open (`PlanFrom::Config`, over `NoRegions`, a set of no region), so one input makes one plan by
+  one path. The open by a region beside it (`PlanFrom::RegionsElseConfig`) is removed, and the
+  build carries no region: no `PRESET_REGIONS`, no admission of a config by a region
+  (`RegionSet::admitted`) and no open by one (`by_region`). (a) is not taken: a limit stated
+  lower would no longer make the arena smaller. (b) is not taken: it keeps both paths linked. A
+  build that reads no limit opens by its regions as before.
+  - **Accepted when** (1) a session of the preset's config of each shape the build opens, under
+    the opening limits and policy, reserves the plan, the bytes and the refusal of the region the
+    build laid out for that shape, byte for byte, which a test holds; (2) the CPU the open's walk
+    takes is measured and written here; (3) `PRESET_REGIONS`, `admitted` and `by_region` are gone
+    from the library's symbols. A config that dials fewer endpoints than the region holds rows for
+    (the region holds `MAX_STATIC_CONNECT`, 8) now reserves the rows of its own dials, fewer bytes
+    than the region did: the plan is its config's.
+  - **Expected.** About -5 KB: `PRESET_REGIONS` 3,160 (`.rodata`), `admitted::<Counted>` 1,665
+    and the open's branch between the two paths.
+  - **Read (`abac547319`, on `cfb52e6f13`).** 30,888 over config-policy, against 36,152 at
+    `71eb8d309f`; config-policy's library, which opens by its regions, grew 9,176 with the work
+    merged under it, which moved neither side of the row apart. Body by body the row moved
+    -5,224, all of it this step's: `PRESET_REGIONS` -3,160, `admitted::<Counted>` -1,665,
+    `assemble` -404 over `NoRegions`, `from_config` -83. (3) holds: no `PRESET_REGIONS`, no
+    `RegionSet` body, and no line of `by_region` or of an admission in `assemble`'s code.
+  - **(1)** is held by `wz-capi-coop`'s `the_walk_of_a_config_lays_out_the_region_of_its_shape`
+    (the walk and the region of a client of 1 and of 8 dials, a listener that dials and one that
+    does not, on `udp/` too, and a config past the build's faces: one plan, its bytes and its
+    places, or one refusal) and `wz-capi-pico`'s
+    `a_listener_of_the_preset_reserves_the_arena_of_its_region` (a real open of the preset's
+    listener reserves its region's bytes, in a build of either kind).
+  - **(2), the CPU** (`a8d9826974`, `the_walk_of_an_open_measured`, opt-level 3 with debug
+    assertions, an i9-14900HX): the walk takes 229 ns for a client and 249 ns for a listener,
+    where the admission by a region took 22 ns; an open pays about 0.2 us more, once, before its
+    first dial.
+- **The lexer (`67083221c3`).** 28,344 over config-policy (-2,544). The skip of a value walks an
+  object and an array in one loop, an object's members read by name, each refusal still naming
+  its container; and each scan a walk runs at several places (`skip_trivia`, `keyword`,
+  `member_name`, `number`) is one body the walks call. Body by body: `skip_value` -1,410,
+  `DocumentRows::read` -831, `next_member` -495, `keyword` +186 (now a body of its own). A
+  string's text handed on between its escapes as one piece instead of a character at a time was
+  measured and not kept: `walk_string_body` +85, +166 with the run found by `position`.
 - **Confirmation.** Linux: section 5's reading, the door's library less config-policy's, after
   each step; Windows: the row, read by the main session on the tip of the last step.
 
@@ -265,6 +338,48 @@ then Windows x64 by the same ratio as today.
   `reserve` 391, the word's watch (344, `MoveWatch::drop` 235, `WakeBatch` drop 310) and
   `PicoSessionExt::new` out of line (560). TB2 as written (the word through one slot of a room)
   is how the code already was. 5,000 needs about 2.1 KB more from the time base's own wake paths.
+
+#### 3.4.1 Acceptance: one wake path over a batch of unwritten slots, and a pool that is a list
+
+- **Read on `0fce5e4029`.** 6,662. The word (`zext_time_base_advanced` 1,207) and the last
+  hold's drop (`TimeBaseHold::drop` 1,014) each inline the same take-and-wake loop with a batch of
+  its own: the batch's sixteen `None`s written (207 and 216 by line), each push dropping the slot
+  it fills (104 and 89), and the batch's drop (310) a walk of sixteen slots that finds none, since
+  each loop wakes all it keeps. The pool of time bases is a `Vec` reserved ahead of each return,
+  so its growth paths (`grow_one` 102, the reserve in `zext_time_base_new`) are linked for a push
+  that never grows.
+- **Design.**
+  - The batch is the fixed vector of the textbook: sixteen unwritten slots and a length. A push
+    writes the next slot, the wake reads each written slot once, and nothing is written at the
+    batch's making.
+  - One out-of-line loop (`TimeBase::wake`) takes from the tables under their lock and wakes
+    after it, for the word (the waits due and every watch) and for the retirement (all): the two
+    callers name what is taken.
+  - The pool is a list threaded through the time bases: each holds the link to the next free
+    one, written under the pool's lock, so a return takes no memory by its shape, not by a
+    reservation made when the time base was.
+- **Behaviour held.** The time base's tests unchanged (a word wakes more than one batch, each
+  once; waits end earliest first; the last holds go back to the pool with no memory taken), and
+  new: a batch dropped before its wake lets its wakers go; a time base given back is the next one
+  taken.
+- **Expected.** About 900 from the batch and the one loop, about 250 from the pool: 6,662 to
+  about 5,500.
+- **Confirmation.** Linux: the row, and the word's and the drop's bodies by line.
+- **Read after.** 6,662 to 5,318 on `7d5b11dd69`: the one loop (`TimeBase::wake`) is 967, the word's
+  door 271 and the last hold's drop 215; the pool's growth paths are gone. What remains is the
+  session's watch (`TimeBaseMoves::watch` 344 with its drop 99, `MoveWatch::drop` 242, the
+  room's push and growth 93 and part of 162), the open's room and clock (`z_open` +772,
+  `assemble` +284), `zext_time_base_new` 694 and the clock's read (`now_us` 272).
+- **Then, the read and the retirement.** The program's time read through one out-of-line body
+  (`TimeBase::now_ns` 239, shared by the clock and the word, which each inlined it): 5,126 on
+  `b043765b6f`. The retirement wakes through the word's own take at the end of time (every wait
+  due, every watch woken once more) and lets the watches' table go whole after the lock, so the
+  loop has one take and no second mode: `TimeBase::wake` 967 to 592, the last hold's drop 215
+  to 332; 4,838 on `66f0d09d2f`, under the 5,000 with about 160 to spare on Linux.
+- **Measured and not taken.** A watch of a room placed at the open with no waker and given its
+  waker in place (`MoveWatch::wake_with`): the engine's watch went from 344 to 155, but the
+  room's watch came out of line (197) and the watch's drop folded into the session's word's
+  (+240), 48 more in all; reset.
 
 ### 3.5 remote-declaration-watch (Linux 10,784; budget 7,000 / 7,000)
 
@@ -342,6 +457,61 @@ alone.
   the writer alone, which is read again after this step.
 - **Confirmation.** Linux: no `GenericShunt` and no second locator parser in the door's delta;
   Windows: the row.
+- **Read again at `f6b3534813`.** 9,696: the door 1,904, `to_json` 1,806, `device_requires_of`
+  1,424, `read_open` +986 against `open_request` -877 (the open's reading out of line, now that
+  two callers share it), `push_words` 761, the `collect` of `Result`s 723, `Facilities::words` 602,
+  `read_all` 486, `Vec` growth 330.
+- **Accepted when** (1) the answer is read from the facilities' sets as the facts give them
+  (`Requirement`), and the pico door writes its JSON from those sets in one pass, no list of
+  words and no `Vec` of readings made, one writer of the JSON shared with the readers that list
+  words (`DeviceRequires::to_json`); (2) the engine's own facilities are a constant set, not
+  words matched against the vocabulary at each answer; (3) every answer is byte for byte the
+  one `DeviceRequires::to_json` gave for the same facts, which a test holds over the cases of
+  each kind of endpoint, a refused one and an unknown one; (4) the door reads each locator it
+  names at most once, by the open's own reading. Expected about -3 KB.
+- **Done.** `43c1d82592`: a `RequirementReader` takes each endpoint as its open read it and
+  answers a `Requirement` of facility sets; `DeviceRequires` is built from it for the readers that
+  list words, and one generic writer (`write_json`) writes both. The pico door hands its locators
+  in one at a time: no `collect`, no `read_all`, no `ReadFacts`. 9,696 -> 6,312: the door with
+  the reader inlined +394, `push_words` over the set 589, `push_json_string` copying runs between
+  escapes 887; gone `to_json` -1,806, `device_requires_of` -1,424, `push_words` over a list -761,
+  the `collect` -723, `Facilities::words` -602, `read_all` -486. Merged with `a10a47c394`
+  (`6677d2b8e9`): 5,776, the door 3,019 with every step inlined, `push_words` 589, `read_open`
+  +158 net of `open_request`; no `GenericShunt` and no locator parser in the delta.
+
+#### 3.6.1 Acceptance: one reading of an endpoint, and the refusals' one opening
+
+- **Read on `66f0d09d2f`.** 5,776 (text 3,936, `.rodata` 1,664, `.data.rel.ro` 176). The door
+  is 3,019 with every step inlined: the reading of an endpoint (`read`, with the engine's
+  refusal of it, `refused_reading`) is inlined at each of its three callers (the group, the
+  listener, each dial), so its match on the role and its refusal's reasons are linked three
+  times. Of `.rodata`, about 1,600 is the refusals' reasons, and twenty of them open with the
+  same thirty-one bytes ("the open refuses this config: ").
+- **Design.**
+  - The reading of one endpoint is one out-of-line body that the three callers call with the
+    role, so the door links it once.
+  - A refusal names what refused, and the door writes the reason as the one opening followed by
+    that: the opening is written once in the library, not once per reason.
+- **Behaviour held.** Every answer byte for byte as before: the door's tests of each refusal's
+  code and reason and of each kind of endpoint (`device_requires::`), unchanged.
+- **Expected.** About 400 from the one reading and about 550 from the opening: 5,776 to about
+  4,800. 4,000 on Windows x64 (1.14 of Linux on `int-dll-1202`) is about 3,500 on Linux, read
+  again after this step.
+- **Confirmation.** Linux: one body of the reading in the door's delta; the row.
+- **Read after.** The opening taken: 5,776 to 5,384 on `6f0d6bcb47` (`.rodata` 1,664 to 1,240,
+  the door's text about as before). The one reading measured and not taken: out of line (725) it
+  left the door cheaper to inline into, and the JSON writer folded into the door while
+  `push_json_string` came out of line (887): 8,121 with it, so the reading stays inlined. The
+  ways of writing the opening differ by up to 290 bytes by how the allocator's growth is linked
+  (`String::from` 5,640, `String::new` 5,672, `concat` 5,384); `concat` is kept. What remains:
+  the door 2,960 with its steps inlined, the open's reading +158 net, the facility words 589,
+  `listened_endpoint` 237, the reasons and the vocabulary in `.rodata` 1,240. 4,000 on x64 asks
+  for about 1,900 more on Linux, which no body holds; read again with the Windows row.
+
+- **Read on `bf8f90e4f8`.** A dial is read under the session's `dial-address-reader` policy,
+  and the door's reading of an endpoint is out of line since: 8,073. What an endpoint needs is one
+  body the binds and the dials call (`0e30adb829`): 7,633; a JSON string's escape is one piece
+  from one table (`4487456a63`): 7,601, its text 224 less and the table 192 more.
 
 ### 3.7 switch-doors (Linux 8,464; budget 9,086 / 11,357)
 
@@ -353,6 +523,51 @@ alone.
   kind (the door's checks once), so the per-door bytes are a call.
 - **Expected.** Linux about 7 KB; Windows x64 about 9 KB.
 - **Confirmation.** Windows: the row, at both widths.
+- **Read again at `6677d2b8e9`.** 8,888: the doors 1,820 (`zext_declare_querier_on_links` 441 with
+  the querier's declaration inlined, `zext_get_on_links` 250, the other six 171 to 203, each with
+  the set's admission inlined: the mask walked slot by slot into a set again, the session read,
+  the policy asked); the engine's declaration on a set (`declare_on` +273 over `declare_entity`,
+  `get_on` 916, `declare_row` 371, `put_on_faces` 344, `declare_filtered` 324); the pico bodies
+  that take a set (`declare_entity` +149, `declare_querier_at` +119, `declare_publisher_with` +89).
+- **Accepted when** (1) a door's checks are one body out of line (`admitted_on`), which every
+  `*_on_links` door calls once, so a door is that call and its body's; (2) a set's value is read
+  as the mask it is (`LinkRestriction::of_mask`), not walked slot by slot and gathered again;
+  (3) the refusals keep their order and codes (no slot `Z_ERR_INVALID` before the session, a
+  missing session `Z_ERR_NULL`, the policy off `ZEXT_ERR_POLICY_OFF`), which the door tests hold;
+  (4) Linux: each of the six declaring doors under 100 bytes. Expected about -1 KB on Linux; the
+  Windows row, read by the main session at both widths, loses each door's inlined admission and
+  the `.pdata` and `.xdata` that its larger frame needed.
+- **Done (admission).** `43f4235d03`: 8,888 -> 8,136 (-752). `admitted_on` is one body of 129
+  bytes; the doors lost 87 to 179 each: subscriber, queryable and liveliness subscriber 94, token
+  80, put 84, publisher 112, get 119, querier 262. (1) to (3) hold. (4) holds for four of the six
+  declaring doors: the publisher's and the querier's each inline the prologue of the body only
+  that door calls (`declare_publisher_on`, `declare_querier_on`), a null check and the nulling of
+  their block, so no byte of it is a copy. Folding those two bodies into the entity door's one
+  body (`door::declare_on`, with `DeclareInto` and the querier's kind handed the door's set) is the
+  next step of this cell; it changes the declaration rows of other files and is left for a
+  decision of the main session.
+- **Done (one door body).** Decided by the main session: every door that declares an entity on
+  a set goes through `door::declare_on`. `a51c63469a`: `DeclareInto` is handed the door's set,
+  the publisher's kind passes it to its write filter and the querier's kind is one that writes
+  its place (`declare_querier_into`, which refuses a refused set once its encoding is let go of);
+  `declare_publisher_on`, `declare_querier_on` and the querier's row of places are gone. 8,136 ->
+  8,088 (-48 on Linux, the two prologues having had one caller each); the publisher's and the
+  querier's doors 89 bytes each, so (4) holds for all six declaring doors. The Windows row, two
+  exported doors with smaller frames, is the main session's to read.
+
+- **Read on the final form (`bf8f90e4f8`).** The zext doors' final form states a set in each
+  door's options (`links_on`, `stated_on`) and has no door of its own for a set, so the one
+  door body for a set (`a51c63469a`) went with the doors it served: 10,168. The admission is one
+  body again, its mask read whole (`a8ac44195b`): 9,704.
+- **Read on the final form, the door bodies.** A door's options are read by one body out of line
+  (`9d8e321c1b`; the six option structs share one layout, so their reads are one function): 9,352,
+  each declaring door 78 bytes less. Every door that declares on a set goes through one body again
+  (`ec913db63e`): the upstream doors call it with no set, so `declare_entity` is inlined in it once
+  (`declare_on` 738, `declare` a forwarding call, `declare_entity` -696); the querier's kind writes
+  its handle and is handed the set (`declare_querier_into`, `declare_querier_at` inlined in it,
+  `zext_declare_querier` -173): 9,032, the base 16 bytes less. What is left: the cooperative
+  engine's part, 4,938 (not this lane's), and the three doors that read options of their own
+  (`zext_put` 333, `zext_declare_publisher` 309, `zext_get` 287).
 
 ### 3.8 e2e-supervision (Linux 6,208; budget 8,000 / 8,000)
 
@@ -362,6 +577,30 @@ alone.
 - **Fix.** The small accessors of the supervisor's state through one body (as 3.7); then read again.
 - **Expected.** Windows x64 and x86 under 8,000, by about 1 to 2 KB.
 - **Confirmation.** Windows: the row, at both widths.
+- **Read again at `6677d2b8e9`.** 6,129: `poll_state` 1,037, `zext_stream_supervisor_new` 722,
+  `start_task` 626 and its thread body 370, `set_sender_present` 601, `received` 540, `add` 391
+  (each with the supervisor's step of one caller inlined), `stop_task` 243, `drop` 168, the
+  interface doors 31 to 119, and seven doors of 43 to 104 that each take the handle, the lock and
+  the refusal of a null supervisor for one read or write (`stream_errors`, `set_callback`,
+  `node_errors`, `set_condition`, `notify`, `phase`, `poll`).
+- **Accepted when** (1) every door that reads or writes a supervisor's state is one body out of
+  line (`ask`) handed what the door asks (`Ask`): the handle read, the null supervisor and the
+  gravestone refused, the lock taken, once, and a door is the checks of its own arguments, that
+  call and the writing of its answer; (2) the door's poll and the task's are one function over the
+  locked state; (3) every code and its order is kept, which the door tests hold, with a test that
+  every door answers a null supervisor and the gravestone as its header says; (4) Linux: each of
+  the seven small doors under 40 bytes. Expected about -300 on Linux; the Windows rows, read by the
+  main session, lose the lock and the handle's reading of each door and its frame.
+- **Measured and not taken.** The one body was written (`Ask`, `ask` out of line, `poll_locked`
+  shared by the door and the task) and read on Linux: 6,129 -> 6,329 (+200). `ask` was 1,352
+  against the 1,295 the three large doors gave up and about 100 the seven small ones did; each
+  door kept a call, an `Ask` built in memory and its answer's mapping (42 to 79 bytes, so (4) is not
+  met), the match added a jump table, and the clock's reading went out of line (+117). The
+  handle's reading and the lock were about 20 to 50 bytes a door, less than the dispatch that
+  replaces them. Not landed; the test that every door answers no supervisor as its header says
+  (`ad3b378fe8`) is kept. The Windows excess (8,836 x64 and 9,568 x86 over 6,208, the x86 the
+  larger) is not unwind data alone, which x86 does not carry; the next step needs the Windows
+  rows by symbol, from the main session, before a structure is chosen for it.
 
 ### 3.9 app-transport (Linux 84,152; budget 24,000 / 23,000)
 
@@ -488,11 +727,11 @@ the bytes that changed remain. A body new to the door is placed by its line tabl
 | door | before (`bbee609a95`) | after | commit |
 |---|---:|---:|---|
 | app-transport | 84,152 | | |
-| config-policy | 42,512 | 22,456 (A, B); 22,104 (CD1) | `5562a45eea`, `a52b7fef64`; `08609fde90` |
-| config-document | 29,724 (over config-policy) | 49,844 (over config-policy after A); 46,636 (CD1); 40,884 (CD2); 36,152 (CD3, CD2's ids, CD4) | `a52b7fef64`; `08609fde90`; `ab4697900f`, `9c2ae1ec7e`; `71eb8d309f` |
+| config-policy | 42,512 | 22,456 (A, B); 22,104 (CD1); 23,552 (on `0fce5e4029`); 21,360 (profiles as sets); 20,480 (names in one text a row); 22,712 (on `5c72f84315`, 59 policies) | `5562a45eea`, `a52b7fef64`; `08609fde90`; `d40d2141da`; `2b925a65d5`, `7f88c273dc`; `5c72f84315` |
+| config-document | 29,724 (over config-policy) | 49,844 (over config-policy after A); 46,636 (CD1); 40,884 (CD2); 36,152 (CD3, CD2's ids, CD4); 30,888 (one walk, on `cfb52e6f13`); 28,344 (the lexer) | `a52b7fef64`; `08609fde90`; `ab4697900f`, `9c2ae1ec7e`; `71eb8d309f`; `abac547319`; `67083221c3` |
 | shared-key-ids | 25,040 | 18,000 (A); 17,520 (A, B) | `a1febb2838`; `169bf353cd` |
-| time-base | 15,776 | 7,072 (TB1) | `13ab09437c` |
+| time-base | 15,776 | 7,072 (TB1); 6,662 (on `0fce5e4029`); 5,318 (one wake loop, pool list); 5,126 (one read); 4,838 (one take); 4,822 (on `5c72f84315`) | `13ab09437c`; `7d5b11dd69`; `b043765b6f`; `66f0d09d2f`; `5c72f84315` |
 | remote-declaration-watch | 10,784 | | |
-| device-requires | 9,960 | | |
-| switch-doors | 8,464 | | |
+| device-requires | 9,960 | 9,696 (on `f6b3534813`); 6,312 (one reader); 5,776 (merged with `a10a47c394`); 5,384 (one opening); 8,073 (on `bf8f90e4f8`, a dial read under the reader policy); 7,633 (needs in one body); 7,601 (escapes from one table) | `43c1d82592`; `6677d2b8e9`; `6f0d6bcb47`; `bf8f90e4f8`; `0e30adb829`; `4487456a63` |
+| switch-doors | 8,464 | 8,888 (on `6677d2b8e9`); 8,136 (one admission); 8,088 (one door body); 10,168 (on `bf8f90e4f8`, the doors in their final form); 9,704 (one admission); 9,352 (one options read); 9,032 (one door body) | `43f4235d03`; `a51c63469a`; `bf8f90e4f8`; `a8ac44195b`; `9d8e321c1b`; `ec913db63e` |
 | e2e-supervision | 6,208 | | |

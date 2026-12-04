@@ -1,0 +1,1709 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+//! D(L, t), the digest a lane's verdict is keyed by (RFC 0001 stage M1): a port of
+//! `scripts/lib/lane_digest.py`. What it hashes and why is that module's docstring; this file
+//! keeps its order of reading, so every list, every message and every digest is the Python's.
+//! A `Digester` holds what the Python caches in module globals (one context per commit, one
+//! analysis per tree and entry, one machine reading per channel).
+
+use crate::calls::{cargo_calls, plain_word_re, spawns_cargo_re, Call};
+use crate::error::Error;
+use crate::lane_decl::{self, LaneDecl};
+use crate::lane_graph::{self, Workspace};
+use crate::pyrefs::{
+    self, call_modes, path_re, root_vars_re, sibling_re, Names, PyOptions, PyRefs, CARGO_ASKS,
+    CARGO_READS,
+};
+use crate::runci_plan::{self, Asks, Env, Hosted, Parted, PlanError, Table};
+use indexmap::IndexMap;
+use sha2::{Digest as _, Sha256};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::rc::Rc;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+use wz_corpus::git::{git, git_line};
+use wz_corpus::py::{self, dumps, Dump, J};
+use wz_corpus::pyre::{self, Re};
+use wz_corpus::scratch::TempDir;
+use wz_corpus::shell::{computed_calls, executed, function_closure, spelled};
+use wz_corpus::yaml::{self, Y};
+use wz_corpus::{Corpus, Entry};
+
+pub const SCHEMA: &str = "wz-lane-digest/2";
+pub const RUNCI: &str = "scripts/run-ci.sh";
+pub const PLANNER: &str = "scripts/lib/runci_plan.py";
+pub const TOOLCHAIN: &str = "rust-toolchain.toml";
+pub const BX_TOML: &str = "bx.toml";
+pub const ORACLE_PIN: &str = "scripts/zenoh-c-oracle.pin";
+pub const UPSTREAM: &str = "scripts/lib/upstream_feature_census.py";
+const SCRIPT_SUFFIX: [&str; 4] = [".sh", ".bash", ".py", ".tcl"];
+
+/// What a machine reports about itself (see `machine_reader`).
+pub type Machine = IndexMap<String, String>;
+/// An `env_reader`: the machine's report for the pinned channel (None when the tree pins none).
+pub type EnvReader<'a> = &'a dyn Fn(Option<&str>) -> Machine;
+
+fn digest_error(message: String) -> Error {
+    Error::Digest(message)
+}
+
+/// The first twelve characters, as `s[:12]`.
+pub fn short(s: &str) -> &str {
+    s.char_indices().nth(12).map_or(s, |(i, _)| &s[..i])
+}
+
+/// The commit a tree of the digest was read at: every tree it reads is a commit's.
+fn commit_of(tree: &Corpus) -> &str {
+    tree.commit_id()
+        .expect("the digest reads the trees of commits")
+}
+
+/// The object id of a path the tree lists (`tree.entries[path].oid`).
+fn listed_oid(tree: &Corpus, path: &str) -> Result<String, Error> {
+    tree.oid(path)?
+        .ok_or_else(|| Error::Uncaught(format!("KeyError: {}", py::py_repr_str(path))))
+}
+
+/// A path of the tree as the key lists it: `[path, mode, oid]`.
+fn listed(tree: &Corpus, path: &str, entry: &Entry) -> Result<[String; 3], Error> {
+    Ok([
+        path.to_string(),
+        entry.mode().to_string(),
+        listed_oid(tree, path)?,
+    ])
+}
+
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// `_sha`: SHA-256 as hex.
+pub fn sha(data: &[u8]) -> String {
+    hex(&Sha256::digest(data))
+}
+
+/// `_canon`: the canonical JSON of a value.
+pub fn canon(value: &J) -> String {
+    dumps(value, Dump::CANON)
+}
+
+/// `digest_of`: SHA-256 over the schema word and the three documents, each preceded by its length.
+pub fn digest_of(rec: &J) -> String {
+    let null = J::Null;
+    let part = |k: &str| rec.get(k).unwrap_or(&null);
+    let parts = [
+        rec.get("schema")
+            .and_then(J::as_str)
+            .unwrap_or("")
+            .to_string(),
+        canon(part("spec")),
+        canon(part("env")),
+        canon(part("inputs")),
+    ];
+    let mut h = Sha256::new();
+    for p in parts {
+        h.update(format!("{}:", p.len()).as_bytes());
+        h.update(p.as_bytes());
+    }
+    hex(&h.finalize())
+}
+
+/// `_split_id`: (lane, part).
+pub fn split_id(lane_id: &str) -> (String, Option<String>) {
+    match lane_id.split_once(':') {
+        Some((lane, part)) if !part.is_empty() => (lane.to_string(), Some(part.to_string())),
+        Some((lane, _)) => (lane.to_string(), None),
+        None => (lane_id.to_string(), None),
+    }
+}
+
+/// What one tree holds for the digest, read once per commit (`_read_context`).
+pub struct Base {
+    pub tree: Corpus,
+    pub text: String,
+    /// each top-level function of the dispatch script, without comments
+    pub funcs: IndexMap<String, String>,
+    /// the dispatch script's code outside its functions
+    pub preamble: String,
+    pub dispatch: IndexMap<String, String>,
+    pub decls: IndexMap<String, LaneDecl>,
+    pub hosted: IndexMap<String, Hosted>,
+    pub dirs: HashSet<String>,
+    pub spaces: IndexMap<String, Workspace>,
+    /// why the dispatch script could not be split ("" when it was)
+    pub runci_error: String,
+    pub gitlinks: IndexMap<String, String>,
+}
+
+/// `Ctx`: a tree, with the declaration it is read under (its own, or one lent by another tree).
+#[derive(Clone)]
+pub struct Ctx {
+    pub base: Rc<Base>,
+    pub decls: IndexMap<String, LaneDecl>,
+    /// the lanes whose entry is another tree's
+    pub borrowed: BTreeSet<String>,
+}
+
+/// `Analysis`: what a lane runs and reads at one tree.
+#[derive(Clone, Debug)]
+pub struct Analysis {
+    pub runci: J,
+    pub scripts: IndexMap<String, String>,
+    pub files: BTreeSet<String>,
+    pub links: IndexMap<String, String>,
+    pub lock: Vec<String>,
+    pub opaque: Vec<String>,
+}
+
+/// `Named`: what a text names.
+#[derive(Clone, Debug, Default)]
+pub struct Named {
+    pub scripts: BTreeSet<String>,
+    pub files: BTreeSet<String>,
+    pub dirs: BTreeSet<String>,
+    pub links: BTreeSet<String>,
+    pub imported: IndexMap<String, Names>,
+}
+
+/// The planner's lane tables, overridden by a selftest (`tables`).
+#[derive(Clone, Debug, Default)]
+pub struct Tables {
+    pub commands: Option<Table>,
+    pub packages: Option<Table>,
+    pub parted: Option<Parted>,
+}
+
+fn re(cell: &'static OnceLock<Re>, pattern: &str) -> &'static Re {
+    cell.get_or_init(|| Re::new(pattern, pyre::NONE))
+}
+
+fn channel_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    re(&RE, r#"(?m)^\s*channel\s*=\s*"([^"]+)""#)
+}
+
+fn tools_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    re(&RE, r"(?ms)^\[tools\.[^\]]+\]\n.*?(?=^\[|\Z)")
+}
+
+fn upstream_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    re(&RE, r"(?m)^UPSTREAM_VERSION\s*=.*$")
+}
+
+fn runs_lane_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    re(&RE, r"run-ci\.sh\s+--layer")
+}
+
+fn places(base: &str, candidate: &str) -> BTreeSet<String> {
+    // A path written under a variable is read as the token `ROOT/scripts/x.sh`: every tail of
+    // two or more segments is tried too.
+    let parts: Vec<&str> = candidate.split('/').collect();
+    let mut tails: BTreeSet<String> = (0..(parts.len() - 1).max(1))
+        .map(|i| parts[i..].join("/"))
+        .collect();
+    tails.insert(candidate.to_string());
+    let mut options: BTreeSet<String> = tails.iter().map(|t| py::normpath(t)).collect();
+    options.insert(py::normpath(&py::join(base, candidate)));
+    options
+        .into_iter()
+        .filter(|p| !(p.starts_with("../") || p == "." || p == ".."))
+        .collect()
+}
+
+fn take(b: &Base, named: &mut Named, base: &str, candidate: &str, runs: bool) {
+    for path in places(base, candidate) {
+        if b.gitlinks.contains_key(&path) {
+            named.links.insert(path);
+        } else if b.tree.entries().contains_key(&path) {
+            if runs && SCRIPT_SUFFIX.iter().any(|s| path.ends_with(s)) {
+                named.scripts.insert(path);
+            } else {
+                named.files.insert(path);
+            }
+        } else if b.dirs.contains(&path) {
+            named.dirs.insert(path);
+        }
+    }
+}
+
+fn workspace_of(b: &Base, directory: &str) -> Option<String> {
+    let mut best: Option<&String> = None;
+    for root in b.spaces.keys() {
+        if directory == root || directory.starts_with(&format!("{root}/")) || root.is_empty() {
+            if best.is_none_or(|x| root.chars().count() > x.chars().count()) {
+                best = Some(root);
+            }
+        }
+    }
+    best.cloned()
+}
+
+fn clean_path(path: &str) -> Option<String> {
+    let path = root_vars_re().sub_str(path, "");
+    if path.contains('$') || path.contains('\x60') {
+        return None;
+    }
+    Some(py::normpath(&path))
+}
+
+fn in_gitlink(b: &Base, path: &str) -> Option<String> {
+    b.gitlinks
+        .keys()
+        .find(|g| path == g.as_str() || path.starts_with(&format!("{g}/")))
+        .cloned()
+}
+
+type Resolved = (Vec<(String, String)>, Vec<String>, String);
+
+/// `_resolve_call`: the (workspace, package key) pairs a cargo call builds, the gitlinks it
+/// builds in, why it cannot be read or "".
+pub fn resolve_call(b: &Base, call: &Call) -> Result<Resolved, Error> {
+    let fail = |why: String| Ok((vec![], vec![], why));
+    if !call.unresolved.is_empty() {
+        return fail(call.unresolved.clone());
+    }
+    let cwd = call
+        .cwd
+        .as_deref()
+        .filter(|c| !c.is_empty())
+        .and_then(clean_path);
+    if let Some(given) = &call.manifest {
+        let Some(manifest) = clean_path(given) else {
+            return fail(format!(
+                "cargo {} --manifest-path {given} is computed",
+                call.sub
+            ));
+        };
+        if let Some(link) = in_gitlink(b, &manifest) {
+            return Ok((vec![], vec![link], String::new()));
+        }
+        // A call with no `cd` this reader sees runs at the root or, through a helper that enters
+        // it, in crates/; a manifest given relative to crates/ climbs out of it.
+        let mut tried: Vec<String> = cwd.iter().map(|c| py::join(c, &manifest)).collect();
+        tried.push(manifest.clone());
+        tried.push(format!("crates/{manifest}"));
+        let Some(found) = tried
+            .iter()
+            .map(|m| py::normpath(m))
+            .find(|m| b.tree.entries().contains_key(m))
+        else {
+            return fail(format!(
+                "cargo {} --manifest-path {given} names no tracked manifest",
+                call.sub
+            ));
+        };
+        let Some(root) = workspace_of(b, &py::dirname(&found)) else {
+            return fail(format!("{found} is in no workspace with a lock"));
+        };
+        let ws = &b.spaces[&root];
+        let pairs: Vec<(String, String)> = if !call.packages.is_empty() {
+            call.packages
+                .iter()
+                .flat_map(|name| ws.find(name))
+                .map(|k| (root.clone(), k))
+                .collect()
+        } else {
+            let name = lane_graph::package_name(&b.tree.text(&found)?.unwrap_or_default());
+            let keys = match name {
+                Some(name) if !call.whole => ws.find(&name),
+                _ => ws.members.clone(),
+            };
+            keys.into_iter().map(|k| (root.clone(), k)).collect()
+        };
+        if pairs.is_empty() {
+            return fail(format!("{found} builds no package of {root}/Cargo.lock"));
+        }
+        return Ok((pairs, vec![], String::new()));
+    }
+    if !call.packages.is_empty() {
+        // In a directory of a workspace that has the package, cargo builds it there; elsewhere the
+        // package is read where it is a member.
+        let here = cwd.as_ref().and_then(|c| workspace_of(b, c));
+        let mut pairs = Vec::new();
+        let mut missing: Vec<&str> = Vec::new();
+        for name in &call.packages {
+            let mut got: Vec<(String, String)> = match &here {
+                Some(h) => {
+                    let ws = &b.spaces[h];
+                    ws.find(name)
+                        .into_iter()
+                        .filter(|k| ws.packages[k].source.is_empty())
+                        .map(|k| (h.clone(), k))
+                        .collect()
+                }
+                None => vec![],
+            };
+            if got.is_empty() {
+                got = lane_graph::resolve(&b.spaces, name);
+            }
+            if got.is_empty() {
+                missing.push(name);
+            }
+            pairs.extend(got);
+        }
+        if !missing.is_empty() {
+            return fail(format!(
+                "cargo {} -p {}: no workspace has the package",
+                call.sub,
+                missing.join(", ")
+            ));
+        }
+        return Ok((pairs, vec![], String::new()));
+    }
+    let Some(cwd) = cwd else {
+        return fail(format!(
+            "cargo {} with no package and no directory this reader can see",
+            call.sub
+        ));
+    };
+    if let Some(link) = in_gitlink(b, &cwd) {
+        return Ok((vec![], vec![link], String::new()));
+    }
+    let Some(root) = workspace_of(b, &cwd) else {
+        return fail(format!(
+            "cargo {} in {cwd}, which is in no workspace with a lock",
+            call.sub
+        ));
+    };
+    let ws = &b.spaces[&root];
+    if cwd == root || call.whole {
+        return Ok((
+            ws.members
+                .iter()
+                .map(|k| (root.clone(), k.clone()))
+                .collect(),
+            vec![],
+            String::new(),
+        ));
+    }
+    let name = lane_graph::package_name(
+        &b.tree
+            .text(&format!("{cwd}/Cargo.toml"))?
+            .unwrap_or_default(),
+    );
+    let pairs: Vec<(String, String)> = match name {
+        Some(name) if !name.is_empty() => ws
+            .find(&name)
+            .into_iter()
+            .map(|k| (root.clone(), k))
+            .collect(),
+        _ => vec![],
+    };
+    if pairs.is_empty() {
+        return fail(format!(
+            "cargo {} in {cwd}, which is no package of {root}",
+            call.sub
+        ));
+    }
+    Ok((pairs, vec![], String::new()))
+}
+
+fn hosted(tree: &Corpus) -> Result<IndexMap<String, Hosted>, Error> {
+    let mut docs = Vec::new();
+    for path in runci_plan::HOSTED_WORKFLOWS {
+        let Some(text) = tree.text(path)? else {
+            continue;
+        };
+        match yaml::safe_load(&text) {
+            Ok(doc) => docs.push(if doc.truthy() { doc } else { Y::Map(vec![]) }),
+            Err(err) => {
+                return Err(digest_error(format!(
+                    "{path} at {} does not parse: {err}",
+                    short(commit_of(tree))
+                )))
+            }
+        }
+    }
+    if docs.is_empty() {
+        return Err(digest_error(format!(
+            "no hosted workflow ({}) at {}",
+            runci_plan::HOSTED_WORKFLOWS.join(", "),
+            short(commit_of(tree))
+        )));
+    }
+    Ok(runci_plan::hosted_runs(&docs))
+}
+
+fn env_json(env: &Env) -> J {
+    J::Dict(
+        env.iter()
+            .map(|(k, v)| (k.clone(), J::s(v.clone())))
+            .collect(),
+    )
+}
+
+fn os_error_name(err: &std::io::Error) -> &'static str {
+    match err.kind() {
+        std::io::ErrorKind::NotFound => "FileNotFoundError",
+        std::io::ErrorKind::PermissionDenied => "PermissionError",
+        _ => "OSError",
+    }
+}
+
+/// `_ask`: a program's stdout, or `unavailable: ...` when it does not answer; never an install.
+fn ask(argv: &[String]) -> String {
+    let child = Command::new(&argv[0])
+        .args(&argv[1..])
+        .env("RUSTUP_AUTO_INSTALL", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn();
+    let mut child = match child {
+        Ok(child) => child,
+        Err(err) => return format!("unavailable: {}", os_error_name(&err)),
+    };
+    let drain = |pipe: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut out = Vec::new();
+            if let Some(mut p) = pipe {
+                let _ = p.read_to_end(&mut out);
+            }
+            out
+        })
+    };
+    let stdout = drain(
+        child
+            .stdout
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+    let stderr = drain(
+        child
+            .stderr
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return "unavailable: TimeoutExpired".into();
+            }
+            Err(err) => return format!("unavailable: {}", os_error_name(&err)),
+        }
+    };
+    let out = stdout.join().unwrap_or_default();
+    let _ = stderr.join();
+    if !status.success() {
+        use std::os::unix::process::ExitStatusExt;
+        let rc = status.code().or(status.signal().map(|s| -s)).unwrap_or(-1);
+        return format!("unavailable: rc={rc}");
+    }
+    py::strip(&py::universal_newlines(&py::decode_replace(&out))).to_string()
+}
+
+fn bytes_strip(data: &[u8]) -> &[u8] {
+    let ws = |c: &u8| b" \t\n\r\x0b\x0c".contains(c);
+    let start = data.iter().position(|c| !ws(c)).unwrap_or(data.len());
+    let end = data.iter().rposition(|c| !ws(c)).map_or(start, |e| e + 1);
+    &data[start..end.max(start)]
+}
+
+/// Unpacks `commit` of `root` into a new temporary directory (`git archive` through tar).
+fn unpack(root: &Path, commit: &str) -> Result<TempDir, Error> {
+    let tmp =
+        TempDir::new("wz-lane-digest-").map_err(|e| Error::Uncaught(format!("OSError: {e}")))?;
+    let data = git(root, &["archive", "--format=tar", commit])?;
+    let mut tar = Command::new("tar")
+        .arg("-x")
+        .arg("-f")
+        .arg("-")
+        .arg("-C")
+        .arg(&tmp.path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| Error::Uncaught(format!("tar: {e}")))?;
+    tar.stdin
+        .take()
+        .expect("piped")
+        .write_all(&data)
+        .map_err(|e| Error::Uncaught(format!("tar: {e}")))?;
+    let done = tar
+        .wait_with_output()
+        .map_err(|e| Error::Uncaught(format!("tar: {e}")))?;
+    if !done.status.success() {
+        return Err(Error::Uncaught(format!(
+            "tar: {}",
+            py::strip(&py::decode_replace(&done.stderr))
+        )));
+    }
+    Ok(tmp)
+}
+
+/// The tables the planner runs with when no selftest overrides them.
+fn planner_tables(tables: &Tables) -> (Table, Table, Parted) {
+    (
+        tables
+            .commands
+            .clone()
+            .unwrap_or_else(runci_plan::lane_commands),
+        tables
+            .packages
+            .clone()
+            .unwrap_or_else(|| runci_plan::table(runci_plan::LANE_PACKAGES)),
+        tables
+            .parted
+            .clone()
+            .unwrap_or_else(runci_plan::parted_lanes),
+    )
+}
+
+type Queued = (String, String, &'static str, String, Names, Names);
+
+/// The digest of one checkout's trees, with the Python module's caches.
+pub struct Digester {
+    pub root: PathBuf,
+    bases: HashMap<String, Rc<Base>>,
+    analyses: HashMap<(String, String, String), Rc<Analysis>>,
+    asks: HashMap<String, IndexMap<String, Asks>>,
+    machine: HashMap<Option<String>, Machine>,
+    refs: HashMap<(String, Option<Vec<String>>, Option<Vec<String>>), Option<Rc<PyRefs>>>,
+    options: HashMap<String, Option<PyOptions>>,
+}
+
+impl Digester {
+    pub fn new(root: &Path) -> Digester {
+        Digester {
+            root: root.to_path_buf(),
+            bases: HashMap::new(),
+            analyses: HashMap::new(),
+            asks: HashMap::new(),
+            machine: HashMap::new(),
+            refs: HashMap::new(),
+            options: HashMap::new(),
+        }
+    }
+
+    /// `context`: the tree of `rev` read once; with `decls_from`, a lane the tree does not declare
+    /// is declared by that tree's entry.
+    pub fn context(&mut self, rev: &str, decls_from: Option<&str>) -> Result<Ctx, Error> {
+        let commit = git_line(
+            &self.root,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{rev}^{{commit}}"),
+            ],
+        )?;
+        let base = match self.bases.get(&commit) {
+            Some(base) => base.clone(),
+            None => {
+                let base = Rc::new(self.read_context(rev, &commit)?);
+                self.bases.insert(commit.clone(), base.clone());
+                base
+            }
+        };
+        let mut ctx = Ctx {
+            decls: base.decls.clone(),
+            base,
+            borrowed: BTreeSet::new(),
+        };
+        if let Some(from) = decls_from {
+            let lender = self.context(from, None)?;
+            let lent: Vec<(String, LaneDecl)> = lender
+                .decls
+                .iter()
+                .filter(|(lane, _)| !ctx.decls.contains_key(*lane))
+                .map(|(l, e)| (l.clone(), e.clone()))
+                .collect();
+            ctx.borrowed = lent.iter().map(|(l, _)| l.clone()).collect();
+            ctx.decls.extend(lent);
+        }
+        Ok(ctx)
+    }
+
+    fn read_context(&self, rev: &str, commit: &str) -> Result<Base, Error> {
+        let tree = Corpus::commit(&self.root, commit)?;
+        let Some(text) = tree.text(RUNCI)?.map(str::to_string) else {
+            return Err(digest_error(format!("{RUNCI} is not in the tree of {rev}")));
+        };
+        let (funcs, preamble, runci_error) = match runci_plan::parse_runci(&text) {
+            Ok(defs) => (defs.funcs, defs.top, String::new()),
+            Err(err) => (IndexMap::new(), String::new(), err.0),
+        };
+        let dispatch = runci_plan::dispatch_re()
+            .finditer(&text)
+            .iter()
+            .map(|m| (m.g(1).to_string(), m.g(2).to_string()))
+            .collect();
+        let (entries, _findings) =
+            lane_decl::parse(&tree.text(lane_decl::DECL_PATH)?.unwrap_or_default());
+        let mut dirs = HashSet::new();
+        for path in tree.entries().keys() {
+            let parts: Vec<&str> = path.split('/').collect();
+            for i in 1..parts.len() {
+                dirs.insert(parts[..i].join("/"));
+            }
+        }
+        let hosted = hosted(&tree)?;
+        let spaces = lane_graph::read(&tree)?.good;
+        let gitlinks = tree.gitlinks();
+        let decls = entries.into_iter().map(|e| (e.id.clone(), e)).collect();
+        Ok(Base {
+            tree,
+            text,
+            funcs,
+            preamble,
+            dispatch,
+            decls,
+            hosted,
+            dirs,
+            spaces,
+            runci_error,
+            gitlinks,
+        })
+    }
+
+    fn python_refs(&mut self, text: &str, given: &Names, used: &Names) -> Option<Rc<PyRefs>> {
+        let list = |n: &Names| n.as_ref().map(|s| s.iter().cloned().collect::<Vec<_>>());
+        let key = (text.to_string(), list(given), list(used));
+        if let Some(found) = self.refs.get(&key) {
+            return found.clone();
+        }
+        let got = pyrefs::python_refs(text, given.as_ref(), used.as_ref()).map(Rc::new);
+        self.refs.insert(key, got.clone());
+        got
+    }
+
+    fn py_options(&mut self, text: &str) -> Option<PyOptions> {
+        if let Some(found) = self.options.get(text) {
+            return found.clone();
+        }
+        let got = pyrefs::py_options(text);
+        self.options.insert(text.to_string(), got.clone());
+        got
+    }
+
+    /// `names_in`: what a text names, relative to the root or to `base`, its file's directory.
+    pub fn names_in(
+        &mut self,
+        b: &Base,
+        text: &str,
+        base: &str,
+        kind: &str,
+        given: &Names,
+        used: &Names,
+    ) -> Named {
+        let mut named = Named::default();
+        if kind == "shell" {
+            let body = executed(text);
+            for tok in path_re().findall(&body) {
+                take(b, &mut named, base, &root_vars_re().sub_str(&tok, ""), true);
+            }
+            for name in sibling_re().findall(&body) {
+                take(b, &mut named, base, &name, true);
+            }
+            return named;
+        }
+        let refs = if kind == "python" {
+            self.python_refs(text, given, used)
+        } else {
+            self.python_refs(text, &None, &None)
+        };
+        let Some(refs) = refs else {
+            // Not python this reader can parse: read it as a shell text reads, which runs more.
+            return self.names_in(b, text, base, "shell", &None, &None);
+        };
+        for module in &refs.imports {
+            let candidate = py::join(base, &format!("{module}.py"));
+            if kind != "python" {
+                take(b, &mut named, base, &candidate, true);
+                continue;
+            }
+            let names = refs.uses.get(module).cloned().unwrap_or(None);
+            for path in places(base, &candidate) {
+                if b.tree.entries().contains_key(&path) && !b.gitlinks.contains_key(&path) {
+                    let before = named
+                        .imported
+                        .get(&path)
+                        .cloned()
+                        .unwrap_or_else(|| Some(BTreeSet::new()));
+                    let merged = match (&names, before) {
+                        (Some(names), Some(mut set)) => {
+                            set.extend(names.iter().cloned());
+                            Some(set)
+                        }
+                        _ => None,
+                    };
+                    named.imported.insert(path, merged);
+                }
+            }
+        }
+        if kind == "python" {
+            for (candidate, runs) in &refs.found {
+                take(b, &mut named, base, candidate, *runs);
+            }
+        }
+        if kind == "code" {
+            named.files.clear();
+            named.dirs.clear();
+            named.links.clear();
+        }
+        named
+    }
+
+    /// `analyse`: what lane `lane` runs and reads at this tree, once per tree and entry.
+    pub fn analyse(&mut self, ctx: &Ctx, lane: &str) -> Result<Rc<Analysis>, Error> {
+        let entry = ctx
+            .decls
+            .get(lane)
+            .map(|e| canon(&lane_decl::canonical(e)))
+            .unwrap_or_default();
+        let key = (
+            commit_of(&ctx.base.tree).to_string(),
+            lane.to_string(),
+            entry,
+        );
+        if let Some(found) = self.analyses.get(&key) {
+            return Ok(found.clone());
+        }
+        let got = Rc::new(self.analyse_now(ctx, lane)?);
+        self.analyses.insert(key, got.clone());
+        Ok(got)
+    }
+
+    fn analyse_now(&mut self, ctx: &Ctx, lane: &str) -> Result<Analysis, Error> {
+        let b = ctx.base.clone();
+        let tree = &b.tree;
+        let Some(func) = b.dispatch.get(lane) else {
+            return Err(digest_error(format!(
+                "lane {lane} is not in the dispatch table of {RUNCI} at {}",
+                short(commit_of(tree))
+            )));
+        };
+        let Some(entry) = ctx.decls.get(lane) else {
+            return Err(digest_error(format!(
+                "lane {lane} has no readable entry in {} at {}",
+                lane_decl::DECL_PATH,
+                short(commit_of(tree))
+            )));
+        };
+        // Why the dispatch script is an input whole; empty when the lane's key holds only the
+        // definitions it runs.
+        let mut whole: Vec<String> = Vec::new();
+        if !b.runci_error.is_empty() {
+            whole.push(format!(
+                "it does not split into its definitions ({})",
+                b.runci_error
+            ));
+        } else if !b.funcs.contains_key(func) {
+            whole.push(format!("it defines no function {func} this reader found"));
+        }
+        let mut functions: Vec<String> = Vec::new();
+        if whole.is_empty() {
+            let mut seeds: BTreeSet<String> = spelled(&b.preamble);
+            seeds.insert(func.clone());
+            seeds.insert("run_layer".into());
+            functions = function_closure(&b.funcs, seeds.iter().map(String::as_str));
+            let reached = std::iter::once(("the code outside its functions", &b.preamble))
+                .chain(functions.iter().map(|n| (n.as_str(), &b.funcs[n])));
+            for (where_, text) in reached {
+                for construct in computed_calls(text, &b.funcs) {
+                    whole.push(format!(
+                        "{where_} may call a function by a name it does not spell ({construct})"
+                    ));
+                }
+            }
+        }
+        let mut runci;
+        let texts: Vec<String>;
+        if !whole.is_empty() {
+            runci = J::Dict(vec![("unit".into(), J::s("file"))]);
+            texts = vec![b.text.clone()];
+        } else {
+            runci = J::Dict(vec![
+                ("unit".into(), J::s("definitions")),
+                ("top".into(), J::s(sha(b.preamble.as_bytes()))),
+                (
+                    "defs".into(),
+                    J::List(
+                        functions
+                            .iter()
+                            .map(|n| J::strs([n.clone(), sha(b.funcs[n].as_bytes())]))
+                            .collect(),
+                    ),
+                ),
+            ]);
+            texts = std::iter::once(b.preamble.clone())
+                .chain(functions.iter().map(|n| b.funcs[n].clone()))
+                .collect();
+        }
+        let gitlinks = &b.gitlinks;
+        let mut opaque: Vec<String> = Vec::new();
+        let mut unresolved: Vec<String> = Vec::new();
+        let mut scripts: IndexMap<String, String> = IndexMap::new();
+        let mut files: BTreeSet<String> = BTreeSet::new();
+        let mut links: IndexMap<String, String> = IndexMap::new();
+        let mut named_dirs: BTreeSet<String> = BTreeSet::new();
+        let mut builds: IndexMap<String, BTreeSet<String>> = IndexMap::new();
+        // (text, the directory of its file, its kind, its path, the options its call sites pass,
+        // the names its importers use); the dispatch script runs from the root and is in scripts/.
+        let mut queue: Vec<Queued> = texts
+            .into_iter()
+            .map(|t| {
+                (
+                    t,
+                    "scripts".to_string(),
+                    "shell",
+                    RUNCI.to_string(),
+                    None,
+                    None,
+                )
+            })
+            .collect();
+        let mut modes_read: IndexMap<String, Names> = IndexMap::new();
+        let mut names_read: IndexMap<String, BTreeSet<String>> = IndexMap::new();
+        let mut reads_graph = false;
+        let mut first: Vec<String> = Vec::new();
+        if tree.entries().contains_key(PLANNER) {
+            first.push(PLANNER.into());
+        }
+        if !entry.legs.is_empty() {
+            first.push(entry.legs.clone());
+        }
+        for path in first {
+            let Some(oid) = tree.oid(&path)? else {
+                opaque.push(format!(
+                    "{path} is named by the lane's entry and is not in the tree"
+                ));
+                continue;
+            };
+            scripts.insert(path.clone(), oid);
+            modes_read.insert(path.clone(), None);
+            let kind = if path == PLANNER {
+                "code"
+            } else if path.ends_with(".py") {
+                "python"
+            } else {
+                "shell"
+            };
+            let text = tree.text(&path)?.unwrap_or_default().to_string();
+            queue.push((text, py::dirname(&path), kind, path, None, None));
+        }
+        let record_builds =
+            |got: Vec<(String, String)>, builds: &mut IndexMap<String, BTreeSet<String>>| {
+                for (root, key) in got {
+                    builds.entry(root).or_default().insert(key);
+                }
+            };
+        while let Some((text, base, kind, where_, modes, used)) = queue.pop() {
+            let body = executed(&text);
+            if kind == "python" {
+                let refs = self.python_refs(&text, &modes, &used);
+                match &refs {
+                    None => unresolved.push(format!(
+                        "{where_} does not parse as python, so what it spawns is unknown"
+                    )),
+                    Some(refs) => {
+                        let mut spawned: BTreeSet<String> = BTreeSet::new();
+                        for (sub, words) in &refs.cargo {
+                            if CARGO_READS.contains(&sub.as_str()) {
+                                reads_graph = true;
+                                continue;
+                            }
+                            if CARGO_ASKS.contains(&sub.as_str()) {
+                                continue;
+                            }
+                            // A list of constants is the shell call it spells; its cwd is unknown.
+                            let plain = sub != "?"
+                                && words.as_ref().is_some_and(|ws| {
+                                    ws.iter().all(|w| plain_word_re().fullmatch(w).is_some())
+                                });
+                            let calls = if plain {
+                                cargo_calls(&format!(
+                                    "cargo {}",
+                                    words.clone().unwrap_or_default().join(" ")
+                                ))
+                            } else {
+                                vec![]
+                            };
+                            if calls.is_empty() {
+                                spawned.insert(sub.clone());
+                            }
+                            for call in &calls {
+                                let (got, call_links, why) = resolve_call(&b, call)?;
+                                record_builds(got, &mut builds);
+                                for link in call_links {
+                                    let c = gitlinks[&link].clone();
+                                    links.insert(link, c);
+                                }
+                                if !why.is_empty() {
+                                    spawned.insert(sub.clone());
+                                }
+                            }
+                        }
+                        if !spawned.is_empty() {
+                            unresolved.push(format!(
+                                "{where_} spawns cargo {} from an argv list",
+                                spawned.into_iter().collect::<Vec<_>>().join(", ")
+                            ));
+                        }
+                        if refs.runs_lane {
+                            unresolved.push(format!("{where_} runs another lane of run-ci.sh"));
+                        }
+                    }
+                }
+            } else if kind == "shell" {
+                if runs_lane_re().search(&body).is_some() {
+                    unresolved.push("it runs another lane of run-ci.sh".into());
+                }
+                if spawns_cargo_re().search(&body).is_some() {
+                    unresolved.push("a text it runs spawns cargo from an argv list".into());
+                }
+                for call in cargo_calls(&text) {
+                    if CARGO_READS.contains(&call.sub.as_str()) {
+                        reads_graph = true;
+                        continue;
+                    }
+                    let (got, call_links, why) = resolve_call(&b, &call)?;
+                    record_builds(got, &mut builds);
+                    for link in call_links {
+                        let c = gitlinks[&link].clone();
+                        links.insert(link, c);
+                    }
+                    if !why.is_empty() {
+                        unresolved.push(why);
+                    }
+                }
+            }
+            let named = self.names_in(&b, &text, &base, kind, &modes, &used);
+            for link in &named.links {
+                links.insert(link.clone(), gitlinks[link].clone());
+            }
+            named_dirs.extend(named.dirs.iter().cloned());
+            files.extend(named.files.iter().cloned());
+            if named.files.contains(RUNCI) {
+                whole.push(format!("{where_} reads it"));
+            }
+            // A module imported whose use is not read may run any of its code, as a script does.
+            let mut run: BTreeSet<String> = named.scripts.clone();
+            run.extend(
+                named
+                    .imported
+                    .iter()
+                    .filter(|(_, n)| n.is_none())
+                    .map(|(p, _)| p.clone()),
+            );
+            for path in run {
+                if path == RUNCI {
+                    whole.push(format!(
+                        "a text of {where_} names it (another lane run whole, or the script read)"
+                    ));
+                    continue;
+                }
+                let data = tree.read(&path)?.unwrap_or_default();
+                let script = py::decode_replace(&data);
+                let is_python = path.ends_with(".py") || data.starts_with(b"#!/usr/bin/env python");
+                let sub = if kind == "code" {
+                    "code"
+                } else if is_python {
+                    "python"
+                } else {
+                    "shell"
+                };
+                // A shell line that runs a python script says which of its modes runs; anything
+                // else may run any.
+                let mut mode: Names = if kind == "shell" && sub == "python" {
+                    let opts = self.py_options(&script);
+                    call_modes(&text, &path, opts.as_ref())
+                } else {
+                    None
+                };
+                if let Some(before) = modes_read.get(&path) {
+                    let Some(before) = before else { continue };
+                    if mode.as_ref().is_some_and(|m| m.is_subset(before)) {
+                        continue;
+                    }
+                    mode = mode.map(|m| m.union(before).cloned().collect());
+                }
+                modes_read.insert(path.clone(), mode.clone());
+                scripts.insert(path.clone(), listed_oid(tree, &path)?);
+                queue.push((script, py::dirname(&path), sub, path, mode, None));
+            }
+            let mut imported: Vec<(&String, &Names)> = named.imported.iter().collect();
+            imported.sort_by(|a, b| a.0.cmp(b.0));
+            for (path, names) in imported {
+                let Some(names) = names else { continue };
+                if matches!(modes_read.get(path), Some(None)) {
+                    continue;
+                }
+                let before = names_read.get(path);
+                if before.is_some_and(|b| names.is_subset(b)) {
+                    continue;
+                }
+                let names: BTreeSet<String> = match before {
+                    None => names.clone(),
+                    Some(b) => b.union(names).cloned().collect(),
+                };
+                names_read.insert(path.clone(), names.clone());
+                scripts.insert(path.clone(), listed_oid(tree, path)?);
+                let text = py::decode_replace(&tree.read(path)?.unwrap_or_default());
+                queue.push((
+                    text,
+                    py::dirname(path),
+                    "python",
+                    path.clone(),
+                    None,
+                    Some(names),
+                ));
+            }
+        }
+        for d in &named_dirs {
+            for path in tree.under(d) {
+                if let Some(c) = gitlinks.get(&path) {
+                    links.insert(path, c.clone());
+                } else {
+                    files.insert(path);
+                }
+            }
+        }
+        for pattern in &entry.decl {
+            for path in tree
+                .glob(pattern)
+                .map_err(|e| Error::Uncaught(format!("ValueError: {e}")))?
+            {
+                if let Some(c) = gitlinks.get(&path) {
+                    links.insert(path, c.clone());
+                } else {
+                    files.insert(path);
+                }
+            }
+        }
+        for spec in &entry.packages {
+            let got = lane_graph::resolve(&b.spaces, spec);
+            if got.is_empty() {
+                opaque.push(format!("declared package {spec} resolves to no package"));
+            }
+            record_builds(got, &mut builds);
+        }
+        if !entry.legs.is_empty() && tree.entries().contains_key(&entry.legs) {
+            match lane_decl::leg_packages(&tree.text(&entry.legs)?.unwrap_or_default()) {
+                Ok(names) => {
+                    for name in names {
+                        let got = lane_graph::resolve(&b.spaces, &name);
+                        if got.is_empty() {
+                            opaque.push(format!(
+                                "leg package {name} of {} resolves to no package",
+                                entry.legs
+                            ));
+                        }
+                        record_builds(got, &mut builds);
+                    }
+                }
+                Err(err) => opaque.push(format!("{}: {err}", entry.legs)),
+            }
+        }
+        if reads_graph {
+            let (graph_paths, graph_links) = lane_graph::manifest_inputs(tree);
+            files.extend(graph_paths);
+            links.extend(graph_links);
+        }
+        // A declaration of what the lane builds stands for the calls this reader cannot read.
+        if !unresolved.is_empty() && entry.packages.is_empty() && entry.legs.is_empty() {
+            opaque.extend(unresolved);
+        }
+        let mut lock: BTreeSet<String> = BTreeSet::new();
+        let mut roots: Vec<(&String, &BTreeSet<String>)> = builds.iter().collect();
+        roots.sort();
+        for (root, keys) in roots {
+            let (paths, ws_links, entries) = lane_graph::inputs(tree, &b.spaces[root], keys);
+            files.extend(paths);
+            links.extend(ws_links);
+            lock.extend(entries.into_iter().map(|e| format!("{root}: {e}")));
+        }
+        if files.contains(RUNCI) && whole.is_empty() {
+            whole.push("a directory or a declared glob the lane reads holds it".into());
+        }
+        if !whole.is_empty() {
+            files.insert(RUNCI.into());
+            let why: BTreeSet<String> = whole.into_iter().collect();
+            runci.set("unit", J::s("file"));
+            runci.set("why", J::strs(why));
+        }
+        let opaque: BTreeSet<String> = opaque.into_iter().collect();
+        Ok(Analysis {
+            runci,
+            scripts,
+            files,
+            links,
+            lock: lock.into_iter().collect(),
+            opaque: opaque.into_iter().collect(),
+        })
+    }
+
+    /// `machine_reader`: what this machine reports, once per channel.
+    pub fn machine_reader(&mut self, channel: Option<&str>) -> Machine {
+        let key = channel.map(String::from);
+        if let Some(found) = self.machine.get(&key) {
+            return found.clone();
+        }
+        let plus: Vec<String> = channel
+            .filter(|c| !c.is_empty())
+            .map(|c| vec![format!("+{c}")])
+            .unwrap_or_default();
+        let argv = |head: &str, tail: &str| -> Vec<String> {
+            std::iter::once(head.to_string())
+                .chain(plus.iter().cloned())
+                .chain(std::iter::once(tail.to_string()))
+                .collect()
+        };
+        let machine = match std::fs::read("/etc/machine-id") {
+            Ok(data) => sha(bytes_strip(&data)),
+            Err(_) => "unavailable".into(),
+        };
+        let cc = ask(&["cc".into(), "--version".into()]);
+        let mut out = Machine::new();
+        out.insert("rustc".into(), ask(&argv("rustc", "-vV")));
+        out.insert("cargo".into(), ask(&argv("cargo", "-V")));
+        out.insert(
+            "cc".into(),
+            py::splitlines(&cc)
+                .first()
+                .copied()
+                .unwrap_or("")
+                .to_string(),
+        );
+        out.insert(
+            "python".into(),
+            ask(&["python3".into(), "--version".into()]),
+        );
+        out.insert("machine".into(), machine);
+        self.machine.insert(key, out.clone());
+        out
+    }
+
+    fn env(&mut self, b: &Base, entry: &LaneDecl, reader: Option<EnvReader>) -> Result<J, Error> {
+        let tree = &b.tree;
+        let toolchain = tree.text(TOOLCHAIN)?.unwrap_or_default();
+        let channel = channel_re().search(&toolchain).map(|m| m.g(1).to_string());
+        let bx = tree.text(BX_TOML)?.unwrap_or_default();
+        let tools = tools_re().findall(&bx).join("\n");
+        let upstream_text = tree.text(UPSTREAM)?.unwrap_or_default();
+        let upstream = upstream_re()
+            .search(&upstream_text)
+            .map(|m| m.whole().to_string());
+        let mut machine = match reader {
+            Some(read) => read(channel.as_deref()),
+            None => self.machine_reader(channel.as_deref()),
+        };
+        if entry.cls != "E" {
+            machine.shift_remove("machine");
+        }
+        let oid = |path: &str| -> Result<J, Error> { Ok(tree.oid(path)?.map_or(J::Null, J::s)) };
+        Ok(J::Dict(vec![
+            ("toolchain".into(), oid(TOOLCHAIN)?),
+            ("tools".into(), J::s(sha(tools.as_bytes()))),
+            ("oracle_pin".into(), oid(ORACLE_PIN)?),
+            ("upstream_version".into(), upstream.map_or(J::Null, J::s)),
+            ("machine".into(), env_json(&machine)),
+        ]))
+    }
+
+    /// `_unit`: the planner's unit for the lane (or one part of it).
+    fn unit(&mut self, b: &Base, lane: &str, part: Option<&str>) -> Result<J, Error> {
+        if !self.asks.contains_key(commit_of(&b.tree)) {
+            let asks = runci_plan::lane_asks(
+                &b.text,
+                &runci_plan::lane_commands(),
+                &runci_plan::table(runci_plan::LANE_PACKAGES),
+            )
+            .map_err(Error::Uncaught)?;
+            self.asks.insert(commit_of(&b.tree).to_string(), asks);
+        }
+        let asks = self.asks[commit_of(&b.tree)]
+            .get(lane)
+            .cloned()
+            .unwrap_or_default();
+        Ok(runci_plan::unit(lane, &asks, part))
+    }
+
+    /// `record`: what the digest hashes.
+    pub fn record(
+        &mut self,
+        rev: &str,
+        lane_id: &str,
+        reader: Option<EnvReader>,
+        decls_from: Option<&str>,
+    ) -> Result<J, Error> {
+        let ctx = self.context(rev, decls_from)?;
+        let (lane, part) = split_id(lane_id);
+        let a = self.analyse(&ctx, &lane)?;
+        let entry = ctx.decls[&lane].clone();
+        let b = ctx.base.clone();
+        let hosted = b.hosted.get(&lane).map_or(J::Null, |h| {
+            J::Dict(vec![
+                ("env".into(), env_json(&h.env)),
+                (
+                    "prep".into(),
+                    J::List(
+                        h.prep
+                            .iter()
+                            .map(|(e, argv)| J::List(vec![env_json(e), J::strs(argv.clone())]))
+                            .collect(),
+                    ),
+                ),
+            ])
+        });
+        let mut scripts: Vec<(&String, &String)> = a.scripts.iter().collect();
+        scripts.sort();
+        let spec = J::Dict(vec![
+            ("lane".into(), J::s(lane.clone())),
+            ("part".into(), part.clone().map_or(J::Null, J::s)),
+            ("fn".into(), J::s(b.dispatch[&lane].clone())),
+            ("decl".into(), lane_decl::canonical(&entry)),
+            ("unit".into(), self.unit(&b, &lane, part.as_deref())?),
+            ("hosted".into(), hosted),
+            ("runci".into(), a.runci.clone()),
+            (
+                "scripts".into(),
+                J::List(
+                    scripts
+                        .into_iter()
+                        .map(|(p, o)| J::strs([p.clone(), o.clone()]))
+                        .collect(),
+                ),
+            ),
+        ]);
+        let tree = &b.tree;
+        let (mut files, mut links, lock): (Vec<[String; 3]>, Vec<[String; 2]>, Vec<String>) =
+            if !a.opaque.is_empty() {
+                (
+                    tree.entries()
+                        .iter()
+                        .filter(|(_, e)| e.is_blob())
+                        .map(|(p, e)| listed(tree, p, e))
+                        .collect::<Result<_, _>>()?,
+                    b.gitlinks
+                        .iter()
+                        .map(|(p, c)| [p.clone(), c.clone()])
+                        .collect(),
+                    vec![],
+                )
+            } else {
+                (
+                    a.files
+                        .iter()
+                        .filter_map(|p| tree.entries().get(p).map(|e| listed(tree, p, e)))
+                        .collect::<Result<_, _>>()?,
+                    a.links
+                        .iter()
+                        .map(|(p, c)| [p.clone(), c.clone()])
+                        .collect(),
+                    a.lock.clone(),
+                )
+            };
+        files.sort();
+        links.sort();
+        let env = self.env(&b, &entry, reader)?;
+        Ok(J::Dict(vec![
+            ("schema".into(), J::s(SCHEMA)),
+            ("lane".into(), J::s(lane_id)),
+            ("opaque".into(), J::strs(a.opaque.clone())),
+            ("spec".into(), spec),
+            ("env".into(), env),
+            (
+                "inputs".into(),
+                J::Dict(vec![
+                    (
+                        "files".into(),
+                        J::List(files.into_iter().map(J::strs).collect()),
+                    ),
+                    (
+                        "gitlinks".into(),
+                        J::List(links.into_iter().map(J::strs).collect()),
+                    ),
+                    ("lock".into(), J::strs(lock)),
+                ]),
+            ),
+        ]))
+    }
+
+    /// `digest`: D(L, t) as 64 lowercase hex digits.
+    pub fn digest(
+        &mut self,
+        rev: &str,
+        lane_id: &str,
+        reader: Option<EnvReader>,
+        decls_from: Option<&str>,
+    ) -> Result<String, Error> {
+        Ok(digest_of(&self.record(rev, lane_id, reader, decls_from)?))
+    }
+
+    /// `lanes`: G(t), one dict per unit, in the dispatch table's order.
+    pub fn lanes(
+        &mut self,
+        rev: &str,
+        tables: &Tables,
+        decls_from: Option<&str>,
+    ) -> Result<Vec<J>, Error> {
+        let ctx = self.context(rev, decls_from)?;
+        let b = ctx.base.clone();
+        let (commands, packages, parted) = planner_tables(tables);
+        // The parted lanes' listers run in a checkout of the tree: the root itself when its HEAD
+        // is that tree and nothing tracked is modified.
+        let mut unpacked: Option<TempDir> = None;
+        let cwd: PathBuf = if parted.is_empty() {
+            std::env::current_dir().map_err(|e| Error::Uncaught(format!("OSError: {e}")))?
+        } else {
+            let head = git_line(&self.root, &["rev-parse", "HEAD^{tree}"])?;
+            let dirty = git(
+                &self.root,
+                &["status", "--porcelain", "--untracked-files=no"],
+            )?;
+            if Some(head.as_str()) == b.tree.tree_id() && bytes_strip(&dirty).is_empty() {
+                self.root.clone()
+            } else {
+                let tmp = unpack(&self.root, commit_of(&b.tree))?;
+                let path = tmp.path.clone();
+                unpacked = Some(tmp);
+                path
+            }
+        };
+        let units = runci_plan::plan(&b.text, &b.hosted, &commands, &packages, &parted, &cwd)
+            .map_err(|err| match err {
+                PlanError::Refused(m) => {
+                    digest_error(format!("the planner refuses the tree of {rev}: {m}"))
+                }
+                PlanError::Uncaught(m) => Error::Uncaught(m),
+            })?;
+        drop(unpacked);
+        let name = |u: &J| u.get("name").and_then(J::as_str).unwrap_or("").to_string();
+        let undeclared: BTreeSet<String> = units
+            .iter()
+            .map(|u| name(u).split(':').next().unwrap_or("").to_string())
+            .filter(|l| !ctx.decls.contains_key(l))
+            .collect();
+        if !undeclared.is_empty() && decls_from.is_none() {
+            return Err(digest_error(format!(
+                "lane(s) with no readable entry in {}: {}",
+                lane_decl::DECL_PATH,
+                undeclared.into_iter().collect::<Vec<_>>().join(", ")
+            )));
+        }
+        let mut out = Vec::new();
+        for u in units {
+            let id = name(&u);
+            let (lane, part) = split_id(&id);
+            let Some(entry) = ctx.decls.get(&lane) else {
+                continue;
+            };
+            let cls = entry.cls.clone();
+            let opaque = !self.analyse(&ctx, &lane)?.opaque.is_empty();
+            out.push(J::Dict(vec![
+                ("id".into(), J::s(id.clone())),
+                ("lane".into(), J::s(lane)),
+                ("part".into(), part.map_or(J::Null, J::s)),
+                ("class".into(), J::s(cls)),
+                ("opaque".into(), J::Bool(opaque)),
+                ("unit".into(), u),
+            ]));
+        }
+        Ok(out)
+    }
+
+    /// `explain`: why the lane is or is not selected between two trees.
+    pub fn explain(
+        &mut self,
+        base: &str,
+        head: &str,
+        lane_id: &str,
+        reader: Option<EnvReader>,
+    ) -> Result<String, Error> {
+        let after = self.record(head, lane_id, reader, None)?;
+        let d_after = digest_of(&after);
+        let before = match self.record(base, lane_id, reader, Some(head)) {
+            Ok(before) => before,
+            Err(Error::Digest(err)) => return Ok(format!("{lane_id}: selected -- it has no digest at {base} ({err}); D at {head} is {d_after}")),
+            Err(err) => return Err(err),
+        };
+        let d_before = digest_of(&before);
+        let lent = self
+            .context(base, Some(head))?
+            .borrowed
+            .contains(&split_id(lane_id).0);
+        let note: Vec<String> = if lent {
+            vec![format!(
+                "  {base} has no entry for the lane in {}: read with {head}'s",
+                lane_decl::DECL_PATH
+            )]
+        } else {
+            vec![]
+        };
+        if d_before == d_after {
+            let mut lines = vec![format!(
+                "{lane_id}: not selected -- D is {d_after} at both {base} and {head}"
+            )];
+            lines.extend(note);
+            return Ok(lines.join("\n"));
+        }
+        let mut lines = vec![format!(
+            "{lane_id}: selected -- D moves from {d_before} at {base} to {d_after} at {head}"
+        )];
+        lines.extend(note);
+        let strings = |v: Option<&J>| -> Vec<String> {
+            match v {
+                Some(J::List(items)) => items.iter().map(|i| py::py_str(Some(i))).collect(),
+                _ => vec![],
+            }
+        };
+        let opaque = strings(after.get("opaque"));
+        if !opaque.is_empty() {
+            lines.push(format!(
+                "  opaque (its inputs are the whole tree): {}",
+                opaque.join("; ")
+            ));
+        }
+        let null = J::Null;
+        for part in ["spec", "env"] {
+            let keys = |r: &J| -> Vec<String> {
+                match r.get(part) {
+                    Some(J::Dict(items)) => items.iter().map(|(k, _)| k.clone()).collect(),
+                    _ => vec![],
+                }
+            };
+            let all: BTreeSet<String> = keys(&before).into_iter().chain(keys(&after)).collect();
+            let value = |r: &J, k: &str| canon(r.get(part).and_then(|p| p.get(k)).unwrap_or(&null));
+            let changed: Vec<String> = all
+                .into_iter()
+                .filter(|k| value(&before, k) != value(&after, k))
+                .collect();
+            if !changed.is_empty() {
+                lines.push(format!("  {part} differs in: {}", changed.join(", ")));
+            }
+        }
+        let runci = |r: &J| {
+            r.get("spec")
+                .and_then(|s| s.get("runci"))
+                .cloned()
+                .unwrap_or(J::Null)
+        };
+        lines.extend(runci_lines(&runci(&before), &runci(&after)));
+        for kind in ["files", "gitlinks", "lock"] {
+            let items = |r: &J| -> Vec<J> {
+                match r.get("inputs").and_then(|i| i.get(kind)) {
+                    Some(J::List(items)) => items.clone(),
+                    _ => vec![],
+                }
+            };
+            let old: BTreeSet<String> = items(&before)
+                .iter()
+                .map(|x| dumps(x, Dump::DEFAULT))
+                .collect();
+            let new: BTreeSet<String> = items(&after)
+                .iter()
+                .map(|x| dumps(x, Dump::DEFAULT))
+                .collect();
+            let (added, removed, changed): (Vec<String>, Vec<String>, Vec<String>) = if kind
+                == "lock"
+            {
+                (
+                    new.difference(&old).cloned().collect(),
+                    old.difference(&new).cloned().collect(),
+                    vec![],
+                )
+            } else {
+                let by_path = |set: &BTreeSet<String>, list: &[J]| -> IndexMap<String, String> {
+                    let _ = set;
+                    list.iter()
+                        .map(|x| {
+                            let path = match x {
+                                J::List(v) => py::py_str(v.first()),
+                                _ => String::new(),
+                            };
+                            (path, dumps(x, Dump::DEFAULT))
+                        })
+                        .collect()
+                };
+                let old_paths = by_path(&old, &items(&before));
+                let new_paths = by_path(&new, &items(&after));
+                let mut added: Vec<String> = new_paths
+                    .keys()
+                    .filter(|p| !old_paths.contains_key(*p))
+                    .cloned()
+                    .collect();
+                let mut removed: Vec<String> = old_paths
+                    .keys()
+                    .filter(|p| !new_paths.contains_key(*p))
+                    .cloned()
+                    .collect();
+                let mut changed: Vec<String> = new_paths
+                    .iter()
+                    .filter(|(p, x)| old_paths.get(*p).is_some_and(|o| o != *x))
+                    .map(|(p, _)| p.clone())
+                    .collect();
+                added.sort();
+                removed.sort();
+                changed.sort();
+                (added, removed, changed)
+            };
+            for (word, items) in [("changed", changed), ("added", added), ("removed", removed)] {
+                if !items.is_empty() {
+                    let more = if items.len() > 40 {
+                        format!(" and {} more", items.len() - 40)
+                    } else {
+                        String::new()
+                    };
+                    let shown = items
+                        .iter()
+                        .take(40)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    lines.push(format!("  {kind} {word} ({}): {shown}{more}", items.len()));
+                }
+            }
+        }
+        Ok(lines.join("\n"))
+    }
+
+    /// `select`: the unit ids of G(head) whose digest differs from base's, or that base lacks.
+    pub fn select(
+        &mut self,
+        base: &str,
+        head: &str,
+        reader: Option<EnvReader>,
+        tables: &Tables,
+    ) -> Result<Vec<String>, Error> {
+        let mut out = Vec::new();
+        for u in self.lanes(head, tables, None)? {
+            let id = u.get("id").and_then(J::as_str).unwrap_or("").to_string();
+            let before = match self.digest(base, &id, reader, Some(head)) {
+                Ok(d) => d,
+                Err(Error::Digest(_)) => {
+                    out.push(id);
+                    continue;
+                }
+                Err(err) => return Err(err),
+            };
+            if before != self.digest(head, &id, reader, None)? {
+                out.push(id);
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// `_runci_lines`: what `explain` says of the dispatch script.
+fn runci_lines(before: &J, after: &J) -> Vec<String> {
+    let mut out = Vec::new();
+    if after.get("unit").and_then(J::as_str) == Some("file") {
+        let why: Vec<String> = match after.get("why") {
+            Some(J::List(items)) => items.iter().map(|i| py::py_str(Some(i))).collect(),
+            _ => vec![],
+        };
+        out.push(format!("  {RUNCI} is an input whole: {}", why.join("; ")));
+    }
+    let defs = |r: &J| -> IndexMap<String, String> {
+        match r.get("defs") {
+            Some(J::List(items)) => items
+                .iter()
+                .filter_map(|d| match d {
+                    J::List(pair) if pair.len() == 2 => {
+                        Some((py::py_str(pair.first()), py::py_str(pair.get(1))))
+                    }
+                    _ => None,
+                })
+                .collect(),
+            _ => IndexMap::new(),
+        }
+    };
+    let (old, new) = (defs(before), defs(after));
+    let mut changed: Vec<&String> = new
+        .keys()
+        .filter(|n| old.get(*n).is_some_and(|o| *o != new[*n]))
+        .collect();
+    let mut added: Vec<&String> = new.keys().filter(|n| !old.contains_key(*n)).collect();
+    let mut removed: Vec<&String> = old.keys().filter(|n| !new.contains_key(*n)).collect();
+    changed.sort();
+    added.sort();
+    removed.sort();
+    for (word, names) in [("changed", changed), ("added", added), ("removed", removed)] {
+        if !names.is_empty() {
+            out.push(format!(
+                "  {RUNCI} definitions {word}: {}",
+                names.into_iter().cloned().collect::<Vec<_>>().join(", ")
+            ));
+        }
+    }
+    if let (Some(a), Some(b)) = (before.get("top"), after.get("top")) {
+        if a != b {
+            out.push(format!(
+                "  {RUNCI} code outside its functions changed (every lane runs it)"
+            ));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests;
+
+/// `check`: every declared lane of HEAD has a digest, read with a fixed machine.
+pub fn check(root: &Path) -> Result<i32, Error> {
+    let fixed = |_: Option<&str>| -> Machine {
+        ["rustc", "cargo", "cc", "python", "machine"]
+            .iter()
+            .map(|k| (k.to_string(), "check".to_string()))
+            .collect()
+    };
+    let mut d = Digester::new(root);
+    let ctx = match d.context("HEAD", None) {
+        Ok(ctx) => ctx,
+        Err(Error::Digest(err)) => {
+            eprintln!("lane_digest: FAIL -- {err}");
+            return Ok(1);
+        }
+        Err(err) => return Err(err),
+    };
+    let mut failed = 0;
+    let mut opaque: Vec<String> = Vec::new();
+    for lane in ctx.base.dispatch.keys() {
+        match d.record("HEAD", lane, Some(&fixed), None) {
+            Ok(rec) => {
+                if matches!(rec.get("opaque"), Some(J::List(items)) if !items.is_empty()) {
+                    opaque.push(lane.clone());
+                }
+            }
+            Err(Error::Digest(err)) | Err(Error::Graph(err)) => {
+                eprintln!("lane_digest: FAIL -- lane {lane}: {err}");
+                failed += 1;
+            }
+            Err(Error::Uncaught(err)) if err.starts_with("KeyError: ") => {
+                eprintln!(
+                    "lane_digest: FAIL -- lane {lane}: {}",
+                    &err["KeyError: ".len()..]
+                );
+                failed += 1;
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    if failed > 0 {
+        return Ok(1);
+    }
+    let shown = if opaque.is_empty() {
+        "none".to_string()
+    } else {
+        opaque.join(" ")
+    };
+    println!(
+        "lane_digest: OK -- {} lane(s) digested at HEAD; {} opaque (always selected): {shown}",
+        ctx.base.dispatch.len(),
+        opaque.len()
+    );
+    Ok(0)
+}

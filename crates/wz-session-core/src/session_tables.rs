@@ -91,7 +91,7 @@ use crate::query::answer_queryable_interest;
 use crate::query::any_local_queryable;
 use crate::query::{fire_queryables, QueryableRef, QueryableRows};
 use crate::registry_error::RegisterError;
-use crate::row_callback::{Listener, ListenerKind, RowCallback};
+use crate::row_callback::{CallLatch, Listener, ListenerKind, RowCallback};
 use crate::session_zid::SessionZid;
 use crate::sink::RowAccess;
 use crate::slot_map::{
@@ -5570,6 +5570,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         self.kept_pending_gets_mut()?.release(handle)
     }
 
+    /// [`Self::release_entity_over`] for the pending gets: the get whose row lies over `at`,
+    /// retired while a call of it ran, once that call, its last, ended with no cancellation
+    /// waiting for it.
+    pub fn release_get_over(&mut self, at: core::ptr::NonNull<u8>) -> Option<PendingGet<F, P>> {
+        self.kept_pending_gets_mut()?
+            .release_over(at.as_ptr().cast_const())
+    }
+
     /// [`Self::release_drained_subscriber`] for the pending gets: a get retired while a call of
     /// it ran, whose last call has ended since, where that call ended with no handle of the get
     /// (a reply a round of deliveries held).
@@ -6242,6 +6250,45 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             )),
             DeclaredTable::Keyexprs | DeclaredTable::Tokens | DeclaredTable::Interests => None,
         }
+    }
+
+    /// Say, with the tables held and before the entity `row` names is undeclared, that its
+    /// undeclaration waits for the calls of it that run ([`RowCallback::join`]): the latch it
+    /// waits on, after which the row is its to let go of ([`Self::release_entity`]). `None` for a
+    /// row that stands no more, a table that holds no entity, and a callback no join waits on.
+    pub fn join_entity(&self, row: DeclaredRow) -> Option<&CallLatch> {
+        self.entity_row(row)?.callback.join()
+    }
+
+    /// Let go of the entity `row` names, undeclared while a call of it ran, once an undeclaration
+    /// that joined it ([`Self::join_entity`]) reads no call of it running: its callback, to drop
+    /// where no lock is held. `None` for a row no slot holds retired, and a table that holds no
+    /// entity.
+    pub fn release_entity(&mut self, row: DeclaredRow) -> Option<TakenRow<F>> {
+        match row.table {
+            DeclaredTable::Subscribers
+            | DeclaredTable::LivelinessSubscribers
+            | DeclaredTable::Tokens
+            | DeclaredTable::Queryables => Some(TakenRow::of_listener(
+                self.subscribers_mut()
+                    .release(SubscriberHandle::from_bits(row.row)?)?
+                    .into_callback(),
+            )),
+            DeclaredTable::Keyexprs | DeclaredTable::Interests => None,
+        }
+    }
+
+    /// Let go of the entity whose row lies over `at`, undeclared while a call of it ran with no
+    /// undeclaration waiting, once that call, its last, ended ([`crate::row_callback::Finish::Last`]):
+    /// its callback, to drop where no lock is held. The row is found by where it lies, the one
+    /// thing a call keeps of it, so no walk of the table looks for it. `None` for an address no
+    /// retired row of the one table of entities covers.
+    pub fn release_entity_over(&mut self, at: core::ptr::NonNull<u8>) -> Option<TakenRow<F>> {
+        Some(TakenRow::of_listener(
+            self.subscribers_mut()
+                .release_over(at.as_ptr().cast_const())?
+                .into_callback(),
+        ))
     }
 
     /// Begin a call of the matching listener `handle` names, with the tables held: what the call is made

@@ -38,6 +38,7 @@ use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::peer_tables::{PeerTables, PEER_LINK};
 use wz_session_core::query::{QueryPeer, QueryReply, QueryableRegistry, ReplyBody};
 use wz_session_core::request_build::RequestQueryBuilder;
+use wz_session_core::wz_root::ADMIN_SURFACE_LEG;
 use wz_session_mcu::admin_fixed::{
     host_admin_queryable_fixed, AdminHost, AdminQuerySink, FixedNodeIdentity, FixedNodeStatus,
     IdentityRefused,
@@ -196,13 +197,14 @@ fn the_whole_admin_surface_is_served_by_one_get_with_zero_allocations() {
         (0, 0, 1),
         "(heap allocations of the status update, of the GET, Finals owed)"
     );
+    let surface = format!("@/a1b2/peer/{ADMIN_SURFACE_LEG}");
     assert_eq!(
         keys,
         vec![
             "@/a1b2/peer/status/connect",
             "@/a1b2/peer",
             "@/a1b2/peer/config",
-            "@/a1b2/peer/wz/surface"
+            surface.as_str()
         ],
         "every leg a wildcard reaches, the connection status first as the node orders it"
     );

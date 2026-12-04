@@ -3749,6 +3749,9 @@ layer_c0_test_discipline() {
     # range of the repeats, a run that carries no value and one that recorded an error, held here
     # by its selftest over an inline fixture. The measurement itself is a build host's, through bx.
     _runci_leg link_policy_table.selftest -- python3 scripts/lib/link_policy_table.py --selftest
+    # Lane D8's census of a C library's Rust-only residue (docs/design/d8-rust-residue.md): its
+    # classes and verdict on an inline disassembly. The reading of an image is the coordinator's.
+    _runci_leg rust_residue_census.selftest -- python3 scripts/lib/rust_residue_census.py --selftest
     _runci_leg pico_windows_package.selftest -- python3 scripts/lib/pico_windows_package.py --selftest
     # A shipped C library holds no path of its build and no internal name (scripts/lib/shipped_names.py,
     # over the ship rule of build_normalization.py), and a repository that pins wz builds the library

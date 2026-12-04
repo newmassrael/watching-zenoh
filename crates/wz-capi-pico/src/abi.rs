@@ -456,8 +456,9 @@ enum Release {
     /// What the handle in the block's first word holds, given that word.
     Handle(unsafe fn(*mut c_void)),
     /// What the whole block holds, given the block: an entity's handle, its engine and its row
-    /// ([`crate::entity_handle::EntityHandle`]), which no one word names.
-    Block(unsafe fn(*mut u8)),
+    /// ([`crate::entity_handle::EntityHandle`]), which no one word names. It answers what the
+    /// undeclaration found, as the type's undeclaration door does in zenoh-pico.
+    Block(unsafe fn(*mut u8) -> crate::result::ZResult),
 }
 
 impl TypeFacts {
@@ -498,7 +499,10 @@ impl TypeFacts {
     /// which `release` lets go of given the whole block (a matching listener's engine and id). Its
     /// first word is never null while the handle stands, so the block's null value is all zero
     /// bits as every family's is.
-    pub(crate) const fn of_block(size: usize, release: unsafe fn(*mut u8)) -> Self {
+    pub(crate) const fn of_block(
+        size: usize,
+        release: unsafe fn(*mut u8) -> crate::result::ZResult,
+    ) -> Self {
         assert!(
             size <= u16::MAX as usize,
             "an owned block's size fits its facts"
@@ -552,32 +556,51 @@ pub(crate) unsafe fn obj_move(dst: *mut u8, src: *mut u8, facts: &TypeFacts) {
 }
 
 /// Drop the owned block at `obj` (pico `z_*_drop`): what its handle holds is let go with the
-/// type's `drop`, and the block is left null. Idempotent on a null pointer or a null handle.
-/// Guarded, because the object's `Drop` runs here: the one guard of every family's drop.
-///
-/// Answers `Z_OK` on every path, the code a door that undeclares an entity answers: an entity's
-/// undeclaration is its drop, so both are rows of this one body ([`retire_doors`]). The block is
-/// nulled after the type's `drop` has run, as zenoh-pico clears an entity and then its value.
+/// type's `drop`, and the block is left null. Idempotent on a null pointer or a null handle. An
+/// entity's drop is its undeclaration ([`obj_retire`]) with the answer not returned.
 ///
 /// # Safety
 /// `obj` is null or points at an owned block of the type `facts` describes, whose handle is null
 /// or one its `drop` takes.
+#[inline]
+pub(crate) unsafe fn obj_drop(obj: *mut u8, facts: &TypeFacts) {
+    let _ = obj_retire(obj, crate::result::Z_OK, facts);
+}
+
+/// Let go of the owned block at `obj` as [`obj_drop`] does, answering what was found there, the
+/// code of a door that undeclares an entity (pico `z_undeclare_*`, [`retire_doors`]): a null
+/// pointer or a null handle, the gravestone a drop, a move or an undeclaration leaves, is
+/// `vacant`, the code the door's zenoh-pico body answers for a value that names no session; a
+/// live handle is the release's answer. Guarded, because the object's `Drop` runs here: the one
+/// guard of every family's drop. The block is nulled after the type's `drop` has run, as
+/// zenoh-pico clears an entity and then its value.
+///
+/// # Safety
+/// As [`obj_drop`]'s.
 #[inline(never)]
-pub(crate) unsafe fn obj_drop(obj: *mut u8, facts: &TypeFacts) -> crate::result::ZResult {
+pub(crate) unsafe fn obj_retire(
+    obj: *mut u8,
+    vacant: crate::result::ZResult,
+    facts: &TypeFacts,
+) -> crate::result::ZResult {
     crate::ffi::guarded(|| {
         if obj.is_null() {
-            return crate::result::Z_OK;
+            return vacant;
         }
         let handle = obj.cast::<Handle>().read();
-        if !handle.is_null() {
-            match facts.release {
-                Release::Handle(free) => free(handle),
-                Release::Block(free) => free(obj),
-                Release::None => {}
-            }
-            core::ptr::write_bytes(obj, 0, usize::from(facts.size));
+        if handle.is_null() {
+            return vacant;
         }
-        crate::result::Z_OK
+        let found = match facts.release {
+            Release::Handle(free) => {
+                free(handle);
+                crate::result::Z_OK
+            }
+            Release::Block(free) => free(obj),
+            Release::None => crate::result::Z_OK,
+        };
+        core::ptr::write_bytes(obj, 0, usize::from(facts.size));
+        found
     })
 }
 
@@ -1005,37 +1028,53 @@ macro_rules! impl_handle_ownership7 {
 pub(crate) use impl_handle_ownership7;
 
 /// The retire family: the doors that let an entity go (pico `z_undeclare_*`, and the `z_*_drop` of
-/// an entity whose drop undeclares it), each a call of [`obj_drop`] with its type's facts, whose
-/// `drop` is the entity's own release. One row a door, beside the type it names:
+/// an entity whose drop undeclares it), each a call of [`obj_retire`] with its type's facts,
+/// whose `drop` is the entity's own release, the drop's answer not returned. One row a door,
+/// beside the type it names:
 ///
 /// ```text
-/// door(Moved => Owned) -> ZResult;   // an undeclaration: answers the body's code
-/// door(Moved => Owned);              // a drop: answers nothing
+/// door(Moved => Owned) -> ZResult;             // an undeclaration: answers the body's code
+/// door(Moved => Owned) -> ZResult, vacant C;   // one that answers C for a gravestone
+/// door(Moved => Owned);                        // a drop: answers nothing
 /// ```
+///
+/// An undeclaration of a gravestone (a null pointer or a null handle) answers
+/// `Z_ERR_ENTITY_UNKNOWN`, as zenoh-pico answers one of an entity that names no session
+/// (`vendor/zenoh-pico/src/net/primitives.c` @ `if (sub == NULL || _Z_RC_IS_NULL(&sub->_zn)) {`);
+/// a row whose zenoh-pico door answers otherwise (a listener's, `Z_OK`) names its code.
 ///
 /// A row's attributes (its doc, a `cfg`) go to its export, so a row of a feature has no export in
 /// a build without it. The owned type's `facts()` comes from its ownership family or from
 /// [`impl_type_facts`], and its `drop` must be what lets go of a live handle: with `None` a row
 /// would null the block and retract nothing.
 macro_rules! retire_doors {
-    (@door [$($attr:tt)*] $door:ident($Moved:ty => $Owned:ty) []) => {
+    (@door [$($attr:tt)*] $door:ident($Moved:ty => $Owned:ty) [] []) => {
         $($attr)*
         #[no_mangle]
         pub unsafe extern "C" fn $door(obj: *mut $Moved) {
             $crate::abi::obj_drop(obj.cast(), <$Owned>::facts());
         }
     };
-    (@door [$($attr:tt)*] $door:ident($Moved:ty => $Owned:ty) [$ret:ty]) => {
+    (@door [$($attr:tt)*] $door:ident($Moved:ty => $Owned:ty) [$ret:ty] []) => {
+        $crate::abi::retire_doors!(
+            @door [$($attr)*] $door($Moved => $Owned) [$ret]
+            [$crate::result::Z_ERR_ENTITY_UNKNOWN]
+        );
+    };
+    (@door [$($attr:tt)*] $door:ident($Moved:ty => $Owned:ty) [$ret:ty] [$vacant:expr]) => {
         $($attr)*
         #[no_mangle]
         pub unsafe extern "C" fn $door(obj: *mut $Moved) -> $ret {
-            $crate::abi::obj_drop(obj.cast(), <$Owned>::facts())
+            $crate::abi::obj_retire(obj.cast(), $vacant, <$Owned>::facts())
         }
     };
-    ($($(#[$attr:meta])* $door:ident($Moved:ty => $Owned:ty) $(-> $ret:ty)?;)*) => {
+    ($(
+        $(#[$attr:meta])* $door:ident($Moved:ty => $Owned:ty)
+        $(-> $ret:ty $(, vacant $vacant:expr)?)?;
+    )*) => {
         $(
             $crate::abi::retire_doors!(
-                @door [$(#[$attr])*] $door($Moved => $Owned) [$($ret)?]
+                @door [$(#[$attr])*] $door($Moved => $Owned) [$($ret)?] [$($($vacant)?)?]
             );
         )*
     };
@@ -1528,20 +1567,44 @@ mod tests {
 
     crate::abi::impl_type_facts!(RetireOwned, Some(retire_counted as unsafe fn(*mut c_void)));
 
+    static CLOSED_RETIRED: AtomicUsize = AtomicUsize::new(0);
+
+    /// Counts the blocks it is handed and answers as an entity's release does for one a close had
+    /// ended.
+    unsafe fn retire_closed(_block: *mut u8) -> crate::result::ZResult {
+        CLOSED_RETIRED.fetch_add(1, Ordering::SeqCst);
+        crate::result::Z_ERR_SESSION_CLOSED
+    }
+
+    /// An owned block of [`RetireOwned`]'s shape, let go of whole by [`retire_closed`].
+    #[repr(C)]
+    pub(crate) struct RetireBlockOwned {
+        pub(crate) handle: Handle,
+        pub(crate) _pad: Handle,
+    }
+
+    crate::abi::impl_type_facts!(RetireBlockOwned, block retire_closed);
+
     crate::abi::retire_doors! {
         /// An undeclaration row of the test's type.
         wz_test_retire_undeclare(RetireMoved => RetireOwned) -> crate::result::ZResult;
+        /// An undeclaration row whose gravestone is answered `Z_OK`, a listener's.
+        wz_test_retire_listener(RetireMoved => RetireOwned)
+            -> crate::result::ZResult, vacant crate::result::Z_OK;
+        /// An undeclaration row of a type whose release answers a code.
+        wz_test_retire_block(RetireMoved => RetireBlockOwned) -> crate::result::ZResult;
         /// A drop row of the test's type.
         wz_test_retire_drop(RetireMoved => RetireOwned);
     }
 
-    /// A retire row is its type's drop with a code: an undeclaration answers `Z_OK` for a null
-    /// pointer, a live handle and a null one, lets the live handle go once and leaves the whole
-    /// block null; a drop row does the same and answers nothing. Turned red by a row that calls
-    /// anything but the one drop with its own type's facts (the release is not counted, or the
-    /// padding stays), or by an undeclaration that answers another code.
+    /// A retire row is its type's drop with a code: an undeclaration answers
+    /// `Z_ERR_ENTITY_UNKNOWN` for a null pointer and a null handle, the gravestone, and `Z_OK` for
+    /// a live handle, which it lets go of once, leaving the whole block null; a drop row does the
+    /// same and answers nothing. Turned red by a row that calls anything but the one drop with its
+    /// own type's facts (the release is not counted, or the padding stays), or by an undeclaration
+    /// of a gravestone answered `Z_OK` (`return vacant;` in [`obj_retire`]).
     #[test]
-    fn a_retire_row_lets_its_handle_go_once_and_answers_ok() {
+    fn a_retire_row_lets_its_handle_go_once_and_answers_what_it_found() {
         let mut moved = RetireMoved {
             _this: RetireOwned {
                 handle: 0x3 as Handle,
@@ -1552,14 +1615,14 @@ mod tests {
         unsafe {
             assert_eq!(
                 wz_test_retire_undeclare(core::ptr::null_mut()),
-                crate::result::Z_OK
+                crate::result::Z_ERR_ENTITY_UNKNOWN
             );
             assert_eq!(wz_test_retire_undeclare(&mut moved), crate::result::Z_OK);
             assert_eq!(RETIRED.load(Ordering::SeqCst), 0x3);
             assert!(moved._this.handle.is_null() && moved._this._pad.is_null());
             assert_eq!(
                 wz_test_retire_undeclare(&mut moved),
-                crate::result::Z_OK,
+                crate::result::Z_ERR_ENTITY_UNKNOWN,
                 "a null handle"
             );
             assert_eq!(
@@ -1576,6 +1639,43 @@ mod tests {
         }
         assert_eq!(RETIRED.load(Ordering::SeqCst), 0x13);
         assert!(moved._this.handle.is_null());
+    }
+
+    /// A row that names its gravestone's code answers it for a null pointer and a null handle,
+    /// and a release that answers a code is answered by the row, the block nulled after it. Turned
+    /// red by a row whose named code is not passed on (`[$crate::result::Z_ERR_ENTITY_UNKNOWN]`
+    /// for every row), or by a release whose code is dropped (`Release::Block(free) => free(obj)`).
+    #[test]
+    fn a_retire_row_answers_its_gravestones_code_and_its_releases_code() {
+        let mut moved = RetireMoved {
+            _this: RetireOwned {
+                handle: 0x5 as Handle,
+                _pad: 0x9 as Handle,
+            },
+        };
+        // SAFETY: the block's handle is a number `retire_closed` only counts, let go of once.
+        unsafe {
+            assert_eq!(
+                wz_test_retire_listener(core::ptr::null_mut()),
+                crate::result::Z_OK
+            );
+            assert_eq!(
+                wz_test_retire_block(&mut moved),
+                crate::result::Z_ERR_SESSION_CLOSED
+            );
+            assert!(moved._this.handle.is_null() && moved._this._pad.is_null());
+            assert_eq!(
+                wz_test_retire_listener(&mut moved),
+                crate::result::Z_OK,
+                "a null handle"
+            );
+            assert_eq!(
+                wz_test_retire_block(&mut moved),
+                crate::result::Z_ERR_ENTITY_UNKNOWN,
+                "a null handle"
+            );
+        }
+        assert_eq!(CLOSED_RETIRED.load(Ordering::SeqCst), 1);
     }
 
     /// Whether a type's facts name what lets go of a live handle.

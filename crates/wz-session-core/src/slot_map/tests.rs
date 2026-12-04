@@ -1621,6 +1621,43 @@ fn a_row_is_found_from_an_address_inside_it() {
     );
 }
 
+/// A row retired while pinned is given back from an address inside it, as the end of the call that
+/// kept only where the row lies gives it back: the row comes back at its last pin, and the slot is
+/// free. A live row, an address in no row and a row given back already are released by nothing,
+/// the table left as it was. The CONTROL is the live row beside it, still standing. Turned red by a
+/// release that reads a live slot as retired, or a place read with another stride or base.
+#[test]
+fn a_retired_row_is_given_back_from_an_address_inside_it() {
+    let mut map = Map::<4>::new();
+    let live = map.insert(10).unwrap();
+    let gone = map.insert(20).unwrap();
+    let at = |map: &Map<4>, handle| core::ptr::from_ref(map.get(handle).unwrap()).cast::<u8>();
+    let (in_live, in_gone) = (at(&map, live), at(&map, gone));
+    let pin = map.pin(gone).unwrap();
+    assert_eq!(map.remove(gone), Some(Removal::AfterCalls));
+    assert_eq!(
+        map.release_over(in_live),
+        None,
+        "a live row is no one's to release"
+    );
+    assert_eq!(map.release_over(core::ptr::null()), None, "no row there");
+    assert!(
+        map.holds_slot(gone),
+        "the retired row keeps its slot until then"
+    );
+    assert_eq!(
+        map.release_over(in_gone),
+        Some(20),
+        "its last pin given back by its place"
+    );
+    assert!(!map.holds_slot(gone), "its slot is free");
+    assert_eq!(map.release_over(in_gone), None, "given back once");
+    assert_eq!(map.get(live), Some(&10), "CONTROL: the live row stands");
+    assert_eq!(map.len(), 1);
+    // The pin the row was retired under was given back by its place: nothing is left to unpin.
+    assert_eq!(map.unpin(pin), None);
+}
+
 /// See [`a_row_is_found_from_an_address_inside_it`], for a growable table of several chunks.
 #[cfg(feature = "alloc")]
 #[test]

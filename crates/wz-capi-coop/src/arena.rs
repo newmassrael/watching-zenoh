@@ -672,7 +672,8 @@ pub struct OpenStorage<S: ?Sized + 'static = OpenRegions> {
 /// `S` is the type of the regions the build laid out ([`RegionSet`]): a set of a number of them
 /// the type states ([`OpenRegions`] of an array), so the open that asks them is made for that
 /// number and a build of one shape admits its config by one comparison, or one region alone
-/// ([`OpenRegion`]).
+/// ([`OpenRegion`]); or none ([`NoRegions`]), where every open lays its rows out from its config
+/// and the open's image holds no admission of a region.
 #[derive(Debug)]
 pub enum PlanFrom<S: ?Sized + 'static = OpenRegions> {
     /// The regions the build laid out when it was compiled, one for each shape of session it
@@ -688,18 +689,6 @@ pub enum PlanFrom<S: ?Sized + 'static = OpenRegions> {
     /// is a word and a tag whichever way its rows come, and no image copies them on the way.
     #[cfg(any(feature = "runtime-plan", test))]
     Config(&'static HeldPlaces),
-    /// [`Self::Regions`] where a region admits the config, and otherwise the config's own rows
-    /// laid out at the open and after them the ABI's places `held` names, as [`Self::Config`]
-    /// lays them out: a build whose config may state a limit or a policy, whose sessions of the
-    /// shapes and limits it knows are laid out once, when it is compiled, and every other at its
-    /// open. `held` is the ABI's places the regions were laid out with.
-    #[cfg(feature = "runtime-plan")]
-    RegionsElseConfig {
-        /// The regions of the shapes and the limits the build knows.
-        regions: &'static S,
-        /// The ABI's places, laid out after the rows of a config no region admits.
-        held: &'static HeldPlaces,
-    },
 }
 
 // By hand: a derive would ask `S: Clone`, which a set of no stated number of regions is not, and
@@ -713,9 +702,10 @@ impl<S: ?Sized + 'static> Clone for PlanFrom<S> {
 impl<S: ?Sized + 'static> Copy for PlanFrom<S> {}
 
 #[cfg(any(feature = "runtime-plan", test))]
-impl PlanFrom {
-    /// [`Self::Config`]: an open by its config's rows alone, which asks no region, so the type of
-    /// the regions it names is the default one.
+impl PlanFrom<NoRegions> {
+    /// [`Self::Config`]: an open by its config's rows alone, which asks no region, so the regions
+    /// it names are of the type that has none and the open it is handed to links no admission of
+    /// one: a session's config lays out one plan, by one path.
     pub const fn config(held: &'static HeldPlaces) -> Self {
         Self::Config(held)
     }
@@ -1111,6 +1101,30 @@ impl RegionSet for OpenRegion {
         admit_shape(&self.region.shape, shape)?;
         admit_limits(&self.limits, limits)?;
         Ok(&self.region)
+    }
+}
+
+/// The regions of a build that lays the rows of every open out from its config
+/// ([`PlanFrom::config`]): none. No value of it is made, so no open is handed
+/// [`PlanFrom::Regions`] of it and an open over it holds no admission of a region in its image.
+#[derive(Debug)]
+pub enum NoRegions {}
+
+impl RegionSet for NoRegions {
+    fn region_of(
+        &self,
+        _shape: PlanShape,
+        _limits: &SessionLimits,
+    ) -> Result<&ShapeRegion, ArenaRefused> {
+        match *self {}
+    }
+
+    // Its own, so the numbers of the config are not read on the way to a region there is none of.
+    fn admitted<E: EndpointList>(
+        &self,
+        _config: &CoopConfig<E>,
+    ) -> Result<&ShapeRegion, ArenaRefused> {
+        match *self {}
     }
 }
 

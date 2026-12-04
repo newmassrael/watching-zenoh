@@ -147,6 +147,7 @@ default = [
     "link-admission",
     "accept-cookie",
     "face-send-places",
+    "concurrent-reads",
     "scout-group-socket",
     "scout-rx-verdicts",
     "session-step",
@@ -410,6 +411,9 @@ advanced = [
     # The advanced publishers and subscribers lie in places of the session's arena on the
     # cooperative engine, and their caches keep their samples in the session's ring.
     "wz-capi-coop?/advanced",
+    # The session's node clock, which the publisher stamps with, lies in the engine's place on
+    # the cooperative engine.
+    "wz-capi-coop?/node-clock",
     # The subscribers' miss listeners are rows of the session's extension listener rows, which
     # either engine's `advanced` holds.
     "wz-capi-port/ext-listeners",
@@ -425,6 +429,9 @@ clock-source = [
     "wz-node-time/clock-source",
     "wz-capi-port/clock-source",
     "wz-capi-core?/clock-source",
+    # The session's node clock, which a registered clock is read through, lies in the engine's
+    # place on the cooperative engine.
+    "wz-capi-coop?/node-clock",
 ]
 # `event-ring`: the node's event log and the doors that write and read it (`zext_event_emit`,
 # `zext_event_read`, `zext_event_get_dropped`). wz's own, which zenoh-pico has not, so off as the
@@ -995,9 +1002,10 @@ declaration-refusal-excludes = [
 # config holds the key unread as zenoh-pico's holds a key it does not know, and whose every session
 # opens each table at the preset's bound (`session::opening_limits`). This crate reads the key on
 # either engine, so the core's feature only carries the name. A stated limit sizes the session's
-# arena, so the cooperative engine lays out at the open a session whose limits no region the build
-# lays out was laid out under (`wz-capi-coop`'s `runtime-plan`); without the key no config states
-# one, and every session opens by a region.
+# arena, so the cooperative engine lays out every session's rows from its config at the open
+# (`wz-capi-coop`'s `runtime-plan`) and the library holds no region (`build.rs`,
+# `wz_preset_regions`); without the key no config states one, and every session opens by a
+# region.
 config-limits = ["wz-capi-core?/config-limits", "wz-capi-coop?/runtime-plan"]
 # `multicast-locator-keys`: a group endpoint's `#ttl=`, `#bind=` and `#dscp=`, which zenoh-pico's
 # multicast link does not read. Off, each is refused by name when the group's endpoint is read, and
@@ -1199,14 +1207,25 @@ accept-cookie = ["peer", "wz-capi-core?/accept-cookie", "wz-capi-coop?/accept-co
 # multi-threaded library (`multi-thread`) keeps each face's place whatever is named. The tokio
 # engine's runtime sends whatever is named, so it selects neither engine.
 face-send-places = ["peer", "wz-capi-core?/face-send-places", "wz-capi-coop?/face-send-places"]
+# `concurrent-reads`: reads of one session from several threads at once (`wz-capi-coop`'s
+# `concurrent-reads`): a `zp_read` beside the read task, or beside another thread's, waits for the
+# reader's seat and leads the next read, while the read before it steps the faces it claimed, so
+# faces are read in parallel, each by one thread at a time. Off, as zenoh-pico runs one read task a session and
+# reads its transport's buffer under no lock (`vendor/zenoh-pico/src/transport/unicast/read.c` @
+# `z_result_t _zp_unicast_read(`), the session has one reader, the read task for its whole run or
+# one program read at a time, and a read beside it reads nothing and answers at once; the library
+# links no read that leads others. Only the multi-threaded library has a read task, so it
+# implies `multi-thread`. The tokio engine's runtime reads its links on tasks of its own whatever
+# is named, so it selects neither engine.
+concurrent-reads = ["multi-thread", "wz-capi-core?/concurrent-reads", "wz-capi-coop?/concurrent-reads"]
 # `config-document`: `zext_config_apply_document`, the door that hands a config the zenoh JSON5 document
 # the zenoh-c ABI reads, so one document states both ABIs' policies. Off by default: zenoh-pico's
 # config is a set of numbered keys and reads no document, and the door links a JSON5 reader a
 # build that states its policies through `zext_config_set_policy` and `zext_config_set_profile` does
 # not need. The open resolves the document's statements as it resolves the doors', so it implies
 # `config-policy`. Its `zext/limits` member states the session's limits, which size its arena, so
-# the cooperative engine lays out at the open a session no region the build lays out admits
-# (`wz-capi-coop`'s `runtime-plan`).
+# the cooperative engine lays out every session's rows from its config at the open
+# (`wz-capi-coop`'s `runtime-plan`), as `config-limits` does.
 config-document = ["config-policy", "wz-capi-core?/config-document", "wz-capi-coop?/runtime-plan"]
 # `connectivity` (`Z_FEATURE_CONNECTIVITY`): the transport and link snapshots and the event
 # listeners of pico's connectivity plane. Upstream declares it only with the unstable API. Both
@@ -1477,6 +1496,7 @@ pinning-lock = [
     "link-admission",
     "accept-cookie",
     "face-send-places",
+    "concurrent-reads",
     "config-document",
     "connectivity",
     "link-event-cause",
