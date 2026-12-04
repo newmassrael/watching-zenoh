@@ -155,7 +155,7 @@ Exit: 0 sets printed; 1 usage or the workspace could not be read; 2 the manifest
 type Features = Vec<(String, Vec<String>)>;
 
 /// One configuration: its label and its features.
-type Set = (String, Vec<String>);
+pub type Set = (String, Vec<String>);
 /// A configuration's label and its arguments; none for a set that builds no test.
 type Configurations = Vec<(String, Option<Vec<String>>)>;
 
@@ -314,7 +314,7 @@ fn declared_entries(config: &J) -> Vec<&J> {
 }
 
 /// `[(set name, [feature, ...])]` for a package, or none when it documents once.
-fn documentation_sets(package: &J) -> Result<Vec<Set>, String> {
+pub fn documentation_sets(package: &J) -> Result<Vec<Set>, String> {
     let Some(config) = config_of(package) else {
         return Ok(Vec::new());
     };
