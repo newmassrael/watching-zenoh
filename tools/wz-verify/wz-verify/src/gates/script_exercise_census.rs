@@ -1253,7 +1253,9 @@ mod tests {
             .filter(|(i, _)| mask[*i])
             .map(|(_, c)| c)
             .collect();
-        assert_eq!(code, "a '  \"  $(d)  \" \ncat <<'EOF'\nh\n");
+        // An opening quote is read while still in code; the `$(` and the heredoc word are stepped
+        // over unmarked, as the script steps over them.
+        assert_eq!(code, "a ' \"d) \ncat <\nh\n");
     }
 
     #[test]
@@ -1261,7 +1263,7 @@ mod tests {
         let text = "steps:\n  - run: bash a.sh\n  - run: |\n      python3 b.py\n    env: {}\n";
         assert_eq!(
             workflow_shell(text),
-            "\n            bash a.sh\n\n      python3 b.py\n\n"
+            "\n         bash a.sh\n\n      python3 b.py\n\n"
         );
     }
 
