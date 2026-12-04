@@ -501,9 +501,7 @@ fn fixture() -> Corpus {
         ),
         (
             "crates/a/tests/it.rs",
-            concat!(
-                "fn t() { let _ = SessionPolicy::from_build(); }\n",
-            ),
+            "fn t() { let _ = SessionPolicy::from_build(); }\n",
         ),
     ])
 }

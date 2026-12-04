@@ -984,19 +984,19 @@ mod tests {
     fn unguarded_test_filter_lint_mirrors_its_argparse() {
         let p = "unguarded_test_filter_lint.py";
         let parse = |args: &[&str]| CLI.parse(p, &argv(args));
-        assert!(parse(&["--sel"]).ok().expect("parses").flag("selftest"));
-        let none = parse(&[]).err().expect("refused");
+        assert!(parse(&["--sel"]).expect("parses").flag("selftest"));
+        let none = parse(&[]).expect_err("refused");
         assert_eq!(
             none.stderr,
             "usage: unguarded_test_filter_lint.py [-h] (--check | --selftest)\n\
              unguarded_test_filter_lint.py: error: one of the arguments --check --selftest is \
              required\n"
         );
-        let both = parse(&["--check", "--selftest"]).err().expect("refused");
+        let both = parse(&["--check", "--selftest"]).expect_err("refused");
         assert!(both
             .stderr
             .ends_with("error: argument --selftest: not allowed with argument --check\n"));
-        let extra = parse(&["--check", "x"]).err().expect("refused");
+        let extra = parse(&["--check", "x"]).expect_err("refused");
         assert!(extra.stderr.ends_with("error: unrecognized arguments: x\n"));
         assert_eq!(extra.code, 2);
     }

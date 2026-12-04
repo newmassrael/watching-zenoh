@@ -985,7 +985,7 @@ fn cmd_check(cx: &Context, report: &mut Report) -> Result<u8, Raised> {
     let mut rc = 0;
 
     let pin = pin_value(
-        &tree_text(corpus, PIN_FILE, &at(PIN_FILE))?,
+        tree_text(corpus, PIN_FILE, &at(PIN_FILE))?,
         "ZENOH_C_VERSION",
     )?;
     if pin != PIN {

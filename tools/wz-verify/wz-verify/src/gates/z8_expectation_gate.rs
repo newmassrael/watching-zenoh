@@ -1154,12 +1154,12 @@ mod tests {
             let argv: Vec<String> = args.iter().map(|a| a.to_string()).collect();
             CLI.parse(prog, &argv)
         };
-        assert!(parse(&["--sel"]).ok().expect("parses").flag("selftest"));
-        let refused = parse(&["--che"]).err().expect("--che is ambiguous");
+        assert!(parse(&["--sel"]).expect("parses").flag("selftest"));
+        let refused = parse(&["--che"]).expect_err("--che is ambiguous");
         assert!(refused
             .stderr
             .ends_with("error: ambiguous option: --che could match --check, --check-examples\n"));
-        let args = parse(&["--check-e", "r.tsv"]).ok().expect("parses");
+        let args = parse(&["--check-e", "r.tsv"]).expect("parses");
         assert_eq!(args.value("check_examples"), Some("r.tsv"));
         let help = CLI.help(prog);
         assert!(help.starts_with("usage: z8_expectation_gate.py [-h]"));

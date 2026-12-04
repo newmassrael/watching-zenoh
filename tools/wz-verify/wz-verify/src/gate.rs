@@ -219,6 +219,9 @@ pub struct Site {
     pub reason: &'static str,
 }
 
+/// `(pattern, item)`, the key a list holds a site once by.
+pub type SiteKey = (&'static str, &'static str);
+
 impl Site {
     pub const fn new(pattern: &'static str, item: &'static str, reason: &'static str) -> Self {
         Site {
@@ -238,8 +241,8 @@ impl Site {
         !self.pattern.contains('*') && self.item != "*"
     }
 
-    /// `(pattern, item)`, the key a list holds a site once by.
-    pub fn key(&self) -> (&'static str, &'static str) {
+    /// The key a list holds the site once by.
+    pub fn key(&self) -> SiteKey {
         (self.pattern, self.item)
     }
 }

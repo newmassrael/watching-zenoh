@@ -426,6 +426,9 @@ impl Gate for QemuGuestClock {
     }
 }
 
+/// A fixture tree: each file's path and text.
+type Files = Vec<(&'static str, &'static str)>;
+
 type Row = (
     &'static str,
     BTreeMap<String, String>,
@@ -451,7 +454,8 @@ fn rows() -> Vec<Row> {
         ),
     ];
     let exe: BTreeSet<String> = [WRAPPER.to_string()].into();
-    let table: Vec<(&str, Vec<(&str, &str)>, bool, Option<&str>)> = vec![
+    // (name, tree, whether the wrapper is executable, the needle a finding must carry)
+    let table: Vec<(&str, Files, bool, Option<&str>)> = vec![
         ("the tree's shape", vec![], true, None),
         (
             "a shell start",

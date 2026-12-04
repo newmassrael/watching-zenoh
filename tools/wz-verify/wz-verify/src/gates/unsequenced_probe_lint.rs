@@ -383,9 +383,9 @@ mod tests {
         let argv = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let p = "unsequenced_probe_lint.py";
         let parse = |args: &[&str]| CLI.parse(p, &argv(args));
-        assert!(parse(&["--verb"]).ok().expect("parses").flag("verbose"));
-        assert!(!parse(&[]).ok().expect("parses").flag("verbose"));
-        let extra = parse(&["--check"]).err().expect("refused");
+        assert!(parse(&["--verb"]).expect("parses").flag("verbose"));
+        assert!(!parse(&[]).expect("parses").flag("verbose"));
+        let extra = parse(&["--check"]).expect_err("refused");
         assert_eq!(
             extra.stderr,
             "usage: unsequenced_probe_lint.py [-h] [--verbose]\nunsequenced_probe_lint.py: error: \

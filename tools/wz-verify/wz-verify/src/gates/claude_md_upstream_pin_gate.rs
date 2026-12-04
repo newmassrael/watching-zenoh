@@ -78,7 +78,7 @@ fn read_pin(census_source: &str) -> Result<String, String> {
             },
             _ => continue,
         };
-        if targets.iter().any(|t| *t == CONSTANT) {
+        if targets.contains(&CONSTANT) {
             match value.map(|v| tree.kind(v)) {
                 Some(K::Constant(C::Str(s))) => values.push(s.clone()),
                 _ => return Err(format!("{CONSTANT} is not assigned a string literal")),

@@ -797,17 +797,14 @@ mod tests {
     #[test]
     fn subsystem_spawn_gate_parses_its_flags_as_argparse_does() {
         let argv = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let given = CLI
-            .parse("p", &argv(&["--verb", "--sel"]))
-            .ok()
-            .expect("parses");
+        let given = CLI.parse("p", &argv(&["--verb", "--sel"])).expect("parses");
         assert!(given.flag("verbose") && given.flag("selftest"));
-        let err = CLI.parse("p", &argv(&["--check"])).err().expect("refused");
+        let err = CLI.parse("p", &argv(&["--check"])).expect_err("refused");
         assert_eq!(err.code, 2);
         assert!(err
             .stderr
             .ends_with("p: error: unrecognized arguments: --check\n"));
-        let help = CLI.parse("p", &argv(&["-h"])).err().expect("the help");
+        let help = CLI.parse("p", &argv(&["-h"])).expect_err("the help");
         assert_eq!(
             (help.code, help.stdout.as_str()),
             (
@@ -818,8 +815,7 @@ mod tests {
         );
         let explicit = CLI
             .parse("p", &argv(&["--verbose=1"]))
-            .err()
-            .expect("refused");
+            .expect_err("refused");
         assert!(explicit
             .stderr
             .ends_with("p: error: argument --verbose: ignored explicit argument '1'\n"));

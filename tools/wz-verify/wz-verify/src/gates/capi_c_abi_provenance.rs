@@ -765,7 +765,7 @@ impl Gate for CapiCAbiProvenance {
             return self.selftest(cx);
         }
         // argparse hands each as a `pathlib.Path`, which writes itself normalised.
-        let path = |dest: &str| args.value(dest).map(|v| artifact_root::pure_path(v));
+        let path = |dest: &str| args.value(dest).map(artifact_root::pure_path);
         self.run_tree(cx, path("opaque_types"), path("tables"), path("crate_src"))
     }
 

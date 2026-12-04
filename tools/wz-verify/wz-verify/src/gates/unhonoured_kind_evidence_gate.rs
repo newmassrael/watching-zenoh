@@ -1153,7 +1153,11 @@ fn run_arm(report: &mut Report, a: &Arm) -> Result<bool, String> {
     }
 }
 
-fn aside_fixture() -> (Vec<(String, String)>, Vec<(String, String)>) {
+/// A fixture tree: each file's path and text.
+type Files = Vec<(String, String)>;
+
+/// The aside fixture: its sources and its manifests.
+fn aside_fixture() -> (Files, Files) {
     let notice = "// Modified by newmassrael in 2026 for watching-zenoh. Derived from zenoh-config 1.10.1, file\n";
     let late = format!("{}// Derived from zenoh 1.10.1\n", "\n".repeat(60));
     let files = vec![

@@ -141,8 +141,13 @@ fn non_code_at(text: &str, at: usize) -> Option<usize> {
 static BRACE: LazyLock<Re> = LazyLock::new(|| Re::new(r"[{}]", pyre::NONE));
 static XML_COMMENT: LazyLock<Re> = LazyLock::new(|| Re::new(r"<!--.*?-->", pyre::S));
 
-/// The classified sites, keyed by (file, enclosing function): (kind, why).
-const CLASSIFIED: &[((&str, &str), (&str, &str))] = &[
+/// A site: its file and its enclosing function.
+type Place = (&'static str, &'static str);
+/// A site's class: its kind and why.
+type Class = (&'static str, &'static str);
+
+/// The classified sites, keyed by place.
+const CLASSIFIED: &[(Place, Class)] = &[
     (
         ("crates/wz-session-core/src/auth_dispatch.rs", "find_method_sub_ext"),
         (

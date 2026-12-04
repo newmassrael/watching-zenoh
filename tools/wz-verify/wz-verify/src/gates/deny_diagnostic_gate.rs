@@ -164,8 +164,11 @@ fn drive(files: &[(&str, String)]) -> u8 {
     }
 }
 
+/// A selftest tree: each file's path and text.
+type Tree = Vec<(&'static str, String)>;
+
 /// The selftest's shapes: what each shows, its tree, and the code it must end with.
-fn shapes() -> Vec<(&'static str, Vec<(&'static str, String)>, u8)> {
+fn shapes() -> Vec<(&'static str, Tree, u8)> {
     let lib = || ("a/src/lib.rs", LIB.to_string());
     vec![
         (

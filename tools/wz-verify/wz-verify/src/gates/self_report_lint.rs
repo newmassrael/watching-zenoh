@@ -100,17 +100,18 @@ fn sources(corpus: &Corpus) -> Result<Vec<String>, String> {
 
 /// One phrase's matcher.
 enum Matcher {
-    Token(Re),
+    /// Boxed: a compiled pattern is many times the size of the prose variant.
+    Token(Box<Re>),
     Prose(String),
 }
 
 impl Matcher {
     fn new((phrase, mode): Phrase) -> Matcher {
         if mode == "token" {
-            Matcher::Token(Re::new(
+            Matcher::Token(Box::new(Re::new(
                 &format!(r"\b{}\b", pyre::escape(phrase)),
                 pyre::NONE,
-            ))
+            )))
         } else {
             Matcher::Prose(phrase.to_lowercase())
         }

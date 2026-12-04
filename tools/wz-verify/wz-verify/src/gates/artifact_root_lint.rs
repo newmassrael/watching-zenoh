@@ -23,6 +23,7 @@ use crate::text::{py_str, py_str_list};
 
 /// (file, line substring or none for the whole file, reason). Each must still excuse a finding.
 type Exemption = (&'static str, Option<&'static str>, &'static str);
+type Exemptions = Vec<Exemption>;
 
 const EXEMPT: &[Exemption] = &[
     (
@@ -322,7 +323,8 @@ fn selftest() -> Report {
     };
     let ok = vec!["ok.sh".to_string()];
     let both = vec!["ok.sh".to_string(), "bad.sh".to_string()];
-    let runs: [(&[String], usize, Vec<Exemption>, u8, &str); 6] = [
+    // (population, floor, exemptions, exit code wanted, what a wrong code means)
+    let runs: [(&[String], usize, Exemptions, u8, &str); 6] = [
         (&ok, 2, Vec::new(), 1, "a population under the floor passed"),
         (
             &ok,

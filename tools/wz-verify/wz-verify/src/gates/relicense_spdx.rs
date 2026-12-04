@@ -176,9 +176,12 @@ fn fixture(with_vendor: bool) -> Vec<(String, String)> {
     files
 }
 
+/// An arm's command line.
+type Argv = &'static [&'static str];
+
 /// The arms: a label, the argv, the exit code wanted (none: any refusal), a text the output
 /// must carry, and whether the arm may write.
-const ARMS: &[(&str, &[&str], Option<u8>, &str, bool)] = &[
+const ARMS: &[(&str, Argv, Option<u8>, &str, bool)] = &[
     (
         "--help answers and does not write",
         &["--help"],

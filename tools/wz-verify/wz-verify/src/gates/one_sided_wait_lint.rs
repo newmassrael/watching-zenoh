@@ -88,14 +88,9 @@ static ASSERT_RE: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"\b(?:debug_)?assert!\s*\(", pyre::NONE));
 
 fn starts(src: &[char], i: usize, pat: &str) -> bool {
-    let mut k = i;
-    for c in pat.chars() {
-        if src.get(k) != Some(&c) {
-            return false;
-        }
-        k += 1;
-    }
-    true
+    pat.chars()
+        .enumerate()
+        .all(|(n, c)| src.get(i + n) == Some(&c))
 }
 
 fn find(src: &[char], from: usize, pat: &[char]) -> Option<usize> {

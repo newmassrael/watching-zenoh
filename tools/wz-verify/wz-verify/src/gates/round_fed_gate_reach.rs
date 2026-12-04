@@ -849,6 +849,12 @@ fn sorted_repr(items: &BTreeSet<String>) -> String {
 
 /// One arm of the selftest: its line and whether it held.
 type Arm = (String, bool);
+/// A fixture tree: each module's path and source.
+type Files<'a> = Vec<(&'a str, &'a str)>;
+/// Module paths.
+type Names<'a> = &'a [&'a str];
+/// Deferral rows: a module and why.
+type Deferrals<'a> = &'a [(&'a str, &'a str)];
 
 fn arm(kind: &str, name: &str, shown: String, ok: bool) -> Arm {
     (
@@ -870,7 +876,7 @@ fn fixture_dirs() -> BTreeSet<String> {
 /// The closure arms: which modules a round feeds.
 fn closure_arms() -> Vec<Arm> {
     let store_comment = format!("# {STORE_PATH}\nX = 1\n");
-    let cases: Vec<(&str, Vec<(&str, &str)>, &[&str])> = vec![
+    let cases: Vec<(&str, Files<'_>, Names<'_>)> = vec![
         (
             "a module naming the store is a seed",
             vec![("a.py", STORE_SEED)],
@@ -1238,7 +1244,8 @@ fn library_arms() -> Vec<Arm> {
 
 /// The rule arms, with the findings of an arm that fails.
 fn rule_arms() -> Vec<(Arm, Vec<String>)> {
-    let cases: &[(&str, &[&str], &[&str], &[(&str, &str)], usize)] = &[
+    // (what, population, modules the hook runs, deferrals, findings wanted)
+    let cases: &[(&str, Names<'_>, Names<'_>, Deferrals<'_>, usize)] = &[
         ("every member runs -> clean", &["a.py"], &["a.py"], &[], 0),
         (
             "a member the hook does not run -> the R2572 shape",

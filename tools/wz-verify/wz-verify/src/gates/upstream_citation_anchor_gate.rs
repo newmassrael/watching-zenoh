@@ -102,8 +102,8 @@
 //! 8. [`resolved_spans`] gives byte offsets, which a Rust caller indexes a `str` by; the script
 //!    gives code-point offsets.
 //! 9. `UPSTREAM_VERSION` is read from the tree's `scripts/lib/upstream_feature_census.py` (its
-//!     `UPSTREAM_VERSION = "..."` line); the script imports that module, and a module that does not
-//!     import is a missing checkout there too.
+//!    `UPSTREAM_VERSION = "..."` line); the script imports that module, and a module that does not
+//!    import is a missing checkout there too.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -2921,8 +2921,11 @@ fn py_bool(b: bool) -> &'static str {
     }
 }
 
+/// One selftest case, run against the selftest's state.
+type Case = fn(&mut Sel);
+
 /// The selftest's cases, in the script's order; each is a cargo test too.
-const CASES: &[(&str, fn(&mut Sel))] = &[
+const CASES: &[(&str, Case)] = &[
     ("rootless_locations", case_rootless_locations),
     ("rooted_scan", case_rooted_scan),
     ("absent_marker", case_absent_marker),

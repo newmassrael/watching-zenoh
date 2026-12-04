@@ -65,12 +65,12 @@ pub fn rust(gate: &dyn Gate, cx: &Context, args: &[String]) -> Run {
     }
 }
 
-/// The first line where `a` and `b` differ: its 1-based number and each side's line, its end of
-/// line kept (none where that side has ended); none when the bytes are equal.
-pub fn first_difference<'a>(
-    a: &'a [u8],
-    b: &'a [u8],
-) -> Option<(usize, Option<&'a [u8]>, Option<&'a [u8]>)> {
+/// One side's line at a difference, its end of line kept; none where that side has ended.
+pub type Line<'a> = Option<&'a [u8]>;
+
+/// The first line where `a` and `b` differ: its 1-based number and each side's line; none
+/// when the bytes are equal.
+pub fn first_difference<'a>(a: &'a [u8], b: &'a [u8]) -> Option<(usize, Line<'a>, Line<'a>)> {
     if a == b {
         return None;
     }
@@ -129,11 +129,11 @@ fn code(code: Option<i32>) -> String {
     code.map_or_else(|| "(a signal)".to_string(), |code| code.to_string())
 }
 
+/// Gates, each with the arguments it is run with.
+pub type Pairs = Vec<(&'static dyn Gate, Vec<String>)>;
+
 /// The pairs `parity`'s arguments name, or the message of a usage error.
-pub fn pairs(
-    all: &'static [&'static dyn Gate],
-    args: &[String],
-) -> Result<Vec<(&'static dyn Gate, Vec<String>)>, String> {
+pub fn pairs(all: &'static [&'static dyn Gate], args: &[String]) -> Result<Pairs, String> {
     let defaults = |gate: &'static dyn Gate| {
         let args = gate
             .check_args()
