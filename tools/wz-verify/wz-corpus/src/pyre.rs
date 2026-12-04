@@ -929,30 +929,31 @@ mod tests {
 
     #[test]
     fn pyre_an_engine_limit_is_an_error_never_no_match() {
-        // Overlapping alternatives the backtracking VM runs (the lookahead keeps the pattern
-        // off the automaton) exhaust a backtrack limit of 50 on 40 repetitions of "ab".
-        let re = Re::with_backtrack_limit(r"(a|b|ab)*(?=c)", NONE, 50);
+        // Nested repetitions the backtracking VM runs (the atomic group keeps the pattern off
+        // the automaton) exhaust a backtrack limit of 1; the text holds the `y` the VM's
+        // seek would otherwise find missing.
+        let re = Re::with_backtrack_limit(r"(x+x+)+(?>y)", NONE, 1);
         assert!(Re::with_backtrack_limit("ab", NONE, 50)
             .search("xab")
             .is_some());
-        let text = "ab".repeat(40);
-        let refused = re.try_search(&text).unwrap_err().to_string();
-        assert!(refused.contains("(a|b|ab)*(?=c)"), "{refused}");
-        assert!(refused.starts_with("a text of 80 byte(s): "), "{refused}");
-        let named = reading("crates/x/src/lib.rs", || re.try_finditer(&text));
+        let text = "xxxxxxxxxxy";
+        let refused = re.try_search(text).unwrap_err().to_string();
+        assert!(refused.contains("(x+x+)+(?>y)"), "{refused}");
+        assert!(refused.starts_with("a text of 11 byte(s): "), "{refused}");
+        let named = reading("crates/x/src/lib.rs", || re.try_finditer(text));
         let named = named.unwrap_err().to_string();
         assert!(
             named.starts_with("crates/x/src/lib.rs: the pattern"),
             "{named}"
         );
-        assert!(re.try_sub(&text, |_| String::new()).is_err());
-        assert!(re.try_match(&text).is_err());
-        let panicked = std::panic::catch_unwind(|| re.search(&text)).unwrap_err();
+        assert!(re.try_sub(text, |_| String::new()).is_err());
+        assert!(re.try_match(text).is_err());
+        let panicked = std::panic::catch_unwind(|| re.search(text)).unwrap_err();
         let said = panicked
             .downcast_ref::<String>()
             .cloned()
             .unwrap_or_default();
-        assert!(said.starts_with("pyre: a text of 80 byte(s): "), "{said}");
+        assert!(said.starts_with("pyre: a text of 11 byte(s): "), "{said}");
     }
 
     #[test]
