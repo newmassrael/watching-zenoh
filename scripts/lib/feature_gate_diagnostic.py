@@ -441,6 +441,14 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             # and gates nothing in this package: the registry is `wz-node-time`'s, which this
             # package re-exports module by module at the paths it has always had.
             "clock-source",
+            # `local-subscriber`, `local-queryable`, `interest-future` and `interest-answer`
+            # forward the carrier of the capability of the same name to `wz-session-core` and gate
+            # nothing in this package: the code of each runs in every build, where its session's
+            # policy of the same name is on.
+            "local-subscriber",
+            "local-queryable",
+            "interest-future",
+            "interest-answer",
             # R2684 — `adminspace-router-linkstate` LEAVES this list, by the same
             # route R2571 records above and R2454 before it: the claim was true
             # when written and THIS round falsified it. Serving `linkstate/peers`
