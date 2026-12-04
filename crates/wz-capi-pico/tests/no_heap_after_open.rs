@@ -565,13 +565,13 @@ const ALIVE: &CStr = c"noheap/alive";
 /// Whether the listening session answers the dialler's liveliness get. A session answers a peer's
 /// Interest on a unicast face only with the `interest-answer` capability and its policy on, which
 /// the bench states where the build has the door for it (`bench_config`) and the build's
-/// environment states otherwise. Without it the session answers none, as zenoh-pico's unicast
+/// policy (`SessionPolicy::from_build`) states otherwise. Without it the session answers none, as zenoh-pico's unicast
 /// session answers none, and the get ends at its timeout with no token.
 #[cfg(feature = "liveliness-get")]
 fn listener_answers() -> bool {
     cfg!(feature = "interest-answer")
         && (cfg!(feature = "config-policy")
-            || option_env!("WZ_POLICY_INTEREST_ANSWER") == Some("on"))
+            || wz_session_core::policy::SessionPolicy::from_build().interest_answer())
 }
 
 /// The timeout of a liveliness get no session answers: the round waits for its end, which only
