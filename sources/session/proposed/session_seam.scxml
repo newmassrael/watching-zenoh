@@ -20,8 +20,8 @@
   - `member`: a member row's admission, its expected sequence number seeded from the JOIN the host
     decoded, and ended when its loss is told upward.
 
-  Two operations are notices: the host is told, and the contract states no change
-  (`enable_rx_tx_regions` and `free_pool_slots`; the pool is the lending link seam's,
+  Two operations are notices: the host is told by a world call of its own, and the contract states
+  no change (`enable_rx_tx_regions` and `free_pool_slots`; the pool is the lending link seam's,
   `sce:std/link/lend` in SCE ADR 0111, once SCE writes it, and this operation moves there then).
 
   The world is the session's own machinery below the seam, one call per effect; each asks and
@@ -37,6 +37,7 @@
   <sce:import kind="enum" src="sce:std/seam/init_outcome.scxml" as="init_outcome"/>
 
   <sce:world>
+    <sce:call name="open_regions"/>
     <sce:call name="open_established_gate"/>
     <sce:call name="close_established_gate"/>
     <sce:call name="bring_face_up"/>
@@ -44,6 +45,7 @@
     <sce:call name="run_group"/>
     <sce:call name="seed_member"/>
     <sce:call name="tell_member_lost"/>
+    <sce:call name="return_pool_slots"/>
   </sce:world>
 
   <sce:state>
