@@ -8434,9 +8434,9 @@ mod shm_value_tests {
         registry
             .register("demo/example/**", move |event, _responder| {
                 sink.lock().expect("seen").push((
-                    event.payload().map(<[u8]>::to_vec),
-                    event.encoding().map(|e| e.packed_id),
-                    event.attachment().map(<[u8]>::to_vec),
+                    event.payload.map(<[u8]>::to_vec),
+                    event.encoding.map(|(packed_id, _)| packed_id),
+                    event.attachment.map(<[u8]>::to_vec),
                 ));
             })
             .expect("no quota is stated on this table");
@@ -8568,9 +8568,9 @@ mod shm_value_tests {
         registry
             .register("demo/example/**", move |event, _responder| {
                 sink.lock().expect("seen").push((
-                    event.payload().map(|p| p.as_ptr() as usize),
+                    event.payload.map(|p| p.as_ptr() as usize),
                     event
-                        .payload_shared()
+                        .payload_shared
                         .map(|shared| shared.as_slice().as_ptr() as usize),
                 ));
             })
@@ -8611,7 +8611,7 @@ mod shm_value_tests {
             .register("demo/example/**", move |event, _responder| {
                 sink.lock().expect("seen").push(
                     event
-                        .payload_shared()
+                        .payload_shared
                         .map(|shared| shared.as_slice().to_vec()),
                 );
             })
