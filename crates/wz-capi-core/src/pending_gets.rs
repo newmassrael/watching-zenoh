@@ -42,21 +42,21 @@ impl PendingGetBounds {
     /// to the build's value.
     pub fn of_limits(limits: &SessionLimits) -> Self {
         Self {
-            queries: within(
+            queries: within::<{ wz_session_core::caps::MAX_PENDING_QUERIES }>(
                 limits.max_pending_queries(),
-                wz_session_core::caps::MAX_PENDING_QUERIES,
             ),
-            liveliness_gets: within(
+            liveliness_gets: within::<{ wz_session_core::caps::MAX_PENDING_LIVELINESS_GETS }>(
                 limits.max_pending_liveliness_gets(),
-                wz_session_core::caps::MAX_PENDING_LIVELINESS_GETS,
             ),
         }
     }
 }
 
-/// `value` within `ceiling`, the build's value of the limit.
-fn within(value: Quota, ceiling: usize) -> Option<usize> {
-    match value.lent_under(Quota::at_most(ceiling)) {
+/// `value`, the limit the session's creator resolved, within `CEILING`, the build's value of
+/// the limit, which sizes the table of pending gets of the cooperative engine and of a library
+/// whose objects lie in the pools: the build sizes the storage and the snapshot chooses within it.
+const fn within<const CEILING: usize>(value: Quota) -> Option<usize> {
+    match value.lent_under(Quota::at_most(CEILING)) {
         Ok(most) => Some(most),
         // A value over the build's is refused where it is selected; the build's still bounds it.
         Err(UnlentRows::OverCeiling { ceiling, .. }) => Some(ceiling),
@@ -161,16 +161,15 @@ mod tests {
     #[test]
     fn the_bounds_of_a_sessions_limits_are_within_the_builds() {
         assert_eq!(
-            within(Quota::UNBOUNDED, 16),
+            within::<16>(Quota::UNBOUNDED),
             Some(16),
             "no bound of its own"
         );
-        assert_eq!(within(Quota::at_most(3), 16), Some(3), "a lower limit");
+        assert_eq!(within::<16>(Quota::at_most(3)), Some(3), "a lower limit");
         assert_eq!(
             PendingGetBounds::of_limits(&SessionLimits::defaults()).queries,
-            within(
-                SessionLimits::defaults().max_pending_queries(),
-                wz_session_core::caps::MAX_PENDING_QUERIES
+            within::<{ wz_session_core::caps::MAX_PENDING_QUERIES }>(
+                SessionLimits::defaults().max_pending_queries()
             )
         );
     }
