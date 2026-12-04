@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  The transport searched as it is built with every feature its states name, every event the host
+  gives it from outside, and no count of them: its properties assume that the host waits for the
+  machine to settle (transport_properties.scxml), so the capacities the document declares bound the
+  search. The timers are not listed: they are the document's own delayed sends.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="exploration" name="transport_exploration">
+  <sce:machine src="transport.scxml"
+               features="face-departures session-multicast session-unicast-accept transport-keepalive rx-control rx-push rx-response"/>
+  <sce:outside>
+    <sce:event name="departure.told"/>
+    <sce:event name="dial.ended"/>
+    <sce:event name="dial.exhausted"/>
+    <sce:event name="dial.gone"/>
+    <sce:event name="dial.made"/>
+    <sce:event name="dial.next"/>
+    <sce:event name="establishment.ext_rejected"/>
+    <sce:event name="framing.error"/>
+    <sce:event name="group.create"/>
+    <sce:event name="handshake.held"/>
+    <sce:event name="held.over"/>
+    <sce:event name="init_ack.received"/>
+    <sce:event name="init_syn.received"/>
+    <sce:event name="link.close"/>
+    <sce:event name="link.gone"/>
+    <sce:event name="link.lost"/>
+    <sce:event name="link.open"/>
+    <sce:event name="link.ready"/>
+    <sce:event name="link.taken"/>
+    <sce:event name="member.discovered"/>
+    <sce:event name="member.lost"/>
+    <sce:event name="member.recycle"/>
+    <sce:event name="member.rejoined"/>
+    <sce:event name="multicast.stop"/>
+    <sce:event name="open_ack.received"/>
+    <sce:event name="open_syn.received"/>
+    <sce:event name="peer.close"/>
+    <sce:event name="session.close"/>
+    <sce:event name="tx.congestion.exhaust"/>
+  </sce:outside>
+</scxml>
