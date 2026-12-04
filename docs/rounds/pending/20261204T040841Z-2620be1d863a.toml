@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/what-it-does", "watching-zenoh/local-ci-gates"]
+decision = '''
+- A link's socket place is stated by its composer: the place type parameter P rides LinkBody, StreamFlow, DatagramFlow, IpLink and the ports, so each build holds a composer-sized erased place in place of one platform-wide socket size.
+- The deleted mirrors (SOCKET_WORDS, LayeredStream, PLATFORM_SOCKET_BYTES, StreamDriver) stay gone; the one-body links of main carry P.
+'''
+changes = '''
+- wz-runtime-coop: P on DatagramFlow, StreamFlow, LinkBody, IpLink, open_link, LinkDial and the ports; IpLinks and AppLinks name their place, placed_in checks the fit at compile time.
+- wz-capi-pico: BuildPlace per release profile, a socket_place test per profile; the ended-session replay call typed on the core's event.
+- runtime-posix, session-lwip, runtime-zephyr, tls-mbedtls and the zephyr deploy follow the place parameter.
+'''
+verification = '''
+- wz-runtime-coop lib (wide features) 548 passed; slot features 194 passed.
+- wz-capi-coop arena_links 4; wz-tls-mbedtls place test 1; wz-capi-pico socket_place on mt and st, x86_64 and i686, 1 each; replay_subscriber_ended_session 1.
+- wz-runtime-posix stream 31; wz-session-lwip stream 1 and session_ws_slot 2; wz-runtime-zephyr check exit 0.
+'''
+carry = '''
+- wz-session-core lints under coop session-slot,ws without codec bodies (inbound.rs, session_actions.rs) were red before this lane.
+'''

@@ -61,11 +61,12 @@ type Stream<O> = <<O as WsOpen>::Dial as StreamDial>::Stream;
 
 /// The `ws/` link over the connections `O` opens, for sessions that count as `N` does: the stream
 /// link under WebSocket framing, which the stack the WebSocket links wrap places as one of its own
-/// ([`PlacesLink`]).
-pub type WsDriverOf<N> = StreamFlow<<N as CountKind>::Flag>;
+/// ([`PlacesLink`]). Its socket's place is the one stream it runs over, which is all a link of the
+/// kind holds ([`crate::erased_socket`]).
+pub type WsDriverOf<O, N> = StreamFlow<Stream<O>, <N as CountKind>::Flag>;
 
 /// The kind a `ws/` link of `O` is to the stack that places it.
-type WsKindOf<N> = WsKind<WsDriverOf<N>>;
+type WsKindOf<O, N> = WsKind<WsDriverOf<O, N>>;
 
 /// Where a WebSocket link of a [`WsLinks`] is placed once its handshake is done: in a cell of the
 /// session's when it lent them, and waited on by its owner when the stack says so.
@@ -152,7 +153,7 @@ impl<N: CountKind> WsPlace<N> {
         O: WsOpen,
         Stream<O>: 'static,
         <N as CountKind>::Flag: HoldsSocket<Stream<O>>,
-        T: PlacesLink<WsKindOf<N>, N>,
+        T: PlacesLink<WsKindOf<O, N>, N>,
     {
         let owner_waits = self.owner_waits;
         #[cfg(feature = "tx-stream-owed")]
@@ -160,7 +161,7 @@ impl<N: CountKind> WsPlace<N> {
         let fits = stream_ends_fit(&stream);
         let placed = T::place(&self.cells, fits, |place| {
             let framing = StreamFraming::Ws(framing);
-            let link = WsDriverOf::<N>::framed_in(place, stream, rx, held, tx, framing);
+            let link = WsDriverOf::<O, N>::framed_in(place, stream, rx, held, tx, framing);
             if owner_waits {
                 link.wait_by_owner();
             }
@@ -223,7 +224,7 @@ pub struct WsDial<O: WsOpen, T, N: CountKind = OneTask> {
     placing: PhantomData<fn() -> T>,
 }
 
-impl<O: WsOpen, T: PlacesLink<WsKindOf<N>, N>, N: CountKind> PendingDial<T::Pump, N>
+impl<O: WsOpen, T: PlacesLink<WsKindOf<O, N>, N>, N: CountKind> PendingDial<T::Pump, N>
     for WsDial<O, T, N>
 where
     Stream<O>: 'static,
@@ -249,7 +250,7 @@ where
     }
 }
 
-impl<O: WsOpen, T: PlacesLink<WsKindOf<N>, N>, N: CountKind> WsDial<O, T, N>
+impl<O: WsOpen, T: PlacesLink<WsKindOf<O, N>, N>, N: CountKind> WsDial<O, T, N>
 where
     Stream<O>: 'static,
     <N as CountKind>::Flag: HoldsSocket<Stream<O>>,
@@ -297,7 +298,7 @@ impl<D, O, T, N> PendingDial<T::Pump, N> for WsLinksDial<D, O, T, N>
 where
     D: PendingDial<T::Pump, N>,
     O: WsOpen,
-    T: PlacesLink<WsKindOf<N>, N>,
+    T: PlacesLink<WsKindOf<O, N>, N>,
     N: CountKind,
     Stream<O>: 'static,
     <N as CountKind>::Flag: HoldsSocket<Stream<O>>,
@@ -368,7 +369,7 @@ impl<O: WsOpen, T, N: CountKind> WsListener<O, T, N> {
     }
 }
 
-impl<O: WsOpen, T: PlacesLink<WsKindOf<N>, N>, N: CountKind> LinkListener<T::Pump, N>
+impl<O: WsOpen, T: PlacesLink<WsKindOf<O, N>, N>, N: CountKind> LinkListener<T::Pump, N>
     for WsListener<O, T, N>
 where
     Stream<O>: 'static,
@@ -557,7 +558,7 @@ impl<S, O: WsOpen, N: CountKind> WsLinks<S, O, N> {
 
 impl<S, O, N: CountKind> SessionLinks<N> for WsLinks<S, O, N>
 where
-    S: PlacesLink<WsKindOf<N>, N> + 'static,
+    S: PlacesLink<WsKindOf<O, N>, N> + 'static,
     O: WsOpen + Clone + 'static,
     Stream<O>: 'static,
     <N as CountKind>::Flag: HoldsSocket<Stream<O>>,
@@ -620,7 +621,7 @@ where
     const LINK_CELL_BYTES: usize = match S::LINK_CELL_BYTES {
         0 => 0,
         links => crate::link_cells::larger_cell(
-            crate::link_cells::larger_cell(links, CellRc::<WsDriverOf<N>>::cell_bytes()),
+            crate::link_cells::larger_cell(links, CellRc::<WsDriverOf<O, N>>::cell_bytes()),
             CellRc::<DialCell<O, N>>::cell_bytes(),
         ),
     };
@@ -697,7 +698,7 @@ where
 impl<K, S, O, N> PlacesLink<K, N> for WsLinks<S, O, N>
 where
     K: crate::ip_link::AddedKind,
-    S: PlacesLink<K, N> + PlacesLink<WsKindOf<N>, N> + 'static,
+    S: PlacesLink<K, N> + PlacesLink<WsKindOf<O, N>, N> + 'static,
     O: WsOpen + Clone + 'static,
     Stream<O>: 'static,
     <N as CountKind>::Flag: HoldsSocket<Stream<O>>,

@@ -584,14 +584,6 @@ type SecuredLinks = <crate::coop_host::Links as wz_capi_coop::ComposedLinks>::Wi
 #[cfg(all(not(feature = "engine-tokio"), not(feature = "tls-mbedtls")))]
 type SecuredLinks = crate::coop_host::Links;
 
-// The stream of the host's `tls/` link is held where every link holds its socket; one that
-// outgrows that place fails the build here, when it is checked for the host's target.
-#[cfg(all(not(feature = "engine-tokio"), feature = "tls-mbedtls"))]
-const _: () = assert!(
-    wz_capi_coop::tls::stream_fits_a_link::<crate::coop_host::TcpDial>(),
-    "TlsStream over the host's TCP socket outgrows the place a link holds its socket in"
-);
-
 /// The joiner of the groups a cooperative session joins on the host: its UDP groups, and its
 /// `reth/` groups beside them where the build has the raweth transport (`raweth-transport`).
 #[cfg(all(
@@ -648,9 +640,20 @@ type PipeLink = wz_capi_coop::NoLink;
 /// [`HostLinks`]) as variants of it, with no table between a read and its link
 /// ([`open_on_coop`]).
 #[cfg(not(feature = "engine-tokio"))]
-type ReadSocketLinks = <SocketLinks as wz_capi_coop::ComposedLinks>::ClosedOver<
+type ReadSocketLinks = <<SocketLinks as wz_capi_coop::ComposedLinks>::ClosedOver<
     wz_capi_coop::Kinds<WsLink, SerialLink, PipeLink>,
+> as wz_capi_coop::ComposedLinks>::PlacedIn<BuildPlace>;
+
+/// The place every link of the build holds its socket in ([`wz_capi_coop::OneOf`]): the host's
+/// sockets' ([`SocketLinks`]), and with `app-transport` the program's transport's beside them, so a
+/// stream link and a datagram link are each one body whichever stack opened it.
+#[cfg(all(not(feature = "engine-tokio"), feature = "app-transport"))]
+type BuildPlace = wz_capi_coop::OneOf<
+    <SocketLinks as wz_capi_coop::ComposedLinks>::Place,
+    wz_capi_coop::app_link::AppSockets,
 >;
+#[cfg(all(not(feature = "engine-tokio"), not(feature = "app-transport")))]
+type BuildPlace = <SocketLinks as wz_capi_coop::ComposedLinks>::Place;
 
 /// The links a cooperative session opens over the host's network: its sockets', and WebSocket
 /// links over its TCP beside them where the build has them (`transport-link-ws`).
@@ -692,7 +695,7 @@ pub(crate) type HostLinks = TtyLinks;
 /// count a link's parts, and each held by one owner, its session's sink, as the engine's form holds
 /// a link, and as the host's links beside them are.
 #[cfg(all(not(feature = "engine-tokio"), feature = "app-transport"))]
-pub(crate) type AppLinks = wz_capi_coop::app_link::AppLinks<wz_capi_coop::LinkCount>;
+pub(crate) type AppLinks = wz_capi_coop::app_link::AppLinks<wz_capi_coop::LinkCount, BuildPlace>;
 
 #[cfg(all(not(feature = "engine-tokio"), feature = "app-transport"))]
 pub(crate) type PicoLinks = wz_capi_coop::either_links::EitherLinks<HostLinks, AppLinks>;
@@ -4723,7 +4726,7 @@ unsafe fn open_on_coop(
     let links = links.waited_by_owner();
     // Every link the session reads is the one type the host's links are, those the stacks below
     // add placed as its variants (`ReadSocketLinks`).
-    let links: ReadSocketLinks = links.closed();
+    let links: ReadSocketLinks = links.closed().placed_in::<BuildPlace>();
     // WebSocket links run over the host's TCP beside its sockets, waited for as those are, each
     // listener answering as many opening requests at once as the session admits handshakes.
     #[cfg(feature = "transport-link-ws")]
@@ -4781,6 +4784,7 @@ unsafe fn open_on_coop(
                 wz_session_core::app_transport::SessionTransport::new(transport, &limits),
             )
             .counted_by::<wz_capi_coop::LinkCount>()
+            .placed_in::<BuildPlace>()
             .with_rx_capacity(limits.pico_unicast_batch_bytes())
             .waited_by_owner(),
             program_time,
@@ -7261,5 +7265,51 @@ mod static_dispatch_tests {
             TypeId::of::<wz_capi_coop::either_links::EitherLinks<super::HostLinks, super::AppLinks>>(
             )
         );
+    }
+}
+
+/// The place the links of the build hold their sockets in, measured on the target the test runs.
+#[cfg(all(test, not(feature = "engine-tokio")))]
+mod socket_place_tests {
+    use super::*;
+    use core::mem::{align_of, size_of};
+
+    /// The place is the longest and the most aligned of the sockets the build's links hold, and no
+    /// more: the host's (its datagram socket, its plain stream and, with a secure channel, the
+    /// channel over that stream) and, with the program's transport, its stream and datagram
+    /// sockets. Turned red by a place stated wider than the sockets need, or by a socket the
+    /// place leaves out, which would not compile where the link holds it.
+    #[test]
+    fn the_build_place_is_the_longest_socket_of_its_links() {
+        type Host = <SocketLinks as wz_capi_coop::ComposedLinks>::Place;
+        #[cfg(feature = "app-transport")]
+        use wz_capi_coop::app_link::{AppDatagramSocket, AppStreamSocket};
+        let parts = [
+            ("host sockets", size_of::<Host>(), align_of::<Host>()),
+            #[cfg(feature = "app-transport")]
+            (
+                "program stream",
+                size_of::<AppStreamSocket>(),
+                align_of::<AppStreamSocket>(),
+            ),
+            #[cfg(feature = "app-transport")]
+            (
+                "program datagram",
+                size_of::<AppDatagramSocket>(),
+                align_of::<AppDatagramSocket>(),
+            ),
+        ];
+        for (name, bytes, align) in &parts {
+            std::eprintln!("socket place: {name}: {bytes} bytes, aligned to {align}");
+        }
+        std::eprintln!(
+            "socket place: every link: {} bytes, aligned to {}",
+            size_of::<BuildPlace>(),
+            align_of::<BuildPlace>()
+        );
+        let align = parts.iter().map(|part| part.2).max().unwrap_or(1);
+        let longest = parts.iter().map(|part| part.1).max().unwrap_or(0);
+        assert_eq!(align_of::<BuildPlace>(), align);
+        assert_eq!(size_of::<BuildPlace>(), longest.next_multiple_of(align));
     }
 }
