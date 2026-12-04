@@ -8,6 +8,7 @@
 //! and the population. Its output is that gate's, byte for byte, on a tree where the two readers
 //! agree; `tools/wz-verify/README.md` lists where they do not.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::LazyLock;
 
@@ -15,7 +16,7 @@ use regex::Regex;
 use wz_corpus::{is_integration_test, Corpus, Literals, SourceFile};
 
 use crate::decl::{declared_pending, limit_rows, LimitRow, DECL};
-use crate::gate::{list_findings, list_holds, Context, Gate, Report, Site};
+use crate::gate::{list_findings, list_holds, Arg, Cli, Context, Gate, Report, Site, SiteKey};
 use crate::text::{captures_not_after, is_word, py_list, py_str, py_str_list, py_tuple};
 
 /// The generated module, relative to the root: every limit with a snapshot field.
@@ -483,13 +484,7 @@ fn snapshot_reads(
     production: &[&SourceFile],
     names: &BTreeSet<String>,
     own: &[Site],
-) -> Result<
-    (
-        BTreeMap<String, String>,
-        HashSet<(&'static str, &'static str)>,
-    ),
-    String,
-> {
+) -> Result<(BTreeMap<String, String>, HashSet<SiteKey>), String> {
     let fields: BTreeMap<String, &String> = names
         .iter()
         .map(|name| (name.to_lowercase(), name))
@@ -526,9 +521,9 @@ fn snapshot_reads(
                 used.insert(site.key());
                 continue;
             }
-            if !found.contains_key(&name) {
+            if let Entry::Vacant(first) = found.entry(name) {
                 let line = file.line_of(at).map_err(fail)?;
-                found.insert(name, format!("{}:{line}", file.path()));
+                first.insert(format!("{}:{line}", file.path()));
             }
         }
     }
@@ -629,6 +624,26 @@ fn tree_rows(corpus: &Corpus) -> Result<Vec<LimitRow>, String> {
     limit_rows(file.text().map_err(fail)?).map_err(|e| fail(format!("{DECL}: {e}")))
 }
 
+/// The script's argparse, its strings as `main` gives them.
+const CLI: Cli = Cli {
+    description: Some(
+        "R4557 (no register item) -- a table reads its limit from the snapshot its \
+         creator hands it,",
+    ),
+    args: &[
+        Arg::flag(&["--check"], "check")
+            .help("hold the crates to the declaration, ALLOWED and OWN_SNAPSHOTS"),
+        Arg::flag(&["--selftest"], "selftest").help("drive every rule over a fixture tree"),
+        Arg::optional(&["--list"], "list", Some(""))
+            .metavar("LIMIT")
+            .help("print every read outside storage, of LIMIT or of every limit"),
+    ],
+    groups: &[],
+    epilog: None,
+    add_help: true,
+    raw_description: false,
+};
+
 /// The gate, as the registry finds it.
 pub const GATE: &dyn Gate = &LimitRead;
 
@@ -639,6 +654,10 @@ impl Gate for LimitRead {
 
     fn lists(&self) -> bool {
         true
+    }
+
+    fn cli(&self) -> Cli {
+        CLI
     }
 
     fn check(&self, cx: &Context) -> Report {
@@ -743,9 +762,7 @@ fn fixture() -> Corpus {
         ),
         (
             "crates/wz-session-core/src/caps.rs",
-            concat!(
-                "pub const MOVED: usize = 4;\n",
-            ),
+            "pub const MOVED: usize = 4;\n",
         ),
         (
             "crates/a/src/lib.rs",
@@ -778,9 +795,7 @@ fn fixture() -> Corpus {
         ),
         (
             "crates/a/tests/it.rs",
-            concat!(
-                "fn t() { let _ = caps::MOVED; }\n",
-            ),
+            "fn t() { let _ = caps::MOVED; }\n",
         ),
     ])
 }
@@ -1171,5 +1186,31 @@ mod tests {
     #[test]
     fn limit_read_allowed_list_is_well_formed() {
         assert_eq!(list_findings("allowed", ALLOWED), Vec::<String>::new());
+    }
+
+    #[test]
+    fn limit_read_cli_prints_the_scripts_help_and_reads_list() {
+        use crate::gate::prog;
+        let cli = super::GATE.cli();
+        assert_eq!(
+            cli.help_at(prog(super::GATE), 78),
+            "usage: limit_read_gate.py [-h] [--check] [--selftest] [--list [LIMIT]]\n\nR4557 (no register item) -- a table reads its limit from the snapshot its\ncreator hands it,\n\noptions:\n  -h, --help      show this help message and exit\n  --check         hold the crates to the declaration, ALLOWED and\n                  OWN_SNAPSHOTS\n  --selftest      drive every rule over a fixture tree\n  --list [LIMIT]  print every read outside storage, of LIMIT or of every limit\n"
+        );
+        let argv = |args: &[&str]| args.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        let args = cli
+            .parse_at(prog(super::GATE), &argv(&["--l=3", "--check"]), 78)
+            .unwrap();
+        assert_eq!((args.value("list"), args.flag("check")), (Some("3"), true));
+        let bare = cli
+            .parse_at(prog(super::GATE), &argv(&["--list", "--check"]), 78)
+            .unwrap();
+        assert_eq!(bare.value("list"), Some(""));
+        let explicit = cli
+            .parse_at(prog(super::GATE), &argv(&["--check=1"]), 78)
+            .unwrap_err();
+        assert_eq!(
+            (explicit.code, explicit.stderr.as_str()),
+            (2, "usage: limit_read_gate.py [-h] [--check] [--selftest] [--list [LIMIT]]\nlimit_read_gate.py: error: argument --check: ignored explicit argument '1'\n")
+        );
     }
 }

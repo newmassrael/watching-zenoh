@@ -290,8 +290,11 @@ fn check_blind_spots(corpus: &Corpus, dir: &str) -> Report {
 const MACRO_EMITTING: &str =
     "macro_rules! m {\n    () => {\n        /// see [@LINK@]\n        fn f() {}\n    };\n}\n";
 
+/// Each crate's source, by crate.
+type Sources = Vec<(&'static str, String)>;
+
 /// The blind-spot cases: (what, sources by crate, exit code wanted).
-fn blind_spot_cases() -> Vec<(&'static str, Vec<(&'static str, String)>, u8)> {
+fn blind_spot_cases() -> Vec<(&'static str, Sources, u8)> {
     let emitting = |link: &str| MACRO_EMITTING.replace("@LINK@", link);
     vec![
         (

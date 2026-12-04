@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+Land the remaining Rust gate port batches as one integration, verified once: the ported static gates of batches 1, 4 to 8 and h, the shared corpus views they read, and the wiring of the upstream citation anchor gate and the store reason citation gate through the one entry point scripts/wz-verify.sh, whose Python modules shrink to what their importers use. The Python regex engine port (pyre) is made fail-closed and exact at scale: \w and \d are held to the Unicode version CPython 3.12 carries, word boundaries and one-character look-arounds run on the automata, and the backtracking VM runs anchored only where a relaxed form of the pattern starts, so its backtrack budget is spent per start and no longer grows with the text.
+'''
+changes = '''
+- tools/wz-verify: ported gates, corpus views (argparse table, xml, yaml float repr), pyre automata paths
+- scripts/wz-verify.sh and its call sites in pre-push, run-ci.sh and append-round.sh
+- scripts/lib: the anchor gate reduced to its importers' surface; store_reason_citation_gate.py removed
+'''
+verification = '''
+On the integration tip through bx: wz-verify build, cargo test of wz-corpus (107), wz-verify (834) and wz-plan, clippy -D warnings of wz-corpus and wz-verify, cargo fmt --check, wz-verify parity --all (114 of 114 gates equal to their scripts, the last two after following main's moves), upstream_citation_anchor_gate and store_reason_citation_gate --check and --selftest through scripts/wz-verify.sh: rc 0 each.
+'''
+carry = '''
+Wire the remaining parity-proven gates through scripts/wz-verify.sh; a ported gate whose script still runs drifts when main moves the script (two did here). pyre: CPython 3.12 (?i)i also matches dotless and dotted capital I, which the regex crate does not; a case-folding difference in both the automata and the VM paths, not yet reproduced.
+'''
