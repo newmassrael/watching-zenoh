@@ -1,0 +1,14 @@
+impact = ["feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-1-transport"]
+decision = '''
+Restack the transport's seams on SCE main now that ADR 0170 stacked seams, call enums and named limits have landed: transport_seam.scxml replaces transport_tx.scxml and imports the standard sce:std/link/link_tx seam below it instead of restating it, with the frame bound a named limit (frame_max) and its results imported enums; session_seam.scxml declares what the transport asks of its session, so that every host effect of the chart is a seam operation with a contract. transport.scxml claims the accept-side role SCE reserves its Accepting states for, writes the close reason as chart data, and names each host effect as its seam operation, without importing the seams yet: SCE's model refuses a seam invoke until its order step 8, and a chart that keeps its model is worth more now than the import, which then becomes a mechanical switch. The chart's model and both seams' contract modules are declared in docs/formal/transport/models.json.
+'''
+changes = '''
+- sources/session/proposed: transport_seam.scxml (stacked on link_tx), session_seam.scxml, transport.scxml accept-side and seam op names; transport_tx.scxml removed
+- docs/formal/transport: generated models and contract modules, models.json and its bounds
+'''
+verification = '''
+sce-codegen at SCE main b0b41618233: check, model (with the transport's seven features and in the committed form), generate -l rust on transport.scxml; check, contract-module and generate -l rust on both seams: rc 0 each, the committed modules byte-equal to a fresh run. Gate 2f (Rust port) passes on the branch. No TLC run yet: SCE's Values.tla parse error at that commit is fixed by its landing item 697.
+'''
+carry = '''
+Import both seams and call them when SCE order step 8 translates a seam invoke; move the 18 timers to target #_internal when SCE translates a delayed internal send; add the timed run when SCE writes a per-document timed module; first formal models --record run after SCE item 697. D-d (wait_at_most in crates/wz-capi-pico/src/ffi.rs returns on any session's callback) is still open.
+'''
