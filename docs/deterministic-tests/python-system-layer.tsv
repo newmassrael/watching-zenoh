@@ -63,7 +63,6 @@ scripts/lib/sce_autoroll.py	pending	process	census 2026-11-28: reached before th
 scripts/lib/size_ledger_gate.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/stack_bound_gate.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/stream_fault.py	pending	clock,socket,thread,process	census 2026-11-28: reached before the gate
-scripts/lib/upstream_citation_anchor_gate.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/upstream_feature_census.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/upstream_release_distance.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/upstream_switch_map.py	pending	process	census 2026-11-28: reached before the gate

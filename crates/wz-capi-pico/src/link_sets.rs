@@ -9,7 +9,7 @@
 //! its upstream call with one sized options struct more, whose `links` member is the set, and a
 //! set of no slot, which zeroed options hold, states none, so the call is its upstream twin's. A get
 //! and a put state theirs in the options of `zext_get` and `zext_put`, read here too
-//! ([`links_on`]). The links are named by slots the engine numbers them by: the dialling role is
+//! (`links_on`). The links are named by slots the engine numbers them by: the dialling role is
 //! slot 0, the port in row `n` of the list the session listens on is slot `n + 1`, and the group in
 //! row `k` of the list of groups it joins is slot `32 + k`.
 //!

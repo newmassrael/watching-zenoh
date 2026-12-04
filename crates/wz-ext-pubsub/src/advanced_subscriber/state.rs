@@ -2193,7 +2193,7 @@ impl State {
 
     /// The samples this subscriber lost that no miss listener was told of: a sample of no source
     /// (timestamped or plain) it had no room to hold back or to hand on, and a hole its host's
-    /// staging had no room to tell. A host that takes the count ([`Self::take_unattributed_losses`])
+    /// staging had no room to tell. A host that takes the count (`Self::take_unattributed_losses`)
     /// keeps what it took itself.
     pub fn unattributed_losses(&self) -> u64 {
         #[cfg(feature = "engine-host")]
@@ -3015,7 +3015,7 @@ impl State {
         }
     }
 
-    /// One period of `job` ([`Self::periodic`]), each request handed to `each`, which answers
+    /// One period of `job` (`Self::periodic`), each request handed to `each`, which answers
     /// whether it will be asked.
     pub fn periodic_requests(&mut self, job: Job, mut each: impl FnMut(RecoveryRequest) -> bool) {
         self.periodic(job, |_, request| each(request));

@@ -29,12 +29,15 @@ port gates side by side and merge without a conflict.
 
    `python()` is the script's path from the root. The gate's name (its command-line word and
    its file's stem) is derived from it; a test (`gates::tests`) fails when the two disagree.
-3. The command line. The default `Gate::main` mirrors the argparse of a script that takes
-   `--check`, `--selftest` and (with `fn lists() -> true`) `--list [NAME]`: abbreviations,
-   `ap.error` texts and exit 2 included, with the script's file name as the program name. A
-   script whose argparse differs overrides `main(&self, cx, argv)` and mirrors its own, word for
-   word; `argv` is the script's argv without the program name. A script that `run-ci.sh` or
-   the hook runs with arguments other than `--check` overrides `check_args`, which `run` and
+3. The command line. A port states its script's argparse as a table in `Gate::cli`
+   (`wz_corpus::argparse::Cli`: the description, each `add_argument` as an `Arg` in the
+   script's order, each mutually exclusive group, the epilog), copying every string from the
+   script; `argparse` reads the argv and prints help, usage and every `ap.error` text as
+   CPython 3.12 does. The default `Gate::main` parses with it, then runs `--selftest`, `--list`
+   (with `fn lists() -> true`) or `--check`, and gives the script's own `ap.error` when none is
+   given. A script whose `main` does more overrides `main(&self, cx, argv)` too, parses with
+   `self.cli()` and calls `Cli::error` for its own `ap.error`; `argv` is the script's argv
+   without the program name. A script that `run-ci.sh` or the hook runs with arguments other than `--check` overrides `check_args`, which `run` and
    `parity --all` use.
 4. Exit codes. `Report::code` is the script's exit code, whatever it is: 0, 1, 2 for argparse,
    and any other the script returns (some exit 3). Keep every one.
@@ -52,16 +55,31 @@ port gates side by side and merge without a conflict.
      `wz_corpus::py` (and `crate::text` for the gates' own `repr` of lists and tuples).
    - Python source read as syntax: `wz_corpus::pyparse` and `ast`; YAML: `wz_corpus::yaml`;
      a shell script's functions: `wz_corpus::shell`.
+   - `xml.etree.ElementTree.fromstring` / `parse` and the `ParseError` text they raise:
+     `wz_corpus::xml::fromstring` (a `str`) and `xml::parse` (bytes). A document it does not
+     model (a non-ASCII name in UTF-8, an encoding expat leaves to Python's codecs, an entity
+     expansion past its bounds) is `XmlError::Unsupported`, never a guess.
 8. Inputs. Read through the one `Corpus` of the process (`cx.corpus()`), never the disk or a
    process of your own, so gates run together share one read of everything:
    - Rust sources: `SourceFile::stripped` (comments blanked by the language's lexer, where the
      Python used `rust_comments.strip_comments`), `syntax`, `Corpus::test_only_files`.
    - TOML: `Corpus::toml(path)` (tomllib's tables, keys in file order). JSON:
-     `Corpus::json(path)` (`json.load`, keys in file order).
+     `Corpus::json(path)` (`json.loads` of the file's bytes: keys in file order, numbers as
+     written; what it refuses that Python reads is listed at `py::json_loads`). A file's
+     SHA-256: `Corpus::sha256(path)` (`hashlib.sha256(bytes).hexdigest()`); of other bytes,
+     `py::sha256_hex`.
    - `cargo metadata`: `Corpus::cargo_metadata(dir, args)`, with the directory the script ran
      cargo in and its exact arguments; it runs once per directory and argument list per process
      and hands back the exit code, both streams and the parsed JSON.
+   - `cargo tree`: `Corpus::cargo_tree(dir, args)`, held the same way (once per directory and
+     argument list per process, exit code and both streams).
    - Any other file: `Corpus::text(path)` / `read(path)`; git's listing: `Corpus::entries`.
+   - A submodule's files (`vendor/zenoh-pico`, `vendor/sce`): `Corpus::submodule(path)`, a
+     corpus of the submodule's own HEAD, or none when it is not checked out, where the script
+     says so.
+   - A tree outside the repository (the pinned upstream checkout): `Corpus::external(root)`,
+     read through git when `root` is a checkout's top level and by a walk of the disk
+     otherwise, once per root per process. The gate that reads it decides which root.
 9. Differences. A difference you cannot or should not remove (the Python is wrong for Rust, an
    input it reads that the corpus reads otherwise) is listed, numbered, in the file's `//!` doc
    comment, with the case that shows it. A difference not listed there is a defect of the port.
@@ -70,13 +88,92 @@ port gates side by side and merge without a conflict.
     the file with `rustfmt --edition 2021 wz-verify/src/gates/<module>.rs` (`cargo fmt` reaches
     only the modules it finds through `mod` declarations, and the registry declares the gates
     inside an `include!`). The main session runs `wz-verify parity <module>` against the
-    script on the real tree.
+    script on the real tree. Parity reproduces the production invocation, `python3
+    scripts/lib/<module>.py ARGS` with the root as the working directory, as `run-ci.sh` calls it.
+11. Drivers stay outside. A mode of a script that drives a tool over build outputs (`objdump`,
+    `nm`, `size`, an ELF or image reader) is not ported: wz-verify reads the tree, never a build.
+    The port refuses that mode with exit 2 and one line on stderr that names the script still
+    serving it (`<prog>: error: --elf is served by scripts/lib/<module>.py`), and its own
+    selftest covers the refusal. Its row in the table below says which modes stay with the
+    script.
+
+## Wiring a ported gate
+
+Wiring is a change of its own, after the port has landed and its parity has been shown on the
+port's commit against the whole script. It follows four rules, in this order.
+
+1. One entry point. Every hook, lane and script runs a wired gate as
+   `bash scripts/wz-verify.sh <module> [ARGS...]`, with the script's own arguments. The entry
+   point builds wz-verify incrementally (`cargo build --release --locked`, into a target directory
+   under the artifact root) and runs the binary from the repository root. A build that fails ends
+   the call with cargo's message and a non-zero exit; nothing falls back to the script, and no
+   caller names the binary's path.
+2. Every call site switches in the same change. Find them with `git grep -n <module>` outside the
+   atomic store: the hook, each `scripts/run-ci.sh` leg including the `.selftest` one,
+   `scripts/append-round.sh` and any other script. A mode a caller uses that the port lacks is
+   ported first, with named tests; the selftest leg runs the port's `--selftest`. A pattern of the
+   port that reads a call site (the anchor gate's `RESOLVE_WIRED`) moves to the new spelling with
+   its fixtures. The gate's `Gate::wired` returns `true`, so `parity --all` leaves it out and
+   `parity <module>` refuses it: its script is no longer a gate.
+3. One authority. The rule, the ratchets, the budgets and the selftest are the port's alone. The
+   script keeps only what other modules import from it, under a header that names the port as the
+   gate and says the file stays only for those importers until they are ported; a function they
+   need keeps its minimal closure, named in that header. A script nothing imports is deleted. A
+   gate whose script borrows the wired gate's machinery is ported first, onto the port's `pub`
+   functions, so no reader of the retired machinery is left in Python. Text taken out of the
+   script can move a count of a gate that reads the whole tree (an upstream path, or a file name
+   with a line number, in a comment); its budget moves in the same commit.
+4. Bookkeeping agrees, each in its own terms, and no exemption list grows. The hook's
+   default-region table (`scripts/lib/hook_default_region_gate.py`) names the call by
+   `scripts/wz-verify.sh` and the module. A script whose selftest is gone leaves
+   `docs/deterministic-tests/python-system-layer.tsv`. The lane digest reaches the wz-verify
+   sources through the cargo call of `scripts/wz-verify.sh`, which is written on one line so its
+   reader sees the manifest and the package; nothing is declared per gate. The work list below
+   marks the gate `wired`.
+
+## Patterns the backtracking VM still runs
+
+`wz_corpus::pyre` runs a pattern on the regex crate's automata whenever its syntax tree can be
+written with no look-around: `\b`, `\B`, `$` outside MULTILINE and every look-around one character
+wide (`(?=C)`, `(?!C)`, `(?<=C)`, `(?<!C)` with `C` a class or single characters, maybe with `\Z`,
+`$` or `^`) become conditions on the characters beside a place (`pyre/bound.rs`). A pattern
+whose top-level branch opens with a wider fixed-width look-behind is searched branch by branch.
+Only what neither can write runs on fancy_regex's VM. Its search is not run over the text:
+the pattern with each look-around and boundary read as true and each backreference as any text
+runs on the automata, and the VM runs anchored at each place a match of that starts, leftmost
+first, until one matches. Every match of the pattern starts at such a place, so the answer is
+the VM's own, and its step limit bounds the work at one place rather than over the whole text;
+a pattern the crate cannot read even so (an atomic group, a conditional) is searched by the VM
+over the text, where a long search can reach the limit, an error rather than an answer. These
+are the patterns of `wz-verify/src` left on the VM (found by grep
+of `(?=`, `(?!`, `(?<=`, `(?<!` and backreferences), each with what it needs:
+
+| Where | Pattern | Why the VM |
+|---|---|---|
+| `gates/artifact_root_lint.rs` | `(?<!-f)` inside a group | a look-behind two characters wide, not at a branch's start |
+| `gates/released_port_gate.rs` | `\b{recv}\b(?!\s*\.)` | a look-ahead over a run of spaces |
+| `gates/store_reader_lane_lint.rs` | `^(?!\s*#)`, `^  (?=[a-zA-Z0-9_-]+:\s*$)` | look-aheads over runs |
+| `gates/mutation_ratchet_gate.rs`, `gates/zenoh_c_archive_arm.rs` | `(?=^\[\|\Z)` | a look-ahead that reads a line start and a character |
+| `gates/foreign_query_readiness_gate.rs` | `(?:[^"]\|"(?!#))*` | a look-ahead at the end of a repeated body, whose next character is the next count's or what follows |
+| `gates/capi_replay_vocabulary.rs`, `gates/unsequenced_probe_lint.rs` | `\1` | a backreference |
+| `gates/denied_term_lane_gate.rs` | `(?!--)` | a look-ahead two characters wide |
+| `gates/crossimpl_corpus.rs` | `(?=(?:pub )?fn \|impl\b)`, `,(?![^()\[\]<>]*[)\]>])` | look-aheads over words and runs |
+| `gates/literal_key_gate.rs` | `\b(?!\s*[!(])`, `(?!mut\b)` | look-aheads over a run and a word |
+| `gates/test_double_knob_gate.rs` | `\b(?!\s*(?:...)?=[^=])`, `\b(?!\s*=[^=])` | look-aheads over runs |
+| `gates/upstream_citation_anchor_gate.rs` | `(?!:\d)`, `(?![\w-]\|\.\w)` | look-aheads two characters wide (searched per token, as its header says) |
+| `gates/deterministic_test_layer_gate.rs` | `(?<![A-Za-z0-9_:])(?<![^.]\.)` | a second look-behind two characters wide |
+
+A `\b` the rewrite cannot place (one after a repetition that can read nothing, with no fixed
+character on either side, such as `(?:a?)*\b`) also runs on the VM; no gate's pattern has one. A
+look-around one character wide inside a repetition whose counts end in characters it reads
+apart (`(?:(?<=a)b|(?<!a)a)+`) runs there too; no gate's pattern has one either.
 
 ## The work list
 
 Every gate script `scripts/run-ci.sh` or `.githooks/pre-push` names
-(`grep -ohE 'scripts/lib/[a-z0-9_]+\.py' scripts/run-ci.sh .githooks/pre-push | sort -u`),
-with what it reads. "What it reads" is found by grep of the script and of the `scripts/lib`
+(`grep -ohE 'scripts/lib/[a-z0-9_]+\.py' scripts/run-ci.sh .githooks/pre-push | sort -u`), and
+the wired gates they run through `scripts/wz-verify.sh`, with what it reads. Status is `not`,
+`ported` (the port has landed, the script is still the gate) or `wired` (the port is the gate). "What it reads" is found by grep of the script and of the `scripts/lib`
 modules it imports, transitively: `yes` is the script itself, `via m` a module it imports. It
 is where to start reading, not a proof; a port confirms it against the script.
 
@@ -311,7 +408,7 @@ is where to start reading, not a proof; a port confirms it against the script.
 | `stack_frame_gate` |  |  |  |  |  | .rs text, ELF tools | not |
 | `stalled_run_watch` |  |  |  | JSON |  |  | not |
 | `store_reader_lane_lint` |  | yes |  |  | yes |  | not |
-| `store_reason_citation_gate` | via gate_reason_claims, atom_test_graph | via upstream_citation_anchor_gate, nondefault_feature_legs_gate | via upstream_feature_census, upstream_switch_map, ... | TOML (via), JSON, MD (via) | yes | .rs text, git (via), cargo (via), ELF tools (via) | not |
+| `store_reason_citation_gate` | via gate_reason_claims, atom_test_graph | via upstream_citation_anchor_gate, nondefault_feature_legs_gate | via upstream_feature_census, upstream_switch_map, ... | TOML (via), JSON, MD (via) | yes | .rs text, git (via), cargo (via), ELF tools (via) | wired |
 | `store_reasons_resolve` | via gate_reason_claims | via upstream_citation_anchor_gate, nondefault_feature_legs_gate | via upstream_feature_census, upstream_switch_map, ... | TOML (via), JSON, MD (via) | yes | .rs text, git (via), cargo (via), ELF tools (via) | not |
 | `stream_fault` |  |  |  |  |  |  | not |
 | `subsystem_spawn_gate` | yes |  |  |  |  | .rs text | not |
@@ -328,7 +425,7 @@ is where to start reading, not a proof; a port confirms it against the script.
 | `unsequenced_probe_lint` |  |  |  |  |  | .rs text | not |
 | `unwired_lane_lint` |  | yes |  |  |  |  | not |
 | `upstream_carries_the_surface` | via deepenable_audit |  |  | JSON |  | .rs text (via) | not |
-| `upstream_citation_anchor_gate` | via gate_reason_claims | yes | via upstream_feature_census, upstream_switch_map, ... | TOML (via), JSON (via), MD | yes | .rs text, git, cargo (via), ELF tools (via) | not |
+| `upstream_citation_anchor_gate` | via gate_reason_claims | yes | via upstream_feature_census, upstream_switch_map, ... | TOML (via), JSON (via), MD | yes | .rs text, git, cargo (via), ELF tools (via) | wired |
 | `upstream_feature_census` | via gate_reason_claims | via upstream_citation_anchor_gate, nondefault_feature_legs_gate | yes | TOML (via), JSON, MD (via) | via upstream_citation_anchor_gate, gate_reason_claims | .rs text (via), git (via), cargo, ELF tools (via) | not |
 | `upstream_link_axis_gate` | via gate_reason_claims | via upstream_citation_anchor_gate, nondefault_feature_legs_gate | via upstream_feature_census, upstream_switch_map, ... | TOML (via), JSON (via), MD (via) | via upstream_citation_anchor_gate, gate_reason_claims | .rs text, git (via), cargo (via), ELF tools (via) | not |
 | `upstream_link_config_keys_gate` | yes | via upstream_citation_anchor_gate, nondefault_feature_legs_gate | via upstream_feature_census, upstream_switch_map, ... | TOML (via), JSON, MD (via) | yes | .rs text, git (via), cargo (via), ELF tools (via) | not |

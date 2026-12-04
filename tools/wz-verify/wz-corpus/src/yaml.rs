@@ -177,27 +177,15 @@ fn float_text(v: f64) -> String {
     if v.is_infinite() {
         return if v > 0.0 { "inf".into() } else { "-inf".into() };
     }
-    let exp = if v == 0.0 {
-        0
+    // Python picks the form by the exponent of the shortest digits, which `{:e}` writes; a
+    // logarithm rounds to the next power of ten just below one.
+    let shortest = format!("{v:e}");
+    let (mant, e) = shortest.split_once('e').expect("an exponent");
+    let e: i32 = e.parse().expect("an int");
+    if (-4..16).contains(&e) {
+        // Positional from 1e-4 up to 1e16, as Rust's Debug also writes it.
+        format!("{v:?}")
     } else {
-        v.abs().log10().floor() as i32
-    };
-    if (-4..16).contains(&exp) {
-        let s = format!("{v:?}");
-        if s.contains('e') {
-            format!("{v}")
-        } else {
-            s
-        }
-    } else {
-        let s = format!("{v:e}");
-        let (mant, e) = s.split_once('e').expect("an exponent");
-        let mant = if mant.contains('.') {
-            mant.to_string()
-        } else {
-            mant.to_string()
-        };
-        let e: i32 = e.parse().expect("an int");
         format!("{mant}e{}{:02}", if e < 0 { '-' } else { '+' }, e.abs())
     }
 }
@@ -371,6 +359,36 @@ pub fn safe_load(text: &str) -> Result<Y, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // CPython 3.12's `repr` of each value; the two just below 1e-4 and 1e16 are where a
+    // logarithm reads the next power of ten.
+    #[test]
+    fn yaml_a_float_is_written_as_pythons_repr() {
+        let cases = [
+            (9999999999999998.0, "9999999999999998.0"),
+            (1e16, "1e+16"),
+            (1.5e16, "1.5e+16"),
+            (1e15, "1000000000000000.0"),
+            (1e-5, "1e-05"),
+            (0.0001, "0.0001"),
+            (9.999999999999999e-5, "9.999999999999999e-05"),
+            (1e22, "1e+22"),
+            (1e-300, "1e-300"),
+            (5e-324, "5e-324"),
+            (-0.0, "-0.0"),
+            (0.0, "0.0"),
+            (0.1, "0.1"),
+            (123.0, "123.0"),
+            (f64::MAX, "1.7976931348623157e+308"),
+            (-2.5e-7, "-2.5e-07"),
+            (12345678901234567890.0, "1.2345678901234567e+19"),
+            (f64::NAN, "nan"),
+            (f64::NEG_INFINITY, "-inf"),
+        ];
+        for (v, python) in cases {
+            assert_eq!(float_text(v), python, "{v:e}");
+        }
+    }
 
     #[test]
     fn yaml_plain_scalars_resolve_as_yaml_1_1() {

@@ -26,7 +26,7 @@
 //!
 //! While the door runs, the get's place is held twice: by the engine's callback and by the door,
 //! which reads the call's answer. Whichever lets go last tells the end and runs the drop
-//! ([`ToldEnd`]), so the end the door settles is never told late, nor the drop run before it.
+//! (`ToldEnd`), so the end the door settles is never told late, nor the drop run before it.
 
 #[cfg(feature = "get-options")]
 use crate::result::Z_ERR_CANCELLED;

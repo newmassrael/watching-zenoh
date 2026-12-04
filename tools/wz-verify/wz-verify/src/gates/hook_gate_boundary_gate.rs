@@ -9,11 +9,11 @@
 //!
 //! Deliberate differences:
 //!
-//! 1. `-h` prints the usage line only, not argparse's whole help.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
+use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 
@@ -615,6 +615,11 @@ fn py_bool(b: bool) -> &'static str {
 /// The gate.
 pub struct HookGateBoundary;
 
+const CLI: Cli = Cli::new(&[
+    Arg::flag(&["--check"], "check"),
+    Arg::flag(&["--selftest"], "selftest"),
+]);
+
 /// The gate, as the registry finds it.
 pub const GATE: &dyn Gate = &HookGateBoundary;
 
@@ -668,14 +673,15 @@ impl Gate for HookGateBoundary {
 
     fn main(&self, cx: &Context, argv: &[String]) -> Report {
         let prog = prog(self);
-        let usage = format!("usage: {prog} [-h] [--check] [--selftest]");
-        let given = match parse_flags(prog, &usage, &["--help", "--check", "--selftest"], argv) {
-            Ok(given) => given,
-            Err(report) => return report,
+        let args = match CLI.parse(prog, argv) {
+            Ok(args) => args,
+            Err(stop) => return stop.into(),
         };
-        let (check, selftest) = (given.contains("--check"), given.contains("--selftest"));
+        let (check, selftest) = (args.flag("check"), args.flag("selftest"));
         if !check && !selftest {
-            return Report::usage_error(&usage, prog, "pass exactly one of --check / --selftest");
+            return CLI
+                .error(prog, "pass exactly one of --check / --selftest")
+                .into();
         }
         let mut report = Report::default();
         if selftest {
@@ -692,84 +698,10 @@ impl Gate for HookGateBoundary {
         }
         report
     }
-}
 
-/// What argparse makes of an argv for a parser of `store_true` flags only: the flags given, or
-/// the report its `error` (exit 2) or `-h` (exit 0) gives. An option may be abbreviated to a
-/// unique prefix; every argument it does not know is named in one error.
-fn parse_flags(
-    prog: &str,
-    usage: &str,
-    options: &[&'static str],
-    argv: &[String],
-) -> Result<BTreeSet<&'static str>, Report> {
-    let resolve = |flag: &str| -> Result<Option<&'static str>, String> {
-        if !flag.starts_with("--") || flag == "--" {
-            return Ok(None);
-        }
-        if let Some(exact) = options.iter().find(|o| **o == flag) {
-            return Ok(Some(exact));
-        }
-        let hits: Vec<&'static str> = options
-            .iter()
-            .copied()
-            .filter(|o| o.starts_with(flag))
-            .collect();
-        match hits.as_slice() {
-            [] => Ok(None),
-            [one] => Ok(Some(one)),
-            many => Err(format!(
-                "ambiguous option: {flag} could match {}",
-                many.join(", ")
-            )),
-        }
-    };
-    for arg in argv {
-        let flag = arg.split_once('=').map_or(arg.as_str(), |(f, _)| f);
-        if let Err(message) = resolve(flag) {
-            return Err(Report::usage_error(usage, prog, &message));
-        }
+    fn cli(&self) -> Cli {
+        CLI
     }
-    let mut given = BTreeSet::new();
-    let mut unknown: Vec<&str> = Vec::new();
-    for arg in argv {
-        let (flag, attached) = match arg.split_once('=') {
-            Some((f, v)) if arg.starts_with("--") => (f, Some(v)),
-            _ => (arg.as_str(), None),
-        };
-        let resolved = if flag == "-h" {
-            Some("--help")
-        } else {
-            resolve(flag).unwrap_or(None)
-        };
-        match (resolved, attached) {
-            (Some("--help"), None) => {
-                let mut report = Report::default();
-                report.out(usage);
-                return Err(report);
-            }
-            (Some(name), Some(value)) => {
-                let name = if name == "--help" { "-h/--help" } else { name };
-                return Err(Report::usage_error(
-                    usage,
-                    prog,
-                    &format!("argument {name}: ignored explicit argument '{value}'"),
-                ));
-            }
-            (Some(name), None) => {
-                given.insert(name);
-            }
-            (None, _) => unknown.push(arg),
-        }
-    }
-    if !unknown.is_empty() {
-        return Err(Report::usage_error(
-            usage,
-            prog,
-            &format!("unrecognized arguments: {}", unknown.join(" ")),
-        ));
-    }
-    Ok(given)
 }
 
 #[cfg(test)]

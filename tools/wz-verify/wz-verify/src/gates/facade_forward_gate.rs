@@ -148,8 +148,11 @@ fn check(feats: &Features) -> Report {
 
 // ---- the selftest ----------------------------------------------------------------------------
 
+/// One package's features: `[(feature, [forward])]`.
+type Rows<'a> = &'a [(&'a str, &'a [&'a str])];
+
 /// A feature table from `(package, [(feature, [forward])])`.
-fn table(packages: &[(&str, &[(&str, &[&str])])]) -> Features {
+fn table(packages: &[(&str, Rows<'_>)]) -> Features {
     packages
         .iter()
         .map(|(name, features)| {

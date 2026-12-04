@@ -507,8 +507,11 @@ fn show_sites(sites: &[(usize, Scope, Vec<String>)]) -> String {
     format!("[{}]", items.join(", "))
 }
 
+/// The sites a fixture expects: each one's scope and whether it is egress-only coverage.
+type Sites = &'static [(Scope, bool)];
+
 /// The classifier's fixtures: label, file, source, the sites expected.
-const CLASSIFY: &[(&str, &str, &str, &[(Scope, bool)])] = &[
+const CLASSIFY: &[(&str, &str, &str, Sites)] = &[
     (
         "a broad-feature unit test is egress-only coverage",
         "crates/x/src/a.rs",

@@ -125,7 +125,8 @@ DocTypes == TRUE
   @typeAlias: fdelayed = {len: Int, over: Bool, s1: $pending, s2: $pending};
   @typeAlias: fmachine = {conf: $fconf, hist: $fhist, data: $data,
                           intq: $fqueue, extq: $fqueue, delayed: $fdelayed, armed: $fdelayed,
-                          event: $event, phase: Str, calls: Seq($call), cut: Bool};
+                          event: $event, phase: Str, calls: Seq($call), cut: Bool,
+                          made: Seq($made)};
   @typeAlias: ftold = {exited: Seq(Str), fired: Seq(Int), entered: Seq(Str), called: Seq($call)};
   @typeAlias: fresult = {m: $fmachine, told: $ftold};
   @typeAlias: fselection = {pick: Seq(Int), raise: Seq($event), cut: Bool};
@@ -580,34 +581,34 @@ DocExecute(block, data, event, conf, pending) ==
       [] block = "states.Accepting.transitions[2]" -> Unchanged([data EXCEPT !.close_reason = 0])
       [] block = "states.Accepting.transitions[5]" -> Called(data, Variant("Call_let__go", UNIT))
       [] block = "states.SentInitAck.transitions[0]" -> Called(data, Variant("Call_send__open__ack", UNIT))
-      [] block = "states.Established.transitions[0]" -> Then(Computed(data, Sub("uint64", data.heard_ms, data.armed_heard_ms), LAMBDA DocGot17: (IF CountIsTime(DocGot17, <<109, 115>>) THEN SentLater(data, Variant("Ev_lease_2echeck", UNIT), Present(<<108, 101, 97, 115, 101>>)) ELSE Failed(data, <<Variant("Ev_error_2eexecution", UNIT)>>)), <<Variant("Ev_error_2eexecution", UNIT)>>), LAMBDA DocThen18: Unchanged([DocThen18 EXCEPT !.armed_heard_ms = DocThen18.heard_ms]))
+      [] block = "states.Established.transitions[0]" -> Then(Computed(data, Sub("uint64", data.heard_ms, data.armed_heard_ms), LAMBDA DocGot17: (IF CountIsTime(DocGot17, <<109, 115>>) THEN SentLater(data, Variant("Ev_lease_2echeck", UNIT), Present(<<108, 101, 97, 115, 101>>), DecimalText(DocGot17) \o <<109, 115>>) ELSE Failed(data, <<Variant("Ev_error_2eexecution", UNIT)>>)), <<Variant("Ev_error_2eexecution", UNIT)>>), LAMBDA DocThen18: Unchanged([DocThen18 EXCEPT !.armed_heard_ms = DocThen18.heard_ms]))
       [] block = "states.Established.transitions[1]" -> Unchanged([data EXCEPT !.close_reason = 5])
-      [] block = "states.Established.transitions[2]" -> Then(Computed(data, Sub("uint64", data.sent_ms, data.armed_sent_ms), LAMBDA DocGot19: (IF CountIsTime(DocGot19, <<109, 115>>) THEN SentLater(data, Variant("Ev_keepalive_2etick", UNIT), Present(<<107, 101, 101, 112, 97, 108, 105, 118, 101>>)) ELSE Failed(data, <<Variant("Ev_error_2eexecution", UNIT)>>)), <<Variant("Ev_error_2eexecution", UNIT)>>), LAMBDA DocThen20: Unchanged([DocThen20 EXCEPT !.armed_sent_ms = DocThen20.sent_ms]))
-      [] block = "states.Established.transitions[3]" -> Then(Called(data, Variant("Call_send__keep__alive", UNIT)), LAMBDA DocThen21: (IF CountIsTime(DocThen21.keepalive_ms, <<109, 115>>) THEN SentLater(DocThen21, Variant("Ev_keepalive_2etick", UNIT), Present(<<107, 101, 101, 112, 97, 108, 105, 118, 101>>)) ELSE Failed(DocThen21, <<Variant("Ev_error_2eexecution", UNIT)>>)))
+      [] block = "states.Established.transitions[2]" -> Then(Computed(data, Sub("uint64", data.sent_ms, data.armed_sent_ms), LAMBDA DocGot19: (IF CountIsTime(DocGot19, <<109, 115>>) THEN SentLater(data, Variant("Ev_keepalive_2etick", UNIT), Present(<<107, 101, 101, 112, 97, 108, 105, 118, 101>>), DecimalText(DocGot19) \o <<109, 115>>) ELSE Failed(data, <<Variant("Ev_error_2eexecution", UNIT)>>)), <<Variant("Ev_error_2eexecution", UNIT)>>), LAMBDA DocThen20: Unchanged([DocThen20 EXCEPT !.armed_sent_ms = DocThen20.sent_ms]))
+      [] block = "states.Established.transitions[3]" -> Then(Called(data, Variant("Call_send__keep__alive", UNIT)), LAMBDA DocThen21: (IF CountIsTime(DocThen21.keepalive_ms, <<109, 115>>) THEN SentLater(DocThen21, Variant("Ev_keepalive_2etick", UNIT), Present(<<107, 101, 101, 112, 97, 108, 105, 118, 101>>), DecimalText(DocThen21.keepalive_ms) \o <<109, 115>>) ELSE Failed(DocThen21, <<Variant("Ev_error_2eexecution", UNIT)>>)))
       [] block = "states.Established.transitions[4]" -> Unchanged([data EXCEPT !.close_reason = 0])
       [] block = "states.Established.transitions[5]" -> Unchanged([data EXCEPT !.close_reason = 2])
       [] block = "states.Established.transitions[8]" -> Called(data, Variant("Call_lose__link", UNIT))
       [] block = "states.Established.transitions[9]" -> Called(data, Variant("Call_lose__link", UNIT))
       [] block = "states.Established.transitions[10]" -> Unchanged([data EXCEPT !.close_reason = 0])
       [] block = "states.Released.transitions[2]" -> Called(data, Variant("Call_end__session", UNIT))
-      [] block = "states.GroupRunning.transitions[0]" -> Then(Called(data, Variant("Call_send__join", UNIT)), LAMBDA DocThen22: (IF CountIsTime(DocThen22.join_interval_ms, <<109, 115>>) THEN SentLater(DocThen22, Variant("Ev_join_2etick", UNIT), Present(<<98, 101, 97, 99, 111, 110>>)) ELSE Failed(DocThen22, <<Variant("Ev_error_2eexecution", UNIT)>>)))
-      [] block = "states.MemberActive.transitions[0]" -> Then(Computed(data, Sub("uint64", data.heard_ms, data.armed_heard_ms), LAMBDA DocGot23: (IF CountIsTime(DocGot23, <<109, 115>>) THEN SentLater(data, Variant("Ev_lease_2echeck", UNIT), Present(<<108, 101, 97, 115, 101>>)) ELSE Failed(data, <<Variant("Ev_error_2eexecution", UNIT)>>)), <<Variant("Ev_error_2eexecution", UNIT)>>), LAMBDA DocThen24: Unchanged([DocThen24 EXCEPT !.armed_heard_ms = DocThen24.heard_ms]))
-      [] block = "onentry Dialing" -> Then(Called(data, Variant("Call_dial__endpoint", UNIT)), LAMBDA DocThen25: (IF CountIsTime(DocThen25.dial_ms, <<109, 115>>) THEN SentLater(DocThen25, Variant("Ev_dial_2etimeout", UNIT), Present(<<100, 105, 97, 108>>)) ELSE Failed(DocThen25, <<Variant("Ev_error_2eexecution", UNIT)>>)))
-      [] block = "onentry Opening" -> (IF CountIsTime(data.open_bound_ms, <<109, 115>>) THEN SentLater(data, Variant("Ev_open_2etimeout", UNIT), Present(<<111, 112, 101, 110, 95, 98, 111, 117, 110, 100>>)) ELSE Failed(data, <<Variant("Ev_error_2eexecution", UNIT)>>))
-      [] block = "onentry SentInitSyn" -> Then(Called(data, Variant("Call_send__init__syn", UNIT)), LAMBDA DocThen26: (IF CountIsTime(DocThen26.init_ack_step_ms, <<109, 115>>) THEN SentLater(DocThen26, Variant("Ev_init__ack_2etimeout", UNIT), Present(<<115, 116, 101, 112>>)) ELSE Failed(DocThen26, <<Variant("Ev_error_2eexecution", UNIT)>>)))
-      [] block = "onentry GotInitAck" -> Then(Called(data, Variant("Call_send__open__syn", UNIT)), LAMBDA DocThen27: (IF CountIsTime(DocThen27.open_ack_step_ms, <<109, 115>>) THEN SentLater(DocThen27, Variant("Ev_open__ack_2etimeout", UNIT), Present(<<115, 116, 101, 112>>)) ELSE Failed(DocThen27, <<Variant("Ev_error_2eexecution", UNIT)>>)))
-      [] block = "onentry Accepting" -> Then(Called(data, Variant("Call_take__link", UNIT)), LAMBDA DocThen28: (IF CountIsTime(DocThen28.accept_bound_ms, <<109, 115>>) THEN SentLater(DocThen28, Variant("Ev_accepting_2einactivity__timeout", UNIT), Present(<<97, 99, 99, 101, 112, 116, 95, 98, 111, 117, 110, 100>>)) ELSE Failed(DocThen28, <<Variant("Ev_error_2eexecution", UNIT)>>)))
-      [] block = "onentry AwaitingInitSyn" -> (IF CountIsTime(data.init_syn_step_ms, <<109, 115>>) THEN SentLater(data, Variant("Ev_accepting_2einactivity__timeout", UNIT), Present(<<115, 116, 101, 112>>)) ELSE Failed(data, <<Variant("Ev_error_2eexecution", UNIT)>>))
-      [] block = "onentry SentInitAck" -> Then(Called(data, Variant("Call_send__init__ack__with__cookie", UNIT)), LAMBDA DocThen29: (IF CountIsTime(DocThen29.open_syn_step_ms, <<109, 115>>) THEN SentLater(DocThen29, Variant("Ev_accepting_2einactivity__timeout", UNIT), Present(<<115, 116, 101, 112>>)) ELSE Failed(DocThen29, <<Variant("Ev_error_2eexecution", UNIT)>>)))
-      [] block = "onentry Established" -> Then(Then(Then(Then(Then(Then(Called(data, Variant("Call_enable__rx__tx__regions", UNIT)), LAMBDA DocThen30: Called(DocThen30, Variant("Call_record__established__at", UNIT))), LAMBDA DocThen31: Called(DocThen31, Variant("Call_bring__up", UNIT))), LAMBDA DocThen32: Unchanged([DocThen32 EXCEPT !.armed_heard_ms = DocThen32.heard_ms])), LAMBDA DocThen33: Computed(DocThen33, Add("uint64", DocThen33.lease_ms, 1), LAMBDA DocGot34: (IF CountIsTime(DocGot34, <<109, 115>>) THEN SentLater(DocThen33, Variant("Ev_lease_2echeck", UNIT), Present(<<108, 101, 97, 115, 101>>)) ELSE Failed(DocThen33, <<Variant("Ev_error_2eexecution", UNIT)>>)), <<Variant("Ev_error_2eexecution", UNIT)>>)), LAMBDA DocThen35: Unchanged([DocThen35 EXCEPT !.armed_sent_ms = DocThen35.sent_ms])), LAMBDA DocThen36: (IF CountIsTime(DocThen36.keepalive_ms, <<109, 115>>) THEN SentLater(DocThen36, Variant("Ev_keepalive_2etick", UNIT), Present(<<107, 101, 101, 112, 97, 108, 105, 118, 101>>)) ELSE Failed(DocThen36, <<Variant("Ev_error_2eexecution", UNIT)>>)))
-      [] block = "onentry Closing" -> Then(Called(data, Variant("Call_send__close__frame__with__reason", [reason |-> data.close_reason])), LAMBDA DocThen37: (IF CountIsTime(DocThen37.closing_ms, <<109, 115>>) THEN SentLater(DocThen37, Variant("Ev_closing_2etimeout", UNIT), Present(<<99, 108, 111, 115, 105, 110, 103>>)) ELSE Failed(DocThen37, <<Variant("Ev_error_2eexecution", UNIT)>>)))
+      [] block = "states.GroupRunning.transitions[0]" -> Then(Called(data, Variant("Call_send__join", UNIT)), LAMBDA DocThen22: (IF CountIsTime(DocThen22.join_interval_ms, <<109, 115>>) THEN SentLater(DocThen22, Variant("Ev_join_2etick", UNIT), Present(<<98, 101, 97, 99, 111, 110>>), DecimalText(DocThen22.join_interval_ms) \o <<109, 115>>) ELSE Failed(DocThen22, <<Variant("Ev_error_2eexecution", UNIT)>>)))
+      [] block = "states.MemberActive.transitions[0]" -> Then(Computed(data, Sub("uint64", data.heard_ms, data.armed_heard_ms), LAMBDA DocGot23: (IF CountIsTime(DocGot23, <<109, 115>>) THEN SentLater(data, Variant("Ev_lease_2echeck", UNIT), Present(<<108, 101, 97, 115, 101>>), DecimalText(DocGot23) \o <<109, 115>>) ELSE Failed(data, <<Variant("Ev_error_2eexecution", UNIT)>>)), <<Variant("Ev_error_2eexecution", UNIT)>>), LAMBDA DocThen24: Unchanged([DocThen24 EXCEPT !.armed_heard_ms = DocThen24.heard_ms]))
+      [] block = "onentry Dialing" -> Then(Called(data, Variant("Call_dial__endpoint", UNIT)), LAMBDA DocThen25: (IF CountIsTime(DocThen25.dial_ms, <<109, 115>>) THEN SentLater(DocThen25, Variant("Ev_dial_2etimeout", UNIT), Present(<<100, 105, 97, 108>>), DecimalText(DocThen25.dial_ms) \o <<109, 115>>) ELSE Failed(DocThen25, <<Variant("Ev_error_2eexecution", UNIT)>>)))
+      [] block = "onentry Opening" -> (IF CountIsTime(data.open_bound_ms, <<109, 115>>) THEN SentLater(data, Variant("Ev_open_2etimeout", UNIT), Present(<<111, 112, 101, 110, 95, 98, 111, 117, 110, 100>>), DecimalText(data.open_bound_ms) \o <<109, 115>>) ELSE Failed(data, <<Variant("Ev_error_2eexecution", UNIT)>>))
+      [] block = "onentry SentInitSyn" -> Then(Called(data, Variant("Call_send__init__syn", UNIT)), LAMBDA DocThen26: (IF CountIsTime(DocThen26.init_ack_step_ms, <<109, 115>>) THEN SentLater(DocThen26, Variant("Ev_init__ack_2etimeout", UNIT), Present(<<115, 116, 101, 112>>), DecimalText(DocThen26.init_ack_step_ms) \o <<109, 115>>) ELSE Failed(DocThen26, <<Variant("Ev_error_2eexecution", UNIT)>>)))
+      [] block = "onentry GotInitAck" -> Then(Called(data, Variant("Call_send__open__syn", UNIT)), LAMBDA DocThen27: (IF CountIsTime(DocThen27.open_ack_step_ms, <<109, 115>>) THEN SentLater(DocThen27, Variant("Ev_open__ack_2etimeout", UNIT), Present(<<115, 116, 101, 112>>), DecimalText(DocThen27.open_ack_step_ms) \o <<109, 115>>) ELSE Failed(DocThen27, <<Variant("Ev_error_2eexecution", UNIT)>>)))
+      [] block = "onentry Accepting" -> Then(Called(data, Variant("Call_take__link", UNIT)), LAMBDA DocThen28: (IF CountIsTime(DocThen28.accept_bound_ms, <<109, 115>>) THEN SentLater(DocThen28, Variant("Ev_accepting_2einactivity__timeout", UNIT), Present(<<97, 99, 99, 101, 112, 116, 95, 98, 111, 117, 110, 100>>), DecimalText(DocThen28.accept_bound_ms) \o <<109, 115>>) ELSE Failed(DocThen28, <<Variant("Ev_error_2eexecution", UNIT)>>)))
+      [] block = "onentry AwaitingInitSyn" -> (IF CountIsTime(data.init_syn_step_ms, <<109, 115>>) THEN SentLater(data, Variant("Ev_accepting_2einactivity__timeout", UNIT), Present(<<115, 116, 101, 112>>), DecimalText(data.init_syn_step_ms) \o <<109, 115>>) ELSE Failed(data, <<Variant("Ev_error_2eexecution", UNIT)>>))
+      [] block = "onentry SentInitAck" -> Then(Called(data, Variant("Call_send__init__ack__with__cookie", UNIT)), LAMBDA DocThen29: (IF CountIsTime(DocThen29.open_syn_step_ms, <<109, 115>>) THEN SentLater(DocThen29, Variant("Ev_accepting_2einactivity__timeout", UNIT), Present(<<115, 116, 101, 112>>), DecimalText(DocThen29.open_syn_step_ms) \o <<109, 115>>) ELSE Failed(DocThen29, <<Variant("Ev_error_2eexecution", UNIT)>>)))
+      [] block = "onentry Established" -> Then(Then(Then(Then(Then(Then(Called(data, Variant("Call_enable__rx__tx__regions", UNIT)), LAMBDA DocThen30: Called(DocThen30, Variant("Call_record__established__at", UNIT))), LAMBDA DocThen31: Called(DocThen31, Variant("Call_bring__up", UNIT))), LAMBDA DocThen32: Unchanged([DocThen32 EXCEPT !.armed_heard_ms = DocThen32.heard_ms])), LAMBDA DocThen33: Computed(DocThen33, Add("uint64", DocThen33.lease_ms, 1), LAMBDA DocGot34: (IF CountIsTime(DocGot34, <<109, 115>>) THEN SentLater(DocThen33, Variant("Ev_lease_2echeck", UNIT), Present(<<108, 101, 97, 115, 101>>), DecimalText(DocGot34) \o <<109, 115>>) ELSE Failed(DocThen33, <<Variant("Ev_error_2eexecution", UNIT)>>)), <<Variant("Ev_error_2eexecution", UNIT)>>)), LAMBDA DocThen35: Unchanged([DocThen35 EXCEPT !.armed_sent_ms = DocThen35.sent_ms])), LAMBDA DocThen36: (IF CountIsTime(DocThen36.keepalive_ms, <<109, 115>>) THEN SentLater(DocThen36, Variant("Ev_keepalive_2etick", UNIT), Present(<<107, 101, 101, 112, 97, 108, 105, 118, 101>>), DecimalText(DocThen36.keepalive_ms) \o <<109, 115>>) ELSE Failed(DocThen36, <<Variant("Ev_error_2eexecution", UNIT)>>)))
+      [] block = "onentry Closing" -> Then(Called(data, Variant("Call_send__close__frame__with__reason", [reason |-> data.close_reason])), LAMBDA DocThen37: (IF CountIsTime(DocThen37.closing_ms, <<109, 115>>) THEN SentLater(DocThen37, Variant("Ev_closing_2etimeout", UNIT), Present(<<99, 108, 111, 115, 105, 110, 103>>), DecimalText(DocThen37.closing_ms) \o <<109, 115>>) ELSE Failed(DocThen37, <<Variant("Ev_error_2eexecution", UNIT)>>)))
       [] block = "onentry Released" -> Then(Called(data, Variant("Call_release__link", UNIT)), LAMBDA DocThen38: Called(DocThen38, Variant("Call_free__pool__slots", UNIT)))
       [] block = "onentry Departing" -> Called(data, Variant("Call_release__link", UNIT))
-      [] block = "onentry Backoff" -> (IF CountIsTime(data.backoff_ms, <<109, 115>>) THEN SentLater(data, Variant("Ev_backoff_2eover", UNIT), Present(<<98, 97, 99, 107, 111, 102, 102>>)) ELSE Failed(data, <<Variant("Ev_error_2eexecution", UNIT)>>))
+      [] block = "onentry Backoff" -> (IF CountIsTime(data.backoff_ms, <<109, 115>>) THEN SentLater(data, Variant("Ev_backoff_2eover", UNIT), Present(<<98, 97, 99, 107, 111, 102, 102>>), DecimalText(data.backoff_ms) \o <<109, 115>>) ELSE Failed(data, <<Variant("Ev_error_2eexecution", UNIT)>>))
       [] block = "onentry GroupOpening" -> Called(data, Variant("Call_open__multicast__link", UNIT))
-      [] block = "onentry GroupRunning" -> Then(Then(Called(data, Variant("Call_enter__running", UNIT)), LAMBDA DocThen39: Called(DocThen39, Variant("Call_send__join", UNIT))), LAMBDA DocThen40: (IF CountIsTime(DocThen40.join_interval_ms, <<109, 115>>) THEN SentLater(DocThen40, Variant("Ev_join_2etick", UNIT), Present(<<98, 101, 97, 99, 111, 110>>)) ELSE Failed(DocThen40, <<Variant("Ev_error_2eexecution", UNIT)>>)))
+      [] block = "onentry GroupRunning" -> Then(Then(Called(data, Variant("Call_enter__running", UNIT)), LAMBDA DocThen39: Called(DocThen39, Variant("Call_send__join", UNIT))), LAMBDA DocThen40: (IF CountIsTime(DocThen40.join_interval_ms, <<109, 115>>) THEN SentLater(DocThen40, Variant("Ev_join_2etick", UNIT), Present(<<98, 101, 97, 99, 111, 110>>), DecimalText(DocThen40.join_interval_ms) \o <<109, 115>>) ELSE Failed(DocThen40, <<Variant("Ev_error_2eexecution", UNIT)>>)))
       [] block = "onentry GroupStopped" -> Called(data, Variant("Call_release__multicast__link", UNIT))
-      [] block = "onentry MemberActive" -> Then(Then(Called(data, Variant("Call_init__rx__seq", UNIT)), LAMBDA DocThen41: Unchanged([DocThen41 EXCEPT !.armed_heard_ms = DocThen41.heard_ms])), LAMBDA DocThen42: Computed(DocThen42, Add("uint64", DocThen42.lease_ms, 1), LAMBDA DocGot43: (IF CountIsTime(DocGot43, <<109, 115>>) THEN SentLater(DocThen42, Variant("Ev_lease_2echeck", UNIT), Present(<<108, 101, 97, 115, 101>>)) ELSE Failed(DocThen42, <<Variant("Ev_error_2eexecution", UNIT)>>)), <<Variant("Ev_error_2eexecution", UNIT)>>))
+      [] block = "onentry MemberActive" -> Then(Then(Called(data, Variant("Call_init__rx__seq", UNIT)), LAMBDA DocThen41: Unchanged([DocThen41 EXCEPT !.armed_heard_ms = DocThen41.heard_ms])), LAMBDA DocThen42: Computed(DocThen42, Add("uint64", DocThen42.lease_ms, 1), LAMBDA DocGot43: (IF CountIsTime(DocGot43, <<109, 115>>) THEN SentLater(DocThen42, Variant("Ev_lease_2echeck", UNIT), Present(<<108, 101, 97, 115, 101>>), DecimalText(DocGot43) \o <<109, 115>>) ELSE Failed(DocThen42, <<Variant("Ev_error_2eexecution", UNIT)>>)), <<Variant("Ev_error_2eexecution", UNIT)>>))
       [] block = "onentry MemberExpired" -> Called(data, Variant("Call_emit__peer__lost", UNIT))
       [] block = "onexit Dialing" -> Cancelled(data, <<100, 105, 97, 108>>)
       [] block = "onexit Opening" -> Cancelled(data, <<111, 112, 101, 110, 95, 98, 111, 117, 110, 100>>)
@@ -745,7 +746,7 @@ DescendantPairs == {<<"SentInitSyn", "Opening">>,
 Machine == [conf |-> active, hist |-> recorded, data |-> datamodel,
             intq |-> internalQueue, extq |-> externalQueue, delayed |-> delayed,
             armed |-> delayed, event |-> currentEvent, phase |-> phase, calls |-> <<>>,
-            cut |-> FALSE]
+            cut |-> FALSE, made |-> <<>>]
 
 \* @type: $ftold;
 NoTold == [exited |-> <<>>, fired |-> <<>>, entered |-> <<>>, called |-> <<>>]
@@ -755,14 +756,16 @@ NoTold == [exited |-> <<>>, fired |-> <<>>, entered |-> <<>>, called |-> <<>>]
 Unstarted == [conf |-> Inactive, hist |-> UnrecordedHistories,
               data |-> DocData0, intq |-> QueueEmpty, extq |-> QueueEmpty,
               delayed |-> DelayedEmpty, armed |-> DelayedEmpty,
-              event |-> DocNoEvent, phase |-> "start", calls |-> <<>>, cut |-> FALSE]
+              event |-> DocNoEvent, phase |-> "start", calls |-> <<>>, cut |-> FALSE,
+              made |-> <<>>]
 
 \* @type: $fmachine => $fmachine;
-Kept(m) == [m EXCEPT !.calls = <<>>, !.cut = FALSE]
+Kept(m) == [m EXCEPT !.calls = <<>>, !.cut = FALSE, !.made = <<>>]
 
 \* AppendixD.tla's RunBlock, of a block the document writes: the block's
-\* timers run on the sends pending as it begins (Effects.tla's Timed), and
-\* the most held at once while they ran is held to the capacity.
+\* timers run on the sends pending as it begins (Effects.tla's Timed), the
+\* most held at once while they ran is held to the capacity, and the sends
+\* they made are told by mark and delay (Effects.tla's TimedMade).
 \* @type: (Str, $fmachine) => $fmachine;
 RunBlock(b, m) ==
     LET blockPending == DelayedSeq(m.delayed)
@@ -772,7 +775,8 @@ RunBlock(b, m) ==
                   !.extq = QueueCat(@, blockEffect.send),
                   !.delayed = DelayedOf(@, Timed(blockPending, blockEffect.timers, blockArmed),
                                         TimedPeak(blockPending, blockEffect.timers, blockArmed)),
-                  !.calls = @ \o blockEffect.call, !.cut = @ \/ blockEffect.cut]
+                  !.calls = @ \o blockEffect.call, !.cut = @ \/ blockEffect.cut,
+                  !.made = @ \o TimedMade(blockPending, blockEffect.timers, blockArmed)]
 
 \* AppendixD.tla's SelectEventlessTransitions.
 \* @type: $fmachine => $fselection;
