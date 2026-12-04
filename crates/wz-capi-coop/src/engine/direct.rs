@@ -758,8 +758,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
             RecordKind::Push => *self.records.after_pushes = true,
             _ => {}
         }
-        // A closed session hands the record nothing.
-        let Some(mut held) = self.engine.live() else {
+        // A closed session hands the record nothing. Only the arms that write through the hold take
+        // it mutably, and a build may leave out all of them.
+        let Some(held) = self.engine.live() else {
             return AfterRecord::NOTHING;
         };
         let face = self.records.face;
@@ -784,6 +785,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
             // once the hold is let go of, before the records that follow it.
             #[cfg(feature = "query")]
             RecordKind::ResponseFinal => {
+                let mut held = held;
                 held.0.hand().dispatch_reply(face, record);
                 AfterRecord {
                     gets_ended: self.engine.ended_gets(&held.0.session),
@@ -795,14 +797,17 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
             // The Declare's own entry: the peer's aliases and the declaration planes, and what
             // they staged sent after it.
             #[cfg(not(feature = "liveliness"))]
-            RecordKind::Declare => AfterRecord::watched(self.engine.dispatch_declare(
-                &mut held,
-                &self.records,
-                record,
-            )),
+            RecordKind::Declare => {
+                let mut held = held;
+                AfterRecord::watched(
+                    self.engine
+                        .dispatch_declare(&mut held, &self.records, record),
+                )
+            }
             // The Interest's own arm: answered from the session's tables as it is read.
             #[cfg(feature = "interest-answer")]
             RecordKind::Interest => {
+                let mut held = held;
                 self.engine
                     .answer_link_interest(&mut held, &self.records, record);
                 AfterRecord::NOTHING
