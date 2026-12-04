@@ -2304,36 +2304,28 @@ unsafe fn write_seq(base: NonNull<u8>, seq: usize, rows: NonNull<u8>, room: u32)
 }
 
 /// Put one row after the last of the lent table at `seq`, whose rows lie `stride` bytes apart:
-/// `write` writes it at its place, and the length counts it after. `false`, and `write` not
+/// `write` writes it at its place, which the length counts already. `false`, and `write` not
 /// called, when the table holds every row it was lent. One body for every row type, for a table
 /// that grows where only its rows' stride is known (a slot map's free slots).
 ///
 /// # Safety
 /// `seq` points at a live [`LentSeq`] of rows of some `T` whose size is `stride`, reached by
-/// nothing else during the call, and `write` writes a whole `T` at the place it is handed.
+/// nothing else during the call, and `write` writes a whole `T` at the place it is handed and does
+/// not unwind.
 pub(crate) unsafe fn push_erased(
     seq: NonNull<LentSeq<u8>>,
     stride: usize,
     write: unsafe fn(NonNull<u8>),
 ) -> bool {
-    let seq = seq.as_ptr();
-    // SAFETY: the caller's contract. `LentSeq` is `repr(C)`, so its fields lie at the same offsets
-    // whatever its row type, and they are read and written through the raw pointer, so no
-    // reference to a table of another row type is made. `len < room`, so the row at `len` is one
-    // the table was lent, `len` strides from the first, and holds no value.
-    unsafe {
-        let len = (*seq).len;
-        if len == (*seq).room {
-            return false;
+    // SAFETY: the caller's contract, which is `take_row_erased`'s with the write it asks for.
+    match unsafe { take_row_erased(seq, stride) } {
+        Some(at) => {
+            // SAFETY: a row the table was lent and holds no value in, now counted, written once.
+            unsafe { write(at) };
+            true
         }
-        let Some(base) = (*seq).base else {
-            return false;
-        };
-        let at = base.as_ptr().add((len as usize).wrapping_mul(stride));
-        write(NonNull::new_unchecked(at));
-        (*seq).len = len.wrapping_add(1);
+        None => false,
     }
-    true
 }
 
 /// The first row of the lent table at `seq`, whatever its row type: aligned and non-null even for
@@ -2352,9 +2344,31 @@ pub(crate) unsafe fn first_erased(seq: NonNull<LentSeq<u8>>) -> NonNull<u8> {
     }
 }
 
-/// The place of the row after the last of the lent table at `seq`, whose rows lie `stride` bytes
-/// apart, counted as holding a value: the caller writes one there at once. `None`, nothing counted,
-/// when the table holds every row it was lent. One body for every row type (`LentSeq::push`).
+/// The lent table at `seq` as the bodies every column shares take it ([`take_row_at`] and the
+/// rest): its first row, null for a table lent none, whose room of zero keeps every body from it,
+/// and the place of its length.
+///
+/// # Safety
+/// `seq` points at a live [`LentSeq`] of rows of some type.
+#[inline(always)]
+unsafe fn lent_column(seq: NonNull<LentSeq<u8>>) -> (*mut u8, NonNull<u32>) {
+    let seq = seq.as_ptr();
+    // SAFETY: the caller's contract. `LentSeq` is `repr(C)`, so its fields lie at the same offsets
+    // whatever its row type; the first row is read and the length's place taken through the raw
+    // pointer, so no reference to a table of another row type is made.
+    unsafe {
+        let first = match (*seq).base {
+            Some(base) => base.as_ptr(),
+            None => core::ptr::null_mut(),
+        };
+        (
+            first,
+            NonNull::new_unchecked(core::ptr::addr_of_mut!((*seq).len)),
+        )
+    }
+}
+
+/// [`take_row_at`] of the lent table at `seq` (`LentSeq::push`).
 ///
 /// # Safety
 /// `seq` points at a live [`LentSeq`] of rows of some `T` whose size is `stride`, reached by
@@ -2362,25 +2376,16 @@ pub(crate) unsafe fn first_erased(seq: NonNull<LentSeq<u8>>) -> NonNull<u8> {
 /// anything reads the table.
 #[inline(never)]
 unsafe fn take_row_erased(seq: NonNull<LentSeq<u8>>, stride: usize) -> Option<NonNull<u8>> {
-    let seq = seq.as_ptr();
-    // SAFETY: the caller's contract; the fields are read and written through the raw pointer, as in
-    // `push_erased`. `len < room`, so the row at `len` is one the table was lent, holding no value.
+    // SAFETY: the caller's contract; a table lent rows has its room of them at its first row, and
+    // one lent none has a room of zero.
     unsafe {
-        let len = (*seq).len;
-        if len == (*seq).room {
-            return None;
-        }
-        let base = (*seq).base?;
-        let at = base.as_ptr().add((len as usize).wrapping_mul(stride));
-        (*seq).len = len.wrapping_add(1);
-        Some(NonNull::new_unchecked(at))
+        let room = (*seq.as_ptr()).room;
+        let (first, len) = lent_column(seq);
+        take_row_at(first, len, room, stride)
     }
 }
 
-/// Move the value at `index` of the lent table at `seq`, whose rows lie `stride` bytes apart, out
-/// to `out`, the rows after it moving down over it and the length one less. Panics when `index`
-/// is past the table's values, as `Vec::remove` does. One body for every row type
-/// (`LentSeq::remove`).
+/// [`remove_row_at`] of the lent table at `seq` (`LentSeq::remove`).
 ///
 /// # Safety
 /// `seq` points at a live [`LentSeq`] of rows of some `T` whose size is `stride`, reached by
@@ -2388,32 +2393,14 @@ unsafe fn take_row_erased(seq: NonNull<LentSeq<u8>>, stride: usize) -> Option<No
 /// table's rows.
 #[inline(never)]
 unsafe fn remove_erased(seq: NonNull<LentSeq<u8>>, index: usize, stride: usize, out: NonNull<u8>) {
-    let seq = seq.as_ptr();
-    // SAFETY: the caller's contract, the fields read and written through the raw pointer. `index`
-    // is below the length, so the table was lent rows, the value at `index` is copied out once, and
-    // the rows after it, which hold values, move down over it before the length drops by one.
+    // SAFETY: the caller's contract, which is `remove_row_at`'s.
     unsafe {
-        let len = (*seq).len as usize;
-        assert!(
-            index < len,
-            "removal index {index} is past a lent table of {len} values"
-        );
-        let Some(base) = (*seq).base else {
-            return;
-        };
-        let at = base.as_ptr().add(index.wrapping_mul(stride));
-        core::ptr::copy_nonoverlapping(at, out.as_ptr(), stride);
-        let after = len.wrapping_sub(index).wrapping_sub(1);
-        core::ptr::copy(at.add(stride), at, after.wrapping_mul(stride));
-        (*seq).len = (*seq).len.wrapping_sub(1);
+        let (first, len) = lent_column(seq);
+        remove_row_at(first, len, index, stride, out);
     }
 }
 
-/// Keep the values of the lent table at `seq`, whose rows lie `stride` bytes apart, that `keep`
-/// answers `true` for, each asked once and in order, and drop each other one where it lies by
-/// `drop_one`, the rows after it moving down over it. The length is cut to the row before its value
-/// is dropped, so a drop that panics leaks the rows after it rather than letting them be dropped
-/// twice. One body for every row type (`LentSeq::retain`).
+/// [`retain_rows_at`] of the lent table at `seq` (`LentSeq::retain`).
 ///
 /// # Safety
 /// `seq` points at a live [`LentSeq`] of rows of some `T` whose size is `stride`, reached by
@@ -2426,39 +2413,14 @@ unsafe fn retain_erased(
     keep: &mut dyn FnMut(NonNull<u8>) -> bool,
     drop_one: unsafe fn(*mut u8),
 ) {
-    let seq = seq.as_ptr();
-    // SAFETY: the caller's contract, the fields read and written through the raw pointer. Each row
-    // below the length holds a value; one refused is dropped once, with the length cut before it,
-    // and the rows after it, which hold values, move down over it before the length counts them.
+    // SAFETY: the caller's contract, which is `retain_rows_at`'s.
     unsafe {
-        let Some(base) = (*seq).base else {
-            return;
-        };
-        let mut index = 0usize;
-        loop {
-            let len = (*seq).len as usize;
-            if index >= len {
-                return;
-            }
-            let at = base.as_ptr().add(index.wrapping_mul(stride));
-            if keep(NonNull::new_unchecked(at)) {
-                index = index.wrapping_add(1);
-                continue;
-            }
-            // Below the length, which is a `u32`.
-            (*seq).len = index as u32;
-            drop_one(at);
-            let after = len.wrapping_sub(index).wrapping_sub(1);
-            core::ptr::copy(at.add(stride), at, after.wrapping_mul(stride));
-            (*seq).len = len.wrapping_sub(1) as u32;
-        }
+        let (first, len) = lent_column(seq);
+        retain_rows_at(first, len, stride, keep, drop_one);
     }
 }
 
-/// Drop the values of the lent table at `seq`, whose rows lie `stride` bytes apart, from `len` on,
-/// each by `drop_one`. The length is cut first, so a drop that panics leaks the rows after it rather
-/// than letting them be dropped twice. Nothing when the table holds no more than `len` values. One
-/// body for every row type that needs a drop (`LentSeq::drop_from`).
+/// [`drop_rows_from`] of the lent table at `seq` (`LentSeq::drop_from`).
 ///
 /// # Safety
 /// `seq` points at a live [`LentSeq`] of rows of some `T` whose size is `stride`, reached by
@@ -2466,30 +2428,14 @@ unsafe fn retain_erased(
 #[inline(never)]
 unsafe fn drop_tail_erased(
     seq: NonNull<LentSeq<u8>>,
-    len: usize,
+    from: usize,
     stride: usize,
     drop_one: unsafe fn(*mut u8),
 ) {
-    let seq = seq.as_ptr();
-    // SAFETY: the caller's contract, the fields read and written through the raw pointer. The rows
-    // from `len` to the old length held values, which the length no longer covers, so each is
-    // dropped once, by `drop_one`.
+    // SAFETY: the caller's contract, which is `drop_rows_from`'s.
     unsafe {
-        let held = (*seq).len as usize;
-        if len >= held {
-            return;
-        }
-        // Below the length, which is a `u32`.
-        (*seq).len = len as u32;
-        let Some(base) = (*seq).base else {
-            return;
-        };
-        drop_rows(
-            base.as_ptr().add(len.wrapping_mul(stride)),
-            held.wrapping_sub(len),
-            stride,
-            drop_one,
-        );
+        let (first, len) = lent_column(seq);
+        drop_rows_from(first, len, from, stride, drop_one);
     }
 }
 
@@ -2502,6 +2448,152 @@ pub(crate) unsafe fn has_room_erased(seq: NonNull<LentSeq<u8>>) -> bool {
     let seq = seq.as_ptr();
     // SAFETY: the caller's contract; read through the raw pointer, as in `first_erased`.
     unsafe { (*seq).len != (*seq).room }
+}
+
+// ---- The bodies every column shares, wherever it keeps its rows -----------------------------
+//
+// A column is its rows and its length, which need not lie together: a lent table keeps the
+// pointer to its rows beside its length, and a column whose owner lends it its rows for each
+// call keeps its length alone. So these bodies are handed the first row and the length's place
+// apart, and reach a row only from the first row: never from where the length lies, whose
+// pointer may be another value's (a table's `&mut`) and reaches no row.
+
+/// The place of the row after the last of a column, counted as holding a value: the caller writes
+/// one there at once. `None`, nothing counted, when its length is its `room`.
+///
+/// # Safety
+/// `len` points at the column's length, at most `room`, valid for reads and writes and reached by
+/// nothing else during the call. The `room` rows from `first`, `stride` bytes apart, are the
+/// column's, a row past the length holding no value; `first` is null only where `room` is zero.
+/// The caller writes a whole row at the place handed back before anything reads the column.
+#[inline(never)]
+pub(crate) unsafe fn take_row_at(
+    first: *mut u8,
+    len: NonNull<u32>,
+    room: u32,
+    stride: usize,
+) -> Option<NonNull<u8>> {
+    let len = len.as_ptr();
+    // SAFETY: the caller's contract. `len < room`, so the row at `len` is one of the column's,
+    // `len` strides from the first, and holds no value.
+    unsafe {
+        let held = *len;
+        if held == room {
+            return None;
+        }
+        let at = first.add((held as usize).wrapping_mul(stride));
+        *len = held.wrapping_add(1);
+        Some(NonNull::new_unchecked(at))
+    }
+}
+
+/// Move the value at `index` of a column out to `out`, the rows after it moving down over it and
+/// the length one less. Panics when `index` is past the column's values, as `Vec::remove` does.
+///
+/// # Safety
+/// `len` points at the column's length, valid for reads and writes and reached by nothing else
+/// during the call; the rows from `first`, `stride` bytes apart, below the length hold the
+/// column's values; `out` is valid for a write of `stride` bytes apart from them.
+#[inline(never)]
+pub(crate) unsafe fn remove_row_at(
+    first: *mut u8,
+    len: NonNull<u32>,
+    index: usize,
+    stride: usize,
+    out: NonNull<u8>,
+) {
+    let len = len.as_ptr();
+    // SAFETY: the caller's contract. `index` is below the length, so the column has rows, the
+    // value at `index` is copied out once, and the rows after it, which hold values, move down over
+    // it before the length drops by one.
+    unsafe {
+        let held = *len as usize;
+        assert!(
+            index < held,
+            "removal index {index} is past a lent table of {held} values"
+        );
+        let at = first.add(index.wrapping_mul(stride));
+        core::ptr::copy_nonoverlapping(at, out.as_ptr(), stride);
+        let after = held.wrapping_sub(index).wrapping_sub(1);
+        core::ptr::copy(at.add(stride), at, after.wrapping_mul(stride));
+        *len = (*len).wrapping_sub(1);
+    }
+}
+
+/// Keep the values of a column that `keep` answers `true` for, each asked once and in order, and
+/// drop each other one where it lies by `drop_one`, the rows after it moving down over it. The
+/// length is cut to the row before its value is dropped, so a drop that panics leaks the rows after
+/// it rather than letting them be dropped twice.
+///
+/// # Safety
+/// As [`remove_row_at`]'s for `first` and `len`, the column reached by nothing else during the
+/// call but `keep`, which reads the row it is handed and nothing else of the column; `drop_one`
+/// drops a row's value.
+#[inline(never)]
+pub(crate) unsafe fn retain_rows_at(
+    first: *mut u8,
+    len: NonNull<u32>,
+    stride: usize,
+    keep: &mut dyn FnMut(NonNull<u8>) -> bool,
+    drop_one: unsafe fn(*mut u8),
+) {
+    let len = len.as_ptr();
+    // SAFETY: the caller's contract. Each row below the length holds a value; one refused is
+    // dropped once, with the length cut before it, and the rows after it, which hold values, move
+    // down over it before the length counts them.
+    unsafe {
+        let mut index = 0usize;
+        loop {
+            let held = *len as usize;
+            if index >= held {
+                return;
+            }
+            let at = first.add(index.wrapping_mul(stride));
+            if keep(NonNull::new_unchecked(at)) {
+                index = index.wrapping_add(1);
+                continue;
+            }
+            // Below the length, which is a `u32`.
+            *len = index as u32;
+            drop_one(at);
+            let after = held.wrapping_sub(index).wrapping_sub(1);
+            core::ptr::copy(at.add(stride), at, after.wrapping_mul(stride));
+            *len = held.wrapping_sub(1) as u32;
+        }
+    }
+}
+
+/// Drop the values of a column from `from` on, each by `drop_one`. The length is cut first, so a
+/// drop that panics leaks the rows after it rather than letting them be dropped twice. Nothing when
+/// the column holds no more than `from` values.
+///
+/// # Safety
+/// As [`remove_row_at`]'s for `first` and `len`; `drop_one` drops a row's value.
+#[inline(never)]
+pub(crate) unsafe fn drop_rows_from(
+    first: *mut u8,
+    len: NonNull<u32>,
+    from: usize,
+    stride: usize,
+    drop_one: unsafe fn(*mut u8),
+) {
+    let len = len.as_ptr();
+    // SAFETY: the caller's contract. The rows from `from` to the old length held values, which the
+    // length no longer covers, so each is dropped once, by `drop_one`.
+    unsafe {
+        let held = *len as usize;
+        if from >= held {
+            return;
+        }
+        // Below the length, which is a `u32`.
+        *len = from as u32;
+        drop_rows(
+            first.add(from.wrapping_mul(stride)),
+            held.wrapping_sub(from),
+            stride,
+            drop_one,
+        );
+    }
 }
 
 impl<T> Drop for LentSeq<T> {
@@ -3639,6 +3731,59 @@ impl<const N: usize, P: Storage> fmt::Write for BoundedString<N, P> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The bodies every column shares reach a row from the first row they are handed alone, never
+    /// from the length's place: a column whose length and rows lie in one block, both reached from
+    /// the block's base as a region's are from its image's, has rows taken, one read where it lies
+    /// while the next is taken, refused past its room, moved down by a removal and a retain, and
+    /// dropped. Run by the interpreter under each borrow model (Layer Vmiri). Turned red by a body
+    /// that reaches a row through the length's pointer, or counts past the room.
+    #[test]
+    fn a_columns_rows_beside_its_length_are_kept_by_the_shared_bodies() {
+        use core::mem::{size_of, MaybeUninit};
+        use core::ptr::addr_of_mut;
+
+        #[repr(C)]
+        struct Block {
+            len: u32,
+            rows: [MaybeUninit<u64>; 3],
+        }
+
+        let mut block = MaybeUninit::<Block>::zeroed();
+        let base = block.as_mut_ptr();
+        let stride = size_of::<u64>();
+        // SAFETY: `base` reaches the whole zeroed block; the length and the rows are its fields,
+        // apart, each reached from `base` alone, and every row is written before it is read.
+        unsafe {
+            let first = addr_of_mut!((*base).rows).cast::<u8>();
+            let len = NonNull::new_unchecked(addr_of_mut!((*base).len));
+            let at = take_row_at(first, len, 3, stride).expect("an empty column has room");
+            at.cast::<u64>().as_ptr().write(10);
+            let read_in_place = at.cast::<u64>().as_ref();
+            for value in [11u64, 12] {
+                let at = take_row_at(first, len, 3, stride).expect("below the room");
+                at.cast::<u64>().as_ptr().write(value);
+            }
+            assert_eq!(*read_in_place, 10);
+            assert!(take_row_at(first, len, 3, stride).is_none());
+            assert_eq!(len.as_ptr().read(), 3);
+
+            let mut out = MaybeUninit::<u64>::uninit();
+            remove_row_at(first, len, 0, stride, NonNull::from(&mut out).cast::<u8>());
+            assert_eq!(out.assume_init(), 10);
+            assert_eq!(len.as_ptr().read(), 2);
+            assert_eq!(first.cast::<u64>().read(), 11);
+
+            let mut keep = |row: NonNull<u8>| row.cast::<u64>().read() != 11;
+            retain_rows_at(first, len, stride, &mut keep, drop_row::<u64>);
+            assert_eq!(len.as_ptr().read(), 1);
+            assert_eq!(first.cast::<u64>().read(), 12);
+
+            drop_rows_from(first, len, 0, stride, drop_row::<u64>);
+            assert_eq!(len.as_ptr().read(), 0);
+            assert!(take_row_at(first, len, 3, stride).is_some());
+        }
+    }
 
     /// A form only the growable policy makes holds nothing more there, and on every bounded policy
     /// a value of a type that has none, so the arms that read such a form are dropped from the
