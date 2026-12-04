@@ -454,6 +454,8 @@ CONCURRENT_READS = r"wz_capi_coop::engine::direct::.*::(lead_read|step_lent)\b"
 CONTROL_PENDING: dict[str, str] = {
     POOL_COUNTS: "no case builds the pico library with `object-pool`, the doors that report the "
                  "pools: the first such case requires the counting body",
+    PACED_TRANSFER: "no case builds the pico library with `declaration-sync-pacing` on, the pace "
+                    "a transfer reaches: the first such case requires the cursor",
 }
 # The operations a session runs with every face's send place held, each wrapped in a value of its
 # own whose one method ran it (`HeldOperation`, `UnderHeldFaces`): a copy of the wrapper for each
@@ -485,6 +487,50 @@ QUERY_HOLDER = (r"wz_capi_port::query::(?:QueryHolder|HeldQueryId)\b"
 # The engine's second way to answer and release a kept query, by the id of its keep (D3-4): a kept
 # query is answered and released by its row through the one answer every row takes.
 HELD_REPLY = r"wz_capi_port::engine::SessionEngine>?::(?:reply|release)_held\b"
+# The cooperative engine's transfer of a link's declarations paced by the cursor
+# (`declaration-sync-pacing`, docs/design/d4-declarations-once.md 8.4): the paced turn is the one
+# transfer body itself, so what a pace links is the cursor's own code. The pico preset reaches no
+# pace, and the explain report reads 0 bytes of `replay_cursor.rs` on its images.
+PACED_TRANSFER = r"wz_session_core::replay_cursor::"
+# The one walk of the faces that tells every face a change of the session's declarations (D4.1,
+# b4709c13a0), out of line by `#[inline(never)]`: every build of the engine links it.
+FAN_OUT = r"wz_capi_coop::engine::.*::fan_out\b"
+# The one body of every transfer, a link brought up, a redeclare and a paced turn alike (D4.2,
+# 740b4fb735), out of line by `#[inline(never)]`. `transfer_rows` is its scan, not it.
+TRANSFER = r"wz_capi_coop::engine::.*::transfer\b"
+# The exclusion of a destination whose link refused a change (`declaration-refusal-excludes`,
+# D4.4, b04f6a20df), out of line by `#[inline(never)]`: off in the zenoh-pico preset, whose peer
+# reads no peer's refusal, and on in the crate's defaults.
+REFUSAL_EXCLUDES = r"wz_capi_coop::engine::.*::exclude_refusing\b"
+# The replay's turns before the lap and the paced turn were one transfer (D4.2, aade02ba9d): the
+# turn of a replay, the paced turn it ran and the initial Interest's Final it ended with. The
+# step-driven client and the session core keep a `replay_turn` of their own, so the definition is
+# read in the engine's crate alone.
+TURN_BODIES = r"wz_capi_coop::engine::replay::.*::(tell_turn|replay_turn|end_initial_interest)\b"
+# The telling of one declaration to one face and its retraction at one place, which the one walk
+# of the faces replaced (D4.1, b4709c13a0). The tokio engine keeps an `announce_on` of its own, so
+# the definition is read in the engine's crate alone.
+ANNOUNCE_ON = r"wz_capi_coop::engine::replay::(?:.*::)?announce_on\b"
+RETRACT_AT = r"wz_capi_coop::engine::replay::(?:.*::)?retract_at\b"
+# The lap that told a link the tables row by row and the read of a declaration by its place, which
+# the one scan of the tables replaced (D4.2, 740b4fb735).
+TELL_LAP = r"wz_capi_coop::engine::.*::(tell_lap|tell_in_one_lap|declared_at)\b"
+# The group's arms that told a member a key expression and asked it by filter or for its tokens,
+# each a body of its own, which telling a group each change in its own words replaced (D4.3a,
+# f209903abd). The engine's `retract_keyexpr` is the walk of a key's retraction, which stays, and
+# the Rust API and the tokio runtime keep namesakes of two arms, so the arms are read in the
+# engine's crate and the group's retraction of a key in the group's own source alone.
+GROUP_DECLARATION_ARMS = (r"wz_capi_coop::engine::group::.*::"
+                          r"(announce_keyexpr|ask_filter|end_filter|ask_liveliness"
+                          r"|end_liveliness_ask)\b")
+GROUP_KEYEXPR_RETRACTION = r"wz_capi_coop::engine::group::.*::retract_keyexpr\b"
+# The retraction of an entity from a group read before its row was gone, which the walk of the
+# faces tells now (D4.3b, 8d38226130).
+GROUP_RETRACTION_BEFORE_ROW = (r"wz_capi_coop::engine::replay::(?:.*::)?"
+                               r"(retract_from_group|with_group_entity)\b")
+# The group's staged answer to a member's asks, which the answer from the tables replaced (D4.3c,
+# bba8940932).
+GROUP_STAGE_ANSWER = r"wz_capi_coop::engine::group::(?:.*::)?answer_asks\b"
 
 
 @dataclass(frozen=True)
@@ -520,6 +566,24 @@ REMOVED: Mapping[str, Removed] = types.MappingProxyType({
     # is read in the port alone, which declares the engine's operations.
     HELD_REPLY: Removed("pico-client-coop-query", r"\bfn\s+(?:reply|release)_held\b",
                         within="crates/wz-capi-port/src"),
+    TURN_BODIES: Removed("pico-api-coop-nostd",
+                         r"\bfn\s+(?:tell_turn|replay_turn|end_initial_interest)\b",
+                         within="crates/wz-capi-coop/src"),
+    ANNOUNCE_ON: Removed("pico-client-coop-nostd", r"\bfn\s+announce_on\b",
+                         within="crates/wz-capi-coop/src"),
+    RETRACT_AT: Removed("pico-client-coop-nostd", r"\bfn\s+retract_at\b"),
+    TELL_LAP: Removed("pico-client-coop-nostd",
+                      r"\bfn\s+(?:tell_lap|tell_in_one_lap|declared_at)\b"),
+    GROUP_DECLARATION_ARMS: Removed("pico-api-coop-nostd",
+                                    r"\bfn\s+(?:announce_keyexpr|ask_filter|end_filter|"
+                                    r"ask_liveliness|end_liveliness_ask)\b",
+                                    within="crates/wz-capi-coop/src"),
+    GROUP_KEYEXPR_RETRACTION: Removed("pico-api-coop-nostd", r"\bfn\s+retract_keyexpr\b",
+                                      within="crates/wz-capi-coop/src/engine/group.rs"),
+    GROUP_RETRACTION_BEFORE_ROW: Removed("pico-api-coop-nostd",
+                                         r"\bfn\s+(?:retract_from_group|with_group_entity)\b"),
+    GROUP_STAGE_ANSWER: Removed("pico-api-coop-nostd", r"\bfn\s+answer_asks\b",
+                                within="crates/wz-capi-coop/src/engine/group.rs"),
 })
 COOP_REMOVED = tuple(REMOVED)
 
@@ -1098,8 +1162,8 @@ CASES: tuple[Case, ...] = (
          242_800,
          forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
                  MULTICAST, TOKIO_ENGINE, COOP_LISTEN, STD_RUNTIME, KECCAK, LOG_FACADE, HEAP_ABORT,
-                 CONFIG_LIMITS, POOL_COUNTS, *COOP_REMOVED),
-         require=(UDP, SINGLE_THREADED, COOP_ENGINE),
+                 CONFIG_LIMITS, POOL_COUNTS, PACED_TRANSFER, REFUSAL_EXCLUDES, *COOP_REMOVED),
+         require=(UDP, SINGLE_THREADED, COOP_ENGINE, FAN_OUT, TRANSFER),
          # 443 exports: `zext_callbacks_refused` (d80d315d1).
          exports=443, **NOSTD_RELEASE_FORM,
          note="Linked with its relative relocations packed, as pico-client-coop is, and so is "
@@ -1381,8 +1445,10 @@ CASES: tuple[Case, ...] = (
          # Nor `concurrent-reads`: the session has one reader, as zenoh-pico's one read task a
          # session, so no read that leads others is linked.
          forbid=(SINGLE_THREADED, ACCEPT, RESPONDER, SCOUTING, GOSSIP, TOKIO_ENGINE, KECCAK,
-                 STD_RUNTIME, COOKIE_MAC, CONFIG_LIMITS, CONCURRENT_READS, *COOP_REMOVED),
-         require=(UDP, THREADED, CONNECTIVITY, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN),
+                 STD_RUNTIME, COOKIE_MAC, CONFIG_LIMITS, CONCURRENT_READS, PACED_TRANSFER,
+                 REFUSAL_EXCLUDES, *COOP_REMOVED),
+         require=(UDP, THREADED, CONNECTIVITY, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN, FAN_OUT,
+                  TRANSFER),
          **NOSTD_RELEASE_FORM, features_from=pico_windows_package.LIKE_PROFILE,
          note="pico-client-coop-nostd's form (NOSTD_RELEASE_FORM: the profile, the configuration "
               "files, the run-text layout among them, and the names it leaves undefined and "
@@ -1479,9 +1545,10 @@ CASES: tuple[Case, ...] = (
          # The crate's defaults state a session's limits through the key (`config-limits`) and
          # read from several threads at once (`concurrent-reads`): the controls that hold every
          # other case's absence of the key's reader and of the reads that lead and follow each
-         # other to a symbol that exists.
+         # other to a symbol that exists, and exclude a destination that refuses a change
+         # (`declaration-refusal-excludes`), the control of the preset's absence of it.
          require=(UDP, THREADED, CONNECTIVITY, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN, CONFIG_LIMITS,
-                  CONCURRENT_READS),
+                  CONCURRENT_READS, REFUSAL_EXCLUDES),
          profile="capi-nostd", cargo_configs=(NOSTD_CONFIG,),
          # Every extension door is on, so the case is no zenoh-pico bundle and has no win target:
          # it may not grow (owner, 2026-11-28, docs/upstream-parity.md D9 rule 10).
@@ -4114,7 +4181,24 @@ def cmd_selftest() -> int:
                            "CoopEngine<L,C>>::link_turn"),
                (ONE_FACE, "<wz_runtime_coop::faces::OneFace<F,D> as wz_runtime_coop::faces::"
                           "FacePlaces<F>>::get"),
-               (HELD_OPERATION, "wz_capi_coop::engine::direct::HeldOperation<F, U>::run"))))
+               (HELD_OPERATION, "wz_capi_coop::engine::direct::HeldOperation<F, U>::run"),
+               (PACED_TRANSFER, "wz_session_core::replay_cursor::ReplayCursor::inserted"),
+               (FAN_OUT, "wz_capi_coop::engine::replay::fan_out"),
+               (TRANSFER, "wz_capi_coop::engine::replay::<impl wz_capi_coop::engine::replay::"
+                          "Replay>::transfer"),
+               (REFUSAL_EXCLUDES, "wz_capi_coop::engine::replay::exclude_refusing"),
+               (TURN_BODIES, "wz_capi_coop::engine::replay::<impl wz_capi_coop::engine::replay::"
+                             "Replay>::tell_turn"),
+               (ANNOUNCE_ON, "wz_capi_coop::engine::replay::announce_on"),
+               (RETRACT_AT, "wz_capi_coop::engine::replay::<impl wz_capi_coop::engine::replay::"
+                            "Replay>::retract_at"),
+               (TELL_LAP, "wz_capi_coop::engine::replay::declared_at"),
+               (GROUP_DECLARATION_ARMS, "wz_capi_coop::engine::group::<impl wz_capi_coop::engine::"
+                                        "group::JoinShared>::ask_filter"),
+               (GROUP_KEYEXPR_RETRACTION, "wz_capi_coop::engine::group::<impl wz_capi_coop::"
+                                          "engine::group::JoinShared>::retract_keyexpr"),
+               (GROUP_RETRACTION_BEFORE_ROW, "wz_capi_coop::engine::replay::retract_from_group"),
+               (GROUP_STAGE_ANSWER, "wz_capi_coop::engine::group::answer_asks"))))
     expect("a removed name matches neither the body that replaced it nor a namesake",
            not any(re.search(p, s) for p, s in (
                (LINK_TURN, "wz_capi_coop::engine::direct::<impl wz_capi_coop::engine::"
@@ -4126,7 +4210,14 @@ def cmd_selftest() -> int:
                           "as wz_runtime_coop::faces::FacePlaces<F>>::get"),
                (HELD_OPERATION, "wz_capi_coop::engine::direct::FacesHeld::parts"),
                (HAND_OUT_ENTERED, "wz_capi_coop::engine::<impl wz_capi_coop::engine::"
-                                  "CoopEngine<L,C>>::hand_out_ended_gets"))))
+                                  "CoopEngine<L,C>>::hand_out_ended_gets"),
+               (GROUP_KEYEXPR_RETRACTION, "wz_capi_coop::engine::<impl wz_capi_coop::engine::"
+                                          "CoopEngine<L,C>>::retract_keyexpr"),
+               (GROUP_DECLARATION_ARMS, "wz_capi_coop::engine::<impl wz_capi_coop::engine::"
+                                        "CoopEngine<L,C>>::ask_liveliness_subscriber"),
+               (GROUP_STAGE_ANSWER, "wz_capi_coop::engine::group::answer_member"))))
+    expect("the scan of a transfer is not the transfer it serves",
+           not re.search(TRANSFER, "wz_capi_coop::engine::replay::transfer_rows"))
     expect("the one reader's read and the session's turns are not the reads that lead others",
            not any(re.search(CONCURRENT_READS, s) for s in (
                "wz_capi_coop::engine::direct::<impl wz_capi_coop::engine::CoopEngine<L,C>>::"
