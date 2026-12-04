@@ -16603,8 +16603,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     }
 
     /// Wait with nothing of the session or of any face held, within `left_us` and `ROOM_LOOK_MS`
-    /// at most, on the stack's own waits, whose time is the session's clock: for the links that
-    /// owe their stacks (`waits`) to take bytes, or, where none owes, for the input of a face of
+    /// at most, on the stack's own waits, whose time is the session's clock: for the first link
+    /// that owes its stack (`waits`) to take bytes, the others looked at by the write that
+    /// follows, or, where none owes, for the input of a face of
     /// `waited`, the faces the wait is for, as the slot it lacks is held by a frame another sender
     /// builds within its call. A link's readiness to be written is reported only once its stack
     /// takes a share of what it holds, below which the link would wait on its stack long after it
@@ -16621,8 +16622,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 .count(),
             ms,
         );
-        if !waits.owing.is_empty() {
-            self.rooms.waits().wait(&waits.owing, ms);
+        if let Some(owing) = waits.owing.first() {
+            self.rooms
+                .waits()
+                .wait_room(owing.on, u64::from(ms).saturating_mul(1_000));
         } else if let Some(on) = self.rooms.wait_of_first(waited) {
             self.rooms.waits().wait(&[LinkWait::input(on)], ms);
         }
