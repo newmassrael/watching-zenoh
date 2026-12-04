@@ -316,6 +316,7 @@ fn end_code(end: wz_capi_port::GetOutcome) -> zext_get_end_t {
         wz_capi_port::GetOutcome::TimedOut => ZEXT_GET_TIMED_OUT,
         wz_capi_port::GetOutcome::Cancelled => ZEXT_GET_CANCELLED,
         wz_capi_port::GetOutcome::Closed => ZEXT_GET_CLOSED,
+        wz_capi_port::GetOutcome::Refused => ZEXT_GET_REFUSED,
     }
 }
 
