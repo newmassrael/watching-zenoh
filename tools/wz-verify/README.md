@@ -32,9 +32,10 @@ tools/wz-verify/
     modules.rs          the files only a test build compiles (module resolution)
     lines.rs            byte offset -> line
   wz-verify/            the gates and their command line (a binary)
-    gate.rs             the Gate trait, Report, Context (one corpus per process), Site
-    policy_read.rs      port of scripts/lib/policy_read_gate.py
-    limit_read.rs       port of scripts/lib/limit_read_gate.py
+    build.rs            the registry: one module per file of src/gates/, and ALL
+    gate.rs             the Gate trait, Report (with its exit code), the argparse of a standard
+                        gate, Context (one corpus per process), Site
+    gates/<module>.rs   the port of scripts/lib/<module>.py, one file per gate (PORTING.md)
     decl.rs             the [[limit]] rows of deploy/wz-config.toml the gate reads
     text.rs             lookbehind, fnmatch and repr as the Python gates use them
   wz-plan/              the lane planner of RFC 0001 (its own README)
@@ -46,8 +47,8 @@ and the untracked ones git does not ignore (`git ls-files --stage`, `--others
 contents through one `git cat-file --batch`). Its `entries` are git's listing (a submodule's
 gitlink too) in git's order, the path table the planner reads; its `files` are the blobs in path
 order. `toml` and `json` read a file once, keys in the file's order as `tomllib` and `json` keep
-them; `cargo_metadata(dir, args)` runs one `cargo metadata` per directory and argument list. The git blob id is each file's content digest
-(`SourceFile::blob_id`). Each view of a file is computed on first use and at most once per
+them; `cargo_metadata(dir, args)` runs one `cargo metadata` per directory and argument list.
+The git blob id is each file's content digest (`SourceFile::blob_id`). Each view of a file is computed on first use and at most once per
 process (`OnceLock`): its text, the text stripped with literals kept or blanked, its line index,
 its syntax; `Corpus::test_only_files` once per directory. `Corpus::par_map` spreads a gate's
 per-file work over the cores.
@@ -56,10 +57,19 @@ Every offset is a byte offset into the file. The stripped text keeps the file's 
 blanked byte becomes a space, a line break stays), so a match found in it, a span the grammar
 gives and a line number all name the same place.
 
-**wz-verify.** A gate is a module implementing `Gate` (`name`, `check`, `selftest`, and `list`
-where the Python gate has `--list`). The subcommand of a gate takes the Python gate's flags and
-prints its text on the same streams with the same exit codes (0 pass, 1 fail, 2 usage).
-`wz-verify run <gate>...` holds several gates to the tree in one process over one corpus.
+**wz-verify.** A gate is the file `src/gates/<module>.rs`, named by the Python module it ports,
+exposing `pub const GATE: &dyn Gate`; `build.rs` declares every such file and lists it in
+`gates::ALL`, so a port adds one file and edits no list. `Gate::python` is the script's path;
+`Gate::main` takes the script's own argv and returns what it prints and its exit code (0 pass,
+1 fail, 2 usage, and any other the script gives). Its default mirrors the argparse of a gate that
+takes `--check`, `--selftest` and `--list`, with the script's name as the program name.
+
+```
+wz-verify [--root DIR] <module> [ARGS...]   one gate, as the script runs
+wz-verify [--root DIR] run <module>...      several gates (with Gate::check_args) over one corpus
+wz-verify list                              every gate and its script
+```
+
 `--root DIR` names the tree; by default it is the git top level of the current directory.
 
 No verdict cache: RFC 0001 already keys a lane's verdict by the digest of what it read
@@ -72,14 +82,13 @@ The Python gates stay authoritative. Parity is shown by running both on the same
 diffing the bytes:
 
 ```
-for g in policy-read:policy_read_gate limit-read:limit_read_gate; do
-  rs=${g%%:*}; py=${g##*:}
-  python3 scripts/lib/$py.py --check  >py.out 2>py.err; echo $? >py.rc
-  tools/wz-verify/target/release/wz-verify $rs --check >rs.out 2>rs.err; echo $? >rs.rc
+for g in policy_read_gate limit_read_gate; do
+  python3 -I scripts/lib/$g.py --check >py.out 2>py.err; echo $? >py.rc
+  tools/wz-verify/target/release/wz-verify $g --check >rs.out 2>rs.err; echo $? >rs.rc
   cmp py.out rs.out && cmp py.err rs.err && cmp py.rc rs.rc
 done
-python3 scripts/lib/limit_read_gate.py --list >py.list
-tools/wz-verify/target/release/wz-verify limit-read --list >rs.list; cmp py.list rs.list
+python3 -I scripts/lib/limit_read_gate.py --list >py.list
+tools/wz-verify/target/release/wz-verify limit_read_gate --list >rs.list; cmp py.list rs.list
 ```
 
 `--selftest` prints the same line when it passes. Each selftest fixture case is also a cargo
@@ -134,7 +143,8 @@ Population and inputs:
     validating the whole declaration is `wz_config.py`'s own gate.
 14. A file the grammar cannot read as items, statements or an expression fails the gate with
     its line; Python reads such a file by regex.
-15. A usage error names `wz-verify <gate>` as the program, not the Python script.
+15. `-h` prints the usage line only; argparse prints the description and every option's help
+    as well. A usage error is argparse's, word for word, with the script's name as the program.
 
 ## Strangler order
 
@@ -143,7 +153,7 @@ Population and inputs:
 2. The main session runs both gates on the current tree and shows byte-equal output (above),
    or attributes each difference to one of the cases listed.
 3. A later, separate change (the main session's) switches the wiring to
-   `wz-verify run policy-read limit-read` and retires the two Python gates and the readers only
+   `wz-verify run policy_read_gate limit_read_gate` and retires the two Python gates and the readers only
    they use.
 4. Each further gate that strips comments moves the same way, one module and one parity diff
    at a time, onto the same corpus.

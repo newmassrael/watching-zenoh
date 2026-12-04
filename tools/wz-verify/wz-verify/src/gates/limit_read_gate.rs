@@ -629,9 +629,12 @@ fn tree_rows(corpus: &Corpus) -> Result<Vec<LimitRow>, String> {
     limit_rows(file.text().map_err(fail)?).map_err(|e| fail(format!("{DECL}: {e}")))
 }
 
+/// The gate, as the registry finds it.
+pub const GATE: &dyn Gate = &LimitRead;
+
 impl Gate for LimitRead {
-    fn name(&self) -> &'static str {
-        "limit-read"
+    fn python(&self) -> &'static str {
+        "scripts/lib/limit_read_gate.py"
     }
 
     fn lists(&self) -> bool {
@@ -660,7 +663,7 @@ impl Gate for LimitRead {
                 OWN_SNAPSHOTS.len()
             ));
         } else {
-            report.failed = true;
+            report.code = 1;
             report.err("limit-read FAIL:");
             for line in findings {
                 report.err(format!("  - {line}"));
@@ -717,7 +720,7 @@ impl Gate for LimitRead {
         if failures.is_empty() {
             report.out("  limit-read: selftest OK");
         } else {
-            report.failed = true;
+            report.code = 1;
             for line in failures {
                 report.err(format!("  limit-read SELFTEST FAIL: {line}"));
             }

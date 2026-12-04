@@ -10,11 +10,26 @@ use wz_corpus::{Corpus, Error};
 
 use crate::text::fnmatch;
 
-/// A static gate over the corpus. Each is one module; the command line and `run` know it by
-/// [`Gate::name`].
+/// A static gate: the port of one Python gate script. Each lives in `src/gates/<module>.rs`,
+/// where `<module>` is the Python module's name, and exposes `pub const GATE: &dyn Gate`;
+/// `build.rs` finds it there, so adding a gate edits no list.
 pub trait Gate: Sync {
-    /// The name its subcommand and `run` take, and the prefix of every line it prints.
-    fn name(&self) -> &'static str;
+    /// The script it ports, relative to the root (`scripts/lib/policy_read_gate.py`).
+    fn python(&self) -> &'static str;
+
+    /// The Python module's name (the script's file stem): the gate's name on the command line
+    /// and its module's file name.
+    fn name(&self) -> &'static str {
+        let python = self.python();
+        let file = python.rsplit('/').next().unwrap_or(python);
+        file.strip_suffix(".py").unwrap_or(file)
+    }
+
+    /// The arguments `scripts/run-ci.sh` and `.githooks/pre-push` run the script with, which
+    /// `run` and `parity --all` run the gate with.
+    fn check_args(&self) -> &'static [&'static str] {
+        &["--check"]
+    }
 
     /// Whether it takes `--list`.
     fn lists(&self) -> bool {
@@ -33,14 +48,24 @@ pub trait Gate: Sync {
     fn list(&self, _cx: &Context, _which: &str) -> Report {
         Report::default()
     }
+
+    /// The script's `main` over its own argv (without the program name): what it prints and its
+    /// exit code. The default mirrors the argparse of a gate that takes `--check`, `--selftest`
+    /// and, when it [`Gate::lists`], `--list [NAME]`; a gate with options of its own overrides
+    /// it.
+    fn main(&self, cx: &Context, argv: &[String]) -> Report {
+        standard_main(self, cx, argv)
+    }
 }
 
-/// What a gate prints, and whether it failed.
+/// What a gate prints, and its exit code.
 #[derive(Debug, Default)]
 pub struct Report {
     pub stdout: String,
     pub stderr: String,
-    pub failed: bool,
+    /// The exit code, as the script's `sys.exit` gives it: 0 passes, 1 fails, 2 is a usage
+    /// error, and a gate may give others.
+    pub code: u8,
 }
 
 impl Report {
@@ -54,14 +79,151 @@ impl Report {
         self.stderr.push('\n');
     }
 
-    /// A gate that could not judge: `message` on stderr, failed.
+    /// A gate that could not judge: `message` on stderr, exit 1.
     pub fn refused(message: impl AsRef<str>) -> Report {
         let mut report = Report {
-            failed: true,
+            code: 1,
             ..Report::default()
         };
         report.err(message);
         report
+    }
+
+    /// What `ArgumentParser.error` prints: the usage line and `<prog>: error: <message>` on
+    /// stderr, exit 2.
+    pub fn usage_error(usage: &str, prog: &str, message: &str) -> Report {
+        let mut report = Report {
+            code: 2,
+            ..Report::default()
+        };
+        report.err(usage);
+        report.err(format!("{prog}: error: {message}"));
+        report
+    }
+}
+
+/// The program name argparse gives a script: its file name.
+pub fn prog<G: Gate + ?Sized>(gate: &G) -> &'static str {
+    let python = gate.python();
+    python.rsplit('/').next().unwrap_or(python)
+}
+
+/// The `main` of a gate that takes `--check`, `--selftest` and maybe `--list [NAME]`, as its
+/// argparse reads the argv: an option may be abbreviated to a unique prefix, `--list` takes the
+/// next argument unless it starts with `-`, every argument it does not know is named in one
+/// error. `--selftest` wins over `--list`, `--list` over `--check`.
+pub fn standard_main<G: Gate + ?Sized>(gate: &G, cx: &Context, argv: &[String]) -> Report {
+    let prog = prog(gate);
+    let options: &[&str] = if gate.lists() {
+        &["--check", "--selftest", "--list", "--help"]
+    } else {
+        &["--check", "--selftest", "--help"]
+    };
+    let usage = if gate.lists() {
+        format!("usage: {prog} [-h] [--check] [--selftest] [--list [LIMIT]]")
+    } else {
+        format!("usage: {prog} [-h] [--check] [--selftest]")
+    };
+    // argparse sorts every argument into an option or not before it acts on any, so an ambiguous
+    // abbreviation is refused even after a -h.
+    for arg in argv {
+        let flag = arg.split_once('=').map_or(arg.as_str(), |(flag, _)| flag);
+        if let Err(message) = resolve_option(flag, options) {
+            return Report::usage_error(&usage, prog, &message);
+        }
+    }
+    let (mut check, mut selftest, mut list) = (false, false, None);
+    let mut unknown: Vec<&str> = Vec::new();
+    let mut i = 0;
+    while i < argv.len() {
+        let arg = argv[i].as_str();
+        let (flag, attached) = match arg.split_once('=') {
+            Some((flag, value)) if arg.starts_with("--") => (flag, Some(value)),
+            _ => (arg, None),
+        };
+        let resolved = if flag == "-h" {
+            Ok(Some("--help"))
+        } else {
+            resolve_option(flag, options)
+        };
+        match resolved {
+            Err(message) => return Report::usage_error(&usage, prog, &message),
+            Ok(Some("--help")) if attached.is_none() => {
+                let mut report = Report::default();
+                report.out(&usage);
+                return report;
+            }
+            Ok(Some("--list")) => match attached {
+                Some(value) => list = Some(value.to_string()),
+                None => match argv.get(i + 1) {
+                    Some(next) if !next.starts_with('-') => {
+                        list = Some(next.clone());
+                        i += 1;
+                    }
+                    _ => list = Some(String::new()),
+                },
+            },
+            Ok(Some(name)) if attached.is_some() => {
+                let name = if name == "--help" { "-h/--help" } else { name };
+                let value = attached.unwrap_or_default();
+                return Report::usage_error(
+                    &usage,
+                    prog,
+                    &format!("argument {name}: ignored explicit argument '{value}'"),
+                );
+            }
+            Ok(Some("--check")) => check = true,
+            Ok(Some("--selftest")) => selftest = true,
+            _ => unknown.push(arg),
+        }
+        i += 1;
+    }
+    if !unknown.is_empty() {
+        return Report::usage_error(
+            &usage,
+            prog,
+            &format!("unrecognized arguments: {}", unknown.join(" ")),
+        );
+    }
+    if selftest {
+        return gate.selftest(cx);
+    }
+    if let Some(which) = list {
+        return gate.list(cx, &which);
+    }
+    if !check {
+        let wanted = if gate.lists() {
+            "state --check, --selftest or --list"
+        } else {
+            "state --check or --selftest"
+        };
+        return Report::usage_error(&usage, prog, wanted);
+    }
+    gate.check(cx)
+}
+
+/// The option `flag` names among `options`: itself, or the one option it is a prefix of; none
+/// for an argument that is no option. Two options it is a prefix of is argparse's ambiguity
+/// error.
+fn resolve_option(flag: &str, options: &[&'static str]) -> Result<Option<&'static str>, String> {
+    if !flag.starts_with("--") || flag == "--" {
+        return Ok(None);
+    }
+    if let Some(exact) = options.iter().find(|option| **option == flag) {
+        return Ok(Some(exact));
+    }
+    let matches: Vec<&'static str> = options
+        .iter()
+        .copied()
+        .filter(|option| option.starts_with(flag))
+        .collect();
+    match matches.as_slice() {
+        [] => Ok(None),
+        [one] => Ok(Some(one)),
+        many => Err(format!(
+            "ambiguous option: {flag} could match {}",
+            many.join(", ")
+        )),
     }
 }
 
@@ -167,7 +329,116 @@ pub fn list_holds(corpus: &Corpus, kind: &str, sites: &[Site]) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{list_findings, Site};
+    use super::{list_findings, Context, Gate, Report, Site};
+    use std::path::PathBuf;
+
+    /// A gate whose every mode says which it is.
+    struct Probe {
+        lists: bool,
+    }
+
+    impl Gate for Probe {
+        fn python(&self) -> &'static str {
+            "scripts/lib/probe_gate.py"
+        }
+
+        fn lists(&self) -> bool {
+            self.lists
+        }
+
+        fn check(&self, _cx: &Context) -> Report {
+            let mut report = Report::default();
+            report.out("check");
+            report
+        }
+
+        fn selftest(&self, _cx: &Context) -> Report {
+            let mut report = Report::default();
+            report.out("selftest");
+            report
+        }
+
+        fn list(&self, _cx: &Context, which: &str) -> Report {
+            let mut report = Report::default();
+            report.out(format!("list [{which}]"));
+            report
+        }
+    }
+
+    fn main(lists: bool, argv: &[&str]) -> Report {
+        let cx = Context::new(PathBuf::from("/nonexistent"));
+        let argv: Vec<String> = argv.iter().map(|arg| arg.to_string()).collect();
+        Probe { lists }.main(&cx, &argv)
+    }
+
+    #[test]
+    fn a_gate_is_named_by_its_python_module() {
+        assert_eq!(Probe { lists: false }.name(), "probe_gate");
+        assert_eq!(super::prog(&Probe { lists: false }), "probe_gate.py");
+        assert_eq!(Probe { lists: false }.check_args(), ["--check"]);
+    }
+
+    #[test]
+    fn the_standard_main_runs_the_mode_argparse_would() {
+        assert_eq!(main(false, &["--check"]).stdout, "check\n");
+        assert_eq!(main(false, &["--check", "--selftest"]).stdout, "selftest\n");
+        assert_eq!(main(false, &["--sel"]).stdout, "selftest\n");
+        assert_eq!(main(true, &["--list"]).stdout, "list []\n");
+        assert_eq!(main(true, &["--list", "X", "--check"]).stdout, "list [X]\n");
+        assert_eq!(main(true, &["--list", "--check"]).stdout, "list []\n");
+        assert_eq!(main(true, &["--li=Y"]).stdout, "list [Y]\n");
+        assert_eq!(main(true, &["--selftest", "--list"]).stdout, "selftest\n");
+        let help = main(true, &["-h", "--bogus"]);
+        assert_eq!(
+            (help.code, help.stdout.as_str()),
+            (
+                0,
+                "usage: probe_gate.py [-h] [--check] [--selftest] [--list [LIMIT]]\n"
+            )
+        );
+    }
+
+    #[test]
+    fn the_standard_main_refuses_as_argparse_does() {
+        let none = main(true, &[]);
+        assert_eq!(none.code, 2);
+        assert_eq!(
+            none.stderr,
+            "usage: probe_gate.py [-h] [--check] [--selftest] [--list [LIMIT]]\n\
+             probe_gate.py: error: state --check, --selftest or --list\n"
+        );
+        let unknown = main(false, &["--check", "a", "--list", "-x"]);
+        assert_eq!(unknown.code, 2);
+        assert!(unknown
+            .stderr
+            .ends_with("probe_gate.py: error: unrecognized arguments: a --list -x\n"));
+        let explicit = main(false, &["--check=1"]);
+        assert!(explicit
+            .stderr
+            .ends_with("error: argument --check: ignored explicit argument '1'\n"));
+        assert_eq!(explicit.code, 2);
+        assert_eq!(
+            super::resolve_option("--l", &["--list", "--long"]),
+            Err("ambiguous option: --l could match --list, --long".to_string())
+        );
+        assert_eq!(
+            super::resolve_option("--long", &["--list", "--long"]),
+            Ok(Some("--long"))
+        );
+        assert_eq!(super::resolve_option("-x", &["--list"]), Ok(None));
+    }
+
+    #[test]
+    fn a_report_carries_its_exit_code() {
+        assert_eq!(Report::default().code, 0);
+        let refused = Report::refused("no");
+        assert_eq!((refused.code, refused.stderr.as_str()), (1, "no\n"));
+        let usage = Report::usage_error("usage: p", "p", "why");
+        assert_eq!(
+            (usage.code, usage.stderr.as_str()),
+            (2, "usage: p\np: error: why\n")
+        );
+    }
 
     #[test]
     fn a_site_allows_its_file_and_item_and_a_family_any_item() {

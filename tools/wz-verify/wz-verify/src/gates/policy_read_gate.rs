@@ -373,9 +373,12 @@ pub fn check(corpus: &Corpus, allowed: &[Site]) -> Result<(Vec<String>, usize), 
     Ok((findings, found.len()))
 }
 
+/// The gate, as the registry finds it.
+pub const GATE: &dyn Gate = &PolicyRead;
+
 impl Gate for PolicyRead {
-    fn name(&self) -> &'static str {
-        "policy-read"
+    fn python(&self) -> &'static str {
+        "scripts/lib/policy_read_gate.py"
     }
 
     fn check(&self, cx: &Context) -> Report {
@@ -394,7 +397,7 @@ impl Gate for PolicyRead {
                 ALLOWED.len()
             ));
         } else {
-            report.failed = true;
+            report.code = 1;
             report.err("policy-read FAIL:");
             for line in findings {
                 report.err(format!("  - {line}"));
@@ -422,7 +425,7 @@ impl Gate for PolicyRead {
         if failures.is_empty() {
             report.out("  policy-read: selftest OK");
         } else {
-            report.failed = true;
+            report.code = 1;
             for line in failures {
                 report.err(format!("  policy-read SELFTEST FAIL: {line}"));
             }
