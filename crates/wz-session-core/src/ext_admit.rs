@@ -2328,7 +2328,19 @@ impl<'a> sce_forge_runtime::codec::ChainHook<'a, wz_codecs::query_ext_entry::Que
     ),
     any(
         feature = "codec-join",
-        all(feature = "storage-profile", feature = "alloc")
+        all(feature = "storage-profile", feature = "alloc"),
+        // `read_control`'s OAM arm in a build that reads no handshake message, which has no hook
+        // of its own to show the chain to.
+        all(
+            feature = "codec-frame",
+            feature = "session-unicast",
+            not(any(
+                feature = "codec-init-body",
+                feature = "codec-open-body",
+                feature = "codec-close",
+                feature = "codec-keep-alive"
+            ))
+        )
     )
 ))]
 pub(crate) fn transport_read_hook<'a>(rules: ChainRules, mid: u8) -> ChainAdmission<'a, 'a> {
@@ -2507,7 +2519,19 @@ const fn keeps_chain(carrier: ExtCarrier) -> bool {
     )),
     any(
         feature = "codec-join",
-        all(feature = "storage-profile", feature = "alloc")
+        all(feature = "storage-profile", feature = "alloc"),
+        // `read_control`'s OAM arm in a build that reads no handshake message, which has no hook
+        // of its own to show the chain to.
+        all(
+            feature = "codec-frame",
+            feature = "session-unicast",
+            not(any(
+                feature = "codec-init-body",
+                feature = "codec-open-body",
+                feature = "codec-close",
+                feature = "codec-keep-alive"
+            ))
+        )
     )
 ))]
 pub(crate) fn transport_read_hook(_rules: ChainRules, _mid: u8) {}
