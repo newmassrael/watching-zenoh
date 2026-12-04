@@ -14,8 +14,8 @@
 //!   process of its own (this executable, started again on one test with the point in its
 //!   environment), because a failed allocation may end the process, and a process must be judged
 //!   from outside then. A run ends in one of three ways: the call returned (its code, and once the
-//!   sessions are closed whether every closure was dropped, both transports were let go and the
-//!   process holds no more allocations than the run with no failure); the process ended in Rust's
+//!   sessions are closed whether every closure was dropped, both transports were let go and no
+//!   block made while the call ran is still live); the process ended in Rust's
 //!   allocation-failure handler (it aborts, with its message on stderr); or anything else (a
 //!   signal, a failed assertion, a run that did not end in time), which fails every build.
 //! * **The allocations of traffic between open sessions.** Once both sessions are open and
@@ -25,6 +25,13 @@
 //! A run is the library and nothing more: the tokio runtime's lock-order checker, an instrument
 //! of a debug build that allocates a stack under std's backtrace lock, is off in it (`run_child`).
 //!
+//! What a call leaves behind is the blocks made while it ran that are still live once the
+//! sessions are closed and the process has settled, followed by address
+//! (`pipe_pair::window_blocks_live`): the run with no failure leaves none, and neither may a run
+//! whose call met its failure. A count of every block the process holds would also take in what
+//! the process makes once for its life outside the call (the runtime's threads, a lock table grown
+//! to their number, a timer's task that ends at its next wake), which moves from run to run.
+//!
 //! What a build is held to depends on its memory, which `MEMORY_TAKEN_AT_OPEN` and
 //! `CALLS_AFTER_OPEN_ALLOCATE` state. A build that answers a failed allocation of its open with a
 //! named error leaves nothing behind there, which is asserted; one whose open takes its memory
@@ -32,7 +39,10 @@
 //! after the open allocates as it runs on a heap engine, and the sweep holds it to what every
 //! build owes (no other end of a run, no panic, the counter sees the heap's allocations); on an
 //! engine that took the session's memory at the open it allocates nothing, and neither does
-//! traffic between open sessions, which is asserted.
+//! traffic between open sessions, which is asserted. A put allocates nothing on either engine
+//! (`Call::allocates_after_open`). Where a call is held to no allocation, the run also counts
+//! what opening its sessions allocated, which must be more than none: the counter sees the heap,
+//! so the call's 0 is a reading.
 //!
 //! The allocator and the two sessions over the pipe are `support/pipe_pair.rs`'s, which the
 //! no-heap measurement (`no_heap_after_open.rs`) shares; the allocator is installed below as this
@@ -60,7 +70,8 @@ mod pipe_pair;
 use pipe_pair::{
     close_window, config_over, count_panics, declare_queryable, declare_subscriber, get,
     open_window, payload, put, query_closure, reply_closure, sample_closure, view, wait_for,
-    Injecting, Pair, DATA_KEY, DECLARED_KEY, LIVE_ALLOCATIONS, PANICS, WAIT_BOUND,
+    window_blocks_live, window_blocks_unfollowed, Injecting, Pair, DATA_KEY, DECLARED_KEY, PANICS,
+    WAIT_BOUND,
 };
 
 /// Whether this build answers every failed allocation with a named error and leaves nothing
@@ -70,10 +81,11 @@ use pipe_pair::{
 /// build sets this from its feature.
 const MEMORY_TAKEN_AT_OPEN: bool = false;
 
-/// Whether the calls after a session's open take memory as they run. The tokio engine's do, from
-/// the heap. The cooperative engine takes a session's memory at `z_open` and none after (Layer
-/// C1nh holds that per operation family): there a declaration, a put and a get make no allocation
-/// for a failure to meet, and traffic between open sessions makes none.
+/// Whether the calls after a session's open take memory as they run. The tokio engine's
+/// declarations and gets do, from the heap. The cooperative engine takes a session's memory at
+/// `z_open` and none after (Layer C1nh holds that per operation family): there a declaration, a
+/// put and a get make no allocation for a failure to meet, and traffic between open sessions makes
+/// none.
 const CALLS_AFTER_OPEN_ALLOCATE: bool = cfg!(feature = "engine-tokio");
 
 /// The codes a call may answer a failed allocation with: pico's own for it
@@ -86,16 +98,16 @@ const NAMED_ALLOCATION_ERRORS: [ZResult; 1] = [Z_ERR_SYSTEM_OUT_OF_MEMORY];
 #[global_allocator]
 static ALLOCATOR: Injecting = Injecting;
 
-/// The fewest allocations the process held while it settled: the lowest count seen, once no
-/// lower one has been seen for `quiet`, or at `longest`. A thread that is ending frees what it
-/// held as it ends, so a single reading taken at once would count it.
-fn settled_allocations(quiet: Duration, longest: Duration) -> isize {
+/// The fewest blocks of the last window still live while the process settled: the lowest count
+/// seen, once no lower one has been seen for `quiet`, or at `longest`. A thread that is ending
+/// frees what it held as it ends, so a single reading taken at once would count it.
+fn settled_window_blocks(quiet: Duration, longest: Duration) -> u64 {
     let start = Instant::now();
-    let mut lowest = LIVE_ALLOCATIONS.load(Ordering::SeqCst);
+    let mut lowest = window_blocks_live();
     let mut lowest_at = start;
     while start.elapsed() < longest && lowest_at.elapsed() < quiet {
         std::thread::sleep(Duration::from_millis(20));
-        let now = LIVE_ALLOCATIONS.load(Ordering::SeqCst);
+        let now = window_blocks_live();
         if now < lowest {
             lowest = now;
             lowest_at = Instant::now();
@@ -130,6 +142,16 @@ impl Call {
     /// Whether the call runs on a session already open, so takes what the open reserved.
     fn after_open(self) -> bool {
         !matches!(self, Call::Open)
+    }
+
+    /// Whether the call, run on a session already open, allocates as it runs. A put does not on
+    /// either engine: its message is written in what the open took, and a key view is read in
+    /// place (`keyexpr_canon::is_canonical`).
+    fn allocates_after_open(self) -> bool {
+        match self {
+            Call::Put => false,
+            _ => CALLS_AFTER_OPEN_ALLOCATE,
+        }
     }
 
     fn name(self) -> &'static str {
@@ -208,7 +230,11 @@ fn run_once(call: Call, point: u64) {
     count_panics();
     end_at_once_on_abort();
     unsafe {
+        // What opening the sessions allocates, the reading that shows the counter sees the heap
+        // where the call is held to no allocation.
+        open_window(0);
         let mut pair = Pair::open(call != Call::Open);
+        let opened = close_window().allocations;
         let counts = Arc::clone(&pair.counts);
         let (rc, seen) = match call {
             Call::Open => {
@@ -282,18 +308,19 @@ fn run_once(call: Call, point: u64) {
             }
         };
         let (balanced, dropped) = pair.close();
-        // What the process holds once everything is closed, read where it is judged: a run whose
-        // call returned after its failure, and the run with no failure it is held to.
-        let held = if seen.fired || point == 0 {
-            settled_allocations(Duration::from_millis(300), Duration::from_secs(3))
+        // The blocks made in the call that are still live once everything is closed, read where
+        // they are judged: a run whose call returned after its failure, and the run with no failure.
+        let left = if seen.fired || point == 0 {
+            settled_window_blocks(Duration::from_millis(300), Duration::from_secs(3))
         } else {
             0
         };
         println!(
-            "{VERDICT_PREFIX} fired={} rc={rc} allocations={} held={held} balanced={} \
-             dropped={} panics={}",
+            "{VERDICT_PREFIX} fired={} rc={rc} allocations={} opened={opened} left={left} \
+             unfollowed={} balanced={} dropped={} panics={}",
             u8::from(seen.fired),
             seen.allocations,
+            window_blocks_unfollowed(),
             u8::from(balanced),
             u8::from(dropped),
             PANICS.load(Ordering::SeqCst),
@@ -307,7 +334,12 @@ struct Verdict {
     fired: bool,
     rc: ZResult,
     allocations: u64,
-    held: isize,
+    /// What opening the run's sessions allocated.
+    opened: u64,
+    /// The blocks made in the call still live once everything was closed and the process settled.
+    left: u64,
+    /// The blocks made in the call the allocator could not follow.
+    unfollowed: u64,
     balanced: bool,
     dropped: bool,
     panics: usize,
@@ -319,7 +351,9 @@ fn parse_verdict(stdout: &str) -> Option<Verdict> {
         fired: field(line, "fired")? == "1",
         rc: field(line, "rc")?.parse().ok()?,
         allocations: field(line, "allocations")?.parse().ok()?,
-        held: field(line, "held")?.parse().ok()?,
+        opened: field(line, "opened")?.parse().ok()?,
+        left: field(line, "left")?.parse().ok()?,
+        unfollowed: field(line, "unfollowed")?.parse().ok()?,
         balanced: field(line, "balanced")? == "1",
         dropped: field(line, "dropped")? == "1",
         panics: field(line, "panics")?.parse().ok()?,
@@ -503,8 +537,8 @@ struct Tally {
 }
 
 impl Tally {
-    /// Judge the run of `point` against the run with no failure.
-    fn judge(&mut self, call: Call, point: u64, outcome: Outcome, reference: &Verdict) {
+    /// Judge the run of `point`.
+    fn judge(&mut self, call: Call, point: u64, outcome: Outcome) {
         let mut broke = Vec::new();
         match outcome {
             Outcome::Broken(why) => broke.push(why),
@@ -522,6 +556,12 @@ impl Tally {
                 if !verdict.dropped {
                     broke.push("a transport was not let go".to_owned());
                 }
+                if verdict.unfollowed != 0 {
+                    broke.push(format!(
+                        "{} block(s) of the call were not followed",
+                        verdict.unfollowed
+                    ));
+                }
                 if !verdict.fired {
                     if verdict.rc != Z_OK {
                         broke.push(format!(
@@ -537,10 +577,10 @@ impl Tally {
                             verdict.rc
                         ));
                     }
-                    if verdict.held > reference.held {
+                    if verdict.left != 0 {
                         broke.push(format!(
-                            "left {} allocation(s) behind once closed",
-                            verdict.held - reference.held
+                            "left {} block(s) made in the call live once closed",
+                            verdict.left
                         ));
                     }
                     if verdict.rc == Z_OK {
@@ -600,16 +640,30 @@ fn sweep(call: Call) {
          {reference:?}",
         call.name()
     );
-    if call.after_open() && !CALLS_AFTER_OPEN_ALLOCATE {
+    assert!(
+        reference.left == 0 && reference.unfollowed == 0,
+        "{}: the run with no failure leaves no block made in the call live once closed: \
+         {reference:?}",
+        call.name()
+    );
+    if call.after_open() && !call.allocates_after_open() {
+        assert!(
+            reference.opened > 0,
+            "{}: opening the sessions allocated nothing, so the counter sees nothing and the \
+             call's count is no reading",
+            call.name()
+        );
         assert_eq!(
             reference.allocations,
             0,
-            "{}: the session took its memory at the open, and a call on it allocates none",
+            "{}: the session took the call's memory at the open, and the call allocates none",
             call.name()
         );
         eprintln!(
-            "{} ({engine}): no allocation in the call, so no point of it to fail",
-            call.name()
+            "{} ({engine}): no allocation in the call ({} in opening its sessions), so no point \
+             of it to fail",
+            call.name(),
+            reference.opened
         );
         return;
     }
@@ -651,7 +705,7 @@ fn sweep(call: Call) {
         for (point, run) in runs {
             let outcome = run.join().expect("a run's reader ends");
             let ended_here = matches!(&outcome, Outcome::Returned(verdict) if !verdict.fired);
-            tally.judge(call, point, outcome, &reference);
+            tally.judge(call, point, outcome);
             // The points of a batch come in order, so the first that ends is the least.
             if ended_here && point > reach && end.is_none() {
                 end = Some(point);
@@ -663,11 +717,11 @@ fn sweep(call: Call) {
     let mut report = String::new();
     let _ = write!(
         report,
-        "{} ({engine}): {reach} allocation(s) in the call with none failed, {} held once closed; \
+        "{} ({engine}): {reach} allocation(s) in the call with none failed, {} left once closed; \
          points 1 to {} run: ended in the allocation-failure handler {}, returned a named error \
          {}, returned Z_OK {}, not reached {}",
         call.name(),
-        reference.held,
+        reference.left,
         next - 1,
         tally.in_the_handler,
         tally.named_errors,
@@ -682,6 +736,116 @@ fn sweep(call: Call) {
         call.name(),
         tally.failures.join("\n  ")
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// The left-behind reading, and the declarations it is narrowed to.
+
+/// Points that fail inside a declaration's own tables on the tokio engine (a publisher's third
+/// allocation, a subscriber's third and thirty-sixth), each run `DECLARE_REPEATS` times: a block a
+/// failure there left would show in every run, where a count of every block the process holds
+/// moved by a few from run to run either way.
+const DECLARE_POINTS: [(Call, u64); 3] = [
+    (Call::DeclarePublisher, 3),
+    (Call::DeclareSubscriber, 3),
+    (Call::DeclareSubscriber, 36),
+];
+const DECLARE_REPEATS: usize = 4;
+
+/// The verdict of the run of `call` whose `point`-th allocation fails, which must have returned.
+fn returned(call: Call, point: u64) -> Verdict {
+    match outcome(run_child(
+        call.test_name(),
+        &format!("{}:{point}", call.name()),
+    )) {
+        Outcome::Returned(verdict) => verdict,
+        other => panic!(
+            "{} at {point}: the run did not return: {other:?}",
+            call.name()
+        ),
+    }
+}
+
+#[test]
+#[ignore = "the reading the sweeps judge by; Layer S runs via --ignored"]
+fn the_left_behind_reading_counts_the_blocks_a_window_made_and_kept() {
+    let before = std::hint::black_box(Box::new([0u8; 48]));
+    open_window(0);
+    let kept = std::hint::black_box(Box::new([1u8; 48]));
+    drop(std::hint::black_box(Box::new([2u8; 48])));
+    drop(before);
+    let mut grown: Vec<u8> = std::hint::black_box(Vec::with_capacity(8));
+    let seen = close_window();
+    // Moved by a reallocation after the window closed, the block is still the window's.
+    grown.reserve(4096);
+    assert!(
+        seen.allocations >= 3,
+        "the window counted its three blocks: {}",
+        seen.allocations
+    );
+    assert_eq!(
+        window_blocks_live(),
+        2,
+        "the kept block and the grown one are live, the one let go of and the one made before \
+         the window are not"
+    );
+    drop(grown);
+    assert_eq!(
+        window_blocks_live(),
+        1,
+        "the grown block was let go of where it moved"
+    );
+    drop(kept);
+    assert_eq!(
+        window_blocks_live(),
+        0,
+        "every block of the window was let go of"
+    );
+    assert_eq!(
+        window_blocks_unfollowed(),
+        0,
+        "the table followed every block"
+    );
+}
+
+#[test]
+#[ignore = "runs processes of its own; Layer S runs via --ignored"]
+fn a_declaration_that_meets_a_failed_allocation_leaves_none_of_its_blocks() {
+    if !Call::DeclarePublisher.allocates_after_open() {
+        eprintln!("a declaration allocates nothing after the open, so no point of it fails");
+        return;
+    }
+    // The control: with no failure, a declaration leaves none of its blocks live once closed.
+    for call in [Call::DeclarePublisher, Call::DeclareSubscriber] {
+        let control = returned(call, 0);
+        assert!(
+            !control.fired
+                && control.rc == Z_OK
+                && control.left == 0
+                && control.unfollowed == 0
+                && control.allocations > 0,
+            "{}: the run with no failure allocates, returns Z_OK and leaves no block of the call \
+             live: {control:?}",
+            call.name()
+        );
+    }
+    for (call, point) in DECLARE_POINTS {
+        for _ in 0..DECLARE_REPEATS {
+            let verdict = returned(call, point);
+            assert!(
+                verdict.fired,
+                "{} at {point}: the run no longer reaches the point, so it tests nothing: \
+                 {verdict:?}",
+                call.name()
+            );
+            assert!(
+                verdict.left == 0 && verdict.unfollowed == 0,
+                "{} at {point}: left {} block(s) made in the call live once closed: {verdict:?}",
+                call.name(),
+                verdict.left
+            );
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
