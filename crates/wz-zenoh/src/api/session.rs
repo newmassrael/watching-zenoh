@@ -54,7 +54,7 @@ use zenoh_runtime::ZRuntime;
 #[cfg(feature = "unstable")]
 use crate::api::cancellation::CancellationToken;
 #[cfg(feature = "unstable")]
-use crate::api::info::{Face, FaceSink, Link, LinkEvent, Transport, TransportEvent};
+use crate::api::info::{Face, FaceLedger, FaceSink, Link, LinkEvent, Transport, TransportEvent};
 #[cfg(feature = "unstable")]
 use crate::api::sample::SourceInfo;
 #[cfg(feature = "unstable")]
@@ -4928,7 +4928,7 @@ impl SessionInner {
             _notifier: notifier,
         });
         let told = delivery.clone();
-        let ledger = Arc::new(wz_capi_core::faces::FaceLedger::<Transport>::new());
+        let ledger = Arc::new(FaceLedger::<Transport>::new());
         let kept = ledger.clone();
         let id = self.watch_faces_for(
             &self.transport_listeners,
@@ -4977,7 +4977,7 @@ impl SessionInner {
         });
         let told = delivery.clone();
         let filter = transport.clone();
-        let ledger = Arc::new(wz_capi_core::faces::FaceLedger::<Link>::new());
+        let ledger = Arc::new(FaceLedger::<Link>::new());
         let kept = ledger.clone();
         let id = self.watch_faces_for(
             &self.link_listeners,

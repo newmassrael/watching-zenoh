@@ -532,6 +532,81 @@ impl Face {
 #[cfg(feature = "unstable")]
 pub(crate) type FaceSink = std::sync::Arc<dyn Fn(SampleKind, &Face) + Send + Sync>;
 
+/// What a connectivity listener has been told is up, so that each transport or link is reported
+/// up once and down once, whichever way the listener learns of it.
+///
+/// A listener learns of a transport twice when its history is asked for: the engine tells it of
+/// the faces from the moment the watch is made, and the history lists the faces that are open
+/// when it looks. A face that comes up between the two is in both. Counted as two, it makes an
+/// observer that waits for `n` transports stop at `n - 1` (upstream's regions test, scenario 7,
+/// waits for three peers of a router and was let through with two, which started its
+/// publications before the third peer was linked). Upstream makes the watch and the listing one
+/// step; the engines here take them as two, so the listener keeps the state that makes the order
+/// between them not matter: a face already told up is not told up again. A down is always told:
+/// it comes from the watch alone, so it cannot be told twice, and a listener declared without
+/// history was never told of the faces that were up before it, which still go down for it.
+#[cfg(feature = "unstable")]
+pub(crate) struct FaceLedger<K>(std::sync::Mutex<Vec<K>>);
+
+#[cfg(feature = "unstable")]
+impl<K: PartialEq + Clone> FaceLedger<K> {
+    /// A ledger that has been told of nothing.
+    pub(crate) fn new() -> Self {
+        Self(std::sync::Mutex::new(Vec::new()))
+    }
+
+    /// Whether `key` is newly up, and so is to be told.
+    pub(crate) fn up(&self, key: &K) -> bool {
+        let mut told = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if told.contains(key) {
+            return false;
+        }
+        told.push(key.clone());
+        true
+    }
+
+    /// Forget `key`, which is down: it is told up again if it comes back. Always `true`, a down
+    /// being told whether or not the listener was told of the face coming up.
+    pub(crate) fn down(&self, key: &K) -> bool {
+        let mut told = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(at) = told.iter().position(|held| held == key) {
+            told.swap_remove(at);
+        }
+        true
+    }
+}
+
+#[cfg(all(test, feature = "unstable"))]
+mod face_ledger_tests {
+    use super::FaceLedger;
+
+    /// A face that is in the history and is also told live is reported once. This test fails
+    /// (the observer counts the face twice) when a listener reports without the ledger.
+    #[test]
+    fn a_face_told_by_the_history_and_by_the_watch_is_reported_once() {
+        let told = FaceLedger::new();
+        assert!(told.up(&7), "the history lists the face: reported");
+        assert!(!told.up(&7), "the watch tells of the same face: not again");
+        assert!(told.down(&7), "it goes down: reported");
+        assert!(told.up(&7), "it comes up again: reported again");
+    }
+
+    /// A listener without history is told of no face that was up before it, and still of its
+    /// going down; the face that comes back is told up as a new one.
+    #[test]
+    fn a_down_for_a_face_never_told_up_is_reported() {
+        let told = FaceLedger::<u8>::new();
+        assert!(told.down(&1));
+        assert!(told.up(&1));
+    }
+}
+
 // `Link::empty` is an `internal` door, so the test is held to the build that has it.
 #[cfg(all(test, feature = "unstable", feature = "internal"))]
 mod interfaces_iter_tests {
