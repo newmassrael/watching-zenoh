@@ -5,6 +5,7 @@ use super::*;
 
 use std::sync::Mutex;
 
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 use wz_session_core::zid_hex::zid_to_zenoh_hex;
 
 /// One sample a host sent: its kind, its payload's length, its time word and its number.
@@ -32,6 +33,7 @@ impl Sent {
 }
 
 /// Options with no cache and no detection, numbered by sequence number.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 fn plain() -> AdvancedPublisherOptions {
     AdvancedPublisherOptions {
         cache: None,
@@ -41,6 +43,7 @@ fn plain() -> AdvancedPublisherOptions {
 }
 
 /// The block of a publisher on `key` with `options`, its plain publisher holding id 7.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 fn block_on(
     key: &str,
     options: AdvancedPublisherOptions,
@@ -52,6 +55,7 @@ fn block_on(
 }
 
 /// A cache in a ring of `span` bytes, as a session that reserved one at its open keeps it.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 fn in_ring(config: CacheConfig, span: usize) -> Option<CacheStore> {
     CacheStore::in_ring(
         config,
@@ -62,6 +66,7 @@ fn in_ring(config: CacheConfig, span: usize) -> Option<CacheStore> {
 /// A plan that cannot stamp refuses timestamp sequencing and one that can accepts it: the
 /// precondition is the host's answer, which is what lets a host with its own clock answer for
 /// itself. Turned red by a plan that ignores `stamps`.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn timestamp_sequencing_follows_the_hosts_answer() {
     let options = AdvancedPublisherOptions {
@@ -96,6 +101,7 @@ fn miss_detection_numbers_the_samples_whatever_the_sequencing_said() {
 
 /// The `@adv` key names the entity id under sequence numbers and the timestamped chunk otherwise.
 /// Turned red by a key that names the id whatever the sequencing.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn the_adv_key_names_the_id_only_for_a_numbered_publisher() {
     let zid = zid_to_zenoh_hex(&[0x01]);
@@ -127,6 +133,7 @@ fn the_adv_key_names_the_id_only_for_a_numbered_publisher() {
 /// A base whose `@adv` key the declare seam refuses is refused by the plan, before anything is
 /// declared, whatever the publisher declares: the beacon is a push, which no send seam checks.
 /// Turned red by a plan that checks the base alone, which is canonical.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn a_base_whose_adv_key_is_refused_is_refused_before_anything_is_declared() {
     assert!(matches!(
@@ -137,6 +144,7 @@ fn a_base_whose_adv_key_is_refused_is_refused_before_anything_is_declared() {
 
 /// The plain publisher is declared with the publisher's own wire knobs, so its matching reads the
 /// locality its samples go out with. Turned red by a publisher declared with a bare put's options.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn the_plain_publisher_is_declared_with_the_samples_knobs() {
     let plan = PublisherPlan::check(
@@ -158,6 +166,7 @@ fn the_plain_publisher_is_declared_with_the_samples_knobs() {
 /// A delete is the put's one body with the Del kind and no value: it goes out as a Del with no
 /// payload, takes the next number of the same counter, and its cache keeps it beside the puts.
 /// Turned red by a delete that leaves the kind of the put it is written with.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn a_delete_is_sent_and_kept_as_a_del_through_the_puts_body() {
     let config = CacheConfig {
@@ -204,6 +213,7 @@ fn a_delete_is_sent_and_kept_as_a_del_through_the_puts_body() {
 }
 
 /// A node clock under the `trusted-only` policy (`true`) or `always` (`false`).
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 fn node_clock(trusted_only: bool) -> NodeHlc {
     NodeHlc::for_node_over_source_by(
         &[0x01],
@@ -220,6 +230,7 @@ fn node_clock(trusted_only: bool) -> NodeHlc {
 /// sample cannot go out without a time: it is refused, nothing is sent, and no number is taken.
 /// Once the clock is reported synchronised the sample carries its time. Turned red by a refused
 /// sample that took a number, or one stamped from the wall clock instead.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn a_trusted_only_node_refuses_a_sample_until_its_clock_is_trusted() {
     let hlc = node_clock(true);
@@ -255,6 +266,7 @@ fn a_trusted_only_node_refuses_a_sample_until_its_clock_is_trusted() {
 
 /// With the policy off (`always`, the default and upstream's) the node's clock stamps every
 /// sample whatever its standing. Turned red by a refusal under `always`.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn with_the_policy_off_every_sample_carries_the_node_clocks_time() {
     let hlc = node_clock(false);
@@ -328,6 +340,7 @@ fn refused_time_and_numbers(order: NumberOrder, after_refusal: u32) {
 
 /// A refusal of the host's send is the put's, and the sample is not kept: a cache never answers a
 /// recovery with a sample no peer was sent. Turned red by a sample kept before it is sent.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn a_sample_the_host_could_not_send_is_not_kept() {
     let block = block_on(
@@ -502,6 +515,7 @@ fn a_puts_kept_record_carries_the_stamps_the_wire_carried() {
 /// A cache in a ring refuses a sample whose record is longer than the whole ring before the sample
 /// takes a time or a number, and nothing is sent; a record of the ring's length is sent and kept,
 /// numbered as if the refusal had not been. Turned red by a room check after the send.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn a_cache_in_a_ring_refuses_a_record_past_the_ring_before_anything_is_sent() {
     // Room for 256 bytes of records: a header of 88, the key's 9 and a payload of 159.
@@ -530,6 +544,7 @@ fn a_cache_in_a_ring_refuses_a_record_past_the_ring_before_anything_is_sent() {
 
 /// Put options lending an attachment and an encoding of `text/plain`, as a C program's put lends
 /// them.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 fn lent_options(attachment: &[u8]) -> AdvancedPutOptions<'_> {
     AdvancedPutOptions::default()
         .with_attachment_lent(attachment)
@@ -542,6 +557,7 @@ fn lent_options(attachment: &[u8]) -> AdvancedPutOptions<'_> {
 /// A lent attachment and a lent schema count in a record as owned ones do: beside a payload of
 /// one byte they pass the ring, and alone they fill it. Turned red by a record that leaves the
 /// lent parts out of its length.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn a_lent_attachment_and_schema_count_in_the_record() {
     // 256 bytes of records: a header of 88, the key's 9, the schema's 10 and an attachment of 149.

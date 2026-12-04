@@ -623,6 +623,7 @@ fn a_get_whose_source_was_swept_closes_no_other_source() {
 /// KNOWN source under the same in-flight pull must still recover, and a new
 /// source with NO pull in flight must still recover.
 #[cfg(feature = "advanced-history")]
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn a_beacon_from_a_new_source_is_skipped_only_while_a_global_pull_is_running() {
     let new_state = |global: usize| {
@@ -768,6 +769,7 @@ fn a_beacon_of_a_source_with_nothing_delivered_asks_with_its_get_out_under_zenoh
 /// does not take leaves the source with no job. Turned red by a job signal that reaches the
 /// callback by a path of its own, or none outside a walk.
 #[cfg(feature = "advanced-history")]
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn a_machine_without_an_engine_hands_its_job_starts_and_stops_to_its_callback() {
     let jobs = Arc::new(Mutex::new(Vec::<JobOut>::new()));
@@ -1649,7 +1651,7 @@ unsafe fn over_lent<'p>(
             0,
             usize::MAX,
             false,
-            crate::advanced_contract::AdvancedContract::Zenoh,
+            crate::advanced_contract::AdvancedContract::default(),
         )
     };
     state.on_sample = OnSample::boxed(owned_samples(Box::new(move |s: Sample| {

@@ -94,7 +94,9 @@ struct GetRecord {
     /// The parameters as the get sends them, the reply-keyexpr-any flag included.
     parameters: String,
     /// The parameters the host stated, which the flag rides beside rather than in.
+    #[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
     stated: String,
+    #[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
     destination: Locality,
     legs: Vec<Arc<Mutex<Option<Arc<ReplyCallback>>>>>,
     owner: Option<usize>,
@@ -679,8 +681,10 @@ impl SessionEngine for Script {
             keyexpr: keyexpr.to_owned(),
             parameters: String::from_utf8(opts.sent_parameters().unwrap_or_default().into_owned())
                 .expect("parameters are text"),
+            #[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
             stated: String::from_utf8(opts.parameters.as_deref().unwrap_or_default().to_vec())
                 .expect("parameters are text"),
+            #[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
             destination: opts.allowed_destination,
             legs,
             owner,
@@ -862,6 +866,7 @@ fn sweeps() -> bool {
 
 /// The events of `events` this build records: each one marked as the retention job's (`true`) is
 /// left out of a build that starts no such job.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 fn events_of(events: &[(bool, &str)]) -> Vec<String> {
     events
         .iter()
@@ -945,6 +950,7 @@ fn the_miss_listeners_are_called_in_their_hosts_scope() {
 
 /// A recovering subscriber that sees a gap asks the publisher's cache for the range, buffers what
 /// arrived past the hole, and delivers it in order when the get is over.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn a_gap_asks_the_cache_and_the_get_ends_with_the_last_leg() {
     let script = Script::new(2);
@@ -1076,6 +1082,7 @@ fn a_get_with_no_leg_ends_at_once() {
 
 /// Dropping the subscriber retracts the subscription, cancels the get in flight and delivers
 /// nothing more: the callback the application gave may be freed the moment the handle is.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn a_teardown_cancels_the_get_and_the_ending_legs_deliver_nothing() {
     let script = Script::new(1);
@@ -1458,6 +1465,7 @@ fn a_teardown_outside_a_delivery_waits_for_a_gets_call_on_another_thread() {
 }
 
 /// A heartbeat beacon ahead of what was delivered asks for the bounded range.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn a_heartbeat_beacon_ahead_of_the_stream_asks_for_the_bounded_range() {
     let script = Script::new(1);
@@ -1503,6 +1511,7 @@ fn a_heartbeat_beacon_ahead_of_the_stream_asks_for_the_bounded_range() {
 /// build without the sweep (`advanced-retention`) starts the re-ask alone and keeps the quiet
 /// source, so its next sample past a gap asks for what it missed. Turned red, in the build without
 /// the sweep, by a retention job started there.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn the_periodic_jobs_run_on_the_engine_and_stop_with_the_subscriber() {
     let script = Script::new(1);
@@ -1711,6 +1720,7 @@ fn a_subscriber_sweeps_its_sources_only_where_its_host_asks() {
 /// A subscriber given a period apart from any recovery runs its one job from the declaration and
 /// asks each period all the same, as zenoh-pico reads the period whether or not it recovers.
 /// Turned red by the host reading the period from the recovery alone.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn a_period_given_apart_from_the_recovery_asks_each_period() {
     let script = Script::new(1);
@@ -1738,6 +1748,7 @@ fn jobs_per_source(contract: AdvancedContract) -> AdvancedSubscriberOptions {
 }
 
 /// The publisher's zid as zenoh-pico writes it in an `@adv` key: 32 digits.
+#[cfg(any(feature = "contract-zenoh-pico", not(feature = "contract-zenoh")))]
 fn wide_publisher_hex() -> String {
     String::from_utf8(wz_session_core::zid_hex::wide_hex(&[0x02]).to_vec()).expect("hex digits")
 }
@@ -2039,6 +2050,7 @@ fn a_build_without_the_sweep_starts_no_retention_job() {
 
 /// The startup get is issued after the live subscription, holds the live samples until it ends,
 /// and delivers the history first.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn the_startup_get_holds_live_samples_until_the_history_is_in() {
     let script = Script::new(1);
@@ -2078,6 +2090,7 @@ fn the_startup_get_holds_live_samples_until_the_history_is_in() {
 
 /// A publisher that appears after the subscriber joined has its cache recovered, through the
 /// liveliness subscription that replays the tokens already alive.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn a_late_publisher_has_its_cache_recovered() {
     let script = Script::new(1);
@@ -2126,6 +2139,7 @@ fn a_late_publisher_has_its_cache_recovered() {
 /// neither the heartbeat arm nor the late-publisher arm asks anything for one; a numbered key asks
 /// in each. Turned red by an arm that reads the key apart from the reader and accepts what it
 /// refuses.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn an_adv_key_without_a_numbered_id_asks_nothing_in_either_arm() {
     let script = Script::new(1);
@@ -2272,6 +2286,7 @@ fn a_subscriber_holds_one_count_of_its_engine_for_every_entity() {
 
 /// The detection token is declared last, named with the subscriber's own identity, and the
 /// entities retract in the tokio runtime's order.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn the_detection_token_is_last_and_the_entities_retract_in_order() {
     let script = Script::new(1);
@@ -2398,6 +2413,7 @@ fn a_background_subscriber_retracts_nothing() {
 ///
 /// Declaring the heartbeat subscription in the subscriber's role, or the token on the literal path
 /// past the declarer, reds the list.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn each_entity_is_declared_in_its_own_role_by_the_declarer() {
     #[derive(Default)]
@@ -2700,7 +2716,7 @@ fn shared_on_key(
                     1,
                     usize::MAX,
                     false,
-                    crate::advanced_contract::AdvancedContract::Zenoh,
+                    crate::advanced_contract::AdvancedContract::default(),
                 )
             },
             on_sample,
@@ -2708,7 +2724,7 @@ fn shared_on_key(
             base_keyexpr,
             Locality::SessionLocal,
             1_000,
-            crate::advanced_contract::AdvancedContract::Zenoh,
+            crate::advanced_contract::AdvancedContract::default(),
             super::PlaceBack::Boxed,
         );
     }
@@ -2870,14 +2886,25 @@ fn fill_staging(subscriber: &EngineSubscriber) {
     unsafe { (*shared.state.get()).fill_kept() };
 }
 
-/// The uhlc token of the test's publisher.
+/// The uhlc token of the test's publisher, its zid in the text of the contract the image reads.
 fn timestamped_token() -> String {
-    format!("demo/data/@adv/pub/{}/uhlc/_", publisher_hex())
+    let mut token = String::new();
+    crate::advanced_ke::write_entity_adv_ke(
+        &mut token,
+        crate::advanced_contract::AdvancedContract::default(),
+        "demo/data",
+        crate::advanced_ke::KE_ADV_PUB,
+        &[0x02],
+        None,
+        None,
+    );
+    token
 }
 
 /// A recovery get the walk's staging can neither take nor keep does not go out, and its source's
 /// mark is taken back, so the source's next sample asks again. Turned red by a refused ask that
 /// leaves the mark standing (`stage_recovery`), which asks the source nothing again.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn a_recovery_ask_the_staging_cannot_keep_is_asked_again_by_the_next_sample() {
     let script = Script::new(1);
@@ -2897,6 +2924,7 @@ fn a_recovery_ask_the_staging_cannot_keep_is_asked_again_by_the_next_sample() {
 /// A late publisher's history get the walk's staging cannot keep does not go out, and its source's
 /// mark is taken back, so the publisher's next token asks again. Turned red by a refused ask that
 /// leaves the mark standing (`walk_late_publisher`).
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn a_late_publishers_ask_the_staging_cannot_keep_is_asked_again_by_its_next_token() {
     let script = Script::new(1);

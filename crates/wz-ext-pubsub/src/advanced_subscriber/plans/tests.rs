@@ -11,6 +11,7 @@ use crate::advanced_contract::AdvancedContract::Zenoh;
 #[cfg(any(feature = "contract-zenoh-pico", not(feature = "contract-zenoh")))]
 use crate::advanced_contract::AdvancedContract::ZenohPico;
 #[cfg(feature = "advanced-recovery")]
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 use wz_session_core::zid_hex::zid_to_zenoh_hex;
 
 /// The zid `bytes` held in place, as a parsed token holds it.
@@ -276,6 +277,7 @@ fn recovery_query_timeout_ms_clamps_to_a_live_deadline() {
 /// `wz_advanced_pubsub_zenoh_ext_interop.rs` is what closes this, not a
 /// stricter unit test.
 #[cfg(feature = "advanced-history")]
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn history_selector_emits_max_and_time() {
     // No knobs is no longer "no parameters": `_anyke` is not optional, it is
