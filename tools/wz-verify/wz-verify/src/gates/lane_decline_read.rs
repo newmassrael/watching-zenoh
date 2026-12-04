@@ -318,10 +318,10 @@ fn slice_or_refusal(log: &str, path: &str, lane: &str, wait_s: &str) -> Result<S
 }
 
 const RUN_LOG: &str = "[2026-01-01T00:00:00+0900] INFO  ──── Layer Qz ────\n\
-  Qz SKIP (venv absent)\n\
+\x20 Qz SKIP (venv absent)\n\
 [2026-01-01T00:00:01+0900] INFO  Layer Qz pass (0s)\n\
 [2026-01-01T00:00:01+0900] INFO  ──── Layer G ────\n\
-  G built\n\
+\x20 G built\n\
 [2026-01-01T00:00:02+0900] INFO  Layer G pass (1s)\n";
 
 const COLLIDE_LOG: &str = "[2026-01-01T00:00:00+0900] INFO  ──── Layer B2 ────\n\
