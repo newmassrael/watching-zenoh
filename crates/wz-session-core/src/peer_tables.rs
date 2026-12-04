@@ -330,10 +330,11 @@ impl<P: crate::bounded::LaidOut> PeerTables<P> {
     /// The description of tables at `at` and their rows, a [`PeerTableRows`], at `rows`: a line
     /// for each staging of an interest's answers the build keeps, each lent the answers staged for
     /// a face's peer by a plan (`RowCount::PendingDeclares`), the lent policy's, and the tables'
-    /// handles to the key arena. On the region policy the handles alone: the stagings keep the
-    /// place of their rows, which the set lends them ([`PeerTables::lend_rows`]). What [`place_region`](crate::key_arena::place_region) reads to
-    /// make zeroed tables a peer's; the bounds are stated after ([`Self::limit_to`]), zero bounds
-    /// refusing everything until then.
+    /// handles to the key arena: what a plan walks to lend a peer its tables
+    /// ([`FaceRow::lend_set_at`](crate::face_row::FaceRow::lend_set_at)). On the region policy the
+    /// handles alone, which no open walks: the set lends the stagings their rows and the tables
+    /// the key arena itself ([`PeerTables::lend_rows`], [`PeerTables::keep_keys_in`]). The bounds
+    /// are stated after ([`Self::limit_to`]), zero bounds refusing everything until then.
     pub const fn places(at: usize, rows: usize) -> RegionLines<PEER_TABLE_LINES> {
         let lines = RegionLines::EMPTY.with(
             &SubscriberPeer::<P>::places(

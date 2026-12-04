@@ -6361,6 +6361,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// What the tables' set lends the pending gets' table ([`Self::keyexprs_lend`]).
+    /// Keep the keys of every row the tables make from here on in `keys` ([`Storage::Keys`]): the
+    /// session's key arena, on the lent and the region policies. Tables of no key arena keep no
+    /// key, so a declaration that needs one is refused until they are handed one; a key a row holds
+    /// already stays in the arena it was made in.
+    pub fn keep_keys_in(&mut self, keys: P::Keys) {
+        self.keys = keys;
+    }
+
     /// What the set lends its held replies their rows by.
     #[cfg(feature = "storage-profile")]
     fn held_lend(&self) -> crate::reply_hold::HeldLend<PendingGetHandle, P> {
@@ -6788,9 +6796,10 @@ impl<F: RowCallbacks, P: LaidOut> SessionTables<F, P> {
     /// The description of tables at `at` and their rows, a [`SessionRows`], standing at `rows`: a
     /// line for each column of each table the build keeps and one for the held replies, each lent
     /// the count of [`TableRows`] that holds it, the lent policy's, and the tables' handle to the
-    /// region's key arena. On the region policy the handle alone: the set lends its tables their
-    /// rows ([`SessionTables::lend_rows`]). What [`place_region`](crate::key_arena::place_region)
-    /// reads to make a region's zeroed tables a session's.
+    /// key arena: what a plan walks to lend a session its tables
+    /// ([`lend_region`](crate::key_arena::lend_region)). On the region policy the handle alone,
+    /// which no open walks: the set lends its tables their rows and its key arena itself
+    /// ([`SessionTables::lend_rows`], [`SessionTables::keep_keys_in`]).
     pub const fn places(at: usize, rows: usize) -> RegionLines<SESSION_TABLE_LINES> {
         // The one table of entities is lent the rows of every kind the tables keep, and a
         // subscriber's alone where they keep no other kind.
