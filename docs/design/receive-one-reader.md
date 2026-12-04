@@ -720,6 +720,66 @@ not weigh.
   `FaceRead`), and every receive takes it as a type parameter, so a build compiles one body for its
   one sink and calls it directly. What the row priced is the adapter and the second match.
 
+### 8.7 D1.6: one join for every wait on a call in flight
+
+Read 2026-12-04 on main `78bcc5672b` (D4.5 and the D6 lifecycle landed), before the step's code.
+Ruled by the coordinator the same day on the three points this section names.
+
+**What stands.** Five waits on a call in flight, and two ways of knowing the caller's own call:
+
+| wait | where | what it waits on |
+|---|---|---|
+| a row's join | `CoopEngine::let_go_when_joined` (entities, a get's cancel, the close's walk) | the row's `CallLatch`: `JOINED` said before the row is retired, woken by the last call's end (`CallEnd::Joined`) |
+| an undeclaration after the close | `CoopEngine::wait_for_closed_row` | the row out of its table and no drop under way (`RowReleases`), counted by the close's walk and by `call_ended` |
+| a matching listener's undeclaration | `CoopEngine::undeclare_listener` | a scan of the listener's slot under the session's lock |
+| a periodic job's stop | `stop_ticker` | a scan of the job's row (`Tickers::holds`), its own run known by the runner's word |
+| the door's owners | `wz_capi_pico::ffi::OpenClosures::wait_none` | a count of closures per owner (G3's second copy; D3-10 removes it) |
+
+The caller's own call is known by the engine's deliveries (`Deliveries::delivers_here`: one byte
+without `threads`, the owner's word and a list of the threads beside it with them, per engine) and by
+the door's process-wide table (`ffi::callback_table`, a table of one entry in a build of one thread).
+
+**The rulings.**
+
+1. An undeclaration made after the close waits for its row's drop, wherever the row is let go of (the
+   close's walk, or the last call of a row the close did not join because it was made inside a
+   callback). It is zenoh-pico's contract, held by
+   `an_undeclaration_after_the_close_waits_for_the_rows_call_and_answers_closed`. The count of drops
+   under way stays, inside the one join's body.
+2. The registry of the caller's own call is the engine's: `Deliveries`, per engine, as the port's
+   contract states (`wz_capi_port::EngineDeliveries`: an undeclaration made inside another
+   session's callback waits). The door asks it through a hook, and the process-wide table goes in
+   every build.
+3. A periodic job is a program's or the advanced plane's job (`Tick`), and its stop keeps the
+   undeclaration's contract (a run in flight waited for, the job dropped after its last run, at once
+   inside its own run or a delivery of the engine). It is joined by the same body.
+
+**The step.**
+
+- **D1.6a, one join in L3.** One body, `CoopEngine::join`, over a row's `CallLatch`: said under
+  the session's lock before the row is retired, waited for with no lock held on the deliveries' one
+  notice, the row let go of and dropped by the joiner after the last call's end. A matching
+  listener's row and a periodic job's row carry the latch an entity's row carries: a call or a run
+  pins it, its end unpins it, a stop retires it. The wait after the close is the same body over the
+  close's state: the row's latch where the row still stands, the count of drops under way once the
+  close took it. Deleted: `let_go_when_joined`'s two forms, `wait_for_closed_row`, the scans of
+  `undeclare_listener` and `stop_ticker`, and the job's runner word. Tests:
+  `an_undeclare_returns_after_its_call_on_another_thread_and_the_drop` (threads);
+  `an_undeclare_in_its_own_callback_returns_and_the_drop_follows_the_call` (both forms);
+  a listener's and a job's stop restated on the join; the close's test above kept; the refused case,
+  an undeclaration made inside another session's callback, waits.
+- **D1.6b, the door asks the engine.** `InCallback::here` becomes the hook's question to the
+  engine the door's owner belongs to, and `InCallback::enter` goes where the engine's delivery
+  already marks the thread. Deleted: `ffi::callback_table` and its `enter`, `here` and drop.
+  Three users of the table have no session to ask, and are read before D1.6b's code:
+  the supervision hooks (`supervision.rs`, run on the supervisor's thread), the exported
+  `zext_interface_run_in_callback` (no session in its signature), and the advanced plane's miss
+  callbacks (`advanced.rs` @ `fn in_callback_scope(`).
+
+**Expected bytes** (estimates before the code, on the 12-02 ruler): api (`pico-api-coop-nostd`,
+`threads`) -1.0 to -2.5 KB, client (`pico-client-coop-nostd`) -0.3 to -0.8 KB; read by the
+coordinator once the step lands.
+
 ## 9. Documents it amends, and why
 
 Brought in line at D1.8: each section named below opens with a note of what this design replaced
