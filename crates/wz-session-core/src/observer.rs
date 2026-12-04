@@ -163,6 +163,10 @@ pub struct ApplicationLayerObserver {
     /// on lives on the subscriber plane and the observers listen on all three.
     #[cfg(feature = "declarations-synced-event")]
     declarations_final: crate::decl_sink::SyncedSinks,
+    /// What the dispatches that write each reply where it is made refused
+    /// ([`Self::dispatch_event_replying`]): a reply past the payload bound, refused as a stage
+    /// refuses it, and counted with what the stage refused ([`Self::reply_refusals`]).
+    answered_refusals: crate::reply_stage::ReplyRefusals,
 }
 
 /// A lock that holds the application half the faces of one node share, taken while a face's
@@ -820,6 +824,7 @@ impl ApplicationLayerObserver {
             matching_listeners: crate::limit_binding::Limited::build_default(),
             #[cfg(feature = "declarations-synced-event")]
             declarations_final: crate::decl_sink::SyncedSinks::new(),
+            answered_refusals: crate::reply_stage::ReplyRefusals::default(),
         }
     }
 
@@ -853,6 +858,49 @@ impl ApplicationLayerObserver {
         answers: &dyn DeclareReplySink,
     ) {
         self.fan::<NoKeeper>(event, None, answers);
+    }
+
+    /// [`Self::dispatch_event`] for a host whose queryables answer where they are called, with no
+    /// lock of the session held while they run, as a loop that owns its observer calls them: each
+    /// reply is written into `replies` as its queryable makes it, held to the session's payload
+    /// bound ([`Self::reply_bounds`]; a longer one is refused to the queryable and counted in
+    /// [`Self::reply_refusals`]), and each query's `Final` follows its replies through the same
+    /// sink once every queryable it reached has been called. What one event's queries write leaves
+    /// as one burst ([`ResponseSink::begin_burst`]), opened by its first query, so an event that
+    /// carries none opens none. Nothing of it is staged in the peer's tables. A build that
+    /// dispatches no lent record, or answers no query, writes nothing into `replies`.
+    pub fn dispatch_event_replying<S: ResponseSink>(
+        &mut self,
+        event: IterationEvent<'_, '_>,
+        answers: &dyn DeclareReplySink,
+        replies: &S,
+    ) {
+        #[cfg(all(wz_lent_records, feature = "query-queryable"))]
+        {
+            let mut finals = FinalsAtOnce {
+                sink: replies,
+                burst: None,
+            };
+            let mut pass = crate::reply_pass::ReplyPass::new(
+                self.reply_bounds(),
+                |parts: crate::reply_stage::ReplyParts<'_>| replies.send_reply_parts(parts),
+            );
+            self.fan(event, Some((&mut finals, &mut pass)), answers);
+            let refused = pass.refusals();
+            let counted = &mut self.answered_refusals;
+            counted.staging_full = counted.staging_full.saturating_add(refused.staging_full);
+            counted.payload_too_large = counted
+                .payload_too_large
+                .saturating_add(refused.payload_too_large);
+            if let Some(opened) = finals.burst {
+                replies.end_burst(opened);
+            }
+        }
+        #[cfg(not(all(wz_lent_records, feature = "query-queryable")))]
+        {
+            let _ = replies;
+            self.fan::<NoKeeper>(event, None, answers);
+        }
     }
 
     /// [`Self::dispatch_event`] for a session that keeps what each query owes of its Final itself,
@@ -1138,7 +1186,14 @@ impl ApplicationLayerObserver {
     /// [`Self::with_limits`] stated on either. All zero on the growable backing with no
     /// quota stated, which refuses nothing.
     pub fn reply_refusals(&self) -> crate::reply_stage::ReplyRefusals {
-        self.peers.replies.refusals()
+        let staged = self.peers.replies.refusals();
+        let answered = self.answered_refusals;
+        crate::reply_stage::ReplyRefusals {
+            staging_full: staged.staging_full.saturating_add(answered.staging_full),
+            payload_too_large: staged
+                .payload_too_large
+                .saturating_add(answered.payload_too_large),
+        }
     }
 
     /// How many requests were refused because no `Final` could be owed for them
@@ -1179,6 +1234,40 @@ impl ApplicationLayerObserver {
     /// R311r — type-ungated alongside the underlying buffer.
     pub fn pending_final_count(&self) -> usize {
         self.peers.finals.len()
+    }
+}
+
+/// The keeper of the Finals of a dispatch whose queryables answer where they are called
+/// ([`ApplicationLayerObserver::dispatch_event_replying`]): each query's `Final` is written into
+/// `sink` when its dispatch owes it, after every reply its queryables wrote there, and the first
+/// query of the event opens the burst they all leave in (`burst`, what `begin_burst` answered).
+#[cfg(all(wz_lent_records, feature = "query-queryable"))]
+struct FinalsAtOnce<'s, S: ResponseSink> {
+    sink: &'s S,
+    burst: Option<bool>,
+}
+
+#[cfg(all(wz_lent_records, feature = "query-queryable"))]
+impl<S: ResponseSink> crate::reply_stage::RequestFinals for FinalsAtOnce<'_, S> {
+    fn arrive(&mut self, _rid: crate::wire_id::RequestId) -> bool {
+        if self.burst.is_none() {
+            self.burst = Some(self.sink.begin_burst());
+        }
+        true
+    }
+
+    fn owe_final(&mut self, rid: crate::wire_id::RequestId, qos: crate::sample::QosLevel) {
+        #[cfg(feature = "codec-response-final")]
+        self.sink.send_response_final(rid, qos);
+        // A build that writes no Final ends no query on the wire.
+        #[cfg(not(feature = "codec-response-final"))]
+        let _ = (rid, qos);
+    }
+
+    fn close(&mut self, _rid: crate::wire_id::RequestId) {}
+
+    fn forget(&mut self, rid: crate::wire_id::RequestId) {
+        self.owe_final(rid, crate::sample::QosLevel::DEFAULT);
     }
 }
 
@@ -3637,6 +3726,169 @@ mod shared_half_reconcile_tests {
             written.take(),
             [std::format!("decl {} demo/a 7", id.as_u64())],
             "the carrier's peer is told of the registrar's subscription"
+        );
+    }
+}
+
+#[cfg(all(
+    test,
+    feature = "codec-frame",
+    any(feature = "session-unicast", wz_group_frames),
+    wz_lent_records,
+    feature = "query-queryable",
+    feature = "codec-response-final"
+))]
+mod replying_dispatch_tests {
+    use super::*;
+    use crate::driver_loop::DriverLoopOutcome;
+    use crate::limit_binding::{LimitSpec, Quota};
+    use crate::limits::{MaxReplyPayloadBytes, SessionLimits};
+    use crate::network_message::NetworkMessage;
+    use crate::query_sink::{AnswerParts, ReplyError};
+    use crate::reply_stage::{ReplyParts, ReplyRefusals};
+    use alloc::boxed::Box;
+    use alloc::format;
+    use alloc::string::String;
+    use alloc::vec;
+    use alloc::vec::Vec;
+    use core::cell::RefCell;
+    use wz_codecs::lent::{
+        Query, Request, RequestVariant, Wireexpr, WireexprNonlocal, WireexprVariant,
+    };
+
+    /// A Request of id 42 for `suffix`, in a frame of its own.
+    fn query(suffix: &str) -> DriverLoopOutcome {
+        let keyexpr = Wireexpr {
+            body: WireexprVariant::WireexprNonlocal(WireexprNonlocal {
+                id: 0,
+                suffix_len: Some(suffix.len() as u64).into(),
+                suffix: Some(sce_forge_runtime::codec::Text::try_from(suffix).unwrap()).into(),
+            }),
+        };
+        let request = Request {
+            rid: 42,
+            keyexpr,
+            body: RequestVariant::CodecZenohQuery(Query::default()),
+            ..Request::default()
+        }
+        .try_into_owned_in::<crate::wire::WireStorage>()
+        .unwrap();
+        DriverLoopOutcome::FramePayload {
+            priority: crate::qos::Priority::DEFAULT,
+            reliable: true,
+            sn: 0,
+            messages: vec![NetworkMessage::Request(Box::new(request))],
+            has_ext: false,
+            extensions: crate::driver_loop::FrameExtensions::new(),
+        }
+    }
+
+    /// A link that writes down, in order, what it is handed and each burst it opens and closes.
+    #[derive(Default)]
+    struct Written(RefCell<Vec<String>>);
+
+    impl Written {
+        fn lines(&self) -> Vec<String> {
+            self.0.borrow().clone()
+        }
+    }
+
+    impl ResponseSink for Written {
+        fn send_reply_parts(&self, parts: ReplyParts<'_>) {
+            self.0.borrow_mut().push(format!("reply {}", parts.rid));
+        }
+
+        fn send_response_final(
+            &self,
+            request_id: crate::wire_id::RequestId,
+            _qos: crate::sample::QosLevel,
+        ) {
+            self.0.borrow_mut().push(format!("final {request_id}"));
+        }
+
+        fn begin_burst(&self) -> bool {
+            self.0.borrow_mut().push(String::from("begin"));
+            true
+        }
+
+        fn end_burst(&self, opened: bool) {
+            self.0.borrow_mut().push(format!("end {opened}"));
+        }
+    }
+
+    /// Each reply a queryable makes is written as it makes it, and the query's Final after the
+    /// last of them, all in the one burst the query opened; nothing is staged in the peer's tables.
+    /// Turned red by a dispatch that stages a reply or a Final, writes the Final ahead of a reply,
+    /// or leaves the burst open.
+    #[test]
+    fn each_reply_is_written_where_it_is_made_and_the_final_follows_in_one_burst() {
+        let mut observer = ApplicationLayerObserver::new();
+        observer
+            .with_app(|app| {
+                app.queryables.register("home/temp", |_query, responder| {
+                    assert_eq!(responder.send(AnswerParts::put(b"21.0")), Ok(()));
+                    assert_eq!(responder.send(AnswerParts::put(b"21.5")), Ok(()));
+                })
+            })
+            .expect("a table of the build's bound has room");
+        let written = Written::default();
+        crate::driver_loop::deliver_frame(&query("home/temp"), |event| {
+            observer.dispatch_event_replying(
+                event,
+                &crate::declare_reply_sink::Unanswered,
+                &written,
+            );
+        });
+        assert_eq!(
+            written.lines(),
+            ["begin", "reply 42", "reply 42", "final 42", "end true"]
+        );
+        assert_eq!(observer.pending_reply_count(), 0, "no reply is staged");
+        assert_eq!(observer.pending_final_count(), 0, "no Final is staged");
+    }
+
+    /// A reply longer than the payload bound the session states is refused to the queryable and
+    /// counted with what a stage refuses, and never written; the reply within it, and the Final,
+    /// are. Turned red by a pass that writes past the bound, or a count that drops the refusal.
+    #[test]
+    fn a_reply_past_the_payload_bound_is_refused_counted_and_not_written() {
+        let mut limits = SessionLimits::defaults();
+        let stated = limits.select_max_reply_payload_bytes(Quota::at_most(2));
+        if MaxReplyPayloadBytes::DOMAIN.is_singleton() {
+            assert!(stated.is_err(), "a build of one value refuses two");
+            return;
+        }
+        stated.expect("two is inside the domain");
+        let mut observer = ApplicationLayerObserver::with_limits(&limits);
+        observer
+            .with_app(|app| {
+                app.queryables.register("home/temp", |_query, responder| {
+                    assert_eq!(
+                        responder.send(AnswerParts::put(b"abc")),
+                        Err(ReplyError::PayloadTooLarge)
+                    );
+                    assert_eq!(responder.send(AnswerParts::put(b"ab")), Ok(()));
+                })
+            })
+            .expect("a table of the build's bound has room");
+        let written = Written::default();
+        crate::driver_loop::deliver_frame(&query("home/temp"), |event| {
+            observer.dispatch_event_replying(
+                event,
+                &crate::declare_reply_sink::Unanswered,
+                &written,
+            );
+        });
+        assert_eq!(
+            written.lines(),
+            ["begin", "reply 42", "final 42", "end true"]
+        );
+        assert_eq!(
+            observer.reply_refusals(),
+            ReplyRefusals {
+                staging_full: 0,
+                payload_too_large: 1,
+            }
         );
     }
 }

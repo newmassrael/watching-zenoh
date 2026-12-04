@@ -312,10 +312,10 @@ impl wz_session_core::multicast_reply_sink::MulticastReplyEnqueue for TokioReply
 
 /// R311lq/R311lr/R311md — the AP multicast observer-drain reply sink: the shared
 /// [`MulticastReplySink<Q>`](wz_session_core::multicast_reply_sink::MulticastReplySink)
-/// over the AP [`TokioReplyBacking`]. The application's `on_event` closure drains
-/// its observer's staged replies through it — `flush_query_replies` (the
-/// queryable `Response` plus terminating `ResponseFinal` chain) — and hands it to
-/// the dispatch, which writes the answers to a member's Interests into it (a held
+/// over the AP [`TokioReplyBacking`]. The application's `on_event` closure hands it
+/// to its observer's dispatch, which writes each queryable `Response` into it as the
+/// queryable makes it and the terminating `ResponseFinal` after them
+/// (`dispatch_event_replying`), and the answers to a member's Interests (a held
 /// token's `Declare(DeclToken)` plus terminating `DeclFinal`) — and each
 /// constructed owned reply rides the outbound channel
 /// [`drive_multicast_session`] frames + multicasts.
@@ -5700,11 +5700,11 @@ mod tests {
             &mut link,
             &clock,
             |event| {
-                observer.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered);
-                // Drain only the queryable-reply concern — the multicast loop
-                // does not (yet) carry the liveliness declare / get-prune
-                // planes, so per R311lq it implements only `ResponseSink`.
-                observer.flush_query_replies(&sink);
+                observer.dispatch_event_replying(
+                    event,
+                    &wz_session_core::declare_reply_sink::Unanswered,
+                    &sink,
+                );
             },
             &producer,
         )
@@ -5811,8 +5811,11 @@ mod tests {
             &mut link,
             &clock,
             |event| {
-                observer.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered);
-                observer.flush_query_replies(&sink);
+                observer.dispatch_event_replying(
+                    event,
+                    &wz_session_core::declare_reply_sink::Unanswered,
+                    &sink,
+                );
             },
             &producer,
         )

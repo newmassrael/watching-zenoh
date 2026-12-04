@@ -1236,12 +1236,12 @@ mod tests {
 
     /// R311mb — the queryable observer-staging round trip on the MCU loop: an
     /// inbound `Query` for a registered queryable is dispatched to the observer,
-    /// whose handler stages a `Response` + terminating `ResponseFinal`; the
-    /// `on_event` closure drains them through [`MulticastReplyQueue`]'s
-    /// `ResponseSink` impl into the shared queue, and the loop's `next_tx` seam
-    /// drains the queue back out. The MCU mirror of the AP
+    /// whose handler's `Response` is written into the shared queue as it is made,
+    /// through [`MulticastReplyQueue`]'s `ResponseSink` impl, and the terminating
+    /// `ResponseFinal` after it; the loop's `next_tx` seam drains the queue back
+    /// out. The MCU mirror of the AP
     /// `drive_loop_emits_queryable_reply_over_multicast`. Asserts the observer
-    /// staged exactly one `Response` + one `ResponseFinal` and the seam drained
+    /// wrote exactly one `Response` + one `ResponseFinal` and the seam drained
     /// both — proving the queryable observer -> sink -> next_tx wiring.
     ///
     /// Like the liveliness sibling it asserts on the DRAINED items: the node's
@@ -1254,7 +1254,7 @@ mod tests {
         feature = "codec-response-final"
     ))]
     #[test]
-    fn run_multicast_session_stages_observer_query_replies_into_next_tx() {
+    fn run_multicast_session_writes_observer_query_replies_into_next_tx() {
         use wz_session_core::frame_encode::encode_frame_with_request;
         use wz_session_core::observer::ApplicationLayerObserver;
         use wz_session_core::request_build::build_request_query;
@@ -1315,9 +1315,9 @@ mod tests {
                 .expect("a fresh observer takes the queryable")
         });
 
-        // The reply backing shared between the sink (the observer flushes its
-        // staged query replies through it) and next_tx (drains them back out).
-        // R311md: the observer drains the shared MulticastReplySink<Q>.
+        // The reply backing shared between the sink (each query's replies are
+        // written into it as its queryable makes them, its Final after them) and
+        // next_tx (drains them back out). R311md: the shared MulticastReplySink<Q>.
         use wz_session_core::multicast_reply_sink::MulticastReplySink;
         let queue = MulticastReplyQueue::new();
         let sink = MulticastReplySink::new(queue.clone());
@@ -1337,8 +1337,11 @@ mod tests {
             &link,
             &mut driver,
             |event| {
-                observer.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered);
-                observer.flush_query_replies(&sink);
+                observer.dispatch_event_replying(
+                    event,
+                    &wz_session_core::declare_reply_sink::Unanswered,
+                    &sink,
+                );
             },
             || {
                 let item = drain.pop();
