@@ -344,8 +344,7 @@ pub fn arm_copy(
         findings.push("COPY: no honoured key is path-shaped, so this arm has nothing it can recognise. A population of zero reports green.".to_string());
         return (findings, aside, 0);
     }
-    let mut surfaces: Vec<&(String, SourceLiterals)> =
-        surface_literals.iter().collect();
+    let mut surfaces: Vec<&(String, SourceLiterals)> = surface_literals.iter().collect();
     surfaces.sort_by(|a, b| a.0.cmp(&b.0));
     for (label, sources) in surfaces {
         let mut sources: Vec<&(String, Vec<String>)> = sources.iter().collect();

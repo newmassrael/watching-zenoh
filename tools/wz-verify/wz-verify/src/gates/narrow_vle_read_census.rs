@@ -122,13 +122,19 @@ pub fn enclosing_fns(src: &str) -> Vec<String> {
     let mut pending: Option<(String, i64)> = None;
     let (mut depth, mut nest, mut angle) = (0i64, 0i64, 0i64);
     for line in py::splitlines(&stripped) {
-        let top = stack.last().map(|(name, _)| name.clone()).unwrap_or_default();
+        let top = stack
+            .last()
+            .map(|(name, _)| name.clone())
+            .unwrap_or_default();
         let mut opened = String::new();
         if let Some(m) = FN.match_(line) {
             pending = Some((m.g(1).to_string(), nest));
             angle = 0;
         }
-        let header = pending.as_ref().map(|(name, _)| name.clone()).unwrap_or_default();
+        let header = pending
+            .as_ref()
+            .map(|(name, _)| name.clone())
+            .unwrap_or_default();
         let mut prev = '\0';
         for ch in line.chars() {
             let at_level = pending.as_ref().is_some_and(|(_, at)| nest == *at) && angle <= 0;

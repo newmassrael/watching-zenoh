@@ -346,7 +346,10 @@ fn every_required() -> Vec<String> {
                 format!("bash scripts/run-ci.sh {}", r.needles[1])
             } else if first == "scripts/wz-verify.sh" {
                 // a ported gate, named by its module, through the one entry point
-                format!("bash scripts/wz-verify.sh {} --resolve-if-pinned", r.needles[1])
+                format!(
+                    "bash scripts/wz-verify.sh {} --resolve-if-pinned",
+                    r.needles[1]
+                )
             } else if first.ends_with(".py") && r.needles.len() == 2 {
                 format!("python3 {first} --range x {}", r.needles[1])
             } else if !first.contains('/') {

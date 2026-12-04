@@ -252,8 +252,8 @@ fn mutations(text: &str) -> Vec<(&'static str, String)> {
         None => text.to_string(),
     };
     let deriver = test_body(text, "lost_of_io").unwrap_or_default();
-    let yields_another = Re::new(r"LostCause::OsError\(\w+\)", pyre::NONE)
-        .sub_str(deriver, "LostCause::PeerClosed");
+    let yields_another =
+        Re::new(r"LostCause::OsError\(\w+\)", pyre::NONE).sub_str(deriver, "LostCause::PeerClosed");
     vec![
         ("unmarked refusal", unmarked),
         // M2: a marker naming a test nobody wrote.
@@ -594,7 +594,10 @@ mod tests {
     fn a_cause_is_read_inside_its_own_refusal_or_through_its_deriver() {
         // A site that names no cause is read as having none, not as having the next site's.
         let bare = SOURCE.replace("cause: LostCause::PeerClosed,", "cause,");
-        let line = line_of(&bare, "return LinkEvent::Lost {\n                    cause,");
+        let line = line_of(
+            &bare,
+            "return LinkEvent::Lost {\n                    cause,",
+        );
         assert_eq!(
             audit(&bare).expect("a body"),
             [format!(
@@ -607,7 +610,10 @@ mod tests {
             live.stdout,
             "framing-refusal-gate selftest: FAIL -- the live source is already red\n"
         );
-        let derived_line = line_of(SOURCE, "return LinkEvent::Lost {\n                    cause: crate");
+        let derived_line = line_of(
+            SOURCE,
+            "return LinkEvent::Lost {\n                    cause: crate",
+        );
         let unknown = SOURCE.replace("crate::lost_of_io(&error)", "crate::lost_of_other(&error)");
         assert_eq!(
             audit(&unknown).expect("a body"),

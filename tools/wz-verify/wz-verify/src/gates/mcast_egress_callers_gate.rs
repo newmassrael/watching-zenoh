@@ -847,7 +847,10 @@ mod tests {
         let got = call_sites("crates/x/src/a.rs", src);
         assert_eq!(got.len(), 1, "{}", show_sites(&got));
         assert_eq!((got[0].0, got[0].1), (6, Scope::Prod));
-        assert!(gated_by(&got[0].2, &BTreeSet::from([ATOM_FEATURE.to_string()])));
+        assert!(gated_by(
+            &got[0].2,
+            &BTreeSet::from([ATOM_FEATURE.to_string()])
+        ));
     }
 
     #[test]

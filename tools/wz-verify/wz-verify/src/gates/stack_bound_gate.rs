@@ -749,7 +749,10 @@ impl<'c> Sources<'c> {
     fn lines(&self, path: &str) -> Vec<String> {
         let Some(corpus) = self.corpus else {
             let text = self.text(path).ok().flatten().unwrap_or_default();
-            return py::splitlines(&text).into_iter().map(str::to_string).collect();
+            return py::splitlines(&text)
+                .into_iter()
+                .map(str::to_string)
+                .collect();
         };
         let text = match corpus.text(path) {
             Ok(Some(text)) => Some(text.to_string()),
@@ -1088,7 +1091,8 @@ fn with(rule: &Value, key: &str, value: Value) -> Value {
 /// The sources of a copy of a tree with no git that holds one source and one under a build's
 /// directory, as `Sources` reads them.
 fn walked_copy() -> Result<Vec<String>, String> {
-    let copy = wz_corpus::scratch::TempDir::new("wz-stack-bound-copy-").map_err(|e| e.to_string())?;
+    let copy =
+        wz_corpus::scratch::TempDir::new("wz-stack-bound-copy-").map_err(|e| e.to_string())?;
     let write = |rel: &str, text: &str| -> Result<(), String> {
         let path = copy.path.join(rel);
         if let Some(dir) = path.parent() {
