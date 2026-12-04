@@ -42,7 +42,7 @@
 //! host's: a test whose subject is what those links do (the buffers and slots the session's arena
 //! lends them) runs the links' own code here, where the world's ends would stand in for it.
 
-use std::cell::{Cell, RefCell, UnsafeCell};
+use std::cell::{Cell, RefCell};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::c_int;
@@ -58,7 +58,7 @@ use wz_capi_port::{SessionDrive, SessionEngine, StepRefused, SubscriberSink, Wir
 use wz_runtime_coop::group_transport::NoGroups;
 use wz_runtime_coop::ip_stack::IpLinks;
 use wz_runtime_coop::link_cells::{CellRc, CountKind, OneTask};
-use wz_runtime_coop::link_storage::{copied_receive, RxDrops, TxLender, TxStore};
+use wz_runtime_coop::link_storage::{copied_receive, RxDrops, TxRegion};
 use wz_runtime_coop::session_drive::{
     Dialled, LinkListener, LinkOpenError, LinkProto, LinkWait, LinkWaits, Locator, OpenedLink,
     PendingDial, SessionDatagramLink, SessionLinks, SessionRole, StackWake, WaitOn,
@@ -600,7 +600,7 @@ impl Net {
                 None => PeerBinding::accepting(),
             },
             owner_waits,
-            tx: TxLender::new(SimTx::new()),
+            tx: TxRegion::heap(SESSION_TX_SLOTS, DEFAULT_LINK_MTU),
             rx: RefCell::new(Vec::new()),
             kept: Cell::new(false),
             keeping: Cell::new(false),
@@ -732,38 +732,6 @@ impl Net {
     }
 }
 
-/// An end's outbound storage: the slots its session needs, each the largest frame a link carries.
-pub(super) struct SimTx(Vec<UnsafeCell<u8>>);
-
-impl SimTx {
-    fn new() -> Self {
-        Self(
-            (0..SESSION_TX_SLOTS * DEFAULT_LINK_MTU)
-                .map(|_| UnsafeCell::new(0))
-                .collect(),
-        )
-    }
-}
-
-impl TxStore for SimTx {
-    fn slots(&self) -> usize {
-        SESSION_TX_SLOTS
-    }
-
-    fn slot_len(&self) -> usize {
-        DEFAULT_LINK_MTU
-    }
-
-    fn slot_base(&self, slot: usize) -> *mut u8 {
-        // `UnsafeCell<u8>` is a `u8`, and a pointer to a cell may be written through.
-        self.0
-            .as_ptr()
-            .cast::<u8>()
-            .cast_mut()
-            .wrapping_add(slot.saturating_mul(DEFAULT_LINK_MTU))
-    }
-}
-
 /// One end of a link on the simulated network: its session's outbound sink and its drive loop's
 /// inbound pump in one object. It names no wait for its room and has room at once, as the UDP
 /// link it stands in for (`DatagramFlow`) does: a socket takes a datagram whole, so what fills is a
@@ -774,7 +742,7 @@ pub(super) struct SimEnd {
     id: usize,
     binding: PeerBinding<SocketAddr>,
     owner_waits: bool,
-    tx: TxLender<SimTx>,
+    tx: TxRegion,
     /// The datagram the last receive lent, which lies here until the next receive.
     rx: RefCell<Vec<u8>>,
     /// Whether the datagram lent is kept, for the next receive to lend again.

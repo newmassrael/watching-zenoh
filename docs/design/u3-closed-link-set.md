@@ -932,8 +932,11 @@ variants):
   slots of, one form, `(base, len)` and who gives them back (the session's table that lent them,
   or the allocation the heap profile made at the open); the slot book over it is one non-generic
   body (`acquire`, `grant`, `abort`, `spare`, `claimable`) over `(base, stride, count)`.
-  `RxStore`, `TxStore`, `BufferSource`, `HeapBuffers`, `LentBuffers`, `HeapLinkTx`, `PooledRx`,
-  `PooledTx`, `SlottedTx`, `TxLender` and `LinkStores` go; its `unsafe` is the module's alone.
+  `RxStore`, `TxStore`, `HeapLinkTx`, `PooledRx`, `PooledTx`, `SlottedTx`, `TxLender` and
+  `LinkStores` go (the region lends its slots itself, `257fc9b2c4`); its `unsafe` is the
+  module's alone. Where a link's buffers come from (`BufferSource`, `HeapBuffers`,
+  `LentBuffers`) stays its kind's static choice, as its cells, ports and groups are: one closed
+  value would carry the heap's bodies into a build whose links only borrow.
 - The operations, each one `#[inline(never)]` body: `open_link(&EndpointView, &SocketOps)`,
   `listen_link`, `accept_link`, `read_batch` (a datagram: one read into the region; a stream:
   the length, then the batch, keeping what arrived of either across calls, as pico's flow states
@@ -1096,7 +1099,7 @@ Judged on the finished replacement (L1 to L7, T1 to T5), not step by step:
    received message not above its base; the send count of a put not above its base.
 4. **No old path beside the new**: none of `UdpDriver`, `StreamDriver`, `FixedUdpDriver`,
    `FixedStreamDriver`, `IpDriver`, `UdpStack`, `AddedLink`, `Kinds`, `PlacesLink`,
-   `OwnedOpenSet`, `LinkSet`, `RxStore`, `TxStore`, `BufferSource`, `TxLender`, `LinkStores`,
+   `OwnedOpenSet`, `LinkSet`, `RxStore`, `TxStore`, `TxLender`, `LinkStores`,
    `copied_receive`, `PicoEndpoint`, `locator_text::scheme_of` is left in the tree, and the twin's
    symbols name none; one `impl SessionDatagramLink` and one `impl BoxedLinkDriver` of a unicast
    link on the cooperative path (`LinkBody`), besides the group's driver (D2) and the P5 edges of
@@ -1107,7 +1110,9 @@ Judged on the finished replacement (L1 to L7, T1 to T5), not step by step:
    lent or allocated, udp ports, groups) and hands each link back as a counted handle
    (`SessionLinks`). The counted cells exist only where the crate links `alloc`, which the slot
    profile does not, so one type over both would bring that machinery into the slot profile or
-   leave half its parameters without a meaning there.
+   leave half its parameters without a meaning there. `BufferSource` is not on the list: it is
+   the kind's static choice of where its links' buffers come from, beside `Cells`, `Ports` and
+   `Groups`, and no old path.
 5. **Contract**: the twin's and pico preset's wire bytes unchanged (the drivers' and the stacks'
    tests, the pico interop lanes); `tx-stream-owed` stays the one switch of owed writes, off in the
    pico preset as now.

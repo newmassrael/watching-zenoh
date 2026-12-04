@@ -1,26 +1,19 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The memory a link lends its session to encode outbound frames into, and the book of which
-//! slots of it are out: written once for every link of this crate, the datagram link
-//! (`udp_link`) and the stream link (`stream_link`), because which slot may be lent and when it
-//! comes back is the same decision whatever carries the frame. A link differs only in the bytes it
-//! asks to have left free in front of a frame
-//! ([`TxSlotGrant::headroom`](wz_session_core::link::TxSlotGrant::headroom)): none for a datagram,
-//! whose socket writes its own headers, and the length a streamed batch carries for a stream.
-//!
-//! Where the memory lies is the region's alone ([`TxRegion`]): a table the image declares, buffers
-//! the link allocated, or a buffer of the tables a session lays out in the memory it reserves when
-//! it opens ([`LinkTables`]).
+//! The buffers a link of this crate takes when it opens: from the tables a session lays out in the
+//! memory it reserves when it opens ([`LinkTables`]), from the heap, or from a table the image
+//! declares; and the copying send and receive every link of this crate writes its byte entries
+//! by. What the buffers are, and the lending of outbound slots from them, is the regions' alone
+//! (`crate::link_region`: [`RxRegion`], [`TxRegion`]), written once whatever carries the frame.
 
 use core::cell::Cell;
 
-use wz_session_core::byte_cells::{CellFlag, CountCell, CountedByteCells, LentByteCells};
-use wz_session_core::link::{BoxedLinkDriver, LinkDropCause, LinkSendOutcome, TxSlot, TxSlotGrant};
+use wz_session_core::byte_cells::{CellFlag, CountedByteCells, LentByteCells};
+use wz_session_core::link::{BoxedLinkDriver, LinkDropCause, LinkSendOutcome};
 
 #[cfg(feature = "session-unicast-accept")]
 use crate::link_region::PoolClaim;
-use crate::link_region::{held_bytes, prefixed_bytes, SlotBook};
 pub use crate::link_region::{RxRegion, TxRegion};
 use wz_session_core::qos::Priority;
 use wz_session_core::reliability::Reliability;
@@ -33,134 +26,6 @@ use crate::session_drive::LinkOpenError;
 use crate::session_drive::SessionDatagramLink;
 #[cfg(feature = "alloc")]
 use wz_session_core::link::RxFrame;
-
-/// Where a driver receives into: its own buffer, which it holds for its life, or a buffer of its
-/// session's pool ([`RxRegion::pooled`]), which it holds only while the buffer holds something
-/// of the link's own. Every link of this crate receives into an [`RxRegion`].
-///
-/// Every buffer a type has as its own (`AsMut<[u8]>`: a `Vec<u8>`, a buffer of an image's table)
-/// is one, always there and never given back.
-pub trait RxStore {
-    /// The length of the buffer the link receives into: the largest batch it takes whole.
-    fn capacity(&mut self) -> usize;
-
-    /// The buffer's bytes, claimed from the pool first when the link holds none; `None` when it
-    /// holds none and the pool has none free, and the link then reads nothing.
-    fn bytes(&mut self) -> Option<&mut [u8]>;
-
-    /// The link holds nothing of its own in the buffer any more (no part of a batch, nothing it
-    /// was asked to keep): a pooled buffer goes back to its pool, for any link to read into. What
-    /// the last receive lent may be read until any link of the pool is next asked to receive or be
-    /// serviced, which the session's step holds back while a sample lies in it.
-    fn idle(&mut self) {}
-
-    /// Whether the last ask for the bytes found the pool dry and it is dry still: the link has
-    /// input it cannot read until another link's buffer goes back.
-    fn starved(&self) -> bool {
-        false
-    }
-
-    /// The count of the holders of a buffer of a pool ([`Self::bytes_watched`]).
-    type Count: CountCell;
-
-    /// [`Self::bytes`], with the count of the buffer's holders beside them, read where the link
-    /// writes the bytes: above 1, a payload keeps bytes of the buffer, and the link leaves it
-    /// before it writes below where it has read to ([`Self::leave`]). `None` beside the bytes of
-    /// a buffer no payload can share, the link's own.
-    fn bytes_watched(&mut self) -> Option<(&mut [u8], Option<&Self::Count>)> {
-        self.bytes().map(|bytes| (bytes, None))
-    }
-
-    /// Leave a shared buffer for another of the pool, the bytes `from..to` carried to its front,
-    /// the shared one left to its other holders: `false`, nothing changed, when the pool has no
-    /// other buffer free, and the link then reads nothing until one is.
-    fn leave(&mut self, from: usize, to: usize) -> bool {
-        let _ = (from, to);
-        false
-    }
-
-    /// Whether the buffer is a pool's, given back when idle: what a driver reads to leave out the
-    /// bookkeeping of giving it back for a buffer of the link's own.
-    fn pooled(&self) -> bool {
-        false
-    }
-}
-
-impl<B: AsMut<[u8]>> RxStore for B {
-    // A buffer of the link's own counts no holder: no payload shares it.
-    type Count = Cell<usize>;
-
-    fn capacity(&mut self) -> usize {
-        self.as_mut().len()
-    }
-
-    fn bytes(&mut self) -> Option<&mut [u8]> {
-        Some(self.as_mut())
-    }
-}
-
-/// Where a driver's outbound frames are built: memory of its own that it lends the session to
-/// encode a frame into (`BoxedLinkDriver::tx_slot_acquire`), so the frame is written once, where
-/// the socket reads it, and no buffer is allocated for it.
-///
-/// Every link of this crate has storage to lend, because its byte send is a send of a slot it
-/// lends itself ([`copied_send`]): a link of the heap profile holds the slots its session needs of
-/// it from its open (`TxRegion::for_link`). Its link states the frames it carries
-/// (`BoxedLinkDriver::link_mtu`, `link_rx_capacity`), because its buffers are the bound. The
-/// storage of every link of this crate is one form ([`TxRegion`]): a buffer of a table the image
-/// declares, whose sessions have no heap to build a frame on, or buffers the link allocated once.
-/// A store of another form (a group's slots held by value in its driver) names its slots itself.
-///
-/// The storage is some number of slots of one length. A session that batches holds a slot open on
-/// each of its conduits while it fills their batches, and sends a frame of another kind beside
-/// them, so it needs one slot more than it has conduits (`SESSION_TX_SLOTS`). The driver lends a
-/// slot at a time and takes it back at its send or abort.
-pub trait TxStore {
-    /// How many slots there are to lend, all of the length [`Self::slot_len`].
-    fn slots(&self) -> usize;
-
-    /// The length of every slot.
-    fn slot_len(&self) -> usize;
-
-    /// The first byte of slot `slot` (below [`Self::slots`]). The driver reads and writes it only
-    /// while it has lent the slot, and to one holder.
-    fn slot_base(&self, slot: usize) -> *mut u8;
-
-    /// Whether there is storage to lend.
-    fn lends(&self) -> bool {
-        self.slots() != 0 && self.slot_len() != 0
-    }
-
-    /// Take the memory of slot `slot` for a grant. Storage of the link's own is always there; a
-    /// slot of a pool its session's links share is claimed here, and `false` is a pool with none
-    /// free.
-    fn claim(&self, slot: usize) -> bool {
-        let _ = slot;
-        true
-    }
-
-    /// The memory of slot `slot` is not the link's any more: a pooled slot goes back to its pool.
-    fn give_back(&self, slot: usize) {
-        let _ = slot;
-    }
-
-    /// Whether a grant would find a slot now: storage of the link's own always may be asked
-    /// (its own book says whether one is out); a pool may, while the link holds its slot or the
-    /// pool has one free.
-    fn claimable(&self) -> bool {
-        true
-    }
-
-    /// Whether the slot the link holds may stay held past the call that holds it by the session's
-    /// choice (a batch frame left open for the messages after it): storage of the link's own
-    /// always may; a slot of a pool may while the pool keeps another free for the session's other
-    /// links. A frame the stream took in part keeps its slot whatever this says: what it owes is
-    /// written by the link's steps as the stream takes it, and a link that finds no slot free
-    /// meanwhile is congested ([`Self::claimable`]).
-    fn spare(&self) -> bool {
-        true
-    }
-}
 
 /// The buffers a session's links take from the memory the session reserved when it opened: a pool
 /// of receive buffers the links share, and outbound storage, either a buffer for every link the
@@ -602,147 +467,6 @@ fn own_link_buffers<F: CellFlag>(
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 pub use wz_session_core::byte_cells::zeroed_bytes;
 
-/// A link's [`TxStore`] and the book of which of its slots are out with the session, between a
-/// slot's grant and its send or abort ([`SlotBook`]). A shell over the store: the book and the
-/// slot's bytes are bodies that name no store (`crate::link_region`), so a store adds its place of
-/// the slots and nothing of the lending.
-pub struct TxLender<T: TxStore> {
-    store: T,
-    book: SlotBook,
-}
-
-impl<T: TxStore> TxLender<T> {
-    /// The book of `store`, with nothing lent.
-    pub fn new(store: T) -> Self {
-        Self {
-            store,
-            book: SlotBook::new(),
-        }
-    }
-
-    /// Whether there is storage to lend.
-    pub fn lends(&self) -> bool {
-        self.store.lends()
-    }
-
-    /// The length of every slot, the headroom included.
-    pub fn slot_len(&self) -> usize {
-        self.store.slot_len()
-    }
-
-    /// How many slots the link lends.
-    pub fn slots(&self) -> usize {
-        self.store.slots().min(crate::link_region::LENT_SLOTS)
-    }
-
-    /// Lend a free slot, with `headroom` bytes in front of the frame left to the link; `None` when
-    /// there is no storage, the slot could not hold a byte of frame past the headroom, or every slot
-    /// is out (which the lend-only profile counts rather than answering from the heap).
-    pub fn acquire(&self, headroom: usize) -> Option<TxSlotGrant> {
-        let free = self
-            .book
-            .free(self.store.slots(), self.store.slot_len(), headroom)?;
-        // A slot of a pool the session's links share is there only while the pool has one free.
-        if !self.store.claim(free) {
-            return None;
-        }
-        Some(self.book.lend(free, headroom))
-    }
-
-    /// The first byte of `slot` and its whole length (the headroom is the first part of it).
-    pub fn storage(&self, slot: TxSlot) -> (*mut u8, usize) {
-        let at = usize::try_from(slot.0).unwrap_or(usize::MAX);
-        (self.store.slot_base(at), self.store.slot_len())
-    }
-
-    /// Take `slot` back without sending it, or once what was sent of it is written: a slot of a
-    /// pool goes back to the pool.
-    pub fn release(&self, slot: TxSlot) {
-        self.book.give_back(slot);
-        self.store
-            .give_back(usize::try_from(slot.0).unwrap_or(usize::MAX));
-    }
-
-    /// Whether a slot the link holds may stay held past the call that holds it
-    /// ([`TxStore::spare`]).
-    pub fn spare(&self) -> bool {
-        self.store.spare()
-    }
-
-    /// Whether the store has the memory for a slot now ([`TxStore::claimable`]): a fact of a pool
-    /// alone, which storage of the link's own answers yes to whichever of its slots are out.
-    pub fn claimable(&self) -> bool {
-        self.store.claimable()
-    }
-
-    /// Take `slot` back for its send, and the bytes `start .. start + len` of it, which the session
-    /// encoded and the link writes. `None` when that range is not inside the slot (the frame is
-    /// dropped as oversize); the slot is back either way.
-    ///
-    /// The bytes are the link's alone until the next grant of this slot, or for a slot of a pool
-    /// until any link of the pool is next granted one: the session's grant of it ended here, and a
-    /// link writes them before it, or any link of its pool, lends anything again.
-    pub fn take(&self, slot: TxSlot, start: usize, len: usize) -> Option<&[u8]> {
-        self.take_prefixed(slot, start, len, &[])
-    }
-
-    /// Seal the frame `start .. start + len` of `slot` for the wire in the slot: `seal` is
-    /// handed the whole slot, the frame's start and its end, writes what goes in front of the
-    /// frame into the headroom or the unit that carries it over the slot, may change the frame's
-    /// bytes, and answers where the bytes to write lie
-    /// ([`crate::stream_link::StreamFraming::seal`]). The answer is where the bytes to write
-    /// are, head included, as a range of the slot; the slot stays out of the pool, held by the
-    /// link until it has written them ([`Self::held`] reads them, [`Self::release`] ends the
-    /// hold). `None` when the frame is not inside the slot or `seal` refuses it, the slot still
-    /// out.
-    pub fn seal(
-        &self,
-        slot: TxSlot,
-        start: usize,
-        len: usize,
-        seal: impl FnOnce(&mut [u8], usize, usize) -> Option<(usize, usize)>,
-    ) -> Option<(usize, usize)> {
-        let (base, capacity) = self.storage(slot);
-        let end = start.checked_add(len).filter(|&end| end <= capacity)?;
-        // SAFETY: `base` is the first byte of a slot of the store, `capacity` bytes long. The
-        // session handed the slot over, so nothing else reads or writes it while it is sealed,
-        // and the borrow ends with `seal`.
-        let bytes = unsafe { core::slice::from_raw_parts_mut(base, capacity) };
-        seal(bytes, start, end).filter(|&(from, to)| from <= to && to <= capacity)
-    }
-
-    /// The bytes `from .. end` of `slot`, cut to the slot.
-    ///
-    /// # Safety
-    ///
-    /// The slot is held by the link ([`Self::seal`]) and not
-    /// with the session: nothing writes it while the bytes are borrowed.
-    pub unsafe fn held(&self, slot: TxSlot, from: usize, end: usize) -> &[u8] {
-        let (base, capacity) = self.storage(slot);
-        // SAFETY: the caller holds the slot (see above).
-        unsafe { held_bytes(base, capacity, from, end) }
-    }
-
-    /// [`Self::take`], with `prefix` written into the headroom just in front of the frame, and the
-    /// bytes returned starting at it: a stream link's length in front of its batch, so prefix and
-    /// batch leave in one write. `None` too when the headroom is shorter than `prefix`.
-    pub fn take_prefixed(
-        &self,
-        slot: TxSlot,
-        start: usize,
-        len: usize,
-        prefix: &[u8],
-    ) -> Option<&[u8]> {
-        let (base, capacity) = self.storage(slot);
-        self.release(slot);
-        // SAFETY: `base` is the first byte of a slot of the store, `capacity` bytes long. The slot
-        // was granted to the session alone and has just been taken back by this call, so nothing
-        // else reads or writes the bytes while the link uses them; the prefix is written into the
-        // headroom, which the session left untouched.
-        unsafe { prefixed_bytes(base, capacity, start, len, prefix) }
-    }
-}
-
 /// The datagrams a link's copying receive let go of because the heap had no room for the copy
 /// ([`copied_receive`]), held by the link until its loop takes them for the session's receive
 /// drops ([`SessionDatagramLink::take_rx_dropped`]).
@@ -904,7 +628,7 @@ pub(crate) mod tests {
         assert_eq!(rx.capacity(), 16);
         assert_eq!(
             one.rx_in_use(),
-            usize::from(!rx.pooled()),
+            usize::from(!rx.is_pooled()),
             "a pool's place takes no buffer before a read; a buffer of its own is the link's"
         );
         assert_eq!((tx.slots(), tx.slot_len()), (2, 8));
@@ -975,9 +699,8 @@ pub(crate) mod tests {
     #[test]
     fn links_of_a_pool_take_a_slot_for_a_grant_and_may_keep_it_while_one_is_spare() {
         let tables = pooled(3, 2, 8);
-        let mut held: std::vec::Vec<TxLender<TxRegion>> = (0..3)
-            .map(|_| TxLender::new(tables.claim().expect("a place").1))
-            .collect();
+        let mut held: std::vec::Vec<TxRegion> =
+            (0..3).map(|_| tables.claim().expect("a place").1).collect();
         assert!(tables.claim().is_none(), "a fourth link has no place");
         assert_eq!((tables.in_use(), tables.tx_in_use()), (3, 0));
         let a = held[0].acquire(2).expect("a slot for a grant");
@@ -996,9 +719,9 @@ pub(crate) mod tests {
         assert_eq!(tables.in_use(), 0, "the places are back once the links go");
 
         let roomy = pooled(2, 2, 8);
-        let only = TxLender::new(roomy.claim().expect("a place").1);
+        let only = roomy.claim().expect("a place").1;
         let _slot = only.acquire(2).expect("a slot");
-        let other = TxLender::new(roomy.claim().expect("a place").1);
+        let other = roomy.claim().expect("a place").1;
         let _second = other.acquire(2).expect("a slot");
         assert!(
             only.spare() && other.spare(),
@@ -1012,7 +735,7 @@ pub(crate) mod tests {
     fn a_lent_link_refuses_a_slot_once_every_slot_is_out() {
         let lent = tables(1, 16, 1, 2, 8);
         let (_rx, tx) = lent.claim().expect("the link's buffers");
-        let lender = TxLender::new(tx);
+        let lender = tx;
         assert!(lender.lends());
         let first = lender.acquire(2).expect("a first slot");
         let second = lender.acquire(2).expect("a second slot");
@@ -1045,13 +768,13 @@ pub(crate) mod tests {
         rx.idle();
         assert_eq!(
             lent.rx_in_use(),
-            usize::from(!rx.pooled()),
+            usize::from(!rx.is_pooled()),
             "a pool's buffer goes back when idle; one of its own stays"
         );
         assert_eq!((tx.slots(), tx.slot_len()), (2, 8));
 
         let mut own = RxRegion::<Cell<bool>>::own(std::vec![0u8; 4]);
-        assert!(!own.pooled());
+        assert!(!own.is_pooled());
         let none = TxRegion::<Cell<bool>>::heap(0, 0);
         assert_eq!(own.capacity(), 4);
         own.idle();
@@ -1154,7 +877,7 @@ pub(crate) mod tests {
         let (mut rx, tx) = <HeapBuffers as BufferSource<Cell<bool>>>::buffers(&heap, 48, 0, 0)
             .expect("the link's own");
         assert_eq!(rx.capacity(), 48);
-        assert!(!rx.pooled(), "a buffer of its own, no table's");
+        assert!(!rx.is_pooled(), "a buffer of its own, no table's");
         assert_eq!((tx.slots(), tx.slot_len()), (SESSION_TX_SLOTS, 48));
         assert!(matches!(
             crate::table_tests::refused(|| {
@@ -1228,7 +951,7 @@ pub(crate) mod tests {
                 .expect("the link's own")
                 .1
         };
-        let (first, second) = (TxLender::new(open()), TxLender::new(open()));
+        let (first, second) = (open(), open());
         assert_eq!(
             (first.slots(), first.slot_len()),
             (1, 32),
@@ -1246,16 +969,12 @@ pub(crate) mod tests {
         let apart = HeapBuffers::sized(32, 2);
         assert_eq!(apart.bound(), None);
         let (one, other) = (
-            TxLender::new(
-                <HeapBuffers as BufferSource<Cell<bool>>>::buffers(&apart, 48, 4, 64)
-                    .expect("the link's own")
-                    .1,
-            ),
-            TxLender::new(
-                <HeapBuffers as BufferSource<Cell<bool>>>::buffers(&apart, 48, 4, 64)
-                    .expect("the link's own")
-                    .1,
-            ),
+            <HeapBuffers as BufferSource<Cell<bool>>>::buffers(&apart, 48, 4, 64)
+                .expect("the link's own")
+                .1,
+            <HeapBuffers as BufferSource<Cell<bool>>>::buffers(&apart, 48, 4, 64)
+                .expect("the link's own")
+                .1,
         );
         let _held = one.acquire(2).expect("CONTROL: a slot of its own");
         assert!(

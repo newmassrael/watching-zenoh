@@ -3578,13 +3578,13 @@ mod tests {
         use alloc::vec::Vec;
         use core::cell::{Cell, RefCell};
 
-        use crate::link_storage::{copied_send, TxLender, TxRegion};
+        use crate::link_storage::{copied_send, TxRegion};
         use crate::session_drive::HoldsLink;
 
         /// A link no stack opens: it sends each frame it is handed into what it saw, and counts its
         /// drops.
         struct Added {
-            tx: TxLender<TxRegion>,
+            tx: TxRegion,
             seen: Rc<RefCell<Vec<Vec<u8>>>>,
             drops: Rc<Cell<u32>>,
         }
@@ -3658,7 +3658,7 @@ mod tests {
         }
 
         let added = |seen: &Rc<RefCell<Vec<Vec<u8>>>>, drops: &Rc<Cell<u32>>| Added {
-            tx: TxLender::new(TxRegion::heap(1, 64)),
+            tx: TxRegion::heap(1, 64),
             seen: Rc::clone(seen),
             drops: Rc::clone(drops),
         };

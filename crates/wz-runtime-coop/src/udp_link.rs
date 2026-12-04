@@ -57,7 +57,7 @@ use wz_session_core::qos::Priority;
 use wz_session_core::reliability::Reliability;
 
 use crate::erased_socket::{ErasedSocket, HoldsSocket, SocketFault};
-use crate::link_storage::{RxRegion, RxStore, TxLender, TxRegion};
+use crate::link_storage::{RxRegion, TxRegion};
 #[cfg(test)]
 use crate::session_drive::Locator;
 use crate::session_drive::{
@@ -535,7 +535,7 @@ pub struct DatagramFlow<P, C: CellFlag = Cell<bool>> {
     /// lends in place queues.
     rx_len: usize,
     /// The memory the session encodes its frames into, and which of it is out.
-    tx: TxLender<TxRegion<C>>,
+    tx: TxRegion<C>,
     /// The length of a datagram the binding admitted already that the next receive lends before
     /// any other, with no call into the stack and unjudged: one [`SessionDatagramLink::service`]
     /// read into `rx_buf` while it waited, or one its session asked the link to keep
@@ -751,7 +751,7 @@ impl<P, C: CellFlag> DatagramFlow<P, C> {
             core::ptr::addr_of_mut!((*at).binding).write(binding);
             core::ptr::addr_of_mut!((*at).rx_buf).write(RefCell::new(rx_buf));
             core::ptr::addr_of_mut!((*at).rx_len).write(rx_len);
-            core::ptr::addr_of_mut!((*at).tx).write(TxLender::new(tx));
+            core::ptr::addr_of_mut!((*at).tx).write(tx);
             core::ptr::addr_of_mut!((*at).ahead).write(Cell::new(None));
             core::ptr::addr_of_mut!((*at).keeping).write(Cell::new(false));
             #[cfg(feature = "alloc")]
@@ -976,7 +976,7 @@ impl<P, C: CellFlag> DatagramFlow<P, C> {
             Err(e) => self.rx_error.set(Some(e)),
         }
         // A wait that left no datagram for the next receive leaves the buffer to its pool.
-        if buf.pooled() && self.ahead.get().is_none() {
+        if buf.is_pooled() && self.ahead.get().is_none() {
             buf.idle();
         }
     }
