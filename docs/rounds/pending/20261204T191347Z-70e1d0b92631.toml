@@ -1,0 +1,15 @@
+impact = ["feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-1-transport"]
+decision = '''
+Make the Close a session sends when its peer's lease expires a preset capability, lease-expiry-close, because the upstream capture lane measured the two upstreams apart: the pinned zenohd ends such a link with nothing on the wire (`io/zenoh-transport/src/unicast/universal/link.rs` @ `expired after`), while zenoh-pico sends Close(EXPIRED) from its lease task. The running session machine sent Close(5) under every preset, so the zenoh and zenoh-c presets differed from their upstream on the wire. Now the capability is on for the pico preset and off for zenoh and zenoh-c; off, the expiry leaves Established as a lost link does. The proposed transport chart takes the same axis and gains the accept side's admission refusals the capture recorded (a dial to itself Close(7), the session cap Close(2), the link cap Close(4), an authentication refusal Close(0)), each cited against the pinned checkout. The chart is modelled once per setting of the axis and both models are judged.
+'''
+changes = '''
+- wz-session-core: feature lease-expiry-close gates session_fsm_unicast's lease.expired; LEASE_EXPIRY_CLOSES for tests
+- deploy/wz-config.toml capability row; ABI crates' features; Kconfig, defconfigs, feature model and out/ regenerated
+- sources/session/proposed: chart's lease axis and admission refusals; properties split per setting; docs/formal/transport models per setting
+'''
+verification = '''
+Through bx: cargo check of the seven touched crates and clippy -D warnings of five; wz-session-core's lease_expiry test ran 1 with the feature and 1 without, both pass; wz-runtime-coop's session machine test ran 1 in each setting, pass; wz-runtime-tokio's it target files::session_fsm_lease_deadline, session_fsm_coverage and session_glue_dispatch ran 26 in each setting, pass. sce_feature_model and wz_config --check pass. TLC at SCE 47a3e50b32b: the silent chart holds over 89200 states (depth 25), the closing chart over 108990 (depth 27), each model's four violating runs violate, both seams hold.
+'''
+carry = '''
+The properties documents are not judged: SCE's properties module does not parse at 47a3e50b32b (an unsubstituted {DOCUMENT_PREFIX}), fixed on SCE's formal-stack, waiting to land; the symbolic runs wait on SCE's Apalache type annotation. The capability's C ABI revision and capability id (wz-capi-pico capability.rs, zext version.h) and wz-fuzz's pico-ext forward are not moved yet. capability_cost_gate was not judged locally.
+'''
