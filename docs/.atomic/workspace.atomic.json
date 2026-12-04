@@ -12974,6 +12974,23 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 4915": {
+      "decision_summary": "Repay two reds on main. The on-use open of the cooperative runtime still asked its tables for their rows after the round form removed that call; it reads the tables constant now. And a session-core build that decodes no frame and has no heap left the chain rules unread in two signatures, which the warning wall refused; the parameter states that build.",
+      "changes_bullets": [
+        "capi-coop: the on-use open reads the rows from the tables constant",
+        "session-core: chain rules unread where no codec and no heap is built"
+      ],
+      "verification_bullets": [
+        "capi-coop checked with tables-on-use (rc 0), and runtime-coop checked with session-slot, the form that reported the warning (rc 0, no warning). Every other lane runs once after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
