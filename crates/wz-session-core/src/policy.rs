@@ -624,7 +624,7 @@ mod tests {
             None
         );
         let holds = HandshakeCookie::DOMAIN.contains(HandshakeCookie::Fixed);
-        let unstated = option_env!("WZ_POLICY_HANDSHAKE_COOKIE").is_none();
+        let unstated = !HandshakeCookie::STATED;
         if cfg!(feature = "policy-selection") {
             assert!(holds, "CONTROL: a build that selects holds both values");
         }

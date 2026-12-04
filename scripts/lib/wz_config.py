@@ -4387,6 +4387,25 @@ def emit_rust_conformance_items(decl: dict) -> str:
         out += ["pub const ENGINE_FIXED: &[(&str, &str, &str, &str)] = &["] + rust_tuple_rows(fixed) + ["];"]
     else:
         out.append("pub const ENGINE_FIXED: &[(&str, &str, &str, &str)] = &[];")
+    out += ["",
+            "/// Each ABI and the original it stands in for, whose own value of a policy its sessions",
+            "/// open at where the build states none and its domain holds it."]
+    out += rust_const_rows("pub const ORIGINALS: &[(&str, &str)] =",
+                           [[rust_word(abi), rust_word(original)]
+                            for original, abi in BASE_ABI.items()])
+    out += ["",
+            "/// Each policy whose value in an original's own build is not its declared default: its",
+            "/// environment name, the original and that value."]
+    out += rust_const_rows("pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] =",
+                           [[rust_word(pol["kconfig"]), rust_word(original), rust_word(value)]
+                            for pol in decl["policies"]
+                            for original, value in own_defaults(pol).items()])
+    out += ["",
+            "/// The features through which a build on the cooperative engine selects a policy after",
+            "/// it; a build on the tokio engine always does.",
+            f"pub const POLICY_SELECTION_FEATURES: &[&str] = {rust_word_list(list(POLICY_SELECTION_CAPS))};",
+            "/// The variable that forces the rule an allowance the build does not state follows.",
+            f"pub const POLICY_DOMAINS_ENV: &str = {rust_word(POLICY_DOMAINS_ENV)};"]
     return "\n".join(out) + "\n"
 
 
@@ -4451,11 +4470,10 @@ def statement_vectors(decl: dict) -> list[dict]:
 
     every = sorted({name for abi in ABIS for name in names(abi)})
     for abi in ABIS:
-        # The value each policy runs at in this build when nothing is stated: its engine's where
-        # the engine runs it one way (`engine_fixed`), else upstream's.
-        engine = statement_engine(abi, set())
+        # The value each policy runs at in this build when nothing is stated
+        # (`unstated_policy_value`): its engine's, else its original's own, else upstream's.
         defaults = {**{lim["kconfig"]: str(lim["default"]) for lim in decl["limits"]},
-                    **{pol["kconfig"]: engine_fixed_value(pol, abi, engine) or pol["default"]
+                    **{pol["kconfig"]: unstated_policy_value(pol, abi, [], {})
                        for pol in decl["policies"]}}
         add("nothing stated", abi, [], {})
         add("every name of the ABI on", abi, names(abi), {})
@@ -4986,6 +5004,10 @@ def policy_of_original_rust(pol: dict) -> list[str]:
     name, index = camel(pol["id"]), rust_value_index(pol)
     held = f"own {index}" if index.startswith("as ") else f"own{index}"
     out = [f"impl {name} {{",
+           f"    /// Whether the build's environment states `{pol['id']}` (`{pol['kconfig']}`), which",
+           "    /// then holds over every original's own value.",
+           f"    pub const STATED: bool = option_env!({rust_word(pol['kconfig'])}).is_some();",
+           "",
            "    /// The value a session of an ABI that stands in for `original` opens at: what the",
            "    /// build's environment states, else that original's own where the build's domain",
            "    /// holds it, else the build default.",
@@ -4996,8 +5018,7 @@ def policy_of_original_rust(pol: dict) -> list[str]:
     if len(own) < len(BASE_ABI):
         out.append("            _ => Self::DEFAULT,")
     out += ["        };",
-            f"        let stated = option_env!({rust_word(pol['kconfig'])}).is_some();",
-            f"        if !stated && Self::DOMAIN.contains_index({held}) {{",
+            f"        if !Self::STATED && Self::DOMAIN.contains_index({held}) {{",
             "            own",
             "        } else {",
             "            Self::DEFAULT",
@@ -6173,12 +6194,40 @@ def policy_values(pol: dict) -> list[str]:
     return list(pol["choices"]) if pol["kind"] == "choice" else ["off", "on"]
 
 
+def statement_selects(abi: str, have: set[str]) -> bool:
+    """Whether a build of `abi` with the features `have` selects a policy after it (the session
+    core's `POLICY_SELECTION_FEATURE`): every build on the tokio engine, whose runtime resolves a
+    document's policies, and a cooperative one with a capability among `POLICY_SELECTION_CAPS`."""
+    return statement_engine(abi, have) == "tokio" or bool(set(POLICY_SELECTION_CAPS) & have)
+
+
+def unstated_policy_value(pol: dict, abi: str, features: list[str], env: dict[str, str]) -> str:
+    """The value a build of `abi` with `features` runs `pol` at where its environment `env`
+    states none: the engine's where it runs the policy one way (`engine_fixed`); else the own
+    value of the original the ABI stands in for (`original_policy_default`) where the build's
+    domain holds it (`policy_domain`), as its sessions open at it
+    (`SessionPolicy::of_original`); else the declared default."""
+    have = set(features)
+    fixed = engine_fixed_value(pol, abi, statement_engine(abi, have))
+    if fixed is not None:
+        return fixed
+    own = original_policy_default(pol, ORIGINAL_OF_ABI[abi])
+    if own == pol["default"]:
+        return own
+    carried = pol.get("capability") is None or pol["capability"] in have
+    no_os = statement_platform(abi, have) != "host"
+    domain = policy_domain(pol, {k: v for k, v in env.items() if k != pol["kconfig"]}, no_os,
+                           statement_selects(abi, have), carried)
+    return own if own in domain else pol["default"]
+
+
 def env_statement(decl: dict, abi: str, features: list[str], env: dict[str, str],
                   derived_from: dict) -> dict:
     """The conformance statement of a cargo build of `abi` with `features` on, run in an
     environment that states `env`: each limit by its `WZ_LIMIT_*` there and each policy by its
-    `WZ_POLICY_*`, else the limit's default and upstream's policy. It is the build
-    `wz-conformance-build` states from inside the build script, and it refuses what that refuses:
+    `WZ_POLICY_*`, else the limit's default and the value the build runs a policy at unstated
+    (`unstated_policy_value`). It is the build `wz-conformance-build` states from inside the build
+    script, and it refuses what that refuses:
     a limit that is not decimal digits or exceeds 64 bits and a policy value outside its choices;
     and, as the session core's build refuses it, a value other than upstream's of a policy whose
     capability the build does not have, and a value other than the one the build's engine runs a
@@ -6210,7 +6259,7 @@ def env_statement(decl: dict, abi: str, features: list[str], env: dict[str, str]
     return conformance_statement(
         decl, abi, features,
         {lim["id"]: int(env.get(lim["kconfig"], lim["default"])) for lim in decl["limits"]},
-        {pol["id"]: env.get(pol["kconfig"], engine_fixed_value(pol, abi, engine) or pol["default"])
+        {pol["id"]: env.get(pol["kconfig"], unstated_policy_value(pol, abi, features, env))
          for pol in decl["policies"]},
         derived_from)
 
@@ -7944,9 +7993,9 @@ Close early.
                "            Original::ZenohPico => Self::Off,\n"
                "            _ => Self::DEFAULT,\n"
                "        };\n"
-               '        let stated = option_env!("WZ_POLICY_WIRE_MODE").is_some();\n'
-               "        if !stated && Self::DOMAIN.contains_index(own as usize) {\n"
+               "        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {\n"
                "            own\n" in orust
+           and '    pub const STATED: bool = option_env!("WZ_POLICY_WIRE_MODE").is_some();\n' in orust
            and "            Original::Zenoh => Self::On,\n" in brust
            and "            Original::ZenohC => Self::On,\n" in brust
            and "of_original(original: Original) -> Self {\n        let own" not in emit_rust_policies(pdecl))
@@ -7957,6 +8006,30 @@ Close early.
            and "eager_flush: Bound::inside" not in orust
            and "    pub const fn of_original(original: Original) -> Self {\n"
                "        let _ = original;\n        Self::from_build()\n" in emit_rust_policies(pdecl))
+
+    def mode_of(abi: str, features: list[str], env: dict[str, str]) -> str:
+        statement = env_statement(odecl, abi, features, env, {})
+        return next(p["value"] for p in statement["policies"] if p["id"] == "wire-mode")
+
+    expect("a build that states nothing runs its original's own value where its domain holds it: "
+           "a pico build that selects policies, not one whose domain keeps the default alone",
+           mode_of("pico", ["engine-tokio"], {}) == "off"
+           and mode_of("pico", ["os-host", *POLICY_SELECTION_CAPS], {}) == "off"
+           and mode_of("pico", ["os-host"], {}) == "os-default"
+           and mode_of("pico", ["os-zephyr", *POLICY_SELECTION_CAPS], {}) == "os-default"
+           and mode_of("c", [], {}) == "os-default"
+           and mode_of("pico", ["engine-tokio"], {"WZ_POLICY_WIRE_MODE": "os-default"})
+               == "os-default"
+           and unstated_policy_value(omode, "pico", ["engine-tokio"],
+                                     {POLICY_DOMAINS_ENV: "defaults"}) == "os-default"
+           and unstated_policy_value(omode, "pico", ["engine-tokio"],
+                                     {"WZ_POLICY_WIRE_MODE_ALLOWS_OFF": "off"}) == "os-default")
+    expect("the statement's items name each ABI's original and each original's own value",
+           'pub const ORIGINALS: &[(&str, &str)] =\n    &[("pico", "zenoh-pico"), ("c", "zenoh-c"), '
+           '("core", "zenoh")];\n' in emit_rust_conformance_items(odecl)
+           and 'pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] =\n'
+               '    &[("WZ_POLICY_WIRE_MODE", "zenoh-pico", "off")];\n'
+               in emit_rust_conformance_items(odecl))
     kpolicies = emit_kconfig_policies(pdecl)
     expect("a choice policy is a Kconfig choice that defaults to upstream's value",
            "choice WZ_POLICY_WIRE_MODE\n\tprompt \"wire-mode\"\n\tdefault WZ_POLICY_WIRE_MODE_OS_DEFAULT" in kpolicies

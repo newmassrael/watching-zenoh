@@ -4643,6 +4643,10 @@ impl PolicyValue for HandshakeCookie {
 }
 
 impl HandshakeCookie {
+    /// Whether the build's environment states `handshake-cookie` (`WZ_POLICY_HANDSHAKE_COOKIE`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_HANDSHAKE_COOKIE").is_some();
+
     /// The value a session of an ABI that stands in for `original` opens at: what the
     /// build's environment states, else that original's own where the build's domain
     /// holds it, else the build default.
@@ -4651,8 +4655,7 @@ impl HandshakeCookie {
             Original::ZenohPico => Self::Fixed,
             _ => Self::DEFAULT,
         };
-        let stated = option_env!("WZ_POLICY_HANDSHAKE_COOKIE").is_some();
-        if !stated && Self::DOMAIN.contains_index(own as usize) {
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
             own
         } else {
             Self::DEFAULT

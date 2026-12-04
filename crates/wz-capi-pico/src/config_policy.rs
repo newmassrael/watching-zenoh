@@ -2761,9 +2761,7 @@ mod build_default_tests {
             .select_handshake_cookie(opened.handshake_cookie())
             .is_ok());
         assert_eq!(opened, build, "every other policy is the build's");
-        if HandshakeCookie::DOMAIN.contains(HandshakeCookie::Fixed)
-            && option_env!("WZ_POLICY_HANDSHAKE_COOKIE").is_none()
-        {
+        if HandshakeCookie::DOMAIN.contains(HandshakeCookie::Fixed) && !HandshakeCookie::STATED {
             assert_eq!(opened.handshake_cookie(), HandshakeCookie::Fixed);
         }
     }

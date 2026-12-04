@@ -911,3 +911,19 @@ pub const ENGINE_FIXED: &[(&str, &str, &str, &str)] = &[
     ("WZ_POLICY_DIAL_ADDRESS_READER", "pico", "tokio", "on"),
     ("WZ_POLICY_QUERY_REPLIES_WITH_FINAL", "pico", "tokio", "off"),
 ];
+
+/// Each ABI and the original it stands in for, whose own value of a policy its sessions
+/// open at where the build states none and its domain holds it.
+pub const ORIGINALS: &[(&str, &str)] =
+    &[("pico", "zenoh-pico"), ("c", "zenoh-c"), ("core", "zenoh")];
+
+/// Each policy whose value in an original's own build is not its declared default: its
+/// environment name, the original and that value.
+pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] =
+    &[("WZ_POLICY_HANDSHAKE_COOKIE", "zenoh-pico", "fixed")];
+
+/// The features through which a build on the cooperative engine selects a policy after
+/// it; a build on the tokio engine always does.
+pub const POLICY_SELECTION_FEATURES: &[&str] = &["config-policy"];
+/// The variable that forces the rule an allowance the build does not state follows.
+pub const POLICY_DOMAINS_ENV: &str = "WZ_POLICY_DOMAINS";
