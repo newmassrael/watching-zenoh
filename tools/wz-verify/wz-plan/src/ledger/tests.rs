@@ -15,6 +15,10 @@ struct FakeDigest {
     spec: Vec<(&'static str, &'static str, &'static str)>,
     /// (rev, decls_from) of every read
     reads: Vec<(String, Option<String>)>,
+    /// id -> declared tier, and the ids whose inputs are the whole tree; empty unless a case
+    /// sets them
+    tiers: Vec<(&'static str, &'static str)>,
+    opaque: Vec<&'static str>,
 }
 
 impl Provider for FakeDigest {
@@ -25,9 +29,16 @@ impl Provider for FakeDigest {
             .spec
             .iter()
             .map(|(id, class, _)| {
+                let tier = self
+                    .tiers
+                    .iter()
+                    .find(|(i, _)| i == id)
+                    .map_or("", |(_, t)| *t);
                 J::Dict(vec![
                     ("id".into(), J::s(*id)),
                     ("class".into(), J::s(*class)),
+                    ("tier".into(), J::s(tier)),
+                    ("opaque".into(), J::Bool(self.opaque.contains(id))),
                     (
                         "unit".into(),
                         J::Dict(vec![
@@ -182,6 +193,8 @@ fn ledger_plans_reuse_a_pass_and_never_a_failure() {
             ("M", "S", "a.txt"),
         ],
         reads: vec![],
+        tiers: vec![],
+        opaque: vec![],
     };
     git(&root, &["init", "-q", "-b", "main"], true).expect("init");
     for name in ["a.txt", "b.txt", "c.txt", "d.txt"] {
@@ -420,6 +433,60 @@ fn ledger_plans_reuse_a_pass_and_never_a_failure() {
     repo.sh(&["checkout", "-q", "-b", "fresh", &base]);
     repo.put("b.txt", "fresh\n");
     let fresh = repo.commit("b moves");
+
+    // Red when a presubmit plan runs a moved postsubmit lane, or stops printing it.
+    lanes.tiers = vec![
+        ("A", "presubmit"),
+        ("B", "postsubmit"),
+        ("C1:p", "presubmit"),
+    ];
+    let tiered = |lanes: &mut FakeDigest, tier: &str| {
+        make_tier_plan(&root, lanes, "changed", &base, &fresh, None, Some(tier))
+    };
+    let plan = tiered(&mut lanes, "presubmit").expect("a plan");
+    assert!(
+        states(&plan)
+            == pairs(&[
+                ("A", "unchanged"),
+                ("B", "postsubmit"),
+                ("C1:p", "unchanged"),
+                ("M", "deferred")
+            ])
+            && plan.to_run().is_empty(),
+        "a presubmit plan leaves a moved postsubmit lane to main: {:?}",
+        states(&plan)
+    );
+    let row = plan.rows.iter().find(|r| r.id == "B").expect("row B");
+    assert!(
+        describe(row).starts_with("  postsubmit B  "),
+        "a postsubmit row says where it is judged"
+    );
+    // Red when the tier filter drops a moved presubmit lane, or a plan of every tier filters.
+    lanes.tiers[1].1 = "presubmit";
+    let plan = tiered(&mut lanes, "presubmit").expect("a plan");
+    assert_eq!(
+        state(&plan, "B"),
+        Some("run"),
+        "a presubmit plan runs a moved presubmit lane"
+    );
+    lanes.tiers[1].1 = "postsubmit";
+    let plan = tiered(&mut lanes, "postsubmit").expect("a plan");
+    assert_eq!(
+        state(&plan, "B"),
+        Some("run"),
+        "a postsubmit plan runs every tier"
+    );
+    // Red when a presubmit plan guesses a tier that is missing, or runs an opaque lane.
+    for (tier, opaque) in [("", vec![]), ("presubmit", vec!["B"])] {
+        lanes.tiers[1].1 = tier;
+        lanes.opaque = opaque;
+        match tiered(&mut lanes, "presubmit") {
+            Err(Error::Ledger(said)) => assert!(said.starts_with("lane B "), "{said}"),
+            other => panic!("a presubmit plan refuses lane B ({tier:?}): {other:?}"),
+        }
+    }
+    lanes.tiers.clear();
+    lanes.opaque.clear();
 
     // Red when the units carry a lane not asked for, or an S lane.
     let units = units_for_root(&root, &mut lanes, &fresh, &["B".to_string()]).expect("units");

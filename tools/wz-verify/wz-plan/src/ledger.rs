@@ -20,6 +20,8 @@ pub const STORE_DIR: &str = "wz-receipts";
 pub const CLONE_ID: &str = "clone-id";
 pub const SCHEMA: i64 = 1;
 pub const MODES: [&str; 3] = ["changed", "only-red", "all"];
+/// The tiers a plan may be made for; only `presubmit` leaves lanes out.
+pub const TIERS: [&str; 2] = ["presubmit", "postsubmit"];
 pub const CLASSES: [&str; 3] = ["D", "E", "S"];
 /// The variables that pin git to one repository: every call here names its repository with `-C`.
 const GIT_PINS: [&str; 7] = [
@@ -442,7 +444,7 @@ pub fn now() -> String {
     )
 }
 
-/// One lane of a plan; its state is run, inherited, unchanged or deferred.
+/// One lane of a plan; its state is run, inherited, unchanged, deferred or postsubmit.
 #[derive(Clone, Debug)]
 pub struct Row {
     pub lane: J,
@@ -473,6 +475,7 @@ pub struct Plan {
     pub head: String,
     pub rows: Vec<Row>,
     pub refused: bool,
+    pub tier: Option<String>,
 }
 
 impl Plan {
@@ -489,7 +492,31 @@ fn class_of(lane: &J) -> &str {
     lane.get("class").and_then(J::as_str).unwrap_or("")
 }
 
-/// `make_plan`: the rows of one plan mode between a base and a head.
+/// `held_by`: whether a plan made for `tier` runs this lane; a presubmit plan refuses a lane
+/// the tier's checks refuse rather than guess which tier was meant.
+pub fn held_by(lane: &J, tier: Option<&str>) -> Result<bool, Error> {
+    if tier != Some("presubmit") {
+        return Ok(true);
+    }
+    let id = lane.get("id").and_then(J::as_str).unwrap_or("");
+    let declared = lane.get("tier").and_then(J::as_str).unwrap_or("");
+    if !TIERS.contains(&declared) {
+        return Err(ledger(format!(
+            "lane {id} declares no tier in scripts/lib/lanes.toml (runci_plan.py --check refuses \
+             it): one of {}",
+            TIERS.join(", ")
+        )));
+    }
+    if declared == "presubmit" && matches!(lane.get("opaque"), Some(J::Bool(true))) {
+        return Err(ledger(format!(
+            "lane {id} is declared presubmit and is opaque, so every change would select it \
+             (lane_digest.py --check refuses it)"
+        )));
+    }
+    Ok(declared == "presubmit")
+}
+
+/// `make_plan`: the rows of one plan mode between a base and a head, for every tier.
 pub fn make_plan(
     root: &Path,
     provider: &mut dyn Provider,
@@ -498,11 +525,32 @@ pub fn make_plan(
     head: &str,
     reason: Option<&str>,
 ) -> Result<Plan, Error> {
+    make_tier_plan(root, provider, mode, base, head, reason, None)
+}
+
+/// `make_plan` with its `tier`: a presubmit plan prints a postsubmit lane it would run as
+/// `postsubmit` and does not run it.
+pub fn make_tier_plan(
+    root: &Path,
+    provider: &mut dyn Provider,
+    mode: &str,
+    base: &str,
+    head: &str,
+    reason: Option<&str>,
+    tier: Option<&str>,
+) -> Result<Plan, Error> {
     if !MODES.contains(&mode) {
         return Err(ledger(format!(
             "mode {} is none of {}",
             py::py_repr_str(mode),
             MODES.join(", ")
+        )));
+    }
+    if let Some(t) = tier.filter(|t| !TIERS.contains(t)) {
+        return Err(ledger(format!(
+            "tier {} is none of {}",
+            py::py_repr_str(t),
+            TIERS.join(", ")
         )));
     }
     let head_sha = resolve(root, head)?;
@@ -528,24 +576,32 @@ pub fn make_plan(
             }
             continue;
         }
+        let held = held_by(lane, tier)?;
         let digest = provider.digest(&head_sha, lane_id, None)?;
         let last = latest_verdict(root, lane_id, &digest)?;
         let verdict = last.as_ref().and_then(verdict_of).map(str::to_string);
-        if mode == "all" {
-            rows.push(Row::new(lane, "run", &digest, last));
+        let state = if mode == "all" {
+            "run"
         } else if mode == "only-red" {
-            if verdict.as_deref() == Some("fail") {
-                rows.push(Row::new(lane, "run", &digest, last));
+            if verdict.as_deref() != Some("fail") {
+                continue;
             }
+            "run"
         } else if base_lanes.contains_key(lane_id)
             && provider.digest(&base_sha, lane_id, Some(&head_sha))? == digest
         {
-            rows.push(Row::new(lane, "unchanged", &digest, last));
+            "unchanged"
         } else if verdict.as_deref() == Some("pass") {
-            rows.push(Row::new(lane, "inherited", &digest, last));
+            "inherited"
         } else {
-            rows.push(Row::new(lane, "run", &digest, last));
-        }
+            "run"
+        };
+        let state = if state == "run" && !held {
+            "postsubmit"
+        } else {
+            state
+        };
+        rows.push(Row::new(lane, state, &digest, last));
     }
     let mut refused = false;
     if mode == "all" && reason.is_none_or(str::is_empty) {
@@ -562,6 +618,7 @@ pub fn make_plan(
         head: head_sha,
         rows,
         refused,
+        tier: tier.map(str::to_string),
     })
 }
 
@@ -587,6 +644,11 @@ pub fn describe(row: &Row) -> String {
         ("deferred", _) => {
             return format!(
                 "  deferred   {id}  class S: judged by its sample after the merge, not here"
+            )
+        }
+        ("postsubmit", _) => {
+            return format!(
+                "  postsubmit {id}  tier postsubmit: judged on main after the landing, not here"
             )
         }
         ("unchanged", _) => {
@@ -653,9 +715,12 @@ pub fn print_plan(
     } else {
         plan.base.as_str()
     };
+    let mode = match &plan.tier {
+        None => plan.mode.clone(),
+        Some(t) => format!("{} {t}", plan.mode),
+    };
     out(&format!(
-        "verify-once: {} {base}..{}: {summary}",
-        plan.mode,
+        "verify-once: {mode} {base}..{}: {summary}",
         head_chars(&plan.head, 12)
     ));
     let mut provider = provider;

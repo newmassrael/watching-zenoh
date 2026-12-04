@@ -203,7 +203,16 @@ fn ledger_command(root: &Path, cmd: &str, given: &Given) -> Result<i32, Error> {
             }
             let base = get(given, "--base").unwrap_or_else(|| "origin/main".into());
             let head = get(given, "--head").unwrap_or_else(|| "HEAD".into());
-            let plan = ledger::make_plan(root, p, &mode, &base, &head, reason.as_deref())?;
+            let tier = get(given, "--tier");
+            let plan = ledger::make_tier_plan(
+                root,
+                p,
+                &mode,
+                &base,
+                &head,
+                reason.as_deref(),
+                tier.as_deref(),
+            )?;
             ledger::print_plan(&plan, Some(p), &mut |l| out(l), &mut |l| err(l))?;
             if plan.refused {
                 return Ok(3);
@@ -266,6 +275,12 @@ const LEDGER_PLAN: &[Opt] = &[
     value("--base"),
     value("--head"),
     value("--reason"),
+    Opt {
+        name: "--tier",
+        takes: true,
+        choices: &ledger::TIERS,
+        required: false,
+    },
     value("--ids-out"),
 ];
 const LEDGER_UNITS: &[Opt] = &[value("--head"), needed("--ids")];
