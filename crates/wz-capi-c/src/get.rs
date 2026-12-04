@@ -51,8 +51,6 @@ use crate::session::{session_handle, SessionHandle};
 use crate::statement::QueryStatement;
 
 use wz_capi_core::cancellation::CancellationToken;
-#[cfg(feature = "liveliness-get")]
-use wz_capi_core::cancellation::{register_fan, CancellableFan};
 use wz_capi_port::cancellation::TokenRef;
 use wz_capi_port::lodge::Strong;
 use wz_capi_port::{Refusal, ReplyCallback, SessionEngine};
@@ -1171,45 +1169,6 @@ pub(crate) fn with_promoted_value(
 
 /// A token a get was handed, one count of the token both C ABIs share.
 pub(crate) type CancelToken = Strong<CancellationToken>;
-
-#[cfg(feature = "liveliness-get")]
-/// A get's registration on `token`, made before any of its legs is issued: none without a token,
-/// the fan its legs share with one. A token whose cancel has started fails the get with
-/// `Z_EGENERIC`, upstream's "Query was cancelled", and a heap with no room for the fan with
-/// `Z_EUNAVAILABLE`.
-pub(crate) fn register_on(
-    token: Option<&CancelToken>,
-) -> Result<Option<Strong<CancellableFan>>, ZResult> {
-    let Some(token) = token else {
-        return Ok(None);
-    };
-    match register_fan(token) {
-        Ok(Some(fan)) => Ok(Some(fan)),
-        Ok(None) => Err(crate::result::Z_EGENERIC),
-        Err(_) => Err(Z_EUNAVAILABLE),
-    }
-}
-
-/// R2949 — what one leg's reply callback owns: the C closure and the get's fan,
-/// which is its registration on its token, dropped in that order (fields drop in declaration order, so a `cancel` waiting on the fan
-/// cannot return while this leg's share of the C `drop(context)` is pending).
-///
-/// ⚠ The callback must name the WHOLE struct, which [`Self::fire`] taking
-/// `&self` guarantees. A closure writing `leg.closure` captures only that
-/// field (Rust 2021 disjoint capture) and drops the registration at once — the defect the pico ABI's differential test measured
-/// when this shape was first built there.
-#[cfg(feature = "liveliness-get")]
-pub(crate) struct LegReply {
-    pub(crate) closure: Arc<CReplyClosure>,
-    pub(crate) _fan: Option<Strong<CancellableFan>>,
-}
-
-#[cfg(feature = "liveliness-get")]
-impl LegReply {
-    pub(crate) fn fire(&self, view: &ReplyRef<'_>) {
-        fire_reply(&self.closure, view);
-    }
-}
 
 /// Turn a `z_get_options_t` into wz [`QueryOptions`].
 ///
