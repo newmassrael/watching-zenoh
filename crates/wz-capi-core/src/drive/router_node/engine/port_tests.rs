@@ -2010,6 +2010,97 @@ mod shared_memory {
         node.close();
     }
 
+    /// A get with a chunk (`get_shm_on_wire`) asked for an owner is ended by its owner's
+    /// `cancel_gets_of` while the node's queryable keeps the query, whether the node or a client
+    /// of it asks: the callback is let go of by the time the cancel returns. Turned red by a get
+    /// with a chunk given no fan of its owner's (`owned_get` in either `get_shm_on_wire`),
+    /// which the cancel does not find and which then waits for its timeout.
+    #[test]
+    fn a_get_with_a_chunk_is_ended_by_its_owner() {
+        /// One closure of a get, counted while it lives.
+        struct Live(Arc<AtomicUsize>);
+        impl Drop for Live {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+
+        let node = open_node_offering_shm();
+        let engine = node.as_engine();
+        let shared = client_offering_shm(vec![node.listen_locators()[0].clone()]);
+        assert!(eventually(|| engine.has_shm_peer()));
+        let kept: Arc<Mutex<Vec<QueryRow>>> = Arc::default();
+        let into = Arc::clone(&kept);
+        let keeper = Arc::downgrade(&engine);
+        let _queryable = engine
+            .declare_entity_on_wire(
+                ASKED,
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::Queryable {
+                    history: false,
+                    complete: false,
+                    allowed_origin: Locality::Any,
+                    sink: QueryableSink::shared(move |_: &QueryRef<'_>, row: QueryRow| {
+                        let held = keeper
+                            .upgrade()
+                            .expect("the node outlives the calls of its queryable")
+                            .keep_query(row)
+                            .expect("room to keep the query")
+                            .expect("the query this handler answers");
+                        into.lock().unwrap().push(held);
+                    }),
+                },
+            )
+            .expect("a session has queryables");
+        let value = chunk();
+        for (asker, who) in [(&engine, "the node"), (&shared.as_engine(), "a client")] {
+            let place = Box::new(0_u8);
+            let owner = core::ptr::from_ref::<u8>(&*place).cast::<core::ffi::c_void>();
+            let live = Arc::new(AtomicUsize::new(0));
+            kept.lock().unwrap().clear();
+            let deadline = Instant::now() + WAIT;
+            while kept.lock().unwrap().is_empty() {
+                assert!(
+                    Instant::now() < deadline,
+                    "{who}: the queryable kept no get"
+                );
+                live.fetch_add(1, Ordering::SeqCst);
+                let alive = Live(Arc::clone(&live));
+                asker
+                    .get_shm_on_wire(
+                        ASKED,
+                        &WireKey::literal(),
+                        &QueryOptions::default(),
+                        value.send_handle(),
+                        None,
+                        wz_capi_port::ReplyCallback::shared(move |_: &dyn ReplyView| {
+                            let _ = &alive;
+                        })
+                        .asked_for(owner),
+                    )
+                    .unwrap_or_else(|refused| panic!("{who} asks with a chunk: {refused}"));
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            assert_ne!(
+                live.load(Ordering::SeqCst),
+                0,
+                "CONTROL: {who}: the kept query holds its get open"
+            );
+            asker.cancel_gets_of(owner, true);
+            assert_eq!(
+                live.load(Ordering::SeqCst),
+                0,
+                "{who}: a get of the owner outlived its owner's cancel"
+            );
+            for row in kept.lock().unwrap().drain(..) {
+                engine.release_query(row);
+            }
+        }
+        shared.close();
+        node.close();
+    }
+
     /// What a client that negotiated shared memory sends the node as a chunk through its port, the
     /// value of a get (`get_shm_on_wire` of the registry) and a publication, the node's own
     /// queryable and subscriber read as the chunk: the node reads a descriptor with the default
