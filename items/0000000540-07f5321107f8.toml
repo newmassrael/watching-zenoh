@@ -6,3 +6,9 @@ commit = "12c564c5078cae805f5234a16d3bb99437918b4a"
 base = "ebab13ef908d94b331a1c83c6c5f7c834b8d6abe"
 machine = "mf977c53d872e"
 at = 1796380777
+
+[return]
+reason = "conflict"
+detail = "crates/wz-capi-core/include/zext/handles.h"
+report = "mb2af4e1c456c:0000000540-07f5321107f8/attempt-3.log"
+at = 1796389202
