@@ -13832,7 +13832,7 @@ async fn an_aliased_liveliness_get_names_its_key_by_the_declaration() {
 #[cfg(feature = "liveliness-get")]
 #[test]
 fn an_aliased_liveliness_get_before_establishment_is_refused() {
-    let (session, driver) = build_session();
+    let (session, driver) = build_handshaking_session();
     let refused = session.liveliness_get_aliased(
         7,
         None,
