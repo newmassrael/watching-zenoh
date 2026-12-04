@@ -109,14 +109,14 @@
       "debt": null
     },
     "nostd-mt-put": {
-      "allocs_per_round": null,
-      "locked": false,
-      "debt": "debt-TBD"
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
     },
     "nostd-mt-subscriber": {
-      "allocs_per_round": null,
-      "locked": false,
-      "debt": "debt-TBD"
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
     },
     "nostd-put": {
       "allocs_per_round": 0,
