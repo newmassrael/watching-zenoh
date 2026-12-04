@@ -728,6 +728,7 @@ fn ledger_a_quarantined_lane_runs_and_blocks_nothing() {
         None,
         &now(),
         Some(on),
+        None,
         &mut |l| said.push(l.to_string()),
         &mut |_| {},
     )
@@ -771,6 +772,7 @@ fn ledger_a_quarantined_lane_runs_and_blocks_nothing() {
         None,
         &now(),
         Some(after),
+        None,
         &mut |_| {},
         &mut |_| {},
     )
@@ -858,5 +860,76 @@ fn ledger_a_receipt_keeps_the_host_and_retries_bx_said() {
         fields(&mut lanes, "B"),
         (Some(J::Null), Some(J::Null)),
         "a host that is no name and retries that are no count are kept as null"
+    );
+}
+
+#[test]
+fn ledger_a_receipt_names_the_log_the_run_kept() {
+    let tmp = TempDir::new("wz-plan-ledger-").expect("a temporary directory");
+    let root = tmp.path.clone();
+    let repo = Repo {
+        _tmp: tmp,
+        root: root.clone(),
+        scratch: TempDir::new("wz-plan-scratch-").expect("scratch"),
+        seq: Cell::new(0),
+    };
+    let mut lanes = FakeDigest {
+        root: root.clone(),
+        spec: vec![("A", "D", "a.txt")],
+        reads: vec![],
+        tiers: vec![],
+        opaque: vec![],
+    };
+    git(&root, &["init", "-q", "-b", "main"], true).expect("init");
+    repo.put("a.txt", "0\n");
+    let head = repo.commit("base");
+    // Red when a log that is not there is kept, or a kept log is not the file's bytes by its hash.
+    assert_eq!(
+        keep_log(&root, &repo.scratch.path.join("none.log")).expect("keep"),
+        None,
+        "no file, no log"
+    );
+    let log_path = repo.scratch.path.join("run.log");
+    std::fs::write(&log_path, "the lane's output\n").expect("log");
+    let kept = keep_log(&root, &log_path)
+        .expect("keep")
+        .expect("a kept log");
+    let digest = sha(b"the lane's output\n");
+    let reference = format!("{LOGS_DIR}/{digest}.log");
+    assert_eq!(kept.get("sha256"), Some(&J::s(digest.clone())));
+    assert_eq!(kept.get("ref"), Some(&J::s(reference.clone())));
+    assert_eq!(
+        std::fs::read(store_root(&root).expect("store").join(&reference)).expect("kept bytes"),
+        b"the lane's output\n"
+    );
+    let path = repo.scratch.path.join("results.jsonl");
+    std::fs::write(&path, "{\"name\": \"A\", \"exit\": 0}\n").expect("results");
+    let rc = record_on(
+        &root,
+        &mut lanes,
+        "changed",
+        &head,
+        &path,
+        &["A".to_string()],
+        None,
+        &now(),
+        None,
+        Some(&kept),
+        &mut |_| {},
+        &mut |_| {},
+    )
+    .expect("a record");
+    assert_eq!(rc, 0);
+    let lane_digest = lanes.digest(&head, "A", None).expect("a digest");
+    let rec = receipts(&root, "A", &lane_digest)
+        .expect("receipts")
+        .last()
+        .cloned()
+        .expect("a receipt");
+    // Red when the receipt drops the log the run kept, as gate_ledger.record names it.
+    assert_eq!(
+        (rec.get("log_sha256").cloned(), rec.get("log_ref").cloned()),
+        (Some(J::s(digest)), Some(J::s(reference))),
+        "the receipt names the kept log"
     );
 }
