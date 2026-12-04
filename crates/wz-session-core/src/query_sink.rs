@@ -275,6 +275,9 @@ pub enum ReplyError {
     /// the fixed backing's capacity ([`crate::caps::MAX_PENDING_REPLIES`]). Counted.
     /// Never answered on the growable backing with no quota stated.
     StagingFull,
+    /// The query the reply names has no route to answer on: no callback of it runs on the calling
+    /// thread and no program keeps it, or its row was let go of already.
+    NoQuery,
 }
 
 impl core::fmt::Display for ReplyError {
@@ -290,6 +293,7 @@ impl core::fmt::Display for ReplyError {
             Self::StagingFull => {
                 f.write_str("the session's table of staged replies is full until the next drain")
             }
+            Self::NoQuery => f.write_str("no callback answers the query and no program keeps it"),
         }
     }
 }
@@ -576,6 +580,41 @@ impl<'a> ErrParts<'a> {
             encoding: encoding_id.map(|id| (id, schema)),
             payload,
         }
+    }
+}
+
+/// One answer to a query as plain data, of either kind a responder stages: what an engine is
+/// handed to answer a query by its row, inside the query's callback and after a program kept it
+/// alike, so no responder object crosses to the program and every ABI's answer is written by one
+/// body ([`Self::write_to`]).
+#[derive(Clone, Copy)]
+pub enum QueryAnswer<'a> {
+    /// A Put or a Del ([`ReplyOut::send`]).
+    Sample(AnswerParts<'a>),
+    /// An Err, under the query's own key ([`ReplyOut::send_err`]).
+    Err(ErrParts<'a>),
+}
+
+impl<'a> QueryAnswer<'a> {
+    /// Stage the answer into `out`, a responder of its query: the one body every engine answers a
+    /// query by its row through.
+    pub fn write_to(&self, out: &mut dyn ReplyOut) -> Result<(), ReplyError> {
+        match *self {
+            Self::Sample(parts) => out.send(parts),
+            Self::Err(parts) => out.send_err(parts),
+        }
+    }
+}
+
+impl<'a> From<AnswerParts<'a>> for QueryAnswer<'a> {
+    fn from(parts: AnswerParts<'a>) -> Self {
+        Self::Sample(parts)
+    }
+}
+
+impl<'a> From<ErrParts<'a>> for QueryAnswer<'a> {
+    fn from(parts: ErrParts<'a>) -> Self {
+        Self::Err(parts)
     }
 }
 
@@ -1082,5 +1121,54 @@ mod tests {
         assert_eq!(got[0], "a/b");
         assert_eq!(got[1], "c/d");
         assert_eq!(out.replies, 2);
+    }
+
+    /// What a responder was asked to stage, by one answer: the method reached and what it read.
+    #[derive(Default)]
+    struct Staged {
+        sent: Option<(Option<usize>, Option<usize>)>,
+        errs: Option<(Option<u32>, usize)>,
+    }
+
+    impl ReplyOut for Staged {
+        fn send(&mut self, parts: AnswerParts<'_>) -> Result<(), ReplyError> {
+            self.sent = Some((parts.key.map(str::len), parts.body.bytes().map(<[u8]>::len)));
+            Ok(())
+        }
+        fn send_err(&mut self, parts: ErrParts<'_>) -> Result<(), ReplyError> {
+            self.errs = Some((parts.encoding.map(|(id, _)| id), parts.payload.len()));
+            Ok(())
+        }
+        fn with_responder(&mut self, _zid: &[u8], _eid: u32) {}
+        fn clear_responder(&mut self) {}
+        fn responder(&self) -> Option<(&[u8], u32)> {
+            None
+        }
+    }
+
+    /// Each kind of answer reaches the responder's method of its kind and no other: a Put and a
+    /// Del through `send` with their key and body, an Err through `send_err` with its encoding.
+    /// Turned red by `QueryAnswer::write_to` sending one kind through the other's method.
+    #[test]
+    fn one_body_writes_each_kind_of_answer() {
+        let mut put = Staged::default();
+        QueryAnswer::from(AnswerParts::keyed("demo/a", b"v"))
+            .write_to(&mut put)
+            .expect("staged");
+        assert_eq!(put.sent, Some((Some(6), Some(1))));
+        assert!(put.errs.is_none());
+
+        let mut del = Staged::default();
+        QueryAnswer::from(AnswerParts::keyed_del("demo/bb"))
+            .write_to(&mut del)
+            .expect("staged");
+        assert_eq!(del.sent, Some((Some(7), None)));
+
+        let mut err = Staged::default();
+        QueryAnswer::from(ErrParts::new(Some(5), None, b"broken"))
+            .write_to(&mut err)
+            .expect("staged");
+        assert_eq!(err.errs, Some((Some(5), 6)));
+        assert!(err.sent.is_none());
     }
 }

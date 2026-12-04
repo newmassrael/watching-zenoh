@@ -177,6 +177,11 @@ and `_del` (rows), `marshal` (the query's), `z_owned_query_t::keep_copy`, `keep_
 Ceiling: 1,000 / 1,550. Prerequisites: U6-3 (its core half: the held query row), U6-2 (the reply stage
 over the get row), U2 A1.
 
+Owners (coordinator, 2026-12-03): the query half (a query lent to a queryable a view of its row, a kept
+query a count of it, `QueryMarshal::reply`, `send_reply`, the reply doors' bodies, `keep_copy`) is carried by
+D3-4 (`d3-one-call-path.md` 6.2). The get half (the reply's `call`, `flush_one`'s marshal for a get,
+`keep_reply_copy`) is open, with no lane, and stays named here.
+
 **DR3, the filtered entities (replaces U2 D2).** The publisher, the querier and the matching listener are
 one body over `FilteredFacts`; the write filter's key and its interest are the entity row's (zenoh-pico's
 write filter is made beside the declaration from the same key, `_z_write_filter_create`), so the filter

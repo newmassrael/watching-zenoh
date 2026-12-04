@@ -717,7 +717,7 @@ pub(crate) unsafe fn declare_advanced_publisher(
             declared,
             &block_options,
             crate::advanced_block::SessionClocks {
-                hlc: handle.ext.hlc.clone(),
+                clock: handle.ext.clock.clone(),
                 time: handle.ext.time.clone(),
             },
             storage,
@@ -756,7 +756,9 @@ crate::abi::impl_handle_ownership7!(
 
 crate::abi::retire_doors! {
     /// Retract an advanced publisher (pico `ze_undeclare_advanced_publisher`): its family's drop,
-    /// answering `Z_OK` on every path as pico's does.
+    /// answering `Z_OK` for a live one and `Z_ERR_ENTITY_UNKNOWN` for a gravestone as pico's does
+    /// (`vendor/zenoh-pico/src/api/advanced_publisher.c` @
+    /// `if (pub == NULL || !_ze_advanced_publisher_check(pub)) {`).
     ze_undeclare_advanced_publisher(ze_moved_advanced_publisher_t => ze_owned_advanced_publisher_t)
         -> ZResult;
 }
@@ -1664,11 +1666,12 @@ unsafe fn give_back_core(context: *mut c_void) {
 /// inside a callback, where without `advanced-miss-self-retract` (the capability, or its policy
 /// on the session) it waits for the listener rows' lock as zenoh-pico's waits for its
 /// subscriber's; and the place goes back with the last of the handle, the listeners' handles and
-/// the closures.
+/// the closures. Answers what the undeclarations of its subscriptions found
+/// (`EngineSubscriber::undeclare`).
 ///
 /// # Safety
 /// `state` is a live handle [`declare_subscriber_state`] made, let go of once.
-unsafe fn free_advanced_subscriber(state: *mut AdvSubState) {
+unsafe fn free_advanced_subscriber(state: *mut AdvSubState) -> wz_capi_port::Retraction {
     // The listeners first, while their subscription names them, with this release's wait: the
     // subscriber's own retraction of them after waits for none.
     if let (Some(rows), Some(owner)) = (listener_rows(state), owner_of(state)) {
@@ -1677,25 +1680,31 @@ unsafe fn free_advanced_subscriber(state: *mut AdvSubState) {
         #[cfg(not(feature = "advanced-miss-self-retract"))]
         rows.retract_owner(owner);
     }
-    (*state).subscriber.assume_init_drop();
+    let found = (*state).subscriber.assume_init_read().undeclare();
     crate::object_slot::closures_of::<AdvSubState, AdvSubKept>(state).wait_none();
     retire_state(state);
+    found
 }
 
-/// What lets go of a live advanced subscriber's handle, its family's drop
-/// ([`free_advanced_subscriber`]).
+/// What lets go of a live advanced subscriber's block, its family's drop and its undeclaration
+/// ([`free_advanced_subscriber`]): the state its handle names let go of, answering as zenoh-pico's
+/// undeclaration does, `Z_ERR_SESSION_CLOSED` for one its session's close had ended
+/// (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
+/// `z_result_t ret = z_undeclare_subscriber(z_subscriber_move(&sub->_subscriber));`).
 ///
 /// # Safety
-/// `handle` is a live advanced subscriber's state, let go of once.
-unsafe fn drop_advanced_subscriber(handle: *mut c_void) {
-    free_advanced_subscriber(handle.cast::<AdvSubState>());
+/// `block` is a live advanced subscriber's owned block, let go of once.
+unsafe fn release_advanced_subscriber(block: *mut u8) -> ZResult {
+    // SAFETY: the caller's: the block's first word is a live state, read out once.
+    let state = unsafe { block.cast::<*mut AdvSubState>().read() };
+    crate::entity_handle::retraction_code(free_advanced_subscriber(state))
 }
 
 crate::abi::impl_handle_ownership7!(
     ze_owned_advanced_subscriber_t,
     ze_loaned_advanced_subscriber_t,
     ze_moved_advanced_subscriber_t,
-    drop_advanced_subscriber,
+    block release_advanced_subscriber,
     ze_internal_advanced_subscriber_null,
     ze_internal_advanced_subscriber_check,
     ze_advanced_subscriber_loan,
@@ -1707,7 +1716,10 @@ crate::abi::impl_handle_ownership7!(
 
 crate::abi::retire_doors! {
     /// Retract an advanced subscriber (pico `ze_undeclare_advanced_subscriber`): its family's
-    /// drop, answering `Z_OK` on every path as pico's does.
+    /// drop, answering what its subscriptions' undeclarations found for a live one
+    /// ([`release_advanced_subscriber`]) and `Z_ERR_ENTITY_UNKNOWN` for a gravestone as pico's
+    /// does (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
+    /// `if (sub == NULL || !_ze_advanced_subscriber_check(sub)) {`).
     ze_undeclare_advanced_subscriber(
         ze_moved_advanced_subscriber_t => ze_owned_advanced_subscriber_t
     ) -> ZResult;
@@ -4923,9 +4935,87 @@ mod tests {
         assert_eq!(kept_drops.load(Ordering::SeqCst), 1);
     }
 
+    /// An advanced subscriber undeclared after its session's close answers
+    /// `Z_ERR_SESSION_CLOSED`, as zenoh-pico's answers its subscription's undeclaration, and
+    /// still lets its callback go; a second undeclaration, of the gravestone, answers
+    /// `Z_ERR_ENTITY_UNKNOWN`. CONTROL: one undeclared on an open session answers `Z_OK`. Turned
+    /// red by a release that answers `Z_OK` whatever its subscriptions' undeclarations found
+    /// (`release_advanced_subscriber`), or one that answers the last of them
+    /// (`first_not_ended`).
+    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[test]
+    fn an_advanced_subscriber_undeclared_after_its_sessions_close_answers_closed() {
+        use crate::session::{
+            listening_on_loopback, z_close, z_session_drop, z_session_loan, z_session_loan_mut,
+            z_session_move,
+        };
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let loaned = unsafe { z_session_loan(&session) };
+        // SAFETY: a view is plain data, and the text is a live C string.
+        let mut view: crate::abi::z_view_keyexpr_t = unsafe { core::mem::zeroed() };
+        // SAFETY: as above.
+        let viewed = unsafe {
+            crate::keyexpr::z_view_keyexpr_from_str(&mut view, c"demo/adv/closed".as_ptr())
+        };
+        assert_eq!(viewed, Z_OK);
+        // SAFETY: the view is live for the rest of the frame.
+        let ke = unsafe { crate::keyexpr::z_view_keyexpr_loan(&view) };
+        let declare = |subscriber: &mut ze_owned_advanced_subscriber_t, drops: &AtomicUsize| {
+            let mut callback = counted_sample_closure(drops);
+            // SAFETY: every pointer is live; null options are pico's defaults.
+            unsafe {
+                ze_declare_advanced_subscriber(
+                    loaned,
+                    subscriber,
+                    ke,
+                    &mut callback,
+                    core::ptr::null_mut(),
+                )
+            }
+        };
+
+        let open_drops = AtomicUsize::new(0);
+        let mut open = ze_owned_advanced_subscriber_t::null_value();
+        assert_eq!(declare(&mut open, &open_drops), Z_OK);
+        // SAFETY: `open` is live and owned here, and given up by this call.
+        let code =
+            unsafe { ze_undeclare_advanced_subscriber(ze_advanced_subscriber_move(&mut open)) };
+        assert_eq!(code, Z_OK, "CONTROL: one undeclared on an open session");
+
+        let closed_drops = AtomicUsize::new(0);
+        let mut closed = ze_owned_advanced_subscriber_t::null_value();
+        assert_eq!(declare(&mut closed, &closed_drops), Z_OK);
+        // SAFETY: the session is live and owned here.
+        let code = unsafe { z_close(z_session_loan_mut(&mut session), core::ptr::null()) };
+        assert_eq!(code, Z_OK);
+        // SAFETY: `closed` is live and owned here, and given up by this call.
+        let code =
+            unsafe { ze_undeclare_advanced_subscriber(ze_advanced_subscriber_move(&mut closed)) };
+        assert_eq!(
+            code,
+            crate::result::Z_ERR_SESSION_CLOSED,
+            "the close had ended its subscription"
+        );
+        assert_eq!(
+            closed_drops.load(Ordering::SeqCst),
+            1,
+            "its callback was let go of"
+        );
+        // SAFETY: `closed` is the gravestone the undeclaration left.
+        let code =
+            unsafe { ze_undeclare_advanced_subscriber(ze_advanced_subscriber_move(&mut closed)) };
+        assert_eq!(code, crate::result::Z_ERR_ENTITY_UNKNOWN, "a gravestone");
+        // SAFETY: the session is owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+
     /// The advanced publisher's and subscriber's families move the whole block and leave the source
     /// null, null clears the whole block, check reads the handle, and drop and undeclare of a null
-    /// block or pointer answer `Z_OK` and touch nothing. Turned red by a family emitted over another
+    /// block or pointer touch nothing, the undeclare answering `Z_ERR_ENTITY_UNKNOWN` as pico's
+    /// does. Turned red by a family emitted over another
     /// type's facts: the subscriber's block is shorter than the publisher's, so the publisher's take
     /// over it would leave the last byte of the source's padding behind.
     #[test]
@@ -4959,9 +5049,12 @@ mod tests {
             ze_advanced_publisher_drop(ze_advanced_publisher_move(&mut dst));
             assert_eq!(
                 ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&mut dst)),
-                Z_OK
+                crate::result::Z_ERR_ENTITY_UNKNOWN
             );
-            assert_eq!(ze_undeclare_advanced_publisher(core::ptr::null_mut()), Z_OK);
+            assert_eq!(
+                ze_undeclare_advanced_publisher(core::ptr::null_mut()),
+                crate::result::Z_ERR_ENTITY_UNKNOWN
+            );
         }
 
         let subscriber_tail = SUBSCRIBER_PAD.checked_sub(1);
@@ -4986,11 +5079,11 @@ mod tests {
             ze_advanced_subscriber_drop(ze_advanced_subscriber_move(&mut dst));
             assert_eq!(
                 ze_undeclare_advanced_subscriber(ze_advanced_subscriber_move(&mut dst)),
-                Z_OK
+                crate::result::Z_ERR_ENTITY_UNKNOWN
             );
             assert_eq!(
                 ze_undeclare_advanced_subscriber(core::ptr::null_mut()),
-                Z_OK
+                crate::result::Z_ERR_ENTITY_UNKNOWN
             );
         }
     }

@@ -102,6 +102,8 @@ fn poll_on(
 }
 
 impl wz_runtime_coop::session_drive::LinkWaits for ZephyrWaits {
+    type Wake = wz_runtime_coop::session_drive::StackWake;
+
     fn wait(&self, on: &[wz_runtime_coop::session_drive::LinkWait], timeout_ms: u32) {
         if on.is_empty() {
             return;

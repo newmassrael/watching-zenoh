@@ -1012,6 +1012,8 @@ fn run_beside_withheld_room() {
 }
 
 impl LinkWaits for SimWaits {
+    type Wake = StackWake;
+
     // A wait's work is the world's, the copy of the entries it sorts among it: what it allocates
     // is not the session's.
     fn wait(&self, on: &[LinkWait], timeout_ms: u32) {
@@ -1612,6 +1614,20 @@ struct World {
     /// What the test runs inside the first such wait once its moment holds
     /// (`Sim::beside_idle_wait`).
     beside_idle: RefCell<Option<IdleHook>>,
+}
+
+/// [`Sim::beside_idle_wait`] with no hold of the simulation, for the world of this thread: what a
+/// hook running inside a wait at rest sets for a later one, the hook it ran as taken already.
+pub(super) fn beside_a_later_idle_wait(
+    when: impl Fn() -> bool + 'static,
+    run: impl FnOnce() + 'static,
+) {
+    WORLD.with(|world| {
+        *world.beside_idle.borrow_mut() = Some(IdleHook {
+            when: Box::new(when),
+            run: Box::new(run),
+        });
+    });
 }
 
 /// What a test runs inside a wait at rest (`SimWaits::at_rest`, `Sim::beside_idle_wait`):
@@ -2330,12 +2346,7 @@ impl Sim {
         when: impl Fn() -> bool + 'static,
         run: impl FnOnce() + 'static,
     ) {
-        WORLD.with(|world| {
-            *world.beside_idle.borrow_mut() = Some(IdleHook {
-                when: Box::new(when),
-                run: Box::new(run),
-            });
-        });
+        beside_a_later_idle_wait(when, run);
     }
 
     /// The simulation's clock: the one every session and stand-in of the world runs on, handed out
@@ -2576,6 +2587,20 @@ impl Drop for Sim {
 pub(super) struct HandedSession {
     engine: EngineHold<IpEngine>,
     _turned: Beside,
+}
+
+impl HandedSession {
+    /// The holder of the engine handed over, which what reaches the session without holding it
+    /// is taken from: the queryables of the world's sessions answer through it.
+    #[cfg(all(
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    ))]
+    pub(super) fn holder(&self) -> &EngineHold<IpEngine> {
+        &self.engine
+    }
 }
 
 impl core::ops::Deref for HandedSession {
@@ -3986,7 +4011,7 @@ fn a_stand_in_asks_a_query_and_hears_its_reply_and_final() {
                 history: false,
                 complete: false,
                 allowed_origin: Locality::Remote,
-                sink: wz_capi_port::QueryableSink::shared(move |query, out, _| {
+                sink: crate::tests::answering(&engine, move |query, out| {
                     out.send(wz_session_core::query_sink::AnswerParts::keyed(
                         query.keyexpr,
                         b"one",

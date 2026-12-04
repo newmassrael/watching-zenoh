@@ -152,7 +152,15 @@ pub const WZ_CAPI_PICO_ABI_MAJOR: u32 = 1;
 /// segments and joined again whole, behind `transfer-sender` (`ZEXT_CAP_TRANSFER_SENDER`, 105)
 /// and `transfer-receiver` (`ZEXT_CAP_TRANSFER_RECEIVER`, 106), both off by default. Every door,
 /// handle and constant is an addition, so a program built against 13 keeps working.
-pub const WZ_CAPI_PICO_ABI_REVISION: u32 = 14;
+///
+/// It moved to 15 when reads of one session from several threads at once took a capability of
+/// their own (`concurrent-reads`: a read beside the read task waits for the reader's seat and
+/// leads the next read): the stamp names `WZ_FEATURE_CONCURRENT_READS` and `zext/version.h`
+/// names `ZEXT_CAP_CONCURRENT_READS` (107), both additions, so a program built against 14 keeps
+/// working and one built against 15 may ask whether its library reads a session from several
+/// threads at once. No release arm carries it: a release session has one reader, as zenoh-pico's
+/// has.
+pub const WZ_CAPI_PICO_ABI_REVISION: u32 = 15;
 
 /// The layout switches of the stamp, by its key for each and whether this build has it: the
 /// switches that change the size of a struct a pico program allocates. The bit of the switch at

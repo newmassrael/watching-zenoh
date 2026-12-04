@@ -2054,6 +2054,86 @@ fn put_wait(waits: &mut Vec<LinkWait>, wait: LinkWait) -> bool {
     true
 }
 
+/// The rows of a session's face table a read's wait passes over ([`LinkSupervisor::idle_wait`],
+/// [`LinkSupervisor::holds_input`]): each lent to a step of its face under way on another thread,
+/// which gives the row back once its step is done. A wait on such a face's input, or a look at what
+/// its link holds, finds what that step is reading, and ends at once for nothing the waiting thread
+/// may read. A session with one reader lends none ([`NoRowsLent`]), and its wait reads no word.
+pub trait RowsLent: Copy {
+    /// Whether no row is lent.
+    fn none(self) -> bool;
+
+    /// Whether the row `at` is lent.
+    fn holds(self, at: usize) -> bool;
+}
+
+/// No row lent: the wait of a session with one reader.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoRowsLent;
+
+impl RowsLent for NoRowsLent {
+    #[inline(always)]
+    fn none(self) -> bool {
+        true
+    }
+
+    #[inline(always)]
+    fn holds(self, _at: usize) -> bool {
+        false
+    }
+}
+
+/// The faces a read's wait is gathered over ([`LinkSupervisor::idle_wait`],
+/// [`LinkSupervisor::holds_input`]): the session's table of faces, each face whose row is lent to a
+/// step on another thread ([`RowsLent`]) passed over.
+pub struct WaitedFaces<'a, P, R> {
+    table: &'a P,
+    lent: R,
+}
+
+impl<'a, P> WaitedFaces<'a, P, NoRowsLent> {
+    /// Every face of `table`: the wait of a session with one reader.
+    pub fn every(table: &'a P) -> Self {
+        Self {
+            table,
+            lent: NoRowsLent,
+        }
+    }
+}
+
+impl<'a, P, R: RowsLent> WaitedFaces<'a, P, R> {
+    /// The faces of `table` whose rows `lent` does not hold.
+    pub fn beside(table: &'a P, lent: R) -> Self {
+        Self { table, lent }
+    }
+}
+
+/// The rows lent as bits of words, the row `at` the bit `at % 64` of the word `at / 64`: a row
+/// past the words is not lent.
+#[derive(Clone, Copy, Debug)]
+pub struct LentRows<'a>(&'a [u64]);
+
+impl<'a> LentRows<'a> {
+    /// The rows whose bits `words` holds.
+    pub const fn of(words: &'a [u64]) -> Self {
+        Self(words)
+    }
+}
+
+impl RowsLent for LentRows<'_> {
+    #[inline]
+    fn none(self) -> bool {
+        self.0.iter().all(|word| *word == 0)
+    }
+
+    #[inline]
+    fn holds(self, at: usize) -> bool {
+        self.0
+            .get(at / 64)
+            .is_some_and(|word| (*word >> (at % 64)) & 1 != 0)
+    }
+}
+
 /// What a read waits for before it steps the session, with nothing of the session held.
 pub enum IdleWait {
     /// Nothing: a link holds input already, or its own loop waits for it.
@@ -3330,11 +3410,16 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         }
     }
 
-    /// Whether a face's link holds input it has already taken from its stack.
-    pub fn holds_input<P: FacePlaces<F, N>>(&self, faces: &P) -> bool {
-        faces
-            .placed()
-            .any(|(_, place)| place.face.link().wire().is_some_and(FaceWire::holds_input))
+    /// Whether a face of `faces` holds input its link has already taken from its stack, a face
+    /// whose row is lent passed over.
+    pub fn holds_input<P: FacePlaces<F, N>, R: RowsLent>(
+        &self,
+        faces: WaitedFaces<'_, P, R>,
+    ) -> bool {
+        let WaitedFaces { table, lent } = faces;
+        table.placed().any(|(at, place)| {
+            !lent.holds(at) && place.face.link().wire().is_some_and(FaceWire::holds_input)
+        })
     }
 
     /// Whether a face's link owes its stack the rest of a frame it was handed.
@@ -3682,11 +3767,12 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
     /// at the same entries, made all the same: what it finds ready is told to the links and ports
     /// as any wait's is ([`Self::seen`]). The wait is gathered in `room`, the reader's buffer,
     /// which a wait on entries keeps until the reader puts it back ([`WaitRoom::put_back`]); one
-    /// on none leaves it there.
-    pub fn idle_wait<P: FacePlaces<F, N>>(
+    /// on none leaves it there. A face of `faces` whose row is lent is passed over: its input, what
+    /// its link holds and its time are the step's that holds it.
+    pub fn idle_wait<P: FacePlaces<F, N>, R: RowsLent>(
         &mut self,
         room: &mut WaitRoom,
-        faces: &P,
+        faces: WaitedFaces<'_, P, R>,
         most: u32,
         now_us: &mut dyn FnMut() -> u64,
         others: impl IntoIterator<Item = LinkWait>,
@@ -3712,7 +3798,11 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         let mut dial_left_ms: Option<u64> = None;
         let mut now = None;
         let mut read_now = || *now.get_or_insert_with(&mut *now_us);
-        for (_, place) in faces.placed() {
+        let WaitedFaces { table, lent } = faces;
+        for (at, place) in table.placed() {
+            if lent.holds(at) {
+                continue;
+            }
             let face = place.face;
             // The soonest a face's link is to be looked at again bounds the wait.
             let wake = face.life(place.row).and_then(|life| match life.phase() {
@@ -4227,7 +4317,7 @@ mod tests {
         }
 
         fn holds_input(&self) -> bool {
-            self.links.holds_input(&self.table)
+            self.links.holds_input(WaitedFaces::every(&self.table))
         }
 
         fn owes_write(&self) -> bool {
@@ -4286,8 +4376,14 @@ mod tests {
             others: impl IntoIterator<Item = LinkWait>,
             beside: Option<LinkWait>,
         ) -> IdleWait {
-            self.links
-                .idle_wait(&mut self.room, &self.table, most, now_us, others, beside)
+            self.links.idle_wait(
+                &mut self.room,
+                WaitedFaces::every(&self.table),
+                most,
+                now_us,
+                others,
+                beside,
+            )
         }
 
         /// Tell what `wait` found and put its buffer back, as the reader does.
@@ -4565,6 +4661,8 @@ mod tests {
 
     #[cfg(feature = "listen")]
     impl LinkWaits for NoneReady {
+        type Wake = crate::session_drive::StackWake;
+
         fn wait(&self, _on: &[LinkWait], _timeout_ms: u32) {}
 
         fn wait_ready(&self, _on: &mut [LinkWait], _timeout_ms: u32) -> usize {
@@ -5063,6 +5161,8 @@ mod tests {
     }
 
     impl LinkWaits for Asked {
+        type Wake = crate::session_drive::StackWake;
+
         fn wait(&self, on: &[LinkWait], timeout_ms: u32) {
             self.entries.store(on.len(), Ordering::Relaxed);
             self.ms.store(timeout_ms, Ordering::Relaxed);
@@ -7804,6 +7904,66 @@ mod tests {
         );
     }
 
+    /// A face whose row is lent to a step on another thread is passed over by a read's wait and by
+    /// the look at held input: its input and what its link holds are that step's. What is waited on
+    /// beside the links (a group's input) is waited on still. CONTROL: the same face, not lent, is
+    /// waited on and found holding input. Turned red by a wait or a look that reads a lent row
+    /// (`RowsLent::holds` unread in `LinkSupervisor::idle_wait` or `holds_input`).
+    #[test]
+    fn a_lent_face_is_passed_over_by_the_wait_and_the_look_at_held_input() {
+        let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
+        let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
+        let group = LinkWait::input(WaitOn::Socket(9));
+        let (none, lent) = ([0u64], [1u64]);
+        let mut faces = supervisor(Link::Wire(waited_wire(&local, WaitOn::Socket(3), false)), 1);
+        let wait_with = |faces: &mut Supervised<Net>, rows: &[u64]| {
+            let Supervised { links, room, table } = faces;
+            links.idle_wait(
+                room,
+                WaitedFaces::beside(&*table, LentRows::of(rows)),
+                10,
+                &mut || 0u64,
+                [group],
+                None,
+            )
+        };
+        let wait = wait_with(&mut faces, &none);
+        assert!(
+            matches!(wait, IdleWait::Input { ref on, .. } if *on == [LinkWait::input(WaitOn::Socket(3)), group]),
+            "CONTROL: the face not lent is waited on"
+        );
+        faces.waited(wait);
+        let wait = wait_with(&mut faces, &lent);
+        assert!(
+            matches!(wait, IdleWait::Input { ref on, .. } if *on == [group]),
+            "a lent face gives the wait no entry"
+        );
+        faces.waited(wait);
+        faces.put_link(
+            0,
+            Link::Wire(wire(&local, session(true, None), true, false)),
+        );
+        let holds = |faces: &Supervised<Net>, rows: &[u64]| {
+            faces
+                .links
+                .holds_input(WaitedFaces::beside(&faces.table, LentRows::of(rows)))
+        };
+        assert!(holds(&faces, &none), "CONTROL: the face holds input");
+        assert!(!holds(&faces, &lent), "a lent face's input is its step's");
+        let wait = wait_with(&mut faces, &none);
+        assert!(
+            matches!(wait, IdleWait::None),
+            "CONTROL: held input makes no wait"
+        );
+        faces.waited(wait);
+        let wait = wait_with(&mut faces, &lent);
+        assert!(
+            matches!(wait, IdleWait::Input { ref on, .. } if *on == [group]),
+            "a lent face's held input ends no wait"
+        );
+        faces.waited(wait);
+    }
+
     /// A read waits on each link's handle, for its input, and for its room as well while it owes
     /// its stack a write; what is waited on beside the links (a group's input) follows them.
     /// Turned red by a link that owes and is waited on for its input alone, or one that does not
@@ -8010,6 +8170,8 @@ mod tests {
         }
 
         impl LinkWaits for Counted {
+            type Wake = crate::session_drive::StackWake;
+
             fn wait(&self, _on: &[LinkWait], _timeout_ms: u32) {
                 self.plain.fetch_add(1, Ordering::Relaxed);
             }
@@ -8064,6 +8226,8 @@ mod tests {
         }
 
         impl LinkWaits for LastOnce {
+            type Wake = crate::session_drive::StackWake;
+
             fn wait(&self, _on: &[LinkWait], _timeout_ms: u32) {}
 
             fn wait_ready(&self, on: &mut [LinkWait], _timeout_ms: u32) -> usize {

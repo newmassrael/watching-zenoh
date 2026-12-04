@@ -2935,18 +2935,22 @@ unsafe fn declare_zext_link_listener_row(
 
 crate::abi::retire_doors! {
     /// Undeclare a transport listener (pico `z_undeclare_transport_events_listener`): taken off
-    /// its hub and its place let go of. Idempotent on a null pointer or a null handle.
+    /// its hub and its place let go of. Idempotent on a null pointer or a null handle, which it
+    /// answers `Z_OK` as pico's does, asking nothing of its value
+    /// (`vendor/zenoh-pico/src/api/connectivity.c` @
+    /// `_z_session_rc_t session_rc = _z_session_weak_upgrade(&listener->_session);`).
     z_undeclare_transport_events_listener(
         z_moved_transport_events_listener_t => z_owned_transport_events_listener_t
-    ) -> ZResult;
+    ) -> ZResult, vacant crate::result::Z_OK;
     /// Drop a transport listener (pico `z_transport_events_listener_drop`): its undeclaration.
     z_transport_events_listener_drop(
         z_moved_transport_events_listener_t => z_owned_transport_events_listener_t
     );
-    /// Undeclare a link listener (pico `z_undeclare_link_events_listener`).
+    /// Undeclare a link listener (pico `z_undeclare_link_events_listener`), a gravestone answered
+    /// `Z_OK` as the transport listener's is.
     z_undeclare_link_events_listener(
         z_moved_link_events_listener_t => z_owned_link_events_listener_t
-    ) -> ZResult;
+    ) -> ZResult, vacant crate::result::Z_OK;
     /// Drop a link listener (pico `z_link_events_listener_drop`): its undeclaration.
     z_link_events_listener_drop(z_moved_link_events_listener_t => z_owned_link_events_listener_t);
 }
