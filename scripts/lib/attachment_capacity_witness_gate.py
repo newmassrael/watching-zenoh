@@ -318,7 +318,9 @@ def rust_sources(root: Path) -> list[Path]:
         files.append(path)
     if not files:
         raise GateError("crates/: no Rust sources found — an empty scan is not a pass")
-    return files
+    # Sorted by the path's text: rglob yields the file system's order, which
+    # differs between machines, and the witness lists print in walk order.
+    return sorted(files, key=lambda p: p.relative_to(root).as_posix())
 
 
 # ── the grading ──────────────────────────────────────────────────────

@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! `anyke_reader_gate`: the `_anyke` selector flag is read in exactly the two files that
-//! declare which implementation they mirror, and in no other line of wz's own code.
+//! `anyke_reader_gate`: the `_anyke` selector flag is read by exactly the two readings the owner
+//! file declares, each naming the implementation it mirrors, and in no other line of wz's own
+//! code.
 //!
 //! The port of `scripts/lib/anyke_reader_gate.py`, whose docstring says why there are two
-//! readers (zenoh's and pico's rules differ on `_anyke=true`) and what a third copy cost.
+//! readers (zenoh's and pico's rules differ on `_anyke=true`), why both now live in
+//! `wz-session-core`'s `selector_params.rs`, and what a third copy cost.
 //!
 //! Deliberate differences:
 //!
@@ -25,11 +27,18 @@ use wz_corpus::{py, Corpus};
 use crate::gate::{Context, Gate, Report};
 use crate::text::py_str;
 
-/// The files allowed to hold an `_anyke` reader, and the implementation each one mirrors.
-const OWNERS: &[(&str, &str)] = &[
-    ("crates/wz-session-core/src/selector_params.rs", "zenoh"),
-    ("crates/wz-capi-pico/src/reply_keyexpr.rs", "pico"),
-];
+/// The files allowed to hold an `_anyke` reader, and the implementation each reading in it
+/// mirrors. A file here must carry the literal and must name each reference, so why it is
+/// allowed is written where the reader is.
+const OWNERS: &[(&str, &[&str])] = &[(
+    "crates/wz-session-core/src/selector_params.rs",
+    &["zenoh", "pico"],
+)];
+
+/// How many readings the owners declare.
+fn readers() -> usize {
+    OWNERS.iter().map(|(_, refs)| refs.len()).sum()
+}
 
 /// The literal, in both spellings Rust admits for it.
 static LITERAL: LazyLock<Re> = LazyLock::new(|| Re::new(r#"b?"_anyke""#, pyre::NONE));
@@ -144,7 +153,7 @@ fn findings(corpus: &Corpus) -> Vec<String> {
                 .to_string(),
         );
     }
-    for (k, (name, reference)) in OWNERS.iter().enumerate() {
+    for (k, (name, references)) in OWNERS.iter().enumerate() {
         let Some(file) = corpus.file(name) else {
             out.push(format!(
                 "the declared reader {name} does not exist; the baseline is stale"
@@ -160,19 +169,22 @@ fn findings(corpus: &Corpus) -> Vec<String> {
             continue;
         }
         let body = file.text().unwrap_or_default();
-        if !body.contains(reference) {
-            out.push(format!(
-                "{name} is declared as mirroring {}, and the word does not occur in it. A reader \
-                 that does not say which implementation it follows is the one that drifts.",
-                py_str(reference)
-            ));
+        for reference in *references {
+            if !body.contains(reference) {
+                out.push(format!(
+                    "{name} is declared as mirroring {}, and the word does not occur in it. A \
+                     reader that does not say which implementation it follows is the one that \
+                     drifts.",
+                    py_str(reference)
+                ));
+            }
         }
     }
-    if OWNERS.len() != 2 {
+    if readers() != 2 {
         out.push(format!(
             "{} declared reader(s), not 2. zenoh and pico disagree about `_anyke=true`, which \
              is why there are two; a third needs a third reference implementation named here.",
-            OWNERS.len()
+            readers()
         ));
     }
     out
@@ -275,11 +287,11 @@ fn check_corpus(corpus: &Corpus) -> Report {
     }
     let owners: Vec<String> = OWNERS
         .iter()
-        .map(|(name, reference)| format!("{name} ({reference})"))
+        .map(|(name, references)| format!("{name} ({})", references.join(", ")))
         .collect();
     report.out(format!(
         "  anyke-reader-gate: {} reader(s) and no fourth copy -- {}",
-        OWNERS.len(),
+        readers(),
         owners.join(", ")
     ));
     report
@@ -338,11 +350,12 @@ impl Gate for AnykeReaderGate {
 mod tests {
     use super::*;
 
-    const OWNER_ZENOH: &str = "// zenoh's rules\nfn f(p: &str) -> bool { p == \"_anyke\" }\n";
-    const OWNER_PICO: &str = "// pico's rules\nfn f(p: &[u8]) -> bool { p == b\"_anyke\" }\n";
+    /// The owner file, holding zenoh's reading and pico's.
+    const OWNER: &str = "// zenoh's rules\nfn f(p: &str) -> bool { p == \"_anyke\" }\n\
+                         // pico's rules\nfn g(p: &[u8]) -> bool { p == b\"_anyke\" }\n";
 
     fn corpus(extra: &[(&str, &str)]) -> Corpus {
-        let mut files = vec![(OWNERS[0].0, OWNER_ZENOH), (OWNERS[1].0, OWNER_PICO)];
+        let mut files = vec![(OWNERS[0].0, OWNER)];
         files.extend_from_slice(extra);
         Corpus::in_memory(files)
     }
@@ -363,15 +376,15 @@ mod tests {
     }
 
     #[test]
-    fn anyke_reader_gate_passes_the_two_owners() {
+    fn anyke_reader_gate_passes_the_two_readings_of_one_owner() {
         let report = check_corpus(&corpus(&[]));
         assert_eq!(report.code, 0, "{}", report.stderr);
         assert_eq!(
             report.stdout,
             "  anyke-reader-gate: 2 reader(s) and no fourth copy -- \
-             crates/wz-session-core/src/selector_params.rs (zenoh), \
-             crates/wz-capi-pico/src/reply_keyexpr.rs (pico)\n"
+             crates/wz-session-core/src/selector_params.rs (zenoh, pico)\n"
         );
+        assert_eq!(readers(), 2);
     }
 
     #[test]
@@ -397,30 +410,36 @@ mod tests {
 
     #[test]
     fn anyke_reader_gate_refuses_a_stale_or_silent_owner() {
-        let gone = Corpus::in_memory([(OWNERS[0].0, OWNER_ZENOH)]);
-        let found = findings(&gone);
+        let gone = findings(&Corpus::in_memory([("crates/a.rs", "")]));
+        assert!(gone[0].starts_with("NO `_anyke` literal anywhere under crates/."));
         assert_eq!(
-            found,
-            [format!(
+            gone[1],
+            format!(
                 "the declared reader {} does not exist; the baseline is stale",
-                OWNERS[1].0
+                OWNERS[0].0
+            )
+        );
+        let silent = findings(&Corpus::in_memory([(
+            OWNERS[0].0,
+            "// zenoh and pico: b\"_anyke\" moved away\n",
+        )]));
+        assert_eq!(silent.len(), 1, "{silent:?}");
+        assert!(
+            silent[0].contains("holds no `_anyke` literal in code any more"),
+            "{silent:?}"
+        );
+        let unnamed = findings(&Corpus::in_memory([(
+            OWNERS[0].0,
+            "// zenoh's rules\nfn f(p: &str) -> bool { p == \"_anyke\" }\n",
+        )]));
+        assert_eq!(
+            unnamed,
+            [format!(
+                "{} is declared as mirroring 'pico', and the word does not occur in it. A reader \
+                 that does not say which implementation it follows is the one that drifts.",
+                OWNERS[0].0
             )]
         );
-        let silent = Corpus::in_memory([
-            (OWNERS[0].0, "fn f(p: &str) -> bool { p == \"_anyke\" }\n"),
-            (OWNERS[1].0, "// pico: b\"_anyke\" moved away\n"),
-        ]);
-        let found = findings(&silent);
-        assert!(
-            found[0].contains("is declared as mirroring 'zenoh'"),
-            "{found:?}"
-        );
-        assert!(
-            found[1].contains("holds no `_anyke` literal in code any more"),
-            "{found:?}"
-        );
-        let empty = findings(&Corpus::in_memory([("crates/a.rs", "")]));
-        assert!(empty[0].starts_with("NO `_anyke` literal anywhere under crates/."));
     }
 
     #[test]
