@@ -16,8 +16,11 @@
 //! characters the crate calls word characters exactly where Python's `\w` does, which is every
 //! ASCII text; on any other text a pattern that starts with a literal beside a `\b` is searched
 //! by each place the literal occurs, its boundaries checked with Python's `\w`, the rest
-//! anchored there on the crate. A `$` outside MULTILINE is `\z` to the crate on a text that
-//! does not end in a newline. What remains runs on fancy_regex's VM and fails closed.
+//! anchored there on the crate. No look-behind runs on the VM where it can be helped either: a
+//! pattern whose top-level branches the crate can write once a fixed-width look-behind that
+//! opens one of them is taken off is searched branch by branch, each look-behind checked on the
+//! characters before the place the crate found. A `$` outside MULTILINE is `\z` to the crate on
+//! a text that does not end in a newline. What remains runs on fancy_regex's VM and fails closed.
 //!
 //! A search fails closed. An engine that cannot complete a search (fancy_regex's backtracking
 //! VM past its limit) is never read as "no match": each `try_` method hands the error back,
@@ -146,6 +149,9 @@ pub struct Re {
     dollar: bool,
     /// A pattern that starts with a literal a `\b` stands beside, searched by that literal.
     literal: Option<Literal>,
+    /// A pattern the regex crate cannot write whole because a top-level branch opens with a
+    /// fixed-width look-behind: each branch on the crate, its look-behind checked by hand.
+    branches: Option<Vec<Branch>>,
 }
 
 /// A pattern on the regex crate: a search, and its match and fullmatch.
@@ -185,6 +191,54 @@ struct Literal {
     rest: Native,
 }
 
+/// One top-level branch of a pattern: an optional look-behind that opens it and the rest of it,
+/// which the regex crate runs.
+#[derive(Debug)]
+struct Branch {
+    behind: Option<Behind>,
+    rest: Native,
+    /// The number of groups of the branches before this one: its group `i` is the pattern's
+    /// group `offset + i`.
+    offset: usize,
+    /// Whether the rest has a `\b` or `\B`, which is the crate's and Python's alike only on a
+    /// text whose words agree.
+    bounds: bool,
+}
+
+/// `(?<=X)` or `(?<!X)`, with `X` a run of atoms of one character each.
+#[derive(Debug)]
+struct Behind {
+    negative: bool,
+    /// The number of characters `X` reads.
+    width: usize,
+    /// `\A(?:X)\z`, on the regex crate.
+    test: regex::Regex,
+}
+
+impl Behind {
+    fn new(negative: bool, inner: &str, width: usize, flags: Flags) -> Option<Behind> {
+        let (rust, _) = translate(inner, flags, true);
+        Some(Behind {
+            negative,
+            width,
+            test: regex::Regex::new(&format!(r"\A(?:{rust})\z")).ok()?,
+        })
+    }
+
+    /// Whether the look-behind holds at byte `at` of `text`: a text with fewer characters
+    /// before `at` than it reads fails a positive one and passes a negative one.
+    fn holds(&self, text: &str, at: usize) -> bool {
+        let before = &text[..at];
+        let start = before
+            .char_indices()
+            .rev()
+            .nth(self.width - 1)
+            .map(|(i, _)| i);
+        let reads = start.is_some_and(|start| self.test.is_match(&before[start..]));
+        reads != self.negative
+    }
+}
+
 /// Where a match may lie: anywhere from a position, at the start, or over the whole text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Anchor {
@@ -193,11 +247,13 @@ enum Anchor {
     Full,
 }
 
-/// How one text is searched: on the regex crate, by a literal, or on the backtracking VM.
+/// How one text is searched: on the regex crate, by a literal, branch by branch past a
+/// look-behind, or on the backtracking VM.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Plan {
     Native,
     Literal,
+    Branches,
     Fancy,
 }
 
@@ -324,6 +380,12 @@ impl Re {
         };
         let search = build(rust.clone());
         let groups = search.captures_len() - 1;
+        let native = Native::new(&native);
+        let branches = if native.is_none() {
+            branch_plan(body, flags)
+        } else {
+            None
+        };
         Re {
             pattern: pattern.to_string(),
             flags,
@@ -331,7 +393,7 @@ impl Re {
             full: build(format!(r"\A(?:{rust})\z")),
             search,
             groups,
-            native: Native::new(&native),
+            native,
             bounds,
             dollar,
             literal: if bounds {
@@ -339,19 +401,28 @@ impl Re {
             } else {
                 None
             },
+            branches,
         }
     }
 
     /// How `text` is searched. The regex crate's `\b` is Python's on a text whose characters
     /// it calls word characters exactly where Python does, and `$` is `\z` on a text that does
     /// not end in a newline; elsewhere a pattern that starts with a literal beside a `\b` is
-    /// searched by that literal, and any other runs on the backtracking VM.
+    /// searched by that literal; a pattern whose branches open with a look-behind is searched
+    /// branch by branch when the crate can run each branch's rest on the text; any other runs
+    /// on the backtracking VM.
     fn plan(&self, text: &str) -> Plan {
         if self.dollar && text.ends_with('\n') {
             return Plan::Fancy;
         }
-        if self.native.is_some() && (!self.bounds || words_agree(text, self.flags.ascii)) {
+        let agree = || words_agree(text, self.flags.ascii);
+        if self.native.is_some() && (!self.bounds || agree()) {
             return Plan::Native;
+        }
+        if let Some(branches) = &self.branches {
+            if branches.iter().all(|branch| !branch.bounds) || agree() {
+                return Plan::Branches;
+            }
         }
         if self.literal.is_some() {
             return Plan::Literal;
@@ -446,6 +517,61 @@ impl Re {
         None
     }
 
+    /// The match Python's leftmost-first search gives over the branches: the leftmost place
+    /// where a branch matches with its look-behind holding, the first such branch in order
+    /// there. A place where the rest matches and the look-behind fails is no match of the
+    /// branch, which is searched again from the next character.
+    fn by_branches<'t>(
+        &self,
+        branches: &[Branch],
+        anchor: Anchor,
+        text: &'t str,
+        at: usize,
+    ) -> Option<Caps<'t>> {
+        let caps = |branch: &Branch, found: &regex::Captures| {
+            let mut spans = vec![None; self.groups + 1];
+            spans[0] = found.get(0).map(|m| (m.start(), m.end()));
+            let slots = spans[branch.offset + 1..].iter_mut();
+            for (slot, group) in slots.zip(found.iter().skip(1)) {
+                *slot = group.map(|m| (m.start(), m.end()));
+            }
+            Caps { spans, text }
+        };
+        let holds = |branch: &Branch, pos: usize| {
+            branch
+                .behind
+                .as_ref()
+                .is_none_or(|behind| behind.holds(text, pos))
+        };
+        if anchor != Anchor::Search {
+            return branches.iter().find_map(|branch| {
+                if !holds(branch, 0) {
+                    return None;
+                }
+                let found = branch.rest.regex(anchor).captures(text)?;
+                Some(caps(branch, &found))
+            });
+        }
+        let mut best: Option<Caps<'t>> = None;
+        for branch in branches {
+            let mut from = at;
+            while from <= text.len() {
+                let Some(found) = branch.rest.search.captures_at(text, from) else {
+                    break;
+                };
+                let start = found.get(0).map_or(from, |m| m.start());
+                if holds(branch, start) {
+                    if best.as_ref().is_none_or(|b| start < b.start()) {
+                        best = Some(caps(branch, &found));
+                    }
+                    break;
+                }
+                from = start + text[start..].chars().next().map_or(1, char::len_utf8);
+            }
+        }
+        best
+    }
+
     fn find<'t>(
         &self,
         plan: Plan,
@@ -459,6 +585,10 @@ impl Re {
                 .captures_at(text, at)
                 .map(|c| Re::found(text, &c))),
             (Plan::Literal, _, Some(literal)) => Ok(self.by_literal(literal, anchor, text, at)),
+            (Plan::Branches, ..) => match &self.branches {
+                Some(branches) => Ok(self.by_branches(branches, anchor, text, at)),
+                None => self.fancy(anchor, text, at),
+            },
             _ => self.fancy(anchor, text, at),
         }
     }
@@ -466,6 +596,23 @@ impl Re {
     /// `re.search`; an error when the engine cannot complete it.
     pub fn try_search<'t>(&self, text: &'t str) -> Result<Option<Caps<'t>>> {
         self.find(self.plan(text), Anchor::Search, text, 0)
+    }
+
+    /// `pattern.search(text, pos, endpos)` with byte offsets on character boundaries: the text
+    /// ends at `endpos`, a match starts at `pos` or after it, and an assertion at a match's
+    /// start reads the text before `pos`, as Python's does; an error when the engine cannot
+    /// complete it.
+    pub fn try_search_in<'t>(
+        &self,
+        text: &'t str,
+        pos: usize,
+        endpos: usize,
+    ) -> Result<Option<Caps<'t>>> {
+        let text = &text[..endpos.min(text.len())];
+        if pos > text.len() {
+            return Ok(None);
+        }
+        self.find(self.plan(text), Anchor::Search, text, pos)
     }
 
     /// `re.match`; an error when the engine cannot complete it.
@@ -530,6 +677,11 @@ impl Re {
     /// (`try_search` hands the error back instead).
     pub fn search<'t>(&self, text: &'t str) -> Option<Caps<'t>> {
         Re::answer(self.try_search(text))
+    }
+
+    /// `pattern.search(text, pos, endpos)`; panics as [`Re::search`] does.
+    pub fn search_in<'t>(&self, text: &'t str, pos: usize, endpos: usize) -> Option<Caps<'t>> {
+        Re::answer(self.try_search_in(text, pos, endpos))
     }
 
     /// `re.match`; panics as [`Re::search`] does.
@@ -832,6 +984,125 @@ fn literal_plan(pattern: &str, flags: Flags) -> Option<Literal> {
     })
 }
 
+/// A VERBOSE pattern's source without the whitespace and the `#` comments `sre_parse` skips:
+/// outside a class and not escaped.
+fn plain(pattern: &str) -> String {
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        match chars[i] {
+            ' ' | '\t' | '\n' | '\r' | '\x0B' | '\x0C' => i += 1,
+            '#' => {
+                while i < chars.len() && chars[i] != '\n' {
+                    i += 1;
+                }
+            }
+            _ => {
+                let next = skip_atom(&chars, i);
+                out.extend(&chars[i..next]);
+                i = next;
+            }
+        }
+    }
+    out
+}
+
+/// The top-level alternatives of a pattern's source, in order.
+fn alternatives(pattern: &str) -> Vec<String> {
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut out = vec![String::new()];
+    let mut depth = 0usize;
+    let mut i = 0;
+    while i < chars.len() {
+        let next = skip_atom(&chars, i);
+        match chars[i] {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            '|' if depth == 0 => {
+                out.push(String::new());
+                i = next;
+                continue;
+            }
+            _ => {}
+        }
+        if let Some(last) = out.last_mut() {
+            last.extend(&chars[i..next]);
+        }
+        i = next;
+    }
+    out
+}
+
+/// The `(?<=X)` or `(?<!X)` that opens a branch, when `X` is a run of atoms that each read
+/// one character (a character, an escape of one, a class, `.`): whether it is negative, `X`,
+/// its width, and the rest of the branch.
+fn leading_behind(branch: &str) -> Option<(bool, &str, usize, &str)> {
+    let negative = match branch.get(..4)? {
+        "(?<=" => false,
+        "(?<!" => true,
+        _ => return None,
+    };
+    let chars: Vec<char> = branch.chars().collect();
+    let mut i = 4;
+    let mut width = 0;
+    while i < chars.len() && chars[i] != ')' {
+        match chars[i] {
+            '(' | '|' | '*' | '+' | '?' | '{' | '^' | '$' => return None,
+            '\\' => match chars.get(i + 1) {
+                Some(&n) if !n.is_ascii_alphanumeric() || "wWsSdDntrfva".contains(n) => {}
+                _ => return None,
+            },
+            _ => {}
+        }
+        i = skip_atom(&chars, i);
+        width += 1;
+    }
+    if i >= chars.len() || width == 0 {
+        return None;
+    }
+    let close: usize = chars[..i].iter().map(|c| c.len_utf8()).sum();
+    Some((negative, &branch[4..close], width, &branch[close + 1..]))
+}
+
+/// The branches of a pattern the regex crate cannot write whole, when at least one opens with a
+/// fixed-width look-behind and the crate can write every branch past it. None for any other
+/// pattern.
+fn branch_plan(body: &str, flags: Flags) -> Option<Vec<Branch>> {
+    let source = if flags.verbose {
+        plain(body)
+    } else {
+        body.to_string()
+    };
+    let flags = Flags {
+        verbose: false,
+        ..flags
+    };
+    let mut branches = Vec::new();
+    let mut offset = 0;
+    for alternative in alternatives(&source) {
+        let (behind, rest) = match leading_behind(&alternative) {
+            Some((negative, inner, width, rest)) => {
+                (Some(Behind::new(negative, inner, width, flags)?), rest)
+            }
+            None => (None, alternative.as_str()),
+        };
+        let native = Native::new(&translate(rest, flags, true).0)?;
+        let groups = native.search.captures_len() - 1;
+        branches.push(Branch {
+            behind,
+            bounds: has_bound(rest),
+            rest: native,
+            offset,
+        });
+        offset += groups;
+    }
+    branches
+        .iter()
+        .any(|branch| branch.behind.is_some())
+        .then_some(branches)
+}
+
 /// A character class from the `[` at `i`; the index after its `]`.
 fn class(chars: &[char], mut i: usize, out: &mut String, flags: Flags) -> usize {
     let (word, space, digit) = (flags.word(), flags.space(), flags.digit());
@@ -1110,6 +1381,155 @@ mod tests {
         let alt = Re::new(r"\bfn|x", NONE);
         assert!(alt.literal.is_none());
         assert_eq!(alt.search("\u{301}yx").map(|m| m.whole()), Some("x"));
+    }
+
+    fn starts(re: &Re, texts: &[&str]) -> Vec<Option<usize>> {
+        texts
+            .iter()
+            .map(|text| re.search(text).map(|m| m.start()))
+            .collect()
+    }
+
+    // Each expected value is CPython 3.12's answer to the same call.
+    #[test]
+    fn pyre_a_leading_look_behind_is_searched_branch_by_branch() {
+        let grown = Re::new(r"(?<![A-Za-z0-9_.])sent\s*\.\s*(?:push|pop)\s*\(", NONE);
+        let text = "state.sent.push(1);\nsent .push(2);\n";
+        assert_eq!(grown.plan(text), Plan::Branches);
+        assert_eq!(
+            grown.search(text).map(|m| (m.start(), m.end())),
+            Some((20, 31))
+        );
+        let alt = Re::new(r"(?<!x)(a)b|(a)", NONE);
+        let found = alt.search("xab").expect("found");
+        assert_eq!((found.start(), found.end()), (1, 2));
+        assert_eq!((found.get(1), found.get(2)), (None, Some("a")));
+        let found = alt.search("ab").expect("found");
+        assert_eq!((found.start(), found.end()), (0, 2));
+        assert_eq!((found.get(1), found.get(2)), (Some("a"), None));
+        let first = Re::new(r"(?<=a)b|ab", NONE);
+        assert_eq!(
+            first.search("ab").map(|m| (m.start(), m.end())),
+            Some((0, 2))
+        );
+        let two = Re::new(r"(?<=\.\w)x", NONE);
+        assert_eq!(two.plan("a.bx"), Plan::Branches);
+        assert_eq!(
+            starts(&two, &["a.bx", "abx", "x", ".bx"]),
+            [Some(3), None, None, Some(2)]
+        );
+        let neg = Re::new(r"(?<!\w)z", NONE);
+        assert_eq!(
+            starts(&neg, &["z", "az z", "\u{e9}z"]),
+            [Some(0), Some(3), None]
+        );
+        let folded = Re::new(r"(?<![a-z])X", I);
+        assert_eq!(starts(&folded, &["Ax x", "1x"]), [Some(3), Some(1)]);
+        let anchored = Re::new(r"(?<!a)b|bc", NONE);
+        assert!(anchored.fullmatch("bc").is_some());
+        assert_eq!(anchored.match_("bc").map(|m| m.whole()), Some("b"));
+        assert!(anchored.match_("ab").is_none());
+        // Not fixed-width, or a rest the crate cannot write: the backtracking VM.
+        for vm in [r"(?<=a|bc)x", r"(?<=a+)x", r"(?<=a)b(?=c)", r"(?<=\b)x"] {
+            assert!(Re::new(vm, NONE).branches.is_none(), "{vm}");
+        }
+        assert_eq!(
+            Re::new(r"(?<=a)b(?=c)", NONE)
+                .search("abc")
+                .map(|m| m.start()),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn pyre_a_verbose_look_behind_alternation_keeps_pythons_answers() {
+        let id_read = Re::new(
+            r#"(?x)
+    \.ext_id\(\)                                   # entry.ext_id()
+  | (?<![\w.])(?:[\w:]+::)?ext_id\(                # ext_id(header), X::ext_id(e)
+  | \w*header\w*(?:\(\))?\s*&\s*
+      (?:0x0?[fF]\b|15\b|(?:EXT_)?ID_MASK\b)       # header & 0x0F
+    "#,
+            NONE,
+        );
+        assert_eq!(id_read.plan("a.ext_id(h)"), Plan::Branches);
+        let texts = [
+            "e.ext_id()",
+            "a::ext_id(h)",
+            "a.ext_id(h)",
+            "next_id(h)",
+            "header & 0xF",
+            "self.header() & EXT_ID_MASK;",
+            "header & 0x0Fu8",
+            "header & 155",
+            "x = a.b::ext_id(y)",
+            "\u{e9}ext_id(h)",
+        ];
+        let spans: Vec<_> = texts
+            .iter()
+            .map(|text| id_read.search(text).map(|m| (m.start(), m.end())))
+            .collect();
+        assert_eq!(
+            spans,
+            [
+                Some((1, 10)),
+                Some((0, 10)),
+                None,
+                None,
+                Some((0, 12)),
+                Some((5, 27)),
+                None,
+                None,
+                Some((9, 16)),
+                None,
+            ]
+        );
+    }
+
+    #[test]
+    fn pyre_a_look_behind_past_two_megabytes_never_reaches_the_vm() {
+        // A backtrack limit of 1 makes any search the VM ran an error.
+        let re = Re::with_backtrack_limit(r"(?<![\w.])found_it\s*\(", NONE, 1);
+        let mut text = "x.found_it(1); afound_it(2);\n".repeat(80_000);
+        assert!(text.len() > 2 * 1024 * 1024);
+        assert!(re.try_search(&text).unwrap().is_none());
+        text.push_str("fn found_it(x: u8) {}\n");
+        assert_eq!(re.plan(&text), Plan::Branches);
+        let found = re.try_search(&text).unwrap().expect("found");
+        assert_eq!(found.start(), text.len() - 19);
+        assert_eq!(re.try_finditer(&text).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn pyre_search_in_reads_before_pos_and_ends_at_endpos() {
+        let grown = Re::new(r"(?<![A-Za-z0-9_.])sent\s*\.\s*(?:push|pop)\s*\(", NONE);
+        let text = "state.sent.push(1);\nsent .push(2);\n";
+        assert!(grown.search_in(text, 0, 25).is_none());
+        assert!(grown.search_in(text, 21, text.len()).is_none());
+        assert_eq!(
+            grown.search_in(text, 20, text.len()).map(|m| m.start()),
+            Some(20)
+        );
+        assert_eq!(
+            Re::new(r"(?<=a)b", NONE)
+                .search_in("ab", 1, 2)
+                .map(|m| m.start()),
+            Some(1)
+        );
+        assert_eq!(
+            Re::new(r"ab$", NONE)
+                .search_in("abc", 0, 2)
+                .map(|m| m.start()),
+            Some(0)
+        );
+        assert!(Re::new(r"^b", NONE).search_in("ab", 1, 2).is_none());
+        assert_eq!(
+            Re::new(r"(?m)^b", NONE)
+                .search_in("a\nb", 2, 3)
+                .map(|m| m.start()),
+            Some(2)
+        );
+        assert!(Re::new("a", NONE).search_in("aa", 2, 1).is_none());
     }
 
     #[test]
