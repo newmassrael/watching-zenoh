@@ -1371,11 +1371,88 @@ fn a_pool_past_what_a_u16_names_refuses_the_open_by_its_limit() {
     );
 }
 
+/// A session that listens reserves the places of the droppable publishes it keeps for its other
+/// faces: `HANDED_LEG_BYTES` cut into places of its links' batch, with their flags, under the
+/// build's `held-faces` value of `held-publish-drop`, and none under `every-face`. Turned red
+/// by places sized by anything but the links' batch, or reserved when the policy keeps none.
+#[cfg(all(feature = "listen", wz_one_lock, not(wz_on_use)))]
+#[test]
+fn a_listening_session_reserves_places_for_the_publishes_it_keeps() {
+    use wz_session_core::policy::HeldPublishDrop;
+
+    let config = CoopConfig {
+        max_faces: 2,
+        ..client_config()
+    };
+    let plan = ArenaPlan::of(&config, &SessionLimits::defaults()).expect("lays an arena out");
+    let batch = row(&plan, "link receive buffers").entry_bytes;
+    let places = row(&plan, "handed leg places");
+    assert_eq!(places.entry_bytes, batch, "a place is a batch long");
+    let expected = match SessionPolicy::defaults().held_publish_drop() {
+        HeldPublishDrop::HeldFaces => caps::HANDED_LEG_BYTES / batch,
+        HeldPublishDrop::EveryFace => 0,
+    };
+    assert_eq!(places.count, expected);
+    assert_eq!(row(&plan, "handed leg flags").count, expected);
+}
+
+/// Where the tables take their memory on use, a listening session lays out no row of the publishes
+/// it keeps, and its table keeps as many as the lent form reserves places for, each a links' batch
+/// long, and none past them. Turned red by a plan that still lays the handed rows out on use, or a
+/// table counted or sized to anything but the lent form's places.
+#[cfg(all(feature = "listen", wz_one_lock, wz_on_use))]
+#[test]
+fn an_on_use_session_counts_the_publishes_it_keeps_and_lays_out_none() {
+    use crate::arena::DroppedOn;
+    use wz_session_core::policy::HeldPublishDrop;
+    use wz_session_core::publish_options::PublishOptions;
+
+    let config = CoopConfig {
+        max_faces: 2,
+        ..client_config()
+    };
+    let plan = ArenaPlan::of(&config, &SessionLimits::defaults()).expect("lays an arena out");
+    for part in ["handed leg places", "handed leg flags", "handed legs"] {
+        assert!(
+            plan.rows().all(|row| row.part() != part),
+            "an on-use plan lays out no row of {part}"
+        );
+    }
+    let batch = plan.link_bytes();
+    let expected = match SessionPolicy::defaults().held_publish_drop() {
+        HeldPublishDrop::HeldFaces => caps::HANDED_LEG_BYTES / batch,
+        HeldPublishDrop::EveryFace => 0,
+    };
+    let mut handed = plan
+        .transport()
+        .counted()
+        .expect("the allocator has the count")
+        .handed;
+    // A publish whose key and payload fill a batch fits a place; one a byte longer does not.
+    let whole = vec![0u8; batch - 1];
+    let longer = vec![0u8; batch];
+    assert!(
+        !handed.keep("k", &longer, &PublishOptions::put(), DroppedOn::none(0)),
+        "a publish longer than a place is not kept"
+    );
+    for kept in 0..expected {
+        assert!(
+            handed.keep("k", &whole, &PublishOptions::put(), DroppedOn::none(0)),
+            "publish {kept} of {expected} is kept"
+        );
+    }
+    assert!(
+        !handed.keep("k", b"x", &PublishOptions::put(), DroppedOn::none(0)),
+        "none past the places the lent form reserves"
+    );
+}
+
 /// A session that listens and sends each face its own leg (`direct`) reserves no place for a
 /// handed publish, whatever `held-publish-drop` says: a leg dropped is dropped on its own face,
 /// and no other face is owed it. The CONTROL is the links' receive buffers, which it reserves.
 /// Turned red by the handed legs' rows laid out in a build that reads its faces where they lie.
-#[cfg(feature = "listen")]
+/// The one-lock form (`wz_one_lock`) sends every face under the session's lock and keeps them.
+#[cfg(all(feature = "listen", not(wz_one_lock)))]
 #[test]
 fn a_session_that_sends_each_face_its_own_leg_reserves_no_handed_places() {
     let config = CoopConfig {
@@ -3093,7 +3170,7 @@ fn a_plan_laid_out_when_the_build_is_compiled_is_the_one_an_open_lays_out() {
             0
         },
         accept_pending: caps::MAX_ACCEPT_PENDING,
-        ..PlanShape::dial_only(0, 1024)
+        ..PlanShape::dial_only(0, 1024, &SessionPolicy::defaults())
     };
     const CLIENT_PLAN: Result<ArenaPlan, ArenaRefused> =
         ArenaPlan::planned(CLIENT, &SessionLimits::BUILD);
@@ -3105,7 +3182,8 @@ fn a_plan_laid_out_when_the_build_is_compiled_is_the_one_an_open_lays_out() {
     );
     assert_eq!(CLIENT_PLAN, at_open);
 
-    const DIALER: PlanShape = PlanShape::dial_only(caps::MAX_STATIC_CONNECT, 1024);
+    const DIALER: PlanShape =
+        PlanShape::dial_only(caps::MAX_STATIC_CONNECT, 1024, &SessionPolicy::defaults());
     const DIALER_PLAN: Result<ArenaPlan, ArenaRefused> =
         ArenaPlan::planned(DIALER, &SessionLimits::BUILD);
     let dialer = CoopConfig {
@@ -3134,7 +3212,11 @@ fn a_plan_laid_out_when_the_build_is_compiled_is_the_one_an_open_lays_out() {
 /// lays them out when it is compiled.
 const fn dialer_rows() -> crate::arena::ArenaRegion {
     match crate::arena::ArenaRegion::of(
-        crate::arena::PlanShape::dial_only(caps::MAX_STATIC_CONNECT, 1024),
+        crate::arena::PlanShape::dial_only(
+            caps::MAX_STATIC_CONNECT,
+            1024,
+            &SessionPolicy::defaults(),
+        ),
         SessionLimits::BUILD,
     ) {
         Ok(region) => region,
@@ -3314,7 +3396,11 @@ fn a_region_with_the_engines_places_holds_every_row_an_open_lays_out() {
         plan_over::<SimLinks, SetClock>(&config, &held).expect("the build lays a client out");
     region.admit(&config).expect("the region admits its own");
     let tables = ArenaPlan::planned(
-        crate::arena::PlanShape::dial_only(caps::MAX_STATIC_CONNECT, 1024),
+        crate::arena::PlanShape::dial_only(
+            caps::MAX_STATIC_CONNECT,
+            1024,
+            &SessionPolicy::defaults(),
+        ),
         &SessionLimits::BUILD,
     )
     .expect("the build lays a client out");
@@ -3413,7 +3499,13 @@ fn an_open_by_a_region_reserves_the_plan_its_config_lays_out_and_no_other() {
 fn a_set_of_regions_admits_a_config_by_the_first_region_of_its_shape() {
     use crate::arena::{HeldPlaces, OpenRegions, PlanShape, RegionSet};
 
-    let client = |batch| Ok(PlanShape::dial_only(caps::MAX_STATIC_CONNECT, batch));
+    let client = |batch| {
+        Ok(PlanShape::dial_only(
+            caps::MAX_STATIC_CONNECT,
+            batch,
+            &SessionPolicy::defaults(),
+        ))
+    };
     assert_eq!(
         dialer_client(1).batch_size,
         1024,
@@ -3496,7 +3588,7 @@ fn a_set_of_regions_admits_a_config_by_the_first_region_of_its_shape() {
 fn a_set_of_regions_holds_what_each_region_alone_holds() {
     use crate::arena::{HeldPlaces, OpenRegions, PlanShape};
 
-    let shape = PlanShape::dial_only(caps::MAX_STATIC_CONNECT, 1024);
+    let shape = PlanShape::dial_only(caps::MAX_STATIC_CONNECT, 1024, &SessionPolicy::defaults());
     let alone = SimEngine::open_region(dialer_rows(), HeldPlaces::NONE)
         .expect("the engine's places lay out");
     let set: &OpenRegions =
@@ -3519,7 +3611,7 @@ fn a_set_of_regions_holds_what_each_region_alone_holds() {
 fn every_form_of_a_set_of_regions_admits_by_one_rule() {
     use crate::arena::{HeldPlaces, OpenRegions, PlanShape, RegionSet, ShapeRegion};
 
-    let shape = PlanShape::dial_only(caps::MAX_STATIC_CONNECT, 1024);
+    let shape = PlanShape::dial_only(caps::MAX_STATIC_CONNECT, 1024, &SessionPolicy::defaults());
     let alone = SimEngine::open_region(dialer_rows(), HeldPlaces::NONE)
         .expect("the engine's places lay out");
     let sized = SimEngine::open_regions(SessionLimits::BUILD, [Ok(shape)], HeldPlaces::NONE);
@@ -3647,7 +3739,7 @@ fn a_listeners_shape_is_the_shape_of_its_config() {
     for dials in [0, 1] {
         let config = listener(dials, "tcp/127.0.0.1:7447");
         assert_eq!(
-            PlanShape::listening(dials, 3, 2, config.batch_size),
+            PlanShape::listening(dials, 3, 2, config.batch_size, &SessionPolicy::defaults()),
             PlanShape::of(&config),
             "{dials} dials"
         );
@@ -3655,7 +3747,8 @@ fn a_listeners_shape_is_the_shape_of_its_config() {
         {
             let config = listener(dials, "udp/127.0.0.1:7447");
             assert_eq!(
-                PlanShape::listening(dials, 3, 2, config.batch_size).over_udp(),
+                PlanShape::listening(dials, 3, 2, config.batch_size, &SessionPolicy::defaults())
+                    .over_udp(),
                 PlanShape::of(&config),
                 "{dials} dials on udp"
             );
@@ -3678,7 +3771,7 @@ fn a_group_members_shape_is_the_shape_of_its_config() {
         ..client_config()
     };
     assert_eq!(
-        PlanShape::joining(config.batch_size, 2_048),
+        PlanShape::joining(config.batch_size, 2_048, &SessionPolicy::defaults()),
         PlanShape {
             accept_pending: 0,
             ..PlanShape::of(&config)
