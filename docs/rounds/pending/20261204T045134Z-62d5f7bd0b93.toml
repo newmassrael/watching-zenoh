@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/local-ci-gates", "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"]
+decision = '''
+Read an imported module's literal tables as inputs only when code names them. A lane already digests its own slice of run-ci.sh; 44 lanes still held the whole file because a module they import keeps a table of literals that names it as data. Such a table is now an input only when used code reads it, so about 27 lanes leave the whole-file set. A function called by a name the text does not spell puts its lane on the whole file and names why.
+'''
+changes = '''
+- lane_digest: literal tables of imported modules count when named
+- lane_digest: computed calls put a lane on the whole file, by reason
+'''
+verification = '''
+The lane digest selftest ran on the branch merged onto main and passed (105 cases). The plan on that merge selects 42 lanes, each moved once by the digest program itself. Every other lane runs once after the landing.
+'''
+carry = '''
+None.
+'''
