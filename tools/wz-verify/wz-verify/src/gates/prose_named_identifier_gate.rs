@@ -61,6 +61,9 @@ const SLASH_SUFFIX: [&str; 5] = [".rs", ".c", ".h", ".cpp", ".hpp"];
 
 /// The prose whose names are claims about this tree: its own tooling, by prefix and the
 /// suffixes it is read under (none: every file under the prefix).
+/// The Rust verifier (the gates' ports): never a carrier of a name it reads.
+const VERIFIER: &str = "tools/wz-verify/";
+
 const TOOLING: [(&str, &[&str]); 3] = [
     ("scripts/", &[".py", ".sh"]),
     (".githooks/", &[]),
@@ -496,6 +499,12 @@ impl<'a> Tree<'a> {
         );
         let mut hits = BTreeSet::new();
         for rel in self.grep_files(name) {
+            // The verifier is a reader of the tree, as the script's pinned data
+            // is: its ports' fixtures spell names in code position and carry
+            // none of them.
+            if rel.starts_with(VERIFIER) {
+                continue;
+            }
             let read = self.read(&rel);
             for (i, line) in read.lines.iter().enumerate() {
                 if read.prose.contains(&(i + 1)) || read.pinned.contains(&(i + 1)) {
