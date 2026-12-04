@@ -215,7 +215,7 @@ use wz_session_core::face_send::Pass;
 // may stop for an outbound slot (`listen`).
 #[cfg(any(feature = "listen", not(wz_face_places)))]
 use wz_session_core::face_send::Then;
-#[cfg(all(feature = "listen", feature = "tx-probe"))]
+#[cfg(feature = "listen")]
 use wz_session_core::face_send::{after_probe, AfterProbe, ProbeAnswer};
 #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
 use wz_session_core::face_send::{place_of_mark, DropSet};
@@ -255,7 +255,7 @@ use wz_session_core::publish_options::{PlainPutParams, PublishError, PublishOpti
 use wz_session_core::push_build;
 use wz_session_core::sample::{QosLevel, SampleKind};
 use wz_session_core::send_wire_error::SendWireError;
-#[cfg(all(feature = "listen", feature = "tx-probe"))]
+#[cfg(feature = "listen")]
 use wz_session_core::session_actions::Probed;
 use wz_session_core::session_actions::SessionLinkActions;
 use wz_session_core::session_init_params::{
@@ -3656,7 +3656,7 @@ pub(crate) type Room = face_send::Room<DroppedOn>;
 
 /// A blocking publish's wait for the room of one face with nothing of the session held
 /// (`LinkRooms::waiting`), the face unmarked as it ends.
-#[cfg(all(wz_round, feature = "listen", feature = "tx-probe"))]
+#[cfg(all(wz_round, feature = "listen"))]
 pub(crate) struct WaitingOn<'r, W: LinkWaits> {
     rooms: &'r LinkRooms<W>,
     at: usize,
@@ -3664,7 +3664,7 @@ pub(crate) struct WaitingOn<'r, W: LinkWaits> {
     since: Option<u64>,
 }
 
-#[cfg(all(wz_round, feature = "listen", feature = "tx-probe"))]
+#[cfg(all(wz_round, feature = "listen"))]
 impl<W: LinkWaits> Drop for WaitingOn<'_, W> {
     fn drop(&mut self) {
         let Some(since) = self.since else {
@@ -3891,7 +3891,7 @@ impl<W: LinkWaits> LinkRooms<W> {
     /// meanwhile is answered as behind a send that holds it (`BehindWaiters`), as pico's try of
     /// a transmit lock a blocking put holds across its wait fails. A place no face holds is marked
     /// with nothing, and a mark outlived by its face's place unmarks nothing of the next face's.
-    #[cfg(all(wz_round, feature = "listen", feature = "tx-probe"))]
+    #[cfg(all(wz_round, feature = "listen"))]
     pub(crate) fn waiting(&self, at: usize) -> WaitingOn<'_, W> {
         let since = lock(&self.rooms).held(at).and_then(|place| {
             let place = place.as_mut()?;
@@ -4099,12 +4099,12 @@ impl<W: LinkWaits> LinkRooms<W> {
 }
 
 /// Whether a publish's fan-out sends without waiting for room or an outbound slot: one that may
-/// not be dropped, in a build with the probe stage (`tx-probe`). A send that found no room is
+/// not be dropped. A send that found no room is
 /// waited for with nothing of the session or of any face held, and sent again
 /// (`CoopEngine::wait_for_slots`, `CoopEngine::legs_unheld`): a wait under the session's lock
 /// or a face's send place would hold up the read that steps the link, which takes them to answer
 /// its peer, and two peers so held would wait on each other.
-#[cfg(all(feature = "listen", feature = "tx-probe"))]
+#[cfg(feature = "listen")]
 const fn probes(droppable: bool) -> bool {
     !droppable
 }
@@ -4112,10 +4112,7 @@ const fn probes(droppable: bool) -> bool {
 /// The longest a message that may not be dropped waits for a link's room with nothing held:
 /// its `wait_before_close`, and never past the session's lease, by the end of which a link whose
 /// peer reads nothing is ended anyway.
-#[cfg(all(
-    feature = "tx-probe",
-    any(wz_plans, all(wz_face_places, feature = "listen"))
-))]
+#[cfg(any(wz_plans, all(wz_face_places, feature = "listen")))]
 const fn blocking_wait_us(wait_before_close_us: u64, lease_ms: u64) -> u64 {
     let lease_us = lease_ms.saturating_mul(1_000);
     if wait_before_close_us < lease_us {
@@ -4130,12 +4127,6 @@ const fn blocking_wait_us(wait_before_close_us: u64, lease_ms: u64) -> u64 {
 #[cfg(all(wz_plans, wz_behind_waiters))]
 pub(crate) const ROOM_LOOK_MS: u64 = 1;
 
-/// `probes` in a build without the probe stage: no fan-out probes.
-#[cfg(all(feature = "listen", not(feature = "tx-probe")))]
-const fn probes(_droppable: bool) -> bool {
-    false
-}
-
 /// Whether a publish that rides as `send` and `meta` say, in a build that keeps the round, waits
 /// for a face's room with nothing of the session held: one that may not be dropped and blocks
 /// for every message (`Block`). Its fan-out asks each face for room without a wait, a face with
@@ -4145,7 +4136,7 @@ const fn probes(_droppable: bool) -> bool {
 /// other face's send and the read up to `wait_before_close`. A message that blocks for its
 /// first alone is handed off its sending thread by its own send, and one that may be dropped
 /// waits `wait_before_drop` at most, as its own send says.
-#[cfg(all(wz_round, feature = "listen", feature = "tx-probe"))]
+#[cfg(all(wz_round, feature = "listen"))]
 fn waits_unheld(send: wz_session_core::session_actions::SendAs, meta: &PushMetadata<'_>) -> bool {
     blocks_unheld(
         send.reliable,
@@ -4155,7 +4146,7 @@ fn waits_unheld(send: wz_session_core::session_actions::SendAs, meta: &PushMetad
 
 /// `waits_unheld` of a message that is reliable when `reliable` and whose congestion control is
 /// `congestion`.
-#[cfg(all(wz_round, feature = "listen", feature = "tx-probe"))]
+#[cfg(all(wz_round, feature = "listen"))]
 const fn blocks_unheld(
     reliable: bool,
     congestion: wz_session_core::qos::CongestionControl,
@@ -4171,7 +4162,6 @@ mod probe_tests {
     /// With the probe stage a publish that may not be dropped probes its faces, whatever the pool
     /// its links share, and one that may be dropped does not. Turned red by a droppable publish
     /// that probes, or a blocking one that waits for room with the session or a face held.
-    #[cfg(feature = "tx-probe")]
     #[test]
     fn a_blocking_publish_probes_its_faces() {
         assert!(probes(false));
@@ -4181,7 +4171,7 @@ mod probe_tests {
     /// A blocking message waits for room its `wait_before_close`, and never past the session's
     /// lease. Turned red by a wait read off one of the two alone, or a lease read as
     /// microseconds.
-    #[cfg(all(wz_face_places, feature = "tx-probe"))]
+    #[cfg(wz_face_places)]
     #[test]
     fn a_blocking_wait_ends_at_its_wait_or_the_lease_whichever_is_first() {
         use super::blocking_wait_us;
@@ -4191,21 +4181,12 @@ mod probe_tests {
         assert_eq!(blocking_wait_us(u64::MAX, u64::MAX), u64::MAX);
     }
 
-    /// Without the probe stage no fan-out probes. Turned red by `probes` answering `true` in
-    /// this build.
-    #[cfg(not(feature = "tx-probe"))]
-    #[test]
-    fn without_the_probe_stage_no_fan_out_probes() {
-        assert!(!probes(false));
-        assert!(!probes(true));
-    }
-
     /// Only a reliable message that blocks for every message waits for its room with nothing of
     /// the session held: a best-effort one and one whose congestion control drops it may be
     /// dropped, and one that blocks for its first alone is handed off by its own send. Turned red
     /// by a droppable message that waits off the session, or a reliable blocking one that waits
     /// under it.
-    #[cfg(all(wz_round, feature = "tx-probe"))]
+    #[cfg(wz_round)]
     #[test]
     fn only_a_reliable_blocking_message_waits_with_the_session_let_go() {
         use wz_session_core::qos::CongestionControl;
@@ -4526,7 +4507,7 @@ impl<'r> LegKey<'r> {
 #[cfg(feature = "listen")]
 struct SlotWaits {
     owing: OwingWaits,
-    #[cfg(all(wz_round, feature = "tx-probe"))]
+    #[cfg(wz_round)]
     room: Option<(usize, WaitOn)>,
 }
 
@@ -4541,7 +4522,7 @@ impl SlotWaits {
     fn owing(owing: OwingWaits) -> Self {
         Self {
             owing,
-            #[cfg(all(wz_round, feature = "tx-probe"))]
+            #[cfg(wz_round)]
             room: None,
         }
     }
@@ -4603,7 +4584,7 @@ struct LegSent {
 
 impl LegSent {
     /// A send that does not wait, ended before the head was asked for.
-    #[cfg(all(feature = "listen", feature = "tx-probe"))]
+    #[cfg(feature = "listen")]
     fn of(outcome: Result<usize, FanoutError>, stop: bool) -> Self {
         Self {
             outcome,
@@ -4742,14 +4723,14 @@ impl LinkLeg<'_> {
             #[cfg(not(wz_face_places))]
                 reach: _,
         } = *self;
-        #[cfg(not(all(feature = "listen", feature = "tx-probe")))]
+        #[cfg(not(feature = "listen"))]
         let _ = how;
         let mut outcome = Ok(0);
         let (key, parts) = self.push_on(actions);
         // A send that may not wait is told apart from one whose link has room: one with none
         // ends the fan-out at this face, and a chain of fragments, which such a send does not
         // begin, is sent as the caller's own send.
-        #[cfg(all(feature = "listen", feature = "tx-probe"))]
+        #[cfg(feature = "listen")]
         if how == FaceSend::Probe {
             // The link is asked for room and for a slot without any wait: a link's room is known at
             // once, and a send that found none waits for it with nothing of the session held.
@@ -4773,13 +4754,13 @@ impl LinkLeg<'_> {
             }
         }
         // A send whose wait for room was spent with the session let go waits for none again.
-        #[cfg(all(feature = "listen", feature = "tx-probe"))]
+        #[cfg(feature = "listen")]
         let lent = if how == FaceSend::Spent {
             actions.spent_push_qos(key, parts, send)
         } else {
             actions.send_push_qos(key, parts, send)
         };
-        #[cfg(not(all(feature = "listen", feature = "tx-probe")))]
+        #[cfg(not(feature = "listen"))]
         let lent = actions.send_push_qos(key, parts, send);
         let sent = if let Some(lent) = lent {
             leg_outcome(lent)
@@ -14124,7 +14105,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
 
     /// How many of the session's links owe their stack the rest of a frame it took only in part,
     /// each holding an outbound slot for it. Compiled where its readers are (`tests::tx_pool`).
-    #[cfg(all(test, feature = "std", feature = "listen", feature = "tx-probe"))]
+    #[cfg(all(test, feature = "std", feature = "listen"))]
     pub(crate) fn links_owing(&self) -> usize {
         self.live().map_or(0, |core| {
             core.0
@@ -16052,7 +16033,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 // A blocking put waits for a face's room with the session let go, as a put the
                 // plan does not write does: its first pass asks each face for room without a
                 // wait, and what is left is sent again by its key after the wait.
-                #[cfg(all(wz_round, feature = "listen", feature = "tx-probe"))]
+                #[cfg(all(wz_round, feature = "listen"))]
                 if waits_unheld(send, meta) {
                     let mut run = PublishRun::new(
                         true,
@@ -16095,7 +16076,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     );
                 }
                 // The key a put is sent again by is read only where a blocking put waits unheld.
-                #[cfg(not(all(wz_round, feature = "listen", feature = "tx-probe")))]
+                #[cfg(not(all(wz_round, feature = "listen")))]
                 let _ = &key;
                 let outcome = self
                     .send_on_links(&core.0, &leg, None, Pass::EVERY_FACE, tx)
@@ -16157,9 +16138,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         ));
         #[cfg(not(feature = "listen"))]
         let probe = false;
-        #[cfg(all(wz_round, feature = "listen", feature = "tx-probe"))]
+        #[cfg(all(wz_round, feature = "listen"))]
         let unheld = waits_unheld(send, meta);
-        #[cfg(all(wz_round, feature = "listen", feature = "tx-probe"))]
+        #[cfg(all(wz_round, feature = "listen"))]
         let probe = probe || unheld;
         let mut run = PublishRun::new(
             cfg!(all(wz_round, any(feature = "listen", feature = "group"))),
@@ -16168,7 +16149,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             // The faces are sent in the order of their places, the dial role's the first.
             FIRST_FACE,
         );
-        #[cfg(all(wz_round, feature = "listen", feature = "tx-probe"))]
+        #[cfg(all(wz_round, feature = "listen"))]
         if unheld {
             run = run.spending_its_wait();
         }
@@ -16436,7 +16417,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         ));
         #[cfg(not(feature = "listen"))]
         let probe = false;
-        #[cfg(all(feature = "listen", feature = "tx-probe"))]
+        #[cfg(feature = "listen")]
         let wait_us = blocking_wait_us(
             core.0.engine.config.tx_queue.wait_before_close_us,
             core.0.engine.config.lease_ms,
@@ -16482,7 +16463,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         }
         // A put that may not be dropped waits for a face's room with none of the face's send place
         // held (`Self::legs_unheld`).
-        #[cfg(all(feature = "listen", feature = "tx-probe"))]
+        #[cfg(feature = "listen")]
         if probe {
             let sent = groups.and(self.legs_unheld(&leg, take, wait_us));
             return (Some(Answer::Through(keyexpr)), sent);
@@ -16509,7 +16490,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// be waiting for this reader's own, and the session is kept whatever its expiry policy.
     /// Where other threads send droppable puts, the faces waited on are marked
     /// (`LinkRooms::waiting_on`) and the wait is a look of a tick at most (`Self::look_for_room`).
-    #[cfg(all(wz_face_places, feature = "listen", feature = "tx-probe"))]
+    #[cfg(all(wz_face_places, feature = "listen"))]
     fn legs_unheld(
         &self,
         leg: &LinkLeg<'_>,
@@ -16734,7 +16715,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[cfg(all(feature = "listen", not(wz_face_places)))]
     fn slot_waits(&self, core: &Core<L, C>, stuck: u64, put: &Publication<'_>) -> SlotWaits {
         let owing = core.engine.transport.links.owing_waits(&core.session.faces);
-        #[cfg(all(wz_round, feature = "tx-probe"))]
+        #[cfg(wz_round)]
         {
             let at = place_of_mark(stuck);
             let room = waits_unheld(put.send, put.meta)
@@ -16746,7 +16727,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 .map(|on| (at, on));
             SlotWaits { owing, room }
         }
-        #[cfg(not(all(wz_round, feature = "tx-probe")))]
+        #[cfg(not(wz_round))]
         {
             let _ = (stuck, put);
             SlotWaits::owing(owing)
@@ -16759,7 +16740,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// behind a send that holds it.
     #[cfg(feature = "listen")]
     fn wait_unheld(&self, waits: &SlotWaits, left_us: u64) -> bool {
-        #[cfg(all(wz_round, feature = "tx-probe"))]
+        #[cfg(wz_round)]
         if let Some((at, on)) = waits.room {
             let _waiting = self.rooms.waiting(at);
             self.rooms.waits().wait_room(on, left_us);
@@ -17284,7 +17265,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let mut outcome = Ok(0);
         #[cfg(not(all(wz_round, any(feature = "listen", feature = "group"))))]
         let _ = skip;
-        #[cfg(all(wz_round, feature = "listen", feature = "tx-probe"))]
+        #[cfg(all(wz_round, feature = "listen"))]
         let mut behind = BehindWaiters::new(
             face_send::droppable(
                 leg.send.reliable,
@@ -17310,7 +17291,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             if how == FaceSend::Skip {
                 continue;
             }
-            #[cfg(all(wz_round, feature = "listen", feature = "tx-probe"))]
+            #[cfg(all(wz_round, feature = "listen"))]
             if behind.drops(&self.rooms, self.held_drop, at) {
                 continue;
             }
@@ -17334,7 +17315,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 return (outcome, Some(place));
             }
         }
-        #[cfg(all(wz_round, feature = "listen", feature = "tx-probe"))]
+        #[cfg(all(wz_round, feature = "listen"))]
         if let Some(told) = behind.dropped() {
             // A publish handed to the session was counted as the drop it is when it was handed.
             #[cfg(feature = "transport-stats")]

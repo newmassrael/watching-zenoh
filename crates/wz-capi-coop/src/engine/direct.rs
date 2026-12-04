@@ -58,7 +58,7 @@ use crate::form::{lock_ranked, try_lock_ranked, RankedGuard};
 
 #[cfg(wz_plans)]
 use super::plan::{self, Draft, OnFull, Plan, PlanSlot};
-#[cfg(all(wz_plans, feature = "tx-probe"))]
+#[cfg(wz_plans)]
 use wz_session_core::session_actions::RoomAsk;
 #[cfg(wz_plans)]
 use wz_session_core::session_tables::DeclaredRow;
@@ -1797,7 +1797,6 @@ enum LegsLeft {
     /// A leg at its turn whose face's send place another sender holds, at this place, the first.
     Held(usize),
     /// Legs whose faces' links had no room for them, and none held.
-    #[cfg(feature = "tx-probe")]
     NoRoom,
     /// Legs whose faces are not at their turn, and none held or without room.
     NotAtTurn,
@@ -1813,7 +1812,6 @@ enum LegWrite {
     /// Another sender holds the face's send place.
     Held,
     /// The face's link had no room for an entry: the rest of the leg keeps the face's turn.
-    #[cfg(feature = "tx-probe")]
     NoRoom,
 }
 
@@ -1821,12 +1819,9 @@ enum LegWrite {
 impl LegWrite {
     /// A write under the face's place that `stopped` for want of room, or wrote the leg whole.
     fn of(stopped: bool) -> Self {
-        #[cfg(feature = "tx-probe")]
         if stopped {
             return Self::NoRoom;
         }
-        #[cfg(not(feature = "tx-probe"))]
-        let _ = stopped;
         Self::Written
     }
 }
@@ -1853,7 +1848,7 @@ struct LegRefused {
 /// declaration or Final among them, as a link's refusal of it is told (`write_entries`), so
 /// the face's replay goes back to it and tells it and every later one again. `None` where only
 /// retractions and replies are left, which are told as they are made or not at all.
-#[cfg(all(wz_plans, feature = "tx-probe"))]
+#[cfg(wz_plans)]
 fn refused_for_room(plan: &Plan, entries: u16, left: u16) -> Option<LegRefused> {
     let whole = plan.whole();
     let mut found: Option<LegRefused> = None;
@@ -1929,7 +1924,6 @@ fn write_entries<C: ClockSource + 'static, D: ?Sized + DynSink>(
     let mut told = false;
     let whole = plan.whole();
     // A refusal before this write was another send's, which its owner read or never will.
-    #[cfg(feature = "tx-probe")]
     let _ = actions.take_room_refused();
     for index in (0..plan::PLAN_ENTRIES).filter(|index| entries & (1 << index) != 0) {
         let Some(entry) = plan.entry(index) else {
@@ -1944,7 +1938,6 @@ fn write_entries<C: ClockSource + 'static, D: ?Sized + DynSink>(
             }
         }
         let took = entry.told.tell_link(plan, actions, own);
-        #[cfg(feature = "tx-probe")]
         if actions.take_room_refused() {
             let left = entries_from(plan, entries, index, refused.is_some());
             return (refused, left);
@@ -1994,7 +1987,7 @@ pub(super) fn send_final_reserved<C: ClockSource + 'static, D: ?Sized + DynSink>
 /// leaves to be written again: `at`, which was not sent, and each after it that the write would
 /// have told, which after a refused declaration (`refused`) is no declaration and no Final, those
 /// being the replay's.
-#[cfg(all(wz_plans, feature = "tx-probe"))]
+#[cfg(wz_plans)]
 fn entries_from(plan: &Plan, entries: u16, at: usize, refused: bool) -> u16 {
     let mut left = 1 << at;
     for index in (at + 1..plan::PLAN_ENTRIES).filter(|index| entries & (1 << index) != 0) {
@@ -7833,11 +7826,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[inline(never)]
     fn write_plan(&self, slot: &PlanSlot<'_>, own: Option<&dyn SendTo<C, SinkOf<L>>>) {
         // Whether the plan's wait for room is spent, and when it is.
-        #[cfg(feature = "tx-probe")]
         let mut spent = false;
-        #[cfg(not(feature = "tx-probe"))]
-        let spent = false;
-        #[cfg(feature = "tx-probe")]
         let mut deadline_us: Option<u64> = None;
         loop {
             match self.write_pass(slot, own, spent) {
@@ -7854,7 +7843,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 }
                 // The session's reader is never left a leg for want of room
                 // (`Self::write_leg_on`), so only a sender that may wait comes here.
-                #[cfg(feature = "tx-probe")]
                 LegsLeft::NoRoom => {
                     spent = self.wait_for_leg_room(slot, &mut deadline_us);
                 }
@@ -7868,7 +7856,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// threads would take the slots it waits for, a look of a tick at most
     /// (`CoopEngine::look_for_room`). The wait is the one a publish that may not be dropped makes (`blocking_wait_us`), counted from the first time the plan
     /// found no room and held in `deadline_us`. Whether it is spent; a closed session's is.
-    #[cfg(all(wz_plans, feature = "tx-probe"))]
+    #[cfg(wz_plans)]
     #[cold]
     #[inline(never)]
     fn wait_for_leg_room(&self, slot: &PlanSlot<'_>, deadline_us: &mut Option<u64>) -> bool {
@@ -7971,7 +7959,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                         left = LegsLeft::Held(at);
                     }
                 }
-                #[cfg(feature = "tx-probe")]
                 LegWrite::NoRoom => {
                     if matches!(left, LegsLeft::None | LegsLeft::NotAtTurn) {
                         left = LegsLeft::NoRoom;
@@ -8092,10 +8079,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // The entries of the leg this write leaves for want of room, and those the session's reader
         // gave up for it.
         let mut left = 0u16;
-        #[cfg(feature = "tx-probe")]
         let mut given_up = 0u16;
-        #[cfg(not(feature = "tx-probe"))]
-        let given_up = 0u16;
         if let (Some(leg), Some(wire)) = (leg, wire) {
             #[cfg(test)]
             {
@@ -8113,27 +8097,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 self.takes.refuse_own_at.load(Ordering::Relaxed) == at.wrapping_add(1);
             #[cfg(not(test))]
             let refused_by_test = false;
-            #[cfg(feature = "tx-probe")]
             let before = wire.actions.set_room_ask(if spent {
                 RoomAsk::Spent
             } else {
                 RoomAsk::Tries
             });
-            #[cfg(not(feature = "tx-probe"))]
-            let _ = spent;
             let (refused, stopped) = if refused_by_test {
                 (None, 0)
             } else {
                 write_entries(slot.plan(), leg.entries, &wire.actions, noted)
             };
-            #[cfg(feature = "tx-probe")]
             wire.actions.set_room_ask(before);
             left = stopped;
             // The session's reader waits for no room, as the room its links lack is made by the
             // reads of peers that may be waiting for this reader's own: what the link had no room
             // for is refused as a link refuses it, the face's replay telling its declarations
             // again, and no leg is left to wait for. The session is kept.
-            #[cfg(feature = "tx-probe")]
             let for_room = if left != 0 && self.seat.sits_here() {
                 let gave_up = if refused.is_none() {
                     refused_for_room(slot.plan(), leg.entries, left)
@@ -8145,8 +8124,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             } else {
                 None
             };
-            #[cfg(not(feature = "tx-probe"))]
-            let for_room = None;
             for refused in refused.into_iter().chain(for_room) {
                 if refused.whole {
                     slot.note_refused_whole();
@@ -8166,7 +8143,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let took = own.took.get() && !tells_own(slot.plan(), given_up);
             own.own.told(at, took);
         }
-        #[cfg(feature = "tx-probe")]
         if left != 0 {
             face.legs.step_aside(slot.at(), left);
             return true;
@@ -9622,7 +9598,7 @@ mod hold_tests {
     }
 }
 
-#[cfg(all(test, feature = "std", wz_plans, feature = "tx-probe"))]
+#[cfg(all(test, feature = "std", wz_plans))]
 mod given_up_for_room {
     extern crate std;
 

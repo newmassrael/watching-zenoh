@@ -1104,7 +1104,7 @@ tests::group_congested::replies_the_full_socket_has_no_room_for_are_the_transpor
     # its send until the socket takes its frame, and each reply it has no room for is a drop. The
     # crate's other defaults are named, so the hold is the one switch the row leaves out.
     # NOT YET MEASURED.
-    "wz-capi-coop|hook|-default,std,key-matching-listener,threads,tx-probe,tx-expiry-run,\
+    "wz-capi-coop|hook|-default,std,key-matching-listener,threads,tx-expiry-run,\
 tx-fragment-credit,tx-held-wait,dial-in-flight,dial-address-reader,\
 handshake-regions,multicast-locator-keys,query-replies-with-final,accept-cookie,face-send-places,\
 engine-rows,app-transport,group,transport-stats|tests::group_congested::"
@@ -1145,7 +1145,7 @@ tests::group::watched::every_reader_reads_the_members_in_the_order_they_came"
         carries-local-queryable,carries-advanced-source-retention,carries-advanced-node-clock,\
         carries-advanced-time-grammar,carries-advanced-miss-self-retract,\
         carries-scout-group-socket,carries-scout-rx-verdicts,carries-scouting-ext-read-past,\
-        carries-tx-probe,carries-tx-fragment-credit,carries-tx-held-wait,carries-dial-in-flight,\
+        carries-tx-fragment-credit,carries-tx-held-wait,carries-dial-in-flight,\
         carries-dial-address-reader,carries-interest-future,\
         carries-interest-answer,carries-query-replies-with-final,carries-multicast-send-hold,\
         carries-link-admission,carries-handshake-regions,carries-ext-body-rules,\
@@ -1154,7 +1154,7 @@ policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it"
     # Each policy the tokio engine runs one way is that value alone in a build of the pico ABI on
     # that engine, whatever the build carries and selects; the default build defaults upstream's.
     "wz-session-core|hook|\
-        fixed-by-engine-tokio,policy-selection,carries-tx-probe,carries-dial-in-flight,\
+        fixed-by-engine-tokio,policy-selection,carries-dial-in-flight,\
         carries-dial-address-reader,carries-query-replies-with-final|\
 policy::tests::a_policy_the_tokio_engine_runs_one_way_is_that_value_alone_in_its_builds"
     # The process's one snapshot of its runtime limits (`process-runtime`): stated before its first
@@ -2086,21 +2086,20 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         south-subregions,\
         interest-answer,\
         policy-selection,\
-        tx-probe,\
         tx-expiry-run,\
         tx-fragment-credit,\
         tx-held-wait,\
         link-wire-reports\
         |group_locator::"
-    # The send's behaviours beyond zenoh-pico's transport left out (`tx-probe`, `tx-expiry-run`,
+    # The send's behaviours beyond zenoh-pico's transport left out (`tx-expiry-run`,
     # `tx-fragment-credit`, `tx-held-wait`, each a default of the crate), as the zenoh-pico preset
-    # builds the session core: the crate's defaults without the four, spelled out, over the first
+    # builds the session core: the crate's defaults without the three, spelled out, over the first
     # lend-only row's features above with fragmentation, the send of the C library's cooperative
     # engine. The stateless acceptor (`accept-cookie`, a default) is left out with them, as that
     # preset's peer leaves it, so the rows' acceptor holds each accept with an empty cookie.
-    # Four filters, one build, each the test of what a behaviour's absence does: a chain its link
-    # cuts ends where it was cut, a kept expiry never closes the session, a stated count of
-    # expiries is refused by name, and every sender's deadline waits. NOT YET MEASURED.
+    # Three filters, one build, each the test of what a behaviour's absence does: a chain its link
+    # cuts ends where it was cut, a kept expiry never closes the session, and a stated count of
+    # expiries is refused by name. NOT YET MEASURED.
     "wz-session-core|hook|\
         -default,\
         alloc,\
@@ -2179,32 +2178,6 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         transport-keepalive,\
         tx-lend-only\
         |policy_document::tests::a_build_without_the_expiry_run_refuses_its_count"
-    "wz-session-core|hook|\
-        -default,\
-        alloc,\
-        keyexpr-wildcard-single,\
-        keyexpr-wildcard-double,\
-        keyexpr-dollar-star,\
-        keyexpr-includes,\
-        request-put-del,\
-        log,\
-        south-subregions,\
-        interest-answer,\
-        policy-selection,\
-        codec-close,\
-        codec-frame,\
-        codec-init-body,\
-        codec-keep-alive,\
-        codec-open-body,\
-        codec-push,\
-        pubsub-put,\
-        session-unicast,\
-        session-unicast-accept,\
-        session-unicast-open,\
-        transport-fragmentation,\
-        transport-keepalive,\
-        tx-lend-only\
-        |tx_deadline::tests::without_the_probe_stage_every_deadline_waits"
     # The same build's acceptor without the stateless cookie (`accept-cookie` left out): an
     # InitAck that mints nothing and draws nothing, the accept marked pending and the OpenSyn
     # that echoes the configured cookie admitted, and a cookie key that is never drawn. Two
@@ -2462,7 +2435,6 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         log,\
         interest-answer,\
         policy-selection,\
-        tx-probe,\
         tx-expiry-run,\
         tx-fragment-credit,\
         tx-held-wait,\
@@ -2495,7 +2467,6 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         log,\
         interest-answer,\
         policy-selection,\
-        tx-probe,\
         tx-expiry-run,\
         tx-fragment-credit,\
         tx-held-wait,\
@@ -2535,7 +2506,6 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         south-subregions,\
         interest-answer,\
         policy-selection,\
-        tx-probe,\
         tx-expiry-run,\
         tx-fragment-credit,\
         tx-held-wait,\
@@ -2572,7 +2542,6 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         south-subregions,\
         interest-answer,\
         policy-selection,\
-        tx-probe,\
         tx-expiry-run,\
         tx-fragment-credit,\
         tx-held-wait,\
@@ -2623,7 +2592,6 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         interest-future,\
         accept-cookie,\
         policy-selection,\
-        tx-probe,\
         tx-expiry-run,\
         tx-fragment-credit,\
         tx-held-wait,\

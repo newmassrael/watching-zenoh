@@ -1904,10 +1904,7 @@ mod stalled_link {
                 declared,
                 (
                     FilteredPut::Sent(Err(FanoutError::HeldConduit)),
-                    cfg!(any(
-                        wz_face_places,
-                        all(wz_round, feature = "listen", feature = "tx-probe")
-                    ))
+                    cfg!(any(wz_face_places, all(wz_round, feature = "listen")))
                 ),
                 "a declared publisher's bare put is told"
             );

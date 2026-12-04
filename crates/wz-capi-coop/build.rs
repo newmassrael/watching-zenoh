@@ -32,11 +32,10 @@
 //! Where a read task beside the program's calls steps the faces (`threads`, the round not kept),
 //! an operation writes its sends to the faces after the session's lock, from a plan decided under
 //! it, as the cfg `wz_plans` reads it (`src/engine/plan.rs`). Where such a build answers queries
-//! and asks its links for room without waiting (`queryable`, `tx-probe`), a Final a link has no
-//! room for stays in its query's row and is sent again, as the cfg `wz_finals_kept` reads it.
-//! Where a read task beside the program's calls takes faces (`threads`, `listen`) and asks its
-//! links for room without waiting (`tx-probe`), in either work form, a droppable send is dropped
-//! on a face a blocking send waits on for its room, as the cfg `wz_behind_waiters` reads it.
+//! (`queryable`), a Final a link has no room for stays in its query's row and is sent again, as
+//! the cfg `wz_finals_kept` reads it. Where a read task beside the program's calls takes faces
+//! (`threads`, `listen`), in either work form, a droppable send is dropped on a face a blocking
+//! send waits on for its room, as the cfg `wz_behind_waiters` reads it.
 //!
 //! And of whether the build keeps the process's table of engines (`engine-rows`), through which
 //! an `EngineHandle` reaches an engine, as the metadata key `engine_rows` of
@@ -124,7 +123,7 @@ fn main() {
     // lock.
     if threads && !round {
         println!("cargo:rustc-cfg=wz_plans");
-        if set("CARGO_FEATURE_QUERYABLE") && set("CARGO_FEATURE_TX_PROBE") {
+        if set("CARGO_FEATURE_QUERYABLE") {
             println!("cargo:rustc-cfg=wz_finals_kept");
         }
     }
@@ -132,7 +131,7 @@ fn main() {
     // droppable send that reaches a marked face is dropped there, where another thread's sends
     // can take the room the wait is for: in either work form of a read task beside the
     // program's calls.
-    if threads && set("CARGO_FEATURE_LISTEN") && set("CARGO_FEATURE_TX_PROBE") {
+    if threads && set("CARGO_FEATURE_LISTEN") {
         println!("cargo:rustc-cfg=wz_behind_waiters");
     }
     println!(

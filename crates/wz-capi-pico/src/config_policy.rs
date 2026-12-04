@@ -2777,17 +2777,6 @@ mod engine_fixed_tests {
         crate::session::resolve_snapshots(&statements).map(|(policy, _)| policy)
     }
 
-    /// Red on a tokio library whose `tx-probe` domain is the policy's, not the engine's `on`.
-    #[test]
-    fn the_tokio_engine_refuses_tx_probe_off() {
-        assert_eq!(
-            opened("tx-probe", "off").err(),
-            Some(Z_ERR_CONFIG_INVALID_VALUE)
-        );
-        assert!(opened("tx-probe", "on").is_ok_and(|policy| policy.tx_probe()));
-        assert!(SessionPolicy::defaults().tx_probe());
-    }
-
     /// Red on a tokio library whose `dial-in-flight` domain is the policy's, not the engine's `on`.
     #[test]
     fn the_tokio_engine_refuses_dial_in_flight_off() {

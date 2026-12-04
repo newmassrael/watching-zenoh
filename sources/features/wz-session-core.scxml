@@ -42,7 +42,6 @@
   <sce:feature name="carries-scouting-ext-read-past"/>
   <sce:feature name="carries-tx-fragment-credit"/>
   <sce:feature name="carries-tx-held-wait"/>
-  <sce:feature name="carries-tx-probe"/>
   <sce:feature name="clock-quality"/>
   <sce:feature name="clock-source" requires="clock-quality"/>
   <sce:feature name="codec-close"/>
@@ -193,6 +192,5 @@
   <sce:feature name="tx-fragment-credit"/>
   <sce:feature name="tx-held-wait"/>
   <sce:feature name="tx-lend-only" requires="transport-tx-lend"/>
-  <sce:feature name="tx-probe" requires="alloc"/>
   <sce:feature name="wire-bincode" requires="alloc"/>
 </scxml>

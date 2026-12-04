@@ -1155,7 +1155,7 @@ fn a_datagram_dropped_before_the_session_read_it_is_a_receive_drop() {
 /// settled, or by a settle that records another shape than the one the session's parameters
 /// give its link's queue.
 #[cfg(all(
-    feature = "tx-probe",
+    feature = "alloc",
     feature = "transport-fragmentation",
     feature = "codec-push"
 ))]
@@ -6896,7 +6896,7 @@ mod group_tx_tests {
     /// taken, its body is not written and the link is asked nothing, even under a queue profile that
     /// waits for room behind a holder. Turned red by a take of one try that waits for the lock, asks
     /// the link for room, or writes behind the holder.
-    #[cfg(feature = "tx-probe")]
+    #[cfg(feature = "alloc")]
     #[test]
     fn a_probe_behind_a_holder_is_not_taken_and_asks_the_link_nothing() {
         use crate::transport_tx::{ConduitTake, FrameEmit, PushOn, Pushed};
@@ -7049,7 +7049,7 @@ fn a_reopen_clears_the_namespace_blocks_and_keeps_the_namespace() {
 /// with nothing written, where it has none.
 #[cfg(all(
     feature = "codec-push",
-    feature = "tx-probe",
+    feature = "alloc",
     not(feature = "tx-lend-only")
 ))]
 mod offered_push {
@@ -7132,7 +7132,7 @@ mod offered_push {
 /// How a session's sends of the caller's own ask for room, as its owner names it
 /// (`SessionLinkActions::set_room_ask`): waiting, trying once with no wait, or as a send whose wait
 /// was spent with nothing of the session held.
-#[cfg(all(feature = "tx-probe", feature = "codec-push"))]
+#[cfg(all(feature = "alloc", feature = "codec-push"))]
 mod room_ask {
     use alloc::sync::Arc;
     use alloc::vec::Vec;

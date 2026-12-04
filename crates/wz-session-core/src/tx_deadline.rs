@@ -131,7 +131,7 @@ pub struct PushDeadline {
     window_left_us: u64,
     /// Whether this is a sender that may not wait at all ([`Self::probe`]). A configured wait of
     /// zero is not the same: it still sends a chain, and abandons it if the lane fills.
-    #[cfg(feature = "tx-probe")]
+    #[cfg(feature = "alloc")]
     probing: bool,
     /// Whether the sender holds the room of every frame of the message ([`Self::covered`]), so a
     /// chain asks for no room after its first frame either.
@@ -154,7 +154,7 @@ impl PushDeadline {
                 extend_left_us: conf.max_wait_before_drop_fragments_us,
                 window_us: None,
                 window_left_us: 0,
-                #[cfg(feature = "tx-probe")]
+                #[cfg(feature = "alloc")]
                 probing: false,
                 covered: false,
                 #[cfg(feature = "tx-fragment-credit")]
@@ -168,7 +168,7 @@ impl PushDeadline {
                 extend_left_us: 0,
                 window_us: conf.no_progress_us,
                 window_left_us: conf.no_progress_us.unwrap_or(0),
-                #[cfg(feature = "tx-probe")]
+                #[cfg(feature = "alloc")]
                 probing: false,
                 covered: false,
                 #[cfg(feature = "tx-fragment-credit")]
@@ -178,13 +178,13 @@ impl PushDeadline {
     }
 
     /// Whether this deadline belongs to a sender that may not wait (`Self::probe`, which a build
-    /// without `tx-probe` does not have: there every sender waits).
+    /// without its heap does not have: there every sender waits).
     pub fn is_probe(&self) -> bool {
-        #[cfg(feature = "tx-probe")]
+        #[cfg(feature = "alloc")]
         {
             self.probing
         }
-        #[cfg(not(feature = "tx-probe"))]
+        #[cfg(not(feature = "alloc"))]
         {
             false
         }
@@ -217,7 +217,7 @@ impl PushDeadline {
     /// hold whole is asked for like any frame.
     ///
     /// What the deadline holds besides its waits is the queue's (`conf`), as [`Self::new`]'s.
-    #[cfg(feature = "tx-probe")]
+    #[cfg(feature = "alloc")]
     pub fn probe(droppable: bool, conf: &TxQueueConf) -> Self {
         Self {
             left_us: 0,
@@ -243,7 +243,7 @@ impl PushDeadline {
     /// the message's congestion past its wait, a drop or a blocking message's expiry, as an
     /// ordinary deadline's is once spent. Unlike [`Self::probe`] it sends a chain of fragments.
     /// What the deadline holds besides its waits is the queue's (`conf`), as [`Self::new`]'s.
-    #[cfg(feature = "tx-probe")]
+    #[cfg(feature = "alloc")]
     pub fn spent(droppable: bool, conf: &TxQueueConf) -> Self {
         Self {
             left_us: 0,
@@ -324,7 +324,7 @@ mod tests {
             let ordinary = PushDeadline::new(droppable, &conf);
             assert!(covered.is_covered());
             assert!(!ordinary.is_covered());
-            #[cfg(feature = "tx-probe")]
+            #[cfg(feature = "alloc")]
             assert!(!PushDeadline::probe(droppable, &conf).is_covered());
             assert!(!covered.is_probe());
             assert_eq!(covered.ask(), ordinary.ask(), "droppable {droppable}");
@@ -529,10 +529,10 @@ mod tests {
         assert_eq!(steps(None), steps(Some(10)));
     }
 
-    /// Without the probe stage no deadline is a probe's: a sender asks for room with the wait its
+    /// Without the heap there is no probe stage and no deadline is a probe's: a sender asks for room with the wait its
     /// queue configuration gives, droppable or not, as each write of zenoh-pico's waits for its
     /// socket. Turned red by a deadline of this build reading as a probe, or asking with no wait.
-    #[cfg(not(feature = "tx-probe"))]
+    #[cfg(not(feature = "alloc"))]
     #[test]
     fn without_the_probe_stage_every_deadline_waits() {
         let conf = TxQueueConf::of_snapshot(
@@ -554,7 +554,7 @@ mod tests {
     }
 
     /// A sender that may not wait never waits, whatever the policy says.
-    #[cfg(feature = "tx-probe")]
+    #[cfg(feature = "alloc")]
     #[test]
     fn the_policy_does_not_touch_a_probe() {
         let mut probe = PushDeadline::probe(false, &blocking_conf(Some(100)));
@@ -581,12 +581,12 @@ mod tests {
                     PushDeadline::covered(droppable, &conf).credits_fragments(),
                     fragment_credit
                 );
-                #[cfg(feature = "tx-probe")]
+                #[cfg(feature = "alloc")]
                 assert_eq!(
                     PushDeadline::probe(droppable, &conf).credits_fragments(),
                     fragment_credit
                 );
-                #[cfg(feature = "tx-probe")]
+                #[cfg(feature = "alloc")]
                 assert_eq!(
                     PushDeadline::spent(droppable, &conf).credits_fragments(),
                     fragment_credit
@@ -597,7 +597,7 @@ mod tests {
 
     /// A sender that spent its wait asks without one and is no probe, so a lane with no room is
     /// its congestion and not a message left to it. Red if it waits, or is taken for a probe.
-    #[cfg(feature = "tx-probe")]
+    #[cfg(feature = "alloc")]
     #[test]
     fn a_spent_deadline_asks_without_a_wait_and_is_no_probe() {
         let conf = TxQueueConf::upstream();

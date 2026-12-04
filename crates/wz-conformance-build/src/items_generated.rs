@@ -119,7 +119,6 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("capability-query", &["core", "pico"]),
     ("config-document", &["core", "pico"]),
     ("device-requires", &["core", "pico"]),
-    ("tx-probe", &["core", "pico"]),
     ("tx-expiry-run", &["core", "pico"]),
     ("tx-fragment-credit", &["core", "pico"]),
     ("tx-held-wait", &["core", "pico"]),
@@ -781,7 +780,6 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         &["off", "on"],
         "off",
     ),
-    ("tx-probe", "WZ_POLICY_TX_PROBE", &["off", "on"], "off"),
     (
         "tx-fragment-credit",
         "WZ_POLICY_TX_FRAGMENT_CREDIT",
@@ -875,7 +873,6 @@ pub const CARRIED: &[(&str, &str)] = &[
     ("WZ_POLICY_SCOUT_GROUP_SOCKET", "scout-group-socket"),
     ("WZ_POLICY_SCOUT_RX_VERDICTS", "scout-rx-verdicts"),
     ("WZ_POLICY_SCOUTING_EXT_READ_PAST", "scouting-ext-read-past"),
-    ("WZ_POLICY_TX_PROBE", "tx-probe"),
     ("WZ_POLICY_TX_FRAGMENT_CREDIT", "tx-fragment-credit"),
     ("WZ_POLICY_TX_HELD_WAIT", "tx-held-wait"),
     ("WZ_POLICY_DIAL_IN_FLIGHT", "dial-in-flight"),
@@ -897,7 +894,6 @@ pub const CARRIED: &[(&str, &str)] = &[
 /// the engine, and that value. A build of that ABI on that engine states the value, and
 /// refuses another.
 pub const ENGINE_FIXED: &[(&str, &str, &str, &str)] = &[
-    ("WZ_POLICY_TX_PROBE", "pico", "tokio", "on"),
     ("WZ_POLICY_DIAL_IN_FLIGHT", "pico", "tokio", "on"),
     ("WZ_POLICY_DIAL_ADDRESS_READER", "pico", "tokio", "on"),
     ("WZ_POLICY_QUERY_REPLIES_WITH_FINAL", "pico", "tokio", "off"),

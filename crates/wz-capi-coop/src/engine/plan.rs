@@ -302,7 +302,6 @@ impl FaceLegs {
     /// once with it: the writer's own thread decides nothing more until the rest is written.
     /// Under the face's send place, by the leg's writer: a decision writes only a slot it holds,
     /// and a refusal's `Self::leave_untold` holds the place too.
-    #[cfg(feature = "tx-probe")]
     pub(super) fn step_aside(&self, slot: usize, entries: u16) {
         let Some(owed) = self.owed.get(slot) else {
             return;
@@ -771,7 +770,6 @@ mod tests {
     /// entries or keeping the turn, which leaves every later leg to the face waiting behind a
     /// writer's wait for room, or by a turn passed twice for one leg, which lets a later leg
     /// overtake one still at its turn.
-    #[cfg(feature = "tx-probe")]
     #[test]
     fn a_leg_left_for_room_steps_aside_and_passes_its_turn_on() {
         let face = legs();

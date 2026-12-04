@@ -127,7 +127,7 @@ pub struct TransportTx<R: SessionRuntime> {
     /// ([`crate::link::OwnLocked`]): the session settles it where the link is established, and a
     /// send of any thread reads it with only that send's locks held.
     #[cfg(all(
-        feature = "tx-probe",
+        feature = "alloc",
         feature = "transport-fragmentation",
         any(
             feature = "codec-push",
@@ -139,7 +139,7 @@ pub struct TransportTx<R: SessionRuntime> {
             feature = "declare-queryable",
             feature = "declare-token",
             feature = "declare-interest",
-            feature = "liveliness-token",
+            feature = "liveliness-token"
         )
     ))]
     lanes: R::OwnLock<Option<crate::link::TxQueueShape>>,
@@ -184,7 +184,7 @@ impl<R: SessionRuntime> TransportTx<R> {
             ))]
             fragment_credit: R::new_mutex(usize::MAX),
             #[cfg(all(
-                feature = "tx-probe",
+                feature = "alloc",
                 feature = "transport-fragmentation",
                 any(
                     feature = "codec-push",
@@ -196,7 +196,7 @@ impl<R: SessionRuntime> TransportTx<R> {
                     feature = "declare-queryable",
                     feature = "declare-token",
                     feature = "declare-interest",
-                    feature = "liveliness-token",
+                    feature = "liveliness-token"
                 )
             ))]
             lanes: R::own_lock(None),
@@ -271,7 +271,7 @@ impl<R: SessionRuntime> TransportTx<R> {
     /// Record the shape the transport's links' queues take, once its send limits are settled.
     #[cfg(all(
         feature = "session-unicast",
-        feature = "tx-probe",
+        feature = "alloc",
         feature = "transport-fragmentation",
         any(
             feature = "codec-push",
@@ -283,7 +283,7 @@ impl<R: SessionRuntime> TransportTx<R> {
             feature = "declare-queryable",
             feature = "declare-token",
             feature = "declare-interest",
-            feature = "liveliness-token",
+            feature = "liveliness-token"
         )
     ))]
     pub(crate) fn shape_lanes(&self, shape: crate::link::TxQueueShape) {
@@ -293,7 +293,7 @@ impl<R: SessionRuntime> TransportTx<R> {
     /// The bytes the queue a frame of `priority` goes to holds before it refuses one
     /// ([`crate::link::TxQueueShape::lane_bytes`]); no bound before the shape is recorded.
     #[cfg(all(
-        feature = "tx-probe",
+        feature = "alloc",
         feature = "transport-fragmentation",
         any(
             feature = "codec-push",
@@ -305,7 +305,7 @@ impl<R: SessionRuntime> TransportTx<R> {
             feature = "declare-queryable",
             feature = "declare-token",
             feature = "declare-interest",
-            feature = "liveliness-token",
+            feature = "liveliness-token"
         )
     ))]
     pub(crate) fn lane_bytes(&self, priority: crate::qos::Priority) -> usize {
@@ -2072,7 +2072,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             ConduitTake::Wait => {
                 return Pushed::Written(conduits.with_conduit(on.priority, write));
             }
-            #[cfg(all(feature = "tx-probe", feature = "session-unicast"))]
+            #[cfg(all(feature = "alloc", feature = "session-unicast"))]
             ConduitTake::Once => {
                 return match conduits.try_with_conduit(on.priority, write) {
                     Some(pushed) => Pushed::Written(pushed),
@@ -3092,9 +3092,9 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         // without waiting. Every fragment but the last has to find the lane under its bound
         // with the ones before it queued, and a fragment weighs at most `mtu`. The sender sends
         // it waiting. The chain that fits may still find the lane full and is abandoned and put
-        // down for later, which is what a probe does with a frame. A probe exists with
-        // `tx-probe`.
-        #[cfg(feature = "tx-probe")]
+        // down for later, which is what a probe does with a frame. A probe exists where the
+        // session has its heap (`alloc`).
+        #[cfg(feature = "alloc")]
         if emit.deadline.is_probe() {
             let priority = emit.ext_qos.unwrap_or(crate::qos::Priority::DEFAULT);
             let before_last = first.fragments_after(len).saturating_mul(emit.mtu);
@@ -3102,7 +3102,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                 return Err(Ok(UnicastPush::Chain));
             }
         }
-        #[cfg(not(feature = "tx-probe"))]
+        #[cfg(not(feature = "alloc"))]
         let _ = first;
         // Nothing left this session, and nothing has left for THIS message: there is no chain
         // for a peer to be holding, so no marker is due. Upstream's equivalent arm restores the
@@ -4027,7 +4027,7 @@ impl<R: SessionRuntime> GroupTx<R> {
             Ok(UnicastPush::Pushed) => Ok(PushOutcome::Pushed),
             Ok(UnicastPush::Congested) => Ok(PushOutcome::Congested),
             // A chain is refused so only to a probe, which a group's sender is not.
-            #[cfg(all(feature = "transport-fragmentation", feature = "tx-probe"))]
+            #[cfg(all(feature = "transport-fragmentation", feature = "alloc"))]
             Ok(UnicastPush::Chain) => Ok(PushOutcome::Congested),
             Err(crate::send_wire_error::SendWireError::Codec(error)) => {
                 Ok(PushOutcome::Refused(error))
@@ -5725,9 +5725,9 @@ pub(crate) enum UnicastPush {
     /// every try gets as far as the lane is deep and no further. Such a message is the caller's
     /// to send with a wait; a chain the lane can hold whole is probed like a frame.
     ///
-    /// Only a build that fragments has a chain to refuse, and only one with `tx-probe` has a
-    /// sender that may not wait (`PushDeadline::probe`).
-    #[cfg(all(feature = "transport-fragmentation", feature = "tx-probe"))]
+    /// Only a build that fragments has a chain to refuse, and only one with its heap (`alloc`) has
+    /// a sender that may not wait (`PushDeadline::probe`).
+    #[cfg(all(feature = "transport-fragmentation", feature = "alloc"))]
     Chain,
 }
 
@@ -5754,9 +5754,9 @@ pub(crate) enum ConduitTake {
     /// writes: none is a congestion drop.
     Try(crate::session_init_params::HeldDrop),
     /// Try the lock once: a probe, which waits for nothing, so a held lane has no room for it.
-    /// Only a link's dispatch probes, so only a build with probes (`tx-probe`) and links has the
+    /// Only a link's dispatch probes, so only a build with probes (`alloc`) and links has the
     /// arm: a group's send never takes it.
-    #[cfg(all(feature = "tx-probe", feature = "session-unicast"))]
+    #[cfg(all(feature = "alloc", feature = "session-unicast"))]
     Once,
 }
 

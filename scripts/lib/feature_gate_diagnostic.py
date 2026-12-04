@@ -404,7 +404,6 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "carries-scout-group-socket",
             "carries-scout-rx-verdicts",
             "carries-scouting-ext-read-past",
-            "carries-tx-probe",
             "carries-tx-fragment-credit",
             "carries-tx-held-wait",
             "carries-dial-in-flight",

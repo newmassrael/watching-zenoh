@@ -124,6 +124,7 @@ typedef uint32_t zext_engine_t;
  * constant is gone, its id is never given again, and zext_capability_present
  * answers false for it, as for any id it does not know. The retired ids, each
  * with the revision that retired it:
+ *   79  tx-probe, revision 17
  *   83  tx-stream-owed, revision 17 */
 typedef uint32_t zext_capability_t;
 #define ZEXT_CAP_LINK_UDP ((zext_capability_t)1)
@@ -204,7 +205,6 @@ typedef uint32_t zext_capability_t;
 #define ZEXT_CAP_CAPABILITY_QUERY ((zext_capability_t)76)
 #define ZEXT_CAP_CONFIG_DOCUMENT ((zext_capability_t)77)
 #define ZEXT_CAP_DEVICE_REQUIRES ((zext_capability_t)78)
-#define ZEXT_CAP_TX_PROBE ((zext_capability_t)79)
 #define ZEXT_CAP_TX_EXPIRY_RUN ((zext_capability_t)80)
 #define ZEXT_CAP_TX_FRAGMENT_CREDIT ((zext_capability_t)81)
 #define ZEXT_CAP_TX_HELD_WAIT ((zext_capability_t)82)

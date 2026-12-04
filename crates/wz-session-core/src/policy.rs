@@ -552,7 +552,6 @@ mod tests {
         carried!(ScoutGroupSocket, "carries-scout-group-socket");
         carried!(ScoutRxVerdicts, "carries-scout-rx-verdicts");
         carried!(ScoutingExtReadPast, "carries-scouting-ext-read-past");
-        carried!(TxProbe, "carries-tx-probe");
         carried!(TxFragmentCredit, "carries-tx-fragment-credit");
         carried!(TxHeldWait, "carries-tx-held-wait");
         carried!(DialInFlight, "carries-dial-in-flight");
@@ -596,7 +595,6 @@ mod tests {
                 }
             }};
         }
-        fixed!(TxProbe, On, Off);
         fixed!(DialInFlight, On, Off);
         fixed!(DialAddressReader, On, Off);
         fixed!(QueryRepliesWithFinal, Off, On);
