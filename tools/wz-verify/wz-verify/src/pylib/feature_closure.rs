@@ -59,8 +59,13 @@ pub fn closure(
             py::strip(&run.stderr)
         ));
     }
+    Ok(wz_features(&run.stdout))
+}
+
+/// The wz features of `cargo tree -f '{p}|{f}'`'s output.
+fn wz_features(stdout: &str) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
-    for line in py::splitlines(&run.stdout) {
+    for line in py::splitlines(stdout) {
         if let Some(m) = WZ_ROW.match_(py::strip(line)) {
             out.extend(
                 m.g(2)
@@ -70,7 +75,7 @@ pub fn closure(
             );
         }
     }
-    Ok(out)
+    out
 }
 
 /// Every `cargo build` in `text`, in order. A continued line is joined with two spaces in
@@ -199,5 +204,77 @@ mod tests {
             "cargo build -p wz-ap-demo --features b,a\ncargo build -p other --features z\n",
         )]);
         assert_eq!(ap_demo_lane_features(&plain), Ok(strings(&["a", "b"])));
+    }
+
+    #[test]
+    fn feature_closure_reads_each_build_of_a_lane() {
+        let text = concat!(
+            "cd crates && cargo build -p wz-a --features x,y && cargo build -p wz-b\n",
+            "  # cargo build -p wz-commented --features z\n",
+            "cargo build --release --package wz-c --features \\\n",
+            "    \"p,wz/transport-stats\" --bin d\n",
+            "cargo build -p wz-d --features=q,,r; echo done\n",
+            "cargo build -p\n",
+        );
+        let builds = cargo_builds(text);
+        assert_eq!(
+            builds,
+            vec![
+                (13, Some("wz-a".to_string()), strings(&["x", "y"])),
+                (51, Some("wz-b".to_string()), Vec::new()),
+                (
+                    116,
+                    Some("wz-c".to_string()),
+                    strings(&["p", "wz/transport-stats"])
+                ),
+                (201, Some("wz-d".to_string()), strings(&["q", "r"])),
+                (248, None, Vec::new()),
+            ]
+        );
+    }
+
+    #[test]
+    fn feature_closure_offsets_bytes_and_prints_characters() {
+        let text = "# \u{e9}\ncargo build -p wz-ap-demo --features \"$feats\"\n";
+        let builds = cargo_builds(text);
+        assert_eq!(builds[0].0, 5);
+        assert_eq!(&text[builds[0].0..builds[0].0 + 11], "cargo build");
+        let corpus = Corpus::in_memory([(RUN_CI, text)]);
+        assert_eq!(
+            ap_demo_lane_features(&corpus).expect_err("a shell list"),
+            "run-ci.sh offset 4 builds wz-ap-demo with a shell-assembled feature list ['$feats']; \
+             the lane feature union cannot resolve it"
+        );
+    }
+
+    #[test]
+    fn feature_closure_unions_the_demo_lanes_and_needs_the_lane_script() {
+        let corpus = Corpus::in_memory([(
+            RUN_CI,
+            "cargo build -p wz-ap-demo --features b,a\r\ncargo build -p wz-ap-demo --features \
+             a,c\r\ncargo build -p wz-other --features z\r\n",
+        )]);
+        assert_eq!(
+            ap_demo_lane_features(&corpus),
+            Ok(strings(&["a", "b", "c"]))
+        );
+        let none = Corpus::in_memory([("README.md", "x\n")]);
+        assert_eq!(
+            ap_demo_lane_features(&none).expect_err("no lane script"),
+            "scripts/run-ci.sh: no such file"
+        );
+    }
+
+    #[test]
+    fn feature_closure_takes_the_wz_rows_of_the_tree() {
+        let stdout = "wz-a v0.1.0 (/r/crates/a)|default,x\nserde v1.0.0|std\n  wz-b v0.1.0|\nwz-c \
+                      v0.1.0 (/r)|y,,z\nwzz|q\n";
+        assert_eq!(
+            wz_features(stdout),
+            ["default", "x", "y", "z"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect()
+        );
     }
 }
