@@ -699,7 +699,10 @@ fn request_view_admission(
         crate::ext_admit::judge_entries(
             rules,
             C::Network(N::Request),
-            request.extensions.as_ref().map(|chain| walked(Some(chain))),
+            request
+                .extensions
+                .as_option()
+                .map(|chain| walked(Some(chain))),
         ),
         || match &request.body {
             #[cfg(feature = "request-put-del")]
@@ -708,13 +711,16 @@ fn request_view_admission(
             B::CodecZenohMsgDel(del) => crate::ext_admit::judge_entries(
                 rules,
                 C::Zenoh(Z::Del),
-                del.extensions.as_ref().map(|chain| walked(Some(chain))),
+                del.extensions.as_option().map(|chain| walked(Some(chain))),
             ),
             B::CodecZenohQuery(query) | B::Default { body: query, .. } => {
                 crate::ext_admit::judge_entries(
                     rules,
                     C::Zenoh(Z::Query),
-                    query.extensions.as_ref().map(|chain| walked(Some(chain))),
+                    query
+                        .extensions
+                        .as_option()
+                        .map(|chain| walked(Some(chain))),
                 )
             }
             // As in `ext_admission`: a Put or Del body this build does not name is not judged.
@@ -752,7 +758,7 @@ fn response_view_admission(
             C::Network(N::Response),
             response
                 .extensions
-                .as_ref()
+                .as_option()
                 .map(|chain| walked(Some(chain))),
         ),
         || match &response.body {
@@ -761,7 +767,10 @@ fn response_view_admission(
                     crate::ext_admit::judge_entries(
                         rules,
                         C::Zenoh(Z::Reply),
-                        reply.extensions.as_ref().map(|chain| walked(Some(chain))),
+                        reply
+                            .extensions
+                            .as_option()
+                            .map(|chain| walked(Some(chain))),
                     ),
                     || match &reply.body {
                         // A Put holds its shared-memory marker as a place among its entries, so the
@@ -787,7 +796,7 @@ fn response_view_admission(
                         R::CodecZenohMsgDel(del) => crate::ext_admit::judge_entries(
                             rules,
                             C::Zenoh(Z::Del),
-                            del.extensions.as_ref().map(|chain| walked(Some(chain))),
+                            del.extensions.as_option().map(|chain| walked(Some(chain))),
                         ),
                     },
                 )
@@ -795,7 +804,7 @@ fn response_view_admission(
             B::CodecZenohErr(err) => crate::ext_admit::judge_entries(
                 rules,
                 C::Zenoh(Z::Err),
-                err.extensions.as_ref().map(|chain| walked(Some(chain))),
+                err.extensions.as_option().map(|chain| walked(Some(chain))),
             ),
         },
     )
@@ -1124,13 +1133,13 @@ pub fn push_view_is_as_routed(push: &wz_codecs::push::PushView<'_>) -> bool {
         ),
         B::CodecZenohMsgDel(del) => routing_drops_in(
             C::Zenoh(Z::Del),
-            crate::ext_view::walked(del.extensions.as_ref()),
+            crate::ext_view::walked(del.extensions.as_option()),
         ),
     };
     !body
         && !routing_drops_in(
             C::Network(N::Push),
-            crate::ext_view::walked(push.extensions.as_ref()),
+            crate::ext_view::walked(push.extensions.as_option()),
         )
 }
 
@@ -1251,14 +1260,13 @@ fn retain_routed<E: crate::ext_view::ExtEntryView>(
 #[cfg(feature = "alloc")]
 fn drop_for_routing<
     S: wz_codecs::ext_entry::ExtEntryStorage,
+    L: crate::held_list::GrowableList<wz_codecs::ext_entry::ExtEntryOwned<S>>,
     const MAX: usize,
     const MIN: usize,
 >(
     carrier: crate::ext_admit::ExtCarrier,
     header: &mut u8,
-    chain: &mut Option<
-        sce_forge_runtime::codec::Bounded<Vec<wz_codecs::ext_entry::ExtEntryOwned<S>>, MAX, MIN>,
-    >,
+    chain: &mut sce_forge_runtime::codec::Maybe<sce_forge_runtime::codec::Bounded<L, MAX, MIN>>,
 ) -> Result<(), sce_forge_runtime::codec::CodecError> {
     let Some(declared) = crate::ext_admit::declared_identities(carrier) else {
         return Ok(());
@@ -1343,7 +1351,7 @@ fn drop_for_routing_query(
     let Some(lawful) = query.extensions.take() else {
         return Ok(());
     };
-    let mut chain = lawful.into_parts().1.into_inner();
+    let mut chain = crate::held_list::GrowableList::into_vec(lawful.into_parts().1.into_inner());
     let value = crate::ext_view::last_index_by_eid(&chain, QUERY_VALUE);
     let marker = value
         .and_then(|at| at.checked_sub(1))
@@ -1365,7 +1373,7 @@ fn drop_for_routing_query(
             entry.header | EXT_FLAG_Z
         };
     }
-    query.extensions = Some(crate::held_list::lawful(crate::held_list::held(chain)?)?);
+    query.extensions = Some(crate::held_list::lawful(crate::held_list::held(chain)?)?).into();
     Ok(())
 }
 
@@ -1713,7 +1721,7 @@ impl<'f> ResponseExts<'f> {
     pub(crate) fn walked(view: &wz_codecs::response::ResponseView<'f>) -> Self {
         use crate::ext_header::network_eid;
         use crate::ext_view::{last_by_eid_in, walked};
-        let own = || walked(view.extensions.as_ref());
+        let own = || walked(view.extensions.as_option());
         let (attachment, source_info) = response_body_entries(view);
         #[cfg(not(all(
             feature = "pubsub-attachment",
@@ -1828,12 +1836,16 @@ impl<'f> RequestExts<'f> {
     pub(crate) fn walked(view: &wz_codecs::request::RequestView<'f>) -> Self {
         use crate::ext_header::{body_eid, ext_eid};
         use crate::ext_view::{last_by_eid_in, walked};
-        let own = || walked(view.extensions.as_ref());
+        let own = || walked(view.extensions.as_option());
         let query = match &view.body {
             wz_codecs::request::RequestViewVariant::CodecZenohQuery(query) => Some(query),
             _ => None,
         };
-        let body = || walked(query.and_then(|query| query.extensions.as_deref()));
+        let body = || {
+            walked(
+                query.and_then(|query| query.extensions.as_option().map(core::ops::Deref::deref)),
+            )
+        };
         Self {
             target: last_by_eid_in(own(), ext_eid(crate::query_mode::TARGET_EXT_HEADER)),
             qos: last_by_eid_in(own(), ext_eid(crate::declare_ext_qos::QOS_EXT_HEADER)),
@@ -1889,7 +1901,7 @@ fn response_body_entries<'f>(
         }
         #[cfg(any(feature = "pubsub-delete", feature = "query-reply"))]
         wz_codecs::reply::ReplyViewVariant::CodecZenohMsgDel(del) => {
-            let body = || crate::ext_view::walked(del.extensions.as_ref());
+            let body = || crate::ext_view::walked(del.extensions.as_option());
             (
                 crate::ext_view::last_by_eid_in(
                     body(),
@@ -2636,15 +2648,17 @@ fn read_declare<'f>(
     wz_codecs::declare::DeclareView::decode_with(cursor, declare, &mut hook)
         .map_err(crate::parse_error::InboundParseError::Codec)?;
     let (kind, chain) = match &declare.body {
-        B::CodecZenohDeclKexpr(d) => (K::KeyExpr, d.extensions.as_ref()),
-        B::CodecZenohUndeclKexpr(d) => (K::UndeclKeyExpr, d.extensions.as_ref()),
-        B::CodecZenohDeclSubscriber(d) => (K::Subscriber, d.extensions.as_ref()),
-        B::CodecZenohUndeclSubscriber(d) => (K::UndeclSubscriber, d.extensions.as_ref()),
-        B::CodecZenohDeclQueryable(d) => (K::Queryable, d.extensions.as_ref()),
-        B::CodecZenohUndeclQueryable(d) => (K::UndeclQueryable, d.extensions.as_ref()),
-        B::CodecZenohDeclToken(d) => (K::Token, d.extensions.as_ref()),
-        B::CodecZenohUndeclToken(d) => (K::UndeclToken, d.extensions.as_ref()),
-        B::CodecZenohDeclFinal(d) | B::Default { body: d, .. } => (K::Final, d.extensions.as_ref()),
+        B::CodecZenohDeclKexpr(d) => (K::KeyExpr, d.extensions.as_option()),
+        B::CodecZenohUndeclKexpr(d) => (K::UndeclKeyExpr, d.extensions.as_option()),
+        B::CodecZenohDeclSubscriber(d) => (K::Subscriber, d.extensions.as_option()),
+        B::CodecZenohUndeclSubscriber(d) => (K::UndeclSubscriber, d.extensions.as_option()),
+        B::CodecZenohDeclQueryable(d) => (K::Queryable, d.extensions.as_option()),
+        B::CodecZenohUndeclQueryable(d) => (K::UndeclQueryable, d.extensions.as_option()),
+        B::CodecZenohDeclToken(d) => (K::Token, d.extensions.as_option()),
+        B::CodecZenohUndeclToken(d) => (K::UndeclToken, d.extensions.as_option()),
+        B::CodecZenohDeclFinal(d) | B::Default { body: d, .. } => {
+            (K::Final, d.extensions.as_option())
+        }
     };
     admit_lent(hook.declaration_verdict(
         kind,
@@ -3631,10 +3645,14 @@ where
 {
     use wz_codecs::wireexpr::WireexprOwnedVariant as V;
     let (id, suffix) = match &keyexpr.body {
-        V::WireexprNonlocal(b) => (b.id, b.suffix.as_ref()),
-        V::WireexprLocal(b) => (b.id, b.suffix.as_ref()),
+        V::WireexprNonlocal(b) => (b.id, b.suffix.as_option()),
+        V::WireexprLocal(b) => (b.id, b.suffix.as_option()),
     };
-    stats_space_of_key(id, suffix.map(|s| s.as_text().into_inner()), resolve_alias)
+    stats_space_of_key(
+        id,
+        suffix.map(|s| s.as_text().into_inner().as_str()),
+        resolve_alias,
+    )
 }
 
 /// [`stats_space_of`] for a key given as its parts, the mapping `id` and the `suffix`: the one
@@ -3731,10 +3749,14 @@ where
 {
     use wz_codecs::wireexpr::WireexprOwnedVariant as V;
     let (id, suffix) = match &keyexpr.body {
-        V::WireexprNonlocal(b) => (b.id, b.suffix.as_ref()),
-        V::WireexprLocal(b) => (b.id, b.suffix.as_ref()),
+        V::WireexprNonlocal(b) => (b.id, b.suffix.as_option()),
+        V::WireexprLocal(b) => (b.id, b.suffix.as_option()),
     };
-    stats_keyexpr_of_key(id, suffix.map(|s| s.as_text().into_inner()), resolve_alias)
+    stats_keyexpr_of_key(
+        id,
+        suffix.map(|s| s.as_text().into_inner().as_str()),
+        resolve_alias,
+    )
 }
 
 /// [`stats_keyexpr`] for a key given as its parts, the mapping `id` and the `suffix`: the literal
@@ -4302,27 +4324,27 @@ impl<'k> RecordClass<'k> {
             WalkedRecord::Lent(crate::driver_loop::RecordView::Declare(declare)) => {
                 Some(Self::control(
                     crate::stats::MessageLabel::Declare,
-                    crate::ext_view::walked(declare.extensions.as_ref()),
+                    crate::ext_view::walked(declare.extensions.as_option()),
                 ))
             }
             #[cfg(all(feature = "codec-response-final", feature = "rx-response"))]
             WalkedRecord::Lent(crate::driver_loop::RecordView::ResponseFinal(response_final)) => {
                 Some(Self::control(
                     crate::stats::MessageLabel::ResponseFinal,
-                    crate::ext_view::walked(response_final.extensions.as_ref()),
+                    crate::ext_view::walked(response_final.extensions.as_option()),
                 ))
             }
             #[cfg(feature = "rx-control")]
             WalkedRecord::Lent(crate::driver_loop::RecordView::Interest(interest)) => {
                 Some(Self::control(
                     crate::stats::MessageLabel::Interest,
-                    crate::ext_view::walked(interest.extensions.as_ref()),
+                    crate::ext_view::walked(interest.extensions.as_option()),
                 ))
             }
             #[cfg(feature = "rx-control")]
             WalkedRecord::Lent(crate::driver_loop::RecordView::Oam(oam)) => Some(Self::control(
                 crate::stats::MessageLabel::Oam,
-                crate::ext_view::walked(oam.extensions.as_ref()),
+                crate::ext_view::walked(oam.extensions.as_option()),
             )),
             // A MID this build has no decoder for: the owned walk's `Unknown`, which carries no
             // extension to read a band off.
@@ -4572,7 +4594,7 @@ fn lent_push_class<'f>(push: &wz_codecs::push::PushView<'f>) -> RecordClass<'f> 
     RecordClass {
         class,
         priority: crate::declare_ext_qos::read_qos_of(crate::ext_view::walked(
-            push.extensions.as_ref(),
+            push.extensions.as_option(),
         ))
         .priority(),
         key: Some((id, suffix)),
@@ -4754,7 +4776,7 @@ fn del_view_class(
     space: crate::stats::StatSpace,
     del: &wz_codecs::msg_del::MsgDelView<'_>,
 ) -> crate::stats::NetworkStatsClass {
-    let entries = || crate::ext_view::walked(del.extensions.as_ref());
+    let entries = || crate::ext_view::walked(del.extensions.as_option());
     stats_class_marked_in(
         kind,
         message,
@@ -4790,7 +4812,7 @@ fn lent_request_class<'f>(request: &wz_codecs::request::RequestView<'f>) -> Reco
     RecordClass {
         class: request_body_class(&request.body, space),
         priority: crate::declare_ext_qos::read_qos_of(crate::ext_view::walked(
-            request.extensions.as_ref(),
+            request.extensions.as_option(),
         ))
         .priority(),
         key: Some((id, suffix)),
@@ -4869,7 +4891,8 @@ fn query_view_class(
     query: &wz_codecs::query::QueryView<'_>,
 ) -> crate::stats::NetworkStatsClass {
     use crate::stats::{MessageLabel, StatMessage};
-    let entries = || crate::ext_view::walked(query.extensions.as_deref());
+    let entries =
+        || crate::ext_view::walked(query.extensions.as_option().map(core::ops::Deref::deref));
     let value = crate::ext_view::query_view_value_len(query);
     stats_class_marked_in(
         MessageLabel::Query,
@@ -4924,14 +4947,14 @@ fn lent_response_class<'f>(response: &wz_codecs::response::ResponseView<'f>) -> 
             StatMessage::Reply,
             space,
             err.payload_len as usize,
-            crate::ext_view::walked(err.extensions.as_ref()),
+            crate::ext_view::walked(err.extensions.as_option()),
             DATA_SHM_MARKER,
         ),
     };
     RecordClass {
         class,
         priority: crate::declare_ext_qos::read_qos_of(crate::ext_view::walked(
-            response.extensions.as_ref(),
+            response.extensions.as_option(),
         ))
         .priority(),
         key: Some((id, suffix)),
@@ -5430,12 +5453,12 @@ mod record_walk_tests {
             let before = subscriber(1);
             let declare = {
                 let mut d = build_declare_final();
-                d.extensions = Some(crate::held_list::one_entry(mandatory_unknown()));
+                d.extensions = Some(crate::held_list::one_entry(mandatory_unknown())).into();
                 declare_bytes(&d)
             };
             let interest = {
                 let mut i = build_interest_subscribers(3, true, true, 0, Some("k")).expect("build");
-                i.extensions = Some(crate::held_list::one_entry(mandatory_unknown()));
+                i.extensions = Some(crate::held_list::one_entry(mandatory_unknown())).into();
                 i.header |= wire_const::FLAG_N_Z;
                 interest_bytes(&i)
             };
@@ -5444,13 +5467,13 @@ mod record_walk_tests {
                     4,
                     crate::sample::QosLevel::default(),
                 );
-                done.extensions = Some(crate::held_list::one_entry(mandatory_unknown()));
+                done.extensions = Some(crate::held_list::one_entry(mandatory_unknown())).into();
                 done.header |= wire_const::FLAG_N_Z;
                 response_final_bytes(&done)
             };
             let oam = {
                 use wz_codecs::lent::{ExtEntry, ExtEntryVariant};
-                let mut chain = sce_forge_runtime::heapless::Vec::new();
+                let mut chain = sce_forge_runtime::codec::BoundedList::new();
                 let _ = chain.push(ExtEntry {
                     header: 0x1e,
                     body: ExtEntryVariant::CodecZenohExtUnit(ExtUnit::default()),
@@ -5458,7 +5481,8 @@ mod record_walk_tests {
                 wz_codecs::lent::Oam {
                     header: wire_const::N_MID_OAM | wire_const::FLAG_N_Z,
                     id: 6,
-                    extensions: Some(wz_codecs::Bounded::new(chain).expect("one entry of eight")),
+                    extensions: Some(wz_codecs::Bounded::new(chain).expect("one entry of eight"))
+                        .into(),
                     ..Default::default()
                 }
                 .encode_to_vec()
@@ -5499,7 +5523,8 @@ mod record_walk_tests {
                     body: ExtEntryOwnedVariant::CodecZenohExtZint(wz_codecs::ext_zint::ExtZint {
                         value: 5,
                     }),
-                }));
+                }))
+                .into();
                 i.header |= wire_const::FLAG_N_Z;
                 interest_bytes(&i)
             };
@@ -5523,12 +5548,16 @@ mod record_walk_tests {
         let mut refused = built.try_as_borrowed().expect("a view");
         // Id 0xF, mandatory (0x10), unit encoding: defined by no network message.
         // The entry takes the profile of the borrowed Push it goes into.
-        refused.extensions = Some(crate::held_list::one_entry(
-            wz_codecs::ext_entry::ExtEntryIn {
-                header: 0x10 | 0x0F,
-                body: wz_codecs::ext_entry::ExtEntryVariantIn::CodecZenohExtUnit(Default::default()),
-            },
-        ));
+        refused.extensions =
+            Some(crate::held_list::one_entry(
+                wz_codecs::ext_entry::ExtEntryIn {
+                    header: 0x10 | 0x0F,
+                    body: wz_codecs::ext_entry::ExtEntryVariantIn::CodecZenohExtUnit(
+                        Default::default(),
+                    ),
+                },
+            ))
+            .into();
         refused.header |= 0x80;
         let refused = refused.encode_to_vec();
         let payload = [plain, refused, push_record("a/3")].concat();
@@ -5600,10 +5629,10 @@ mod record_walk_tests {
             body: wz_codecs::ext_entry::ExtEntryVariantIn::CodecZenohExtUnit(Default::default()),
         };
         let mut bad_request = request.try_as_borrowed().expect("a view");
-        bad_request.extensions = Some(crate::held_list::one_entry(unknown()));
+        bad_request.extensions = Some(crate::held_list::one_entry(unknown())).into();
         bad_request.header |= 0x80;
         let mut bad_response = response.try_as_borrowed().expect("a view");
-        bad_response.extensions = Some(crate::held_list::one_entry(unknown()));
+        bad_response.extensions = Some(crate::held_list::one_entry(unknown())).into();
         bad_response.header |= 0x80;
         for bad in [bad_request.encode_to_vec(), bad_response.encode_to_vec()] {
             let payload = [rq.clone(), bad, rs.clone()].concat();
@@ -6049,7 +6078,7 @@ mod declare_body_ext_chain_tests {
             NetworkMessage::Declare(d) => match &d.body {
                 wz_codecs::declare::DeclareOwnedVariant::CodecZenohDeclSubscriber(s) => {
                     assert_eq!(
-                        s.extensions.as_ref().map_or(0, |e| e.len()),
+                        s.extensions.as_option().map_or(0, |e| e.len()),
                         2,
                         "both chain entries must be held, not skipped"
                     );
@@ -6678,7 +6707,7 @@ mod mandatory_extension_rule_tests {
         every_header(
             "push envelope",
             &[NODE_ID],
-            push(|p, h| p.extensions = Some(crate::held_list::one_entry(entry(h)))),
+            push(|p, h| p.extensions = Some(crate::held_list::one_entry(entry(h))).into()),
         );
         every_header(
             "push put body",
@@ -6696,7 +6725,7 @@ mod mandatory_extension_rule_tests {
             let mut push = crate::push_build::build_push_del_literal("k").unwrap();
             match &mut push.body {
                 crate::wire::PushOwnedVariant::CodecZenohMsgDel(del) => {
-                    del.extensions = Some(crate::held_list::one_entry(entry(header)));
+                    del.extensions = Some(crate::held_list::one_entry(entry(header))).into();
                 }
                 other => panic!("a literal del carries a Del, got {other:?}"),
             }
@@ -6715,7 +6744,7 @@ mod mandatory_extension_rule_tests {
         };
         every_header("request envelope", &[NODE_ID, TARGET], |header| {
             let mut request = request();
-            request.extensions = Some(crate::held_list::one_entry(entry(header)));
+            request.extensions = Some(crate::held_list::one_entry(entry(header))).into();
             NetworkMessage::Request(Box::new(request))
         });
         every_header("request query body", &[], |header| {
@@ -6725,7 +6754,8 @@ mod mandatory_extension_rule_tests {
                     query.extensions = Some(
                         crate::held_list::lawful(crate::held_list::one_entry(query_entry(header)))
                             .expect("a chain of one entry follows its law"),
-                    );
+                    )
+                    .into();
                 }
                 other => panic!("a query request carries a Query, got {other:?}"),
             }
@@ -6745,14 +6775,14 @@ mod mandatory_extension_rule_tests {
         };
         every_header("response envelope", &[], |header| {
             let mut response = reply();
-            response.extensions = Some(crate::held_list::one_entry(entry(header)));
+            response.extensions = Some(crate::held_list::one_entry(entry(header))).into();
             NetworkMessage::Response(Box::new(response))
         });
         every_header("reply envelope", &[], |header| {
             let mut response = reply();
             match &mut response.body {
                 crate::wire::ResponseOwnedVariant::CodecZenohReply(reply) => {
-                    reply.extensions = Some(crate::held_list::one_entry(entry(header)));
+                    reply.extensions = Some(crate::held_list::one_entry(entry(header))).into();
                 }
                 other => panic!("a reply carries a Reply, got {other:?}"),
             }
@@ -6782,7 +6812,7 @@ mod mandatory_extension_rule_tests {
             .unwrap();
             match &mut response.body {
                 crate::wire::ResponseOwnedVariant::CodecZenohErr(err) => {
-                    err.extensions = Some(crate::held_list::one_entry(entry(header)));
+                    err.extensions = Some(crate::held_list::one_entry(entry(header))).into();
                 }
                 other => panic!("an err response carries an Err, got {other:?}"),
             }
@@ -6797,19 +6827,19 @@ mod mandatory_extension_rule_tests {
                 1,
                 crate::sample::QosLevel::DEFAULT,
             );
-            done.extensions = Some(crate::held_list::one_entry(entry(header)));
+            done.extensions = Some(crate::held_list::one_entry(entry(header))).into();
             NetworkMessage::ResponseFinal(done)
         });
         every_header("oam", &[], |header| {
             let mut oam = wz_codecs::lent::Oam::default()
                 .try_into_owned_in::<crate::transport_profile::TransportStorage>()
                 .unwrap();
-            oam.extensions = Some(crate::held_list::one_entry(entry(header)));
+            oam.extensions = Some(crate::held_list::one_entry(entry(header))).into();
             NetworkMessage::Oam(oam)
         });
         every_header("interest", &[NODE_ID], |header| {
             let mut interest = crate::interest_build::build_interest_final(1);
-            interest.extensions = Some(crate::held_list::one_entry(entry(header)));
+            interest.extensions = Some(crate::held_list::one_entry(entry(header))).into();
             NetworkMessage::Interest(interest)
         });
     }
@@ -6818,14 +6848,14 @@ mod mandatory_extension_rule_tests {
     fn a_declare_defines_the_node_id_and_only_an_undeclare_the_wire_expression() {
         every_header("declare envelope", &[NODE_ID], |header| {
             let mut declare = crate::declare_build::build_declare_final();
-            declare.extensions = Some(crate::held_list::one_entry(entry(header)));
+            declare.extensions = Some(crate::held_list::one_entry(entry(header))).into();
             NetworkMessage::Declare(Box::new(declare))
         });
         every_header("undeclare subscriber", &[WIRE_EXPR], |header| {
             let mut declare = crate::declare_build::build_undeclare_subscriber(1);
             match &mut declare.body {
                 wz_codecs::declare::DeclareOwnedVariant::CodecZenohUndeclSubscriber(d) => {
-                    d.extensions = Some(crate::held_list::one_entry(entry(header)));
+                    d.extensions = Some(crate::held_list::one_entry(entry(header))).into();
                 }
                 other => panic!("an undeclare carries its body, got {other:?}"),
             }
@@ -6836,7 +6866,7 @@ mod mandatory_extension_rule_tests {
                 crate::declare_build::build_declare_subscriber(1, 0, Some("k")).unwrap();
             match &mut declare.body {
                 wz_codecs::declare::DeclareOwnedVariant::CodecZenohDeclSubscriber(d) => {
-                    d.extensions = Some(crate::held_list::one_entry(entry(header)));
+                    d.extensions = Some(crate::held_list::one_entry(entry(header))).into();
                 }
                 other => panic!("a declare carries its body, got {other:?}"),
             }
@@ -6994,7 +7024,7 @@ mod repeated_extension_tests {
 
     /// A ZBuf entry of `header` holding `bytes`.
     fn zbuf<S: for<'x> ExtEntryFrom<'x>>(header: u8, bytes: &[u8]) -> ExtEntryOwned<S> {
-        let value = Bounded::new(bytes)
+        let value = sce_forge_runtime::codec::Bytes::try_from(bytes)
             .expect("a test value is within the protocol's bound")
             .store::<S, ExtZbufValueField>()
             .expect("the heap holds a test value");
@@ -7009,7 +7039,9 @@ mod repeated_extension_tests {
 
     /// A chain of `entries`, in order, as a message holds it; the encoder sets each entry's
     /// chain flag.
-    fn chain<E>(entries: Vec<E>) -> Bounded<Vec<E>, { usize::MAX }, 1> {
+    fn chain<E, L: crate::held_list::GrowableList<E>>(
+        entries: Vec<E>,
+    ) -> Bounded<L, { usize::MAX }, 1> {
         crate::held_list::held(entries).expect("a chain of a few entries is within its bound")
     }
 
@@ -7039,7 +7071,7 @@ mod repeated_extension_tests {
     fn a_push_read_where_it_lies_is_as_routed_exactly_when_the_held_push_is() {
         let with_chain = |entries: Vec<ExtEntryOwned<WireStorage>>| {
             let mut push = crate::push_build::build_push_literal("k", b"v").expect("a literal put");
-            push.extensions = Some(chain(entries));
+            push.extensions = Some(chain(entries)).into();
             crate::ext_nodeid::sync_header_z(&mut push.header, true);
             push
         };
@@ -7051,7 +7083,8 @@ mod repeated_extension_tests {
                 body.extensions = Some(chain(alloc::vec![
                     zbuf(SOURCE_INFO, &source_info(1)),
                     zbuf(SOURCE_INFO, &source_info(2)),
-                ]));
+                ]))
+                .into();
                 crate::ext_nodeid::sync_header_z(&mut body.header, true);
             }
             _ => panic!("a literal del carries a Del"),
@@ -7090,7 +7123,8 @@ mod repeated_extension_tests {
             z64(NODE_ID, 7),
             z64(QOS, 2),
             z64(NODE_ID, 9),
-        ]));
+        ]))
+        .into();
         crate::ext_nodeid::sync_header_z(&mut push.header, true);
         match &mut push.body {
             crate::wire::PushOwnedVariant::CodecZenohMsgDel(del) => {
@@ -7099,7 +7133,8 @@ mod repeated_extension_tests {
                     zbuf(DEL_ATTACHMENT, b"first"),
                     zbuf(SOURCE_INFO, &sinfo_last),
                     zbuf(DEL_ATTACHMENT, b"last"),
-                ]));
+                ]))
+                .into();
                 crate::ext_nodeid::sync_header_z(&mut del.header, true);
             }
             _ => panic!("a literal del carries a Del"),
@@ -7117,7 +7152,7 @@ mod repeated_extension_tests {
         let alone_qos = |e: &ExtEntryOwned<WireStorage>| crate::sample::extract_qos_in([e]);
         for both in [
             crate::sample::extract_qos_in(envelope),
-            crate::sample::extract_qos_in(walked(view.extensions.as_ref())),
+            crate::sample::extract_qos_in(walked(view.extensions.as_option())),
         ] {
             assert_reads_last(
                 "push qos",
@@ -7128,12 +7163,12 @@ mod repeated_extension_tests {
         }
         for both in [
             read_z64_of(envelope, NODE_ID),
-            read_z64_of(walked(view.extensions.as_ref()), NODE_ID),
+            read_z64_of(walked(view.extensions.as_option()), NODE_ID),
         ] {
             assert_reads_last("push node id", both, Some(9), Some(7));
         }
         assert_eq!(
-            crate::ext_nodeid::read_source(held.extensions.as_deref()),
+            crate::ext_nodeid::read_source(crate::held_list::HeldList::entries(&held.extensions)),
             9
         );
 
@@ -7145,7 +7180,9 @@ mod repeated_extension_tests {
         };
         let walked_del = || {
             walked(match &view.body {
-                wz_codecs::push::PushViewVariant::CodecZenohMsgDel(del) => del.extensions.as_ref(),
+                wz_codecs::push::PushViewVariant::CodecZenohMsgDel(del) => {
+                    del.extensions.as_option()
+                }
                 _ => panic!("the Push carries a Del"),
             })
         };
@@ -7279,7 +7316,8 @@ mod repeated_extension_tests {
             z64(TARGET, 2),
             z64(TIMEOUT, 200),
             z64(NODE_ID, 9),
-        ]));
+        ]))
+        .into();
         crate::ext_nodeid::sync_header_z(&mut request.header, true);
         let entry = |header: u8, bytes: &[u8]| {
             crate::ext_view::query_ext_from_generic(zbuf::<WireStorage>(header, bytes))
@@ -7297,7 +7335,8 @@ mod repeated_extension_tests {
                         entry(QUERY_ATTACHMENT, b"last"),
                     ]))
                     .expect("a chain with no shared-memory marker follows its law"),
-                );
+                )
+                .into();
                 crate::ext_nodeid::sync_header_z(&mut query.header, true);
             }
             _ => panic!("a query request carries a Query"),
@@ -7314,7 +7353,7 @@ mod repeated_extension_tests {
         let alone = |header: u8, value: u64| [z64::<WireStorage>(header, value)];
         for both in [
             crate::declare_ext_qos::read_qos_of(envelope),
-            crate::declare_ext_qos::read_qos_of(walked(view.extensions.as_ref())),
+            crate::declare_ext_qos::read_qos_of(walked(view.extensions.as_option())),
         ] {
             assert_reads_last(
                 "request qos",
@@ -7325,7 +7364,7 @@ mod repeated_extension_tests {
         }
         for both in [
             crate::request_routing_context::read_target_of(envelope),
-            crate::request_routing_context::read_target_of(walked(view.extensions.as_ref())),
+            crate::request_routing_context::read_target_of(walked(view.extensions.as_option())),
         ] {
             assert_reads_last(
                 "request target",
@@ -7340,12 +7379,12 @@ mod repeated_extension_tests {
         );
         // The in-place receive path reads the target and the QoS in one walk.
         assert_eq!(
-            crate::ext_nodeid::read_two_z64_of(walked(view.extensions.as_ref()), TARGET, QOS),
+            crate::ext_nodeid::read_two_z64_of(walked(view.extensions.as_option()), TARGET, QOS),
             (Some(2), Some(2))
         );
         for both in [
             read_z64_of(envelope, TIMEOUT),
-            read_z64_of(walked(view.extensions.as_ref()), TIMEOUT),
+            read_z64_of(walked(view.extensions.as_option()), TIMEOUT),
         ] {
             assert_reads_last("request timeout", both, Some(200), Some(100));
         }
@@ -7355,7 +7394,7 @@ mod repeated_extension_tests {
         );
         for both in [
             read_z64_of(envelope, NODE_ID),
-            read_z64_of(walked(view.extensions.as_ref()), NODE_ID),
+            read_z64_of(walked(view.extensions.as_option()), NODE_ID),
         ] {
             assert_reads_last("request node id", both, Some(9), Some(7));
         }
@@ -7369,7 +7408,7 @@ mod repeated_extension_tests {
         let walked_query = || {
             walked(match &view.body {
                 wz_codecs::request::RequestViewVariant::CodecZenohQuery(query) => {
-                    query.extensions.as_deref()
+                    query.extensions.as_option().map(core::ops::Deref::deref)
                 }
                 _ => panic!("the Request carries a Query"),
             })
@@ -7439,14 +7478,16 @@ mod repeated_extension_tests {
             z64(QOS, 5),
             zbuf(RESPONDER, &responder_last),
             z64(QOS, 2),
-        ]));
+        ]))
+        .into();
         crate::ext_nodeid::sync_header_z(&mut response.header, true);
         match &mut response.body {
             crate::wire::ResponseOwnedVariant::CodecZenohErr(err) => {
                 err.extensions = Some(chain(alloc::vec![
                     zbuf(SOURCE_INFO, &sinfo_first),
                     zbuf(SOURCE_INFO, &sinfo_last),
-                ]));
+                ]))
+                .into();
                 crate::ext_nodeid::sync_header_z(&mut err.header, true);
             }
             _ => panic!("an err response carries an Err"),
@@ -7462,7 +7503,7 @@ mod repeated_extension_tests {
         let envelope = HeldList::entries(&held.extensions).expect("the Response holds its chain");
         for both in [
             crate::reply::response_responder(envelope),
-            crate::reply::response_responder(walked(view.extensions.as_ref())),
+            crate::reply::response_responder(walked(view.extensions.as_option())),
         ] {
             assert_reads_last(
                 "response responder",
@@ -7475,7 +7516,7 @@ mod repeated_extension_tests {
         let alone_qos = |e: &ExtEntryOwned<WireStorage>| crate::sample::extract_qos_in([e]);
         for both in [
             crate::sample::extract_qos_in(envelope),
-            crate::sample::extract_qos_in(walked(view.extensions.as_ref())),
+            crate::sample::extract_qos_in(walked(view.extensions.as_option())),
         ] {
             assert_reads_last(
                 "response qos",
@@ -7492,7 +7533,9 @@ mod repeated_extension_tests {
             _ => panic!("the Response carries an Err"),
         };
         let walked_err = walked(match &view.body {
-            wz_codecs::response::ResponseViewVariant::CodecZenohErr(err) => err.extensions.as_ref(),
+            wz_codecs::response::ResponseViewVariant::CodecZenohErr(err) => {
+                err.extensions.as_option()
+            }
             _ => panic!("the Response carries an Err"),
         });
         let sinfo = |bytes: &[u8]| {
@@ -7522,7 +7565,8 @@ mod repeated_extension_tests {
             z64(NODE_ID, 7),
             z64(QOS, 2),
             z64(NODE_ID, 9),
-        ]));
+        ]))
+        .into();
         crate::ext_nodeid::sync_header_z(&mut undeclare.header, true);
         match &mut undeclare.body {
             wz_codecs::declare::DeclareOwnedVariant::CodecZenohUndeclSubscriber(d) => {
@@ -7531,7 +7575,8 @@ mod repeated_extension_tests {
                         .expect("a literal keyexpr"),
                     crate::declare_ext_keyexpr::build_ext_keyexpr("last")
                         .expect("a literal keyexpr"),
-                ]));
+                ]))
+                .into();
                 crate::ext_nodeid::sync_header_z(&mut d.header, true);
             }
             _ => panic!("an undeclaration carries its body"),
@@ -7549,19 +7594,21 @@ mod repeated_extension_tests {
             |value: u64| crate::declare_ext_qos::read_qos_of(&[z64::<WireStorage>(QOS, value)]);
         for both in [
             crate::declare_ext_qos::read_qos_of(envelope),
-            crate::declare_ext_qos::read_qos_of(walked(view.extensions.as_ref())),
+            crate::declare_ext_qos::read_qos_of(walked(view.extensions.as_option())),
         ] {
             assert_reads_last("declare qos", both, alone_qos(2), alone_qos(5));
         }
         for both in [
             read_z64_of(envelope, NODE_ID),
-            read_z64_of(walked(view.extensions.as_ref()), NODE_ID),
+            read_z64_of(walked(view.extensions.as_option()), NODE_ID),
         ] {
             assert_reads_last("declare node id", both, Some(9), Some(7));
         }
         let wire_expr = match &held.body {
             wz_codecs::declare::DeclareOwnedVariant::CodecZenohUndeclSubscriber(d) => {
-                crate::declare_ext_keyexpr::read_ext_keyexpr(d.extensions.as_deref())
+                crate::declare_ext_keyexpr::read_ext_keyexpr(crate::held_list::HeldList::entries(
+                    &d.extensions,
+                ))
             }
             _ => panic!("the Declare carries the undeclaration"),
         };
@@ -7581,7 +7628,8 @@ mod repeated_extension_tests {
                 d.extensions = Some(chain(alloc::vec![
                     z64(info, info_first),
                     z64(info, info_last),
-                ]));
+                ]))
+                .into();
                 crate::ext_nodeid::sync_header_z(&mut d.header, true);
             }
             _ => panic!("a queryable declaration carries its body"),
@@ -7615,7 +7663,8 @@ mod repeated_extension_tests {
             z64(NODE_ID, 7),
             z64(QOS, 2),
             z64(NODE_ID, 9),
-        ]));
+        ]))
+        .into();
         crate::ext_nodeid::sync_header_z(&mut interest.header, true);
         let wire = interest.wire();
         let messages = parse_frame_payload(&wire).expect("the Interest decodes");
@@ -7629,13 +7678,13 @@ mod repeated_extension_tests {
             |value: u64| crate::declare_ext_qos::read_qos_of(&[z64::<WireStorage>(QOS, value)]);
         for both in [
             crate::declare_ext_qos::read_qos_of(envelope),
-            crate::declare_ext_qos::read_qos_of(walked(view.extensions.as_ref())),
+            crate::declare_ext_qos::read_qos_of(walked(view.extensions.as_option())),
         ] {
             assert_reads_last("interest qos", both, alone_qos(2), alone_qos(5));
         }
         for both in [
             read_z64_of(envelope, NODE_ID),
-            read_z64_of(walked(view.extensions.as_ref()), NODE_ID),
+            read_z64_of(walked(view.extensions.as_option()), NODE_ID),
         ] {
             assert_reads_last("interest node id", both, Some(9), Some(7));
         }
@@ -7687,7 +7736,8 @@ mod repeated_extension_tests {
             push.extensions = Some(chain(alloc::vec![
                 zbuf(TIMESTAMP, &stamp_good),
                 zbuf(TIMESTAMP, last),
-            ]));
+            ]))
+            .into();
             crate::ext_nodeid::sync_header_z(&mut push.header, true);
             push.wire()
         };
@@ -7698,7 +7748,7 @@ mod repeated_extension_tests {
                 crate::wire_key::WireKey::literal("k").expect("a literal key"),
             )
             .expect("a query request");
-            request.extensions = Some(chain(alloc::vec![z64(TARGET, 1), z64(TARGET, last)]));
+            request.extensions = Some(chain(alloc::vec![z64(TARGET, 1), z64(TARGET, last)])).into();
             crate::ext_nodeid::sync_header_z(&mut request.header, true);
             request.wire()
         };
@@ -7717,7 +7767,8 @@ mod repeated_extension_tests {
                     err.extensions = Some(chain(alloc::vec![
                         zbuf(SOURCE_INFO, &source_info(1)),
                         zbuf(SOURCE_INFO, last),
-                    ]));
+                    ]))
+                    .into();
                     crate::ext_nodeid::sync_header_z(&mut err.header, true);
                 }
                 _ => panic!("an err response carries an Err"),
@@ -7790,7 +7841,8 @@ mod repeated_extension_tests {
             z64(QOS, 5),
             z64(NODE_ID, 7),
             z64(QOS, 2)
-        ]));
+        ]))
+        .into();
         crate::ext_nodeid::sync_header_z(&mut push.header, true);
         match &mut push.body {
             crate::wire::PushOwnedVariant::CodecZenohMsgDel(del) => {
@@ -7801,7 +7853,8 @@ mod repeated_extension_tests {
                     zbuf(SOURCE_INFO, &sinfo_last),
                     zbuf(UNKNOWN, b"u2"),
                     zbuf(DEL_ATTACHMENT, b"last"),
-                ]));
+                ]))
+                .into();
                 crate::ext_nodeid::sync_header_z(&mut del.header, true);
             }
             _ => panic!("a literal del carries a Del"),
@@ -7867,7 +7920,7 @@ mod repeated_extension_tests {
             crate::wire_key::WireKey::literal("k").expect("a literal key"),
         )
         .expect("a query request");
-        request.extensions = Some(chain(alloc::vec![z64(QOS, 5), z64(QOS, 2)]));
+        request.extensions = Some(chain(alloc::vec![z64(QOS, 5), z64(QOS, 2)])).into();
         crate::ext_nodeid::sync_header_z(&mut request.header, true);
         match &mut request.body {
             crate::wire::RequestOwnedVariant::CodecZenohQuery(query) => {
@@ -7879,7 +7932,8 @@ mod repeated_extension_tests {
                         entry(QUERY_VALUE, &[0x00, b'b']),
                     ]))
                     .expect("a chain with no shared-memory marker follows its law"),
-                );
+                )
+                .into();
                 crate::ext_nodeid::sync_header_z(&mut query.header, true);
             }
             _ => panic!("a query request carries a Query"),
@@ -7939,7 +7993,7 @@ mod repeated_extension_tests {
         use super::as_routed;
 
         let mut push = crate::push_build::build_push_literal("k", b"v").expect("a literal put");
-        push.extensions = Some(chain(alloc::vec![z64(UNDECLARED, 1), z64(QOS, 2)]));
+        push.extensions = Some(chain(alloc::vec![z64(UNDECLARED, 1), z64(QOS, 2)])).into();
         crate::ext_nodeid::sync_header_z(&mut push.header, true);
         match &mut push.body {
             crate::wire::PushOwnedVariant::CodecZenohMsgPut(p) => {
@@ -7976,7 +8030,7 @@ mod repeated_extension_tests {
             crate::wire_key::WireKey::literal("k").expect("a literal key"),
         )
         .expect("a query request");
-        request.extensions = Some(chain(alloc::vec![z64(QOS, 2), z64(UNDECLARED, 1)]));
+        request.extensions = Some(chain(alloc::vec![z64(QOS, 2), z64(UNDECLARED, 1)])).into();
         crate::ext_nodeid::sync_header_z(&mut request.header, true);
         let Some(NetworkMessage::Request(routed)) = as_routed(&one_message(&request.wire())) else {
             panic!("a Request carrying an undeclared extension is routed as another Request");
@@ -8001,11 +8055,12 @@ mod repeated_extension_tests {
         response.extensions = Some(chain(alloc::vec![
             z64(UNDECLARED, 1),
             zbuf(RESPONDER, &responder),
-        ]));
+        ]))
+        .into();
         crate::ext_nodeid::sync_header_z(&mut response.header, true);
         match &mut response.body {
             crate::wire::ResponseOwnedVariant::CodecZenohErr(err) => {
-                err.extensions = Some(chain(alloc::vec![z64(UNDECLARED, 4)]));
+                err.extensions = Some(chain(alloc::vec![z64(UNDECLARED, 4)])).into();
                 crate::ext_nodeid::sync_header_z(&mut err.header, true);
             }
             _ => panic!("an err response carries an Err"),
@@ -8035,14 +8090,15 @@ mod repeated_extension_tests {
         );
 
         let mut undeclare = crate::declare_build::build_undeclare_subscriber(1);
-        undeclare.extensions = Some(chain(alloc::vec![z64(UNDECLARED, 1), z64(NODE_ID, 7)]));
+        undeclare.extensions = Some(chain(alloc::vec![z64(UNDECLARED, 1), z64(NODE_ID, 7)])).into();
         crate::ext_nodeid::sync_header_z(&mut undeclare.header, true);
         match &mut undeclare.body {
             wz_codecs::declare::DeclareOwnedVariant::CodecZenohUndeclSubscriber(d) => {
                 d.extensions = Some(chain(alloc::vec![
                     crate::declare_ext_keyexpr::build_ext_keyexpr("k").expect("a literal keyexpr"),
                     z64(UNDECLARED, 2),
-                ]));
+                ]))
+                .into();
                 crate::ext_nodeid::sync_header_z(&mut d.header, true);
             }
             _ => panic!("an undeclaration carries its body"),
@@ -8075,7 +8131,7 @@ mod repeated_extension_tests {
         );
 
         let mut interest = crate::interest_build::build_interest_final(1);
-        interest.extensions = Some(chain(alloc::vec![z64(QOS, 2), z64(UNDECLARED, 1)]));
+        interest.extensions = Some(chain(alloc::vec![z64(QOS, 2), z64(UNDECLARED, 1)])).into();
         crate::ext_nodeid::sync_header_z(&mut interest.header, true);
         let Some(NetworkMessage::Interest(routed)) = as_routed(&one_message(&interest.wire()))
         else {
@@ -8105,7 +8161,8 @@ mod repeated_extension_tests {
             z64(UNDECLARED, 1),
             z64(QOS, 2),
             z64(HOPLIMIT_EXT_HEADER, 3),
-        ]));
+        ]))
+        .into();
         crate::ext_nodeid::sync_header_z(&mut push.header, true);
         let Some(NetworkMessage::Push(routed)) = super::as_routed(&one_message(&push.wire()))
         else {
@@ -8134,7 +8191,7 @@ mod repeated_extension_tests {
             .expect("a literal subscriber");
         match &mut subscriber.body {
             wz_codecs::declare::DeclareOwnedVariant::CodecZenohDeclSubscriber(d) => {
-                d.extensions = Some(chain(alloc::vec![z64(UNDECLARED, 2)]));
+                d.extensions = Some(chain(alloc::vec![z64(UNDECLARED, 2)])).into();
                 crate::ext_nodeid::sync_header_z(&mut d.header, true);
             }
             _ => panic!("a subscriber declaration carries its body"),
@@ -8167,7 +8224,7 @@ mod repeated_extension_tests {
         }
 
         let mut interest = crate::interest_build::build_interest_final(1);
-        interest.extensions = Some(chain(alloc::vec![z64(UNDECLARED, 1)]));
+        interest.extensions = Some(chain(alloc::vec![z64(UNDECLARED, 1)])).into();
         crate::ext_nodeid::sync_header_z(&mut interest.header, true);
         let Some(NetworkMessage::Interest(routed)) = as_routed(&one_message(&interest.wire()))
         else {

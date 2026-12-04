@@ -125,8 +125,8 @@ fn sender_space<'a>(id: wz_session_core::wire_id::ExprId, suffix: Option<&'a str
     Wireexpr {
         body: WireexprVariant::WireexprLocal(WireexprLocal {
             id,
-            suffix_len: suffix.map(|s| s.len() as u64),
-            suffix: suffix.map(|s| wz_codecs::Bounded::new(s).unwrap()),
+            suffix_len: suffix.map(|s| s.len() as u64).into(),
+            suffix: suffix.map(|s| wz_codecs::Text::try_from(s).unwrap()).into(),
         }),
     }
 }
@@ -139,7 +139,7 @@ fn declare_kexpr(id: wz_session_core::wire_id::ExprId, suffix: &'static str) -> 
                 | wz_session_core::wire_const::FLAG_D_N,
             id: u64::from(id),
             keyexpr: sender_space(0, Some(suffix)),
-            extensions: None,
+            extensions: Default::default(),
         }),
         ..Default::default()
     }
@@ -163,10 +163,10 @@ fn push<'a>(keyexpr: Wireexpr<'a>, payload: &'a [u8]) -> Vec<u8> {
             },
         keyexpr,
         body: wz_codecs::lent::PushVariant::CodecZenohMsgPut(wz_codecs::lent::MsgPut {
-            payload_len: Some(payload.len() as u64),
+            payload_len: Some(payload.len() as u64).into(),
             extensions_has_0x12: wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 {
                 extensions: None,
-                payload: wz_codecs::Bounded::new(payload).unwrap(),
+                payload: wz_codecs::Bytes::try_from(payload).unwrap(),
             },
             ..Default::default()
         }),
@@ -694,10 +694,16 @@ fn full_handshake() -> Vec<(bool, Vec<u8>)> {
         let body = wz_codecs::init_body::InitBody {
             version: 0x09,
             cbyte: 0x31,
-            zid: wz_codecs::Bounded::new(if is_ack { ZID_B } else { ZID_A }).unwrap(),
+            zid: wz_codecs::Bytes::try_from(if is_ack { ZID_B } else { ZID_A }).unwrap(),
             s: None,
-            cookie_len: if is_ack { Some(0) } else { None },
-            cookie: is_ack.then(|| wz_codecs::Bounded::new(&[] as &[u8]).unwrap()),
+            cookie_len: if is_ack {
+                Some(0).into()
+            } else {
+                Default::default()
+            },
+            cookie: is_ack
+                .then(|| wz_codecs::Bytes::try_from(&[] as &[u8]).unwrap())
+                .into(),
         };
         wire.extend_from_slice(&body.encode_to_vec());
         wire
@@ -713,8 +719,14 @@ fn full_handshake() -> Vec<(bool, Vec<u8>)> {
             &wz_codecs::open_body::OpenBody {
                 lease: 10_000,
                 initial_sn: 0,
-                cookie_len: if is_ack { None } else { Some(0) },
-                cookie: (!is_ack).then(|| wz_codecs::Bounded::new(&[] as &[u8]).unwrap()),
+                cookie_len: if is_ack {
+                    Default::default()
+                } else {
+                    Some(0).into()
+                },
+                cookie: (!is_ack)
+                    .then(|| wz_codecs::Bytes::try_from(&[] as &[u8]).unwrap())
+                    .into(),
             }
             .encode_to_vec(),
         );

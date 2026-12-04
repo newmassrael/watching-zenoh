@@ -27,7 +27,9 @@ use alloc::vec::Vec;
 use sce_forge_runtime::codec::ArraySink;
 #[cfg(feature = "alloc")]
 use sce_forge_runtime::codec::VecSink;
-use sce_forge_runtime::codec::{Bounded, BoundedWrite, CodecError, SceSink, Vle};
+use sce_forge_runtime::codec::{
+    Bounded, BoundedWrite, Bytes, CodecError, FrameSlice, SceSink, Vle,
+};
 use wz_codecs::ext_entry::{ExtEntryParts, ExtEntryPartsBody};
 use wz_codecs::ext_unit::ExtUnitParts;
 use wz_codecs::ext_zbuf::ExtZbufParts;
@@ -160,13 +162,14 @@ pub fn encode_join_into<S: SceSink>(
         default_conduit.next_reliable,
         default_conduit.next_best_effort,
     );
+    let zid = params.zid.as_field();
     let body = JoinParts {
         // The protocol's, not a parameter: see `MulticastParams`.
         version: wire_const::PROTOCOL_VERSION,
         // The role in the low two bits; the zid's length above them is the
         // document's, from the zid.
         cbyte: params.whatami.to_wire(),
-        zid: params.zid.as_field(),
+        zid: Bounded::lent(&zid),
         s: if params.join_advertises_caps() {
             Some(JoinS {
                 sn_res: pack_res_cbyte(params.seq_num_res, params.req_id_res),
@@ -211,10 +214,10 @@ pub fn encode_join_into<S: SceSink>(
         .is_qos
         .then(|| qos_sns(&tx_sn.advertise_per_priority()));
     #[cfg(feature = "transport-qos")]
-    let qos = sns.as_ref().map(|sns| ExtZbufParts { value: sns.into() });
+    let qos: Option<Bytes<'_, 4294967295>> = sns.as_ref().map(Bytes::from);
     #[cfg(not(feature = "transport-qos"))]
-    let qos: Option<ExtZbufParts<'_>> = None;
-    let (chain, entries) = join_chain(qos.as_ref(), patch.as_ref());
+    let qos: Option<Bytes<'_, 4294967295>> = None;
+    let (chain, entries) = join_chain(qos.as_ref(), patch);
     // `S` follows from the body and `Z` from the chain, so a NON-qos beacon that
     // carries only the patch level still announces its chain (pico:
     // `if (next_sn._is_qos || has_patch) _Z_SET_FLAG(_Z_FLAG_T_Z)`). `T` is the
@@ -225,10 +228,13 @@ pub fn encode_join_into<S: SceSink>(
         } else {
             wire_const::T_MID_JOIN
         },
-        body: &body,
-        extensions: chain.get(..entries).and_then(Bounded::new),
+        body,
+        extensions: chain
+            .get(..entries)
+            .and_then(|entries| Bounded::new(FrameSlice::new(entries)))
+            .into(),
     };
-    TransportJoinWire::encode_source(&message, out)
+    TransportJoinWire::encode_form(&message, out)
 }
 
 /// [`encode_join_into`] over a byte slice the caller holds: how many of `out`'s
@@ -306,7 +312,10 @@ fn qos_sns(
 const JOIN_EXT_ENTRIES: usize = 2;
 
 /// What the slots of [`join_chain`]'s array that hold no entry hold; never written.
-static NO_ENTRY_BODY: ExtUnitParts = ExtUnitParts {};
+const NO_ENTRY: ExtEntryParts<'static> = ExtEntryParts {
+    header: 0,
+    body: ExtEntryPartsBody::CodecZenohExtUnit(ExtUnitParts {}),
+};
 
 /// The chain a beacon carries and how many of the array's slots it fills, in
 /// zenoh-pico's order (`src/protocol/codec/transport.c` @ `_Z_MSG_EXT_ID_JOIN_QOS`
@@ -324,17 +333,16 @@ static NO_ENTRY_BODY: ExtUnitParts = ExtUnitParts {};
 /// feature that makes those markers reach the wire rather than on the one that
 /// reads them.
 fn join_chain<'e>(
-    qos: Option<&'e ExtZbufParts<'e>>,
-    patch: Option<&'e ExtZintParts>,
+    qos: Option<&'e Bytes<'e, 4294967295>>,
+    patch: Option<ExtZintParts>,
 ) -> ([ExtEntryParts<'e>; JOIN_EXT_ENTRIES], usize) {
-    let mut chain = [ExtEntryParts {
-        header: 0,
-        body: ExtEntryPartsBody::CodecZenohExtUnit(&NO_ENTRY_BODY),
-    }; JOIN_EXT_ENTRIES];
+    let mut chain = [NO_ENTRY; JOIN_EXT_ENTRIES];
     let wanted = [
-        qos.map(|body| ExtEntryParts {
+        qos.map(|value| ExtEntryParts {
             header: JOIN_QOS_EXT_HEADER,
-            body: ExtEntryPartsBody::CodecZenohExtZbuf(body),
+            body: ExtEntryPartsBody::CodecZenohExtZbuf(ExtZbufParts {
+                value: Bounded::lent(value),
+            }),
         }),
         patch.map(|body| ExtEntryParts {
             header: JOIN_PATCH_EXT_HEADER,
@@ -382,7 +390,7 @@ pub fn decode_join_patch(bytes: &[u8]) -> u8 {
 /// view.
 #[cfg(feature = "reassembly")]
 pub fn join_patch(join: &wz_codecs::transport_join::TransportJoinView<'_>) -> u8 {
-    crate::extpatch::peer_patch_in(crate::ext_view::walked(join.extensions.as_ref()))
+    crate::extpatch::peer_patch_in(crate::ext_view::walked(join.extensions.as_option()))
 }
 
 /// R311y227 — the announcer's per-priority next-SN pairs from a JOIN's QoS-SN
@@ -410,7 +418,7 @@ pub fn join_qos(
 ) -> Option<[crate::sn::MulticastRxPair; crate::qos::Priority::NUM]> {
     use crate::ext_view::ExtEntryView as _;
     let qos = crate::ext_view::last_by_eid_in(
-        crate::ext_view::walked(join.extensions.as_ref()),
+        crate::ext_view::walked(join.extensions.as_option()),
         crate::join_decode::JOIN_QOS_EXT_EID,
     )?;
     let sns = crate::join_decode::qos_next_sns(qos.plain_zbuf()?)?;
@@ -429,7 +437,7 @@ pub fn join_qos(
 pub(crate) fn join_without_chain(dgram: &[u8]) -> std::vec::Vec<u8> {
     let (join, _) = crate::join_decode::read_join(dgram).expect("a JOIN");
     let silent = wz_codecs::transport_join::TransportJoinView {
-        extensions: None,
+        extensions: Default::default(),
         ..join
     };
     let mut slot = [0u8; JOIN_MAX_BYTES];
@@ -1052,7 +1060,7 @@ mod tests {
         p.is_qos = true;
         let dgram = join0(&p);
         let (join, _) = crate::join_decode::read_join(&dgram).expect("a JOIN");
-        let first = crate::ext_view::walked(join.extensions.as_ref())
+        let first = crate::ext_view::walked(join.extensions.as_option())
             .next()
             .expect("a chain");
         assert_eq!(
@@ -1261,7 +1269,8 @@ mod tests {
         join.version = wz_codecs::wire_const::PROTOCOL_VERSION;
         join.set_whatami(p.whatami.to_wire());
         join.set_zid_len_m1(3);
-        join.zid = wz_codecs::Bounded::new(&[0x05u8, 0x06, 0x07, 0x08] as &[u8]).unwrap();
+        join.zid = sce_forge_runtime::codec::Bytes::try_from(&[0x05u8, 0x06, 0x07, 0x08] as &[u8])
+            .unwrap();
         join.s = Some(JoinS {
             sn_res: pack_res_cbyte(0x02, 0x01), // seq ok, req off
             batch_size: p.batch_size,
@@ -1283,7 +1292,7 @@ mod tests {
             join.version = wz_codecs::wire_const::PROTOCOL_VERSION;
             join.set_whatami(code);
             join.set_zid_len_m1(3);
-            join.zid = wz_codecs::Bounded::new(&zid[..]).unwrap();
+            join.zid = sce_forge_runtime::codec::Bytes::try_from(&zid[..]).unwrap();
             join.s = Some(JoinS {
                 sn_res: pack_res_cbyte(p.seq_num_res, p.req_id_res),
                 batch_size: p.batch_size,
@@ -1313,7 +1322,7 @@ mod tests {
             join.version = version;
             join.set_whatami(p.whatami.to_wire());
             join.set_zid_len_m1(3);
-            join.zid = wz_codecs::Bounded::new(&zid[..]).unwrap();
+            join.zid = sce_forge_runtime::codec::Bytes::try_from(&zid[..]).unwrap();
             join.s = Some(JoinS {
                 sn_res: pack_res_cbyte(p.seq_num_res, p.req_id_res),
                 batch_size: p.batch_size,
@@ -1489,7 +1498,7 @@ mod tests {
         join.version = 0x09;
         join.set_whatami(WhatAmI::Peer.to_wire());
         join.set_zid_len_m1((zid.len() - 1) as u8);
-        join.zid = wz_codecs::Bounded::new(&zid[..]).unwrap();
+        join.zid = sce_forge_runtime::codec::Bytes::try_from(&zid[..]).unwrap();
         // The group makes the encode write sn_res + batch_size.
         join.s = Some(JoinS {
             sn_res: 0x00,

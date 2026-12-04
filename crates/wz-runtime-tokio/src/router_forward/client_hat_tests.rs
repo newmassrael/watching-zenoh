@@ -208,11 +208,11 @@ fn a_client_node_reads_no_link_state_from_the_router_it_is_attached_to() {
         options: OPT_P | OPT_W,
         psid,
         sn,
-        zid_len: Some(4),
-        zid: Some(wz_session_core::codec_owned::owned_bytes(zid(node).as_slice()).unwrap()),
-        whatami: Some(2),
-        num_locators: None,
-        locators: None,
+        zid_len: Some(4).into(),
+        zid: Some(wz_session_core::codec_owned::owned_bytes(zid(node).as_slice()).unwrap()).into(),
+        whatami: Some(2).into(),
+        num_locators: Default::default(),
+        locators: Default::default(),
         links_len: links.len() as u64,
         options_h: wz_codecs::linkstate::LinkstateOptionsH::NotH {
             links: wz_session_core::held_list::held(
@@ -296,7 +296,7 @@ fn only_a_peer_of_a_peer_nodes_north_region_ends_its_initial_declarations() {
             .iter()
             .filter(|m| match m {
                 NetworkMessage::Declare(declare) => {
-                    declare.interest_id == Some(INITIAL_INTEREST_ID)
+                    declare.interest_id.as_option() == Some(&INITIAL_INTEREST_ID)
                         && matches!(declare.body, DeclareOwnedVariant::CodecZenohDeclFinal(_))
                 }
                 _ => false,

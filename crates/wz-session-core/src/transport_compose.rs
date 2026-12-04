@@ -66,23 +66,24 @@
 
 use alloc::vec::Vec;
 
-use sce_forge_runtime::codec::{Bounded, BoundedIter, CodecError, VecSink};
+use sce_forge_runtime::codec::{Bounded, Bytes, CodecError, FrameSlice, Maybe, VecSink};
 use wz_codecs::close::CloseParts;
-use wz_codecs::ext_entry::{ExtEntryOwned, ExtEntryOwnedVariant, ExtEntrySource};
+use wz_codecs::ext_entry::{ExtEntryOwned, ExtEntryOwnedVariant, ExtEntryParts};
 use wz_codecs::ext_unit::ExtUnit;
 use wz_codecs::ext_zbuf::ExtZbufOwned;
 use wz_codecs::ext_zint::ExtZint;
-use wz_codecs::init_body::{InitBody, InitBodyS, InitBodySource};
-use wz_codecs::open_body::{OpenBody, OpenBodySource};
+use wz_codecs::init_body::{InitBodyParts, InitBodyS};
+use wz_codecs::open_body::OpenBodyParts;
 use wz_codecs::stream_envelope::StreamEnvelope;
 use wz_codecs::transport_close::{TransportCloseParts, TransportCloseWire};
-use wz_codecs::transport_init::{TransportInitSource, TransportInitWire};
+use wz_codecs::transport_init::{TransportInitParts, TransportInitWire};
 use wz_codecs::transport_keep_alive::{TransportKeepAliveParts, TransportKeepAliveWire};
-use wz_codecs::transport_open::{TransportOpenSource, TransportOpenWire};
+use wz_codecs::transport_open::{TransportOpenParts, TransportOpenWire};
 use wz_codecs::wire_const;
 
 use crate::codec_owned::owned_bytes;
 use crate::frame_encode::{build_fragment_wire, build_frame_wire};
+use crate::handshake_encode::HeldBody;
 use crate::lease::lease_to_wire;
 use crate::qos::Priority;
 
@@ -421,8 +422,8 @@ pub fn vle_range(width: usize) -> Option<(u64, u64)> {
 }
 
 /// `cookie` as the cookie field of the message whose bound `MAX` is, refused past it.
-fn held_cookie<const MAX: usize>(cookie: &[u8]) -> Result<Bounded<&[u8], MAX>, ComposeError> {
-    Bounded::new(cookie).ok_or(ComposeError::CookieLength {
+fn held_cookie<const MAX: usize>(cookie: &[u8]) -> Result<Bytes<'_, MAX>, ComposeError> {
+    Bytes::try_from(cookie).map_err(|_: CodecError| ComposeError::CookieLength {
         len: cookie.len(),
         max: MAX as u64,
     })
@@ -484,62 +485,21 @@ fn chain_of(extensions: &[ExtSpec<'_>]) -> Result<Vec<ExtEntryOwned>, ComposeErr
     Ok(entries)
 }
 
-/// The chain [`chain_of`] built, as a message's document reads it: none when it
-/// holds no entry.
-fn held(entries: &[ExtEntryOwned]) -> Option<Bounded<&[ExtEntryOwned], { usize::MAX }, 1>> {
-    Bounded::new(entries)
+/// The entries of the chain [`chain_of`] built, each as the parts its writer reads, borrowed from
+/// the bodies they are presented from ([`HeldBody`]).
+fn chain_parts<'a>(chain: &[ExtEntryOwned], bodies: &'a [HeldBody<'a>]) -> Vec<ExtEntryParts<'a>> {
+    chain
+        .iter()
+        .zip(bodies)
+        .map(|(entry, body)| body.parts(entry.header))
+        .collect()
 }
 
-/// A handshake message composed from its stated fields: the header the caller's
-/// fields set, the body, and the chain. The flags a body or a chain announces
-/// (Init A and S, Open A, Z) are derived by the message's document from what is
-/// presented, so this states only the message id and the flags no body carries.
-struct Composed<'a, B> {
-    header: u8,
-    body: B,
-    extensions: Option<Bounded<&'a [ExtEntryOwned], { usize::MAX }, 1>>,
-}
-
-impl<'a, B> Composed<'a, B> {
-    fn entries(
-        &self,
-    ) -> Option<BoundedIter<core::slice::Iter<'a, ExtEntryOwned>, { usize::MAX }, 1>> {
-        self.extensions.as_ref().map(|chain| chain.iter())
-    }
-}
-
-impl TransportInitSource for Composed<'_, InitBody<'_>> {
-    fn header(&self) -> u8 {
-        self.header
-    }
-
-    fn body(&self) -> &impl InitBodySource {
-        &self.body
-    }
-
-    fn extensions(
-        &self,
-    ) -> Option<BoundedIter<impl Iterator<Item = impl ExtEntrySource> + Clone, { usize::MAX }, 1>>
-    {
-        self.entries()
-    }
-}
-
-impl TransportOpenSource for Composed<'_, OpenBody<'_>> {
-    fn header(&self) -> u8 {
-        self.header
-    }
-
-    fn body(&self) -> &impl OpenBodySource {
-        &self.body
-    }
-
-    fn extensions(
-        &self,
-    ) -> Option<BoundedIter<impl Iterator<Item = impl ExtEntrySource> + Clone, { usize::MAX }, 1>>
-    {
-        self.entries()
-    }
+/// The chain of `parts` as a message's document reads it: none when it holds no entry.
+fn held<'a>(
+    parts: &'a [ExtEntryParts<'a>],
+) -> Maybe<Bounded<FrameSlice<'a, ExtEntryParts<'a>>, { usize::MAX }, 1>> {
+    Bounded::new(FrameSlice::new(parts)).into()
 }
 
 /// Compose an INIT message.
@@ -563,24 +523,27 @@ pub fn compose_init(spec: &InitSpec<'_>) -> Result<Vec<u8>, ComposeError> {
         InitRole::Syn => None,
         InitRole::Ack { cookie } => Some(cookie),
     };
-    let body = InitBody {
-        version: spec.version,
-        cbyte: cbyte(spec.whatami, spec.zid.len()),
-        zid: Bounded::new(spec.zid).ok_or(ComposeError::ZidLength(spec.zid.len()))?,
-        s: spec.size.map(|s| InitBodyS {
-            sn_res: pack_sn_res(s.frame_sn_code, s.request_id_code),
-            batch_size: s.batch_size,
-        }),
-        cookie_len: cookie.map(|c| c.len() as u64),
-        cookie: cookie.map(held_cookie).transpose()?,
-    };
-    let message = Composed {
+    let zid: Bytes<'_, 16, 1> = Bytes::try_from(spec.zid)
+        .map_err(|_: CodecError| ComposeError::ZidLength(spec.zid.len()))?;
+    let cookie = cookie.map(held_cookie).transpose()?;
+    let bodies: Vec<HeldBody<'_>> = chain.iter().map(HeldBody::of).collect();
+    let parts = chain_parts(&chain, &bodies);
+    let message = TransportInitParts {
         header: wire_const::T_MID_INIT,
-        body,
-        extensions: held(&chain),
+        body: InitBodyParts {
+            version: spec.version,
+            cbyte: cbyte(spec.whatami, spec.zid.len()),
+            zid: Bounded::lent(&zid),
+            cookie: cookie.as_ref().map(Bounded::lent).into(),
+            s: spec.size.map(|s| InitBodyS {
+                sn_res: pack_sn_res(s.frame_sn_code, s.request_id_code),
+                batch_size: s.batch_size,
+            }),
+        },
+        extensions: held(&parts),
     };
     let mut wire = Vec::with_capacity(TransportInitWire::measure(&message).len());
-    infallible(TransportInitWire::encode_source(
+    infallible(TransportInitWire::encode_form(
         &message,
         &mut VecSink::new(&mut wire),
     ));
@@ -608,23 +571,24 @@ pub fn compose_open(spec: &OpenSpec<'_>) -> Result<Vec<u8>, ComposeError> {
         OpenRole::Syn { cookie } => Some(cookie),
         OpenRole::Ack => None,
     };
-    let body = OpenBody {
-        lease: wire_lease,
-        initial_sn: spec.initial_sn,
-        cookie_len: cookie.map(|c| c.len() as u64),
-        cookie: cookie.map(held_cookie).transpose()?,
-    };
-    let message = Composed {
+    let cookie = cookie.map(held_cookie).transpose()?;
+    let bodies: Vec<HeldBody<'_>> = chain.iter().map(HeldBody::of).collect();
+    let parts = chain_parts(&chain, &bodies);
+    let message = TransportOpenParts {
         header: if in_seconds {
             wire_const::T_MID_OPEN | wire_const::FLAG_T_OPEN_T
         } else {
             wire_const::T_MID_OPEN
         },
-        body,
-        extensions: held(&chain),
+        body: OpenBodyParts {
+            lease: wire_lease,
+            initial_sn: spec.initial_sn,
+            cookie: cookie.as_ref().map(Bounded::lent).into(),
+        },
+        extensions: held(&parts),
     };
     let mut wire = Vec::with_capacity(TransportOpenWire::measure(&message).len());
-    infallible(TransportOpenWire::encode_source(
+    infallible(TransportOpenWire::encode_form(
         &message,
         &mut VecSink::new(&mut wire),
     ));
@@ -641,11 +605,11 @@ pub fn compose_close(reason: u8, session: bool) -> Vec<u8> {
         } else {
             wire_const::T_MID_CLOSE
         },
-        body: &CloseParts { reason },
-        extensions: None,
+        body: CloseParts { reason },
+        extensions: Maybe::none(),
     };
     let mut wire = Vec::with_capacity(2);
-    infallible(TransportCloseWire::encode_source(
+    infallible(TransportCloseWire::encode_form(
         &message,
         &mut VecSink::new(&mut wire),
     ));
@@ -657,10 +621,10 @@ pub fn compose_close(reason: u8, session: bool) -> Vec<u8> {
 pub fn compose_keep_alive() -> Vec<u8> {
     let message = TransportKeepAliveParts {
         header: wire_const::T_MID_KEEP_ALIVE,
-        extensions: None,
+        extensions: Maybe::none(),
     };
     let mut wire = Vec::with_capacity(1);
-    infallible(TransportKeepAliveWire::encode_source(
+    infallible(TransportKeepAliveWire::encode_form(
         &message,
         &mut VecSink::new(&mut wire),
     ));
@@ -712,7 +676,7 @@ pub fn frame_unit(framing: Framing, body: &[u8]) -> Result<Vec<u8>, ComposeError
         Framing::TcpStream => StreamEnvelope {
             payload_len: body.len() as u16,
             // The length check above is the prefix's own bound.
-            payload: Bounded::new(body).ok_or(ComposeError::UnitTooLong {
+            payload: Bytes::try_from(body).map_err(|_: CodecError| ComposeError::UnitTooLong {
                 len: body.len(),
                 max: framing.max_body(),
             })?,

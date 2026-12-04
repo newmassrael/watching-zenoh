@@ -324,7 +324,7 @@ impl<'a> JudgedFacts<'a> {
                 DataArm::Delete,
                 0,
                 attachment_len(
-                    crate::ext_view::walked(del.extensions.as_ref()),
+                    crate::ext_view::walked(del.extensions.as_option()),
                     crate::ext_header::body_ext_id::DEL_ATTACHMENT,
                 ),
             ),
@@ -334,7 +334,7 @@ impl<'a> JudgedFacts<'a> {
             kind: JudgedKind::Push(arm),
             key: Some(viewed_key(&push.keyexpr.body)),
             qos: Some(crate::declare_ext_qos::read_qos_of(
-                crate::ext_view::walked(push.extensions.as_ref()),
+                crate::ext_view::walked(push.extensions.as_option()),
             )),
             reliable,
             payload_len,
@@ -386,7 +386,9 @@ impl<'a> JudgedFacts<'a> {
                 RequestArm::Query,
                 crate::ext_view::query_view_value_len(query),
                 attachment_len(
-                    crate::ext_view::walked(query.extensions.as_deref()),
+                    crate::ext_view::walked(
+                        query.extensions.as_option().map(core::ops::Deref::deref),
+                    ),
                     crate::ext_header::body_ext_id::QUERY_ATTACHMENT,
                 ),
             ),
@@ -401,7 +403,7 @@ impl<'a> JudgedFacts<'a> {
                 RequestArm::Delete,
                 0,
                 attachment_len(
-                    crate::ext_view::walked(del.extensions.as_ref()),
+                    crate::ext_view::walked(del.extensions.as_option()),
                     crate::ext_header::body_ext_id::DEL_ATTACHMENT,
                 ),
             ),
@@ -411,7 +413,7 @@ impl<'a> JudgedFacts<'a> {
             kind: JudgedKind::Request(arm),
             key: Some(viewed_key(&request.keyexpr.body)),
             qos: Some(crate::declare_ext_qos::read_qos_of(
-                crate::ext_view::walked(request.extensions.as_ref()),
+                crate::ext_view::walked(request.extensions.as_option()),
             )),
             reliable,
             payload_len,
@@ -462,7 +464,7 @@ impl<'a> JudgedFacts<'a> {
                     ReplyArm::Delete,
                     0,
                     attachment_len(
-                        crate::ext_view::walked(del.extensions.as_ref()),
+                        crate::ext_view::walked(del.extensions.as_option()),
                         crate::ext_header::body_ext_id::DEL_ATTACHMENT,
                     ),
                 ),
@@ -500,7 +502,12 @@ impl<'a> JudgedFacts<'a> {
             B::CodecZenohUndeclSubscriber(u) => (
                 DeclareArm::Subscriber,
                 true,
-                retracted(u.extensions.as_deref().map(|exts| exts.as_slice())),
+                retracted(
+                    u.extensions
+                        .as_option()
+                        .map(core::ops::Deref::deref)
+                        .map(|exts| exts.as_slice()),
+                ),
             ),
             B::CodecZenohDeclQueryable(d) => (
                 DeclareArm::Queryable,
@@ -510,7 +517,12 @@ impl<'a> JudgedFacts<'a> {
             B::CodecZenohUndeclQueryable(u) => (
                 DeclareArm::Queryable,
                 true,
-                retracted(u.extensions.as_deref().map(|exts| exts.as_slice())),
+                retracted(
+                    u.extensions
+                        .as_option()
+                        .map(core::ops::Deref::deref)
+                        .map(|exts| exts.as_slice()),
+                ),
             ),
             B::CodecZenohDeclToken(d) => {
                 (DeclareArm::Token, false, Some(owned_key(&d.keyexpr.body)))
@@ -518,7 +530,12 @@ impl<'a> JudgedFacts<'a> {
             B::CodecZenohUndeclToken(u) => (
                 DeclareArm::Token,
                 true,
-                retracted(u.extensions.as_deref().map(|exts| exts.as_slice())),
+                retracted(
+                    u.extensions
+                        .as_option()
+                        .map(core::ops::Deref::deref)
+                        .map(|exts| exts.as_slice()),
+                ),
             ),
             B::CodecZenohDeclFinal(_) => (DeclareArm::Final, false, None),
             B::Default { .. } => (DeclareArm::Other, false, None),
@@ -543,7 +560,7 @@ impl<'a> JudgedFacts<'a> {
             B::CodecZenohUndeclSubscriber(u) => (
                 DeclareArm::Subscriber,
                 true,
-                retracted_view(u.extensions.as_ref()),
+                retracted_view(u.extensions.as_option()),
             ),
             B::CodecZenohDeclQueryable(d) => (
                 DeclareArm::Queryable,
@@ -553,7 +570,7 @@ impl<'a> JudgedFacts<'a> {
             B::CodecZenohUndeclQueryable(u) => (
                 DeclareArm::Queryable,
                 true,
-                retracted_view(u.extensions.as_ref()),
+                retracted_view(u.extensions.as_option()),
             ),
             B::CodecZenohDeclToken(d) => {
                 (DeclareArm::Token, false, Some(viewed_key(&d.keyexpr.body)))
@@ -561,7 +578,7 @@ impl<'a> JudgedFacts<'a> {
             B::CodecZenohUndeclToken(u) => (
                 DeclareArm::Token,
                 true,
-                retracted_view(u.extensions.as_ref()),
+                retracted_view(u.extensions.as_option()),
             ),
             B::CodecZenohDeclFinal(_) => (DeclareArm::Final, false, None),
             B::Default { .. } => (DeclareArm::Other, false, None),
@@ -579,7 +596,7 @@ impl<'a> JudgedFacts<'a> {
         let body = crate::interest_build::interest_body(&interest.header_c_or_f);
         Self {
             key: body
-                .and_then(|body| body.keyexpr.as_ref())
+                .and_then(|body| body.keyexpr.as_option())
                 .map(|keyexpr| owned_key(&keyexpr.body)),
             ..Self::bare(
                 JudgedKind::Interest {
@@ -597,7 +614,7 @@ impl<'a> JudgedFacts<'a> {
         let body = crate::interest_build::interest_body(&interest.header_c_or_f);
         Self {
             key: body
-                .and_then(|body| body.keyexpr.as_ref())
+                .and_then(|body| body.keyexpr.as_option())
                 .map(|keyexpr| viewed_key(&keyexpr.body)),
             ..Self::bare(
                 JudgedKind::Interest {

@@ -5583,17 +5583,21 @@ mod tests {
             // the decoder read the wrong zid width, which is why it is
             // spelled out rather than guessed.
             cbyte: 0x31,
-            zid: wz_codecs::Bounded::new(&[0xAAu8; 4] as &[u8]).unwrap(),
+            zid: sce_forge_runtime::codec::Bytes::try_from(&[0xAAu8; 4] as &[u8]).unwrap(),
             s: None,
             // The cookie is A-gated on Init: an InitAck carries it, an
             // InitSyn does not (`out/wz-codecs/init_body.rs:103-112`). The
             // fixture keeps it empty; presence, not content, is what the
             // decoder's field walk depends on.
-            cookie_len: if is_ack { Some(0) } else { None },
-            cookie: if is_ack {
-                Some(wz_codecs::Bounded::new(&[] as &[u8]).unwrap())
+            cookie_len: if is_ack {
+                Some(0).into()
             } else {
-                None
+                Default::default()
+            },
+            cookie: if is_ack {
+                Some(sce_forge_runtime::codec::Bytes::try_from(&[] as &[u8]).unwrap()).into()
+            } else {
+                Default::default()
             },
         };
         // The S (resolution present) and A (is-ack) discriminators ride the parent
@@ -5689,11 +5693,15 @@ mod tests {
                 initial_sn,
                 // INVERTED against Init: on Open the cookie rides the SYN
                 // (`a == 0`), not the ACK (`out/wz-codecs/open_body.rs:67-79`).
-                cookie_len: if is_ack { None } else { Some(0) },
-                cookie: if is_ack {
-                    None
+                cookie_len: if is_ack {
+                    Default::default()
                 } else {
-                    Some(wz_codecs::Bounded::new(&[] as &[u8]).unwrap())
+                    Some(0).into()
+                },
+                cookie: if is_ack {
+                    Default::default()
+                } else {
+                    Some(sce_forge_runtime::codec::Bytes::try_from(&[] as &[u8]).unwrap()).into()
                 },
             }
             .encode_to_vec(),
@@ -7563,8 +7571,8 @@ mod tests {
         let keyexpr = WireexprOwned {
             body: WireexprOwnedVariant::WireexprLocal(WireexprLocalOwned {
                 id: 0,
-                suffix_len: Some(path.len() as u64),
-                suffix: Some(crate::codec_owned::owned_string(path).expect("fits")),
+                suffix_len: Some(path.len() as u64).into(),
+                suffix: Some(crate::codec_owned::owned_string(path).expect("fits")).into(),
             }),
         };
         // The headers carry the wire MIDs, and `Default` is what bakes them
@@ -7580,8 +7588,8 @@ mod tests {
                 // not write leaves the decoder reading the next record's bytes as
                 // a chain. Masking to the MID is what makes this one record.
                 header: wz_codecs::lent::Declare::default().header & 0x1F,
-                interest_id: None,
-                extensions: None,
+                interest_id: Default::default(),
+                extensions: Default::default(),
                 body: crate::transport_profile::owned::DeclareOwnedVariant::CodecZenohDeclKexpr(
                     wz_codecs::decl_kexpr::DeclKexprOwned {
                         // N (`0x20`) announces the wireexpr's SUFFIX. The parent header
@@ -7595,7 +7603,7 @@ mod tests {
                         keyexpr,
                         // R311y804: the body's own Z-gated chain, absent here for the
                         // reason the header comment above already gives.
-                        extensions: None,
+                        extensions: Default::default(),
                     },
                 ),
             };
@@ -7625,8 +7633,8 @@ mod tests {
         let later = WireexprOwned {
             body: WireexprOwnedVariant::WireexprLocal(WireexprLocalOwned {
                 id: 42,
-                suffix_len: Some(6),
-                suffix: Some(crate::codec_owned::owned_string("1/pose").expect("fits")),
+                suffix_len: Some(6).into(),
+                suffix: Some(crate::codec_owned::owned_string("1/pose").expect("fits")).into(),
             }),
         };
         assert_eq!(
@@ -8463,10 +8471,12 @@ mod tests {
         let body = wz_codecs::init_body::InitBody {
             version: 0x09,
             cbyte: 0x31,
-            zid: wz_codecs::Bounded::new(&[0xAAu8; 4] as &[u8]).unwrap(),
+            zid: sce_forge_runtime::codec::Bytes::try_from(&[0xAAu8; 4] as &[u8]).unwrap(),
             s: Some(wz_codecs::init_body::InitBodyS { sn_res, batch_size }),
-            cookie_len: is_ack.then_some(cookie as u64),
-            cookie: is_ack.then(|| wz_codecs::Bounded::new(&zeros[..]).unwrap()),
+            cookie_len: is_ack.then_some(cookie as u64).into(),
+            cookie: is_ack
+                .then(|| sce_forge_runtime::codec::Bytes::try_from(&zeros[..]).unwrap())
+                .into(),
         };
         let mut wire = vec![flags | wz_codecs::wire_const::T_MID_INIT];
         wire.extend_from_slice(&body.encode_to_vec());
@@ -9737,7 +9747,7 @@ mod join_ring_tests {
             version: wire_const::PROTOCOL_VERSION,
             // whatami peer (0x01), a 4-byte zid.
             cbyte: (3 << 4) | 0x01,
-            zid: wz_codecs::Bounded::new(&zid[..]).unwrap(),
+            zid: sce_forge_runtime::codec::Bytes::try_from(&zid[..]).unwrap(),
             s: sn_res.map(|sn_res| wz_codecs::join::JoinS {
                 sn_res,
                 batch_size: 2048,

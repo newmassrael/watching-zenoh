@@ -1578,16 +1578,16 @@ fn inbound_push_aliased_in_our_space(
             body: wz_codecs::lent::WireexprVariant::WireexprNonlocal(
                 wz_codecs::lent::WireexprNonlocal {
                     id: mapping_id,
-                    suffix_len: None,
-                    suffix: None,
+                    suffix_len: Default::default(),
+                    suffix: Default::default(),
                 },
             ),
         },
         body: wz_codecs::lent::PushVariant::CodecZenohMsgPut(wz_codecs::lent::MsgPut {
-            payload_len: Some(payload.len() as u64),
+            payload_len: Some(payload.len() as u64).into(),
             extensions_has_0x12: wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 {
                 extensions: None,
-                payload: wz_codecs::Bounded::new(payload).unwrap(),
+                payload: wz_codecs::Bytes::try_from(payload).unwrap(),
             },
             ..Default::default()
         }),
@@ -4773,8 +4773,8 @@ fn deliver_peer_declare(
 ) {
     let declare = wz_codecs::declare::DeclareOwned {
         header: wz_codecs::wire_const::N_MID_DECLARE,
-        interest_id: None,
-        extensions: None,
+        interest_id: Default::default(),
+        extensions: Default::default(),
         body,
     };
     let outcome = vec![wz_session_core::network_message::NetworkMessage::Declare(
@@ -7126,8 +7126,8 @@ fn make_decl_queryable(
     let keyexpr = Wireexpr {
         body: WireexprVariant::WireexprLocal(WireexprLocal {
             id: 0,
-            suffix_len,
-            suffix: Some(wz_codecs::Bounded::new(keyexpr_literal).unwrap()),
+            suffix_len: suffix_len.into(),
+            suffix: Some(wz_codecs::Text::try_from(keyexpr_literal).unwrap()).into(),
         }),
     };
     // Build the borrowed variant then deep-copy into the owned
@@ -9066,8 +9066,8 @@ fn make_decl_subscriber(
     let keyexpr = Wireexpr {
         body: WireexprVariant::WireexprLocal(WireexprLocal {
             id: 0,
-            suffix_len,
-            suffix: Some(wz_codecs::Bounded::new(keyexpr_literal).unwrap()),
+            suffix_len: suffix_len.into(),
+            suffix: Some(wz_codecs::Text::try_from(keyexpr_literal).unwrap()).into(),
         }),
     };
     wz_codecs::lent::DeclareVariant::CodecZenohDeclSubscriber(DeclSubscriber {
@@ -10481,8 +10481,8 @@ fn a_liveliness_subscriber_row_is_replayed_the_keys_alive_in_its_half() {
     for (id, key) in [(9, "live/held/a"), (10, "live/held/a"), (11, "live/held/b")] {
         let declare = wz_codecs::declare::DeclareOwned {
             header: wz_codecs::wire_const::N_MID_DECLARE,
-            interest_id: None,
-            extensions: None,
+            interest_id: Default::default(),
+            extensions: Default::default(),
             body: make_decl_token(id, key),
         };
         let outcome = vec![wz_session_core::network_message::NetworkMessage::Declare(
@@ -10563,8 +10563,8 @@ fn a_session_told_its_face_link_tells_a_restricted_liveliness_row_only_through_i
     let _open = row(42, RowLinks::ANY, &open);
     let declare = wz_codecs::declare::DeclareOwned {
         header: wz_codecs::wire_const::N_MID_DECLARE,
-        interest_id: None,
-        extensions: None,
+        interest_id: Default::default(),
+        extensions: Default::default(),
         body: make_decl_token(9, "live/x/a"),
     };
     let outcome = vec![wz_session_core::network_message::NetworkMessage::Declare(
@@ -11621,7 +11621,7 @@ fn wire_declares_since(driver: &RecordingLinkDriver, from: usize) -> Vec<(Option
                 Body::CodecZenohDeclFinal(_) => "final".to_string(),
                 _ => "other".to_string(),
             };
-            seen.push((declare.interest_id, body));
+            seen.push((declare.interest_id.into_option(), body));
         }
     }
     seen
@@ -14556,8 +14556,8 @@ fn an_inbound_peer_undeclare_does_not_flip_a_watch_a_local_queryable_holds() {
     let fan = |body: wz_codecs::declare::DeclareOwnedVariant<sce_forge_runtime::codec::Heap>| {
         let declare = wz_codecs::declare::DeclareOwned {
             header: wz_codecs::wire_const::N_MID_DECLARE,
-            interest_id: None,
-            extensions: None,
+            interest_id: Default::default(),
+            extensions: Default::default(),
             body,
         };
         let outcome = vec![wz_session_core::network_message::NetworkMessage::Declare(
@@ -15531,8 +15531,8 @@ fn make_decl_token(
     let keyexpr = Wireexpr {
         body: WireexprVariant::WireexprLocal(WireexprLocal {
             id: 0,
-            suffix_len,
-            suffix: Some(wz_codecs::Bounded::new(keyexpr_literal).unwrap()),
+            suffix_len: suffix_len.into(),
+            suffix: Some(wz_codecs::Text::try_from(keyexpr_literal).unwrap()).into(),
         }),
     };
     wz_codecs::lent::DeclareVariant::CodecZenohDeclToken(DeclToken {
@@ -15860,7 +15860,7 @@ fn a_member_interest_in_keyexprs_is_answered_with_the_ones_declared_to_the_group
                     DeclareOwnedVariant::CodecZenohDeclFinal(_) => "final".to_owned(),
                     _ => "other".to_owned(),
                 };
-                answered.push((declare.interest_id, what));
+                answered.push((declare.interest_id.into_option(), what));
             }
         }
     }
@@ -15952,7 +15952,7 @@ fn a_governed_group_asks_its_egress_policy_of_an_interest_answer() {
             let NetworkMessage::Declare(declare) = message else {
                 continue;
             };
-            match (&declare.body, declare.interest_id) {
+            match (&declare.body, declare.interest_id.as_option().copied()) {
                 (DeclareOwnedVariant::CodecZenohDeclSubscriber(_), Some(INTEREST)) => answered += 1,
                 (DeclareOwnedVariant::CodecZenohDeclFinal(_), Some(INTEREST)) => finals += 1,
                 _ => {}
@@ -16371,8 +16371,8 @@ fn dispatch_iteration_event_fans_and_drains_in_one_call() {
 
     let declare = wz_codecs::declare::DeclareOwned {
         header: wz_codecs::wire_const::N_MID_DECLARE,
-        interest_id: None,
-        extensions: None,
+        interest_id: Default::default(),
+        extensions: Default::default(),
         body: make_decl_subscriber(4, "home/temp"),
     };
     let outcome = vec![wz_session_core::network_message::NetworkMessage::Declare(
@@ -16422,8 +16422,8 @@ fn dispatch_iteration_event_with_runs_hook_under_lock_then_drains() {
 
     let declare = wz_codecs::declare::DeclareOwned {
         header: wz_codecs::wire_const::N_MID_DECLARE,
-        interest_id: None,
-        extensions: None,
+        interest_id: Default::default(),
+        extensions: Default::default(),
         body: make_decl_subscriber(8, "home/temp"),
     };
     let outcome = vec![wz_session_core::network_message::NetworkMessage::Declare(
@@ -17060,15 +17060,15 @@ pub(super) fn make_request_query(
     let keyexpr = Wireexpr {
         body: WireexprVariant::WireexprLocal(WireexprLocal {
             id: 0,
-            suffix_len: Some(keyexpr_literal.len() as u64),
-            suffix: Some(wz_codecs::Bounded::new(keyexpr_literal).unwrap()),
+            suffix_len: Some(keyexpr_literal.len() as u64).into(),
+            suffix: Some(wz_codecs::Text::try_from(keyexpr_literal).unwrap()).into(),
         }),
     };
     Request {
         header: 0x1c,
         rid,
         keyexpr,
-        extensions: None,
+        extensions: Default::default(),
         body: RequestVariant::CodecZenohQuery(Query::default()),
     }
     .try_into_owned_in::<wz_session_core::wire::WireStorage>()
@@ -18580,7 +18580,7 @@ fn session_egress_acl_governs_the_answer_to_an_interest() {
             let wz_session_core::network_message::NetworkMessage::Declare(declare) = message else {
                 continue;
             };
-            match (&declare.body, declare.interest_id) {
+            match (&declare.body, declare.interest_id.as_option().copied()) {
                 (Body::CodecZenohDeclSubscriber(_), None) => declared += 1,
                 (Body::CodecZenohDeclSubscriber(_), Some(INTEREST)) => answered += 1,
                 (Body::CodecZenohDeclFinal(_), Some(INTEREST)) => finals += 1,
@@ -19002,8 +19002,8 @@ async fn a_buffered_subscription_waits_rather_than_dropping_the_newest_sample() 
 fn peer_final_for(interest_id: u64) -> Vec<wz_session_core::network_message::NetworkMessage> {
     let declare = wz_codecs::declare::DeclareOwned {
         header: wz_codecs::wire_const::N_MID_DECLARE,
-        interest_id: Some(interest_id),
-        extensions: None,
+        interest_id: Some(interest_id).into(),
+        extensions: Default::default(),
         body: wz_codecs::declare::DeclareOwnedVariant::CodecZenohDeclFinal(
             wz_codecs::lent::DeclFinal::default()
                 .try_into_owned_in::<sce_forge_runtime::codec::Heap>()

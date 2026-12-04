@@ -45,6 +45,13 @@
      65536 + k bytes into a successful encode of its first k bytes).
      Every `data[...]` read below is guarded by `q < n` / `k < q`.
 
+     The group's length is counted (`run`) rather than taken as
+     `q - p`: the two are equal, but `q >= p` is a relation between
+     two values that SCE's interval analysis of the integer contract
+     (SCE_FORGE.md section 3.4.1) cannot see, so `q - p` would make the
+     encode fallible. Counted, every operation is bounded by the
+     condition that guards it and the encode cannot fail on arithmetic.
+
      Reference vectors (canonical COBS; verified byte-equal to pico
      _z_cobs_encode and to SCE's algorithm_cobs_encode exemplar):
        []            -> 01
@@ -69,13 +76,15 @@
     <sce:var name="p" type="uint32" init="0"/>
     <sce:var name="done" type="bool" init="false"/>
     <sce:while cond="done === false">
-      <!-- Scan a group: q advances over up to 254 non-zero bytes from p. -->
+      <!-- Scan a group: q advances over up to 254 non-zero bytes from p,
+           and run counts them. -->
       <sce:var name="q" type="uint32" init="p"/>
-      <sce:while cond="(q &lt; n) &amp;&amp; ((q - p) &lt; 254) &amp;&amp; (data[q] !== 0)">
+      <sce:var name="run" type="uint16" init="0"/>
+      <sce:while cond="(q &lt; n) &amp;&amp; (run &lt; 254) &amp;&amp; (data[q] !== 0)">
         <sce:assign target="q" expr="q + 1"/>
+        <sce:assign target="run" expr="run + 1"/>
       </sce:while>
       <!-- Emit the code byte then the group's bytes. -->
-      <sce:var name="run" type="uint16" init="q - p"/>
       <sce:var name="code" type="uint8" init="run + 1"/>
       <sce:append target="out" expr="code"/>
       <sce:var name="k" type="uint32" init="p"/>

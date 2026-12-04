@@ -122,7 +122,10 @@ fn lent_projection<'q, 'f: 'q>(
     in_frame(
         QueryProjection {
             #[cfg(feature = "query-selector-parameters")]
-            parameters: query.parameters.map(|parameters| parameters.into_inner()),
+            parameters: query
+                .parameters
+                .as_option()
+                .map(|parameters| parameters.into_inner().as_slice()),
             #[cfg(not(feature = "query-selector-parameters"))]
             parameters: None,
             #[cfg(feature = "query-attachment")]
@@ -983,13 +986,12 @@ mod tests {
     fn a_querys_repeated_extensions_are_shown_lent_by_their_last_entries() {
         use crate::ext_header::body_eid::{QUERY_ATTACHMENT, QUERY_VALUE, SOURCE_INFO};
         use crate::wire::WireStorage;
-        use sce_forge_runtime::codec::Bounded;
         use wz_codecs::ext_entry::{ExtEntryOwned, ExtEntryOwnedVariant};
         use wz_codecs::ext_zbuf::{ExtZbufOwned, ExtZbufValueField};
 
         // A ZBuf entry of `header` holding `bytes`, as a Query's chain holds it.
         let entry = |header: u8, bytes: &[u8]| {
-            let value = Bounded::new(bytes)
+            let value = sce_forge_runtime::codec::Bytes::try_from(bytes)
                 .expect("a test value is within the protocol's bound")
                 .store::<WireStorage, ExtZbufValueField>()
                 .expect("the heap holds a test value");
@@ -1032,7 +1034,8 @@ mod tests {
                         .expect("a chain of six entries is within its bound"),
                     )
                     .expect("a chain with no shared-memory marker follows its law"),
-                );
+                )
+                .into();
                 crate::ext_nodeid::sync_header_z(&mut query.header, true);
             }
             _ => panic!("a query request carries a Query"),
@@ -1281,8 +1284,8 @@ mod tests {
         .expect("build");
         senders.keyexpr.body = WireexprOwnedVariant::WireexprLocal(WireexprLocalOwned {
             id: 5,
-            suffix_len: None,
-            suffix: None,
+            suffix_len: Default::default(),
+            suffix: Default::default(),
         });
         let mut receivers = RequestQueryBuilder::new(
             24,
@@ -1292,8 +1295,8 @@ mod tests {
         .expect("build");
         receivers.keyexpr.body = WireexprOwnedVariant::WireexprNonlocal(WireexprNonlocalOwned {
             id: 5,
-            suffix_len: None,
-            suffix: None,
+            suffix_len: Default::default(),
+            suffix: Default::default(),
         });
         let cases = [
             RequestQueryBuilder::new(
@@ -1460,11 +1463,11 @@ mod tests {
             keyexpr: Wireexpr {
                 body: WireexprVariant::WireexprNonlocal(WireexprNonlocal {
                     id: 7,
-                    suffix_len: None,
-                    suffix: None,
+                    suffix_len: Default::default(),
+                    suffix: Default::default(),
                 }),
             },
-            extensions: None,
+            extensions: Default::default(),
             body: RequestVariant::CodecZenohQuery(Query::default()),
         }
         .try_into_owned_in::<crate::wire::WireStorage>()

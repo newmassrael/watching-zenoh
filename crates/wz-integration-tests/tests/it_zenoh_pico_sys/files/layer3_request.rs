@@ -59,8 +59,8 @@ fn with_the_empty_key(
     request.keyexpr = WireexprOwned {
         body: WireexprOwnedVariant::WireexprLocal(WireexprLocalOwned {
             id: 0,
-            suffix_len: None,
-            suffix: None,
+            suffix_len: Default::default(),
+            suffix: Default::default(),
         }),
     };
     request

@@ -5268,7 +5268,7 @@ mod member_interest {
                     let NetworkMessage::Declare(declare) = message else {
                         continue;
                     };
-                    if declare.interest_id != interest {
+                    if declare.interest_id.as_option().copied() != interest {
                         continue;
                     }
                     said.push(match &declare.body {

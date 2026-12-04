@@ -138,13 +138,13 @@ fn lent_body<'s, 'f>(push: &'s PushRead<'f>) -> Result<Option<LentBody<'s, 'f>>,
             };
             Ok(Some(LentBody {
                 kind: SampleKind::Put,
-                payload: payload.into_inner(),
+                payload: payload.into_inner().as_slice(),
                 #[cfg(feature = "pubsub-timestamp")]
-                timestamp: put.timestamp.as_ref(),
+                timestamp: put.timestamp.as_option(),
                 #[cfg(not(feature = "pubsub-timestamp"))]
                 timestamp: None,
                 #[cfg(feature = "pubsub-encoding")]
-                encoding: put.encoding.as_ref(),
+                encoding: put.encoding.as_option(),
                 #[cfg(not(feature = "pubsub-encoding"))]
                 encoding: None,
                 #[cfg(feature = "pubsub-attachment")]
@@ -169,7 +169,7 @@ fn lent_body<'s, 'f>(push: &'s PushRead<'f>) -> Result<Option<LentBody<'s, 'f>>,
                 kind: SampleKind::Del,
                 payload: &[],
                 #[cfg(feature = "pubsub-timestamp")]
-                timestamp: del.timestamp.as_ref(),
+                timestamp: del.timestamp.as_option(),
                 #[cfg(not(feature = "pubsub-timestamp"))]
                 timestamp: None,
                 // Encoding is Put-only on the wire.
@@ -462,10 +462,15 @@ impl<Q: Storage> SubscriberPeer<Q> {
             encoding: body.encoding.map(|encoding| {
                 (
                     encoding.packed_id,
-                    encoding.schema.map(|schema| schema.into_inner()),
+                    encoding
+                        .schema
+                        .as_option()
+                        .map(|schema| schema.into_inner().as_slice()),
                 )
             }),
-            timestamp: body.timestamp.map(|ts| (ts.time, ts.zid.into_inner())),
+            timestamp: body
+                .timestamp
+                .map(|ts| (ts.time, ts.zid.into_inner().as_slice())),
             source_info: source_info.as_ref(),
             // A message is read in place only off a link, so it was routed to this node.
             #[cfg(feature = "pubsub-ts-stack")]
@@ -930,7 +935,8 @@ mod tests {
                         attachment_entry(PUT, b"put"),
                     ])
                     .expect("a chain of five entries is within its bound"),
-                );
+                )
+                .into();
                 crate::ext_nodeid::sync_header_z(&mut del.header, true);
             }
             _ => panic!("a literal del carries a Del"),
@@ -1005,8 +1011,8 @@ mod tests {
         push.keyexpr.body =
             wz_codecs::lent::WireexprVariant::WireexprNonlocal(wz_codecs::lent::WireexprNonlocal {
                 id: local.id,
-                suffix_len: local.suffix_len,
-                suffix: local.suffix,
+                suffix_len: local.suffix_len.clone(),
+                suffix: local.suffix.clone(),
             });
         push.encode_to_vec()
     }
@@ -1035,19 +1041,19 @@ mod tests {
         let PushVariant::CodecZenohMsgPut(put) = &mut push.body else {
             panic!("a Put");
         };
-        let mut slices = sce_forge_runtime::heapless::Vec::new();
+        let mut slices = sce_forge_runtime::codec::BoundedList::new();
         for bytes in [&b"ab"[..], &b"cd"[..]] {
             let _ = slices.push(wz_codecs::lent::ZbufSlice {
                 kind: u32::from(crate::put_payload::SLICE_KIND_RAW),
                 len: bytes.len() as u64,
-                bytes: sce_forge_runtime::codec::Bounded::new(bytes).unwrap(),
+                bytes: sce_forge_runtime::codec::Bytes::try_from(bytes).unwrap(),
             });
         }
         // The sliced layout: the chain is the shared-memory marker alone, which the
         // header's `Z` flag announces, and the payload is the list of slices.
         put.header |= crate::ext_nodeid::MESSAGE_FLAG_Z;
-        put.payload_len = None;
-        put.slice_count = Some(2);
+        put.payload_len = Default::default();
+        put.slice_count = Some(2).into();
         put.extensions_has_0x12 = wz_codecs::msg_put::MsgPutExtensionsHas0x12::Has0x12 {
             extensions: Default::default(),
             slices: sce_forge_runtime::codec::Bounded::new(slices).unwrap(),

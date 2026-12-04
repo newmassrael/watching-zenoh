@@ -32,6 +32,7 @@ impl ::sce_forge_runtime::codec::HoldsStr<TempPayloadSensorIdField> for ::sce_fo
     type Str = ::sce_forge_runtime::codec::SceString<64, ::sce_forge_runtime::portable::Inline>;
 }
 
+
 /// The field `raw` of `TempPayload`, which a storage profile
 /// answers for by this type.
 #[allow(dead_code)]
@@ -40,6 +41,7 @@ pub struct TempPayloadRawField;
 impl ::sce_forge_runtime::codec::HoldsBytes<TempPayloadRawField> for ::sce_forge_runtime::codec::Inline {
     type Bytes = ::sce_forge_runtime::codec::SceBytes<64, ::sce_forge_runtime::portable::Inline>;
 }
+
 
 /// What `TempPayloadIn` and the codecs it holds ask of a storage profile.
 #[allow(dead_code)]
@@ -57,16 +59,73 @@ impl<D: ::core::fmt::Debug + Clone + PartialEq> TempPayloadLentStorage for D {}
 
 /// What a decode of a frame of the lifetime `'f` asks of a storage profile
 /// beside TempPayloadStorage: how it stores each field of that frame.
+/// Where the build reads the value by its table, the profile also states
+/// itself (TempPayloadStated, docs/adr/0180, D2).
 #[allow(dead_code)]
-pub trait TempPayloadFrom<'f>: TempPayloadStorage + ::sce_forge_runtime::codec::StoresStr<'f, TempPayloadSensorIdField> + ::sce_forge_runtime::codec::StoresBytes<'f, TempPayloadRawField> {}
+pub trait TempPayloadFrom<'f>: TempPayloadStorage + ::sce_forge_runtime::codec::StoresStr<'f, TempPayloadSensorIdField> + ::sce_forge_runtime::codec::StoresBytes<'f, TempPayloadRawField> {
+    /// Read a `TempPayloadIn` through `cursor` in the form the build
+    /// gives it: by its table, or by its printed body.
+    #[doc(hidden)]
+    fn read_by_form(cursor: &mut ::sce_forge_runtime::codec::SceReader<'f>) -> TempPayloadIn<Self>
+    where
+        Self: Sized;
 
-impl<'f, S: TempPayloadStorage + ::sce_forge_runtime::codec::StoresStr<'f, TempPayloadSensorIdField> + ::sce_forge_runtime::codec::StoresBytes<'f, TempPayloadRawField>> TempPayloadFrom<'f> for S {}
+    /// [`Self::read_by_form`] into `out`, which the read writes over.
+    #[doc(hidden)]
+    fn read_into_by_form(cursor: &mut ::sce_forge_runtime::codec::SceReader<'f>, out: &mut TempPayloadIn<Self>)
+    where
+        Self: Sized;
+}
 
+impl<'f, S: TempPayloadStorage + ::sce_forge_runtime::codec::StoresStr<'f, TempPayloadSensorIdField> + ::sce_forge_runtime::codec::StoresBytes<'f, TempPayloadRawField>> TempPayloadFrom<'f> for S {
+    #[inline]
+    fn read_by_form(cursor: &mut ::sce_forge_runtime::codec::SceReader<'f>) -> TempPayloadIn<S> {
+        TempPayloadIn::<S>::read(cursor)
+    }
+
+    #[inline]
+    fn read_into_by_form(cursor: &mut ::sce_forge_runtime::codec::SceReader<'f>, out: &mut TempPayloadIn<S>) {
+        TempPayloadIn::<S>::read_into(cursor, out);
+    }
+}
+
+/// What a table of `TempPayloadIn`, or of a codec it holds, asks of a
+/// storage profile beside TempPayloadStorage: that the profile and the
+/// container of each field state their layouts (docs/adr/0180, D2). The impls
+/// that read and write a value by its table ask it, and no public signature
+/// does; the profile holds every codec its build keeps printed without it.
+#[allow(dead_code)]
+pub trait TempPayloadStated: TempPayloadStorage + ::sce_forge_runtime::table::StatedProfile + ::sce_forge_runtime::table::StatesStr<TempPayloadSensorIdField> + ::sce_forge_runtime::table::StatesBytes<TempPayloadRawField> {}
+
+impl<S: TempPayloadStorage + ::sce_forge_runtime::table::StatedProfile + ::sce_forge_runtime::table::StatesStr<TempPayloadSensorIdField> + ::sce_forge_runtime::table::StatesBytes<TempPayloadRawField>> TempPayloadStated for S {}
+
+/// What an encode of `TempPayloadIn` asks of a storage profile beside
+/// TempPayloadStorage: that each codec it holds is written at the profile
+/// too, and where the build writes the value by its table, that the profile
+/// states itself (TempPayloadStated, docs/adr/0180, D2).
+#[allow(dead_code)]
+pub trait TempPayloadWrite: TempPayloadStorage {
+    /// Write `value` into `w` in the form the build gives it: by its table,
+    /// or by its printed body, with the flags a parent sets where the codec
+    /// has any (docs/adr/0180, D5).
+    #[doc(hidden)]
+    fn write_by_form<K: SceSink>(value: &TempPayloadIn<Self>, w: &mut K) -> Result<(), K::Error>
+    where
+        Self: Sized;
+}
+
+impl<S: TempPayloadStorage> TempPayloadWrite for S {
+    #[inline]
+    fn write_by_form<K: SceSink>(value: &TempPayloadIn<S>, w: &mut K) -> Result<(), K::Error> {
+        TempPayloadWire::write_printed(value, w)
+    }
+}
 // `TempPayloadIn<S>` is the one value this codec has, at the storage
 // profile `S` (docs/adr/0077 §7). `TempPayload<'a>` is it on `Lent`, which
 // borrows bytes and text from the frame, and `TempPayloadOwned<S>` names it
 // at a profile that holds them.
 #[allow(dead_code)]
+#[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct TempPayloadIn<S: TempPayloadStorage> {
     pub celsius_centi: u16,
@@ -123,7 +182,7 @@ impl<S: TempPayloadStorage> TempPayloadIn<S> {
     /// and the errors of [`Self::decode`], with each bounded list and embedded
     /// body built in the field where it will live.
     ///
-    /// `decode` returns its value, and a `heapless::Vec` moves by copying its
+    /// `decode` returns its value, and an inline list moves by copying its
     /// whole declared capacity, so every hop a decoded list takes on the way
     /// up (the struct literal, `Ok(..)`, a variant wrapper, the caller's own
     /// binding) copies the declared maximum however few entries the wire held.
@@ -173,7 +232,7 @@ impl<S: TempPayloadStorage> TempPayloadIn<S> {
             let raw = cursor.take_slice(_n);
             cursor.settle(core::str::from_utf8(raw).map_err(|_| CodecError::InvalidUtf8))
         };
-        let sensor_id = cursor.settle(::sce_forge_runtime::codec::Bounded::new(sensor_id).ok_or(CodecError::LengthOutOfRange));
+        let sensor_id = cursor.settle(::sce_forge_runtime::codec::Bounded::new(::sce_forge_runtime::codec::FrameText::new(sensor_id)).ok_or(CodecError::LengthOutOfRange));
         let sensor_id = cursor.hold(sensor_id.store::<S, TempPayloadSensorIdField>());
         let raw_len = cursor.read_vle_u64();
         let raw = {
@@ -184,7 +243,7 @@ impl<S: TempPayloadStorage> TempPayloadIn<S> {
             let _n = _len as usize;
             cursor.take_slice(_n)
         };
-        let raw = cursor.settle(::sce_forge_runtime::codec::Bounded::new(raw).ok_or(CodecError::LengthOutOfRange));
+        let raw = cursor.settle(::sce_forge_runtime::codec::Bounded::new(::sce_forge_runtime::codec::FrameBytes::new(raw)).ok_or(CodecError::LengthOutOfRange));
         let raw = cursor.hold(raw.store::<S, TempPayloadRawField>());
         _out.celsius_centi = celsius_centi;
         _out.sensor_id_len = sensor_id_len;
@@ -213,8 +272,8 @@ impl<S: TempPayloadStorage> TempPayloadIn<S> {
     /// `CodecError::BufferOverflow` from a bounded sink when the destination
     /// has insufficient remaining capacity, and none from a sink that cannot
     /// refuse (`VecSink`, `CountSink`).
-    pub fn encode<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
-        TempPayloadWire::encode_source(self, w)
+    pub fn encode<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> where S: TempPayloadWrite {
+        TempPayloadWire::encode_form(self, w)
     }
 
     /// Heap-backed convenience facade. Pre-reserves
@@ -230,70 +289,120 @@ impl<S: TempPayloadStorage> TempPayloadIn<S> {
     /// `no_std` builds without `alloc` only see the sink-based
     /// primary `encode`.
     #[cfg(feature = "alloc")]
-    pub fn encode_to_vec(&self) -> Vec<u8> {
+    pub fn encode_to_vec(&self) -> Vec<u8> where S: TempPayloadWrite {
         let mut _sce_v: Vec<u8> = Vec::with_capacity(Self::MAX_ENCODED_BYTES);
         let Ok(()) = self.encode(&mut VecSink::new(&mut _sce_v));
         _sce_v
     }
 }
 
-// ── Source (ADR 0058) ────────────────────────────────────────────────
-/// What a value of `TempPayload` says: its presented fields. A length, a count
-/// or the flag a gated field is announced by is not among them; the
-/// encode computes those from what is ([`TempPayloadWire::encode_source`]).
-pub trait TempPayloadSource {
+// ── Form (docs/adr/0180, D5) ─────────────────────────────────────────
+/// The forms of `TempPayload` its printed body writes, each read through these
+/// accessors and written by the form the build gives the codec. A length,
+/// a count or the flag a gated field is announced by is not among them;
+/// the encode computes those from what is.
+/// Sealed: the codec's own unit alone implements it, for its value, its view
+/// and its parts, so no writer is generic over a consumer's type; a
+/// consumer's value reaches the encode through [`TempPayloadSource`], by filling the
+/// parts ([`TempPayloadParts::of`]).
+#[doc(hidden)]
+pub trait TempPayloadForm: ::sce_forge_runtime::__private::Form {
     /// The `celsius_centi` field.
     fn celsius_centi(&self) -> u16;
     /// The `sensor_id` field.
     fn sensor_id(&self) -> ::sce_forge_runtime::codec::Text<'_, 64>;
     /// The `raw` field.
-    fn raw(&self) -> ::sce_forge_runtime::codec::Bytes<'_, 64>;
+    fn raw(&self) -> ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 64>;
+
+    /// Write the value into `w` by the form the build gives the codec: its
+    /// printed body, or its table. A parent writes a value it holds
+    /// through this, whatever form the value is in.
+    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error>;
+
+    /// The value read into the parts ([`TempPayloadParts`]), handed to `then`: the
+    /// one form the printed body of a codec that lowers its values writes
+    /// (docs/adr/0058).
+    fn lowered<R>(&self, then: impl FnOnce(&TempPayloadParts<'_>) -> R) -> R;
 }
 
-impl<T: TempPayloadSource + ?Sized> TempPayloadSource for &T {
+impl<T: TempPayloadForm + ?Sized> TempPayloadForm for &T {
     fn celsius_centi(&self) -> u16 {
         (**self).celsius_centi()
     }
     fn sensor_id(&self) -> ::sce_forge_runtime::codec::Text<'_, 64> {
         (**self).sensor_id()
     }
-    fn raw(&self) -> ::sce_forge_runtime::codec::Bytes<'_, 64> {
+    fn raw(&self) -> ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 64> {
         (**self).raw()
+    }
+    #[inline]
+    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
+        (**self).write_form(w)
+    }
+    fn lowered<R>(&self, then: impl FnOnce(&TempPayloadParts<'_>) -> R) -> R {
+        (**self).lowered(then)
     }
 }
 
-/// A value of `TempPayload` held in the types a caller already has: a source
-/// ([`TempPayloadSource`]) whose lists are slices within their bounds and whose
-/// bodies are references.
+// ── Source (ADR 0058) ────────────────────────────────────────────────
+/// What a value of `TempPayload` says: its presented fields, each in the type
+/// its parts hold it in.
+/// A consumer's type implements it, and its value reaches the encode through
+/// the parts it fills ([`TempPayloadParts::of`]), the one way in. A length, a count or
+/// the flag a gated field is announced by is not among them; the encode
+/// computes those from what is.
+pub trait TempPayloadSource {
+    /// The `celsius_centi` field.
+    fn celsius_centi(&self) -> u16;
+    /// The `sensor_id` field.
+    fn sensor_id(&self) -> ::sce_forge_runtime::codec::Text<'_, 64>;
+    /// The `raw` field.
+    fn raw(&self) -> ::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameRun<'_>, 64>;
+}
+
+/// A value of `TempPayload` held in the types a caller already has, which the
+/// encode alone reads (docs/adr/0180, D5): each list a slice of its
+/// entries' parts within its bound, each body its own parts in place and
+/// each byte string a run of slices. A consumer's value is read into it
+/// by [`Self::of`], the one way it reaches the encode.
 #[allow(dead_code)]
-#[derive(Debug, Clone, Copy)]
+#[repr(C)]
+#[derive(Debug, Clone)]
 pub struct TempPayloadParts<'a> {
     /// The `celsius_centi` field.
     pub celsius_centi: u16,
     /// The `sensor_id` field.
     pub sensor_id: ::sce_forge_runtime::codec::Text<'a, 64>,
     /// The `raw` field.
-    pub raw: ::sce_forge_runtime::codec::Bytes<'a, 64>,
+    pub raw: ::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameRun<'a>, 64>,
 }
 
-impl<'a> TempPayloadSource for TempPayloadParts<'a> {
+impl<'a> ::sce_forge_runtime::__private::Form for TempPayloadParts<'a> {}
+
+impl<'a> TempPayloadForm for TempPayloadParts<'a> {
     fn celsius_centi(&self) -> u16 {
         self.celsius_centi
     }
     fn sensor_id(&self) -> ::sce_forge_runtime::codec::Text<'_, 64> {
         self.sensor_id
     }
-    fn raw(&self) -> ::sce_forge_runtime::codec::Bytes<'_, 64> {
+    fn raw(&self) -> ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 64> {
         self.raw
+    }
+    #[inline]
+    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
+        TempPayloadWire::write_printed(self, w)
+    }
+    fn lowered<R>(&self, then: impl FnOnce(&TempPayloadParts<'_>) -> R) -> R {
+        then(self)
     }
 }
 
 #[allow(dead_code)]
 impl<'a> TempPayloadParts<'a> {
     /// The parts of what `src` says, each accessor of [`TempPayloadSource`] read
-    /// once: the one form a codec that holds this one writes it from,
-    /// whatever form the value it is handed is in (docs/adr/0058).
-    #[doc(hidden)]
+    /// once: the one way a consumer's value reaches the encode
+    /// (docs/adr/0180, D5).
     pub fn of<S: TempPayloadSource + ?Sized>(src: &'a S) -> Self {
         Self {
             celsius_centi: src.celsius_centi(),
@@ -301,41 +410,67 @@ impl<'a> TempPayloadParts<'a> {
             raw: src.raw(),
         }
     }
+
+    /// Encode the parts into the caller-owned sink: the bytes the codec's
+    /// `encode` writes for the value they hold, by the form the build gives
+    /// the codec.
+    pub fn encode<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
+        TempPayloadWire::encode_form(self, w)
+    }
 }
 
-impl<S: TempPayloadStorage> TempPayloadSource for TempPayloadOwned<S> {
+impl<S: TempPayloadWrite> ::sce_forge_runtime::__private::Form for TempPayloadOwned<S> {}
+
+impl<S: TempPayloadWrite> TempPayloadForm for TempPayloadOwned<S> {
     fn celsius_centi(&self) -> u16 {
         self.celsius_centi
     }
     fn sensor_id(&self) -> ::sce_forge_runtime::codec::Text<'_, 64> {
         self.sensor_id.as_text()
     }
-    fn raw(&self) -> ::sce_forge_runtime::codec::Bytes<'_, 64> {
+    fn raw(&self) -> ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 64> {
         self.raw.as_bytes()
+    }
+    #[inline]
+    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
+        TempPayloadWire::write_printed(self, w)
+    }
+    fn lowered<R>(&self, then: impl FnOnce(&TempPayloadParts<'_>) -> R) -> R {
+        let _r_raw = self.raw.as_bytes();
+        then(&TempPayloadParts { celsius_centi: self.celsius_centi, sensor_id: self.sensor_id.as_text(), raw: ::sce_forge_runtime::codec::Bounded::lent(&_r_raw), })
     }
 }
 
-/// The codec `TempPayload` itself: what writes a value read through
-/// [`TempPayloadSource`], holding no value and naming no storage profile. Every
-/// form of the value, a parent and a view write through it, so a profile
-/// that cannot hold some field is never asked for here (docs/adr/0077 §7).
+/// The codec `TempPayload` itself: what writes a form of its value (its value,
+/// its view or its parts, [`TempPayloadParts`]), holding no value and naming no
+/// storage profile. A parent and every form write through it, so a
+/// profile that cannot hold some field is never asked for here
+/// (docs/adr/0077 §7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct TempPayloadWire;
 
 #[allow(dead_code)]
 impl TempPayloadWire {
-    /// Encode what `src` says into the caller-owned sink: the bytes
-    /// `TempPayload::encode` writes for the value it holds, read through
-    /// [`TempPayloadSource`]. A length, a count or a gate flag is computed from what
-    /// `src` presents. Every value `src` can present has a frame, so the
+    /// Encode the value `src` holds into the caller-owned sink: the bytes
+    /// `TempPayload::encode` writes for it. A length, a count or a gate flag is
+    /// computed from what
+    /// `src` holds. Every value `src` can hold has a frame, so the
     /// only error is the sink's (docs/adr/0065).
-    pub fn encode_source<S: TempPayloadSource + ?Sized, K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> {
-        Self::write_source(src, w)
+    pub fn encode_form<S: TempPayloadForm + ?Sized, K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> {
+        Self::write_printed(src, w)
     }
 
-    /// [`Self::encode_source`] without the guard a parent has already made.
+    /// [`Self::encode_form`] without the guard a parent has already made.
+    /// `src` is read once into its parts, whatever form it is in, and the
+    /// wire is written from that one form (`write_parts`).
     #[doc(hidden)]
-    pub fn write_source<S: TempPayloadSource + ?Sized, K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> {
+    pub fn write_printed<S: TempPayloadForm + ?Sized, K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> {
+        src.lowered(|_p| Self::write_parts(_p, w))
+    }
+
+    /// The wire of `src`, the one form every form of this codec is read
+    /// into: one writer for each sink, however many forms are written.
+    fn write_parts<K: SceSink>(src: &TempPayloadParts<'_>, w: &mut K) -> Result<(), K::Error> {
         let _n_d_sensor_id_len_0: usize = src.sensor_id().len();
         let _d_sensor_id_len: u64 = ::sce_forge_runtime::codec::widen_usize(_n_d_sensor_id_len_0);
         let _n_d_raw_len_0: usize = src.raw().len();
@@ -349,31 +484,31 @@ impl TempPayloadWire {
         Ok(())
     }
 
-    /// The bytes [`Self::write_source`] writes for `src`, counted with
+    /// The bytes [`Self::write_printed`] writes for `src`, counted with
     /// nothing written.
     #[doc(hidden)]
-    pub fn count_source<S: TempPayloadSource + ?Sized>(src: &S) -> usize {
+    pub fn count_printed<S: TempPayloadForm + ?Sized>(src: &S) -> usize {
         let mut _c = ::sce_forge_runtime::codec::CountSink::new();
-        let Ok(()) = Self::write_source(src, &mut _c);
+        let Ok(()) = Self::write_printed(src, &mut _c);
         _c.len()
     }
 }
 
-impl<S: TempPayloadSource + ?Sized> ::sce_forge_runtime::codec::SourceWrite<S> for TempPayloadWire {
+impl<S: TempPayloadForm + ?Sized> ::sce_forge_runtime::codec::SourceWrite<S> for TempPayloadWire {
     type Error<E> = E;
 
     fn write<K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> where CodecError: From<K::Error> {
-        Self::write_source(src, w)
+        <S as TempPayloadForm>::write_form(src, w)
     }
 }
 
 #[allow(dead_code)]
 impl TempPayloadWire {
-    /// The size of the frame [`Self::encode_source`] writes for `src`, found
+    /// The size of the frame [`Self::encode_form`] writes for `src`, found
     /// with nothing written: the encode refuses no value, so neither does
     /// this. The result writes the frame into a window of exactly that size
     /// and cannot fail.
-    pub fn measure<S: TempPayloadSource + ?Sized>(src: &S) -> ::sce_forge_runtime::codec::Measured<'_, Self, S> {
+    pub fn measure<S: TempPayloadForm + ?Sized>(src: &S) -> ::sce_forge_runtime::codec::Measured<'_, Self, S> {
         let Ok(measured) = ::sce_forge_runtime::codec::measure(src);
         measured
     }
@@ -381,9 +516,9 @@ impl TempPayloadWire {
     /// Write `src` into `window` in one pass and return the bytes it is, for a
     /// window as large as the caller can spare. On an error the window holds a
     /// prefix to discard; see [`::sce_forge_runtime::codec::write_window`].
-    pub fn write_window<S: TempPayloadSource + ?Sized>(src: &S, window: &mut [u8]) -> Result<usize, CodecError> {
+    pub fn write_window<S: TempPayloadForm + ?Sized>(src: &S, window: &mut [u8]) -> Result<usize, CodecError> {
         let mut sink = ::sce_forge_runtime::codec::SliceSink::new(window);
-        Self::write_source(src, &mut sink)?;
+        <S as TempPayloadForm>::write_form(src, &mut sink)?;
         Ok(sink.position())
     }
 }

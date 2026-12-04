@@ -30,6 +30,7 @@ impl ::sce_forge_runtime::codec::HoldsBytes<ScoutZidField> for ::sce_forge_runti
     type Bytes = ::sce_forge_runtime::codec::SceBytes<16, ::sce_forge_runtime::portable::Inline>;
 }
 
+
 /// What `ScoutIn` and the codecs it holds ask of a storage profile.
 #[allow(dead_code)]
 pub trait ScoutStorage: ::core::fmt::Debug + Clone + PartialEq + ::sce_forge_runtime::codec::HoldsBytes<ScoutZidField> {}
@@ -46,21 +47,78 @@ impl<D: ::core::fmt::Debug + Clone + PartialEq> ScoutLentStorage for D {}
 
 /// What a decode of a frame of the lifetime `'f` asks of a storage profile
 /// beside ScoutStorage: how it stores each field of that frame.
+/// Where the build reads the value by its table, the profile also states
+/// itself (ScoutStated, docs/adr/0180, D2).
 #[allow(dead_code)]
-pub trait ScoutFrom<'f>: ScoutStorage + ::sce_forge_runtime::codec::StoresBytes<'f, ScoutZidField> {}
+pub trait ScoutFrom<'f>: ScoutStorage + ::sce_forge_runtime::codec::StoresBytes<'f, ScoutZidField> {
+    /// Read a `ScoutIn` through `cursor` in the form the build
+    /// gives it: by its table, or by its printed body.
+    #[doc(hidden)]
+    fn read_by_form(cursor: &mut ::sce_forge_runtime::codec::SceReader<'f>) -> ScoutIn<Self>
+    where
+        Self: Sized;
 
-impl<'f, S: ScoutStorage + ::sce_forge_runtime::codec::StoresBytes<'f, ScoutZidField>> ScoutFrom<'f> for S {}
+    /// [`Self::read_by_form`] into `out`, which the read writes over.
+    #[doc(hidden)]
+    fn read_into_by_form(cursor: &mut ::sce_forge_runtime::codec::SceReader<'f>, out: &mut ScoutIn<Self>)
+    where
+        Self: Sized;
+}
 
+impl<'f, S: ScoutStorage + ::sce_forge_runtime::codec::StoresBytes<'f, ScoutZidField>> ScoutFrom<'f> for S {
+    #[inline]
+    fn read_by_form(cursor: &mut ::sce_forge_runtime::codec::SceReader<'f>) -> ScoutIn<S> {
+        ScoutIn::<S>::read(cursor)
+    }
+
+    #[inline]
+    fn read_into_by_form(cursor: &mut ::sce_forge_runtime::codec::SceReader<'f>, out: &mut ScoutIn<S>) {
+        ScoutIn::<S>::read_into(cursor, out);
+    }
+}
+
+/// What a table of `ScoutIn`, or of a codec it holds, asks of a
+/// storage profile beside ScoutStorage: that the profile and the
+/// container of each field state their layouts (docs/adr/0180, D2). The impls
+/// that read and write a value by its table ask it, and no public signature
+/// does; the profile holds every codec its build keeps printed without it.
+#[allow(dead_code)]
+pub trait ScoutStated: ScoutStorage + ::sce_forge_runtime::table::StatedProfile + ::sce_forge_runtime::table::StatesBytes<ScoutZidField> {}
+
+impl<S: ScoutStorage + ::sce_forge_runtime::table::StatedProfile + ::sce_forge_runtime::table::StatesBytes<ScoutZidField>> ScoutStated for S {}
+
+/// What an encode of `ScoutIn` asks of a storage profile beside
+/// ScoutStorage: that each codec it holds is written at the profile
+/// too, and where the build writes the value by its table, that the profile
+/// states itself (ScoutStated, docs/adr/0180, D2).
+#[allow(dead_code)]
+pub trait ScoutWrite: ScoutStorage {
+    /// Write `value` into `w` in the form the build gives it: by its table,
+    /// or by its printed body, with the flags a parent sets where the codec
+    /// has any (docs/adr/0180, D5).
+    #[doc(hidden)]
+    fn write_by_form<K: SceSink>(value: &ScoutIn<Self>, w: &mut K) -> Result<(), K::Error>
+    where
+        Self: Sized;
+}
+
+impl<S: ScoutStorage> ScoutWrite for S {
+    #[inline]
+    fn write_by_form<K: SceSink>(value: &ScoutIn<S>, w: &mut K) -> Result<(), K::Error> {
+        ScoutWire::write_printed(value, w)
+    }
+}
 // `ScoutIn<S>` is the one value this codec has, at the storage
 // profile `S` (docs/adr/0077 §7). `Scout<'a>` is it on `Lent`, which
 // borrows bytes and text from the frame, and `ScoutOwned<S>` names it
 // at a profile that holds them.
 #[allow(dead_code)]
+#[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct ScoutIn<S: ScoutStorage> {
     pub version: u8,
     pub cbyte: u8,
-    pub zid: Option<::sce_forge_runtime::codec::Bounded<<S as ::sce_forge_runtime::codec::HoldsBytes<ScoutZidField>>::Bytes, 16, 1>>,
+    pub zid: ::sce_forge_runtime::codec::Maybe<::sce_forge_runtime::codec::Bounded<<S as ::sce_forge_runtime::codec::HoldsBytes<ScoutZidField>>::Bytes, 16, 1>>,
 }
 
 /// The eager form: bytes and text borrowed from the frame, lists held inline.
@@ -108,7 +166,7 @@ impl<S: ScoutStorage> ScoutIn<S> {
     /// and the errors of [`Self::decode`], with each bounded list and embedded
     /// body built in the field where it will live.
     ///
-    /// `decode` returns its value, and a `heapless::Vec` moves by copying its
+    /// `decode` returns its value, and an inline list moves by copying its
     /// whole declared capacity, so every hop a decoded list takes on the way
     /// up (the struct literal, `Ok(..)`, a variant wrapper, the caller's own
     /// binding) copies the declared maximum however few entries the wire held.
@@ -160,11 +218,11 @@ impl<S: ScoutStorage> ScoutIn<S> {
         } else {
             None
         };
-        let zid = cursor.settle(zid.map(|_v| ::sce_forge_runtime::codec::Bounded::new(_v).ok_or(CodecError::LengthOutOfRange)).transpose());
+        let zid = cursor.settle(zid.map(|_v| ::sce_forge_runtime::codec::Bounded::new(::sce_forge_runtime::codec::FrameBytes::new(_v)).ok_or(CodecError::LengthOutOfRange)).transpose());
         let zid = cursor.hold(zid.map(|_v| _v.store::<S, ScoutZidField>()).transpose());
         _out.version = version;
         _out.cbyte = cbyte;
-        _out.zid = zid;
+        _out.zid = zid.into();
 
     }
 
@@ -229,8 +287,8 @@ impl<S: ScoutStorage> ScoutIn<S> {
     /// `CodecError::BufferOverflow` from a bounded sink when the destination
     /// has insufficient remaining capacity, and none from a sink that cannot
     /// refuse (`VecSink`, `CountSink`).
-    pub fn encode<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
-        ScoutWire::encode_source(self, w)
+    pub fn encode<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> where S: ScoutWrite {
+        ScoutWire::encode_form(self, w)
     }
 
     /// Heap-backed convenience facade. Pre-reserves
@@ -246,27 +304,38 @@ impl<S: ScoutStorage> ScoutIn<S> {
     /// `no_std` builds without `alloc` only see the sink-based
     /// primary `encode`.
     #[cfg(feature = "alloc")]
-    pub fn encode_to_vec(&self) -> Vec<u8> {
+    pub fn encode_to_vec(&self) -> Vec<u8> where S: ScoutWrite {
         let mut _sce_v: Vec<u8> = Vec::with_capacity(Self::MAX_ENCODED_BYTES);
         let Ok(()) = self.encode(&mut VecSink::new(&mut _sce_v));
         _sce_v
     }
 }
 
-// ── Source (ADR 0058) ────────────────────────────────────────────────
-/// What a value of `Scout` says: its presented fields. A length, a count
-/// or the flag a gated field is announced by is not among them; the
-/// encode computes those from what is ([`ScoutWire::encode_source`]).
-pub trait ScoutSource {
+// ── Form (docs/adr/0180, D5) ─────────────────────────────────────────
+/// The forms of `Scout` its printed body writes, each read through these
+/// accessors and written by the form the build gives the codec. A length,
+/// a count or the flag a gated field is announced by is not among them;
+/// the encode computes those from what is.
+/// Sealed: the codec's own unit alone implements it, for its value, its view
+/// and its parts, so no writer is generic over a consumer's type; a
+/// consumer's value reaches the encode through [`ScoutSource`], by filling the
+/// parts ([`ScoutParts::of`]).
+#[doc(hidden)]
+pub trait ScoutForm: ::sce_forge_runtime::__private::Form {
     /// The `version` field.
     fn version(&self) -> u8;
     /// The `cbyte` field.
     fn cbyte(&self) -> u8;
     /// The `zid` field.
     fn zid(&self) -> Option<::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 16, 1>>;
+
+    /// Write the value into `w` by the form the build gives the codec: its
+    /// printed body, or its table. A parent writes a value it holds
+    /// through this, whatever form the value is in.
+    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error>;
 }
 
-impl<T: ScoutSource + ?Sized> ScoutSource for &T {
+impl<T: ScoutForm + ?Sized> ScoutForm for &T {
     fn version(&self) -> u8 {
         (**self).version()
     }
@@ -276,23 +345,48 @@ impl<T: ScoutSource + ?Sized> ScoutSource for &T {
     fn zid(&self) -> Option<::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 16, 1>> {
         (**self).zid()
     }
+    #[inline]
+    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
+        (**self).write_form(w)
+    }
 }
 
-/// A value of `Scout` held in the types a caller already has: a source
-/// ([`ScoutSource`]) whose lists are slices within their bounds and whose
-/// bodies are references.
+// ── Source (ADR 0058) ────────────────────────────────────────────────
+/// What a value of `Scout` says: its presented fields, each in the type
+/// its parts hold it in.
+/// A consumer's type implements it, and its value reaches the encode through
+/// the parts it fills ([`ScoutParts::of`]), the one way in. A length, a count or
+/// the flag a gated field is announced by is not among them; the encode
+/// computes those from what is.
+pub trait ScoutSource {
+    /// The `version` field.
+    fn version(&self) -> u8;
+    /// The `cbyte` field.
+    fn cbyte(&self) -> u8;
+    /// The `zid` field.
+    fn zid(&self) -> Option<::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameRun<'_>, 16, 1>>;
+}
+
+/// A value of `Scout` held in the types a caller already has, which the
+/// encode alone reads (docs/adr/0180, D5): each list a slice of its
+/// entries' parts within its bound, each body its own parts in place and
+/// each byte string a run of slices. A consumer's value is read into it
+/// by [`Self::of`], the one way it reaches the encode.
 #[allow(dead_code)]
-#[derive(Debug, Clone, Copy)]
+#[repr(C)]
+#[derive(Debug, Clone)]
 pub struct ScoutParts<'a> {
     /// The `version` field.
     pub version: u8,
     /// The `cbyte` field.
     pub cbyte: u8,
     /// The `zid` field.
-    pub zid: Option<::sce_forge_runtime::codec::Bytes<'a, 16, 1>>,
+    pub zid: ::sce_forge_runtime::codec::Maybe<::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameRun<'a>, 16, 1>>,
 }
 
-impl<'a> ScoutSource for ScoutParts<'a> {
+impl<'a> ::sce_forge_runtime::__private::Form for ScoutParts<'a> {}
+
+impl<'a> ScoutForm for ScoutParts<'a> {
     fn version(&self) -> u8 {
         self.version
     }
@@ -300,11 +394,38 @@ impl<'a> ScoutSource for ScoutParts<'a> {
         self.cbyte
     }
     fn zid(&self) -> Option<::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 16, 1>> {
-        self.zid
+        self.zid.as_option().copied()
+    }
+    #[inline]
+    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
+        ScoutWire::write_printed(self, w)
     }
 }
 
-impl<S: ScoutStorage> ScoutSource for ScoutOwned<S> {
+#[allow(dead_code)]
+impl<'a> ScoutParts<'a> {
+    /// The parts of what `src` says, each accessor of [`ScoutSource`] read
+    /// once: the one way a consumer's value reaches the encode
+    /// (docs/adr/0180, D5).
+    pub fn of<S: ScoutSource + ?Sized>(src: &'a S) -> Self {
+        Self {
+            version: src.version(),
+            cbyte: src.cbyte(),
+            zid: src.zid().into(),
+        }
+    }
+
+    /// Encode the parts into the caller-owned sink: the bytes the codec's
+    /// `encode` writes for the value they hold, by the form the build gives
+    /// the codec.
+    pub fn encode<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
+        ScoutWire::encode_form(self, w)
+    }
+}
+
+impl<S: ScoutWrite> ::sce_forge_runtime::__private::Form for ScoutOwned<S> {}
+
+impl<S: ScoutWrite> ScoutForm for ScoutOwned<S> {
     fn version(&self) -> u8 {
         self.version
     }
@@ -312,31 +433,36 @@ impl<S: ScoutStorage> ScoutSource for ScoutOwned<S> {
         self.cbyte
     }
     fn zid(&self) -> Option<::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 16, 1>> {
-        self.zid.as_ref().map(::sce_forge_runtime::codec::Bounded::as_bytes)
+        self.zid.as_option().map(::sce_forge_runtime::codec::Bounded::as_bytes)
+    }
+    #[inline]
+    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
+        ScoutWire::write_printed(self, w)
     }
 }
 
-/// The codec `Scout` itself: what writes a value read through
-/// [`ScoutSource`], holding no value and naming no storage profile. Every
-/// form of the value, a parent and a view write through it, so a profile
-/// that cannot hold some field is never asked for here (docs/adr/0077 §7).
+/// The codec `Scout` itself: what writes a form of its value (its value,
+/// its view or its parts, [`ScoutParts`]), holding no value and naming no
+/// storage profile. A parent and every form write through it, so a
+/// profile that cannot hold some field is never asked for here
+/// (docs/adr/0077 §7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ScoutWire;
 
 #[allow(dead_code)]
 impl ScoutWire {
-    /// Encode what `src` says into the caller-owned sink: the bytes
-    /// `Scout::encode` writes for the value it holds, read through
-    /// [`ScoutSource`]. A length, a count or a gate flag is computed from what
-    /// `src` presents. Every value `src` can present has a frame, so the
+    /// Encode the value `src` holds into the caller-owned sink: the bytes
+    /// `Scout::encode` writes for it. A length, a count or a gate flag is
+    /// computed from what
+    /// `src` holds. Every value `src` can hold has a frame, so the
     /// only error is the sink's (docs/adr/0065).
-    pub fn encode_source<S: ScoutSource + ?Sized, K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> {
-        Self::write_source(src, w)
+    pub fn encode_form<S: ScoutForm + ?Sized, K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> {
+        Self::write_printed(src, w)
     }
 
-    /// [`Self::encode_source`] without the guard a parent has already made.
+    /// [`Self::encode_form`] without the guard a parent has already made.
     #[doc(hidden)]
-    pub fn write_source<S: ScoutSource + ?Sized, K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> {
+    pub fn write_printed<S: ScoutForm + ?Sized, K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> {
         let _p_cbyte_i_0: bool = src.zid().is_some();
         let _n_d_cbyte_zid_len_m1_0: usize = match src.zid() {
             Some(_v) => _v.len() - 1,
@@ -357,31 +483,31 @@ impl ScoutWire {
         Ok(())
     }
 
-    /// The bytes [`Self::write_source`] writes for `src`, counted with
+    /// The bytes [`Self::write_printed`] writes for `src`, counted with
     /// nothing written.
     #[doc(hidden)]
-    pub fn count_source<S: ScoutSource + ?Sized>(src: &S) -> usize {
+    pub fn count_printed<S: ScoutForm + ?Sized>(src: &S) -> usize {
         let mut _c = ::sce_forge_runtime::codec::CountSink::new();
-        let Ok(()) = Self::write_source(src, &mut _c);
+        let Ok(()) = Self::write_printed(src, &mut _c);
         _c.len()
     }
 }
 
-impl<S: ScoutSource + ?Sized> ::sce_forge_runtime::codec::SourceWrite<S> for ScoutWire {
+impl<S: ScoutForm + ?Sized> ::sce_forge_runtime::codec::SourceWrite<S> for ScoutWire {
     type Error<E> = E;
 
     fn write<K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> where CodecError: From<K::Error> {
-        Self::write_source(src, w)
+        <S as ScoutForm>::write_form(src, w)
     }
 }
 
 #[allow(dead_code)]
 impl ScoutWire {
-    /// The size of the frame [`Self::encode_source`] writes for `src`, found
+    /// The size of the frame [`Self::encode_form`] writes for `src`, found
     /// with nothing written: the encode refuses no value, so neither does
     /// this. The result writes the frame into a window of exactly that size
     /// and cannot fail.
-    pub fn measure<S: ScoutSource + ?Sized>(src: &S) -> ::sce_forge_runtime::codec::Measured<'_, Self, S> {
+    pub fn measure<S: ScoutForm + ?Sized>(src: &S) -> ::sce_forge_runtime::codec::Measured<'_, Self, S> {
         let Ok(measured) = ::sce_forge_runtime::codec::measure(src);
         measured
     }
@@ -389,9 +515,9 @@ impl ScoutWire {
     /// Write `src` into `window` in one pass and return the bytes it is, for a
     /// window as large as the caller can spare. On an error the window holds a
     /// prefix to discard; see [`::sce_forge_runtime::codec::write_window`].
-    pub fn write_window<S: ScoutSource + ?Sized>(src: &S, window: &mut [u8]) -> Result<usize, CodecError> {
+    pub fn write_window<S: ScoutForm + ?Sized>(src: &S, window: &mut [u8]) -> Result<usize, CodecError> {
         let mut sink = ::sce_forge_runtime::codec::SliceSink::new(window);
-        Self::write_source(src, &mut sink)?;
+        <S as ScoutForm>::write_form(src, &mut sink)?;
         Ok(sink.position())
     }
 }
@@ -401,11 +527,55 @@ impl ScoutWire {
 /// What a read of `ScoutView` asks of the hook it shows each chain entry to
 /// (docs/adr/0171): a `ChainHook` of the entry of every chain the read reaches, this
 /// codec's and those of every codec it reads. Every type that is all of them is one,
-/// `()` among them.
+/// `()` among them. The view's table shows each entry it reads to the `ChainHook` of
+/// the entry's type, which the trait answers (docs/adr/0180, D4).
 #[allow(dead_code)]
-pub trait ScoutHook<'f> {}
+pub trait ScoutHook<'f> {
+    /// Whether the `ChainHook` of the type of `entry`, an entry the view's table
+    /// reads, judges the entries of a chain by what it admits; `None` for an entry
+    /// of a type no chain the read reaches holds.
+    #[doc(hidden)]
+    fn table_admits(&self, _entry: &'static ::sce_forge_runtime::table::TableKey) -> Option<bool> {
+        None
+    }
+
+    /// Show `entry`, an entry of the chain `site` the view's table read, to the
+    /// `ChainHook` of its type; `None` for an entry of a type no chain the read
+    /// reaches holds.
+    #[doc(hidden)]
+    fn show_table_entry(
+        &mut self,
+        _site: ::sce_forge_runtime::codec::ChainSite,
+        _bytes: &'f [u8],
+        _entry: ::sce_forge_runtime::table::ShownEntry<'_, 'f>,
+    ) -> Option<Result<(), ::sce_forge_runtime::codec::EntryRefused>> {
+        None
+    }
+}
 
 impl<'f, H: ?Sized> ScoutHook<'f> for H {}
+
+/// A `ScoutHook` as the hook the table of `ScoutView` shows each chain entry to
+/// (docs/adr/0180, D4): each entry is shown to the `ChainHook` of its type, as the
+/// printed read shows it, and judged by what its chain admits where that hook reads
+/// as a participant.
+#[allow(dead_code)]
+pub struct ScoutTableHook<'h, H: ?Sized>(pub &'h mut H);
+
+impl<'f, H: ?Sized + ScoutHook<'f>> ::sce_forge_runtime::table::TableHook<'f> for ScoutTableHook<'_, H> {
+    fn admits(&self, entry: &'static ::sce_forge_runtime::table::TableKey) -> bool {
+        <H as ScoutHook<'f>>::table_admits(self.0, entry).unwrap_or(true)
+    }
+
+    fn entry(
+        &mut self,
+        site: ::sce_forge_runtime::codec::ChainSite,
+        bytes: &'f [u8],
+        entry: ::sce_forge_runtime::table::ShownEntry<'_, 'f>,
+    ) -> Result<(), ::sce_forge_runtime::codec::EntryRefused> {
+        <H as ScoutHook<'f>>::show_table_entry(self.0, site, bytes, entry).unwrap_or(Ok(()))
+    }
+}
 
 /// How a list of `Scout` reads its entries when it carries nothing from one
 /// entry to the next: one walk for every such list of every codec.
@@ -464,7 +634,7 @@ impl<'a> Scout<'a> {
     pub fn into_builder<D>(&self, _out: &mut ScoutIn<::sce_forge_runtime::codec::Lent<'a, D>>) -> Result<(), CodecError> where D: ScoutLentStorage {
         _out.version = self.version;
         _out.cbyte = self.cbyte;
-        _out.zid = self.zid;
+        _out.zid = self.zid.clone();
         Ok(())
     }
 }
@@ -523,7 +693,7 @@ impl<'a, D> ScoutIn<::sce_forge_runtime::codec::Lent<'a, D>> where D: ScoutLentS
         Ok(ScoutOwned {
             version: self.version,
             cbyte: self.cbyte,
-            zid: self.zid.map(|_v| _v.store::<S, ScoutZidField>()).transpose()?,
+            zid: self.zid.into_option().map(|_v| _v.store::<S, ScoutZidField>()).transpose()?.into(),
         })
     }
 
@@ -560,7 +730,7 @@ impl<S: ScoutStorage> ScoutOwned<S> {
     pub fn as_borrowed_into<'o>(&'o self, _out: &mut ScoutIn<::sce_forge_runtime::codec::Lent<'o, S>>) {
         _out.version = self.version;
         _out.cbyte = self.cbyte;
-        _out.zid = self.zid.as_ref().map(::sce_forge_runtime::codec::Bounded::as_bytes);
+        _out.zid = self.zid.as_option().map(::sce_forge_runtime::codec::Bounded::as_bytes).into();
         
     }
 
@@ -603,7 +773,7 @@ impl<'a, D> ScoutIn<::sce_forge_runtime::codec::Lent<'a, D>> where D: ScoutLentS
         Ok(ScoutOwned {
             version: self.version,
             cbyte: self.cbyte,
-            zid: self.zid.map(|_v| ::sce_forge_runtime::codec::Bounded::from_built(<S as ::sce_forge_runtime::codec::OriginBytes<ScoutZidField>>::bytes_from(origin, _v.into_inner()))).transpose()?,
+            zid: self.zid.into_option().map(|_v| ::sce_forge_runtime::codec::Bounded::from_built(<S as ::sce_forge_runtime::codec::OriginBytes<ScoutZidField>>::bytes_from(origin, _v.into_inner().as_slice()))).transpose()?.into(),
         })
     }
 }

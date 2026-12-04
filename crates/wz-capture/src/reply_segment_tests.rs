@@ -86,20 +86,26 @@ fn reply<'a>(
         header: network_eid::RESPONDER,
         body: ExtEntryVariant::CodecZenohExtZbuf(wz_codecs::lent::ExtZbuf {
             value_len: RESPONDER.len() as u64,
-            value: wz_codecs::Bounded::new(&RESPONDER[..]).unwrap(),
+            value: wz_codecs::Bytes::try_from(&RESPONDER[..]).unwrap(),
         }),
     };
     wz_codecs::lent::Response {
         header: wz_codecs::lent::Response::default().header | wz_codecs::wire_const::FLAG_N_N,
         request_id,
         keyexpr: sender_space(0, Some(key)),
-        extensions: Some(wz_codecs::Bounded::new([qos, responder].into_iter().collect()).unwrap()),
+        extensions: Some(
+            wz_codecs::Bounded::new(
+                wz_codecs::BoundedList::try_from_iter([qos, responder]).expect("two entries fit"),
+            )
+            .unwrap(),
+        )
+        .into(),
         body: wz_codecs::lent::ResponseVariant::CodecZenohReply(wz_codecs::lent::Reply {
             body: wz_codecs::lent::ReplyVariant::CodecZenohMsgPut(wz_codecs::lent::MsgPut {
-                payload_len: Some(payload.len() as u64),
+                payload_len: Some(payload.len() as u64).into(),
                 extensions_has_0x12: wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 {
                     extensions: None,
-                    payload: wz_codecs::Bounded::new(payload).unwrap(),
+                    payload: wz_codecs::Bytes::try_from(payload).unwrap(),
                 },
                 ..Default::default()
             }),

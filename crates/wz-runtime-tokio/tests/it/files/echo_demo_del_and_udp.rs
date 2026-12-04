@@ -67,8 +67,8 @@ async fn echo_msg_del_tcp_round_trip() {
         driver.open().await.expect("publisher open");
         let original = MsgDel {
             header: MID_Z_DEL,
-            timestamp: None,
-            extensions: None,
+            timestamp: Default::default(),
+            extensions: Default::default(),
         };
         let bytes = original.encode_to_vec();
         driver
@@ -123,14 +123,14 @@ async fn echo_msg_put_udp_round_trip() {
         driver.open().await.expect("publisher open");
         let original = MsgPut {
             header: MID_Z_PUT,
-            timestamp: None,
-            encoding: None,
+            timestamp: Default::default(),
+            encoding: Default::default(),
             extensions_has_0x12: wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 {
                 extensions: None,
-                payload: wz_codecs::Bounded::new(PUT_PAYLOAD).unwrap(),
+                payload: wz_codecs::Bytes::try_from(PUT_PAYLOAD).unwrap(),
             },
-            payload_len: Some(3),
-            slice_count: None,
+            payload_len: Some(3).into(),
+            slice_count: Default::default(),
         };
         let bytes = original.encode_to_vec();
         // Tiny grace so the subscriber's recv_from is ready; UDP

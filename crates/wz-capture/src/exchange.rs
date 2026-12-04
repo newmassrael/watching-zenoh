@@ -1696,8 +1696,8 @@ pub(crate) mod tests {
         Wireexpr {
             body: WireexprVariant::WireexprLocal(WireexprLocal {
                 id,
-                suffix_len: suffix.map(|s| s.len() as u64),
-                suffix: suffix.map(|s| wz_codecs::Bounded::new(s).unwrap()),
+                suffix_len: suffix.map(|s| s.len() as u64).into(),
+                suffix: suffix.map(|s| wz_codecs::Text::try_from(s).unwrap()).into(),
             }),
         }
     }
@@ -1710,8 +1710,8 @@ pub(crate) mod tests {
         Wireexpr {
             body: WireexprVariant::WireexprNonlocal(WireexprNonlocal {
                 id,
-                suffix_len: suffix.map(|s| s.len() as u64),
-                suffix: suffix.map(|s| wz_codecs::Bounded::new(s).unwrap()),
+                suffix_len: suffix.map(|s| s.len() as u64).into(),
+                suffix: suffix.map(|s| wz_codecs::Text::try_from(s).unwrap()).into(),
             }),
         }
     }
@@ -1765,10 +1765,10 @@ pub(crate) mod tests {
             rid,
             keyexpr,
             body: wz_codecs::lent::RequestVariant::CodecZenohMsgPut(wz_codecs::lent::MsgPut {
-                payload_len: Some(payload.len() as u64),
+                payload_len: Some(payload.len() as u64).into(),
                 extensions_has_0x12: wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 {
                     extensions: None,
-                    payload: wz_codecs::Bounded::new(payload).unwrap(),
+                    payload: wz_codecs::Bytes::try_from(payload).unwrap(),
                 },
                 ..Default::default()
             }),
@@ -1790,10 +1790,10 @@ pub(crate) mod tests {
             keyexpr,
             body: wz_codecs::lent::ResponseVariant::CodecZenohReply(wz_codecs::lent::Reply {
                 body: wz_codecs::lent::ReplyVariant::CodecZenohMsgPut(wz_codecs::lent::MsgPut {
-                    payload_len: Some(payload.len() as u64),
+                    payload_len: Some(payload.len() as u64).into(),
                     extensions_has_0x12: wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 {
                         extensions: None,
-                        payload: wz_codecs::Bounded::new(payload).unwrap(),
+                        payload: wz_codecs::Bytes::try_from(payload).unwrap(),
                     },
                     ..Default::default()
                 }),
@@ -1816,7 +1816,7 @@ pub(crate) mod tests {
             keyexpr,
             body: wz_codecs::lent::ResponseVariant::CodecZenohErr(wz_codecs::lent::Err {
                 payload_len: 3,
-                payload: wz_codecs::Bounded::new(b"nak" as &[u8]).unwrap(),
+                payload: wz_codecs::Bytes::try_from(b"nak" as &[u8]).unwrap(),
                 ..Default::default()
             }),
             ..Default::default()
@@ -1842,7 +1842,7 @@ pub(crate) mod tests {
                         | wz_session_core::wire_const::FLAG_D_N,
                     id,
                     keyexpr: sender_space(0, Some(suffix)),
-                    extensions: None,
+                    extensions: Default::default(),
                 },
             ),
             ..Default::default()

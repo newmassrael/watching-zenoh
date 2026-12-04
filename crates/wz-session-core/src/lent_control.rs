@@ -59,10 +59,9 @@
 //! literal-keyexpr sentinel, and a declaration of it
 //! has no meaning).
 
-use sce_forge_runtime::codec::{Bounded, CodecError};
+use sce_forge_runtime::codec::{Bounded, CodecError, FromEntries, Maybe};
 #[cfg(feature = "codec-declare")]
-use sce_forge_runtime::codec::{SceSink, SliceSink};
-use sce_forge_runtime::heapless::Vec as HeaplessVec;
+use sce_forge_runtime::codec::{Bytes, SceSink, SliceSink};
 use wz_codecs::ext_zint::ExtZint;
 use wz_codecs::lent::{
     ExtEntry, ExtEntryVariant, Interest, InterestBody, Wireexpr, WireexprLocal, WireexprVariant,
@@ -89,9 +88,9 @@ use crate::lent_layout::Layout;
 /// The chain a control message carries when it carries one extension: the one
 /// entry, in the codec's own fixed-capacity list of eight. The build checks that
 /// the list and the chain's bounds hold one entry.
-fn chain_of<'a, const MAX: usize, const MIN: usize>(
+fn chain_of<'a, L: FromEntries<ExtEntry<'a>>, const MAX: usize, const MIN: usize>(
     entry: ExtEntry<'a>,
-) -> Bounded<HeaplessVec<ExtEntry<'a>, 8>, MAX, MIN> {
+) -> Bounded<L, MAX, MIN> {
     Bounded::one(entry)
 }
 
@@ -229,17 +228,29 @@ impl NamedKeyexpr {
             body: ExtEntryVariant::CodecZenohExtZbuf(ExtZbuf {
                 value_len: value.len() as u64,
                 // A zbuf's bound is past any length a slice has, so every body is within it.
-                value: Bounded::new(value).unwrap_or_default(),
+                value: Bounded::try_from(value).unwrap_or_default(),
             }),
         }
     }
 
-    /// The extension's body as the codec's parts, borrowing this body: what a retraction laid out
-    /// from its parts carries.
-    pub fn parts(&self) -> Result<wz_codecs::ext_zbuf::ExtZbufParts<'_>, CodecError> {
-        Ok(wz_codecs::ext_zbuf::ExtZbufParts {
-            value: crate::codec_owned::sent(self.body.as_bytes())?,
-        })
+    /// The extension's value, borrowing this body: what a retraction laid out from its parts
+    /// lends its entry ([`Self::parts_entry`]).
+    pub fn value(&self) -> Result<Bytes<'_, 4294967295>, CodecError> {
+        Bytes::try_from(self.body.as_bytes())
+    }
+
+    /// The extension entry as the codec's parts, lending `value` ([`Self::value`]).
+    pub fn parts_entry<'v>(
+        value: &'v Bytes<'v, 4294967295>,
+    ) -> wz_codecs::ext_entry::ExtEntryParts<'v> {
+        wz_codecs::ext_entry::ExtEntryParts {
+            header: crate::declare_ext_keyexpr::KEYEXPR_EXT_HEADER,
+            body: wz_codecs::ext_entry::ExtEntryPartsBody::CodecZenohExtZbuf(
+                wz_codecs::ext_zbuf::ExtZbufParts {
+                    value: Bounded::lent(value),
+                },
+            ),
+        }
     }
 }
 
@@ -250,8 +261,8 @@ impl NamedKeyexpr {
 fn envelope<'a>(interest_id: Option<u64>, body: DeclareVariant<'a>) -> Declare<'a> {
     Declare {
         header: envelope_header(interest_id),
-        interest_id,
-        extensions: Some(envelope_chain()),
+        interest_id: interest_id.into(),
+        extensions: Maybe::some(envelope_chain()),
         body,
     }
 }
@@ -267,13 +278,9 @@ fn envelope_header(interest_id: Option<u64>) -> u8 {
     header
 }
 
-/// The `Declare` envelope's extension chain, in the list the lent `Declare` holds it in.
-#[cfg(feature = "codec-declare")]
-type EnvelopeChain<'a> = Bounded<HeaplessVec<ExtEntry<'a>, 8>, { usize::MAX }, 1>;
-
 /// The one `ext_qos` entry of [`QOS_DECLARE`] every `Declare` envelope carries.
 #[cfg(feature = "codec-declare")]
-fn envelope_chain<'a>() -> EnvelopeChain<'a> {
+fn envelope_chain<'a, L: FromEntries<ExtEntry<'a>>>() -> Bounded<L, { usize::MAX }, 1> {
     chain_of(qos_entry(QOS_DECLARE))
 }
 
@@ -288,8 +295,11 @@ pub(crate) fn local<'a>(
     Ok(Wireexpr {
         body: WireexprVariant::WireexprLocal(WireexprLocal {
             id: mapping_id,
-            suffix_len: suffix.map(|s| s.len() as u64),
-            suffix: suffix.map(crate::codec_owned::sent_suffix).transpose()?,
+            suffix_len: suffix.map(|s| s.len() as u64).into(),
+            suffix: suffix
+                .map(crate::codec_owned::sent_suffix)
+                .transpose()?
+                .into(),
         }),
     })
 }
@@ -318,7 +328,10 @@ fn local_parts(
 ) -> Result<wz_codecs::wireexpr_local::WireexprLocalParts<'_>, CodecError> {
     Ok(wz_codecs::wireexpr_local::WireexprLocalParts {
         id: mapping_id,
-        suffix: suffix.map(crate::codec_owned::sent_suffix).transpose()?,
+        suffix: suffix
+            .map(crate::codec_owned::sent_suffix)
+            .transpose()?
+            .into(),
     })
 }
 
@@ -332,8 +345,11 @@ fn nonlocal<'a>(
     Ok(Wireexpr {
         body: WireexprVariant::WireexprNonlocal(WireexprNonlocal {
             id: mapping_id,
-            suffix_len: suffix.map(|s| s.len() as u64),
-            suffix: suffix.map(crate::codec_owned::sent_suffix).transpose()?,
+            suffix_len: suffix.map(|s| s.len() as u64).into(),
+            suffix: suffix
+                .map(crate::codec_owned::sent_suffix)
+                .transpose()?
+                .into(),
         }),
     })
 }
@@ -374,7 +390,7 @@ fn kexpr_body(
         header: wire_const::D_MID_KEXPR | wire_const::FLAG_D_N,
         id: u64::from(mapping_id.get()),
         keyexpr: local(0, Some(suffix))?,
-        extensions: None,
+        extensions: Maybe::none(),
     })
 }
 
@@ -407,7 +423,7 @@ fn subscriber_body(
         header: wire_const::D_MID_SUBSCRIBER | n_flag(keyexpr_suffix),
         id: subscriber_id,
         keyexpr: local(keyexpr_mapping_id, keyexpr_suffix)?,
-        extensions: None,
+        extensions: Maybe::none(),
     })
 }
 
@@ -455,7 +471,7 @@ fn queryable_body(
         header,
         id: queryable_id,
         keyexpr: local(keyexpr_mapping_id, keyexpr_suffix)?,
-        extensions,
+        extensions: extensions.into(),
     })
 }
 
@@ -488,7 +504,7 @@ fn token_body(
         header: wire_const::D_MID_TOKEN | n_flag(keyexpr_suffix),
         id: token_id,
         keyexpr: local(keyexpr_mapping_id, keyexpr_suffix)?,
-        extensions: None,
+        extensions: Maybe::none(),
     })
 }
 
@@ -511,7 +527,7 @@ pub fn declare_subscriber_nonlocal(
             header: wire_const::D_MID_SUBSCRIBER | n_flag(keyexpr_suffix),
             id: subscriber_id,
             keyexpr: nonlocal(keyexpr_mapping_id, keyexpr_suffix)?,
-            extensions: None,
+            extensions: Maybe::none(),
         }),
     ))
 }
@@ -535,7 +551,7 @@ pub fn declare_queryable_nonlocal(
             header: wire_const::D_MID_QUERYABLE | n_flag(keyexpr_suffix),
             id: queryable_id,
             keyexpr: nonlocal(keyexpr_mapping_id, keyexpr_suffix)?,
-            extensions: None,
+            extensions: Maybe::none(),
         }),
     ))
 }
@@ -559,7 +575,7 @@ pub fn declare_token_nonlocal(
             header: wire_const::D_MID_TOKEN | n_flag(keyexpr_suffix),
             id: token_id,
             keyexpr: nonlocal(keyexpr_mapping_id, keyexpr_suffix)?,
-            extensions: None,
+            extensions: Maybe::none(),
         }),
     ))
 }
@@ -573,7 +589,7 @@ pub fn undeclare_kexpr<'a>(mapping_id: crate::wire_id::ExprId) -> Declare<'a> {
         DeclareVariant::CodecZenohUndeclKexpr(UndeclKexpr {
             header: wire_const::D_MID_UNDECL_KEXPR,
             id: u64::from(mapping_id),
-            extensions: None,
+            extensions: Maybe::none(),
         }),
     )
 }
@@ -587,7 +603,7 @@ pub fn undeclare_subscriber<'a>(subscriber_id: u64) -> Declare<'a> {
         DeclareVariant::CodecZenohUndeclSubscriber(UndeclSubscriber {
             header: wire_const::D_MID_UNDECL_SUBSCRIBER,
             id: subscriber_id,
-            extensions: None,
+            extensions: Maybe::none(),
         }),
     )
 }
@@ -601,7 +617,7 @@ pub fn undeclare_queryable<'a>(queryable_id: u64) -> Declare<'a> {
         DeclareVariant::CodecZenohUndeclQueryable(UndeclQueryable {
             header: wire_const::D_MID_UNDECL_QUERYABLE,
             id: queryable_id,
-            extensions: None,
+            extensions: Maybe::none(),
         }),
     )
 }
@@ -615,7 +631,7 @@ pub fn undeclare_token<'a>(token_id: u64) -> Declare<'a> {
         DeclareVariant::CodecZenohUndeclToken(UndeclToken {
             header: wire_const::D_MID_UNDECL_TOKEN,
             id: token_id,
-            extensions: None,
+            extensions: Maybe::none(),
         }),
     )
 }
@@ -633,7 +649,7 @@ pub fn undeclare_subscriber_naming(subscriber_id: u64, key: &NamedKeyexpr) -> De
         DeclareVariant::CodecZenohUndeclSubscriber(UndeclSubscriber {
             header: with_z(wire_const::D_MID_UNDECL_SUBSCRIBER),
             id: subscriber_id,
-            extensions: Some(chain_of(key.entry())),
+            extensions: Maybe::some(chain_of(key.entry())),
         }),
     )
 }
@@ -647,7 +663,7 @@ pub fn undeclare_queryable_naming(queryable_id: u64, key: &NamedKeyexpr) -> Decl
         DeclareVariant::CodecZenohUndeclQueryable(UndeclQueryable {
             header: with_z(wire_const::D_MID_UNDECL_QUERYABLE),
             id: queryable_id,
-            extensions: Some(chain_of(key.entry())),
+            extensions: Maybe::some(chain_of(key.entry())),
         }),
     )
 }
@@ -661,7 +677,7 @@ pub fn undeclare_token_naming(token_id: u64, key: &NamedKeyexpr) -> Declare<'_> 
         DeclareVariant::CodecZenohUndeclToken(UndeclToken {
             header: with_z(wire_const::D_MID_UNDECL_TOKEN),
             id: token_id,
-            extensions: Some(chain_of(key.entry())),
+            extensions: Maybe::some(chain_of(key.entry())),
         }),
     )
 }
@@ -678,7 +694,7 @@ pub fn declare_final<'a>() -> Declare<'a> {
 fn final_body<'a>() -> DeclFinal<'a> {
     DeclFinal {
         header: wire_const::D_MID_FINAL,
-        extensions: None,
+        extensions: Maybe::none(),
     }
 }
 
@@ -687,7 +703,7 @@ fn final_body<'a>() -> DeclFinal<'a> {
 #[cfg(feature = "codec-declare")]
 pub fn answering(mut declare: Declare<'_>, interest_id: u64) -> Declare<'_> {
     declare.header |= wire_const::FLAG_N_DECLARE_I;
-    declare.interest_id = Some(interest_id);
+    declare.interest_id.set(interest_id);
     declare
 }
 
@@ -809,10 +825,10 @@ pub fn interest<'a>(
                     Some(keyexpr_suffix.is_some()),
                     aggregate,
                 ),
-                keyexpr: Some(local(keyexpr_mapping_id, keyexpr_suffix)?),
+                keyexpr: Maybe::some(local(keyexpr_mapping_id, keyexpr_suffix)?),
             },
         ),
-        extensions: None,
+        extensions: Maybe::none(),
     })
 }
 
@@ -839,10 +855,10 @@ pub fn interest_unrestricted<'a>(
             future,
             InterestBody {
                 header: interest_body_header(InterestKinds::KEYEXPRS | kinds, None, aggregate),
-                keyexpr: None,
+                keyexpr: Maybe::none(),
             },
         ),
-        extensions: None,
+        extensions: Maybe::none(),
     }
 }
 
@@ -853,7 +869,7 @@ pub fn interest_unrestricted<'a>(
 /// `crate::interest_build::build_interest_propagated`, written in place.
 pub fn interest_propagated(mut interest: Interest<'_>) -> Interest<'_> {
     interest.header = with_z(interest.header);
-    interest.extensions = Some(chain_of(qos_entry(QOS_DECLARE)));
+    interest.extensions = Maybe::some(chain_of(qos_entry(QOS_DECLARE)));
     interest
 }
 
@@ -872,7 +888,8 @@ pub fn interest_exact<'a>(
         header: interest_body_header(kinds, keyexpr.map(|(_, suffix)| suffix.is_some()), false),
         keyexpr: keyexpr
             .map(|(mapping_id, suffix)| local(mapping_id, suffix))
-            .transpose()?,
+            .transpose()?
+            .into(),
     };
     let Some(arm) = interest_body_arm(current, future, body) else {
         return Err(CodecError::PresentIfMismatch);
@@ -881,7 +898,7 @@ pub fn interest_exact<'a>(
         header: interest_header(current, future),
         interest_id,
         header_c_or_f: Some(arm),
-        extensions: None,
+        extensions: Maybe::none(),
     })
 }
 
@@ -892,7 +909,7 @@ pub fn interest_final<'a>(interest_id: u64) -> Interest<'a> {
         header: interest_header(false, false),
         interest_id,
         header_c_or_f: None,
-        extensions: None,
+        extensions: Maybe::none(),
     }
 }
 
@@ -950,9 +967,9 @@ pub fn response_final<'a>(
     qos: QosLevel,
 ) -> wz_codecs::lent::ResponseFinal<'a> {
     let (header, extensions) = if qos == QosLevel::DEFAULT {
-        (0x1A, None)
+        (0x1A, Maybe::none())
     } else {
-        (with_z(0x1A), Some(chain_of(qos_entry(qos))))
+        (with_z(0x1A), Maybe::some(chain_of(qos_entry(qos))))
     };
     wz_codecs::lent::ResponseFinal {
         header,
@@ -1278,12 +1295,12 @@ impl LentDeclaration<'_> {
         };
         let qos = [ExtEntryParts {
             header: QOS_EXT_HEADER,
-            body: ExtEntryPartsBody::CodecZenohExtZint(&qos_value),
+            body: ExtEntryPartsBody::CodecZenohExtZint(qos_value),
         }];
         let envelope = |interest_id: Option<u64>| DeclareEnvelopeParts {
             header: envelope_header(interest_id),
-            interest_id,
-            extensions: Bounded::new(qos.as_slice()),
+            interest_id: interest_id.into(),
+            extensions: Maybe::some(Bounded::from(&qos)),
         };
         match *self {
             #[cfg(all(
@@ -1296,7 +1313,7 @@ impl LentDeclaration<'_> {
             Self::FinalReply { interest_id } => {
                 let body = wz_codecs::decl_final::DeclFinalParts {
                     header: wire_const::D_MID_FINAL,
-                    extensions: None,
+                    extensions: Maybe::none(),
                 };
                 let Ok(()) = DeclareWire::encode_codec_zenoh_decl_final(
                     &envelope(Some(interest_id)),
@@ -1318,13 +1335,13 @@ impl LentDeclaration<'_> {
             } => {
                 let key = local_parts(0, Some(keyexpr))?;
                 let keyexpr = WireexprParts {
-                    body: WireexprPartsBody::WireexprLocal(&key),
+                    body: WireexprPartsBody::WireexprLocal(key),
                 };
                 let body = wz_codecs::decl_subscriber::DeclSubscriberParts {
                     header: wire_const::D_MID_SUBSCRIBER,
                     id: subscriber_id,
-                    keyexpr: &keyexpr,
-                    extensions: None,
+                    keyexpr,
+                    extensions: Maybe::none(),
                 };
                 let Ok(()) = DeclareWire::encode_codec_zenoh_decl_subscriber(
                     &envelope(Some(interest_id)),
@@ -1349,20 +1366,24 @@ impl LentDeclaration<'_> {
                         crate::queryable_info::QueryableInfo::local(complete),
                     ),
                 };
+                // An info of the default values rides no extension.
+                let carried = usize::from(info_value.value != 0);
                 let info = [ExtEntryParts {
                     header: crate::queryable_info::QUERYABLE_INFO_EXT_HEADER,
-                    body: ExtEntryPartsBody::CodecZenohExtZint(&info_value),
+                    body: ExtEntryPartsBody::CodecZenohExtZint(info_value),
                 }];
                 let key = local_parts(0, Some(keyexpr))?;
                 let keyexpr = WireexprParts {
-                    body: WireexprPartsBody::WireexprLocal(&key),
+                    body: WireexprPartsBody::WireexprLocal(key),
                 };
                 let body = wz_codecs::decl_queryable::DeclQueryableParts {
                     header: wire_const::D_MID_QUERYABLE,
                     id: queryable_id,
-                    keyexpr: &keyexpr,
-                    extensions: // An info of the default values rides no extension.
-                    Bounded::new(info.get(..usize::from(info_value.value != 0)).unwrap_or_default()),
+                    keyexpr,
+                    extensions: Bounded::new(sce_forge_runtime::codec::FrameSlice::new(
+                        info.get(..carried).unwrap_or_default(),
+                    ))
+                    .into(),
                 };
                 let Ok(()) = DeclareWire::encode_codec_zenoh_decl_queryable(
                     &envelope(Some(interest_id)),
@@ -1381,13 +1402,13 @@ impl LentDeclaration<'_> {
             } => {
                 let key = local_parts(0, Some(keyexpr))?;
                 let keyexpr = WireexprParts {
-                    body: WireexprPartsBody::WireexprLocal(&key),
+                    body: WireexprPartsBody::WireexprLocal(key),
                 };
                 let body = wz_codecs::decl_kexpr::DeclKexprParts {
                     header: wire_const::D_MID_KEXPR,
                     id: u64::from(mapping_id.get()),
-                    keyexpr: &keyexpr,
-                    extensions: None,
+                    keyexpr,
+                    extensions: Maybe::none(),
                 };
                 let Ok(()) = DeclareWire::encode_codec_zenoh_decl_kexpr(
                     &envelope(Some(interest_id)),
@@ -1410,18 +1431,18 @@ impl LentDeclaration<'_> {
                 // The token responder's reply: its envelope carries no `ext_qos`.
                 let envelope = DeclareEnvelopeParts {
                     header: envelope_header(Some(interest_id)),
-                    interest_id: Some(interest_id),
-                    extensions: None,
+                    interest_id: Some(interest_id).into(),
+                    extensions: Maybe::none(),
                 };
                 let key = local_parts(0, Some(keyexpr))?;
                 let keyexpr = WireexprParts {
-                    body: WireexprPartsBody::WireexprLocal(&key),
+                    body: WireexprPartsBody::WireexprLocal(key),
                 };
                 let body = wz_codecs::decl_token::DeclTokenParts {
                     header: wire_const::D_MID_TOKEN,
                     id: token_id,
-                    keyexpr: &keyexpr,
-                    extensions: None,
+                    keyexpr,
+                    extensions: Maybe::none(),
                 };
                 let Ok(()) = DeclareWire::encode_codec_zenoh_decl_token(&envelope, &body, out);
             }
@@ -1439,13 +1460,13 @@ impl LentDeclaration<'_> {
             } => {
                 let key = local_parts(mapping_id, suffix)?;
                 let keyexpr = WireexprParts {
-                    body: WireexprPartsBody::WireexprLocal(&key),
+                    body: WireexprPartsBody::WireexprLocal(key),
                 };
                 let body = wz_codecs::decl_subscriber::DeclSubscriberParts {
                     header: wire_const::D_MID_SUBSCRIBER,
                     id,
-                    keyexpr: &keyexpr,
-                    extensions: None,
+                    keyexpr,
+                    extensions: Maybe::none(),
                 };
                 let Ok(()) =
                     DeclareWire::encode_codec_zenoh_decl_subscriber(&envelope(None), &body, out);
@@ -1468,20 +1489,24 @@ impl LentDeclaration<'_> {
                         crate::queryable_info::QueryableInfo::local(complete),
                     ),
                 };
+                // An info of the default values rides no extension.
+                let carried = usize::from(info_value.value != 0);
                 let info = [ExtEntryParts {
                     header: crate::queryable_info::QUERYABLE_INFO_EXT_HEADER,
-                    body: ExtEntryPartsBody::CodecZenohExtZint(&info_value),
+                    body: ExtEntryPartsBody::CodecZenohExtZint(info_value),
                 }];
                 let key = local_parts(mapping_id, suffix)?;
                 let keyexpr = WireexprParts {
-                    body: WireexprPartsBody::WireexprLocal(&key),
+                    body: WireexprPartsBody::WireexprLocal(key),
                 };
                 let body = wz_codecs::decl_queryable::DeclQueryableParts {
                     header: wire_const::D_MID_QUERYABLE,
                     id,
-                    keyexpr: &keyexpr,
-                    extensions: // An info of the default values rides no extension.
-                    Bounded::new(info.get(..usize::from(info_value.value != 0)).unwrap_or_default()),
+                    keyexpr,
+                    extensions: Bounded::new(sce_forge_runtime::codec::FrameSlice::new(
+                        info.get(..carried).unwrap_or_default(),
+                    ))
+                    .into(),
                 };
                 let Ok(()) =
                     DeclareWire::encode_codec_zenoh_decl_queryable(&envelope(None), &body, out);
@@ -1503,13 +1528,13 @@ impl LentDeclaration<'_> {
             } => {
                 let key = local_parts(mapping_id, suffix)?;
                 let keyexpr = WireexprParts {
-                    body: WireexprPartsBody::WireexprLocal(&key),
+                    body: WireexprPartsBody::WireexprLocal(key),
                 };
                 let body = wz_codecs::decl_token::DeclTokenParts {
                     header: wire_const::D_MID_TOKEN,
                     id,
-                    keyexpr: &keyexpr,
-                    extensions: None,
+                    keyexpr,
+                    extensions: Maybe::none(),
                 };
                 let Ok(()) =
                     DeclareWire::encode_codec_zenoh_decl_token(&envelope(None), &body, out);
@@ -1524,13 +1549,13 @@ impl LentDeclaration<'_> {
             Self::Keyexpr { mapping_id, suffix } => {
                 let key = local_parts(0, Some(suffix))?;
                 let keyexpr = WireexprParts {
-                    body: WireexprPartsBody::WireexprLocal(&key),
+                    body: WireexprPartsBody::WireexprLocal(key),
                 };
                 let body = wz_codecs::decl_kexpr::DeclKexprParts {
                     header: wire_const::D_MID_KEXPR,
                     id: u64::from(mapping_id.get()),
-                    keyexpr: &keyexpr,
-                    extensions: None,
+                    keyexpr,
+                    extensions: Maybe::none(),
                 };
                 let Ok(()) =
                     DeclareWire::encode_codec_zenoh_decl_kexpr(&envelope(None), &body, out);
@@ -1547,7 +1572,7 @@ impl LentDeclaration<'_> {
                 let body = wz_codecs::undecl_kexpr::UndeclKexprParts {
                     header: wire_const::D_MID_UNDECL_KEXPR,
                     id: u64::from(mapping_id),
-                    extensions: None,
+                    extensions: Maybe::none(),
                 };
                 let Ok(()) =
                     DeclareWire::encode_codec_zenoh_undecl_kexpr(&envelope(None), &body, out);
@@ -1560,15 +1585,15 @@ impl LentDeclaration<'_> {
                 )
             ))]
             Self::UndeclareSubscriber { id, key } => {
-                let value = key.map(NamedKeyexpr::parts).transpose()?;
-                let named = value.as_ref().map(|value| ExtEntryParts {
-                    header: crate::declare_ext_keyexpr::KEYEXPR_EXT_HEADER,
-                    body: ExtEntryPartsBody::CodecZenohExtZbuf(value),
-                });
+                let value = key.map(NamedKeyexpr::value).transpose()?;
+                let named = value.as_ref().map(NamedKeyexpr::parts_entry);
                 let body = wz_codecs::undecl_subscriber::UndeclSubscriberParts {
                     header: wire_const::D_MID_UNDECL_SUBSCRIBER,
                     id,
-                    extensions: Bounded::new(named.as_slice()),
+                    extensions: Bounded::new(sce_forge_runtime::codec::FrameSlice::new(
+                        named.as_slice(),
+                    ))
+                    .into(),
                 };
                 let Ok(()) =
                     DeclareWire::encode_codec_zenoh_undecl_subscriber(&envelope(None), &body, out);
@@ -1581,15 +1606,15 @@ impl LentDeclaration<'_> {
                 )
             ))]
             Self::UndeclareQueryable { id, key } => {
-                let value = key.map(NamedKeyexpr::parts).transpose()?;
-                let named = value.as_ref().map(|value| ExtEntryParts {
-                    header: crate::declare_ext_keyexpr::KEYEXPR_EXT_HEADER,
-                    body: ExtEntryPartsBody::CodecZenohExtZbuf(value),
-                });
+                let value = key.map(NamedKeyexpr::value).transpose()?;
+                let named = value.as_ref().map(NamedKeyexpr::parts_entry);
                 let body = wz_codecs::undecl_queryable::UndeclQueryableParts {
                     header: wire_const::D_MID_UNDECL_QUERYABLE,
                     id,
-                    extensions: Bounded::new(named.as_slice()),
+                    extensions: Bounded::new(sce_forge_runtime::codec::FrameSlice::new(
+                        named.as_slice(),
+                    ))
+                    .into(),
                 };
                 let Ok(()) =
                     DeclareWire::encode_codec_zenoh_undecl_queryable(&envelope(None), &body, out);
@@ -1606,15 +1631,15 @@ impl LentDeclaration<'_> {
                 )
             ))]
             Self::UndeclareToken { id, key } => {
-                let value = key.map(NamedKeyexpr::parts).transpose()?;
-                let named = value.as_ref().map(|value| ExtEntryParts {
-                    header: crate::declare_ext_keyexpr::KEYEXPR_EXT_HEADER,
-                    body: ExtEntryPartsBody::CodecZenohExtZbuf(value),
-                });
+                let value = key.map(NamedKeyexpr::value).transpose()?;
+                let named = value.as_ref().map(NamedKeyexpr::parts_entry);
                 let body = wz_codecs::undecl_token::UndeclTokenParts {
                     header: wire_const::D_MID_UNDECL_TOKEN,
                     id,
-                    extensions: Bounded::new(named.as_slice()),
+                    extensions: Bounded::new(sce_forge_runtime::codec::FrameSlice::new(
+                        named.as_slice(),
+                    ))
+                    .into(),
                 };
                 let Ok(()) =
                     DeclareWire::encode_codec_zenoh_undecl_token(&envelope(None), &body, out);
@@ -2156,7 +2181,7 @@ mod tests {
             _ => panic!("an ext_keyexpr entry is a ZBuf"),
         }
         assert_eq!(
-            *key.parts().expect("a body within its bound").value,
+            *key.value().expect("a body within its bound"),
             body.as_slice()
         );
     }
@@ -2899,7 +2924,7 @@ mod tests {
             .expect("decodes")
             .try_into_owned_in::<crate::transport_profile::TransportStorage>()
             .expect("owns");
-        assert_eq!(decoded.interest_id, None);
+        assert_eq!(decoded.interest_id, Default::default());
         assert_eq!(
             crate::declare_ext_qos::read_declare_qos(&decoded),
             QOS_DECLARE,
@@ -2914,7 +2939,10 @@ mod tests {
             (9, Some("q/k"))
         );
         assert!(
-            crate::queryable_info::read_queryable_info(queryable.extensions.as_deref()).complete,
+            crate::queryable_info::read_queryable_info(crate::held_list::HeldList::entries(
+                &queryable.extensions
+            ))
+            .complete,
             "the completeness rides the info extension"
         );
 
@@ -2945,7 +2973,7 @@ mod tests {
         );
         let body = crate::interest_build::interest_body(&decoded.header_c_or_f).expect("a body");
         assert!(body.su() && !body.qu() && !body.to() && !body.ag());
-        let keyexpr = body.keyexpr.as_ref().expect("a keyexpr");
+        let keyexpr = body.keyexpr.as_option().expect("a keyexpr");
         assert_eq!(
             crate::wireexpr_resolve::id_and_suffix(&keyexpr.body),
             (2, Some("i/**"))

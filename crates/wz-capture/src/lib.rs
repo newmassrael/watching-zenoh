@@ -13370,8 +13370,8 @@ mod datagram_tests {
         Wireexpr {
             body: WireexprVariant::WireexprLocal(WireexprLocal {
                 id,
-                suffix_len: suffix.map(|s| s.len() as u64),
-                suffix: suffix.map(|s| wz_codecs::Bounded::new(s).unwrap()),
+                suffix_len: suffix.map(|s| s.len() as u64).into(),
+                suffix: suffix.map(|s| wz_codecs::Text::try_from(s).unwrap()).into(),
             }),
         }
     }
@@ -13427,12 +13427,13 @@ mod datagram_tests {
                 timestamp: Some(wz_codecs::lent::Timestamp {
                     time: word,
                     zid_len: ZID.len() as u64,
-                    zid: wz_codecs::Bounded::new(&ZID[..]).unwrap(),
-                }),
-                payload_len: Some(payload.len() as u64),
+                    zid: wz_codecs::Bytes::try_from(&ZID[..]).unwrap(),
+                })
+                .into(),
+                payload_len: Some(payload.len() as u64).into(),
                 extensions_has_0x12: wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 {
                     extensions: None,
-                    payload: wz_codecs::Bounded::new(payload).unwrap(),
+                    payload: wz_codecs::Bytes::try_from(payload).unwrap(),
                 },
                 ..Default::default()
             }),
@@ -13455,10 +13456,10 @@ mod datagram_tests {
             header: wz_codecs::lent::Push::default().header | n_flag,
             keyexpr,
             body: wz_codecs::lent::PushVariant::CodecZenohMsgPut(wz_codecs::lent::MsgPut {
-                payload_len: Some(payload.len() as u64),
+                payload_len: Some(payload.len() as u64).into(),
                 extensions_has_0x12: wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 {
                     extensions: None,
-                    payload: wz_codecs::Bounded::new(payload).unwrap(),
+                    payload: wz_codecs::Bytes::try_from(payload).unwrap(),
                 },
                 ..Default::default()
             }),
@@ -13504,11 +13505,17 @@ mod datagram_tests {
             // 4-byte zid. Getting this wrong makes the decoder read the wrong
             // zid width, so it is spelled out rather than guessed.
             cbyte: 0x31,
-            zid: wz_codecs::Bounded::new(&[0xAAu8; 4] as &[u8]).unwrap(),
+            zid: wz_codecs::Bytes::try_from(&[0xAAu8; 4] as &[u8]).unwrap(),
             s: None,
             // A-gated: the ACK carries the cookie field, the SYN does not.
-            cookie_len: if is_ack { Some(0) } else { None },
-            cookie: is_ack.then(|| wz_codecs::Bounded::new(&[] as &[u8]).unwrap()),
+            cookie_len: if is_ack {
+                Some(0).into()
+            } else {
+                Default::default()
+            },
+            cookie: is_ack
+                .then(|| wz_codecs::Bytes::try_from(&[] as &[u8]).unwrap())
+                .into(),
         };
         // The S (resolution present) and A (is-ack) discriminators ride the
         // parent header, and the body says both: S by its size group, A by its
@@ -13548,8 +13555,14 @@ mod datagram_tests {
             &wz_codecs::open_body::OpenBody {
                 lease,
                 initial_sn,
-                cookie_len: if is_ack { None } else { Some(0) },
-                cookie: (!is_ack).then(|| wz_codecs::Bounded::new(&[] as &[u8]).unwrap()),
+                cookie_len: if is_ack {
+                    Default::default()
+                } else {
+                    Some(0).into()
+                },
+                cookie: (!is_ack)
+                    .then(|| wz_codecs::Bytes::try_from(&[] as &[u8]).unwrap())
+                    .into(),
             }
             .encode_to_vec(),
         );
@@ -13569,7 +13582,7 @@ mod datagram_tests {
         let body = wz_codecs::init_body::InitBody {
             version: 0x09,
             cbyte: 0x31,
-            zid: wz_codecs::Bounded::new(&[0xAAu8; 4] as &[u8]).unwrap(),
+            zid: wz_codecs::Bytes::try_from(&[0xAAu8; 4] as &[u8]).unwrap(),
             // The S flag announces BOTH size parameters: the resolution byte and
             // the batch size travel together, and leaving one out makes the
             // decoder read the next field's bytes as the missing one.
@@ -13577,8 +13590,14 @@ mod datagram_tests {
                 sn_res,
                 batch_size: u16::MAX,
             }),
-            cookie_len: if is_ack { Some(0) } else { None },
-            cookie: is_ack.then(|| wz_codecs::Bounded::new(&[] as &[u8]).unwrap()),
+            cookie_len: if is_ack {
+                Some(0).into()
+            } else {
+                Default::default()
+            },
+            cookie: is_ack
+                .then(|| wz_codecs::Bytes::try_from(&[] as &[u8]).unwrap())
+                .into(),
         };
         wire.extend_from_slice(&body.encode_to_vec());
         wire
@@ -14746,7 +14765,8 @@ mod datagram_tests {
         scout.set_what(0x03);
         scout.set_i(true);
         scout.set_zid_len_m1(3);
-        scout.zid = Some(wz_codecs::Bounded::new(&[0x11u8, 0x22, 0x33, 0x44] as &[u8]).unwrap());
+        scout.zid =
+            Some(wz_codecs::Bytes::try_from(&[0x11u8, 0x22, 0x33, 0x44] as &[u8]).unwrap()).into();
         let mut wire = alloc::vec![wz_session_core::wire_const::S_MID_SCOUT];
         wire.extend_from_slice(&scout.encode_to_vec());
         wire
@@ -14806,7 +14826,7 @@ mod datagram_tests {
             scout.set_what(0x03);
             scout.set_i(true);
             scout.set_zid_len_m1((zid.len() - 1) as u8);
-            scout.zid = Some(wz_codecs::Bounded::new(zid).unwrap());
+            scout.zid = Some(wz_codecs::Bytes::try_from(zid).unwrap()).into();
             let mut wire = alloc::vec![wz_session_core::wire_const::S_MID_SCOUT];
             wire.extend_from_slice(&scout.encode_to_vec());
             wire
@@ -14953,7 +14973,7 @@ mod datagram_tests {
             Ok(ScoutingFrame::Hello { body, .. }) => {
                 assert_eq!(body.version, 0x09);
                 assert_eq!(body.whatami(), 0x01, "the whatami must survive");
-                let locators = body.locators.as_ref().expect("the L flag was set");
+                let locators = body.locators.as_option().expect("the L flag was set");
                 assert_eq!(locators.len(), 1);
                 assert_eq!(
                     locators[0].locator.as_str(),
@@ -15203,7 +15223,7 @@ mod datagram_tests {
         let join = wz_codecs::join::Join {
             version: 0x09,
             cbyte: (3 << 4) | 0x01,
-            zid: wz_codecs::Bounded::new(&[1u8, 2, 3, 4] as &[u8]).unwrap(),
+            zid: wz_codecs::Bytes::try_from(&[1u8, 2, 3, 4] as &[u8]).unwrap(),
             s: None,
             lease: 10_000,
             next_sn_reliable: 7,
@@ -15356,7 +15376,7 @@ mod datagram_tests {
             version: 0x09,
             // whatami/zid-len carrier: 4-byte zid, whatami router.
             cbyte: (3 << 4) | 0x01,
-            zid: wz_codecs::Bounded::new(&[1u8, 2, 3, 4] as &[u8]).unwrap(),
+            zid: wz_codecs::Bytes::try_from(&[1u8, 2, 3, 4] as &[u8]).unwrap(),
             // S clear, so the size parameters are absent rather than
             // defaulted — the shape a JOIN takes when it accepts the peer's.
             s: None,
@@ -15521,10 +15541,10 @@ mod datagram_tests {
             let body = wz_codecs::init_body::InitBody {
                 version: 0x09,
                 cbyte: (3 << 4) | 0x01,
-                zid: wz_codecs::Bounded::new(&[1u8, 2, 3, 4] as &[u8]).unwrap(),
+                zid: wz_codecs::Bytes::try_from(&[1u8, 2, 3, 4] as &[u8]).unwrap(),
                 s: None,
-                cookie_len: None,
-                cookie: None,
+                cookie_len: Default::default(),
+                cookie: Default::default(),
             };
             let mut w = alloc::vec![wc::T_MID_INIT];
             w.extend_from_slice(&body.encode_to_vec());
@@ -15534,8 +15554,8 @@ mod datagram_tests {
             let body = wz_codecs::open_body::OpenBody {
                 lease: 10_000,
                 initial_sn: 0,
-                cookie_len: Some(2),
-                cookie: Some(wz_codecs::Bounded::new(&[0xABu8, 0xCD] as &[u8]).unwrap()),
+                cookie_len: Some(2).into(),
+                cookie: Some(wz_codecs::Bytes::try_from(&[0xABu8, 0xCD] as &[u8]).unwrap()).into(),
             };
             let mut w = alloc::vec![wc::T_MID_OPEN];
             w.extend_from_slice(&body.encode_to_vec());
@@ -15569,7 +15589,7 @@ mod datagram_tests {
             let body = wz_codecs::join::Join {
                 version: 0x09,
                 cbyte: (3 << 4) | 0x01,
-                zid: wz_codecs::Bounded::new(&[1u8, 2, 3, 4] as &[u8]).unwrap(),
+                zid: wz_codecs::Bytes::try_from(&[1u8, 2, 3, 4] as &[u8]).unwrap(),
                 s: None,
                 lease: 10_000,
                 next_sn_reliable: 0,
@@ -15781,8 +15801,8 @@ mod datagram_tests {
         let literal = |s: &'static str| Wireexpr {
             body: WireexprVariant::WireexprLocal(WireexprLocal {
                 id: 0,
-                suffix_len: Some(s.len() as u64),
-                suffix: Some(wz_codecs::Bounded::new(s).unwrap()),
+                suffix_len: Some(s.len() as u64).into(),
+                suffix: Some(wz_codecs::Text::try_from(s).unwrap()).into(),
             }),
         };
 
@@ -15802,10 +15822,10 @@ mod datagram_tests {
         // the two records that hold a Put say it: an inline payload of no bytes,
         // which is what the default used to mean.
         let empty_put = || wz_codecs::lent::MsgPut {
-            payload_len: Some(0),
+            payload_len: Some(0).into(),
             extensions_has_0x12: wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 {
                 extensions: None,
-                payload: wz_codecs::Bounded::new(&[] as &[u8]).unwrap(),
+                payload: wz_codecs::Bytes::try_from(&[] as &[u8]).unwrap(),
             },
             ..Default::default()
         };
@@ -15847,7 +15867,7 @@ mod datagram_tests {
                         | wz_session_core::wire_const::FLAG_D_N,
                     id: 1,
                     keyexpr: literal("census/declare"),
-                    extensions: None,
+                    extensions: Default::default(),
                 },
             ),
             ..Default::default()
@@ -16387,13 +16407,14 @@ mod datagram_tests {
             version: 0x09,
             cbyte: (((zid.len() as u8) - 1) << 4) | 0x01,
             zid: owned_bytes(&zid).expect("zid"),
-            num_locators: Some(1),
+            num_locators: Some(1).into(),
             locators: Some(wz_session_core::held_list::one_entry(
                 wz_codecs::locator::LocatorOwned {
                     locator_len: PEER_LOCATOR.len() as u64,
                     locator: owned_string(PEER_LOCATOR).expect("locator"),
                 },
-            )),
+            ))
+            .into(),
         };
         let body = owned
             .try_as_borrowed()
@@ -16410,9 +16431,9 @@ mod datagram_tests {
         let hello = wz_codecs::lent::Hello {
             version: 0x09,
             cbyte: (3 << 4) | 0x01,
-            zid: wz_codecs::Bounded::new(&[0x55u8, 0x66, 0x77, 0x88] as &[u8]).unwrap(),
-            num_locators: None,
-            locators: None,
+            zid: wz_codecs::Bytes::try_from(&[0x55u8, 0x66, 0x77, 0x88] as &[u8]).unwrap(),
+            num_locators: Default::default(),
+            locators: Default::default(),
         };
         let mut wire = alloc::vec![wz_session_core::wire_const::S_MID_HELLO];
         wire.extend_from_slice(&hello.encode_to_vec());
@@ -19878,7 +19899,7 @@ mod datagram_tests {
         let join = wz_codecs::join::Join {
             version: 0x09,
             cbyte: (3 << 4) | 0x01,
-            zid: wz_codecs::Bounded::new(&[0xA0u8, 0xA1, 0xA2, 0xA3] as &[u8]).unwrap(),
+            zid: wz_codecs::Bytes::try_from(&[0xA0u8, 0xA1, 0xA2, 0xA3] as &[u8]).unwrap(),
             s: Some(wz_codecs::join::JoinS {
                 sn_res: 0x00,
                 batch_size: 0x1000,

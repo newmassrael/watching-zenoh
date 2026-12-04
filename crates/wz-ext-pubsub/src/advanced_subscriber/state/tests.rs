@@ -252,6 +252,7 @@ fn a_lent_listener_alone_makes_no_map_and_is_heard_first() {
 /// so a field `State::write_in` left unwritten (the span samples are held back in, above all) is
 /// read as it was left. Turned red by a field written at another value than the builder's.
 #[cfg(feature = "engine-host")]
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn a_state_written_in_its_place_is_the_one_the_builder_makes() {
     let delivered = Arc::new(Mutex::new(Vec::<u8>::new()));
@@ -341,6 +342,10 @@ fn recovery_flush_reports_miss_for_unfilled_hole() {
 
 /// The periodic requests `state` hands, in the order it hands them.
 #[cfg(feature = "advanced-recovery")]
+#[cfg(any(
+    feature = "periodic-jobs-at-declare",
+    not(feature = "periodic-jobs-per-source")
+))]
 fn periodic(state: &mut State) -> Vec<RecoveryRequest> {
     let mut requests = Vec::new();
     state.periodic_requests(Job::Periodic, |request| {
@@ -354,6 +359,10 @@ fn periodic(state: &mut State) -> Vec<RecoveryRequest> {
 /// every retransmission source `_sn=last+1..` once, marking each with a GET
 /// in flight so a second tick is a no-op until the GET finalises.
 #[cfg(feature = "advanced-recovery")]
+#[cfg(any(
+    feature = "periodic-jobs-at-declare",
+    not(feature = "periodic-jobs-per-source")
+))]
 #[test]
 fn periodic_requests_reask_each_source_once() {
     let mut state = silent(true);
@@ -396,6 +405,10 @@ fn periodic_requests_reask_each_source_once() {
 /// zenoh-pico takes back the mark of a periodic get that failed. Turned red by a refused request
 /// whose mark stays: the source is then never asked again.
 #[cfg(feature = "advanced-recovery")]
+#[cfg(any(
+    feature = "periodic-jobs-at-declare",
+    not(feature = "periodic-jobs-per-source")
+))]
 #[test]
 fn a_periodic_get_that_does_not_go_out_is_asked_again_the_next_period() {
     let mut state = silent(true);
@@ -425,6 +438,10 @@ fn a_periodic_get_that_does_not_go_out_is_asked_again_the_next_period() {
 /// Turned red by a list shorter than the table: the request past it would be dropped, its source
 /// left unasked for a period.
 #[cfg(feature = "advanced-recovery")]
+#[cfg(any(
+    feature = "periodic-jobs-at-declare",
+    not(feature = "periodic-jobs-per-source")
+))]
 #[test]
 fn a_periods_list_holds_every_source_of_a_full_table() {
     let mut state = silent(true);
@@ -451,6 +468,10 @@ fn a_periods_list_holds_every_source_of_a_full_table() {
 /// its table, and the re-ask walks the rows in order, so a run is reproducible and needs no
 /// entropy.
 #[cfg(feature = "advanced-recovery")]
+#[cfg(any(
+    feature = "periodic-jobs-at-declare",
+    not(feature = "periodic-jobs-per-source")
+))]
 #[test]
 fn periodic_requests_come_in_the_order_the_sources_were_met() {
     let mut state = silent(true);
@@ -568,6 +589,10 @@ fn the_retention_sweep_reclaims_only_quiet_sources_that_no_token_calls_live() {
 /// Turned red by a finish that reaches the row by its slot alone (`Sources::tagged_mut` without
 /// the generation): the old get would close the new source's get.
 #[cfg(feature = "advanced-retention")]
+#[cfg(any(
+    feature = "periodic-jobs-at-declare",
+    not(feature = "periodic-jobs-per-source")
+))]
 #[test]
 fn a_get_whose_source_was_swept_closes_no_other_source() {
     let mut state = silent(true);
@@ -622,6 +647,7 @@ fn a_get_whose_source_was_swept_closes_no_other_source() {
 /// KNOWN source under the same in-flight pull must still recover, and a new
 /// source with NO pull in flight must still recover.
 #[cfg(feature = "advanced-history")]
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn a_beacon_from_a_new_source_is_skipped_only_while_a_global_pull_is_running() {
     let new_state = |global: usize| {
@@ -683,6 +709,7 @@ fn beacon_machine(contract: crate::advanced_contract::AdvancedContract, global: 
 /// makes the source's row, so the source's next beacon, the history get still out, is a met
 /// source's and asks.
 #[cfg(feature = "advanced-history")]
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn a_beacon_under_the_history_keeps_the_row_of_a_source_not_met_under_zenoh() {
     let mut state = beacon_machine(crate::advanced_contract::AdvancedContract::Zenoh, 1);
@@ -701,6 +728,7 @@ fn a_beacon_under_the_history_keeps_the_row_of_a_source_not_met_under_zenoh() {
 /// so every beacon until the history get ends is skipped alike; after its end the source is met
 /// by its beacon and asked.
 #[cfg(feature = "advanced-history")]
+#[cfg(any(feature = "contract-zenoh-pico", not(feature = "contract-zenoh")))]
 #[test]
 fn a_beacon_under_the_history_makes_no_row_under_zenoh_pico() {
     let mut state = beacon_machine(crate::advanced_contract::AdvancedContract::ZenohPico, 1);
@@ -721,6 +749,7 @@ fn a_beacon_under_the_history_makes_no_row_under_zenoh_pico() {
 /// Under zenoh a source nothing of which was delivered asks once per get: a beacon with its get
 /// out asks nothing. Something delivered, the rule is the same in both contracts.
 #[cfg(feature = "advanced-recovery")]
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn a_beacon_of_a_source_with_nothing_delivered_waits_for_its_get_under_zenoh() {
     let mut state = beacon_machine(crate::advanced_contract::AdvancedContract::Zenoh, 0);
@@ -736,6 +765,7 @@ fn a_beacon_of_a_source_with_nothing_delivered_waits_for_its_get_under_zenoh() {
 /// out or not, each ask one more get counted; once something of it is delivered, a beacon with
 /// a get out asks nothing, as under zenoh.
 #[cfg(feature = "advanced-recovery")]
+#[cfg(any(feature = "contract-zenoh-pico", not(feature = "contract-zenoh")))]
 #[test]
 fn a_beacon_of_a_source_with_nothing_delivered_asks_with_its_get_out_under_zenoh_pico() {
     let mut state = beacon_machine(crate::advanced_contract::AdvancedContract::ZenohPico, 0);
@@ -763,6 +793,7 @@ fn a_beacon_of_a_source_with_nothing_delivered_asks_with_its_get_out_under_zenoh
 /// does not take leaves the source with no job. Turned red by a job signal that reaches the
 /// callback by a path of its own, or none outside a walk.
 #[cfg(feature = "advanced-history")]
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn a_machine_without_an_engine_hands_its_job_starts_and_stops_to_its_callback() {
     let jobs = Arc::new(Mutex::new(Vec::<JobOut>::new()));
@@ -1657,7 +1688,7 @@ unsafe fn over_lent<'p>(
             0,
             usize::MAX,
             false,
-            crate::advanced_contract::AdvancedContract::Zenoh,
+            crate::advanced_contract::AdvancedContract::default(),
         )
     };
     state.on_sample = OnSample::boxed(owned_samples(Box::new(move |s: Sample| {

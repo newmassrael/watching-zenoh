@@ -49,16 +49,73 @@ impl<D: ::core::fmt::Debug + Clone + PartialEq + ::sce_forge_runtime::codec::Hol
 
 /// What a decode of a frame of the lifetime `'f` asks of a storage profile
 /// beside LinkstateListStorage: how it stores each field of that frame.
+/// Where the build reads the value by its table, the profile also states
+/// itself (LinkstateListStated, docs/adr/0180, D2).
 #[allow(dead_code)]
-pub trait LinkstateListFrom<'f>: LinkstateListStorage + super::linkstate::LinkstateFrom<'f> {}
+pub trait LinkstateListFrom<'f>: LinkstateListStorage + super::linkstate::LinkstateFrom<'f> {
+    /// Read a `LinkstateListIn` through `cursor` in the form the build
+    /// gives it: by its table, or by its printed body.
+    #[doc(hidden)]
+    fn read_by_form(cursor: &mut ::sce_forge_runtime::codec::SceReader<'f>) -> LinkstateListIn<Self>
+    where
+        Self: Sized;
 
-impl<'f, S: LinkstateListStorage + super::linkstate::LinkstateFrom<'f>> LinkstateListFrom<'f> for S {}
+    /// [`Self::read_by_form`] into `out`, which the read writes over.
+    #[doc(hidden)]
+    fn read_into_by_form(cursor: &mut ::sce_forge_runtime::codec::SceReader<'f>, out: &mut LinkstateListIn<Self>)
+    where
+        Self: Sized;
+}
 
+impl<'f, S: LinkstateListStorage + super::linkstate::LinkstateFrom<'f>> LinkstateListFrom<'f> for S {
+    #[inline]
+    fn read_by_form(cursor: &mut ::sce_forge_runtime::codec::SceReader<'f>) -> LinkstateListIn<S> {
+        LinkstateListIn::<S>::read(cursor)
+    }
+
+    #[inline]
+    fn read_into_by_form(cursor: &mut ::sce_forge_runtime::codec::SceReader<'f>, out: &mut LinkstateListIn<S>) {
+        LinkstateListIn::<S>::read_into(cursor, out);
+    }
+}
+
+/// What a table of `LinkstateListIn`, or of a codec it holds, asks of a
+/// storage profile beside LinkstateListStorage: that the profile and the
+/// container of each field state their layouts (docs/adr/0180, D2). The impls
+/// that read and write a value by its table ask it, and no public signature
+/// does; the profile holds every codec its build keeps printed without it.
+#[allow(dead_code)]
+pub trait LinkstateListStated: LinkstateListStorage + ::sce_forge_runtime::table::StatedProfile + ::sce_forge_runtime::table::StatesList<LinkstateListLinkStatesField> + super::linkstate::LinkstateStated {}
+
+impl<S: LinkstateListStorage + ::sce_forge_runtime::table::StatedProfile + ::sce_forge_runtime::table::StatesList<LinkstateListLinkStatesField> + super::linkstate::LinkstateStated> LinkstateListStated for S {}
+
+/// What an encode of `LinkstateListIn` asks of a storage profile beside
+/// LinkstateListStorage: that each codec it holds is written at the profile
+/// too, and where the build writes the value by its table, that the profile
+/// states itself (LinkstateListStated, docs/adr/0180, D2).
+#[allow(dead_code)]
+pub trait LinkstateListWrite: LinkstateListStorage + super::linkstate::LinkstateWrite {
+    /// Write `value` into `w` in the form the build gives it: by its table,
+    /// or by its printed body, with the flags a parent sets where the codec
+    /// has any (docs/adr/0180, D5).
+    #[doc(hidden)]
+    fn write_by_form<K: SceSink>(value: &LinkstateListIn<Self>, w: &mut K) -> Result<(), K::Error>
+    where
+        Self: Sized;
+}
+
+impl<S: LinkstateListStorage + super::linkstate::LinkstateWrite> LinkstateListWrite for S {
+    #[inline]
+    fn write_by_form<K: SceSink>(value: &LinkstateListIn<S>, w: &mut K) -> Result<(), K::Error> {
+        LinkstateListWire::write_printed(value, w)
+    }
+}
 // `LinkstateListIn<S>` is the one value this codec has, at the storage
 // profile `S` (docs/adr/0077 §7). `LinkstateList<'a>` is it on `Lent`, which
 // borrows bytes and text from the frame, and `LinkstateListOwned<S>` names it
 // at a profile that holds them.
 #[allow(dead_code)]
+#[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct LinkstateListIn<S: LinkstateListStorage> {
     pub num_link_states: u64,
@@ -112,7 +169,7 @@ impl<S: LinkstateListStorage> LinkstateListIn<S> {
     /// and the errors of [`Self::decode`], with each bounded list and embedded
     /// body built in the field where it will live.
     ///
-    /// `decode` returns its value, and a `heapless::Vec` moves by copying its
+    /// `decode` returns its value, and an inline list moves by copying its
     /// whole declared capacity, so every hop a decoded list takes on the way
     /// up (the struct literal, `Ok(..)`, a variant wrapper, the caller's own
     /// binding) copies the declared maximum however few entries the wire held.
@@ -179,8 +236,8 @@ impl<S: LinkstateListStorage> LinkstateListIn<S> {
     /// `CodecError::BufferOverflow` from a bounded sink when the destination
     /// has insufficient remaining capacity, and none from a sink that cannot
     /// refuse (`VecSink`, `CountSink`).
-    pub fn encode<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
-        LinkstateListWire::encode_source(self, w)
+    pub fn encode<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> where S: LinkstateListWrite {
+        LinkstateListWire::encode_form(self, w)
     }
 
     /// Heap-backed convenience facade. It reserves nothing, since the
@@ -196,111 +253,179 @@ impl<S: LinkstateListStorage> LinkstateListIn<S> {
     /// `no_std` builds without `alloc` only see the sink-based
     /// primary `encode`.
     #[cfg(feature = "alloc")]
-    pub fn encode_to_vec(&self) -> Vec<u8> {
+    pub fn encode_to_vec(&self) -> Vec<u8> where S: LinkstateListWrite {
         let mut _sce_v: Vec<u8> = Vec::new();
         let Ok(()) = self.encode(&mut VecSink::new(&mut _sce_v));
         _sce_v
     }
 }
 
-// ── Source (ADR 0058) ────────────────────────────────────────────────
-/// What a value of `LinkstateList` says: its presented fields. A length, a count
-/// or the flag a gated field is announced by is not among them; the
-/// encode computes those from what is ([`LinkstateListWire::encode_source`]).
-pub trait LinkstateListSource {
+// ── Form (docs/adr/0180, D5) ─────────────────────────────────────────
+/// The forms of `LinkstateList` its printed body writes, each read through these
+/// accessors and written by the form the build gives the codec. A length,
+/// a count or the flag a gated field is announced by is not among them;
+/// the encode computes those from what is.
+/// Sealed: the codec's own unit alone implements it, for its value, its view
+/// and its parts, so no writer is generic over a consumer's type; a
+/// consumer's value reaches the encode through [`LinkstateListSource`], by filling the
+/// parts ([`LinkstateListParts::of`]).
+#[doc(hidden)]
+pub trait LinkstateListForm: ::sce_forge_runtime::__private::Form {
     /// The `link_states` field.
-    fn link_states(&self) -> ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::linkstate::LinkstateSource> + Clone, { usize::MAX }>;
+    fn link_states(&self) -> ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::linkstate::LinkstateForm> + Clone, { usize::MAX }>;
+
+    /// Write the value into `w` by the form the build gives the codec: its
+    /// printed body, or its table. A parent writes a value it holds
+    /// through this, whatever form the value is in.
+    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error>;
 }
 
-impl<T: LinkstateListSource + ?Sized> LinkstateListSource for &T {
-    fn link_states(&self) -> ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::linkstate::LinkstateSource> + Clone, { usize::MAX }> {
+impl<T: LinkstateListForm + ?Sized> LinkstateListForm for &T {
+    fn link_states(&self) -> ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::linkstate::LinkstateForm> + Clone, { usize::MAX }> {
         (**self).link_states()
     }
+    #[inline]
+    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
+        (**self).write_form(w)
+    }
 }
 
-/// A value of `LinkstateList` held in the types a caller already has: a source
-/// ([`LinkstateListSource`]) whose lists are slices within their bounds and whose
-/// bodies are references.
+// ── Source (ADR 0058) ────────────────────────────────────────────────
+/// What a value of `LinkstateList` says: its presented fields, each in the type
+/// its parts hold it in.
+/// A consumer's type implements it, and its value reaches the encode through
+/// the parts it fills ([`LinkstateListParts::of`]), the one way in. A length, a count or
+/// the flag a gated field is announced by is not among them; the encode
+/// computes those from what is.
+pub trait LinkstateListSource {
+    /// The `link_states` field.
+    fn link_states(&self) -> ::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameSlice<'_, super::linkstate::LinkstateParts<'_>>, { usize::MAX }>;
+}
+
+/// A value of `LinkstateList` held in the types a caller already has, which the
+/// encode alone reads (docs/adr/0180, D5): each list a slice of its
+/// entries' parts within its bound, each body its own parts in place and
+/// each byte string a run of slices. A consumer's value is read into it
+/// by [`Self::of`], the one way it reaches the encode.
 #[allow(dead_code)]
-#[derive(Debug, Clone, Copy)]
+#[repr(C)]
+#[derive(Debug, Clone)]
 pub struct LinkstateListParts<'a> {
     /// The `link_states` field.
-    pub link_states: ::sce_forge_runtime::codec::Bounded<&'a [super::linkstate::LinkstateParts<'a>], { usize::MAX }>,
+    pub link_states: ::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameSlice<'a, super::linkstate::LinkstateParts<'a>>, { usize::MAX }>,
 }
 
-impl<'a> LinkstateListSource for LinkstateListParts<'a> {
-    fn link_states(&self) -> ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::linkstate::LinkstateSource> + Clone, { usize::MAX }> {
+impl<'a> ::sce_forge_runtime::__private::Form for LinkstateListParts<'a> {}
+
+impl<'a> LinkstateListForm for LinkstateListParts<'a> {
+    fn link_states(&self) -> ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::linkstate::LinkstateForm> + Clone, { usize::MAX }> {
         self.link_states.iter()
+    }
+    #[inline]
+    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
+        LinkstateListWire::write_printed(self, w)
     }
 }
 
-impl<S: LinkstateListStorage> LinkstateListSource for LinkstateListOwned<S> {
-    fn link_states(&self) -> ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::linkstate::LinkstateSource> + Clone, { usize::MAX }> {
+#[allow(dead_code)]
+impl<'a> LinkstateListParts<'a> {
+    /// The parts of what `src` says, each accessor of [`LinkstateListSource`] read
+    /// once: the one way a consumer's value reaches the encode
+    /// (docs/adr/0180, D5).
+    pub fn of<S: LinkstateListSource + ?Sized>(src: &'a S) -> Self {
+        Self {
+            link_states: src.link_states(),
+        }
+    }
+
+    /// Encode the parts into the caller-owned sink: the bytes the codec's
+    /// `encode` writes for the value they hold, by the form the build gives
+    /// the codec.
+    pub fn encode<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
+        LinkstateListWire::encode_form(self, w)
+    }
+}
+
+impl<S: LinkstateListWrite> ::sce_forge_runtime::__private::Form for LinkstateListOwned<S> {}
+
+impl<S: LinkstateListWrite> LinkstateListForm for LinkstateListOwned<S> {
+    fn link_states(&self) -> ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::linkstate::LinkstateForm> + Clone, { usize::MAX }> {
         self.link_states.list_iter()
     }
-}
-
-impl<'a> LinkstateListSource for LinkstateListView<'a> {
-    fn link_states(&self) -> ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::linkstate::LinkstateSource> + Clone, { usize::MAX }> {
-        self.link_states.iter()
+    #[inline]
+    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
+        LinkstateListWire::write_printed(self, w)
     }
 }
 
-/// The codec `LinkstateList` itself: what writes a value read through
-/// [`LinkstateListSource`], holding no value and naming no storage profile. Every
-/// form of the value, a parent and a view write through it, so a profile
-/// that cannot hold some field is never asked for here (docs/adr/0077 §7).
+impl<'a> ::sce_forge_runtime::__private::Form for LinkstateListView<'a> {}
+
+impl<'a> LinkstateListForm for LinkstateListView<'a> {
+    fn link_states(&self) -> ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::linkstate::LinkstateForm> + Clone, { usize::MAX }> {
+        self.link_states.iter()
+    }
+    #[inline]
+    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
+        LinkstateListWire::write_printed(self, w)
+    }
+}
+
+/// The codec `LinkstateList` itself: what writes a form of its value (its value,
+/// its view or its parts, [`LinkstateListParts`]), holding no value and naming no
+/// storage profile. A parent and every form write through it, so a
+/// profile that cannot hold some field is never asked for here
+/// (docs/adr/0077 §7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct LinkstateListWire;
 
 #[allow(dead_code)]
 impl LinkstateListWire {
-    /// Encode what `src` says into the caller-owned sink: the bytes
-    /// `LinkstateList::encode` writes for the value it holds, read through
-    /// [`LinkstateListSource`]. A length, a count or a gate flag is computed from what
-    /// `src` presents. Every value `src` can present has a frame, so the
+    /// Encode the value `src` holds into the caller-owned sink: the bytes
+    /// `LinkstateList::encode` writes for it. A length, a count or a gate flag is
+    /// computed from what
+    /// `src` holds. Every value `src` can hold has a frame, so the
     /// only error is the sink's (docs/adr/0065).
-    pub fn encode_source<S: LinkstateListSource + ?Sized, K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> {
-        Self::write_source(src, w)
+    pub fn encode_form<S: LinkstateListForm + ?Sized, K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> {
+        Self::write_printed(src, w)
     }
 
-    /// [`Self::encode_source`] without the guard a parent has already made.
+    /// [`Self::encode_form`] without the guard a parent has already made.
     #[doc(hidden)]
-    pub fn write_source<S: LinkstateListSource + ?Sized, K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> {
+    pub fn write_printed<S: LinkstateListForm + ?Sized, K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> {
         let _k_link_states: usize = src.link_states().len();
         let _d_num_link_states: u64 = ::sce_forge_runtime::codec::widen_usize(_k_link_states);
         ::sce_forge_runtime::cold::put_vle(w, _d_num_link_states, 64)?;
         for _e in src.link_states() {
-            super::linkstate::LinkstateWire::write_source(&_e, w)?;
+            super::linkstate::LinkstateForm::write_form(&_e, w)?;
         }
         Ok(())
     }
 
-    /// The bytes [`Self::write_source`] writes for `src`, counted with
+    /// The bytes [`Self::write_printed`] writes for `src`, counted with
     /// nothing written.
     #[doc(hidden)]
-    pub fn count_source<S: LinkstateListSource + ?Sized>(src: &S) -> usize {
+    pub fn count_printed<S: LinkstateListForm + ?Sized>(src: &S) -> usize {
         let mut _c = ::sce_forge_runtime::codec::CountSink::new();
-        let Ok(()) = Self::write_source(src, &mut _c);
+        let Ok(()) = Self::write_printed(src, &mut _c);
         _c.len()
     }
 }
 
-impl<S: LinkstateListSource + ?Sized> ::sce_forge_runtime::codec::SourceWrite<S> for LinkstateListWire {
+impl<S: LinkstateListForm + ?Sized> ::sce_forge_runtime::codec::SourceWrite<S> for LinkstateListWire {
     type Error<E> = E;
 
     fn write<K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> where CodecError: From<K::Error> {
-        Self::write_source(src, w)
+        <S as LinkstateListForm>::write_form(src, w)
     }
 }
 
 #[allow(dead_code)]
 impl LinkstateListWire {
-    /// The size of the frame [`Self::encode_source`] writes for `src`, found
+    /// The size of the frame [`Self::encode_form`] writes for `src`, found
     /// with nothing written: the encode refuses no value, so neither does
     /// this. The result writes the frame into a window of exactly that size
     /// and cannot fail.
-    pub fn measure<S: LinkstateListSource + ?Sized>(src: &S) -> ::sce_forge_runtime::codec::Measured<'_, Self, S> {
+    pub fn measure<S: LinkstateListForm + ?Sized>(src: &S) -> ::sce_forge_runtime::codec::Measured<'_, Self, S> {
         let Ok(measured) = ::sce_forge_runtime::codec::measure(src);
         measured
     }
@@ -308,9 +433,9 @@ impl LinkstateListWire {
     /// Write `src` into `window` in one pass and return the bytes it is, for a
     /// window as large as the caller can spare. On an error the window holds a
     /// prefix to discard; see [`::sce_forge_runtime::codec::write_window`].
-    pub fn write_window<S: LinkstateListSource + ?Sized>(src: &S, window: &mut [u8]) -> Result<usize, CodecError> {
+    pub fn write_window<S: LinkstateListForm + ?Sized>(src: &S, window: &mut [u8]) -> Result<usize, CodecError> {
         let mut sink = ::sce_forge_runtime::codec::SliceSink::new(window);
-        Self::write_source(src, &mut sink)?;
+        <S as LinkstateListForm>::write_form(src, &mut sink)?;
         Ok(sink.position())
     }
 }
@@ -320,11 +445,61 @@ impl LinkstateListWire {
 /// What a read of `LinkstateListView` asks of the hook it shows each chain entry to
 /// (docs/adr/0171): a `ChainHook` of the entry of every chain the read reaches, this
 /// codec's and those of every codec it reads. Every type that is all of them is one,
-/// `()` among them.
+/// `()` among them. The view's table shows each entry it reads to the `ChainHook` of
+/// the entry's type, which the trait answers (docs/adr/0180, D4).
 #[allow(dead_code)]
-pub trait LinkstateListHook<'f>: super::linkstate::LinkstateHook<'f> {}
+pub trait LinkstateListHook<'f>: super::linkstate::LinkstateHook<'f> {
+    /// Whether the `ChainHook` of the type of `entry`, an entry the view's table
+    /// reads, judges the entries of a chain by what it admits; `None` for an entry
+    /// of a type no chain the read reaches holds.
+    #[doc(hidden)]
+    fn table_admits(&self, entry: &'static ::sce_forge_runtime::table::TableKey) -> Option<bool> {
+        if let Some(admits) = <Self as super::linkstate::LinkstateHook<'f>>::table_admits(self, entry) {
+            return Some(admits);
+        }
+        None
+    }
+
+    /// Show `entry`, an entry of the chain `site` the view's table read, to the
+    /// `ChainHook` of its type; `None` for an entry of a type no chain the read
+    /// reaches holds.
+    #[doc(hidden)]
+    fn show_table_entry(
+        &mut self,
+        site: ::sce_forge_runtime::codec::ChainSite,
+        bytes: &'f [u8],
+        entry: ::sce_forge_runtime::table::ShownEntry<'_, 'f>,
+    ) -> Option<Result<(), ::sce_forge_runtime::codec::EntryRefused>> {
+        if let Some(shown) = <Self as super::linkstate::LinkstateHook<'f>>::show_table_entry(self, site, bytes, entry) {
+            return Some(shown);
+        }
+        None
+    }
+}
 
 impl<'f, H: ?Sized> LinkstateListHook<'f> for H where H: super::linkstate::LinkstateHook<'f> {}
+
+/// A `LinkstateListHook` as the hook the table of `LinkstateListView` shows each chain entry to
+/// (docs/adr/0180, D4): each entry is shown to the `ChainHook` of its type, as the
+/// printed read shows it, and judged by what its chain admits where that hook reads
+/// as a participant.
+#[allow(dead_code)]
+pub struct LinkstateListTableHook<'h, H: ?Sized>(pub &'h mut H);
+
+impl<'f, H: ?Sized + LinkstateListHook<'f>> ::sce_forge_runtime::table::TableHook<'f> for LinkstateListTableHook<'_, H> {
+    fn admits(&self, entry: &'static ::sce_forge_runtime::table::TableKey) -> bool {
+        <H as LinkstateListHook<'f>>::table_admits(self.0, entry).unwrap_or(true)
+    }
+
+    fn entry(
+        &mut self,
+        site: ::sce_forge_runtime::codec::ChainSite,
+        bytes: &'f [u8],
+        entry: ::sce_forge_runtime::table::ShownEntry<'_, 'f>,
+    ) -> Result<(), ::sce_forge_runtime::codec::EntryRefused> {
+        <H as LinkstateListHook<'f>>::show_table_entry(self.0, site, bytes, entry).unwrap_or(Ok(()))
+    }
+}
 
 /// How a list of `LinkstateList` reads its entries when it carries nothing from one
 /// entry to the next: one walk for every such list of every codec.
@@ -373,6 +548,7 @@ impl<'a> ::sce_forge_runtime::codec::EntryCarriers for LinkstateListView<'a> {
 pub type LinkstateListLinkStatesWalk = super::linkstate::LinkstateWalk;
 
 #[allow(dead_code)]
+#[repr(C)]
 #[derive(Default, Debug, Clone, PartialEq)]
 pub struct LinkstateListView<'a> {
     pub num_link_states: u64,
@@ -436,11 +612,17 @@ impl<'a> LinkstateListView<'a> {
         #[allow(clippy::needless_late_init)]
         let link_states: Bounded<ListView<'a, super::linkstate::LinkstateWalk, 0>, { usize::MAX }>;
         {
+            if num_link_states > 4294967295 {
+                cursor.fail(CodecError::TooManyElements);
+            }
             let _rest = cursor.rest();
             let mut _count: u32 = 0;
             for _ in 0..num_link_states {
                 if cursor.failed() {
                     break;
+                }
+                if _count == 4294967295 {
+                    cursor.fail(CodecError::TooManyElements);
                 }
                 LinkstateView::read_with(cursor, _hook);
                 _count += u32::from(!cursor.failed());
@@ -498,7 +680,7 @@ impl<'a> LinkstateListView<'a> {
     /// from, so a frame `decode` accepted in a form that is not canonical is
     /// not passed on as it came.
     pub fn encode<S: SceSink>(&self, w: &mut S) -> Result<(), S::Error> {
-        LinkstateListWire::encode_source(self, w)
+        LinkstateListWire::encode_form(self, w)
     }
 
     /// Heap-backed convenience facade over [`Self::encode`], which refuses no

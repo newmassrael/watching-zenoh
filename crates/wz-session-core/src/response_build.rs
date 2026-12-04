@@ -265,7 +265,7 @@ fn response_naming(
         header: 0x1B | crate::wireexpr_build::key_flags(key),
         request_id,
         keyexpr: crate::wireexpr_build::key_wireexpr(key)?,
-        extensions: None,
+        extensions: Default::default(),
         body,
     })
 }
@@ -328,11 +328,11 @@ pub fn build_response_err_empty(
         keyexpr: WireexprOwned {
             body: WireexprOwnedVariant::WireexprLocal(WireexprLocalOwned {
                 id: 0,
-                suffix_len: None,
-                suffix: None,
+                suffix_len: Default::default(),
+                suffix: Default::default(),
             }),
         },
-        extensions: None,
+        extensions: Default::default(),
         body: ResponseOwnedVariant::CodecZenohErr(err_owned(payload)?),
     })
 }
@@ -370,8 +370,8 @@ fn reply_owned(payload: &[u8]) -> Result<ReplyOwned, CodecError> {
     // W3: bounded payload copy in, fallible past declared capacity.
     Ok(ReplyOwned {
         header: 0x04,
-        consolidation: None,
-        extensions: None,
+        consolidation: Default::default(),
+        extensions: Default::default(),
         body: ReplyOwnedVariant::CodecZenohMsgPut(crate::put_payload::inline(payload)?),
     })
 }
@@ -547,8 +547,8 @@ fn err_owned(payload: &[u8]) -> Result<ErrOwned, CodecError> {
     // W3: bounded payload copy in, fallible past declared capacity.
     Ok(ErrOwned {
         header: 0x05,
-        encoding: None,
-        extensions: None,
+        encoding: Default::default(),
+        extensions: Default::default(),
         payload_len: payload.len() as u64,
         payload: owned_bytes(payload)?,
     })
@@ -689,7 +689,7 @@ fn stamp_envelope_extensions(
     }
     crate::ext_nodeid::apply_chain_z_bits(&mut exts);
     response.header |= 0x80; // _Z_FLAG_Z_Z on Response envelope
-    response.extensions = Some(crate::held_list::held(exts)?);
+    response.extensions = Some(crate::held_list::held(exts)?).into();
     Ok(())
 }
 
@@ -914,13 +914,13 @@ impl ResponseReplyBuilder {
             // shape keeps the one-shot helpers unchanged.
             reply.body = ReplyOwnedVariant::CodecZenohMsgDel(MsgDelOwned {
                 header: 0x02, // _Z_MID_Z_DEL
-                timestamp: None,
-                extensions: None,
+                timestamp: Default::default(),
+                extensions: Default::default(),
             });
         }
         if let Some(mode) = self.consolidation {
             reply.header |= 0x20; // _Z_FLAG_Z_R_C
-            reply.consolidation = Some(u64::from(mode.wire_byte()));
+            reply.consolidation = Some(u64::from(mode.wire_byte())).into();
         }
         // Stamp the inner body's value timestamp + T-flag (0x20), on
         // whichever arm survived the del-swap above. Mirrors the Push
@@ -929,11 +929,11 @@ impl ResponseReplyBuilder {
         if let Some(ts) = reply_timestamp {
             match &mut reply.body {
                 ReplyOwnedVariant::CodecZenohMsgPut(put) => {
-                    put.timestamp = Some(ts);
+                    put.timestamp = Some(ts).into();
                     put.header |= 0x20; // _Z_FLAG_Z_P_T
                 }
                 ReplyOwnedVariant::CodecZenohMsgDel(del) => {
-                    del.timestamp = Some(ts);
+                    del.timestamp = Some(ts).into();
                     del.header |= 0x20; // _Z_FLAG_Z_D_T
                 }
                 _ => {}
@@ -945,7 +945,7 @@ impl ResponseReplyBuilder {
         // Mirrors the Push path's `build_msg_put_with_meta` E-flag OR.
         if let Some(enc) = reply_encoding {
             if let ReplyOwnedVariant::CodecZenohMsgPut(put) = &mut reply.body {
-                put.encoding = Some(enc);
+                put.encoding = Some(enc).into();
                 put.header |= 0x40; // _Z_FLAG_Z_P_E
             }
         }
@@ -1021,7 +1021,7 @@ impl ResponseReplyBuilder {
                 }
                 if !exts.is_empty() {
                     crate::ext_nodeid::apply_chain_z_bits(&mut exts);
-                    del.extensions = Some(crate::held_list::held(exts)?);
+                    del.extensions = Some(crate::held_list::held(exts)?).into();
                     del.header |= 0x80; // _Z_FLAG_Z_Z
                 }
             }
@@ -1196,9 +1196,10 @@ impl ResponseErrBuilder {
             let packed = (id << 1) | if has_schema { 1 } else { 0 };
             err.encoding = Some(EncodingOwned {
                 packed_id: packed,
-                schema_len: schema.as_ref().map(|s| s.len() as u64),
-                schema: schema.as_deref().map(owned_bytes).transpose()?,
-            });
+                schema_len: schema.as_ref().map(|s| s.len() as u64).into(),
+                schema: schema.as_deref().map(owned_bytes).transpose()?.into(),
+            })
+            .into();
         }
         if let Some((zid, eid, sn)) = self.source_info {
             // _Z_FLAG_Z_Z(0x80) signals ext-chain presence to the
@@ -1211,7 +1212,8 @@ impl ResponseErrBuilder {
             // session_glue.rs:2772-2782).
             err.extensions = Some(crate::held_list::one_entry(encode_source_info_ext_entry(
                 &zid, eid, sn,
-            )?));
+            )?))
+            .into();
         }
         let mut response = response_naming(
             self.request_id,
@@ -1458,7 +1460,7 @@ mod tests {
                 match &reply.body {
                     ReplyOwnedVariant::CodecZenohMsgPut(put) => {
                         assert_eq!(put.header, 0x01);
-                        assert_eq!(put.payload_len, Some(11));
+                        assert_eq!(put.payload_len, Some(11).into());
                         assert_eq!(
                             crate::put_payload::inline_bytes(put),
                             Some(&b"hello-reply"[..])
@@ -2428,7 +2430,7 @@ mod tests {
             ResponseOwnedVariant::CodecZenohReply(reply) => match &reply.body {
                 ReplyOwnedVariant::CodecZenohMsgPut(put) => {
                     assert_eq!(put.header & 0x20, 0x20, "MsgPut T-flag (0x20) set");
-                    let got = put.timestamp.as_ref().expect("timestamp field present");
+                    let got = put.timestamp.as_option().expect("timestamp field present");
                     assert_eq!(got.time, 0xDEAD_BEEF);
                     assert_eq!(got.zid.as_slice(), &[0xAA, 0xBB]);
                 }
@@ -2456,10 +2458,12 @@ mod tests {
             ResponseOwnedVariant::CodecZenohReply(reply) => match &reply.body {
                 ReplyOwnedVariant::CodecZenohMsgPut(put) => {
                     assert_eq!(put.header & 0x40, 0x40, "MsgPut E-flag (0x40) set");
-                    let got = put.encoding.as_ref().expect("encoding field present");
+                    let got = put.encoding.as_option().expect("encoding field present");
                     assert_eq!(got.packed_id, 13);
                     assert_eq!(
-                        got.schema.as_ref().map(|s| s.as_bytes().into_inner()),
+                        got.schema
+                            .as_option()
+                            .map(|s| s.as_bytes().into_inner().as_slice()),
                         Some(&b"application/json"[..])
                     );
                 }
@@ -2660,7 +2664,7 @@ mod tests {
                 ReplyOwnedVariant::CodecZenohMsgDel(del) => {
                     let exts = del
                         .extensions
-                        .as_ref()
+                        .as_option()
                         .expect("the Del body carries a body ext chain");
                     assert_eq!(
                         crate::attachment::decode_attachment_ext(
@@ -2832,7 +2836,10 @@ mod tests {
                         0x80,
                         "Del Z-flag set (source_info ext chain)"
                     );
-                    let exts = del.extensions.as_ref().expect("Del body ext chain present");
+                    let exts = del
+                        .extensions
+                        .as_option()
+                        .expect("Del body ext chain present");
                     assert_eq!(exts.len(), 1, "source_info is the sole Del body ext");
                     assert_eq!(
                         exts[0].header, 0x41,

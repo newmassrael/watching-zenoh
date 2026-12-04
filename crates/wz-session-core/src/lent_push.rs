@@ -18,11 +18,14 @@
 //! keyexpr is `id == 0` with the suffix inline, there is no extension, and the body
 //! is the bare Put header, no optional field, then the payload.
 
-#[cfg(all(feature = "pubsub-qos", feature = "storage-profile"))]
+#[cfg(any(
+    all(feature = "pubsub-qos", feature = "storage-profile"),
+    all(feature = "storage-profile", feature = "alloc")
+))]
 use sce_forge_runtime::codec::Bounded;
 use sce_forge_runtime::codec::CodecError;
 #[cfg(all(feature = "storage-profile", feature = "alloc"))]
-use sce_forge_runtime::codec::SceSink;
+use sce_forge_runtime::codec::{Bytes, FrameSlice, SceSink};
 #[cfg(all(feature = "pubsub-qos", feature = "storage-profile"))]
 use wz_codecs::ext_zint::ExtZint;
 #[cfg(all(feature = "pubsub-qos", feature = "storage-profile"))]
@@ -67,7 +70,7 @@ use crate::codec_owned::sent_suffix as suffix_field;
 fn plain_put(value: &[u8]) -> Result<MsgPut<'_>, CodecError> {
     Ok(MsgPut {
         header: PUT_HEADER,
-        payload_len: Some(value.len() as u64),
+        payload_len: Some(value.len() as u64).into(),
         extensions_has_0x12: MsgPutExtensionsHas0x12::NotHas0x12 {
             extensions: None,
             payload: crate::codec_owned::sent(value)?,
@@ -89,11 +92,11 @@ pub fn literal_put<'a>(keyexpr_suffix: &'a str, value: &'a [u8]) -> Result<Push<
         keyexpr: Wireexpr {
             body: WireexprVariant::WireexprLocal(WireexprLocal {
                 id: 0,
-                suffix_len: Some(keyexpr_suffix.len() as u64),
-                suffix: Some(suffix_field(keyexpr_suffix)?),
+                suffix_len: Some(keyexpr_suffix.len() as u64).into(),
+                suffix: Some(suffix_field(keyexpr_suffix)?).into(),
             }),
         },
-        extensions: None,
+        extensions: Default::default(),
         body: PushVariant::CodecZenohMsgPut(plain_put(value)?),
     })
 }
@@ -108,11 +111,11 @@ pub fn literal_del(keyexpr_suffix: &str) -> Result<Push<'_>, CodecError> {
         keyexpr: Wireexpr {
             body: WireexprVariant::WireexprLocal(WireexprLocal {
                 id: 0,
-                suffix_len: Some(keyexpr_suffix.len() as u64),
-                suffix: Some(suffix_field(keyexpr_suffix)?),
+                suffix_len: Some(keyexpr_suffix.len() as u64).into(),
+                suffix: Some(suffix_field(keyexpr_suffix)?).into(),
             }),
         },
-        extensions: None,
+        extensions: Default::default(),
         body: PushVariant::CodecZenohMsgDel(wz_codecs::lent::MsgDel {
             // The Del's MID, with no timestamp and no extension.
             header: 0x02,
@@ -202,11 +205,11 @@ pub fn put_with_qos<'a>(
         keyexpr: Wireexpr {
             body: WireexprVariant::WireexprLocal(WireexprLocal {
                 id: mapping_id,
-                suffix_len: suffix.map(|text| text.len() as u64),
-                suffix: suffix.map(suffix_field).transpose()?,
+                suffix_len: suffix.map(|text| text.len() as u64).into(),
+                suffix: suffix.map(suffix_field).transpose()?.into(),
             }),
         },
-        extensions: None,
+        extensions: Default::default(),
         body: PushVariant::CodecZenohMsgPut(plain_put(value)?),
     };
     #[cfg(feature = "pubsub-qos")]
@@ -218,7 +221,8 @@ pub fn put_with_qos<'a>(
             body: ExtEntryVariant::CodecZenohExtZint(ExtZint {
                 value: u64::from(qos.raw),
             }),
-        }));
+        }))
+        .into();
         // The Push header says an outer chain follows.
         push.header |= 0x80;
     }
@@ -543,10 +547,10 @@ fn lay_push(
     // `N` flag).
     let local = WireexprLocalParts {
         id: mapping_id,
-        suffix: suffix.map(suffix_field).transpose()?,
+        suffix: suffix.map(suffix_field).transpose()?.into(),
     };
     let keyexpr = WireexprParts {
-        body: WireexprPartsBody::WireexprLocal(&local),
+        body: WireexprPartsBody::WireexprLocal(local),
     };
     // The outer chain: the QoS unless it is the default byte, then the timestamp stack.
     let qos_body = ExtZintParts {
@@ -554,39 +558,40 @@ fn lay_push(
     };
     let qos_entry = qos_rides(qos).then_some(ExtEntryParts {
         header: QOS_EXT_HEADER,
-        body: ExtEntryPartsBody::CodecZenohExtZint(&qos_body),
+        body: ExtEntryPartsBody::CodecZenohExtZint(qos_body),
     });
     // The stack's body is described as its bytes: a field of the codec is a slice, and the
     // stack is a list of interceptions held apart.
     #[cfg(feature = "pubsub-ts-stack")]
     let stack_bytes = body.stack.map(crate::ts_stack::TsStack::encode);
     #[cfg(feature = "pubsub-ts-stack")]
-    let stack_body = stack_bytes
+    let stack_body: Option<Bytes<'_, 4294967295>> = stack_bytes
         .as_deref()
-        .map(|bytes| {
-            Ok::<_, CodecError>(ExtZbufParts {
-                value: crate::codec_owned::sent(bytes)?,
-            })
-        })
+        .map(crate::codec_owned::sent)
         .transpose()?;
     #[cfg(feature = "pubsub-ts-stack")]
     let stack_entry = stack_body.as_ref().map(|stack| ExtEntryParts {
         header: crate::ts_stack::TS_STACK_EXT_HEADER,
-        body: ExtEntryPartsBody::CodecZenohExtZbuf(stack),
+        body: ExtEntryPartsBody::CodecZenohExtZbuf(ExtZbufParts {
+            value: Bounded::lent(stack),
+        }),
     });
     #[cfg(not(feature = "pubsub-ts-stack"))]
     let stack_entry = None;
     let mut outer = [crate::lent_layout::UNUSED_ENTRY; OUTER_ENTRIES];
     let outer = crate::lent_layout::filled(&mut outer, [qos_entry, stack_entry]);
-    let timestamp = body
+    let stamp_zid: Option<Bytes<'_, 16>> = body
         .timestamp
-        .map(|stamp| {
-            Ok::<_, CodecError>(TimestampParts {
-                time: stamp.time,
-                zid: crate::codec_owned::sent(stamp.zid_prefix())?,
-            })
-        })
+        .map(|stamp| crate::codec_owned::sent(stamp.zid_prefix()))
         .transpose()?;
+    let timestamp = || {
+        body.timestamp
+            .zip(stamp_zid.as_ref())
+            .map(|(stamp, zid)| TimestampParts {
+                time: stamp.time,
+                zid: Bounded::lent(zid),
+            })
+    };
     // The body's chain: the source info, then the attachment.
     #[cfg(feature = "pubsub-source-info")]
     let identity = body
@@ -596,35 +601,31 @@ fn lay_push(
         })
         .transpose()?;
     #[cfg(feature = "pubsub-source-info")]
-    let source_info = identity
+    let source_info: Option<Bytes<'_, 4294967295>> = identity
         .as_ref()
-        .map(|identity| {
-            Ok::<_, CodecError>(ExtZbufParts {
-                value: crate::codec_owned::sent(identity.value())?,
-            })
-        })
+        .map(|identity| crate::codec_owned::sent(identity.value()))
         .transpose()?;
     #[cfg(feature = "pubsub-source-info")]
     let source_info_entry = source_info.as_ref().map(|source_info| ExtEntryParts {
         header: crate::ext_header::body_eid::SOURCE_INFO,
-        body: ExtEntryPartsBody::CodecZenohExtZbuf(source_info),
+        body: ExtEntryPartsBody::CodecZenohExtZbuf(ExtZbufParts {
+            value: Bounded::lent(source_info),
+        }),
     });
     #[cfg(not(feature = "pubsub-source-info"))]
     let source_info_entry = None;
     let attachment = body
         .attachment
         .map(|(id, bytes)| {
-            Ok::<_, CodecError>((
-                id,
-                ExtZbufParts {
-                    value: crate::codec_owned::sent(bytes)?,
-                },
-            ))
+            let bytes: Bytes<'_, 4294967295> = crate::codec_owned::sent(bytes)?;
+            Ok::<_, CodecError>((id, bytes))
         })
         .transpose()?;
     let attachment_entry = attachment.as_ref().map(|(id, attachment)| ExtEntryParts {
         header: crate::ext_header::EXT_ENC_ZBUF | *id,
-        body: ExtEntryPartsBody::CodecZenohExtZbuf(attachment),
+        body: ExtEntryPartsBody::CodecZenohExtZbuf(ExtZbufParts {
+            value: Bounded::lent(attachment),
+        }),
     });
     let mut chain = [crate::lent_layout::UNUSED_ENTRY; BODY_ENTRIES];
     let chain = crate::lent_layout::filled(&mut chain, [source_info_entry, attachment_entry]);
@@ -635,28 +636,29 @@ fn lay_push(
             | FLAG_PUSH_M
             | if suffix.is_some() { FLAG_PUSH_N } else { 0 }
             | if outer.is_empty() { 0 } else { FLAG_PUSH_Z },
-        keyexpr: &keyexpr,
+        keyexpr,
         // A chain of no entry is none: the bounds of a chain hold one entry or more.
-        extensions: sce_forge_runtime::codec::Bounded::new(&*outer),
+        extensions: Bounded::new(FrameSlice::new(outer)).into(),
     };
     if put {
-        let encoding = body
+        let schema: Option<Bytes<'_, 255>> = body
             .encoding
-            .map(|encoding| {
-                Ok::<_, CodecError>(EncodingParts {
-                    packed_id: encoding.packed_id,
-                    schema: encoding.schema.map(crate::codec_owned::sent).transpose()?,
-                })
-            })
+            .and_then(|encoding| encoding.schema)
+            .map(crate::codec_owned::sent)
             .transpose()?;
+        let encoding = body.encoding.map(|encoding| EncodingParts {
+            packed_id: encoding.packed_id,
+            schema: schema.as_ref().map(Bounded::lent).into(),
+        });
+        let payload: Bytes<'_, 4294967295> = crate::codec_owned::sent(value)?;
         let message = MsgPutParts {
             header: PUT_HEADER,
-            timestamp: timestamp.as_ref(),
-            encoding: encoding.as_ref(),
+            timestamp: timestamp().into(),
+            encoding: encoding.into(),
             extensions_has_0x12: MsgPutExtensionsHas0x12::NotHas0x12 {
                 // `None` for a chain of no entry.
                 extensions: sce_forge_runtime::codec::Chain::new(&*chain),
-                payload: crate::codec_owned::sent(value)?,
+                payload: Bounded::lent(&payload),
             },
         };
         let Ok(()) = PushWire::encode_codec_zenoh_msg_put(&envelope, &message, out);
@@ -664,8 +666,8 @@ fn lay_push(
         // A Del carries no encoding.
         let message = MsgDelParts {
             header: DEL_HEADER,
-            timestamp: timestamp.as_ref(),
-            extensions: sce_forge_runtime::codec::Bounded::new(&*chain),
+            timestamp: timestamp().into(),
+            extensions: Bounded::new(FrameSlice::new(chain)).into(),
         };
         let Ok(()) = PushWire::encode_codec_zenoh_msg_del(&envelope, &message, out);
     }
@@ -800,9 +802,11 @@ mod tests {
     fn a_composed_put_carries_the_header_its_bytes_carry() {
         let read_back = |push: &Push<'_>| {
             let bytes = push.encode_to_vec();
-            wz_codecs::push::PushView::decode(&mut sce_forge_runtime::codec::SceCursor::new(&bytes))
-                .expect("its own bytes decode")
-                .header
+            let view = wz_codecs::push::PushView::decode(
+                &mut sce_forge_runtime::codec::SceCursor::new(&bytes),
+            )
+            .expect("its own bytes decode");
+            view.header
         };
         let literal = literal_put("demo/test", b"v").expect("a literal put");
         assert_eq!(read_back(&literal), literal.header, "literal");

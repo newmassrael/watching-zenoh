@@ -235,7 +235,7 @@ impl TimestampHint {
     ) -> Self {
         Self {
             time: ts.time,
-            zid: TimestampZid::new(ts.zid.as_bytes().into_inner()).unwrap_or_default(),
+            zid: TimestampZid::new(ts.zid.as_bytes().into_inner().as_slice()).unwrap_or_default(),
         }
     }
 
@@ -261,7 +261,7 @@ impl TimestampHint {
         Ok(wz_codecs::lent::Timestamp {
             time: self.time,
             zid_len: self.zid.len() as u64,
-            zid: Bounded::new(self.zid.as_slice()).ok_or(CodecError::LengthOutOfRange)?,
+            zid: Bounded::try_from(self.zid.as_slice())?,
         })
     }
 }
@@ -348,8 +348,8 @@ impl EncodingHint {
             // `Option<Vec<u8>>` at the projection boundary.
             schema: encoding
                 .schema
-                .as_ref()
-                .map(|s| s.as_bytes().into_inner().to_vec()),
+                .as_option()
+                .map(|s| s.as_bytes().into_inner().as_slice().to_vec()),
         }
     }
 
@@ -374,10 +374,7 @@ impl EncodingHint {
     pub fn from_view(encoding: &wz_codecs::lent::Encoding<'_>) -> Self {
         Self {
             packed_id: encoding.packed_id,
-            schema: encoding
-                .schema
-                .as_ref()
-                .map(|s| s.as_bytes().into_inner().to_vec()),
+            schema: encoding.schema.as_option().map(|s| s.inner().to_vec()),
         }
     }
 
@@ -446,14 +443,11 @@ impl<'a> EncodingRef<'a> {
     #[cfg(feature = "alloc")]
     pub fn to_codec(self) -> Result<wz_codecs::lent::Encoding<'a>, CodecError> {
         let schema_len = self.schema.map(|s| s.len() as u64);
-        let schema = self
-            .schema
-            .map(|s| Bounded::new(s).ok_or(CodecError::LengthOutOfRange))
-            .transpose()?;
+        let schema = self.schema.map(Bounded::try_from).transpose()?;
         Ok(wz_codecs::lent::Encoding {
             packed_id: self.packed_id,
-            schema_len,
-            schema,
+            schema_len: schema_len.into(),
+            schema: schema.into(),
         })
     }
 }
@@ -1327,7 +1321,7 @@ mod tests {
         assert_eq!(hint.view().to_hint(), hint);
         let codec = hint.to_codec().expect("a short schema has a frame");
         assert_eq!(codec.packed_id, 0x0b);
-        assert_eq!(codec.schema_len, Some(8));
+        assert_eq!(codec.schema_len, Some(8).into());
     }
 
     /// A session's zid makes the same identity the checked constructor does, at both ends
@@ -1549,8 +1543,8 @@ mod tests {
     fn encoding_hint_from_codec_round_trips_fields() {
         let codec: wz_codecs::encoding::EncodingOwned = wz_codecs::encoding::EncodingOwned {
             packed_id: 0x1234,
-            schema_len: Some(4),
-            schema: Some(crate::codec_owned::owned_bytes(b"text").unwrap()),
+            schema_len: Some(4).into(),
+            schema: Some(crate::codec_owned::owned_bytes(b"text").unwrap()).into(),
         };
         let hint = EncodingHint::from_codec(&codec);
         assert_eq!(hint.packed_id, 0x1234);
@@ -1562,8 +1556,8 @@ mod tests {
     fn encoding_hint_from_codec_preserves_absent_schema() {
         let codec: wz_codecs::encoding::EncodingOwned = wz_codecs::encoding::EncodingOwned {
             packed_id: 0x4000,
-            schema_len: None,
-            schema: None,
+            schema_len: Default::default(),
+            schema: Default::default(),
         };
         let hint = EncodingHint::from_codec(&codec);
         assert_eq!(hint.packed_id, 0x4000);
@@ -1842,7 +1836,7 @@ mod tests {
             ext.header = header;
             ext.body = ExtEntryVariant::CodecZenohExtZbuf(wz_codecs::lent::ExtZbuf {
                 value_len: payload.len() as u64,
-                value: wz_codecs::Bounded::new(payload.as_slice()).unwrap(),
+                value: sce_forge_runtime::codec::Bytes::try_from(payload.as_slice()).unwrap(),
             });
             ext.try_into_owned().unwrap()
         };
@@ -1882,7 +1876,7 @@ mod tests {
         ext.set_enc(0x02);
         ext.body = ExtEntryVariant::CodecZenohExtZbuf(wz_codecs::lent::ExtZbuf {
             value_len: payload.len() as u64,
-            value: wz_codecs::Bounded::new(payload.as_slice()).unwrap(),
+            value: sce_forge_runtime::codec::Bytes::try_from(payload.as_slice()).unwrap(),
         });
         let si = extract_source_info(&[ext.try_into_owned().unwrap()]).unwrap();
         let mut expected_zid = [0u8; 16];
@@ -1903,7 +1897,7 @@ mod tests {
         // header says zidlen 16, but payload only has 1 byte.
         ext.body = ExtEntryVariant::CodecZenohExtZbuf(wz_codecs::lent::ExtZbuf {
             value_len: 1,
-            value: wz_codecs::Bounded::new(&[0xF0u8] as &[u8]).unwrap(),
+            value: sce_forge_runtime::codec::Bytes::try_from(&[0xF0u8] as &[u8]).unwrap(),
         });
         assert!(extract_source_info(&[ext.try_into_owned().unwrap()]).is_none());
     }
@@ -1915,7 +1909,7 @@ mod tests {
         ext.set_enc(0x02);
         ext.body = ExtEntryVariant::CodecZenohExtZbuf(wz_codecs::lent::ExtZbuf {
             value_len: 0,
-            value: wz_codecs::Bounded::new(&[] as &[u8]).unwrap(),
+            value: sce_forge_runtime::codec::Bytes::try_from(&[] as &[u8]).unwrap(),
         });
         assert!(extract_source_info(&[ext.try_into_owned().unwrap()]).is_none());
     }
@@ -1935,7 +1929,7 @@ mod tests {
         ext.set_enc(0x02);
         ext.body = ExtEntryVariant::CodecZenohExtZbuf(wz_codecs::lent::ExtZbuf {
             value_len: payload.len() as u64,
-            value: wz_codecs::Bounded::new(payload.as_slice()).unwrap(),
+            value: sce_forge_runtime::codec::Bytes::try_from(payload.as_slice()).unwrap(),
         });
         let si = extract_source_info(&[ext.try_into_owned().unwrap()]).unwrap();
         let mut expected_zid = [0u8; 16];

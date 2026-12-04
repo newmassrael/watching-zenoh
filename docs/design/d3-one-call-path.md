@@ -205,7 +205,7 @@ z_get                                                  L4 export
         CoopEngine::get_on -> ask_legs -> hold_leg     engine: the get's row begun in L3, legs, sends
   reply arrives: GetCall::hand -> ReplyCallback::call  engine -> port
     get_callback::call                                 L4: ReplyMarshal built, the gate applied
-      keep_reply_copy (when kept)                      L4: an owned copy of the reply
+      clone_reply_marshal (when kept)                  L4: one copy, then a count of it
       the C function
   end: end_get                                         L4: the place given back
 ```
@@ -224,9 +224,19 @@ z_get                                                  L4 export (G1 of U2)
 ```
 
 What disappears: `GetRecord`/`GetPlace` in the door (the get's record is the L3 get row, P1), `GetAsk`,
-`ReplyCallback` (the port's erased callback), `get_callback`'s second marshal, `keep_reply_copy` (a kept
-reply is a count of L3's held reply, as a kept query became a count in U6-3), the reply gate (L3's row
-judges the reply's key, as U6-3 made it judge a query's reply), the door's options copy (U2 G1).
+`ReplyCallback` (the port's erased callback), `get_callback`'s second marshal, `keep_reply_copy`, the
+reply gate (L3's row judges the reply's key, as U6-3 made it judge a query's reply), the door's options
+copy (U2 G1).
+
+A kept reply is counted by the door's object, which the C program owns, as a kept query is since U6-3:
+a reply lent to a callback is copied once, into one place of the pool of replies whose parts lie in one
+block of their own length (the body a kept sample is copied by), and every owned reply or owned error of
+it after that is one count more of the same object, which the last owner's drop gives back
+(`crates/wz-capi-pico/src/get.rs` @ `unsafe fn clone_reply_marshal(`). A count of a reply held by L3
+was weighed and rejected: L3 holds no reply that is handed out unconsolidated (the callback is lent a
+view of the frame), so it would need a table of counted rows of its own, which must outlive the session
+(a C program reads a kept reply after its session is closed) and whose rows are of a fixed size, the
+longest key and the largest reply, where the door's block is the reply's own length.
 
 ### 2.6 Answering (`z_queryable` callback, `z_query_reply`, `z_query_reply_err`, `z_query_reply_del`, `z_query_clone`)
 

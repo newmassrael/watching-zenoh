@@ -79,7 +79,11 @@ async fn accepting(
     let carried = match parse_inbound(&init_ack).expect("wz parses its own InitAck") {
         InboundFrame::Init {
             is_ack: true, body, ..
-        } => body.cookie.map(|c| c.to_vec()).unwrap_or_default(),
+        } => body
+            .cookie
+            .into_option()
+            .map(|c| c.to_vec())
+            .unwrap_or_default(),
         other => panic!("not an InitAck: {other:?}"),
     };
     Some((driver, actions, engine, carried))

@@ -62,7 +62,7 @@ macro_rules! view_chain_headers {
     ($view:expr) => {
         $view
             .extensions
-            .as_ref()
+            .as_option()
             .map(|list| list.inner().iter())
             .into_iter()
             .flatten()
@@ -83,9 +83,9 @@ fn assert_scout_read_alike(wire: &[u8]) {
         }) => {
             assert_eq!(body.version, view.body.version);
             assert_eq!(body.cbyte, view.body.cbyte);
-            match (body.zid.as_ref(), view.body.zid) {
+            match (body.zid.as_option(), view.body.zid.as_option()) {
                 (None, None) => {}
-                (Some(held), Some(read)) => assert_eq!(&held[..], read.into_inner()),
+                (Some(held), Some(read)) => assert_eq!(&held[..], read.into_inner().as_slice()),
                 _ => panic!("the two readers disagree about the zid"),
             }
             assert_eq!(has_ext, view.extensions.is_some());
@@ -103,7 +103,7 @@ fn assert_scout_read_alike(wire: &[u8]) {
 fn view_locators(view: &ScoutingHelloView<'_>) -> Vec<String> {
     view.body
         .locators
-        .as_ref()
+        .as_option()
         .map(|list| list.inner().iter())
         .into_iter()
         .flatten()
@@ -123,10 +123,13 @@ fn assert_hello_read_alike(wire: &[u8]) {
         }) => {
             assert_eq!(body.version, view.body.version);
             assert_eq!(body.cbyte, view.body.cbyte);
-            assert_eq!(&body.zid[..], view.body.zid.into_inner());
+            assert_eq!(&body.zid[..], view.body.zid.into_inner().as_slice());
             assert_eq!(
-                body.locators.as_ref().map(|list| list.len()),
-                view.body.locators.as_ref().map(|list| list.inner().len())
+                body.locators.as_option().map(|list| list.len()),
+                view.body
+                    .locators
+                    .as_option()
+                    .map(|list| list.inner().len())
             );
             assert_eq!(has_ext, view.extensions.is_some());
             assert_eq!(
@@ -141,7 +144,7 @@ fn assert_hello_read_alike(wire: &[u8]) {
     {
         let scouted = crate::scouting_host::decode_scouted_hello(wire).expect("a Hello");
         assert_eq!(scouted.version, view.body.version);
-        assert_eq!(scouted.zid, view.body.zid.into_inner());
+        assert_eq!(scouted.zid, view.body.zid.into_inner().as_slice());
         assert_eq!(scouted.locators, view_locators(&view));
     }
 }
@@ -186,7 +189,7 @@ fn every_hello_written_here_is_the_hello_the_document_reads() {
                 assert_eq!(view.mid(), wire_const::S_MID_HELLO);
                 assert_eq!(view.body.version, wire_const::PROTOCOL_VERSION);
                 assert_eq!(view.body.whatami(), whatami.to_wire());
-                assert_eq!(view.body.zid.into_inner(), zid);
+                assert_eq!(view.body.zid.into_inner().as_slice(), zid);
                 assert_eq!(view.l(), !list.is_empty());
                 assert_eq!(view_locators(&view), list);
                 assert!(view.extensions.is_none(), "a Hello here carries no chain");

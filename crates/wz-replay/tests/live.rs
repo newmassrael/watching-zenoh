@@ -553,12 +553,18 @@ fn keyexpr_and_payload(message: &NetworkMessage) -> Option<(String, Vec<u8>)> {
     // distinct types even though their fields read alike, which is the same
     // distinction `KeyexprSpaces::resolve` turns into a choice of TABLE.
     let (id, suffix) = match &push.keyexpr.body {
-        WireexprOwnedVariant::WireexprLocal(a) => {
-            (a.id, a.suffix.as_ref().map(|s| s.as_text().into_inner()))
-        }
-        WireexprOwnedVariant::WireexprNonlocal(a) => {
-            (a.id, a.suffix.as_ref().map(|s| s.as_text().into_inner()))
-        }
+        WireexprOwnedVariant::WireexprLocal(a) => (
+            a.id,
+            a.suffix
+                .as_option()
+                .map(|s| s.as_text().into_inner().as_str()),
+        ),
+        WireexprOwnedVariant::WireexprNonlocal(a) => (
+            a.id,
+            a.suffix
+                .as_option()
+                .map(|s| s.as_text().into_inner().as_str()),
+        ),
     };
     assert_eq!(id, 0, "a replay must publish literal keyexprs");
     // The payload is read through the layout SSOT: a replay emits inline Puts,

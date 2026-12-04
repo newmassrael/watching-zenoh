@@ -1776,8 +1776,12 @@ mod resolve_tests {
     fn sender_mapped(id: ExprId, suffix: Option<&str>) -> WireexprOwnedVariant {
         WireexprOwnedVariant::WireexprLocal(WireexprLocalOwned {
             id,
-            suffix_len: suffix.map(|s| s.len() as u64),
-            suffix: suffix.map(owned_string).transpose().expect("suffix fits"),
+            suffix_len: suffix.map(|s| s.len() as u64).into(),
+            suffix: suffix
+                .map(owned_string)
+                .transpose()
+                .expect("suffix fits")
+                .into(),
         })
     }
 
@@ -1785,8 +1789,12 @@ mod resolve_tests {
     fn receiver_mapped(id: ExprId, suffix: Option<&str>) -> WireexprOwnedVariant {
         WireexprOwnedVariant::WireexprNonlocal(WireexprNonlocalOwned {
             id,
-            suffix_len: suffix.map(|s| s.len() as u64),
-            suffix: suffix.map(owned_string).transpose().expect("suffix fits"),
+            suffix_len: suffix.map(|s| s.len() as u64).into(),
+            suffix: suffix
+                .map(owned_string)
+                .transpose()
+                .expect("suffix fits")
+                .into(),
         })
     }
 

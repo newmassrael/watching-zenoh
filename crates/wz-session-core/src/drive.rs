@@ -4010,9 +4010,11 @@ mod walk_admission_tests {
 
     /// The bytes of `message`'s view, as a peer writes it into a frame.
     macro_rules! wire {
-        ($message:expr) => {
-            $message.try_as_borrowed().expect("a view").encode_to_vec()
-        };
+        ($message:expr) => {{
+            let message = $message;
+            let view = message.try_as_borrowed().expect("a view");
+            view.encode_to_vec()
+        }};
     }
 
     /// A Request, a kind every build of this module reads (`codec-request`).

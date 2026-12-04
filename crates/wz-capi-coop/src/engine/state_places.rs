@@ -4,9 +4,9 @@
 //! The values a session whose shape the build fixes owns in its state and its tasks reach by
 //! handles that count nothing, laid out as fields of the session's region
 //! (`crate::region::StateRegion`) instead of placed in its arena: the round of deliveries and the
-//! rows of its tables, the planes of its gets, its queryables and the watchers of its faces, and
-//! the cells its registry and its Router are lent in for a step. Each lies in a `MaybeUninit` field, which the region's drop does not drop: the
-//! [`Placed`] owner written there does, wherever the session holds it, so each value is let go in
+//! rows of its tables, the planes of its gets, its queryables and the watchers of its faces. Each
+//! lies in a `MaybeUninit` field, which the region's drop does not drop: the
+//! `Placed` owner written there does, wherever the session holds it, so each value is let go in
 //! the order the session lets its owner go, as one the arena held was.
 //!
 //! Where the tables take their memory at their first row (`tables-on-use`), the same places lie
@@ -33,10 +33,10 @@ use wz_session_core::bounded::ZeroEmpty;
     all(wz_on_use, feature = "listen")
 ))]
 use wz_session_core::caps;
+#[cfg(any(wz_on_use, feature = "queryable", feature = "connectivity"))]
 use wz_session_core::placed::Placed;
 #[cfg(wz_on_use)]
 use wz_session_core::placed::PlacedRef;
-use wz_session_core::step_lend::LendCell;
 
 #[cfg(feature = "queryable")]
 use super::query;
@@ -50,7 +50,6 @@ use super::QueryPlane;
 use super::{FinalHold, KeptRow};
 #[cfg(not(wz_on_use))]
 use super::{RoomPlace, RoomPlaces};
-use super::{SessionReassembly, StepPlaces};
 #[cfg(feature = "queryable")]
 use crate::arena::SessionRows;
 #[cfg(feature = "queryable")]
@@ -92,11 +91,10 @@ impl PlacedTables {
 /// The places of a session's region its state's own values are written in: see the module
 /// documentation. `Rec` is the engine's record of each face, which the registry lent to a link
 /// that runs as a task holds in its table of faces.
+#[cfg(any(not(wz_on_use), feature = "queryable", feature = "connectivity"))]
 pub(crate) struct StatePlaces<Rec: 'static> {
     /// A form that lends no link the registry keeps nothing of the record.
     record: PhantomData<fn() -> Rec>,
-    /// Where the reassembly Router is lent to the links' receives.
-    router_lend: MaybeUninit<LendCell<SessionReassembly>>,
     #[cfg(feature = "queryable")]
     queries: MaybeUninit<QueryPlane>,
     #[cfg(feature = "connectivity")]
@@ -116,44 +114,30 @@ pub(crate) struct StatePlaces<Rec: 'static> {
 
 // SAFETY: every field is a `MaybeUninit` or an array of them, which holds no value at any bytes, or
 // the round's rows, which are `ZeroEmpty`.
+#[cfg(any(not(wz_on_use), feature = "queryable", feature = "connectivity"))]
 unsafe impl<Rec: 'static> ZeroEmpty for StatePlaces<Rec> {}
 
 /// Where the value of the field at `field` is to lie.
 ///
 /// # Safety
 /// `field` is projected from a pointer to a value that is not null.
+#[cfg(any(feature = "queryable", feature = "connectivity"))]
 unsafe fn value_at<T>(field: *mut MaybeUninit<T>) -> NonNull<T> {
     // SAFETY: the caller's contract: a field of a value that lies at a pointer that is not null
     // is not null either.
     unsafe { NonNull::new_unchecked(field.cast::<T>()) }
 }
 
+#[cfg(any(not(wz_on_use), feature = "queryable", feature = "connectivity"))]
 impl<Rec: 'static> StatePlaces<Rec> {
-    /// The cells the session lends its registry and its Router in for a step, nothing lent in
-    /// either, written in their fields of the places at `at`.
-    ///
-    /// # Safety
-    /// `at` points at the places of a region that nothing else reaches the cells' fields of, called
-    /// once for them; the region neither moves nor is given back while the owners handed back live.
-    pub(super) unsafe fn steps(at: NonNull<Self>) -> StepPlaces<Rec> {
-        let at = at.as_ptr();
-        StepPlaces {
-            // SAFETY: the caller's contract; the field is aligned for a cell and the owner's alone.
-            router: unsafe {
-                Placed::written_at(value_at(addr_of_mut!((*at).router_lend)), |cell| {
-                    cell.write(core::cell::Cell::new(None))
-                })
-            },
-            record: PhantomData,
-        }
-    }
-
     /// The session's plain tables over the rows of their fields of the places at `at`, each of the
     /// rows `rows` count, at most the region's.
     ///
     /// # Safety
-    /// As [`Self::steps`], for the tables' fields: each is reached by the one table placed over it
-    /// here, which the session's planes and its state drop before the region goes.
+    /// `at` points at the places of a region that nothing else reaches the tables' fields of,
+    /// called once for them; the region neither moves nor is given back while what is placed there
+    /// lives: each field is reached by the one table placed over it here, which the session's
+    /// planes and its state drop before the region goes.
     #[cfg(all(feature = "queryable", not(wz_on_use)))]
     pub(super) unsafe fn tables(at: NonNull<Self>, rows: &SessionRows) -> PlacedTables {
         let at = at.as_ptr();
@@ -179,8 +163,9 @@ impl<Rec: 'static> StatePlaces<Rec> {
     /// of them, at most the sets the region holds.
     ///
     /// # Safety
-    /// As [`Self::steps`], for the rooms' field: it is reached by the one table placed over it
-    /// here.
+    /// `at` points at the places of a region that nothing else reaches the rooms' field of, called
+    /// once for it; the region neither moves nor is given back while what is placed there lives:
+    /// the field is reached by the one table placed over it here.
     #[cfg(not(wz_on_use))]
     pub(super) unsafe fn rooms(at: NonNull<Self>, sets: usize) -> RoomPlaces {
         // SAFETY: the caller's contract; the field holds no value, and a field of a value at a
@@ -197,7 +182,9 @@ impl<Rec: 'static> StatePlaces<Rec> {
     /// locks.
     ///
     /// # Safety
-    /// As [`Self::steps`], for the queryables' field.
+    /// `at` points at the places of a region that nothing else reaches the queryables' field of,
+    /// called once for it; the region neither moves nor is given back while the plane placed there
+    /// lives.
     #[cfg(feature = "queryable")]
     pub(super) unsafe fn queries(
         at: NonNull<Self>,
@@ -216,7 +203,9 @@ impl<Rec: 'static> StatePlaces<Rec> {
     /// locks.
     ///
     /// # Safety
-    /// As [`Self::steps`], for the faces' field.
+    /// `at` points at the places of a region that nothing else reaches the faces' field of,
+    /// called once for it; the region neither moves nor is given back while the plane placed there
+    /// lives.
     #[cfg(feature = "connectivity")]
     pub(super) unsafe fn faces(at: NonNull<Self>) -> Placed<FacePlane> {
         // SAFETY: the caller's contract; the field is aligned for the plane, the owner's alone,
@@ -236,7 +225,12 @@ impl<Rec: 'static> StatePlaces<Rec> {
 /// each field projected from it, as a region is.
 #[cfg(wz_on_use)]
 pub(crate) struct OwnState<Rec: 'static> {
+    /// The places of the values the state owns that lie apart from its tables: none where the
+    /// session has neither queryables nor watchers of its faces.
+    #[cfg(any(feature = "queryable", feature = "connectivity"))]
     places: StatePlaces<Rec>,
+    #[cfg(not(any(feature = "queryable", feature = "connectivity")))]
+    record: PhantomData<fn() -> Rec>,
     /// The budget the session's keys are counted against, written by the open ([`Self::place`]):
     /// a key is an allocation of its own, which points at its budget, so the budget lies where it
     /// never moves while a key of it lives.
@@ -302,6 +296,7 @@ impl<Rec: 'static> OwnState<Rec> {
     ///
     /// # Safety
     /// `state` points at an `OwnState`.
+    #[cfg(any(feature = "queryable", feature = "connectivity"))]
     pub(crate) unsafe fn places_at(state: NonNull<Self>) -> NonNull<StatePlaces<Rec>> {
         // SAFETY: the caller's contract: a field of a value that lies at a pointer that is not null
         // is not null either.
@@ -626,13 +621,17 @@ mod tests {
             );
             budget.give_peer_rows(PeerSlot::Tokens, most);
         }
-        let start = state.as_ptr().as_ptr() as usize;
-        // SAFETY: the state is the one taken above.
-        let places = unsafe { OwnState::places_at(state.as_ptr()) }.as_ptr() as usize;
-        assert!(
-            (start..start + core::mem::size_of::<OwnState<()>>()).contains(&places),
-            "the places lie in the state"
-        );
+        // A state with neither queryables nor watchers of its faces has no places to project.
+        #[cfg(any(feature = "queryable", feature = "connectivity"))]
+        {
+            let start = state.as_ptr().as_ptr() as usize;
+            // SAFETY: the state is the one taken above.
+            let places = unsafe { OwnState::places_at(state.as_ptr()) }.as_ptr() as usize;
+            assert!(
+                (start..start + core::mem::size_of::<OwnState<()>>()).contains(&places),
+                "the places lie in the state"
+            );
+        }
         drop((state, engine));
     }
 }

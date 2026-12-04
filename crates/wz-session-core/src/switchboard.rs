@@ -761,8 +761,8 @@ mod tests {
             keyexpr: Wireexpr {
                 body: WireexprVariant::WireexprLocal(WireexprLocal {
                     id: 0,
-                    suffix_len: Some(keyexpr.len() as u64),
-                    suffix: Some(sce_forge_runtime::codec::Bounded::new(keyexpr).unwrap()),
+                    suffix_len: Some(keyexpr.len() as u64).into(),
+                    suffix: Some(sce_forge_runtime::codec::Text::try_from(keyexpr).unwrap()).into(),
                 }),
             },
             ..Push::default()
@@ -852,8 +852,8 @@ mod tests {
             keyexpr: Wireexpr {
                 body: WireexprVariant::WireexprNonlocal(WireexprNonlocal {
                     id: mapping_id,
-                    suffix_len: None,
-                    suffix: None,
+                    suffix_len: Default::default(),
+                    suffix: Default::default(),
                 }),
             },
             ..Push::default()

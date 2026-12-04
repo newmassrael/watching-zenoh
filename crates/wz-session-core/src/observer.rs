@@ -1469,8 +1469,8 @@ mod tests {
             let keyexpr = Wireexpr {
                 body: WireexprVariant::WireexprNonlocal(WireexprNonlocal {
                     id: 0,
-                    suffix_len: Some(suffix.len() as u64),
-                    suffix: Some(wz_codecs::Bounded::new(suffix).unwrap()),
+                    suffix_len: Some(suffix.len() as u64).into(),
+                    suffix: Some(sce_forge_runtime::codec::Text::try_from(suffix).unwrap()).into(),
                 }),
             };
             let mut push = Push {
@@ -1479,10 +1479,10 @@ mod tests {
             };
             // Set the inner MsgPut body's payload to the test bytes, inline.
             if let wz_codecs::lent::PushVariant::CodecZenohMsgPut(ref mut put) = push.body {
-                put.payload_len = Some(payload.len() as u64);
+                put.payload_len = Some(payload.len() as u64).into();
                 put.extensions_has_0x12 = wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 {
                     extensions: None,
-                    payload: wz_codecs::Bounded::new(payload).unwrap(),
+                    payload: sce_forge_runtime::codec::Bytes::try_from(payload).unwrap(),
                 };
             }
             push.try_into_owned_in::<crate::wire::WireStorage>()
@@ -1509,8 +1509,8 @@ mod tests {
             let keyexpr = Wireexpr {
                 body: WireexprVariant::WireexprNonlocal(WireexprNonlocal {
                     id: 0,
-                    suffix_len: Some(suffix.len() as u64),
-                    suffix: Some(wz_codecs::Bounded::new(suffix).unwrap()),
+                    suffix_len: Some(suffix.len() as u64).into(),
+                    suffix: Some(sce_forge_runtime::codec::Text::try_from(suffix).unwrap()).into(),
                 }),
             };
             let decl = DeclSubscriber {
@@ -1875,8 +1875,9 @@ mod tests {
                     let keyexpr = Wireexpr {
                         body: WireexprVariant::WireexprNonlocal(WireexprNonlocal {
                             id: 0,
-                            suffix_len: Some(1),
-                            suffix: Some(wz_codecs::Bounded::new("y").unwrap()),
+                            suffix_len: Some(1).into(),
+                            suffix: Some(sce_forge_runtime::codec::Text::try_from("y").unwrap())
+                                .into(),
                         }),
                     };
                     Declare {
@@ -1896,8 +1897,9 @@ mod tests {
                     let keyexpr = Wireexpr {
                         body: WireexprVariant::WireexprNonlocal(WireexprNonlocal {
                             id: 0,
-                            suffix_len: Some(1),
-                            suffix: Some(wz_codecs::Bounded::new("z").unwrap()),
+                            suffix_len: Some(1).into(),
+                            suffix: Some(sce_forge_runtime::codec::Text::try_from("z").unwrap())
+                                .into(),
                         }),
                     };
                     Declare {
@@ -2095,8 +2097,8 @@ mod tests {
                 keyexpr: Wireexpr {
                     body: WireexprVariant::WireexprNonlocal(WireexprNonlocal {
                         id: mapping_id,
-                        suffix_len: None,
-                        suffix: None,
+                        suffix_len: Default::default(),
+                        suffix: Default::default(),
                     }),
                 },
                 ..Push::default()
@@ -2172,8 +2174,8 @@ mod tests {
             let keyexpr = Wireexpr {
                 body: WireexprVariant::WireexprNonlocal(WireexprNonlocal {
                     id: 0,
-                    suffix_len: Some(suffix.len() as u64),
-                    suffix: Some(wz_codecs::Bounded::new(suffix).unwrap()),
+                    suffix_len: Some(suffix.len() as u64).into(),
+                    suffix: Some(sce_forge_runtime::codec::Text::try_from(suffix).unwrap()).into(),
                 }),
             };
             let request = Request {
@@ -3796,8 +3798,8 @@ mod shared_half_window_tests {
         let keyexpr = Wireexpr {
             body: WireexprVariant::WireexprNonlocal(WireexprNonlocal {
                 id: 0,
-                suffix_len: Some(suffix.len() as u64),
-                suffix: Some(wz_codecs::Bounded::new(suffix).unwrap()),
+                suffix_len: Some(suffix.len() as u64).into(),
+                suffix: Some(sce_forge_runtime::codec::Text::try_from(suffix).unwrap()).into(),
             }),
         };
         let request = Request {
