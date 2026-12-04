@@ -2262,8 +2262,8 @@ mod lent_tests {
     }
 
     /// Tables let go of give every key they keep back through the set's one handle, and tables
-    /// handed another handle give their rows back through the one they held. Turned red by a
-    /// table that keeps a key past its set (a block stays used).
+    /// handed another handle give the rows lent through the one they held back through it. Turned
+    /// red by a table that keeps a key past its set (a block stays used).
     #[cfg(all(
         feature = "alloc",
         feature = "codec-declare",
@@ -2300,11 +2300,22 @@ mod lent_tests {
         let mut tables = lent();
         declare_alias(&mut tables, 3, "demo/alias");
         declare_subscriber(&mut table, &mut tables, 2, "demo/sub/y");
+        let held = keys.counts().used;
         tables.keep_keys_in(crate::key_arena::LentKeys::default());
+        assert_eq!(
+            tables.subscribers.alias_count(&tables.keys),
+            0,
+            "the aliases lent through the handle held before went back through it"
+        );
+        assert!(
+            keys.counts().used < held,
+            "the alias's block went back with its row"
+        );
+        drop(tables);
         assert_eq!(
             keys.counts().used,
             0,
-            "tables handed another handle give their rows back through the one they held"
+            "what a table kept itself goes with the tables"
         );
     }
 }
