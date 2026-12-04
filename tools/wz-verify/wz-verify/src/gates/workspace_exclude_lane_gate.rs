@@ -17,11 +17,11 @@
 
 use std::sync::LazyLock;
 
+use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
 use crate::gate::{prog, Context, Gate, Report};
-use crate::text::py_str;
 
 const RUN_CI: &str = "scripts/run-ci.sh";
 const MANIFEST: &str = "crates/Cargo.toml";
@@ -279,14 +279,11 @@ fn selftest() -> Report {
     report
 }
 
-const USAGE: &str = "usage: workspace_exclude_lane_gate.py [-h] [--check] [--selftest]";
-
-const HELP: &str = "usage: workspace_exclude_lane_gate.py [-h] [--check] [--selftest]\n\n\
-                    Every member Layer C1 excludes from `cargo test --workspace` must be tested by\n\
-                    another lane, and must actually be a member.\n\n\
-                    options:\n  -h, --help  show this help message and exit\n  \
-                    --check     read the real tree (default)\n  \
-                    --selftest  drive the shapes against fixtures\n";
+const CLI: Cli = Cli::new(&[
+    Arg::flag(&["--check"], "check").help("read the real tree (default)"),
+    Arg::flag(&["--selftest"], "selftest").help("drive the shapes against fixtures"),
+])
+.description("Every member Layer C1 excludes from `cargo test --workspace` must be tested by another lane, and must actually be a member.");
 
 impl Gate for WorkspaceExcludeLane {
     fn python(&self) -> &'static str {
@@ -305,63 +302,21 @@ impl Gate for WorkspaceExcludeLane {
         selftest()
     }
 
-    /// The script's argparse: `--check` and `--selftest`, both optional; no argument checks.
     fn main(&self, cx: &Context, argv: &[String]) -> Report {
-        let usage = |message: String| Report::usage_error(USAGE, prog(self), &message);
-        let options = ["--help", "--check", "--selftest"];
-        let mut selftest = false;
-        let mut unknown: Vec<&str> = Vec::new();
-        for arg in argv {
-            let arg = arg.as_str();
-            let (flag, attached) = match arg.split_once('=') {
-                Some((flag, value)) if arg.starts_with("--") => (flag, Some(value)),
-                _ => (arg, None),
-            };
-            let resolved: Vec<&str> = if flag == "-h" {
-                vec!["--help"]
-            } else if flag.starts_with("--") && flag.len() > 2 {
-                match options.iter().find(|o| **o == flag) {
-                    Some(exact) => vec![*exact],
-                    None => options
-                        .iter()
-                        .copied()
-                        .filter(|o| o.starts_with(flag))
-                        .collect(),
-                }
-            } else {
-                vec![]
-            };
-            match (resolved.as_slice(), attached) {
-                ([], _) => unknown.push(arg),
-                ([_, _, ..], _) => {
-                    return usage(format!(
-                        "ambiguous option: {flag} could match {}",
-                        resolved.join(", ")
-                    ))
-                }
-                (["--help"], None) => {
-                    let mut report = Report::default();
-                    report.stdout.push_str(HELP);
-                    return report;
-                }
-                ([name], Some(value)) => {
-                    let name = if *name == "--help" { "-h/--help" } else { name };
-                    return usage(format!(
-                        "argument {name}: ignored explicit argument {}",
-                        py_str(value)
-                    ));
-                }
-                (["--selftest"], None) => selftest = true,
-                _ => {}
-            }
+        let prog = prog(self);
+        let args = match CLI.parse(prog, argv) {
+            Ok(args) => args,
+            Err(stop) => return stop.into(),
+        };
+        if args.flag("selftest") {
+            self.selftest(cx)
+        } else {
+            self.check(cx)
         }
-        if !unknown.is_empty() {
-            return usage(format!("unrecognized arguments: {}", unknown.join(" ")));
-        }
-        if selftest {
-            return self.selftest(cx);
-        }
-        self.check(cx)
+    }
+
+    fn cli(&self) -> Cli {
+        CLI
     }
 }
 

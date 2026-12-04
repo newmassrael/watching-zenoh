@@ -21,6 +21,7 @@ use std::collections::BTreeSet;
 use std::process::{Command, Stdio};
 use std::sync::LazyLock;
 
+use wz_corpus::argparse::{Arg, Cli, Group};
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
@@ -758,133 +759,46 @@ pub struct ArmedOracle;
 /// The gate, as the registry finds it.
 pub const GATE: &dyn Gate = &ArmedOracle;
 
-/// The usage line as argparse wraps it at 78 columns.
-const USAGE: &str = "usage: armed_oracle_census.py [-h] (--check | --probe | --selftest)
-                              [--host HOST]";
-
-const HELP: &str = "
-options:
-  -h, --help   show this help message and exit
-  --check
-  --probe
-  --selftest
-  --host HOST  probe this ssh alias instead";
+const CLI: Cli = Cli::new(&[
+    Arg::flag(&["--check"], "check"),
+    Arg::flag(&["--probe"], "probe"),
+    Arg::flag(&["--selftest"], "selftest"),
+    Arg::value(&["--host"], "host").help("probe this ssh alias instead"),
+])
+.groups(&[Group {
+    dests: &["check", "probe", "selftest"],
+    required: true,
+}]);
 
 impl Gate for ArmedOracle {
     fn python(&self) -> &'static str {
         "scripts/lib/armed_oracle_census.py"
     }
 
-    /// The argparse of the script: one of `--check`, `--probe` and `--selftest` is required,
-    /// and `--host H` goes with `--probe`.
     fn main(&self, cx: &Context, argv: &[String]) -> Report {
         let prog = prog(self);
-        let options = ["--help", "--check", "--probe", "--selftest", "--host"];
-        let mut modes: Vec<&str> = Vec::new();
-        let mut host: Option<String> = None;
-        let mut unknown: Vec<&str> = Vec::new();
-        let mut i = 0;
-        while i < argv.len() {
-            let arg = argv[i].as_str();
-            let (flag, attached) = match arg.split_once('=') {
-                Some((flag, value)) if arg.starts_with("--") => (flag, Some(value)),
-                _ => (arg, None),
-            };
-            let resolved = if flag == "-h" {
-                Some("--help")
-            } else if flag.starts_with("--") && flag != "--" {
-                let matches: Vec<&str> = options
-                    .iter()
-                    .copied()
-                    .filter(|option| *option == flag || option.starts_with(flag))
-                    .collect();
-                match matches.as_slice() {
-                    [] => None,
-                    [one] => Some(*one),
-                    many => {
-                        if let Some(exact) = many.iter().find(|option| **option == flag) {
-                            Some(*exact)
-                        } else {
-                            return Report::usage_error(
-                                USAGE,
-                                prog,
-                                &format!(
-                                    "ambiguous option: {flag} could match {}",
-                                    many.join(", ")
-                                ),
-                            );
-                        }
-                    }
-                }
-            } else {
-                None
-            };
-            match resolved {
-                Some("--help") => {
-                    let mut report = Report::default();
-                    report.out(format!("{USAGE}\n{HELP}"));
-                    return report;
-                }
-                Some("--host") => match attached {
-                    Some(value) => host = Some(value.to_string()),
-                    None => match argv.get(i + 1) {
-                        Some(next) if !next.starts_with('-') => {
-                            host = Some(next.clone());
-                            i += 1;
-                        }
-                        _ => {
-                            return Report::usage_error(
-                                USAGE,
-                                prog,
-                                "argument --host: expected one argument",
-                            )
-                        }
-                    },
-                },
-                Some(mode) => {
-                    if let Some(value) = attached {
-                        return Report::usage_error(
-                            USAGE,
-                            prog,
-                            &format!("argument {mode}: ignored explicit argument '{value}'"),
-                        );
-                    }
-                    if let Some(other) = modes.iter().find(|other| **other != mode) {
-                        return Report::usage_error(
-                            USAGE,
-                            prog,
-                            &format!("argument {mode}: not allowed with argument {other}"),
-                        );
-                    }
-                    modes.push(mode);
-                }
-                None => unknown.push(arg),
-            }
-            i += 1;
+        let args = match CLI.parse(prog, argv) {
+            Ok(args) => args,
+            Err(stop) => return stop.into(),
+        };
+        let host = args.value("host").filter(|h| !h.is_empty());
+        if host.is_some() && !args.flag("probe") {
+            return CLI
+                .error(prog, "--host only means anything with --probe")
+                .into();
         }
-        if modes.is_empty() {
-            return Report::usage_error(
-                USAGE,
-                prog,
-                "one of the arguments --check --probe --selftest is required",
-            );
+        if args.flag("selftest") {
+            return self.selftest(cx);
         }
-        if !unknown.is_empty() {
-            return Report::usage_error(
-                USAGE,
-                prog,
-                &format!("unrecognized arguments: {}", unknown.join(" ")),
-            );
+        if args.flag("probe") {
+            probe(&REAL, host)
+        } else {
+            self.check(cx)
         }
-        let mode = modes[0];
-        if host.as_deref().is_some_and(|h| !h.is_empty()) && mode != "--probe" {
-            return Report::usage_error(USAGE, prog, "--host only means anything with --probe");
-        }
-        match mode {
-            "--selftest" => self.selftest(cx),
-            "--probe" => probe(&REAL, host.as_deref().filter(|h| !h.is_empty())),
-            _ => self.check(cx),
-        }
+    }
+
+    fn cli(&self) -> Cli {
+        CLI
     }
 
     fn check(&self, cx: &Context) -> Report {

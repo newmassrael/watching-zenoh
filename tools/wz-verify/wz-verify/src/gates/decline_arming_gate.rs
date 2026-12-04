@@ -22,6 +22,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
+use wz_corpus::argparse::{Arg, Cli, Group};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::yaml::{safe_load, Y};
 use wz_corpus::{py, Corpus};
@@ -730,12 +731,16 @@ fn files_at(cx: &Context, root: &Path) -> Result<Files, String> {
     Ok(Files::of_corpus(&corpus, root))
 }
 
-const USAGE: &str = "usage: decline_arming_gate.py [-h] (--check | --selftest) [--root ROOT]";
-
-const HELP: &str = "usage: decline_arming_gate.py [-h] (--check | --selftest) [--root ROOT]\n\n\
-                    R2276 (no register item) -- every HOSTED caller of `run-ci.sh` arms the\n\n\
-                    options:\n  -h, --help   show this help message and exit\n  --check\n  \
-                    --selftest\n  --root ROOT\n";
+const CLI: Cli = Cli::new(&[
+    Arg::flag(&["--check"], "check"),
+    Arg::flag(&["--selftest"], "selftest"),
+    Arg::value(&["--root"], "root"),
+])
+.description("R2276 (no register item) -- every HOSTED caller of `run-ci.sh` arms the")
+.groups(&[Group {
+    dests: &["check", "selftest"],
+    required: true,
+}]);
 
 impl Gate for DeclineArming {
     fn python(&self) -> &'static str {
@@ -750,91 +755,30 @@ impl Gate for DeclineArming {
         selftest_over(files_at(cx, cx.root()))
     }
 
-    /// The script's argparse: `--check` and `--selftest` in a required exclusive group, and
-    /// `--root ROOT`.
     fn main(&self, cx: &Context, argv: &[String]) -> Report {
-        let usage = |message: String| Report::usage_error(USAGE, prog(self), &message);
-        let options = ["--help", "--check", "--selftest", "--root"];
-        let mut mode: Option<&str> = None;
-        let mut root: PathBuf = cx.root().to_path_buf();
-        let mut unknown: Vec<&str> = Vec::new();
-        let mut i = 0;
-        while i < argv.len() {
-            let arg = argv[i].as_str();
-            let (flag, attached) = match arg.split_once('=') {
-                Some((flag, value)) if arg.starts_with("--") => (flag, Some(value)),
-                _ => (arg, None),
-            };
-            let resolved: Vec<&str> = if flag == "-h" {
-                vec!["--help"]
-            } else if flag.starts_with("--") && flag.len() > 2 {
-                match options.iter().find(|o| **o == flag) {
-                    Some(exact) => vec![*exact],
-                    None => options
-                        .iter()
-                        .copied()
-                        .filter(|o| o.starts_with(flag))
-                        .collect(),
-                }
-            } else {
-                vec![]
-            };
-            match (resolved.as_slice(), attached) {
-                ([], _) => unknown.push(arg),
-                ([_, _, ..], _) => {
-                    return usage(format!(
-                        "ambiguous option: {flag} could match {}",
-                        resolved.join(", ")
-                    ))
-                }
-                (["--help"], None) => {
-                    let mut report = Report::default();
-                    report.stdout.push_str(HELP);
-                    return report;
-                }
-                (["--root"], Some(value)) => root = PathBuf::from(value),
-                (["--root"], None) => match argv.get(i + 1) {
-                    Some(value) if !value.starts_with('-') => {
-                        root = PathBuf::from(value);
-                        i += 1;
-                    }
-                    _ => return usage("argument --root: expected one argument".to_string()),
-                },
-                ([name], Some(value)) => {
-                    let name = if *name == "--help" { "-h/--help" } else { name };
-                    return usage(format!(
-                        "argument {name}: ignored explicit argument {}",
-                        py_str(value)
-                    ));
-                }
-                ([name], None) => match mode {
-                    Some(other) if other != *name => {
-                        return usage(format!(
-                            "argument {name}: not allowed with argument {other}"
-                        ))
-                    }
-                    _ => mode = Some(name),
-                },
-            }
-            i += 1;
-        }
-        if mode.is_none() {
-            return usage("one of the arguments --check --selftest is required".to_string());
-        }
-        if !unknown.is_empty() {
-            return usage(format!("unrecognized arguments: {}", unknown.join(" ")));
-        }
+        let prog = prog(self);
+        let args = match CLI.parse(prog, argv) {
+            Ok(args) => args,
+            Err(stop) => return stop.into(),
+        };
+        let root = args
+            .value("root")
+            .map_or_else(|| cx.root().to_path_buf(), PathBuf::from);
         let root = if root.is_absolute() {
             root
         } else {
             cx.root().join(root)
         };
         let tree = files_at(cx, &root);
-        if mode == Some("--selftest") {
+        if args.flag("selftest") {
             selftest_over(tree)
         } else {
             check_over(tree)
         }
+    }
+
+    fn cli(&self) -> Cli {
+        CLI
     }
 }
 

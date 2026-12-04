@@ -21,6 +21,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
+use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::ast::{Tree, C, K};
 use wz_corpus::py::{is_alnum, strip, strip_chars};
 use wz_corpus::pyparse::parse;
@@ -1347,7 +1348,8 @@ pub struct RoundFedGateReach;
 /// The gate, as the registry finds it.
 pub const GATE: &dyn Gate = &RoundFedGateReach;
 
-const USAGE: &str = "usage: round_fed_gate_reach.py [-h] [--selftest]";
+const CLI: Cli = Cli::new(&[Arg::flag(&["--selftest"], "selftest").help("drive the rule")])
+    .description("a gate fed by what a round changes must run where the round happens");
 
 impl Gate for RoundFedGateReach {
     fn python(&self) -> &'static str {
@@ -1369,64 +1371,21 @@ impl Gate for RoundFedGateReach {
         selftest()
     }
 
-    /// The script's argparse: `--selftest`, else the check.
     fn main(&self, cx: &Context, argv: &[String]) -> Report {
         let prog = prog(self);
-        let mut selftest = false;
-        let mut unknown: Vec<&str> = Vec::new();
-        for arg in argv {
-            let (flag, value) = match arg.split_once('=') {
-                Some((flag, value)) if arg.starts_with("--") => (flag, Some(value)),
-                _ => (arg.as_str(), None),
-            };
-            let long = flag.len() > 2 && flag.starts_with("--");
-            if flag == "-h" || (long && "--help".starts_with(flag)) {
-                if value.is_none() {
-                    let mut report = Report::default();
-                    report.out(USAGE);
-                    report.out("");
-                    report
-                        .out("a gate fed by what a round changes must run where the round happens");
-                    report.out("");
-                    report.out("options:");
-                    report.out("  -h, --help  show this help message and exit");
-                    report.out("  --selftest  drive the rule");
-                    return report;
-                }
-                return Report::usage_error(
-                    USAGE,
-                    prog,
-                    &format!(
-                        "argument -h/--help: ignored explicit argument '{}'",
-                        value.unwrap_or_default()
-                    ),
-                );
-            }
-            if long && "--selftest".starts_with(flag) {
-                if let Some(value) = value {
-                    return Report::usage_error(
-                        USAGE,
-                        prog,
-                        &format!("argument --selftest: ignored explicit argument '{value}'"),
-                    );
-                }
-                selftest = true;
-                continue;
-            }
-            unknown.push(arg);
-        }
-        if !unknown.is_empty() {
-            return Report::usage_error(
-                USAGE,
-                prog,
-                &format!("unrecognized arguments: {}", unknown.join(" ")),
-            );
-        }
-        if selftest {
+        let args = match CLI.parse(prog, argv) {
+            Ok(args) => args,
+            Err(stop) => return stop.into(),
+        };
+        if args.flag("selftest") {
             self.selftest(cx)
         } else {
             self.check(cx)
         }
+    }
+
+    fn cli(&self) -> Cli {
+        CLI
     }
 }
 

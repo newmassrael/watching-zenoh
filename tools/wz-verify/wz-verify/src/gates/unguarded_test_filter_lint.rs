@@ -10,15 +10,15 @@
 //!
 //! Deliberate differences:
 //!
-//! 1. `-h` prints the usage line only; the script's argparse prints its whole help.
-//! 2. A run-ci.sh the tree does not hold is refused with one line on stderr, exit 1; the script
+//! 1. A run-ci.sh the tree does not hold is refused with one line on stderr, exit 1; the script
 //!    ends with a `FileNotFoundError` traceback, exit 1.
-//! 3. The digits a redirection's `&N` may carry are ASCII digits; the script's `str.isdigit`
+//! 2. The digits a redirection's `&N` may carry are ASCII digits; the script's `str.isdigit`
 //!    takes other scripts' digits too, which no shell reads as a descriptor.
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
+use wz_corpus::argparse::{Arg, Cli, Group};
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 
@@ -845,103 +845,17 @@ fn selftest_findings() -> Vec<String> {
     bad
 }
 
-/// The argparse of a script whose only arguments are one required group of mutually exclusive
-/// flags: the flag given, or what argparse prints and its exit code. An option may be
-/// abbreviated to a unique prefix, as argparse allows.
-pub(crate) fn exclusive_mode(
-    prog: &str,
-    modes: &[&'static str],
-    argv: &[String],
-) -> Result<&'static str, Report> {
-    let usage = format!("usage: {prog} [-h] ({})", modes.join(" | "));
-    let mut options: Vec<&'static str> = modes.to_vec();
-    options.push("--help");
-    let resolve = |flag: &str| -> Result<Option<&'static str>, String> {
-        if !flag.starts_with("--") || flag == "--" {
-            return Ok(None);
-        }
-        if let Some(exact) = options.iter().find(|o| **o == flag) {
-            return Ok(Some(*exact));
-        }
-        let hits: Vec<&'static str> = options
-            .iter()
-            .copied()
-            .filter(|o| o.starts_with(flag))
-            .collect();
-        match hits.as_slice() {
-            [] => Ok(None),
-            [one] => Ok(Some(*one)),
-            many => Err(format!(
-                "ambiguous option: {flag} could match {}",
-                many.join(", ")
-            )),
-        }
-    };
-    // argparse sorts every argument into an option or not before it acts on any.
-    for arg in argv {
-        let flag = arg.split_once('=').map_or(arg.as_str(), |(f, _)| f);
-        if let Err(message) = resolve(flag) {
-            return Err(Report::usage_error(&usage, prog, &message));
-        }
-    }
-    let mut chosen: Option<&'static str> = None;
-    let mut unknown: Vec<&str> = Vec::new();
-    for arg in argv {
-        let (flag, attached) = match arg.split_once('=') {
-            Some((f, v)) if arg.starts_with("--") => (f, Some(v)),
-            _ => (arg.as_str(), None),
-        };
-        let picked = if flag == "-h" {
-            Some("--help")
-        } else {
-            resolve(flag).unwrap_or(None)
-        };
-        match (picked, attached) {
-            (Some("--help"), None) => {
-                let mut report = Report::default();
-                report.out(&usage);
-                return Err(report);
-            }
-            (Some(name), Some(value)) => {
-                let name = if name == "--help" { "-h/--help" } else { name };
-                return Err(Report::usage_error(
-                    &usage,
-                    prog,
-                    &format!("argument {name}: ignored explicit argument '{value}'"),
-                ));
-            }
-            (Some(name), None) => match chosen {
-                Some(previous) if previous != name => {
-                    return Err(Report::usage_error(
-                        &usage,
-                        prog,
-                        &format!("argument {name}: not allowed with argument {previous}"),
-                    ));
-                }
-                _ => chosen = Some(name),
-            },
-            (None, _) => unknown.push(arg),
-        }
-    }
-    let Some(mode) = chosen else {
-        return Err(Report::usage_error(
-            &usage,
-            prog,
-            &format!("one of the arguments {} is required", modes.join(" ")),
-        ));
-    };
-    if !unknown.is_empty() {
-        return Err(Report::usage_error(
-            &usage,
-            prog,
-            &format!("unrecognized arguments: {}", unknown.join(" ")),
-        ));
-    }
-    Ok(mode)
-}
-
 /// The gate.
 pub struct UnguardedTestFilterLint;
+
+const CLI: Cli = Cli::new(&[
+    Arg::flag(&["--check"], "check"),
+    Arg::flag(&["--selftest"], "selftest"),
+])
+.groups(&[Group {
+    dests: &["check", "selftest"],
+    required: true,
+}]);
 
 /// The gate, as the registry finds it.
 pub const GATE: &dyn Gate = &UnguardedTestFilterLint;
@@ -984,11 +898,20 @@ impl Gate for UnguardedTestFilterLint {
     }
 
     fn main(&self, cx: &Context, argv: &[String]) -> Report {
-        match exclusive_mode(prog(self), &["--check", "--selftest"], argv) {
-            Ok("--selftest") => self.selftest(cx),
-            Ok(_) => self.check(cx),
-            Err(report) => report,
+        let prog = prog(self);
+        let args = match CLI.parse(prog, argv) {
+            Ok(args) => args,
+            Err(stop) => return stop.into(),
+        };
+        if args.flag("selftest") {
+            self.selftest(cx)
+        } else {
+            self.check(cx)
         }
+    }
+
+    fn cli(&self) -> Cli {
+        CLI
     }
 }
 
@@ -1060,23 +983,20 @@ mod tests {
     #[test]
     fn unguarded_test_filter_lint_mirrors_its_argparse() {
         let p = "unguarded_test_filter_lint.py";
-        let modes = ["--check", "--selftest"];
-        assert_eq!(
-            exclusive_mode(p, &modes, &argv(&["--sel"])).ok(),
-            Some("--selftest")
-        );
-        let none = exclusive_mode(p, &modes, &argv(&[])).unwrap_err();
+        let parse = |args: &[&str]| CLI.parse(p, &argv(args));
+        assert!(parse(&["--sel"]).ok().expect("parses").flag("selftest"));
+        let none = parse(&[]).err().expect("refused");
         assert_eq!(
             none.stderr,
             "usage: unguarded_test_filter_lint.py [-h] (--check | --selftest)\n\
              unguarded_test_filter_lint.py: error: one of the arguments --check --selftest is \
              required\n"
         );
-        let both = exclusive_mode(p, &modes, &argv(&["--check", "--selftest"])).unwrap_err();
+        let both = parse(&["--check", "--selftest"]).err().expect("refused");
         assert!(both
             .stderr
             .ends_with("error: argument --selftest: not allowed with argument --check\n"));
-        let extra = exclusive_mode(p, &modes, &argv(&["--check", "x"])).unwrap_err();
+        let extra = parse(&["--check", "x"]).err().expect("refused");
         assert!(extra.stderr.ends_with("error: unrecognized arguments: x\n"));
         assert_eq!(extra.code, 2);
     }

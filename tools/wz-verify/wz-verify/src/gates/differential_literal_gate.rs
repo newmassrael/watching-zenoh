@@ -14,39 +14,24 @@
 //!    (README, case 12), ordered component by component as Python sorts its `rglob`; Python
 //!    walks the working tree. A directory the corpus lists nothing under is the missing one.
 //! 2. The selftest's fixture tree is a list of texts, where Python writes a temporary directory.
-//! 3. `-h` prints the usage only (README, case 15); no mode at all prints the whole help, as
-//!    Python does.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
+use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Report};
-
-use super::no_heap_ratchet_gate::argparse::{self, Arg, Parser};
+use crate::gate::{prog, Context, Gate, Report};
 
 /// Where differential tests live.
 const TEST_DIR: &str = "crates/wz-integration-tests/tests";
 
-const PARSER: Parser = Parser {
-    prog: "differential_literal_gate.py",
-    usage: "usage: differential_literal_gate.py [-h] [--check] [--selftest]",
-    args: &[Arg::flag("--check"), Arg::flag("--selftest")],
-    required: false,
-};
-
-const HELP: &str = concat!(
-    "usage: differential_literal_gate.py [-h] [--check] [--selftest]\n",
-    "\n",
-    "R2753 (no register item) -- a DIFFERENTIAL test must not grade a side against\n",
-    "\n",
-    "options:\n",
-    "  -h, --help  show this help message and exit\n",
-    "  --check     read the real tree\n",
-    "  --selftest  drive the verdicts",
-);
+const CLI: Cli = Cli::new(&[
+    Arg::flag(&["--check"], "check").help("read the real tree"),
+    Arg::flag(&["--selftest"], "selftest").help("drive the verdicts"),
+])
+.description("R2753 (no register item) -- a DIFFERENTIAL test must not grade a side against");
 
 static FN: LazyLock<Re> = LazyLock::new(|| Re::new(r"\bfn\s+([A-Za-z_]\w*)\s*\(", pyre::NONE));
 static APPLY: LazyLock<Re> =
@@ -329,20 +314,26 @@ impl Gate for DifferentialLiteral {
     }
 
     fn main(&self, cx: &Context, argv: &[String]) -> Report {
-        let args = match argparse::parse(&PARSER, argv) {
+        let prog = prog(self);
+        let args = match CLI.parse(prog, argv) {
             Ok(args) => args,
-            Err(report) => return report,
+            Err(stop) => return stop.into(),
         };
-        if args.flag("--selftest") {
+        if args.flag("selftest") {
             return selftest();
         }
-        if args.flag("--check") {
+        if args.flag("check") {
             return check_tree(cx);
         }
-        let mut report = Report::default();
-        report.out(HELP);
-        report.code = 2;
-        report
+        Report {
+            stdout: CLI.help(prog),
+            code: 2,
+            ..Report::default()
+        }
+    }
+
+    fn cli(&self) -> Cli {
+        CLI
     }
 }
 

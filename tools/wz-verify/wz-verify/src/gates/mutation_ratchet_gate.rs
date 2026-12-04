@@ -19,17 +19,16 @@
 //!    `AssertionError: <message>` on stderr and exits 1 where Python prints a traceback.
 //! 3. An outcome whose `summary` is a list or an object: Python dies with a `TypeError` (an
 //!    unhashable key); the port reads it as a summary it does not know.
-//! 4. `-h` prints the usage only (README, case 15).
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
+use wz_corpus::argparse::{Arg, Args, Cli, Group};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Report};
 
-use super::no_heap_ratchet_gate::argparse::{self, Arg, Parser};
 use super::no_heap_ratchet_gate::pyjson::{self, Pj};
 use super::no_heap_ratchet_gate::{os_error, path_str};
 use super::unhonoured_kind_evidence_gate::decode_error;
@@ -57,30 +56,46 @@ const SUMMARY: [(&str, &str); 4] = [
     ("Timeout", "timeout"),
 ];
 
-const PARSER: Parser = Parser {
-    prog: "mutation_ratchet_gate.py",
-    usage: concat!(
-        "usage: mutation_ratchet_gate.py [-h]\n",
-        "                                (--selftest | --declared | --parts | --parts-json | --tool-version | --argv SCOPE | --check OUTCOMES [OUTCOMES ...] | --rows OUTCOMES [OUTCOMES ...])\n",
-        "                                [--table TABLE] [--expect EXPECT]\n",
-        "                                [--output OUTPUT] [--jobs JOBS]",
-    ),
-    args: &[
-        Arg::flag("--selftest").exclusive(),
-        Arg::flag("--declared").exclusive(),
-        Arg::flag("--parts").exclusive(),
-        Arg::flag("--parts-json").exclusive(),
-        Arg::flag("--tool-version").exclusive(),
-        Arg::one("--argv").exclusive(),
-        Arg::plus("--check").exclusive(),
-        Arg::plus("--rows").exclusive(),
-        Arg::one("--table"),
-        Arg::one("--expect"),
-        Arg::one("--output"),
-        Arg::int("--jobs"),
+const CLI: Cli = Cli::new(&[
+    Arg::flag(&["--selftest"], "selftest"),
+    Arg::flag(&["--declared"], "declared").help("check the table itself"),
+    Arg::flag(&["--parts"], "parts").help("the scope names, one a line"),
+    Arg::flag(&["--parts-json"], "parts_json").help("the scope names as a JSON array"),
+    Arg::flag(&["--tool-version"], "tool_version").help("the pinned cargo-mutants version"),
+    Arg::value(&["--argv"], "argv")
+        .metavar("SCOPE")
+        .help("cargo-mutants arguments for SCOPE, NUL-separated"),
+    Arg::many(&["--check"], "check")
+        .metavar("OUTCOMES")
+        .help("judge outcomes files"),
+    Arg::many(&["--rows"], "rows")
+        .metavar("OUTCOMES")
+        .help("print the rows they measure"),
+    Arg::value(&["--table"], "table"),
+    Arg::value(&["--expect"], "expect")
+        .default("")
+        .help("with --check: comma-separated scopes the run covered"),
+    Arg::value(&["--output"], "output")
+        .help("with --argv: the directory cargo-mutants writes mutants.out in"),
+    Arg::value(&["--jobs"], "jobs")
+        .int()
+        .default("1")
+        .help("with --argv: mutants built at once"),
+])
+.description("hold each mutation scope to its committed row")
+.groups(&[Group {
+    dests: &[
+        "selftest",
+        "declared",
+        "parts",
+        "parts_json",
+        "tool_version",
+        "argv",
+        "check",
+        "rows",
     ],
     required: true,
-};
+}]);
 
 /// A scope's four counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -762,13 +777,13 @@ fn fail_lines(report: &mut Report, findings: &[String]) {
     }
 }
 
-fn run(cx: &Context, args: &argparse::Parsed) -> Report {
+fn run(cx: &Context, args: &Args) -> Report {
     let mut report = Report::default();
     let tree = match cx.corpus() {
         Ok(corpus) => corpus,
         Err(e) => return Report::refused(format!("  mutation-ratchet FAIL: {e}")),
     };
-    let (shown, bytes) = match args.one("--table") {
+    let (shown, bytes) = match args.value("table") {
         Some(path) => (
             path_str(path),
             std::fs::read(path).map_err(|e| os_error(&e, &path_str(path))),
@@ -786,7 +801,7 @@ fn run(cx: &Context, args: &argparse::Parsed) -> Report {
         }
     };
     let (table, mut findings, notes) = read_table(&shown, bytes, tree);
-    if args.flag("--declared") {
+    if args.flag("declared") {
         for note in notes {
             report.out(format!("  mutation-ratchet NOTE: {note}"));
         }
@@ -813,7 +828,7 @@ fn run(cx: &Context, args: &argparse::Parsed) -> Report {
         report.code = 1;
         return report;
     };
-    if args.flag("--parts") {
+    if args.flag("parts") {
         for scope in &table.scopes {
             let mut line = vec![scope.name.as_str()];
             line.extend(scope.files.iter().map(String::as_str));
@@ -821,16 +836,16 @@ fn run(cx: &Context, args: &argparse::Parsed) -> Report {
         }
         return report;
     }
-    if args.flag("--parts-json") {
+    if args.flag("parts_json") {
         let names = Pj::List(table.scopes.iter().map(|s| Pj::s(s.name.clone())).collect());
         report.out(pyjson::dumps(&names));
         return report;
     }
-    if args.flag("--tool-version") {
+    if args.flag("tool_version") {
         report.out(&table.version);
         return report;
     }
-    if let Some(name) = args.one("--argv") {
+    if let Some(name) = args.value("argv") {
         let Some(scope) = table.scope(name) else {
             report.err(format!(
                 "  mutation-ratchet FAIL: {name} is no scope of {shown}"
@@ -838,14 +853,15 @@ fn run(cx: &Context, args: &argparse::Parsed) -> Report {
             report.code = 1;
             return report;
         };
-        let jobs = args.int("--jobs").unwrap_or(1);
-        let output = args.one("--output").unwrap_or("");
+        let jobs = args.int("jobs").unwrap_or(1);
+        let output = args.value("output").unwrap_or("");
         if output.is_empty() || jobs < 1 {
-            return Report::usage_error(
-                PARSER.usage,
-                PARSER.prog,
-                "--argv needs --output DIR and a --jobs of at least 1",
-            );
+            return CLI
+                .error(
+                    prog(GATE),
+                    "--argv needs --output DIR and a --jobs of at least 1",
+                )
+                .into();
         }
         for arg in mutants_argv(scope, output, jobs) {
             report.stdout.push_str(&arg);
@@ -853,10 +869,10 @@ fn run(cx: &Context, args: &argparse::Parsed) -> Report {
         }
         return report;
     }
-    let rows_mode = args.many("--rows").is_some();
+    let rows_mode = args.values("rows").is_some();
     let paths: Vec<String> = args
-        .many("--check")
-        .or_else(|| args.many("--rows"))
+        .values("check")
+        .or_else(|| args.values("rows"))
         .map(<[String]>::to_vec)
         .unwrap_or_default();
     let files: Vec<Outcomes> = paths
@@ -884,7 +900,7 @@ fn run(cx: &Context, args: &argparse::Parsed) -> Report {
         report.code = u8::from(!findings.is_empty() || measures.is_empty());
         return report;
     }
-    let expect_arg = args.one("--expect").unwrap_or("");
+    let expect_arg = args.value("expect").unwrap_or("");
     let expect: Vec<&str> = expect_arg.split(',').filter(|e| !e.is_empty()).collect();
     let (judged, tighter) = judge(&table, &measures, &expect, &mut report);
     findings.extend(judged);
@@ -1500,11 +1516,20 @@ impl Gate for MutationRatchet {
     }
 
     fn main(&self, cx: &Context, argv: &[String]) -> Report {
-        match argparse::parse(&PARSER, argv) {
-            Ok(args) if args.flag("--selftest") => selftest(),
-            Ok(args) => run(cx, &args),
-            Err(report) => report,
+        let prog = prog(self);
+        let args = match CLI.parse(prog, argv) {
+            Ok(args) => args,
+            Err(stop) => return stop.into(),
+        };
+        if args.flag("selftest") {
+            selftest()
+        } else {
+            run(cx, &args)
         }
+    }
+
+    fn cli(&self) -> Cli {
+        CLI
     }
 }
 

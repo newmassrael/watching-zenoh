@@ -27,6 +27,7 @@ use std::process::{Command, Stdio};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
+use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
@@ -410,97 +411,13 @@ fn selftest_run(shown: &str) -> Result<(Report, Vec<String>), String> {
     Ok((printed, failures))
 }
 
-const USAGE: &str = "usage: oracle_pin_gate.py [-h] [--check] [--selftest] [--require] [--roots]";
-
-const HELP: &str = "
-Every zenohd oracle this tree builds must answer with the pinned version.
-
-options:
-  -h, --help  show this help message and exit
-  --check     read the real tree (default)
-  --selftest  drive the classes against fixtures
-  --require   a population with no oracle present is a FAIL, not a skip
-  --roots     print the `target/…` oracle roots this gate judges, one per
-              line, and exit. R2326: `oracle_provenance_gate.py` asks this
-              rather than carrying a copy of the four directory names -- a
-              coverage claim derived from the mechanism's own population
-              cannot go stale when a fifth zenohd variant is added.";
-
-/// The flags of an argparse whose every option is `store_true`: the ones given, or the report
-/// argparse ends with (the help, exit 0, or a usage error, exit 2). An option may be abbreviated
-/// to a unique prefix; an argument that is no option is named in one error after the rest.
-pub(crate) fn parse_flags(
-    argv: &[String],
-    options: &[&'static str],
-    usage: &str,
-    help: &str,
-    prog: &str,
-) -> Result<Vec<&'static str>, Report> {
-    let resolve = |flag: &str| -> Result<Option<&'static str>, String> {
-        if flag == "-h" {
-            return Ok(Some("--help"));
-        }
-        if !flag.starts_with("--") || flag == "--" {
-            return Ok(None);
-        }
-        if let Some(exact) = options.iter().find(|o| **o == flag) {
-            return Ok(Some(*exact));
-        }
-        let matches: Vec<&'static str> = options
-            .iter()
-            .copied()
-            .filter(|o| o.starts_with(flag))
-            .collect();
-        match matches.as_slice() {
-            [] => Ok(None),
-            [one] => Ok(Some(*one)),
-            many => Err(format!(
-                "ambiguous option: {flag} could match {}",
-                many.join(", ")
-            )),
-        }
-    };
-    for arg in argv {
-        let flag = arg.split_once('=').map_or(arg.as_str(), |(flag, _)| flag);
-        if let Err(message) = resolve(flag) {
-            return Err(Report::usage_error(usage, prog, &message));
-        }
-    }
-    let mut given = Vec::new();
-    let mut unknown: Vec<&str> = Vec::new();
-    for arg in argv {
-        let (flag, attached) = match arg.split_once('=') {
-            Some((flag, value)) if arg.starts_with("--") => (flag, Some(value)),
-            _ => (arg.as_str(), None),
-        };
-        match resolve(flag) {
-            Ok(Some(name)) if attached.is_some() => {
-                let name = if name == "--help" { "-h/--help" } else { name };
-                let value = attached.unwrap_or_default();
-                return Err(Report::usage_error(
-                    usage,
-                    prog,
-                    &format!("argument {name}: ignored explicit argument '{value}'"),
-                ));
-            }
-            Ok(Some("--help")) => {
-                let mut report = Report::default();
-                report.out(format!("{usage}\n{help}"));
-                return Err(report);
-            }
-            Ok(Some(name)) => given.push(name),
-            _ => unknown.push(arg),
-        }
-    }
-    if !unknown.is_empty() {
-        return Err(Report::usage_error(
-            usage,
-            prog,
-            &format!("unrecognized arguments: {}", unknown.join(" ")),
-        ));
-    }
-    Ok(given)
-}
+const CLI: Cli = Cli::new(&[
+    Arg::flag(&["--check"], "check").help("read the real tree (default)"),
+    Arg::flag(&["--selftest"], "selftest").help("drive the classes against fixtures"),
+    Arg::flag(&["--require"], "require").help("a population with no oracle present is a FAIL, not a skip"),
+    Arg::flag(&["--roots"], "roots").help("print the `target/…` oracle roots this gate judges, one per line, and exit. R2326: `oracle_provenance_gate.py` asks this rather than carrying a copy of the four directory names -- a coverage claim derived from the mechanism's own population cannot go stale when a fifth zenohd variant is added."),
+])
+.description("Every zenohd oracle this tree builds must answer with the pinned version.");
 
 /// The gate.
 pub struct OraclePin;
@@ -543,15 +460,15 @@ impl Gate for OraclePin {
     }
 
     fn main(&self, cx: &Context, argv: &[String]) -> Report {
-        let options = ["--help", "--check", "--selftest", "--require", "--roots"];
-        let given = match parse_flags(argv, &options, USAGE, HELP, prog(self)) {
-            Ok(given) => given,
-            Err(report) => return report,
+        let prog = prog(self);
+        let args = match CLI.parse(prog, argv) {
+            Ok(args) => args,
+            Err(stop) => return stop.into(),
         };
-        if given.contains(&"--selftest") {
+        if args.flag("selftest") {
             return self.selftest(cx);
         }
-        if given.contains(&"--roots") {
+        if args.flag("roots") {
             return match Self::script_text(cx) {
                 Ok(text) => {
                     let mut report = Report::default();
@@ -563,7 +480,11 @@ impl Gate for OraclePin {
                 Err(message) => Report::refused(message),
             };
         }
-        Self::judge(cx, given.contains(&"--require"))
+        Self::judge(cx, args.flag("require"))
+    }
+
+    fn cli(&self) -> Cli {
+        CLI
     }
 
     fn check(&self, cx: &Context) -> Report {
@@ -589,7 +510,7 @@ impl Gate for OraclePin {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_flags, pin, population, selftest_run, FAKE_SCRIPT, HELP, USAGE};
+    use super::{pin, population, selftest_run, CLI, FAKE_SCRIPT};
 
     fn argv(args: &[&str]) -> Vec<String> {
         args.iter().map(|a| a.to_string()).collect()
@@ -622,9 +543,9 @@ mod tests {
 
     #[test]
     fn oracle_pin_gate_reads_its_arguments_as_argparse_does() {
-        let options = ["--help", "--check", "--selftest", "--require", "--roots"];
-        let parse = |args: &[&str]| parse_flags(&argv(args), &options, USAGE, HELP, "p.py");
-        assert_eq!(parse(&["--req", "--ro"]).unwrap(), ["--require", "--roots"]);
+        let parse = |args: &[&str]| CLI.parse("p.py", &argv(args));
+        let given = parse(&["--req", "--ro"]).unwrap();
+        assert!(given.flag("require") && given.flag("roots") && !given.flag("check"));
         let err = parse(&["--r"]).unwrap_err();
         assert_eq!(err.code, 2);
         assert!(err
@@ -636,7 +557,9 @@ mod tests {
             .ends_with("p.py: error: unrecognized arguments: x y\n"));
         let help = parse(&["x", "-h"]).unwrap_err();
         assert_eq!(help.code, 0);
-        assert!(help.stdout.starts_with(USAGE));
+        assert!(help
+            .stdout
+            .starts_with("usage: p.py [-h] [--check] [--selftest] [--require] [--roots]\n"));
         let err = parse(&["--check=1"]).unwrap_err();
         assert!(err
             .stderr

@@ -20,11 +20,11 @@
 //! 3. The files are the corpus's in git's order (`git ls-files`'s), skipping the same
 //!    prefixes; the corpus also holds an untracked file git does not ignore, which `ls-files`
 //!    leaves out.
-//! 4. `-h` prints the usage line only; the script's argparse prints its whole help.
 
+use wz_corpus::argparse::{Arg, Cli, Group};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Report};
 
 const OLD: &str = concat!(
     "AGPL-3.0-or-later",
@@ -36,9 +36,56 @@ const NEW: &str = concat!(
 );
 /// Skipped by path: SCE's generated output, third-party code, and the frozen ledger.
 const SKIP_PREFIXES: &[&str] = &["out/", "vendor/", "docs/.atomic/"];
-const PROG: &str = "relicense_spdx.py";
-const USAGE: &str = "usage: relicense_spdx.py [-h] [--check | --apply | --selftest]";
 
+const CLI: Cli = Cli::new(&[
+    Arg::flag(&["--check"], "check").help("READ. Exit non-zero if any tracked file still carries the old expression. This is what the CI gate calls."),
+    Arg::flag(&["--apply"], "apply").help("WRITE. Rewrite every tracked file that carries the old expression, and report how many were touched."),
+    Arg::flag(&["--selftest"], "selftest").help("Drive both modes against a fixture git tree; touches nothing here."),
+])
+.description("Substitute this tree's SPDX licence expression, or check that no tracked file still carries the old one.")
+.groups(&[
+    Group {
+        dests: &["check", "apply", "selftest"],
+        required: false,
+    },
+])
+.epilog("A MODE IS REQUIRED AND THERE IS NO DEFAULT. This program's two modes are READ and WRITE -- opposites rather than a default and a variant -- so it refuses to guess which one was meant. Item 523: the first version treated every argument that was not --check as a request to rewrite, so `--help` walked the tree with write intent and exited 0.");
+
+/// The script's argparse: one optional group of three exclusive modes read with
+/// `parse_known_args`, then an extra argument refused, then a missing mode refused.
+fn parse(argv: &[String]) -> Result<Mode, Report> {
+    let prog = prog(GATE);
+    let (args, extra) = CLI.parse_known(prog, argv)?;
+    if !extra.is_empty() {
+        return Err(CLI
+            .error(
+                prog,
+                &format!(
+                    "unrecognized argument(s): {} -- refused rather than ignored, because the \
+                     version this replaced treated anything that was not --check as a request \
+                     to REWRITE the tree",
+                    extra.join(" ")
+                ),
+            )
+            .into());
+    }
+    if args.flag("check") {
+        Ok(Mode::Check)
+    } else if args.flag("apply") {
+        Ok(Mode::Apply)
+    } else if args.flag("selftest") {
+        Ok(Mode::Selftest)
+    } else {
+        Err(CLI
+            .error(
+                prog,
+                "a mode is required: --check (read) or --apply (write). There is no default -- \
+                 see the epilog in --help for why guessing between them is the thing this \
+                 program will not do",
+            )
+            .into())
+    }
+}
 /// Every tracked file outside the skipped prefixes, in git's order.
 fn tracked_files(corpus: &Corpus) -> Vec<&str> {
     corpus
@@ -106,87 +153,6 @@ enum Mode {
     Check,
     Apply,
     Selftest,
-}
-
-/// The script's argparse: one optional group of three exclusive modes read with
-/// `parse_known_args`, then an extra argument refused, then a missing mode refused.
-fn parse(argv: &[String]) -> Result<Mode, Report> {
-    const OPTIONS: &[&str] = &["--check", "--apply", "--selftest", "--help"];
-    let resolve = |flag: &str| -> Option<&'static str> {
-        if flag == "-h" {
-            return Some("--help");
-        }
-        if !flag.starts_with("--") || flag.len() < 3 {
-            return None;
-        }
-        if let Some(exact) = OPTIONS.iter().find(|o| **o == flag) {
-            return Some(exact);
-        }
-        let hits: Vec<&'static str> = OPTIONS
-            .iter()
-            .copied()
-            .filter(|o| o.starts_with(flag))
-            .collect();
-        (hits.len() == 1).then(|| hits[0])
-    };
-    let mut chosen: Option<&'static str> = None;
-    let mut extra: Vec<&str> = Vec::new();
-    for arg in argv {
-        let (flag, attached) = match arg.split_once('=') {
-            Some((f, v)) if arg.starts_with("--") => (f, Some(v)),
-            _ => (arg.as_str(), None),
-        };
-        match (resolve(flag), attached) {
-            (Some("--help"), None) => {
-                let mut report = Report::default();
-                report.out(USAGE);
-                return Err(report);
-            }
-            (Some(name), Some(value)) => {
-                let name = if name == "--help" { "-h/--help" } else { name };
-                return Err(Report::usage_error(
-                    USAGE,
-                    PROG,
-                    &format!("argument {name}: ignored explicit argument '{value}'"),
-                ));
-            }
-            (Some(name), None) => match chosen {
-                Some(previous) if previous != name => {
-                    return Err(Report::usage_error(
-                        USAGE,
-                        PROG,
-                        &format!("argument {name}: not allowed with argument {previous}"),
-                    ));
-                }
-                _ => chosen = Some(name),
-            },
-            (None, _) => extra.push(arg),
-        }
-    }
-    if !extra.is_empty() {
-        return Err(Report::usage_error(
-            USAGE,
-            PROG,
-            &format!(
-                "unrecognized argument(s): {} -- refused rather than ignored, because the version \
-                 this replaced treated anything that was not --check as a request to REWRITE the \
-                 tree",
-                extra.join(" ")
-            ),
-        ));
-    }
-    match chosen {
-        Some("--check") => Ok(Mode::Check),
-        Some("--apply") => Ok(Mode::Apply),
-        Some(_) => Ok(Mode::Selftest),
-        None => Err(Report::usage_error(
-            USAGE,
-            PROG,
-            "a mode is required: --check (read) or --apply (write). There is no default -- see \
-             the epilog in --help for why guessing between them is the thing this program will \
-             not do",
-        )),
-    }
 }
 
 /// One invocation over `corpus` as the selftest's arms make it: what it prints, its exit code,
@@ -363,6 +329,10 @@ impl Gate for RelicenseSpdx {
             }
             Err(report) => report,
         }
+    }
+
+    fn cli(&self) -> Cli {
+        CLI
     }
 }
 

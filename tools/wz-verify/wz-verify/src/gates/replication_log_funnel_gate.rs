@@ -12,12 +12,11 @@
 //!
 //! 1. A selftest assertion that fails is one line on stderr naming it, exit 1; the script ends
 //!    with an `AssertionError` traceback, exit 1.
-//! 2. `-h` prints the help argparse prints on an 80-column terminal under Python 3.10 or later;
-//!    the script's help follows the terminal's width.
 
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
+use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 
@@ -28,8 +27,9 @@ const TARGET: &str = "crates/wz-storage/src/storage_state.rs";
 const SOURCE_DEFINER: &str = "replication_event_stream";
 /// The function required to consult the log, which the log field is read out of.
 const LOG_READER: &str = "replication_digest";
-const DESCRIPTION: &str =
-    "R2354 (no register item) \u{2014} a write path that changes a digest source must";
+
+const CLI: Cli = Cli::new(&[Arg::flag(&["--selftest"], "selftest")])
+    .description("R2354 (no register item) — a write path that changes a digest source must");
 
 /// `self.<name>`, a field or a method; rustfmt breaks a long chain right after the receiver,
 /// so the dot may have whitespace on either side.
@@ -366,59 +366,6 @@ fn check_text(text: &str) -> Report {
     report
 }
 
-/// The argparse of a script whose one option is `--selftest`: whether it was given, or what
-/// argparse prints and its exit code.
-fn selftest_flag(prog: &str, argv: &[String]) -> Result<bool, Report> {
-    let usage = format!("usage: {prog} [-h] [--selftest]");
-    let resolve = |flag: &str| -> Option<&'static str> {
-        if flag == "-h" {
-            return Some("--help");
-        }
-        if !flag.starts_with("--") || flag.len() < 3 {
-            return None;
-        }
-        ["--selftest", "--help"]
-            .into_iter()
-            .find(|option| option.starts_with(flag))
-    };
-    let mut selftest = false;
-    let mut unknown: Vec<&str> = Vec::new();
-    for arg in argv {
-        let (flag, attached) = match arg.split_once('=') {
-            Some((f, v)) if arg.starts_with("--") => (f, Some(v)),
-            _ => (arg.as_str(), None),
-        };
-        match (resolve(flag), attached) {
-            (Some("--help"), None) => {
-                let mut report = Report::default();
-                report.out(format!(
-                    "{usage}\n\n{DESCRIPTION}\n\noptions:\n  -h, --help  show this help message \
-                     and exit\n  --selftest"
-                ));
-                return Err(report);
-            }
-            (Some(name), Some(value)) => {
-                let name = if name == "--help" { "-h/--help" } else { name };
-                return Err(Report::usage_error(
-                    &usage,
-                    prog,
-                    &format!("argument {name}: ignored explicit argument '{value}'"),
-                ));
-            }
-            (Some(_), None) => selftest = true,
-            (None, _) => unknown.push(arg),
-        }
-    }
-    if !unknown.is_empty() {
-        return Err(Report::usage_error(
-            &usage,
-            prog,
-            &format!("unrecognized arguments: {}", unknown.join(" ")),
-        ));
-    }
-    Ok(selftest)
-}
-
 /// The gate.
 pub struct ReplicationLogFunnelGate;
 
@@ -463,11 +410,20 @@ impl Gate for ReplicationLogFunnelGate {
     }
 
     fn main(&self, cx: &Context, argv: &[String]) -> Report {
-        match selftest_flag(prog(self), argv) {
-            Ok(true) => self.selftest(cx),
-            Ok(false) => self.check(cx),
-            Err(report) => report,
+        let prog = prog(self);
+        let args = match CLI.parse(prog, argv) {
+            Ok(args) => args,
+            Err(stop) => return stop.into(),
+        };
+        if args.flag("selftest") {
+            self.selftest(cx)
+        } else {
+            self.check(cx)
         }
+    }
+
+    fn cli(&self) -> Cli {
+        CLI
     }
 }
 
@@ -544,16 +500,17 @@ mod tests {
     #[test]
     fn replication_log_funnel_gate_mirrors_its_argparse() {
         let p = "replication_log_funnel_gate.py";
-        assert_eq!(selftest_flag(p, &argv(&[])).ok(), Some(false));
-        assert_eq!(selftest_flag(p, &argv(&["--self"])).ok(), Some(true));
-        let unknown = selftest_flag(p, &argv(&["--check"])).unwrap_err();
+        let parse = |args: &[&str]| CLI.parse(p, &argv(args));
+        assert!(!parse(&[]).unwrap().flag("selftest"));
+        assert!(parse(&["--self"]).unwrap().flag("selftest"));
+        let unknown = parse(&["--check"]).unwrap_err();
         assert_eq!(unknown.code, 2);
         assert_eq!(
             unknown.stderr,
             "usage: replication_log_funnel_gate.py [-h] [--selftest]\n\
              replication_log_funnel_gate.py: error: unrecognized arguments: --check\n"
         );
-        let help = selftest_flag(p, &argv(&["-h"])).unwrap_err();
+        let help = parse(&["-h"]).unwrap_err();
         assert_eq!(help.code, 0);
         assert!(help.stdout.ends_with("  --selftest\n"));
     }

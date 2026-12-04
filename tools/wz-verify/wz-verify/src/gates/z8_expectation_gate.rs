@@ -26,10 +26,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
+use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Report};
 use crate::text::py_str;
 
 /// The table of the test bridge, from the root.
@@ -955,10 +956,16 @@ fn check_report(cx: &Context, examples: bool, report: &str) -> Report {
     out
 }
 
-const PROG: &str = "z8_expectation_gate.py";
-
-const USAGE: &str = "usage: z8_expectation_gate.py [-h] [--check REPORT] [--check-examples REPORT]
-                              [--names] [--examples] [--all] [--selftest]";
+const CLI: Cli = Cli::new(&[
+    Arg::value(&["--check"], "check").metavar("REPORT"),
+    Arg::value(&["--check-examples"], "check_examples").metavar("REPORT"),
+    Arg::flag(&["--names"], "names"),
+    Arg::flag(&["--examples"], "examples").help("--names: the scenarios of the examples table"),
+    Arg::flag(&["--all"], "all").help("--names: every row, the lane's and the others"),
+    Arg::flag(&["--selftest"], "selftest"),
+])
+.description(DOC)
+.raw_description();
 
 /// The script's docstring, which its help prints as written.
 const DOC: &str = r##"R3934 (no register item) -- Z8 (docs/zenoh-api-on-the-engine.md, section 6): what upstream's tests,
@@ -1017,160 +1024,6 @@ the commit that made it better, so that the next regression is seen.
     z8_expectation_gate.py --selftest                     the parsers and the verdicts, on text
 "##;
 
-const OPTIONS_HELP: &str = "options:
-  -h, --help            show this help message and exit
-  --check REPORT
-  --check-examples REPORT
-  --names
-  --examples            --names: the scenarios of the examples table
-  --all                 --names: every row, the lane's and the others
-  --selftest";
-
-/// The help `argparse` prints for the script.
-fn help() -> String {
-    format!(
-        "{USAGE}\n\n{}\n\n{OPTIONS_HELP}",
-        DOC.trim_end_matches('\n')
-    )
-}
-
-/// The script's options after `-h`, in the order it adds them, and whether each takes a value.
-const OPTIONS: &[(&str, bool)] = &[
-    ("--check", true),
-    ("--check-examples", true),
-    ("--names", false),
-    ("--examples", false),
-    ("--all", false),
-    ("--selftest", false),
-];
-
-/// What argparse makes of an argv: the help, an error message, or each option's value.
-enum Parsed {
-    Help,
-    Error(String),
-    Args(std::collections::HashMap<&'static str, String>),
-}
-
-/// An argument as argparse reads it.
-enum Kind {
-    Known(&'static str, Option<String>),
-    Plain,
-    Unknown,
-}
-
-fn classify(arg: &str) -> Result<Kind, String> {
-    let all: Vec<&'static str> = ["-h", "--help"]
-        .into_iter()
-        .chain(OPTIONS.iter().map(|(flag, _)| *flag))
-        .collect();
-    if !arg.starts_with('-') || arg.len() == 1 {
-        return Ok(Kind::Plain);
-    }
-    if let Some(exact) = all.iter().find(|f| **f == arg) {
-        return Ok(Kind::Known(exact, None));
-    }
-    if let Some((flag, value)) = arg.split_once('=') {
-        if let Some(exact) = all.iter().find(|f| **f == flag) {
-            return Ok(Kind::Known(exact, Some(value.to_string())));
-        }
-    }
-    if arg.starts_with("--") {
-        let (prefix, value) = match arg.split_once('=') {
-            Some((prefix, value)) => (prefix, Some(value.to_string())),
-            None => (arg, None),
-        };
-        let matches: Vec<&'static str> = all
-            .iter()
-            .copied()
-            .filter(|f| f.starts_with(prefix))
-            .collect();
-        match matches.as_slice() {
-            [one] => return Ok(Kind::Known(one, value)),
-            [] => {}
-            many => {
-                return Err(format!(
-                    "ambiguous option: {arg} could match {}",
-                    many.join(", ")
-                ))
-            }
-        }
-    }
-    let digits = &arg[1..];
-    let number = digits.chars().all(|c| c.is_ascii_digit() || c == '.')
-        && digits.chars().any(|c| c.is_ascii_digit())
-        && digits.matches('.').count() <= 1;
-    if number || arg.contains(' ') {
-        return Ok(Kind::Plain);
-    }
-    Ok(Kind::Unknown)
-}
-
-/// The script's `ArgumentParser` over `argv`.
-fn parse(argv: &[String]) -> Parsed {
-    let mut kinds = Vec::new();
-    let mut dashes = false;
-    for arg in argv {
-        if dashes {
-            kinds.push(Some(Kind::Plain));
-        } else if arg == "--" {
-            dashes = true;
-            kinds.push(None);
-        } else {
-            match classify(arg) {
-                Ok(kind) => kinds.push(Some(kind)),
-                Err(message) => return Parsed::Error(message),
-            }
-        }
-    }
-    let mut values = std::collections::HashMap::new();
-    let mut extras: Vec<&str> = Vec::new();
-    let mut i = 0;
-    while i < argv.len() {
-        let kind = &kinds[i];
-        i += 1;
-        let (flag, attached) = match kind {
-            None => continue,
-            Some(Kind::Plain) | Some(Kind::Unknown) => {
-                extras.push(&argv[i - 1]);
-                continue;
-            }
-            Some(Kind::Known(flag, attached)) => (*flag, attached.clone()),
-        };
-        if flag == "-h" || flag == "--help" {
-            if let Some(value) = attached {
-                return Parsed::Error(format!(
-                    "argument -h/--help: ignored explicit argument {}",
-                    py_str(&value)
-                ));
-            }
-            return Parsed::Help;
-        }
-        let takes = OPTIONS.iter().any(|(f, takes)| *f == flag && *takes);
-        let value = match (takes, attached) {
-            (false, Some(value)) => {
-                return Parsed::Error(format!(
-                    "argument {flag}: ignored explicit argument {}",
-                    py_str(&value)
-                ))
-            }
-            (false, None) => String::new(),
-            (true, Some(value)) => value,
-            (true, None) => match kinds.get(i) {
-                Some(Some(Kind::Plain)) => {
-                    i += 1;
-                    argv[i - 1].clone()
-                }
-                _ => return Parsed::Error(format!("argument {flag}: expected one argument")),
-            },
-        };
-        values.insert(flag, value);
-    }
-    if !extras.is_empty() {
-        return Parsed::Error(format!("unrecognized arguments: {}", extras.join(" ")));
-    }
-    Parsed::Args(values)
-}
-
 /// The gate.
 pub struct Z8Expectation;
 
@@ -1197,44 +1050,40 @@ impl Gate for Z8Expectation {
     }
 
     fn main(&self, cx: &Context, argv: &[String]) -> Report {
-        let values = match parse(argv) {
-            Parsed::Help => {
-                let mut report = Report::default();
-                report.out(help());
-                return report;
-            }
-            Parsed::Error(message) => return Report::usage_error(USAGE, PROG, &message),
-            Parsed::Args(values) => values,
+        let prog = prog(self);
+        let args = match CLI.parse(prog, argv) {
+            Ok(args) => args,
+            Err(stop) => return stop.into(),
         };
-        if values.contains_key("--selftest") {
+        if args.flag("selftest") {
             return selftest(cx);
         }
-        if values.contains_key("--names") {
-            return names(
-                cx,
-                values.contains_key("--examples"),
-                values.contains_key("--all"),
-            );
+        if args.flag("names") {
+            return names(cx, args.flag("examples"), args.flag("all"));
         }
-        if let Some(report) = values.get("--check") {
+        if let Some(report) = args.value("check") {
             return check_report(cx, false, report);
         }
-        if let Some(report) = values.get("--check-examples") {
+        if let Some(report) = args.value("check_examples") {
             return check_report(cx, true, report);
         }
         Report {
-            stdout: format!("{}\n", help()),
+            stdout: CLI.help(prog),
             stderr: String::new(),
             code: 2,
         }
+    }
+
+    fn cli(&self) -> Cli {
+        CLI
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        grade, grade_examples, help, parse, parse_examples_table, parse_expected, parse_report,
-        selftest_examples, selftest_tests, shlex_split, Parsed, BAD_SCENARIOS,
+        grade, grade_examples, parse_examples_table, parse_expected, parse_report,
+        selftest_examples, selftest_tests, shlex_split, BAD_SCENARIOS, CLI,
     };
     use std::collections::BTreeMap;
 
@@ -1300,19 +1149,20 @@ mod tests {
 
     #[test]
     fn z8_expectation_gate_parses_as_its_argparse_does() {
-        assert!(matches!(parse(&["--sel".to_string()]), Parsed::Args(_)));
-        match parse(&["--che".to_string()]) {
-            Parsed::Error(message) => assert_eq!(
-                message,
-                "ambiguous option: --che could match --check, --check-examples"
-            ),
-            _ => panic!("--che is ambiguous"),
-        }
-        match parse(&["--check-e".to_string(), "r.tsv".to_string()]) {
-            Parsed::Args(values) => assert_eq!(values["--check-examples"], "r.tsv"),
-            _ => panic!("parses"),
-        }
-        assert!(help().starts_with("usage: z8_expectation_gate.py [-h]"));
-        assert!(help().ends_with("  --selftest"));
+        let prog = "z8_expectation_gate.py";
+        let parse = |args: &[&str]| {
+            let argv: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+            CLI.parse(prog, &argv)
+        };
+        assert!(parse(&["--sel"]).ok().expect("parses").flag("selftest"));
+        let refused = parse(&["--che"]).err().expect("--che is ambiguous");
+        assert!(refused
+            .stderr
+            .ends_with("error: ambiguous option: --che could match --check, --check-examples\n"));
+        let args = parse(&["--check-e", "r.tsv"]).ok().expect("parses");
+        assert_eq!(args.value("check_examples"), Some("r.tsv"));
+        let help = CLI.help(prog);
+        assert!(help.starts_with("usage: z8_expectation_gate.py [-h]"));
+        assert!(help.ends_with("  --selftest\n"));
     }
 }

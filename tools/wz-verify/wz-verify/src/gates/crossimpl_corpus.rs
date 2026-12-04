@@ -29,11 +29,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
+use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use super::oracle_pin_gate::parse_flags;
 use crate::gate::{prog, Context, Gate, Report};
 use crate::pylib::test_sources;
 use crate::text::py_str_list;
@@ -1513,40 +1513,15 @@ fn listings(corpus: &Corpus, files: &[CorpusFile], given: &[&str]) -> Result<Rep
     Ok(report)
 }
 
-/// The usage line as argparse wraps it at 78 columns.
-const USAGE: &str = "usage: crossimpl_corpus.py [-h] [--list-corpus] [--list-spawn]
-                           [--list-spawn-tests] [--list-claims]
-                           [--list-ignore-reasons] [--count-reasons]
-                           [--selftest]";
-
-const HELP: &str = "
-options:
-  -h, --help            show this help message and exit
-  --list-corpus         foreign-corpus files: <path>\\t<classes>
-  --list-spawn          files spawning an external binary (the coarse Q1)
-  --list-spawn-tests    <path>\\t<line>\\t<fn>\\t<reaches>\\t<ignored> for every
-                        test in a spawn-class file (Layer C0 predicate, R2279)
-  --list-claims         <path>\\t<fn>\\t<atom>\\t<kind>\\t<partial>
-  --list-ignore-reasons
-                        <path>\\t<line>\\t<fn>\\t<reason> for every #[ignore]
-                        test that carries a reason, continuations joined
-                        (R2280)
-  --count-reasons       the reason census this module's header quotes: how
-                        many reasons exist and how many a LINE-oriented reader
-                        misses
-  --selftest            drive the reason reader over the shapes the old line-
-                        oriented one swallowed (R2280)";
-
-const OPTIONS: [&str; 8] = [
-    "--help",
-    "--list-corpus",
-    "--list-spawn",
-    "--list-spawn-tests",
-    "--list-claims",
-    "--list-ignore-reasons",
-    "--count-reasons",
-    "--selftest",
-];
+const CLI: Cli = Cli::new(&[
+    Arg::flag(&["--list-corpus"], "list_corpus").help("foreign-corpus files: <path>\\t<classes>"),
+    Arg::flag(&["--list-spawn"], "list_spawn").help("files spawning an external binary (the coarse Q1)"),
+    Arg::flag(&["--list-spawn-tests"], "list_spawn_tests").help("<path>\\t<line>\\t<fn>\\t<reaches>\\t<ignored> for every test in a spawn-class file (Layer C0 predicate, R2279)"),
+    Arg::flag(&["--list-claims"], "list_claims").help("<path>\\t<fn>\\t<atom>\\t<kind>\\t<partial>"),
+    Arg::flag(&["--list-ignore-reasons"], "list_ignore_reasons").help("<path>\\t<line>\\t<fn>\\t<reason> for every #[ignore] test that carries a reason, continuations joined (R2280)"),
+    Arg::flag(&["--count-reasons"], "count_reasons").help("the reason census this module's header quotes: how many reasons exist and how many a LINE-oriented reader misses"),
+    Arg::flag(&["--selftest"], "selftest").help("drive the reason reader over the shapes the old line-oriented one swallowed (R2280)"),
+]);
 
 /// The gate.
 pub struct CrossimplCorpus;
@@ -1565,13 +1540,20 @@ impl Gate for CrossimplCorpus {
     }
 
     fn main(&self, cx: &Context, argv: &[String]) -> Report {
-        let given = match parse_flags(argv, &OPTIONS, USAGE, HELP, prog(self)) {
-            Ok(given) => given,
-            Err(report) => return report,
+        let prog = prog(self);
+        let args = match CLI.parse(prog, argv) {
+            Ok(args) => args,
+            Err(stop) => return stop.into(),
         };
-        if given.contains(&"--selftest") {
+        if args.flag("selftest") {
             return self.selftest(cx);
         }
+        let given: Vec<&str> = CLI
+            .args
+            .iter()
+            .filter(|arg| args.flag(arg.dest))
+            .map(|arg| arg.flags[0])
+            .collect();
         let corpus = match cx.corpus() {
             Ok(corpus) => corpus,
             Err(e) => return Report::refused(format!("crossimpl_corpus: {e}")),
@@ -1579,6 +1561,10 @@ impl Gate for CrossimplCorpus {
         scan_all(corpus)
             .and_then(|files| listings(corpus, &files, &given))
             .unwrap_or_else(Report::refused)
+    }
+
+    fn cli(&self) -> Cli {
+        CLI
     }
 
     fn check(&self, cx: &Context) -> Report {

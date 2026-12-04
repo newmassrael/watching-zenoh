@@ -13,15 +13,14 @@
 //! Differences:
 //! 1. `--repo` names the tree the gate reads; one other than the corpus's root is refused (exit
 //!    2), since the corpus is the only reader here.
-//! 2. `-h` prints the usage and the options; the script's help also prints its docstring, which
-//!    argparse reflows to the terminal's width.
-//! 3. A store or workflow that is missing or not readable is a refusal on stderr, exit 1, where
+//! 2. A store or workflow that is missing or not readable is a refusal on stderr, exit 1, where
 //!    the script dies with a traceback (exit 1). A store whose `inventory_entries` is not a
 //!    mapping prints the script's own `SystemExit` line.
 
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
+use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::py::{is_alnum, J};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
@@ -59,7 +58,11 @@ const WINDOW_AFTER: usize = 140;
 const PRESET_PREFIX: &str = "preset-";
 const DEBT_PREFIX: &str = "debt-";
 
-const USAGE: &str = "usage: lane_locality_claim_gate.py [-h] [--repo REPO] [--list]";
+const CLI: Cli = Cli::new(&[
+    Arg::value(&["--repo"], "repo"),
+    Arg::flag(&["--list"], "list").help("print every graded claim"),
+])
+.description("R2380 (no register item) -- a LIVE atom reason that calls a run-ci lane\nLOCAL-ONLY must agree with the workflow that runs it.\n\nThe citation is `no register item` in the sense `gate_provenance_lint` means it,\nand for the same reason `multicast_stop_wiring_gate` gives: the item this\nanswers for -- unregistered open-debt item 15, the PARTIAL atom track -- lives\nin an agent-memory register outside this repository, which has no store id to\nresolve. The item is named here in prose instead.\n\n## The defect this closes\n\n\"LOCAL-ONLY: lane C1v absent from ci.yml\" was TRUE when `transport-link-ws`\nwrote it. The lane was wired into the hosted workflow some rounds later, by a\nround that had no reason to read a registry entry about websockets, and the\nentry never heard. Measured at R2380: **27 such claims across ~14 atoms, and\nNOT ONE of them was still true** -- every lane they named was a hosted job step.\n\nThat is not a documentation nit. A \"LOCAL-ONLY lane\" clause sits inside an\natom's RESIDUAL paragraph, which this workspace treats as a clause like any\nother, so each false claim was holding its atom below its real grade. Four atoms\n(`transport-link-tls`, `-ws`, `-quic`, `-quic-datagram`) carried it as their\nONLY surviving residual, and were PARTIAL for no other reason.\n\nIt is the debt-47 shape at its purest -- a registry reason outliving the code it\ndescribes -- and the reason it needs a GATE rather than a sweep is that a sweep\nfixes today's 27 and the next lane to be wired starts the count again. Nothing\nin this tree could previously notice: the claim is prose in a JSON store, the\nfact it asserts lives in a YAML workflow, and no reader crosses the two.\n\n## The population is DERIVED from both sides, and an empty one FAILS\n\n* The CLAIMS are every `LOCAL-ONLY` / `local-only` occurrence in a live\n  inventory reason, with the lane tokens read out of the surrounding window.\n  Nothing is listed here by name.\n* The HOSTED SET is every `--layer <X>` the workflow actually invokes, read out\n  of `.github/workflows/ci.yml`. So the day a lane is wired -- or unwired --\n  this gate's verdict moves with it and no one has to remember.\n* A claim naming NO lane is not graded: \"local-only\" said of something other\n  than a lane is not this gate's subject, and guessing would manufacture\n  findings.\n\nAn empty population FAILS, for the reason this tree has paid for repeatedly: a\ngate whose subject has silently moved otherwise reports green forever. Note the\npopulation is the CLAIMS, not the violations -- the fix drives violations to\nzero while claims that are still TRUE keep the gate's subject alive.\n\n## The budget, and why it is a count rather than a list\n\nThe violations are retired over several rounds, so the gate ships with a ratchet\nrather than blocking every push until all 27 are gone. It is a COUNT that may\nonly DECREASE -- deliberately not a per-atom allowance table, because an\nallowance table with a reason beside each row is an escape hatch that grows, and\na count cannot hide a NEW leak behind an old one: wire a lane hosted without\ncorrecting its claim and the count rises, which is a FAIL.\n\nA count BELOW the budget is also a FAIL, and that is the half that keeps the\nratchet honest: it means a round corrected a claim without lowering the number,\nso the budget would otherwise sit there admitting violations that no longer\nexist.\n");
 
 /// Every lane the hosted workflow invokes.
 fn hosted_lanes(workflow: &str) -> BTreeSet<String> {
@@ -222,17 +225,6 @@ fn run(corpus: &Corpus, list: bool) -> Report {
     judge(&claims, &violations, &hosted, list)
 }
 
-fn help() -> Report {
-    let mut report = Report::default();
-    report.out(USAGE);
-    report.out("");
-    report.out("options:");
-    report.out("  -h, --help   show this help message and exit");
-    report.out("  --repo REPO");
-    report.out("  --list       print every graded claim");
-    report
-}
-
 /// The gate.
 pub struct LaneLocalityClaimGate;
 
@@ -260,84 +252,14 @@ impl Gate for LaneLocalityClaimGate {
         self.check(cx)
     }
 
-    /// The script's argparse: `--repo REPO`, `--list`, `-h`, each long option abbreviable.
     fn main(&self, cx: &Context, argv: &[String]) -> Report {
         let prog = prog(self);
-        let mut list = false;
-        let mut repo: Option<String> = None;
-        let mut unknown: Vec<&str> = Vec::new();
-        let mut args = argv.iter();
-        while let Some(arg) = args.next() {
-            let (flag, value) = match arg.split_once('=') {
-                Some((flag, value)) if arg.starts_with("--") => (flag, Some(value)),
-                _ => (arg.as_str(), None),
-            };
-            let long = flag.len() > 2 && flag.starts_with("--");
-            let matches = |name: &str| long && name.starts_with(flag);
-            let candidates: Vec<&str> = ["--help", "--repo", "--list"]
-                .into_iter()
-                .filter(|n| matches(n))
-                .collect();
-            if long && candidates.len() > 1 {
-                return Report::usage_error(
-                    USAGE,
-                    prog,
-                    &format!(
-                        "ambiguous option: {flag} could match {}",
-                        candidates.join(", ")
-                    ),
-                );
-            }
-            if flag == "-h" || candidates == ["--help"] {
-                if let Some(value) = value {
-                    return Report::usage_error(
-                        USAGE,
-                        prog,
-                        &format!("argument -h/--help: ignored explicit argument '{value}'"),
-                    );
-                }
-                return help();
-            }
-            if candidates == ["--list"] {
-                if let Some(value) = value {
-                    return Report::usage_error(
-                        USAGE,
-                        prog,
-                        &format!("argument --list: ignored explicit argument '{value}'"),
-                    );
-                }
-                list = true;
-                continue;
-            }
-            if candidates == ["--repo"] {
-                match value {
-                    Some(value) => repo = Some(value.to_string()),
-                    None => match args.next() {
-                        Some(next) if !next.starts_with('-') || next == "-" => {
-                            repo = Some(next.clone())
-                        }
-                        _ => {
-                            return Report::usage_error(
-                                USAGE,
-                                prog,
-                                "argument --repo: expected one argument",
-                            )
-                        }
-                    },
-                }
-                continue;
-            }
-            unknown.push(arg);
-        }
-        if !unknown.is_empty() {
-            return Report::usage_error(
-                USAGE,
-                prog,
-                &format!("unrecognized arguments: {}", unknown.join(" ")),
-            );
-        }
-        if let Some(repo) = repo {
-            let same = std::path::Path::new(&repo)
+        let args = match CLI.parse(prog, argv) {
+            Ok(args) => args,
+            Err(stop) => return stop.into(),
+        };
+        if let Some(repo) = args.value("repo") {
+            let same = std::path::Path::new(repo)
                 .canonicalize()
                 .ok()
                 .zip(cx.root().canonicalize().ok())
@@ -353,9 +275,13 @@ impl Gate for LaneLocalityClaimGate {
             }
         }
         match cx.corpus() {
-            Ok(corpus) => run(corpus, list),
+            Ok(corpus) => run(corpus, args.flag("list")),
             Err(e) => Report::refused(format!("lane-locality: {e}")),
         }
+    }
+
+    fn cli(&self) -> Cli {
+        CLI
     }
 }
 

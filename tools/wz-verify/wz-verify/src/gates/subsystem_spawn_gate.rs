@@ -16,13 +16,13 @@
 //!    where the Python globs the disk (an ignored `crates/x/src/y.rs` is read by the Python only).
 //! 3. A file that is not UTF-8 is read with its invalid bytes replaced; the Python dies on it
 //!    with a traceback.
-//! 4. `-h` prints the usage line only, not argparse's whole help.
-//! 5. A selftest failure of the file-level arm names the fixture's path relative to the fixture,
+//! 4. A selftest failure of the file-level arm names the fixture's path relative to the fixture,
 //!    where the Python names its temporary directory.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
+use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{strip, Corpus, Literals};
 
@@ -344,91 +344,16 @@ fn const_map(corpus: &Corpus) -> Result<Vec<(String, String)>, String> {
     Ok(out)
 }
 
-/// What argparse makes of an argv for a parser of `store_true` flags only: the flags given, or
-/// the report its `error` (exit 2) or `-h` (exit 0) gives. An option may be abbreviated to a
-/// unique prefix; every argument it does not know is named in one error.
-fn parse_flags(
-    prog: &str,
-    usage: &str,
-    options: &[&'static str],
-    argv: &[String],
-) -> Result<BTreeSet<&'static str>, Report> {
-    let resolve = |flag: &str| -> Result<Option<&'static str>, String> {
-        if !flag.starts_with("--") || flag == "--" {
-            return Ok(None);
-        }
-        if let Some(exact) = options.iter().find(|o| **o == flag) {
-            return Ok(Some(exact));
-        }
-        let hits: Vec<&'static str> = options
-            .iter()
-            .copied()
-            .filter(|o| o.starts_with(flag))
-            .collect();
-        match hits.as_slice() {
-            [] => Ok(None),
-            [one] => Ok(Some(one)),
-            many => Err(format!(
-                "ambiguous option: {flag} could match {}",
-                many.join(", ")
-            )),
-        }
-    };
-    for arg in argv {
-        let flag = arg.split_once('=').map_or(arg.as_str(), |(f, _)| f);
-        if let Err(message) = resolve(flag) {
-            return Err(Report::usage_error(usage, prog, &message));
-        }
-    }
-    let mut given = BTreeSet::new();
-    let mut unknown: Vec<&str> = Vec::new();
-    for arg in argv {
-        let (flag, attached) = match arg.split_once('=') {
-            Some((f, v)) if arg.starts_with("--") => (f, Some(v)),
-            _ => (arg.as_str(), None),
-        };
-        let resolved = if flag == "-h" {
-            Some("--help")
-        } else {
-            resolve(flag).unwrap_or(None)
-        };
-        match (resolved, attached) {
-            (Some("--help"), None) => {
-                let mut report = Report::default();
-                report.out(usage);
-                return Err(report);
-            }
-            (Some(name), Some(value)) => {
-                let name = if name == "--help" { "-h/--help" } else { name };
-                return Err(Report::usage_error(
-                    usage,
-                    prog,
-                    &format!("argument {name}: ignored explicit argument '{value}'"),
-                ));
-            }
-            (Some(name), None) => {
-                given.insert(name);
-            }
-            (None, _) => unknown.push(arg),
-        }
-    }
-    if !unknown.is_empty() {
-        return Err(Report::usage_error(
-            usage,
-            prog,
-            &format!("unrecognized arguments: {}", unknown.join(" ")),
-        ));
-    }
-    Ok(given)
-}
-
 /// The gate.
 pub struct SubsystemSpawn;
 
 /// The gate, as the registry finds it.
 pub const GATE: &dyn Gate = &SubsystemSpawn;
 
-const OPTIONS: &[&str] = &["--help", "--verbose", "--selftest"];
+const CLI: Cli = Cli::new(&[
+    Arg::flag(&["--verbose"], "verbose"),
+    Arg::flag(&["--selftest"], "selftest"),
+]);
 
 impl SubsystemSpawn {
     fn run(&self, cx: &Context, verbose: bool) -> Report {
@@ -600,15 +525,18 @@ impl Gate for SubsystemSpawn {
 
     fn main(&self, cx: &Context, argv: &[String]) -> Report {
         let prog = prog(self);
-        let usage = format!("usage: {prog} [-h] [--verbose] [--selftest]");
-        let given = match parse_flags(prog, &usage, OPTIONS, argv) {
-            Ok(given) => given,
-            Err(report) => return report,
+        let args = match CLI.parse(prog, argv) {
+            Ok(args) => args,
+            Err(stop) => return stop.into(),
         };
-        if given.contains("--selftest") {
+        if args.flag("selftest") {
             return self.selftest(cx);
         }
-        self.run(cx, given.contains("--verbose"))
+        self.run(cx, args.flag("verbose"))
+    }
+
+    fn cli(&self) -> Cli {
+        CLI
     }
 }
 
@@ -869,20 +797,29 @@ mod tests {
     #[test]
     fn subsystem_spawn_gate_parses_its_flags_as_argparse_does() {
         let argv = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let usage = "usage: p [-h] [--verbose] [--selftest]";
-        let given = parse_flags("p", usage, OPTIONS, &argv(&["--verb", "--sel"])).unwrap();
-        assert!(given.contains("--verbose") && given.contains("--selftest"));
-        let err = parse_flags("p", usage, OPTIONS, &argv(&["--check"])).unwrap_err();
+        let given = CLI
+            .parse("p", &argv(&["--verb", "--sel"]))
+            .ok()
+            .expect("parses");
+        assert!(given.flag("verbose") && given.flag("selftest"));
+        let err = CLI.parse("p", &argv(&["--check"])).err().expect("refused");
         assert_eq!(err.code, 2);
         assert!(err
             .stderr
             .ends_with("p: error: unrecognized arguments: --check\n"));
-        let help = parse_flags("p", usage, OPTIONS, &argv(&["-h"])).unwrap_err();
+        let help = CLI.parse("p", &argv(&["-h"])).err().expect("the help");
         assert_eq!(
             (help.code, help.stdout.as_str()),
-            (0, "usage: p [-h] [--verbose] [--selftest]\n")
+            (
+                0,
+                "usage: p [-h] [--verbose] [--selftest]\n\noptions:\n  -h, --help  show this \
+                 help message and exit\n  --verbose\n  --selftest\n"
+            )
         );
-        let explicit = parse_flags("p", usage, OPTIONS, &argv(&["--verbose=1"])).unwrap_err();
+        let explicit = CLI
+            .parse("p", &argv(&["--verbose=1"]))
+            .err()
+            .expect("refused");
         assert!(explicit
             .stderr
             .ends_with("p: error: argument --verbose: ignored explicit argument '1'\n"));

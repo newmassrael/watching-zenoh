@@ -22,14 +22,13 @@
 //!    compare (numbers, strings, lists of strings, booleans, `None`).
 //! 4. A run's field that is a list or an object where the table prints its text is printed as
 //!    JSON, where the script prints Python's `str()` of it.
-//! 5. The argparse mirror reads a lone `--` and a negative number as the script's argparse does
-//!    not: as an unrecognized argument.
 
 use std::collections::BTreeMap;
 
+use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::py::{self, J};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Report};
 
 const ROW_ORDER: [&str; 7] = ["P", "R0", "R1", "R2", "R3", "R4", "R5"];
 const MODES: [&str; 2] = ["client", "peer"];
@@ -899,104 +898,14 @@ fn selftest() -> Report {
     report
 }
 
-/// The script's argparse: one optional positional and `--selftest`.
-const PROG: &str = "link_policy_table.py";
-const USAGE: &str = "usage: link_policy_table.py [-h] [--selftest] [out]";
-
-fn help() -> String {
-    format!(
-        "{USAGE}\n\nR4800 (debt-congestion-reliability-policies-unmeasured) -- the table of the\n\
-         link policy\n\npositional arguments:\n  out         the directory measure-link-policies.sh \
-         wrote runs.jsonl and\n              meta.json to\n\noptions:\n  -h, --help  show this \
-         help message and exit\n  --selftest\n"
-    )
-}
-
-/// What argparse reads from argv: `Ok(true)` for `--selftest`, `Ok(false)` for an `out`
-/// alone, or the report it ends with.
-fn parse(argv: &[String]) -> Result<bool, Report> {
-    let mut selftest = false;
-    let mut out: Option<&str> = None;
-    let mut extras: Vec<&str> = Vec::new();
-    let options = ["--help", "--selftest"];
-    for arg in argv {
-        let arg = arg.as_str();
-        if arg == "-h" {
-            return Err(Report {
-                stdout: help(),
-                ..Report::default()
-            });
-        }
-        if arg.starts_with("--") && arg.len() > 2 {
-            let (flag, explicit) = match arg.split_once('=') {
-                Some((f, v)) => (f, Some(v)),
-                None => (arg, None),
-            };
-            let matches: Vec<&str> = options
-                .iter()
-                .copied()
-                .filter(|o| o.starts_with(flag))
-                .collect();
-            let chosen = match matches.as_slice() {
-                [one] => *one,
-                [] => {
-                    extras.push(arg);
-                    continue;
-                }
-                many => {
-                    return Err(Report::usage_error(
-                        USAGE,
-                        PROG,
-                        &format!("ambiguous option: {arg} could match {}", many.join(", ")),
-                    ))
-                }
-            };
-            if let Some(value) = explicit {
-                let name = if chosen == "--help" {
-                    "-h/--help"
-                } else {
-                    chosen
-                };
-                return Err(Report::usage_error(
-                    USAGE,
-                    PROG,
-                    &format!("argument {name}: ignored explicit argument '{value}'"),
-                ));
-            }
-            if chosen == "--help" {
-                return Err(Report {
-                    stdout: help(),
-                    ..Report::default()
-                });
-            }
-            selftest = true;
-        } else if arg.starts_with('-') && arg.len() > 1 && !arg.starts_with("--") {
-            extras.push(arg);
-        } else if out.is_none() {
-            out = Some(arg);
-        } else {
-            extras.push(arg);
-        }
-    }
-    if !extras.is_empty() {
-        return Err(Report::usage_error(
-            USAGE,
-            PROG,
-            &format!("unrecognized arguments: {}", extras.join(" ")),
-        ));
-    }
-    if selftest {
-        return Ok(true);
-    }
-    if out.is_none() {
-        return Err(Report::usage_error(
-            USAGE,
-            PROG,
-            "name the results directory, or --selftest",
-        ));
-    }
-    Ok(false)
-}
+const CLI: Cli = Cli::new(&[
+    Arg::optional(&[], "out", None)
+        .help("the directory measure-link-policies.sh wrote runs.jsonl and meta.json to"),
+    Arg::flag(&["--selftest"], "selftest"),
+])
+.description(
+    "R4800 (debt-congestion-reliability-policies-unmeasured) -- the table of the link policy",
+);
 
 /// The gate.
 pub struct LinkPolicyTable;
@@ -1023,21 +932,32 @@ impl Gate for LinkPolicyTable {
     }
 
     fn main(&self, _cx: &Context, argv: &[String]) -> Report {
-        match parse(argv) {
-            Err(report) => report,
-            Ok(true) => selftest(),
-            Ok(false) => {
-                let mut report = Report {
-                    code: 2,
-                    ..Report::default()
-                };
-                report.err(
-                    "link-policy-table: OUT_DIR is the script's: it reads a measurement's \
-                     output, and this port reads only the tree",
-                );
-                report
-            }
+        let prog = prog(self);
+        let args = match CLI.parse(prog, argv) {
+            Ok(args) => args,
+            Err(stop) => return stop.into(),
+        };
+        if args.flag("selftest") {
+            return selftest();
         }
+        if args.value("out").is_none() {
+            return CLI
+                .error(prog, "name the results directory, or --selftest")
+                .into();
+        }
+        let mut report = Report {
+            code: 2,
+            ..Report::default()
+        };
+        report.err(
+            "link-policy-table: OUT_DIR is the script's: it reads a measurement's \
+             output, and this port reads only the tree",
+        );
+        report
+    }
+
+    fn cli(&self) -> Cli {
+        CLI
     }
 }
 

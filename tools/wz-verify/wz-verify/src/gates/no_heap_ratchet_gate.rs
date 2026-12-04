@@ -8,10 +8,9 @@
 //! table and the rules. `scripts/run-ci.sh` and the hook run it with `--declared` (and
 //! `--selftest`); the lane that measures runs `--check`, `--fill` and `--release-form`.
 //!
-//! This file also holds two readers the ports of batch 8 share until a shared module holds them:
+//! This file also holds a reader the ports of batch 8 share until a shared module holds it:
 //! [`pyjson`] (Python's `json.loads` with floats, `object_pairs_hook` and its error texts, and
-//! `repr`/`str`/`json.dumps` of what it reads) and [`argparse`] (Python 3.12's argparse over a
-//! parser of long options).
+//! `repr`/`str`/`json.dumps` of what it reads).
 //!
 //! Deliberate differences:
 //!
@@ -23,19 +22,18 @@
 //!    port prints `FileNotFoundError: [Errno 2] No such file or directory: '<path>'` and exits 1.
 //! 3. A selftest case that fails: Python raises `AssertionError` with a traceback; the port
 //!    prints `AssertionError: <message>` on stderr and exits 1.
-//! 4. `-h` prints the usage only (README, case 15).
-//! 5. A JSON string holding a lone surrogate escape reads as U+FFFD; Python keeps the
+//! 4. A JSON string holding a lone surrogate escape reads as U+FFFD; Python keeps the
 //!    surrogate. Neither the table nor a reading holds one.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
+use wz_corpus::argparse::{Arg, Cli, Group};
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Report};
 
-use self::argparse::{Arg, Parser};
 use self::pyjson::{dumps, float_repr, loads, repr, str_of, Pj};
 
 /// Python's `json.loads` over a `str`, as CPython 3.12's C scanner reads it: the error texts
@@ -645,495 +643,6 @@ pub mod pyjson {
     }
 }
 
-/// Python 3.12's argparse over a parser of long options: an option abbreviated to a unique
-/// prefix, `--opt=value`, `nargs` 0 (`store_true`), 1 and `+`, `type=int`, one mutually exclusive
-/// group (required or not), and the errors in the order argparse raises them. The usage text is
-/// the one argparse formats for the parser, given whole.
-pub mod argparse {
-    use std::sync::LazyLock;
-
-    use wz_corpus::py;
-    use wz_corpus::pyre::{self, Re};
-
-    use crate::gate::Report;
-
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub enum Nargs {
-        Zero,
-        One,
-        Plus,
-    }
-
-    /// One option.
-    #[derive(Clone, Copy, Debug)]
-    pub struct Arg {
-        pub flag: &'static str,
-        pub nargs: Nargs,
-        pub int: bool,
-        /// In the parser's mutually exclusive group.
-        pub exclusive: bool,
-    }
-
-    impl Arg {
-        pub const fn flag(flag: &'static str) -> Arg {
-            Arg {
-                flag,
-                nargs: Nargs::Zero,
-                int: false,
-                exclusive: false,
-            }
-        }
-
-        pub const fn one(flag: &'static str) -> Arg {
-            Arg {
-                flag,
-                nargs: Nargs::One,
-                int: false,
-                exclusive: false,
-            }
-        }
-
-        pub const fn plus(flag: &'static str) -> Arg {
-            Arg {
-                flag,
-                nargs: Nargs::Plus,
-                int: false,
-                exclusive: false,
-            }
-        }
-
-        pub const fn int(flag: &'static str) -> Arg {
-            Arg {
-                flag,
-                nargs: Nargs::One,
-                int: true,
-                exclusive: false,
-            }
-        }
-
-        pub const fn exclusive(self) -> Arg {
-            Arg {
-                exclusive: true,
-                ..self
-            }
-        }
-    }
-
-    /// A parser: its program name, the usage argparse formats for it, its options in the order
-    /// they were added, and whether its exclusive group is required.
-    pub struct Parser {
-        pub prog: &'static str,
-        pub usage: &'static str,
-        pub args: &'static [Arg],
-        pub required: bool,
-    }
-
-    /// What the argv gave: each option taken, with its values, in the order taken.
-    #[derive(Debug, Default)]
-    pub struct Parsed {
-        values: Vec<(&'static str, Vec<String>)>,
-    }
-
-    impl Parsed {
-        fn last(&self, flag: &str) -> Option<&Vec<String>> {
-            self.values
-                .iter()
-                .rev()
-                .find(|(f, _)| *f == flag)
-                .map(|(_, v)| v)
-        }
-
-        /// Whether the option was given.
-        pub fn flag(&self, flag: &str) -> bool {
-            self.last(flag).is_some()
-        }
-
-        /// The value of a one-value option, the last given.
-        pub fn one(&self, flag: &str) -> Option<&str> {
-            self.last(flag).and_then(|v| v.first()).map(String::as_str)
-        }
-
-        /// The values of a `nargs="+"` option, the last given.
-        pub fn many(&self, flag: &str) -> Option<&[String]> {
-            self.last(flag).map(Vec::as_slice)
-        }
-
-        /// The value of a `type=int` option.
-        pub fn int(&self, flag: &str) -> Option<i64> {
-            self.one(flag).and_then(parse_int)
-        }
-    }
-
-    /// `int(s)` of a decimal string: blanks around it, a sign, digits with single underscores
-    /// between them.
-    pub fn parse_int(s: &str) -> Option<i64> {
-        let body = py::strip(s);
-        let (negative, digits) = match body.as_bytes().first() {
-            Some(b'-') => (true, &body[1..]),
-            Some(b'+') => (false, &body[1..]),
-            _ => (false, body),
-        };
-        if digits.is_empty()
-            || digits.starts_with('_')
-            || digits.ends_with('_')
-            || digits.contains("__")
-            || !digits.chars().all(|c| c.is_ascii_digit() || c == '_')
-        {
-            return None;
-        }
-        let clean: String = digits.chars().filter(|c| *c != '_').collect();
-        let value: i64 = clean.parse().ok()?;
-        Some(if negative { -value } else { value })
-    }
-
-    static NEGATIVE: LazyLock<Re> = LazyLock::new(|| Re::new(r"^-\d+$|^-\d*\.\d+$", pyre::NONE));
-
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    enum Kind {
-        Help,
-        Arg(usize),
-    }
-
-    /// An argument read as an option: the option (none for one the parser has not), whether it
-    /// was a single-dash prefix with `=` or a glued tail, and its explicit value.
-    #[derive(Clone, Debug)]
-    struct Found {
-        kind: Option<Kind>,
-        string: String,
-        sep: bool,
-        explicit: Option<String>,
-    }
-
-    fn strings(parser: &Parser) -> Vec<(&'static str, Kind)> {
-        let mut out = vec![("-h", Kind::Help), ("--help", Kind::Help)];
-        out.extend(
-            parser
-                .args
-                .iter()
-                .enumerate()
-                .map(|(i, arg)| (arg.flag, Kind::Arg(i))),
-        );
-        out
-    }
-
-    fn classify(strings: &[(&'static str, Kind)], arg: &str) -> Result<Option<Found>, String> {
-        if !arg.starts_with('-') {
-            return Ok(None);
-        }
-        let exact = |s: &str| strings.iter().find(|(o, _)| *o == s).map(|(_, k)| *k);
-        if let Some(kind) = exact(arg) {
-            return Ok(Some(Found {
-                kind: Some(kind),
-                string: arg.to_string(),
-                sep: false,
-                explicit: None,
-            }));
-        }
-        if arg.chars().count() == 1 {
-            return Ok(None);
-        }
-        if let Some((option, value)) = arg.split_once('=') {
-            if let Some(kind) = exact(option) {
-                return Ok(Some(Found {
-                    kind: Some(kind),
-                    string: option.to_string(),
-                    sep: true,
-                    explicit: Some(value.to_string()),
-                }));
-            }
-        }
-        let mut tuples: Vec<Found> = Vec::new();
-        if arg.starts_with("--") {
-            let (prefix, explicit) = match arg.split_once('=') {
-                Some((prefix, value)) => (prefix, Some(value.to_string())),
-                None => (arg, None),
-            };
-            for (option, kind) in strings {
-                if option.starts_with(prefix) {
-                    tuples.push(Found {
-                        kind: Some(*kind),
-                        string: option.to_string(),
-                        sep: explicit.is_some(),
-                        explicit: explicit.clone(),
-                    });
-                }
-            }
-        } else {
-            let short: String = arg.chars().take(2).collect();
-            let tail: String = arg.chars().skip(2).collect();
-            for (option, kind) in strings {
-                if *option == short {
-                    tuples.push(Found {
-                        kind: Some(*kind),
-                        string: option.to_string(),
-                        sep: false,
-                        explicit: Some(tail.clone()),
-                    });
-                } else if option.starts_with(arg) {
-                    tuples.push(Found {
-                        kind: Some(*kind),
-                        string: option.to_string(),
-                        sep: false,
-                        explicit: None,
-                    });
-                }
-            }
-        }
-        if tuples.len() > 1 {
-            let names: Vec<&str> = tuples.iter().map(|t| t.string.as_str()).collect();
-            return Err(format!(
-                "ambiguous option: {arg} could match {}",
-                names.join(", ")
-            ));
-        }
-        if let Some(one) = tuples.pop() {
-            return Ok(Some(one));
-        }
-        if NEGATIVE.match_(arg).is_some() || arg.contains(' ') {
-            return Ok(None);
-        }
-        Ok(Some(Found {
-            kind: None,
-            string: arg.to_string(),
-            sep: false,
-            explicit: None,
-        }))
-    }
-
-    /// How many of the following arguments (their pattern: `A` an argument, `O` an option, `-`
-    /// a `--`) an option of `nargs` takes; None when it cannot take what it needs.
-    fn take(nargs: Nargs, rest: &[char]) -> Option<usize> {
-        let dashes = |from: usize| rest[from..].iter().take_while(|c| **c == '-').count();
-        let lead = dashes(0);
-        match nargs {
-            Nargs::Zero => Some(lead),
-            Nargs::One => (rest.get(lead) == Some(&'A')).then(|| lead + 1 + dashes(lead + 1)),
-            Nargs::Plus => (rest.get(lead) == Some(&'A')).then(|| {
-                lead + 1
-                    + rest[lead + 1..]
-                        .iter()
-                        .take_while(|c| matches!(c, 'A' | '-'))
-                        .count()
-            }),
-        }
-    }
-
-    /// `parser.parse_args(argv)`: what it gave, or the report argparse ends the program with (a
-    /// usage error, exit 2; `-h`, the usage on stdout, exit 0).
-    pub fn parse(parser: &Parser, argv: &[String]) -> Result<Parsed, Report> {
-        let error = |message: String| Report::usage_error(parser.usage, parser.prog, &message);
-        let strings = strings(parser);
-        let mut found: Vec<Option<Found>> = vec![None; argv.len()];
-        let mut pattern: Vec<char> = Vec::with_capacity(argv.len());
-        for (i, arg) in argv.iter().enumerate() {
-            if arg == "--" {
-                pattern.push('-');
-                pattern.extend(std::iter::repeat_n('A', argv.len() - i - 1));
-                break;
-            }
-            match classify(&strings, arg) {
-                Err(message) => return Err(error(message)),
-                Ok(None) => pattern.push('A'),
-                Ok(Some(option)) => {
-                    found[i] = Some(option);
-                    pattern.push('O');
-                }
-            }
-        }
-        let mut parsed = Parsed::default();
-        let mut extras: Vec<&str> = Vec::new();
-        let mut seen: Vec<usize> = Vec::new();
-        let mut i = 0;
-        while i < argv.len() {
-            let Some(option) = found[i].clone() else {
-                extras.push(&argv[i]);
-                i += 1;
-                continue;
-            };
-            let Some(kind) = option.kind else {
-                extras.push(&argv[i]);
-                i += 1;
-                continue;
-            };
-            let (name, nargs) = match kind {
-                Kind::Help => ("-h/--help", Nargs::Zero),
-                Kind::Arg(k) => (parser.args[k].flag, parser.args[k].nargs),
-            };
-            let ignored = |value: &str| {
-                error(format!(
-                    "argument {name}: ignored explicit argument {}",
-                    py::py_repr_str(value)
-                ))
-            };
-            let (mut values, stop) = match &option.explicit {
-                Some(explicit) if nargs == Nargs::Zero => {
-                    let single = !option.string.starts_with("--");
-                    if !(single && !explicit.is_empty()) || option.sep || explicit.starts_with('-')
-                    {
-                        return Err(ignored(explicit));
-                    }
-                    (Vec::new(), i + 1)
-                }
-                Some(explicit) => (vec![explicit.clone()], i + 1),
-                None => {
-                    let Some(count) = take(nargs, &pattern[i + 1..]) else {
-                        let wanted = if nargs == Nargs::One {
-                            "expected one argument"
-                        } else {
-                            "expected at least one argument"
-                        };
-                        return Err(error(format!("argument {name}: {wanted}")));
-                    };
-                    (argv[i + 1..i + 1 + count].to_vec(), i + 1 + count)
-                }
-            };
-            match kind {
-                Kind::Help => {
-                    let mut report = Report::default();
-                    report.out(parser.usage);
-                    return Err(report);
-                }
-                Kind::Arg(k) => {
-                    let arg = parser.args[k];
-                    if let Some(at) = values.iter().position(|v| v == "--") {
-                        values.remove(at);
-                    }
-                    if arg.int {
-                        let value = values.first().cloned().unwrap_or_default();
-                        if parse_int(&value).is_none() {
-                            return Err(error(format!(
-                                "argument {}: invalid int value: {}",
-                                arg.flag,
-                                py::py_repr_str(&value)
-                            )));
-                        }
-                    }
-                    if arg.exclusive {
-                        if let Some(other) = parser
-                            .args
-                            .iter()
-                            .enumerate()
-                            .find(|(o, a)| *o != k && a.exclusive && seen.contains(o))
-                        {
-                            return Err(error(format!(
-                                "argument {}: not allowed with argument {}",
-                                arg.flag, other.1.flag
-                            )));
-                        }
-                        if !seen.contains(&k) {
-                            seen.push(k);
-                        }
-                    }
-                    parsed.values.push((arg.flag, values));
-                }
-            }
-            i = stop;
-        }
-        if parser.required && seen.is_empty() {
-            let names: Vec<&str> = parser
-                .args
-                .iter()
-                .filter(|a| a.exclusive)
-                .map(|a| a.flag)
-                .collect();
-            return Err(error(format!(
-                "one of the arguments {} is required",
-                names.join(" ")
-            )));
-        }
-        if !extras.is_empty() {
-            return Err(error(format!(
-                "unrecognized arguments: {}",
-                extras.join(" ")
-            )));
-        }
-        Ok(parsed)
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::{parse, parse_int, Arg, Parser};
-
-        const PARSER: Parser = Parser {
-            prog: "p.py",
-            usage: "usage: p.py [-h] (--selftest | --check READING [READING ...] | --form ARGS) [--table TABLE] [--n N]",
-            args: &[
-                Arg::flag("--selftest").exclusive(),
-                Arg::plus("--check").exclusive(),
-                Arg::one("--form").exclusive(),
-                Arg::one("--table"),
-                Arg::int("--n"),
-            ],
-            required: true,
-        };
-
-        fn run(argv: &[&str]) -> Result<super::Parsed, String> {
-            let argv: Vec<String> = argv.iter().map(|a| a.to_string()).collect();
-            parse(&PARSER, &argv).map_err(|r| format!("{}|{}|{}", r.code, r.stdout, r.stderr))
-        }
-
-        fn error_of(argv: &[&str]) -> String {
-            let e = run(argv).unwrap_err();
-            e.rsplit("error: ").next().unwrap().trim_end().to_string()
-        }
-
-        #[test]
-        fn argparse_takes_what_argparse_takes() {
-            let p = run(&["--ch", "a", "b", "--table=t", "--n", "-3"]).unwrap();
-            assert_eq!(p.many("--check").unwrap(), ["a", "b"]);
-            assert_eq!(p.one("--table"), Some("t"));
-            assert_eq!(p.int("--n"), Some(-3));
-            let p = run(&["--form=--no-default-features --features x"]).unwrap();
-            assert_eq!(p.one("--form"), Some("--no-default-features --features x"));
-            let p = run(&["--form", "--a b"]).unwrap();
-            assert_eq!(p.one("--form"), Some("--a b"));
-            assert!(run(&["-h", "--bogus"])
-                .unwrap_err()
-                .starts_with("0|usage: p.py"));
-            assert_eq!(parse_int(" 1_0 "), Some(10));
-            assert_eq!(parse_int("1__0"), None);
-        }
-
-        #[test]
-        fn argparse_refuses_as_argparse_does() {
-            assert_eq!(
-                error_of(&[]),
-                "one of the arguments --selftest --check --form is required"
-            );
-            assert_eq!(
-                error_of(&["--selftest", "--form", "x"]),
-                "argument --form: not allowed with argument --selftest"
-            );
-            assert_eq!(
-                error_of(&["--check"]),
-                "argument --check: expected at least one argument"
-            );
-            assert_eq!(
-                error_of(&["--form"]),
-                "argument --form: expected one argument"
-            );
-            assert_eq!(
-                error_of(&["--selftest=1"]),
-                "argument --selftest: ignored explicit argument '1'"
-            );
-            assert_eq!(
-                error_of(&["--selftest", "x", "-y"]),
-                "unrecognized arguments: x -y"
-            );
-            assert_eq!(
-                error_of(&["--selftest", "--n", "x"]),
-                "argument --n: invalid int value: 'x'"
-            );
-            assert_eq!(
-                error_of(&["--x"]),
-                "one of the arguments --selftest --check --form is required"
-            );
-            let usage = run(&[]).unwrap_err();
-            assert!(usage.starts_with("2||usage: p.py [-h]"), "{usage}");
-        }
-    }
-}
-
 const TABLE: &str = "deploy/no_heap_ratchet.json";
 const TEST_FILE: &str = "crates/wz-capi-pico/tests/no_heap_after_open.rs";
 const PROGRAM_FILE: &str = "crates/wz-capi-pico/tests/c/pico_no_heap_after_open.c";
@@ -1168,20 +677,28 @@ const LAYER: &str = "C1nh";
 /// The cargo feature of the form whose tables take their memory at their first row.
 const ON_USE_FEATURE: &str = "tables-on-use";
 
-const PARSER: Parser = Parser {
-    prog: "no_heap_ratchet_gate.py",
-    usage: "usage: no_heap_ratchet_gate.py [-h]\n                               (--selftest | --declared | --check READING [READING ...] | --fill READING [READING ...] | --release-form ARGS)\n                               [--table TABLE] [--profile PROFILE]",
-    args: &[
-        Arg::flag("--selftest").exclusive(),
-        Arg::flag("--declared").exclusive(),
-        Arg::plus("--check").exclusive(),
-        Arg::plus("--fill").exclusive(),
-        Arg::one("--release-form").exclusive(),
-        Arg::one("--table"),
-        Arg::one("--profile"),
-    ],
+const CLI: Cli = Cli::new(&[
+    Arg::flag(&["--selftest"], "selftest"),
+    Arg::flag(&["--declared"], "declared").help("check the table and its families"),
+    Arg::many(&["--check"], "check")
+        .metavar("READING")
+        .help("judge the readings, read as one"),
+    Arg::many(&["--fill"], "fill")
+        .metavar("READING")
+        .help("print the rows the readings write"),
+    Arg::value(&["--release-form"], "release_form")
+        .metavar("ARGS")
+        .help("refuse a release profile's resolved cargo arguments of the on-use form"),
+    Arg::value(&["--table"], "table"),
+    Arg::value(&["--profile"], "profile")
+        .metavar("PROFILE")
+        .help("with --check: every capability this profile turns on is held by a row"),
+])
+.description("hold the allocations after open of each family")
+.groups(&[Group {
+    dests: &["selftest", "declared", "check", "fill", "release_form"],
     required: true,
-};
+}]);
 
 /// One family's measured line: the least window's counts, the rounds of a window, the windows
 /// counted, the most window's allocations and the blocks the run kept.
@@ -2136,14 +1653,15 @@ impl Gate for NoHeapRatchet {
     }
 
     fn main(&self, cx: &Context, argv: &[String]) -> Report {
-        let args = match argparse::parse(&PARSER, argv) {
+        let prog = prog(self);
+        let args = match CLI.parse(prog, argv) {
             Ok(args) => args,
-            Err(report) => return report,
+            Err(stop) => return stop.into(),
         };
-        if args.flag("--selftest") {
+        if args.flag("selftest") {
             return selftest_report();
         }
-        if let Some(release) = args.one("--release-form") {
+        if let Some(release) = args.value("release_form") {
             let mut report = Report::default();
             let findings = release_form_findings(release);
             for finding in &findings {
@@ -2156,7 +1674,7 @@ impl Gate for NoHeapRatchet {
             Ok(corpus) => corpus,
             Err(e) => return Report::refused(format!("  no-heap-ratchet FAIL: {e}")),
         };
-        let table_text = match args.one("--table") {
+        let table_text = match args.value("table") {
             None => {
                 let shown = format!("{}/{TABLE}", cx.root().display());
                 match corpus.text(TABLE) {
@@ -2186,7 +1704,7 @@ impl Gate for NoHeapRatchet {
                 }
             },
         };
-        if args.flag("--declared") {
+        if args.flag("declared") {
             let read = |path: &str| match corpus.text(path) {
                 Ok(Some(text)) => Ok(py::universal_newlines(text)),
                 _ => Err(Report::refused(format!(
@@ -2219,8 +1737,8 @@ impl Gate for NoHeapRatchet {
             ));
             return report;
         }
-        let checking = args.many("--check");
-        let paths = checking.or_else(|| args.many("--fill")).unwrap_or_default();
+        let checking = args.values("check");
+        let paths = checking.or_else(|| args.values("fill")).unwrap_or_default();
         let mut texts = Vec::new();
         for path in paths {
             match read_disk(path) {
@@ -2235,7 +1753,7 @@ impl Gate for NoHeapRatchet {
         }
         let reading = texts.join("\n");
         if checking.is_some() {
-            if let Some(profile) = args.one("--profile") {
+            if let Some(profile) = args.value("profile") {
                 return Report::refused(format!(
                     "  no-heap-ratchet FAIL: the profile {} did not resolve: wz_config.py's \
                      Kconfig resolver is not ported to wz-verify",
@@ -2262,6 +1780,10 @@ impl Gate for NoHeapRatchet {
             .collect();
         report.out(format!("  \"families\": {{\n{}\n  }}", body.join(",\n")));
         report
+    }
+
+    fn cli(&self) -> Cli {
+        CLI
     }
 }
 

@@ -13,26 +13,22 @@
 //! 1. The hook is read from the corpus (README, case 12); Python reads the working tree.
 //! 2. A hook that is not there: Python dies with a traceback (exit 1); the port prints the
 //!    `FileNotFoundError` line on stderr and exits 1.
-//! 3. `-h` prints the usage only (README, case 15).
 
 use std::sync::LazyLock;
 
+use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 
-use crate::gate::{Context, Gate, Report};
-
-use super::no_heap_ratchet_gate::argparse::{self, Arg, Parser};
+use crate::gate::{prog, Context, Gate, Report};
 
 const HOOK: &str = ".githooks/pre-commit";
 const SURFACES: [&str; 4] = ["index-paths", "index-content", "worktree", "not-a-file"];
 
-const PARSER: Parser = Parser {
-    prog: "hook_graded_surface_gate.py",
-    usage: "usage: hook_graded_surface_gate.py [-h] [--check] [--selftest]",
-    args: &[Arg::flag("--check"), Arg::flag("--selftest")],
-    required: false,
-};
+const CLI: Cli = Cli::new(&[
+    Arg::flag(&["--check"], "check"),
+    Arg::flag(&["--selftest"], "selftest"),
+]);
 
 static SECTION_RE: LazyLock<Re> = LazyLock::new(|| {
     Re::new(
@@ -370,18 +366,21 @@ impl Gate for HookGradedSurface {
     }
 
     fn main(&self, cx: &Context, argv: &[String]) -> Report {
-        let args = match argparse::parse(&PARSER, argv) {
+        let prog = prog(self);
+        let args = match CLI.parse(prog, argv) {
             Ok(args) => args,
-            Err(report) => return report,
+            Err(stop) => return stop.into(),
         };
-        if !(args.flag("--check") || args.flag("--selftest")) {
-            return Report::usage_error(
-                PARSER.usage,
-                PARSER.prog,
-                "pass exactly one of --check / --selftest",
-            );
+        if !(args.flag("check") || args.flag("selftest")) {
+            return CLI
+                .error(prog, "pass exactly one of --check / --selftest")
+                .into();
         }
-        Self::run(cx, args.flag("--check"), args.flag("--selftest"))
+        Self::run(cx, args.flag("check"), args.flag("selftest"))
+    }
+
+    fn cli(&self) -> Cli {
+        CLI
     }
 }
 

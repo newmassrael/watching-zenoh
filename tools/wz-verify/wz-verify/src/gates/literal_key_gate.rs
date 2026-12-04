@@ -26,6 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::LazyLock;
 
+use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
@@ -962,218 +963,10 @@ fn selftest() -> Report {
 
 // ── the command line ────────────────────────────────────────────────────────
 
-const USAGE: &str = "usage: literal_key_gate.py [-h] [--root ROOT] [--selftest]\n";
-const HELP: &str = concat!(
-    "usage: literal_key_gate.py [-h] [--root ROOT] [--selftest]\n",
-    "\n",
-    "options:\n",
-    "  -h, --help   show this help message and exit\n",
-    "  --root ROOT\n",
-    "  --selftest\n",
-);
-const OPTS: &[Opt] = &[
-    Opt {
-        name: "-h",
-        takes: false,
-    },
-    Opt {
-        name: "--help",
-        takes: false,
-    },
-    Opt {
-        name: "--root",
-        takes: true,
-    },
-    Opt {
-        name: "--selftest",
-        takes: false,
-    },
-];
-
-// ── the script's argparse ───────────────────────────────────────────────────
-
-/// An option string of the script's parser, in the order argparse registers them, and whether
-/// its action takes one value. `-h` and `--help` come first, as argparse adds them.
-struct Opt {
-    name: &'static str,
-    takes: bool,
-}
-
-/// What `parse_args` read: each option given, in order, with the value of one that takes one.
-#[derive(Default)]
-struct Args {
-    given: Vec<(&'static str, Option<String>)>,
-}
-
-impl Args {
-    fn flag(&self, name: &str) -> bool {
-        self.given.iter().any(|(given, _)| *given == name)
-    }
-
-    fn value(&self, name: &str) -> Option<&str> {
-        self.given
-            .iter()
-            .rev()
-            .find(|(given, _)| *given == name)
-            .and_then(|(_, value)| value.as_deref())
-    }
-}
-
-/// How argparse classes one argument before it acts on any.
-enum Class {
-    /// An option of the parser, with the value attached to it (`--x=v`, `-hv`).
-    Opt(usize, Option<String>),
-    /// An option string the parser does not know.
-    Unknown,
-    /// An argument that is no option.
-    Positional,
-}
-
-fn classify(arg: &str, opts: &[Opt]) -> Result<Class, String> {
-    if !arg.starts_with('-') {
-        return Ok(Class::Positional);
-    }
-    if let Some(i) = opts.iter().position(|opt| opt.name == arg) {
-        return Ok(Class::Opt(i, None));
-    }
-    if arg.chars().count() == 1 {
-        return Ok(Class::Positional);
-    }
-    if let Some((flag, value)) = arg.split_once('=') {
-        if let Some(i) = opts.iter().position(|opt| opt.name == flag) {
-            return Ok(Class::Opt(i, Some(value.to_string())));
-        }
-    }
-    let mut tuples: Vec<(usize, Option<String>)> = Vec::new();
-    if arg.starts_with("--") {
-        let (prefix, explicit) = match arg.split_once('=') {
-            Some((prefix, value)) => (prefix, Some(value.to_string())),
-            None => (arg, None),
-        };
-        for (i, opt) in opts.iter().enumerate() {
-            if opt.name.starts_with(prefix) {
-                tuples.push((i, explicit.clone()));
-            }
-        }
-    } else {
-        let short: String = arg.chars().take(2).collect();
-        let rest: String = arg.chars().skip(2).collect();
-        for (i, opt) in opts.iter().enumerate() {
-            if opt.name == short {
-                tuples.push((i, Some(rest.clone())));
-            } else if opt.name.starts_with(arg) {
-                tuples.push((i, None));
-            }
-        }
-    }
-    if tuples.len() > 1 {
-        let names: Vec<&str> = tuples.iter().map(|(i, _)| opts[*i].name).collect();
-        return Err(format!(
-            "ambiguous option: {arg} could match {}",
-            names.join(", ")
-        ));
-    }
-    if let Some((i, explicit)) = tuples.pop() {
-        return Ok(Class::Opt(i, explicit));
-    }
-    let digits = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
-    let body = &arg[1..];
-    let negative = digits(body)
-        || body
-            .split_once('.')
-            .is_some_and(|(a, b)| (a.is_empty() || digits(a)) && digits(b));
-    if negative || arg.contains(' ') {
-        return Ok(Class::Positional);
-    }
-    Ok(Class::Unknown)
-}
-
-/// The name argparse gives an option's action in an error: `-h/--help` for help.
-fn action_name(opt: &Opt) -> &'static str {
-    if opt.name == "-h" || opt.name == "--help" {
-        "-h/--help"
-    } else {
-        opt.name
-    }
-}
-
-/// `ArgumentParser.parse_args` over a parser of options only: the options read, or the report
-/// argparse ends the process with (the help, exit 0, or an error, exit 2).
-fn parse_args(
-    argv: &[String],
-    opts: &[Opt],
-    usage: &str,
-    help: &str,
-    prog: &str,
-) -> Result<Args, Report> {
-    let error = |message: &str| Report::usage_error(usage.trim_end(), prog, message);
-    let mut classes = Vec::with_capacity(argv.len());
-    let mut rest_positional = false;
-    for arg in argv {
-        if rest_positional {
-            classes.push(Class::Positional);
-            continue;
-        }
-        if arg == "--" {
-            rest_positional = true;
-            classes.push(Class::Unknown);
-            continue;
-        }
-        match classify(arg, opts) {
-            Ok(class) => classes.push(class),
-            Err(message) => return Err(error(&message)),
-        }
-    }
-    let mut args = Args::default();
-    let mut extras: Vec<&str> = Vec::new();
-    let mut i = 0;
-    while i < argv.len() {
-        match &classes[i] {
-            Class::Opt(index, explicit) => {
-                let opt = &opts[*index];
-                if opt.takes {
-                    let value = match explicit {
-                        Some(value) => value.clone(),
-                        None => match classes.get(i + 1) {
-                            Some(Class::Positional) => {
-                                i += 1;
-                                argv[i].clone()
-                            }
-                            _ => {
-                                return Err(error(&format!(
-                                    "argument {}: expected one argument",
-                                    action_name(opt)
-                                )))
-                            }
-                        },
-                    };
-                    args.given.push((opt.name, Some(value)));
-                } else if let Some(value) = explicit {
-                    return Err(error(&format!(
-                        "argument {}: ignored explicit argument {}",
-                        action_name(opt),
-                        py_str(value)
-                    )));
-                } else if action_name(opt) == "-h/--help" {
-                    let mut report = Report::default();
-                    report.stdout.push_str(help);
-                    return Err(report);
-                } else {
-                    args.given.push((opt.name, None));
-                }
-            }
-            Class::Unknown | Class::Positional => extras.push(&argv[i]),
-        }
-        i += 1;
-    }
-    if !extras.is_empty() {
-        return Err(error(&format!(
-            "unrecognized arguments: {}",
-            extras.join(" ")
-        )));
-    }
-    Ok(args)
-}
+const CLI: Cli = Cli::new(&[
+    Arg::value(&["--root"], "root"),
+    Arg::flag(&["--selftest"], "selftest"),
+]);
 
 /// The gate.
 pub struct LiteralKeyGate;
@@ -1202,14 +995,15 @@ impl Gate for LiteralKeyGate {
     }
 
     fn main(&self, cx: &Context, argv: &[String]) -> Report {
-        let args = match parse_args(argv, OPTS, USAGE, HELP, prog(self)) {
+        let prog = prog(self);
+        let args = match CLI.parse(prog, argv) {
             Ok(args) => args,
-            Err(report) => return report,
+            Err(stop) => return stop.into(),
         };
-        if args.flag("--selftest") {
+        if args.flag("selftest") {
             return selftest();
         }
-        let Some(root) = args.value("--root") else {
+        let Some(root) = args.value("root") else {
             return self.check(cx);
         };
         // `Path(args.root).resolve()`: a relative root is the working directory's.
@@ -1224,6 +1018,10 @@ impl Gate for LiteralKeyGate {
             return self.check(cx);
         }
         self.check(&Context::new(root))
+    }
+
+    fn cli(&self) -> Cli {
+        CLI
     }
 }
 
@@ -1403,7 +1201,20 @@ mod tests {
     fn the_command_line_is_the_scripts_argparse() {
         let cx = Context::new(PathBuf::from("/nonexistent"));
         let help = LiteralKeyGate.main(&cx, &argv(&["--help"]));
-        assert_eq!((help.code, help.stdout.as_str()), (0, HELP));
+        assert_eq!(
+            (help.code, help.stdout.as_str()),
+            (
+                0,
+                concat!(
+                    "usage: literal_key_gate.py [-h] [--root ROOT] [--selftest]\n",
+                    "\n",
+                    "options:\n",
+                    "  -h, --help   show this help message and exit\n",
+                    "  --root ROOT\n",
+                    "  --selftest\n",
+                )
+            )
+        );
         let usage = "usage: literal_key_gate.py [-h] [--root ROOT] [--selftest]\n";
         let unknown = LiteralKeyGate.main(&cx, &argv(&["--bogus"]));
         assert_eq!(unknown.code, 2);

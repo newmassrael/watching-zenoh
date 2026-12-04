@@ -17,35 +17,30 @@
 //! 2. A weight is digits ASCII `0` to `9`; Python's `str.isdigit` also takes other scripts'
 //!    digits.
 //! 3. A failed selftest assertion prints `AssertionError: <message>` on stderr and exits 1 where
-//!    Python prints a traceback; `-h` prints the usage only (README, case 15).
+//!    Python prints a traceback.
 
 use std::collections::BTreeSet;
 
+use wz_corpus::argparse::{Arg, Args, Cli};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Report};
 
-use super::no_heap_ratchet_gate::argparse::{self, Arg, Parser};
 use super::no_heap_ratchet_gate::{os_error, path_str};
 
 const WEIGHTS: &str = "scripts/lib/c1cn_census_weights.tsv";
 const LEG_WEIGHTS: &str = "scripts/lib/c1bnl_leg_weights.tsv";
 const CASE_WEIGHTS: &str = "scripts/lib/c1cs_case_weights.tsv";
 
-const PARSER: Parser = Parser {
-    prog: "census_shard_plan.py",
-    usage: concat!(
-        "usage: census_shard_plan.py [-h] [--selftest] [--shards SHARDS]\n",
-        "                            [--shard SHARD] [--weights WEIGHTS]",
-    ),
-    args: &[
-        Arg::flag("--selftest"),
-        Arg::int("--shards"),
-        Arg::int("--shard"),
-        Arg::one("--weights"),
-    ],
-    required: false,
-};
+const CLI: Cli = Cli::new(&[
+    Arg::flag(&["--selftest"], "selftest"),
+    Arg::value(&["--shards"], "shards").int(),
+    Arg::value(&["--shard"], "shard").int(),
+    Arg::value(&["--weights"], "weights"),
+])
+.description(
+    "R4576 (no register item) -- which census members a hosted Layer C1cn shard examines,",
+);
 
 /// A weight table: crate -> seconds, in its order.
 type Weights = Vec<(String, i128)>;
@@ -261,9 +256,9 @@ fn selftest(cx: &Context) -> Report {
     report
 }
 
-fn run(cx: &Context, args: &argparse::Parsed) -> Report {
+fn run(cx: &Context, args: &Args) -> Report {
     let mut report = Report::default();
-    let (shards, shard) = match (args.int("--shards"), args.int("--shard")) {
+    let (shards, shard) = match (args.int("shards"), args.int("shard")) {
         (Some(n), Some(k)) if 0 <= k && k < n => (n as usize, k as usize),
         _ => {
             report.err("census-shard-plan: FAIL -- give --shards N and --shard K with 0 <= K < N");
@@ -271,7 +266,7 @@ fn run(cx: &Context, args: &argparse::Parsed) -> Report {
             return report;
         }
     };
-    let (shown, text) = match args.one("--weights") {
+    let (shown, text) = match args.value("weights") {
         Some(path) => {
             let shown = path_str(path);
             let text = std::fs::read(path)
@@ -339,11 +334,20 @@ impl Gate for CensusShardPlan {
     }
 
     fn main(&self, cx: &Context, argv: &[String]) -> Report {
-        match argparse::parse(&PARSER, argv) {
-            Ok(args) if args.flag("--selftest") => selftest(cx),
-            Ok(args) => run(cx, &args),
-            Err(report) => report,
+        let prog = prog(self);
+        let args = match CLI.parse(prog, argv) {
+            Ok(args) => args,
+            Err(stop) => return stop.into(),
+        };
+        if args.flag("selftest") {
+            selftest(cx)
+        } else {
+            run(cx, &args)
         }
+    }
+
+    fn cli(&self) -> Cli {
+        CLI
     }
 }
 

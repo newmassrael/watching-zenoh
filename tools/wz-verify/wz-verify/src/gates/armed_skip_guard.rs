@@ -9,30 +9,29 @@
 //!
 //! Deliberate differences:
 //!
-//! 1. `-h` prints the usage line only; the script's argparse prints its whole docstring, reflowed
-//!    to the terminal's width.
-//! 2. The files are the corpus's: the tracked ones and the untracked ones git does not ignore. The
+//! 1. The files are the corpus's: the tracked ones and the untracked ones git does not ignore. The
 //!    script lists the shell scripts and the lane surface with `git ls-files` (tracked only) and
 //!    the Python gates with `rglob` (ignored ones too). A shell script that is not UTF-8 is a
 //!    finding of the script's ("is unreadable"); here it is read with an invalid sequence replaced.
-//! 3. The names a Python source names (its code and comments, not its string literals) are read by
+//! 2. The names a Python source names (its code and comments, not its string literals) are read by
 //!    a scanner of string literals rather than by `tokenize`: an f-string's text is named in both,
 //!    and here a plain string nested in an f-string's replacement field is named too, where
 //!    `tokenize` reads it as a STRING token. A source `tokenize` refuses ends the script with a
 //!    traceback; here it is scanned.
-//! 4. A Python source the grammar refuses is reported with the corpus parser's message, not
+//! 3. A Python source the grammar refuses is reported with the corpus parser's message, not
 //!    CPython's `SyntaxError` text.
-//! 5. When one line calls two arming helpers, they are reported in the order of their names; the
+//! 4. When one line calls two arming helpers, they are reported in the order of their names; the
 //!    script reports them in its set's order.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
+use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::ast::{Id, Tree, C, K};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, pyparse, Corpus};
 
-use crate::gate::{prog, standard_main, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Report};
 
 const SELF_PATH: &str = "scripts/lib/armed_skip_guard.py";
 
@@ -1054,6 +1053,12 @@ fn run_case(files: &[(String, String)]) -> (u8, Report) {
 /// The gate.
 pub struct ArmedSkipGuard;
 
+const CLI: Cli = Cli::new(&[
+    Arg::flag(&["--check"], "check").help("walk this tree"),
+    Arg::flag(&["--selftest"], "selftest").help("drive the fixtures"),
+])
+.description("R2247 (no register item) -- an arming flag has to be read on EVERY branch\nthat declines to run.\n\nCloses item 598 of the unregistered register, which lives outside this\nrepository -- which is why the citation above reads \"no register item\", the\nsame position `armed_oracle_census.py` records for 562 and\n`cdylib_soname_gate.py` for 521. The item is named in full here, which is what\na reader grepping for it will find.\n\n## The failure this ends\n\nA lane that needs a machine-local oracle SKIPs when the oracle is absent, and a\n`WZ_..._REQUIRE` flag turns that skip into a failure on the job that PROVISIONS\nit. That is the tree's standing answer to \"a population of zero reports green\".\n\nThe flag is read at one branch, and lanes decline at several. Layer C1ce had two\ndeclines and consulted `WZ_C1CE_REQUIRE` at the first: with the flag armed and\nthe examples clone moved away, the lane printed `pass (0s)` and `run-ci: all\nrequired layers pass`, having compiled nothing. Layer Q was the same shape at\nscale -- thirteen declines, two of which consulted `WZ_Q_REQUIRE`, under a job\nwhose own comment says \"any footprint SKIP here is a provisioning regression\".\n\nSo the flag existing is not the property anybody wanted. The property is that\nevery decline is behind it, and nothing measured that.\n\n## Why this is a different gate from `armed_oracle_census.py`\n\nThat file walks the armings run-ci.sh SETS -- `WZ_..._REQUIRE=1 cargo ...` --\nand asks what the machine must already have. This one walks the armings a lane\nREADS. The two populations are disjoint by construction, which is exactly why\nthe census was green across every round C1ce was broken.\n\n## What is derived, and what would be an escape hatch\n\nThe population is derived twice over and there is no exemption table:\n\n  * GUARD -- every tracked `scripts/**.sh`, parsed into scopes (a function, or\n    the file's top level). A scope that reads a handle is ARMED; in an armed\n    scope every SKIP notice must have the handle read on a path that DOMINATES\n    it (the same block, or an enclosing one, lexically earlier). A read through\n    a variable the handle was assigned to counts -- `lint_required` and\n    `m_required` are that shape and they are real guards.\n\n  * GUARD, Python -- the same question of `scripts/lib/*.py`, over the AST\n    rather than the text. Two gates read a flag from `os.environ` and decline\n    in Python, and a rule that only walked shell would have said \"no finding\"\n    about a language it never opened. Both were measured correct on the day\n    this was written; that is a fact about today, and the reason to walk them\n    is that nothing was keeping it true.\n\n  * CONSUME -- the tree's answer to a lane with many declines is a helper\n    (`_z_unavailable`, `_q_unavailable`), which moves the SKIP text out of the\n    lane and would move it out of the GUARD population with it. A helper whose\n    non-zero return nobody reads is the same hole one level up, so every call to\n    an arming helper must consume its status: a `||`/`&&` list, an `if`/`while`\n    condition, a `!`, or a following `return $?`.\n\n  * LIVE -- a `WZ_..._REQUIRE` NAMED on the lane surface must be read or set\n    somewhere in the tree. `run-ci.sh` claimed a WZ_C1BC_REQUIRE=1 prefix turned\n    a skip into a failure; no such name is read anywhere, and the paragraph is\n    about C1ce's neighbour C1cc. A flag nobody reads arms nothing, and prose is\n    where that is invisible.\n\nPython sources are on the LIVE axis's naming side too, minus their string\nliterals -- tokenized, not regexed. That distinction is structural rather than\nan exemption: `armed_oracle_census.py` carries WZ_X_REQUIRE and WZ_NEW_REQUIRE\ninside a docstring and a selftest fixture, which are names of nothing on\npurpose, while a typo in a `#` comment is a claim like any other.\n\n⚠ Those three flag names are deliberately NOT written as code spans here.\nR2253 (open-debt item 601) removed the `hypothetical` kind from\n`prose_named_identifier_gate.py`, which had been the way a nonexistent name\nkept a code span: a span holding one identifier asserts the identifier exists,\nso a sentence ABOUT a name's absence spells it in plain text.\n\nAn empty population FAILs. Every assertion here is about a set, an empty set\nagrees with everything, and if the last armed lane genuinely goes then this\nfloor comes down in the commit that removed it.\n");
+
 /// The gate, as the registry finds it.
 pub const GATE: &dyn Gate = &ArmedSkipGuard;
 
@@ -1091,34 +1096,25 @@ impl Gate for ArmedSkipGuard {
     }
 
     fn main(&self, cx: &Context, argv: &[String]) -> Report {
-        let (mut check, mut selftest, mut other) = (false, false, false);
-        for arg in argv {
-            let picked: Vec<&str> = ["--check", "--selftest", "--help"]
-                .into_iter()
-                .filter(|o| arg.len() > 2 && arg.starts_with("--") && o.starts_with(arg.as_str()))
-                .collect();
-            match picked.as_slice() {
-                ["--check"] => check = true,
-                ["--selftest"] => selftest = true,
-                _ => other = true,
-            }
+        let prog = prog(self);
+        let args = match CLI.parse(prog, argv) {
+            Ok(args) => args,
+            Err(stop) => return stop.into(),
+        };
+        if args.flag("check") == args.flag("selftest") {
+            return CLI
+                .error(prog, "pass exactly one of --check / --selftest")
+                .into();
         }
-        if other {
-            return standard_main(self, cx, argv);
-        }
-        if check == selftest {
-            let prog = prog(self);
-            return Report::usage_error(
-                &format!("usage: {prog} [-h] [--check] [--selftest]"),
-                prog,
-                "pass exactly one of --check / --selftest",
-            );
-        }
-        if selftest {
+        if args.flag("selftest") {
             self.selftest(cx)
         } else {
             self.check(cx)
         }
+    }
+
+    fn cli(&self) -> Cli {
+        CLI
     }
 }
 

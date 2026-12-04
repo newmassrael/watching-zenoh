@@ -96,13 +96,12 @@
 //! 5. A pinned file that cannot be read is read as empty; the script stops with a traceback.
 //! 6. A TOML `\u`/`\U` escape naming a surrogate decodes to U+FFFD; Python keeps a lone surrogate,
 //!    which it then cannot print.
-//! 7. `--help` prints the 80-column layout argparse gives a pipe; `COLUMNS` is not read.
-//! 8. The selftest's own-source checks read this file, not the script, and run on the real tree's
+//! 7. The selftest's own-source checks read this file, not the script, and run on the real tree's
 //!    candidates; its fixtures are trees handed in whole and pinned checkouts in a directory of its
 //!    own, not git repositories.
-//! 9. [`resolved_spans`] gives byte offsets, which a Rust caller indexes a `str` by; the script
+//! 8. [`resolved_spans`] gives byte offsets, which a Rust caller indexes a `str` by; the script
 //!    gives code-point offsets.
-//! 10. `UPSTREAM_VERSION` is read from the tree's `scripts/lib/upstream_feature_census.py` (its
+//! 9. `UPSTREAM_VERSION` is read from the tree's `scripts/lib/upstream_feature_census.py` (its
 //!     `UPSTREAM_VERSION = "..."` line); the script imports that module, and a module that does not
 //!     import is a missing checkout there too.
 
@@ -113,9 +112,8 @@ use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{git, py, SourceFile};
 
-use crate::gate::{Context, Gate, Report};
-
-const PROG: &str = "upstream_citation_anchor_gate.py";
+use crate::gate::{prog, Context, Gate, Report};
+use wz_corpus::argparse::{Arg, Cli};
 
 /// Tracked subtrees and the one file that are not this tree's prose (the script's docstring of
 /// `SKIP_PREFIXES` says why each).
@@ -2499,266 +2497,35 @@ pub fn check_prose(cx: &Context, paths: &[String]) -> Report {
     report
 }
 
-/// The options the script's argparse knows, in the order it adds them.
-const OPTIONS: [&str; 7] = [
-    "-h",
-    "--help",
-    "--check",
-    "--selftest",
-    "--resolve",
-    "--resolve-if-pinned",
-    "--prose",
-];
+const CLI: Cli = Cli::new(&[
+    Arg::flag(&["--check"], "check").help("read the real tree"),
+    Arg::flag(&["--selftest"], "selftest").help("drive the verdicts"),
+    Arg::flag(&["--resolve"], "resolve").help("also resolve every path and needle against the pinned checkout (requires one; without this flag only the FORM arm runs)"),
+    Arg::flag(&["--resolve-if-pinned"], "resolve_if_pinned").help("resolve when a correctly-pinned checkout is reachable, and ANNOUNCE a form-only run when none is (for a git hook, where the checkout is a fact about the machine and not about the push)"),
+    Arg::any(&["--prose"], "prose").metavar("FILE").help("grade a ROUND'S OWN prose files before they are appended to the changelog, refusing any upstream citation that is not anchored (see `check_prose`)"),
+])
+.description("Upstream claims must resolve against the pinned checkout.");
 
-/// The usage line argparse prints, wrapped at 80 columns.
-fn usage() -> String {
-    let indent = " ".repeat(40);
-    format!(
-        "usage: {PROG} [-h] [--check] [--selftest]\n{indent}[--resolve] [--resolve-if-pinned]\n\
-         {indent}[--prose [FILE ...]]"
-    )
-}
-
-/// What `--help` prints.
-fn help() -> String {
-    let pad = " ".repeat(23);
-    format!(
-        "{}\n\nUpstream claims must resolve against the pinned checkout.\n\noptions:\n  \
-         -h, --help           show this help message and exit\n  \
-         --check              read the real tree\n  \
-         --selftest           drive the verdicts\n  \
-         --resolve            also resolve every path and needle against the pinned\n\
-         {pad}checkout (requires one; without this flag only the FORM\n\
-         {pad}arm runs)\n  \
-         --resolve-if-pinned  resolve when a correctly-pinned checkout is reachable,\n\
-         {pad}and ANNOUNCE a form-only run when none is (for a git\n\
-         {pad}hook, where the checkout is a fact about the machine\n\
-         {pad}and not about the push)\n  \
-         --prose [FILE ...]   grade a ROUND'S OWN prose files before they are\n\
-         {pad}appended to the changelog, refusing any upstream\n\
-         {pad}citation that is not anchored (see `check_prose`)\n",
-        usage()
-    )
-}
-
-/// The script's arguments.
-#[derive(Debug, Default, PartialEq, Eq)]
-struct Args {
-    selftest: bool,
-    resolve: bool,
-    resolve_if_pinned: bool,
-    prose: Option<Vec<String>>,
-}
-
-/// What parsing the argv came to.
-#[derive(Debug, PartialEq, Eq)]
-enum Parsed {
-    Args(Args),
-    Help,
-    /// `ap.error`'s message.
-    Error(String),
-}
-
-/// One argument as argparse classifies it: an option (`None` for one it does not know) with
-/// the option string it matched and an attached value, or not an option.
-enum Class {
-    Positional,
-    Option(Option<&'static str>, String, Option<String>),
-}
-
-/// `_parse_optional`.
-fn classify(arg: &str) -> Result<Class, String> {
-    if !arg.starts_with('-') {
-        return Ok(Class::Positional);
-    }
-    if let Some(option) = OPTIONS.iter().copied().find(|o| *o == arg) {
-        return Ok(Class::Option(Some(option), arg.to_string(), None));
-    }
-    if arg.chars().count() == 1 {
-        return Ok(Class::Positional);
-    }
-    if let Some((flag, value)) = arg.split_once('=') {
-        if let Some(option) = OPTIONS.iter().copied().find(|o| *o == flag) {
-            return Ok(Class::Option(
-                Some(option),
-                flag.to_string(),
-                Some(value.to_string()),
-            ));
-        }
-    }
-    let mut tuples: Vec<(&'static str, Option<String>)> = Vec::new();
-    if arg.starts_with("--") {
-        let (prefix, value) = match arg.split_once('=') {
-            Some((prefix, value)) => (prefix, Some(value.to_string())),
-            None => (arg, None),
-        };
-        for option in OPTIONS {
-            if option.starts_with(prefix) {
-                tuples.push((option, value.clone()));
-            }
-        }
-    } else {
-        let short: String = arg.chars().take(2).collect();
-        let short_value: String = arg.chars().skip(2).collect();
-        for option in OPTIONS {
-            if option == short {
-                tuples.push((option, Some(short_value.clone())));
-            } else if option.starts_with(arg) {
-                tuples.push((option, None));
-            }
-        }
-    }
-    match tuples.len() {
-        0 => {}
-        1 => {
-            let (option, value) = tuples.remove(0);
-            return Ok(Class::Option(Some(option), option.to_string(), value));
-        }
-        _ => {
-            let names: Vec<&str> = tuples.iter().map(|(option, _)| *option).collect();
-            return Err(format!(
-                "ambiguous option: {arg} could match {}",
-                names.join(", ")
-            ));
-        }
-    }
-    static NEGATIVE: LazyLock<Re> = LazyLock::new(|| Re::new(r"^-\d+$|^-\d*\.\d+$", pyre::NONE));
-    if NEGATIVE.is_match(arg) || arg.contains(' ') {
-        return Ok(Class::Positional);
-    }
-    Ok(Class::Option(None, arg.to_string(), None))
-}
-
-/// The name argparse gives an option's action in an error.
-fn action_name(option: &str) -> &'static str {
-    match option {
-        "-h" | "--help" => "-h/--help",
-        "--check" => "--check",
-        "--selftest" => "--selftest",
-        "--resolve" => "--resolve",
-        "--resolve-if-pinned" => "--resolve-if-pinned",
-        _ => "--prose",
-    }
-}
-
-/// The script's `ap.parse_args()` over `argv` (Python 3.12's argparse).
-fn parse(argv: &[String]) -> Parsed {
-    let mut classes: Vec<Option<Class>> = Vec::new();
-    let mut rest = argv.iter();
-    for arg in rest.by_ref() {
-        if arg == "--" {
-            classes.push(None);
-            break;
-        }
-        match classify(arg) {
-            Ok(class) => classes.push(Some(class)),
-            Err(message) => return Parsed::Error(message),
-        }
-    }
-    classes.extend(rest.map(|_| Some(Class::Positional)));
-    let is_option = |i: usize| matches!(classes[i], Some(Class::Option(..)));
-    let positional = |i: usize| matches!(classes[i], Some(Class::Positional));
-    let mut args = Args::default();
-    let mut extras: Vec<&str> = Vec::new();
-    let mut i = 0;
-    while let Some(next) = (i..argv.len()).find(|&j| is_option(j)) {
-        extras.extend(argv[i..next].iter().map(String::as_str));
-        i = next + 1;
-        let Some(Class::Option(found, option, value)) = &classes[next] else {
-            unreachable!("found as an option");
-        };
-        let Some(mut action) = *found else {
-            extras.push(&argv[next]);
-            continue;
-        };
-        let mut option = option.clone();
-        let mut value = value.clone();
-        // The actions one argument takes, in order: a single-dash flag with letters after it
-        // is each of them in turn.
-        let mut taken: Vec<&'static str> = Vec::new();
-        loop {
-            let Some(attached) = value.take() else {
-                if action == "--prose" {
-                    let end = (i..argv.len())
-                        .find(|&j| !positional(j))
-                        .unwrap_or(argv.len());
-                    args.prose = Some(argv[i..end].to_vec());
-                    i = end;
-                }
-                taken.push(action);
-                break;
-            };
-            if action == "--prose" {
-                args.prose = Some(vec![attached]);
-                taken.push(action);
-                break;
-            }
-            let short = option.chars().nth(1) != Some('-');
-            if short && !attached.is_empty() {
-                let mut chars = attached.chars();
-                let combined = format!("-{}", chars.next().unwrap_or('-'));
-                if let Some(found) = OPTIONS.iter().copied().find(|o| *o == combined) {
-                    taken.push(action);
-                    action = found;
-                    option = combined;
-                    let rest: String = chars.collect();
-                    value = (!rest.is_empty()).then_some(rest);
-                    continue;
-                }
-            }
-            return Parsed::Error(format!(
-                "argument {}: ignored explicit argument {}",
-                action_name(action),
-                py::py_repr_str(&attached)
-            ));
-        }
-        for action in taken {
-            if action == "-h" || action == "--help" {
-                return Parsed::Help;
-            }
-            apply(&mut args, action);
-        }
-    }
-    extras.extend(argv[i.min(argv.len())..].iter().map(String::as_str));
-    if !extras.is_empty() {
-        return Parsed::Error(format!("unrecognized arguments: {}", extras.join(" ")));
-    }
-    Parsed::Args(args)
-}
-
-/// A flag's `store_true`.
-fn apply(args: &mut Args, action: &str) {
-    match action {
-        "--selftest" => args.selftest = true,
-        "--resolve" => args.resolve = true,
-        "--resolve-if-pinned" => args.resolve_if_pinned = true,
-        _ => {}
-    }
-}
-
-/// What the script's `main` does with `argv`.
 fn main_report(cx: &Context, argv: &[String]) -> Report {
-    let args = match parse(argv) {
-        Parsed::Help => {
-            return Report {
-                stdout: help(),
-                ..Report::default()
-            }
-        }
-        Parsed::Error(message) => return Report::usage_error(&usage(), PROG, &message),
-        Parsed::Args(args) => args,
+    let args = match CLI.parse(prog(GATE), argv) {
+        Ok(args) => args,
+        Err(stop) => return stop.into(),
     };
-    if args.selftest {
+    if args.flag("selftest") {
         return selftest(cx);
     }
-    if let Some(paths) = &args.prose {
+    if let Some(paths) = args.values("prose") {
         return check_prose(cx, paths);
     }
     let pin = match pinned(cx) {
         Ok(pin) => pin,
         Err(message) => return Report::refused(message),
     };
-    let (resolve, notice) = resolve_mode(args.resolve, args.resolve_if_pinned, pin.is_some());
+    let (resolve, notice) = resolve_mode(
+        args.flag("resolve"),
+        args.flag("resolve_if_pinned"),
+        pin.is_some(),
+    );
     let mut report = Report::default();
     if let Some(notice) = notice {
         report.err(notice);
@@ -2807,6 +2574,10 @@ impl Gate for UpstreamCitationAnchor {
 
     fn main(&self, cx: &Context, argv: &[String]) -> Report {
         main_report(cx, argv)
+    }
+
+    fn cli(&self) -> Cli {
+        CLI
     }
 }
 
@@ -4584,18 +4355,69 @@ mod tests {
         assert!(pin.glob(&p(&["q.rs", "x"])).is_empty());
     }
 
-    fn parsed(argv: &[&str]) -> Parsed {
-        parse(&argv.iter().map(|a| a.to_string()).collect::<Vec<_>>())
+    const PROG: &str = "upstream_citation_anchor_gate.py";
+
+    /// What the table reads from argv: the flags and the `--prose` files `main` reads, or
+    /// `Err(None)` for the help and `Err(Some(message))` for argparse's error.
+    type Read = Result<(bool, bool, bool, Option<Vec<String>>), Option<String>>;
+
+    fn parsed(argv: &[&str]) -> Read {
+        let argv: Vec<String> = argv.iter().map(|a| a.to_string()).collect();
+        match CLI.parse(PROG, &argv) {
+            Ok(args) => Ok((
+                args.flag("selftest"),
+                args.flag("resolve"),
+                args.flag("resolve_if_pinned"),
+                args.values("prose").map(<[String]>::to_vec),
+            )),
+            Err(stop) if stop.code == 0 => Err(None),
+            Err(stop) => Err(stop
+                .stderr
+                .trim_end()
+                .rsplit_once(": error: ")
+                .map(|(_, message)| message.to_string())),
+        }
     }
 
-    fn error(message: &str) -> Parsed {
-        Parsed::Error(message.to_string())
+    fn error(message: &str) -> Read {
+        Err(Some(message.to_string()))
+    }
+
+    /// The usage line argparse prints, wrapped at 80 columns.
+    fn usage() -> String {
+        let indent = " ".repeat(40);
+        format!(
+            "usage: {PROG} [-h] [--check] [--selftest]\n{indent}[--resolve] [--resolve-if-pinned]\n\
+             {indent}[--prose [FILE ...]]"
+        )
+    }
+
+    /// What `--help` prints.
+    fn help() -> String {
+        let pad = " ".repeat(23);
+        format!(
+            "{}\n\nUpstream claims must resolve against the pinned checkout.\n\noptions:\n  \
+             -h, --help           show this help message and exit\n  \
+             --check              read the real tree\n  \
+             --selftest           drive the verdicts\n  \
+             --resolve            also resolve every path and needle against the pinned\n\
+             {pad}checkout (requires one; without this flag only the FORM\n\
+             {pad}arm runs)\n  \
+             --resolve-if-pinned  resolve when a correctly-pinned checkout is reachable,\n\
+             {pad}and ANNOUNCE a form-only run when none is (for a git\n\
+             {pad}hook, where the checkout is a fact about the machine\n\
+             {pad}and not about the push)\n  \
+             --prose [FILE ...]   grade a ROUND'S OWN prose files before they are\n\
+             {pad}appended to the changelog, refusing any upstream\n\
+             {pad}citation that is not anchored (see `check_prose`)\n",
+            usage()
+        )
     }
 
     #[test]
     fn the_arguments_are_read_as_argparse_reads_them() {
-        assert_eq!(parsed(&[]), Parsed::Args(Args::default()));
-        assert_eq!(parsed(&["--check"]), Parsed::Args(Args::default()));
+        assert_eq!(parsed(&[]), Ok((false, false, false, None)));
+        assert_eq!(parsed(&["--check"]), Ok((false, false, false, None)));
         assert_eq!(
             parsed(&["--r"]),
             error("ambiguous option: --r could match --resolve, --resolve-if-pinned")
@@ -4606,10 +4428,7 @@ mod tests {
         );
         assert_eq!(
             parsed(&["--prose"]),
-            Parsed::Args(Args {
-                prose: Some(Vec::new()),
-                ..Args::default()
-            })
+            Ok((false, false, false, Some(Vec::new())))
         );
         assert_eq!(
             parsed(&["--prose", "a", "b", "--check", "c"]),
@@ -4632,30 +4451,17 @@ mod tests {
             parsed(&["--prose", "-x"]),
             error("unrecognized arguments: -x")
         );
-        assert_eq!(
-            parsed(&["--resolve-"]),
-            Parsed::Args(Args {
-                resolve_if_pinned: true,
-                ..Args::default()
-            })
-        );
+        assert_eq!(parsed(&["--resolve-"]), Ok((false, false, true, None)));
         assert_eq!(
             parsed(&["--pro", "a", "--pro", "b"]),
-            Parsed::Args(Args {
-                prose: Some(vec!["b".to_string()]),
-                ..Args::default()
-            })
+            Ok((false, false, false, Some(vec!["b".to_string()])))
         );
         assert_eq!(
             parsed(&["--selftest", "--resolve"]),
-            Parsed::Args(Args {
-                selftest: true,
-                resolve: true,
-                ..Args::default()
-            })
+            Ok((true, true, false, None))
         );
-        assert_eq!(parsed(&["--bogus", "-h"]), Parsed::Help);
-        assert_eq!(parsed(&["-hh"]), Parsed::Help);
+        assert_eq!(parsed(&["--bogus", "-h"]), Err(None));
+        assert_eq!(parsed(&["-hh"]), Err(None));
         assert_eq!(
             parsed(&["-hx"]),
             error("argument -h/--help: ignored explicit argument 'x'")

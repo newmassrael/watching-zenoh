@@ -24,11 +24,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
+use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use super::oracle_pin_gate::{parse_flags, population};
+use super::oracle_pin_gate::population;
 use crate::gate::{prog, Context, Gate, Report};
 use crate::pylib::test_sources;
 
@@ -506,16 +507,11 @@ fn selftest_run() -> Result<(Report, Vec<String>), String> {
     Ok((printed, failures))
 }
 
-const USAGE: &str = "usage: oracle_provenance_gate.py [-h] [--check] [--selftest]";
-
-const HELP: &str = "
-Every foreign-oracle root the test harness resolves must be judged by a
-provenance mechanism, and every route to one must reach that judgement.
-
-options:
-  -h, --help  show this help message and exit
-  --check     read the real tree (default)
-  --selftest  drive the derivations against fixtures";
+const CLI: Cli = Cli::new(&[
+    Arg::flag(&["--check"], "check").help("read the real tree (default)"),
+    Arg::flag(&["--selftest"], "selftest").help("drive the derivations against fixtures"),
+])
+.description("Every foreign-oracle root the test harness resolves must be judged by a provenance mechanism, and every route to one must reach that judgement.");
 
 /// The gate.
 pub struct OracleProvenance;
@@ -529,12 +525,20 @@ impl Gate for OracleProvenance {
     }
 
     fn main(&self, cx: &Context, argv: &[String]) -> Report {
-        let options = ["--help", "--check", "--selftest"];
-        match parse_flags(argv, &options, USAGE, HELP, prog(self)) {
-            Ok(given) if given.contains(&"--selftest") => self.selftest(cx),
-            Ok(_) => self.check(cx),
-            Err(report) => report,
+        let prog = prog(self);
+        let args = match CLI.parse(prog, argv) {
+            Ok(args) => args,
+            Err(stop) => return stop.into(),
+        };
+        if args.flag("selftest") {
+            self.selftest(cx)
+        } else {
+            self.check(cx)
         }
+    }
+
+    fn cli(&self) -> Cli {
+        CLI
     }
 
     fn check(&self, cx: &Context) -> Report {

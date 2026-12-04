@@ -22,21 +22,19 @@
 //! 4. A file that is not UTF-8 is refused with the decoder error worded as CPython's, which the
 //!    port rebuilds from Rust's; the two can name a different byte for a sequence cut short in
 //!    the middle of the file.
-//! 5. `-h` prints the usage only (README, case 15).
-//! 6. When the reader's source is not there, Python dies with a traceback (exit 1); the port
+//! 5. When the reader's source is not there, Python dies with a traceback (exit 1); the port
 //!    prints `FileNotFoundError: [Errno 2] No such file or directory: '<path>'` and exits 1.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
+use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, strip, Literals};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Report};
 use crate::text::{py_str, py_str_list};
-
-use super::no_heap_ratchet_gate::argparse::{self, Arg, Parser};
 
 const SOURCE: &str = "crates/wz-runtime-tokio/src/zenoh_config.rs";
 const WHOLE: &str = "UNHONOURED_UPSTREAM_CONFIG_KEYS";
@@ -45,12 +43,11 @@ const READER_GAP: &str = "UNHONOURED_READER_GAP";
 const DISCLAIMER: &str = "NOT-THIS-KEY:";
 const SEPARATORS: [char; 2] = ['/', '.'];
 
-const PARSER: Parser = Parser {
-    prog: "unhonoured_kind_evidence_gate.py",
-    usage: "usage: unhonoured_kind_evidence_gate.py [-h] [--verbose] [--selftest]",
-    args: &[Arg::flag("--verbose"), Arg::flag("--selftest")],
-    required: false,
-};
+const CLI: Cli = Cli::new(&[
+    Arg::flag(&["--verbose"], "verbose"),
+    Arg::flag(&["--selftest"], "selftest"),
+])
+.description("R2150 (no register item) — a key's KIND of unhonoured can be wrong, and the\nfour checks guarding the split cannot ask whether it is right.\n\nThe citation reads `no register item` for the reason `config_key_fixture_gate.py`\ngives for its own: the item this closes — unregistered open-debt item 539 — lives\nin the agent-memory register, which has no store id for `gate_provenance_lint.py`\nto resolve. The item is named in prose throughout this header.\n\n## The defect\n\nR2148 split `UNHONOURED_UPSTREAM_CONFIG_KEYS` into two lists: the keys wz\ngenuinely cannot act on (`UNHONOURED_BEYOND_WZ`) and the keys wz ALREADY ACTS ON\nwhose spelling its reader was never taught (`UNHONOURED_READER_GAP`). The\ndifference is the whole of \"what is not supported\" — the first is a feature\nnobody built, which fails visibly; the second is a file an operator already has\nthat looks like it works and does nothing.\n\n`every_unhonoured_key_says_which_kind_of_unhonoured_it_is` makes that split\nTOTAL, DISJOINT, un-orphaned, and forces the two sizes to sum. Not one of those\nfour asks whether a row is in the RIGHT list. So a `BEYOND` row that becomes a\nreader gap — because wz grows the capability — reds nothing, ever.\n\nMeasured on the first run of this gate, with the two lists exactly as R2148 left\nthem: THREE of the seventy-five `BEYOND` rows were already reader gaps.\n\n  * `connect/timeout_ms` — implemented by `StaticConnectRetry::timeout_ms`,\n    which spells the key in its own doc and carries upstream's `-1` / `0` /\n    positive reading, while sitting under a group sentence saying wz's\n    session-open path implements no `connect/*` behaviour at all — next to\n    `connect/retry`, which wz HONOURS.\n  * `downsampling` and `low_pass_filter` — both are rules on wz's composable\n    `InterceptorChain`, under a group sentence saying wz would need \"an\n    interceptor chain configured from the same file\".\n\n## The rule item 539 pre-refuted\n\n\"wz's source names the key, therefore wz honours it\" is FALSE, and the item\nmeasured three counter-reasons before it was filed. This sweep found five in\ntotal, which is why the answer is not one predicate but a DECLARED KIND per row,\neach with its own machine-checked anchor. The kinds and their anchors live in\n`UNHONOURED_CITATION_KINDS` / `UNHONOURED_CITATION_LEDGER`; this file evaluates\nthem.\n\n## What it derives rather than declares\n\nNothing here carries a copy of anything.\n\n  * the three key lists and the ledger come from the Rust source, comments\n    stripped (`deepenable_audit.rust_const`, the reader repaired after a regex\n    counted quoted phrases inside an array's own rationales as entries);\n  * the KIND VOCABULARY comes from `UNHONOURED_CITATION_KINDS`, so a kind this\n    file cannot dispatch is a hard failure rather than a silently skipped row;\n  * the ENUMERATOR EXCLUSION is derived from the source too. A file that\n    enumerates the surface — the definition site, and the drop-in test that\n    imports the list — spells every key, which would make every key \"cited\" and\n    the whole population meaningless (R2148 hit exactly this and had to strike\n    the enumerator by hand). The rule is: a file whose CODE names any\n    `UNHONOURED_*` constant gets its keys FROM the list, so its occurrences are\n    enumeration, not citation. Comments are stripped before that test on\n    purpose — a doc comment that mentions the list by name is still a citing\n    site, and two of this round's own additions are exactly that shape.\n\nEvery anchor is a HARD FAIL when it does not match, and so is an empty\npopulation at any step but one. A gate that cannot find its subject must not\nreport on it. The one is the reader-gap list, whose emptiness is the state it\nexists to reach: a key leaves it only by its reader being built, and with it\nempty every unhonoured key is a beyond-wz claim the group half still grades.\n\n## What this cannot do, stated rather than hidden\n\nThe population is the keys wz NAMES, not the capabilities wz HAS. A capability\ngrown under a spelling of wz's own produces no citation and no row —\n`low_pass_filter` was such a case until this round, and it was found by reading\na group sentence, not by this sweep. That residue is open-debt item 540. What\nthe ledger buys is that a wrong kind now costs a symbol that must exist in wz's\ncode and a list the row must sit in, instead of a sentence.\n\nUsage:\n    python3 scripts/lib/unhonoured_kind_evidence_gate.py [--verbose]\n    python3 scripts/lib/unhonoured_kind_evidence_gate.py --selftest\n");
 
 static STR_LITERAL: LazyLock<Re> = LazyLock::new(|| Re::new(r#""([^"]+)""#, pyre::NONE));
 static LEDGER_ROW: LazyLock<Re> = LazyLock::new(|| {
@@ -784,14 +781,19 @@ impl Gate for UnhonouredKindEvidence {
     }
 
     fn main(&self, cx: &Context, argv: &[String]) -> Report {
-        let args = match argparse::parse(&PARSER, argv) {
+        let prog = prog(self);
+        let args = match CLI.parse(prog, argv) {
             Ok(args) => args,
-            Err(report) => return report,
+            Err(stop) => return stop.into(),
         };
-        if args.flag("--selftest") {
+        if args.flag("selftest") {
             return selftest();
         }
-        run(cx, args.flag("--verbose"))
+        run(cx, args.flag("verbose"))
+    }
+
+    fn cli(&self) -> Cli {
+        CLI
     }
 }
 

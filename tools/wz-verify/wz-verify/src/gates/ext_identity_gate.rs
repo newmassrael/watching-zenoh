@@ -18,21 +18,19 @@
 //!    next to it, and `NON_CODE` a scanner that tries its five branches in their order. Python's
 //!    engine has no backtrack limit; `pyre`'s gives up past 1,000,000 backtracks in one search
 //!    and reads that as no match, which on a large file dropped every read in it.
-//! 3. `-h` prints the usage only (README, case 15).
-//! 4. A corpus that cannot be read prints the FAIL line and the corpus's error, exit 1, where
+//! 3. A corpus that cannot be read prints the FAIL line and the corpus's error, exit 1, where
 //!    Python's `git ls-files` raises.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 use regex::Regex;
+use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Report};
 use crate::text::py_str;
-
-use super::no_heap_ratchet_gate::argparse::{self, Arg, Parser};
 
 static RUST_SOURCE: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"^crates/[^/]+/src/.+\.rs$", pyre::NONE));
@@ -281,12 +279,11 @@ const KINDS: [&str; 5] = ["upstream-id", "outbound", "renders", "family", "hint"
 const MIN_RUST_FILES: usize = 200;
 const MIN_SCXML_FILES: usize = 20;
 
-const PARSER: Parser = Parser {
-    prog: "ext_identity_gate.py",
-    usage: "usage: ext_identity_gate.py [-h] [--check] [--selftest]",
-    args: &[Arg::flag("--check"), Arg::flag("--selftest")],
-    required: false,
-};
+const CLI: Cli = Cli::new(&[
+    Arg::flag(&["--check"], "check").help("judge this tree"),
+    Arg::flag(&["--selftest"], "selftest").help("drive fixtures"),
+])
+.description("extension identity gate");
 
 type Files = BTreeMap<String, String>;
 type Sites = BTreeMap<(String, String), Vec<usize>>;
@@ -736,22 +733,25 @@ impl Gate for ExtIdentity {
     }
 
     fn main(&self, cx: &Context, argv: &[String]) -> Report {
-        let args = match argparse::parse(&PARSER, argv) {
+        let prog = prog(self);
+        let args = match CLI.parse(prog, argv) {
             Ok(args) => args,
-            Err(report) => return report,
+            Err(stop) => return stop.into(),
         };
-        if args.flag("--check") == args.flag("--selftest") {
-            return Report::usage_error(
-                PARSER.usage,
-                PARSER.prog,
-                "pass exactly one of --check / --selftest",
-            );
+        if args.flag("check") == args.flag("selftest") {
+            return CLI
+                .error(prog, "pass exactly one of --check / --selftest")
+                .into();
         }
-        if args.flag("--selftest") {
+        if args.flag("selftest") {
             selftest()
         } else {
             check(cx)
         }
+    }
+
+    fn cli(&self) -> Cli {
+        CLI
     }
 }
 

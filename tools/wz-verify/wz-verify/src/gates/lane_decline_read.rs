@@ -12,7 +12,7 @@
 //!
 //! 1. `--read` is not ported. It reads a run's log off the disk while the run writes it, waiting
 //!    up to `--wait` seconds for the lane's verdict line, and a gate of this registry reads only
-//!    the tree it is handed. Its argparse is mirrored (`--read needs --log and --lane`); past that
+//!    the tree it is handed. Its argparse is the script's (`--read needs --log and --lane`); past that
 //!    it ends with `lane-decline-read: --read is the script's: it reads a run's log as the run
 //!    writes it, and this port reads only the tree` on stderr, exit 2. The classification and the
 //!    slice it would print (`classify`, `find_slice`) are ported and tested here.
@@ -24,16 +24,15 @@
 //! 3. `--root` is accepted and not read: the tree is the one the gate is handed.
 //! 4. A `run-ci.sh` that is missing or not UTF-8 ends the script with a traceback; here it ends
 //!    with `lane-decline-read: FAIL -- <why>` on stderr, exit 1.
-//! 5. A `--wait` that is not a number is refused after the required group is checked, where
-//!    argparse refuses it first.
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
+use wz_corpus::argparse::{Arg, Cli, Group};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Report};
 use crate::text::{py_str, py_str_list};
 
 /// `run_layer`'s own lines: `[2026-09-02T08:18:17+0900] INFO  ...`.
@@ -476,83 +475,20 @@ fn with_runci(cx: &Context, then: impl FnOnce(&str) -> Report) -> Report {
     }
 }
 
-use argparse::{Opt, Parser};
-
-const PARSER: Parser = Parser {
-    prog: "lane_decline_read.py",
-    description: "read a lane's own output on the pass path",
-    opts: &[
-        Opt {
-            name: "--read",
-            metavar: None,
-            help: "classify one lane from a run log",
-            grouped: true,
-        },
-        Opt {
-            name: "--audit",
-            metavar: None,
-            help: "pin the decline vocabulary",
-            grouped: true,
-        },
-        Opt {
-            name: "--selftest",
-            metavar: None,
-            help: "",
-            grouped: true,
-        },
-        Opt {
-            name: "--log",
-            metavar: Some("LOG"),
-            help: "",
-            grouped: false,
-        },
-        Opt {
-            name: "--lane",
-            metavar: Some("LANE"),
-            help: "",
-            grouped: false,
-        },
-        Opt {
-            name: "--wait",
-            metavar: Some("WAIT"),
-            help: "",
-            grouped: false,
-        },
-        Opt {
-            name: "--root",
-            metavar: Some("ROOT"),
-            help: "",
-            grouped: false,
-        },
-    ],
+const CLI: Cli = Cli::new(&[
+    Arg::flag(&["--read"], "read").help("classify one lane from a run log"),
+    Arg::flag(&["--audit"], "audit").help("pin the decline vocabulary"),
+    Arg::flag(&["--selftest"], "selftest"),
+    Arg::value(&["--log"], "log"),
+    Arg::value(&["--lane"], "lane"),
+    Arg::value(&["--wait"], "wait").float().default("10.0"),
+    Arg::value(&["--root"], "root"),
+])
+.description("read a lane's own output on the pass path")
+.groups(&[Group {
+    dests: &["read", "audit", "selftest"],
     required: true,
-};
-
-/// Whether Python's `float()` takes the text.
-fn py_float(text: &str) -> bool {
-    let t = py::strip(text);
-    let bare = t.trim_start_matches(['+', '-']);
-    if ["inf", "infinity", "nan"]
-        .iter()
-        .any(|n| bare.eq_ignore_ascii_case(n))
-    {
-        return t.len() - bare.len() <= 1;
-    }
-    let bytes = t.as_bytes();
-    let underscores_between_digits = bytes.iter().enumerate().all(|(i, b)| {
-        *b != b'_'
-            || (i > 0
-                && i + 1 < bytes.len()
-                && bytes[i - 1].is_ascii_digit()
-                && bytes[i + 1].is_ascii_digit())
-    });
-    !t.is_empty()
-        && underscores_between_digits
-        && bytes
-            .iter()
-            .all(|b| b.is_ascii_digit() || b"+-.eE_".contains(b))
-        && t.replace('_', "").parse::<f64>().is_ok()
-}
+}]);
 
 /// The gate.
 pub struct LaneDeclineRead;
@@ -578,34 +514,19 @@ impl Gate for LaneDeclineRead {
     }
 
     fn main(&self, cx: &Context, argv: &[String]) -> Report {
-        let parsed = match PARSER.parse(argv) {
-            Ok(parsed) => parsed,
-            Err(report) => return report,
+        let prog = prog(self);
+        let args = match CLI.parse(prog, argv) {
+            Ok(args) => args,
+            Err(stop) => return stop.into(),
         };
-        let last = |name: &str| {
-            parsed
-                .iter()
-                .rev()
-                .find(|(n, _)| *n == name)
-                .map(|(_, v)| v.clone().unwrap_or_default())
-        };
-        if let Some(wait) = last("--wait") {
-            if !py_float(&wait) {
-                return PARSER.error(&format!(
-                    "argument --wait: invalid float value: {}",
-                    py_str(&wait)
-                ));
-            }
-        }
-        let given = |name: &str| parsed.iter().any(|(n, _)| *n == name);
-        if given("--selftest") {
+        if args.flag("selftest") {
             return self.selftest(cx);
         }
-        if given("--audit") {
+        if args.flag("audit") {
             return self.check(cx);
         }
-        if last("--log").is_none() || last("--lane").is_none_or(|lane| lane.is_empty()) {
-            return PARSER.error("--read needs --log and --lane");
+        if args.value("log").is_none() || args.value("lane").is_none_or(str::is_empty) {
+            return CLI.error(prog, "--read needs --log and --lane").into();
         }
         let mut report = Report {
             code: 2,
@@ -617,289 +538,9 @@ impl Gate for LaneDeclineRead {
         );
         report
     }
-}
 
-/// The script's argparse, mirrored: its options, its one mutually exclusive group, its usage,
-/// its help and the errors it ends with, as Python 3.12 writes them.
-mod argparse {
-    use crate::gate::Report;
-
-    /// One option: its long name, the metavar of its value when it takes one, its help, and
-    /// whether it is in the parser's mutually exclusive group.
-    #[derive(Clone, Copy)]
-    pub struct Opt {
-        pub name: &'static str,
-        pub metavar: Option<&'static str>,
-        pub help: &'static str,
-        pub grouped: bool,
-    }
-
-    /// A parser: the program's name, its description, its options in the order they were
-    /// added, and whether its group is required.
-    pub struct Parser {
-        pub prog: &'static str,
-        pub description: &'static str,
-        pub opts: &'static [Opt],
-        pub required: bool,
-    }
-
-    /// Each option given, with its value, in the order given.
-    pub type Parsed = Vec<(&'static str, Option<String>)>;
-
-    /// How argparse sorts one argument before it acts on any.
-    #[derive(Clone)]
-    enum Kind {
-        Known(&'static str, Option<String>),
-        Unknown,
-        Positional,
-    }
-
-    impl Parser {
-        fn part(opt: &Opt) -> String {
-            match opt.metavar {
-                Some(m) => format!("{} {m}", opt.name),
-                None => opt.name.to_string(),
-            }
-        }
-
-        /// The usage line, wrapped as argparse wraps it at 78 columns.
-        pub fn usage(&self) -> String {
-            let mut parts = vec!["[-h]".to_string()];
-            let grouped: Vec<String> = self
-                .opts
-                .iter()
-                .filter(|o| o.grouped)
-                .map(Self::part)
-                .collect();
-            if !grouped.is_empty() {
-                let inner = grouped.join(" | ");
-                parts.push(if self.required {
-                    format!("({inner})")
-                } else {
-                    format!("[{inner}]")
-                });
-            }
-            parts.extend(
-                self.opts
-                    .iter()
-                    .filter(|o| !o.grouped)
-                    .map(|o| format!("[{}]", Self::part(o))),
-            );
-            let prefix = "usage: ";
-            let one = format!("{prefix}{} {}", self.prog, parts.join(" "));
-            if one.len() <= 78 {
-                return one;
-            }
-            let indent = prefix.len() + self.prog.len() + 1;
-            let mut lines: Vec<String> = Vec::new();
-            let mut line: Vec<String> = vec![self.prog.to_string()];
-            let mut len = prefix.len() - 1 + self.prog.len() + 1;
-            for part in parts {
-                if len + 1 + part.len() > 78 && !line.is_empty() {
-                    lines.push(line.join(" "));
-                    line = Vec::new();
-                    len = indent - 1;
-                }
-                len += part.len() + 1;
-                line.push(part);
-            }
-            lines.push(line.join(" "));
-            let pad = format!("\n{}", " ".repeat(indent));
-            format!("{prefix}{}", lines.join(&pad))
-        }
-
-        /// What -h prints.
-        pub fn help(&self) -> String {
-            let mut out = format!("{}\n\n", self.usage());
-            let description = wrap(self.description, 78);
-            if !description.is_empty() {
-                for line in description {
-                    out.push_str(&line);
-                    out.push('\n');
-                }
-                out.push('\n');
-            }
-            out.push_str("options:\n");
-            let mut rows = vec![("-h, --help".to_string(), "show this help message and exit")];
-            rows.extend(self.opts.iter().map(|o| (Self::part(o), o.help)));
-            let widest = rows.iter().map(|(i, _)| i.len() + 2).max().unwrap_or(0);
-            let at = (widest + 2).min(24);
-            for (invocation, help) in rows {
-                let lines = wrap(help, 78usize.saturating_sub(at).max(11));
-                let Some((first, rest)) = lines.split_first() else {
-                    out.push_str(&format!("  {invocation}\n"));
-                    continue;
-                };
-                if invocation.len() <= at - 4 {
-                    out.push_str(&format!("  {invocation:<w$}  {first}\n", w = at - 4));
-                } else {
-                    out.push_str(&format!("  {invocation}\n{}{first}\n", " ".repeat(at)));
-                }
-                for line in rest {
-                    out.push_str(&format!("{}{line}\n", " ".repeat(at)));
-                }
-            }
-            out
-        }
-
-        pub fn error(&self, message: &str) -> Report {
-            Report::usage_error(&self.usage(), self.prog, message)
-        }
-
-        fn kind(&self, arg: &str) -> Result<Kind, Report> {
-            if arg == "-h" || arg == "--help" {
-                return Ok(Kind::Known("--help", None));
-            }
-            if !arg.starts_with('-') || arg.len() == 1 {
-                return Ok(Kind::Positional);
-            }
-            if !arg.starts_with("--") {
-                let negative = negative_number(arg);
-                return Ok(if negative || arg.contains(' ') {
-                    Kind::Positional
-                } else {
-                    Kind::Unknown
-                });
-            }
-            let names = std::iter::once("--help").chain(self.opts.iter().map(|o| o.name));
-            let (flag, value) = match arg.split_once('=') {
-                Some((f, v)) => (f, Some(v.to_string())),
-                None => (arg, None),
-            };
-            if let Some(exact) = names.clone().find(|n| *n == flag) {
-                return Ok(Kind::Known(exact, value));
-            }
-            let matches: Vec<&'static str> = names.filter(|n| n.starts_with(flag)).collect();
-            match matches.as_slice() {
-                [] if arg.contains(' ') => Ok(Kind::Positional),
-                [] => Ok(Kind::Unknown),
-                [one] => Ok(Kind::Known(one, value)),
-                many => Err(self.error(&format!(
-                    "ambiguous option: {arg} could match {}",
-                    many.join(", ")
-                ))),
-            }
-        }
-
-        /// The options argparse reads from argv, or the report it ends with: the help (exit 0)
-        /// or an error (exit 2).
-        pub fn parse(&self, argv: &[String]) -> Result<Parsed, Report> {
-            let kinds = argv
-                .iter()
-                .map(|arg| self.kind(arg))
-                .collect::<Result<Vec<Kind>, Report>>()?;
-            let mut parsed: Parsed = Vec::new();
-            let mut extras: Vec<&str> = Vec::new();
-            let mut seen: Vec<&'static str> = Vec::new();
-            let mut i = 0;
-            while i < argv.len() {
-                let (name, explicit) = match &kinds[i] {
-                    Kind::Known(name, explicit) => (*name, explicit.clone()),
-                    _ => {
-                        extras.push(&argv[i]);
-                        i += 1;
-                        continue;
-                    }
-                };
-                if name == "--help" {
-                    if let Some(value) = explicit {
-                        return Err(self.error(&format!(
-                            "argument -h/--help: ignored explicit argument '{value}'"
-                        )));
-                    }
-                    return Err(Report {
-                        stdout: self.help(),
-                        ..Report::default()
-                    });
-                }
-                let opt = self
-                    .opts
-                    .iter()
-                    .find(|o| o.name == name)
-                    .expect("a name of the parser's");
-                let value = match (opt.metavar, explicit) {
-                    (None, Some(value)) => {
-                        return Err(self.error(&format!(
-                            "argument {name}: ignored explicit argument '{value}'"
-                        )))
-                    }
-                    (None, None) => None,
-                    (Some(_), Some(value)) => Some(value),
-                    (Some(_), None) => match kinds.get(i + 1) {
-                        Some(Kind::Positional) => {
-                            i += 1;
-                            Some(argv[i].clone())
-                        }
-                        _ => {
-                            return Err(
-                                self.error(&format!("argument {name}: expected one argument"))
-                            )
-                        }
-                    },
-                };
-                if opt.grouped {
-                    if let Some(other) = seen.iter().find(|o| **o != name) {
-                        return Err(self.error(&format!(
-                            "argument {name}: not allowed with argument {other}"
-                        )));
-                    }
-                    if !seen.contains(&name) {
-                        seen.push(name);
-                    }
-                }
-                parsed.push((name, value));
-                i += 1;
-            }
-            if self.required && seen.is_empty() {
-                let names: Vec<&str> = self
-                    .opts
-                    .iter()
-                    .filter(|o| o.grouped)
-                    .map(|o| o.name)
-                    .collect();
-                return Err(self.error(&format!(
-                    "one of the arguments {} is required",
-                    names.join(" ")
-                )));
-            }
-            if !extras.is_empty() {
-                return Err(self.error(&format!("unrecognized arguments: {}", extras.join(" "))));
-            }
-            Ok(parsed)
-        }
-    }
-
-    /// Whether argparse reads an argument as a negative number (`^-\d+$|^-\d*\.\d+$`).
-    fn negative_number(arg: &str) -> bool {
-        let Some(body) = arg.strip_prefix('-') else {
-            return false;
-        };
-        let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
-        match body.split_once('.') {
-            None => !body.is_empty() && digits(body),
-            Some((whole, frac)) => digits(whole) && !frac.is_empty() && digits(frac),
-        }
-    }
-
-    /// The text cut into lines of at most `width` characters at runs of whitespace.
-    pub fn wrap(text: &str, width: usize) -> Vec<String> {
-        let mut lines = Vec::new();
-        let mut line = String::new();
-        for word in text.split_ascii_whitespace() {
-            if line.is_empty() {
-                line.push_str(word);
-            } else if line.chars().count() + 1 + word.chars().count() <= width {
-                line.push(' ');
-                line.push_str(word);
-            } else {
-                lines.push(std::mem::take(&mut line));
-                line.push_str(word);
-            }
-        }
-        if !line.is_empty() {
-            lines.push(line);
-        }
-        lines
+    fn cli(&self) -> Cli {
+        CLI
     }
 }
 
@@ -1020,8 +661,6 @@ _qz_unavailable() {
                  'soon'\n"
             )
         );
-        assert!(py_float("1e3") && py_float(" 5 ") && py_float("1_0") && py_float("-inf"));
-        assert!(!py_float("1__0") && !py_float("") && !py_float("0x1"));
         let both = run(&["--audit", "--selftest"]);
         assert!(both
             .stderr

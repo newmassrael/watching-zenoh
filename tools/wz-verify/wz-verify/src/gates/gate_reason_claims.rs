@@ -29,6 +29,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::LazyLock;
 
+use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::ast::{BinOpKind, Ctx, Id, Tree, C, K};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, pyparse, Corpus, Literals};
@@ -1071,11 +1072,8 @@ fn selftest_over(corpus: Result<&Corpus, String>, root: Option<&Path>) -> Report
     report
 }
 
-const USAGE: &str = "usage: gate_reason_claims.py [-h] [--selftest]";
-
-const HELP: &str = "usage: gate_reason_claims.py [-h] [--selftest]\n\nevery backticked token in \
-                    a gate's own tables must exist\n\noptions:\n  -h, --help  show this help \
-                    message and exit\n  --selftest  drive each derivation\n";
+const CLI: Cli = Cli::new(&[Arg::flag(&["--selftest"], "selftest").help("drive each derivation")])
+    .description("every backticked token in a gate's own tables must exist");
 
 impl Gate for GateReasonClaims {
     fn python(&self) -> &'static str {
@@ -1099,57 +1097,21 @@ impl Gate for GateReasonClaims {
         selftest_over(cx.corpus().map_err(|e| e.to_string()), Some(cx.root()))
     }
 
-    /// The script's argparse: `--selftest` alone, abbreviations included.
     fn main(&self, cx: &Context, argv: &[String]) -> Report {
-        let mut selftest = false;
-        let mut unknown: Vec<&str> = Vec::new();
-        for arg in argv {
-            let (flag, attached) = match arg.split_once('=') {
-                Some((flag, value)) if arg.starts_with("--") => (flag, Some(value)),
-                _ => (arg.as_str(), None),
-            };
-            let resolved = if flag == "-h" {
-                Some("--help")
-            } else if flag.starts_with("--") && flag.len() > 2 {
-                ["--help", "--selftest"]
-                    .into_iter()
-                    .find(|o| o.starts_with(flag))
-            } else {
-                None
-            };
-            match (resolved, attached) {
-                (Some("--help"), None) => {
-                    let mut report = Report::default();
-                    report.stdout.push_str(HELP);
-                    return report;
-                }
-                (Some(name), Some(value)) => {
-                    let name = if name == "--help" { "-h/--help" } else { name };
-                    return Report::usage_error(
-                        USAGE,
-                        prog(self),
-                        &format!(
-                            "argument {name}: ignored explicit argument {}",
-                            py_str(value)
-                        ),
-                    );
-                }
-                (Some(_), None) => selftest = true,
-                (None, _) => unknown.push(arg),
-            }
-        }
-        if !unknown.is_empty() {
-            return Report::usage_error(
-                USAGE,
-                prog(self),
-                &format!("unrecognized arguments: {}", unknown.join(" ")),
-            );
-        }
-        if selftest {
+        let prog = prog(self);
+        let args = match CLI.parse(prog, argv) {
+            Ok(args) => args,
+            Err(stop) => return stop.into(),
+        };
+        if args.flag("selftest") {
             self.selftest(cx)
         } else {
             self.check(cx)
         }
+    }
+
+    fn cli(&self) -> Cli {
+        CLI
     }
 }
 

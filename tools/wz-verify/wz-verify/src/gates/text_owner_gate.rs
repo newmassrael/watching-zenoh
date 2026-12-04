@@ -19,16 +19,14 @@
 //!    which no `nm` listing holds.
 //! 3. A budget the corpus cannot read as JSON ends `--list` with one line on stderr and exit 1,
 //!    where the script ends with a traceback.
-//! 4. `--help` prints the help text argparse formats for this parser at its default width of
-//!    80 columns; the script's follows the terminal's width.
 
-use std::collections::HashMap;
 use std::sync::LazyLock;
 
+use wz_corpus::argparse::{Arg, Cli, Group};
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Report};
 use crate::text::{py_str, py_str_list};
 
 /// The committed rows, from the root.
@@ -376,184 +374,26 @@ fn driver(key: &str, mode: &str) -> Report {
     ))
 }
 
-const PROG: &str = "text_owner_gate.py";
-
-const USAGE: &str = "usage: text_owner_gate.py [-h]
-                          (--check KEY | --emit KEY | --selftest | --list)
-                          [--elf ELF] [--nm NM] [--size SIZE]";
-
-const HELP: &str = "
-
-R3821 (no register item) -- the text of a final MCU image, told by who owns
-it, held against
-
-options:
-  -h, --help     show this help message and exit
-  --check KEY    judge one built image
-  --emit KEY     print the row of one built image
-  --selftest     drive the reader and the rule
-  --list         print the image keys
-  --elf ELF      the built ELF
-  --nm NM        the nm of the toolchain that linked the ELF
-  --size SIZE    the size of the toolchain that linked the ELF";
-
-/// The script's options after `-h`, in the order it adds them, and whether each takes a value.
-const OPTIONS: &[(&str, bool)] = &[
-    ("--check", true),
-    ("--emit", true),
-    ("--selftest", false),
-    ("--list", false),
-    ("--elf", true),
-    ("--nm", true),
-    ("--size", true),
-];
-
-/// The mutually exclusive group, one of which is required.
-const MODES: [&str; 4] = ["--check", "--emit", "--selftest", "--list"];
-
-/// What argparse makes of an argv: the help, an error message, or each option's value.
-enum Parsed {
-    Help,
-    Error(String),
-    Args(HashMap<&'static str, String>),
-}
-
-/// An argument as argparse reads it: an option it knows (with a value attached by `=`), an
-/// argument that is no option, or one that looks like an option no flag names.
-enum Kind {
-    Known(&'static str, Option<String>),
-    Plain,
-    Unknown,
-}
-
-fn classify(arg: &str) -> Result<Kind, String> {
-    let all: Vec<&'static str> = ["-h", "--help"]
-        .into_iter()
-        .chain(OPTIONS.iter().map(|(flag, _)| *flag))
-        .collect();
-    if !arg.starts_with('-') || arg.len() == 1 {
-        return Ok(Kind::Plain);
-    }
-    if let Some(exact) = all.iter().find(|f| **f == arg) {
-        return Ok(Kind::Known(exact, None));
-    }
-    if let Some((flag, value)) = arg.split_once('=') {
-        if let Some(exact) = all.iter().find(|f| **f == flag) {
-            return Ok(Kind::Known(exact, Some(value.to_string())));
-        }
-    }
-    if arg.starts_with("--") {
-        let (prefix, value) = match arg.split_once('=') {
-            Some((prefix, value)) => (prefix, Some(value.to_string())),
-            None => (arg, None),
-        };
-        let matches: Vec<&'static str> = all
-            .iter()
-            .copied()
-            .filter(|f| f.starts_with(prefix))
-            .collect();
-        match matches.as_slice() {
-            [one] => return Ok(Kind::Known(one, value)),
-            [] => {}
-            many => {
-                return Err(format!(
-                    "ambiguous option: {arg} could match {}",
-                    many.join(", ")
-                ))
-            }
-        }
-    }
-    let digits = &arg[1..];
-    let number = digits.chars().all(|c| c.is_ascii_digit() || c == '.')
-        && digits.chars().any(|c| c.is_ascii_digit())
-        && digits.matches('.').count() <= 1;
-    if number || arg.contains(' ') {
-        return Ok(Kind::Plain);
-    }
-    Ok(Kind::Unknown)
-}
-
-/// The script's `ArgumentParser` over `argv`.
-fn parse(argv: &[String]) -> Parsed {
-    let mut kinds = Vec::new();
-    let mut dashes = false;
-    for arg in argv {
-        if dashes {
-            kinds.push(Some(Kind::Plain));
-        } else if arg == "--" {
-            dashes = true;
-            kinds.push(None);
-        } else {
-            match classify(arg) {
-                Ok(kind) => kinds.push(Some(kind)),
-                Err(message) => return Parsed::Error(message),
-            }
-        }
-    }
-    let mut values: HashMap<&'static str, String> = HashMap::new();
-    let mut extras: Vec<&str> = Vec::new();
-    let mut i = 0;
-    while i < argv.len() {
-        let kind = &kinds[i];
-        i += 1;
-        let (flag, attached) = match kind {
-            None => continue,
-            Some(Kind::Plain) | Some(Kind::Unknown) => {
-                extras.push(&argv[i - 1]);
-                continue;
-            }
-            Some(Kind::Known(flag, attached)) => (*flag, attached.clone()),
-        };
-        if flag == "-h" || flag == "--help" {
-            if let Some(value) = attached {
-                return Parsed::Error(format!(
-                    "argument -h/--help: ignored explicit argument {}",
-                    py_str(&value)
-                ));
-            }
-            return Parsed::Help;
-        }
-        let takes = OPTIONS.iter().any(|(f, takes)| *f == flag && *takes);
-        let value = match (takes, attached) {
-            (false, Some(value)) => {
-                return Parsed::Error(format!(
-                    "argument {flag}: ignored explicit argument {}",
-                    py_str(&value)
-                ))
-            }
-            (false, None) => String::new(),
-            (true, Some(value)) => value,
-            (true, None) => match kinds.get(i) {
-                Some(Some(Kind::Plain)) => {
-                    i += 1;
-                    argv[i - 1].clone()
-                }
-                _ => return Parsed::Error(format!("argument {flag}: expected one argument")),
-            },
-        };
-        if MODES.contains(&flag) {
-            if let Some(other) = MODES
-                .iter()
-                .find(|m| **m != flag && values.contains_key(*m))
-            {
-                return Parsed::Error(format!(
-                    "argument {flag}: not allowed with argument {other}"
-                ));
-            }
-        }
-        values.insert(flag, value);
-    }
-    if !MODES.iter().any(|m| values.contains_key(m)) {
-        return Parsed::Error(format!(
-            "one of the arguments {} is required",
-            MODES.join(" ")
-        ));
-    }
-    if !extras.is_empty() {
-        return Parsed::Error(format!("unrecognized arguments: {}", extras.join(" ")));
-    }
-    Parsed::Args(values)
-}
+const CLI: Cli = Cli::new(&[
+    Arg::value(&["--check"], "check")
+        .metavar("KEY")
+        .help("judge one built image"),
+    Arg::value(&["--emit"], "emit")
+        .metavar("KEY")
+        .help("print the row of one built image"),
+    Arg::flag(&["--selftest"], "selftest").help("drive the reader and the rule"),
+    Arg::flag(&["--list"], "list").help("print the image keys"),
+    Arg::value(&["--elf"], "elf").help("the built ELF"),
+    Arg::value(&["--nm"], "nm").help("the nm of the toolchain that linked the ELF"),
+    Arg::value(&["--size"], "size").help("the size of the toolchain that linked the ELF"),
+])
+.description(
+    "R3821 (no register item) -- the text of a final MCU image, told by who owns it, held against",
+)
+.groups(&[Group {
+    dests: &["check", "emit", "selftest", "list"],
+    required: true,
+}]);
 
 /// The gate.
 pub struct TextOwner;
@@ -609,37 +449,36 @@ impl Gate for TextOwner {
     }
 
     fn main(&self, cx: &Context, argv: &[String]) -> Report {
-        let values = match parse(argv) {
-            Parsed::Help => {
-                let mut report = Report::default();
-                report.out(format!("{USAGE}{HELP}"));
-                return report;
-            }
-            Parsed::Error(message) => return Report::usage_error(USAGE, PROG, &message),
-            Parsed::Args(values) => values,
+        let prog = prog(self);
+        let args = match CLI.parse(prog, argv) {
+            Ok(args) => args,
+            Err(stop) => return stop.into(),
         };
-        if values.contains_key("--selftest") {
+        if args.flag("selftest") {
             return self.selftest(cx);
         }
-        if values.contains_key("--list") {
+        if args.flag("list") {
             return self.list(cx, "");
         }
-        if values.get("--elf").is_none_or(String::is_empty) {
-            return Report::usage_error(USAGE, PROG, "--check and --emit need --elf");
+        if args.value("elf").is_none_or(str::is_empty) {
+            return CLI.error(prog, "--check and --emit need --elf").into();
         }
         // An empty `--emit` value is falsy in the script, which then takes the `--check` arm.
-        match values.get("--emit").filter(|key| !key.is_empty()) {
+        match args.value("emit").filter(|key| !key.is_empty()) {
             Some(key) => driver(key, "--emit"),
-            None => check(cx, values.get("--check").map_or("", String::as_str)),
+            None => check(cx, args.value("check").unwrap_or("")),
         }
+    }
+
+    fn cli(&self) -> Cli {
+        CLI
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        fold, judge, owner_of, owners, parse, selftest_failures, Parsed, Row, TextOwner, NO_SYMBOL,
-        SMALL,
+        fold, judge, owner_of, owners, selftest_failures, Row, TextOwner, CLI, NO_SYMBOL, SMALL,
     };
     use crate::gate::{Context, Gate};
     use std::path::PathBuf;
@@ -649,9 +488,13 @@ mod tests {
     }
 
     fn error_of(args: &[&str]) -> String {
-        match parse(&argv(args)) {
-            Parsed::Error(message) => message,
-            _ => panic!("{args:?} parsed"),
+        match CLI.parse("p.py", &argv(args)) {
+            Err(stop) => stop
+                .stderr
+                .trim_end()
+                .rsplit_once("p.py: error: ")
+                .map_or(String::new(), |(_, message)| message.to_string()),
+            Ok(_) => panic!("{args:?} parsed"),
         }
     }
 
@@ -719,8 +562,8 @@ mod tests {
 
     #[test]
     fn text_owner_gate_parses_as_its_argparse_does() {
-        assert!(matches!(parse(&argv(&["--selftest"])), Parsed::Args(_)));
-        assert!(matches!(parse(&argv(&["--he"])), Parsed::Help));
+        assert!(CLI.parse("p.py", &argv(&["--selftest"])).is_ok());
+        assert!(matches!(CLI.parse("p.py", &argv(&["--he"])), Err(stop) if stop.code == 0));
         assert_eq!(
             error_of(&[]),
             "one of the arguments --check --emit --selftest --list is required"

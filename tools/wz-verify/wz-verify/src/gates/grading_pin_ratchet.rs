@@ -14,15 +14,14 @@
 //!    unrecognized argument, exit 2). Its rules are held by the cargo tests below instead.
 //! 2. An inventory entry whose `reason` is a non-empty value that is not a string: Python dies
 //!    with a `TypeError`; the port reads it as no reason.
-//! 3. `-h` prints the usage only (README, case 15).
 
+use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Report};
 use crate::text::py_str;
 
-use super::no_heap_ratchet_gate::argparse::{self, Arg, Parser};
 use super::no_heap_ratchet_gate::pyjson::{self, Pj};
 
 const STORE: &str = "docs/.atomic/workspace.atomic.json";
@@ -32,12 +31,13 @@ const GRADE_TAGS: [&str; 2] = ["PARTIAL", "COMPLETE"];
 const BUDGET: usize = 0;
 const MIN_GRADED: usize = 40;
 
-const PARSER: Parser = Parser {
-    prog: "grading_pin_ratchet.py",
-    usage: "usage: grading_pin_ratchet.py [-h] [--count] [--list]",
-    args: &[Arg::flag("--count"), Arg::flag("--list")],
-    required: false,
-};
+const CLI: Cli = Cli::new(&[
+    Arg::flag(&["--count"], "count")
+        .help("print the stale count alone and exit 0; the SSOT for the budget"),
+    Arg::flag(&["--list"], "list")
+        .help("print every stale atom with its grade, newest budget move first"),
+])
+.description("R2394 (no register item) — how many atoms are still GRADED against a zenoh");
 
 static GRADE_HEAD: std::sync::LazyLock<Re> =
     std::sync::LazyLock::new(|| Re::new(r"\s*([A-Za-z][A-Za-z0-9-]*)", pyre::NONE));
@@ -232,10 +232,16 @@ impl Gate for GradingPinRatchet {
     }
 
     fn main(&self, cx: &Context, argv: &[String]) -> Report {
-        match argparse::parse(&PARSER, argv) {
-            Ok(args) => run(cx, args.flag("--count"), args.flag("--list")),
-            Err(report) => report,
-        }
+        let prog = prog(self);
+        let args = match CLI.parse(prog, argv) {
+            Ok(args) => args,
+            Err(stop) => return stop.into(),
+        };
+        run(cx, args.flag("count"), args.flag("list"))
+    }
+
+    fn cli(&self) -> Cli {
+        CLI
     }
 }
 

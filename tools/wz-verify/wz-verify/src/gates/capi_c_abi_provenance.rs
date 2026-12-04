@@ -11,18 +11,17 @@
 //! from the disk, as the script reads them.
 //!
 //! Differences:
-//! 1. `-h` prints the usage and the options without the script's docstring, which argparse
-//!    prints rewrapped as the description.
-//! 2. A crate source under the root that is not a file of the corpus (an ignored file) is
+//! 1. A crate source under the root that is not a file of the corpus (an ignored file) is
 //!    absent here (`pylib::test_sources`, difference 1); a file that is not UTF-8 is read with
 //!    its invalid bytes replaced, where the script stops on the two crate sources.
-//! 3. A composition term with an axis other than `shm` and `unstable` panics, where the script
+//! 2. A composition term with an axis other than `shm` and `unstable` panics, where the script
 //!    stops on the `ValueError` it raises.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::LazyLock;
 
+use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 
@@ -673,28 +672,13 @@ pub struct CapiCAbiProvenance;
 /// The gate, as the registry finds it.
 pub const GATE: &dyn Gate = &CapiCAbiProvenance;
 
-/// The usage line as argparse wraps it at 78 columns.
-const USAGE: &str = "usage: capi_c_abi_provenance.py [-h] [--opaque-types OPAQUE_TYPES]
-                                [--tables TABLES] [--crate-src CRATE_SRC]
-                                [--selftest]";
-
-const HELP: &str = "
-options:
-  -h, --help            show this help message and exit
-  --opaque-types OPAQUE_TYPES
-  --tables TABLES
-  --crate-src CRATE_SRC
-  --selftest            drive the checks against fixtures, including the shape
-                        the old crate swallowed";
-
-/// The options the script's argparse takes, in its order, and whether each takes a value.
-const OPTIONS: [(&str, bool); 5] = [
-    ("--help", false),
-    ("--opaque-types", true),
-    ("--tables", true),
-    ("--crate-src", true),
-    ("--selftest", false),
-];
+const CLI: Cli = Cli::new(&[
+    Arg::value(&["--opaque-types"], "opaque_types"),
+    Arg::value(&["--tables"], "tables"),
+    Arg::value(&["--crate-src"], "crate_src"),
+    Arg::flag(&["--selftest"], "selftest").help("drive the checks against fixtures, including the shape the old crate swallowed"),
+])
+.description("R2239 (no register item) — check WHY each §5.27 api-compat-c footprint is the\nnumber it is, against upstream's own declarations.\n\nThe citation is `no register item` in the sense `debt_plane_census.py` uses: the\nitem this closes — open-debt 586, completion condition 2, \"each type's size must\nbe DERIVABLE from upstream's field composition, not fitted to a literal\" — lives\nin the agent-memory register and has no store id for `gate_provenance_lint.py`\nto resolve. It is named in prose here instead.\n\n## The class\n\n`scripts/check-capi-c-opaque-arms.sh` measures every opaque footprint this crate\ndeclares against upstream's generator, on all four feature arms. It answers \"is\nthe number right\". It cannot answer \"is the number right FOR THE REASON the\ncrate states\", because the reasons were prose.\n\nThey were also wrong. `REPLY_ERR_SIZE` was `BYTES_SIZE + ENCODING_SIZE`,\njustified by a comment saying upstream's `ReplyError` is\n`{ ZBytes payload, Encoding encoding }`. zenoh 1.10.0 gave that struct a third\nfield behind `feature = \"unstable\"`, so the composition became false on two of\nthe four arms — and the comment stating it stayed exactly as it was, because\nnothing reads a comment. The size error surfaced two rounds later as a red\nhosted job.\n\n## What this checks, and how each half is derived rather than declared\n\n1. NAME SET. `WZ_CAPI_C_ABI_ORIGIN` in `abi_origin.rs` must cover exactly the\n   union of the three `WZ_CAPI_C_LAYOUT_NAMES_*` tables in `abi.rs` — the same\n   artifact the arms gate reads out of the cdylib, here read out of the source\n   so this can run without a build.\n\n2. ORIGIN. Every row claiming an upstream Rust type must agree, string for\n   string, with `get_opaque_type_data!` in zenoh-c's\n   `build-resources/opaque-types/src/lib.rs`. The `@transparent` / `@synthetic`\n   classifications are checked in the OTHER direction: a name so marked must be\n   ABSENT from the generator's declarations. An unclassified name is a failure,\n   so the two markers cannot be used to make a hard row go away.\n\n3. COMPOSITION. Every type whose footprint MOVES across the arms it exists on\n   must carry a row in `WZ_CAPI_C_ABI_COMPOSITION`, and that row must evaluate\n   to upstream's own number on every one of those arms. The population is\n   derived from upstream's four generated tables, not from the crate's list, so\n   a type that STARTS moving arrives as a missing row. That is the check that\n   would have caught `ReplyError` at the pin bump instead of two rounds later.\n\nAn empty population on any of the three is a failure, not a pass: a run that\ncompared nothing has not agreed with anything.\n");
 
 impl CapiCAbiProvenance {
     /// A check of the tree with the script's arguments.
@@ -773,107 +757,20 @@ impl Gate for CapiCAbiProvenance {
 
     fn main(&self, cx: &Context, argv: &[String]) -> Report {
         let prog = prog(self);
-        let mut values: BTreeMap<&str, String> = BTreeMap::new();
-        let mut selftest = false;
-        let mut unknown: Vec<&str> = Vec::new();
-        let mut i = 0;
-        while i < argv.len() {
-            let arg = argv[i].as_str();
-            let (flag, attached) = match arg.split_once('=') {
-                Some((flag, value)) if arg.starts_with("--") => (flag, Some(value)),
-                _ => (arg, None),
-            };
-            let resolved = if flag == "-h" {
-                Some(("--help", false))
-            } else if flag.starts_with("--") && flag != "--" {
-                let matches: Vec<(&str, bool)> = OPTIONS
-                    .iter()
-                    .copied()
-                    .filter(|(option, _)| option.starts_with(flag))
-                    .collect();
-                match matches.as_slice() {
-                    [] => None,
-                    [one] => Some(*one),
-                    many => match many.iter().find(|(option, _)| *option == flag) {
-                        Some(exact) => Some(*exact),
-                        None => {
-                            let names: Vec<&str> = many.iter().map(|(o, _)| *o).collect();
-                            return Report::usage_error(
-                                USAGE,
-                                prog,
-                                &format!(
-                                    "ambiguous option: {flag} could match {}",
-                                    names.join(", ")
-                                ),
-                            );
-                        }
-                    },
-                }
-            } else {
-                None
-            };
-            match resolved {
-                Some(("--help", _)) if attached.is_none() => {
-                    let mut report = Report::default();
-                    report.out(format!("{USAGE}\n{HELP}"));
-                    return report;
-                }
-                Some((option, true)) => {
-                    let value = match attached {
-                        Some(value) => value.to_string(),
-                        None => match argv.get(i + 1) {
-                            Some(next) if !next.starts_with('-') || next == "-" => {
-                                i += 1;
-                                next.clone()
-                            }
-                            _ => {
-                                return Report::usage_error(
-                                    USAGE,
-                                    prog,
-                                    &format!("argument {option}: expected one argument"),
-                                )
-                            }
-                        },
-                    };
-                    values.insert(option, value);
-                }
-                Some((option, false)) => {
-                    if let Some(value) = attached {
-                        let option = if option == "--help" {
-                            "-h/--help"
-                        } else {
-                            option
-                        };
-                        return Report::usage_error(
-                            USAGE,
-                            prog,
-                            &format!("argument {option}: ignored explicit argument '{value}'"),
-                        );
-                    }
-                    selftest = true;
-                }
-                None => unknown.push(arg),
-            }
-            i += 1;
-        }
-        if !unknown.is_empty() {
-            return Report::usage_error(
-                USAGE,
-                prog,
-                &format!("unrecognized arguments: {}", unknown.join(" ")),
-            );
-        }
-        if selftest {
+        let args = match CLI.parse(prog, argv) {
+            Ok(args) => args,
+            Err(stop) => return stop.into(),
+        };
+        if args.flag("selftest") {
             return self.selftest(cx);
         }
         // argparse hands each as a `pathlib.Path`, which writes itself normalised.
-        let mut path = |option: &str| values.remove(option).map(|v| artifact_root::pure_path(&v));
-        let (opaque, tables, crate_src) = (
-            path("--opaque-types"),
-            path("--tables"),
-            path("--crate-src"),
-        );
-        self.run_tree(cx, opaque, tables, crate_src)
+        let path = |dest: &str| args.value(dest).map(|v| artifact_root::pure_path(v));
+        self.run_tree(cx, path("opaque_types"), path("tables"), path("crate_src"))
+    }
+
+    fn cli(&self) -> Cli {
+        CLI
     }
 
     fn check(&self, cx: &Context) -> Report {

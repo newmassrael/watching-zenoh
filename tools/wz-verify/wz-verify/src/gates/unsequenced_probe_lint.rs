@@ -15,11 +15,11 @@
 //!    not ignore), the `.rs` ones then the `.c` ones, each in path-component order as the
 //!    script sorts them; the script walks the directory with `rglob`, ignored files included.
 //!    Both leave out a `target` directory.
-//! 2. `-h` prints the usage line only; the script's argparse prints its whole docstring as help.
 
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
+use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus, SourceFile};
 
@@ -242,58 +242,13 @@ fn lint(corpus: &Corpus, verbose: bool) -> Report {
     report
 }
 
-/// The argparse of a script whose one option is `--verbose`: whether it was given, or what
-/// argparse prints and its exit code.
-fn verbose_flag(prog: &str, argv: &[String]) -> Result<bool, Report> {
-    let usage = format!("usage: {prog} [-h] [--verbose]");
-    let resolve = |flag: &str| -> Option<&'static str> {
-        if flag == "-h" {
-            return Some("--help");
-        }
-        if !flag.starts_with("--") || flag.len() < 3 {
-            return None;
-        }
-        ["--verbose", "--help"]
-            .into_iter()
-            .find(|option| option.starts_with(flag))
-    };
-    let mut verbose = false;
-    let mut unknown: Vec<&str> = Vec::new();
-    for arg in argv {
-        let (flag, attached) = match arg.split_once('=') {
-            Some((f, v)) if arg.starts_with("--") => (f, Some(v)),
-            _ => (arg.as_str(), None),
-        };
-        match (resolve(flag), attached) {
-            (Some("--help"), None) => {
-                let mut report = Report::default();
-                report.out(&usage);
-                return Err(report);
-            }
-            (Some(name), Some(value)) => {
-                let name = if name == "--help" { "-h/--help" } else { name };
-                return Err(Report::usage_error(
-                    &usage,
-                    prog,
-                    &format!("argument {name}: ignored explicit argument '{value}'"),
-                ));
-            }
-            (Some(_), None) => verbose = true,
-            (None, _) => unknown.push(arg),
-        }
-    }
-    if !unknown.is_empty() {
-        return Err(Report::usage_error(
-            &usage,
-            prog,
-            &format!("unrecognized arguments: {}", unknown.join(" ")),
-        ));
-    }
-    Ok(verbose)
-}
-
 /// The gate.
 pub struct UnsequencedProbeLint;
+
+const CLI: Cli = Cli::new(&[
+    Arg::flag(&["--verbose"], "verbose"),
+])
+.description("R311y570 (no register item) — reject a C probe that CONSTRUCTS and READS one object unsequenced.\n\n## The defect this closes\n\n`zenoh_c_pure_function_oracle.rs` shipped this at R311y568:\n\n    printf(\"bytes.from_static_buf.rc=%d len=%zu\\n\",\n           (int)z_bytes_from_static_buf(&b5, STATIC_BUF, sizeof STATIC_BUF),\n           z_bytes_len(z_bytes_loan(&b5)));\n\nThe order in which C evaluates function-call arguments is UNSPECIFIED, and gcc\nevaluates right to left — so `z_bytes_len` ran against an UNINITIALISED\n`z_owned_bytes_t` and printed whatever was on the stack. Both lines of this\nshape printed junk on BOTH arms.\n\n## Why an arm-vs-arm diff could not see it\n\nThe leg's gate is an equality between two stdouts, and an equality is silent\nwhen both sides are wrong the same way. Locally the two arms' stack junk agreed\nand the leg was GREEN for a full round; hosted the junk differed and the\nreference arm printed a stack address (`len=140731593811125`). The defect was\nfound by the disagreement, not by the assertion — the assertion was satisfied\nby two wrong answers.\n\n## The rule\n\nInside one C full expression, if an identifier is passed as a BARE `&x`\nout-parameter and the same `x` is also read through `*_loan(&x)` /\n`*_loan_mut(&x)`, the two are unsequenced and the read may observe the object\nbefore the constructor writes it. Split the constructor onto its own statement.\n\n## What it deliberately does NOT analyse\n\n- **Rust source.** Rust's argument evaluation order is defined left to right,\n  so the same spelling in a `#[test]` is not a hazard. Only C probe sources are\n  in scope: `r#\"...\"#` literals containing `#include`, plus any `.c` file under\n  `crates/`.\n- **Whether the object was already constructed by an EARLIER statement.** A\n  bare `&x` that is a read-only in-parameter rather than an out-parameter is\n  indistinguishable without types, so this reports the shape, not the proof.\n  The remedy (one statement per constructor) is correct either way and costs\n  nothing.\n- Statement boundaries are taken at `;` and at the closing `)` of a `while`, `if`, `for` or\n  `switch` header, so a `for(;;)` header splits into fragments. Fragments cannot match — the\n  pattern needs two references to one identifier in one chunk. The header cut is what keeps a\n  loop condition that constructs from being fused with a body statement that reads (R3126); the\n  controls in `CONTROLS` run before any probe is read and fail the lint if the splitter drifts.\n\nThe in-scope probe set must be NON-EMPTY. A version of this that found no\nprobes would exit 0 forever and read as coverage; this one fails instead.\n\nUsage:\n    python3 scripts/lib/unsequenced_probe_lint.py [--verbose]\n");
 
 /// The gate, as the registry finds it.
 pub const GATE: &dyn Gate = &UnsequencedProbeLint;
@@ -327,13 +282,19 @@ impl Gate for UnsequencedProbeLint {
     }
 
     fn main(&self, cx: &Context, argv: &[String]) -> Report {
-        match verbose_flag(prog(self), argv) {
-            Ok(verbose) => match cx.corpus() {
-                Ok(corpus) => lint(corpus, verbose),
-                Err(e) => Report::refused(format!("unsequenced-probe lint: {e}")),
-            },
-            Err(report) => report,
+        let prog = prog(self);
+        let args = match CLI.parse(prog, argv) {
+            Ok(args) => args,
+            Err(stop) => return stop.into(),
+        };
+        match cx.corpus() {
+            Ok(corpus) => lint(corpus, args.flag("verbose")),
+            Err(e) => Report::refused(format!("unsequenced-probe lint: {e}")),
         }
+    }
+
+    fn cli(&self) -> Cli {
+        CLI
     }
 }
 
@@ -421,9 +382,10 @@ mod tests {
     fn unsequenced_probe_lint_mirrors_its_argparse() {
         let argv = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let p = "unsequenced_probe_lint.py";
-        assert_eq!(verbose_flag(p, &argv(&["--verb"])).ok(), Some(true));
-        assert_eq!(verbose_flag(p, &argv(&[])).ok(), Some(false));
-        let extra = verbose_flag(p, &argv(&["--check"])).unwrap_err();
+        let parse = |args: &[&str]| CLI.parse(p, &argv(args));
+        assert!(parse(&["--verb"]).ok().expect("parses").flag("verbose"));
+        assert!(!parse(&[]).ok().expect("parses").flag("verbose"));
+        let extra = parse(&["--check"]).err().expect("refused");
         assert_eq!(
             extra.stderr,
             "usage: unsequenced_probe_lint.py [-h] [--verbose]\nunsequenced_probe_lint.py: error: \
