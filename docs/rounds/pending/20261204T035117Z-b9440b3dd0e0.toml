@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+- QEMU starts only through scripts/qemu-arm.sh, which decides the guest's clock: -icount at the largest shift at which the guest runs at least its board's rate (5 for the 25 MHz mps2 machines and the 16 MHz microbit), align=off,sleep=off for a guest with no host peer (its timeline a function of the image), align=on,sleep=on for one with a host peer (held to the host's clock, idle in real time). Without -icount the guest read the host's clock, and the Qz lease fixture showed red on most runs for five days as load decided.
+- qemu_guest_clock_gate.py (pre-push and a run-ci static leg) refuses a start of QEMU outside the wrapper in any tracked script, runner, hook or test; docs/deterministic-tests.md section 12 is the design.
+'''
+changes = '''
+- scripts/qemu-arm.sh (new); run-ci.sh run_qemu_case and the Qa, Qz, Qza and Qzp boots, the five deploy cargo runners and the Zephyr passive-witness test start QEMU through it.
+- scripts/lib/qemu_guest_clock_gate.py (new), wired into .githooks/pre-push and run-ci.sh; docs/deterministic-tests.md section 12.
+'''
+verification = '''
+- On build machines: Qz 4 of 4 images PASS, Qa 30 steps OK (Qa.tcp.39 lease seen after 10125 ms, re-dial waits 1004/1999/4003/3999 ms), Qza 8 steps and 2 of 2 tests, Qzp PASS, and every Q QEMU case PASS including the clock probe at shifts 2, 5 and 9.
+- A first cut gave a guest with a host peer shift 0 without align; Qa.tcp.39 then saw a silent peer still listed after 20047 ms, which the align policy repaired.
+- qemu_guest_clock_gate.py selftest 17 rows held, check OK over 3628 files, and it flags the 13 starts of the tree before the change.
+'''
+carry = '''
+- Layer Q on the base had reds no QEMU change touches (Q.frt2 build, Q.0s session-slot-bytes, footprint[multicast-e2e]); the peer session watching-zenoh-97 took them.
+'''
