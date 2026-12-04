@@ -1127,10 +1127,7 @@ engine-rows,app-transport,group,transport-stats|tests::group_congested::"
     # group is lent (`group`); and the
     # aliases of every member a group's face holds, in the pool and in the face's set
     # (`multicast-declarations`). The one a record still reads in, kept past its return, is the
-    # round's: the engine keeps a round only where its form has no value locks (`wz_round`, its
-    # build script), which a build of its tests on `std` is only where the environment withholds
-    # them (the `WZ_COOP_VALUE_LOCKS` rows below, which run the engine's copy among the round's
-    # tests), so the round's own crate holds that test too and runs it over its default `alloc`,
+    # session core's round's (`round::tests::`), which that crate runs over its default `alloc`,
     # named here so the leg refuses to run nothing.
     "wz-capi-coop|hook|app-transport,group,connectivity|\
 tests::group::watched::each_members_departure_is_told_once"
@@ -1177,9 +1174,8 @@ admin_fixed::distinct_commander_tests::"
     "wz-capi-coop|hook|app-transport,group,multicast-declarations,query,queryable|tests::arena::a_groups_face_counts_every_members_aliases_in_the_pool"
     "wz-capi-coop|hook|app-transport,group,multicast-declarations,query,queryable|engine::registry::tests::a_groups_face_holds_its_members_aliases_and_the_next_face_one_peers"
     # The tests of a group in the form whose read steps each face's link session itself
-    # (`direct`), compiled where the build keeps no round (`not(wz_round)`, as every build of the
-    # tests on `std` is unless the environment withholds the value locks): the engine's own module
-    # of a group (`engine::group::`: the receive half split out of a group's transport and the read
+    # (`direct`), compiled in every build of the tests, the one-lock form's among them: the
+    # engine's own module of a group (`engine::group::`: the receive half split out of a group's transport and the read
     # that waits in it to its deadline, a group's place in the session and its row, the wake a wait
     # on the group alone is answered in, and the replies queued behind a held place), the size of a
     # group row's send part (`engine::direct::parts_size_tests::`), the runtime of a read that steps
