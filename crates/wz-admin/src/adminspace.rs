@@ -53,7 +53,7 @@
 //! that does not exist answers nothing at all, so a GET addressed to either also
 //! ends in the Final alone. On the wire the three are one observation, and no key of
 //! this space can separate them: a node that sends nothing cannot say why. That is a
-//! property of every in-band surface, the surface document (`wz/surface`)
+//! property of every in-band surface, the surface document (`zext/surface`)
 //! included, and no key is added to it for this. Whether a node is present is read
 //! from discovery instead: scouting, or the admin root of another node, whose
 //! `sessions` lists the peers it holds a session with.
@@ -1276,20 +1276,26 @@ pub fn admin_config_key(zid_hex: &str, whatami: &str) -> String {
 pub const METRICS_ENCODING: &str = "application/openmetrics-text; version=1.0.0; charset=utf-8";
 
 /// R2413 (open-debt item 676) — the admin SURFACE keyexpr
-/// `@/<zid>/<whatami>/wz/surface`: the key under which this node describes its own
+/// `@/<zid>/<whatami>/zext/surface`: the key under which this node describes its own
 /// adminspace.
 ///
 /// BEYOND-ZENOH, and named so rather than presented as parity: the pin (zenoh
 /// 1.10.0 `zenoh/src/net/runtime/adminspace.rs` @ `macro_rules! add_handler`)
 /// registers no handler of this kind, so a
-/// consumer that finds this key has learned it is talking to wz. The `wz/` chunk
-/// exists for exactly that reason — every other admin key this module answers
-/// carries a name upstream also uses, so a wz-native leg needs a namespace of its
-/// own or it becomes a name upstream can later collide with.
+/// consumer that finds this key has learned it is talking to wz. Its first chunk is
+/// the root of wz's interfaces ([`wz_session_core::wz_root::ADMIN_SURFACE_LEG`])
+/// for exactly that reason — every other admin key this module answers carries a
+/// name upstream also uses, so a wz-native leg needs a namespace of its own or it
+/// becomes a name upstream can later collide with.
 #[cfg(feature = "alloc")]
 pub fn admin_surface_key(zid_hex: &str, whatami: &str) -> String {
     let mut s = String::new();
-    write_admin_leg_key(&mut s, zid_hex, whatami, "wz/surface");
+    write_admin_leg_key(
+        &mut s,
+        zid_hex,
+        whatami,
+        wz_session_core::wz_root::ADMIN_SURFACE_LEG,
+    );
     s
 }
 
@@ -1546,7 +1552,12 @@ pub fn visit_admin_legs<K: AdminBuffer>(
     // cannot find in the manifest is exactly the ambiguity this document exists to
     // remove — including when that leg is this one.
     leg(key, visit, Json, Single, |k| {
-        write_admin_leg_key(k, zid_hex, whatami, "wz/surface")
+        write_admin_leg_key(
+            k,
+            zid_hex,
+            whatami,
+            wz_session_core::wz_root::ADMIN_SURFACE_LEG,
+        )
     })?;
     // `linkstate/<region>`: one leg per region of a peer or a router hat, so a
     // peer lists it as a router does (`fn linkstate_data`, which filters the hats
@@ -3261,7 +3272,7 @@ where
         }
     }
 
-    // `wz/surface` (`@/<zid>/<whatami>/wz/surface`) — the node's description of
+    // `zext/surface` (`@/<zid>/<whatami>/zext/surface`) — the node's description of
     // its OWN adminspace: which keys this build answers, in which encoding, and
     // what every `local_data` null means, silence or answer. R2413
     // (open-debt item 676). Ungated within `adminspace-core`, deliberately: a
@@ -3271,7 +3282,14 @@ where
     // reading upstream's fan-out expects.
     run.serve(
         AdminLegEncoding::Json,
-        |k| write_admin_leg_key(k, zid_hex, whatami, "wz/surface"),
+        |k| {
+            write_admin_leg_key(
+                k,
+                zid_hex,
+                whatami,
+                wz_session_core::wz_root::ADMIN_SURFACE_LEG,
+            )
+        },
         |b, k| write_admin_surface_json(b, k, zid_hex, whatami),
     );
     run.report
@@ -3443,7 +3461,9 @@ pub fn answer_router_admin_query(
 // The keys of the documents wz serves that upstream does not are `wz_session_core::wz_root`'s, so a host
 // that serves one without the rest of the admin space names the same key.
 #[cfg(feature = "alloc")]
-pub use wz_session_core::wz_root::{capacity_report_key, snapshot_key, WZ_EXTENSION_ROOT};
+pub use wz_session_core::wz_root::{
+    capacity_report_key, snapshot_key, DOCUMENT_SPACE, WZ_EXTENSION_ROOT,
+};
 
 /// Answer a GET with the capacity report ([`wz_session_core::capacity::CapacityReport`]) as
 /// `application/json` under [`capacity_report_key`], when the GET intersects that key and `read`
@@ -8202,20 +8222,20 @@ mod tests {
         let mut expected = String::new();
         report.write_json(&mut expected).unwrap();
         // The exact key and the wildcards that meet it. The `@` chunk is verbatim, as upstream's
-        // admin root is: a wildcard never stands for it, so `wz/**` does not reach the report and
-        // a client has to ask for the `@` space on purpose (see the next test).
+        // admin root is: a wildcard never stands for it, so the root's `**` does not reach the
+        // report and a client has to ask for the `@` space on purpose (see the next test).
         for query in [
-            "wz/@/a1b2/capacity",
-            "wz/@/*/capacity",
-            "wz/@/a1b2/*",
-            "wz/@/**",
+            capacity_report_key("a1b2"),
+            capacity_report_key("*"),
+            format!("{DOCUMENT_SPACE}/a1b2/*"),
+            format!("{DOCUMENT_SPACE}/**"),
         ] {
             let mut out = RecordingReply::default();
             let outcome =
-                answer_capacity_query(&admin_view(query), &mut out, "a1b2", true, &report);
+                answer_capacity_query(&admin_view(&query), &mut out, "a1b2", true, &report);
             assert_eq!(outcome, AdminAnswerOutcome::Served, "{query}");
             assert_eq!(out.replies.len(), 1, "{query}: one reply");
-            assert_eq!(out.replies[0].0, "wz/@/a1b2/capacity");
+            assert_eq!(out.replies[0].0, capacity_report_key("a1b2"));
             assert_eq!(out.replies[0].1, expected.as_bytes());
             let json = AdminLegEncoding::Json.parts().0;
             assert_eq!(
@@ -8232,20 +8252,20 @@ mod tests {
     fn a_query_for_upstreams_admin_space_does_not_meet_the_capacity_key() {
         let report = a_capacity_report();
         for query in [
-            "@/**",
-            "@/a1b2/**",
-            "@/a1b2/router/**",
-            "@/*/router",
-            "@/a1b2/router/capacity",
-            "wz/@/other/capacity",
-            "wz/**",
-            "**",
-            "wz",
-            "demo/**",
+            String::from("@/**"),
+            String::from("@/a1b2/**"),
+            String::from("@/a1b2/router/**"),
+            String::from("@/*/router"),
+            String::from("@/a1b2/router/capacity"),
+            capacity_report_key("other"),
+            format!("{WZ_EXTENSION_ROOT}/**"),
+            String::from("**"),
+            String::from(WZ_EXTENSION_ROOT),
+            String::from("demo/**"),
         ] {
             let mut out = RecordingReply::default();
             let outcome =
-                answer_capacity_query(&admin_view(query), &mut out, "a1b2", true, &report);
+                answer_capacity_query(&admin_view(&query), &mut out, "a1b2", true, &report);
             assert_eq!(
                 outcome,
                 AdminAnswerOutcome::Served,
@@ -8259,7 +8279,7 @@ mod tests {
     fn a_denied_read_answers_nothing_and_says_so() {
         let mut out = RecordingReply::default();
         let outcome = answer_capacity_query(
-            &admin_view("wz/@/a1b2/capacity"),
+            &admin_view(&capacity_report_key("a1b2")),
             &mut out,
             "a1b2",
             false,
@@ -8273,52 +8293,40 @@ mod tests {
     fn the_snapshot_is_served_under_the_wz_root_once_there_is_one_and_only_to_a_permitted_get() {
         let json = "{\"version\":1}".to_string();
         let mut out = RecordingReply::default();
-        let outcome = answer_snapshot_query(
-            &admin_view("wz/@/a1b2/snapshot"),
-            &mut out,
-            "a1b2",
-            true,
-            || Some(json.clone()),
-        );
+        let key = snapshot_key("a1b2");
+        let outcome = answer_snapshot_query(&admin_view(&key), &mut out, "a1b2", true, || {
+            Some(json.clone())
+        });
         assert_eq!(outcome, AdminAnswerOutcome::Served);
         assert_eq!(out.replies.len(), 1);
-        assert_eq!(out.replies[0].0, "wz/@/a1b2/snapshot");
+        assert_eq!(out.replies[0].0, key);
         assert_eq!(out.replies[0].1, json.as_bytes());
         // Before the host has taken one there is nothing to serve, and that is not a denial.
         let mut none = RecordingReply::default();
-        let outcome = answer_snapshot_query(
-            &admin_view("wz/@/a1b2/snapshot"),
-            &mut none,
-            "a1b2",
-            true,
-            || None,
-        );
+        let outcome = answer_snapshot_query(&admin_view(&key), &mut none, "a1b2", true, || None);
         assert_eq!(outcome, AdminAnswerOutcome::Served);
         assert!(none.replies.is_empty());
         // A denied read answers nothing, says so, and never runs the document.
         let mut denied = RecordingReply::default();
-        let outcome = answer_snapshot_query(
-            &admin_view("wz/@/a1b2/snapshot"),
-            &mut denied,
-            "a1b2",
-            false,
-            || panic!("a denied read must not build the document"),
-        );
+        let outcome = answer_snapshot_query(&admin_view(&key), &mut denied, "a1b2", false, || {
+            panic!("a denied read must not build the document")
+        });
         assert_eq!(outcome, AdminAnswerOutcome::DeniedRead);
         assert!(denied.replies.is_empty());
         // A GET for upstream's admin space, or another node's, does not meet the key, and the
         // document costs it nothing: the closure that writes it never runs.
         for query in [
-            "@/**",
-            "@/a1b2/router/**",
-            "wz/@/other/snapshot",
-            "wz/**",
-            "**",
+            String::from("@/**"),
+            String::from("@/a1b2/router/**"),
+            snapshot_key("other"),
+            format!("{WZ_EXTENSION_ROOT}/**"),
+            String::from("**"),
         ] {
             let mut out = RecordingReply::default();
-            let outcome = answer_snapshot_query(&admin_view(query), &mut out, "a1b2", true, || {
-                panic!("{query} does not reach the key")
-            });
+            let outcome =
+                answer_snapshot_query(&admin_view(&query), &mut out, "a1b2", true, || {
+                    panic!("{query} does not reach the key")
+                });
             assert_eq!(outcome, AdminAnswerOutcome::Served, "{query}");
             assert!(out.replies.is_empty(), "{query}");
         }

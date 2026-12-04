@@ -566,6 +566,24 @@ config WZ_CAP_SEGMENT_SENDER
 	  The sending side of a declared segment profile: one message cut into the pieces the profile's header describes, put on a publisher or handed to a callback (wz_capi_c_segment_sender_*, zext_segment_sender_*, wz-own doors).
 	  Exported by: pico, c.
 
+config WZ_CAP_TRANSFER_RECEIVER
+	bool "transfer-receiver"
+	default n
+	select WZ_CAP_UNSTABLE_API
+	select WZ_CAP_E2E_RECEIVER
+	help
+	  The receiving side of a transfer: protected segments judged, joined per stream into lent storage and handed back whole, a transfer let go told (zext_transfer_receiver_*, wz-own doors).
+	  Exported by: pico.
+
+config WZ_CAP_TRANSFER_SENDER
+	bool "transfer-sender"
+	default n
+	select WZ_CAP_UNSTABLE_API
+	select WZ_CAP_E2E_SENDER
+	help
+	  The sending side of a transfer: one message cut into protected segments, put on a publisher or handed to a visitor (zext_transfer_sender_*, wz-own doors).
+	  Exported by: pico.
+
 config WZ_CAP_E2E_SUPERVISION
 	bool "e2e-supervision"
 	default n
@@ -933,6 +951,14 @@ config WZ_CAP_FACE_SEND_PLACES
 	select WZ_CAP_PEER
 	help
 	  Each face its own send place: a put to one peer does not wait behind a send to another, a droppable one passes over a peer another send holds, and a declaration holds every peer's place before the session's (wz-own). Off, in the single-threaded library, every face shares one send place, the session's lock, as zenoh-pico sends to every peer under one transmit lock: a put is one leg that writes each peer in turn, and a declaration runs under that lock alone. The multi-threaded library keeps each face's place either way.
+	  Exported by: pico.
+
+config WZ_CAP_CONCURRENT_READS
+	bool "concurrent-reads"
+	default y
+	select WZ_CAP_MULTI_THREAD
+	help
+	  Reads of one session from several threads at once, each leading in turn: the read that leads waits on every face no other read is reading, claims the faces with input, and reads them after the next read has taken the lead, so faces are read in parallel, each by one thread at a time (wz-own). Off, as zenoh-pico runs one read task a session, the session has one reader, the read task for its whole run or one program read at a time, and a read beside it reads nothing and answers at once.
 	  Exported by: pico.
 
 config WZ_CAP_HANDSHAKE_REGIONS

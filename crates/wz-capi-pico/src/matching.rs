@@ -119,14 +119,17 @@ const _: () = assert!(
 /// The release of a listener's block, for its undeclaration and its drop alike: the listener
 /// undeclared, which returns once its closure's `drop(context)` has run (unless this is inside a
 /// callback, where it runs as the call returns), and the block's count of the engine given back.
-/// A listener its filter retired already is retired by nothing more.
+/// A listener its filter retired already is retired by nothing more. Answers `Z_OK` on every
+/// path, a closed session's too, as zenoh-pico's does
+/// (`vendor/zenoh-pico/src/net/matching.c` @ `_z_write_filter_ctx_remove_callback`).
 ///
 /// # Safety
 /// `block` is a listener's owned block holding a live handle, let go of once, here.
-unsafe fn release_matching_handle(block: *mut u8) {
+unsafe fn release_matching_handle(block: *mut u8) -> ZResult {
     // SAFETY: the caller's: the block holds a live handle, read out once and not used after.
     let handle = unsafe { block.cast::<MatchingHandle>().read() };
     handle.engine.undeclare_matching_listener(handle.id.get());
+    Z_OK
 }
 
 /// A C matching status callback as the port holds it ([`wz_capi_port::CCall`]).
@@ -324,7 +327,7 @@ crate::abi::retire_doors! {
     /// Drop a matching listener (pico `z_matching_listener_drop` is
     /// `z_undeclare_matching_listener`): the same path as its undeclaration.
     z_matching_listener_drop(z_moved_matching_listener_t => z_owned_matching_listener_t)
-        -> ZResult;
+        -> ZResult, vacant Z_OK;
 }
 
 // --- publisher-side exports ------------------------------------------------
@@ -385,8 +388,9 @@ crate::abi::retire_doors! {
     /// Retract a matching listener (pico `z_undeclare_matching_listener`): taken off its entity's
     /// write filter, retracted from its session, and waited for until its closure's
     /// `drop(context)` has run, as pico's undeclare does, unless it is made from inside a callback.
+    /// A gravestone is answered `Z_OK`, as pico's undeclare answers every listener.
     z_undeclare_matching_listener(z_moved_matching_listener_t => z_owned_matching_listener_t)
-        -> ZResult;
+        -> ZResult, vacant Z_OK;
 }
 
 /// The one body of every matching listener declare — a publisher's, an advanced

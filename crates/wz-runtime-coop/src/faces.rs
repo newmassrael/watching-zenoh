@@ -319,115 +319,6 @@ impl LinkEnd for TaskEnd {
     }
 }
 
-/// What the end of a face's link let go of while a pass of the session's set was polling the
-/// link's own task ([`HeldTaskEnd`]): kept here, in the face's row, never dropped under that pass,
-/// and dropped by the session's owner once the pass is over ([`Self::pay`]). One slot, as a face
-/// holds one link at a time: nothing is allocated for it.
-pub struct OwedSlot<G>(core::cell::Cell<Option<G>>);
-
-impl<G> OwedSlot<G> {
-    /// A slot that owes nothing.
-    pub const fn new() -> Self {
-        Self(core::cell::Cell::new(None))
-    }
-
-    /// Keep `owners` until the next payment. A slot owes one face's link's owners, and a face's
-    /// link is made and let go of by the session's step, outside the passes of its set, so a
-    /// second debt before a payment is a step made inside a pass: asserted in a debug build, and
-    /// in a release build the earlier owners are kept from being dropped under the pass by being
-    /// forgotten.
-    fn owe(&self, owners: G) {
-        let earlier = self.0.replace(Some(owners));
-        debug_assert!(
-            earlier.is_none(),
-            "a face's link let go of twice inside one pass"
-        );
-        if let Some(earlier) = earlier {
-            core::mem::forget(earlier);
-        }
-    }
-
-    /// Drop what is owed, outside any pass of the session's set: whether there was any.
-    pub fn pay(&self) -> bool {
-        let owed = self.0.take();
-        let paid = owed.is_some();
-        drop(owed);
-        paid
-    }
-
-    /// Whether nothing is owed.
-    pub fn is_empty(&self) -> bool {
-        let owed = self.0.take();
-        let empty = owed.is_none();
-        self.0.set(owed);
-        empty
-    }
-}
-
-impl<G> Default for OwedSlot<G> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-/// The end of a link whose session runs as a task and whose end owns what the task reads
-/// (`owners`: the link's hold, the cell of its gates), the task holding references alone.
-///
-/// # Safety argument
-///
-/// The task reads what the owners own, so it must not run once they are gone: the end's drop
-/// ends the task first, its future dropped in place before the owners go
-/// (`CoopLocalJoinHandle::end_now`), so the task never outlives them. A drop made inside a pass
-/// that is polling that very task cannot end it there; the owners are then owed to `owed`, the
-/// task aborted, and the owners dropped when the session's owner pays the face's slot after the
-/// pass ([`OwedSlot::pay`]), never under it.
-pub struct HeldTaskEnd<G: 'static> {
-    task: TaskEnd,
-    owners: core::mem::ManuallyDrop<G>,
-    owed: core::ptr::NonNull<OwedSlot<G>>,
-}
-
-impl<G: 'static> HeldTaskEnd<G> {
-    /// The end of `task`, which owns `owners`.
-    ///
-    /// # Safety
-    /// `owed` lies where it is, and is paid, for as long as this end lives: the face's row holds
-    /// it, longer than the face's link.
-    pub unsafe fn new(task: TaskEnd, owners: G, owed: &OwedSlot<G>) -> Self {
-        Self {
-            task,
-            owners: core::mem::ManuallyDrop::new(owners),
-            owed: core::ptr::NonNull::from(owed),
-        }
-    }
-}
-
-impl<G: 'static> LinkEnd for HeldTaskEnd<G> {
-    fn finished(&self) -> bool {
-        self.task.is_finished()
-    }
-
-    fn abort(&self) {
-        self.task.abort();
-    }
-}
-
-impl<G: 'static> Drop for HeldTaskEnd<G> {
-    fn drop(&mut self) {
-        // SAFETY: the owners are taken once, here, and not read after.
-        let owners = unsafe { core::mem::ManuallyDrop::take(&mut self.owners) };
-        if self.task.end_now() {
-            drop(owners);
-        } else {
-            // Inside the pass that polls the task: it goes when the pass settles it, the owners
-            // when the list is paid after the pass.
-            self.task.abort();
-            // SAFETY: the slot outlives this end (`Self::new`'s contract).
-            unsafe { self.owed.as_ref() }.owe(owners);
-        }
-    }
-}
-
 /// One link of a face: the session's half of it (`S`), how its session ends (`E`, [`LinkEnd`]),
 /// the facts of the link the session's step reads ([`LinkReadiness`]), and what its owner waits on for
 /// its input and its room, read off the link when it is made. It reads as the session's half
@@ -2163,6 +2054,86 @@ fn put_wait(waits: &mut Vec<LinkWait>, wait: LinkWait) -> bool {
     true
 }
 
+/// The rows of a session's face table a read's wait passes over ([`LinkSupervisor::idle_wait`],
+/// [`LinkSupervisor::holds_input`]): each lent to a step of its face under way on another thread,
+/// which gives the row back once its step is done. A wait on such a face's input, or a look at what
+/// its link holds, finds what that step is reading, and ends at once for nothing the waiting thread
+/// may read. A session with one reader lends none ([`NoRowsLent`]), and its wait reads no word.
+pub trait RowsLent: Copy {
+    /// Whether no row is lent.
+    fn none(self) -> bool;
+
+    /// Whether the row `at` is lent.
+    fn holds(self, at: usize) -> bool;
+}
+
+/// No row lent: the wait of a session with one reader.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoRowsLent;
+
+impl RowsLent for NoRowsLent {
+    #[inline(always)]
+    fn none(self) -> bool {
+        true
+    }
+
+    #[inline(always)]
+    fn holds(self, _at: usize) -> bool {
+        false
+    }
+}
+
+/// The faces a read's wait is gathered over ([`LinkSupervisor::idle_wait`],
+/// [`LinkSupervisor::holds_input`]): the session's table of faces, each face whose row is lent to a
+/// step on another thread ([`RowsLent`]) passed over.
+pub struct WaitedFaces<'a, P, R> {
+    table: &'a P,
+    lent: R,
+}
+
+impl<'a, P> WaitedFaces<'a, P, NoRowsLent> {
+    /// Every face of `table`: the wait of a session with one reader.
+    pub fn every(table: &'a P) -> Self {
+        Self {
+            table,
+            lent: NoRowsLent,
+        }
+    }
+}
+
+impl<'a, P, R: RowsLent> WaitedFaces<'a, P, R> {
+    /// The faces of `table` whose rows `lent` does not hold.
+    pub fn beside(table: &'a P, lent: R) -> Self {
+        Self { table, lent }
+    }
+}
+
+/// The rows lent as bits of words, the row `at` the bit `at % 64` of the word `at / 64`: a row
+/// past the words is not lent.
+#[derive(Clone, Copy, Debug)]
+pub struct LentRows<'a>(&'a [u64]);
+
+impl<'a> LentRows<'a> {
+    /// The rows whose bits `words` holds.
+    pub const fn of(words: &'a [u64]) -> Self {
+        Self(words)
+    }
+}
+
+impl RowsLent for LentRows<'_> {
+    #[inline]
+    fn none(self) -> bool {
+        self.0.iter().all(|word| *word == 0)
+    }
+
+    #[inline]
+    fn holds(self, at: usize) -> bool {
+        self.0
+            .get(at / 64)
+            .is_some_and(|word| (*word >> (at % 64)) & 1 != 0)
+    }
+}
+
 /// What a read waits for before it steps the session, with nothing of the session held.
 pub enum IdleWait {
     /// Nothing: a link holds input already, or its own loop waits for it.
@@ -3439,11 +3410,16 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         }
     }
 
-    /// Whether a face's link holds input it has already taken from its stack.
-    pub fn holds_input<P: FacePlaces<F, N>>(&self, faces: &P) -> bool {
-        faces
-            .placed()
-            .any(|(_, place)| place.face.link().wire().is_some_and(FaceWire::holds_input))
+    /// Whether a face of `faces` holds input its link has already taken from its stack, a face
+    /// whose row is lent passed over.
+    pub fn holds_input<P: FacePlaces<F, N>, R: RowsLent>(
+        &self,
+        faces: WaitedFaces<'_, P, R>,
+    ) -> bool {
+        let WaitedFaces { table, lent } = faces;
+        table.placed().any(|(at, place)| {
+            !lent.holds(at) && place.face.link().wire().is_some_and(FaceWire::holds_input)
+        })
     }
 
     /// Whether a face's link owes its stack the rest of a frame it was handed.
@@ -3791,11 +3767,12 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
     /// at the same entries, made all the same: what it finds ready is told to the links and ports
     /// as any wait's is ([`Self::seen`]). The wait is gathered in `room`, the reader's buffer,
     /// which a wait on entries keeps until the reader puts it back ([`WaitRoom::put_back`]); one
-    /// on none leaves it there.
-    pub fn idle_wait<P: FacePlaces<F, N>>(
+    /// on none leaves it there. A face of `faces` whose row is lent is passed over: its input, what
+    /// its link holds and its time are the step's that holds it.
+    pub fn idle_wait<P: FacePlaces<F, N>, R: RowsLent>(
         &mut self,
         room: &mut WaitRoom,
-        faces: &P,
+        faces: WaitedFaces<'_, P, R>,
         most: u32,
         now_us: &mut dyn FnMut() -> u64,
         others: impl IntoIterator<Item = LinkWait>,
@@ -3821,7 +3798,11 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         let mut dial_left_ms: Option<u64> = None;
         let mut now = None;
         let mut read_now = || *now.get_or_insert_with(&mut *now_us);
-        for (_, place) in faces.placed() {
+        let WaitedFaces { table, lent } = faces;
+        for (at, place) in table.placed() {
+            if lent.holds(at) {
+                continue;
+            }
             let face = place.face;
             // The soonest a face's link is to be looked at again bounds the wait.
             let wake = face.life(place.row).and_then(|life| match life.phase() {
@@ -4336,7 +4317,7 @@ mod tests {
         }
 
         fn holds_input(&self) -> bool {
-            self.links.holds_input(&self.table)
+            self.links.holds_input(WaitedFaces::every(&self.table))
         }
 
         fn owes_write(&self) -> bool {
@@ -4395,8 +4376,14 @@ mod tests {
             others: impl IntoIterator<Item = LinkWait>,
             beside: Option<LinkWait>,
         ) -> IdleWait {
-            self.links
-                .idle_wait(&mut self.room, &self.table, most, now_us, others, beside)
+            self.links.idle_wait(
+                &mut self.room,
+                WaitedFaces::every(&self.table),
+                most,
+                now_us,
+                others,
+                beside,
+            )
         }
 
         /// Tell what `wait` found and put its buffer back, as the reader does.
@@ -4674,6 +4661,8 @@ mod tests {
 
     #[cfg(feature = "listen")]
     impl LinkWaits for NoneReady {
+        type Wake = crate::session_drive::StackWake;
+
         fn wait(&self, _on: &[LinkWait], _timeout_ms: u32) {}
 
         fn wait_ready(&self, _on: &mut [LinkWait], _timeout_ms: u32) -> usize {
@@ -5000,8 +4989,8 @@ mod tests {
         }
     }
 
-    /// The end of a test's link that owns the link beside its end, as the end of a link that runs
-    /// as a task owns what its session reads (`HeldTaskEnd`): the end goes first, then the owner.
+    /// The end of a test's link that owns the link beside its end: the end goes first, then the
+    /// owner.
     struct Owning<E> {
         end: E,
         _owner: CellOwner<dyn SessionDatagramLink>,
@@ -5172,6 +5161,8 @@ mod tests {
     }
 
     impl LinkWaits for Asked {
+        type Wake = crate::session_drive::StackWake;
+
         fn wait(&self, on: &[LinkWait], timeout_ms: u32) {
             self.entries.store(on.len(), Ordering::Relaxed);
             self.ms.store(timeout_ms, Ordering::Relaxed);
@@ -7913,6 +7904,66 @@ mod tests {
         );
     }
 
+    /// A face whose row is lent to a step on another thread is passed over by a read's wait and by
+    /// the look at held input: its input and what its link holds are that step's. What is waited on
+    /// beside the links (a group's input) is waited on still. CONTROL: the same face, not lent, is
+    /// waited on and found holding input. Turned red by a wait or a look that reads a lent row
+    /// (`RowsLent::holds` unread in `LinkSupervisor::idle_wait` or `holds_input`).
+    #[test]
+    fn a_lent_face_is_passed_over_by_the_wait_and_the_look_at_held_input() {
+        let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
+        let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
+        let group = LinkWait::input(WaitOn::Socket(9));
+        let (none, lent) = ([0u64], [1u64]);
+        let mut faces = supervisor(Link::Wire(waited_wire(&local, WaitOn::Socket(3), false)), 1);
+        let wait_with = |faces: &mut Supervised<Net>, rows: &[u64]| {
+            let Supervised { links, room, table } = faces;
+            links.idle_wait(
+                room,
+                WaitedFaces::beside(&*table, LentRows::of(rows)),
+                10,
+                &mut || 0u64,
+                [group],
+                None,
+            )
+        };
+        let wait = wait_with(&mut faces, &none);
+        assert!(
+            matches!(wait, IdleWait::Input { ref on, .. } if *on == [LinkWait::input(WaitOn::Socket(3)), group]),
+            "CONTROL: the face not lent is waited on"
+        );
+        faces.waited(wait);
+        let wait = wait_with(&mut faces, &lent);
+        assert!(
+            matches!(wait, IdleWait::Input { ref on, .. } if *on == [group]),
+            "a lent face gives the wait no entry"
+        );
+        faces.waited(wait);
+        faces.put_link(
+            0,
+            Link::Wire(wire(&local, session(true, None), true, false)),
+        );
+        let holds = |faces: &Supervised<Net>, rows: &[u64]| {
+            faces
+                .links
+                .holds_input(WaitedFaces::beside(&faces.table, LentRows::of(rows)))
+        };
+        assert!(holds(&faces, &none), "CONTROL: the face holds input");
+        assert!(!holds(&faces, &lent), "a lent face's input is its step's");
+        let wait = wait_with(&mut faces, &none);
+        assert!(
+            matches!(wait, IdleWait::None),
+            "CONTROL: held input makes no wait"
+        );
+        faces.waited(wait);
+        let wait = wait_with(&mut faces, &lent);
+        assert!(
+            matches!(wait, IdleWait::Input { ref on, .. } if *on == [group]),
+            "a lent face's held input ends no wait"
+        );
+        faces.waited(wait);
+    }
+
     /// A read waits on each link's handle, for its input, and for its room as well while it owes
     /// its stack a write; what is waited on beside the links (a group's input) follows them.
     /// Turned red by a link that owes and is waited on for its input alone, or one that does not
@@ -8119,6 +8170,8 @@ mod tests {
         }
 
         impl LinkWaits for Counted {
+            type Wake = crate::session_drive::StackWake;
+
             fn wait(&self, _on: &[LinkWait], _timeout_ms: u32) {
                 self.plain.fetch_add(1, Ordering::Relaxed);
             }
@@ -8173,6 +8226,8 @@ mod tests {
         }
 
         impl LinkWaits for LastOnce {
+            type Wake = crate::session_drive::StackWake;
+
             fn wait(&self, _on: &[LinkWait], _timeout_ms: u32) {}
 
             fn wait_ready(&self, on: &mut [LinkWait], _timeout_ms: u32) -> usize {
@@ -9053,76 +9108,5 @@ mod tests {
         let mut wire: Link<u8, ()> = Link::Wire(7);
         assert!(!wire.end_dialing(), "a wire is no dial");
         assert!(matches!(wire, Link::Wire(7)), "and is left as it is");
-    }
-}
-
-#[cfg(all(test, feature = "alloc", not(feature = "session-slot")))]
-mod held_task_end_tests {
-    use super::*;
-    use alloc::rc::Rc;
-    use core::cell::{Cell, RefCell};
-    use core::task::Poll;
-
-    use crate::{ClockSource, CoopLocalSet, CoopRuntime};
-
-    #[derive(Clone, Copy)]
-    struct Stopped;
-    impl ClockSource for Stopped {
-        fn now_us(&self) -> u64 {
-            0
-        }
-    }
-
-    /// What an end owns, counting its drops.
-    struct Counted(Rc<Cell<u32>>);
-    impl Drop for Counted {
-        fn drop(&mut self) {
-            self.0.set(self.0.get().saturating_add(1));
-        }
-    }
-
-    /// An end dropped inside a pass that polls its own task owes its owners to the slot instead
-    /// of dropping them under the pass, and the payment after the pass drops them, once. CONTROL:
-    /// an end dropped between passes ends its task and drops its owners at once, owing nothing.
-    /// Turned red by an end that drops its owners under its task's pass, or loses them.
-    #[test]
-    fn an_end_dropped_inside_its_tasks_pass_owes_its_owners_until_the_pass_is_over() {
-        let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
-        let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
-        let drops = Rc::new(Cell::new(0));
-        let owed = OwedSlot::new();
-
-        let task = local.spawn_local(core::future::pending::<DriverOutcome>());
-        local.run_until_idle();
-        // SAFETY: the list outlives the end, dropped within this block.
-        let end = unsafe { HeldTaskEnd::new(task, Counted(drops.clone()), &owed) };
-        drop(end);
-        assert_eq!(
-            drops.get(),
-            1,
-            "CONTROL: dropped between passes, the owners go at once"
-        );
-        assert!(owed.is_empty(), "CONTROL: and nothing is owed");
-
-        let slot: Rc<RefCell<Option<HeldTaskEnd<Counted>>>> = Rc::new(RefCell::new(None));
-        let inner = Rc::clone(&slot);
-        let task = local.spawn_local(core::future::poll_fn(move |_| {
-            drop(inner.borrow_mut().take());
-            Poll::<DriverOutcome>::Pending
-        }));
-        // SAFETY: the list outlives the end, which the task drops during the pass below.
-        let end = unsafe { HeldTaskEnd::new(task, Counted(drops.clone()), &owed) };
-        *slot.borrow_mut() = Some(end);
-        local.run_until_idle();
-        assert!(
-            slot.borrow().is_none(),
-            "the task dropped its own end in its pass"
-        );
-        assert_eq!(drops.get(), 1, "nothing owned was dropped under the pass");
-        assert!(!owed.is_empty(), "the owners are owed");
-        assert!(owed.pay(), "the payment after the pass drops them");
-        assert_eq!(drops.get(), 2, "once");
-        assert!(!owed.pay(), "and owes nothing more");
-        local.run_until_idle();
     }
 }

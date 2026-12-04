@@ -9,6 +9,113 @@ fn the_node_clock_can_be_shared_between_threads() {
     shared::<NodeHlc>();
 }
 
+/// The placed clock and its lend are `Send + Sync` too: the cooperative engine places the clock in
+/// a session every thread of the session reaches, and lends it to each for one use.
+#[test]
+fn the_placed_clock_and_its_lend_can_be_shared_between_threads() {
+    fn shared<T: Send + Sync>() {}
+    shared::<PlacedNodeHlc>();
+    shared::<NodeHlcRef<'static>>();
+}
+
+/// The counted clock made of a placed one is the same clock under the same policies: over a source
+/// that stands still, which only one clock goes on from, its stamps go on from the placed one's,
+/// over the same identity, and `trusted-only` still withholds the stamp of data. Turned red by a
+/// `From` that builds a second clock, or one that leaves a policy behind.
+#[cfg(feature = "time-hlc")]
+#[test]
+fn a_counted_clock_made_of_a_placed_one_goes_on_from_its_stamps() {
+    let zid = vec![0x5e, 0x11];
+    let placed = || {
+        PlacedNodeHlc::for_node_over_source_by(
+            &zid,
+            WhatAmI::Router,
+            TimestampingEnabled::default(),
+            FrozenEpoch,
+            &SessionPolicy::defaults(),
+            &RuntimeLimits::BUILD,
+        )
+    };
+    let first = placed();
+    let last = first.view().stamp().expect("a router-role node stamps");
+    assert_eq!(last.zid, zid);
+    let counted = NodeHlc::from(first);
+    let next = counted.stamp().expect("and so does the counted one");
+    assert_eq!(next.zid, zid, "over the same identity");
+    assert!(
+        next.time > last.time,
+        "one clock: {} after {}",
+        next.time,
+        last.time
+    );
+
+    let withheld = NodeHlc::from(placed().with_trusted_only_stamping(true));
+    assert_eq!(withheld.data_stamp(), DataStamp::Withheld);
+    assert!(
+        placed().view().is_stamping(),
+        "CONTROL: the same node placed"
+    );
+}
+
+/// A bound the node's configuration states is held to the build's domain of its runtime limit:
+/// the build's own value and any value the domain allows are the clock's bound, and one it does not
+/// allow builds no clock and says why. Turned red by a stated bound the clock ignores, or one it
+/// takes past the build's domain.
+#[cfg(feature = "time-hlc")]
+#[test]
+fn a_configured_bound_is_held_to_the_builds_domain() {
+    let node = |max_delta_ms| {
+        PlacedNodeHlc::for_node_configured_by(
+            &[0x0c],
+            WhatAmI::Router,
+            TimestampingEnabled::default(),
+            &SessionPolicy::defaults(),
+            &RuntimeLimits::BUILD,
+            Some(max_delta_ms),
+        )
+    };
+    let build_ms = RuntimeLimits::BUILD.clock_max_forward_step_ms();
+    let own = node(build_ms);
+    assert!(own.clock_refused().is_none(), "the build's own bound");
+    assert_eq!(
+        own.view().max_delta_word(),
+        Some(bound_of(&RuntimeLimits::BUILD).as_word())
+    );
+
+    // The next value is the clock's bound where the domain allows it.
+    let mut allowed = RuntimeLimits::BUILD;
+    if allowed
+        .select_clock_max_forward_step_ms(build_ms + 1)
+        .is_ok()
+    {
+        let stated = node(build_ms + 1);
+        assert!(stated.clock_refused().is_none());
+        assert_eq!(
+            stated.view().max_delta_word(),
+            Some(bound_of(&allowed).as_word())
+        );
+    }
+
+    // A build of the default alone refuses the next value; every build refuses a word past the
+    // domain's 32-bit ceiling.
+    let (refused_ms, outside) = [build_ms + 1, usize::MAX]
+        .into_iter()
+        .find_map(|ms| {
+            let mut probe = RuntimeLimits::BUILD;
+            probe
+                .select_clock_max_forward_step_ms(ms)
+                .err()
+                .map(|why| (ms, why))
+        })
+        .expect("a value the build's domain refuses");
+    let stated = node(refused_ms);
+    assert_eq!(
+        stated.clock_refused(),
+        Some(&MaxDeltaRefused::Configured(outside))
+    );
+    assert!(!stated.view().is_stamping(), "no clock was built");
+}
+
 #[test]
 fn zenoh_default_map_stamps_only_on_a_router() {
     // DEFAULT_CONFIG.json5:206 verbatim. A peer or client node must NOT
@@ -198,11 +305,17 @@ fn clock_id(zid: &[u8]) -> wz_session_core::sample::TimestampZid {
 /// A stamping node whose physical clock is frozen.
 #[cfg(feature = "time-hlc")]
 fn frozen_node(zid: &[u8]) -> NodeHlc {
-    let clock = build_clock(clock_id(zid), FrozenEpoch, own_standing(), build_bound());
+    let clock = alloc::sync::Arc::new(build_clock(
+        clock_id(zid),
+        FrozenEpoch,
+        own_standing(),
+        build_bound(),
+    ));
     NodeHlc {
         #[cfg(feature = "pubsub-ts-stack")]
         interception_clock: Some(clock.clone()),
         clock: Some(clock),
+        #[cfg(feature = "codec-push")]
         drop_future_timestamp: false,
         trusted_only: false,
         clock_refused: None,
@@ -440,11 +553,17 @@ fn a_node_with_no_clock_has_no_standing_to_report() {
 #[cfg(feature = "time-hlc")]
 #[test]
 fn a_node_whose_source_cannot_say_the_time_stamps_nothing() {
-    let clock = build_clock(clock_id(&[0x01]), UnsetEpoch, own_standing(), build_bound());
+    let clock = alloc::sync::Arc::new(build_clock(
+        clock_id(&[0x01]),
+        UnsetEpoch,
+        own_standing(),
+        build_bound(),
+    ));
     let node = NodeHlc {
         #[cfg(feature = "pubsub-ts-stack")]
         interception_clock: Some(clock.clone()),
         clock: Some(clock),
+        #[cfg(feature = "codec-push")]
         drop_future_timestamp: false,
         trusted_only: false,
         clock_refused: None,

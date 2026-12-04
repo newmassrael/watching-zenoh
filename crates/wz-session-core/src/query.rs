@@ -1604,6 +1604,20 @@ impl<'a> QueryResponder<'a> {
         )
     }
 
+    /// [`Self::borrowing`] over facts of `keyexpr` its caller found already
+    /// ([`crate::keyexpr_match::KeyFacts::of`]): what an engine builds for each reply a
+    /// callback makes, the facts found once for the call.
+    pub fn of_facts(
+        rid: crate::wire_id::RequestId,
+        keyexpr: &'a str,
+        keyexpr_facts: crate::keyexpr_match::KeyFacts,
+        accept: ReplyKeyExpr,
+        qos: QosLevel,
+        replies: &'a mut dyn StagesReplies,
+    ) -> Self {
+        Self::over(rid, keyexpr, keyexpr_facts, accept, qos, replies)
+    }
+
     /// [`Self::new`] over a keyexpr borrowed for as long as the responder is:
     /// what the registry's own fan-out builds, once per matched queryable.
     fn over(
@@ -8453,9 +8467,9 @@ mod shm_value_tests {
         registry
             .register("demo/example/**", move |event, _responder| {
                 sink.lock().expect("seen").push((
-                    event.payload().map(<[u8]>::to_vec),
-                    event.encoding().map(|e| e.packed_id),
-                    event.attachment().map(<[u8]>::to_vec),
+                    event.payload.map(<[u8]>::to_vec),
+                    event.encoding.map(|(packed_id, _)| packed_id),
+                    event.attachment.map(<[u8]>::to_vec),
                 ));
             })
             .expect("no quota is stated on this table");
@@ -8587,9 +8601,9 @@ mod shm_value_tests {
         registry
             .register("demo/example/**", move |event, _responder| {
                 sink.lock().expect("seen").push((
-                    event.payload().map(|p| p.as_ptr() as usize),
+                    event.payload.map(|p| p.as_ptr() as usize),
                     event
-                        .payload_shared()
+                        .payload_shared
                         .map(|shared| shared.as_slice().as_ptr() as usize),
                 ));
             })
@@ -8630,7 +8644,7 @@ mod shm_value_tests {
             .register("demo/example/**", move |event, _responder| {
                 sink.lock().expect("seen").push(
                     event
-                        .payload_shared()
+                        .payload_shared
                         .map(|shared| shared.as_slice().to_vec()),
                 );
             })

@@ -867,7 +867,6 @@ fn judge_end(carrier: ExtCarrier) -> ExtAdmission {
 /// delivery reads ([`Self::push`]).
 #[cfg(any(
     all(
-        feature = "alloc",
         feature = "codec-frame",
         feature = "session-unicast",
         any(
@@ -1009,7 +1008,6 @@ pub(crate) struct ChainAdmission<'k, 'a> {
     ))]
     marker_seen: bool,
     #[cfg(all(
-        feature = "alloc",
         feature = "codec-frame",
         feature = "session-unicast",
         any(
@@ -1023,7 +1021,6 @@ pub(crate) struct ChainAdmission<'k, 'a> {
     /// The last region entry the read showed, by its place: taken from the view once the read is
     /// done.
     #[cfg(all(
-        feature = "alloc",
         feature = "codec-frame",
         feature = "session-unicast",
         feature = "codec-init-body",
@@ -1032,7 +1029,6 @@ pub(crate) struct ChainAdmission<'k, 'a> {
     region_at: Option<usize>,
     /// The first refusal of keeping an entry, as the slot profile's keeping answers it.
     #[cfg(all(
-        feature = "alloc",
         feature = "codec-frame",
         feature = "session-unicast",
         feature = "session-slot",
@@ -1208,7 +1204,6 @@ mod body_chain {
 
 #[cfg(any(
     all(
-        feature = "alloc",
         feature = "codec-frame",
         feature = "session-unicast",
         any(
@@ -1342,7 +1337,6 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
             ))]
             marker_seen: false,
             #[cfg(all(
-                feature = "alloc",
                 feature = "codec-frame",
                 feature = "session-unicast",
                 any(
@@ -1354,7 +1348,6 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
             ))]
             answers: crate::inbound::ChainAnswers::NONE,
             #[cfg(all(
-                feature = "alloc",
                 feature = "codec-frame",
                 feature = "session-unicast",
                 feature = "codec-init-body",
@@ -1362,7 +1355,6 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
             ))]
             region_at: None,
             #[cfg(all(
-                feature = "alloc",
                 feature = "codec-frame",
                 feature = "session-unicast",
                 feature = "session-slot",
@@ -1804,7 +1796,6 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
             self.own_chain = false;
         }
         #[cfg(all(
-            feature = "alloc",
             feature = "codec-frame",
             feature = "session-unicast",
             feature = "session-slot",
@@ -1824,7 +1815,6 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
             }
         }
         #[cfg(all(
-            feature = "alloc",
             feature = "codec-frame",
             feature = "session-unicast",
             any(
@@ -1836,7 +1826,6 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
         ))]
         self.answers.note_shown(entry);
         #[cfg(all(
-            feature = "alloc",
             feature = "codec-frame",
             feature = "session-unicast",
             feature = "codec-init-body",
@@ -2090,7 +2079,6 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
     /// The chain's verdict and what its readers take, or the refusal of keeping an entry: asked
     /// after the read's own refusals of the message, in the decoder's order.
     #[cfg(all(
-        feature = "alloc",
         feature = "codec-frame",
         feature = "session-unicast",
         any(
@@ -2107,7 +2095,6 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
         crate::parse_error::InboundParseError,
     > {
         #[cfg(all(
-            feature = "alloc",
             feature = "codec-frame",
             feature = "session-unicast",
             feature = "session-slot",
@@ -2128,7 +2115,6 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
     /// the read showed, at the last region entry it showed: a walk to that entry, and none for a
     /// chain that carries no region.
     #[cfg(all(
-        feature = "alloc",
         feature = "codec-frame",
         feature = "session-unicast",
         feature = "codec-init-body",
@@ -2155,7 +2141,6 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
 /// one place the hook names the codec runtime's trait.
 #[cfg(any(
     all(
-        feature = "alloc",
         feature = "codec-frame",
         feature = "session-unicast",
         any(
@@ -2274,7 +2259,6 @@ impl<'a> sce_forge_runtime::codec::ChainHook<'a, wz_codecs::query_ext_entry::Que
 #[cfg(all(
     any(
         all(
-            feature = "alloc",
             feature = "codec-frame",
             feature = "session-unicast",
             any(
@@ -2356,7 +2340,6 @@ pub(crate) fn transport_read_hook<'a>(rules: ChainRules, mid: u8) -> ChainAdmiss
 #[cfg(all(
     any(
         all(
-            feature = "alloc",
             feature = "codec-frame",
             feature = "session-unicast",
             any(
@@ -2433,7 +2416,6 @@ pub(crate) type TransportReadHook<'a> = ChainAdmission<'a, 'a>;
 /// JOIN or a transport OAM is refused whatever it says and keeps nothing, and a network message's
 /// chain is kept by its own read, so the keeping is neither asked of them nor paid for.
 #[cfg(all(
-    feature = "alloc",
     feature = "codec-frame",
     feature = "session-unicast",
     feature = "session-slot",
@@ -2456,7 +2438,6 @@ const fn keeps_chain(carrier: ExtCarrier) -> bool {
 #[cfg(all(
     not(any(
         all(
-            feature = "alloc",
             feature = "codec-frame",
             feature = "session-unicast",
             any(
@@ -2535,7 +2516,6 @@ pub(crate) fn transport_read_hook(_rules: ChainRules, _mid: u8) {}
 #[cfg(all(
     not(any(
         all(
-            feature = "alloc",
             feature = "codec-frame",
             feature = "session-unicast",
             any(
@@ -3053,7 +3033,6 @@ mod tests {
     /// read costs the heap nothing. Turned red by a `keeps_chain` that answers `true` for every
     /// transport message.
     #[cfg(all(
-        feature = "alloc",
         feature = "codec-frame",
         feature = "session-unicast",
         feature = "session-slot",

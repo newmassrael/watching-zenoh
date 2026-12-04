@@ -1262,7 +1262,7 @@ uint8_t wz_capi_c_supervision_state(uint8_t checkpoint);
  * The source runs on the thread that called poll, with no lock of the
  * library held. Time is microseconds since the first call, in 32 bits
  * that wrap. A hosted node serves the same record as JSON at
- * wz/@/<zid>/snapshot on its own. */
+ * zext/@/<zid>/snapshot on its own. */
 
 /* The library hands the source this struct with struct_size set to its
  * bytes, every field zeroed, and the source writes no byte past

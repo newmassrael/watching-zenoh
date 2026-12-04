@@ -10,11 +10,10 @@
 //!
 //! Hoisted from `wz-runtime-tokio::session_glue` so both runtime profiles
 //! (tokio AP + lwIP MCU) decode through one SSOT — the MCU `#![no_std]`
-//! profile cannot depend on the tokio crate. The owned `Vec` buffers in
-//! `InboundFrame` make this the alloc-profile decoder; the no-alloc
-//! borrowed-decode variant is a deferred follow-up (the module is `alloc`-
-//! gated at the `lib.rs` declaration, mirroring `network_message` /
-//! `driver_loop`).
+//! profile cannot depend on the tokio crate. A session's receive decodes
+//! no `InboundFrame`, with an allocator or without: it reads a unit that is
+//! not a `Frame` where it lies (`read_control`), and `InboundFrame` is
+//! the owned decode a reader of a whole datagram takes.
 //!
 //! Per-import cfg gating mirrors the original session_glue placement: every
 //! symbol that is consumed only inside the codec-gated decode arms folds
@@ -368,6 +367,18 @@ impl InboundFrame {
     /// with no session ([`ChainRules::BUILD`](crate::ext_admit::ChainRules::BUILD)).
     pub fn ext_admission(
         &self,
+        // Read by the arm of every frame this build decodes; a build that decodes none has no
+        // chain to judge.
+        #[cfg_attr(
+            not(any(
+                feature = "alloc",
+                feature = "codec-init-body",
+                feature = "codec-open-body",
+                feature = "codec-close",
+                feature = "codec-keep-alive"
+            )),
+            allow(unused_variables)
+        )]
         rules: crate::ext_admit::ChainRules,
     ) -> crate::ext_admit::ExtAdmission {
         use crate::ext_admit::ExtAdmission;
@@ -800,14 +811,11 @@ impl<E: crate::ext_view::ExtEntryView> core::fmt::Debug for EntryFacts<E> {
     }
 }
 
-#[cfg(all(
-    feature = "alloc",
-    feature = "codec-frame",
-    feature = "session-unicast"
-))]
+#[cfg(all(feature = "codec-frame", feature = "session-unicast"))]
 impl<'f> ExtChainRead for ReadChain<'f> {
     type Entry = wz_codecs::ext_entry::ExtEntryView<'f>;
     type Entries = ReadEntries<'f>;
+    #[cfg(feature = "alloc")]
     type Held = alloc::vec::Vec<crate::transport_profile::ExtEntryOwned>;
 
     fn entries(self) -> Self::Entries {
@@ -818,6 +826,7 @@ impl<'f> ExtChainRead for ReadChain<'f> {
     // handed what the keeper of a decoded message holds: on `session-slot` only the extensions
     // the build reads, the last of each identity. Every entry was built as the decoder builds it
     // before the message was handed out (`read_control`), so none is refused here.
+    #[cfg(feature = "alloc")]
     fn held(self) -> Self::Held {
         self.entries()
             .filter_map(|entry| crate::ext_chain::received_entry(&entry).ok())
@@ -864,11 +873,7 @@ impl<'f> ExtChainRead for ReadChain<'f> {
     }
 }
 
-#[cfg(all(
-    feature = "alloc",
-    feature = "codec-frame",
-    feature = "session-unicast"
-))]
+#[cfg(all(feature = "codec-frame", feature = "session-unicast"))]
 impl core::fmt::Debug for ReadChain<'_> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         entries_fmt(f, self.entries())
@@ -876,18 +881,10 @@ impl core::fmt::Debug for ReadChain<'_> {
 }
 
 /// The walk of a [`ReadChain`] as a judgement reads it ([`ExtChainRead::entries`]).
-#[cfg(all(
-    feature = "alloc",
-    feature = "codec-frame",
-    feature = "session-unicast"
-))]
+#[cfg(all(feature = "codec-frame", feature = "session-unicast"))]
 pub struct ReadEntries<'f>(ReadChainIter<'f>);
 
-#[cfg(all(
-    feature = "alloc",
-    feature = "codec-frame",
-    feature = "session-unicast"
-))]
+#[cfg(all(feature = "codec-frame", feature = "session-unicast"))]
 impl<'f> Iterator for ReadEntries<'f> {
     type Item = wz_codecs::ext_entry::ExtEntryView<'f>;
 
@@ -928,11 +925,7 @@ impl<'f> Iterator for ReadEntries<'f> {
 /// document read it as, walked again by a reader that takes every entry, and what the one walk of
 /// the read found for the readers every build links (`ChainAnswers`), which no reader walks it
 /// again for.
-#[cfg(all(
-    feature = "alloc",
-    feature = "codec-frame",
-    feature = "session-unicast"
-))]
+#[cfg(all(feature = "codec-frame", feature = "session-unicast"))]
 #[derive(Clone, Copy)]
 pub struct ReadChain<'a> {
     list: ReadList<'a>,
@@ -944,11 +937,7 @@ pub struct ReadChain<'a> {
     answers: ChainAnswers<'a>,
 }
 
-#[cfg(all(
-    feature = "alloc",
-    feature = "codec-frame",
-    feature = "session-unicast"
-))]
+#[cfg(all(feature = "codec-frame", feature = "session-unicast"))]
 impl<'a> ReadChain<'a> {
     /// The chain of a message that hands none to the judgement.
     const EMPTY: Self = Self {
@@ -988,7 +977,6 @@ impl<'a> ReadChain<'a> {
 // Built only by the read of a handshake chain (`ext_admit::ChainAdmission`), so it is compiled
 // where that read is.
 #[cfg(all(
-    feature = "alloc",
     feature = "codec-frame",
     feature = "session-unicast",
     any(
@@ -1014,7 +1002,6 @@ pub(crate) struct ChainAnswers<'a> {
 }
 
 #[cfg(all(
-    feature = "alloc",
     feature = "codec-frame",
     feature = "session-unicast",
     any(
@@ -1099,20 +1086,12 @@ impl<'a> ChainAnswers<'a> {
 
 /// The view of a [`ReadChain`]'s entries: an Init's or an Open's chain, whose entries one walk
 /// reads, or none for a message that hands no chain to the judgement.
-#[cfg(all(
-    feature = "alloc",
-    feature = "codec-frame",
-    feature = "session-unicast"
-))]
+#[cfg(all(feature = "codec-frame", feature = "session-unicast"))]
 type ReadList<'a> =
     Option<sce_forge_runtime::codec::ListView<'a, wz_codecs::ext_entry::ExtEntryWalk, 0>>;
 
 /// The walk of a [`ReadChain`]'s entries, or none for no chain.
-#[cfg(all(
-    feature = "alloc",
-    feature = "codec-frame",
-    feature = "session-unicast"
-))]
+#[cfg(all(feature = "codec-frame", feature = "session-unicast"))]
 type ReadChainIter<'a> =
     Option<sce_forge_runtime::codec::ListIter<'a, wz_codecs::ext_entry::ExtEntryWalk, 0>>;
 
@@ -1730,7 +1709,21 @@ pub(crate) fn parse_frame_in_place(
     if header & 0x1F != wire_const::T_MID_FRAME {
         return None;
     }
-    Some(decode_frame_head(rules, unit))
+    Some(frame_head_in_place(rules, unit))
+}
+
+/// [`parse_frame_in_place`] of a unit whose header its reader has read already and found to name
+/// a `Frame`: the session's receive reads a unit's message id once and hands it on by it.
+#[cfg(all(
+    feature = "codec-frame",
+    feature = "storage-profile",
+    any(feature = "session-unicast", wz_group_frames)
+))]
+pub(crate) fn frame_head_in_place(
+    rules: crate::ext_admit::ChainRules,
+    unit: &[u8],
+) -> Result<(FrameHead<InPlaceExtChain>, usize), InboundParseError> {
+    decode_frame_head(rules, unit)
 }
 
 /// What a `Fragment` says about itself before its payload, with its own
@@ -1835,8 +1828,6 @@ impl FragmentHead<InPlaceExtChain> {
     feature = "reassembly",
     any(feature = "session-unicast", wz_group_frames)
 ))]
-// Out of line: the unicast and the group reads each inlined the head's parse.
-#[inline(never)]
 pub(crate) fn parse_fragment_in_place(
     rules: crate::ext_admit::ChainRules,
     unit: &[u8],
@@ -1845,7 +1836,22 @@ pub(crate) fn parse_fragment_in_place(
     if header & 0x1F != wire_const::T_MID_FRAGMENT {
         return None;
     }
-    Some(decode_fragment_head(rules, unit))
+    Some(fragment_head_in_place(rules, unit))
+}
+
+/// [`parse_fragment_in_place`] of a unit whose header its reader has read already and found to
+/// name a `Fragment`: the session's receive reads a unit's message id once and hands it on by it.
+#[cfg(all(
+    feature = "reassembly",
+    any(feature = "session-unicast", wz_group_frames)
+))]
+// Out of line: the unicast and the group reads each inlined the head's parse.
+#[inline(never)]
+pub(crate) fn fragment_head_in_place(
+    rules: crate::ext_admit::ChainRules,
+    unit: &[u8],
+) -> Result<(FragmentHead<InPlaceExtChain>, usize), InboundParseError> {
+    decode_fragment_head(rules, unit)
 }
 
 /// The conduit and channel a `Frame` or a `Fragment` at the front of a unit was numbered on, and
@@ -1992,6 +1998,18 @@ mod frame_lane_tests {
 /// chain is not kept (a handshake chain past the bound, or a heap chain that does not decode).
 #[inline(never)]
 fn parse_unit_into(
+    // Read by the parse of every message this build decodes; a build that decodes none has no
+    // chain to judge.
+    #[cfg_attr(
+        not(any(
+            feature = "alloc",
+            feature = "codec-init-body",
+            feature = "codec-open-body",
+            feature = "codec-close",
+            feature = "codec-keep-alive"
+        )),
+        allow(unused_variables)
+    )]
     rules: crate::ext_admit::ChainRules,
     bytes: &[u8],
     #[cfg(feature = "alloc")] origin: Option<&RxBytes>,
@@ -2372,22 +2390,14 @@ pub(crate) fn control_event(
 ///
 /// Its life is the unit's: it is judged and dropped before the receive goes on to the next
 /// message of the unit.
-#[cfg(all(
-    feature = "alloc",
-    feature = "codec-frame",
-    feature = "session-unicast"
-))]
+#[cfg(all(feature = "codec-frame", feature = "session-unicast"))]
 pub(crate) struct ControlRead<'a> {
     facts: ControlFacts<'a>,
     chain: ReadChain<'a>,
     admission: crate::ext_admit::ExtAdmission,
 }
 
-#[cfg(all(
-    feature = "alloc",
-    feature = "codec-frame",
-    feature = "session-unicast"
-))]
+#[cfg(all(feature = "codec-frame", feature = "session-unicast"))]
 impl<'a> ControlRead<'a> {
     /// The message's facts ([`ControlFacts`]), borrowing the unit it was read from. Lent where
     /// the read left them: every judgement of them reads them by reference.
@@ -2417,11 +2427,12 @@ impl<'a> ControlRead<'a> {
 /// no handshake body copied out of the unit. `0` is an extent this reader cannot know (a
 /// `Frame` or a `Fragment`, which it is not handed to read, or a message this build does not
 /// read), as it is for the decoder. The chain is judged by `rules`, the session's.
-#[cfg(all(
-    feature = "alloc",
-    feature = "codec-frame",
-    feature = "session-unicast"
-))]
+///
+/// Out of line, so the views it reads the message with and the hook it judges the chain by are
+/// gone before the facts are judged (`drive::read_control_in_place`): inlined there, they were
+/// slots under the judgement and under the engine's answer it leads to.
+#[cfg(all(feature = "codec-frame", feature = "session-unicast"))]
+#[inline(never)]
 pub(crate) fn read_control(
     rules: crate::ext_admit::ChainRules,
     bytes: &[u8],
@@ -2630,7 +2641,6 @@ pub(crate) fn read_control(
 /// `scripts/measure-codec-footprint.sh` names it, because this read, not [`decode_keep_alive`],
 /// is the one such a build links (`drive::dispatch_control_in_place`).
 #[cfg(all(
-    feature = "alloc",
     feature = "codec-frame",
     feature = "session-unicast",
     feature = "codec-keep-alive"
@@ -2650,7 +2660,13 @@ fn read_keep_alive<'a>(
 /// whatever it says, so the zid is judged where it lies. The chain's refusals are its read's: an
 /// entry the view read is lent whole (`an_entry_the_view_reads_is_lent_whole`), and the owned
 /// decode stores it on the heap, which refuses no body, so a second walk of it refuses nothing.
-#[cfg(all(feature = "alloc", feature = "codec-join"))]
+#[cfg(all(
+    feature = "codec-join",
+    any(
+        feature = "alloc",
+        all(feature = "codec-frame", feature = "session-unicast")
+    )
+))]
 fn refuse_join<'a>(
     cursor: &mut SceCursor<'a>,
     hook: Option<&mut crate::ext_admit::TransportReadHook<'a>>,
@@ -2666,7 +2682,10 @@ fn refuse_join<'a>(
 /// Read the transport OAM at `cursor` to its end with the refusals its decode answers (its chain
 /// as read, the reserved encoding), keeping nothing: neither its body nor a ZBuf extension of its
 /// chain is copied. The chain's refusals are its read's, as `refuse_join`'s are.
-#[cfg(feature = "alloc")]
+#[cfg(any(
+    feature = "alloc",
+    all(feature = "codec-frame", feature = "session-unicast")
+))]
 fn refuse_oam<'a, H: wz_codecs::transport_oam::TransportOamHook<'a>>(
     cursor: &mut SceCursor<'a>,
     hook: &mut H,
@@ -2685,7 +2704,6 @@ fn refuse_oam<'a, H: wz_codecs::transport_oam::TransportOamHook<'a>>(
 /// (`CapacityExceeded`), for a build that keeps the cookie in storage of the build's size without
 /// storing the body.
 #[cfg(all(
-    feature = "alloc",
     feature = "codec-frame",
     feature = "session-unicast",
     feature = "session-fixed-storage",
@@ -2713,7 +2731,7 @@ fn refuse_unkept_cookie(cookie: Option<&[u8]>) -> Result<(), InboundParseError> 
     feature = "codec-frame",
     feature = "codec-close",
     feature = "storage-profile",
-    not(all(feature = "alloc", feature = "session-unicast"))
+    not(feature = "session-unicast")
 ))]
 fn judge_stepped_chain<'a>(
     mid: u8,
@@ -2751,7 +2769,7 @@ fn judge_stepped_chain<'a>(
     feature = "codec-frame",
     feature = "codec-close",
     feature = "storage-profile",
-    not(all(feature = "alloc", feature = "session-unicast"))
+    not(feature = "session-unicast")
 ))]
 pub(crate) fn control_extent(bytes: &[u8]) -> Option<Result<usize, InboundParseError>> {
     let mid = bytes.first().map(|header| header & 0x1F)?;
@@ -2796,7 +2814,7 @@ pub(crate) fn control_extent(bytes: &[u8]) -> Option<Result<usize, InboundParseE
     feature = "codec-frame",
     feature = "codec-close",
     feature = "storage-profile",
-    not(all(feature = "alloc", feature = "session-unicast"))
+    not(feature = "session-unicast")
 ))]
 fn extent_of<'a>(
     bytes: &'a [u8],
@@ -4843,5 +4861,63 @@ mod head_read_tests {
                 "the head of {wire:02x?}"
             );
         }
+    }
+}
+
+/// A JOIN reaches a participant's receive only to be refused, but a unit goes on after it: the
+/// reader of a unit that is not a `Frame` reads it to its own end, so the message behind it in the
+/// unit is read next. Built with and without an allocator, as every session's receive reads a
+/// control message by this one reader.
+#[cfg(all(
+    test,
+    feature = "codec-frame",
+    feature = "session-unicast",
+    feature = "codec-join",
+    feature = "codec-keep-alive"
+))]
+mod join_unit_tests {
+    use super::{read_control, ControlFacts};
+    use sce_forge_runtime::codec::SliceSink;
+    use wz_codecs::wire_const::{FLAG_T_JOIN_S, T_MID_JOIN, T_MID_KEEP_ALIVE};
+
+    /// A JOIN, then a KeepAlive, in one unit: the JOIN is read as refused to its own end, not as a
+    /// message of no extent that would end the unit, and the KeepAlive is read where it starts.
+    /// Turned red by a reader that takes the JOIN as an id it does not read (extent 0, the unit
+    /// read no further), or that reads past it into the KeepAlive. CONTROL: the KeepAlive alone
+    /// reads as a KeepAlive of one byte.
+    #[test]
+    fn the_message_behind_a_refused_join_is_read_next() {
+        let join = wz_codecs::join::Join {
+            version: 0x09,
+            cbyte: (3 << 4) | 0x01,
+            zid: wz_codecs::Bounded::new(&[0xA0u8, 0xA1, 0xA2, 0xA3] as &[u8]).unwrap(),
+            s: Some(wz_codecs::join::JoinS {
+                sn_res: 0x00,
+                batch_size: 0x1000,
+            }),
+            lease: 10_000,
+            next_sn_reliable: 7,
+            next_sn_best_effort: 9,
+        };
+        let mut unit = [0u8; 64];
+        unit[0] = T_MID_JOIN | FLAG_T_JOIN_S;
+        let mut sink = SliceSink::new(&mut unit[1..]);
+        join.encode(&mut sink).expect("the JOIN fits");
+        let joined = 1 + sink.position();
+        unit[joined] = T_MID_KEEP_ALIVE;
+        let unit = &unit[..=joined];
+        let rules = crate::ext_admit::ChainRules::BUILD;
+
+        let (refused, used) = read_control(rules, unit).expect("a JOIN reads to its end");
+        assert!(matches!(refused.facts(), ControlFacts::Refused));
+        assert_eq!(used, joined, "the JOIN's extent, short of the unit");
+        let (next, used) = read_control(rules, &unit[used..]).expect("a KeepAlive reads");
+        assert!(matches!(next.facts(), ControlFacts::KeepAlive));
+        assert_eq!(used, 1);
+
+        let (alone, used) =
+            read_control(rules, &[T_MID_KEEP_ALIVE]).expect("CONTROL: a KeepAlive reads");
+        assert!(matches!(alone.facts(), ControlFacts::KeepAlive));
+        assert_eq!(used, 1, "CONTROL");
     }
 }

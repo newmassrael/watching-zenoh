@@ -94,6 +94,12 @@ half of pico's: it is set by the structure, not by the gate, so the margin again
 
 ### 3.2 The structure
 
+**Amended by D1** (`docs/design/receive-one-reader.md`, section 4.1). "With `threads`, a face's
+read is one blocking `recv` on its own socket" is replaced by the reader's demultiplexer: one
+reader waits on the session's kept wait set in every form, and with `concurrent-reads` several
+threads take turns at its seat (8.14.5 of `docs/c-abi-architecture.md` had already set the
+blocking read aside for the listening form).
+
 - **With `threads`.** A face's read task (section 8.2) owns one link. Its wait is the link's own
   blocking read: `recv` into the read slot's free room, no `poll`, no wait set, no timeout computed.
   The task ends when the face ends: the close (or the lease timer that ends the face) shuts the

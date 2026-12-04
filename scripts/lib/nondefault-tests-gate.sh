@@ -560,6 +560,17 @@ object-pool|files::ext_handles_across_threads::"
     # behind the feature). The round, the ring and the admission have model tests of their own in
     # `wz-session-core` and `wz-app-frame`, each a leg below.
     "wz-capi-pico|hook|replay-cache|"
+    # The transfer receiver driven from C (`zext_transfer_receiver_*`): the module's unit tests,
+    # the transfer closure's and the view's of it, once with the program's time base, where the
+    # silence test runs, and once without, where any time base is refused by name.
+    "wz-capi-pico|hook|transfer-receiver,time-base|transfer"
+    "wz-capi-pico|hook|transfer-receiver|transfer_receiver::"
+    # The transfer sender driven from C (`zext_transfer_sender_*`): the module's unit tests and the
+    # view's of the publisher it puts on.
+    "wz-capi-pico|hook|transfer-sender|transfer_sender"
+    # The two sides together, each made from its own door (`transfer_doors`, whose module is behind
+    # both features, and its loopback half, a put on a real publisher, behind `peer` too).
+    "wz-capi-pico|hook|transfer-sender,transfer-receiver,peer,object-pool|--test=transfer_doors"
     # The doors' library's view of the core (`wz-capi-pico-ext/src/core_view.rs`) held to the core's
     # declarations (`additional_view_tests`, behind any door capability): the replay cache's leg
     # above runs its replay half; these run the event log's constants the instance keys report with
@@ -1108,6 +1119,19 @@ tests::group_congested::replies_the_full_socket_has_no_room_for_are_the_transpor
 tx-fragment-credit,tx-held-wait,tx-stream-owed,dial-in-flight,dial-address-reader,\
 handshake-regions,multicast-locator-keys,query-replies-with-final,accept-cookie,face-send-places,\
 engine-rows,app-transport,group,transport-stats|tests::group_congested::"
+    # The session's one reader (`concurrent-reads` off, a default of the crate), as the zenoh-pico
+    # preset builds the engine: a read beside the reader reads nothing and no read leads another. The
+    # reader's seat itself (`engine::seat::tests::`), and the read task's tests on a host's links,
+    # the program's read beside the task among them (`tests::listen_host::`). The crate's other
+    # defaults are named, so the switch is the one the rows leave out. A build of one thread marks
+    # the seat with a flag, which the first row reads without `threads`.
+    "wz-capi-coop|hook|-default,std|engine::seat::tests::"
+    "wz-capi-coop|hook|-default,std,threads|engine::seat::tests::"
+    "wz-capi-coop|hook|-default,std,key-matching-listener,threads,tx-probe,tx-expiry-run,\
+tx-fragment-credit,tx-held-wait,tx-stream-owed,dial-in-flight,dial-address-reader,\
+handshake-regions,ext-body-rules,scouting-ext-read-past,outbound-key-canon,multicast-locator-keys,\
+query-replies-with-final,multicast-send-hold,accept-cookie,face-send-places,engine-rows,listen,query,\
+queryable|tests::listen_host::"
     # And with the lent-only receive the C library's final build selects (the session core's
     # `rx-lent-only`): a member's datagram is read where it lies and its records lent, its
     # declarations scoped by the member and its departure's retractions lent, and no table is handed
@@ -1127,10 +1151,7 @@ engine-rows,app-transport,group,transport-stats|tests::group_congested::"
     # group is lent (`group`); and the
     # aliases of every member a group's face holds, in the pool and in the face's set
     # (`multicast-declarations`). The one a record still reads in, kept past its return, is the
-    # round's: the engine keeps a round only where its form has no value locks (`wz_round`, its
-    # build script), which a build of its tests on `std` is only where the environment withholds
-    # them (the `WZ_COOP_VALUE_LOCKS` rows below, which run the engine's copy among the round's
-    # tests), so the round's own crate holds that test too and runs it over its default `alloc`,
+    # session core's round's (`round::tests::`), which that crate runs over its default `alloc`,
     # named here so the leg refuses to run nothing.
     "wz-capi-coop|hook|app-transport,group,connectivity|\
 tests::group::watched::each_members_departure_is_told_once"
@@ -1177,9 +1198,8 @@ admin_fixed::distinct_commander_tests::"
     "wz-capi-coop|hook|app-transport,group,multicast-declarations,query,queryable|tests::arena::a_groups_face_counts_every_members_aliases_in_the_pool"
     "wz-capi-coop|hook|app-transport,group,multicast-declarations,query,queryable|engine::registry::tests::a_groups_face_holds_its_members_aliases_and_the_next_face_one_peers"
     # The tests of a group in the form whose read steps each face's link session itself
-    # (`direct`), compiled where the build keeps no round (`not(wz_round)`, as every build of the
-    # tests on `std` is unless the environment withholds the value locks): the engine's own module
-    # of a group (`engine::group::`: the receive half split out of a group's transport and the read
+    # (`direct`), compiled in every build of the tests, the one-lock form's among them: the
+    # engine's own module of a group (`engine::group::`: the receive half split out of a group's transport and the read
     # that waits in it to its deadline, a group's place in the session and its row, the wake a wait
     # on the group alone is answered in, and the replies queued behind a held place), the size of a
     # group row's send part (`engine::direct::parts_size_tests::`), the runtime of a read that steps
@@ -1323,16 +1343,16 @@ tests::arena::"
     "wz-session-core|lane|@env:WZ_POLICY_DECLARATION_SYNC_PACING_ALLOWS_ON=off|replay_pacing::"
     # The crate in the form of a `threads` image with no host lock: the environment withholds the
     # value locks a host would give (`WZ_COOP_VALUE_LOCKS=off`, the crate's build script), so the
-    # read task keeps the round (`wz_round`) and a link's values stay under the session's one lock.
-    # No feature reaches that form, since `std`, which the tests need, is what gives the locks;
-    # without these rows no host build compiles `crate::round`, the gate it holds each link
-    # behind, or the round's tests (`tests::round::`). The features are those the round's tests
-    # are written under: a group's buffers, the stacks of several links, tokens, a get's legs and
-    # the session's own subscribers, over the defaults, whose `threads` the form is made of (a
-    # build without it has no read task and no round): each row compiles every test the round's
-    # form with `threads` builds. The first row runs the round's tests before a push; the second
-    # the whole suite in that form, scope `lane`: its seconds are not measured on a build host yet.
-    "wz-capi-coop|hook|@env:WZ_COOP_VALUE_LOCKS=off,app-transport,group,listen,liveliness,local-subscriber,query,queryable|tests::round::"
+    # read task steps each link under the session's one lock (`wz_one_lock`) and a link's values
+    # stay under it. No feature reaches that form, since `std`, which the tests need, is what gives
+    # the locks; without these rows no host build compiles the one-lock form or its tests
+    # (`tests::one_lock::`). The features are those its tests are written under: a group's
+    # buffers, the stacks of several links, tokens, a get's legs and the session's own subscribers,
+    # over the defaults, whose `threads` the form is made of (a build without it has no read
+    # task): each row compiles every test the one-lock form with `threads` builds. The first row
+    # runs the one-lock tests before a push; the second the whole suite in that form, scope
+    # `lane`: its seconds are not measured on a build host yet.
+    "wz-capi-coop|hook|@env:WZ_COOP_VALUE_LOCKS=off,app-transport,group,listen,liveliness,local-subscriber,query,queryable|tests::one_lock::"
     "wz-capi-coop|lane|@env:WZ_COOP_VALUE_LOCKS=off,app-transport,group,listen,liveliness,local-subscriber,query,queryable|"
     # The engine in a build that keeps no process table of engines (`engine-rows` off, which the
     # defaults turn on): `tests/no_engine_rows.rs` is `#![cfg(not(feature = "engine-rows"))]`, so no
@@ -2130,6 +2150,21 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         tx-held-wait,\
         link-wire-reports\
         |group_locator::"
+    # The session core with no allocator (`-default`, without `alloc`), on the slot profile: the
+    # reader of a unit that is not a `Frame` reads a refused JOIN to its own end, so the message
+    # behind it in the unit is read next (`inbound::join_unit_tests`). The heap build reads it by
+    # the same reader; this is the build in which no other leg runs it. NOT YET MEASURED.
+    "wz-session-core|hook|\
+        -default,\
+        session-slot,\
+        session-unicast,\
+        codec-frame,\
+        codec-join,\
+        codec-keep-alive,\
+        codec-close,\
+        session-multicast,\
+        no_std\
+        |inbound::join_unit_tests::"
     # The send's behaviours beyond zenoh-pico's transport left out (`tx-probe`, `tx-expiry-run`,
     # `tx-fragment-credit`, `tx-held-wait`, each a default of the crate), as the zenoh-pico preset
     # builds the session core: the crate's defaults without the four, spelled out, over the first

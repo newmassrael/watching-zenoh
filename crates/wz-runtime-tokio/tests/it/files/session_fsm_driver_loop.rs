@@ -1729,7 +1729,7 @@ async fn an_in_place_refused_frame_leaves_the_frame_behind_it_for_the_next_unit(
 async fn a_message_that_is_not_a_frame_is_read_where_it_lies_and_the_datagram_read_on() {
     use wz_codecs::lent::Push;
     use wz_session_core::drive::DatagramReader;
-    use wz_session_core::drive::{dispatch_datagram, CopyReason, DatagramPath};
+    use wz_session_core::drive::{dispatch_datagram, DatagramPath};
     use wz_session_core::driver_loop::IterationEvent;
 
     let (actions, mut engine) = fresh_setup();
@@ -1756,7 +1756,7 @@ async fn a_message_that_is_not_a_frame_is_read_where_it_lies_and_the_datagram_re
     let path = dispatch_datagram(&unit, &actions, &mut engine, &mut reader, 0, &mut sink);
     assert_eq!(
         path,
-        DatagramPath::Copied(CopyReason::NotAFrame),
+        DatagramPath::Control,
         "the first message names the path"
     );
     assert_eq!(
@@ -1772,7 +1772,7 @@ async fn a_message_that_is_not_a_frame_is_read_where_it_lies_and_the_datagram_re
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_empty_datagram_is_read_once_when_lent_and_not_at_all_when_kept() {
     use wz_session_core::drive::DatagramReader;
-    use wz_session_core::drive::{dispatch_datagram, CopyReason, DatagramPath};
+    use wz_session_core::drive::{dispatch_datagram, DatagramPath};
     use wz_session_core::driver_loop::{EventSink, IterationEvent};
 
     /// A host whose link keeps the datagram, counting what it is told.
@@ -1800,7 +1800,7 @@ async fn an_empty_datagram_is_read_once_when_lent_and_not_at_all_when_kept() {
     let path = dispatch_datagram(&[], &actions, &mut engine, &mut reader, 0, &mut lends);
     assert_eq!(
         path,
-        DatagramPath::Copied(CopyReason::NotAFrame),
+        DatagramPath::Control,
         "a lent datagram is read from its first unit, an empty one too"
     );
     assert_eq!(reported, 1, "what the empty unit read as is reported once");
@@ -1825,14 +1825,14 @@ async fn an_empty_datagram_is_read_once_when_lent_and_not_at_all_when_kept() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_frame_the_in_place_reader_refuses_is_a_framing_error_read_no_further_than_its_head() {
     use wz_session_core::drive::DatagramReader;
-    use wz_session_core::drive::{dispatch_datagram, CopyReason, DatagramPath};
+    use wz_session_core::drive::{dispatch_datagram, DatagramPath, Refused};
     use wz_session_core::driver_loop::IterationEvent;
 
     // [Frame(reliable)] with no sequence number; [Frame(reliable, Z, sn 1)] whose one extension
     // is a unit of id 0xF with the M bit, which no Frame defines.
     for (unit, reason, parse_error) in [
-        (vec![0x25], CopyReason::FrameHeadUndecodable, true),
-        (vec![0xA5, 0x01, 0x1F], CopyReason::FrameExtRefused, false),
+        (vec![0x25], Refused::FrameHead, true),
+        (vec![0xA5, 0x01, 0x1F], Refused::FrameExt, false),
     ] {
         let (actions, mut engine) = fresh_setup();
         drive_to_sent_init_syn(&mut engine);
@@ -1844,7 +1844,7 @@ async fn a_frame_the_in_place_reader_refuses_is_a_framing_error_read_no_further_
             }
         };
         let path = dispatch_datagram(&unit, &actions, &mut engine, &mut reader, 0, &mut sink);
-        assert_eq!(path, DatagramPath::Copied(reason), "{unit:?}");
+        assert_eq!(path, DatagramPath::Refused(reason), "{unit:?}");
         assert_eq!(parse_errors, [parse_error], "{unit:?}: one outcome");
         assert_eq!(
             engine.get_current_state(),
