@@ -13187,6 +13187,24 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 4927": {
+      "decision_summary": "Land lane D3's one call path for answers on the merged main. A query reaches its answerer as main's QueryRef with its row, and an answer leaves as AnswerParts or ErrParts; pico names its responder per reply inside the answer's write. The remaining D3 steps are recorded as blocked in the lane's design note, 11.5 and 11.6.",
+      "changes_bullets": [
+        "capi: a query is answered through one call path on its row",
+        "capi: pico and coop tests hand the query record by row",
+        "design: the D3 blocks are re-read on the merged main"
+      ],
+      "verification_bullets": [
+        "On the lane merged onto main: session-core, capi-port, capi-coop, capi-core, capi-c and zenoh checked clean, and capi-pico in its tokio-engine form; the answer tests passed by name (session-core 1, capi-port 8, capi-coop 223, capi-pico 32, capi-c 14, capi-core 41). Miri answer-heads and the capability cost gate run once after the landing with every other lane."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
