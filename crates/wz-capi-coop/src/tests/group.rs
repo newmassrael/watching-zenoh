@@ -83,6 +83,45 @@ fn two_members_learn_each_other_by_their_joins_and_a_put_crosses_the_group() {
     assert_eq!(network.leaves.load(Ordering::SeqCst), 2);
 }
 
+/// A put longer than the group's batch crosses the group as a chain of fragments, which the other
+/// member reassembles and hears whole, before the put that follows it. CONTROL: the put after the
+/// chain is heard. Turned red by a chain the other member drops, or hands out in part.
+#[test]
+fn a_put_longer_than_the_batch_crosses_the_group_whole() {
+    /// A payload whose put is a chain of two fragments, which the second's reassembly holds.
+    const CHAIN: [u8; 3_000] = [0x63; 3_000];
+    let network = Arc::new(Network::default());
+    let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
+    let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
+    SessionDrive::start_read_task(&*first).expect("the first's read task starts");
+    SessionDrive::start_read_task(&*second).expect("the second's read task starts");
+    until_members_know_each_other(&first, &second);
+    let heard = subscribe(&second, "demo/group/**");
+
+    put(&first, "demo/group/chain", &CHAIN);
+    put(&first, "demo/group/small", b"after-the-chain");
+    eventually(
+        "CONTROL: the second to hear the put after the chain",
+        || {
+            heard
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|payload| payload == b"after-the-chain")
+        },
+    );
+    assert!(
+        heard
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|payload| *payload == CHAIN),
+        "the second heard the whole chain"
+    );
+    SessionDrive::close(&*second);
+    SessionDrive::close(&*first);
+}
+
 /// A JOIN asked of the session between two beacons is sent at once, and the cadence goes on from
 /// it: a member whose beacon is due every minute sends its first at the open, none more while
 /// nothing asks, and a second when the session is asked for one. A session that closed asks no
