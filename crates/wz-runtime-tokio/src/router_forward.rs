@@ -12905,6 +12905,13 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
     ) -> usize {
         let target = read_request_target(request);
         let complete_required = matches!(target, Some(QueryTarget::AllComplete));
+        // The admin space the node hosts is one of its own queryables and follows the same rule:
+        // zenoh-pico's admin space is a queryable of its session like any other
+        // (`vendor/zenoh-pico/src/api/admin_space.c` @
+        // `ret = z_declare_queryable(zs, &admin_space_queryable, z_keyexpr_loan(&ke), z_closure_query_move(&callback), NULL);`),
+        // which a query of that session reaches only through the local delivery its default build
+        // leaves out (`vendor/zenoh-pico/src/session/loopback.c` @
+        // `#if Z_FEATURE_QUERYABLE == 1 && Z_FEATURE_LOCAL_QUERYABLE == 1`).
         let asks_own = self.counts_own(MatchPlane::Queryables { complete_required });
         let matched: Vec<(bool, Arc<Hosted<HostedQueryHandler>>)> = {
             let locals = &self.tables.local_queryables;
