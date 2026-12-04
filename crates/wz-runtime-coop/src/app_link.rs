@@ -65,7 +65,6 @@
 
 use alloc::boxed::Box;
 use alloc::rc::Rc;
-use alloc::string::ToString;
 use alloc::sync::Arc;
 use core::ffi::c_int;
 use core::marker::PhantomData;
@@ -79,6 +78,7 @@ use wz_session_core::app_transport::{AppTransport, SessionTransport};
 use wz_session_core::byte_cells::{ByteBuf, CellFlag};
 use wz_session_core::group_locator::{GroupLocator, UdpGroup};
 use wz_session_core::link::LostCause;
+use wz_session_core::text_out::FixedText;
 
 use crate::erased_socket::{ErasedSocket, HoldsSocket, OneOf};
 use crate::group_transport::{
@@ -91,7 +91,7 @@ use crate::link_cells::{CellRc, CellSource, CountKind, OneTask};
 use crate::link_storage::{BufferSource, LinkBuffers, RxOf, TxOf};
 use crate::session_drive::{
     Dialled, LinkListener, LinkOpenError, LinkProto, LinkWait, LinkWaits, Locator, NoWaits,
-    OpenedLink, PendingDial, PortOpen, SessionLinks, StackWake, WaitOn,
+    OpenedLink, PendingDial, PortOpen, SessionLinks, StackWake, WaitOn, LONGEST_LOCATOR_LEN,
 };
 use crate::stream_link::{
     stream_ends_fit, StreamDial, StreamEnds, StreamFlow, StreamListen, StreamSocket,
@@ -429,6 +429,25 @@ fn socket_of(locator: &str) -> SocketAddr {
     address
         .parse()
         .unwrap_or(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0))
+}
+
+/// zenoh's text of a locator as the program is handed it, written in place ([`Locator::text`]),
+/// so naming a link to the program takes nothing of the heap. A text past the build's
+/// `MAX_LOCATOR_LEN`, which the transport hands no program, names no link this engine can open
+/// over it, a refusal a retry would meet again.
+fn handed_text(text: &FixedText<LONGEST_LOCATOR_LEN>) -> Result<&str, LinkOpenError> {
+    handed_within(wz_session_core::caps::MAX_LOCATOR_LEN, text)
+}
+
+/// [`handed_text`] against `bound` bytes.
+fn handed_within(
+    bound: usize,
+    text: &FixedText<LONGEST_LOCATOR_LEN>,
+) -> Result<&str, LinkOpenError> {
+    text.finish()
+        .ok()
+        .filter(|text| text.len() <= bound)
+        .ok_or(LinkOpenError::Unsupported)
 }
 
 /// Ask the program to open a link of `kind` for `locator`, held to the session's queue bound,
@@ -1019,12 +1038,12 @@ impl StreamDial for AppStreamDial {
     type Stream = AppStreamSocket;
 
     fn dial(&self, to: SocketAddr) -> Result<AppStreamSocket, LinkOpenError> {
-        let locator = Locator::tcp(to).to_string();
+        let text = Locator::tcp(to).text();
         let held = open_link(
             &self.transport,
             &self.waits,
             AppLinkKind::StreamDial,
-            &locator,
+            handed_text(&text)?,
             self.open_bound.as_ref(),
         )?;
         Ok(AppStreamSocket {
@@ -1038,12 +1057,12 @@ impl StreamDial for AppStreamDial {
         &self,
         at: SocketAddr,
     ) -> Result<Box<dyn StreamListen<Stream = AppStreamSocket>>, LinkOpenError> {
-        let locator = Locator::tcp(at).to_string();
+        let text = Locator::tcp(at).text();
         let held = open_link(
             &self.transport,
             &self.waits,
             AppLinkKind::StreamListen,
-            &locator,
+            handed_text(&text)?,
             self.open_bound.as_ref(),
         )?;
         Ok(Box::new(AppStreamListener {
@@ -1057,12 +1076,12 @@ impl AppStreamDial {
     /// A stream port on `at` as the session's links open one ([`open_port`]): kept under way on
     /// a bound transport, whose program says it listens only at the session's steps.
     fn port(&self, at: SocketAddr) -> Result<AppStreamListener, LinkOpenError> {
-        let locator = Locator::tcp(at).to_string();
+        let text = Locator::tcp(at).text();
         let port = open_port(
             &self.transport,
             &self.waits,
             AppLinkKind::StreamListen,
-            &locator,
+            handed_text(&text)?,
             self.open_bound.as_ref(),
         )?;
         Ok(AppStreamListener { port, at })
@@ -1225,8 +1244,14 @@ impl AppDatagramSocket {
         to: SocketAddr,
         bound: Option<&OpenBound>,
     ) -> Result<Self, LinkOpenError> {
-        let locator = Locator::udp(to).to_string();
-        let held = open_link(transport, waits, AppLinkKind::Datagram, &locator, bound)?;
+        let text = Locator::udp(to).text();
+        let held = open_link(
+            transport,
+            waits,
+            AppLinkKind::Datagram,
+            handed_text(&text)?,
+            bound,
+        )?;
         Ok(Self {
             held,
             peer: to,
@@ -1920,8 +1945,10 @@ where
             LinkProto::Tcp => (AppLinkKind::StreamDial, STREAM_RX_CAPACITY, false),
             LinkProto::Tls => return Err(LinkOpenError::Unsupported),
         };
+        let text = to.text();
+        let locator = handed_text(&text)?;
         let buffers = self.lent.buffers(rx, 0, 0)?;
-        let held = begin_link(&self.transport, &self.waits, kind, &to.to_string());
+        let held = begin_link(&self.transport, &self.waits, kind, locator);
         Ok(AppDial(AppDialing::Pending(PendingAppLink {
             held: Some(held),
             buffers: Some(buffers),
@@ -1949,12 +1976,12 @@ where
                 place: PhantomData::<fn() -> P>,
             })),
             LinkProto::Udp => {
-                let locator = Locator::udp(ip.at).to_string();
+                let text = Locator::udp(ip.at).text();
                 let port = open_port(
                     &self.transport,
                     &self.waits,
                     AppLinkKind::DatagramListen,
-                    &locator,
+                    handed_text(&text)?,
                     self.open_bound.as_ref(),
                 )?;
                 Ok(Box::new(AppDatagramListener {
@@ -2131,6 +2158,43 @@ mod tests {
 
     use super::*;
     use alloc::vec::Vec;
+
+    /// The program is handed a locator's own text, written in place, and one longer than the
+    /// bound names no link, a refusal no retry changes. The CONTROL is the widest IPv6 dial against
+    /// a bound that holds it, handed as zenoh writes it. Turned red by a bound read a byte short
+    /// (the control refused) or not read at all (the short bound accepted).
+    #[test]
+    fn a_locator_past_the_bound_names_no_link_for_good() {
+        use alloc::string::ToString;
+        use core::net::{Ipv6Addr, SocketAddrV6};
+        let widest = SocketAddr::V6(SocketAddrV6::new(
+            Ipv6Addr::new(
+                0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff,
+            ),
+            u16::MAX,
+            0,
+            u32::MAX,
+        ));
+        for locator in [
+            Locator::tcp(widest),
+            Locator::udp(SocketAddr::from(([192, 0, 2, 1], 7447))),
+        ] {
+            let text = locator.text();
+            let written = locator.to_string();
+            assert_eq!(
+                handed_within(written.len(), &text),
+                Ok(written.as_str()),
+                "CONTROL: {written} within its own length"
+            );
+            assert_eq!(
+                handed_within(written.len() - 1, &text),
+                Err(LinkOpenError::Unsupported),
+                "{written} a byte past the bound"
+            );
+        }
+        let ipv4 = Locator::tcp(SocketAddr::from(([192, 0, 2, 1], 7447))).text();
+        assert_eq!(handed_text(&ipv4), Ok("tcp/192.0.2.1:7447"));
+    }
 
     /// The group `endpoint` names, read as the transport reads it before it asks the links.
     fn group_of(endpoint: &str) -> GroupLocator {

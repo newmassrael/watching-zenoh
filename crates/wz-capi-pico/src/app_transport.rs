@@ -175,10 +175,36 @@ unsafe impl Send for ProgramPort {}
 // SAFETY: as above; the port holds no state of its own, so a shared reference adds nothing.
 unsafe impl Sync for ProgramPort {}
 
+/// The bytes of [`CLocator`]: the build's `MAX_LOCATOR_LEN`, the most a port is handed
+/// (`AppTransport::begin_open`), and the NUL after them.
+const C_LOCATOR_ROW: usize = wz_session_core::caps::MAX_LOCATOR_LEN + 1;
+
+/// A locator as the C string the program's open reads, held in a row of the caller's stack, so
+/// naming a link to the program takes nothing of the heap.
+struct CLocator([u8; C_LOCATOR_ROW]);
+
+impl CLocator {
+    /// `locator` and the NUL after it, or `None` for one the program could not read whole: with
+    /// a NUL of its own, or too long to leave the row its NUL.
+    fn new(locator: &str) -> Option<Self> {
+        let bytes = locator.as_bytes();
+        if bytes.len() >= C_LOCATOR_ROW || bytes.contains(&0) {
+            return None;
+        }
+        let mut row = [0u8; C_LOCATOR_ROW];
+        row.get_mut(..bytes.len())?.copy_from_slice(bytes);
+        Some(Self(row))
+    }
+
+    /// The C string, valid while `self` is.
+    fn as_ptr(&self) -> *const c_char {
+        self.0.as_ptr().cast()
+    }
+}
+
 impl AppPort for ProgramPort {
     fn open(&self, link: LinkHandle, kind: AppLinkKind, locator: &str) -> ProgramOpen {
-        let Ok(text) = alloc::ffi::CString::new(locator) else {
-            // A locator with a NUL in it is one the program could not read.
+        let Some(text) = CLocator::new(locator) else {
             return ProgramOpen::Refused;
         };
         // SAFETY: the program's open, with its own context and a string valid for the call.
@@ -663,6 +689,24 @@ mod tests {
     unsafe extern "C" fn count_drop(context: *mut c_void) {
         // SAFETY: the test's counter, alive for the test.
         unsafe { &*(context as *const AtomicUsize) }.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// The locator the program's open reads is the locator's bytes and a NUL, held in place: one
+    /// of the build's `MAX_LOCATOR_LEN` bytes is read back whole (the CONTROL), and one a byte
+    /// longer and one with a NUL of its own are refused. Turned red by a row a byte short (the
+    /// control refused), a NUL left out (the read-back runs on) or the length check left out.
+    #[test]
+    fn the_locator_the_program_reads_is_held_in_place_to_the_bound() {
+        use wz_session_core::caps::MAX_LOCATOR_LEN;
+        let at_bound = "l".repeat(MAX_LOCATOR_LEN);
+        for locator in ["tcp/127.0.0.1:7447", at_bound.as_str()] {
+            let held = CLocator::new(locator).expect("CONTROL: a locator within the bound is held");
+            // SAFETY: the row holds a NUL within it, and lives past the read.
+            let read = unsafe { CStr::from_ptr(held.as_ptr()) };
+            assert_eq!(read.to_bytes(), locator.as_bytes());
+        }
+        assert!(CLocator::new(&"l".repeat(MAX_LOCATOR_LEN + 1)).is_none());
+        assert!(CLocator::new("tcp/127.0.0.1:7447\0#iface=lo").is_none());
     }
 
     /// The program's table is read no further than its `struct_size`: this build's table whole, a
