@@ -632,11 +632,13 @@ impl Digester {
         // A dispatch script that does not split is no key of any lane: bash cannot run it either.
         let (funcs, preamble) = match runci_plan::parse_runci(&text) {
             Ok(defs) => (defs.funcs, defs.top),
-            Err(err) => return Err(digest_error(format!(
+            Err(err) => {
+                return Err(digest_error(format!(
                 "{RUNCI} at {} does not parse ({}): no lane of it can run, so none has a digest",
                 short(commit),
                 err.0
-            ))),
+            )))
+            }
         };
         let dispatch = runci_plan::dispatch_re()
             .finditer(&text)
