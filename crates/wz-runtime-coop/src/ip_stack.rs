@@ -43,7 +43,7 @@ use crate::link_body::LinkBody;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::link_cells::{CellClaim, CellRc, CellSource, CountKind, OneTask};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-use crate::link_storage::{BufferSource, LinkBuffers, RxOf, TxOf};
+use crate::link_storage::{BufferSource, LinkBuffers, RxOf, TxAsk, TxOf};
 #[cfg(feature = "session-slot")]
 use crate::link_storage::{RxRegion, TxRegion};
 #[cfg(all(
@@ -296,8 +296,8 @@ pub struct IpLinks<
 /// its listeners, so a link taken off a port is shaped as one dialled.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 struct LinkShape<N: CountKind> {
-    tx_slots: usize,
-    tx_capacity: usize,
+    /// The outbound slots of a link's own ([`IpLinks::with_tx_buffers`]).
+    tx: TxAsk,
     /// The receive buffer of a datagram link: the largest datagram until the stack is told the
     /// largest batch its sessions receive ([`IpLinks::with_rx_capacity`]).
     datagram_rx: usize,
@@ -332,8 +332,7 @@ impl<N: CountKind> Copy for LinkShape<N> {}
 impl<N: CountKind> Default for LinkShape<N> {
     fn default() -> Self {
         Self {
-            tx_slots: 0,
-            tx_capacity: 0,
+            tx: TxAsk::default(),
             datagram_rx: UDP_RX_CAPACITY,
             lent: Default::default(),
             place: LinkPlace::default(),
@@ -356,8 +355,7 @@ impl<N: CountKind> LinkShape<N> {
             "cells and buffers are lent after the links are made"
         );
         LinkShape {
-            tx_slots: self.tx_slots,
-            tx_capacity: self.tx_capacity,
+            tx: self.tx,
             datagram_rx: self.datagram_rx,
             lent: Default::default(),
             place: LinkPlace {
@@ -511,7 +509,7 @@ impl<N: CountKind> LinkShape<N> {
     /// the session's tables when it lent some, and [`LinkOpenError::Exhausted`] when they have none
     /// left, so a session whose tables are full opens no link; allocated otherwise.
     fn buffers(&self, rx: usize) -> Result<LinkBuffers<N>, LinkOpenError> {
-        self.lent.buffers(rx, self.tx_slots, self.tx_capacity)
+        self.lent.buffers_for(rx, self.tx)
     }
 
     /// The buffers of a datagram link over a socket of `U` that opens now: [`Self::buffers`] of
@@ -521,9 +519,7 @@ impl<N: CountKind> LinkShape<N> {
     /// read into, as the slot profile's stack claims none (`IpStack`).
     fn datagram_buffers<U: DatagramSocket>(&self) -> Result<LinkBuffers<N>, LinkOpenError> {
         match U::LENT_CAPACITY {
-            Some(lent) => self
-                .lent
-                .lending_buffers(lent, self.tx_slots, self.tx_capacity),
+            Some(lent) => self.lent.lending_buffers(lent, self.tx),
             None => self.buffers(self.datagram_rx),
         }
     }
@@ -713,8 +709,19 @@ where
     /// least the slots its session needs whatever `slots` says (`TxRegion::for_link`).
     #[must_use]
     pub fn with_tx_buffers(mut self, slots: usize, bytes: usize) -> Self {
-        self.shape.tx_slots = slots;
-        self.shape.tx_capacity = bytes;
+        self.shape.tx = TxAsk::for_link(slots, bytes);
+        self
+    }
+
+    /// Links that lend the session `slots` buffers of `bytes` each and no more, at least one,
+    /// though they be fewer than the session needs of its link (`TxAsk::exactly`): a frame the
+    /// session asks a slot for while it holds every one is refused and counted, never staged
+    /// anywhere else. What a stack over sockets that copy each datagram out as it is sent states,
+    /// as zenoh-pico's session encodes into its one write buffer and its socket copies that out.
+    /// Links whose session lent them its tables claim the tables' buffers whatever this says.
+    #[must_use]
+    pub fn with_exact_tx_buffers(mut self, slots: usize, bytes: usize) -> Self {
+        self.shape.tx = TxAsk::exactly(slots, bytes);
         self
     }
 
@@ -3323,6 +3330,69 @@ mod tests {
         assert_eq!(udp.link_mtu(), slot_len, "its frames are the tables' slots");
         drop((stream, udp));
         assert_eq!(tables.in_use(), 0, "the buffers are back with the links");
+    }
+
+    /// A heap stack told to lend each link a count of slots exactly opens its datagram links with
+    /// that many of the length it named and no more, over a socket that lends and one that does
+    /// not: with every slot out the next ask is refused, and a slot given back is lent again.
+    /// CONTROL: the same count asked for as a floor (`with_tx_buffers`) is raised to the slots a
+    /// session needs of its link. Turned red by an exact count raised to that need
+    /// (`TxAsk::shape`), or one the stack does not pass on (`LinkShape::buffers`).
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[test]
+    fn heap_links_told_an_exact_slot_count_lend_that_many_and_no_more() {
+        use alloc::vec::Vec;
+        use wz_session_core::link::SESSION_TX_SLOTS;
+
+        /// Every slot `link` lends at once, each with its length, all given back after.
+        fn lent<D: BoxedLinkDriver + ?Sized>(link: &D) -> Vec<usize> {
+            let mut held: Vec<TxSlotGrant> = Vec::new();
+            while let Some(grant) = link.tx_slot_acquire(8, Priority::DEFAULT) {
+                held.push(grant);
+                assert!(held.len() <= SESSION_TX_SLOTS + 1, "a bounded count");
+            }
+            let lens = held
+                .iter()
+                .map(|grant| link.tx_slot_storage(grant.slot).1)
+                .collect();
+            for grant in held {
+                link.tx_slot_abort(grant.slot);
+            }
+            lens
+        }
+
+        let lending = IpLinks::<Lends, Dial>::new(NODE, Dial).with_exact_tx_buffers(1, 24);
+        let udp = lending
+            .open_initiator(Locator::udp(ROUTER))
+            .expect("a datagram link of its own buffers")
+            .into_sink();
+        assert_eq!(lent(&*udp), alloc::vec![24]);
+        assert_eq!(lent(&*udp), alloc::vec![24], "the slot is lent again");
+        assert_eq!(udp.link_rx_capacity(), LENDS_CAPACITY);
+        drop(udp);
+
+        let copying = IpLinks::<Datagrams, Dial>::new(NODE, Dial).with_exact_tx_buffers(0, 0);
+        let udp = copying
+            .open_initiator(Locator::udp(ROUTER))
+            .expect("a datagram link of its own buffers")
+            .into_sink();
+        assert_eq!(
+            lent(&*udp),
+            alloc::vec![UDP_RX_CAPACITY],
+            "at least one slot, as long as the receive buffer"
+        );
+        drop(udp);
+
+        let floor = IpLinks::<Lends, Dial>::new(NODE, Dial).with_tx_buffers(1, 24);
+        let udp = floor
+            .open_initiator(Locator::udp(ROUTER))
+            .expect("a datagram link of its own buffers")
+            .into_sink();
+        assert_eq!(
+            lent(&*udp),
+            alloc::vec![24; SESSION_TX_SLOTS],
+            "CONTROL: a floor is raised to the session's need"
+        );
     }
 
     /// Links lent their session's tables claim every link's buffers there, a dial's and an

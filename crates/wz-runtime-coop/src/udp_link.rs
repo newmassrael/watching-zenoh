@@ -995,11 +995,14 @@ impl<P, C: CellFlag> DatagramFlow<P, C> {
     pub(crate) fn check_copied(&self, sent: LinkSendOutcome) -> LinkSendOutcome {
         // A datagram link keeps no slot past its send, so every slot out is with the session,
         // which holds one for each of its conduits at most: a link that lends the slots its
-        // session needs has one more for this frame.
+        // session needs has one more for this frame. One that lends fewer, as its stack chose
+        // (`TxAsk::exactly`) or its session's count bounds it, refuses the frame instead, which
+        // the session counts.
         debug_assert!(
             sent != LinkSendOutcome::Dropped(LinkDropCause::NoTxSlot)
                 || self.tx.slots() < SESSION_TX_SLOTS,
-            "a datagram link that lends its session's slots had none for a frame"
+            "a datagram link that lends its session the slots it needs had none for a frame: \
+             a slot is back at its send, so the session holds one per conduit at most"
         );
         sent
     }
