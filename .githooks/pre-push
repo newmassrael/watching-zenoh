@@ -1617,6 +1617,12 @@ round_fed_gates=(
     "lane_digest.py --check"
     "lane_input_closure.py --selftest"
     "gate_ledger.py --selftest"
+    # The postsubmit tier's plan, culprit search and flake reading, and the quarantine list of
+    # flaky lanes against the lane declaration and the calendar: round-fed by
+    # deploy/quarantine.json and lanes.toml, a text read with no build.
+    "postsubmit.py --selftest"
+    "quarantine_gate.py --selftest"
+    "quarantine_gate.py --check"
 )
 # ⚠ The module and its ARGUMENTS are expanded separately, and that too is
 # forced rather than chosen: `scripts/lib/"${cmd[@]}"` attaches the prefix to
