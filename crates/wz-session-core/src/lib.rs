@@ -2089,6 +2089,10 @@ pub mod reply_hold;
 #[cfg(feature = "storage-profile")]
 pub mod peer_tables;
 
+// A peer's table lent with its owner's one key handle: what a caller outside the crate reaches a
+// table's rows through, so none lends a table another owner's handle.
+pub mod table_view;
+
 // The storage plane is the server layer's, in the wz-storage crate (server-layer split,
 // steps 2 to 4 and 9): the config data model (`storage_config`), the backend seam, the
 // service gate, the volume, the history backend, the strip-prefix transforms, replication

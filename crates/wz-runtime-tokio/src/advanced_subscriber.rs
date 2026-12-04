@@ -2485,9 +2485,9 @@ mod tests {
                 .observer()
                 .lock()
                 .unwrap()
-                .with_parts(|app_half, face_half| {
+                .with_parts(|app_half, mut face_half| {
                     app_half.liveliness_subscribers.dispatch_declare(
-                        &mut *face_half.tokens,
+                        face_half.tokens.reborrow(),
                         &make_decl_token(id, ke),
                         &hashbrown::HashMap::new(),
                     )
@@ -3468,9 +3468,9 @@ mod tests {
             .observer()
             .lock()
             .unwrap()
-            .with_parts(|app_half, face_half| {
+            .with_parts(|app_half, mut face_half| {
                 app_half.liveliness_subscribers.dispatch_declare(
-                    &mut *face_half.tokens,
+                    face_half.tokens.reborrow(),
                     &make_decl_token(93u64, &pub_adv_ke),
                     &HashMap::new(),
                 )
@@ -3954,9 +3954,9 @@ mod tests {
             .observer()
             .lock()
             .unwrap()
-            .with_parts(|app_half, face_half| {
+            .with_parts(|app_half, mut face_half| {
                 app_half.liveliness_subscribers.dispatch_declare(
-                    &mut *face_half.tokens,
+                    face_half.tokens.reborrow(),
                     &make_decl_token(token_id, &pub_adv_ke),
                     &HashMap::new(),
                 )
@@ -3976,9 +3976,9 @@ mod tests {
             .observer()
             .lock()
             .unwrap()
-            .with_parts(|app_half, face_half| {
+            .with_parts(|app_half, mut face_half| {
                 app_half.liveliness_subscribers.dispatch_declare(
-                    &mut *face_half.tokens,
+                    face_half.tokens.reborrow(),
                     &make_undecl_token(token_id),
                     &HashMap::new(),
                 )
@@ -4089,9 +4089,9 @@ mod tests {
             .observer()
             .lock()
             .unwrap()
-            .with_parts(|app_half, face_half| {
+            .with_parts(|app_half, mut face_half| {
                 app_half.liveliness_subscribers.dispatch_declare(
-                    &mut *face_half.tokens,
+                    face_half.tokens.reborrow(),
                     &make_decl_token(91u64, &pub_adv_ke),
                     &HashMap::new(),
                 )
@@ -4115,9 +4115,9 @@ mod tests {
             .observer()
             .lock()
             .unwrap()
-            .with_parts(|app_half, face_half| {
+            .with_parts(|app_half, mut face_half| {
                 app_half.liveliness_subscribers.dispatch_declare(
-                    &mut *face_half.tokens,
+                    face_half.tokens.reborrow(),
                     &make_decl_token(92u64, &pub_adv_ke),
                     &HashMap::new(),
                 )

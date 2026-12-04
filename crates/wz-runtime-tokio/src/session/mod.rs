@@ -3649,7 +3649,7 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
                 observer.with_parts(|app, face| {
                     let subscribers = &*app.subscribers;
                     app.remote_subscribers
-                        .reevaluate_matching(&*face.remote_subscribers, &|c| {
+                        .reevaluate_matching(face.remote_subscribers.shared(), &|c| {
                             c.matches_local(subscribers)
                         });
                 });
@@ -7863,7 +7863,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                     observer.with_parts(|app, face| {
                         let queryables = &*app.queryables;
                         app.remote_queryables
-                            .reevaluate_matching(&*face.remote_queryables, &|c| {
+                            .reevaluate_matching(face.remote_queryables.shared(), &|c| {
                                 c.matches_local(queryables)
                             });
                     });
@@ -9789,7 +9789,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             R::with_mutex_mut(&self.observer, |observer| {
                 observer.with_parts(|app, face| {
                     app.liveliness_subscribers.register(
-                        &*face.tokens,
+                        face.tokens.shared(),
                         interest_id,
                         &keyexpr_string,
                         history,
@@ -9993,7 +9993,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             R::with_mutex_mut(&self.observer, |observer| {
                 observer.with_parts(|app, face| {
                     app.liveliness_subscribers.register(
-                        &*face.tokens,
+                        face.tokens.shared(),
                         interest_id,
                         &resolved,
                         history,

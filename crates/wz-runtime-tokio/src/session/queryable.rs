@@ -779,7 +779,7 @@ pub(super) fn retire_queryable<R: SessionRuntime>(
             observer.with_parts(|app, face| {
                 let queryables = &*app.queryables;
                 app.remote_queryables
-                    .reevaluate_matching(&*face.remote_queryables, &|c| {
+                    .reevaluate_matching(face.remote_queryables.shared(), &|c| {
                         c.matches_local(queryables)
                     });
             });

@@ -496,7 +496,7 @@ fn a_lent_peers_interest_answers_drain_and_keep_their_rows() {
             .tables
             .subscribers
             .respond_to_subscriber_interest_borrowed(
-                &mut peers.subscribers,
+                peers.subscribers_mut(),
                 interest_id,
                 Some("demo/**"),
                 false,

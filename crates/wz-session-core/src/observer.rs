@@ -116,6 +116,7 @@ use crate::peer_tables::PeerTables;
 #[cfg(feature = "query-queryable")]
 use crate::query::QueryableRegistry;
 use crate::reply::ReplyRegistry;
+use crate::table_view::{TableView, TableViewMut};
 // The drains are generic over the sink traits, so the AP's `SessionLinkActions` and an MCU sink
 // drive the same observer.
 use crate::response_sink::{DeclareReplySink, LivelinessGetPrune, ResponseSink};
@@ -435,18 +436,18 @@ pub struct ObserverAppRef<'a> {
 /// ([`ApplicationLayerObserver::face`]).
 pub struct ObserverFace<'a> {
     /// The peer's key aliases and the interests it asked.
-    pub subscribers: &'a mut crate::pubsub::SubscriberPeer,
+    pub subscribers: TableViewMut<'a, crate::pubsub::SubscriberPeer>,
     /// What the peer's queries are judged by.
     pub queries: &'a mut crate::query::QueryPeer,
     /// The subscribers the peer declared.
     #[cfg(feature = "declare-subscriber")]
-    pub remote_subscribers: &'a mut crate::declare::subscriber::RemoteSubscriberPeer,
+    pub remote_subscribers: TableViewMut<'a, crate::declare::subscriber::RemoteSubscriberPeer>,
     /// The queryables the peer declared.
     #[cfg(feature = "declare-queryable")]
-    pub remote_queryables: &'a mut crate::declare::queryable::RemoteQueryablePeer,
+    pub remote_queryables: TableViewMut<'a, crate::declare::queryable::RemoteQueryablePeer>,
     /// The tokens the peer declared.
     #[cfg(feature = "liveliness-subscriber")]
-    pub tokens: &'a mut crate::declare::liveliness_subscriber::PeerTokens,
+    pub tokens: TableViewMut<'a, crate::declare::liveliness_subscriber::PeerTokens>,
     /// The answers staged to the peer's liveliness interests.
     #[cfg(feature = "liveliness-token")]
     pub token_answers: &'a mut crate::declare::local_token::TokenAnswers,
@@ -457,25 +458,23 @@ pub struct ObserverFace<'a> {
     /// The session's liveliness gets pending on the peer.
     #[cfg(feature = "liveliness-get")]
     pub liveliness_gets: &'a mut LivelinessGetRegistry<crate::reply_sink::BoxedReplySink>,
-    /// The handle the peer's tables keep their keys through, lent to each of their operations.
-    pub keys: &'a <crate::bounded::Profile as crate::bounded::Storage>::Keys,
 }
 
 /// The face half of an [`ApplicationLayerObserver`], to read ([`ObserverFace`]).
 pub struct ObserverFaceRef<'a> {
     /// The peer's key aliases and the interests it asked.
-    pub subscribers: &'a crate::pubsub::SubscriberPeer,
+    pub subscribers: TableView<'a, crate::pubsub::SubscriberPeer>,
     /// What the peer's queries are judged by.
     pub queries: &'a crate::query::QueryPeer,
     /// The subscribers the peer declared.
     #[cfg(feature = "declare-subscriber")]
-    pub remote_subscribers: &'a crate::declare::subscriber::RemoteSubscriberPeer,
+    pub remote_subscribers: TableView<'a, crate::declare::subscriber::RemoteSubscriberPeer>,
     /// The queryables the peer declared.
     #[cfg(feature = "declare-queryable")]
-    pub remote_queryables: &'a crate::declare::queryable::RemoteQueryablePeer,
+    pub remote_queryables: TableView<'a, crate::declare::queryable::RemoteQueryablePeer>,
     /// The tokens the peer declared.
     #[cfg(feature = "liveliness-subscriber")]
-    pub tokens: &'a crate::declare::liveliness_subscriber::PeerTokens,
+    pub tokens: TableView<'a, crate::declare::liveliness_subscriber::PeerTokens>,
     /// The answers staged to the peer's liveliness interests.
     #[cfg(feature = "liveliness-token")]
     pub token_answers: &'a crate::declare::local_token::TokenAnswers,
@@ -485,8 +484,6 @@ pub struct ObserverFaceRef<'a> {
     /// The session's liveliness gets pending on the peer.
     #[cfg(feature = "liveliness-get")]
     pub liveliness_gets: &'a LivelinessGetRegistry<crate::reply_sink::BoxedReplySink>,
-    /// The handle the peer's tables keep their keys through, lent to each of their operations.
-    pub keys: &'a <crate::bounded::Profile as crate::bounded::Storage>::Keys,
 }
 
 /// The session's own gets pending on its peer, as an observer keeps them.
@@ -500,21 +497,21 @@ fn face_of<'a>(
     peers: &'a mut PeerTables,
     requesters: &'a mut ObserverRequesters,
 ) -> ObserverFace<'a> {
+    let keys = &peers.keys;
     ObserverFace {
-        subscribers: &mut peers.subscribers,
+        subscribers: TableViewMut::new(&mut peers.subscribers, keys),
         queries: &mut peers.queries,
         #[cfg(feature = "declare-subscriber")]
-        remote_subscribers: &mut peers.remote_subscribers,
+        remote_subscribers: TableViewMut::new(&mut peers.remote_subscribers, keys),
         #[cfg(feature = "declare-queryable")]
-        remote_queryables: &mut peers.remote_queryables,
+        remote_queryables: TableViewMut::new(&mut peers.remote_queryables, keys),
         #[cfg(feature = "liveliness-subscriber")]
-        tokens: &mut peers.tokens,
+        tokens: TableViewMut::new(&mut peers.tokens, keys),
         #[cfg(feature = "liveliness-token")]
         token_answers: &mut peers.token_answers,
         replies: &mut requesters.replies,
         #[cfg(feature = "liveliness-get")]
         liveliness_gets: &mut requesters.liveliness_gets,
-        keys: &peers.keys,
     }
 }
 
@@ -524,20 +521,19 @@ fn face_ref_of<'a>(
     requesters: &'a ObserverRequesters,
 ) -> ObserverFaceRef<'a> {
     ObserverFaceRef {
-        subscribers: &peers.subscribers,
+        subscribers: peers.subscribers(),
         queries: &peers.queries,
         #[cfg(feature = "declare-subscriber")]
-        remote_subscribers: &peers.remote_subscribers,
+        remote_subscribers: peers.remote_subscribers(),
         #[cfg(feature = "declare-queryable")]
-        remote_queryables: &peers.remote_queryables,
+        remote_queryables: peers.remote_queryables(),
         #[cfg(feature = "liveliness-subscriber")]
-        tokens: &peers.tokens,
+        tokens: peers.tokens(),
         #[cfg(feature = "liveliness-token")]
         token_answers: &peers.token_answers,
         replies: &requesters.replies,
         #[cfg(feature = "liveliness-get")]
         liveliness_gets: &requesters.liveliness_gets,
-        keys: &peers.keys,
     }
 }
 
@@ -768,8 +764,7 @@ impl ApplicationLayerObserver {
         let (peers, keys) = (&mut self.peers.subscribers, &self.peers.keys);
         self.app.with(|app| {
             app.tables.subscribers.register_sink_for_linked(
-                peers,
-                keys,
+                crate::table_view::TableViewMut::new(peers, keys),
                 keyexpr_pattern,
                 allowed_origin,
                 links,
@@ -808,8 +803,11 @@ impl ApplicationLayerObserver {
     /// Whether it was registered.
     pub fn unregister_subscriber(&mut self, id: crate::pubsub::SubscriptionId) -> bool {
         let (peers, keys) = (&mut self.peers.subscribers, &self.peers.keys);
-        self.app
-            .with(|app| app.tables.subscribers.unregister_for(peers, keys, id))
+        self.app.with(|app| {
+            app.tables
+                .subscribers
+                .unregister_for(crate::table_view::TableViewMut::new(peers, keys), id)
+        })
     }
 
     /// New observer with empty tables, held to the build's limits. Callers register through the
@@ -1369,8 +1367,7 @@ mod tests {
         let publisher = observer.with_parts(|app, face| {
             assert!(app.admits_matching_listener(), "an empty session has room");
             app.remote_subscribers.declare_matching_listener_seeded(
-                &*face.remote_subscribers,
-                &*face.keys,
+                face.remote_subscribers.shared(),
                 PublisherCriterion::any_locality("demo/held").expect("a short key"),
                 false,
                 BoxedMatchingSink::new(|_| {}),
@@ -1382,8 +1379,7 @@ mod tests {
                 "one listener of two is held"
             );
             app.remote_queryables.declare_matching_listener_seeded(
-                &*face.remote_queryables,
-                &*face.keys,
+                face.remote_queryables.shared(),
                 QuerierCriterion::new("demo/held", crate::locality::Locality::Any, false)
                     .expect("a short key"),
                 false,
@@ -1622,9 +1618,10 @@ mod tests {
             let half: Arc<dyn HalfLock> = Arc::new(TestHalf(Mutex::new(SlotObserver::new())));
             let mut registrar = ApplicationLayerObserver::sharing(Arc::clone(&half), &limits);
             let mut carrier = ApplicationLayerObserver::sharing(half, &limits);
-            carrier.with_parts(|app, face| {
-                face.subscribers.answer_subscriber_interest(
-                    &face.keys,
+            carrier.with_parts(|app, mut face| {
+                let (subscribers, keys) = face.subscribers.parts();
+                subscribers.answer_subscriber_interest(
+                    keys,
                     app.subscribers,
                     7,
                     Some("home/temp"),
@@ -1633,8 +1630,12 @@ mod tests {
                     true,
                 )
             });
-            carrier.with_parts(|_app, face| {
-                let _ = face.subscribers.take_staged_sub_interest_replies();
+            carrier.with_parts(|_app, mut face| {
+                let _ = face
+                    .subscribers
+                    .parts()
+                    .0
+                    .take_staged_sub_interest_replies();
             });
             let delivered = Arc::new(AtomicBool::new(false));
             let seen = Arc::clone(&delivered);
@@ -1652,8 +1653,10 @@ mod tests {
                 delivered.load(Ordering::SeqCst),
                 "the carrier delivers its record"
             );
-            let told = carrier.with_parts(|_app, face| {
+            let told = carrier.with_parts(|_app, mut face| {
                 face.subscribers
+                    .parts()
+                    .0
                     .take_staged_sub_interest_replies()
                     .iter()
                     .any(|item| {
@@ -1725,8 +1728,7 @@ mod tests {
                 let log = Arc::clone(&log);
                 kept.with_parts(|app, face| {
                     app.remote_subscribers.declare_matching_listener(
-                        &*face.remote_subscribers,
-                        &*face.keys,
+                        face.remote_subscribers.shared(),
                         key,
                         BoxedMatchingSink::new(move |matching| {
                             log.lock().unwrap().push((key, matching));
@@ -2302,8 +2304,7 @@ mod tests {
                 .tables
                 .liveliness_subscribers
                 .register(
-                    &observer.peers.tokens,
-                    &observer.peers.keys,
+                    crate::table_view::TableView::new(&observer.peers.tokens, &observer.peers.keys),
                     SUB_INTEREST,
                     "k/**",
                     history,
@@ -2566,8 +2567,10 @@ mod sub_interest_reply_tests {
             .tables
             .subscribers
             .respond_to_subscriber_interest_borrowed(
-                &mut observer.peers.subscribers,
-                &observer.peers.keys,
+                crate::table_view::TableViewMut::new(
+                    &mut observer.peers.subscribers,
+                    &observer.peers.keys,
+                ),
                 INTEREST,
                 Some("reenter/**"),
                 aggregate,
@@ -2865,8 +2868,10 @@ mod sub_interest_reply_tests {
             .tables
             .subscribers
             .respond_to_subscriber_interest_borrowed(
-                &mut observer.peers.subscribers,
-                &observer.peers.keys,
+                crate::table_view::TableViewMut::new(
+                    &mut observer.peers.subscribers,
+                    &observer.peers.keys,
+                ),
                 INTEREST,
                 Some("reenter/**"),
                 /*aggregate=*/ true,
@@ -2927,8 +2932,10 @@ mod sub_interest_reply_tests {
             .tables
             .subscribers
             .respond_to_subscriber_interest_borrowed(
-                &mut observer.peers.subscribers,
-                &observer.peers.keys,
+                crate::table_view::TableViewMut::new(
+                    &mut observer.peers.subscribers,
+                    &observer.peers.keys,
+                ),
                 INTEREST,
                 Some("reenter/a"),
                 /*aggregate=*/ true,
@@ -3018,8 +3025,10 @@ mod sub_interest_reply_tests {
             .tables
             .subscribers
             .respond_to_subscriber_interest_borrowed(
-                &mut observer.peers.subscribers,
-                &observer.peers.keys,
+                crate::table_view::TableViewMut::new(
+                    &mut observer.peers.subscribers,
+                    &observer.peers.keys,
+                ),
                 INTEREST,
                 Some("reenter/a"),
                 /*aggregate=*/ true,
@@ -3187,8 +3196,7 @@ mod history_replay_is_peer_scoped {
             .tables
             .liveliness_subscribers
             .register(
-                &observer.peers.tokens,
-                &observer.peers.keys,
+                crate::table_view::TableView::new(&observer.peers.tokens, &observer.peers.keys),
                 9,
                 "live/**",
                 true, // history: the replay fires inside `register`
@@ -3217,8 +3225,7 @@ mod history_replay_is_peer_scoped {
         let mut observer = ApplicationLayerObserver::new();
         // Same shape as the local token above, but arriving over the wire.
         observer.app.tables.liveliness_subscribers.dispatch_declare(
-            &mut observer.peers.tokens,
-            &observer.peers.keys,
+            crate::table_view::TableViewMut::new(&mut observer.peers.tokens, &observer.peers.keys),
             &crate::transport_profile::owned::DeclareOwnedVariant::CodecZenohDeclToken(
                 decl_token_nonlocal(41, 0, Some("live/theirs")),
             ),
@@ -3232,8 +3239,7 @@ mod history_replay_is_peer_scoped {
             .tables
             .liveliness_subscribers
             .register(
-                &observer.peers.tokens,
-                &observer.peers.keys,
+                crate::table_view::TableView::new(&observer.peers.tokens, &observer.peers.keys),
                 9,
                 "live/**",
                 true,
@@ -3729,8 +3735,7 @@ mod shared_half_tests {
         first
             .with_parts(|app, face| {
                 app.liveliness_subscribers.register(
-                    &*face.tokens,
-                    &*face.keys,
+                    face.tokens.shared(),
                     9,
                     "t/a",
                     false,
@@ -3948,9 +3953,10 @@ mod shared_half_reconcile_tests {
         let half: Arc<dyn HalfLock> = Arc::new(TestHalf(Mutex::new(SlotObserver::new())));
         let mut registrar = ApplicationLayerObserver::sharing(Arc::clone(&half), &limits);
         let mut carrier = ApplicationLayerObserver::sharing(half, &limits);
-        let current = carrier.with_parts(|app, face| {
-            face.subscribers.answer_subscriber_interest(
-                &face.keys,
+        let current = carrier.with_parts(|app, mut face| {
+            let (subscribers, keys) = face.subscribers.parts();
+            subscribers.answer_subscriber_interest(
+                keys,
                 app.subscribers,
                 7,
                 Some("demo/a"),
@@ -3960,8 +3966,12 @@ mod shared_half_reconcile_tests {
             )
         });
         assert_eq!(current, 0, "nothing subscribes yet");
-        carrier.with_parts(|_app, face| {
-            let _ = face.subscribers.take_staged_sub_interest_replies();
+        carrier.with_parts(|_app, mut face| {
+            let _ = face
+                .subscribers
+                .parts()
+                .0
+                .take_staged_sub_interest_replies();
         });
         let id = registrar
             .with_app(|app| app.subscribers.register("demo/a", |_| {}))
@@ -3975,8 +3985,10 @@ mod shared_half_reconcile_tests {
             extensions: crate::driver_loop::FrameExtensions::new(),
         };
         carrier.dispatch_event(IterationEvent::Poll(&idle));
-        let told = carrier.with_parts(|_app, face| {
+        let told = carrier.with_parts(|_app, mut face| {
             face.subscribers
+                .parts()
+                .0
                 .take_staged_sub_interest_replies()
                 .iter()
                 .any(|item| {

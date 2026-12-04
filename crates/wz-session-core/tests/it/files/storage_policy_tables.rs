@@ -257,33 +257,39 @@ mod declarations {
         /// hard or the build's quota is the capacity, taken where neither refuses; the ids
         /// that fit are all there either way.
         pub(crate) fn fills_to_n_and_refuses_at_n_plus_one<P: Storage<Keys = InlineKeys>>() {
-            let keys = wz_session_core::bounded::InlineKeys::default();
             let mut table: RemoteSubscriberTable<NoopDeclSink, NoopUndeclSink, P> =
                 RemoteSubscriberTable::default();
             let mut peer: RemoteSubscriberPeer<P> = RemoteSubscriberPeer::default();
             let aliases = PeerAliases::<P>::default();
             for m in &declares(caps::MAX_REMOTE_DECLS + 1, sub) {
                 table.dispatch_declare(
-                    &mut peer,
-                    &keys,
+                    wz_session_core::table_view::TableViewMut::inline(&mut peer),
                     &m.body,
                     MappingSpaces::<P, P>::for_aliases(&aliases, None),
                 );
             }
             if held_to_n::<P>() {
                 assert_eq!(
-                    (peer.declared_count(&keys,), peer.refusals(&keys,)),
+                    (
+                        wz_session_core::table_view::TableView::inline(&peer).declared_count(),
+                        wz_session_core::table_view::TableView::inline(&peer).refusals()
+                    ),
                     (caps::MAX_REMOTE_DECLS, 1)
                 );
-                assert!(!peer.has_matching(&keys, &format!("peer/{}", caps::MAX_REMOTE_DECLS + 1)));
+                assert!(!wz_session_core::table_view::TableView::inline(&peer)
+                    .has_matching(&format!("peer/{}", caps::MAX_REMOTE_DECLS + 1)));
             } else {
                 assert_eq!(
-                    (peer.declared_count(&keys,), peer.refusals(&keys,)),
+                    (
+                        wz_session_core::table_view::TableView::inline(&peer).declared_count(),
+                        wz_session_core::table_view::TableView::inline(&peer).refusals()
+                    ),
                     (caps::MAX_REMOTE_DECLS + 1, 0)
                 );
-                assert!(peer.has_matching(&keys, &format!("peer/{}", caps::MAX_REMOTE_DECLS + 1)));
+                assert!(wz_session_core::table_view::TableView::inline(&peer)
+                    .has_matching(&format!("peer/{}", caps::MAX_REMOTE_DECLS + 1)));
             }
-            assert!(peer.has_matching(&keys, "peer/1"));
+            assert!(wz_session_core::table_view::TableView::inline(&peer).has_matching("peer/1"));
         }
 
         /// A flood of one session's peer table is that session's own: the other
@@ -291,7 +297,6 @@ mod declarations {
         pub(crate) fn one_peer_flooding_leaves_the_other_untouched<
             P: Storage<Keys = InlineKeys>,
         >() {
-            let keys = wz_session_core::bounded::InlineKeys::default();
             let mut table: RemoteSubscriberTable<NoopDeclSink, NoopUndeclSink, P> =
                 RemoteSubscriberTable::default();
             let mut flooded: RemoteSubscriberPeer<P> = RemoteSubscriberPeer::default();
@@ -299,25 +304,28 @@ mod declarations {
             let aliases = PeerAliases::<P>::default();
             for m in &declares(caps::MAX_REMOTE_DECLS + 4, sub) {
                 table.dispatch_declare(
-                    &mut flooded,
-                    &keys,
+                    wz_session_core::table_view::TableViewMut::inline(&mut flooded),
                     &m.body,
                     MappingSpaces::<P, P>::for_aliases(&aliases, None),
                 );
             }
             let one = sub(3, "quiet/three");
             table.dispatch_declare(
-                &mut quiet,
-                &keys,
+                wz_session_core::table_view::TableViewMut::inline(&mut quiet),
                 &one.body,
                 MappingSpaces::<P, P>::for_aliases(&aliases, None),
             );
             assert_eq!(
-                (quiet.declared_count(&keys,), quiet.refusals(&keys,)),
+                (
+                    wz_session_core::table_view::TableView::inline(&quiet).declared_count(),
+                    wz_session_core::table_view::TableView::inline(&quiet).refusals()
+                ),
                 (1, 0)
             );
-            assert!(quiet.has_matching(&keys, "quiet/three"));
-            assert!(!quiet.has_matching(&keys, "peer/1"));
+            assert!(
+                wz_session_core::table_view::TableView::inline(&quiet).has_matching("quiet/three")
+            );
+            assert!(!wz_session_core::table_view::TableView::inline(&quiet).has_matching("peer/1"));
         }
     }
 
@@ -331,37 +339,40 @@ mod declarations {
         }
 
         pub(crate) fn fills_to_n_and_refuses_at_n_plus_one<P: Storage<Keys = InlineKeys>>() {
-            let keys = wz_session_core::bounded::InlineKeys::default();
             let mut table: RemoteQueryableTable<NoopDeclSink, NoopUndeclSink, P> =
                 RemoteQueryableTable::default();
             let mut peer: RemoteQueryablePeer<P> = RemoteQueryablePeer::default();
             let aliases = PeerAliases::<P>::default();
             for m in &declares(caps::MAX_REMOTE_DECLS + 1, qbl) {
                 table.dispatch_declare(
-                    &mut peer,
-                    &keys,
+                    wz_session_core::table_view::TableViewMut::inline(&mut peer),
                     &m.body,
                     MappingSpaces::<P, P>::for_aliases(&aliases, None),
                 );
             }
             if held_to_n::<P>() {
                 assert_eq!(
-                    (peer.declared_count(&keys,), peer.refusals(&keys,)),
+                    (
+                        wz_session_core::table_view::TableView::inline(&peer).declared_count(),
+                        wz_session_core::table_view::TableView::inline(&peer).refusals()
+                    ),
                     (caps::MAX_REMOTE_DECLS, 1)
                 );
             } else {
                 assert_eq!(
-                    (peer.declared_count(&keys,), peer.refusals(&keys,)),
+                    (
+                        wz_session_core::table_view::TableView::inline(&peer).declared_count(),
+                        wz_session_core::table_view::TableView::inline(&peer).refusals()
+                    ),
                     (caps::MAX_REMOTE_DECLS + 1, 0)
                 );
             }
-            assert!(peer.has_matching(&keys, "peer/1"));
+            assert!(wz_session_core::table_view::TableView::inline(&peer).has_matching("peer/1"));
         }
 
         pub(crate) fn one_peer_flooding_leaves_the_other_untouched<
             P: Storage<Keys = InlineKeys>,
         >() {
-            let keys = wz_session_core::bounded::InlineKeys::default();
             let mut table: RemoteQueryableTable<NoopDeclSink, NoopUndeclSink, P> =
                 RemoteQueryableTable::default();
             let mut flooded: RemoteQueryablePeer<P> = RemoteQueryablePeer::default();
@@ -369,21 +380,22 @@ mod declarations {
             let aliases = PeerAliases::<P>::default();
             for m in &declares(caps::MAX_REMOTE_DECLS + 4, qbl) {
                 table.dispatch_declare(
-                    &mut flooded,
-                    &keys,
+                    wz_session_core::table_view::TableViewMut::inline(&mut flooded),
                     &m.body,
                     MappingSpaces::<P, P>::for_aliases(&aliases, None),
                 );
             }
             let one = qbl(3, "quiet/three");
             table.dispatch_declare(
-                &mut quiet,
-                &keys,
+                wz_session_core::table_view::TableViewMut::inline(&mut quiet),
                 &one.body,
                 MappingSpaces::<P, P>::for_aliases(&aliases, None),
             );
             assert_eq!(
-                (quiet.declared_count(&keys,), quiet.refusals(&keys,)),
+                (
+                    wz_session_core::table_view::TableView::inline(&quiet).declared_count(),
+                    wz_session_core::table_view::TableView::inline(&quiet).refusals()
+                ),
                 (1, 0)
             );
         }
@@ -407,27 +419,31 @@ mod declarations {
         }
 
         pub(crate) fn fills_to_n_and_refuses_at_n_plus_one<P: Storage<Keys = InlineKeys>>() {
-            let keys = wz_session_core::bounded::InlineKeys::default();
             let mut table: LivelinessSubscriberTable<NoopTokenSink, P> =
                 LivelinessSubscriberTable::default();
             let mut peer: PeerTokens<P> = PeerTokens::default();
             let aliases = PeerAliases::<P>::default();
             for m in &declares(caps::MAX_REMOTE_DECLS + 1, tok) {
                 table.dispatch_declare(
-                    &mut peer,
-                    &keys,
+                    wz_session_core::table_view::TableViewMut::inline(&mut peer),
                     &m.body,
                     MappingSpaces::<P, P>::for_aliases(&aliases, None),
                 );
             }
             if held_to_n::<P>() {
                 assert_eq!(
-                    (peer.count(&keys,), peer.refusals(&keys,)),
+                    (
+                        wz_session_core::table_view::TableView::inline(&peer).count(),
+                        wz_session_core::table_view::TableView::inline(&peer).refusals()
+                    ),
                     (caps::MAX_REMOTE_DECLS, 1)
                 );
             } else {
                 assert_eq!(
-                    (peer.count(&keys,), peer.refusals(&keys,)),
+                    (
+                        wz_session_core::table_view::TableView::inline(&peer).count(),
+                        wz_session_core::table_view::TableView::inline(&peer).refusals()
+                    ),
                     (caps::MAX_REMOTE_DECLS + 1, 0)
                 );
             }
@@ -436,7 +452,6 @@ mod declarations {
         pub(crate) fn one_peer_flooding_leaves_the_other_untouched<
             P: Storage<Keys = InlineKeys>,
         >() {
-            let keys = wz_session_core::bounded::InlineKeys::default();
             let mut table: LivelinessSubscriberTable<NoopTokenSink, P> =
                 LivelinessSubscriberTable::default();
             let mut flooded: PeerTokens<P> = PeerTokens::default();
@@ -444,20 +459,24 @@ mod declarations {
             let aliases = PeerAliases::<P>::default();
             for m in &declares(caps::MAX_REMOTE_DECLS + 4, tok) {
                 table.dispatch_declare(
-                    &mut flooded,
-                    &keys,
+                    wz_session_core::table_view::TableViewMut::inline(&mut flooded),
                     &m.body,
                     MappingSpaces::<P, P>::for_aliases(&aliases, None),
                 );
             }
             let one = tok(3, "quiet/three");
             table.dispatch_declare(
-                &mut quiet,
-                &keys,
+                wz_session_core::table_view::TableViewMut::inline(&mut quiet),
                 &one.body,
                 MappingSpaces::<P, P>::for_aliases(&aliases, None),
             );
-            assert_eq!((quiet.count(&keys,), quiet.refusals(&keys,)), (1, 0));
+            assert_eq!(
+                (
+                    wz_session_core::table_view::TableView::inline(&quiet).count(),
+                    wz_session_core::table_view::TableView::inline(&quiet).refusals()
+                ),
+                (1, 0)
+            );
         }
     }
 

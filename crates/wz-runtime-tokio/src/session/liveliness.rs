@@ -1592,7 +1592,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
         R::with_mutex_mut(&self.observer, |observer| {
             observer.with_parts(|app, face| {
                 app.liveliness_subscribers.register(
-                    &*face.tokens,
+                    face.tokens.shared(),
                     interest_id,
                     &keyexpr,
                     history,

@@ -949,7 +949,7 @@ impl<R: SessionRuntime, T: TimeSource> Querier<R, T> {
             obs.with_parts(|app, face| {
                 app.admits_matching_listener().then(|| {
                     app.remote_queryables.declare_matching_listener_seeded(
-                        &*face.remote_queryables,
+                        face.remote_queryables.shared(),
                         criterion,
                         local,
                         sink,

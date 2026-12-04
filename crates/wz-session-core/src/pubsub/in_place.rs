@@ -97,7 +97,7 @@ impl Fallback {
 }
 
 /// What a Push the in-place receive path lent comes to before anyone is handed it
-/// ([`SubscriberPeer::lend_in_place`]): the sample to hand to each subscriber its key reaches
+/// (`SubscriberPeer::lend_in_place`): the sample to hand to each subscriber its key reaches
 /// from a peer; `None` for nothing to hand anyone (a record that is not a Push, a body or a key
 /// the delivery drops, the session's own sample echoed back); [`OwedToProjection`] for a Push
 /// the lent form does not represent, which its owned projection delivers.
@@ -194,6 +194,44 @@ fn lent_body<'s, 'f>(push: &'s PushRead<'f>) -> Result<Option<LentBody<'s, 'f>>,
     }
 }
 
+/// What its set lends of the peer's aliases and interests, to write: each operation lent the
+/// set's key handle.
+impl<'v, Q: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<Q>> {
+    /// Lend a Push the in-place receive path read: the sample its subscribers are handed, over the
+    /// frame, this side's table and `room`, for a caller that hands it to the subscribers itself
+    /// (`SessionTables::pin_subscribers`). `subs` are the subscriptions the
+    /// sample is delivered to, read for our own id space alone. What the sample borrows of this
+    /// side (the peer's literal, the room a key is composed in) is written only by the reading of
+    /// this peer's records, so it holds for as long as the caller reads no other.
+    ///
+    /// A Push the lent form does not represent is counted, as the dispatch counts it, and is
+    /// [`OwedToProjection`]: the caller hands out its owned projection
+    /// (`Self::project_in_place`).
+    pub fn lend_in_place<'a: 'v, L: LocalSubscribers>(
+        self,
+        subs: &L,
+        record: &InPlaceRecord<'a, '_>,
+        room: &'v mut LentRoom<Q>,
+    ) -> LentPush<'v> {
+        let (table, keys) = self.into_parts();
+        table.lend_in_place(keys, subs, record, room)
+    }
+
+    /// The owned projection of the Push `record` lends, which the lent form does not represent
+    /// ([`OwedToProjection`]): the sample the copying receive delivers for it, owned, so whoever
+    /// hands it out holds nothing of this side. `None` for a record that is no Push, one the
+    /// projection drops, and every one in a build that lends only (`rx-lent-only`).
+    #[cfg(feature = "alloc")]
+    pub fn project_in_place<L: LocalSubscribers>(
+        &mut self,
+        subs: &L,
+        record: &InPlaceRecord<'_, '_>,
+    ) -> Option<crate::sample::Sample> {
+        let (table, keys) = self.parts();
+        table.project_in_place(keys, subs, record)
+    }
+}
+
 impl<Q: Storage> SubscriberPeer<Q> {
     /// Deliver a Push the in-place receive path lent: the subscriber side of
     /// [`IterationEvent::InPlace`](crate::driver_loop::IterationEvent::InPlace).
@@ -260,7 +298,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
     /// A Push the lent form does not represent is counted, as the dispatch counts it, and is
     /// [`OwedToProjection`]: the caller hands out its owned projection
     /// (`Self::project_in_place`).
-    pub fn lend_in_place<'s, 'a: 's, L: LocalSubscribers>(
+    pub(crate) fn lend_in_place<'s, 'a: 's, L: LocalSubscribers>(
         &'s mut self,
         keys: &'s Q::Keys,
         subs: &L,
@@ -304,7 +342,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
     /// hands it out holds nothing of this side. `None` for a record that is no Push, one the
     /// projection drops, and every one in a build that lends only (`rx-lent-only`).
     #[cfg(feature = "alloc")]
-    pub fn project_in_place<L: LocalSubscribers>(
+    pub(crate) fn project_in_place<L: LocalSubscribers>(
         &mut self,
         keys: &Q::Keys,
         subs: &L,
@@ -1184,7 +1222,7 @@ mod tests {
             7,
             crate::qos::Priority::DEFAULT,
         );
-        table.dispatch_record(side, &keys, &record);
+        table.dispatch_record(crate::table_view::TableViewMut::new(side, &keys), &record);
         let seen = seen.lock().unwrap();
         seen.iter().map(|s| s.keyexpr.clone()).collect()
     }

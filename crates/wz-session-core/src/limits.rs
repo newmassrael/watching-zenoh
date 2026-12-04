@@ -630,14 +630,7 @@ mod enforcement {
         observer.with_parts(|app_half, face_half| {
             app_half
                 .liveliness_subscribers
-                .register(
-                    &*face_half.tokens,
-                    &*face_half.keys,
-                    index as u64,
-                    &key,
-                    false,
-                    sink,
-                )
+                .register(face_half.tokens.shared(), index as u64, &key, false, sink)
                 .map(|_| ())
         })
     }
@@ -843,12 +836,11 @@ mod enforcement {
             .subscribers
             .interest_staging_refusals()
             .future_interests;
-        observer.with_parts(|app_half, face_half| {
+        observer.with_parts(|app_half, mut face_half| {
             app_half
                 .subscribers
                 .respond_to_subscriber_interest_borrowed(
-                    &mut *face_half.subscribers,
-                    &*face_half.keys,
+                    face_half.subscribers.reborrow(),
                     index as u64,
                     None,
                     false,
@@ -875,7 +867,7 @@ mod enforcement {
         admits_what_the_build_admitted::<MaxInboundSubInterests>(
             caps::MAX_INBOUND_SUB_INTERESTS,
             future_interest,
-            |o| o.face_ref().subscribers.interest_count(&o.face_ref().keys),
+            |o| o.face_ref().subscribers.interest_count(),
         );
     }
 
@@ -893,13 +885,7 @@ mod enforcement {
                 for interest in 0..3 {
                     sub_interest(&mut observer, interest, false, true);
                 }
-                assert_eq!(
-                    observer
-                        .face_ref()
-                        .subscribers
-                        .interest_count(&observer.face_ref().keys,),
-                    2
-                );
+                assert_eq!(observer.face_ref().subscribers.interest_count(), 2);
                 assert_eq!(
                     observer.face_ref().subscribers.interest_staging_refusals(),
                     crate::pubsub::SubInterestRefusals {
@@ -915,13 +901,7 @@ mod enforcement {
                 // The peer cancels its first interest: the place it held is taken again.
                 sub_interest(&mut observer, 0, false, false);
                 sub_interest(&mut observer, 3, false, true);
-                assert_eq!(
-                    observer
-                        .face_ref()
-                        .subscribers
-                        .interest_count(&observer.face_ref().keys,),
-                    2
-                );
+                assert_eq!(observer.face_ref().subscribers.interest_count(), 2);
                 assert_eq!(
                     observer
                         .face_ref()
@@ -944,12 +924,11 @@ mod enforcement {
         current: bool,
         future: bool,
     ) -> usize {
-        observer.with_parts(|app_half, face_half| {
+        observer.with_parts(|app_half, mut face_half| {
             app_half
                 .subscribers
                 .respond_to_subscriber_interest_borrowed(
-                    &mut *face_half.subscribers,
-                    &*face_half.keys,
+                    face_half.subscribers.reborrow(),
                     interest_id,
                     None,
                     false,
@@ -1122,12 +1101,11 @@ mod enforcement {
         {
             let mut observer = ApplicationLayerObserver::with_limits(&SessionLimits::defaults());
             for interest in 0..admitted as u64 {
-                observer.with_parts(|app_half, face_half| {
+                observer.with_parts(|app_half, mut face_half| {
                     app_half
                         .subscribers
                         .respond_to_subscriber_interest_borrowed(
-                            &mut *face_half.subscribers,
-                            &*face_half.keys,
+                            face_half.subscribers.reborrow(),
                             interest,
                             None,
                             false,
@@ -1337,10 +1315,9 @@ mod enforcement {
         let declare = wz_session_core_test_support::declare_envelope_decl_kexpr(
             wz_session_core_test_support::decl_kexpr(id, &declared_key("alias", id)),
         );
-        observer.with_parts(|app_half, face_half| {
+        observer.with_parts(|app_half, mut face_half| {
             app_half.subscribers.dispatch(
-                &mut *face_half.subscribers,
-                face_half.keys,
+                face_half.subscribers.reborrow(),
                 &crate::network_message::NetworkMessage::Declare(std::boxed::Box::new(declare)),
                 crate::sample::Reliability::Reliable,
             )
@@ -1352,10 +1329,9 @@ mod enforcement {
         let undeclare = wz_session_core_test_support::declare_envelope_undecl_kexpr(
             wz_session_core_test_support::undecl_kexpr(id),
         );
-        observer.with_parts(|app_half, face_half| {
+        observer.with_parts(|app_half, mut face_half| {
             app_half.subscribers.dispatch(
-                &mut *face_half.subscribers,
-                face_half.keys,
+                face_half.subscribers.reborrow(),
                 &crate::network_message::NetworkMessage::Declare(std::boxed::Box::new(undeclare)),
                 crate::sample::Reliability::Reliable,
             )
@@ -1364,9 +1340,8 @@ mod enforcement {
 
     #[cfg(feature = "codec-declare")]
     fn alias_tally(observer: &ApplicationLayerObserver) -> (usize, u32) {
-        let keys = crate::bounded::InlineKeys::default();
         let peer = observer.face_ref().subscribers;
-        (peer.alias_count(&keys), peer.alias_refusals(&keys))
+        (peer.alias_count(), peer.alias_refusals())
     }
 
     /// `MAX_PEER_KEYEXPR_ALIASES` with nothing stated.
@@ -1395,18 +1370,12 @@ mod enforcement {
                     alias(&mut observer, id);
                 }
                 assert_eq!(
-                    observer
-                        .face_ref()
-                        .subscribers
-                        .resolve_inbound_mapping(&observer.face_ref().keys, 3),
+                    observer.face_ref().subscribers.resolve_inbound_mapping(3),
                     None,
                     "the refused alias names nothing"
                 );
                 assert_eq!(
-                    observer
-                        .face_ref()
-                        .subscribers
-                        .resolve_inbound_mapping(&observer.face_ref().keys, 2),
+                    observer.face_ref().subscribers.resolve_inbound_mapping(2),
                     Some(declared_key("alias", 2))
                 );
             },
@@ -1422,10 +1391,9 @@ mod enforcement {
                 Some(&declared_key("subscriber", id)),
             ),
         );
-        observer.with_parts(|app_half, face_half| {
+        observer.with_parts(|app_half, mut face_half| {
             app_half.remote_subscribers.dispatch_declare(
-                &mut *face_half.remote_subscribers,
-                &*face_half.keys,
+                face_half.remote_subscribers.reborrow(),
                 &body,
                 &no_aliases(),
             )
@@ -1437,10 +1405,9 @@ mod enforcement {
         let body = crate::transport_profile::owned::DeclareOwnedVariant::CodecZenohUndeclSubscriber(
             wz_session_core_test_support::undecl_subscriber(id),
         );
-        observer.with_parts(|app_half, face_half| {
+        observer.with_parts(|app_half, mut face_half| {
             app_half.remote_subscribers.dispatch_declare(
-                &mut *face_half.remote_subscribers,
-                &*face_half.keys,
+                face_half.remote_subscribers.reborrow(),
                 &body,
                 &no_aliases(),
             )
@@ -1449,9 +1416,8 @@ mod enforcement {
 
     #[cfg(feature = "declare-subscriber")]
     fn remote_subscriber_tally(observer: &ApplicationLayerObserver) -> (usize, u32) {
-        let keys = crate::bounded::InlineKeys::default();
         let peer = observer.face_ref().remote_subscribers;
-        (peer.declared_count(&keys), peer.refusals(&keys))
+        (peer.declared_count(), peer.refusals())
     }
 
     #[cfg(feature = "declare-queryable")]
@@ -1463,10 +1429,9 @@ mod enforcement {
                 Some(&declared_key("queryable", id)),
             ),
         );
-        observer.with_parts(|app_half, face_half| {
+        observer.with_parts(|app_half, mut face_half| {
             app_half.remote_queryables.dispatch_declare(
-                &mut *face_half.remote_queryables,
-                &*face_half.keys,
+                face_half.remote_queryables.reborrow(),
                 &body,
                 &no_aliases(),
             )
@@ -1478,10 +1443,9 @@ mod enforcement {
         let body = crate::transport_profile::owned::DeclareOwnedVariant::CodecZenohUndeclQueryable(
             wz_session_core_test_support::undecl_queryable(id),
         );
-        observer.with_parts(|app_half, face_half| {
+        observer.with_parts(|app_half, mut face_half| {
             app_half.remote_queryables.dispatch_declare(
-                &mut *face_half.remote_queryables,
-                &*face_half.keys,
+                face_half.remote_queryables.reborrow(),
                 &body,
                 &no_aliases(),
             )
@@ -1490,9 +1454,8 @@ mod enforcement {
 
     #[cfg(feature = "declare-queryable")]
     fn remote_queryable_tally(observer: &ApplicationLayerObserver) -> (usize, u32) {
-        let keys = crate::bounded::InlineKeys::default();
         let peer = observer.face_ref().remote_queryables;
-        (peer.declared_count(&keys), peer.refusals(&keys))
+        (peer.declared_count(), peer.refusals())
     }
 
     #[cfg(feature = "liveliness-subscriber")]
@@ -1500,10 +1463,9 @@ mod enforcement {
         let body = crate::transport_profile::owned::DeclareOwnedVariant::CodecZenohDeclToken(
             wz_session_core_test_support::decl_token(id, 0, Some(&declared_key("token", id))),
         );
-        observer.with_parts(|app_half, face_half| {
+        observer.with_parts(|app_half, mut face_half| {
             app_half.liveliness_subscribers.dispatch_declare(
-                &mut *face_half.tokens,
-                &*face_half.keys,
+                face_half.tokens.reborrow(),
                 &body,
                 &no_aliases(),
             )
@@ -1515,10 +1477,9 @@ mod enforcement {
         let body = crate::transport_profile::owned::DeclareOwnedVariant::CodecZenohUndeclToken(
             wz_session_core_test_support::undecl_token(id),
         );
-        observer.with_parts(|app_half, face_half| {
+        observer.with_parts(|app_half, mut face_half| {
             app_half.liveliness_subscribers.dispatch_declare(
-                &mut *face_half.tokens,
-                &*face_half.keys,
+                face_half.tokens.reborrow(),
                 &body,
                 &no_aliases(),
             )
@@ -1528,11 +1489,8 @@ mod enforcement {
     #[cfg(feature = "liveliness-subscriber")]
     fn peer_token_tally(observer: &ApplicationLayerObserver) -> (usize, u32) {
         (
-            observer.face_ref().tokens.count(&observer.face_ref().keys),
-            observer
-                .face_ref()
-                .tokens
-                .refusals(&observer.face_ref().keys),
+            observer.face_ref().tokens.count(),
+            observer.face_ref().tokens.refusals(),
         )
     }
 
@@ -2552,28 +2510,14 @@ mod enforcement {
                     assert_eq!(
                         observer.with_parts(|app_half, face_half| app_half
                             .liveliness_subscribers
-                            .register(
-                                &*face_half.tokens,
-                                &*face_half.keys,
-                                1,
-                                "abc",
-                                false,
-                                sink()
-                            )
+                            .register(face_half.tokens.shared(), 1, "abc", false, sink())
                             .err()),
                         too_long
                     );
                     assert_eq!(
                         observer.with_parts(|app_half, face_half| app_half
                             .liveliness_subscribers
-                            .register(
-                                &*face_half.tokens,
-                                &*face_half.keys,
-                                2,
-                                "ab",
-                                false,
-                                sink()
-                            )),
+                            .register(face_half.tokens.shared(), 2, "ab", false, sink())),
                         Ok(true)
                     );
                     assert_eq!(

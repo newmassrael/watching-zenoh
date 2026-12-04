@@ -182,11 +182,12 @@ fn the_whole_admin_surface_is_served_by_one_get_with_zero_allocations() {
     let mut peers = session();
     let messages = [get(1, "@/a1b2/peer/**")];
     let (_, allocations) = allocations_during(|| {
+        let peers = peers.views_mut();
         QueryPeer::default().dispatch_messages(
             &mut registry,
             &messages,
-            peers.subscribers.mapping_spaces(&peers.keys),
-            &mut peers.replies,
+            peers.subscribers.shared().mapping_spaces(),
+            peers.replies,
             &mut peers.finals.of_link(PEER_LINK, 0),
         );
     });
@@ -254,20 +255,22 @@ fn a_leg_past_the_reply_buffer_is_refused_counted_and_typed_while_the_others_are
     let wildcard = [get(1, "@/a1b2/peer/**")];
     let config_only = [get(2, "@/a1b2/peer/config")];
     let (_, allocations) = allocations_during(|| {
+        let a_views = a.views_mut();
         QueryPeer::default().dispatch_messages(
             &mut registry,
             &wildcard,
-            a.subscribers.mapping_spaces(&a.keys),
-            &mut a.replies,
-            &mut a.finals.of_link(PEER_LINK, 0),
+            a_views.subscribers.shared().mapping_spaces(),
+            a_views.replies,
+            &mut a_views.finals.of_link(PEER_LINK, 0),
         );
         // A second session asks the leg that fits, after the first was refused.
+        let b_views = b.views_mut();
         QueryPeer::default().dispatch_messages(
             &mut registry,
             &config_only,
-            b.subscribers.mapping_spaces(&b.keys),
-            &mut b.replies,
-            &mut b.finals.of_link(PEER_LINK, 0),
+            b_views.subscribers.shared().mapping_spaces(),
+            b_views.replies,
+            &mut b_views.finals.of_link(PEER_LINK, 0),
         );
     });
     let a_replies = staged(&a);

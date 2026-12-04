@@ -243,12 +243,13 @@ mod tests {
         use wz_session_core::declare_build::build_declare_subscriber;
         let peer = &mut set.peer;
         let declare = build_declare_subscriber(1, 0, Some(key)).expect("a declaration");
+        let views = peer.views_mut();
         app.remote_subscribers.dispatch_declare(
-            &mut peer.remote_subscribers,
+            views.remote_subscribers,
             &declare.body,
-            peer.subscribers.mapping_spaces(&peer.keys),
+            views.subscribers.shared().mapping_spaces(),
         );
-        peer.remote_subscribers.has_matching(&peer.keys, key)
+        peer.remote_subscribers().has_matching(key)
     }
 
     /// A face added to an on-use session takes the first free place, its set built where its
@@ -287,11 +288,7 @@ mod tests {
         let next = faces.add(&mut sets, 6).expect("the place is free again");
         assert_eq!(next.at(), 1);
         assert!(
-            !faces
-                .of(6)
-                .peer
-                .remote_subscribers
-                .has_matching(&faces.of(6).peer.keys, key),
+            !faces.of(6).peer.remote_subscribers().has_matching(key),
             "the next face's set holds nothing of the last's"
         );
         assert!(declares_on(&mut app, faces.of(6), key));
@@ -321,9 +318,9 @@ mod tests {
         let (app, mut departed, mut sets) = many(&limits, keys, 2, true);
         let mut faces = TestFaces::with_dial(&mut sets);
         let face = faces.add(&mut sets, 5).expect("a place is free");
-        let peer_rows = faces.of(5).peer.subscribers.alias_rows();
+        let peer_rows = faces.of(5).peer.subscribers().alias_rows();
         faces.of(5).hold_aliases_for(GROUP_FACE_ALIASES);
-        let held = faces.of(5).peer.subscribers.alias_rows();
+        let held = faces.of(5).peer.subscribers().alias_rows();
         if MaxPeerKeyexprAliasesHeld::select(Quota::at_most(GROUP_FACE_ALIASES)).is_err() {
             // A domain that states no such quota leaves the face at a peer's rows.
             assert_eq!(held, peer_rows);
@@ -336,7 +333,7 @@ mod tests {
         faces.remove(&mut departed, face);
         faces.add(&mut sets, 6).expect("the place is free again");
         assert_eq!(
-            faces.of(6).peer.subscribers.alias_rows(),
+            faces.of(6).peer.subscribers().alias_rows(),
             peer_rows,
             "the place's next face is counted as a peer's"
         );
@@ -453,17 +450,16 @@ mod tests {
                 let key = std::format!("demo/{id}/{token}");
                 let declare = build_declare_token(token, 0, Some(&key)).expect("a declaration");
                 let (_, subscribers) = state.app.tables.liveliness_mut();
-                peer.tokens.dispatch_declare_historical(
-                    &peer.keys,
+                peer.tokens_mut().dispatch_declare_historical(
                     subscribers,
                     &mut state.delivery,
                     &declare.body,
-                    peer.subscribers.mapping_spaces(&peer.keys),
+                    peer.subscribers().mapping_spaces(),
                     false,
                 );
             }
             assert_eq!(
-                peer.tokens.count(&peer.keys),
+                peer.tokens().count(),
                 2,
                 "face {id} holds its peer's tokens"
             );

@@ -2047,16 +2047,14 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         };
         #[cfg(feature = "declare-subscriber")]
         self.remote_subscribers.dispatch_messages_of_kind(
-            &mut peers.remote_subscribers,
-            &peers.keys,
+            crate::table_view::TableViewMut::new(&mut peers.remote_subscribers, &peers.keys),
             messages,
             peer_table,
             &own,
         );
         #[cfg(feature = "declare-queryable")]
         self.remote_queryables.dispatch_messages_of_kind(
-            &mut peers.remote_queryables,
-            &peers.keys,
+            crate::table_view::TableViewMut::new(&mut peers.remote_queryables, &peers.keys),
             messages,
             peer_table,
             &own,
@@ -2370,16 +2368,14 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         };
         #[cfg(feature = "declare-subscriber")]
         self.remote_subscribers.dispatch_record_of_kind(
-            &mut peers.remote_subscribers,
-            &peers.keys,
+            crate::table_view::TableViewMut::new(&mut peers.remote_subscribers, &peers.keys),
             record,
             peer_table,
             &own,
         );
         #[cfg(feature = "declare-queryable")]
         self.remote_queryables.dispatch_record_of_kind(
-            &mut peers.remote_queryables,
-            &peers.keys,
+            crate::table_view::TableViewMut::new(&mut peers.remote_queryables, &peers.keys),
             record,
             peer_table,
             &own,
@@ -2675,8 +2671,10 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
             dropped = dropped.saturating_add(
                 self.remote_subscribers
                     .flush_declarations_on_link_loss_of_kind(
-                        &mut peers.remote_subscribers,
-                        &peers.keys,
+                        crate::table_view::TableViewMut::new(
+                            &mut peers.remote_subscribers,
+                            &peers.keys,
+                        ),
                         &own,
                     ),
             );
@@ -2686,8 +2684,10 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
             dropped = dropped.saturating_add(
                 self.remote_queryables
                     .flush_declarations_on_link_loss_of_kind(
-                        &mut peers.remote_queryables,
-                        &peers.keys,
+                        crate::table_view::TableViewMut::new(
+                            &mut peers.remote_queryables,
+                            &peers.keys,
+                        ),
                         &own,
                     ),
             );
@@ -4675,8 +4675,7 @@ mod tests {
             .tables
             .subscribers
             .respond_to_subscriber_interest_borrowed(
-                &mut f.peers.subscribers,
-                &f.peers.keys,
+                crate::table_view::TableViewMut::new(&mut f.peers.subscribers, &f.peers.keys),
                 9,
                 Some("ours/x"),
                 false,
@@ -4719,8 +4718,7 @@ mod tests {
             .tables
             .subscribers
             .respond_to_subscriber_interest_borrowed(
-                &mut f.peers.subscribers,
-                &f.peers.keys,
+                crate::table_view::TableViewMut::new(&mut f.peers.subscribers, &f.peers.keys),
                 9,
                 Some("ours/x"),
                 false,
@@ -5376,8 +5374,7 @@ mod placed_tests {
             .tables
             .subscribers
             .respond_to_subscriber_interest_borrowed(
-                &mut peer,
-                &keys,
+                crate::table_view::TableViewMut::new(&mut peer, &keys),
                 7,
                 Some("demo/a"),
                 false,

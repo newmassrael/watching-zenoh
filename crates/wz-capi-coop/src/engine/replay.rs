@@ -1621,7 +1621,9 @@ fn transfer_rows<C: ClockSource + 'static, L: CoopLinks + 'static>(
     link: FaceLink,
     places: Range<usize>,
     mut end: Option<Delta<'static>>,
-    #[cfg(feature = "interest-answer")] mut asked: Option<&mut SubscriberPeer<crate::FacePolicy>>,
+    #[cfg(feature = "interest-answer")] mut asked: Option<
+        wz_session_core::table_view::TableViewMut<'_, SubscriberPeer<crate::FacePolicy>>,
+    >,
     legs: &mut Legs<'_, C, L>,
 ) -> Transferred {
     let Some(wire) = wire.filter(|_| !legs.lends_no_link()) else {
@@ -1669,7 +1671,7 @@ fn transfer_rows<C: ClockSource + 'static, L: CoopLinks + 'static>(
                 row,
                 delta,
                 &mut None,
-                asked.as_deref_mut().map(|peer| (peer, tables)),
+                asked.as_mut().map(|peer| (peer.reborrow(), tables)),
             )
             .took();
             #[cfg(not(feature = "interest-answer"))]
@@ -1799,9 +1801,9 @@ fn asked_by<'r>(
     asks: bool,
     facts: Option<&super::UpFacts>,
     row: &'r mut super::registry::FaceRow,
-) -> Option<&'r mut SubscriberPeer<crate::FacePolicy>> {
+) -> Option<wz_session_core::table_view::TableViewMut<'r, SubscriberPeer<crate::FacePolicy>>> {
     let client = facts.and_then(|facts| facts.whatami) == Some(WhatAmI::Client.to_wire());
-    (asks && client).then_some(&mut row.peer.subscribers)
+    (asks && client).then(|| row.peer.subscribers_mut())
 }
 
 /// What a tell to a face whose peer may be told only what it asks came to ([`tell_face`]).
@@ -1841,9 +1843,12 @@ fn tell_face<C: ClockSource + 'static, L: CoopLinks + 'static>(
     row: Option<DeclaredRow>,
     delta: &Delta<'_>,
     entry: &mut EntryAt,
-    asked: Option<(&mut SubscriberPeer<crate::FacePolicy>, &super::CoopTables)>,
+    asked: Option<(
+        wz_session_core::table_view::TableViewMut<'_, SubscriberPeer<crate::FacePolicy>>,
+        &super::CoopTables,
+    )>,
 ) -> Telling {
-    let Some((peer, tables)) = asked else {
+    let Some((mut peer, tables)) = asked else {
         return Telling::Told(legs.tell(at, wire, row, delta, entry));
     };
     let mut took = Some(true);
