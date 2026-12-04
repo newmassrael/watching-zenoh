@@ -380,11 +380,11 @@ mod tests {
     /// The text a link's reading of `written` keeps, behind `#`.
     fn kept(written: &str) -> alloc::string::String {
         let view = read_endpoint(written);
-        let mut out = alloc::string::String::new();
+        let mut out: FixedText<64> = FixedText::new();
         view.link_config(view.scheme.pico_config_keys().unwrap_or_default())
             .text("#")
             .write(&mut out);
-        out
+        alloc::string::String::from(out.finish().expect("64 bytes hold the text"))
     }
 
     /// A link reads its keys up to the first it does not know, the last value of a key given twice

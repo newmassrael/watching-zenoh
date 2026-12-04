@@ -4146,6 +4146,12 @@ impl<P: Storage> SubscriberPeer<P> {
         self.naming.aliases_mut(keys).reset();
         #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
         self.interests.forget(keys);
+        // A build that keeps neither the aliases nor the interests keeps nothing under the keys.
+        #[cfg(not(any(
+            feature = "storage-profile",
+            all(feature = "declare-subscriber", feature = "interest-answer")
+        )))]
+        let _ = keys;
         // The next peer on this slot is not known to be the last one.
         self.set_class(None);
     }

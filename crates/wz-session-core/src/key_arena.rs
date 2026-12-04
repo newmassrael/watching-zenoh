@@ -776,30 +776,9 @@ impl<const BYTES: usize> KeyArena<BYTES> {
 // SAFETY: both fields are `MaybeUninit`, valid as any bytes; an arena not yet opened holds no key.
 unsafe impl<const BYTES: usize> ZeroEmpty for KeyArena<BYTES> {}
 
-/// Join each table of the region at `region` to its rows and to the region's key arena, as
-/// `lines` describes them: the one body that makes a zeroed region of the build's shape a session's
-/// tables, each holding no value, with no plan walked and nothing lent.
-///
-/// # Safety
-/// `lines` describes the region at `region` and its seq lines are as [`place_seqs`] requires;
-/// each of its key lines is the offset, in the region, of the [`LentKeys`] of a table that holds no
-/// key, aligned for it; `keys` is the space of an arena that outlives every table so joined.
-///
-/// [`place_seqs`]: crate::bounded::place_seqs
-pub unsafe fn place_region<const MAX: usize>(
-    region: NonNull<u8>,
-    keys: KeySpace,
-    lines: &RegionLines<MAX>,
-) {
-    // SAFETY: the caller's contract for the seq lines.
-    unsafe { crate::bounded::place_seqs(region, lines.seq_lines()) };
-    // SAFETY: the caller's contract for the key lines.
-    unsafe { join_keys(region, keys, lines.key_lines()) };
-}
-
 /// Lend each table `lines` describes, at `base`, its rows by `lend` as `counts` states, and join it
-/// to the key arena `keys`: [`place_region`]'s walk of the same description where a plan lends the
-/// rows from an arena ([`lend_seqs`]) rather than a region keeping them.
+/// to the key arena `keys`: the one walk of a description, its rows lent from an arena
+/// ([`lend_seqs`]).
 ///
 /// # Safety
 /// `lines` describes what lies at `base` and its seq lines are as [`lend_seqs`] requires; each of
