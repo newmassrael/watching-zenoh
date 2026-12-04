@@ -649,22 +649,34 @@ mod tests {
         }
     }
 
-    /// The bytes of a sample record in a build with the storage profile, which needs the allocator,
-    /// when the record still held the owned hints' cells and the view it was read off: 232 with
-    /// and without `pubsub-ts-stack`, read by `size_of` on x86_64.
-    #[cfg(all(feature = "storage-profile", target_pointer_width = "64"))]
-    const RECORD_WITH_HINTS_BYTES: usize = 232;
+    /// The bytes of a sample record in each form of the build, as `size_of` reads them on
+    /// x86_64: the fields a storage profile, the timestamp stack and the link's peer each add (the
+    /// timestamp stack needs the allocator, which selects a storage profile). A form whose record
+    /// has to grow moves its number here, where the change is seen.
+    #[cfg(target_pointer_width = "64")]
+    const RECORD_BYTES: usize = match (
+        cfg!(feature = "storage-profile"),
+        cfg!(feature = "pubsub-ts-stack"),
+        cfg!(feature = "link-peer"),
+    ) {
+        (false, _, false) => 112,
+        (false, _, true) => 128,
+        (true, false, false) => 176,
+        (true, true, false) => 184,
+        (true, false, true) => 192,
+        (true, true, true) => 208,
+    };
 
-    /// A sample record is plain data no larger than the record that held the hints' cells and the
-    /// view: a copy of it is a copy of its parts. Turned red by a field that grows the record past
-    /// it, or one that gives it drop glue.
-    #[cfg(all(feature = "storage-profile", target_pointer_width = "64"))]
+    /// A sample record is plain data no larger than its form's measured size: a copy of it is a
+    /// copy of its parts. Turned red by a field that grows the record past its form's number, or
+    /// one that gives it drop glue.
+    #[cfg(target_pointer_width = "64")]
     #[test]
-    fn a_sample_record_is_plain_data_no_larger_than_the_one_with_hints() {
+    fn a_sample_record_is_plain_data_no_larger_than_its_forms_size() {
         const {
             assert!(
-                core::mem::size_of::<SampleRef<'static>>() <= RECORD_WITH_HINTS_BYTES,
-                "a sample record grew past the one that held the hints' cells and the view"
+                core::mem::size_of::<SampleRef<'static>>() <= RECORD_BYTES,
+                "a sample record grew past its form's number"
             );
             assert!(
                 !core::mem::needs_drop::<SampleRef<'static>>(),
