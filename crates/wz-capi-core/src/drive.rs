@@ -7309,6 +7309,70 @@ mod tests {
         state.close();
     }
 
+    /// A session whose ABI bounds no pending get (zenoh's API, a zenoh-pico library whose objects
+    /// are the heap's) asks a get with more gets pending than the build's bound, where one bounded
+    /// at the build's value refuses it. The CONTROL is the bounded session. Turned red by a bound
+    /// read from the build where the stance states none.
+    #[cfg(all(feature = "peer", feature = "query"))]
+    #[test]
+    fn a_session_of_no_pending_bound_asks_past_the_builds_bound() {
+        let past = wz_session_core::caps::MAX_PENDING_QUERIES;
+        let ask = |state: &SessionState| {
+            let mut opts = wz_session_core::query_options::QueryOptions::get();
+            opts.allowed_destination = wz_session_core::locality::Locality::Remote;
+            wz_capi_port::SessionEngine::get(
+                &*state.shared,
+                wz_capi_port::GetAsk {
+                    keyexpr: "demo/unbound",
+                    wire: &wz_capi_port::WireKey::literal(),
+                    of: wz_capi_port::GetOf::Query(&opts),
+                },
+                None,
+                wz_capi_port::ReplyCallback::shared(|_| {}),
+            )
+        };
+        for (bounds, refused) in [
+            (
+                crate::pending_gets::PendingGetBounds {
+                    queries: Some(past),
+                    liveliness_gets: None,
+                },
+                true,
+            ),
+            (crate::pending_gets::PendingGetBounds::UNBOUNDED, false),
+        ] {
+            let state = open_blocking(
+                Vec::new(),
+                Vec::new(),
+                SessionTls::default(),
+                WhatAmI::Peer,
+                DialPhase::ONCE,
+                OpenStance {
+                    pending_gets: bounds,
+                    ..peer_stance()
+                },
+            )
+            .expect("a peer opens");
+            // The build's bound of gets held pending, each by its place.
+            let held: Vec<_> = (0..past)
+                .map(|_| {
+                    state
+                        .shared
+                        .pending_queries
+                        .admit()
+                        .expect("a place within the build's bound")
+                })
+                .collect();
+            assert_eq!(
+                ask(&state) == Err(wz_capi_port::Refusal::TableFull),
+                refused,
+                "{bounds:?}"
+            );
+            drop(held);
+            state.close();
+        }
+    }
+
     /// The close returns after a get's end that runs on a thread the drive is not: a get that
     /// reached nobody ends inside its issue, on the program's thread, and while its drop runs
     /// there a close made on a third thread waits for it, as zenoh-pico's close waits for the
