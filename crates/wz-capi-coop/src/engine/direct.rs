@@ -9211,6 +9211,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         own: Option<&dyn SendTo<C, SinkOf<L>>>,
         spent: bool,
     ) {
+        #[cfg(test)]
+        self.takes.plan_place_waits.fetch_add(1, Ordering::Relaxed);
         // SAFETY: as in `Self::write_leg_now`, of the hold.
         let mut send = unsafe { face.site.hold_send() };
         let wire = send
@@ -9251,8 +9253,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // the place (`Self::leg_refused`).
         let planned = face.legs.leg(slot.at());
         let leg = planned.filter(|leg| face.legs.on_its_link(*leg));
-        // The operation's own message is told its outcome on the face whatever it is, a leg
-        // written on no link among them, so an operation that asked the face takes it back.
+        // The operation's own message is told its outcome on the face whatever it is, so an
+        // operation that asked the face takes it back; a leg written on no link is told as one
+        // whose link ended before the write, which it is.
         let own = own.map(|own| Noted {
             own,
             took: core::cell::Cell::new(false),
@@ -9262,6 +9265,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // gave up for it.
         let mut left = 0u16;
         let mut given_up = 0u16;
+        let on_link = leg.is_some() && wire.is_some();
         if let (Some(leg), Some(wire)) = (leg, wire) {
             #[cfg(test)]
             {
@@ -9318,12 +9322,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         }
         // Told once its entry is written: an entry left for room is told by the write that sends
         // it, and the entries a write of part of the leg sent are no more the leg's. An entry the
-        // reader's write gave up for room was not taken, whatever its send answered.
+        // reader's write gave up for room was not taken, whatever its send answered. A leg that met
+        // no link of its face is told as such, so a peer's get passes over the face.
         let own_told =
             own.is_some() && planned.is_some_and(|leg| tells_own(slot.plan(), leg.entries & !left));
         if let Some(own) = own.filter(|_| own_told) {
-            let took = own.took.get() && !tells_own(slot.plan(), given_up);
-            own.own.told(at, took);
+            if on_link {
+                let took = own.took.get() && !tells_own(slot.plan(), given_up);
+                own.own.told(at, took);
+            } else {
+                own.own.told_no_link(at);
+            }
         }
         if left != 0 {
             face.legs.step_aside(slot.at(), left);

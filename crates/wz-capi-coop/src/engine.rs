@@ -2283,6 +2283,10 @@ pub(crate) struct Takes {
     /// How many legs were written (`Self::legs_written`).
     #[cfg(wz_plans)]
     pub(crate) legs_counted: core::sync::atomic::AtomicUsize,
+    /// The writers of a plan that waited for a face's send place another sender held
+    /// (`direct`'s `CoopEngine::write_leg_waiting`), counted as each began its wait.
+    #[cfg(wz_plans)]
+    pub(crate) plan_place_waits: core::sync::atomic::AtomicUsize,
     /// The legs of a plan found at their write on a link the face holds no more, or on no link,
     /// and so written to no link: the face's next link is told by its replay.
     #[cfg(wz_plans)]
@@ -6804,7 +6808,8 @@ struct GetSend<'a> {
     /// (`Core::passes_ended_links`), read by the decision under the session's lock.
     passes_ended: core::cell::Cell<bool>,
     /// Whether the link of the face sent to last ended under its send, which the session passes
-    /// over (`face_took`): what that face's `Self::told` notes.
+    /// over (`face_took`), or before a plan's write reached the face (`Self::told_no_link`):
+    /// what that face's `Self::told` notes.
     ended_now: core::cell::Cell<bool>,
     /// The places of the faces whose link ended under the send and which the session passes over:
     /// no refusal of theirs is the get's.
@@ -6836,6 +6841,15 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for GetSend<'_>
         let mut noted = column.get();
         let _ = noted.owe(at, wz_session_core::get_legs::LegOwes::Final);
         column.set(noted);
+    }
+
+    // A leg the plan's write found on no link was decided on a link that ended before the write:
+    // passed over where the session passes over a link that ends under its send, and the link's
+    // refusal otherwise, as `face_took` reads a link that ends under the send itself.
+    #[cfg(wz_plans)]
+    fn told_no_link(&self, at: usize) {
+        self.ended_now.set(self.passes_ended.get());
+        <Self as SendTo<C, D>>::told(self, at, false);
     }
 }
 
@@ -6908,6 +6922,41 @@ fn a_gets_message_notes_only_the_faces_whose_link_took_it() {
     );
     assert!(!took.owes(2), "a face whose link refused it is not noted");
     assert!(!took.owes(0), "CONTROL: a face never told is not noted");
+}
+
+/// A get's leg the plan's write found on no link, its link having ended before the write, is noted
+/// as a face whose link ended where the session passes over such a face (a peer's), and is left
+/// the link's refusal where it does not (a client's), as a link that ends under the send itself
+/// is (`face_took`). Turned red by a `told_no_link` that leaves a peer's face unnoted, which
+/// refuses the get for a link the face no longer holds, or that notes a client's face, which
+/// answers its get as one that reached nobody.
+#[cfg(all(test, feature = "query", feature = "std", wz_plans))]
+#[test]
+fn a_gets_leg_written_on_no_link_is_passed_over_by_a_peer_alone() {
+    use crate::tests::PosixLinks;
+    use wz_runtime_posix::PosixClock;
+    use wz_session_core::get_legs::LegColumn;
+    for passes_ended in [true, false] {
+        let send = GetSend {
+            keyexpr: "demo/a",
+            abi: (0, Some("demo/a")),
+            request: None,
+            rid: core::cell::Cell::new(7),
+            refused: core::cell::Cell::new(None),
+            took: core::cell::Cell::new(registry::GetColumn::NONE),
+            passes_ended: core::cell::Cell::new(passes_ended),
+            ended_now: core::cell::Cell::new(false),
+            ended: core::cell::Cell::new(registry::GetColumn::NONE),
+        };
+        <GetSend<'_> as SendTo<PosixClock, SinkOf<PosixLinks>>>::told_no_link(&send, 2);
+        assert_eq!(
+            send.ended.get().owes(2),
+            passes_ended,
+            "passes over ended links: {passes_ended}"
+        );
+        assert!(!send.took.get().owes(2), "no link took it");
+        assert!(!send.ended_now.get(), "the note is that face's alone");
+    }
 }
 
 /// The leg of the get `get` held at place `at` of its column, whose request or Interest did not go
