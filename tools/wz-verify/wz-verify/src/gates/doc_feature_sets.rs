@@ -28,12 +28,12 @@ use wz_corpus::Corpus;
 use crate::gate::{Context, Gate, Report};
 use crate::text::py_str_list;
 
-const ALL_FEATURES: &str = "--all-features";
-const NO_DEFAULT_FEATURES: &str = "--no-default-features";
-const METADATA_KEY: &str = "wz-docs";
+pub const ALL_FEATURES: &str = "--all-features";
+pub const NO_DEFAULT_FEATURES: &str = "--no-default-features";
+pub const METADATA_KEY: &str = "wz-docs";
 const TARGETS_KEY: &str = "clippy-targets";
 const KEEPS_KEY: &str = "keeps";
-const ALL_TARGETS: &str = "--all-targets";
+pub const ALL_TARGETS: &str = "--all-targets";
 /// The cargo target selectors a set may narrow its targets to.
 const TARGET_SELECTORS: [&str; 6] = [
     ALL_TARGETS,
@@ -155,7 +155,7 @@ Exit: 0 sets printed; 1 usage or the workspace could not be read; 2 the manifest
 type Features = Vec<(String, Vec<String>)>;
 
 /// One configuration: its label and its features.
-type Set = (String, Vec<String>);
+pub type Set = (String, Vec<String>);
 
 /// Python's truth of a value read from JSON.
 fn truthy(value: Option<&J>) -> bool {
@@ -437,7 +437,7 @@ fn declared_keeps(package: &J) -> Result<BTreeMap<String, Vec<String>>, String> 
 }
 
 /// `[(label, cargo arguments)]` a lane that builds each largest configuration's targets runs.
-fn clippy_arguments(package: &J) -> Result<Vec<Set>, String> {
+pub fn clippy_arguments(package: &J) -> Result<Vec<Set>, String> {
     let targets = declared_targets(package)?;
     Ok(cargo_arguments(package)?
         .into_iter()
