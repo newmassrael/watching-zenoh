@@ -2030,7 +2030,7 @@ impl State {
             #[cfg(feature = "advanced-recovery")]
             on_job: None,
             #[cfg(feature = "advanced-recovery")]
-            contract: AdvancedContract::Zenoh,
+            contract: AdvancedContract::default(),
         }
     }
 
@@ -2291,7 +2291,8 @@ impl State {
     fn parts(&mut self) -> (&mut Sources<SourceKey, SourceRow>, Outlet<'_>) {
         // Under zenoh-pico's contract a source's job waits for the history get's end.
         #[cfg(feature = "advanced-history")]
-        let jobs_now = self.contract == AdvancedContract::Zenoh || self.global_pending_queries == 0;
+        let jobs_now =
+            self.contract.linked() == AdvancedContract::Zenoh || self.global_pending_queries == 0;
         #[cfg(all(feature = "advanced-recovery", not(feature = "advanced-history")))]
         let jobs_now = true;
         (
@@ -2845,7 +2846,7 @@ impl State {
         if self.global_pending_queries != 0 {
             return;
         }
-        let contract = self.contract;
+        let contract = self.contract.linked();
         let (sources, mut out) = self.parts();
         // The sequenced sources first, then the timestamped ones, as upstream's handler drains
         // its two maps.
@@ -2990,14 +2991,22 @@ impl State {
         job: Job,
         mut ask: impl FnMut(&mut Outlet<'_>, RecoveryRequest) -> bool,
     ) {
-        let waits = self.contract == AdvancedContract::ZenohPico;
+        let waits = self.contract.linked() == AdvancedContract::ZenohPico;
         #[cfg(feature = "advanced-history")]
         let history_pending = self.global_pending_queries != 0;
         #[cfg(not(feature = "advanced-history"))]
         let history_pending = false;
         let (sources, mut out) = self.parts();
         match job {
-            Job::Periodic => each_periodic(sources, |request| ask(&mut out, request)),
+            // Only an image that links the declaration's job ever ticks one; in another the
+            // arm is a constant false and its walk over every source is not linked.
+            Job::Periodic => {
+                if super::options::PeriodicJobs::AtDeclare.linked()
+                    == super::options::PeriodicJobs::AtDeclare
+                {
+                    each_periodic(sources, |request| ask(&mut out, request));
+                }
+            }
             Job::Source(word) => {
                 let tag = SourceTag::of_word(word);
                 let Some((SourceKey::Sequenced(source), SourceRow::Sequenced(state))) =
@@ -3085,7 +3094,7 @@ impl State {
         let global_pull_in_flight = self.global_pending_queries != 0;
         #[cfg(not(feature = "advanced-history"))]
         let global_pull_in_flight = false;
-        let contract = self.contract;
+        let contract = self.contract.linked();
         let key = SourceKey::Sequenced(source);
         let newly_seen = !self.sources.contains_key(&key);
         if newly_seen && global_pull_in_flight && contract == AdvancedContract::ZenohPico {

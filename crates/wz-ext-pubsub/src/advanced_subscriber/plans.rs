@@ -233,6 +233,9 @@ fn digits(n: u64) -> Digits {
 /// the age exactly; for an age of whole milliseconds it is the text `f64`'s `Display` writes for
 /// that number of seconds.
 #[cfg(feature = "advanced-history")]
+// Out of line: a contract's arm is a body of its own, which an image of the other contract alone
+// does not link (`AdvancedContract::linked`) and the cost gate reads by name.
+#[inline(never)]
 fn seconds_text(age: Duration) -> wz_session_core::text_out::FixedText<{ U64_DIGITS + 10 }> {
     use wz_session_core::text_out::TextOut as _;
     let mut text = wz_session_core::text_out::FixedText::new();
@@ -287,6 +290,7 @@ impl GetParameters {
         max_age: Option<Duration>,
     ) -> Self {
         let mut parameters = Self::none(contract);
+        let contract = contract.linked();
         let sample_depth = match contract {
             AdvancedContract::Zenoh => sample_depth,
             AdvancedContract::ZenohPico => sample_depth.filter(|&max| max > 0),
@@ -357,7 +361,7 @@ impl GetParameters {
             len: 0,
             anyke: false,
         };
-        if contract == AdvancedContract::ZenohPico {
+        if contract.linked() == AdvancedContract::ZenohPico {
             parameters.push(&[wz_session_core::selector_params::ANYKE_PARAM]);
             parameters.anyke = parameters.len != 0;
         }
@@ -603,7 +607,7 @@ pub fn parse_heartbeat_source(
     contract: crate::advanced_contract::AdvancedContract,
     keyexpr: &str,
 ) -> Option<AdvPublisherSource> {
-    match contract {
+    match contract.linked() {
         crate::advanced_contract::AdvancedContract::Zenoh => parse_zenoh_adv_key(keyexpr),
         crate::advanced_contract::AdvancedContract::ZenohPico => parse_pico_adv_key(keyexpr),
     }
@@ -618,6 +622,9 @@ pub fn parse_heartbeat_source(
 /// all zero (`_z_id_check`); then the kind, not read; then `@adv`. Any other key is dropped:
 /// zenoh-pico has no arm for a zid it cannot read.
 #[cfg(feature = "advanced-recovery")]
+// Out of line: a contract's arm is a body of its own, which an image of the other contract alone
+// does not link (`AdvancedContract::linked`) and the cost gate reads by name.
+#[inline(never)]
 fn parse_pico_adv_key(keyexpr: &str) -> Option<AdvPublisherSource> {
     let mut chunks = keyexpr.rsplit('/');
     let _meta = chunks.next()?;
@@ -695,6 +702,9 @@ fn c_strtoul_u32(text: &str) -> Option<u32> {
 /// timestamp" with "this key expression is broken"; the two want opposite
 /// responses from a caller.
 #[cfg(feature = "advanced-recovery")]
+// Out of line: a contract's arm is a body of its own, which an image of the other contract alone
+// does not link (`AdvancedContract::linked`) and the cost gate reads by name.
+#[inline(never)]
 fn parse_zenoh_adv_key(keyexpr: &str) -> Option<AdvPublisherSource> {
     // The chunks are walked, not collected: the four after the first `@adv` are all it reads.
     const CHUNK_SEPARATOR: wz_session_core::ascii_split::AsciiSep<1> =

@@ -292,6 +292,9 @@ pub const AGE_SECONDS_BYTES: usize = 20 + 1 + PLACES as usize;
 /// `0.10000000000000001`. The places are the `double`'s exact value rounded to nearest, ties to
 /// even, as a C library that prints a `double` exactly rounds it; they are worked out from its
 /// bits, so no formatter of core's is linked and no C library's is asked.
+// Out of line: a contract's arm is a body of its own, which an image of the other contract alone
+// does not link (`AdvancedContract::linked`) and the cost gate reads by name.
+#[inline(never)]
 pub fn age_seconds_text(ms: u64) -> FixedText<AGE_SECONDS_BYTES> {
     const SCALE: u128 = 10u128.pow(PLACES);
     // As C converts the `uint64_t`: to the nearest `double`.

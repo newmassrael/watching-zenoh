@@ -1155,7 +1155,10 @@ impl<E: EngineHolder> EngineSubscriber<E> {
         }
         // One job over every source from here, or one for each source as the machine meets it,
         // which the declaration starts none of.
-        match (options.periodic_queries_period(), options.periodic_jobs) {
+        match (
+            options.periodic_queries_period(),
+            options.periodic_jobs.linked(),
+        ) {
             (Some(period), PeriodicJobs::AtDeclare) => {
                 rows.periodic = Some(start_job(engine, shared, period, periodic_job::<E>)?);
             }
@@ -1390,7 +1393,7 @@ unsafe fn write_shared_part<E: EngineHolder>(
                         .as_ref()
                         .and_then(|h| h.sample_depth)
                         .unwrap_or(usize::MAX),
-                    period.is_some() && options.periodic_jobs == PeriodicJobs::PerSource,
+                    period.is_some() && options.periodic_jobs.linked() == PeriodicJobs::PerSource,
                     options.contract,
                 )
             },
