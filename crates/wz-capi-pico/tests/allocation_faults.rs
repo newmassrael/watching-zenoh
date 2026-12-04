@@ -25,12 +25,14 @@
 //! A run is the library and nothing more: the tokio runtime's lock-order checker, an instrument
 //! of a debug build that allocates a stack under std's backtrace lock, is off in it (`run_child`).
 //!
-//! What a build is held to depends on its memory, which `MEMORY_TAKEN_AT_OPEN` states. A build
-//! that takes a session's memory at `z_open` and none after answers every failed allocation with
-//! a named error and leaves nothing behind, and its traffic allocates nothing; both are asserted
-//! there. A heap build allocates as it runs and ends the process in the handler when an
-//! allocation fails; there each instrument measures and prints, and asserts what holds of every
-//! build (no other end of a run, no panic, the counter sees the heap's allocations).
+//! What a build is held to depends on its memory, which `MEMORY_TAKEN_AT_OPEN` and
+//! `CALLS_AFTER_OPEN_ALLOCATE` state. A build that answers a failed allocation of its open with a
+//! named error leaves nothing behind there, which is asserted; one whose open takes its memory
+//! from the heap ends the process in the handler, and the sweep measures and prints that. A call
+//! after the open allocates as it runs on a heap engine, and the sweep holds it to what every
+//! build owes (no other end of a run, no panic, the counter sees the heap's allocations); on an
+//! engine that took the session's memory at the open it allocates nothing, and neither does
+//! traffic between open sessions, which is asserted.
 //!
 //! The allocator and the two sessions over the pipe are `support/pipe_pair.rs`'s, which the
 //! no-heap measurement (`no_heap_after_open.rs`) shares; the allocator is installed below as this
@@ -61,13 +63,18 @@ use pipe_pair::{
     Injecting, Pair, DATA_KEY, DECLARED_KEY, LIVE_ALLOCATIONS, PANICS, WAIT_BOUND,
 };
 
-/// Whether this build takes a session's memory at `z_open` and none after. Then a failed
-/// allocation is answered with a named error and leaves nothing behind, and traffic between open
-/// sessions allocates nothing, and the tests below assert both. Both engines of this crate take
-/// their memory from the heap as a session runs, where a failed allocation ends the process in
-/// Rust's allocation-failure handler and every message allocates, so the tests measure and print
-/// that and assert what holds of every build. A fixed-memory build sets this from its feature.
+/// Whether this build answers every failed allocation with a named error and leaves nothing
+/// behind, its open included. Both engines of this crate take what an open reserves from the heap,
+/// where a failed allocation ends the process in Rust's allocation-failure handler, so the sweep
+/// of `z_open` measures and prints that and asserts what holds of every build. A fixed-memory
+/// build sets this from its feature.
 const MEMORY_TAKEN_AT_OPEN: bool = false;
+
+/// Whether the calls after a session's open take memory as they run. The tokio engine's do, from
+/// the heap. The cooperative engine takes a session's memory at `z_open` and none after (Layer
+/// C1nh holds that per operation family): there a declaration, a put and a get make no allocation
+/// for a failure to meet, and traffic between open sessions makes none.
+const CALLS_AFTER_OPEN_ALLOCATE: bool = cfg!(feature = "engine-tokio");
 
 /// The codes a call may answer a failed allocation with: pico's own for it
 /// (`_Z_ERR_SYSTEM_OUT_OF_MEMORY`).
@@ -119,6 +126,11 @@ impl Call {
         Call::Put,
         Call::Get,
     ];
+
+    /// Whether the call runs on a session already open, so takes what the open reserved.
+    fn after_open(self) -> bool {
+        !matches!(self, Call::Open)
+    }
 
     fn name(self) -> &'static str {
         match self {
@@ -588,6 +600,19 @@ fn sweep(call: Call) {
          {reference:?}",
         call.name()
     );
+    if call.after_open() && !CALLS_AFTER_OPEN_ALLOCATE {
+        assert_eq!(
+            reference.allocations,
+            0,
+            "{}: the session took its memory at the open, and a call on it allocates none",
+            call.name()
+        );
+        eprintln!(
+            "{} ({engine}): no allocation in the call, so no point of it to fail",
+            call.name()
+        );
+        return;
+    }
     if !MEMORY_TAKEN_AT_OPEN {
         assert!(
             reference.allocations > 0,
@@ -793,10 +818,10 @@ fn count_traffic(traffic: Traffic) {
          bytes for {COUNTED} messages, {:.1} a message",
         allocations as f64 / COUNTED as f64,
     );
-    if MEMORY_TAKEN_AT_OPEN {
+    if MEMORY_TAKEN_AT_OPEN || !CALLS_AFTER_OPEN_ALLOCATE {
         assert_eq!(
             allocations, 0,
-            "{traffic:?} between open sessions allocate nothing in a fixed-memory build"
+            "{traffic:?} between open sessions allocate nothing once the open took the memory"
         );
     } else {
         assert!(

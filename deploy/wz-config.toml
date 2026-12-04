@@ -5782,9 +5782,16 @@ Read only by a build with the app-transport capability.
 zenoh = "none"
 reason = "No key of upstream's configuration states it: a transport the program supplies is a wz capability."
 
+# The bound is never under one batch of either kind with a stream's two length bytes before it.
+# No build writes that floor: the resolver computes it from the batches the build states.
+[limit.derived]
+max_of = ["PICO_UNICAST_BATCH_BYTES", "PICO_MULTICAST_BATCH_BYTES"]
+plus = 2
+reason = "A link queues whole what it carries at once: a stream's frame of up to one unicast batch with its two length bytes, and a group's datagram of up to one multicast batch, which the program hands in by one call, as a datagram is not handed in in parts. A bound under either refuses that datagram whole (a call longer than the bound takes nothing), and a writer bound to a drive thread, which holds what the program did not take whole up to the bound, is refused its frame, so the link closes under traffic its own batches allow."
+
 [limit.pico_preset]
-value = 2050
-reason = "zenoh-pico reads a link into one buffer of one batch and queues nothing in front of it (`vendor/zenoh-pico/src/transport/unicast/transport.c` @ `ztu->_common._zbuf = _z_zbuf_make(zbuf_size);`). The preset holds one batch of the preset's PICO_UNICAST_BATCH_BYTES and PICO_MULTICAST_BATCH_BYTES (2,048) with the two bytes of a stream's length before it: the most the session reads of a link at once and the most a writer that cannot wait hands over. A link's storage, taken at its open, is that and one datagram's head and locator."
+derived = true
+reason = "zenoh-pico reads a link into one buffer of one batch and queues nothing in front of it (`vendor/zenoh-pico/src/transport/unicast/transport.c` @ `ztu->_common._zbuf = _z_zbuf_make(zbuf_size);`). The preset holds the least the bound is, one batch of PICO_UNICAST_BATCH_BYTES and PICO_MULTICAST_BATCH_BYTES at their presets with the two bytes of a stream's length before it: the most the session reads of a link at once and the most a writer that cannot wait hands over. A link's storage, taken at its open, is that and one datagram's head and locator."
 
 [[limit]]
 id = "EVENT_RING_SLOTS"
