@@ -514,6 +514,7 @@ dependencies = [
  "indexmap",
  "proc-macro2",
  "ra-ap-rustc_lexer",
+ "regex",
  "serde_json",
  "sha1_smol",
  "syn 2.0.119",

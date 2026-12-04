@@ -31,7 +31,9 @@ ra-ap-rustc_lexer = "=0.186.0"
 # token its byte range in the file, the coordinate the lexer's blanked text shares.
 syn = { version = "2.0.118", features = ["full", "visit"] }
 proc-macro2 = { version = "1.0.106", features = ["span-locations"] }
-regex = "1.12.4"
+# The engine every pattern the regex crate can write runs on (wz-corpus's pyre), so no \b of
+# those runs on a backtracking VM.
+regex = "=1.13.2"
 sha1_smol = "1.0.1"
 toml = "0.9.12"
 # Python's semantics where an output depends on them (wz-corpus's pyre, py, yaml, pytok): `re`

@@ -11,6 +11,14 @@
 //! One difference: under `A | I` the engines fold case by Unicode's rules, where Python folds
 //! only ASCII letters (`k` matches KELVIN SIGN here, not in Python).
 //!
+//! No `\b` runs on the backtracking VM where it can be helped. A pattern the regex crate can
+//! write (no lookaround, no backreference) runs there with the crate's own `\b` on a text whose
+//! characters the crate calls word characters exactly where Python's `\w` does, which is every
+//! ASCII text; on any other text a pattern that starts with a literal beside a `\b` is searched
+//! by each place the literal occurs, its boundaries checked with Python's `\w`, the rest
+//! anchored there on the crate. A `$` outside MULTILINE is `\z` to the crate on a text that
+//! does not end in a newline. What remains runs on fancy_regex's VM and fails closed.
+//!
 //! A search fails closed. An engine that cannot complete a search (fancy_regex's backtracking
 //! VM past its limit) is never read as "no match": each `try_` method hands the error back,
 //! naming the pattern and the file ([`reading`]), and the method without the prefix panics
@@ -124,10 +132,73 @@ pub const NONE: Flags = Flags::of(false, false, false, false, false);
 #[derive(Debug)]
 pub struct Re {
     pattern: String,
+    flags: Flags,
     search: Regex,
     anchored: Regex,
     full: Regex,
     groups: usize,
+    /// The pattern as the regex crate writes it, with its own `\b` and `\B` and `$` as `\z`;
+    /// none when it needs the backtracking VM (a lookaround, a backreference).
+    native: Option<Native>,
+    /// Whether the pattern has a `\b` or `\B`.
+    bounds: bool,
+    /// Whether the pattern has a `$` outside MULTILINE.
+    dollar: bool,
+    /// A pattern that starts with a literal a `\b` stands beside, searched by that literal.
+    literal: Option<Literal>,
+}
+
+/// A pattern on the regex crate: a search, and its match and fullmatch.
+#[derive(Debug)]
+struct Native {
+    search: regex::Regex,
+    anchored: regex::Regex,
+    full: regex::Regex,
+}
+
+impl Native {
+    fn new(rust: &str) -> Option<Native> {
+        let build = |p: String| regex::Regex::new(&p).ok();
+        Some(Native {
+            search: build(rust.to_string())?,
+            anchored: build(format!(r"\A(?:{rust})"))?,
+            full: build(format!(r"\A(?:{rust})\z"))?,
+        })
+    }
+
+    fn regex(&self, anchor: Anchor) -> &regex::Regex {
+        match anchor {
+            Anchor::Search => &self.search,
+            Anchor::Start => &self.anchored,
+            Anchor::Full => &self.full,
+        }
+    }
+}
+
+/// `[\b] LIT [\b] REST`: each place `LIT` occurs is a candidate, its boundaries are checked
+/// with Python's `\w`, and `LIT REST` runs on the regex crate from there.
+#[derive(Debug)]
+struct Literal {
+    lit: String,
+    lead: bool,
+    trail: bool,
+    rest: Native,
+}
+
+/// Where a match may lie: anywhere from a position, at the start, or over the whole text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Anchor {
+    Search,
+    Start,
+    Full,
+}
+
+/// How one text is searched: on the regex crate, by a literal, or on the backtracking VM.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Plan {
+    Native,
+    Literal,
+    Fancy,
 }
 
 /// One match: group 0 and the numbered groups.
@@ -167,13 +238,47 @@ impl<'t> Caps<'t> {
 
 /// Whether Python's `str.isalnum` calls a non-ASCII character alphanumeric.
 pub fn unicode_alnum(c: char) -> bool {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| Regex::new(r"\A[\p{L}\p{N}]\z").expect("a fixed class compiles"));
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    let re =
+        RE.get_or_init(|| regex::Regex::new(r"\A[\p{L}\p{N}]\z").expect("a fixed class compiles"));
     let mut buf = [0u8; 4];
-    match re.is_match(c.encode_utf8(&mut buf)) {
-        Ok(found) => found,
-        Err(e) => panic!("pyre: the class of a letter or number cannot be matched: {e}"),
+    re.is_match(c.encode_utf8(&mut buf))
+}
+
+/// Whether `c` is a word character to Python's `\w` (ASCII only under `re.ASCII`).
+fn is_word(c: char, ascii: bool) -> bool {
+    c == '_' || c.is_ascii_alphanumeric() || (!ascii && !c.is_ascii() && unicode_alnum(c))
+}
+
+/// Whether Python's `\b` holds at byte `at` of `text`.
+fn boundary(text: &str, at: usize, ascii: bool) -> bool {
+    let before = text[..at]
+        .chars()
+        .next_back()
+        .is_some_and(|c| is_word(c, ascii));
+    let after = text[at..].chars().next().is_some_and(|c| is_word(c, ascii));
+    before != after
+}
+
+/// Whether every character of `text` is a word character to the regex crate's `\w` exactly
+/// when it is one to Python's, so the crate's `\b` is Python's on it.
+fn words_agree(text: &str, ascii: bool) -> bool {
+    static UNICODE: OnceLock<regex::Regex> = OnceLock::new();
+    static ASCII: OnceLock<regex::Regex> = OnceLock::new();
+    if text.is_ascii() {
+        return true;
     }
+    let differ = if ascii {
+        ASCII.get_or_init(|| {
+            regex::Regex::new(r"[\w--[A-Za-z0-9_]]").expect("a fixed class compiles")
+        })
+    } else {
+        UNICODE.get_or_init(|| {
+            regex::Regex::new(r"[\w--[\p{L}\p{N}_]]|[[\p{L}\p{N}_]--\w]")
+                .expect("a fixed class compiles")
+        })
+    };
+    !differ.is_match(text)
 }
 
 thread_local! {
@@ -195,7 +300,9 @@ impl Re {
     /// flags at its start are read as well).
     pub fn new(pattern: &str, flags: Flags) -> Re {
         let (body, flags) = leading_flags(pattern, flags);
-        let rust = translate(body, flags);
+        let (rust, _) = translate(body, flags, false);
+        let (native, dollar) = translate(body, flags, true);
+        let bounds = has_bound(body);
         let build = |p: String| {
             Regex::new(&p).unwrap_or_else(|e| {
                 panic!("the pattern {pattern:?} (as {p:?}) does not compile: {e}")
@@ -205,11 +312,37 @@ impl Re {
         let groups = search.captures_len() - 1;
         Re {
             pattern: pattern.to_string(),
+            flags,
             anchored: build(format!(r"\A(?:{rust})")),
             full: build(format!(r"\A(?:{rust})\z")),
             search,
             groups,
+            native: Native::new(&native),
+            bounds,
+            dollar,
+            literal: if bounds {
+                literal_plan(body, flags)
+            } else {
+                None
+            },
         }
+    }
+
+    /// How `text` is searched. The regex crate's `\b` is Python's on a text whose characters
+    /// it calls word characters exactly where Python does, and `$` is `\z` on a text that does
+    /// not end in a newline; elsewhere a pattern that starts with a literal beside a `\b` is
+    /// searched by that literal, and any other runs on the backtracking VM.
+    fn plan(&self, text: &str) -> Plan {
+        if self.dollar && text.ends_with('\n') {
+            return Plan::Fancy;
+        }
+        if self.native.is_some() && (!self.bounds || words_agree(text, self.flags.ascii)) {
+            return Plan::Native;
+        }
+        if self.literal.is_some() {
+            return Plan::Literal;
+        }
+        Plan::Fancy
     }
 
     /// The pattern as it was written.
@@ -233,7 +366,19 @@ impl Re {
         result.unwrap_or_else(|e| panic!("pyre: {e}"))
     }
 
-    fn caps<'t>(&self, re: &Regex, text: &'t str, at: usize) -> Result<Option<Caps<'t>>> {
+    fn found<'t>(text: &'t str, found: &regex::Captures) -> Caps<'t> {
+        let spans = (0..found.len())
+            .map(|i| found.get(i).map(|m| (m.start(), m.end())))
+            .collect();
+        Caps { spans, text }
+    }
+
+    fn fancy<'t>(&self, anchor: Anchor, text: &'t str, at: usize) -> Result<Option<Caps<'t>>> {
+        let re = match anchor {
+            Anchor::Search => &self.search,
+            Anchor::Start => &self.anchored,
+            Anchor::Full => &self.full,
+        };
         let found = re
             .captures_from_pos(text, at)
             .map_err(|e| self.refusal(text, e))?;
@@ -245,28 +390,88 @@ impl Re {
         }))
     }
 
+    /// The match of `LIT REST` at the first place from `at` where `LIT` occurs with its
+    /// boundaries and `LIT REST` matches.
+    fn by_literal<'t>(
+        &self,
+        plan: &Literal,
+        anchor: Anchor,
+        text: &'t str,
+        at: usize,
+    ) -> Option<Caps<'t>> {
+        let ascii = self.flags.ascii;
+        let holds = |pos: usize| {
+            (!plan.lead || boundary(text, pos, ascii))
+                && (!plan.trail || boundary(text, pos + plan.lit.len(), ascii))
+        };
+        if anchor != Anchor::Search {
+            if !text.starts_with(&plan.lit) || !holds(0) {
+                return None;
+            }
+            return plan
+                .rest
+                .regex(anchor)
+                .captures(text)
+                .map(|c| Re::found(text, &c));
+        }
+        let mut from = at;
+        while from <= text.len() {
+            let pos = from + text[from..].find(&plan.lit)?;
+            if !holds(pos) {
+                from = pos + text[pos..].chars().next().map_or(1, char::len_utf8);
+                continue;
+            }
+            // Leftmost-first: no match of `LIT REST` starts before the one found from here.
+            let found = plan.rest.search.captures_at(text, pos)?;
+            let start = found.get(0).map_or(pos, |m| m.start());
+            if start == pos {
+                return Some(Re::found(text, &found));
+            }
+            from = start;
+        }
+        None
+    }
+
+    fn find<'t>(
+        &self,
+        plan: Plan,
+        anchor: Anchor,
+        text: &'t str,
+        at: usize,
+    ) -> Result<Option<Caps<'t>>> {
+        match (plan, &self.native, &self.literal) {
+            (Plan::Native, Some(native), _) => Ok(native
+                .regex(anchor)
+                .captures_at(text, at)
+                .map(|c| Re::found(text, &c))),
+            (Plan::Literal, _, Some(literal)) => Ok(self.by_literal(literal, anchor, text, at)),
+            _ => self.fancy(anchor, text, at),
+        }
+    }
+
     /// `re.search`; an error when the engine cannot complete it.
     pub fn try_search<'t>(&self, text: &'t str) -> Result<Option<Caps<'t>>> {
-        self.caps(&self.search, text, 0)
+        self.find(self.plan(text), Anchor::Search, text, 0)
     }
 
     /// `re.match`; an error when the engine cannot complete it.
     pub fn try_match<'t>(&self, text: &'t str) -> Result<Option<Caps<'t>>> {
-        self.caps(&self.anchored, text, 0)
+        self.find(self.plan(text), Anchor::Start, text, 0)
     }
 
     /// `re.fullmatch`; an error when the engine cannot complete it.
     pub fn try_fullmatch<'t>(&self, text: &'t str) -> Result<Option<Caps<'t>>> {
-        self.caps(&self.full, text, 0)
+        self.find(self.plan(text), Anchor::Full, text, 0)
     }
 
     /// `re.finditer`: an empty match moves the search one character on; an error when the
     /// engine cannot complete it.
     pub fn try_finditer<'t>(&self, text: &'t str) -> Result<Vec<Caps<'t>>> {
+        let plan = self.plan(text);
         let mut out = Vec::new();
         let mut at = 0;
         while at <= text.len() {
-            let Some(m) = self.caps(&self.search, text, at)? else {
+            let Some(m) = self.find(plan, Anchor::Search, text, at)? else {
                 break;
             };
             let (s, e) = (m.start(), m.end());
@@ -413,8 +618,11 @@ fn repetition(chars: &[char], i: usize) -> Option<usize> {
     None
 }
 
-fn translate(pattern: &str, flags: Flags) -> String {
+/// The pattern as the engines write it. `native` writes it for the regex crate: `\b` and `\B` as
+/// its own, and a `$` outside MULTILINE as `\z`; the second value says whether there was one.
+fn translate(pattern: &str, flags: Flags, native: bool) -> (String, bool) {
     let chars: Vec<char> = pattern.chars().collect();
+    let mut dollar = false;
     let (word, space, digit) = (flags.word(), flags.space(), flags.digit());
     let mut out = String::new();
     if flags.ignorecase {
@@ -444,6 +652,8 @@ fn translate(pattern: &str, flags: Flags) -> String {
                     'S' => out.push_str(&format!("[^{space}]")),
                     'd' => out.push_str(&format!("[{digit}]")),
                     'D' => out.push_str(&format!("[^{digit}]")),
+                    'b' if native => out.push_str(r"\b"),
+                    'B' if native => out.push_str(r"\B"),
                     'b' => out.push_str(&format!(
                         "(?:(?<=[{word}])(?![{word}])|(?<![{word}])(?=[{word}]))"
                     )),
@@ -464,6 +674,9 @@ fn translate(pattern: &str, flags: Flags) -> String {
             '$' => {
                 out.push_str(if flags.multiline {
                     "(?m:$)"
+                } else if native {
+                    dollar = true;
+                    r"\z"
                 } else {
                     r"(?=\n?\z)"
                 });
@@ -497,7 +710,112 @@ fn translate(pattern: &str, flags: Flags) -> String {
             }
         }
     }
-    out
+    (out, dollar)
+}
+
+/// The index after the escape, class or character at `i` of a pattern's source.
+fn skip_atom(chars: &[char], i: usize) -> usize {
+    match chars[i] {
+        '\\' => (i + 2).min(chars.len()),
+        '[' => {
+            let mut j = i + 1;
+            if chars.get(j) == Some(&'^') {
+                j += 1;
+            }
+            // A `]` first in a class is a member.
+            if chars.get(j) == Some(&']') {
+                j += 1;
+            }
+            while j < chars.len() && chars[j] != ']' {
+                j += if chars[j] == '\\' { 2 } else { 1 };
+            }
+            (j + 1).min(chars.len())
+        }
+        _ => i + 1,
+    }
+}
+
+/// Whether the source has a `\b` or `\B` outside a class.
+fn has_bound(pattern: &str) -> bool {
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '\\' && matches!(chars.get(i + 1), Some('b' | 'B')) {
+            return true;
+        }
+        i = skip_atom(&chars, i);
+    }
+    false
+}
+
+/// `[\b] LIT [\b] REST` read from a pattern's source, with at least one `\b`: `LIT` the longest
+/// run of literal characters no quantifier applies to, `REST` free of `\b`, `\B` and a top-level
+/// `|`, and `LIT REST` written for the regex crate. None for any other pattern, and under
+/// IGNORECASE or VERBOSE, where the literal is not the text it matches.
+fn literal_plan(pattern: &str, flags: Flags) -> Option<Literal> {
+    if flags.ignorecase || flags.verbose {
+        return None;
+    }
+    let chars: Vec<char> = pattern.chars().collect();
+    let bound = |i: usize| chars.get(i) == Some(&'\\') && chars.get(i + 1) == Some(&'b');
+    let lead = bound(0);
+    let mut i = if lead { 2 } else { 0 };
+    // Each literal character, and where its source starts.
+    let mut lit: Vec<(char, usize)> = Vec::new();
+    while i < chars.len() {
+        match chars[i] {
+            '.' | '^' | '$' | '*' | '+' | '?' | '{' | '}' | '[' | ']' | '|' | '(' | ')' => break,
+            '\\' => match chars.get(i + 1) {
+                Some(&n) if n.is_ascii() && !n.is_ascii_alphanumeric() => {
+                    lit.push((n, i));
+                    i += 2;
+                }
+                _ => break,
+            },
+            c => {
+                lit.push((c, i));
+                i += 1;
+            }
+        }
+    }
+    let quantified = match chars.get(i) {
+        Some('*' | '+' | '?') => true,
+        Some('{') => repetition(&chars, i).is_some(),
+        _ => false,
+    };
+    if quantified {
+        i = lit.pop()?.1;
+    }
+    if lit.is_empty() {
+        return None;
+    }
+    let trail = !quantified && bound(i);
+    if !lead && !trail {
+        return None;
+    }
+    let rest_at = if trail { i + 2 } else { i };
+    let rest: String = chars[rest_at..].iter().collect();
+    let rest_chars: Vec<char> = rest.chars().collect();
+    let mut depth = 0usize;
+    let mut j = 0;
+    while j < rest_chars.len() {
+        match rest_chars[j] {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            '|' if depth == 0 => return None,
+            '\\' if matches!(rest_chars.get(j + 1), Some('b' | 'B')) => return None,
+            _ => {}
+        }
+        j = skip_atom(&rest_chars, j);
+    }
+    let lit: String = lit.into_iter().map(|(c, _)| c).collect();
+    let (rust, _) = translate(&format!("{}{rest}", escape(&lit)), flags, true);
+    Some(Literal {
+        lit,
+        lead,
+        trail,
+        rest: Native::new(&rust)?,
+    })
 }
 
 /// A character class from the `[` at `i`; the index after its `]`.
@@ -702,6 +1020,78 @@ mod tests {
         assert!(Re::new(r"\S", A).fullmatch("\u{a0}").is_some());
         assert!(Re::new(r"\bx", A).search("\u{e9}x").is_some());
         assert!(Re::new(r"\bx", NONE).search("\u{e9}x").is_none());
+    }
+
+    /// Two megabytes and more of filler before the one definition.
+    fn past_two_megabytes(filler: &str) -> String {
+        let mut text = filler.repeat(2 * 1024 * 1024 / filler.len() + 1);
+        text.push_str("\nfn found_it(x: u8) {}\n");
+        text
+    }
+
+    #[test]
+    fn pyre_a_match_past_two_megabytes_is_found() {
+        let re = Re::new(r"\bfn\s+(\w+)", NONE);
+        let ascii = past_two_megabytes("let x = 1; // xfn _fn notfn\n");
+        assert!(ascii.len() > 2 * 1024 * 1024);
+        assert_eq!(re.plan(&ascii), Plan::Native);
+        let found = re.try_search(&ascii).unwrap().expect("found");
+        assert_eq!(found.g(1), "found_it");
+        assert_eq!(re.try_finditer(&ascii).unwrap().len(), 1);
+        // A combining mark is a word character to the regex crate and not to Python, so this
+        // text is searched by the literal.
+        let marked = past_two_megabytes("let x\u{301} = 1; // xfn _fn\n");
+        assert_eq!(re.plan(&marked), Plan::Literal);
+        let found = re.try_search(&marked).unwrap().expect("found");
+        assert_eq!(found.g(1), "found_it");
+        assert_eq!(re.try_finditer(&marked).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn pyre_a_word_boundary_refuses_xfn_underscore_fn_and_notconst() {
+        let fun = Re::new(r"\bfn\b", NONE);
+        let konst = Re::new(r"\bconst\b", NONE);
+        for refused in ["xfn", "_fn", "fn_", "fn2", "\u{e9}fn"] {
+            assert!(fun.search(refused).is_none(), "{refused:?}");
+        }
+        assert!(konst.search("notconst").is_none());
+        assert!(konst.search("constant").is_none());
+        assert_eq!(fun.search("(fn)").map(|m| m.start()), Some(1));
+        assert_eq!(konst.search("notconst; const").map(|m| m.start()), Some(10));
+        // Python's \w and the regex crate's disagree on these: U+0301 is no word character to
+        // Python, SUPERSCRIPT TWO is one.
+        assert_eq!(fun.plan("\u{301}fn"), Plan::Literal);
+        assert_eq!(fun.search("\u{301}fn").map(|m| m.start()), Some(2));
+        assert!(fun.search("\u{b2}fn").is_none());
+        assert!(fun.match_("fn x").is_some());
+        assert!(fun.match_("fnx").is_none());
+        assert!(fun.fullmatch("fn").is_some());
+        // No literal to search by: the backtracking VM, which reads Python's \w.
+        let after = Re::new(r"\w\b", NONE);
+        assert_eq!(after.plan("a\u{301}"), Plan::Fancy);
+        assert_eq!(after.search("a\u{301}").map(|m| m.end()), Some(1));
+        assert_eq!(after.plan("ab"), Plan::Native);
+    }
+
+    #[test]
+    fn pyre_a_dollar_and_a_literal_plan_keep_pythons_answers() {
+        let end = Re::new(r"\bfn$", NONE);
+        assert_eq!(end.plan("a fn"), Plan::Native);
+        assert!(end.search("a fn").is_some());
+        assert_eq!(end.plan("a fn\n"), Plan::Fancy);
+        assert!(end.search("a fn\n").is_some());
+        assert!(end.search("a fn\nb").is_none());
+        // A quantifier takes the literal's last character: `fo` is the literal of `\bfoo?`.
+        let opt = Re::new(r"\bfoo?x", NONE);
+        assert_eq!(opt.search("\u{301}fox").map(|m| m.whole()), Some("fox"));
+        assert_eq!(opt.search("\u{301}foox").map(|m| m.whole()), Some("foox"));
+        // Overlapping occurrences: the leftmost match wins, as Python's search gives it.
+        let rep = Re::new(r"\baa+b", NONE);
+        assert_eq!(rep.search("\u{301} aaab").map(|m| m.start()), Some(3));
+        // A top-level alternative is no literal plan.
+        let alt = Re::new(r"\bfn|x", NONE);
+        assert!(alt.literal.is_none());
+        assert_eq!(alt.search("\u{301}yx").map(|m| m.whole()), Some("x"));
     }
 
     #[test]
