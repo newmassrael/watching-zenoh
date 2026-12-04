@@ -1775,23 +1775,38 @@ pub struct Tree {
     pub runci: Option<String>,
 }
 
+/// `git ls-files` of the tree at `root`, split on whitespace as the script splits it.
+fn listing(root: &Path) -> Result<Vec<String>, String> {
+    let listing = git::git(root, &["ls-files"]).map_err(|e| e.to_string())?;
+    Ok(py::split_ws(&py::decode_replace(&listing))
+        .into_iter()
+        .map(String::from)
+        .collect())
+}
+
+/// The paths of a listing outside the skipped subtrees.
+fn unskipped(listed: Vec<String>) -> Vec<String> {
+    listed
+        .into_iter()
+        .filter(|f| !SKIP_PREFIXES.iter().any(|skip| f.starts_with(skip)))
+        .collect()
+}
+
+/// `tracked_files`: the tracked paths of the tree at `root`, the skipped subtrees left out.
+pub fn tracked_files(root: &Path) -> Result<Vec<String>, String> {
+    Ok(unskipped(listing(root)?))
+}
+
 impl Tree {
     /// The work tree of `cx`, each file read once through its corpus.
     pub fn of_work_tree(cx: &Context) -> Result<Tree, String> {
         let root = cx.root();
-        let listing = git::git(root, &["ls-files"]).map_err(|e| e.to_string())?;
-        let listed: Vec<String> = py::split_ws(&py::decode_replace(&listing))
-            .into_iter()
-            .map(String::from)
-            .collect();
+        let listed = listing(root)?;
         let names = listed
             .iter()
             .map(|p| p.rsplit('/').next().unwrap_or(p).to_string())
             .collect();
-        let files: Vec<String> = listed
-            .into_iter()
-            .filter(|f| !SKIP_PREFIXES.iter().any(|skip| f.starts_with(skip)))
-            .collect();
+        let files = unskipped(listed);
         let corpus = cx.corpus().map_err(|e| e.to_string())?;
         let present: Vec<&SourceFile> = files.iter().filter_map(|f| corpus.file(f)).collect();
         let cited = corpus
@@ -2034,7 +2049,7 @@ pub fn upstream_version(cx: &Context) -> Option<String> {
 }
 
 /// The pinned checkout of the tree at `cx`, or none.
-fn pinned(cx: &Context) -> Result<Option<Pin>, String> {
+pub fn pinned(cx: &Context) -> Result<Option<Pin>, String> {
     let checkout = std::fs::canonicalize(cx.root()).unwrap_or_else(|_| cx.root().to_path_buf());
     match upstream_version(cx) {
         Some(version) => upstream_root(&checkout, &version),
