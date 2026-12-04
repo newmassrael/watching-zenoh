@@ -1211,21 +1211,20 @@ mod tests {
     }
 
     fn closure_of(told: &Told) -> zext_owned_closure_transfer_t {
-        let mut closure = zext_owned_closure_transfer_t {
-            context: core::ptr::null_mut(),
-            call: None,
-            drop: None,
-        };
-        // SAFETY: a local closure, its context a tally that outlives the receiver in each test.
+        // Made through its C doors, as a program makes it: the null door, then the constructor.
+        let mut closure = core::mem::MaybeUninit::<zext_owned_closure_transfer_t>::uninit();
+        // SAFETY: a local closure, its context a tally that outlives the receiver in each test;
+        // the null door writes every field before the constructor reads the place.
         unsafe {
+            crate::closures::zext_internal_closure_transfer_null(closure.as_mut_ptr());
             zext_closure_transfer(
-                &mut closure,
+                closure.as_mut_ptr(),
                 Some(on_transfer),
                 Some(on_drop),
                 core::ptr::from_ref(told).cast_mut().cast::<c_void>(),
-            )
-        };
-        closure
+            );
+            closure.assume_init()
+        }
     }
 
     fn protection() -> zext_owned_e2e_receiver_t {
