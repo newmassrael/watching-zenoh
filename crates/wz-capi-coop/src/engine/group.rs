@@ -5153,7 +5153,7 @@ mod place_tests {
     /// to the sink, which answers whether it takes another.
     struct SinkHand<'e>(&'e mut dyn EventSink);
 
-    impl RecordHand for SinkHand<'_> {
+    impl EventSink for SinkHand<'_> {
         fn record(&mut self, record: wz_session_core::driver_loop::InPlaceRecord<'_, '_>) {
             self.0.record(record);
         }
@@ -5174,6 +5174,8 @@ mod place_tests {
             self.0.takes_another()
         }
     }
+
+    impl RecordHand for SinkHand<'_> {}
 
     impl StepReader for SinkHand<'_> {
         fn walk<X: FaceRx>(&mut self, reads: &mut X, now_ms: u64) {

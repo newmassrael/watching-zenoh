@@ -371,7 +371,7 @@ use wz_session_core::declare_ext_keyexpr::resolve_ext_keyexpr;
 use wz_session_core::declare_routing_context::{read_declare_source, set_declare_source};
 #[cfg(feature = "router-multicast-faces")]
 use wz_session_core::driver_loop::MulticastPeerId;
-use wz_session_core::driver_loop::{Admission, InPlaceRecord};
+use wz_session_core::driver_loop::{Admission, EventSink, InPlaceRecord};
 #[cfg(feature = "router-multicast-faces")]
 use wz_session_core::extbound::multicast_region_and_bound_of;
 use wz_session_core::extbound::{Bound, Region, INITIAL_INTEREST_ID};
@@ -15849,7 +15849,7 @@ impl<'a> FaceRead<'a, '_> {
     }
 }
 
-impl RecordHand for FaceRead<'_, '_> {
+impl EventSink for FaceRead<'_, '_> {
     fn event(&mut self, event: IterationEvent<'_, '_>) {
         self.run = None;
         self.host.event(event);
@@ -15875,6 +15875,8 @@ impl RecordHand for FaceRead<'_, '_> {
         self.host.admit(facts)
     }
 }
+
+impl RecordHand for FaceRead<'_, '_> {}
 
 impl FaceForwarder for RouterForwarder {
     fn register(&self, id: FaceId, actions: &Arc<SessionLinkActions>) {
@@ -16121,7 +16123,7 @@ pub(crate) fn route_frame_lent<F: FaceForwarder + ?Sized>(
             reliable,
             0,
             priority,
-            &mut wz_session_core::face_read::HandSink::new(hand),
+            hand,
         )
         .expect("the frame walks");
     });

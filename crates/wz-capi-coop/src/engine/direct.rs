@@ -85,8 +85,6 @@ use wz_runtime_coop::transport::{LinkOf, LinkPump, OpenedAs, PlacedWire, PumpPla
 use wz_session_core::drive::LentDatagram;
 use wz_session_core::driver_loop::DriverLoopOutcome;
 use wz_session_core::driver_loop::{InPlaceRecord, RecordKind};
-#[cfg(feature = "group")]
-use wz_session_core::face_read::HandSink;
 #[cfg(any(feature = "listen", feature = "group"))]
 use wz_session_core::face_read::{FaceMarks, RowKind};
 use wz_session_core::face_read::{FaceRead, FaceRx, ReadInput, RecordHand, Walked};
@@ -1029,7 +1027,7 @@ impl AfterRecord {
 #[cfg(test)]
 pub(super) const RECORD_KINDS: usize = 7;
 
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> RecordHand for DirectSink<'_, L, C> {
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EventSink for DirectSink<'_, L, C> {
     fn event(&mut self, event: IterationEvent<'_, '_>) {
         // A record of a frame is handed by its kind, whichever caller lent it as an event.
         if let IterationEvent::InPlace(record) = event {
@@ -1155,7 +1153,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> RecordHand for Di
         #[cfg(all(feature = "group", feature = "threads"))]
         self.hold_again(held);
     }
+}
 
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> RecordHand for DirectSink<'_, L, C> {
     /// A run of a link's units ends once a callback closed the session.
     fn reads_on(&self) -> bool {
         !self.engine.closed.load(Ordering::Acquire)
@@ -1180,7 +1180,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> super::group::Ste
     }
 
     fn end(&mut self, end: &mut dyn FnMut(&mut dyn wz_session_core::driver_loop::EventSink)) {
-        end(&mut HandSink::new(self));
+        end(self);
     }
 }
 
