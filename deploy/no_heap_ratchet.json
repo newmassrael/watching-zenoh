@@ -139,9 +139,9 @@
       "debt": null
     },
     "lease-expiry-close": {
-      "allocs_per_round": null,
-      "locked": false,
-      "debt": "debt-TBD"
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
     },
     "link-event-cause": {
       "allocs_per_round": 0,
