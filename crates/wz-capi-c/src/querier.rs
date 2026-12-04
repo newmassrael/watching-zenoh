@@ -713,8 +713,8 @@ unsafe fn querier_get_with_selector(
                     not(feature = "zenoh-c-no-unstable-api")
                 ))]
                 let (opts, value) = promoted_value(node.promotion.as_ref(), opts, value);
-                return crate::get::issue_get_on_node(
-                    &node.node,
+                return issue_get(
+                    &*node.node,
                     node.keyexpr.literal().to_owned(),
                     params,
                     opts,
@@ -730,7 +730,7 @@ unsafe fn querier_get_with_selector(
         ))]
         let (opts, value) = promoted_value(state.promotion.as_ref(), opts, value);
         issue_get(
-            &state.shared,
+            &*state.shared,
             state.keyexpr.literal().to_owned(),
             params,
             opts,

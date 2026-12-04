@@ -904,6 +904,11 @@ impl SessionEngine for RouterState {
         token: Option<TokenRef>,
         callback: ReplyCallback,
     ) -> Result<usize, Refusal> {
+        // A closed node asks nothing, as upstream's query on a session whose primitives are gone
+        // fails (`zenoh/src/api/session.rs` @ `let primitives = state.primitives()?;`).
+        if RouterState::is_closed(self) {
+            return Err(Refusal::Closed);
+        }
         // The get's fan, registered on its token before any leg is asked, as upstream's session
         // registers a query's cancellation before it sends it, and held by the get's callback,
         // which is all the node keeps of a get.
@@ -987,7 +992,11 @@ impl SessionEngine for RouterState {
         token: Option<TokenRef>,
         callback: ReplyCallback,
     ) -> Result<usize, Refusal> {
-        // Refused when it states what the router does not read, as a query's `get` is.
+        // Refused on a closed node, and when it states what the router does not read, as a
+        // query's `get` is.
+        if RouterState::is_closed(self) {
+            return Err(Refusal::Closed);
+        }
         StatementNotHonoured::of_query(opts)?;
         // Registered on its token, and given a fan of its own when it is an owner's, as a query's
         // `get` is.

@@ -83,6 +83,8 @@ use wz_capi_c::query::{
 };
 // The test that reads what a node does not carry: the provider of a session opened with shared
 // memory off.
+#[cfg(feature = "router-node")]
+use wz_capi_c::result::Z_ESESSION_CLOSED;
 #[cfg(all(
     feature = "router-node",
     feature = "zenoh-c-shared-memory",
@@ -1283,6 +1285,68 @@ fn a_get_on_a_node_is_ended_by_its_cancellation_token() {
         close_session(peer);
         drop(Box::from_raw(over_ctx));
     }
+}
+
+/// A get on a closed node is refused as upstream refuses a query on a closed session,
+/// `Z_ESESSION_CLOSED`, and its closure is let go of within the call. The CONTROL is the same get
+/// on the node while it is open, which is taken and ends with its closure let go of. Turned red
+/// by the node engine's get asking on a closed node, or a door that answers its refusal `Z_OK`.
+#[cfg(feature = "router-node")]
+#[test]
+fn a_get_on_a_closed_node_is_refused_and_its_closure_let_go_of() {
+    let mut node_entries = stated("peer", Some(free_port()), None);
+    node_entries.push((
+        "gateway",
+        r#"{ south: [ { filters: [ { modes: ["client"] } ] } ] }"#.to_owned(),
+    ));
+    // SAFETY: a fresh config and session.
+    let (rc, mut node) = unsafe { open_with(&node_entries) };
+    assert_eq!(rc, Z_OK, "the node opens");
+    let over = Arc::new(AtomicUsize::new(0));
+    let over_ctx = Box::into_raw(Box::new(CountCtx { hits: over.clone() }));
+    // SAFETY: the node is live until it is dropped below; `over_ctx` is freed after it.
+    unsafe {
+        let key = CString::new(KEYEXPR).unwrap();
+        let mut view: z_view_keyexpr_t = std::mem::zeroed();
+        assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+        let get = |node: &z_owned_session_t| {
+            let mut closure: z_owned_closure_reply_t = std::mem::zeroed();
+            z_closure_reply(
+                &mut closure,
+                Some(on_reply_hit),
+                Some(on_get_over_counted),
+                over_ctx.cast(),
+            );
+            z_get(
+                z_session_loan(node),
+                z_view_keyexpr_loan(&view),
+                std::ptr::null(),
+                (&mut closure as *mut z_owned_closure_reply_t).cast::<z_moved_closure_reply_t>(),
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(get(&node), Z_OK, "CONTROL: taken");
+        assert!(
+            eventually(|| over.load(Ordering::SeqCst) == 1),
+            "CONTROL: the taken get ends"
+        );
+        assert_eq!(
+            z_close(z_session_loan_mut(&mut node), std::ptr::null_mut()),
+            Z_OK
+        );
+        assert_eq!(get(&node), Z_ESESSION_CLOSED, "a closed node");
+        assert_eq!(over.load(Ordering::SeqCst), 2, "let go of within the call");
+        z_session_drop((&mut node as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        drop(Box::from_raw(over_ctx));
+    }
+}
+
+/// The drop handler of a get's closure, in a build that may lack the unstable ABI.
+#[cfg(feature = "router-node")]
+unsafe extern "C" fn on_get_over_counted(ctx: *mut c_void) {
+    (*(ctx as *const CountCtx))
+        .hits
+        .fetch_add(1, Ordering::SeqCst);
 }
 
 /// A node opened through the C ABI takes part in liveliness: its liveliness get finds the token
