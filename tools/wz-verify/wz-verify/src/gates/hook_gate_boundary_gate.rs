@@ -694,8 +694,8 @@ impl Gate for HookGateBoundary {
     }
 }
 
-/// What argparse makes of an argv for a parser of \`store_true\` flags only: the flags given, or
-/// the report its \`error\` (exit 2) or \`-h\` (exit 0) gives. An option may be abbreviated to a
+/// What argparse makes of an argv for a parser of `store_true` flags only: the flags given, or
+/// the report its `error` (exit 2) or `-h` (exit 0) gives. An option may be abbreviated to a
 /// unique prefix; every argument it does not know is named in one error.
 fn parse_flags(
     prog: &str,
