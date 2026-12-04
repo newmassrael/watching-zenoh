@@ -61,8 +61,9 @@ type Stream<O> = <<O as WsOpen>::Dial as StreamDial>::Stream;
 
 /// The `ws/` link over the connections `O` opens, for sessions that count as `N` does: the stream
 /// link under WebSocket framing, which the stack the WebSocket links wrap places as its own stream
-/// link ([`PlacesStream`]).
-pub type WsDriverOf<N> = StreamFlow<<N as CountKind>::Flag>;
+/// link ([`PlacesStream`]), holding its stream in the place `P` that stack states for every socket
+/// of its links ([`crate::erased_socket`]).
+pub type WsDriverOf<P, N> = StreamFlow<P, <N as CountKind>::Flag>;
 
 /// Where a WebSocket link of a [`WsLinks`] is placed once its handshake is done: in a cell of the
 /// session's when it lent them, and waited on by its owner when the stack says so.
@@ -157,7 +158,7 @@ impl<N: CountKind> WsPlace<N> {
         let fits = stream_ends_fit(&stream);
         let placed = T::place(&self.cells, fits, |place| {
             let framing = StreamFraming::Ws(framing);
-            let link = WsDriverOf::<N>::framed_in(place, stream, rx, held, tx, framing);
+            let link = WsDriverOf::<T::Place, N>::framed_in(place, stream, rx, held, tx, framing);
             if owner_waits {
                 link.wait_by_owner();
             }
@@ -614,7 +615,7 @@ where
     const LINK_CELL_BYTES: usize = match S::LINK_CELL_BYTES {
         0 => 0,
         links => crate::link_cells::larger_cell(
-            crate::link_cells::larger_cell(links, CellRc::<WsDriverOf<N>>::cell_bytes()),
+            crate::link_cells::larger_cell(links, CellRc::<WsDriverOf<S::Place, N>>::cell_bytes()),
             CellRc::<DialCell<O, N>>::cell_bytes(),
         ),
     };
@@ -696,12 +697,15 @@ where
     <N as CountKind>::Flag: HoldsSocket<Stream<O>>,
     N: CountKind,
 {
+    type Place = S::Place;
     type Placed = S::Placed;
 
     fn place(
         cells: &N::Cells,
         fits: bool,
-        make: impl FnOnce(&mut core::mem::MaybeUninit<StreamFlow<N::Flag>>) -> &mut StreamFlow<N::Flag>,
+        make: impl FnOnce(
+            &mut core::mem::MaybeUninit<StreamFlow<S::Place, N::Flag>>,
+        ) -> &mut StreamFlow<S::Place, N::Flag>,
     ) -> Result<Self::Placed, LinkOpenError> {
         S::place(cells, fits, make)
     }

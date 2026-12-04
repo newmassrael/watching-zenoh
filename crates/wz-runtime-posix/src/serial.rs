@@ -298,6 +298,15 @@ wz_runtime_coop::with_heap_link_seams! {
     /// (`PosixSerialLinks::<S>::new(links, PosixSerialOpen)`).
     pub type PosixSerialLinks<S, N = wz_runtime_coop::link_cells::OneTask> =
         wz_runtime_coop::serial_link::SerialLinks<S, PosixSerialOpen, N>;
+
+    /// The line a `serial/` link of [`PosixSerialLinks`] holds, which the stack `S` it wraps places
+    /// as one of its own links: what the composer of `S` states `S`'s place with beside the
+    /// sockets of its own.
+    pub type PosixSerialStream<N = wz_runtime_coop::link_cells::OneTask> =
+        wz_runtime_coop::serial_link::LineLease<
+            PosixSerialLine,
+            <N as wz_runtime_coop::link_cells::CountKind>::Shared,
+        >;
 }
 
 #[cfg(test)]

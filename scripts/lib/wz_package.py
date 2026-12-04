@@ -1484,11 +1484,11 @@ def _synthetic(row: dict, needed: list[str], roles: list[str] | None = None, fam
                revision: int = 1, facts_lists: dict[str, list[str]] | None = None,
                triple: str = "x86_64-unknown-linux-gnu", imports: list[str] | None = None) -> bytes:
     machine, interp, verneed = SYNTHETIC_TARGETS[triple]
-    notes = [(elf_facts.STAMP_SECTION, "wz", 1, _stamp(family or row["family"], revision))]
+    notes = [(elf_facts.STAMP_SECTION, elf_facts.STAMP_OWNER, 1, _stamp(family or row["family"], revision))]
     if roles is not None:
-        notes.append((elf_facts.FACTS_SECTION, "wz", 2, _facts(roles)))
+        notes.append((elf_facts.FACTS_SECTION, elf_facts.STAMP_OWNER, 2, _facts(roles)))
     elif facts_lists is not None:
-        notes.append((elf_facts.FACTS_SECTION, "wz", 2, _facts(lists=facts_lists)))
+        notes.append((elf_facts.FACTS_SECTION, elf_facts.STAMP_OWNER, 2, _facts(lists=facts_lists)))
     return elf_facts.build_test_elf(
         notes_=notes, needed=needed, machine=machine,
         soname=f"lib{row['file']}.so" if row["kind"] == "shared-library" else None,

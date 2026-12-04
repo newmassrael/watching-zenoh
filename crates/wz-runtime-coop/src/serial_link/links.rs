@@ -913,12 +913,15 @@ where
     N: CountKind,
     N::Flag: HoldsSocket<LineLease<O::Device, N::Shared>>,
 {
+    type Place = S::Place;
     type Placed = S::Placed;
 
     fn place(
         cells: &N::Cells,
         fits: bool,
-        make: impl FnOnce(&mut core::mem::MaybeUninit<StreamFlow<N::Flag>>) -> &mut StreamFlow<N::Flag>,
+        make: impl FnOnce(
+            &mut core::mem::MaybeUninit<StreamFlow<S::Place, N::Flag>>,
+        ) -> &mut StreamFlow<S::Place, N::Flag>,
     ) -> Result<Self::Placed, LinkOpenError> {
         S::place(cells, fits, make)
     }
@@ -1133,7 +1136,10 @@ mod tests {
         }
     }
 
-    crate::ip_link::places_behind_tables!(NoLinks);
+    crate::ip_link::places_behind_tables!(
+        NoLinks,
+        LineLease<TestLine, <OneTask as CountKind>::Shared>
+    );
 
     fn links(open: &TestOpen) -> SerialLinks<NoLinks, TestOpen> {
         SerialLinks::new(NoLinks::default(), open.clone())

@@ -3,8 +3,8 @@
 
 //! lwIP's UDP socket as the cooperative engine's datagram socket (`session-slot`):
 //! [`LwipDatagram`] is a [`DatagramSocket`], so the slot profile's stack over lwIP is the engine's
-//! own `IpStack` ([`LwipIpStack`]), and a session over it holds the one `LinkBody` every stack's
-//! session holds.
+//! own `IpStack` ([`LwipIpStack`]), and a session over it holds the one link body every stack's
+//! session holds ([`LwipBody`]).
 //!
 //! ## Read where the socket queued it
 //!
@@ -37,8 +37,7 @@ use core::ops::Deref;
 
 use wz_link_lwip::rx_sockets::{SessionRxSocket, SESSION_RX_SLOT_SIZE};
 use wz_link_lwip::{ipv4_addr_from_octets, ipv4_octets, route_source, LinkError, LwipLink};
-use wz_runtime_coop::ip_stack::IpStack;
-use wz_runtime_coop::link_body::LinkBody;
+use wz_runtime_coop::ip_stack::{IpDriverOf, IpStack};
 use wz_runtime_coop::session_drive::DriverPump;
 use wz_runtime_coop::stream_link::NoDial;
 use wz_runtime_coop::udp_link::{DatagramSocket, Received};
@@ -62,9 +61,14 @@ pub type AdmittedLane = core::convert::Infallible;
 pub type LwipIpStack<L = StackHandle, D = NoDial> =
     IpStack<LwipDatagram<L>, D, NoDial, AdmittedLane>;
 
+/// The link of a session on [`LwipIpStack`]: the one link body every slot stack opens, holding its
+/// socket in the place of the stack's sockets, the type an image names its session table, its
+/// runtime and its sessions' handles by.
+pub type LwipBody<L = StackHandle, D = NoDial> = IpDriverOf<LwipDatagram<L>, D>;
+
 /// The pump of a session on [`LwipIpStack`], the type an image names its pump table and its task
 /// cells by.
-pub type LwipPump = DriverPump<LinkBody, AdmittedLane>;
+pub type LwipPump<L = StackHandle, D = NoDial> = DriverPump<LwipBody<L, D>, AdmittedLane>;
 
 /// The receive table of every [`LwipIpStack`]: its links read each datagram where lwIP queued it
 /// ([`DatagramSocket::LENT_CAPACITY`]) and claim no receive buffer.

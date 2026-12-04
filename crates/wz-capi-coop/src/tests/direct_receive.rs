@@ -155,16 +155,23 @@ fn a_query_is_handed_to_its_queryables_by_the_read_with_the_session_free() {
                         history: false,
                         complete: false,
                         allowed_origin: Locality::Remote,
-                        sink: QueryableSink::shared(move |query, out, _holder| {
-                            let free = session
-                                .upgrade()
+                        sink: QueryableSink::shared(move |query, row| {
+                            let engine = session.upgrade();
+                            let free = engine
+                                .as_ref()
                                 .is_some_and(|engine| engine.session_is_free());
                             seen.lock().unwrap().push((which, free));
-                            out.send(wz_session_core::query_sink::AnswerParts::keyed(
-                                query.keyexpr,
-                                b"r",
-                            ))
-                            .expect("a reply on the query's own key");
+                            if let Some(engine) = engine {
+                                engine
+                                    .answer_query(row, query.keyexpr, &mut |out| {
+                                        out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                                            query.keyexpr,
+                                            b"r",
+                                        ))
+                                        .expect("a reply on the query's own key");
+                                    })
+                                    .expect("the query has a route");
+                            }
                         }),
                     },
                 )
@@ -207,7 +214,7 @@ fn a_query_is_handed_to_its_queryables_by_the_read_with_the_session_free() {
 #[cfg(all(feature = "query", feature = "queryable", feature = "liveliness"))]
 #[test]
 fn one_hand_off_hands_each_kind_of_record_to_its_own_plane() {
-    use wz_capi_port::{LivelinessSink, QueryableSink, ReplyCallback};
+    use wz_capi_port::{LivelinessSink, ReplyCallback};
     use wz_session_core::declare::liveliness_sample::LivelinessSample;
     use wz_session_core::reply_sink::ReplyView;
 
@@ -229,7 +236,7 @@ fn one_hand_off_hands_each_kind_of_record_to_its_own_plane() {
                     history: false,
                     complete: false,
                     allowed_origin: Locality::Remote,
-                    sink: QueryableSink::shared(move |query, out, _holder| {
+                    sink: crate::tests::answering(&engine, move |query, out| {
                         asked.fetch_add(1, Ordering::Relaxed);
                         out.send(wz_session_core::query_sink::AnswerParts::keyed(
                             query.keyexpr,
@@ -359,7 +366,7 @@ fn every_lent_kind_is_read_under_one_take_of_the_session() {
                     history: false,
                     complete: false,
                     allowed_origin: Locality::Remote,
-                    sink: QueryableSink::shared(move |_query, _out, _holder| {
+                    sink: QueryableSink::shared(move |_query, _row| {
                         asked.fetch_add(1, Ordering::Relaxed);
                     }),
                 },
@@ -494,7 +501,7 @@ fn a_frames_records_are_handed_in_its_order_whatever_their_kinds() {
                     history: false,
                     complete: false,
                     allowed_origin: Locality::Remote,
-                    sink: QueryableSink::shared(move |_query, _out, _holder| {
+                    sink: QueryableSink::shared(move |_query, _row| {
                         let free = session
                             .upgrade()
                             .is_some_and(|engine| engine.session_is_free());

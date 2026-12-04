@@ -848,7 +848,7 @@ fn a_zenoh_pico_periodic_beacon_runs_before_the_first_sample_with_the_wrapped_nu
 /// that refuses the sample, or carries no time, where the node holds no clock.
 #[test]
 fn a_node_without_a_clock_proposes_the_wall_clocks_time() {
-    let proposed = proposed_stamp(&NodeHlc::disabled()).expect("no clock is no refusal");
+    let proposed = proposed_stamp(NodeHlc::disabled().view()).expect("no clock is no refusal");
     assert!(
         proposed >> 32 > 1_700_000_000,
         "the wall clock's seconds: {}",

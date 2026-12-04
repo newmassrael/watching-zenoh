@@ -13,14 +13,11 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use wz_capi_port::{
-    FilterPlane, QueryHolder, QueryableSink, SessionDrive, SessionEngine, SubscriberSink, WireKey,
-};
+use wz_capi_port::{FilterPlane, SessionDrive, SessionEngine, SubscriberSink, WireKey};
 use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::query_mode::ConsolidationMode;
-use wz_session_core::query_sink::{QueryRef, ReplyOut};
 use wz_session_core::reply_sink::ReplyKind;
 use wz_session_core::sink::SampleView;
 
@@ -274,17 +271,13 @@ fn a_query_is_answered_to_its_face_and_a_lost_face_leaves_the_other() {
                 history: false,
                 complete: false,
                 allowed_origin: Locality::Remote,
-                sink: QueryableSink::shared(
-                    move |query: &QueryRef<'_>,
-                          out: &mut dyn ReplyOut,
-                          _holder: &dyn QueryHolder| {
-                        out.send(wz_session_core::query_sink::AnswerParts::keyed(
-                            query.keyexpr,
-                            b"mine",
-                        ))
-                        .expect("a reply on the query's own key");
-                    },
-                ),
+                sink: crate::tests::answering(&engine, move |query, out| {
+                    out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                        query.keyexpr,
+                        b"mine",
+                    ))
+                    .expect("a reply on the query's own key");
+                }),
             },
         )
         .expect("the engine has queryables in this build");

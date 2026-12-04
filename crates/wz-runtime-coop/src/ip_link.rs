@@ -35,15 +35,17 @@ use crate::stream_link::StreamFlow;
 
 /// A link the stack opens, of [`IpLink`]: a `udp/` link (a dial's, an acceptor's, or, in a build
 /// that listens on `udp/`, a port's peer's over its share of the port), a `tcp/` link over a plain
-/// stream or a `tls/` one over a secure channel, one body whatever the protocol and the socket.
-pub type BodyOf<N> = LinkBody<<N as CountKind>::Flag>;
+/// stream or a `tls/` one over a secure channel, one body whatever the protocol and the socket,
+/// holding its socket in the place `P` the stack's composer states.
+pub type BodyOf<N, P> = LinkBody<P, <N as CountKind>::Flag>;
 
 /// A link of an IP stack over its datagram sockets and its streams, counted as `N` counts a
 /// session's handles: the body of a link the stack opened, whatever the protocol its dial or its
 /// port named, or the one kind of link `X` its composer holds beside the stack's
 /// ([`LinkBody::Added`]). One value in one cell, under one tag, so a stack's links are one type
-/// and one table of each trait where they are read behind one.
-pub type IpLink<N, X = NoLink> = LinkBody<<N as CountKind>::Flag, X>;
+/// and one table of each trait where they are read behind one. Its socket is held in the place `P`
+/// the stack's composer states ([`crate::erased_socket`]).
+pub type IpLink<N, P, X = NoLink> = LinkBody<P, <N as CountKind>::Flag, X>;
 
 /// The one kind of link a stack's composer holds beside the stack's own ([`LinkBody::Added`],
 /// [`HoldsLink`]): any link the session reads and sends through, [`NoLink`] where it holds none.
@@ -58,10 +60,10 @@ impl<X: SessionDatagramLink + BoxedLinkDriver + 'static> HeldKind for X {}
 /// it for a socket held in its words. A link refused is never made, and what `make` would have
 /// made it of is let go of where it lies.
 #[inline]
-pub(crate) fn open_link<N: CountKind, X: HeldKind>(
-    cell: LinkCell<IpLink<N, X>, N>,
-    make: impl FnOnce(&mut MaybeUninit<IpLink<N, X>>) -> &mut IpLink<N, X>,
-) -> crate::ip_stack::IpOpened<N, X> {
+pub(crate) fn open_link<N: CountKind, P: 'static, X: HeldKind>(
+    cell: LinkCell<IpLink<N, P, X>, N>,
+    make: impl FnOnce(&mut MaybeUninit<IpLink<N, P, X>>) -> &mut IpLink<N, P, X>,
+) -> crate::ip_stack::IpOpened<N, P, X> {
     let whole = cell.made(make)?;
     Ok(owned_opened(whole))
 }
@@ -89,9 +91,10 @@ unsafe fn field_of<E, V>(whole: NonNull<E>) -> NonNull<V> {
 /// cell of the heap, written where it lies as a stack's link is in its cell, and handed back as
 /// the whole link the session sends through and as a handle on the variant's field, which the
 /// composer reads it by.
-impl<N, X> HoldsLink<X, N> for LinkBody<N::Flag, X>
+impl<N, P, X> HoldsLink<X, N> for LinkBody<P, N::Flag, X>
 where
     N: CountKind,
+    P: 'static,
     X: SessionDatagramLink + BoxedLinkDriver + 'static,
 {
     unsafe fn hold(link: X) -> Option<HeldLink<Self, X, N>> {
@@ -116,6 +119,10 @@ where
 /// is no kind of its own. The wrapping stack makes the link where the cell holds it and hands it
 /// to the session as [`Self::opened`] hands it.
 pub trait PlacesStream<N: CountKind>: SessionLinks<N> {
+    /// The place the stack holds every link's socket in ([`crate::erased_socket`]), the wrapping
+    /// stack's streams too: a stream that does not fit it does not compile where it is held.
+    type Place: 'static;
+
     /// The link as the wrapping stack holds it until it is the session's: a handle on its cell.
     type Placed;
 
@@ -125,7 +132,9 @@ pub trait PlacesStream<N: CountKind>: SessionLinks<N> {
     fn place(
         cells: &N::Cells,
         fits: bool,
-        make: impl FnOnce(&mut MaybeUninit<StreamFlow<N::Flag>>) -> &mut StreamFlow<N::Flag>,
+        make: impl FnOnce(
+            &mut MaybeUninit<StreamFlow<Self::Place, N::Flag>>,
+        ) -> &mut StreamFlow<Self::Place, N::Flag>,
     ) -> Result<Self::Placed, LinkOpenError>;
 
     /// The placed link, as the session holds it.
@@ -134,14 +143,16 @@ pub trait PlacesStream<N: CountKind>: SessionLinks<N> {
 
 /// A stack of the tests whose links are read behind their tables places a wrapping stack's stream
 /// link ([`PlacesStream`]) so too, in a cell of its own type, held by its sink, as an owned open
-/// set does: `places_behind_tables!(Stack)` for a stack of `OneTask`'s sessions. Only the
-/// wrapping stacks' tests name it.
+/// set does: `places_behind_tables!(Stack, Place)` for a stack of `OneTask`'s sessions whose
+/// links hold their sockets in `Place`. Only the wrapping stacks' tests name it.
 #[cfg(all(test, any(feature = "serial", feature = "ws", feature = "unixpipe")))]
 macro_rules! places_behind_tables {
-    ($stack:ty) => {
+    ($stack:ty, $place:ty) => {
         impl $crate::ip_link::PlacesStream<$crate::link_cells::OneTask> for $stack {
+            type Place = $place;
             type Placed = $crate::link_cells::CellRc<
                 $crate::stream_link::StreamFlow<
+                    $place,
                     <$crate::link_cells::OneTask as $crate::link_cells::CountKind>::Flag,
                 >,
             >;
@@ -152,10 +163,12 @@ macro_rules! places_behind_tables {
                 make: impl FnOnce(
                     &mut core::mem::MaybeUninit<
                         $crate::stream_link::StreamFlow<
+                            $place,
                             <$crate::link_cells::OneTask as $crate::link_cells::CountKind>::Flag,
                         >,
                     >,
                 ) -> &mut $crate::stream_link::StreamFlow<
+                    $place,
                     <$crate::link_cells::OneTask as $crate::link_cells::CountKind>::Flag,
                 >,
             ) -> Result<Self::Placed, $crate::session_drive::LinkOpenError> {

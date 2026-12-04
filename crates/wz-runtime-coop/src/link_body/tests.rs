@@ -17,6 +17,13 @@ use crate::session_drive::{LinkProto, NoWaits};
 use crate::stream_link::{StreamEnds, StreamSocket};
 use crate::udp_link::{DatagramSocket, Received};
 
+/// The place of the tests' links: the datagram socket and the stream they hold, as a composer
+/// states it.
+type Tested = crate::erased_socket::OneOf<Datagrams, Stream>;
+
+/// The link the tests make, over the sockets of [`Tested`].
+type LinkBody = super::LinkBody<Tested>;
+
 const LOCAL: SocketAddr = SocketAddr::new(
     core::net::IpAddr::V4(core::net::Ipv4Addr::LOCALHOST),
     40_000,

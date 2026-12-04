@@ -56,6 +56,11 @@ mod posix_host {
     pub(crate) type WithSerial<S> =
         wz_runtime_posix::serial::PosixSerialLinks<S, wz_capi_coop::LinkCount>;
 
+    /// The line a `serial/` link of [`WithSerial`] holds, in the place of the links it wraps.
+    #[cfg(feature = "transport-link-serial")]
+    pub(crate) type SerialStream =
+        wz_runtime_posix::serial::PosixSerialStream<wz_capi_coop::LinkCount>;
+
     /// `links`, and links over the host's ttys beside them, set as zenoh-pico's POSIX tty sets a
     /// line.
     #[cfg(feature = "transport-link-serial")]
@@ -93,6 +98,14 @@ mod posix_host {
     ))]
     pub(crate) type WithUnixpipe<S> =
         wz_runtime_posix::unixpipe::PosixUnixpipeLinks<S, wz_capi_coop::LinkCount>;
+
+    /// The two FIFOs a `unixpipe/` link of [`WithUnixpipe`] holds, in the place of the links it
+    /// wraps.
+    #[cfg(all(
+        feature = "transport-link-unixpipe",
+        any(target_os = "linux", target_os = "android")
+    ))]
+    pub(crate) type PipeStream = wz_runtime_posix::unixpipe::PosixFifoStream;
 
     /// `links`, and links over the host's named FIFOs beside them, made and locked as zenoh's
     /// unixpipe link makes and locks its own.

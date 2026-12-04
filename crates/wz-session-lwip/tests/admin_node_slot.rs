@@ -44,7 +44,6 @@ use std::net::Ipv4Addr;
 use wz_admin::adminspace::SessionAdminRow;
 use wz_link_lwip::rx_sockets::{SessionRxPool, SESSION_RX_SLOT_SIZE};
 use wz_link_lwip::LwipLink;
-use wz_runtime_coop::link_body::LinkBody;
 use wz_runtime_coop::session_drive::{pump_task_cell_bytes, PumpSlots};
 use wz_runtime_coop::session_runtime::SessionHandle;
 use wz_runtime_coop::{ClockSource, CoopLocalSet, CoopRuntime, CoopTime, RuntimeCell};
@@ -55,7 +54,7 @@ use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_session_core::signing_key::SigningKey;
 use wz_session_core::slot_observer::{ObserverCell, Requesters};
 use wz_session_core::WhatAmI;
-use wz_session_lwip::datagram::{lwip_ip_stack, LwipPump};
+use wz_session_lwip::datagram::{lwip_ip_stack, LwipBody, LwipPump};
 use wz_session_lwip::listener::SessionListener;
 use wz_session_lwip::session_host::SessionHost;
 use wz_session_lwip::slot_node::{EventsOf, SessionFactory, SlotAdminNode};
@@ -111,9 +110,9 @@ const TASKS: usize = N;
 const fn task_bytes<const S: usize>() -> usize {
     pump_task_cell_bytes::<
         Frozen,
-        LwipPump,
-        LinkBody,
-        EventsOf<<Factory<S> as SessionFactory<Frozen, LinkBody>>::Events>,
+        LwipPump<LinkRef>,
+        LwipBody<LinkRef>,
+        EventsOf<<Factory<S> as SessionFactory<Frozen, LwipBody<LinkRef>>>::Events>,
     >()
 }
 /// The cell the file's runtimes are declared with: the cell of the largest table it declares
@@ -121,10 +120,10 @@ const fn task_bytes<const S: usize>() -> usize {
 const TASK_BYTES: usize = task_bytes::<N>();
 const _: () = assert!(task_bytes::<2>() <= TASK_BYTES);
 
-type Rt = CoopRuntime<Frozen, LinkBody>;
+type Rt = CoopRuntime<Frozen, LwipBody<LinkRef>>;
 type LinkRef = &'static LwipLink;
-type Slots<const S: usize> = SessionSlots<Rt, CoopTime<Frozen>, LinkBody, Counting, S>;
-type Pumps<const P: usize> = PumpSlots<Frozen, LwipPump, P, LinkBody>;
+type Slots<const S: usize> = SessionSlots<Rt, CoopTime<Frozen>, LwipBody<LinkRef>, Counting, S>;
+type Pumps<const P: usize> = PumpSlots<Frozen, LwipPump<LinkRef>, P, LwipBody<LinkRef>>;
 type Host<const S: usize> = SessionHost<Frozen, LinkRef, Counting, S, S>;
 type Node<const S: usize> = SlotAdminNode<'static, Frozen, LinkRef, Factory<S>, S, S, LANES>;
 
@@ -199,9 +198,9 @@ struct Factory<const S: usize> {
 /// The registrations the node's observer holds: all closed types.
 type Sinks<const S: usize> = AdminSinks<1024, S>;
 
-impl<const S: usize> SessionFactory<Frozen, LinkBody> for Factory<S> {
+impl<const S: usize> SessionFactory<Frozen, LwipBody<LinkRef>> for Factory<S> {
     type Entropy = Counting;
-    type Events = SlotDispatch<Frozen, NoReplies, NoReplies, Sinks<S>, LinkBody>;
+    type Events = SlotDispatch<Frozen, NoReplies, NoReplies, Sinks<S>, LwipBody<LinkRef>>;
 
     fn entropy(&mut self) -> Counting {
         Counting(self.zid)
@@ -211,7 +210,7 @@ impl<const S: usize> SessionFactory<Frozen, LinkBody> for Factory<S> {
         params(self.zid)
     }
 
-    fn events(&mut self, handle: &SessionHandle<Frozen, LinkBody>) -> Self::Events {
+    fn events(&mut self, handle: &SessionHandle<Frozen, LwipBody<LinkRef>>) -> Self::Events {
         SlotDispatch::new(self.observer, handle.clone(), Requesters::new())
     }
 }
@@ -633,8 +632,9 @@ fn a_node_opened_by_its_zid_is_dialled_for_it_declared_on_and_reported() {
 
 #[test]
 fn the_task_cell_is_derived_from_the_application_layer_of_a_session() {
-    let events =
-        std::mem::size_of::<SlotDispatch<Frozen, NoReplies, NoReplies, Sinks<N>, LinkBody>>();
+    let events = std::mem::size_of::<
+        SlotDispatch<Frozen, NoReplies, NoReplies, Sinks<N>, LwipBody<LinkRef>>,
+    >();
     let requesters = std::mem::size_of::<Requesters<NoReplies, NoReplies>>();
     println!(
         "application layer {events} B, of which requesters {requesters} B; cell {TASK_BYTES} B"

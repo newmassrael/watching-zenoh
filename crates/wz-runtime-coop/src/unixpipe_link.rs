@@ -278,8 +278,9 @@ impl Reading {
 }
 
 /// The link over a pair of FIFOs, as a stack of the heap profile holds it: placed by the stack the
-/// unixpipe links wrap as its own stream link ([`PlacesStream`]).
-pub type PipeDriver<N> = StreamFlow<<N as CountKind>::Flag>;
+/// unixpipe links wrap as its own stream link ([`PlacesStream`]), holding its FIFOs in the place
+/// `P` that stack states for every socket of its links ([`crate::erased_socket`]).
+pub type PipeDriver<P, N> = StreamFlow<P, <N as CountKind>::Flag>;
 
 /// What every unixpipe link of a [`UnixpipeLinks`] is given besides its FIFOs: the session's
 /// tables and cells when it lent them, the slots its frames are encoded into, and whether its
@@ -797,7 +798,9 @@ where
     // A stack that places its links on the heap has the unixpipe links placed there too.
     const LINK_CELL_BYTES: usize = match S::LINK_CELL_BYTES {
         0 => 0,
-        links => crate::link_cells::larger_cell(links, CellRc::<PipeDriver<N>>::cell_bytes()),
+        links => {
+            crate::link_cells::larger_cell(links, CellRc::<PipeDriver<S::Place, N>>::cell_bytes())
+        }
     };
 
     fn lend_cells(&mut self, cells: N::Cells) {
@@ -877,12 +880,15 @@ where
     <N as CountKind>::Flag: HoldsSocket<PipeStream<O::Fifo>>,
     N: CountKind,
 {
+    type Place = S::Place;
     type Placed = S::Placed;
 
     fn place(
         cells: &N::Cells,
         fits: bool,
-        make: impl FnOnce(&mut core::mem::MaybeUninit<StreamFlow<N::Flag>>) -> &mut StreamFlow<N::Flag>,
+        make: impl FnOnce(
+            &mut core::mem::MaybeUninit<StreamFlow<S::Place, N::Flag>>,
+        ) -> &mut StreamFlow<S::Place, N::Flag>,
     ) -> Result<Self::Placed, LinkOpenError> {
         S::place(cells, fits, make)
     }
@@ -1091,7 +1097,7 @@ mod tests {
         }
     }
 
-    crate::ip_link::places_behind_tables!(NoLinks);
+    crate::ip_link::places_behind_tables!(NoLinks, PipeStream<TestFifo>);
 
     fn pipe(path: &str) -> Locator {
         Locator::Unixpipe(UnixpipeLocator {

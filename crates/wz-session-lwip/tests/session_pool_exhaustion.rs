@@ -48,7 +48,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use wz_link_lwip::rx_sockets::{SESSION_RX_SLOTS, SESSION_RX_SLOT_SIZE};
 use wz_link_lwip::{ipv4_addr_loopback, LwipLink};
-use wz_runtime_coop::link_body::LinkBody;
 use wz_runtime_coop::session_drive::{PumpSlots, SessionDriveConfig, SessionRole};
 use wz_runtime_coop::{ClockSource, CoopLocalSet, CoopRuntime, CoopTime, RuntimeCell};
 use wz_session_core::byte_cells::{ByteCells, ByteSource};
@@ -59,7 +58,7 @@ use wz_session_core::session_slot::SessionSlots;
 use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_session_core::signing_key::SigningKey;
 use wz_session_core::WhatAmI;
-use wz_session_lwip::datagram::{lwip_ip_stack, LwipDatagram, LwipIpStack, LwipPump};
+use wz_session_lwip::datagram::{lwip_ip_stack, LwipBody, LwipDatagram, LwipIpStack, LwipPump};
 use wz_session_lwip::listener::{AcceptPass, SessionListener};
 use wz_session_lwip::session_host::{DialRefused, OpenedSession, SessionHost};
 use wz_session_lwip::LwipLinks;
@@ -99,12 +98,12 @@ impl wz_session_core::entropy::EntropySource for Counting {
     }
 }
 
-type Rt = CoopRuntime<Frozen, LinkBody>;
+type Rt = CoopRuntime<Frozen, LwipBody<LinkRef>>;
 type LinkRef = &'static LwipLink;
-type Slots<const S: usize> = SessionSlots<Rt, CoopTime<Frozen>, LinkBody, Counting, S>;
-type Pumps<const P: usize> = PumpSlots<Frozen, LwipPump, P, LinkBody>;
+type Slots<const S: usize> = SessionSlots<Rt, CoopTime<Frozen>, LwipBody<LinkRef>, Counting, S>;
+type Pumps<const P: usize> = PumpSlots<Frozen, LwipPump<LinkRef>, P, LwipBody<LinkRef>>;
 type Host<const S: usize, const P: usize> = SessionHost<Frozen, LinkRef, Counting, S, P>;
-type Opened = OpenedSession<Frozen, LinkBody>;
+type Opened = OpenedSession<Frozen, LwipBody<LinkRef>>;
 
 /// A table of frame buffers with a cell more than any scenario here holds sessions on one side,
 /// so it is never the full one. Leaked, before any window: a test is host code, and an image

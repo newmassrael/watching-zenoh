@@ -26,7 +26,6 @@ use core::net::Ipv4Addr;
 use wz::link_lwip::ethernet::{EthernetIf, EthernetPool, Ipv4Config};
 use wz::link_lwip::rx_sockets::{SessionRxPool, SESSION_RX_SLOT_SIZE};
 use wz::link_lwip::LwipLink;
-use wz::runtime_coop::link_body::LinkBody;
 use wz::runtime_coop::session_drive::{pump_task_cell_bytes, PumpSlots};
 use wz::runtime_coop::session_runtime::SessionHandle;
 use wz::runtime_coop::{CoopLocalSet, CoopRuntime, CoopTime, RuntimeCell};
@@ -36,7 +35,7 @@ use wz::session_lwip::admin_fixed::{
 use wz::session_lwip::admin_host::{host_connect_writes_fixed, ConnectControl};
 use wz::session_lwip::app_layer::{NoReplies, SlotApp, SlotDispatch};
 use wz::session_lwip::connect_manager::{ControlledOpener, PeerStore};
-use wz::session_lwip::datagram::{lwip_ip_stack, LwipPump};
+use wz::session_lwip::datagram::{lwip_ip_stack, LwipBody, LwipPump};
 use wz::session_lwip::listener::SessionListener;
 use wz::session_lwip::session_host::SessionHost;
 use wz::session_lwip::slot_node::{EventsOf, SessionFactory, SlotAdminNode};
@@ -78,9 +77,9 @@ const TASKS: usize = SESSIONS;
 /// while the task was an `async fn`, which holds a by-value argument twice.)
 const TASK_BYTES: usize = pump_task_cell_bytes::<
     SystickClockRef,
-    LwipPump,
-    LinkBody,
-    EventsOf<<Factory as SessionFactory<SystickClockRef, LinkBody>>::Events>,
+    LwipPump<&'static LwipLink>,
+    LwipBody<&'static LwipLink>,
+    EventsOf<<Factory as SessionFactory<SystickClockRef, LwipBody<&'static LwipLink>>>::Events>,
 >();
 /// Timers the runtime holds: the handshake and lease deadlines of the sessions.
 const TIMERS: usize = 4;
@@ -88,9 +87,9 @@ const TIMERS: usize = 4;
 /// The table of session slots this image places: one type for the assertion below, the
 /// size constant and the probe.
 type Slots = SessionSlots<
-    CoopRuntime<SystickClockRef, LinkBody>,
+    CoopRuntime<SystickClockRef, LwipBody<&'static LwipLink>>,
     CoopTime<SystickClockRef>,
-    LinkBody,
+    LwipBody<&'static LwipLink>,
     ClockSeededXorshift,
     SESSIONS,
 >;
@@ -162,7 +161,12 @@ type Node<'a> =
 struct Statics {
     runtime: RuntimeCell<SystickClockRef, TASKS, TASK_BYTES, TIMERS>,
     sessions: Slots,
-    pumps: PumpSlots<SystickClockRef, LwipPump, SESSIONS, LinkBody>,
+    pumps: PumpSlots<
+        SystickClockRef,
+        LwipPump<&'static LwipLink>,
+        SESSIONS,
+        LwipBody<&'static LwipLink>,
+    >,
     /// A cell for each session the node dials, and one for the listener's socket.
     sockets: SessionRxPool<{ SESSIONS + 1 }>,
     /// A frame buffer for each session the node holds, dialled or accepted.
@@ -229,9 +233,10 @@ struct Factory {
     limits: SessionLimits,
 }
 
-impl SessionFactory<SystickClockRef, LinkBody> for Factory {
+impl SessionFactory<SystickClockRef, LwipBody<&'static LwipLink>> for Factory {
     type Entropy = ClockSeededXorshift;
-    type Events = SlotDispatch<SystickClockRef, NoReplies, NoReplies, Sinks, LinkBody>;
+    type Events =
+        SlotDispatch<SystickClockRef, NoReplies, NoReplies, Sinks, LwipBody<&'static LwipLink>>;
 
     fn entropy(&mut self) -> ClockSeededXorshift {
         ClockSeededXorshift::seeded()
@@ -267,7 +272,10 @@ impl SessionFactory<SystickClockRef, LinkBody> for Factory {
         }
     }
 
-    fn events(&mut self, handle: &SessionHandle<SystickClockRef, LinkBody>) -> Self::Events {
+    fn events(
+        &mut self,
+        handle: &SessionHandle<SystickClockRef, LwipBody<&'static LwipLink>>,
+    ) -> Self::Events {
         SlotDispatch::new(self.observer, handle.clone(), Requesters::new())
     }
 }
@@ -302,7 +310,10 @@ pub fn run() -> ! {
     let mut key = [0u8; 32];
     let _ = ClockSeededXorshift::seeded().try_fill_bytes(&mut key);
 
-    let Some(runtime) = NODE.runtime.start::<LinkBody>(SystickClockRef) else {
+    let Some(runtime) = NODE
+        .runtime
+        .start::<LwipBody<&'static LwipLink>>(SystickClockRef)
+    else {
         fail("the runtime was started twice");
     };
     let local = CoopLocalSet::new(&runtime);

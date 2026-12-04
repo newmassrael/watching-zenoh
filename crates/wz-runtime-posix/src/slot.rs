@@ -51,7 +51,13 @@ mod tests {
     static TX: ByteCells<34, 1> = ByteCells::new();
 
     /// Holds only for a stack of the slot profile whose sessions hold the one link body.
-    fn holds_windows_drivers<T: SlotStack<Driver = LinkBody>>(_stack: &T) {}
+    fn holds_windows_drivers<T>(_stack: &T)
+    where
+        T: SlotStack<
+            Driver = wz_runtime_coop::ip_stack::IpDriverOf<WindowsUdpSocket, WindowsTcpDial>,
+        >,
+    {
+    }
 
     #[test]
     fn a_dial_opens_the_link_its_protocol_names_in_a_cell_of_the_programs_tables() {

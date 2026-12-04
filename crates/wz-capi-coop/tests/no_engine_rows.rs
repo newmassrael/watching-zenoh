@@ -80,6 +80,7 @@ fn config() -> CoopConfig {
         max_faces: admitted_faces(&limits).expect("the build admits its own value"),
         groups: Vec::new(),
         clock_moves: None,
+        node_clock: None,
         limits,
         initial_interest: false,
         reply_keys: Default::default(),

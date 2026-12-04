@@ -272,6 +272,11 @@ wz_runtime_coop::with_heap_link_seams! {
     /// (`PosixUnixpipeLinks::<S>::new(links, PosixFifoOpen)`).
     pub type PosixUnixpipeLinks<S, N = wz_runtime_coop::link_cells::OneTask> =
         wz_runtime_coop::unixpipe_link::UnixpipeLinks<S, PosixFifoOpen, N>;
+
+    /// The two FIFOs a `unixpipe/` link of [`PosixUnixpipeLinks`] holds, which the stack `S` it
+    /// wraps places as one of its own links: what the composer of `S` states `S`'s place with
+    /// beside the sockets of its own.
+    pub type PosixFifoStream = wz_runtime_coop::unixpipe_link::PipeStream<PosixFifo>;
 }
 
 #[cfg(test)]

@@ -51,7 +51,7 @@ fn a_link_reads_into_the_buffer_its_sessions_arena_lent() {
         let socket =
             SimUdpSocket::bind(SocketAddr::new(SESSION_HOST, 0)).expect("a socket of the link");
         let at = socket.local();
-        let link = DatagramFlow::initiator_in(socket, peer.local(), rx, tx);
+        let link = DatagramFlow::<SimUdpSocket, _>::initiator_in(socket, peer.local(), rx, tx);
         peer.send_to(at, b"a batch").expect("sent to the link");
         let mut read = None;
         assert!(

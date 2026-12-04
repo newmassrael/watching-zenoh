@@ -6,8 +6,8 @@
 //! The host itself, which claims a session slot, a pump cell and a task cell in that order and
 //! refuses with a count and nothing taken when one has no room (fixed-memory step S6, exhaustion
 //! cases R1 and R2), is written once for every stack in [`wz_session_mcu::slot_host`], and the
-//! stack is the engine's own over lwIP's sockets ([`LwipIpStack`]), whose link is the one
-//! `LinkBody` every stack's session holds. This module is what lwIP adds to it: [`SessionHost`],
+//! stack is the engine's own over lwIP's sockets ([`LwipIpStack`]), whose link is the one link
+//! body every stack's session holds ([`LwipBody`]). This module is what lwIP adds to it: [`SessionHost`],
 //! the host with the two ways a session reaches it that are lwIP's own, the listener's admission
 //! ([`SessionHost::admit`]) and a dial out of the socket pool the stack binds from
 //! ([`SessionHost::dial`]).
@@ -20,7 +20,6 @@ use core::net::SocketAddr;
 use core::ops::Deref;
 
 use wz_link_lwip::{ipv4_octets, LwipLink};
-use wz_runtime_coop::link_body::LinkBody;
 use wz_runtime_coop::session_drive::{Locator, PumpSlots, SessionDriveConfig};
 use wz_runtime_coop::session_runtime::SessionHandle;
 use wz_runtime_coop::{ClockSource, CoopLocalSet, CoopRuntime, CoopTime};
@@ -33,7 +32,7 @@ use wz_session_mcu::slot_host::SessionHost as StackHost;
 
 pub use wz_session_mcu::slot_host::{DialRefused, OpenRefused, OpenedSession};
 
-use crate::datagram::{LwipIpStack, LwipPump};
+use crate::datagram::{LwipBody, LwipIpStack, LwipPump};
 use crate::listener::Admission;
 
 /// Where a dial goes and the node it is made for: the peer's address, and the zid of the node the
@@ -118,8 +117,14 @@ where
     /// frame buffers.
     pub fn new(
         local: CoopLocalSet<C>,
-        sessions: &'static SessionSlots<CoopRuntime<C, LinkBody>, CoopTime<C>, LinkBody, E, S>,
-        pumps: &'static PumpSlots<C, LwipPump, P, LinkBody>,
+        sessions: &'static SessionSlots<
+            CoopRuntime<C, LwipBody<L>>,
+            CoopTime<C>,
+            LwipBody<L>,
+            E,
+            S,
+        >,
+        pumps: &'static PumpSlots<C, LwipPump<L>, P, LwipBody<L>>,
         stack: LwipIpStack<L>,
     ) -> Self {
         Self {
@@ -139,8 +144,8 @@ where
         entropy: E,
         params: impl FnOnce() -> SessionInitParams,
         config: SessionDriveConfig,
-        on_event: impl FnOnce(&SessionHandle<C, LinkBody>) -> F,
-    ) -> Result<OpenedSession<C, LinkBody>, DialRefused>
+        on_event: impl FnOnce(&SessionHandle<C, LwipBody<L>>) -> F,
+    ) -> Result<OpenedSession<C, LwipBody<L>>, DialRefused>
     where
         F: EventSink + 'static,
     {
@@ -168,8 +173,8 @@ where
         entropy: E,
         params: impl FnOnce() -> SessionInitParams,
         config: SessionDriveConfig,
-        on_event: impl FnOnce(&SessionHandle<C, LinkBody>) -> F,
-    ) -> Result<OpenedSession<C, LinkBody>, DialRefused>
+        on_event: impl FnOnce(&SessionHandle<C, LwipBody<L>>) -> F,
+    ) -> Result<OpenedSession<C, LwipBody<L>>, DialRefused>
     where
         F: EventSink + 'static,
     {

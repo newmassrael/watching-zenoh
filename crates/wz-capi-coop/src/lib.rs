@@ -277,6 +277,9 @@ pub use wz_runtime_coop::app_link;
 /// opens this engine with, so the engine it reaches is one type (`either_links::EitherLinks`).
 #[cfg(feature = "app-transport")]
 pub use wz_runtime_coop::either_links;
+/// The place of one of two sockets, nested for more: what a composer states the place of its
+/// links' sockets with (`ComposedLinks::PlacedIn`).
+pub use wz_runtime_coop::erased_socket::OneOf;
 /// The joiner of the groups over raw Ethernet (`raweth_group::RawethJoiner`), which an ABI wraps
 /// the host's groups in where its build joins `reth/` groups.
 #[cfg(feature = "raweth")]
@@ -305,8 +308,8 @@ pub use engine::HistoryShareRefused;
 pub use engine::ProgramTaskRefused;
 pub use engine::{
     ClockMovesWord, ComposedLinks, CoopConfig, CoopDrive, CoopEngine, CoopLinks, DialSet,
-    EndpointAt, EndpointRefusal, EngineHold, KeyWireFormRefused, OpenError, OpenKeyIds,
-    OpenPersistence, OpenRetry, OpenUntil, Refusal, StepReport,
+    EndpointAt, EndpointRefusal, EngineHold, KeyWireFormRefused, NodeClockAsk, OpenError,
+    OpenKeyIds, OpenPersistence, OpenRetry, OpenUntil, Refusal, StepReport,
 };
 /// The process's table of engines and the reach of an engine through it, in a build with a reader
 /// of it (`engine-rows`, which the requesting end, the answering end and the connectivity plane

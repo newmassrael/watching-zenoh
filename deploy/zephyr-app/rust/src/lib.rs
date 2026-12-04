@@ -54,6 +54,9 @@ use wz_mcu_session_acceptor::{
 use wz_session_core::epoch::EpochSource;
 use wz_session_core::link::LinkEndsText;
 
+/// The acceptor's link: the one link body, holding its one socket in a place of its own size.
+type SessionLink = LinkBody<ZephyrUdpSocket>;
+
 /// 2020-01-01T00:00:00Z: an epoch reading below this is not the time.
 const EARLIEST_PLAUSIBLE_UNIX_SECS: u64 = 1_577_836_800;
 
@@ -83,7 +86,7 @@ extern "C" {
 /// ends, the session owning the link until then.
 struct ZephyrTopology {
     /// The acceptor's link in its cell, until its session takes it.
-    driver: Option<CellRc<LinkBody>>,
+    driver: Option<CellRc<SessionLink>>,
     peer: ZephyrUdpSocket,
     rx: Vec<u8>,
     /// The link's receive failed: read as its session ended.
@@ -96,14 +99,14 @@ struct ZephyrTopology {
 // By reference, so the image reads what `session_ended` kept once the e2e is done.
 impl AcceptorTopology for &mut ZephyrTopology {
     // One object is both faces: the session's sink and the loop's link.
-    type Link = LinkBody;
+    type Link = SessionLink;
 
-    fn acceptor_link(&mut self) -> Option<OpenedLink<OwnedLink<LinkBody, OneTask>>> {
+    fn acceptor_link(&mut self) -> Option<OpenedLink<OwnedLink<SessionLink, OneTask>>> {
         // The cell was made with one handle, so the session is its owner.
         owned_link(self.driver.take()?).ok()
     }
 
-    fn session_ended(&mut self, link: &LinkBody) {
+    fn session_ended(&mut self, link: &SessionLink) {
         self.rx_failed = matches!(link, LinkBody::Datagram(flow) if flow.rx_error().is_some());
         // The link learnt its two locators from the InitSyn it answered.
         self.learnt = link

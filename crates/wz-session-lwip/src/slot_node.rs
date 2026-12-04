@@ -40,7 +40,6 @@
 
 use core::cell::RefCell;
 
-use wz_runtime_coop::link_body::LinkBody;
 use wz_runtime_coop::session_drive::{SessionDriveConfig, SessionRole};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::bounded::{BoundedVec, CapacityFull};
@@ -55,7 +54,7 @@ use wz_link_lwip::LwipLink;
 
 use core::ops::Deref;
 
-use crate::datagram::LwipIpStack;
+use crate::datagram::{LwipBody, LwipIpStack};
 use crate::listener::{Admission, SessionListener};
 use crate::session_host::{DialRefused, SessionHost};
 
@@ -77,7 +76,7 @@ where
     C: ClockSource + 'static,
     // Copied: the node binds its dials through a copy of its host's stack.
     L: Deref<Target = LwipLink> + Copy + 'static,
-    F: SessionFactory<C, LinkBody>,
+    F: SessionFactory<C, LwipBody<L>>,
 {
     host: &'a SessionHost<C, L, F::Entropy, S, P>,
     factory: &'a RefCell<F>,
@@ -88,7 +87,7 @@ where
     /// What decides the same on every stack: the connect manager, the admin space declared on
     /// each session and the report (`wz_session_mcu::slot_admin`).
     core: AdminCore<'a, C, LwipIpStack<L>, LwipIpStack<L>, F, S, P>,
-    accepted: BoundedVec<SlotSession<C, LinkBody>, LANES>,
+    accepted: BoundedVec<SlotSession<C, LwipBody<L>>, LANES>,
 }
 
 impl<'a, C, L, F, const S: usize, const P: usize, const LANES: usize>
@@ -97,7 +96,7 @@ where
     C: ClockSource + 'static,
     // Copied: the node binds its dials through a copy of its host's stack.
     L: Deref<Target = LwipLink> + Copy + 'static,
-    F: SessionFactory<C, LinkBody>,
+    F: SessionFactory<C, LwipBody<L>>,
 {
     /// A node that listens on `listen_port` through `listener`, dials what `control`
     /// names, answers as `zid_hex` / `whatami` and reports through `status`. `peers` is the
@@ -147,19 +146,22 @@ where
     }
 
     /// The sessions a host reached this node on, while there are any.
-    pub fn accepted(&self) -> impl Iterator<Item = &SlotSession<C, LinkBody>> {
+    pub fn accepted(&self) -> impl Iterator<Item = &SlotSession<C, LwipBody<L>>> {
         self.accepted.iter()
     }
 
     /// Call `f` for each session this node dialled and holds, with the endpoint it was
     /// dialled for, in the list's order.
-    pub fn for_each_dialled(&self, f: impl FnMut(&str, &SlotSession<C, LinkBody>)) {
+    pub fn for_each_dialled(&self, f: impl FnMut(&str, &SlotSession<C, LwipBody<L>>)) {
         self.core.for_each_dialled(f);
     }
 
     /// Call `f` for each session this node holds with a node it was asked to open by its zid,
     /// with the zid it was dialled for, in the order the nodes were asked for.
-    pub fn for_each_dialled_node(&self, f: impl FnMut(&DirectoryZid, &SlotSession<C, LinkBody>)) {
+    pub fn for_each_dialled_node(
+        &self,
+        f: impl FnMut(&DirectoryZid, &SlotSession<C, LwipBody<L>>),
+    ) {
         self.core.for_each_dialled_node(f);
     }
 

@@ -1093,6 +1093,9 @@ pub unsafe extern "C" fn z_timestamp_new(
             id: crate::zid::z_id_t::empty(),
             time: 0,
         };
+        // The session's node clock, lent for the call by the engine that keeps it.
+        #[cfg(any(feature = "advanced", feature = "clock-source"))]
+        let clock = state.ext.clock.view(crate::session::engine_ref(state));
         // A registered clock that cannot say what time it is leaves no time to give: pico's own
         // answer to a time it cannot read, and the system clock is not the fallback of a clock the
         // program chose.
@@ -1100,30 +1103,35 @@ pub unsafe extern "C" fn z_timestamp_new(
         let reading = if wz_node_time::clock_registry::GLOBAL.is_empty() {
             Some(wall_clock_ntp64())
         } else {
-            clock_reading(&state.ext.hlc)
+            clock_reading(clock)
         };
         #[cfg(not(feature = "clock-source"))]
         let reading = Some(wall_clock_ntp64());
-        session_timestamp(reading, &state.ext.time, state.drive.zid(), &mut *ts)
+        // The node clock learns every time the session gives, where the session has one.
+        #[cfg(any(feature = "advanced", feature = "clock-source"))]
+        let give = |reading| state.ext.time.give_learned(reading, clock);
+        #[cfg(not(any(feature = "advanced", feature = "clock-source")))]
+        let give = |reading| state.ext.time.give(reading);
+        session_timestamp(reading, give, state.drive.zid(), &mut *ts)
     })
 }
 
-/// Write into `ts` what [`z_timestamp_new`] gives a session whose times given are `session_time`
-/// and whose id is `zid`, for a clock that reads `reading` (`None` when it cannot say what time it
-/// is): pico's rule (`vendor/zenoh-pico/src/api/api.c` @ `if (time > s->_last_timestamp) {`), with
+/// Write into `ts` what [`z_timestamp_new`] gives a session whose times are given by `give` (the
+/// session's [`SessionTime`](crate::last_timestamp::SessionTime)) and whose id is `zid`, for a
+/// clock that reads `reading` (`None` when it cannot say what time it is): pico's rule (`vendor/zenoh-pico/src/api/api.c` @ `if (time > s->_last_timestamp) {`), with
 /// pico's codes for a time that cannot be read and for a session with no greater time left to give,
 /// which write nothing. Written where the caller's timestamp lies rather than handed back, since a
 /// timestamp handed back had its id, which lies one byte in, moved into place byte by byte.
 fn session_timestamp(
     reading: Option<u64>,
-    session_time: &crate::last_timestamp::SessionTime,
+    give: impl FnOnce(u64) -> Option<u64>,
     zid: [u8; crate::zid::Z_ID_SIZE],
     ts: &mut z_timestamp_t,
 ) -> ZResult {
     let Some(reading) = reading else {
         return Z_ERR_GENERIC;
     };
-    let Some(time) = session_time.give(reading) else {
+    let Some(time) = give(reading) else {
         return Z_ERR_TIMESTAMP_GENERATION_FAILED;
     };
     *ts = z_timestamp_t {
@@ -1153,7 +1161,10 @@ mod session_timestamp_tests {
 
     fn time_of(reading: Option<u64>, last: &SessionTime) -> u64 {
         let mut given = cleared();
-        assert_eq!(session_timestamp(reading, last, ZID, &mut given), Z_OK);
+        assert_eq!(
+            session_timestamp(reading, |reading| last.give(reading), ZID, &mut given),
+            Z_OK
+        );
         assert!(given.valid, "a given timestamp is valid");
         assert_eq!(given.id.id, ZID, "and carries the session's zid");
         given.time
@@ -1162,7 +1173,7 @@ mod session_timestamp_tests {
     /// The code a refused stamp answers with, each refusal checked to have written nothing.
     fn refusal_of(reading: Option<u64>, last: &SessionTime) -> crate::result::ZResult {
         let mut refused = cleared();
-        let code = session_timestamp(reading, last, ZID, &mut refused);
+        let code = session_timestamp(reading, |reading| last.give(reading), ZID, &mut refused);
         assert!(!refused.valid, "a refused stamp writes nothing");
         assert_eq!(refused.id.id, [0; crate::zid::Z_ID_SIZE]);
         assert_eq!(refused.time, 0);
@@ -1224,7 +1235,7 @@ mod session_timestamp_tests {
 mod one_session_time_tests {
     use alloc::vec::Vec;
 
-    use wz_node_time::node_clock::{NodeHlc, TimestampingEnabled};
+    use wz_node_time::node_clock::{NodeHlc, NodeHlcRef, TimestampingEnabled};
     use wz_session_core::epoch::{EpochSource, EpochUnavailable, SinceEpoch};
     use wz_session_core::ntp64::Ntp64;
     use wz_session_core::WhatAmI;
@@ -1262,15 +1273,21 @@ mod one_session_time_tests {
         .with_trusted_only_stamping(false)
     }
 
-    /// What `z_timestamp_new` gives for a clock that reads `reading`.
-    fn program(reading: Option<u64>, time: &SessionTime) -> u64 {
+    /// What `z_timestamp_new` gives for a clock that reads `reading`, on a session whose node
+    /// clock is `hlc`.
+    fn program(reading: Option<u64>, time: &SessionTime, hlc: NodeHlcRef<'_>) -> u64 {
         let mut given = z_timestamp_t {
             valid: false,
             id: crate::zid::z_id_t::empty(),
             time: 0,
         };
         assert_eq!(
-            session_timestamp(reading, time, ZID, &mut given),
+            session_timestamp(
+                reading,
+                |reading| time.give_learned(reading, hlc),
+                ZID,
+                &mut given
+            ),
             crate::result::Z_OK,
             "the program is given a time"
         );
@@ -1279,10 +1296,10 @@ mod one_session_time_tests {
 
     /// What the advanced publisher stamps a sample with: the node clock's proposal, as the
     /// composite takes it, ordered as the pico plane orders it. Both words, the proposal first.
-    fn sample(hlc: &NodeHlc, time: &SessionTime) -> (u64, u64) {
+    fn sample(hlc: NodeHlcRef<'_>, time: &SessionTime) -> (u64, u64) {
         let proposed = hlc.stamp().expect("a clock under `always` stamps").time;
         let given = time
-            .order_data_stamp(proposed)
+            .order_data_stamp(proposed, hlc)
             .expect("the session has time left");
         (proposed, given)
     }
@@ -1291,12 +1308,13 @@ mod one_session_time_tests {
     /// the put whose `z_timestamp_new` failed.
     #[test]
     fn a_session_with_no_time_left_refuses_a_sample() {
-        let hlc = node_clock();
-        let time = SessionTime::new().learned_by(hlc.clone());
-        assert_eq!(program(Some(u64::MAX), &time), u64::MAX);
+        let node = node_clock();
+        let hlc = node.view();
+        let time = SessionTime::new();
+        assert_eq!(program(Some(u64::MAX), &time, hlc), u64::MAX);
         let proposed = hlc.stamp().expect("a clock under `always` stamps").time;
         assert_eq!(
-            time.order_data_stamp(proposed),
+            time.order_data_stamp(proposed, hlc),
             Err(wz_session_core::publish_options::PublishError::TimestampExhausted)
         );
     }
@@ -1307,29 +1325,30 @@ mod one_session_time_tests {
     /// clock's own proposal, because the clock learned every program stamp before it.
     #[test]
     fn a_programs_and_a_publishers_stamps_are_one_order_across_a_change_of_clock() {
-        let hlc = node_clock();
-        let time = SessionTime::new().learned_by(hlc.clone());
+        let node = node_clock();
+        let hlc = node.view();
+        let time = SessionTime::new();
         let clock = Ntp64::from_unix(CLOCK_SECS, 0).as_word();
         let within_bound = hlc.max_delta_word().expect("the node holds a clock") / 2;
 
-        let p1 = program(Some(clock + within_bound), &time);
+        let p1 = program(Some(clock + within_bound), &time, hlc);
         assert_eq!(p1, clock + within_bound, "the wall clock, as it reads");
-        let (proposed, d1) = sample(&hlc, &time);
+        let (proposed, d1) = sample(hlc, &time);
         assert!(
             proposed > p1,
             "the node clock learned the program's stamp: {proposed} after {p1}"
         );
         assert_eq!(d1, proposed, "and the sample carries the clock's own time");
 
-        let p2 = program(hlc.clock_stamp().map(|stamp| stamp.time), &time);
+        let p2 = program(hlc.clock_stamp().map(|stamp| stamp.time), &time, hlc);
         assert!(
             p2 > d1,
             "the node clock read for the program: {p2} after {d1}"
         );
 
-        let p3 = program(Some(clock - 3_600 * (1u64 << 32)), &time);
+        let p3 = program(Some(clock - 3_600 * (1u64 << 32)), &time, hlc);
         assert_eq!(p3, p2 + 1, "the wall clock is behind: the stamp goes on");
-        let (proposed, d2) = sample(&hlc, &time);
+        let (proposed, d2) = sample(hlc, &time);
         assert!(
             proposed > p3,
             "the node clock learned that stamp too: {proposed} after {p3}"
@@ -1341,13 +1360,14 @@ mod one_session_time_tests {
     /// orders the next sample: the last time given steps in where the clock could not.
     #[test]
     fn a_sample_after_a_stamp_the_clock_could_not_learn_still_comes_after_it() {
-        let hlc = node_clock();
-        let time = SessionTime::new().learned_by(hlc.clone());
+        let node = node_clock();
+        let hlc = node.view();
+        let time = SessionTime::new();
         let clock = Ntp64::from_unix(CLOCK_SECS, 0).as_word();
         let beyond_bound = hlc.max_delta_word().expect("the node holds a clock") * 4;
 
-        let p1 = program(Some(clock + beyond_bound), &time);
-        let (proposed, d1) = sample(&hlc, &time);
+        let p1 = program(Some(clock + beyond_bound), &time, hlc);
+        let (proposed, d1) = sample(hlc, &time);
         assert!(proposed < p1, "the clock did not learn it: {proposed} {p1}");
         assert_eq!(d1, p1 + 1);
     }
@@ -1357,34 +1377,36 @@ mod one_session_time_tests {
     #[test]
     fn programs_and_publishers_on_threads_are_given_distinct_increasing_times() {
         const EACH: usize = 1_000;
-        let hlc = node_clock();
-        let time = SessionTime::new().learned_by(hlc.clone());
+        let node = node_clock();
+        let hlc = node.view();
+        let time = SessionTime::new();
         let wall = Ntp64::from_unix(CLOCK_SECS, 0).as_word();
-        let mut threads = Vec::new();
-        for _ in 0..4 {
-            let program_time = time.clone();
-            threads.push(std::thread::spawn(move || {
-                (0..EACH)
-                    .map(|_| program(Some(wall), &program_time))
-                    .collect::<Vec<u64>>()
-            }));
-            let sample_time = time.clone();
-            let publisher = hlc.clone();
-            threads.push(std::thread::spawn(move || {
-                (0..EACH)
-                    .map(|_| sample(&publisher, &sample_time).1)
-                    .collect::<Vec<u64>>()
-            }));
-        }
         let mut all = Vec::new();
-        for thread in threads {
-            let mine = thread.join().expect("the stamping thread ends");
-            assert!(
-                mine.windows(2).all(|pair| pair[0] < pair[1]),
-                "one thread's stamps go forward"
-            );
-            all.extend(mine);
-        }
+        std::thread::scope(|scope| {
+            let mut threads = Vec::new();
+            for _ in 0..4 {
+                let program_time = time.clone();
+                threads.push(scope.spawn(move || {
+                    (0..EACH)
+                        .map(|_| program(Some(wall), &program_time, hlc))
+                        .collect::<Vec<u64>>()
+                }));
+                let sample_time = time.clone();
+                threads.push(scope.spawn(move || {
+                    (0..EACH)
+                        .map(|_| sample(hlc, &sample_time).1)
+                        .collect::<Vec<u64>>()
+                }));
+            }
+            for thread in threads {
+                let mine = thread.join().expect("the stamping thread ends");
+                assert!(
+                    mine.windows(2).all(|pair| pair[0] < pair[1]),
+                    "one thread's stamps go forward"
+                );
+                all.extend(mine);
+            }
+        });
         all.sort_unstable();
         assert!(
             all.windows(2).all(|pair| pair[0] < pair[1]),
@@ -1398,7 +1420,7 @@ mod one_session_time_tests {
 /// registered: the session's node clock's next time, with no stamping policy applied, or `None`
 /// when the clock cannot say what time it is.
 #[cfg(feature = "clock-source")]
-fn clock_reading(hlc: &wz_node_time::node_clock::NodeHlc) -> Option<u64> {
+fn clock_reading(hlc: wz_node_time::node_clock::NodeHlcRef<'_>) -> Option<u64> {
     hlc.clock_stamp().map(|stamp| stamp.time)
 }
 
@@ -1429,10 +1451,10 @@ mod clock_reading_tests {
             hlc.stamp().is_none(),
             "no reference reported: no data is stamped"
         );
-        let first = clock_reading(&hlc).expect("the program is given the time");
+        let first = clock_reading(hlc.view()).expect("the program is given the time");
         assert!(hlc.report_sync_acquired());
         let stamped = hlc.stamp().expect("a trusted clock stamps data").time;
-        let second = clock_reading(&hlc).expect("and given it again");
+        let second = clock_reading(hlc.view()).expect("and given it again");
         assert!(
             first < stamped && stamped < second,
             "one clock: {first} {stamped} {second}"
@@ -1442,7 +1464,7 @@ mod clock_reading_tests {
     /// A node that holds no clock has no time to give from it.
     #[test]
     fn a_session_with_no_clock_gives_no_time_from_it() {
-        assert!(clock_reading(&NodeHlc::disabled()).is_none());
+        assert!(clock_reading(NodeHlc::disabled().view()).is_none());
     }
 }
 
@@ -2329,14 +2351,17 @@ impl z_owned_subscriber_t {
 
 /// Let go of a publisher's block: its write filter is retracted, its matching listeners with it,
 /// each waited for until its closure's `drop(context)` has run, and the row lets the publisher's
-/// key and declaration go with it; then the block's count of the engine is given back.
+/// key and declaration go with it; then the block's count of the engine is given back. Answers
+/// `Z_OK` on a closed session too, as zenoh-pico's undeclaration of a publisher asks nothing of
+/// its session (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_write_filter_clear(&pub->_filter);`).
 ///
 /// # Safety
 /// `block` is a publisher's owned block holding a live handle, let go of once, here.
-unsafe fn release_publisher(block: *mut u8) {
+unsafe fn release_publisher(block: *mut u8) -> crate::result::ZResult {
     // SAFETY: the caller's: the block holds a live handle, read out once and not used after.
     let handle = unsafe { block.cast::<PublisherHandle>().read() };
     handle.publisher.retract(&handle.engine);
+    crate::result::Z_OK
 }
 impl_handle_ownership7!(
     z_owned_publisher_t,
@@ -4184,8 +4209,9 @@ static PUBLISHER: crate::door::DeclareRow = crate::door::DeclareRow {
 };
 
 /// The publisher's kind of the declaration body: the options' moved encoding taken first, then the
-/// publisher declared ([`PlainPublisher::declare_on`]), whose filter's row is all there is of it,
-/// and its handle written whole into `out`; refused, nothing is declared or written.
+/// publisher declared ([`PlainPublisher::declare_on`]) on the set of links its door admitted,
+/// which its write filter keeps, the filter's row all there is of it, and its handle written whole
+/// into `out`; refused, by that admission or the declaration, nothing is declared or written.
 ///
 /// # Safety
 /// As [`crate::door::declare`]'s, for publisher options; `out` is a writable publisher block.
@@ -4194,9 +4220,10 @@ unsafe fn declare_publisher_into(
     keyexpr: *const z_loaned_keyexpr_t,
     options: *const c_void,
     out: *mut c_void,
+    links: DoorLinks,
 ) -> Result<(), ZResult> {
     // SAFETY: the caller's.
-    unsafe { declare_publisher_with(zs, keyexpr, options, out, DoorLinks::NONE, DoorNode::NONE) }
+    unsafe { declare_publisher_with(zs, keyexpr, options, out, links, DoorNode::NONE) }
 }
 
 /// [`z_declare_publisher`] with what `zext_declare_publisher` states beside its options: every
@@ -5096,6 +5123,74 @@ mod tests {
         drop(engine);
         // SAFETY: the session is live and owned here, and given up by this call.
         unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+
+    /// An undeclaration after its session's close answers what zenoh-pico's does: a liveliness
+    /// token, an entity whose undeclaration asks its session, `Z_ERR_SESSION_CLOSED`; a publisher,
+    /// whose undeclaration asks nothing of it, `Z_OK`; a second undeclaration of either, a
+    /// gravestone, `Z_ERR_ENTITY_UNKNOWN`. Turned red by an entity's release that answers `Z_OK`
+    /// for one the close had ended (`Retraction::Closed` in `retraction_code`), or by a gravestone
+    /// answered `Z_OK` (`return vacant;` in `obj_retire`).
+    #[cfg(all(
+        not(feature = "engine-tokio"),
+        feature = "peer",
+        feature = "liveliness"
+    ))]
+    #[test]
+    fn an_undeclaration_after_its_sessions_close_answers_what_pico_does() {
+        use crate::liveliness::{
+            z_liveliness_declare_token, z_liveliness_token_move, z_liveliness_undeclare_token,
+            z_owned_liveliness_token_t,
+        };
+        use crate::result::{Z_ERR_ENTITY_UNKNOWN, Z_ERR_SESSION_CLOSED};
+        use crate::session::{
+            listening_on_loopback, z_close, z_session_drop, z_session_loan, z_session_loan_mut,
+            z_session_move,
+        };
+
+        let mut session = listening_on_loopback();
+        let key = "demo/closed/one";
+        let caller = z_loaned_keyexpr_t::borrowed(key.as_ptr(), key.len());
+        // SAFETY: every pointer is to a live value of this frame; null options are pico's
+        // defaults; each entity's block is let go of through its moved owned value.
+        unsafe {
+            let loaned_session = z_session_loan(&session);
+            let mut token: z_owned_liveliness_token_t = core::mem::zeroed();
+            assert_eq!(
+                z_liveliness_declare_token(loaned_session, &mut token, &caller, core::ptr::null()),
+                Z_OK
+            );
+            let mut publisher: z_owned_publisher_t = core::mem::zeroed();
+            assert_eq!(
+                z_declare_publisher(loaned_session, &mut publisher, &caller, core::ptr::null()),
+                Z_OK
+            );
+            assert_eq!(
+                z_close(z_session_loan_mut(&mut session), core::ptr::null()),
+                Z_OK
+            );
+            assert_eq!(
+                z_liveliness_undeclare_token(z_liveliness_token_move(&mut token)),
+                Z_ERR_SESSION_CLOSED,
+                "the close had ended the token"
+            );
+            assert_eq!(
+                z_undeclare_publisher(z_publisher_move(&mut publisher)),
+                Z_OK,
+                "pico's publisher asks nothing of its session"
+            );
+            assert_eq!(
+                z_liveliness_undeclare_token(z_liveliness_token_move(&mut token)),
+                Z_ERR_ENTITY_UNKNOWN,
+                "a gravestone"
+            );
+            assert_eq!(
+                z_undeclare_publisher(z_publisher_move(&mut publisher)),
+                Z_ERR_ENTITY_UNKNOWN,
+                "a gravestone"
+            );
+            z_session_drop(z_session_move(&mut session));
+        }
     }
 
     /// What `z_subscriber_keyexpr` lends is the key the session's record of the subscription keeps:

@@ -30,6 +30,18 @@ fn main() {
     // which a holder's `downgrade` reaches its engine: stated by that crate's build script
     // (`links = "wz_capi_coop"`), since Cargo unifies its `engine-rows` across the graph and no
     // feature of this crate can say what it was built with. Absent with no cooperative engine.
+    // Whether the sessions of the build open by the regions laid out when it is compiled
+    // (`src/session.rs`, `PRESET_OPEN`): a build of the cooperative engine whose config states no
+    // limit. One whose config may (`config-limits`, `config-document`) lays the rows of every
+    // session out from its config at the open, one config making one plan by one path, and its
+    // library holds no region.
+    println!("cargo:rustc-check-cfg=cfg(wz_preset_regions)");
+    if std::env::var_os("CARGO_FEATURE_ENGINE_TOKIO").is_none()
+        && std::env::var_os("CARGO_FEATURE_CONFIG_LIMITS").is_none()
+        && std::env::var_os("CARGO_FEATURE_CONFIG_DOCUMENT").is_none()
+    {
+        println!("cargo:rustc-cfg=wz_preset_regions");
+    }
     println!("cargo:rustc-check-cfg=cfg(wz_engine_rows)");
     println!("cargo:rerun-if-env-changed={ENGINE_ROWS}");
     if std::env::var(ENGINE_ROWS).is_ok_and(|kept| kept == "1") {
