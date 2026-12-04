@@ -226,7 +226,8 @@ much of the second table's lines group-face's G steps take). MP1 is read by main
 are ordered.
 
 Order: MP1 now. G1 to G5 and U1 S2 as group-face orders them; MP3 after G1; MP4 and MP5 with U1 S1;
-MP6 and MP7 after G2 and K4; MP8 after U3 TL3 and G5; MP2 at the SCE pin that compiles the chart;
+MP6 and MP7 after G2 and K4; MP8 after U3 TL3 and G5; MP2's row half now and its machine half at
+the SCE pin that compiles the chart (transport-l2 6.10);
 MP9 after G3; MP10 with codec-forge F1; MP11 after MP3 and U6-4.
 
 ### 4.1 Tests that pin the behaviour
@@ -257,10 +258,10 @@ Each step adds:
 | MP5 | k datagrams of one member cost k receives and one turn of the bookkeeping (a counting receive half) | a receive finds none after a datagram, or the bookkeeping runs per datagram |
 | MP6 | a put on a session holding a group is answered by the plain way, the session taken once | \`NotPlain\` is answered, or the session is taken twice |
 | MP7 | a put whose socket keeps up writes its datagram from the batch buffer with no record; a refused one is held and leaves first at the next write | a record is written for a datagram sent at once, or a held datagram is overtaken |
-| MP8 | the plan of an endpoint with no interface joins on each interface the host names and sends on one | the plan's interfaces differ from the host's |
+| MP8 | an endpoint with no interface, as each preset reads it. zenoh's: the link joins and sends on the one interface the host names first for the group's family (`io/zenoh-links/zenoh-link-udp/src/multicast.rs` @ `zenoh_util::net::get_unicast_addresses_of_multicast_interfaces()`), pinned by `wz-runtime-posix`'s `multicast::tests::the_plan_of_an_endpoint_with_no_interface_joins_and_sends_on_the_hosts_interface`. zenoh-pico's: the endpoint to listen on is refused, its multicast link taking a group only with `iface` (`vendor/zenoh-pico/src/link/multicast/udp.c` @ `if (iface == NULL) {`) and its listen holding no unicast UDP link, whose last arm answers `_Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN` (`vendor/zenoh-pico/src/link/link.c` @ `z_result_t _z_listen_link(`), pinned by `wz-capi-pico`'s `session::read_open_tests::a_group_to_listen_on_that_names_no_interface_is_refused_as_pico_refuses_it` | the zenoh plan's interfaces differ from the one the host names, or the pico door opens a group to listen on that names no interface, or answers it with another code |
 | MP9 | U5-2's and U5-3's (\`u456\` 2.3) | as there |
 | MP10 | a JOIN with a patch is read to the same member by every arm | the patch reader and the decoder disagree |
-| MP11 | two members declare a subscriber under one id: two remote rows, one per peer row; one member's undeclaration leaves the other's; a member's departure retracts its rows once (\`two_members_one_id_stay_two_declarations\`, \`a_departed_member_retracts_kind_by_kind_in_id_order\`, \`a_departed_member_retracts_its_keyexprs_under_its_tag\` moved onto the rows) | the rows are keyed by id alone, or a departure leaves a row or retracts one twice |
+| MP11 | two members declare a subscriber under one id: two remote rows, one per peer row; one member's undeclaration leaves the other's; a member's departure retracts its rows once (\`two_members_one_id_stay_two_declarations\`, \`a_departed_member_retracts_kind_by_kind_in_id_order\`, \`a_departed_member_retracts_its_keyexprs_under_its_tag\` moved onto the rows). It closes D5.5's two rows of d7 section 9 (\`MemberDeclarations::held\` and the \`departed\` table): the storage they name goes with it, so D5.5 does not fold them first | the rows are keyed by id alone, a departure leaves a row or retracts one twice, or \`MemberDeclarations\` or \`departed\` is still in the tree |
 
 ## 5. Interlocks
 

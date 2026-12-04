@@ -28,18 +28,10 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> TransportFaces for Face<C
     type Group = group::GroupFace<SinkOf<L>, C, GroupOf<L>>;
     type Peers = RouterPeers;
     type RouterPlace = super::RouterPlace;
-    #[cfg(wz_round)]
-    type Router = SessionReassembly;
     // The Router lies beside the one link the read steps itself, apart from the session's state
     // (`super::direct`).
-    #[cfg(not(wz_round))]
     type Router = ();
     type Policy = crate::StatePolicy;
-
-    #[cfg(feature = "group")]
-    fn is_group(face: &Self) -> bool {
-        face.group.is_some()
-    }
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> {
@@ -53,7 +45,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// The bytes of the state the places of the session's own values and its keys lie in where the
     /// open lends neither from its arena: the region, which holds this engine's record of each
     /// face beside the face's row, or the session's own state where the tables take their memory
-    /// on use.
+    /// on use. Read by the host's tests alone (`crate::tests`), which are built with `std`.
     #[cfg(all(test, feature = "std"))]
     pub(crate) const STATE_BYTES: usize = core::mem::size_of::<StateLayout<FaceRec<C, L>>>();
 }

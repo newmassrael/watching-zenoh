@@ -15,7 +15,7 @@
 use alloc::sync::Arc;
 use core::mem::ManuallyDrop;
 
-use wz_session_core::query_sink::{QueryView, ReplyOut};
+use wz_session_core::query_sink::{QueryRef, ReplyOut};
 use wz_session_core::reply_sink::ReplyView;
 use wz_session_core::wire_id::RequestId;
 
@@ -53,7 +53,7 @@ pub trait QueryHolder: Send + Sync {
     /// handler answers, which nothing can keep. Refused with [`Refusal::TableFull`] when the
     /// query's row holds as many holds as a count holds, and [`Refusal::Closed`] for a closed
     /// session.
-    fn keep_query(&self, view: &dyn QueryView) -> Result<Option<HeldQueryId>, Refusal>;
+    fn keep_query(&self, view: &QueryRef<'_>) -> Result<Option<HeldQueryId>, Refusal>;
 
     /// Whether the session has been closed: zenoh-pico refuses a reply on a query whose session
     /// is closed before it does anything else.
@@ -78,12 +78,12 @@ pub enum QueryableSink {
 }
 
 /// A Rust program's queryable callback, as [`QueryableSink::Shared`] shares it.
-pub type SharedQueryFn = dyn Fn(&dyn QueryView, &mut dyn ReplyOut, &dyn QueryHolder) + Send + Sync;
+pub type SharedQueryFn = dyn Fn(&QueryRef<'_>, &mut dyn ReplyOut, &dyn QueryHolder) + Send + Sync;
 
 /// The function a C program's queryable closure is called through ([`QueryableSink::Raw`]).
 pub type RawQueryFn = unsafe fn(
     context: *mut core::ffi::c_void,
-    query: &dyn QueryView,
+    query: &QueryRef<'_>,
     out: &mut dyn ReplyOut,
     holder: &dyn QueryHolder,
 );
@@ -136,7 +136,7 @@ pub type CQueryMarshal = unsafe fn(
     call: crate::CCall,
     context: *mut core::ffi::c_void,
     session: &SessionWord,
-    query: &dyn QueryView,
+    query: &QueryRef<'_>,
     out: &mut dyn ReplyOut,
     holder: &dyn QueryHolder,
 );
@@ -146,7 +146,7 @@ fn no_query_call(
     _call: crate::CCall,
     _context: *mut core::ffi::c_void,
     _session: &SessionWord,
-    _query: &dyn QueryView,
+    _query: &QueryRef<'_>,
     _out: &mut dyn ReplyOut,
     _holder: &dyn QueryHolder,
 ) {
@@ -206,14 +206,14 @@ impl QueryableSink {
 
     /// A Rust program's closure, shared.
     pub fn shared(
-        call: impl Fn(&dyn QueryView, &mut dyn ReplyOut, &dyn QueryHolder) + Send + Sync + 'static,
+        call: impl Fn(&QueryRef<'_>, &mut dyn ReplyOut, &dyn QueryHolder) + Send + Sync + 'static,
     ) -> Self {
         Self::Shared(ManuallyDrop::new(Arc::new(call)))
     }
 
     /// Hand `query` to the callback, its replies written into `out` and its holds taken through
     /// `holder`.
-    pub fn call(&self, query: &dyn QueryView, out: &mut dyn ReplyOut, holder: &dyn QueryHolder) {
+    pub fn call(&self, query: &QueryRef<'_>, out: &mut dyn ReplyOut, holder: &dyn QueryHolder) {
         match self {
             // SAFETY: `Self::raw`'s contract: the call may be made from here, now.
             Self::Raw(raw) => unsafe { (raw.call)(raw.context, query, out, holder) },
@@ -454,37 +454,22 @@ mod tests {
     use core::sync::atomic::{AtomicUsize, Ordering};
     use wz_session_core::sample::QosLevel;
 
-    struct Query;
-
-    impl QueryView for Query {
-        fn keyexpr(&self) -> &str {
-            "demo/q"
-        }
-        fn parameters(&self) -> Option<&[u8]> {
-            None
-        }
-        fn attachment(&self) -> Option<&[u8]> {
-            None
-        }
-        fn rid(&self) -> wz_session_core::wire_id::RequestId {
-            7
-        }
-        fn qos(&self) -> QosLevel {
-            QosLevel::DEFAULT
-        }
-    }
+    const QUERY: QueryRef<'static> = QueryRef::new(7, "demo/q", QosLevel::DEFAULT);
 
     struct Out;
 
     impl ReplyOut for Out {
-        fn reply(&mut self, _payload: &[u8]) {}
-        fn reply_del(&mut self) {}
-        fn reply_err(
+        fn send(
             &mut self,
-            _encoding_id: Option<u32>,
-            _schema: Option<&[u8]>,
-            _payload: &[u8],
-        ) {
+            _parts: wz_session_core::query_sink::AnswerParts<'_>,
+        ) -> Result<(), wz_session_core::query_sink::ReplyError> {
+            Ok(())
+        }
+        fn send_err(
+            &mut self,
+            _parts: wz_session_core::query_sink::ErrParts<'_>,
+        ) -> Result<(), wz_session_core::query_sink::ReplyError> {
+            Ok(())
         }
         fn with_responder(&mut self, _zid: &[u8], _eid: u32) {}
         fn clear_responder(&mut self) {}
@@ -497,7 +482,7 @@ mod tests {
     struct Holder(bool);
 
     impl QueryHolder for Holder {
-        fn keep_query(&self, _view: &dyn QueryView) -> Result<Option<HeldQueryId>, Refusal> {
+        fn keep_query(&self, _view: &QueryRef<'_>) -> Result<Option<HeldQueryId>, Refusal> {
             Ok(None)
         }
 
@@ -516,12 +501,12 @@ mod tests {
 
     unsafe fn count_call(
         context: *mut c_void,
-        query: &dyn QueryView,
+        query: &QueryRef<'_>,
         _out: &mut dyn ReplyOut,
         holder: &dyn QueryHolder,
     ) {
         let counts = &*(context as *const Counts);
-        assert_eq!(query.keyexpr(), "demo/q");
+        assert_eq!(query.keyexpr, "demo/q");
         counts.calls.fetch_add(1, Ordering::SeqCst);
         if holder.session_closed() {
             counts.closed_seen.fetch_add(1, Ordering::SeqCst);
@@ -542,9 +527,9 @@ mod tests {
         let context = &counts as *const Counts as *mut c_void;
         // SAFETY: `counts` outlives the sink, and its counters may be touched from anywhere.
         let sink = unsafe { QueryableSink::raw(count_call, context, Some(count_drop)) };
-        sink.call(&Query, &mut Out, &Holder(true));
-        sink.call(&Query, &mut Out, &Holder(false));
-        sink.call(&Query, &mut Out, &Holder(true));
+        sink.call(&QUERY, &mut Out, &Holder(true));
+        sink.call(&QUERY, &mut Out, &Holder(false));
+        sink.call(&QUERY, &mut Out, &Holder(true));
         assert_eq!(counts.calls.load(Ordering::SeqCst), 3);
         assert_eq!(counts.closed_seen.load(Ordering::SeqCst), 2);
         assert_eq!(counts.drops.load(Ordering::SeqCst), 0, "held, not dropped");
@@ -562,7 +547,7 @@ mod tests {
         _call: crate::CCall,
         context: *mut c_void,
         session: &SessionWord,
-        query: &dyn QueryView,
+        query: &QueryRef<'_>,
         out: &mut dyn ReplyOut,
         holder: &dyn QueryHolder,
     ) {
@@ -601,8 +586,8 @@ mod tests {
                 None,
             )
         };
-        sink.call(&Query, &mut Out, &Holder(false));
-        sink.call(&Query, &mut Out, &Holder(true));
+        sink.call(&QUERY, &mut Out, &Holder(false));
+        sink.call(&QUERY, &mut Out, &Holder(true));
         assert_eq!(counts.calls.load(Ordering::SeqCst), 2);
         assert_eq!(counts.closed_seen.load(Ordering::SeqCst), 1);
         assert_eq!(
@@ -675,13 +660,13 @@ mod tests {
         let closed_seen = Arc::new(AtomicUsize::new(0));
         let seen = Arc::clone(&closed_seen);
         let sink = QueryableSink::shared(move |query, _out, holder| {
-            assert_eq!(query.rid(), 7);
+            assert_eq!(query.rid, 7);
             if holder.session_closed() {
                 seen.fetch_add(1, Ordering::SeqCst);
             }
         });
-        sink.call(&Query, &mut Out, &Holder(false));
-        sink.call(&Query, &mut Out, &Holder(true));
+        sink.call(&QUERY, &mut Out, &Holder(false));
+        sink.call(&QUERY, &mut Out, &Holder(true));
         assert_eq!(closed_seen.load(Ordering::SeqCst), 1);
     }
 

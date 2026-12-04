@@ -342,18 +342,18 @@ pub struct ReplyStamp {
 
 #[cfg(feature = "alloc")]
 impl ReplyStamp {
-    /// What a view of a reply holds, to be kept past its borrow.
-    fn of(view: &dyn ReplyView) -> Self {
+    /// What the record of a reply holds, to be kept past its borrow.
+    fn of(record: &crate::value_records::ReplyRef<'_>) -> Self {
         #[cfg(feature = "pubsub-ts-stack")]
         {
             Self {
-                ts_stack: view.ts_stack().cloned(),
-                routed: view.routed(),
+                ts_stack: record.ts_stack.cloned(),
+                routed: record.routed,
             }
         }
         #[cfg(not(feature = "pubsub-ts-stack"))]
         {
-            let _ = view;
+            let _ = record;
             Self::default()
         }
     }
@@ -500,58 +500,54 @@ impl InboundReply {
     /// does: then the retained reply is a second reference to the storage the
     /// frame arrived in.
     pub fn from_view(view: &dyn ReplyView) -> Self {
-        let body = match view.kind() {
+        Self::from_record(&crate::value_records::ReplyRef::of(view))
+    }
+
+    /// Keep the reply `record` is: every part copied, or a second reference taken to the storage
+    /// a part lies in where the record names it (`payload_shared`, `attachment_shared`). The
+    /// owned timestamp hint is made from the record's parts.
+    pub fn from_record(record: &crate::value_records::ReplyRef<'_>) -> Self {
+        let attachment = record.attachment_shared.cloned().or_else(|| {
+            record
+                .attachment
+                .map(|bytes| crate::link::RxBytes::from(bytes.to_vec()))
+        });
+        let timestamp = record
+            .timestamp
+            .and_then(|stamp| crate::sample::TimestampHint::new(stamp.time, stamp.zid));
+        let encoding = record
+            .encoding
+            .map(|(id, schema)| (id, schema.map(<[u8]>::to_vec)));
+        let body = match record.kind {
             ReplyKind::Put => InboundReplyBody::Put {
-                payload: view
-                    .payload_shared()
+                payload: record
+                    .payload_shared
                     .cloned()
-                    .unwrap_or_else(|| crate::link::RxBytes::from(view.payload().to_vec())),
-                attachment: retained_attachment(view),
-                encoding: view
-                    .put_encoding()
-                    .map(|(id, schema)| (id, schema.map(<[u8]>::to_vec))),
-                source_info: view.source_info().cloned(),
-                timestamp: retained_timestamp(view),
+                    .unwrap_or_else(|| crate::link::RxBytes::from(record.payload.to_vec())),
+                attachment,
+                encoding,
+                source_info: record.source_info.cloned(),
+                timestamp,
             },
             ReplyKind::Del => InboundReplyBody::Del {
-                attachment: retained_attachment(view),
-                source_info: view.source_info().cloned(),
-                timestamp: retained_timestamp(view),
+                attachment,
+                source_info: record.source_info.cloned(),
+                timestamp,
             },
             ReplyKind::Err => InboundReplyBody::Err {
-                encoding: view
-                    .err_encoding()
-                    .map(|(id, schema)| (id, schema.map(<[u8]>::to_vec))),
-                payload: view.payload().to_vec(),
+                encoding,
+                payload: record.payload.to_vec(),
             },
         };
         Self {
-            rid: view.rid(),
-            keyexpr_literal: view.keyexpr().to_string(),
+            rid: record.rid,
+            keyexpr_literal: record.keyexpr.to_string(),
             body,
-            responder: view.responder().map(|(zid, eid)| (zid.to_vec(), eid)),
-            qos: view.qos(),
-            stamp: ReplyStamp::of(view),
+            responder: record.responder.map(|(zid, eid)| (zid.to_vec(), eid)),
+            qos: record.qos,
+            stamp: ReplyStamp::of(record),
         }
     }
-}
-
-/// The timestamp a retained reply keeps, read from the parts every view answers with.
-#[cfg(feature = "alloc")]
-fn retained_timestamp(view: &dyn ReplyView) -> Option<crate::sample::TimestampHint> {
-    view.timestamp_parts()
-        .and_then(|stamp| crate::sample::TimestampHint::new(stamp.time, stamp.zid))
-}
-
-/// The attachment a retained reply keeps: a second reference to the storage the
-/// view holds it in when the view holds it shareable
-/// ([`ReplyView::attachment_shared`]), a copy of the borrowed bytes otherwise.
-#[cfg(feature = "alloc")]
-fn retained_attachment(view: &dyn ReplyView) -> Option<crate::link::RxBytes> {
-    view.attachment_shared().cloned().or_else(|| {
-        view.attachment()
-            .map(|bytes| crate::link::RxBytes::from(bytes.to_vec()))
-    })
 }
 
 /// The responder a `Response` names: the read twin of `response_build::encode_responder_ext_body`,

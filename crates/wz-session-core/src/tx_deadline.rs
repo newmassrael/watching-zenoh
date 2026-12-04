@@ -136,6 +136,10 @@ pub struct PushDeadline {
     /// Whether the sender holds the room of every frame of the message ([`Self::covered`]), so a
     /// chain asks for no room after its first frame either.
     covered: bool,
+    /// Whether the message's chain draws on the session's fragment budget and ends with a stop
+    /// fragment when it is cut ([`TxQueueConf::fragment_credit`]).
+    #[cfg(feature = "tx-fragment-credit")]
+    credits_fragments: bool,
 }
 
 impl PushDeadline {
@@ -153,6 +157,8 @@ impl PushDeadline {
                 #[cfg(feature = "tx-probe")]
                 probing: false,
                 covered: false,
+                #[cfg(feature = "tx-fragment-credit")]
+                credits_fragments: conf.fragment_credit,
             }
         } else {
             Self {
@@ -165,6 +171,8 @@ impl PushDeadline {
                 #[cfg(feature = "tx-probe")]
                 probing: false,
                 covered: false,
+                #[cfg(feature = "tx-fragment-credit")]
+                credits_fragments: conf.fragment_credit,
             }
         }
     }
@@ -207,28 +215,37 @@ impl PushDeadline {
     /// a chain cannot be abandoned and begun again without end, which is what a sender that does
     /// not wait would do to it, so the sender is told to send it waiting. A chain the queue can
     /// hold whole is asked for like any frame.
+    ///
+    /// What the deadline holds besides its waits is the queue's (`conf`), as [`Self::new`]'s.
     #[cfg(feature = "tx-probe")]
-    pub fn probe(droppable: bool) -> Self {
+    pub fn probe(droppable: bool, conf: &TxQueueConf) -> Self {
         Self {
-            droppable,
             left_us: 0,
             step_us: 0,
             extend_left_us: 0,
             window_us: None,
             window_left_us: 0,
             probing: true,
-            covered: false,
+            ..Self::new(droppable, conf)
         }
+    }
+
+    /// Whether the message's chain draws on the session's fragment budget and, cut short once
+    /// some of it left, ends with a stop fragment: the `tx-fragment-credit` policy of its queue
+    /// ([`TxQueueConf::fragment_credit`]).
+    #[cfg(feature = "tx-fragment-credit")]
+    pub fn credits_fragments(&self) -> bool {
+        self.credits_fragments
     }
 
     /// The deadline of a sender that spent the message's wait before it sent, with nothing of the
     /// session held: every ask for room is made with a wait of zero, and one that finds none is
     /// the message's congestion past its wait, a drop or a blocking message's expiry, as an
     /// ordinary deadline's is once spent. Unlike [`Self::probe`] it sends a chain of fragments.
+    /// What the deadline holds besides its waits is the queue's (`conf`), as [`Self::new`]'s.
     #[cfg(feature = "tx-probe")]
-    pub fn spent(droppable: bool) -> Self {
+    pub fn spent(droppable: bool, conf: &TxQueueConf) -> Self {
         Self {
-            droppable,
             left_us: 0,
             step_us: 0,
             extend_left_us: 0,
@@ -236,6 +253,7 @@ impl PushDeadline {
             window_left_us: 0,
             probing: false,
             covered: false,
+            ..Self::new(droppable, conf)
         }
     }
 
@@ -307,7 +325,7 @@ mod tests {
             assert!(covered.is_covered());
             assert!(!ordinary.is_covered());
             #[cfg(feature = "tx-probe")]
-            assert!(!PushDeadline::probe(droppable).is_covered());
+            assert!(!PushDeadline::probe(droppable, &conf).is_covered());
             assert!(!covered.is_probe());
             assert_eq!(covered.ask(), ordinary.ask(), "droppable {droppable}");
         }
@@ -539,9 +557,42 @@ mod tests {
     #[cfg(feature = "tx-probe")]
     #[test]
     fn the_policy_does_not_touch_a_probe() {
-        let mut probe = PushDeadline::probe(false);
+        let mut probe = PushDeadline::probe(false, &blocking_conf(Some(100)));
         probe.next_fragment();
         assert_eq!(probe.ask(), RoomWait::Block { wait_us: 0 });
+    }
+
+    /// Every deadline of a message credits its fragments as the queue it was sent under does.
+    /// Turned red by a constructor that does not take the flag from its queue.
+    #[cfg(feature = "tx-fragment-credit")]
+    #[test]
+    fn a_deadline_credits_its_fragments_as_its_queue_does() {
+        for fragment_credit in [true, false] {
+            let conf = TxQueueConf {
+                fragment_credit,
+                ..TxQueueConf::upstream()
+            };
+            for droppable in [true, false] {
+                assert_eq!(
+                    PushDeadline::new(droppable, &conf).credits_fragments(),
+                    fragment_credit
+                );
+                assert_eq!(
+                    PushDeadline::covered(droppable, &conf).credits_fragments(),
+                    fragment_credit
+                );
+                #[cfg(feature = "tx-probe")]
+                assert_eq!(
+                    PushDeadline::probe(droppable, &conf).credits_fragments(),
+                    fragment_credit
+                );
+                #[cfg(feature = "tx-probe")]
+                assert_eq!(
+                    PushDeadline::spent(droppable, &conf).credits_fragments(),
+                    fragment_credit
+                );
+            }
+        }
     }
 
     /// A sender that spent its wait asks without one and is no probe, so a lane with no room is
@@ -549,11 +600,12 @@ mod tests {
     #[cfg(feature = "tx-probe")]
     #[test]
     fn a_spent_deadline_asks_without_a_wait_and_is_no_probe() {
-        let mut block = PushDeadline::spent(false);
+        let conf = TxQueueConf::upstream();
+        let mut block = PushDeadline::spent(false, &conf);
         assert!(!block.is_probe());
         block.next_fragment();
         assert_eq!(block.ask(), RoomWait::Block { wait_us: 0 });
-        let mut drop = PushDeadline::spent(true);
+        let mut drop = PushDeadline::spent(true, &conf);
         drop.next_fragment();
         assert_eq!(drop.ask(), RoomWait::Drop { wait_us: 0 });
     }

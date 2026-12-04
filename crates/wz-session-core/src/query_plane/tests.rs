@@ -117,29 +117,9 @@ impl PlaneCalls for LinkedOnUse {
     type Keeps = NoKeeps;
 }
 
-/// A query of request id `.0`, with no part but its key.
-struct Query(RequestId);
-
-impl QueryView for Query {
-    fn keyexpr(&self) -> &str {
-        "demo/q"
-    }
-
-    fn parameters(&self) -> Option<&[u8]> {
-        None
-    }
-
-    fn attachment(&self) -> Option<&[u8]> {
-        None
-    }
-
-    fn rid(&self) -> RequestId {
-        self.0
-    }
-
-    fn qos(&self) -> QosLevel {
-        QosLevel::DEFAULT
-    }
+/// A query of request id `rid`, with no part but its key.
+fn query(rid: RequestId) -> crate::query_sink::QueryRef<'static> {
+    crate::query_sink::QueryRef::new(rid, "demo/q", QosLevel::DEFAULT)
 }
 
 /// What a test's arrivals began and ended.
@@ -271,7 +251,7 @@ fn a_query_no_row_holds_is_refused_before_its_call_begins() {
     let mut arrivals = plane.arrivals(5, 0);
     assert!(arrivals.arrive(7));
     // SAFETY (each call): this thread is the round's one writer.
-    unsafe { plane.arrive(&round, || calls.begin(), &Query(7)) };
+    unsafe { plane.arrive(&round, || calls.begin(), &query(7)) };
     assert_eq!(calls.begun(), 1, "CONTROL: a call is begun");
     assert_eq!(calls.ended(), 1, "the round that keeps no query ended it");
     arrivals.owe_final(7, QosLevel::DEFAULT);
@@ -281,7 +261,7 @@ fn a_query_no_row_holds_is_refused_before_its_call_begins() {
     assert!(arrivals.arrive(1), "the one row held");
     assert!(!arrivals.arrive(8), "refused as it arrives");
     assert_eq!(plane.refused(), 1, "the refusal is counted");
-    unsafe { plane.arrive(&round, || calls.begin(), &Query(8)) };
+    unsafe { plane.arrive(&round, || calls.begin(), &query(8)) };
     assert_eq!(calls.begun(), 1, "no call is begun for a refused query");
 }
 
@@ -295,7 +275,7 @@ fn a_query_no_call_begins_for_gives_its_hold_back() {
     let mut arrivals = plane.arrivals(5, 0);
     assert!(arrivals.arrive(7));
     // SAFETY: this thread is the round's one writer.
-    unsafe { plane.arrive(&round, || None, &Query(7)) };
+    unsafe { plane.arrive(&round, || None, &query(7)) };
     assert_eq!(plane.refused(), 0, "no refusal");
     arrivals.owe_final(7, QosLevel::DEFAULT);
     let mut sent = std::vec::Vec::new();
@@ -317,7 +297,7 @@ fn the_sessions_own_get_notes_the_calls_it_begins() {
     plane.set_arriving(5);
     assert!(plane.arrivals(5, 0).arrive(7));
     // SAFETY (each call): this thread is the round's one writer.
-    unsafe { plane.arrive(&round, || calls.begin(), &Query(7)) };
+    unsafe { plane.arrive(&round, || calls.begin(), &query(7)) };
     assert_eq!(
         calls.ended(),
         1,
@@ -325,7 +305,7 @@ fn the_sessions_own_get_notes_the_calls_it_begins() {
     );
     assert!(plane.take_asked().is_empty(), "CONTROL: nothing noted");
     let own = OwnFinalHold::take(&plane, 9).expect("the get's row");
-    plane.asking_locally(|| unsafe { plane.arrive(&round, || calls.begin(), &Query(9)) });
+    plane.asking_locally(|| unsafe { plane.arrive(&round, || calls.begin(), &query(9)) });
     let asked = plane.take_asked();
     assert_eq!(asked.len(), 1, "the get's call is noted");
     assert_eq!(calls.ended(), 1, "and not offered to the round");
@@ -355,7 +335,7 @@ fn a_session_whose_own_queryables_answer_none_notes_no_call() {
     assert!(plane.arrivals(5, 0).arrive(9));
     let ran = plane.asking_locally(|| {
         // SAFETY: this thread is the round's one writer.
-        unsafe { plane.arrive(&round, || calls.begin(), &Query(9)) };
+        unsafe { plane.arrive(&round, || calls.begin(), &query(9)) };
         true
     });
     assert!(ran, "the get was asked");
@@ -378,11 +358,11 @@ fn a_read_that_takes_its_links_queries_notes_only_its_own_gets_calls() {
     let plane = plane::<Local>(holds(2));
     let calls = Calls::default();
     plane.set_arriving(5);
-    plane.arrive_own(|| calls.begin(), &Query(7));
+    plane.arrive_own(|| calls.begin(), &query(7));
     assert_eq!(calls.begun(), 0, "a link's query begins no call here");
     assert!(plane.take_asked().is_empty(), "nothing is noted for it");
     let own = OwnFinalHold::take(&plane, 9).expect("the get's row");
-    plane.asking_locally(|| plane.arrive_own(|| calls.begin(), &Query(9)));
+    plane.asking_locally(|| plane.arrive_own(|| calls.begin(), &query(9)));
     let asked = plane.take_asked();
     assert_eq!(asked.len(), 1, "CONTROL: the get's call is noted");
     assert_eq!(calls.ended(), 0, "and left for the get to end");
@@ -398,7 +378,7 @@ fn a_read_that_takes_its_links_queries_notes_only_its_own_gets_calls() {
 
     // The local `plane` shadows the helper here.
     let linked = self::plane::<Linked>(holds(1));
-    linked.asking_locally(|| linked.arrive_own(|| calls.begin(), &Query(11)));
+    linked.asking_locally(|| linked.arrive_own(|| calls.begin(), &query(11)));
     assert_eq!(
         calls.begun(),
         1,
@@ -414,6 +394,13 @@ fn a_read_that_takes_its_links_queries_notes_only_its_own_gets_calls() {
 fn a_request_the_heap_has_no_row_for_is_refused_and_counted() {
     let plane = plane::<LinkedOnUse>(FinalHolds::over(BoundedVec::counted(1)));
     let calls = Calls::default();
+    // The plane's lock taken once before the heap refuses: a platform whose lock is allocated at
+    // its first take (a pthread mutex on macOS) asks the heap then, which is not the call weighed.
+    assert_eq!(
+        plane.refused(),
+        0,
+        "CONTROL: nothing is refused before the heap is full"
+    );
     let refused = crate::test_heap::refused(|| plane.arrivals(5, 0).arrive(7));
     assert!(!refused, "the heap refused the row");
     assert_eq!(plane.refused(), 1, "the refusal is counted");

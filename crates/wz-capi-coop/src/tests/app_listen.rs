@@ -74,7 +74,6 @@ fn a_listener_at_the_builds_limits_opens_over_the_programs_transport() {
 
 /// The ports of a transport an application drives, which only the direct form takes: the round
 /// form refuses the mode at the open.
-#[cfg(not(wz_round))]
 mod under_way {
     use wz_capi_port::{SessionDrive, StepRefused};
     use wz_session_core::app_link_table::ProgramEvent;
@@ -124,6 +123,7 @@ mod under_way {
     #[cfg(feature = "group")]
     enum Join {
         /// Under way, as a join it is told nothing of.
+        #[cfg(feature = "multicast-beside-unicast")]
         UnderWay,
         /// Joined at once.
         Up,
@@ -131,6 +131,7 @@ mod under_way {
         Refused,
         /// Under way, the join of the group asked before it for `.1` reported failed first, from
         /// another thread, before the call that asked for this one returns.
+        #[cfg(feature = "multicast-beside-unicast")]
         ClosesFrom(std::sync::Weak<AppTransport>, &'static str),
     }
 
@@ -203,6 +204,7 @@ mod under_way {
             match next {
                 Some(Join::Refused) => ProgramOpen::Refused,
                 Some(Join::Up) => ProgramOpen::Up,
+                #[cfg(feature = "multicast-beside-unicast")]
                 Some(Join::ClosesFrom(transport, locator)) => {
                     let transport = transport.upgrade().expect("the transport asks");
                     let first = self.port(locator);
@@ -212,7 +214,9 @@ mod under_way {
                         .expect("the join reported failed");
                     ProgramOpen::Pending
                 }
-                Some(Join::UnderWay) | None => ProgramOpen::Pending,
+                #[cfg(feature = "multicast-beside-unicast")]
+                Some(Join::UnderWay) => ProgramOpen::Pending,
+                None => ProgramOpen::Pending,
             }
         }
     }
@@ -853,22 +857,26 @@ mod under_way {
             transport.release_drive(word);
         }
 
-        let (transport, asked, word) = bound_transport();
-        asked.answer_joins([Join::Refused]);
-        let port = "tcp/127.0.0.1:7448".to_owned();
-        let engine = open_with(&sim, &transport, config(not_required, vec![port.clone()]))
-            .expect("passed over beside the port");
-        assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
-        sim.advance_ms(1_000);
-        assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
-        assert_eq!(
-            asked.opens(group_at),
-            1,
-            "a group passed over is not joined again"
-        );
-        assert_eq!(engine.listening(), core::slice::from_ref(&port));
-        drop(engine);
-        transport.release_drive(word);
+        // A group beside a port is a build's that holds both (`multicast-beside-unicast`).
+        #[cfg(feature = "multicast-beside-unicast")]
+        {
+            let (transport, asked, word) = bound_transport();
+            asked.answer_joins([Join::Refused]);
+            let port = "tcp/127.0.0.1:7448".to_owned();
+            let engine = open_with(&sim, &transport, config(not_required, vec![port.clone()]))
+                .expect("passed over beside the port");
+            assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+            sim.advance_ms(1_000);
+            assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+            assert_eq!(
+                asked.opens(group_at),
+                1,
+                "a group passed over is not joined again"
+            );
+            assert_eq!(engine.listening(), core::slice::from_ref(&port));
+            drop(engine);
+            transport.release_drive(word);
+        }
 
         let (transport, asked, word) = bound_transport();
         asked.answer_joins([Join::Refused]);
@@ -901,7 +909,7 @@ mod under_way {
     /// once the program reports it. Turned red by an open that names no group for it
     /// (`CoopEngine::first_group_steps` answering the session's end as `OpenError::NoEndpoint`),
     /// and by a report the open does not judge before it returns.
-    #[cfg(feature = "group")]
+    #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
     #[test]
     fn a_group_reported_failed_while_the_open_is_under_way_fails_it_as_one_that_did_not_open() {
         let first = crate::tests::group_stack::GROUP;
@@ -998,29 +1006,33 @@ mod under_way {
             transport.release_drive(word);
         }
 
-        let (transport, asked, word) = bound_transport();
-        let port = "tcp/127.0.0.1:7448".to_owned();
-        let engine = open_joining(&sim, &transport, not_required, vec![port.clone()]);
-        transport
-            .event(asked.port(group_at), ProgramEvent::Closed)
-            .unwrap();
-        for _ in 0..2 {
+        // A group beside a port is a build's that holds both (`multicast-beside-unicast`).
+        #[cfg(feature = "multicast-beside-unicast")]
+        {
+            let (transport, asked, word) = bound_transport();
+            let port = "tcp/127.0.0.1:7448".to_owned();
+            let engine = open_joining(&sim, &transport, not_required, vec![port.clone()]);
+            transport
+                .event(asked.port(group_at), ProgramEvent::Closed)
+                .unwrap();
+            for _ in 0..2 {
+                assert_eq!(
+                    SessionDrive::step_once(&*engine, 0),
+                    Ok(()),
+                    "passed over beside the port"
+                );
+            }
+            sim.advance_ms(1_000);
+            assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
             assert_eq!(
-                SessionDrive::step_once(&*engine, 0),
-                Ok(()),
-                "passed over beside the port"
+                asked.opens(group_at),
+                1,
+                "a group passed over is not joined again"
             );
+            assert_eq!(engine.listening(), core::slice::from_ref(&port));
+            drop(engine);
+            transport.release_drive(word);
         }
-        sim.advance_ms(1_000);
-        assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
-        assert_eq!(
-            asked.opens(group_at),
-            1,
-            "a group passed over is not joined again"
-        );
-        assert_eq!(engine.listening(), core::slice::from_ref(&port));
-        drop(engine);
-        transport.release_drive(word);
     }
     /// A session opened with `config` over a bound transport as the application's open opens it:
     /// its first dial begun and nothing waited for (`OpenUntil::DialBegun`).
@@ -1160,7 +1172,7 @@ mod under_way {
 
     /// A session that joins a group, dials an endpoint and may listen on `listen`, every one of
     /// them not required, opened with its dial begun.
-    #[cfg(feature = "group")]
+    #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
     fn open_dialling_beside_a_group(
         sim: &Sim,
         transport: &Arc<AppTransport>,
@@ -1187,7 +1199,7 @@ mod under_way {
     /// in the group; where it requires them, the session ends. The CONTROL is the group's first
     /// JOIN, sent while the dial is under way. Turned red by a dial that rests only on a port
     /// (`Core::rest_or_require` reading `links.listens` alone).
-    #[cfg(feature = "group")]
+    #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
     #[test]
     fn a_dial_refused_after_the_open_is_passed_over_beside_a_group_that_stands() {
         let group_at = crate::tests::group_stack::GROUP;
@@ -1227,7 +1239,7 @@ mod under_way {
     /// step after the port's refusal, which the group carries. Turned red by a judgment of the
     /// port that turns the dial to end the session whatever else stands (`Core::holds_else`
     /// asking `end_when_unreached` of the dial role's face).
-    #[cfg(feature = "group")]
+    #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
     #[test]
     fn a_dial_rests_on_a_group_once_a_port_beside_it_is_let_go() {
         let sim = Sim::new(SEED);

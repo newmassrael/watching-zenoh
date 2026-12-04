@@ -22,7 +22,7 @@
 //! one hold, as the round does: this module is the form's where a read task beside the program's
 //! calls steps the faces (`wz_plans`).
 
-use core::cell::UnsafeCell;
+use core::cell::{Cell, UnsafeCell};
 use core::mem::MaybeUninit;
 use core::ptr::{addr_of_mut, NonNull};
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -91,6 +91,8 @@ pub(super) struct Plan {
     /// session's longest key.
     text: [MaybeUninit<u8>; 2 * caps::MAX_KEYEXPR_BYTES],
     text_len: usize,
+    /// The declaration the operation fails whole where a write refuses it (`Draft::fails_whole`).
+    whole: Option<DeclaredRow>,
 }
 
 impl Plan {
@@ -103,6 +105,7 @@ impl Plan {
         unsafe {
             addr_of_mut!((*at).len).write(0);
             addr_of_mut!((*at).text_len).write(0);
+            addr_of_mut!((*at).whole).write(None);
         }
     }
 
@@ -110,6 +113,12 @@ impl Plan {
     fn clear(&mut self) {
         self.len = 0;
         self.text_len = 0;
+        self.whole = None;
+    }
+
+    /// The declaration the operation fails whole where a write refuses it (`Draft::fails_whole`).
+    pub(super) fn whole(&self) -> Option<DeclaredRow> {
+        self.whole
     }
 
     /// Copy `text` into the plan: where it lies, or `None` with nothing copied where the plan has
@@ -295,6 +304,9 @@ pub(super) struct PlanSlot<'r> {
     room: &'r PlanRoom,
     slot: usize,
     plan: &'r UnsafeCell<Plan>,
+    /// Whether a write refused the plan's declaration that fails whole (`Plan::whole`), noted by
+    /// the slot's holder as it writes the legs and read by it once they are written.
+    refused_whole: Cell<bool>,
 }
 
 impl PlanSlot<'_> {
@@ -308,6 +320,16 @@ impl PlanSlot<'_> {
         // SAFETY: the slot is this hold's alone while it lives (`PlanRoom::take`), and a reader of
         // another slot reads it only under the session's lock, which a decision holds as it writes.
         unsafe { &mut *self.plan.get() }
+    }
+
+    /// A write refused the plan's declaration that fails whole (`Plan::whole`).
+    pub(super) fn note_refused_whole(&self) {
+        self.refused_whole.set(true);
+    }
+
+    /// Whether a write refused the plan's declaration that fails whole, once the legs are written.
+    pub(super) fn refused_whole(&self) -> bool {
+        self.refused_whole.get()
     }
 
     /// The plan, as its legs are written.
@@ -411,6 +433,7 @@ impl PlanRoom {
             room: self,
             slot,
             plan,
+            refused_whole: Cell::new(false),
         };
         slot.plan_mut().clear();
         Some(slot)
@@ -451,8 +474,7 @@ impl PlanRoom {
         feature = "listen",
         feature = "query",
         feature = "queryable",
-        debug_assertions,
-        not(feature = "host-sys")
+        debug_assertions
     ))]
     pub(super) fn waiting(&self) -> usize {
         self.waiting.load(Ordering::SeqCst)
@@ -579,6 +601,13 @@ impl<'a> Draft<'a> {
         entry
     }
 
+    /// Mark `row` as the declaration the operation fails whole where a write refuses it: a
+    /// client's, whose one link is every destination it has. The holder reads the refusal once the
+    /// legs are written (`PlanSlot::refused_whole`).
+    pub(super) fn fails_whole(&mut self, row: DeclaredRow) {
+        self.plan.whole = Some(row);
+    }
+
     /// Tell the face at place `at` of the face table the entry `entry`. A place with no row tells
     /// nothing.
     pub(super) fn leg(&mut self, at: usize, entry: usize) {
@@ -682,6 +711,44 @@ mod tests {
             (0, 0),
             "no entry of the plan is told"
         );
+    }
+
+    /// The declaration a plan fails whole is the one its own decision marked: a slot taken again
+    /// marks none and has noted no refusal, so an operation never takes back a declaration of the
+    /// one before it. The CONTROL is the mark and the refusal read back in the slot that made them.
+    /// Turned red by a plan whose mark outlives its operation (`Plan::clear`), or a slot whose
+    /// refusal note does (`PlanRoom::take`).
+    #[test]
+    fn a_plans_declaration_that_fails_whole_is_its_own_decisions() {
+        struct NoFaces;
+        impl LegsOf for NoFaces {
+            fn legs_at(&self, _: usize) -> Option<&FaceLegs> {
+                None
+            }
+        }
+        let row = DeclaredRow {
+            table: wz_session_core::session_tables::DeclaredTable::Subscribers,
+            row: core::num::NonZeroU32::MIN,
+        };
+        let room = room(1);
+        let mut slot = room
+            .take(OnFull::Block(Some(0)), || 0)
+            .expect("CONTROL: a free slot");
+        assert_eq!(slot.plan().whole(), None, "a fresh plan marks nothing");
+        Draft::new(&mut slot, &NoFaces).fails_whole(row);
+        slot.note_refused_whole();
+        assert_eq!(
+            slot.plan().whole(),
+            Some(row),
+            "CONTROL: the decision's mark"
+        );
+        assert!(slot.refused_whole(), "CONTROL: the write's note");
+        drop(slot);
+        let again = room
+            .take(OnFull::Block(Some(0)), || 0)
+            .expect("the slot given back");
+        assert_eq!(again.plan().whole(), None, "the next operation's plan");
+        assert!(!again.refused_whole(), "and no refusal noted for it");
     }
 
     /// With every slot taken, an operation that blocks with no time left is refused at once and

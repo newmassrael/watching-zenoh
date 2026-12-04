@@ -5,7 +5,7 @@
 //! wz and builds its own library over `wz-capi-pico` under its own name both call
 //! [`emit_pico_library`] and nothing else, so what links the library has one definition.
 
-use crate::{Import, SystemLibrary};
+use crate::{Import, LibraryVersion, SystemLibrary};
 
 /// The system libraries a crate of the library's graph names by `#[link(name = ...)]` rather than
 /// importing by DLL name, with what the graph calls of each: `getrandom` 0.2 (a dependency of the
@@ -48,21 +48,51 @@ pub const PICO_LINK_SCRIPTS: &[&str] = &[
     ),
 ];
 
+/// The ABI crate's statement of its ABI major and contract revision
+/// (`WZ_CAPI_PICO_ABI_MAJOR`, `WZ_CAPI_PICO_ABI_REVISION`), by its path in the checkout this crate
+/// is compiled from, as [`PICO_LINK_SCRIPTS`] are: the library a pinning repository builds over
+/// the ABI crate is of the ABI crate's contract.
+pub const PICO_REVISION_SOURCE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../wz-capi-pico/src/revision.rs"
+);
+
+/// The version of the pico C library `lib_name` as the ABI crate's `source` (the text of
+/// [`PICO_REVISION_SOURCE`]) states it, or `None` when it does not state the major and the revision
+/// once each.
+pub fn pico_library_version<'a>(lib_name: &'a str, source: &str) -> Option<LibraryVersion<'a>> {
+    Some(LibraryVersion {
+        library: lib_name,
+        major: crate::stated_u32(source, "WZ_CAPI_PICO_ABI_MAJOR")?,
+        revision: crate::stated_u32(source, "WZ_CAPI_PICO_ABI_REVISION")?,
+    })
+}
+
 /// What the build script of a pico C library emits: the SONAME of `lib<lib_name>.so`
 /// ([`crate::emit_soname`], `lib_name` the crate's library target name), on an MSVC target linked
 /// by the toolchain's own linker the import libraries of [`PICO_NAMED_SYSTEM_LIBRARIES`]
-/// ([`crate::emit_link_without_sdk`]), and a link again when a script of [`PICO_LINK_SCRIPTS`]
-/// changes.
+/// ([`crate::emit_link_without_sdk`]), on an MSVC target the DLL's version resource of the ABI
+/// crate's major and revision ([`crate::emit_version_resource`]), and a link again when a script
+/// of [`PICO_LINK_SCRIPTS`] or [`PICO_REVISION_SOURCE`] changes.
 ///
 /// # Panics
 ///
-/// As [`crate::emit_soname`] and [`crate::emit_link_without_sdk`] do.
+/// As [`crate::emit_soname`], [`crate::emit_link_without_sdk`] and
+/// [`crate::emit_version_resource`] do, and when [`PICO_REVISION_SOURCE`] cannot be read or does
+/// not state the major and the revision once each.
 pub fn emit_pico_library(lib_name: &str) {
     crate::emit_soname(lib_name);
     crate::emit_link_without_sdk(PICO_NAMED_SYSTEM_LIBRARIES);
     for script in PICO_LINK_SCRIPTS {
         println!("cargo:rerun-if-changed={script}");
     }
+    println!("cargo:rerun-if-changed={PICO_REVISION_SOURCE}");
+    let source = std::fs::read_to_string(PICO_REVISION_SOURCE)
+        .unwrap_or_else(|err| panic!("wz-cdylib-build: {PICO_REVISION_SOURCE}: {err}"));
+    let version = pico_library_version(lib_name, &source).unwrap_or_else(|| {
+        panic!("wz-cdylib-build: {PICO_REVISION_SOURCE} states no ABI major and revision once each")
+    });
+    crate::emit_version_resource(&version);
 }
 
 #[cfg(test)]
@@ -111,6 +141,23 @@ mod tests {
         assert!(PICO_NAMED_SYSTEM_LIBRARIES
             .iter()
             .all(|library| library.functions.len() == 1));
+    }
+
+    /// The DLL's version resource is of the contract the ABI crate states, read from its one
+    /// statement of each.
+    #[test]
+    fn the_library_version_is_the_abi_crates() {
+        let source =
+            std::fs::read_to_string(PICO_REVISION_SOURCE).expect("the ABI crate's revision");
+        let version = pico_library_version("wz_capi_pico", &source).expect("stated once each");
+        assert_eq!(version.major, 1);
+        assert!(version.revision >= 1);
+        assert_eq!(version.file_name(), "wz_capi_pico-1.dll");
+        assert_eq!(
+            pico_library_version("p", "pub const WZ_CAPI_PICO_ABI_MAJOR: u32 = 2;\n"),
+            None,
+            "a source with no revision gives no version"
+        );
     }
 
     #[test]

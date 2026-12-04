@@ -52,7 +52,7 @@ use crate::keyexpr::{declared_of, keyexpr_str, wire_key_of, DeclaredKeyexpr};
 use crate::option_fields::unstable_option_fields;
 use crate::publication::{DoorNode, WriteStatements};
 use crate::result::{
-    ZResult, Z_EINVAL, Z_ERR_GENERIC, Z_ERR_INVALID, Z_ERR_NULL, Z_ERR_SESSION_CLOSED,
+    ZResult, Z_EINVAL, Z_ERR_GENERIC, Z_ERR_NULL, Z_ERR_SESSION_CLOSED,
     Z_ERR_TIMESTAMP_GENERATION_FAILED, Z_ERR_TRANSPORT_NOT_AVAILABLE, Z_ERR_TRANSPORT_TX_FAILED,
     Z_OK,
 };
@@ -1573,6 +1573,24 @@ impl QosLevels {
         }
     }
 
+    /// Their congestion control.
+    #[cfg(all(test, feature = "advanced"))]
+    pub(crate) fn congestion_control(self) -> wz_session_core::qos::CongestionControl {
+        self.congestion_control
+    }
+
+    /// These with `congestion_control` in place of theirs.
+    #[cfg(all(test, feature = "advanced"))]
+    pub(crate) fn with_congestion_control(
+        self,
+        congestion_control: wz_session_core::qos::CongestionControl,
+    ) -> Self {
+        Self {
+            congestion_control,
+            ..self
+        }
+    }
+
     /// These as bits of one word, read back by [`Self::of_bits`]: the priority's wire value (bits
     /// 0 to 2), the congestion control's two flags (3, 4), the express flag (5), whether reliable
     /// (6) and the destination (7, 8). Within 16 bits, so a word of any target holds them.
@@ -1639,6 +1657,12 @@ impl PublisherQos {
             z_publisher_options_default(options.as_mut_ptr());
             Self::declared_by(options.as_ptr())
         }
+    }
+
+    /// The levels it was declared with.
+    #[cfg(all(test, feature = "advanced"))]
+    pub(crate) fn levels(&self) -> QosLevels {
+        self.levels
     }
 
     /// Whether the publisher's write filter and matching status count the session's
@@ -1797,7 +1821,7 @@ impl PlainPublisher {
     /// is declared with, the loan of its key, its id and the plain way a put that brings nothing
     /// of its own is sent, worked out from `declared`, which is let go of once read; the QoS and
     /// the encoding's packed id are the publisher's own ([`PublisherBits`]). Refused, nothing is
-    /// declared: an encoding whose packed id the bits cannot hold with `Z_ERR_INVALID`.
+    /// declared: an encoding whose packed id the bits cannot hold with `Z_EINVAL`.
     ///
     /// `existing` is the caller's own key when it is already a declaration (`declared_of`), which
     /// is shared rather than declared again.
@@ -1812,7 +1836,7 @@ impl PlainPublisher {
         let engine = session.engine;
         let encoding = declared.encoding.as_ref().map(OwnedEncoding::view);
         let bits = PublisherBits::of(declared.levels, encoding.map(|encoding| encoding.packed_id))
-            .ok_or(Z_ERR_INVALID)?;
+            .ok_or(Z_EINVAL)?;
         let (filter, entity) = crate::write_filter::declare_filtered(
             session,
             FilterPlane::Subscribers,
@@ -2105,7 +2129,7 @@ impl PlainPublisher {
             }
             // The encoding's id fitted the word when the publisher was declared, and the levels
             // fit their nine bits whatever they are, so the word always holds them.
-            let bits = PublisherBits::of(levels, seen.encoding()).ok_or(Z_ERR_INVALID)?;
+            let bits = PublisherBits::of(levels, seen.encoding()).ok_or(Z_EINVAL)?;
             // Whether its session lets a publish state a retry stands for the session's life.
             #[cfg(feature = "publish-retry")]
             let bits = bits.admitting_retry(seen.admits_retry());
@@ -3757,9 +3781,9 @@ unsafe fn session_write(
         }
         stated.apply(&mut opts);
         let Some(ke) = keyexpr_str(keyexpr) else {
-            return Z_ERR_INVALID;
+            return Z_EINVAL;
         };
-        if let Err(code) = crate::keyexpr::written_key(ke) {
+        if let Err(code) = crate::keyexpr::written_key(ke, state.ext.key_gate()) {
             return code;
         }
         let engine = engine_ref(state);
@@ -3817,19 +3841,26 @@ pub unsafe extern "C" fn z_put(
     )
 }
 
-/// [`z_put`], sent on the links of the set `links` a `zext_put_on_links` door admitted, or
-/// refused with the code that admission answered once the payload and the options' moved values
-/// are spent, as `z_put` spends them on every path.
+/// [`z_put`] with what `zext_put` states beside its options: the set of links `links` and the
+/// retry `retry` its door admitted, and the statements `stated` (`crate::publication`), each
+/// refusal answered once the payload and the options' moved values are spent, as `z_put` spends
+/// them on every path.
 ///
 /// # Safety
 /// As [`z_put`]'s.
-#[cfg(feature = "switch-doors")]
-pub(crate) unsafe fn put_on(
+#[cfg(any(
+    feature = "publication-options",
+    feature = "publish-retry",
+    feature = "switch-doors"
+))]
+pub(crate) unsafe fn put_ext(
     zs: *const z_loaned_session_t,
     keyexpr: *const z_loaned_keyexpr_t,
     payload: *mut z_moved_bytes_t,
     options: *const z_put_options_t,
     links: DoorLinks,
+    retry: DoorRetry,
+    stated: &WriteStatements,
 ) -> ZResult {
     session_write(
         zs,
@@ -3837,90 +3868,23 @@ pub(crate) unsafe fn put_on(
         payload,
         SessionWrite::Put(options),
         links,
-        DoorRetry::NONE,
-        &WriteStatements::none(),
-    )
-}
-
-/// [`z_put`] made with the retry `retry` a `zext_put_with_retry` door admitted, or refused with
-/// the code that admission answered once the payload and the options' moved values are spent.
-///
-/// # Safety
-/// As [`z_put`]'s.
-#[cfg(feature = "publish-retry")]
-pub(crate) unsafe fn put_with_retry(
-    zs: *const z_loaned_session_t,
-    keyexpr: *const z_loaned_keyexpr_t,
-    payload: *mut z_moved_bytes_t,
-    options: *const z_put_options_t,
-    retry: DoorRetry,
-) -> ZResult {
-    session_write(
-        zs,
-        keyexpr,
-        payload,
-        SessionWrite::Put(options),
-        DoorLinks::NONE,
         retry,
-        &WriteStatements::none(),
-    )
-}
-
-/// [`z_delete`] made with the retry `retry` a `zext_delete_with_retry` door admitted, or
-/// refused with the code that admission answered once the options' moved values are spent.
-///
-/// # Safety
-/// As [`z_delete`]'s.
-#[cfg(feature = "publish-retry")]
-pub(crate) unsafe fn delete_with_retry(
-    zs: *const z_loaned_session_t,
-    keyexpr: *const z_loaned_keyexpr_t,
-    options: *const z_delete_options_t,
-    retry: DoorRetry,
-) -> ZResult {
-    session_write(
-        zs,
-        keyexpr,
-        core::ptr::null_mut(),
-        SessionWrite::Delete(options),
-        DoorLinks::NONE,
-        retry,
-        &WriteStatements::none(),
-    )
-}
-
-/// [`z_put`] with what `stated` states beside its options (`crate::publication`).
-///
-/// # Safety
-/// As [`z_put`]'s.
-#[cfg(feature = "publication-options")]
-pub(crate) unsafe fn put_stated(
-    zs: *const z_loaned_session_t,
-    keyexpr: *const z_loaned_keyexpr_t,
-    payload: *mut z_moved_bytes_t,
-    options: *const z_put_options_t,
-    stated: &WriteStatements,
-) -> ZResult {
-    session_write(
-        zs,
-        keyexpr,
-        payload,
-        SessionWrite::Put(options),
-        DoorLinks::NONE,
-        DoorRetry::NONE,
         stated,
     )
 }
 
-/// [`z_delete`] with what `stated` states beside its options (`crate::publication`).
+/// [`z_delete`] with what `zext_delete` states beside its options: the retry `retry` its door
+/// admitted and the statements `stated` (`crate::publication`), each refusal answered once the
+/// options' moved values are spent.
 ///
 /// # Safety
 /// As [`z_delete`]'s.
-#[cfg(feature = "publication-options")]
-pub(crate) unsafe fn delete_stated(
+#[cfg(any(feature = "publication-options", feature = "publish-retry"))]
+pub(crate) unsafe fn delete_ext(
     zs: *const z_loaned_session_t,
     keyexpr: *const z_loaned_keyexpr_t,
     options: *const z_delete_options_t,
+    retry: DoorRetry,
     stated: &WriteStatements,
 ) -> ZResult {
     session_write(
@@ -3929,7 +3893,7 @@ pub(crate) unsafe fn delete_stated(
         core::ptr::null_mut(),
         SessionWrite::Delete(options),
         DoorLinks::NONE,
-        DoorRetry::NONE,
+        retry,
         stated,
     )
 }
@@ -3977,7 +3941,8 @@ enum PublisherWrite {
 /// delete always sends its own options, which name its kind; a put whose options carry nothing
 /// sends none, and goes the plain way the publisher's filter keeps ([`PlainPublisher::publish`]).
 ///
-/// `retry` is what a `zext_publisher_*_with_retry` door stated (`DoorRetry::NONE` for none): a
+/// `retry` is what a `zext_publisher_put` or `zext_publisher_delete` door stated (`DoorRetry::NONE`
+/// for none): a
 /// value the door refused is answered before the publisher is looked at, as a session's door
 /// answers it before its session; a retry the publisher's session does not let a publish state is
 /// `ZEXT_ERR_POLICY_OFF`, once the options' moved values are spent; a retry admitted rides on the
@@ -4075,41 +4040,46 @@ pub unsafe extern "C" fn z_publisher_delete(
     )
 }
 
-/// [`z_publisher_put`] with what `stated` states beside its options (`crate::publication`).
+/// [`z_publisher_put`] with what `zext_publisher_put` states beside its options: the retry
+/// `retry` its door shaped, admitted by the publisher's session as [`publisher_write`] says, and
+/// the statements `stated` (`crate::publication`).
 ///
 /// # Safety
 /// As [`z_publisher_put`]'s.
-#[cfg(feature = "publication-options")]
-pub(crate) unsafe fn publisher_put_stated(
+#[cfg(any(feature = "publication-options", feature = "publish-retry"))]
+pub(crate) unsafe fn publisher_put_ext(
     publisher: *const z_loaned_publisher_t,
     payload: *mut z_moved_bytes_t,
     options: *const z_publisher_put_options_t,
+    retry: DoorRetry,
     stated: &WriteStatements,
 ) -> ZResult {
     publisher_write(
         publisher,
         payload,
         PublisherWrite::Put(options),
-        DoorRetry::NONE,
+        retry,
         stated,
     )
 }
 
-/// [`z_publisher_delete`] with what `stated` states beside its options (`crate::publication`).
+/// [`z_publisher_delete`] with what `zext_publisher_delete` states beside its options, as
+/// [`publisher_put_ext`] makes a put.
 ///
 /// # Safety
 /// As [`z_publisher_delete`]'s.
-#[cfg(feature = "publication-options")]
-pub(crate) unsafe fn publisher_delete_stated(
+#[cfg(any(feature = "publication-options", feature = "publish-retry"))]
+pub(crate) unsafe fn publisher_delete_ext(
     publisher: *const z_loaned_publisher_t,
     options: *const z_publisher_delete_options_t,
+    retry: DoorRetry,
     stated: &WriteStatements,
 ) -> ZResult {
     publisher_write(
         publisher,
         core::ptr::null_mut(),
         PublisherWrite::Delete(options),
-        DoorRetry::NONE,
+        retry,
         stated,
     )
 }
@@ -4229,62 +4199,21 @@ unsafe fn declare_publisher_into(
     unsafe { declare_publisher_with(zs, keyexpr, options, out, DoorLinks::NONE, DoorNode::NONE) }
 }
 
-/// [`z_declare_publisher`], every put and delete of the publisher limited to the set of links a
-/// `zext_declare_publisher_on_links` door admitted, which the publisher's write filter keeps, or
-/// refused with the code that admission answered once the options' moved encoding is taken:
-/// `publisher` left null and nothing declared.
+/// [`z_declare_publisher`] with what `zext_declare_publisher` states beside its options: every
+/// put and delete of the publisher limited to the set of links `links` and addressed to the node
+/// `node` its door admitted, which the publisher's write filter keeps, or refused with the code
+/// that admission answered once the options' moved encoding is taken: `publisher` left null and
+/// nothing declared.
 ///
 /// # Safety
 /// As [`z_declare_publisher`]'s.
-#[cfg(feature = "switch-doors")]
-pub(crate) unsafe fn declare_publisher_on(
+#[cfg(any(feature = "publication-options", feature = "switch-doors"))]
+pub(crate) unsafe fn declare_publisher_ext(
     zs: *const z_loaned_session_t,
     publisher: *mut z_owned_publisher_t,
     keyexpr: *const z_loaned_keyexpr_t,
     options: *const z_publisher_options_t,
     links: DoorLinks,
-) -> ZResult {
-    if publisher.is_null() {
-        return Z_ERR_NULL;
-    }
-    // SAFETY: the caller's: `publisher` is a writable owned block, nulled as every declaring door
-    // nulls its block before it declares.
-    unsafe {
-        core::ptr::write_bytes(
-            publisher.cast::<u8>(),
-            0,
-            core::mem::size_of::<z_owned_publisher_t>(),
-        );
-    }
-    // SAFETY: the caller's.
-    match unsafe {
-        declare_publisher_with(
-            zs,
-            keyexpr,
-            options.cast(),
-            publisher.cast(),
-            links,
-            DoorNode::NONE,
-        )
-    } {
-        Ok(()) => Z_OK,
-        Err(code) => code,
-    }
-}
-
-/// [`z_declare_publisher`], every put and delete of the publisher addressed to the one node a
-/// `zext_declare_publisher` door admitted, which the publisher's write filter keeps, or refused
-/// with the code that admission answered once the options' moved encoding is taken: `publisher`
-/// left null and nothing declared.
-///
-/// # Safety
-/// As [`z_declare_publisher`]'s.
-#[cfg(feature = "publication-options")]
-pub(crate) unsafe fn declare_publisher_addressed(
-    zs: *const z_loaned_session_t,
-    publisher: *mut z_owned_publisher_t,
-    keyexpr: *const z_loaned_keyexpr_t,
-    options: *const z_publisher_options_t,
     node: DoorNode,
 ) -> ZResult {
     if publisher.is_null() {
@@ -4301,14 +4230,7 @@ pub(crate) unsafe fn declare_publisher_addressed(
     }
     // SAFETY: the caller's.
     match unsafe {
-        declare_publisher_with(
-            zs,
-            keyexpr,
-            options.cast(),
-            publisher.cast(),
-            DoorLinks::NONE,
-            node,
-        )
+        declare_publisher_with(zs, keyexpr, options.cast(), publisher.cast(), links, node)
     } {
         Ok(()) => Z_OK,
         Err(code) => code,
@@ -4381,47 +4303,6 @@ pub unsafe extern "C" fn z_publisher_put(
         payload,
         PublisherWrite::Put(options),
         DoorRetry::NONE,
-        &WriteStatements::none(),
-    )
-}
-
-/// [`z_publisher_put`] made with the retry `retry` a `zext_publisher_put_with_retry` door
-/// shaped, admitted by the publisher's session as [`publisher_write`] says.
-///
-/// # Safety
-/// As [`z_publisher_put`]'s.
-#[cfg(feature = "publish-retry")]
-pub(crate) unsafe fn publisher_put_with_retry(
-    publisher: *const z_loaned_publisher_t,
-    payload: *mut z_moved_bytes_t,
-    options: *const z_publisher_put_options_t,
-    retry: DoorRetry,
-) -> ZResult {
-    publisher_write(
-        publisher,
-        payload,
-        PublisherWrite::Put(options),
-        retry,
-        &WriteStatements::none(),
-    )
-}
-
-/// [`z_publisher_delete`] made with the retry `retry` a `zext_publisher_delete_with_retry`
-/// door shaped, admitted by the publisher's session as [`publisher_write`] says.
-///
-/// # Safety
-/// As [`z_publisher_delete`]'s.
-#[cfg(feature = "publish-retry")]
-pub(crate) unsafe fn publisher_delete_with_retry(
-    publisher: *const z_loaned_publisher_t,
-    options: *const z_publisher_delete_options_t,
-    retry: DoorRetry,
-) -> ZResult {
-    publisher_write(
-        publisher,
-        core::ptr::null_mut(),
-        PublisherWrite::Delete(options),
-        retry,
         &WriteStatements::none(),
     )
 }
@@ -6236,18 +6117,18 @@ mod tests {
     #[cfg(feature = "link-peer")]
     #[test]
     fn a_sample_and_its_clone_name_the_link_peer() {
-        use crate::result::{ZEXT_ERR_UNSUPPORTED, Z_ERR_INVALID, Z_OK};
+        use crate::result::{ZEXT_ERR_NOT_FOUND, ZEXT_ERR_UNSUPPORTED, Z_OK};
         let node = wz_session_core::session_zid::SessionZid::new(&[0xc1; 4]).expect("a zid");
         let read = |loaned: *const z_loaned_sample_t| {
             let mut out = crate::zid::z_id_t { id: [0; 16] };
             // SAFETY: a loaned sample of this crate, and an out of this frame.
-            let code = unsafe { crate::link_peer::zext_sample_link_peer(loaned, &mut out) };
+            let code = unsafe { crate::link_peer::zext_sample_get_link_peer(loaned, &mut out) };
             (code, out.id)
         };
         let mut id = [0u8; 16];
         id[..4].copy_from_slice(&[0xc1; 4]);
         let (named, none) = if crate::link_peer::CARRIED {
-            ((Z_OK, id), Z_ERR_INVALID)
+            ((Z_OK, id), ZEXT_ERR_NOT_FOUND)
         } else {
             ((ZEXT_ERR_UNSUPPORTED, [0; 16]), ZEXT_ERR_UNSUPPORTED)
         };

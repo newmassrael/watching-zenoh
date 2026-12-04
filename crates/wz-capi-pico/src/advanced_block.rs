@@ -31,14 +31,15 @@ use wz_ext_pubsub::advanced_cache::CacheRows;
 #[cfg(feature = "engine-tokio")]
 use wz_ext_pubsub::advanced_cache::CacheStore;
 use wz_ext_pubsub::advanced_cache::{CacheConfig, LentCache, Retained, SampleBody};
+use wz_ext_pubsub::advanced_contract::AdvancedContract;
 use wz_ext_pubsub::advanced_publisher::{
-    heartbeat_due, publish_sample, AdvancedPutOptions, OnePut, SampleKeep, SamplePayload,
-    SampleStamps, Sequencing,
+    heartbeat_due, publish_sample, AdvancedPutOptions, NumberOrder, OnePut, SampleKeep,
+    SamplePayload, SampleStamps, Sequencing,
 };
 use wz_node_time::node_clock::NodeHlc;
 use wz_session_core::link_restriction::LinkRestriction;
 use wz_session_core::publish_options::{PublishError, PublishOptions};
-use wz_session_core::query_sink::{QueryView, ReplyOut};
+use wz_session_core::query_sink::{QueryRef, ReplyOut};
 use wz_session_core::reliability::Reliability;
 use wz_session_core::sample::{EncodingRef, SampleKind, SourceInfo, TimestampHint};
 
@@ -48,13 +49,15 @@ use crate::last_timestamp::SessionTime;
 // The engine's operations, which the cooperative engine's own type reaches through the trait.
 #[cfg(not(feature = "engine-tokio"))]
 use crate::prelude::*;
-use crate::pubsub::{PlainPublisher, PublisherQos};
+use crate::pubsub::{
+    z_publisher_options_default, z_publisher_options_t, PlainPublisher, PublisherQos,
+};
 use crate::query::PlainQueryable;
 // A cache's room in the session's ring is the cooperative engine's alone.
 #[cfg(not(feature = "engine-tokio"))]
 use crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
 use crate::result::{
-    ZResult, Z_EINVAL, Z_ERR_GENERIC, Z_ERR_INVALID, Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
+    ZResult, Z_EINVAL, Z_ERR_FAILED_TO_SPAWN_TASK, Z_ERR_GENERIC, Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
 };
 use crate::session::EngineHold;
 use crate::write_filter::PicoSession;
@@ -115,6 +118,18 @@ pub(crate) struct BlockOptions<'a> {
     /// the set its session's config gives its key, or every link. The parts are one entity's, so
     /// none is told where the publisher is not.
     pub(crate) links: LinkRestriction,
+    /// Whether the cache reads a query's `_time` range with zenoh's whole grammar, as its
+    /// session's `advanced-time-grammar` policy says ([`reads_time_grammar`]), or as
+    /// zenoh-pico's cache reads it.
+    pub(crate) time_grammar: bool,
+}
+
+/// Whether the advanced caches of a session under `policy` read a query's `_time` range with
+/// zenoh's whole grammar (RFC3339 instants, the `[t;d]` form, a duration's number read whole):
+/// where its `advanced-time-grammar` policy is on, and otherwise as zenoh-pico's cache reads it.
+/// A build without the capability holds only off.
+pub(crate) fn reads_time_grammar(policy: &wz_session_core::policy::SessionPolicy) -> bool {
+    cfg!(feature = "advanced-time-grammar") && policy.advanced_time_grammar()
 }
 
 /// An advanced publisher's `@adv` key, written where its declaration keeps it for the call: the
@@ -200,9 +215,12 @@ impl AdvPubKept {
             return false;
         };
         let next = self.next.load(Ordering::Relaxed);
-        let Some(payload) =
-            heartbeat_due(beacon.sporadic, next, beacon.sent.load(Ordering::Relaxed))
-        else {
+        let Some(payload) = heartbeat_due(
+            AdvancedContract::ZenohPico,
+            beacon.sporadic,
+            next,
+            beacon.sent.load(Ordering::Relaxed),
+        ) else {
             return false;
         };
         let mut options = beacon_options();
@@ -262,6 +280,33 @@ fn pico_publish(options: &mut PublishOptions<'_>) {
     options.reliability = Reliability::Reliable;
     options.allowed_destination = crate::locality::default_locality!("local-subscriber");
 }
+
+/// What the heartbeat's publisher is declared with: zenoh-pico's defaults, not the program's
+/// options, and a sporadic one blocking (`vendor/zenoh-pico/src/api/advanced_publisher.c` @
+/// `heatbeat_opts.congestion_control = Z_CONGESTION_CONTROL_BLOCK;`): a sporadic beacon is sent
+/// only when the counter moved, so a dropped one is not sent again, where a periodic one is.
+fn beacon_qos(sporadic: bool) -> PublisherQos {
+    let mut options = core::mem::MaybeUninit::<z_publisher_options_t>::uninit();
+    // SAFETY: the default writes every field of the options.
+    let mut options = unsafe {
+        z_publisher_options_default(options.as_mut_ptr());
+        options.assume_init()
+    };
+    if sporadic {
+        options.congestion_control = crate::qos::Z_CONGESTION_CONTROL_BLOCK;
+    }
+    // SAFETY: the options were written above and hold no moved encoding.
+    unsafe { PublisherQos::declared_by(&options) }
+}
+
+/// When a numbered sample takes its number: before its time in the zenoh-pico preset, as
+/// zenoh-pico's publisher does, and after it, so a sample refused its time takes none, with
+/// `advanced-number-after-time`.
+const NUMBER_ORDER: NumberOrder = if cfg!(feature = "advanced-number-after-time") {
+    NumberOrder::AfterTime
+} else {
+    NumberOrder::BeforeTime
+};
 
 /// What a heartbeat beacon is sent with: a plain put of this ABI.
 fn beacon_options() -> PublishOptions<'static> {
@@ -337,6 +382,10 @@ pub(crate) struct AdvPubKept {
     /// bytes are given back; a query still on its way then finds it empty.
     #[cfg(not(feature = "engine-tokio"))]
     lent: Option<LentCache>,
+    /// Whether the cache's answer reads a query's `_time` range with zenoh's whole grammar
+    /// ([`BlockOptions::time_grammar`]).
+    #[cfg(not(feature = "engine-tokio"))]
+    time_grammar: bool,
     /// The number the next sample takes, which the block's puts take ([`KeptCounter`]) and the
     /// heartbeat's job reads.
     next: AtomicU32,
@@ -597,15 +646,17 @@ unsafe fn declare_cache_queryable(
     keyexpr: &str,
     cache: &CacheOf,
     place: *mut AdvPubState,
-    links: LinkRestriction,
+    options: &BlockOptions<'_>,
 ) -> Result<PlainQueryable, ZResult> {
     // SAFETY: the caller's: the kept part lies in the place, written once here before anything
     // reads it; the keep taken for the queryable holds the place until `let_go_cache_answer`
     // takes it back, once, and `answer_cache` reads the place only while it is held.
     let sink = unsafe {
+        let kept = crate::object_slot::kept_at::<AdvPubState, AdvPubKept>(place);
         if let CacheOf::Rows(rows) = cache {
-            (*crate::object_slot::kept_at::<AdvPubState, AdvPubKept>(place)).cache = Some(*rows);
+            (*kept).cache = Some(*rows);
         }
+        (*kept).time_grammar = options.time_grammar;
         let _parted =
             crate::object_slot::keep_entity::<AdvPubState, AdvPubKept>(place).into_place();
         QueryableSink::raw(
@@ -615,7 +666,7 @@ unsafe fn declare_cache_queryable(
         )
     };
     // INCOMPLETE, the only honest answer a bounded ring can give.
-    PlainQueryable::declare_cache(session, keyexpr, sink, links).map_err(|_| Z_ERR_GENERIC)
+    PlainQueryable::declare_cache(session, keyexpr, sink, options.links).map_err(|_| Z_ERR_GENERIC)
 }
 
 /// Declare the cache's queryable on the `@adv` key, answering out of the heap's samples: one
@@ -629,19 +680,44 @@ unsafe fn declare_cache_queryable(
     keyexpr: &str,
     cache: &CacheOf,
     place: *mut AdvPubState,
-    links: LinkRestriction,
+    options: &BlockOptions<'_>,
 ) -> Result<PlainQueryable, ZResult> {
     let _ = place;
-    let answer = cache.query_handler_reading(
-        wz_node_time::timestamp_source::wall_clock_ntp64,
-        time_number,
-    );
-    let sink = QueryableSink::shared(
-        move |query: &dyn QueryView, out: &mut dyn ReplyOut, _face: &dyn QueryHolder| {
+    let now = wz_node_time::timestamp_source::wall_clock_ntp64;
+    #[cfg(feature = "advanced-time-grammar")]
+    let sink =
+        if options.time_grammar {
+            cache_sink(cache.query_handler_filtering(
+                now,
+                wz_ext_pubsub::advanced_cache::TimeGrammar(time_number),
+            ))
+        } else {
+            cache_sink(cache.query_handler_filtering(
+                now,
+                wz_ext_pubsub::advanced_cache::PicoTimeReader(time_head),
+            ))
+        };
+    // A build without the grammar is never asked for it (`reads_time_grammar`).
+    #[cfg(not(feature = "advanced-time-grammar"))]
+    debug_assert!(!options.time_grammar);
+    #[cfg(not(feature = "advanced-time-grammar"))]
+    let sink = cache_sink(cache.query_handler_filtering(
+        now,
+        wz_ext_pubsub::advanced_cache::PicoTimeReader(time_head),
+    ));
+    PlainQueryable::declare_cache(session, keyexpr, sink, options.links).map_err(|_| Z_ERR_GENERIC)
+}
+
+/// The sink of a cache's queryable over the heap, answering each query by `answer`.
+#[cfg(feature = "engine-tokio")]
+fn cache_sink(
+    answer: impl Fn(&QueryRef<'_>, &mut dyn ReplyOut) + Send + Sync + 'static,
+) -> QueryableSink {
+    QueryableSink::shared(
+        move |query: &QueryRef<'_>, out: &mut dyn ReplyOut, _face: &dyn QueryHolder| {
             answer(query, out)
         },
-    );
-    PlainQueryable::declare_cache(session, keyexpr, sink, links).map_err(|_| Z_ERR_GENERIC)
+    )
 }
 
 /// One query of an advanced publisher's cache, answered out of the cache's rows in the session's
@@ -654,11 +730,39 @@ unsafe fn declare_cache_queryable(
 #[cfg(not(feature = "engine-tokio"))]
 unsafe fn answer_cache(
     context: *mut c_void,
-    view: &dyn QueryView,
+    view: &QueryRef<'_>,
     out: &mut dyn ReplyOut,
     _holder: &dyn wz_capi_port::QueryHolder,
 ) {
     let place = context.cast::<AdvPubState>();
+    // SAFETY: the caller's: the kept part is read through a shared borrow.
+    let grammar =
+        unsafe { (*crate::object_slot::kept_at::<AdvPubState, AdvPubKept>(place)).time_grammar };
+    #[cfg(feature = "advanced-time-grammar")]
+    if grammar {
+        let filter = wz_ext_pubsub::advanced_cache::TimeGrammar(time_number);
+        // SAFETY: the caller's.
+        unsafe { answer_cache_with(place, view, out, &filter) };
+        return;
+    }
+    // A build without the grammar never asks for it (`reads_time_grammar`).
+    debug_assert!(!grammar);
+    let filter = wz_ext_pubsub::advanced_cache::PicoTimeReader(time_head);
+    // SAFETY: the caller's.
+    unsafe { answer_cache_with(place, view, out, &filter) };
+}
+
+/// [`answer_cache`] with the cache's `_time` reading, `filter`.
+///
+/// # Safety
+/// As [`answer_cache`]'s, for `place`.
+#[cfg(not(feature = "engine-tokio"))]
+unsafe fn answer_cache_with<F: wz_ext_pubsub::advanced_cache::TimeFilter>(
+    place: *mut AdvPubState,
+    view: &QueryRef<'_>,
+    out: &mut dyn ReplyOut,
+    filter: &F,
+) {
     // SAFETY: the caller's: the kept part is read through a shared borrow, and the engine is the
     // one the place's lender holds, which stands with the place.
     let (lent, cache, engine) = unsafe {
@@ -670,14 +774,8 @@ unsafe fn answer_cache(
         )
     };
     let now = wz_node_time::timestamp_source::wall_clock_ntp64();
-    // zenoh's whole grammar in wz's builds; zenoh-pico's reading in the zenoh-pico preset, which
-    // leaves `advanced-time-grammar` out.
-    #[cfg(feature = "advanced-time-grammar")]
-    let filter = wz_ext_pubsub::advanced_cache::TimeGrammar(time_number);
-    #[cfg(not(feature = "advanced-time-grammar"))]
-    let filter = wz_ext_pubsub::advanced_cache::PicoTimeReader(time_head);
     if let Some(lent) = lent {
-        lent.answer(view, &mut *out, now, &filter);
+        lent.answer(view, &mut *out, now, filter);
         return;
     }
     let Some(cache) = cache else {
@@ -686,7 +784,18 @@ unsafe fn answer_cache(
     let Some(ring) = wz_capi_port::SessionEngine::cache_bytes(&**engine) else {
         return;
     };
-    ring.with_cache_bytes(&mut |span| cache.answer(span, view, &mut *out, now, &filter));
+    ring.with_cache_bytes(&mut |span| cache.answer(span, view, &mut *out, now, filter));
+}
+
+/// Whether the cache of the advanced publisher at `place` reads a query's `_time` with zenoh's
+/// whole grammar, as its declaration wrote.
+///
+/// # Safety
+/// `place` is the object of a live advanced publisher's place.
+#[cfg(all(test, not(feature = "engine-tokio")))]
+pub(crate) unsafe fn cache_reads_time_grammar(place: *mut AdvPubState) -> bool {
+    // SAFETY: the caller's.
+    unsafe { (*crate::object_slot::kept_at::<AdvPubState, AdvPubKept>(place)).time_grammar }
 }
 
 /// The queryable of an advanced publisher's cache let go of its callback: the keep of the place it
@@ -704,7 +813,7 @@ unsafe fn let_go_cache_answer(context: *mut c_void) {
 
 impl Block {
     /// Begin an advanced publisher on `keyexpr`: what can be refused without a declaration is
-    /// refused first (an `@adv` key no peer could take, `Z_ERR_INVALID`; a ring with no room for a
+    /// refused first (an `@adv` key no peer could take, `Z_EINVAL`; a ring with no room for a
     /// cache, `Z_ERR_SYSTEM_OUT_OF_MEMORY`; lent bytes that hold no record, `Z_EINVAL`), then its
     /// plain publisher is declared with `declared` (`Z_ERR_GENERIC` refused). The bytes `storage`
     /// lends the cache are given back on every refusal, after the cache let them go. Answers the publisher, the block with nothing declared beside it,
@@ -729,6 +838,7 @@ impl Block {
             key.clear();
             wz_ext_pubsub::advanced_ke::write_entity_adv_ke(
                 key,
+                AdvancedContract::ZenohPico,
                 keyexpr,
                 wz_ext_pubsub::advanced_ke::KE_ADV_PUB,
                 zid.as_slice(),
@@ -740,7 +850,7 @@ impl Block {
         // A key longer than a session stores is one no session would declare.
         let widest = adv_keyexpr.finish().map_err(|_| Z_ERR_GENERIC)?;
         wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(widest)
-            .map_err(|_| Z_ERR_INVALID)?;
+            .map_err(|_| Z_EINVAL)?;
         let cache = match options.cache {
             Some(config) => Some(cache_of(session.engine, config, storage)?),
             // Lent bytes and no cache to lend them to: the declaration's own refusal.
@@ -771,7 +881,8 @@ impl Block {
 
     /// What the block declares after the publisher, in zenoh-pico's order (the cache's queryable,
     /// the token, the heartbeat's publisher and its job), each part written into the block as it
-    /// stands, so a refusal (`Z_ERR_GENERIC`) leaves the block holding exactly what its owner
+    /// stands, so a refusal (`Z_ERR_GENERIC`, or `Z_ERR_FAILED_TO_SPAWN_TASK` for the heartbeat's
+    /// job) leaves the block holding exactly what its owner
     /// retracts ([`Self::retract`]). `place` is the publisher's place, which the block lies in.
     ///
     /// # Safety
@@ -791,7 +902,7 @@ impl Block {
             let store = unsafe { placed(store, place) };
             // SAFETY: the caller's.
             let queryable = match unsafe {
-                declare_cache_queryable(session, adv_keyexpr, &store, place, options.links)
+                declare_cache_queryable(session, adv_keyexpr, &store, place, options)
             } {
                 Ok(queryable) => queryable,
                 Err(code) => {
@@ -832,16 +943,9 @@ impl Block {
         let Some((period_ms, sporadic)) = options.heartbeat else {
             return Ok(());
         };
-        // The heartbeat's publisher is declared with pico's defaults, not the program's options
-        // (`vendor/zenoh-pico/src/api/advanced_publisher.c` @
-        // `z_publisher_options_default(&heatbeat_opts);`).
-        let beacon = PlainPublisher::declare(
-            session,
-            adv_keyexpr,
-            PublisherQos::pico_default(),
-            options.links,
-        )
-        .map_err(|_| Z_ERR_GENERIC)?;
+        let beacon =
+            PlainPublisher::declare(session, adv_keyexpr, beacon_qos(sporadic), options.links)
+                .map_err(|_| Z_ERR_GENERIC)?;
         // SAFETY: the caller's: the beacon is written once, before the job that reads it stands;
         // the job's keep, parted into its context, holds the place until `beacon_let_go` takes it
         // back, once, after the last run, and the beacon's atomics and publisher may be used from
@@ -861,9 +965,15 @@ impl Block {
                 Some(beacon_let_go::<AdvPubState>),
             )
         };
-        // An engine that runs no periodic job lets the tick go, and with it the beacon, and the
-        // publisher sends no heartbeat.
-        self.ticker = session.engine.start_ticker(period_ms, tick).ok();
+        // An engine that runs no periodic job lets the tick go, and with it the beacon; the
+        // declaration is refused and its owner retracts what stood, as zenoh-pico's is
+        // (`vendor/zenoh-pico/src/api/advanced_publisher.c` @ `return _Z_ERR_FAILED_TO_SPAWN_TASK;`).
+        self.ticker = Some(
+            session
+                .engine
+                .start_ticker(period_ms, tick)
+                .map_err(|_| Z_ERR_FAILED_TO_SPAWN_TASK)?,
+        );
         Ok(())
     }
 
@@ -908,6 +1018,7 @@ impl Block {
                 zid: zid.as_slice(),
                 eid: publisher.entity_id(engine),
                 counter: self.next.as_ref().map(KeptCounter::get),
+                order: NUMBER_ORDER,
             },
             keep.as_ref(),
             || self.time.history_stamp(&self.hlc),
@@ -1002,7 +1113,7 @@ pub(crate) unsafe fn beat_at(state: *const AdvPubState) -> bool {
 /// the copy's end reads a radix character other than `.` (the locale a program set), and the
 /// literal is read again as
 /// [`decimal_digits`](wz_session_core::time_range::decimal_digits) writes it, with none.
-#[cfg(all(unix, any(feature = "advanced-time-grammar", feature = "engine-tokio")))]
+#[cfg(all(unix, feature = "advanced-time-grammar"))]
 fn time_number(text: &str) -> Result<f64, wz_session_core::time_range::FloatError> {
     use wz_session_core::time_range::{decimal_digits, decimal_text, Decimal, FloatError};
     let mut written = [0u8; wz_session_core::time_range::DECIMAL_TEXT];
@@ -1021,7 +1132,7 @@ fn time_number(text: &str) -> Result<f64, wz_session_core::time_range::FloatErro
 
 /// `strtod` over the `len` bytes `written` holds before a NUL: `None` when it stops before their
 /// end.
-#[cfg(all(unix, any(feature = "advanced-time-grammar", feature = "engine-tokio")))]
+#[cfg(all(unix, feature = "advanced-time-grammar"))]
 fn read_whole(
     written: &[u8; wz_session_core::time_range::DECIMAL_TEXT],
     len: usize,
@@ -1034,29 +1145,18 @@ fn read_whole(
 }
 
 /// A host whose C library's reader is not named here reads with core's.
-#[cfg(all(
-    not(unix),
-    any(feature = "advanced-time-grammar", feature = "engine-tokio")
-))]
+#[cfg(all(not(unix), feature = "advanced-time-grammar"))]
 use wz_session_core::time_range::core_float as time_number;
 
 /// The most bytes of a duration's text the C library's reader is handed: past them a number's
 /// digits round to the same value.
-#[cfg(all(
-    unix,
-    not(feature = "advanced-time-grammar"),
-    not(feature = "engine-tokio")
-))]
+#[cfg(unix)]
 const HEAD_TEXT: usize = 128;
 
 /// The number at the head of a duration's text, read by the C library's `strtod` as zenoh-pico's
 /// cache reads it ([`wz_ext_pubsub::pico_time_range::HeadRead`]): over a NUL-terminated copy of
 /// the text, `0.0` when no number heads it.
-#[cfg(all(
-    unix,
-    not(feature = "advanced-time-grammar"),
-    not(feature = "engine-tokio")
-))]
+#[cfg(unix)]
 fn time_head(text: &str) -> f64 {
     let mut copy = [0u8; HEAD_TEXT];
     let len = text.len().min(HEAD_TEXT - 1);
@@ -1069,22 +1169,14 @@ fn time_head(text: &str) -> f64 {
 }
 
 /// A host whose C library's reader is not named here reads a duration's head with core's.
-#[cfg(all(
-    not(unix),
-    not(feature = "advanced-time-grammar"),
-    not(feature = "engine-tokio")
-))]
+#[cfg(not(unix))]
 use wz_ext_pubsub::pico_time_range::core_head as time_head;
 
 /// The C library's reader reads a `_time` number as core's does, and refuses what core refuses.
 /// Turned red by a literal handed to the reader in another form than the one it reads (the
 /// halfway point `1 + 2^-53` and the literals a digit either side of it, which a reading short of
 /// their digits rounds the wrong way), or a grammar the platform reader admits more of.
-#[cfg(all(
-    test,
-    unix,
-    any(feature = "advanced-time-grammar", feature = "engine-tokio")
-))]
+#[cfg(all(test, unix, feature = "advanced-time-grammar"))]
 mod time_number_tests {
     use wz_session_core::time_range::{core_float, DECIMAL_TEXT};
 
@@ -1149,12 +1241,7 @@ mod time_number_tests {
 /// The C library's reader reads the number at the head of a duration's text as `strtod` reads it,
 /// the text after it unread, as zenoh-pico's cache reads a `_time` duration. Turned red by a
 /// reader that refuses the text after the number, or reads it into the number.
-#[cfg(all(
-    test,
-    unix,
-    not(feature = "advanced-time-grammar"),
-    not(feature = "engine-tokio")
-))]
+#[cfg(all(test, unix))]
 mod time_head_tests {
     #[test]
     fn the_c_librarys_reader_reads_the_head_of_a_duration() {
@@ -1168,6 +1255,33 @@ mod time_head_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A session's caches read a query's `_time` as zenoh-pico's cache does unless its
+    /// `advanced-time-grammar` policy is on, and a build without the capability refuses it on.
+    /// Turned red by a reading the build alone decides (`reads_time_grammar`).
+    #[test]
+    fn a_cache_reads_the_time_grammar_only_under_its_policy() {
+        use wz_session_core::policy::{AdvancedTimeGrammar, SessionPolicy};
+        let mut policy = SessionPolicy::defaults();
+        policy
+            .select_advanced_time_grammar(AdvancedTimeGrammar::Off)
+            .expect("every build admits advanced-time-grammar off");
+        assert!(!reads_time_grammar(&policy), "off, as zenoh-pico's cache");
+        #[cfg(feature = "advanced-time-grammar")]
+        {
+            policy
+                .select_advanced_time_grammar(AdvancedTimeGrammar::On)
+                .expect("a build carrying advanced-time-grammar admits it on");
+            assert!(reads_time_grammar(&policy));
+        }
+        #[cfg(not(feature = "advanced-time-grammar"))]
+        assert!(
+            policy
+                .select_advanced_time_grammar(AdvancedTimeGrammar::On)
+                .is_err(),
+            "a build without the capability refuses it on"
+        );
+    }
 
     /// A heartbeat's job that runs after its publisher's owner let go of the place answers
     /// `false`, which ends it, and sends nothing; while the owner holds the place it goes on, and
@@ -1239,6 +1353,151 @@ mod tests {
         unsafe { z_session_drop(z_session_move(&mut session)) };
     }
 
+    /// A heartbeat publisher on a session whose table of periodic jobs is full is refused with
+    /// zenoh-pico's code, its publisher, token and place given back; one with no heartbeat is
+    /// declared. Turned red by `declare_rest` declaring without the beacon's job, or keeping its
+    /// place after the refusal.
+    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[test]
+    fn a_heartbeat_whose_job_is_refused_refuses_the_declaration() {
+        use crate::object_slot::{Kind, Slot};
+        use crate::session::{
+            listening_on_loopback, session_handle, z_session_drop, z_session_loan, z_session_move,
+        };
+
+        /// A job that runs on and reads nothing.
+        unsafe fn goes_on(_: *mut c_void) -> bool {
+            true
+        }
+
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let handle = unsafe { session_handle(z_session_loan(&session)) }
+            .expect("an open session has its handle");
+        let pico = PicoSession::of(handle);
+        let free = || {
+            let claimed: alloc::vec::Vec<Slot<u64>> = core::iter::from_fn(|| {
+                Slot::<u64>::take_entity(pico.engine, Kind::AdvancedPublisher)
+            })
+            .collect();
+            claimed.len()
+        };
+        let places = free();
+        // Every row of the session's table of jobs taken.
+        let mut fillers = alloc::vec::Vec::new();
+        // SAFETY: the job reads no context and lets nothing go.
+        while let Ok(id) = pico.engine.start_ticker(60_000, unsafe {
+            Tick::raw(goes_on, core::ptr::null_mut(), None)
+        }) {
+            fillers.push(id);
+        }
+        let declare = |heartbeat| {
+            let slot = Slot::take_entity(pico.engine, Kind::AdvancedPublisher)
+                .expect("an advanced publisher's place");
+            let options = BlockOptions {
+                sequencing: Sequencing::SequenceNumber,
+                cache: None,
+                detection: true,
+                heartbeat,
+                metadata: None,
+                links: LinkRestriction::Any,
+                time_grammar: false,
+            };
+            // SAFETY: the slot is a place of the session's, which this frame holds.
+            unsafe {
+                crate::advanced::declare_advanced_in(
+                    slot,
+                    pico,
+                    "demo/beat/refused",
+                    PublisherQos::pico_default(),
+                    &options,
+                    crate::advanced_block::SessionClocks {
+                        hlc: handle.ext.hlc.clone(),
+                        time: handle.ext.time.clone(),
+                    },
+                    None,
+                )
+            }
+        };
+        assert_eq!(
+            declare(Some((10, false))).err(),
+            Some(Z_ERR_FAILED_TO_SPAWN_TASK)
+        );
+        assert_eq!(
+            free(),
+            places,
+            "the refused declaration gave its place back"
+        );
+        let state = declare(None).expect("no heartbeat, no job");
+        // SAFETY: the state is live, and let go of once, here.
+        unsafe { crate::advanced::free_advanced_publisher(state) };
+        assert_eq!(free(), places);
+
+        for id in fillers {
+            pico.engine.stop_ticker(id);
+        }
+        // SAFETY: the session is live and owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+
+    /// The door's periodic beacon beats before its publisher's first sample, as zenoh-pico's does,
+    /// and its sporadic one does not. Turned red by `AdvPubKept::beat` handing zenoh's rule, whose
+    /// periodic beacon waits for the first sample.
+    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[test]
+    fn the_doors_periodic_beacon_beats_before_the_first_sample() {
+        use crate::session::{
+            listening_on_loopback, session_handle, z_session_drop, z_session_loan, z_session_move,
+        };
+
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let handle = unsafe { session_handle(z_session_loan(&session)) }
+            .expect("an open session has its handle");
+        let pico = PicoSession::of(handle);
+        for (sporadic, beats) in [(false, true), (true, false)] {
+            let publisher = PlainPublisher::declare(
+                pico,
+                "demo/beacon/@adv/pub/1/2/_",
+                beacon_qos(sporadic),
+                LinkRestriction::Any,
+            )
+            .expect("the beacon's publisher");
+            let kept = AdvPubKept {
+                beacon: Some(Beacon {
+                    engine: EngineHold::clone(pico.engine),
+                    publisher,
+                    sporadic,
+                    sent: AtomicU32::new(0),
+                }),
+                ..AdvPubKept::default()
+            };
+            assert_eq!(kept.beat(), beats, "sporadic: {sporadic}");
+        }
+
+        // SAFETY: the session is live and owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+
+    /// A sporadic heartbeat's publisher is declared blocking and a periodic one with zenoh-pico's
+    /// defaults, which drop; the rest of each is the defaults. Turned red by `beacon_qos` declaring
+    /// both with the defaults, or the sporadic one blocking past its congestion control.
+    #[test]
+    fn a_sporadic_beacon_is_declared_blocking_and_a_periodic_one_dropping() {
+        use wz_session_core::qos::CongestionControl;
+        let defaults = PublisherQos::pico_default().levels();
+        let periodic = beacon_qos(false).levels();
+        assert_eq!(periodic, defaults);
+        assert_eq!(periodic.congestion_control(), CongestionControl::Drop);
+        let sporadic = beacon_qos(true).levels();
+        assert_eq!(sporadic.congestion_control(), CongestionControl::Block);
+        assert_eq!(
+            sporadic.with_congestion_control(CongestionControl::Drop),
+            defaults,
+            "only the congestion control differs"
+        );
+    }
+
     /// The one put body numbers the block's samples from its counter, 0, 1, 2 in order, and a block
     /// with no beacon sends none. Turned red by a counter the put does not read, or a beacon from a
     /// block that declared none.
@@ -1258,6 +1517,7 @@ mod tests {
                     zid: &[0x01],
                     eid: 7,
                     counter: Some(&kept.next),
+                    order: NUMBER_ORDER,
                 },
                 None::<&KeepIn<'_>>,
                 || Ok(1),
@@ -1271,6 +1531,35 @@ mod tests {
         }
         assert_eq!(numbers, [Some(0), Some(1), Some(2)]);
         assert!(!kept.beat());
+    }
+
+    /// A put refused for want of a time spends a number in the zenoh-pico preset, as zenoh-pico's
+    /// publisher takes its number first, and none with `advanced-number-after-time`. Turned red by
+    /// the door handing the one order whatever its build names.
+    #[test]
+    fn a_put_refused_its_time_spends_a_number_as_the_build_says() {
+        let next = AtomicU32::new(0);
+        let refused = publish_sample(
+            &OnePut {
+                keyexpr: "demo/numbered",
+                payload: SamplePayload::Bytes(b"x"),
+                options: AdvancedPutOptions::default(),
+                kind: SampleKind::Put,
+            },
+            SampleStamps {
+                zid: &[0x01],
+                eid: 7,
+                counter: Some(&next),
+                order: NUMBER_ORDER,
+            },
+            None::<&KeepIn<'_>>,
+            || Err(PublishError::TimestampExhausted),
+            PublishOptions::put(),
+            |_| Ok(1),
+        );
+        assert_eq!(refused, Err(PublishError::TimestampExhausted));
+        let spent = u32::from(!cfg!(feature = "advanced-number-after-time"));
+        assert_eq!(next.load(Ordering::Relaxed), spent);
     }
 }
 
@@ -1389,6 +1678,7 @@ mod engine_tests {
             heartbeat: None,
             metadata: None,
             links: LinkRestriction::Any,
+            time_grammar: false,
         }
     }
 
@@ -1553,7 +1843,7 @@ mod engine_tests {
     /// What a test storage's release counted.
     struct Released(core::sync::atomic::AtomicUsize);
 
-    unsafe extern "C" fn count_release(context: *mut c_void, _bytes: *mut c_void) {
+    unsafe extern "C" fn count_release(_bytes: *mut c_void, context: *mut c_void) {
         // SAFETY: the tests hand a live `Released`.
         unsafe {
             (*context.cast::<Released>())
@@ -1566,15 +1856,17 @@ mod engine_tests {
     /// `released`.
     fn lent(words: &mut [u64], overflow: u8, released: &Released) -> HistoryStorage {
         let storage = crate::history_storage::zext_history_storage_t {
-            struct_size: core::mem::size_of::<crate::history_storage::zext_history_storage_t>(),
             bytes: words.as_mut_ptr().cast(),
             len: words.len() * 8,
             release: Some(count_release),
             release_context: core::ptr::from_ref(released).cast_mut().cast(),
             overflow,
+            reserved: [0; 7],
         };
-        // SAFETY: the struct and its bytes are live, and the bytes outlive the publisher.
-        unsafe { crate::history_storage::take(&storage) }.expect("storage the door takes")
+        // SAFETY: the bundle and its bytes are live, and the bytes outlive the publisher.
+        unsafe { crate::history_storage::take(&storage) }
+            .expect("storage the door takes")
+            .expect("bytes lent")
     }
 
     /// A publisher whose cache lies in lent bytes that refuse a new sample keeps its depth and
@@ -1683,7 +1975,7 @@ mod engine_tests {
     /// Turned red by a put that proposes from the node clock with a history clock set.
     #[test]
     fn a_history_clock_stamps_the_sessions_samples_under_trusted_only() {
-        unsafe extern "C" fn at_ten(_: *mut c_void, secs: *mut u64, nanos: *mut u32) -> i8 {
+        unsafe extern "C" fn at_ten(secs: *mut u64, nanos: *mut u32, _: *mut c_void) -> i8 {
             // SAFETY: the library hands writable places.
             unsafe {
                 *secs = 10;

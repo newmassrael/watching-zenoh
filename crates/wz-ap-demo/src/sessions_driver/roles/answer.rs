@@ -28,10 +28,12 @@ async fn run(ctx: Ctx) {
         key.clone(),
         QueryableOptions::default(),
         move |query, responder| {
-            responder.reply(reply.as_bytes());
+            let _ = responder.send(wz::runtime_tokio::query_sink::AnswerParts::put(
+                reply.as_bytes(),
+            ));
             say.line(&format!(
                 "replied key={} bytes={}",
-                query.keyexpr(),
+                query.keyexpr,
                 reply.len()
             ));
         },

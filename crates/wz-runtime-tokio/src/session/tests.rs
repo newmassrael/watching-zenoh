@@ -15,6 +15,17 @@ use crate::runtime_impl::TokioTime;
 use crate::test_fixtures::{recording_actions, recording_actions_with_params, RecordingLinkDriver};
 use portable_atomic::{AtomicUsize, Ordering};
 use wz_runtime_tokio_test_support::fixture_session_init_params;
+// The answer a queryable's responder sends: read by the tests that register a queryable, each of
+// which also needs one of the three features named beside it.
+#[cfg(all(
+    feature = "query-queryable",
+    any(
+        feature = "query-get",
+        feature = "transport-unicast",
+        feature = "codec-response-final"
+    )
+))]
+use wz_session_core::query_sink::AnswerParts;
 
 /// R283 test helper — enter the session-FSM `Established` state without
 /// driving the full handshake, through the door the `record_established_at`
@@ -1233,12 +1244,12 @@ fn query_shm_hands_a_same_session_queryable_the_chunk_and_only_when_it_listens()
             QueryableOptions::default(),
             move |query, _out| {
                 let is_chunk = query
-                    .payload_shared()
+                    .payload_shared
                     .is_some_and(|bytes| bytes.is_shared_memory());
                 seen_cb
                     .lock()
                     .unwrap()
-                    .push((is_chunk, query.payload().unwrap_or_default().to_vec()));
+                    .push((is_chunk, query.payload.unwrap_or_default().to_vec()));
             },
         )
         .expect("query-queryable is ON in this test build");
@@ -3242,7 +3253,7 @@ fn query_locality_session_local_fires_loopback_only_and_completes_inline() {
         app_half
             .queryables
             .register("home/temp", |_query, responder| {
-                responder.reply(b"22.5");
+                let _ = responder.send(AnswerParts::put(b"22.5"));
             })
             .expect("no quota is stated on this table")
     });
@@ -3365,7 +3376,7 @@ fn query_locality_remote_fires_wire_only_and_keeps_pending_until_wire_final() {
         app_half
             .queryables
             .register("home/temp", |_q, responder| {
-                responder.reply(b"loopback-should-not-fire");
+                let _ = responder.send(AnswerParts::put(b"loopback-should-not-fire"));
             })
             .expect("no quota is stated on this table")
     });
@@ -3420,7 +3431,7 @@ fn query_locality_any_fires_both_branches_and_waits_for_wire_final() {
         app_half
             .queryables
             .register("home/temp", |_q, responder| {
-                responder.reply(b"22.5");
+                let _ = responder.send(AnswerParts::put(b"22.5"));
             })
             .expect("no quota is stated on this table")
     });
@@ -3537,7 +3548,7 @@ fn query_loopback_propagates_del_body() {
         app_half
             .queryables
             .register("clear/me", |_q, responder| {
-                responder.reply_del();
+                let _ = responder.send(AnswerParts::del());
             })
             .expect("no quota is stated on this table")
     });
@@ -3586,7 +3597,11 @@ fn query_loopback_propagates_err_body_with_encoding_tuple() {
         app_half
             .queryables
             .register("error/path", |_q, responder| {
-                responder.reply_err(Some(4), Some(&b"schema_v1"[..]), b"oops");
+                let _ = responder.send_err(wz_session_core::query_sink::ErrParts::new(
+                    Some(4),
+                    Some(&b"schema_v1"[..]),
+                    b"oops",
+                ));
             })
             .expect("no quota is stated on this table")
     });
@@ -3633,7 +3648,7 @@ fn query_with_no_matching_queryable_completes_loopback_with_zero_replies() {
         app_half
             .queryables
             .register("home/humidity", |_q, responder| {
-                responder.reply(b"99");
+                let _ = responder.send(AnswerParts::put(b"99"));
             })
             .expect("no quota is stated on this table")
     });
@@ -3731,7 +3746,7 @@ fn query_session_local_with_session_local_queryable_fires() {
             .queryables
             .register_with_locality("home/temp", Locality::SessionLocal, move |_q, responder| {
                 fired_cb.fetch_add(1, Ordering::SeqCst);
-                responder.reply(b"22.5");
+                let _ = responder.send(AnswerParts::put(b"22.5"));
             })
             .expect("no quota is stated on this table")
     });
@@ -3783,7 +3798,7 @@ fn a_local_get_hears_every_reply_while_another_thread_drains_the_plane() {
             QueryableOptions::default(),
             move |_query, out| {
                 for _ in 0..REPLIES {
-                    out.reply(b"r");
+                    let _ = out.send(AnswerParts::put(b"r"));
                 }
             },
         )
@@ -3875,7 +3890,7 @@ fn a_callback_may_ask_the_queryable_that_answered_it_while_another_thread_drains
             "home/nest",
             QueryableOptions::default(),
             move |_query, out| {
-                out.reply(b"r");
+                let _ = out.send(AnswerParts::put(b"r"));
             },
         )
         .expect("query-queryable is ON in this test build");
@@ -4086,11 +4101,9 @@ fn a_held_local_query_keeps_its_get_open_until_it_is_dropped() {
     assert!(held.lock().unwrap().is_some(), "the handler kept the query");
     assert_eq!(finals.load(Ordering::SeqCst), 0, "the GET is still open");
 
-    held.lock()
-        .unwrap()
-        .as_ref()
-        .expect("held")
-        .reply(|out| out.reply(b"late"));
+    held.lock().unwrap().as_ref().expect("held").reply(|out| {
+        let _ = out.send(AnswerParts::put(b"late"));
+    });
     assert_eq!(
         finals.load(Ordering::SeqCst),
         0,
@@ -4141,7 +4154,7 @@ fn query_allcomplete_target_loopback_fires_only_complete_queryable() {
                 /*complete=*/ true,
                 wz_session_core::query_sink::BoxedQuerySink::new(move |_q, responder| {
                     c.fetch_add(1, Ordering::SeqCst);
-                    responder.reply(b"complete");
+                    let _ = responder.send(AnswerParts::put(b"complete"));
                 }),
             )
             .expect("register on the alloc backing never exceeds declared capacity")
@@ -4152,7 +4165,7 @@ fn query_allcomplete_target_loopback_fires_only_complete_queryable() {
             .queryables
             .register_with_locality("home/temp", Locality::SessionLocal, move |_q, responder| {
                 ic.fetch_add(1, Ordering::SeqCst);
-                responder.reply(b"incomplete");
+                let _ = responder.send(AnswerParts::put(b"incomplete"));
             })
             .expect("no quota is stated on this table")
     });
@@ -5437,7 +5450,7 @@ fn query_locality_remote_alone_skips_local_queryable() {
             .queryables
             .register("home/temp", move |_q, responder| {
                 fired_cb.fetch_add(1, Ordering::SeqCst);
-                responder.reply(b"22.5");
+                let _ = responder.send(AnswerParts::put(b"22.5"));
             })
             .expect("no quota is stated on this table")
     });
@@ -6046,7 +6059,7 @@ fn query_with_target_is_silent_noop_when_query_target_feature_disabled() {
 /// So the runtime layer is the LAST hop that knows this feature exists, and
 /// the wire is the consequence: this is the emit-path shape R311y315 closed
 /// for `QueryResponder::send_err`, not the read-surface shape R311y316 ruled
-/// benign for `BorrowedQuery`.
+/// benign for the query's record.
 // R311y326 — `not(query-timeout)`: bare-baseline comparison, valid only when a
 // default query emits no timeout ext (see the sibling silent-noop guard above).
 #[cfg(all(
@@ -6119,7 +6132,7 @@ fn loopback_target_pub_field_cannot_bypass_the_query_target_gate() {
                 /*complete=*/ true,
                 wz_session_core::query_sink::BoxedQuerySink::new(move |_q, responder| {
                     c.fetch_add(1, Ordering::SeqCst);
-                    responder.reply(b"complete");
+                    let _ = responder.send(AnswerParts::put(b"complete"));
                 }),
             )
             .expect("register on the alloc backing never exceeds declared capacity")
@@ -6130,7 +6143,7 @@ fn loopback_target_pub_field_cannot_bypass_the_query_target_gate() {
             .queryables
             .register_with_locality("home/temp", Locality::SessionLocal, move |_q, responder| {
                 ic.fetch_add(1, Ordering::SeqCst);
-                responder.reply(b"incomplete");
+                let _ = responder.send(AnswerParts::put(b"incomplete"));
             })
             .expect("no quota is stated on this table")
     });
@@ -6370,7 +6383,7 @@ fn query_aliased_locality_session_local_fires_loopback_only() {
         app_half
             .queryables
             .register("home/temp", |_q, responder| {
-                responder.reply(b"22.5");
+                let _ = responder.send(AnswerParts::put(b"22.5"));
             })
             .expect("no quota is stated on this table")
     });
@@ -6438,7 +6451,7 @@ fn query_aliased_locality_any_fires_both_branches() {
         app_half
             .queryables
             .register("home/temp", |_q, responder| {
-                responder.reply(b"22.5");
+                let _ = responder.send(AnswerParts::put(b"22.5"));
             })
             .expect("no quota is stated on this table")
     });
@@ -6483,7 +6496,7 @@ fn query_aliased_inline_suffix_passes_through_to_wire_and_loopback() {
         app_half
             .queryables
             .register("home/temp/kitchen", |_q, responder| {
-                responder.reply(b"21.0");
+                let _ = responder.send(AnswerParts::put(b"21.0"));
             })
             .expect("no quota is stated on this table")
     });
@@ -6534,7 +6547,7 @@ fn query_aliased_auto_resolves_loopback_from_outbound_mapping_table() {
         app_half
             .queryables
             .register("home/temp", |_q, responder| {
-                responder.reply(b"22.5");
+                let _ = responder.send(AnswerParts::put(b"22.5"));
             })
             .expect("no quota is stated on this table")
     });
@@ -6613,7 +6626,7 @@ fn query_aliased_auto_with_inline_suffix_concatenates_for_loopback() {
         app_half
             .queryables
             .register("home/temp/kitchen", |_q, responder| {
-                responder.reply(b"21.0");
+                let _ = responder.send(AnswerParts::put(b"21.0"));
             })
             .expect("no quota is stated on this table")
     });
@@ -6958,7 +6971,7 @@ fn querier_get_fires_loopback_through_session_query_session_local() {
         app_half
             .queryables
             .register("home/temp", |_q, responder| {
-                responder.reply(b"22.5");
+                let _ = responder.send(AnswerParts::put(b"22.5"));
             })
             .expect("no quota is stated on this table")
     });
@@ -7405,7 +7418,7 @@ fn querier_aliased_get_resolves_loopback_through_outbound_mapping_table() {
         app_half
             .queryables
             .register("home/temp", |_q, responder| {
-                responder.reply(b"22.5");
+                let _ = responder.send(AnswerParts::put(b"22.5"));
             })
             .expect("no quota is stated on this table")
     });
@@ -7476,7 +7489,7 @@ fn querier_aliased_get_threads_inline_suffix_into_composite_literal() {
         app_half
             .queryables
             .register("home/temp/kitchen", |_q, responder| {
-                responder.reply(b"21.0");
+                let _ = responder.send(AnswerParts::put(b"21.0"));
             })
             .expect("no quota is stated on this table")
     });
@@ -7562,7 +7575,12 @@ fn reply_timestamps_seen_on(
                 for (payload, time) in versions {
                     let stamp = TimestampHint::new(*time, &[1, 2, 3]).unwrap();
                     responder
-                        .reply_keyed_stamped("home/temp", payload, None, &stamp)
+                        .send(AnswerParts::keyed_stamped(
+                            "home/temp",
+                            payload,
+                            None,
+                            (&stamp).into(),
+                        ))
                         .unwrap();
                 }
             })
@@ -7734,7 +7752,7 @@ fn plain_reply_stamp_seen_by(options: QueryableOptions) -> (Option<Vec<u8>>, Vec
     );
     let session = session.with_node_clock(hlc);
     let _queryable = session.declare_queryable("home/temp", options, |_query, out| {
-        out.reply(b"v");
+        let _ = out.send(AnswerParts::put(b"v"));
     });
     let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
     let writer = seen.clone();
@@ -8045,7 +8063,7 @@ fn a_querier_takes_the_bound_its_sessions_creator_stated() {
 fn a_sessions_reply_bounds_are_the_ones_its_creator_stated() {
     use wz_session_core::limit_binding::{LimitSpec, Quota};
     use wz_session_core::limits::{MaxReplyPayloadBytes, SessionLimits};
-    use wz_session_core::query_sink::{ReplyError, ReplyOut};
+    use wz_session_core::query_sink::ReplyError;
     use wz_session_core::reply_pass::ReplyPass;
     use wz_session_core::reply_stage::{ReplyBounds, ReplyParts};
 
@@ -8082,10 +8100,10 @@ fn a_sessions_reply_bounds_are_the_ones_its_creator_stated() {
             &mut replies,
         );
         assert_eq!(
-            responder.try_reply(b"abc"),
+            responder.send(AnswerParts::put(b"abc")),
             Err(ReplyError::PayloadTooLarge)
         );
-        assert_eq!(responder.try_reply(b"ab"), Ok(()));
+        assert_eq!(responder.send(AnswerParts::put(b"ab")), Ok(()));
     }
     assert_eq!(handed, 1, "the refused reply was not handed on");
 }
@@ -8147,10 +8165,10 @@ fn a_queryable_of_a_session_stating_two_pending_replies_sends_all_ten_it_makes()
         .declare_queryable(
             "home/**",
             QueryableOptions::default(),
-            move |_query: &dyn QueryView, out: &mut dyn ReplyOut| {
+            move |_query: &QueryRef<'_>, out: &mut dyn ReplyOut| {
                 let mut told = told_in.lock().unwrap();
                 for index in 0..TEN_REPLIES {
-                    told.push(out.try_reply(&nth_reply(index)));
+                    told.push(out.send(AnswerParts::put(&nth_reply(index))));
                 }
             },
         )
@@ -8193,10 +8211,10 @@ fn a_local_get_of_a_session_stating_two_pending_replies_hears_all_ten() {
         .declare_queryable(
             "home/many",
             QueryableOptions::default(),
-            move |_query: &dyn QueryView, out: &mut dyn ReplyOut| {
+            move |_query: &QueryRef<'_>, out: &mut dyn ReplyOut| {
                 let mut told = told_in.lock().unwrap();
                 for index in 0..TEN_REPLIES {
-                    told.push(out.try_reply(&nth_reply(index)));
+                    told.push(out.send(AnswerParts::put(&nth_reply(index))));
                 }
             },
         )
@@ -8268,7 +8286,7 @@ fn a_held_query_of_a_session_stating_two_pending_replies_answers_all_ten() {
         .expect("the handler kept the query")
         .reply(|out| {
             for index in 0..TEN_REPLIES {
-                told.push(out.try_reply(&nth_reply(index)));
+                told.push(out.send(AnswerParts::put(&nth_reply(index))));
             }
         });
     assert_eq!(told, vec![Ok(()); TEN_REPLIES], "no reply was refused");
@@ -10405,11 +10423,11 @@ fn a_shared_row_answers_a_query_on_the_link_it_came_over() {
         .register_queryable_row(
             "home/**",
             QueryableOptions::default(),
-            move |_query: &dyn QueryView, out: &mut dyn ReplyOut| {
+            move |_query: &QueryRef<'_>, out: &mut dyn ReplyOut| {
                 if TokioQueryHolder::arrived().is_some() {
                     seen.fetch_add(1, Ordering::SeqCst);
                 }
-                out.reply(b"22.5");
+                let _ = out.send(AnswerParts::put(b"22.5"));
             },
         )
         .expect("query-queryable on in this lane");
@@ -12301,7 +12319,7 @@ fn declared_queryable_fires_on_loopback_query() {
         QueryableOptions::default(),
         move |_query, responder| {
             fired_cb.fetch_add(1, Ordering::SeqCst);
-            responder.reply(b"22.5");
+            let _ = responder.send(AnswerParts::put(b"22.5"));
         },
     );
 
@@ -12356,18 +12374,18 @@ fn loopback_query_surfaces_body_metadata_to_queryable() {
         .declare_queryable(
             "home/temp",
             QueryableOptions::default(),
-            move |query: &dyn QueryView, responder: &mut dyn ReplyOut| {
+            move |query: &QueryRef<'_>, responder: &mut dyn ReplyOut| {
                 let si = query
-                    .source_info()
+                    .source_info
                     .map(|s| (s.zid_prefix().to_vec(), s.eid, s.sn));
                 *cap.lock().unwrap() = Some((
-                    query.parameters().map(<[u8]>::to_vec),
-                    query.attachment().map(<[u8]>::to_vec),
+                    query.parameters.map(<[u8]>::to_vec),
+                    query.attachment.map(<[u8]>::to_vec),
                     si,
-                    query.payload().map(<[u8]>::to_vec),
-                    query.encoding().map(|e| e.packed_id),
+                    query.payload.map(<[u8]>::to_vec),
+                    query.encoding.map(|(packed_id, _)| packed_id),
                 ));
-                responder.reply(b"ok");
+                let _ = responder.send(AnswerParts::put(b"ok"));
             },
         )
         .expect("query-queryable feature is ON in this test build");
@@ -12434,7 +12452,7 @@ fn queryable_drop_auto_unregisters() {
             QueryableOptions::default(),
             move |_q, responder| {
                 fired_cb.fetch_add(1, Ordering::SeqCst);
-                responder.reply(b"22.5");
+                let _ = responder.send(AnswerParts::put(b"22.5"));
             },
         );
         session
@@ -12534,7 +12552,7 @@ fn declare_queryable_aliased_resolves_literal_at_declare_time() {
             QueryableOptions::default(),
             move |_q, responder| {
                 fired_cb.fetch_add(1, Ordering::SeqCst);
-                responder.reply(b"22.5");
+                let _ = responder.send(AnswerParts::put(b"22.5"));
             },
         )
         .expect("declared mapping resolves");
@@ -13594,7 +13612,7 @@ fn a_loopback_query_whose_body_the_codec_refuses_is_refused_whole() {
         QueryableOptions::default(),
         move |_query, responder| {
             fired_cb.fetch_add(1, Ordering::SeqCst);
-            responder.reply(b"22.5");
+            let _ = responder.send(AnswerParts::put(b"22.5"));
         },
     );
     let frames = driver.frame_count();
@@ -16224,7 +16242,9 @@ fn a_group_queryable_answers_on_the_group_and_its_final_follows_the_reply() {
     let _queryable = session.declare_queryable(
         "demo/group/qbl",
         QueryableOptions::default(),
-        |_query, out| out.reply(b"answer"),
+        |_query, out| {
+            let _ = out.send(AnswerParts::put(b"answer"));
+        },
     );
     query_from_a_member(&session, 7, "demo/group/qbl");
     assert_eq!(group_egress(&mut tap), ["R", "F(7)"]);
@@ -16262,7 +16282,9 @@ fn a_held_group_query_keeps_its_final_until_it_is_dropped() {
         .unwrap()
         .as_ref()
         .expect("the handler kept the query")
-        .reply(|out| out.reply(b"late"));
+        .reply(|out| {
+            let _ = out.send(AnswerParts::put(b"late"));
+        });
     held.lock().unwrap().take();
     assert_eq!(group_egress(&mut tap), ["R", "F(9)"]);
 }
@@ -16862,7 +16884,7 @@ fn query_reply_callbacks_run_deferred_lock_free_and_local_sync() {
         app_half
             .queryables
             .register("home/temp", |_q, responder| {
-                responder.reply(b"22.5");
+                let _ = responder.send(AnswerParts::put(b"22.5"));
             })
             .expect("no quota is stated on this table")
     });
@@ -17078,10 +17100,10 @@ fn queryable_handler_runs_deferred_replies_then_final_on_wire() {
         .declare_queryable(
             "home/**",
             QueryableOptions::default(),
-            move |query: &dyn QueryView, out: &mut dyn ReplyOut| {
+            move |query: &QueryRef<'_>, out: &mut dyn ReplyOut| {
                 fired_cb.fetch_add(1, Ordering::SeqCst);
-                assert_eq!(query.keyexpr(), "home/temp");
-                assert!(!query.is_local(), "wire-shaped dispatch");
+                assert_eq!(query.keyexpr, "home/temp");
+                assert!(!query.is_local, "wire-shaped dispatch");
                 // Re-enter an observer-locking session API from inside
                 // the handler (deadlocked pre-R311li). R311ou — SessionLocal so
                 // this re-entrancy probe locks the observer (the point) WITHOUT
@@ -17093,7 +17115,7 @@ fn queryable_handler_runs_deferred_replies_then_final_on_wire() {
                     SubscribeOptions::new().with_allowed_origin(Locality::SessionLocal),
                     |_| {},
                 );
-                out.reply(b"22.5");
+                let _ = out.send(AnswerParts::put(b"22.5"));
             },
         )
         .expect("query-queryable on in this lane");
@@ -17143,7 +17165,7 @@ fn unmatched_wire_query_still_sends_final() {
         .declare_queryable(
             "home/**",
             QueryableOptions::default(),
-            |_query: &dyn QueryView, _out: &mut dyn ReplyOut| {
+            |_query: &QueryRef<'_>, _out: &mut dyn ReplyOut| {
                 // never fires: the query below matches no registered pattern
             },
         )
@@ -17179,7 +17201,7 @@ fn queryable_matched_but_silent_handler_still_sends_final() {
         .declare_queryable(
             "home/**",
             QueryableOptions::default(),
-            |_query: &dyn QueryView, _out: &mut dyn ReplyOut| {
+            |_query: &QueryRef<'_>, _out: &mut dyn ReplyOut| {
                 // deliberately no reply
             },
         )
@@ -17215,9 +17237,9 @@ fn local_query_against_deferred_queryable_delivers_before_return() {
         .declare_queryable(
             "home/**",
             QueryableOptions::default(),
-            |query: &dyn QueryView, out: &mut dyn ReplyOut| {
-                assert!(query.is_local(), "loopback-shaped dispatch");
-                out.reply(b"21.0");
+            |query: &QueryRef<'_>, out: &mut dyn ReplyOut| {
+                assert!(query.is_local, "loopback-shaped dispatch");
+                let _ = out.send(AnswerParts::put(b"21.0"));
             },
         )
         .expect("query-queryable on in this lane");
@@ -17261,7 +17283,7 @@ fn queryable_staged_before_undeclare_suppressed_but_final_still_sent() {
         .declare_queryable(
             "home/**",
             QueryableOptions::default(),
-            move |_query: &dyn QueryView, _out: &mut dyn ReplyOut| {
+            move |_query: &QueryRef<'_>, _out: &mut dyn ReplyOut| {
                 fired_cb.fetch_add(1, Ordering::SeqCst);
             },
         )
@@ -17415,20 +17437,20 @@ fn query_with_latest_consolidation_delivers_one_reply_per_keyexpr() {
             .queryables
             .register("hist/key", |_q, responder| {
                 responder
-                    .reply_keyed_stamped(
+                    .send(AnswerParts::keyed_stamped(
                         "hist/key",
                         b"old",
                         None,
-                        &TimestampHint::new(10, &[0x01]).unwrap(),
-                    )
+                        (&TimestampHint::new(10, &[0x01]).unwrap()).into(),
+                    ))
                     .unwrap();
                 responder
-                    .reply_keyed_stamped(
+                    .send(AnswerParts::keyed_stamped(
                         "hist/key",
                         b"new",
                         None,
-                        &TimestampHint::new(20, &[0x01]).unwrap(),
-                    )
+                        (&TimestampHint::new(20, &[0x01]).unwrap()).into(),
+                    ))
                     .unwrap();
             })
             .expect("no quota is stated on this table")
@@ -17487,20 +17509,20 @@ fn query_with_explicit_none_consolidation_still_delivers_every_reply() {
             .queryables
             .register("hist/key", |_q, responder| {
                 responder
-                    .reply_keyed_stamped(
+                    .send(AnswerParts::keyed_stamped(
                         "hist/key",
                         b"old",
                         None,
-                        &TimestampHint::new(10, &[0x01]).unwrap(),
-                    )
+                        (&TimestampHint::new(10, &[0x01]).unwrap()).into(),
+                    ))
                     .unwrap();
                 responder
-                    .reply_keyed_stamped(
+                    .send(AnswerParts::keyed_stamped(
                         "hist/key",
                         b"new",
                         None,
-                        &TimestampHint::new(20, &[0x01]).unwrap(),
-                    )
+                        (&TimestampHint::new(20, &[0x01]).unwrap()).into(),
+                    ))
                     .unwrap();
             })
             .expect("no quota is stated on this table")
@@ -17551,20 +17573,20 @@ fn a_default_get_does_not_consolidate_without_the_query_consolidation_feature() 
             .queryables
             .register("hist/key", |_q, responder| {
                 responder
-                    .reply_keyed_stamped(
+                    .send(AnswerParts::keyed_stamped(
                         "hist/key",
                         b"old",
                         None,
-                        &TimestampHint::new(10, &[0x01]).unwrap(),
-                    )
+                        (&TimestampHint::new(10, &[0x01]).unwrap()).into(),
+                    ))
                     .unwrap();
                 responder
-                    .reply_keyed_stamped(
+                    .send(AnswerParts::keyed_stamped(
                         "hist/key",
                         b"new",
                         None,
-                        &TimestampHint::new(20, &[0x01]).unwrap(),
-                    )
+                        (&TimestampHint::new(20, &[0x01]).unwrap()).into(),
+                    ))
                     .unwrap();
             })
             .expect("no quota is stated on this table")
@@ -17617,20 +17639,20 @@ fn a_default_get_consolidates_to_the_latest_reply_like_zenoh() {
             .queryables
             .register("hist/key", |_q, responder| {
                 responder
-                    .reply_keyed_stamped(
+                    .send(AnswerParts::keyed_stamped(
                         "hist/key",
                         b"old",
                         None,
-                        &TimestampHint::new(10, &[0x01]).unwrap(),
-                    )
+                        (&TimestampHint::new(10, &[0x01]).unwrap()).into(),
+                    ))
                     .unwrap();
                 responder
-                    .reply_keyed_stamped(
+                    .send(AnswerParts::keyed_stamped(
                         "hist/key",
                         b"new",
                         None,
-                        &TimestampHint::new(20, &[0x01]).unwrap(),
-                    )
+                        (&TimestampHint::new(20, &[0x01]).unwrap()).into(),
+                    ))
                     .unwrap();
             })
             .expect("no quota is stated on this table")
@@ -17693,20 +17715,20 @@ fn a_default_get_with_a_time_range_selector_does_not_consolidate() {
             .queryables
             .register("hist/key", |_q, responder| {
                 responder
-                    .reply_keyed_stamped(
+                    .send(AnswerParts::keyed_stamped(
                         "hist/key",
                         b"old",
                         None,
-                        &TimestampHint::new(10, &[0x01]).unwrap(),
-                    )
+                        (&TimestampHint::new(10, &[0x01]).unwrap()).into(),
+                    ))
                     .unwrap();
                 responder
-                    .reply_keyed_stamped(
+                    .send(AnswerParts::keyed_stamped(
                         "hist/key",
                         b"new",
                         None,
-                        &TimestampHint::new(20, &[0x01]).unwrap(),
-                    )
+                        (&TimestampHint::new(20, &[0x01]).unwrap()).into(),
+                    ))
                     .unwrap();
             })
             .expect("no quota is stated on this table")
@@ -17766,9 +17788,11 @@ fn a_default_get_refuses_a_reply_keyed_outside_the_query() {
         app_half
             .queryables
             .register("demo/inside", |_q, responder| {
-                responder.reply_keyed("demo/inside", b"in").unwrap();
+                responder
+                    .send(AnswerParts::keyed("demo/inside", b"in"))
+                    .unwrap();
                 assert_eq!(
-                    responder.reply_keyed("other/outside", b"out"),
+                    responder.send(AnswerParts::keyed("other/outside", b"out")),
                     Err(wz_session_core::query_sink::ReplyError::KeyExprNotMatch),
                     "the queryable is told its outside reply was refused"
                 );
@@ -17819,9 +17843,11 @@ fn a_wildcard_get_refuses_a_reply_outside_the_pattern() {
         app_half
             .queryables
             .register("demo/**", |_q, responder| {
-                responder.reply_keyed("demo/inside", b"in").unwrap();
+                responder
+                    .send(AnswerParts::keyed("demo/inside", b"in"))
+                    .unwrap();
                 assert_eq!(
-                    responder.reply_keyed("other/outside", b"out"),
+                    responder.send(AnswerParts::keyed("other/outside", b"out")),
                     Err(wz_session_core::query_sink::ReplyError::KeyExprNotMatch),
                     "the queryable is told its outside reply was refused"
                 );
@@ -17864,9 +17890,11 @@ fn accept_replies_any_reinstates_a_reply_keyed_outside_the_query() {
         app_half
             .queryables
             .register("demo/inside", |_q, responder| {
-                responder.reply_keyed("demo/inside", b"in").unwrap();
                 responder
-                    .reply_keyed("other/outside", b"out")
+                    .send(AnswerParts::keyed("demo/inside", b"in"))
+                    .unwrap();
+                responder
+                    .send(AnswerParts::keyed("other/outside", b"out"))
                     .expect("`_anyke` waives the responder gate too");
             })
             .expect("no quota is stated on this table")
@@ -20347,7 +20375,7 @@ fn session_egress_acl_ends_the_refused_leg_of_its_own_get_alone() {
             QueryableOptions::default(),
             move |_query, out| {
                 count.fetch_add(1, Ordering::SeqCst);
-                out.reply(b"local");
+                let _ = out.send(AnswerParts::put(b"local"));
             },
         )
         .expect("query-queryable is ON in this test build");

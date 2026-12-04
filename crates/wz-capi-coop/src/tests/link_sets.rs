@@ -93,8 +93,8 @@ fn open_on_sets(router: &Router) -> crate::EngineHold<super::Engine> {
 /// so is it in the replay the face is told when its link comes up again; its retraction is told
 /// only where its declaration was. The CONTROL is the subscriber on every link, declared, replayed
 /// and retracted on the face. Turned red by a declaration or a replay that reads no set
-/// (`announce_on`, `Core::emit`), or a retraction told to a face its set does not admit
-/// (`Core::retract_at`).
+/// (`fan_out`, `replay::transfer_rows`), or a retraction told to a face its set does not admit
+/// (`fan_out`'s link factor).
 #[cfg(feature = "link-sets")]
 #[test]
 fn a_subscriber_on_a_set_is_declared_replayed_and_retracted_on_the_faces_of_its_set() {
@@ -132,7 +132,6 @@ fn a_subscriber_on_a_set_is_declared_replayed_and_retracted_on_the_faces_of_its_
         "the replay to the face that came up again tells the rows of its slot alone"
     );
 
-    #[cfg(not(wz_round))]
     {
         engine.undeclare_entity(away);
         engine.undeclare_entity(every_row);
@@ -147,8 +146,6 @@ fn a_subscriber_on_a_set_is_declared_replayed_and_retracted_on_the_faces_of_its_
             "the subscriber the face was never told of is not retracted on it"
         );
     }
-    #[cfg(wz_round)]
-    let _ = (away, every_row);
 }
 
 /// A key expression declared on a set is told to the dial role's face only when the set names slot
@@ -188,7 +185,6 @@ fn a_key_on_a_set_is_declared_and_retracted_on_the_faces_of_its_set() {
         vec![here_id, every_id],
         "the key on slot 1 is not declared to the dial role's face"
     );
-    #[cfg(not(wz_round))]
     {
         let away_id = u64::from(away.mapping_id());
         away.release(&*engine);
@@ -204,11 +200,6 @@ fn a_key_on_a_set_is_declared_and_retracted_on_the_faces_of_its_set() {
             "the key the face was never told of is not retracted on it"
         );
         assert!(!router.seen(|s| s.keyexprs.contains(&away_id)));
-    }
-    #[cfg(wz_round)]
-    {
-        away.release(&*engine);
-        every.release(&*engine);
     }
     here.release(&*engine);
 
@@ -423,7 +414,6 @@ fn a_publisher_on_a_set_names_its_key_and_asks_its_interest_on_its_set_alone() {
         "CONTROL: and its Interest is asked of it"
     );
 
-    #[cfg(not(wz_round))]
     {
         engine.undeclare_write_filter(away.filter);
         engine.undeclare_write_filter(here.filter);
@@ -478,7 +468,6 @@ fn an_entitys_set_is_read_back_off_its_row() {
         .expect("declared on its set")
         .filter;
     assert_eq!(engine.write_filter_link_set(publisher), Some(slots([0, 1])));
-    #[cfg(not(wz_round))]
     {
         engine.undeclare_entity(limited);
         assert_eq!(
@@ -563,7 +552,6 @@ fn a_write_filter_is_answered_link_by_link() {
         }),
         "the face declared a match, and a write of slot 1 does not go to it"
     );
-    #[cfg(not(wz_round))]
     {
         engine.undeclare_write_filter(here);
         assert_eq!(
@@ -718,7 +706,7 @@ mod world {
     use wz_session_core::link_restriction::LinkRestriction;
     use wz_session_core::locality::Locality;
     use wz_session_core::publish_options::PublishOptions;
-    use wz_session_core::query_sink::{QueryView, ReplyOut};
+    use wz_session_core::query_sink::{QueryRef, ReplyOut};
     use wz_session_core::reply_sink::ReplyView;
     use wz_session_core::sink::SampleView;
     use wz_session_core::WhatAmI;
@@ -880,11 +868,13 @@ mod world {
                         complete: false,
                         allowed_origin: Locality::Any,
                         sink: QueryableSink::shared(
-                            move |_query: &dyn QueryView,
+                            move |_query: &QueryRef<'_>,
                                   out: &mut dyn ReplyOut,
                                   _holder: &dyn QueryHolder| {
-                                out.reply_keyed(key, text)
-                                    .expect("a reply on a key under the query's");
+                                out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                                    key, text,
+                                ))
+                                .expect("a reply on a key under the query's");
                             },
                         ),
                     },

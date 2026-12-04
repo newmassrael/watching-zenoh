@@ -16,12 +16,13 @@ use super::*;
 /// read, so the body is read in the step that reads its kind: one cursor goes through the payload
 /// once, with no record handed out unread to be passed over by the next step.
 pub(super) fn hand_records<'f>(
+    rules: crate::ext_admit::ChainRules,
     payload: &'f [u8],
     each: &mut dyn EachRecord<'f>,
 ) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
     let mut cursor = SceCursor::new(payload);
     while let Some(mid) = record_at(&cursor) {
-        if !lend_next(mid, &mut cursor, each)? {
+        if !lend_next(rules, mid, &mut cursor, each)? {
             let read = payload.len().saturating_sub(cursor.remaining());
             return Ok((read, record_at(&cursor).is_some()));
         }
@@ -45,49 +46,59 @@ fn record_at(cursor: &SceCursor<'_>) -> Option<u8> {
 /// a record is handed over. Out of line, so the pull's loop holds none of it.
 #[inline(never)]
 fn lend_next<'f>(
+    rules: crate::ext_admit::ChainRules,
     mid: u8,
     cursor: &mut SceCursor<'f>,
     each: &mut dyn EachRecord<'f>,
 ) -> Result<bool, crate::parse_error::InboundParseError> {
+    // A build that reads no kind of record judges no chain.
+    #[cfg(not(any(
+        all(feature = "codec-push", feature = "rx-push"),
+        feature = "codec-request",
+        all(feature = "codec-response", feature = "rx-response"),
+        all(feature = "codec-response-final", feature = "rx-response"),
+        feature = "rx-control"
+    )))]
+    let _ = rules;
     match mid {
         // What the build reads off the wire (`rx-push`, `rx-response`, `rx-control`): a kind it
         // did not ask for is a MID with no decoder here, and ends the pull of its frame.
         #[cfg(all(feature = "codec-push", feature = "rx-push"))]
         wire_const::N_MID_PUSH => {
             let mut view = PushRead::default();
-            lend_slot(BodySlot::Push(&mut view), cursor, each)
+            lend_slot(rules, BodySlot::Push(&mut view), cursor, each)
         }
         #[cfg(feature = "codec-request")]
         wire_const::N_MID_REQUEST => {
             let mut view = super::RequestRead::default();
-            lend_slot(BodySlot::Request(&mut view), cursor, each)
+            lend_slot(rules, BodySlot::Request(&mut view), cursor, each)
         }
         #[cfg(all(feature = "codec-response", feature = "rx-response"))]
         wire_const::N_MID_RESPONSE => {
             let mut view = super::ResponseRead::default();
-            lend_slot(BodySlot::Response(&mut view), cursor, each)
+            lend_slot(rules, BodySlot::Response(&mut view), cursor, each)
         }
         #[cfg(all(feature = "codec-response-final", feature = "rx-response"))]
         wire_const::N_MID_RESPONSE_FINAL => {
             let mut view = wz_codecs::response_final::ResponseFinalView::default();
-            lend_slot(BodySlot::ResponseFinal(&mut view), cursor, each)
+            lend_slot(rules, BodySlot::ResponseFinal(&mut view), cursor, each)
         }
         #[cfg(all(feature = "codec-declare", feature = "rx-control"))]
         wire_const::N_MID_DECLARE => {
             let mut view = wz_codecs::declare::DeclareView::default();
-            lend_slot(BodySlot::Declare(&mut view), cursor, each)
+            lend_slot(rules, BodySlot::Declare(&mut view), cursor, each)
         }
         #[cfg(feature = "rx-control")]
         wire_const::N_MID_INTEREST => {
             let mut view = wz_codecs::interest::InterestView::default();
-            lend_slot(BodySlot::Interest(&mut view), cursor, each)
+            lend_slot(rules, BodySlot::Interest(&mut view), cursor, each)
         }
         // Read and judged, and handed over as itself only where a heap host reads it
         // ([`BodySlot::Oam`]).
         #[cfg(feature = "rx-control")]
         wire_const::N_MID_OAM => {
             let mut view = wz_codecs::oam::OamView::default();
-            lend_slot(BodySlot::Oam(&mut view), cursor, each)
+            lend_slot(rules, BodySlot::Oam(&mut view), cursor, each)
         }
         _ => {
             cursor
@@ -109,11 +120,12 @@ fn lend_next<'f>(
 ))]
 #[inline(never)]
 fn lend_slot<'f>(
+    rules: crate::ext_admit::ChainRules,
     mut body: BodySlot<'_, 'f>,
     cursor: &mut SceCursor<'f>,
     each: &mut dyn EachRecord<'f>,
 ) -> Result<bool, crate::parse_error::InboundParseError> {
-    body.read(cursor)?;
+    body.read(rules, cursor)?;
     // The session's namespace strips the record's key in place or drops it, before it is lent.
     #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
     if let Some(ingress) = each.ingress() {
@@ -168,23 +180,24 @@ impl<'f> BodySlot<'_, 'f> {
     /// Read the body at `cursor` into the view and judge it by the owned rule.
     fn read(
         &mut self,
+        rules: crate::ext_admit::ChainRules,
         cursor: &mut SceCursor<'f>,
     ) -> Result<(), crate::parse_error::InboundParseError> {
         match self {
             #[cfg(all(feature = "codec-push", feature = "rx-push"))]
-            Self::Push(view) => read_push(cursor, view),
+            Self::Push(view) => read_push(rules, cursor, view),
             #[cfg(feature = "codec-request")]
-            Self::Request(view) => read_request(cursor, view),
+            Self::Request(view) => read_request(rules, cursor, view),
             #[cfg(all(feature = "codec-response", feature = "rx-response"))]
-            Self::Response(view) => read_response(cursor, view),
+            Self::Response(view) => read_response(rules, cursor, view),
             #[cfg(all(feature = "codec-response-final", feature = "rx-response"))]
-            Self::ResponseFinal(view) => read_response_final(cursor, view),
+            Self::ResponseFinal(view) => read_response_final(rules, cursor, view),
             #[cfg(all(feature = "codec-declare", feature = "rx-control"))]
-            Self::Declare(view) => read_declare(cursor, view),
+            Self::Declare(view) => read_declare(rules, cursor, view),
             #[cfg(feature = "rx-control")]
-            Self::Interest(view) => read_interest(cursor, view),
+            Self::Interest(view) => read_interest(rules, cursor, view),
             #[cfg(feature = "rx-control")]
-            Self::Oam(view) => read_oam(cursor, view),
+            Self::Oam(view) => read_oam(rules, cursor, view),
         }
     }
 

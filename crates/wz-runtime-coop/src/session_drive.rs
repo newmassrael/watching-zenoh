@@ -365,34 +365,6 @@ pub enum PostedRead {
     Done,
 }
 
-/// Who waits for the input of the links a stack makes: each link in its own loop
-/// ([`WaitsInLoop`]), or the owner of every link, with nothing of the session held
-/// ([`WaitedByOwner`]). A type of the stack's, carried by the links it makes, so that a link whose
-/// owner waits for it, over a socket that always names its wait
-/// (`DatagramSocket::NAMES_INPUT_WAIT`), is compiled with no wait of its own.
-pub trait InputWaiter: 'static {
-    /// Whether the owner of every link waits for its input.
-    const OWNER: bool;
-}
-
-/// Each link waits for its input in its own loop, unless the stack that made it was told when it
-/// opened the link that its owner waits.
-#[derive(Debug, Clone, Copy)]
-pub struct WaitsInLoop;
-
-impl InputWaiter for WaitsInLoop {
-    const OWNER: bool = false;
-}
-
-/// The owner of every link waits for its input, with nothing of the session held: what a stack's
-/// `waited_by_owner` makes it.
-#[derive(Debug, Clone, Copy)]
-pub struct WaitedByOwner;
-
-impl InputWaiter for WaitedByOwner {
-    const OWNER: bool = true;
-}
-
 /// What a wait on a link names: the link's handle in the stack that made it, a value copied into
 /// a wait set that holds nothing of the link. A handle whose link has gone may name another by
 /// the time it is waited on (a descriptor number a close freed for a new socket), so what a wait
@@ -515,7 +487,7 @@ pub trait LinkWaits: Send + Sync {
         false
     }
 
-    /// Whether an entry of `on` that names a link of this stack's has what it waits for now,
+    /// Whether an entry of `on` that names a link of this stack's already has what it waits for,
     /// without waiting; each asked that has not keeps this stack's wake, so what comes for it later
     /// wakes it (and whatever [`Self::wake_beside`] named). An entry of another stack's is not
     /// asked. The provided form answers `true`: a stack that cannot tell is looked at again.
@@ -1444,8 +1416,8 @@ impl DynSink for dyn BoxedLinkDriver {
 /// A sink type that holds a link no stack opened, `X`, beside the stack's links: what a composer
 /// that makes a link of its own (a group's send socket) hands the session's actions, so they send
 /// through it as the stack's links' sessions send through theirs. A closed set holds it as the
-/// variant it adds for it (`crate::ip_link::IpLink::Added`), so the walk a session sends with is one
-/// instance for both; the driver's trait holds any driver behind its table.
+/// variant it adds for it (`crate::link_body::LinkBody::Added`), so the walk a session sends with
+/// is one instance for both; the driver's trait holds any driver behind its table.
 #[cfg(not(feature = "session-slot"))]
 pub trait HoldsLink<X, N: crate::link_cells::CountKind>: DynSink {
     /// `link` in a cell of the heap, held by its one owner, the sink the session's actions send
@@ -1632,6 +1604,46 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
     /// The default ignores it, as a stack whose `link_cell_bytes` is `0` does.
     fn lend_cells(&mut self, cells: N::Cells) {
         let _ = cells;
+    }
+
+    /// Whether every stream link the stack opens from now on keeps the part of a frame its stream
+    /// did not take, owed for a later step, or writes each frame whole, waiting for its stream as
+    /// zenoh-pico's link write does: the `tx-stream-owed` policy of the session the links serve
+    /// (`StreamFlow::owe_stream`), told before the session dials or listens. A stack told
+    /// nothing keeps what its links owe. The default ignores it, as a stack that opens no stream
+    /// link does.
+    #[cfg(feature = "tx-stream-owed")]
+    fn owe_streams(&mut self, owes: bool) {
+        let _ = owes;
+    }
+
+    /// Whether a stream dial the stack begins from now on is left under way, asked at each step
+    /// for its connection ([`Self::begin_initiator`]), or connects and waits for its connection
+    /// in the call that begins it, as zenoh-pico's open does: the `dial-in-flight` policy of the
+    /// session the links serve, told before the session dials. A stack told nothing leaves its
+    /// dials under way. The default ignores it, as a stack whose dials do not wait does.
+    #[cfg(feature = "dial-in-flight")]
+    fn dial_in_flight(&mut self, in_flight: bool) {
+        let _ = in_flight;
+    }
+
+    /// Whether a dial over the stack from now on reads the address its endpoint writes with wz's
+    /// reader and hands the resolver names alone, or hands the resolver every host it names, as
+    /// zenoh-pico hands each to `getaddrinfo`: the `dial-address-reader` policy of the session
+    /// the links serve, told before the session dials, which a dial's plan reads
+    /// ([`Self::reads_dial_addresses`]). The default ignores it, as a stack whose network
+    /// resolves no name does, where a dial reads an address alone either way.
+    #[cfg(feature = "dial-address-reader")]
+    fn read_dial_addresses(&mut self, reads: bool) {
+        let _ = reads;
+    }
+
+    /// Whether a dial over the stack reads the address its endpoint writes with wz's reader, as
+    /// the stack was told ([`Self::read_dial_addresses`]). `true`, the default, for a stack told
+    /// nothing.
+    #[cfg(feature = "dial-address-reader")]
+    fn reads_dial_addresses(&self) -> bool {
+        true
     }
 
     /// Where every udp port the stack opens from now on keeps its peers and the datagrams it
@@ -3848,6 +3860,7 @@ mod wake_budget_tests {
                 .expect(">=32-byte key")
                 .into(),
             region: None,
+            key_gate: wz_session_core::session_init_params::OutboundKeyGate::Canon,
         }
     }
 
@@ -4468,13 +4481,13 @@ mod wake_budget_tests {
         );
     }
 
-    /// The engine's shape of a session: a runtime reserved when the session opens and sealed, the
-    /// session's task on a local set, its pump holding a handle of the runtime. Letting go of every
+    /// A session on a runtime reserved when it opens: the session's task on a local set, its pump
+    /// holding a handle of the runtime. Letting go of every
     /// handle outside the table lets go of the runtime, and its clock with it: the table keeps no
     /// task past its set, so a task's handle does not keep the runtime that keeps the task.
     #[cfg(feature = "reassembly")]
     #[test]
-    fn a_sealed_runtime_whose_session_task_holds_it_is_let_go_with_its_local_set() {
+    fn a_reserved_runtime_whose_session_task_holds_it_is_let_go_with_its_local_set() {
         use core::sync::atomic::{AtomicU32, Ordering};
         static RELEASED: AtomicU32 = AtomicU32::new(0);
         /// A clock that counts its drops: the runtime that holds it is gone when it is.
@@ -4501,17 +4514,15 @@ mod wake_budget_tests {
             crate::sync::Shared,
             dyn BoxedLinkDriver,
         >();
-        let runtime = CoopRuntime::try_opening(
+        let runtime = CoopRuntime::try_reserved(
             Released,
             crate::RuntimeRows {
                 tasks: 1,
                 task_bytes,
                 timers: 1,
             },
-            0,
         )
         .expect("the heap has room");
-        runtime.seal();
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
         let clock = CoopTime::new(&runtime);
         let (actions, hold, _key) = held(Null, clock.clone());

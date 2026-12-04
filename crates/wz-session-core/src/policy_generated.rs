@@ -966,7 +966,7 @@ impl Default for HandshakeCookie {
 /// hold it. Every node that holds the dictionary reads an id only the dictionary names,
 /// whatever its own value. The value is the session's, and an endpoint the configuration
 /// dials or listens on may be stated a value of its own (zext/key-ids/links,
-/// zext_config_key_wire_form_for), which every link to or from that endpoint takes. A
+/// zext_config_set_key_wire_form), which every link to or from that endpoint takes. A
 /// session opened with `shared`, for itself or an endpoint, and no dictionary is refused,
 /// and so is one whose value is not `declared` in a build without the capability, and a
 /// router node, whose faces read no id of a dictionary, with any value but `declared`.
@@ -1261,6 +1261,108 @@ pub struct SessionPolicy {
     /// match, and then sends the put or the query to every peer the session holds
     /// (`vendor/zenoh-pico/src/api/api.c` @ `!_z_write_filter_active(&pub->_filter)`).
     write_filter_scope: WriteFilterScopeBound,
+    /// `multicast-declarations`. Upstream: zenoh-pico's default build sends a multicast
+    /// group no Interest and no keyexpr declaration, and its write filter holds no write
+    /// back for a group (`vendor/zenoh-pico/cmake/feature_config.cmake` @
+    /// `set(Z_FEATURE_MULTICAST_DECLARATIONS 0`).
+    multicast_declarations: MulticastDeclarationsBound,
+    /// `local-subscriber`. Upstream: zenoh-pico's default build delivers a session's own
+    /// put and delete to no subscriber of that session
+    /// (`vendor/zenoh-pico/cmake/feature_config.cmake` @
+    /// `set(Z_FEATURE_LOCAL_SUBSCRIBER 0`).
+    local_subscriber: LocalSubscriberBound,
+    /// `local-queryable`. Upstream: zenoh-pico's default build asks a session's own get of
+    /// no queryable of that session (`vendor/zenoh-pico/cmake/feature_config.cmake` @
+    /// `set(Z_FEATURE_LOCAL_QUERYABLE 0`).
+    local_queryable: LocalQueryableBound,
+    /// `advanced-source-retention`. Upstream: zenoh-pico's advanced subscriber keeps each
+    /// source until the subscriber goes and runs no sweep of the sources that went away.
+    advanced_source_retention: AdvancedSourceRetentionBound,
+    /// `advanced-node-clock`. Upstream: zenoh-pico's advanced publisher stamps each sample
+    /// with `z_timestamp_new`, the system clock, and holds no clock of the node's.
+    advanced_node_clock: AdvancedNodeClockBound,
+    /// `advanced-time-grammar`. Upstream: zenoh-pico's advanced cache reads a query's
+    /// `_time` range by `now(...)` bounds alone, with the number C's `strtod` reads at a
+    /// duration's head (`vendor/zenoh-pico/src/utils/time_range.c` @
+    /// `bool _z_time_range_from_str(const char *str, size_t len, _z_time_range_t *range) {`).
+    advanced_time_grammar: AdvancedTimeGrammarBound,
+    /// `advanced-miss-self-retract`. Upstream: zenoh-pico calls its sample-miss handlers
+    /// with its subscriber's lock held, and its undeclare of a miss listener takes that
+    /// lock (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
+    /// `_ze_closure_miss_intmap_remove(&state->_miss_handlers, listener->_id);`).
+    advanced_miss_self_retract: AdvancedMissSelfRetractBound,
+    /// `scout-group-socket`. Upstream: zenoh-pico's scout opens a link per interface, reads
+    /// on those alone and fails with none (`vendor/zenoh-pico/src/session/scout.c` @
+    /// `return _z_scout_links_size(&scout->_links) > 0 ? _Z_RES_OK : _Z_ERR_TRANSPORT_OPEN_FAILED;`).
+    scout_group_socket: ScoutGroupSocketBound,
+    /// `scout-rx-verdicts`. Upstream: zenoh-pico's scout answers one error code for a
+    /// datagram it does not take as a Hello and logs one line
+    /// (`vendor/zenoh-pico/src/session/scout.c` @ `ret = _Z_ERR_MESSAGE_UNEXPECTED;`).
+    scout_rx_verdicts: ScoutRxVerdictsBound,
+    /// `scouting-ext-read-past`. Upstream: zenoh-pico's scouting decode refuses a Scout or
+    /// a Hello whose extension chain carries a mandatory extension
+    /// (`vendor/zenoh-pico/src/protocol/codec/message.c` @
+    /// `ret |= _z_msg_ext_skip_non_mandatories(zbf, 0x06);`).
+    scouting_ext_read_past: ScoutingExtReadPastBound,
+    /// `tx-probe`. Upstream: zenoh-pico's transport has no send that declines to wait: its
+    /// peer writes each of its sockets in turn under one transmit lock.
+    tx_probe: TxProbeBound,
+    /// `tx-fragment-credit`. Upstream: zenoh-pico's chain of fragments draws on no budget
+    /// and ends at the fragment whose write failed, with no fragment that tells the peer
+    /// the chain was cut.
+    tx_fragment_credit: TxFragmentCreditBound,
+    /// `tx-held-wait`. Upstream: zenoh-pico's dropping send tries its transmit lock and
+    /// drops the message when another send holds it.
+    tx_held_wait: TxHeldWaitBound,
+    /// `tx-stream-owed`. Upstream: zenoh-pico's link write waits in its socket's send until
+    /// the batch is taken whole and keeps nothing for later.
+    tx_stream_owed: TxStreamOwedBound,
+    /// `dial-in-flight`. Upstream: zenoh-pico's open connects and waits in one call,
+    /// walking the resolver's addresses there.
+    dial_in_flight: DialInFlightBound,
+    /// `dial-address-reader`. Upstream: zenoh-pico hands every endpoint's host to
+    /// getaddrinfo, an address as well as a name, so an address is read by the C library's
+    /// grammar.
+    dial_address_reader: DialAddressReaderBound,
+    /// `interest-future`. Upstream: zenoh-pico's answer to an Interest on its multicast
+    /// transport reads neither the FUTURE nor the AGGREGATE flag and keeps nothing of it
+    /// (`vendor/zenoh-pico/src/session/interest.c` @
+    /// `z_result_t _z_interest_process_interest(`).
+    interest_future: InterestFutureBound,
+    /// `interest-answer`. Upstream: zenoh-pico's unicast session answers no Interest a peer
+    /// sends (`vendor/zenoh-pico/src/session/interest.c` @ `// Nothing to do on unicast`)
+    /// and tells a new peer its declarations once, ended by the DeclareFinal of interest 0.
+    interest_answer: InterestAnswerBound,
+    /// `query-replies-with-final`. Upstream: zenoh-pico sends each reply as its queryable's
+    /// callback makes it and the Final after the callbacks, each a send of its own.
+    query_replies_with_final: QueryRepliesWithFinalBound,
+    /// `multicast-send-hold`. Upstream: zenoh-pico's group send writes each datagram on its
+    /// blocking socket and returns once the socket took it
+    /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
+    /// `static z_result_t _z_transport_tx_send_n_msg_inner(`).
+    multicast_send_hold: MulticastSendHoldBound,
+    /// `link-admission`. Upstream: Each link zenoh-pico's peer accepts or dials is a peer
+    /// of its own (`vendor/zenoh-pico/src/transport/peer.c` @
+    /// `z_result_t _z_transport_peer_unicast_add(`), so two of its peers that dial each
+    /// other hold two links.
+    link_admission: LinkAdmissionBound,
+    /// `handshake-regions`. Upstream: zenoh-pico's transport has no region extension: its
+    /// Init and Open decoders skip an extension that is not mandatory
+    /// (`vendor/zenoh-pico/src/protocol/codec/transport.c` @
+    /// `z_result_t _z_init_decode_ext(`), so it reads no peer's region name or bound and
+    /// announces no bound.
+    handshake_regions: HandshakeRegionsBound,
+    /// `ext-body-rules`. Upstream: zenoh-pico reads an extension entry of the reserved
+    /// encoding as one with no body (`vendor/zenoh-pico/src/protocol/codec/ext.c` @
+    /// `z_result_t _z_msg_ext_unknown_body_decode(_z_msg_ext_body_t *body, uint8_t enc, _z_zbuf_t *zbf) {`),
+    /// has no reader of a timestamp stack, and leaves unread the bytes a body's fields do
+    /// not read.
+    ext_body_rules: ExtBodyRulesBound,
+    /// `outbound-key-canon`. Upstream: zenoh-pico sends the text its key holds
+    /// (`vendor/zenoh-pico/src/net/primitives.c` @
+    /// `_z_wireexpr_t wireexpr = _z_declared_keyexpr_alias_to_wire(keyexpr, zn);`) and
+    /// checks canon form only where its view of a key is made.
+    outbound_key_canon: OutboundKeyCanonBound,
 }
 
 impl SessionPolicy {
@@ -1303,6 +1405,30 @@ impl SessionPolicy {
             key_wire_form: Bound::build_default(),
             held_publish_drop: Bound::build_default(),
             write_filter_scope: Bound::build_default(),
+            multicast_declarations: Bound::build_default(),
+            local_subscriber: Bound::build_default(),
+            local_queryable: Bound::build_default(),
+            advanced_source_retention: Bound::build_default(),
+            advanced_node_clock: Bound::build_default(),
+            advanced_time_grammar: Bound::build_default(),
+            advanced_miss_self_retract: Bound::build_default(),
+            scout_group_socket: Bound::build_default(),
+            scout_rx_verdicts: Bound::build_default(),
+            scouting_ext_read_past: Bound::build_default(),
+            tx_probe: Bound::build_default(),
+            tx_fragment_credit: Bound::build_default(),
+            tx_held_wait: Bound::build_default(),
+            tx_stream_owed: Bound::build_default(),
+            dial_in_flight: Bound::build_default(),
+            dial_address_reader: Bound::build_default(),
+            interest_future: Bound::build_default(),
+            interest_answer: Bound::build_default(),
+            query_replies_with_final: Bound::build_default(),
+            multicast_send_hold: Bound::build_default(),
+            link_admission: Bound::build_default(),
+            handshake_regions: Bound::build_default(),
+            ext_body_rules: Bound::build_default(),
+            outbound_key_canon: Bound::build_default(),
         }
     }
 
@@ -1796,6 +1922,339 @@ impl SessionPolicy {
         value: WriteFilterScope,
     ) -> Result<(), OutsideDomain<WriteFilterScope>> {
         self.write_filter_scope = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `multicast-declarations` as this snapshot holds it: `true` for `on`.
+    pub const fn multicast_declarations(&self) -> bool {
+        self.multicast_declarations.get().is_on()
+    }
+
+    /// Selects `multicast-declarations`, when the build's domain holds `value`.
+    pub fn select_multicast_declarations(
+        &mut self,
+        value: MulticastDeclarations,
+    ) -> Result<(), OutsideDomain<MulticastDeclarations>> {
+        self.multicast_declarations = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `local-subscriber` as this snapshot holds it: `true` for `on`.
+    pub const fn local_subscriber(&self) -> bool {
+        self.local_subscriber.get().is_on()
+    }
+
+    /// Selects `local-subscriber`, when the build's domain holds `value`.
+    pub fn select_local_subscriber(
+        &mut self,
+        value: LocalSubscriber,
+    ) -> Result<(), OutsideDomain<LocalSubscriber>> {
+        self.local_subscriber = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `local-queryable` as this snapshot holds it: `true` for `on`.
+    pub const fn local_queryable(&self) -> bool {
+        self.local_queryable.get().is_on()
+    }
+
+    /// Selects `local-queryable`, when the build's domain holds `value`.
+    pub fn select_local_queryable(
+        &mut self,
+        value: LocalQueryable,
+    ) -> Result<(), OutsideDomain<LocalQueryable>> {
+        self.local_queryable = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `advanced-source-retention` as this snapshot holds it: `true` for `on`.
+    pub const fn advanced_source_retention(&self) -> bool {
+        self.advanced_source_retention.get().is_on()
+    }
+
+    /// Selects `advanced-source-retention`, when the build's domain holds `value`.
+    pub fn select_advanced_source_retention(
+        &mut self,
+        value: AdvancedSourceRetention,
+    ) -> Result<(), OutsideDomain<AdvancedSourceRetention>> {
+        self.advanced_source_retention = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `advanced-node-clock` as this snapshot holds it: `true` for `on`.
+    pub const fn advanced_node_clock(&self) -> bool {
+        self.advanced_node_clock.get().is_on()
+    }
+
+    /// Selects `advanced-node-clock`, when the build's domain holds `value`.
+    pub fn select_advanced_node_clock(
+        &mut self,
+        value: AdvancedNodeClock,
+    ) -> Result<(), OutsideDomain<AdvancedNodeClock>> {
+        self.advanced_node_clock = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `advanced-time-grammar` as this snapshot holds it: `true` for `on`.
+    pub const fn advanced_time_grammar(&self) -> bool {
+        self.advanced_time_grammar.get().is_on()
+    }
+
+    /// Selects `advanced-time-grammar`, when the build's domain holds `value`.
+    pub fn select_advanced_time_grammar(
+        &mut self,
+        value: AdvancedTimeGrammar,
+    ) -> Result<(), OutsideDomain<AdvancedTimeGrammar>> {
+        self.advanced_time_grammar = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `advanced-miss-self-retract` as this snapshot holds it: `true` for `on`.
+    pub const fn advanced_miss_self_retract(&self) -> bool {
+        self.advanced_miss_self_retract.get().is_on()
+    }
+
+    /// Selects `advanced-miss-self-retract`, when the build's domain holds `value`.
+    pub fn select_advanced_miss_self_retract(
+        &mut self,
+        value: AdvancedMissSelfRetract,
+    ) -> Result<(), OutsideDomain<AdvancedMissSelfRetract>> {
+        self.advanced_miss_self_retract = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `scout-group-socket` as this snapshot holds it: `true` for `on`.
+    pub const fn scout_group_socket(&self) -> bool {
+        self.scout_group_socket.get().is_on()
+    }
+
+    /// Selects `scout-group-socket`, when the build's domain holds `value`.
+    pub fn select_scout_group_socket(
+        &mut self,
+        value: ScoutGroupSocket,
+    ) -> Result<(), OutsideDomain<ScoutGroupSocket>> {
+        self.scout_group_socket = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `scout-rx-verdicts` as this snapshot holds it: `true` for `on`.
+    pub const fn scout_rx_verdicts(&self) -> bool {
+        self.scout_rx_verdicts.get().is_on()
+    }
+
+    /// Selects `scout-rx-verdicts`, when the build's domain holds `value`.
+    pub fn select_scout_rx_verdicts(
+        &mut self,
+        value: ScoutRxVerdicts,
+    ) -> Result<(), OutsideDomain<ScoutRxVerdicts>> {
+        self.scout_rx_verdicts = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `scouting-ext-read-past` as this snapshot holds it: `true` for `on`.
+    pub const fn scouting_ext_read_past(&self) -> bool {
+        self.scouting_ext_read_past.get().is_on()
+    }
+
+    /// Selects `scouting-ext-read-past`, when the build's domain holds `value`.
+    pub fn select_scouting_ext_read_past(
+        &mut self,
+        value: ScoutingExtReadPast,
+    ) -> Result<(), OutsideDomain<ScoutingExtReadPast>> {
+        self.scouting_ext_read_past = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `tx-probe` as this snapshot holds it: `true` for `on`.
+    pub const fn tx_probe(&self) -> bool {
+        self.tx_probe.get().is_on()
+    }
+
+    /// Selects `tx-probe`, when the build's domain holds `value`.
+    pub fn select_tx_probe(&mut self, value: TxProbe) -> Result<(), OutsideDomain<TxProbe>> {
+        self.tx_probe = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `tx-fragment-credit` as this snapshot holds it: `true` for `on`.
+    pub const fn tx_fragment_credit(&self) -> bool {
+        self.tx_fragment_credit.get().is_on()
+    }
+
+    /// Selects `tx-fragment-credit`, when the build's domain holds `value`.
+    pub fn select_tx_fragment_credit(
+        &mut self,
+        value: TxFragmentCredit,
+    ) -> Result<(), OutsideDomain<TxFragmentCredit>> {
+        self.tx_fragment_credit = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `tx-held-wait` as this snapshot holds it: `true` for `on`.
+    pub const fn tx_held_wait(&self) -> bool {
+        self.tx_held_wait.get().is_on()
+    }
+
+    /// Selects `tx-held-wait`, when the build's domain holds `value`.
+    pub fn select_tx_held_wait(
+        &mut self,
+        value: TxHeldWait,
+    ) -> Result<(), OutsideDomain<TxHeldWait>> {
+        self.tx_held_wait = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `tx-stream-owed` as this snapshot holds it: `true` for `on`.
+    pub const fn tx_stream_owed(&self) -> bool {
+        self.tx_stream_owed.get().is_on()
+    }
+
+    /// Selects `tx-stream-owed`, when the build's domain holds `value`.
+    pub fn select_tx_stream_owed(
+        &mut self,
+        value: TxStreamOwed,
+    ) -> Result<(), OutsideDomain<TxStreamOwed>> {
+        self.tx_stream_owed = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `dial-in-flight` as this snapshot holds it: `true` for `on`.
+    pub const fn dial_in_flight(&self) -> bool {
+        self.dial_in_flight.get().is_on()
+    }
+
+    /// Selects `dial-in-flight`, when the build's domain holds `value`.
+    pub fn select_dial_in_flight(
+        &mut self,
+        value: DialInFlight,
+    ) -> Result<(), OutsideDomain<DialInFlight>> {
+        self.dial_in_flight = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `dial-address-reader` as this snapshot holds it: `true` for `on`.
+    pub const fn dial_address_reader(&self) -> bool {
+        self.dial_address_reader.get().is_on()
+    }
+
+    /// Selects `dial-address-reader`, when the build's domain holds `value`.
+    pub fn select_dial_address_reader(
+        &mut self,
+        value: DialAddressReader,
+    ) -> Result<(), OutsideDomain<DialAddressReader>> {
+        self.dial_address_reader = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `interest-future` as this snapshot holds it: `true` for `on`.
+    pub const fn interest_future(&self) -> bool {
+        self.interest_future.get().is_on()
+    }
+
+    /// Selects `interest-future`, when the build's domain holds `value`.
+    pub fn select_interest_future(
+        &mut self,
+        value: InterestFuture,
+    ) -> Result<(), OutsideDomain<InterestFuture>> {
+        self.interest_future = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `interest-answer` as this snapshot holds it: `true` for `on`.
+    pub const fn interest_answer(&self) -> bool {
+        self.interest_answer.get().is_on()
+    }
+
+    /// Selects `interest-answer`, when the build's domain holds `value`.
+    pub fn select_interest_answer(
+        &mut self,
+        value: InterestAnswer,
+    ) -> Result<(), OutsideDomain<InterestAnswer>> {
+        self.interest_answer = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `query-replies-with-final` as this snapshot holds it: `true` for `on`.
+    pub const fn query_replies_with_final(&self) -> bool {
+        self.query_replies_with_final.get().is_on()
+    }
+
+    /// Selects `query-replies-with-final`, when the build's domain holds `value`.
+    pub fn select_query_replies_with_final(
+        &mut self,
+        value: QueryRepliesWithFinal,
+    ) -> Result<(), OutsideDomain<QueryRepliesWithFinal>> {
+        self.query_replies_with_final = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `multicast-send-hold` as this snapshot holds it: `true` for `on`.
+    pub const fn multicast_send_hold(&self) -> bool {
+        self.multicast_send_hold.get().is_on()
+    }
+
+    /// Selects `multicast-send-hold`, when the build's domain holds `value`.
+    pub fn select_multicast_send_hold(
+        &mut self,
+        value: MulticastSendHold,
+    ) -> Result<(), OutsideDomain<MulticastSendHold>> {
+        self.multicast_send_hold = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `link-admission` as this snapshot holds it: `true` for `on`.
+    pub const fn link_admission(&self) -> bool {
+        self.link_admission.get().is_on()
+    }
+
+    /// Selects `link-admission`, when the build's domain holds `value`.
+    pub fn select_link_admission(
+        &mut self,
+        value: LinkAdmission,
+    ) -> Result<(), OutsideDomain<LinkAdmission>> {
+        self.link_admission = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `handshake-regions` as this snapshot holds it: `true` for `on`.
+    pub const fn handshake_regions(&self) -> bool {
+        self.handshake_regions.get().is_on()
+    }
+
+    /// Selects `handshake-regions`, when the build's domain holds `value`.
+    pub fn select_handshake_regions(
+        &mut self,
+        value: HandshakeRegions,
+    ) -> Result<(), OutsideDomain<HandshakeRegions>> {
+        self.handshake_regions = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `ext-body-rules` as this snapshot holds it: `true` for `on`.
+    pub const fn ext_body_rules(&self) -> bool {
+        self.ext_body_rules.get().is_on()
+    }
+
+    /// Selects `ext-body-rules`, when the build's domain holds `value`.
+    pub fn select_ext_body_rules(
+        &mut self,
+        value: ExtBodyRules,
+    ) -> Result<(), OutsideDomain<ExtBodyRules>> {
+        self.ext_body_rules = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `outbound-key-canon` as this snapshot holds it: `true` for `on`.
+    pub const fn outbound_key_canon(&self) -> bool {
+        self.outbound_key_canon.get().is_on()
+    }
+
+    /// Selects `outbound-key-canon`, when the build's domain holds `value`.
+    pub fn select_outbound_key_canon(
+        &mut self,
+        value: OutboundKeyCanon,
+    ) -> Result<(), OutsideDomain<OutboundKeyCanon>> {
+        self.outbound_key_canon = Bound::select(value)?;
         Ok(())
     }
 }
@@ -4308,9 +4767,2960 @@ impl PolicyField for WriteFilterScope {
     }
 }
 
+/// `multicast-declarations` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MulticastDeclarations {
+    /// `off`, upstream's behaviour.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl MulticastDeclarations {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_MULTICAST_DECLARATIONS");
+        policy_bool(stated)
+    }
+}
+
+impl From<bool> for MulticastDeclarations {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<MulticastDeclarations> for bool {
+    fn from(value: MulticastDeclarations) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for MulticastDeclarations {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `multicast-declarations` is held: in no byte when its domain is one value.
+type MulticastDeclarationsBound = Bound<MulticastDeclarations, { MulticastDeclarations::HELD }>;
+
+impl PolicyValue for MulticastDeclarations {
+    const POLICY: &'static str = "multicast-declarations";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_MULTICAST_DECLARATIONS_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_MULTICAST_DECLARATIONS_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-multicast-declarations"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::Off,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl MulticastDeclarations {
+    /// The domain the build states of `multicast-declarations`, read as though it carried
+    /// `carries-multicast-declarations`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_MULTICAST_DECLARATIONS_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_MULTICAST_DECLARATIONS_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+const _: () = assert!(
+    MulticastDeclarations::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<MulticastDeclarations>(MulticastDeclarations::DEFAULT as usize),
+    "the default of multicast-declarations is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for MulticastDeclarations {
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_multicast_declarations(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.multicast_declarations.get()
+    }
+}
+
+/// `local-subscriber` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalSubscriber {
+    /// `off`, upstream's behaviour.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl LocalSubscriber {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_LOCAL_SUBSCRIBER");
+        policy_bool(stated)
+    }
+}
+
+impl From<bool> for LocalSubscriber {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<LocalSubscriber> for bool {
+    fn from(value: LocalSubscriber) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for LocalSubscriber {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `local-subscriber` is held: in no byte when its domain is one value.
+type LocalSubscriberBound = Bound<LocalSubscriber, { LocalSubscriber::HELD }>;
+
+impl PolicyValue for LocalSubscriber {
+    const POLICY: &'static str = "local-subscriber";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_LOCAL_SUBSCRIBER_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_LOCAL_SUBSCRIBER_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-local-subscriber"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::Off,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl LocalSubscriber {
+    /// The domain the build states of `local-subscriber`, read as though it carried
+    /// `carries-local-subscriber`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_LOCAL_SUBSCRIBER_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_LOCAL_SUBSCRIBER_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+const _: () = assert!(
+    LocalSubscriber::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<LocalSubscriber>(LocalSubscriber::DEFAULT as usize),
+    "the default of local-subscriber is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for LocalSubscriber {
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_local_subscriber(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.local_subscriber.get()
+    }
+}
+
+/// `local-queryable` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalQueryable {
+    /// `off`, upstream's behaviour.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl LocalQueryable {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_LOCAL_QUERYABLE");
+        policy_bool(stated)
+    }
+}
+
+impl From<bool> for LocalQueryable {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<LocalQueryable> for bool {
+    fn from(value: LocalQueryable) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for LocalQueryable {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `local-queryable` is held: in no byte when its domain is one value.
+type LocalQueryableBound = Bound<LocalQueryable, { LocalQueryable::HELD }>;
+
+impl PolicyValue for LocalQueryable {
+    const POLICY: &'static str = "local-queryable";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_LOCAL_QUERYABLE_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_LOCAL_QUERYABLE_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-local-queryable"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::Off,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl LocalQueryable {
+    /// The domain the build states of `local-queryable`, read as though it carried
+    /// `carries-local-queryable`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_LOCAL_QUERYABLE_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_LOCAL_QUERYABLE_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+const _: () = assert!(
+    LocalQueryable::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<LocalQueryable>(LocalQueryable::DEFAULT as usize),
+    "the default of local-queryable is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for LocalQueryable {
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_local_queryable(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.local_queryable.get()
+    }
+}
+
+/// `advanced-source-retention` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AdvancedSourceRetention {
+    /// `off`, upstream's behaviour.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl AdvancedSourceRetention {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_ADVANCED_SOURCE_RETENTION");
+        policy_bool(stated)
+    }
+}
+
+impl From<bool> for AdvancedSourceRetention {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<AdvancedSourceRetention> for bool {
+    fn from(value: AdvancedSourceRetention) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for AdvancedSourceRetention {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `advanced-source-retention` is held: in no byte when its domain is one value.
+type AdvancedSourceRetentionBound =
+    Bound<AdvancedSourceRetention, { AdvancedSourceRetention::HELD }>;
+
+impl PolicyValue for AdvancedSourceRetention {
+    const POLICY: &'static str = "advanced-source-retention";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_ADVANCED_SOURCE_RETENTION_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_ADVANCED_SOURCE_RETENTION_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-advanced-source-retention"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::Off,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::None;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl AdvancedSourceRetention {
+    /// The domain the build states of `advanced-source-retention`, read as though it carried
+    /// `carries-advanced-source-retention`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_ADVANCED_SOURCE_RETENTION_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_ADVANCED_SOURCE_RETENTION_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+const _: () = assert!(
+    AdvancedSourceRetention::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<AdvancedSourceRetention>(AdvancedSourceRetention::DEFAULT as usize),
+    "the default of advanced-source-retention is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for AdvancedSourceRetention {
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_advanced_source_retention(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.advanced_source_retention.get()
+    }
+}
+
+/// `advanced-node-clock` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AdvancedNodeClock {
+    /// `off`, upstream's behaviour.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl AdvancedNodeClock {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_ADVANCED_NODE_CLOCK");
+        policy_bool(stated)
+    }
+}
+
+impl From<bool> for AdvancedNodeClock {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<AdvancedNodeClock> for bool {
+    fn from(value: AdvancedNodeClock) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for AdvancedNodeClock {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `advanced-node-clock` is held: in no byte when its domain is one value.
+type AdvancedNodeClockBound = Bound<AdvancedNodeClock, { AdvancedNodeClock::HELD }>;
+
+impl PolicyValue for AdvancedNodeClock {
+    const POLICY: &'static str = "advanced-node-clock";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_ADVANCED_NODE_CLOCK_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_ADVANCED_NODE_CLOCK_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-advanced-node-clock"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::Off,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl AdvancedNodeClock {
+    /// The domain the build states of `advanced-node-clock`, read as though it carried
+    /// `carries-advanced-node-clock`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_ADVANCED_NODE_CLOCK_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_ADVANCED_NODE_CLOCK_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+const _: () = assert!(
+    AdvancedNodeClock::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<AdvancedNodeClock>(AdvancedNodeClock::DEFAULT as usize),
+    "the default of advanced-node-clock is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for AdvancedNodeClock {
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_advanced_node_clock(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.advanced_node_clock.get()
+    }
+}
+
+/// `advanced-time-grammar` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AdvancedTimeGrammar {
+    /// `off`, upstream's behaviour.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl AdvancedTimeGrammar {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_ADVANCED_TIME_GRAMMAR");
+        policy_bool(stated)
+    }
+}
+
+impl From<bool> for AdvancedTimeGrammar {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<AdvancedTimeGrammar> for bool {
+    fn from(value: AdvancedTimeGrammar) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for AdvancedTimeGrammar {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `advanced-time-grammar` is held: in no byte when its domain is one value.
+type AdvancedTimeGrammarBound = Bound<AdvancedTimeGrammar, { AdvancedTimeGrammar::HELD }>;
+
+impl PolicyValue for AdvancedTimeGrammar {
+    const POLICY: &'static str = "advanced-time-grammar";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_ADVANCED_TIME_GRAMMAR_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_ADVANCED_TIME_GRAMMAR_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-advanced-time-grammar"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::Off,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl AdvancedTimeGrammar {
+    /// The domain the build states of `advanced-time-grammar`, read as though it carried
+    /// `carries-advanced-time-grammar`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_ADVANCED_TIME_GRAMMAR_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_ADVANCED_TIME_GRAMMAR_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+const _: () = assert!(
+    AdvancedTimeGrammar::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<AdvancedTimeGrammar>(AdvancedTimeGrammar::DEFAULT as usize),
+    "the default of advanced-time-grammar is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for AdvancedTimeGrammar {
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_advanced_time_grammar(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.advanced_time_grammar.get()
+    }
+}
+
+/// `advanced-miss-self-retract` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AdvancedMissSelfRetract {
+    /// `off`, upstream's behaviour.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl AdvancedMissSelfRetract {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_ADVANCED_MISS_SELF_RETRACT");
+        policy_bool(stated)
+    }
+}
+
+impl From<bool> for AdvancedMissSelfRetract {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<AdvancedMissSelfRetract> for bool {
+    fn from(value: AdvancedMissSelfRetract) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for AdvancedMissSelfRetract {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `advanced-miss-self-retract` is held: in no byte when its domain is one value.
+type AdvancedMissSelfRetractBound =
+    Bound<AdvancedMissSelfRetract, { AdvancedMissSelfRetract::HELD }>;
+
+impl PolicyValue for AdvancedMissSelfRetract {
+    const POLICY: &'static str = "advanced-miss-self-retract";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_ADVANCED_MISS_SELF_RETRACT_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_ADVANCED_MISS_SELF_RETRACT_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-advanced-miss-self-retract"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::Off,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::None;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl AdvancedMissSelfRetract {
+    /// The domain the build states of `advanced-miss-self-retract`, read as though it carried
+    /// `carries-advanced-miss-self-retract`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_ADVANCED_MISS_SELF_RETRACT_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_ADVANCED_MISS_SELF_RETRACT_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+const _: () = assert!(
+    AdvancedMissSelfRetract::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<AdvancedMissSelfRetract>(AdvancedMissSelfRetract::DEFAULT as usize),
+    "the default of advanced-miss-self-retract is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for AdvancedMissSelfRetract {
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_advanced_miss_self_retract(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.advanced_miss_self_retract.get()
+    }
+}
+
+/// `scout-group-socket` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScoutGroupSocket {
+    /// `off`, upstream's behaviour.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl ScoutGroupSocket {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_SCOUT_GROUP_SOCKET");
+        policy_bool(stated)
+    }
+}
+
+impl From<bool> for ScoutGroupSocket {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<ScoutGroupSocket> for bool {
+    fn from(value: ScoutGroupSocket) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for ScoutGroupSocket {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `scout-group-socket` is held: in no byte when its domain is one value.
+type ScoutGroupSocketBound = Bound<ScoutGroupSocket, { ScoutGroupSocket::HELD }>;
+
+impl PolicyValue for ScoutGroupSocket {
+    const POLICY: &'static str = "scout-group-socket";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_SCOUT_GROUP_SOCKET_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_SCOUT_GROUP_SOCKET_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-scout-group-socket"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::Off,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl ScoutGroupSocket {
+    /// The domain the build states of `scout-group-socket`, read as though it carried
+    /// `carries-scout-group-socket`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_SCOUT_GROUP_SOCKET_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_SCOUT_GROUP_SOCKET_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+const _: () = assert!(
+    ScoutGroupSocket::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<ScoutGroupSocket>(ScoutGroupSocket::DEFAULT as usize),
+    "the default of scout-group-socket is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for ScoutGroupSocket {
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_scout_group_socket(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.scout_group_socket.get()
+    }
+}
+
+/// `scout-rx-verdicts` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScoutRxVerdicts {
+    /// `off`, upstream's behaviour.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl ScoutRxVerdicts {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_SCOUT_RX_VERDICTS");
+        policy_bool(stated)
+    }
+}
+
+impl From<bool> for ScoutRxVerdicts {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<ScoutRxVerdicts> for bool {
+    fn from(value: ScoutRxVerdicts) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for ScoutRxVerdicts {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `scout-rx-verdicts` is held: in no byte when its domain is one value.
+type ScoutRxVerdictsBound = Bound<ScoutRxVerdicts, { ScoutRxVerdicts::HELD }>;
+
+impl PolicyValue for ScoutRxVerdicts {
+    const POLICY: &'static str = "scout-rx-verdicts";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_SCOUT_RX_VERDICTS_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_SCOUT_RX_VERDICTS_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-scout-rx-verdicts"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::Off,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::None;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl ScoutRxVerdicts {
+    /// The domain the build states of `scout-rx-verdicts`, read as though it carried
+    /// `carries-scout-rx-verdicts`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_SCOUT_RX_VERDICTS_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_SCOUT_RX_VERDICTS_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+const _: () = assert!(
+    ScoutRxVerdicts::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<ScoutRxVerdicts>(ScoutRxVerdicts::DEFAULT as usize),
+    "the default of scout-rx-verdicts is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for ScoutRxVerdicts {
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_scout_rx_verdicts(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.scout_rx_verdicts.get()
+    }
+}
+
+/// `scouting-ext-read-past` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScoutingExtReadPast {
+    /// `off`, upstream's behaviour.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl ScoutingExtReadPast {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_SCOUTING_EXT_READ_PAST");
+        policy_bool(stated)
+    }
+}
+
+impl From<bool> for ScoutingExtReadPast {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<ScoutingExtReadPast> for bool {
+    fn from(value: ScoutingExtReadPast) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for ScoutingExtReadPast {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `scouting-ext-read-past` is held: in no byte when its domain is one value.
+type ScoutingExtReadPastBound = Bound<ScoutingExtReadPast, { ScoutingExtReadPast::HELD }>;
+
+impl PolicyValue for ScoutingExtReadPast {
+    const POLICY: &'static str = "scouting-ext-read-past";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_SCOUTING_EXT_READ_PAST_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_SCOUTING_EXT_READ_PAST_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-scouting-ext-read-past"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::Off,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl ScoutingExtReadPast {
+    /// The domain the build states of `scouting-ext-read-past`, read as though it carried
+    /// `carries-scouting-ext-read-past`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_SCOUTING_EXT_READ_PAST_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_SCOUTING_EXT_READ_PAST_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+const _: () = assert!(
+    ScoutingExtReadPast::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<ScoutingExtReadPast>(ScoutingExtReadPast::DEFAULT as usize),
+    "the default of scouting-ext-read-past is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for ScoutingExtReadPast {
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_scouting_ext_read_past(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.scouting_ext_read_past.get()
+    }
+}
+
+/// `tx-probe` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TxProbe {
+    /// `off`, upstream's behaviour.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl TxProbe {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_TX_PROBE");
+        policy_bool(stated)
+    }
+}
+
+impl From<bool> for TxProbe {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<TxProbe> for bool {
+    fn from(value: TxProbe) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for TxProbe {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `tx-probe` is held: in no byte when its domain is one value.
+type TxProbeBound = Bound<TxProbe, { TxProbe::HELD }>;
+
+impl PolicyValue for TxProbe {
+    const POLICY: &'static str = "tx-probe";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_TX_PROBE_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_TX_PROBE_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-tx-probe"),
+    )
+    .engine_fixed(cfg!(feature = "fixed-by-engine-tokio"), Self::On as usize);
+    const DEFAULT: Self = match option_env!("WZ_POLICY_TX_PROBE") {
+        None if cfg!(feature = "fixed-by-engine-tokio") => Self::On,
+        _ => match Self::stated() {
+            Some(on) => Self::from_bool(on),
+            None => Self::Off,
+        },
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Timing;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl TxProbe {
+    /// The domain the build states of `tx-probe`, read as though it carried
+    /// `carries-tx-probe`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_TX_PROBE_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_TX_PROBE_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+const _: () = assert!(
+    TxProbe::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<TxProbe>(TxProbe::DEFAULT as usize),
+    "the default of tx-probe is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+const _: () = assert!(
+    !cfg!(feature = "fixed-by-engine-tokio") || TxProbe::DEFAULT.is_on(),
+    "WZ_POLICY_TX_PROBE states a value the tokio engine does not run"
+);
+
+impl PolicyField for TxProbe {
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_tx_probe(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.tx_probe.get()
+    }
+}
+
+/// `tx-fragment-credit` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TxFragmentCredit {
+    /// `off`, upstream's behaviour.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl TxFragmentCredit {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_TX_FRAGMENT_CREDIT");
+        policy_bool(stated)
+    }
+}
+
+impl From<bool> for TxFragmentCredit {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<TxFragmentCredit> for bool {
+    fn from(value: TxFragmentCredit) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for TxFragmentCredit {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `tx-fragment-credit` is held: in no byte when its domain is one value.
+type TxFragmentCreditBound = Bound<TxFragmentCredit, { TxFragmentCredit::HELD }>;
+
+impl PolicyValue for TxFragmentCredit {
+    const POLICY: &'static str = "tx-fragment-credit";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_TX_FRAGMENT_CREDIT_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_TX_FRAGMENT_CREDIT_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-tx-fragment-credit"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::Off,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl TxFragmentCredit {
+    /// The domain the build states of `tx-fragment-credit`, read as though it carried
+    /// `carries-tx-fragment-credit`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_TX_FRAGMENT_CREDIT_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_TX_FRAGMENT_CREDIT_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+const _: () = assert!(
+    TxFragmentCredit::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<TxFragmentCredit>(TxFragmentCredit::DEFAULT as usize),
+    "the default of tx-fragment-credit is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for TxFragmentCredit {
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_tx_fragment_credit(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.tx_fragment_credit.get()
+    }
+}
+
+/// `tx-held-wait` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TxHeldWait {
+    /// `off`, upstream's behaviour.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl TxHeldWait {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_TX_HELD_WAIT");
+        policy_bool(stated)
+    }
+}
+
+impl From<bool> for TxHeldWait {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<TxHeldWait> for bool {
+    fn from(value: TxHeldWait) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for TxHeldWait {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `tx-held-wait` is held: in no byte when its domain is one value.
+type TxHeldWaitBound = Bound<TxHeldWait, { TxHeldWait::HELD }>;
+
+impl PolicyValue for TxHeldWait {
+    const POLICY: &'static str = "tx-held-wait";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_TX_HELD_WAIT_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_TX_HELD_WAIT_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-tx-held-wait"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::Off,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Timing;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl TxHeldWait {
+    /// The domain the build states of `tx-held-wait`, read as though it carried
+    /// `carries-tx-held-wait`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_TX_HELD_WAIT_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_TX_HELD_WAIT_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+const _: () = assert!(
+    TxHeldWait::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<TxHeldWait>(TxHeldWait::DEFAULT as usize),
+    "the default of tx-held-wait is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for TxHeldWait {
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_tx_held_wait(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.tx_held_wait.get()
+    }
+}
+
+/// `tx-stream-owed` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TxStreamOwed {
+    /// `off`, upstream's behaviour.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl TxStreamOwed {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_TX_STREAM_OWED");
+        policy_bool(stated)
+    }
+}
+
+impl From<bool> for TxStreamOwed {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<TxStreamOwed> for bool {
+    fn from(value: TxStreamOwed) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for TxStreamOwed {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `tx-stream-owed` is held: in no byte when its domain is one value.
+type TxStreamOwedBound = Bound<TxStreamOwed, { TxStreamOwed::HELD }>;
+
+impl PolicyValue for TxStreamOwed {
+    const POLICY: &'static str = "tx-stream-owed";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_TX_STREAM_OWED_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_TX_STREAM_OWED_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-tx-stream-owed"),
+    )
+    .engine_fixed(cfg!(feature = "fixed-by-engine-tokio"), Self::On as usize);
+    const DEFAULT: Self = match option_env!("WZ_POLICY_TX_STREAM_OWED") {
+        None if cfg!(feature = "fixed-by-engine-tokio") => Self::On,
+        _ => match Self::stated() {
+            Some(on) => Self::from_bool(on),
+            None => Self::Off,
+        },
+    };
+    const SCOPE: Scope = Scope::Link;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Timing;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl TxStreamOwed {
+    /// The domain the build states of `tx-stream-owed`, read as though it carried
+    /// `carries-tx-stream-owed`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_TX_STREAM_OWED_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_TX_STREAM_OWED_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+const _: () = assert!(
+    TxStreamOwed::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<TxStreamOwed>(TxStreamOwed::DEFAULT as usize),
+    "the default of tx-stream-owed is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+const _: () = assert!(
+    !cfg!(feature = "fixed-by-engine-tokio") || TxStreamOwed::DEFAULT.is_on(),
+    "WZ_POLICY_TX_STREAM_OWED states a value the tokio engine does not run"
+);
+
+impl PolicyField for TxStreamOwed {
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_tx_stream_owed(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.tx_stream_owed.get()
+    }
+}
+
+/// `dial-in-flight` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DialInFlight {
+    /// `off`, upstream's behaviour.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl DialInFlight {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_DIAL_IN_FLIGHT");
+        policy_bool(stated)
+    }
+}
+
+impl From<bool> for DialInFlight {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<DialInFlight> for bool {
+    fn from(value: DialInFlight) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for DialInFlight {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `dial-in-flight` is held: in no byte when its domain is one value.
+type DialInFlightBound = Bound<DialInFlight, { DialInFlight::HELD }>;
+
+impl PolicyValue for DialInFlight {
+    const POLICY: &'static str = "dial-in-flight";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_DIAL_IN_FLIGHT_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_DIAL_IN_FLIGHT_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-dial-in-flight"),
+    )
+    .engine_fixed(cfg!(feature = "fixed-by-engine-tokio"), Self::On as usize);
+    const DEFAULT: Self = match option_env!("WZ_POLICY_DIAL_IN_FLIGHT") {
+        None if cfg!(feature = "fixed-by-engine-tokio") => Self::On,
+        _ => match Self::stated() {
+            Some(on) => Self::from_bool(on),
+            None => Self::Off,
+        },
+    };
+    const SCOPE: Scope = Scope::Link;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Timing;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl DialInFlight {
+    /// The domain the build states of `dial-in-flight`, read as though it carried
+    /// `carries-dial-in-flight`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_DIAL_IN_FLIGHT_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_DIAL_IN_FLIGHT_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+const _: () = assert!(
+    DialInFlight::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<DialInFlight>(DialInFlight::DEFAULT as usize),
+    "the default of dial-in-flight is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+const _: () = assert!(
+    !cfg!(feature = "fixed-by-engine-tokio") || DialInFlight::DEFAULT.is_on(),
+    "WZ_POLICY_DIAL_IN_FLIGHT states a value the tokio engine does not run"
+);
+
+impl PolicyField for DialInFlight {
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_dial_in_flight(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.dial_in_flight.get()
+    }
+}
+
+/// `dial-address-reader` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DialAddressReader {
+    /// `off`, upstream's behaviour.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl DialAddressReader {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_DIAL_ADDRESS_READER");
+        policy_bool(stated)
+    }
+}
+
+impl From<bool> for DialAddressReader {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<DialAddressReader> for bool {
+    fn from(value: DialAddressReader) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for DialAddressReader {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `dial-address-reader` is held: in no byte when its domain is one value.
+type DialAddressReaderBound = Bound<DialAddressReader, { DialAddressReader::HELD }>;
+
+impl PolicyValue for DialAddressReader {
+    const POLICY: &'static str = "dial-address-reader";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_DIAL_ADDRESS_READER_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_DIAL_ADDRESS_READER_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-dial-address-reader"),
+    )
+    .engine_fixed(cfg!(feature = "fixed-by-engine-tokio"), Self::On as usize);
+    const DEFAULT: Self = match option_env!("WZ_POLICY_DIAL_ADDRESS_READER") {
+        None if cfg!(feature = "fixed-by-engine-tokio") => Self::On,
+        _ => match Self::stated() {
+            Some(on) => Self::from_bool(on),
+            None => Self::Off,
+        },
+    };
+    const SCOPE: Scope = Scope::Link;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl DialAddressReader {
+    /// The domain the build states of `dial-address-reader`, read as though it carried
+    /// `carries-dial-address-reader`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_DIAL_ADDRESS_READER_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_DIAL_ADDRESS_READER_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+const _: () = assert!(
+    DialAddressReader::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<DialAddressReader>(DialAddressReader::DEFAULT as usize),
+    "the default of dial-address-reader is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+const _: () = assert!(
+    !cfg!(feature = "fixed-by-engine-tokio") || DialAddressReader::DEFAULT.is_on(),
+    "WZ_POLICY_DIAL_ADDRESS_READER states a value the tokio engine does not run"
+);
+
+impl PolicyField for DialAddressReader {
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_dial_address_reader(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.dial_address_reader.get()
+    }
+}
+
+/// `interest-future` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InterestFuture {
+    /// `off`, upstream's behaviour.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl InterestFuture {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_INTEREST_FUTURE");
+        policy_bool(stated)
+    }
+}
+
+impl From<bool> for InterestFuture {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<InterestFuture> for bool {
+    fn from(value: InterestFuture) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for InterestFuture {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `interest-future` is held: in no byte when its domain is one value.
+type InterestFutureBound = Bound<InterestFuture, { InterestFuture::HELD }>;
+
+impl PolicyValue for InterestFuture {
+    const POLICY: &'static str = "interest-future";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_INTEREST_FUTURE_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_INTEREST_FUTURE_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-interest-future"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::Off,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl InterestFuture {
+    /// The domain the build states of `interest-future`, read as though it carried
+    /// `carries-interest-future`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_INTEREST_FUTURE_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_INTEREST_FUTURE_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+const _: () = assert!(
+    InterestFuture::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<InterestFuture>(InterestFuture::DEFAULT as usize),
+    "the default of interest-future is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for InterestFuture {
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_interest_future(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.interest_future.get()
+    }
+}
+
+/// `interest-answer` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InterestAnswer {
+    /// `off`, upstream's behaviour.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl InterestAnswer {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_INTEREST_ANSWER");
+        policy_bool(stated)
+    }
+}
+
+impl From<bool> for InterestAnswer {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<InterestAnswer> for bool {
+    fn from(value: InterestAnswer) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for InterestAnswer {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `interest-answer` is held: in no byte when its domain is one value.
+type InterestAnswerBound = Bound<InterestAnswer, { InterestAnswer::HELD }>;
+
+impl PolicyValue for InterestAnswer {
+    const POLICY: &'static str = "interest-answer";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_INTEREST_ANSWER_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_INTEREST_ANSWER_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-interest-answer"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::Off,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl InterestAnswer {
+    /// The domain the build states of `interest-answer`, read as though it carried
+    /// `carries-interest-answer`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_INTEREST_ANSWER_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_INTEREST_ANSWER_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+const _: () = assert!(
+    InterestAnswer::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<InterestAnswer>(InterestAnswer::DEFAULT as usize),
+    "the default of interest-answer is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for InterestAnswer {
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_interest_answer(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.interest_answer.get()
+    }
+}
+
+/// `query-replies-with-final` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QueryRepliesWithFinal {
+    /// `off`, upstream's behaviour.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl QueryRepliesWithFinal {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_QUERY_REPLIES_WITH_FINAL");
+        policy_bool(stated)
+    }
+}
+
+impl From<bool> for QueryRepliesWithFinal {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<QueryRepliesWithFinal> for bool {
+    fn from(value: QueryRepliesWithFinal) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for QueryRepliesWithFinal {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `query-replies-with-final` is held: in no byte when its domain is one value.
+type QueryRepliesWithFinalBound = Bound<QueryRepliesWithFinal, { QueryRepliesWithFinal::HELD }>;
+
+impl PolicyValue for QueryRepliesWithFinal {
+    const POLICY: &'static str = "query-replies-with-final";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_QUERY_REPLIES_WITH_FINAL_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_QUERY_REPLIES_WITH_FINAL_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-query-replies-with-final"),
+    )
+    .engine_fixed(cfg!(feature = "fixed-by-engine-tokio"), Self::Off as usize);
+    const DEFAULT: Self = match option_env!("WZ_POLICY_QUERY_REPLIES_WITH_FINAL") {
+        None if cfg!(feature = "fixed-by-engine-tokio") => Self::Off,
+        _ => match Self::stated() {
+            Some(on) => Self::from_bool(on),
+            None => Self::Off,
+        },
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Timing;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl QueryRepliesWithFinal {
+    /// The domain the build states of `query-replies-with-final`, read as though it carried
+    /// `carries-query-replies-with-final`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_QUERY_REPLIES_WITH_FINAL_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_QUERY_REPLIES_WITH_FINAL_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+const _: () = assert!(
+    QueryRepliesWithFinal::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<QueryRepliesWithFinal>(QueryRepliesWithFinal::DEFAULT as usize),
+    "the default of query-replies-with-final is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+const _: () = assert!(
+    !cfg!(feature = "fixed-by-engine-tokio") || !QueryRepliesWithFinal::DEFAULT.is_on(),
+    "WZ_POLICY_QUERY_REPLIES_WITH_FINAL states a value the tokio engine does not run"
+);
+
+impl PolicyField for QueryRepliesWithFinal {
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_query_replies_with_final(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.query_replies_with_final.get()
+    }
+}
+
+/// `multicast-send-hold` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MulticastSendHold {
+    /// `off`, upstream's behaviour.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl MulticastSendHold {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_MULTICAST_SEND_HOLD");
+        policy_bool(stated)
+    }
+}
+
+impl From<bool> for MulticastSendHold {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<MulticastSendHold> for bool {
+    fn from(value: MulticastSendHold) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for MulticastSendHold {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `multicast-send-hold` is held: in no byte when its domain is one value.
+type MulticastSendHoldBound = Bound<MulticastSendHold, { MulticastSendHold::HELD }>;
+
+impl PolicyValue for MulticastSendHold {
+    const POLICY: &'static str = "multicast-send-hold";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_MULTICAST_SEND_HOLD_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_MULTICAST_SEND_HOLD_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-multicast-send-hold"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::Off,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Timing;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl MulticastSendHold {
+    /// The domain the build states of `multicast-send-hold`, read as though it carried
+    /// `carries-multicast-send-hold`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_MULTICAST_SEND_HOLD_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_MULTICAST_SEND_HOLD_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+const _: () = assert!(
+    MulticastSendHold::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<MulticastSendHold>(MulticastSendHold::DEFAULT as usize),
+    "the default of multicast-send-hold is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for MulticastSendHold {
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_multicast_send_hold(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.multicast_send_hold.get()
+    }
+}
+
+/// `link-admission` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkAdmission {
+    /// `off`, upstream's behaviour.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl LinkAdmission {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_LINK_ADMISSION");
+        policy_bool(stated)
+    }
+}
+
+impl From<bool> for LinkAdmission {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<LinkAdmission> for bool {
+    fn from(value: LinkAdmission) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for LinkAdmission {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `link-admission` is held: in no byte when its domain is one value.
+type LinkAdmissionBound = Bound<LinkAdmission, { LinkAdmission::HELD }>;
+
+impl PolicyValue for LinkAdmission {
+    const POLICY: &'static str = "link-admission";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_LINK_ADMISSION_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_LINK_ADMISSION_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-link-admission"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::Off,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl LinkAdmission {
+    /// The domain the build states of `link-admission`, read as though it carried
+    /// `carries-link-admission`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_LINK_ADMISSION_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_LINK_ADMISSION_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+const _: () = assert!(
+    LinkAdmission::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<LinkAdmission>(LinkAdmission::DEFAULT as usize),
+    "the default of link-admission is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for LinkAdmission {
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_link_admission(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.link_admission.get()
+    }
+}
+
+/// `handshake-regions` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HandshakeRegions {
+    /// `off`, upstream's behaviour.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl HandshakeRegions {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_HANDSHAKE_REGIONS");
+        policy_bool(stated)
+    }
+}
+
+impl From<bool> for HandshakeRegions {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<HandshakeRegions> for bool {
+    fn from(value: HandshakeRegions) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for HandshakeRegions {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `handshake-regions` is held: in no byte when its domain is one value.
+type HandshakeRegionsBound = Bound<HandshakeRegions, { HandshakeRegions::HELD }>;
+
+impl PolicyValue for HandshakeRegions {
+    const POLICY: &'static str = "handshake-regions";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_HANDSHAKE_REGIONS_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_HANDSHAKE_REGIONS_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-handshake-regions"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::Off,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl HandshakeRegions {
+    /// The domain the build states of `handshake-regions`, read as though it carried
+    /// `carries-handshake-regions`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_HANDSHAKE_REGIONS_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_HANDSHAKE_REGIONS_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+const _: () = assert!(
+    HandshakeRegions::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<HandshakeRegions>(HandshakeRegions::DEFAULT as usize),
+    "the default of handshake-regions is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for HandshakeRegions {
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_handshake_regions(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.handshake_regions.get()
+    }
+}
+
+/// `ext-body-rules` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExtBodyRules {
+    /// `off`, upstream's behaviour.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl ExtBodyRules {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_EXT_BODY_RULES");
+        policy_bool(stated)
+    }
+}
+
+impl From<bool> for ExtBodyRules {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<ExtBodyRules> for bool {
+    fn from(value: ExtBodyRules) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for ExtBodyRules {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `ext-body-rules` is held: in no byte when its domain is one value.
+type ExtBodyRulesBound = Bound<ExtBodyRules, { ExtBodyRules::HELD }>;
+
+impl PolicyValue for ExtBodyRules {
+    const POLICY: &'static str = "ext-body-rules";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_EXT_BODY_RULES_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_EXT_BODY_RULES_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-ext-body-rules"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::Off,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl ExtBodyRules {
+    /// The domain the build states of `ext-body-rules`, read as though it carried
+    /// `carries-ext-body-rules`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_EXT_BODY_RULES_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_EXT_BODY_RULES_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+const _: () = assert!(
+    ExtBodyRules::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<ExtBodyRules>(ExtBodyRules::DEFAULT as usize),
+    "the default of ext-body-rules is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for ExtBodyRules {
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_ext_body_rules(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.ext_body_rules.get()
+    }
+}
+
+/// `outbound-key-canon` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutboundKeyCanon {
+    /// `off`, upstream's behaviour.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl OutboundKeyCanon {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_OUTBOUND_KEY_CANON");
+        policy_bool(stated)
+    }
+}
+
+impl From<bool> for OutboundKeyCanon {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<OutboundKeyCanon> for bool {
+    fn from(value: OutboundKeyCanon) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for OutboundKeyCanon {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `outbound-key-canon` is held: in no byte when its domain is one value.
+type OutboundKeyCanonBound = Bound<OutboundKeyCanon, { OutboundKeyCanon::HELD }>;
+
+impl PolicyValue for OutboundKeyCanon {
+    const POLICY: &'static str = "outbound-key-canon";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_OUTBOUND_KEY_CANON_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_OUTBOUND_KEY_CANON_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-outbound-key-canon"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::Off,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl OutboundKeyCanon {
+    /// The domain the build states of `outbound-key-canon`, read as though it carried
+    /// `carries-outbound-key-canon`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_OUTBOUND_KEY_CANON_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_OUTBOUND_KEY_CANON_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+const _: () = assert!(
+    OutboundKeyCanon::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<OutboundKeyCanon>(OutboundKeyCanon::DEFAULT as usize),
+    "the default of outbound-key-canon is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for OutboundKeyCanon {
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_outbound_key_canon(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.outbound_key_canon.get()
+    }
+}
+
 /// How many policies the declaration states: the length of [`POLICIES`] and of every table kept
 /// per policy.
-pub const POLICY_COUNT: usize = 35;
+pub const POLICY_COUNT: usize = 59;
 
 /// Every policy as a reader that names it by its id sees it, in the order of the fields of
 /// [`SessionPolicy`].
@@ -4350,6 +7760,30 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<KeyWireForm>(),
     PolicyEntry::of::<HeldPublishDrop>(),
     PolicyEntry::of::<WriteFilterScope>(),
+    PolicyEntry::of::<MulticastDeclarations>(),
+    PolicyEntry::of::<LocalSubscriber>(),
+    PolicyEntry::of::<LocalQueryable>(),
+    PolicyEntry::of::<AdvancedSourceRetention>(),
+    PolicyEntry::of::<AdvancedNodeClock>(),
+    PolicyEntry::of::<AdvancedTimeGrammar>(),
+    PolicyEntry::of::<AdvancedMissSelfRetract>(),
+    PolicyEntry::of::<ScoutGroupSocket>(),
+    PolicyEntry::of::<ScoutRxVerdicts>(),
+    PolicyEntry::of::<ScoutingExtReadPast>(),
+    PolicyEntry::of::<TxProbe>(),
+    PolicyEntry::of::<TxFragmentCredit>(),
+    PolicyEntry::of::<TxHeldWait>(),
+    PolicyEntry::of::<TxStreamOwed>(),
+    PolicyEntry::of::<DialInFlight>(),
+    PolicyEntry::of::<DialAddressReader>(),
+    PolicyEntry::of::<InterestFuture>(),
+    PolicyEntry::of::<InterestAnswer>(),
+    PolicyEntry::of::<QueryRepliesWithFinal>(),
+    PolicyEntry::of::<MulticastSendHold>(),
+    PolicyEntry::of::<LinkAdmission>(),
+    PolicyEntry::of::<HandshakeRegions>(),
+    PolicyEntry::of::<ExtBodyRules>(),
+    PolicyEntry::of::<OutboundKeyCanon>(),
 ];
 
 /// The profile `standard`: Every policy at upstream's behaviour, stated explicitly, so a
@@ -4394,6 +7828,30 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("key-wire-form", "declared"),
         Statement::new("held-publish-drop", "held-faces"),
         Statement::new("write-filter-scope", "session"),
+        Statement::new("multicast-declarations", "off"),
+        Statement::new("local-subscriber", "off"),
+        Statement::new("local-queryable", "off"),
+        Statement::new("advanced-source-retention", "off"),
+        Statement::new("advanced-node-clock", "off"),
+        Statement::new("advanced-time-grammar", "off"),
+        Statement::new("advanced-miss-self-retract", "off"),
+        Statement::new("scout-group-socket", "off"),
+        Statement::new("scout-rx-verdicts", "off"),
+        Statement::new("scouting-ext-read-past", "off"),
+        Statement::new("tx-probe", "off"),
+        Statement::new("tx-fragment-credit", "off"),
+        Statement::new("tx-held-wait", "off"),
+        Statement::new("tx-stream-owed", "off"),
+        Statement::new("dial-in-flight", "off"),
+        Statement::new("dial-address-reader", "off"),
+        Statement::new("interest-future", "off"),
+        Statement::new("interest-answer", "off"),
+        Statement::new("query-replies-with-final", "off"),
+        Statement::new("multicast-send-hold", "off"),
+        Statement::new("link-admission", "off"),
+        Statement::new("handshake-regions", "off"),
+        Statement::new("ext-body-rules", "off"),
+        Statement::new("outbound-key-canon", "off"),
     ],
 };
 
@@ -4442,8 +7900,100 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         Statement::new("key-wire-form", "shared"),
         Statement::new("held-publish-drop", "held-faces"),
         Statement::new("write-filter-scope", "off"),
+        Statement::new("multicast-declarations", "off"),
+        Statement::new("local-subscriber", "off"),
+        Statement::new("local-queryable", "off"),
+        Statement::new("advanced-source-retention", "off"),
+        Statement::new("advanced-node-clock", "off"),
+        Statement::new("advanced-time-grammar", "off"),
+        Statement::new("advanced-miss-self-retract", "off"),
+        Statement::new("scout-group-socket", "off"),
+        Statement::new("scout-rx-verdicts", "off"),
+        Statement::new("scouting-ext-read-past", "off"),
+        Statement::new("tx-probe", "off"),
+        Statement::new("tx-fragment-credit", "off"),
+        Statement::new("tx-held-wait", "off"),
+        Statement::new("tx-stream-owed", "off"),
+        Statement::new("dial-in-flight", "off"),
+        Statement::new("dial-address-reader", "off"),
+        Statement::new("interest-future", "off"),
+        Statement::new("interest-answer", "off"),
+        Statement::new("query-replies-with-final", "off"),
+        Statement::new("multicast-send-hold", "off"),
+        Statement::new("link-admission", "off"),
+        Statement::new("handshake-regions", "off"),
+        Statement::new("ext-body-rules", "off"),
+        Statement::new("outbound-key-canon", "off"),
+    ],
+};
+
+/// The profile `extended`: Every behaviour of wz's own that a capability carries turned on,
+/// each as its policy's help says, and every other policy at upstream's behaviour, as in
+/// standard. A build without one of those capabilities refuses the profile.
+const PROFILE_EXTENDED: Profile = Profile {
+    id: "extended",
+    statements: &[
+        Statement::new("multicast-loopback", "os-default"),
+        Statement::new("tx-no-progress-deadline", "off"),
+        Statement::new("tx-expiry-keeps-session", "off"),
+        Statement::new("declaration-sync-pacing", "off"),
+        Statement::new("datagram-fragment-pacing", "off"),
+        Statement::new("multicast-link-requires-iface", "off"),
+        Statement::new("reliable-gap-reconnect", "off"),
+        Statement::new("entity-link-restriction", "off"),
+        Statement::new("targeted-query", "off"),
+        Statement::new("targeted-publication", "off"),
+        Statement::new("publisher-admission-retry", "off"),
+        Statement::new("multi-route-atomic-tx", "off"),
+        Statement::new("entity-timestamp-opt-in", "off"),
+        Statement::new("reply-auto-timestamp", "off"),
+        Statement::new("subscriber-overload", "block"),
+        Statement::new("key-set", "open"),
+        Statement::new("sn-resolution", "bits-32"),
+        Statement::new("supervision-after-expiry", "latch"),
+        Statement::new("e2e-supervision-notify", "status-only"),
+        Statement::new("replay-reply-shape", "frame-per-sample"),
+        Statement::new("replay-serve-holds-sends", "off"),
+        Statement::new("replay-live-before-answer", "deliver"),
+        Statement::new("event-ring-full", "overwrite-oldest"),
+        Statement::new("clock-quality-stamping", "always"),
+        Statement::new("routing-face-drive", "task-per-face"),
+        Statement::new("routing-table-sharing", "rwlock"),
+        Statement::new("reassembly-pool-overflow", "reject"),
+        Statement::new("link-tie-order", "zid-number"),
+        Statement::new("query-unanswerable-final", "none"),
+        Statement::new("zid-derivation", "random"),
+        Statement::new("handshake-stray-message", "fail"),
+        Statement::new("handshake-cookie", "stateless"),
+        Statement::new("key-wire-form", "declared"),
+        Statement::new("held-publish-drop", "held-faces"),
+        Statement::new("write-filter-scope", "session"),
+        Statement::new("multicast-declarations", "on"),
+        Statement::new("local-subscriber", "on"),
+        Statement::new("local-queryable", "on"),
+        Statement::new("advanced-source-retention", "on"),
+        Statement::new("advanced-node-clock", "on"),
+        Statement::new("advanced-time-grammar", "on"),
+        Statement::new("advanced-miss-self-retract", "on"),
+        Statement::new("scout-group-socket", "on"),
+        Statement::new("scout-rx-verdicts", "on"),
+        Statement::new("scouting-ext-read-past", "on"),
+        Statement::new("tx-probe", "on"),
+        Statement::new("tx-fragment-credit", "on"),
+        Statement::new("tx-held-wait", "on"),
+        Statement::new("tx-stream-owed", "on"),
+        Statement::new("dial-in-flight", "on"),
+        Statement::new("dial-address-reader", "on"),
+        Statement::new("interest-future", "on"),
+        Statement::new("interest-answer", "on"),
+        Statement::new("query-replies-with-final", "on"),
+        Statement::new("multicast-send-hold", "on"),
+        Statement::new("link-admission", "on"),
+        Statement::new("handshake-regions", "on"),
+        Statement::new("ext-body-rules", "on"),
+        Statement::new("outbound-key-canon", "on"),
     ],
 };
 
 /// Every profile the declaration states, which a document names by its id (`zext/profile`).
-pub static PROFILES: [Profile; 2] = [PROFILE_STANDARD, PROFILE_FIXED_KEYS];
+pub static PROFILES: [Profile; 3] = [PROFILE_STANDARD, PROFILE_FIXED_KEYS, PROFILE_EXTENDED];

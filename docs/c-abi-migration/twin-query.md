@@ -213,7 +213,7 @@ read by the per-feature reading against `cd4e64b41a`.
   cooperative engine's `hand_out_ended_gets`), so the doors' steps below are written on them; no
   file of this lane's codec half is one of theirs.
 - **D1** (`3d00d9ffe1`). `send_reply`, out of line, is the one body of `z_query_reply`,
-  `z_query_reply_del` and `z_query_reply_err`: the marshal (`Z_ERR_INVALID` for none), the closed
+  `z_query_reply_del` and `z_query_reply_err`: the marshal (`Z_EINVAL` for none), the closed
   session (`Z_ERR_SESSION_CLOSED`), and for a sample the key's canon form (`Z_ERR_NULL` for a null
   key, the canon check's code) and its cover (`Z_ERR_KEYEXPR_NOT_MATCH`), then
   `QueryMarshal::reply(keyexpr, reply)`; an Err reads no key. Each door consumes what it was moved
@@ -221,7 +221,7 @@ read by the per-feature reading against `cd4e64b41a`.
   `Err`; the key travels beside it (`flush_one`, `emit_held`). The tests:
   `each_reply_door_answers_through_one_body` (new: a Put and a Del under the query's key staged as
   their kinds, a Del under `other/k` refused `Z_ERR_KEYEXPR_NOT_MATCH` and staged nothing, a null
-  key `Z_ERR_NULL`, an Err staged with a null key, a null query `Z_ERR_INVALID` with its moved
+  key `Z_ERR_NULL`, an Err staged with a null key, a null query `Z_EINVAL` with its moved
   payload consumed; red if `send_reply` judges an Err's key, skips the cover of a sample, or
   `flush_one` reads a Del as a Put), `a_reply_takes_the_express_bit_of_its_options_and_the_rest_of_the_queries_qos`
   on the sample form, and as before `the_reply_entry_points_read_is_express_from_their_options`,

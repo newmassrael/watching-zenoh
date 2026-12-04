@@ -13,7 +13,7 @@ use std::sync::{Arc, Barrier, Mutex, Weak};
 use std::time::Duration;
 
 use wz_capi_port::cancellation::CancellableFan;
-use wz_capi_port::column::{Ask, Column, ColumnOut, Entry, Handed, Staged};
+use wz_capi_port::column::{Column, Entry};
 use wz_capi_port::EngineHolder;
 use wz_capi_port::IdentifiedLoan;
 use wz_capi_port::{
@@ -35,8 +35,11 @@ use wz_session_core::session_zid::SessionZid;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::zid_hex::zid_to_zenoh_hex;
 
+use crate::advanced_contract::AdvancedContract;
+
 use super::super::options::{
-    AdvancedSubscriberOptions, EntityForm, HistoryConfig, Kept, RecoveryConfig, SubscriberDetection,
+    AdvancedSubscriberOptions, EntityForm, HistoryConfig, Kept, PeriodicJobs, RecoveryConfig,
+    SubscriberDetection,
 };
 use super::super::state::{Delivery, Miss, MissHandlers, OnSample, State};
 use super::{
@@ -132,7 +135,7 @@ struct Script {
     /// A pause the next reader of the clock meets twice, set by a test that acts between the two.
     pause_now: Mutex<Option<Arc<Barrier>>>,
     /// The columns attached, by the row's word: walked under the column's own lock, as an engine
-    /// with no round walks them.
+    /// walks them.
     columns: Mutex<Vec<(u64, Arc<ScriptColumn>)>>,
     /// The columns' places whose walks and hand-outs a thread makes now, by that thread, read
     /// apart from `columns`, whose entry the row's retraction takes out while a walk holds it.
@@ -150,7 +153,9 @@ struct ScriptRows(Box<wz_capi_port::ext_listeners::ExtListenerRows>);
 
 impl Default for ScriptRows {
     fn default() -> Self {
-        Self(wz_capi_port::ext_listeners::ExtListenerRows::boxed(true))
+        Self(wz_capi_port::ext_listeners::ExtListenerRows::boxed(
+            true, true,
+        ))
     }
 }
 
@@ -168,25 +173,6 @@ impl ScriptColumn {
     /// Whether the calling thread walks or hands on this column now.
     fn held_here(&self) -> bool {
         *self.holder.lock().unwrap() == Some(std::thread::current().id())
-    }
-}
-
-/// What the script's walk stages: everything left to the machine, which the walk's hand-out hands
-/// on, as an engine with no round does.
-struct KeepAll;
-
-impl Staged for KeepAll {
-    fn hand_entry(&mut self) -> bool {
-        false
-    }
-    fn hand_held(&mut self, _at: usize) -> bool {
-        false
-    }
-    fn tell_miss(&mut self, _source: EntityGlobalId, _nb: u32) -> bool {
-        false
-    }
-    fn ask(&mut self, _ask: Ask) -> bool {
-        false
     }
 }
 
@@ -767,8 +753,8 @@ impl SessionEngine for Script {
             // SAFETY: the walks of the column are made one at a time under its lock, or inside
             // this thread's hold of it.
             unsafe {
-                held.column.walk(entry, now, &mut KeepAll);
-                held.column.hand_out(Handed::Kept(lent));
+                held.column.walk(entry, now);
+                held.column.hand_out(lent);
             }
         }
         if !nested {
@@ -818,67 +804,6 @@ impl SessionEngine for Script {
 fn engine(script: &Arc<Script>) -> Arc<dyn SessionEngine> {
     let engine: Arc<dyn SessionEngine> = script.clone();
     engine
-}
-
-/// A holder of the script's engine a test declares a subscriber through: the port's object, or
-/// [`Rounds`].
-trait ScriptHolder: EngineHolder {
-    /// The holder of `script`'s engine.
-    fn of(script: &Arc<Script>) -> Self;
-}
-
-impl ScriptHolder for Arc<dyn SessionEngine> {
-    fn of(script: &Arc<Script>) -> Self {
-        engine(script)
-    }
-}
-
-/// The script's engine held as an engine of rounds holds it, one that takes a column walk's outs as
-/// the walk stages them and owes a walk what it refused (`EngineHolder::COLUMN_ROUNDS`): what a
-/// test of a round's walks declares its subscriber through.
-#[derive(Clone)]
-struct Rounds(Arc<dyn SessionEngine>);
-
-impl core::ops::Deref for Rounds {
-    type Target = dyn SessionEngine;
-
-    fn deref(&self) -> &Self::Target {
-        &*self.0
-    }
-}
-
-impl EngineHolder for Rounds {
-    type Handle = Weak<dyn SessionEngine>;
-
-    const COLUMN_ROUNDS: bool = true;
-
-    fn downgrade(this: &Self) -> Self::Handle {
-        Arc::downgrade(&this.0)
-    }
-
-    fn upgrade(handle: &Self::Handle) -> Option<Self> {
-        handle.upgrade().map(Self)
-    }
-
-    fn ptr_eq(this: &Self, other: &Self) -> bool {
-        Arc::ptr_eq(&this.0, &other.0)
-    }
-
-    fn address(this: &Self) -> core::ptr::NonNull<Self::Target> {
-        <Arc<dyn SessionEngine> as EngineHolder>::address(&this.0)
-    }
-
-    unsafe fn hold_at(engine: core::ptr::NonNull<Self::Target>) -> Option<Self> {
-        // SAFETY: the caller's, as the port's object's: `engine` is an address this holder's
-        // `Arc` answered.
-        unsafe { <Arc<dyn SessionEngine> as EngineHolder>::hold_at(engine) }.map(Self)
-    }
-}
-
-impl ScriptHolder for Rounds {
-    fn of(script: &Arc<Script>) -> Self {
-        Self(engine(script))
-    }
 }
 
 /// A sample on `demo/data` from the publisher `(ZID of 0x02, eid 7)` with sequence number `sn`.
@@ -1062,6 +987,45 @@ fn a_gap_asks_the_cache_and_the_get_ends_with_the_last_leg() {
     assert_eq!(*delivered.lock().unwrap(), [10, 11, 13]);
     assert_eq!(*misses.lock().unwrap(), [1]);
     drop(subscriber);
+}
+
+/// Each contract's gets carry the parameters in its upstream's text: zenoh-pico's open with the
+/// flag, which the host writes and the get then does not append again, and write the history's age
+/// as `%.17f` of its milliseconds in seconds; zenoh's have the get append the flag after them and
+/// write the age as the seconds it is. Turned red by a zenoh-pico get with the flag last or twice,
+/// by its age in zenoh's text, or by zenoh's gets in zenoh-pico's.
+#[test]
+fn a_zenoh_pico_get_writes_anyke_first_and_the_age_as_printf_does() {
+    for (contract, history, recovery) in [
+        (
+            AdvancedContract::ZenohPico,
+            "_anyke;_max=4;_time=[now(-0.10000000000000001s)..]",
+            "_anyke;_sn=1..",
+        ),
+        (
+            AdvancedContract::Zenoh,
+            "_max=4;_time=[now(-0.1s)..];_anyke",
+            "_sn=1..;_anyke",
+        ),
+    ] {
+        let script = Script::new(1);
+        let options = AdvancedSubscriberOptions::new()
+            .with_recovery(RecoveryConfig::new())
+            .with_history(HistoryConfig::new().max_samples(4).max_age(0.1))
+            .with_get_locality(Locality::SessionLocal)
+            .with_contract(contract);
+        let (subscriber, delivered, _misses) = recording(&script, options);
+        script.end_leg(0, 0);
+        let mut callback = script.callback(0);
+        callback(&sample(0, 10));
+        callback(&sample(3, 13));
+        assert_eq!(*delivered.lock().unwrap(), [10], "{contract:?}: sn 3 waits");
+        let gets = script.gets.lock().unwrap();
+        let sent: Vec<&str> = gets.iter().map(|get| get.parameters.as_str()).collect();
+        assert_eq!(sent, [history, recovery], "{contract:?}");
+        drop(gets);
+        drop(subscriber);
+    }
 }
 
 /// A reply keyed outside the subscription is refused here, though `_anyke` invited it.
@@ -1610,7 +1574,7 @@ fn the_subscribers_jobs_are_plain_functions_their_column_owns() {
         assert!(
             tickers
                 .iter()
-                .all(|(_, _, tick)| matches!(tick, Tick::Raw(_))),
+                .all(|(_, _, tick)| matches!(tick, Tick::Raw(_) | Tick::Owned(_))),
             "each job is a plain function over its context"
         );
         let place = subscriber.rows.gets.expect("the part's place") as *const core::ffi::c_void;
@@ -1677,6 +1641,364 @@ fn an_engine_without_periodic_jobs_refuses_a_periodic_subscriber() {
     );
 }
 
+/// A subscriber whose host asks for no sweep of the sources that went away, as a pico session
+/// does unless its `advanced-source-retention` policy is on, starts no retention job and keeps
+/// a quiet source, so its next sample past a gap asks for what it missed; asked to sweep, the
+/// same subscriber starts the job, stops it with its teardown and lets the quiet source go.
+/// Turned red by a declaration that starts the job whatever its host asks
+/// (`sweeps_sources` in `EngineSubscriber::declare_entities`).
+#[cfg(feature = "advanced-retention")]
+#[test]
+fn a_subscriber_sweeps_its_sources_only_where_its_host_asks() {
+    assert!(
+        AdvancedSubscriberOptions::new().sweeps_sources,
+        "the default sweeps, as upstream zenoh's subscriber"
+    );
+    for sweep in [false, true] {
+        let script = Script::new(1);
+        let options = AdvancedSubscriberOptions::new()
+            .with_recovery(RecoveryConfig::new().with_retention_period(Duration::from_secs(60)))
+            .with_source_sweep(sweep);
+        let (subscriber, delivered, _misses) = recording(&script, options);
+        let mut declared = vec!["declare subscriber demo/data"];
+        if sweep {
+            declared.push("start ticker 60000");
+        }
+        assert_eq!(script.events(), declared, "sweep {sweep}");
+
+        let mut live = script.callback(0);
+        live(&sample(0, 10));
+        script.now.store(10 * 60 * 1000, Ordering::SeqCst);
+        if sweep {
+            assert!(script.tick(0), "the sweep goes on");
+        }
+        live(&sample(7, 17));
+        if sweep {
+            assert_eq!(
+                *delivered.lock().unwrap(),
+                [10, 17],
+                "the quiet source went"
+            );
+            assert_eq!(script.get_count(), 0);
+        } else {
+            assert_eq!(*delivered.lock().unwrap(), [10], "the kept source waits");
+            assert_eq!(script.get_count(), 1, "the kept source asks for its gap");
+        }
+
+        drop(subscriber);
+        assert_eq!(
+            script
+                .events()
+                .iter()
+                .filter(|e| *e == "stop ticker")
+                .count(),
+            usize::from(sweep),
+            "sweep {sweep}"
+        );
+    }
+}
+
+/// A subscriber given a period apart from any recovery runs its one job from the declaration and
+/// asks each period all the same, as zenoh-pico reads the period whether or not it recovers.
+/// Turned red by the host reading the period from the recovery alone.
+#[test]
+fn a_period_given_apart_from_the_recovery_asks_each_period() {
+    let script = Script::new(1);
+    let options =
+        AdvancedSubscriberOptions::new().with_periodic_queries(Duration::from_millis(500));
+    let (_subscriber, _delivered, _misses) = recording(&script, options);
+    assert_eq!(
+        script.events(),
+        ["declare subscriber demo/data", "start ticker 500"]
+    );
+    let mut live = script.callback(0);
+    live(&sample(0, 10));
+    assert!(script.tick(0));
+    assert_eq!(script.get_count(), 1);
+    assert_eq!(script.gets.lock().unwrap()[0].parameters, "_sn=1..;_anyke");
+}
+
+/// The options of a subscriber that runs one periodic job for each source, as both upstreams do,
+/// under `contract`'s rules for when a job starts and when a period asks.
+fn jobs_per_source(contract: AdvancedContract) -> AdvancedSubscriberOptions {
+    AdvancedSubscriberOptions::new()
+        .with_periodic_queries(Duration::from_millis(500))
+        .with_periodic_jobs(PeriodicJobs::PerSource)
+        .with_contract(contract)
+}
+
+/// The publisher's zid as zenoh-pico writes it in an `@adv` key: 32 digits.
+fn wide_publisher_hex() -> String {
+    String::from_utf8(wz_session_core::zid_hex::wide_hex(&[0x02]).to_vec()).expect("hex digits")
+}
+
+/// A subscriber of one job for each source starts none at its declaration and one for each source
+/// a live sample first meets, owned by its part and named by the source; the job asks for what
+/// followed the source's last sample, not while the source's get is out, and the teardown stops
+/// every one. Turned red by a job started at the declaration, a second job for a source met
+/// again, or a job the teardown leaves running.
+#[test]
+fn a_subscriber_of_jobs_per_source_starts_one_for_each_source_a_live_sample_meets() {
+    let script = Script::new(1);
+    let (subscriber, delivered, _misses) =
+        recording(&script, jobs_per_source(AdvancedContract::ZenohPico));
+    assert_eq!(
+        script.events(),
+        ["declare subscriber demo/data"],
+        "no job at the declaration"
+    );
+    let mut live = script.callback(0);
+    live(&sample(0, 10));
+    live(&sample(1, 11));
+    {
+        let tickers = script.tickers.lock().unwrap();
+        assert_eq!(tickers.len(), 1, "one job for the one source, started once");
+        assert_eq!(tickers[0].1, 500);
+        assert!(matches!(tickers[0].2, Tick::Owned(_)));
+        let place = subscriber.rows.gets.expect("the part's place") as *const core::ffi::c_void;
+        assert_eq!(tickers[0].2.owner(), Some(place));
+    }
+    assert!(script.tick(0), "the job goes on");
+    assert_eq!(script.get_count(), 1);
+    assert_eq!(script.gets.lock().unwrap()[0].parameters, "_anyke;_sn=2..");
+    assert!(script.tick(0));
+    assert_eq!(script.get_count(), 1, "not while the source's get is out");
+    script.reply(0, 0, &reply(2, 12));
+    script.end_leg(0, 0);
+    assert_eq!(*delivered.lock().unwrap(), [10, 11, 12]);
+    assert!(script.tick(0));
+    assert_eq!(script.gets.lock().unwrap()[1].parameters, "_anyke;_sn=3..");
+
+    let mut other = sample(0, 20);
+    other.source_info = Some(SourceInfo::new(&[0x03], 9, 0));
+    live(&other);
+    assert_eq!(
+        script.tickers.lock().unwrap().len(),
+        2,
+        "a second source, a second job"
+    );
+
+    drop(subscriber);
+    assert_eq!(
+        script
+            .events()
+            .iter()
+            .filter(|e| *e == "stop ticker")
+            .count(),
+        2,
+        "the teardown stops each source's job"
+    );
+    assert!(!script.tick(0));
+    assert!(!script.tick(1));
+}
+
+/// A source first met while the history get is out has no job until the history is in, and has
+/// one then, as zenoh-pico starts none while its history query is pending and starts each
+/// source's at its end. Turned red by a job started while the history is out, or none at its end.
+#[test]
+fn a_source_met_while_the_history_is_out_has_its_job_once_it_is_in() {
+    let script = Script::new(1);
+    let options = jobs_per_source(AdvancedContract::ZenohPico)
+        .with_history(HistoryConfig::new().max_samples(8));
+    let (_subscriber, delivered, _misses) = recording(&script, options);
+    let mut live = script.callback(0);
+    live(&sample(2, 12));
+    assert!(
+        script.tickers.lock().unwrap().is_empty(),
+        "no job while the history is out"
+    );
+    script.reply(0, 0, &reply(0, 10));
+    script.reply(0, 0, &reply(1, 11));
+    script.end_leg(0, 0);
+    assert_eq!(*delivered.lock().unwrap(), [10, 11, 12]);
+    assert_eq!(
+        script.tickers.lock().unwrap().len(),
+        1,
+        "its job, at the end"
+    );
+    assert!(script.tick(0));
+    assert_eq!(script.gets.lock().unwrap()[1].parameters, "_anyke;_sn=3..");
+}
+
+/// Under zenoh's contract a source first met by a live sample while the history get is out has
+/// its job at once, and every period of it asks for what followed its last delivered sample,
+/// whatever is out: the history get and the source's own gets. Turned red by a job held back for
+/// the history, or a period that waits for a get in flight.
+#[test]
+fn a_zenoh_source_job_starts_under_the_history_and_asks_every_period() {
+    let script = Script::new(1);
+    let options =
+        jobs_per_source(AdvancedContract::Zenoh).with_history(HistoryConfig::new().max_samples(8));
+    let (_subscriber, delivered, _misses) = recording(&script, options);
+    let mut live = script.callback(0);
+    live(&sample(2, 12));
+    assert_eq!(
+        script.tickers.lock().unwrap().len(),
+        1,
+        "the job starts while the history is out"
+    );
+    assert_eq!(script.get_count(), 1, "the history get");
+    assert!(script.tick(0));
+    assert!(script.tick(0));
+    assert_eq!(
+        script.get_count(),
+        3,
+        "every period asks, the history get and the first period's own out"
+    );
+    let gets = script.gets.lock().unwrap();
+    assert_eq!(gets[1].parameters, "_sn=..;_anyke");
+    assert_eq!(gets[2].parameters, "_sn=..;_anyke");
+    drop(gets);
+    assert!(delivered.lock().unwrap().is_empty(), "held for the history");
+}
+
+/// Under zenoh's contract the history get's end starts every sequenced source's job again, the
+/// one it had stopped, so the job's period counts from the end. Turned red by a history end that
+/// leaves a running job as it was, as zenoh-pico's does.
+#[test]
+fn the_history_end_starts_every_zenoh_source_job_again() {
+    let script = Script::new(1);
+    let options =
+        jobs_per_source(AdvancedContract::Zenoh).with_history(HistoryConfig::new().max_samples(8));
+    let (_subscriber, delivered, _misses) = recording(&script, options);
+    let mut live = script.callback(0);
+    live(&sample(0, 10));
+    assert_eq!(script.tickers.lock().unwrap().len(), 1);
+    script.end_leg(0, 0);
+    assert_eq!(*delivered.lock().unwrap(), [10]);
+    assert_eq!(
+        script.tickers.lock().unwrap().len(),
+        2,
+        "the end starts the job again"
+    );
+    assert_eq!(
+        script
+            .events()
+            .iter()
+            .filter(|e| *e == "stop ticker")
+            .count(),
+        1,
+        "and stops the one it had"
+    );
+    assert!(!script.tick(0), "the first job runs no more");
+    assert!(script.tick(1));
+    assert_eq!(script.gets.lock().unwrap()[1].parameters, "_sn=1..;_anyke");
+}
+
+/// A source first met by its publisher's token has its job, and asks from no first number while
+/// nothing of it was delivered, as zenoh-pico's job asks before any delivery. Turned red by a
+/// token's source left without a job, or a first number asked of a source that has none.
+#[test]
+fn a_source_met_by_its_token_has_its_job_and_asks_from_no_number() {
+    let script = Script::new(1);
+    let options = jobs_per_source(AdvancedContract::ZenohPico)
+        .with_history(HistoryConfig::new().detect_late_publishers());
+    let (_subscriber, _delivered, _misses) = recording(&script, options);
+    script.end_leg(0, 0);
+    let token = format!("demo/data/@adv/pub/{}/7/_", wide_publisher_hex());
+    let mut sink = script.token_callback(0);
+    sink(LivelinessSample {
+        kind: LivelinessSampleKind::Put,
+        keyexpr: &token,
+        token_id: 1,
+    });
+    assert_eq!(
+        script.get_count(),
+        2,
+        "the publisher's history is asked for"
+    );
+    assert_eq!(
+        script.tickers.lock().unwrap().len(),
+        1,
+        "and its job started"
+    );
+    assert!(script.tick(0));
+    assert_eq!(script.get_count(), 2, "not while the history of it is out");
+    script.end_leg(1, 0);
+    assert!(script.tick(0));
+    assert_eq!(script.get_count(), 3);
+    assert_eq!(script.gets.lock().unwrap()[2].parameters, "_anyke;_sn=..");
+}
+
+/// A subscriber of one job for each source on an engine that runs none stands, and its sources
+/// go unasked, as zenoh-pico ignores a refused spawn. Turned red by the declaration refused, or a
+/// sample left undelivered because its source's job was refused.
+#[test]
+fn a_refused_source_job_leaves_the_subscriber_standing() {
+    let script = Script::new(1);
+    script.no_tickers.store(true, Ordering::SeqCst);
+    let (subscriber, delivered, _misses) =
+        recording(&script, jobs_per_source(AdvancedContract::ZenohPico));
+    let mut live = script.callback(0);
+    live(&sample(0, 10));
+    live(&sample(1, 11));
+    assert_eq!(*delivered.lock().unwrap(), [10, 11]);
+    assert!(script.tickers.lock().unwrap().is_empty());
+    drop(subscriber);
+    assert_eq!(
+        script.events(),
+        ["declare subscriber demo/data", "retract demo/data"]
+    );
+}
+
+/// A source's job whose row a source of the other kind took stops at its next run: the row names
+/// its source no more. Turned red by a job that goes on asking for a row that holds no sequenced
+/// source.
+#[test]
+fn a_source_job_whose_row_was_taken_stops_itself() {
+    let script = Script::new(1);
+    let (_subscriber, _delivered, _misses) =
+        recording(&script, jobs_per_source(AdvancedContract::ZenohPico));
+    let mut live = script.callback(0);
+    let rows = wz_session_core::caps::MAX_ADVANCED_SOURCES;
+    for eid in 0..rows {
+        let eid = u32::try_from(eid).expect("a row's index is a u32");
+        let [.., high, low] = eid.to_be_bytes();
+        let mut met = sample(0, 1);
+        met.source_info = Some(SourceInfo::new(&[0x01, high, low], eid, 0));
+        live(&met);
+    }
+    assert_eq!(script.tickers.lock().unwrap().len(), rows);
+    // A timestamped sample takes the row met longest ago, the first source's.
+    let mut stamped = Sample::new_put("demo/data", vec![2]);
+    stamped.timestamp =
+        Some(wz_session_core::sample::TimestampHint::new(1, &[0x04]).expect("a 1-byte test zid"));
+    live(&stamped);
+    assert!(script.tick(0), "the run itself goes on");
+    assert_eq!(script.get_count(), 0, "and asks nothing");
+    assert_eq!(
+        script
+            .events()
+            .iter()
+            .filter(|e| *e == "stop ticker")
+            .count(),
+        1
+    );
+    assert!(!script.tick(0), "stopped, it runs no more");
+}
+
+/// A source the sweep lets go of has its job stopped with it. Turned red by the sweep leaving the
+/// job of a source it let go of running.
+#[cfg(feature = "advanced-retention")]
+#[test]
+fn the_sweep_stops_the_job_of_a_source_it_lets_go_of() {
+    let script = Script::new(1);
+    let options = jobs_per_source(AdvancedContract::ZenohPico)
+        .with_recovery(RecoveryConfig::new().with_retention_period(Duration::from_secs(60)));
+    let (_subscriber, _delivered, _misses) = recording(&script, options);
+    assert_eq!(
+        script.events(),
+        ["declare subscriber demo/data", "start ticker 60000"]
+    );
+    let mut live = script.callback(0);
+    live(&sample(0, 10));
+    assert_eq!(script.tickers.lock().unwrap().len(), 2);
+    script.now.store(10 * 60 * 1000, Ordering::SeqCst);
+    assert!(script.tick(0), "the sweep");
+    assert!(script.events().iter().any(|e| e == "stop ticker"));
+    assert!(!script.tick(1), "the source's job runs no more");
+}
+
 /// A build without the sweep of the sources that went away (`advanced-retention`, off in the
 /// zenoh-pico preset) starts no retention job: a recovering subscriber that asks for no periodic
 /// re-ask is declared on an engine that runs no periodic jobs. Turned red by the retention job's
@@ -1720,9 +2042,19 @@ fn the_startup_get_holds_live_samples_until_the_history_is_in() {
         delivered.lock().unwrap().is_empty(),
         "held while the history is out"
     );
+    assert_eq!(
+        script.gets.lock().unwrap()[1].parameters,
+        "_sn=..;_anyke",
+        "the held sample asks its source"
+    );
     script.reply(0, 0, &reply(0, 10));
     script.reply(0, 0, &reply(1, 11));
     script.end_leg(0, 0);
+    assert!(
+        delivered.lock().unwrap().is_empty(),
+        "the source's own get is still out"
+    );
+    script.end_leg(1, 0);
     assert_eq!(*delivered.lock().unwrap(), [10, 11, 12]);
 }
 
@@ -1822,6 +2154,70 @@ fn an_adv_key_without_a_numbered_id_asks_nothing_in_either_arm() {
         token_id: 2,
     });
     assert_eq!(script.get_count(), asked + 2, "the token asks its cache");
+}
+
+/// A subscriber under zenoh-pico's contract reads a publisher's key in each arm as zenoh-pico
+/// does, and asks a source's cache on the key zenoh-pico writes: zenoh's text of the zid, the id 0
+/// and the zid of zero bytes ask nothing in either arm, and zenoh-pico's text asks in each, the
+/// get's key spelling the zid in 32 digits. Turned red by an arm that reads with zenoh's reader
+/// under this contract, or a get key written in zenoh's text.
+#[test]
+fn a_zenoh_pico_subscriber_reads_and_asks_in_zenoh_picos_text_in_each_arm() {
+    let script = Script::new(1);
+    let options = AdvancedSubscriberOptions::new()
+        .with_recovery(RecoveryConfig::new().with_heartbeat())
+        .with_history(HistoryConfig::new().detect_late_publishers())
+        .with_contract(AdvancedContract::ZenohPico);
+    let (_subscriber, _delivered, _misses) = recording(&script, options);
+    // The startup get ends with nothing.
+    script.end_leg(0, 0);
+    let asked = script.get_count();
+    let wide = String::from_utf8(wz_session_core::zid_hex::wide_hex(&[0x02]).to_vec())
+        .expect("hex digits");
+    let refused = [
+        format!("demo/data/@adv/pub/{}/7/_", publisher_hex()),
+        format!("demo/data/@adv/pub/{wide}/0/_"),
+        "demo/data/@adv/pub/00000000000000000000000000000000/7/_".to_owned(),
+    ];
+    let mut tokens = script.token_callback(0);
+    let mut heartbeat = script.callback(1);
+    for keyexpr in &refused {
+        tokens(LivelinessSample {
+            kind: LivelinessSampleKind::Put,
+            keyexpr: keyexpr.as_str(),
+            token_id: 1,
+        });
+        let mut beacon = Sample::new_put(keyexpr.clone(), z_serialize::<u32>(&4));
+        beacon.source_info = None;
+        heartbeat(&beacon);
+        assert_eq!(script.get_count(), asked, "{keyexpr} asks nothing");
+    }
+    let mut beacon = Sample::new_put(
+        format!("demo/data/@adv/pub/{wide}/7/_"),
+        z_serialize::<u32>(&4),
+    );
+    beacon.source_info = None;
+    heartbeat(&beacon);
+    assert_eq!(
+        script.get_count(),
+        asked + 1,
+        "the beacon asks for its range"
+    );
+    assert_eq!(
+        script.gets.lock().unwrap()[asked].keyexpr,
+        crate::advanced_ke::recovery_get_ke("demo/data", &wide, 7)
+    );
+    let numbered = format!("demo/data/@adv/pub/{wide}/8/_");
+    tokens(LivelinessSample {
+        kind: LivelinessSampleKind::Put,
+        keyexpr: &numbered,
+        token_id: 2,
+    });
+    assert_eq!(script.get_count(), asked + 2, "the token asks its cache");
+    assert_eq!(
+        script.gets.lock().unwrap()[asked + 1].keyexpr,
+        crate::advanced_ke::recovery_get_ke("demo/data", &wide, 8)
+    );
 }
 
 /// A subscriber of every entity holds one count of its engine, which it retracts all of them on,
@@ -2277,12 +2673,23 @@ fn shared_on_key(
             handle,
             // Written as the host writes it: retransmitting, the startup get in flight, no
             // bound on the samples held back for it.
-            |cell, span| State::write_in(cell, super::HoldBack::inline(span), true, 1, usize::MAX),
+            |cell, span| {
+                State::write_in(
+                    cell,
+                    super::HoldBack::inline(span),
+                    true,
+                    1,
+                    usize::MAX,
+                    false,
+                    crate::advanced_contract::AdvancedContract::Zenoh,
+                )
+            },
             on_sample,
             None,
             base_keyexpr,
             Locality::SessionLocal,
             1_000,
+            crate::advanced_contract::AdvancedContract::Zenoh,
             super::PlaceBack::Boxed,
         );
     }
@@ -2406,17 +2813,17 @@ fn a_get_the_engine_refuses_ends_at_once() {
     let script = Script::new(1);
     let delivered = Arc::new(Mutex::new(Vec::new()));
     let shared = shared_on(&script, &delivered);
+    script.gets_refused.store(true, Ordering::SeqCst);
     shared.walk(Entry::Sample(&SampleRef::of(&sample(0, 10))));
     assert_eq!(
         script.get_count(),
         0,
-        "a live sample during the history asks nothing"
+        "the source's get the held sample asks is refused"
     );
     assert!(
         delivered.lock().unwrap().is_empty(),
         "a live sample is held while the history is in flight"
     );
-    script.gets_refused.store(true, Ordering::SeqCst);
 
     super::issue_get(
         shared,
@@ -2433,6 +2840,168 @@ fn a_get_the_engine_refuses_ends_at_once() {
     );
 }
 
+/// Fill what `subscriber`'s machine keeps of what its engine refused, so its next walk's staging
+/// takes nothing: the walk's own hand-out empties it.
+fn fill_staging(subscriber: &EngineSubscriber) {
+    let place = subscriber.rows.gets.expect("the part's place");
+    // SAFETY: the part stands while the subscriber does, and no walk or hand-out of its column
+    // runs: this test's thread makes them all, and none is under way.
+    let shared = unsafe { &*(place as *const super::Shared<Arc<dyn SessionEngine>>) };
+    // SAFETY: as above: the machine is this call's alone.
+    unsafe { (*shared.state.get()).fill_kept() };
+}
+
+/// The uhlc token of the test's publisher.
+fn timestamped_token() -> String {
+    format!("demo/data/@adv/pub/{}/uhlc/_", publisher_hex())
+}
+
+/// A recovery get the walk's staging can neither take nor keep does not go out, and its source's
+/// mark is taken back, so the source's next sample asks again. Turned red by a refused ask that
+/// leaves the mark standing (`stage_recovery`), which asks the source nothing again.
+#[test]
+fn a_recovery_ask_the_staging_cannot_keep_is_asked_again_by_the_next_sample() {
+    let script = Script::new(1);
+    let options = AdvancedSubscriberOptions::new().with_recovery(RecoveryConfig::new());
+    let (subscriber, delivered, _misses) = recording(&script, options);
+    let mut live = script.callback(0);
+    live(&sample(0, 10));
+    fill_staging(&subscriber);
+    live(&sample(2, 12));
+    assert_eq!(script.get_count(), 0, "the full staging sent no get");
+    live(&sample(3, 13));
+    assert_eq!(script.get_count(), 1, "the next sample asks again");
+    assert_eq!(script.gets.lock().unwrap()[0].parameters, "_sn=1..;_anyke");
+    assert_eq!(*delivered.lock().unwrap(), [10], "the gap holds 12 and 13");
+}
+
+/// A late publisher's history get the walk's staging cannot keep does not go out, and its source's
+/// mark is taken back, so the publisher's next token asks again. Turned red by a refused ask that
+/// leaves the mark standing (`walk_late_publisher`).
+#[test]
+fn a_late_publishers_ask_the_staging_cannot_keep_is_asked_again_by_its_next_token() {
+    let script = Script::new(1);
+    let options = AdvancedSubscriberOptions::new()
+        .with_recovery(RecoveryConfig::new())
+        .with_history(HistoryConfig::new().detect_late_publishers());
+    let (subscriber, _delivered, _misses) = recording(&script, options);
+    script.end_leg(0, 0);
+    let token = format!("demo/data/@adv/pub/{}/7/_", publisher_hex());
+    let mut sink = script.token_callback(0);
+    let put = LivelinessSample {
+        kind: LivelinessSampleKind::Put,
+        keyexpr: &token,
+        token_id: 1,
+    };
+    fill_staging(&subscriber);
+    sink(put);
+    assert_eq!(script.get_count(), 1, "the startup get alone");
+    sink(put);
+    assert_eq!(script.get_count(), 2, "the next token asks again");
+    assert_eq!(
+        script.gets.lock().unwrap()[1].keyexpr,
+        crate::advanced_ke::recovery_get_ke("demo/data", &publisher_hex(), 7)
+    );
+}
+
+/// A timestamped publisher's history get, asked on the key the machine keeps of its token, lets the
+/// key go and takes its source's mark back when the walk's staging cannot keep it: refused more
+/// times than the span holds records, the next token still keeps its key and asks on it. Turned red
+/// by a refused ask that keeps the key (the span runs out of room) or leaves the mark standing.
+#[test]
+fn a_timestamped_ask_the_staging_cannot_keep_lets_its_key_go_and_is_asked_again() {
+    let script = Script::new(1);
+    let options = AdvancedSubscriberOptions::new()
+        .with_recovery(RecoveryConfig::new())
+        .with_history(HistoryConfig::new().detect_late_publishers());
+    let (subscriber, _delivered, _misses) = recording(&script, options);
+    script.end_leg(0, 0);
+    let token = timestamped_token();
+    let mut sink = script.token_callback(0);
+    let put = LivelinessSample {
+        kind: LivelinessSampleKind::Put,
+        keyexpr: &token,
+        token_id: 1,
+    };
+    for _ in 0..=State::inline_span_records() {
+        fill_staging(&subscriber);
+        sink(put);
+    }
+    assert_eq!(script.get_count(), 1, "no refused get went out");
+    sink(put);
+    assert_eq!(script.get_count(), 2, "the next token asks on its key");
+    assert_eq!(script.gets.lock().unwrap()[1].keyexpr, token);
+}
+
+/// A history get of a publisher whose id the key does not spell, refused by the walk's staging,
+/// takes the history's mark back: the history is not out, and a live sample is delivered at once.
+/// Turned red by a refused ask that leaves the history out, which holds every sample back.
+#[test]
+fn an_unidentified_publishers_ask_the_staging_cannot_keep_leaves_the_history_in() {
+    let script = Script::new(1);
+    let options = AdvancedSubscriberOptions::new()
+        .with_recovery(RecoveryConfig::new())
+        .with_history(HistoryConfig::new().detect_late_publishers());
+    let (subscriber, delivered, _misses) = recording(&script, options);
+    script.end_leg(0, 0);
+    let mut sink = script.token_callback(0);
+    fill_staging(&subscriber);
+    sink(LivelinessSample {
+        kind: LivelinessSampleKind::Put,
+        keyexpr: "demo/data/@adv/pub/zz/7/_",
+        token_id: 1,
+    });
+    assert_eq!(script.get_count(), 1, "the startup get alone");
+    let mut live = script.callback(0);
+    live(&sample(0, 10));
+    assert_eq!(*delivered.lock().unwrap(), [10], "no history holds it");
+}
+
+/// A source's job whose start the walk's staging cannot keep is not taken as started: the next
+/// history end starts it, as each upstream's history end spawns the job of a source that has
+/// none (zenoh's spawns every source's). Turned red by a refused start that marks the source's
+/// job as running (`start_job`).
+#[test]
+fn a_source_job_the_staging_cannot_keep_is_started_at_the_next_history_end() {
+    let script = Script::new(1);
+    let options = jobs_per_source(AdvancedContract::Zenoh)
+        .with_history(HistoryConfig::new().detect_late_publishers());
+    let (subscriber, _delivered, _misses) = recording(&script, options);
+    script.end_leg(0, 0);
+    let token = format!("demo/data/@adv/pub/{}/7/_", publisher_hex());
+    let mut sink = script.token_callback(0);
+    fill_staging(&subscriber);
+    sink(LivelinessSample {
+        kind: LivelinessSampleKind::Put,
+        keyexpr: &token,
+        token_id: 1,
+    });
+    assert!(
+        script.tickers.lock().unwrap().is_empty(),
+        "the refused start started nothing"
+    );
+    sink(LivelinessSample {
+        kind: LivelinessSampleKind::Put,
+        keyexpr: "demo/data/@adv/pub/zz/7/_",
+        token_id: 2,
+    });
+    assert_eq!(
+        script.get_count(),
+        2,
+        "a history get of the unidentified one"
+    );
+    assert!(
+        script.tickers.lock().unwrap().is_empty(),
+        "not while it is out"
+    );
+    script.end_leg(1, 0);
+    assert_eq!(
+        script.tickers.lock().unwrap().len(),
+        1,
+        "its end starts the source's job"
+    );
+}
+
 /// The parameters of a history get are written where the caller keeps them and lent to the get's
 /// options with the reply-keyexpr-any flag, which the get writes after them: nothing is allocated,
 /// and the get sends the selector the owned spelling builds.
@@ -2443,7 +3012,11 @@ fn a_history_gets_parameters_are_lent_and_take_no_memory() {
     let shared = shared_on(&script, &delivered);
 
     let before = allocations();
-    let parameters = super::GetParameters::history(Some(4), Some(Duration::from_millis(1_500)));
+    let parameters = super::GetParameters::history(
+        AdvancedContract::Zenoh,
+        Some(4),
+        Some(Duration::from_millis(1_500)),
+    );
     let opts = super::get_options(shared, &parameters);
     let parts = opts.query_parts();
     let lent = (
@@ -2483,7 +3056,13 @@ fn a_gets_key_is_written_in_place_and_takes_no_memory() {
     let mut history = super::FixedKey::new();
     let mut recovery = super::FixedKey::new();
     super::history_key(&mut history, "demo/data");
-    super::recovery_key(&mut recovery, "demo/data", &[0x02], 7);
+    super::recovery_key(
+        &mut recovery,
+        crate::advanced_contract::AdvancedContract::Zenoh,
+        "demo/data",
+        &[0x02],
+        7,
+    );
     let during = allocations() - before;
 
     assert_eq!(during, 0, "writing a get's key allocates nothing");
@@ -2508,7 +3087,7 @@ fn every_get_is_asked_on_the_key_its_data_names() {
     let script = Script::new(1);
     let delivered = Arc::new(Mutex::new(Vec::new()));
     let shared = shared_on(&script, &delivered);
-    let parameters = super::GetParameters::history(Some(2), None);
+    let parameters = super::GetParameters::history(AdvancedContract::Zenoh, Some(2), None);
     for on in [
         super::GetOn::History,
         super::GetOn::Source(&[0x02], 7),
@@ -2564,7 +3143,7 @@ fn a_history_get_whose_key_does_not_fit_ends_at_once() {
     super::ask(
         shared,
         super::GetOn::History,
-        &super::GetParameters::history(None, None),
+        &super::GetParameters::history(AdvancedContract::Zenoh, None, None),
         super::Finish::History,
     );
 
@@ -2856,16 +3435,16 @@ fn lent_core_over<E: EngineHolder>(
 
 /// A recovering subscriber of the script's on `demo/data`, declared in `lent`, handing its samples
 /// to `on_sample` and its holes to `on_miss`.
-fn declared_in_lent<E: ScriptHolder>(
+fn declared_in_lent(
     script: &Arc<Script>,
-    lent: LentCore<E>,
+    lent: LentCore<Arc<dyn SessionEngine>>,
     on_sample: impl FnMut(Delivery<'_>) + Send + 'static,
     on_miss: impl FnMut(Miss) + Send + 'static,
-) -> EngineSubscriber<E> {
+) -> EngineSubscriber<Arc<dyn SessionEngine>> {
     let mut place = core::mem::MaybeUninit::uninit();
     let _ = EngineSubscriber::declare_in(
         &mut place,
-        &E::of(script),
+        &engine(script),
         "demo/data",
         &AdvancedSubscriberOptions::new().with_recovery(RecoveryConfig::new()),
         &Literal,
@@ -2886,14 +3465,14 @@ fn declared_in_lent<E: ScriptHolder>(
 /// `words` for a ring of `samples` records of one-byte samples that does `overflow` when full,
 /// recording what it delivers and the sizes of the holes it reports. The caller keeps
 /// `lent_core`, `words` and `given` past the script.
-fn lent_recording<E: ScriptHolder>(
+fn lent_recording(
     script: &Arc<Script>,
-    lent_core: &mut SubscriberCore<E>,
+    lent_core: &mut SubscriberCore<Arc<dyn SessionEngine>>,
     words: &mut Vec<u64>,
     samples: usize,
     overflow: crate::advanced_cache::Overflow,
     given: &AtomicU64,
-) -> Recorded<E> {
+) -> Recorded {
     // Each record is `demo/data` and one byte of payload.
     let lent = lent_core_over(lent_core, words, samples, 10, overflow, given);
     let delivered = Arc::new(Mutex::new(Vec::new()));
@@ -2918,7 +3497,7 @@ fn other_source(sn: u32, v: u8) -> Sample {
 /// A sample that gives up its source's wait when the lent ring is full goes on after what the
 /// source held, in order, on an engine that hands a walk's outs after the walk: the ring's records
 /// are still kept for the hand-out, so the walk's own sample finds no room to be copied into and
-/// is handed where the walk staged it. Turned red by a walk that drops its own sample when its copy
+/// is handed where the walk kept it. Turned red by a walk that drops its own sample when its copy
 /// finds no room (`Outlet::deliver`).
 #[test]
 fn a_sample_that_evicts_from_a_full_lent_ring_goes_on_after_what_it_evicts() {
@@ -3025,100 +3604,21 @@ fn a_recovered_sample_the_lent_ring_has_no_room_for_is_told_as_a_hole() {
     assert_eq!(given.load(Ordering::SeqCst), 1, "the core goes back once");
 }
 
-/// What a round's engine stages when it owes: nothing taken.
-struct Owing;
-
-impl Staged for Owing {
-    fn hand_entry(&mut self) -> bool {
-        false
-    }
-    fn hand_held(&mut self, _at: usize) -> bool {
-        false
-    }
-    fn tell_miss(&mut self, _source: EntityGlobalId, _nb: u32) -> bool {
-        false
-    }
-    fn ask(&mut self, _ask: Ask) -> bool {
-        false
-    }
-}
-
-/// What a round's engine stages with room again: everything, noted in order.
-#[derive(Default)]
-struct Taking(Vec<String>);
-
-impl Staged for Taking {
-    fn hand_entry(&mut self) -> bool {
-        self.0.push("entry".into());
-        true
-    }
-    fn hand_held(&mut self, _at: usize) -> bool {
-        self.0.push("held".into());
-        true
-    }
-    fn tell_miss(&mut self, source: EntityGlobalId, nb: u32) -> bool {
-        self.0.push(format!("miss {} of {}", nb, source.eid()));
-        true
-    }
-    fn ask(&mut self, _ask: Ask) -> bool {
-        self.0.push("ask".into());
-        true
-    }
-}
-
-/// On an engine whose round owes, a sample whose walk finds the lent ring full is gone by the time
-/// the round has room: it is staged again as a hole of its source, in its place. Turned red by a
-/// walk that drops it when its copy finds no room (`Outlet::deliver`), or a restage that skips it.
-#[test]
-fn a_sample_a_round_owes_with_the_lent_ring_full_is_staged_again_as_a_hole() {
-    let given = AtomicU64::new(0);
-    let mut core = SubscriberCore::<Rounds>::vacant();
-    let mut words = Vec::new();
-    let script = Script::new(1);
-    let (subscriber, delivered, _) = lent_recording(
-        &script,
-        &mut core,
-        &mut words,
-        2,
-        crate::advanced_cache::Overflow::RefuseNew,
-        &given,
-    );
-    let column = script.columns.lock().unwrap()[0].1.column;
-
-    for sn in 0..3 {
-        let live = sample(sn, 10 + u8::try_from(sn).expect("a small sn"));
-        // SAFETY: the test's thread alone walks the column, which stands while its row does.
-        unsafe { column.walk(Entry::Sample(&SampleRef::of(&live)), 0, &mut Owing) };
-    }
-    let mut taking = Taking::default();
-    // SAFETY: as above.
-    unsafe { column.walk(Entry::Owed, 0, &mut taking) };
-    assert_eq!(
-        taking.0,
-        ["held", "held", "miss 1 of 7"],
-        "sn 0 and 1 were copied, sn 2 found no room"
-    );
-    assert!(delivered.lock().unwrap().is_empty(), "nothing was handed");
-
-    drop(subscriber);
-    drop(script);
-    assert_eq!(given.load(Ordering::SeqCst), 1, "the core goes back once");
-}
-
 /// A sample of no source on `demo/data` with `payload`.
 fn unsourced(payload: Vec<u8>) -> Sample {
     Sample::new_put("demo/data", payload)
 }
 
-/// On an engine whose round owes, a sample of no source whose walk finds the lent ring full is
-/// gone by the time the round has room, and no listener can be told of a hole of no source: it is
-/// counted in the count its host lent. Turned red by a restage that lets its place go uncounted
-/// (`State::restage`), or a walk that does not move the count to its host (`walk_machine`).
+/// A walk's own sample the lent ring has no room to copy is kept as its place: the walk's
+/// hand-out, lent the sample, hands it there, after what the walks before it kept; a hand-out lent
+/// none tells it as a hole of its source, or with no source counts it in the count its host lent.
+/// Turned red by a walk that drops its sample when its copy finds no room (`Outlet::deliver`), or
+/// a hand-out that lets a kept place go untold and uncounted (`hand_machine`).
 #[test]
-fn a_sample_of_no_source_a_round_owes_with_the_lent_ring_full_is_counted_lost() {
+fn a_walks_own_sample_kept_as_its_place_is_handed_lent_or_told_lost() {
     let given = AtomicU64::new(0);
     let losses = AtomicU64::new(0);
-    let mut core = SubscriberCore::<Rounds>::vacant();
+    let mut core = SubscriberCore::<Arc<dyn SessionEngine>>::vacant();
     let mut words = Vec::new();
     let script = Script::new(1);
     let lent = lent_core_over(
@@ -3131,24 +3631,68 @@ fn a_sample_of_no_source_a_round_owes_with_the_lent_ring_full_is_counted_lost() 
     );
     // SAFETY: `losses` outlives the subscriber and every holder of its part, dropped after both.
     let lent = unsafe { lent.counting_losses_in(core::ptr::NonNull::from(&losses)) };
-    let subscriber = declared_in_lent(&script, lent, |_: Delivery<'_>| {}, |_: Miss| {});
+    let delivered: Arc<Mutex<Vec<u8>>> = Arc::default();
+    let misses: Arc<Mutex<Vec<u32>>> = Arc::default();
+    let (d, m) = (Arc::clone(&delivered), Arc::clone(&misses));
+    let subscriber = declared_in_lent(
+        &script,
+        lent,
+        move |s: Delivery<'_>| d.lock().unwrap().push(s.view().payload()[0]),
+        move |miss: Miss| m.lock().unwrap().push(miss.nb()),
+    );
     let column = script.columns.lock().unwrap()[0].1.column;
+    // Three walks with no hand-out between: the first two fill the ring of two records, the third
+    // finds no room and is kept as its place. Then one hand-out, lent the third sample or none.
+    let three_then_hand = |first: [Sample; 2], last: &Sample, lend: bool| {
+        for live in &first {
+            // SAFETY: the test's thread alone walks and hands on the column, which stands while
+            // its row does.
+            unsafe { column.walk(Entry::Sample(&SampleRef::of(live)), 0) };
+        }
+        let last = SampleRef::of(last);
+        // SAFETY: as above; what is lent is the sample of the walk just made.
+        unsafe {
+            column.walk(Entry::Sample(&last), 0);
+            column.hand_out(lend.then_some(&last));
+        }
+    };
 
-    for v in 0..3 {
-        let live = unsourced(vec![v]);
-        // SAFETY: the test's thread alone walks the column, which stands while its row does.
-        unsafe { column.walk(Entry::Sample(&SampleRef::of(&live)), 0, &mut Owing) };
-    }
+    three_then_hand(
+        [unsourced(vec![0]), unsourced(vec![1])],
+        &unsourced(vec![2]),
+        true,
+    );
+    assert_eq!(
+        *delivered.lock().unwrap(),
+        [0, 1, 2],
+        "the lent sample goes on in its place"
+    );
+    assert_eq!(losses.load(Ordering::SeqCst), 0, "nothing is lost");
+
+    three_then_hand(
+        [unsourced(vec![3]), unsourced(vec![4])],
+        &unsourced(vec![5]),
+        false,
+    );
+    assert_eq!(
+        *delivered.lock().unwrap(),
+        [0, 1, 2, 3, 4],
+        "the place lent no sample hands none"
+    );
     assert_eq!(
         losses.load(Ordering::SeqCst),
-        0,
-        "the third is kept in its place"
+        1,
+        "a sample of no source is counted"
     );
-    let mut taking = Taking::default();
-    // SAFETY: as above.
-    unsafe { column.walk(Entry::Owed, 0, &mut taking) };
-    assert_eq!(taking.0, ["held", "held"], "the first two were copied");
-    assert_eq!(losses.load(Ordering::SeqCst), 1, "the third is counted");
+
+    three_then_hand([sample(0, 10), sample(1, 11)], &sample(2, 12), false);
+    assert_eq!(*delivered.lock().unwrap(), [0, 1, 2, 3, 4, 10, 11]);
+    assert_eq!(
+        *misses.lock().unwrap(),
+        [1],
+        "a sample of a source is told as its hole"
+    );
+    assert_eq!(losses.load(Ordering::SeqCst), 1);
 
     drop(subscriber);
     drop(script);
@@ -3169,54 +3713,6 @@ impl Rng {
     }
 }
 
-/// What a round's engine took of one walk, to hand on after it.
-enum Taken {
-    Entry,
-    Out(ColumnOut),
-}
-
-/// A round's engine with room for `room` things in one walk: past them it takes nothing more.
-/// What it takes is noted for the hand-out after the walk; the gets it takes, by tag, for the
-/// test to end with a walk.
-struct Round {
-    room: usize,
-    taken: Vec<Taken>,
-    asked: Vec<u64>,
-}
-
-impl Round {
-    fn take(&mut self, taken: Taken) -> bool {
-        if self.room == 0 {
-            return false;
-        }
-        self.room -= 1;
-        self.taken.push(taken);
-        true
-    }
-}
-
-impl Staged for Round {
-    fn hand_entry(&mut self) -> bool {
-        self.take(Taken::Entry)
-    }
-    fn hand_held(&mut self, at: usize) -> bool {
-        self.take(Taken::Out(ColumnOut::Held(at)))
-    }
-    fn tell_miss(&mut self, source: EntityGlobalId, nb: u32) -> bool {
-        self.take(Taken::Out(ColumnOut::Miss { source, nb }))
-    }
-    fn ask(&mut self, ask: Ask) -> bool {
-        // A get is the engine's to ask; the test ends it with a walk instead.
-        let tag = ask.tag;
-        let took = self.room != 0;
-        if took {
-            self.room -= 1;
-            self.asked.push(tag);
-        }
-        took
-    }
-}
-
 /// The sources of the property runs: as many as the subscriber's table has rows for, so each
 /// keeps its row and its order for the run.
 const RUN_SOURCES: u8 = {
@@ -3229,123 +3725,42 @@ fn run_source(n: u8) -> EntityGlobalId {
     EntityGlobalId::new(&[0x80 + n], 7).expect("a one-byte zid")
 }
 
-/// One walk of `column` with `entry` and its hand-out: on a round's engine (`round`) with room for
-/// `room` things, the gets it took noted in `asked`; on one with no round, everything handed after
-/// the walk, its gets asked of the script.
-fn walk_once(
-    column: Column,
-    round: bool,
-    entry: Entry<'_>,
-    lent: Option<&SampleRef<'_>>,
-    room: usize,
-    asked: &mut Vec<u64>,
-) {
-    if round {
-        let mut staged = Round {
-            room,
-            taken: Vec::new(),
-            asked: Vec::new(),
-        };
-        // SAFETY: the test's thread alone walks and hands on the column, which stands while its
-        // row does; what is handed is what this walk staged, handed once.
-        unsafe {
-            column.walk(entry, 0, &mut staged);
-            for taken in &staged.taken {
-                match taken {
-                    Taken::Entry => column.hand_out(Handed::Entry(lent.expect("an entry"))),
-                    Taken::Out(out) => column.hand_out(Handed::Out(out)),
-                }
-            }
-        }
-        asked.extend(staged.asked);
-    } else {
-        // SAFETY: as above.
-        unsafe {
-            column.walk(entry, 0, &mut KeepAll);
-            column.hand_out(Handed::Kept(lent));
-        }
-    }
-}
-
 /// Walk the sample `sn` of run source `n`, or of no source for `n` past the run's sources, its
-/// payload `n` and `sn`, as [`walk_once`] does.
-fn send_once(column: Column, round: bool, n: u8, sn: u16, room: usize, asked: &mut Vec<u64>) {
+/// payload `n` and `sn`, and hand on what the walk kept, its gets asked of the script.
+fn send_once(column: Column, n: u8, sn: u16) {
     let [lo, hi] = sn.to_le_bytes();
     let mut live = Sample::new_put("demo/data", vec![n, lo, hi]);
     if n < RUN_SOURCES {
         live.source_info = Some(SourceInfo::new(&[0x80 + n], 7, u32::from(sn)));
     }
     let lent = SampleRef::of(&live);
-    walk_once(
-        column,
-        round,
-        Entry::Sample(&lent),
-        Some(&lent),
-        room,
-        asked,
-    );
-}
-
-/// The room of a walk on a round's engine: none as often as some.
-fn room_of(rng: &mut Rng) -> usize {
-    if rng.below(2) == 0 {
-        0
-    } else {
-        usize::try_from(rng.below(4)).expect("a small room")
+    // SAFETY: the test's thread alone walks and hands on the column, which stands while its row
+    // does; what is handed is what this walk kept, handed once.
+    unsafe {
+        column.walk(Entry::Sample(&lent), 0);
+        column.hand_out(Some(&lent));
     }
 }
 
-/// Take everything a round owes and end every get, until nothing is left of either.
-fn settle(column: Column, round: bool, script: &Script, asked: &mut Vec<u64>) {
+/// End every get the script was asked, until none is left.
+fn settle(script: &Script) {
     for _ in 0..10_000 {
-        if round {
-            walk_once(column, round, Entry::Owed, None, usize::MAX, asked);
-            if asked.is_empty() {
-                return;
-            }
-            for tag in core::mem::take(asked) {
-                walk_once(
-                    column,
-                    round,
-                    Entry::GetEnd { tag },
-                    None,
-                    usize::MAX,
-                    asked,
-                );
-            }
-        } else {
-            let Some(get) = (0..script.get_count()).find(|&get| !script.get_over(get)) else {
-                return;
-            };
-            script.end_leg(get, 0);
-        }
+        let Some(get) = (0..script.get_count()).find(|&get| !script.get_over(get)) else {
+            return;
+        };
+        script.end_leg(get, 0);
     }
 }
 
 /// One property run: 400 random samples of the run's sources and of none, with gaps and
-/// reorders, walked into a subscriber of a lent ring of `samples` records; on a round's engine
-/// (`round`) walked with random room, owed walks and get ends between them, on an engine with no
-/// round handed after each walk and its gets ended at random; then everything settled, and each
-/// source closed with one more sample. Each source's samples sent or skipped are delivered in
-/// order or told as its holes, and each sample of no source is delivered or counted lost.
-fn property_run(seed: u64, round: bool, samples: usize, overflow: crate::advanced_cache::Overflow) {
-    if round {
-        property_run_on::<Rounds>(seed, round, samples, overflow);
-    } else {
-        property_run_on::<Arc<dyn SessionEngine>>(seed, round, samples, overflow);
-    }
-}
-
-/// [`property_run`] with the script's engine held by `E`: [`Rounds`] for a round's engine.
-fn property_run_on<E: ScriptHolder>(
-    seed: u64,
-    round: bool,
-    samples: usize,
-    overflow: crate::advanced_cache::Overflow,
-) {
+/// reorders, walked into a subscriber of a lent ring of `samples` records, each walk's outs
+/// handed after it and its gets ended at random; then everything settled, and each source closed
+/// with one more sample. Each source's samples sent or skipped are delivered in order or told as
+/// its holes, and each sample of no source is delivered or counted lost.
+fn property_run(seed: u64, samples: usize, overflow: crate::advanced_cache::Overflow) {
     let given = AtomicU64::new(0);
     let losses = AtomicU64::new(0);
-    let mut core = SubscriberCore::<E>::vacant();
+    let mut core = SubscriberCore::<Arc<dyn SessionEngine>>::vacant();
     let mut words = Vec::new();
     let script = Script::new(1);
     // Each record is `demo/data` and three bytes of payload.
@@ -3367,7 +3782,6 @@ fn property_run_on<E: ScriptHolder>(
     );
     let column = script.columns.lock().unwrap()[0].1.column;
     let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
-    let mut asked: Vec<u64> = Vec::new();
     let sources = usize::from(RUN_SOURCES);
     let mut next = vec![0u16; sources];
     let mut first: Vec<Option<u16>> = vec![None; sources];
@@ -3378,8 +3792,7 @@ fn property_run_on<E: ScriptHolder>(
         let pick = rng.below(100);
         if pick < 8 {
             unsourced_sent += 1;
-            let room = room_of(&mut rng);
-            send_once(column, round, u8::MAX, 0, room, &mut asked);
+            send_once(column, u8::MAX, 0);
         } else if pick < 70 {
             let n = u8::try_from(rng.below(u64::from(RUN_SOURCES))).expect("a source");
             let at = usize::from(n);
@@ -3397,50 +3810,33 @@ fn property_run_on<E: ScriptHolder>(
                 late.push((n, sn));
                 continue;
             }
-            let room = room_of(&mut rng);
-            send_once(column, round, n, sn, room, &mut asked);
+            send_once(column, n, sn);
         } else if pick < 80 {
             if !late.is_empty() {
                 let at = usize::try_from(rng.below(late.len() as u64)).expect("an index");
                 let (n, sn) = late.swap_remove(at);
-                let room = room_of(&mut rng);
-                send_once(column, round, n, sn, room, &mut asked);
+                send_once(column, n, sn);
             }
         } else if pick < 90 {
-            if round {
-                let room = room_of(&mut rng);
-                walk_once(column, round, Entry::Owed, None, room, &mut asked);
-            }
-        } else if round {
-            if !asked.is_empty() {
-                let at = usize::try_from(rng.below(asked.len() as u64)).expect("an index");
-                let tag = asked.swap_remove(at);
-                let room = room_of(&mut rng);
-                walk_once(column, round, Entry::GetEnd { tag }, None, room, &mut asked);
-            }
+            // A step that walks nothing: the gets out stay out a while longer.
         } else if let Some(get) = (0..script.get_count()).find(|&get| !script.get_over(get)) {
             script.end_leg(get, 0);
         }
     }
     for (n, sn) in core::mem::take(&mut late) {
-        let room = room_of(&mut rng);
-        send_once(column, round, n, sn, room, &mut asked);
+        send_once(column, n, sn);
     }
-    settle(column, round, &script, &mut asked);
+    settle(&script);
     // A sample lost after a source's last is no hole until a later one shows it, as on the wire:
     // each source closes with one more, settled alone, so its ring has room for it.
     for n in 0..RUN_SOURCES {
         let at = usize::from(n);
         if first[at].is_some() {
-            send_once(column, round, n, next[at], usize::MAX, &mut asked);
+            send_once(column, n, next[at]);
             next[at] += 1;
-            settle(column, round, &script, &mut asked);
+            settle(&script);
         }
     }
-    assert!(
-        asked.is_empty(),
-        "seed {seed}: every get the round took ended"
-    );
     assert!(
         script.gets_over(),
         "seed {seed}: every get the script was asked ended"
@@ -3488,25 +3884,22 @@ fn property_run_on<E: ScriptHolder>(
 }
 
 /// Random holes and samples of every source the table has rows for and of none, in random order,
-/// walked by a round's engine that owes for many walks and by one with no round, into lent rings
-/// of one to four records of each overflow: the staging's queue never fills (its pushes assert so
-/// in a test build), each source's samples are delivered in order or told as its holes, and each
-/// sample of no source is delivered or counted. Turned red by a bound below what the staging keeps
-/// (`kept_outs`), a hole neither joined, kept nor counted (`Staging::keep_hole`), or a loss that
-/// goes untold and uncounted.
+/// walked with each walk's outs handed after it into lent rings of one to four records of each
+/// overflow: the staging's queue never fills (its pushes assert so in a test build), each source's
+/// samples are delivered in order or told as its holes, and each sample of no source is delivered
+/// or counted. Turned red by a bound below what the staging keeps (`kept_outs`), a hole neither
+/// joined, kept nor counted (`Staging::keep_hole`), or a loss that goes untold and uncounted.
 #[test]
 fn random_holes_and_samples_over_many_walks_never_fill_the_staging_and_lose_nothing_untold() {
     use crate::advanced_cache::Overflow;
-    for seed in 1..=12u64 {
-        for round in [true, false] {
-            let samples = usize::try_from(seed % 4).expect("a small ring") + 1;
-            let overflow = if seed % 2 == 0 {
-                Overflow::EvictOldest
-            } else {
-                Overflow::RefuseNew
-            };
-            property_run(seed, round, samples, overflow);
-        }
+    for seed in 1..=24u64 {
+        let samples = usize::try_from(seed % 4).expect("a small ring") + 1;
+        let overflow = if seed % 2 == 0 {
+            Overflow::EvictOldest
+        } else {
+            Overflow::RefuseNew
+        };
+        property_run(seed, samples, overflow);
     }
 }
 

@@ -18,7 +18,7 @@
 //! tell them which links to read run here as they run on a host. The stand-in's end waits in its
 //! own loop, as the stand-in of the host tests does.
 //!
-//! An end receives as the host's datagram link does (`UdpDriver`): it lends each datagram from a
+//! An end receives as the host's datagram link does (`DatagramFlow`): it lends each datagram from a
 //! buffer of its own, where the datagram lies until the end's next receive, and lends one it was
 //! told to keep again from there. The round's form reads a record's parts only where its link
 //! lent them, so an end that handed out a copy would have every sample with a payload refused.
@@ -63,9 +63,7 @@ use wz_runtime_coop::session_drive::{
     Dialled, LinkListener, LinkOpenError, LinkProto, LinkWait, LinkWaits, Locator, OpenedLink,
     PendingDial, SessionDatagramLink, SessionLinks, SessionRole, StackWake, WaitOn,
 };
-use wz_runtime_coop::stream_link::{
-    LengthPrefix, NoDial, StreamDial, StreamDriver, StreamEnds, StreamListen, StreamSocket,
-};
+use wz_runtime_coop::stream_link::{NoDial, StreamDial, StreamEnds, StreamListen, StreamSocket};
 use wz_runtime_coop::udp_link::{DatagramSocket, Received};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::datagram_peer::PeerBinding;
@@ -141,6 +139,28 @@ pub(super) const SEEDS: [u64; 8] = [
     0x1234_5678_9abc_def0,
     u64::MAX,
 ];
+
+/// `policy` with the session's stream links keeping what their streams did not take (the
+/// `tx-stream-owed` policy on), what a test of a stream that fills stands on: a link that writes
+/// each frame whole waits inside its write for room the world withholds. The build carries the
+/// capability, so its policy admits on.
+#[cfg(feature = "tx-stream-owed")]
+pub(super) fn owing(
+    mut policy: wz_session_core::policy::SessionPolicy,
+) -> wz_session_core::policy::SessionPolicy {
+    policy
+        .select_tx_stream_owed(wz_session_core::policy::TxStreamOwed::On)
+        .expect("a build carrying tx-stream-owed admits it on");
+    policy
+}
+
+/// [`each_seed`] for a test whose sessions open with the `tx-stream-owed` policy on
+/// ([`owing`]), which the build is held to admit before the first seed runs.
+#[cfg(feature = "tx-stream-owed")]
+pub(super) fn each_owing_seed(test: impl Fn(u64)) {
+    let _ = owing(wz_session_core::policy::SessionPolicy::defaults());
+    each_seed(test);
+}
 
 /// Run `test` under each of [`SEEDS`] in order. The first seed it fails under fails the test,
 /// that seed named in the message: a run of one seed is a function of it, so the seed is all a
@@ -746,7 +766,7 @@ impl TxStore for SimTx {
 
 /// One end of a link on the simulated network: its session's outbound sink and its drive loop's
 /// inbound pump in one object. It names no wait for its room and has room at once, as the UDP
-/// link it stands in for (`UdpDriver`) does: a socket takes a datagram whole, so what fills is a
+/// link it stands in for (`DatagramFlow`) does: a socket takes a datagram whole, so what fills is a
 /// stream's (`SimStream`).
 pub(super) struct SimEnd {
     net: Net,
@@ -842,7 +862,7 @@ impl BoxedLinkDriver for SimEnd {
         Some(LinkEnds::ip(LinkProto::Udp.kind(), self.local, peer))
     }
 
-    // The end reports itself as the UDP link it stands in for reports itself (`UdpDriver`), so a
+    // The end reports itself as the UDP link it stands in for reports itself (`DatagramFlow`), so a
     // face's row reads its kind from the link the world gives as it reads it on a host.
     fn link_subject(&self) -> Option<&LinkSubject> {
         Some(LinkProto::Udp.subject())
@@ -1368,9 +1388,6 @@ impl DatagramSocket for SimUdpSocket {
         *error == AddressHeld
     }
 
-    // Every socket of the world names the handle a wait finds it ready by.
-    const NAMES_INPUT_WAIT: bool = true;
-
     wz_runtime_coop::with_heap_link_seams! {
         type Waits = SimWaits;
 
@@ -1494,18 +1511,6 @@ pub(super) struct SimStream {
 impl StreamSocket for SimStream {
     type Error = StreamReset;
 
-    type Link<
-        B: wz_runtime_coop::link_storage::RxStore + 'static,
-        X: TxStore + 'static,
-        W: wz_runtime_coop::session_drive::InputWaiter,
-    >
-        = StreamDriver<Self, B, X, LengthPrefix, W>
-    where
-        Self: 'static;
-
-    // Every stream of the world names the handle a wait finds it ready by.
-    const NAMES_INPUT_WAIT: bool = true;
-
     const WRITES_NOW: bool = true;
 
     fn ends(&self) -> StreamEnds<'_> {
@@ -1562,7 +1567,7 @@ impl Drop for SimStream {
 /// The engine's own IP links over the world's datagram sockets and streams, each held by its
 /// session's sink as the engine's form holds a link, waited on by their owner as the host's links
 /// the engine opens are (`Sim::open_ip`).
-pub(super) type SimIpLinks = <IpLinks<SimUdpSocket, SimTcpDial, NoDial, NoGroups, crate::LinkCount> as crate::ComposedLinks>::WaitedByOwner;
+pub(super) type SimIpLinks = IpLinks<SimUdpSocket, SimTcpDial, NoDial, NoGroups, crate::LinkCount>;
 
 /// The engine a test opens over `SimIpLinks`.
 pub(super) type IpEngine = CoopEngine<SimIpLinks, SetClock>;
@@ -1570,7 +1575,6 @@ pub(super) type IpEngine = CoopEngine<SimIpLinks, SetClock>;
 /// The engine a test opens over the closed set the engine composes of `SimIpLinks`
 /// (`ComposedLinks::Closed`): each link held by its sink alone where the read steps each link in
 /// its face's row.
-#[cfg(not(wz_round))]
 pub(super) type ClosedIpEngine = CoopEngine<<SimIpLinks as crate::ComposedLinks>::Closed, SetClock>;
 
 /// What the simulation of this thread holds: its stand-ins, the bounds of the waits the session
@@ -1864,8 +1868,24 @@ impl Sim {
     /// The session `config` opens on the simulated network, on the simulation's clock, its
     /// entropy the seed's. The open's waits turn the world, so a stand-in answers its handshake.
     pub(super) fn open(&self, config: CoopConfig) -> EngineHold<SimEngine> {
-        let engine = CoopEngine::open(self.links(), self.clock(), self.entropy(), config)
-            .expect("the session opens");
+        let policy = crate::engine::resolve_policy(&config);
+        self.open_under(config, policy)
+    }
+
+    /// [`Self::open`] under `policy`, the snapshot of the session's policies a test selected.
+    pub(super) fn open_under(
+        &self,
+        config: CoopConfig,
+        policy: wz_session_core::policy::SessionPolicy,
+    ) -> EngineHold<SimEngine> {
+        let engine = CoopEngine::open_with_policy(
+            self.links(),
+            self.clock(),
+            self.entropy(),
+            config,
+            policy,
+        )
+        .expect("the session opens");
         opened_on(&engine, SESSION_HOST);
         engine
     }
@@ -1929,6 +1949,15 @@ impl Sim {
             .expect("the session opens")
     }
 
+    /// [`Self::open_ip`] with its stream links keeping what their streams did not take
+    /// ([`owing`]), in a test run by [`each_owing_seed`].
+    #[cfg(feature = "tx-stream-owed")]
+    pub(super) fn open_ip_owing(&self, config: CoopConfig) -> EngineHold<IpEngine> {
+        let policy = owing(crate::engine::resolve_policy(&config));
+        self.open_ip_keyed(SESSION_HOST, config, policy, crate::OpenKeyIds::none())
+            .expect("the session opens")
+    }
+
     /// [`Self::open_ip_on`] under `policy`, holding the key ids `key_ids` names
     /// (`CoopEngine::open_with_key_ids`): its answer handed back, so a test holds an open to its
     /// refusal as well as to the session it opens.
@@ -1954,7 +1983,6 @@ impl Sim {
 
     /// [`Self::open_ip`] over the closed set the engine composes of the same links
     /// ([`ClosedIpEngine`]).
-    #[cfg(not(wz_round))]
     pub(super) fn open_ip_closed(&self, config: CoopConfig) -> EngineHold<ClosedIpEngine> {
         let engine = CoopEngine::open(
             IpLinks::new(SESSION_HOST, SimTcpDial::on(SESSION_HOST))
@@ -2078,6 +2106,21 @@ impl Sim {
     /// open ([`Self::hand`]): its open's waits turn the sessions handed over before it.
     pub(super) fn open_handed(&self, host: IpAddr, config: CoopConfig) -> HandedSession {
         self.hand(self.open_ip_on(host, config))
+    }
+
+    /// [`Self::open_handed`] under `policy`, the snapshot of the session's policies a test
+    /// selected.
+    #[cfg(feature = "listen")]
+    pub(super) fn open_handed_under(
+        &self,
+        host: IpAddr,
+        config: CoopConfig,
+        policy: wz_session_core::policy::SessionPolicy,
+    ) -> HandedSession {
+        self.hand(
+            self.open_ip_keyed(host, config, policy, crate::OpenKeyIds::none())
+                .expect("the session opens"),
+        )
     }
 
     /// A router stand-in accepting at [`STAND_IN_AT`], with the router's catch-all subscriber or
@@ -2243,7 +2286,6 @@ impl Sim {
     /// (`LinkDropCause::WriterGone`) and reaches nothing, as a host's socket whose sends fail for
     /// good: a session learns of it only from the drop of its first write after, which closes its
     /// link's gate to the sends that follow.
-    #[cfg(feature = "query")]
     pub(super) fn lose_writes_to(&self, peer: SocketAddr) {
         self.net.state().writes_lost.insert(peer);
     }
@@ -2273,7 +2315,7 @@ impl Sim {
     /// Have the world's links keep no datagram from now on (`SessionDatagramLink::keeps_input`):
     /// a read that stops part-way cannot read on from where it stopped, as on a link that receives
     /// into no buffer of its own.
-    #[cfg(all(not(wz_round), feature = "listen"))]
+    #[cfg(feature = "listen")]
     pub(super) fn links_keep_nothing(&self) {
         WORLD.with(|world| world.keeps_nothing.set(true));
     }
@@ -2919,7 +2961,7 @@ fn a_dial_meets_its_plan_on_the_session_clock() {
 }
 
 /// A datagram end names no wait for its room and has room at once, as the UDP link it stands in
-/// for does (`UdpDriver`): a socket takes a datagram whole, so the room the test withholds from a
+/// for does (`DatagramFlow`): a socket takes a datagram whole, so the room the test withholds from a
 /// peer is a stream's and leaves the end that dialled the peer as it was. The CONTROL is a stream
 /// to the same peer, which the same withholding leaves with none. Turned red by an end that names
 /// a wait for room, which a session holds a room's place for where the host's datagram link makes
@@ -3307,10 +3349,10 @@ fn a_wait_is_at_rest_only_while_the_world_rests_by_its_facts() {
 
     const WAITS: usize = 256;
 
-    each_seed(|seed| {
+    each_owing_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
-        let engine = sim.open_ip(CoopConfig {
+        let engine = sim.open_ip_owing(CoopConfig {
             endpoints: vec![format!("tcp/{STAND_IN_AT}")],
             ..sim.config()
         });
@@ -3828,7 +3870,6 @@ fn a_session_over_the_engines_own_links_meets_the_stand_in_through_the_worlds_so
 /// The same walk over the links counted (`Sim::open_ip`) passes first: a failure of the owned
 /// walk alone is the ownership's. Turned red by a drop order that lets a link go early. Run under
 /// each seed of `SEEDS`.
-#[cfg(not(wz_round))]
 #[test]
 fn a_session_over_owned_closed_links_meets_the_stand_in_again_after_a_loss() {
     // A session that dials again once its link is lost: without a redial wait it ends there. Its
@@ -3856,7 +3897,6 @@ fn a_session_over_owned_closed_links_meets_the_stand_in_again_after_a_loss() {
 /// The walk of [`a_session_over_owned_closed_links_meets_the_stand_in_again_after_a_loss`] on
 /// `engine`, up on `router`: a push heard, the link lost when `router` closes it, and the
 /// link up again on a new stand-in. `what` names the run in each failure.
-#[cfg(not(wz_round))]
 fn meets_loses_and_meets_again<L: CoopLinks + 'static>(
     sim: &Sim,
     engine: &CoopEngine<L, SetClock>,
@@ -3947,8 +3987,11 @@ fn a_stand_in_asks_a_query_and_hears_its_reply_and_final() {
                 complete: false,
                 allowed_origin: Locality::Remote,
                 sink: wz_capi_port::QueryableSink::shared(move |query, out, _| {
-                    out.reply_keyed(query.keyexpr(), b"one")
-                        .expect("a reply on the query's own key");
+                    out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                        query.keyexpr,
+                        b"one",
+                    ))
+                    .expect("a reply on the query's own key");
                 }),
             },
         )
@@ -4077,10 +4120,10 @@ fn an_unread_end_and_an_untaken_connection_wait_for_their_readers() {
 fn neither_input_waiting_nor_a_write_owed_is_rest() {
     use wz_session_core::publish_options::PublishOptions;
 
-    each_seed(|seed| {
+    each_owing_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
-        let engine = sim.open_ip(CoopConfig {
+        let engine = sim.open_ip_owing(CoopConfig {
             endpoints: vec![format!("tcp/{STAND_IN_AT}")],
             ..sim.config()
         });

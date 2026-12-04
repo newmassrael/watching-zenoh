@@ -7,7 +7,7 @@
 //! `const` context. Making the cell, filling it and reading it take no memory.
 //!
 //! A filled cell is read with one atomic load. The threads that find it empty take a
-//! [`RawLock`] of the cell's own, so one of them runs the maker and the rest wait for its value
+//! [`HostLock`] of the cell's own, so one of them runs the maker and the rest wait for its value
 //! rather than make a second. A maker that panics leaves the cell empty and lets the lock go, and
 //! the next caller makes the value again, as `std`'s does; without `std` a panic aborts.
 
@@ -16,14 +16,14 @@ use core::fmt;
 use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use crate::RawLock;
+use crate::HostLock;
 
 /// A value made once, by the first caller of [`Self::get_or_init`].
 pub struct OnceLock<T> {
     /// Set once `value` holds the value, never cleared while the cell lives.
     filled: AtomicBool,
     /// Taken by a caller that found the cell empty, for as long as it makes the value.
-    making: RawLock,
+    making: HostLock,
     value: UnsafeCell<MaybeUninit<T>>,
 }
 
@@ -39,7 +39,7 @@ impl<T> OnceLock<T> {
     pub const fn new() -> Self {
         Self {
             filled: AtomicBool::new(false),
-            making: RawLock::new(),
+            making: HostLock::new(),
             value: UnsafeCell::new(MaybeUninit::uninit()),
         }
     }
@@ -102,7 +102,7 @@ impl<T: fmt::Debug> fmt::Debug for OnceLock<T> {
 }
 
 /// Lets the cell's lock go when the maker returns or unwinds.
-struct Held<'a>(&'a RawLock);
+struct Held<'a>(&'a HostLock);
 
 impl Drop for Held<'_> {
     fn drop(&mut self) {

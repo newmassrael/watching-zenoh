@@ -3,13 +3,13 @@
 
 //! A session's arena over memory the program hands over (`zext.h`, the session region doors).
 //!
-//! A config may name a region of the program's memory (`zext_config_session_region`); the session
+//! A config may name a region of the program's memory (`zext_config_set_session_region`); the session
 //! opened from it reserves its one arena there in place of the build's memory (the system's pages
 //! on a host, the heap on an image). The library keeps its record of the region in the region's
 //! first [`ZEXT_SESSION_REGION_HEAD_BYTES`]: whether a session holds it, what the last open asked
 //! of it and what a session's arena holds of it now. So the record is the region's own, needs no
 //! memory of the library's, and a program reads it by the region's address
-//! (`zext_session_region_state`).
+//! (`zext_session_region_get_state`).
 //!
 //! The region is the session's from its open until its arena is given back, when the session and
 //! every entity of it are dropped; one open at a time holds it, a second refused while it does.
@@ -71,6 +71,21 @@ const _: () = assert!(
     "the record lies in the head"
 );
 
+/// Whether every byte of the head at `base` is zero, read a word at a time through atomics, as
+/// the record's own words are read, so a record another open is writing is never read torn.
+///
+/// # Safety
+/// `base` is aligned to [`ZEXT_SESSION_REGION_ALIGN`] and starts at least
+/// [`ZEXT_SESSION_REGION_HEAD_BYTES`] readable bytes.
+unsafe fn head_is_zero(base: *const c_void) -> bool {
+    const WORDS: usize = ZEXT_SESSION_REGION_HEAD_BYTES / size_of::<usize>();
+    let words = base.cast::<AtomicUsize>();
+    (0..WORDS).all(|at| {
+        // SAFETY: the caller's: word `at` lies in the head, aligned for a word.
+        unsafe { &*words.add(at) }.load(Ordering::Acquire) == 0
+    })
+}
+
 /// Why a region is not one the library may use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NotARegion {
@@ -92,8 +107,10 @@ impl NotARegion {
 }
 
 impl RegionHead {
-    /// The record at `base`, which holds one of the library's; a head of zero bytes is taken as
-    /// a free record when `adopt`, and as none otherwise.
+    /// The record at `base`, which holds one of the library's; a head whose every byte is zero is
+    /// taken as a free record when `adopt`, and as none otherwise. A head of the program's whose
+    /// mark word alone is zero is not adopted: the record's other words would be the program's
+    /// bytes read as what an open asked and what an arena holds.
     ///
     /// # Safety
     /// `base` is null or the start of a region of at least [`ZEXT_SESSION_REGION_HEAD_BYTES`]
@@ -108,7 +125,8 @@ impl RegionHead {
         }
         // SAFETY: the caller's: the head is the library's, aligned as the record is.
         let head = unsafe { &*base.cast::<Self>() };
-        if adopt {
+        // SAFETY: as above, the head's bytes are readable and aligned for a word.
+        if adopt && unsafe { head_is_zero(base) } {
             // A head that is still zero is taken as a free record; a record is left as it is.
             let _ = head
                 .tag
@@ -184,7 +202,7 @@ impl Drop for RegionClaim {
     }
 }
 
-/// A region a config names (`zext_config_session_region`).
+/// A region a config names (`zext_config_set_session_region`).
 #[cfg(not(feature = "engine-tokio"))]
 #[derive(Clone, Copy)]
 pub(crate) struct SessionRegion {
@@ -194,7 +212,7 @@ pub(crate) struct SessionRegion {
     len: usize,
 }
 
-// SAFETY: the region is the program's memory handed to the library (`zext_config_session_region`),
+// SAFETY: the region is the program's memory handed to the library (`zext_config_set_session_region`),
 // reached through the record's atomics and, for the arena's block, by the one open that claims it.
 #[cfg(not(feature = "engine-tokio"))]
 unsafe impl Send for SessionRegion {}
@@ -226,7 +244,7 @@ impl SessionRegion {
 /// program leaves to the library from this call: the head for as long as it reads the region's
 /// record, the rest while a session's arena holds it.
 #[no_mangle]
-pub unsafe extern "C" fn zext_config_session_region(
+pub unsafe extern "C" fn zext_config_set_session_region(
     config: *mut z_loaned_config_t,
     base: *mut c_void,
     len: usize,
@@ -260,7 +278,7 @@ pub unsafe extern "C" fn zext_config_session_region(
     })
 }
 
-/// The library's record of the region at `base`, as `zext_session_region_state` reports it, into
+/// The library's record of the region at `base`, as `zext_session_region_get_state` reports it, into
 /// a struct the program sized (`crate::sized`).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -286,11 +304,11 @@ unsafe impl SizedOut for zext_session_region_state_t {
 /// nothing.
 ///
 /// # Safety
-/// `base` is null or a region a config was handed (`zext_config_session_region`), or at least
+/// `base` is null or a region a config was handed (`zext_config_set_session_region`), or at least
 /// `ZEXT_SESSION_REGION_HEAD_BYTES` readable bytes; `out` is null or a struct of
 /// `struct_size` writable bytes.
 #[no_mangle]
-pub unsafe extern "C" fn zext_session_region_state(
+pub unsafe extern "C" fn zext_session_region_get_state(
     base: *const c_void,
     out: *mut zext_session_region_state_t,
 ) -> ZResult {
@@ -331,7 +349,7 @@ mod tests {
             ..Default::default()
         };
         // SAFETY: `base` is a live region or the case the door refuses; `out` is live.
-        match unsafe { zext_session_region_state(base, &mut out) } {
+        match unsafe { zext_session_region_get_state(base, &mut out) } {
             Z_OK => Ok(out),
             code => Err(code),
         }
@@ -348,12 +366,12 @@ mod tests {
         assert_eq!(state(base.wrapping_byte_add(8)), Err(Z_EINVAL));
         // SAFETY: null is the case the door refuses.
         assert_eq!(
-            unsafe { zext_session_region_state(base, core::ptr::null_mut()) },
+            unsafe { zext_session_region_get_state(base, core::ptr::null_mut()) },
             Z_ERR_NULL
         );
         crate::sized::a_short_struct_is_refused_untouched::<zext_session_region_state_t, _>(
             // SAFETY: `out` is a live struct of this build's size.
-            |out| unsafe { zext_session_region_state(base, out) },
+            |out| unsafe { zext_session_region_get_state(base, out) },
             Z_EINVAL,
         );
     }
@@ -372,40 +390,40 @@ mod tests {
             let base = core::ptr::from_mut(memory).cast::<c_void>();
             let len = size_of::<Region>();
             assert_eq!(
-                zext_config_session_region(core::ptr::null_mut(), base, len),
+                zext_config_set_session_region(core::ptr::null_mut(), base, len),
                 Z_ERR_NULL
             );
             assert_eq!(
-                zext_config_session_region(config, core::ptr::null_mut(), len),
+                zext_config_set_session_region(config, core::ptr::null_mut(), len),
                 Z_ERR_NULL
             );
             #[cfg(feature = "engine-tokio")]
             assert_eq!(
-                zext_config_session_region(config, base, len),
+                zext_config_set_session_region(config, base, len),
                 ZEXT_ERR_UNSUPPORTED
             );
             #[cfg(not(feature = "engine-tokio"))]
             {
                 assert_eq!(
-                    zext_config_session_region(config, base.wrapping_byte_add(8), len - 8),
+                    zext_config_set_session_region(config, base.wrapping_byte_add(8), len - 8),
                     Z_EINVAL
                 );
                 assert_eq!(
-                    zext_config_session_region(config, base, ZEXT_SESSION_REGION_HEAD_BYTES),
+                    zext_config_set_session_region(config, base, ZEXT_SESSION_REGION_HEAD_BYTES),
                     Z_EINVAL
                 );
                 let foreign = region();
                 foreign.0[0] = 0x7F;
                 let foreign_base = core::ptr::from_mut(foreign).cast::<c_void>();
                 assert_eq!(
-                    zext_config_session_region(config, foreign_base, len),
+                    zext_config_set_session_region(config, foreign_base, len),
                     Z_EINVAL
                 );
                 assert_eq!(
                     foreign.0[0], 0x7F,
                     "a head of the program's is left as it was"
                 );
-                assert_eq!(zext_config_session_region(config, base, len), Z_OK);
+                assert_eq!(zext_config_set_session_region(config, base, len), Z_OK);
                 assert_eq!(
                     state(base.cast_const()),
                     Ok(zext_session_region_state_t {
@@ -415,9 +433,57 @@ mod tests {
                     })
                 );
                 assert_eq!(
-                    zext_config_session_region(config, base, len),
+                    zext_config_set_session_region(config, base, len),
                     Z_OK,
                     "a second call over the record replaces the first"
+                );
+            }
+            crate::z_config_drop(crate::z_config_move(&mut cfg));
+        }
+    }
+
+    /// A head whose mark word is zero and whose other bytes are not is the program's and not a
+    /// zero head: the config door refuses it and leaves it as it was, and the state door finds no
+    /// record in it, whether the byte that is set lies in the record's words or past them in the
+    /// head. The CONTROL is the same region with that byte zero, which the door takes. Turned red
+    /// by an adoption that reads the mark word alone, which took the program's bytes as the
+    /// record's.
+    #[cfg(not(feature = "engine-tokio"))]
+    #[test]
+    fn a_head_zero_in_its_mark_word_alone_is_not_taken() {
+        let mut cfg: crate::abi::z_owned_config_t = unsafe { core::mem::zeroed() };
+        // SAFETY: `cfg` is writable; each region is live, aligned and longer than the head.
+        unsafe {
+            assert_eq!(crate::z_config_default(&mut cfg), Z_OK);
+            let config = crate::z_config_loan_mut(&mut cfg);
+            let len = size_of::<Region>();
+            for set in [
+                size_of::<usize>(),
+                2 * size_of::<usize>(),
+                ZEXT_SESSION_REGION_HEAD_BYTES - 1,
+            ] {
+                let memory = region();
+                memory.0[set] = 0x5A;
+                let base = core::ptr::from_mut(memory).cast::<c_void>();
+                assert_eq!(
+                    zext_config_set_session_region(config, base, len),
+                    Z_EINVAL,
+                    "a head with byte {set} set"
+                );
+                assert_eq!(
+                    memory.0[set], 0x5A,
+                    "a head of the program's is left as it was"
+                );
+                assert!(
+                    memory.0[..size_of::<usize>()].iter().all(|&b| b == 0),
+                    "no mark was written over byte {set}'s head"
+                );
+                assert_eq!(state(base.cast_const()), Err(Z_EINVAL));
+                memory.0[set] = 0;
+                assert_eq!(
+                    zext_config_set_session_region(config, base, len),
+                    Z_OK,
+                    "CONTROL: the same head zero is taken"
                 );
             }
             crate::z_config_drop(crate::z_config_move(&mut cfg));

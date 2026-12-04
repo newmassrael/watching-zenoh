@@ -121,7 +121,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         payload: &[u8],
         opts: &PublishOptions,
     ) -> Result<usize, FanoutError> {
-        if !opts.allowed_destination.allows_local() {
+        if !self.local_subscribers || !opts.allowed_destination.allows_local() {
             return Ok(0);
         }
         let Some(held) = self.live() else {
@@ -237,7 +237,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                             if let (true, Handed::Sample(sample)) = (open, handed) {
                                 // A side row is walked through the column its route names, and a
                                 // row whose callbacks share a machine through that machine.
-                                #[cfg(all(feature = "advanced", not(wz_round)))]
+                                #[cfg(feature = "advanced")]
                                 if let Some(route) = call.row().sink.column_route() {
                                     if !call.row().latch.retired() {
                                         wz_capi_port::SessionEngine::walk_column(
@@ -255,7 +255,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                                 } else {
                                     call.hand_pinned(sample);
                                 }
-                                #[cfg(not(all(feature = "advanced", not(wz_round))))]
+                                #[cfg(not(feature = "advanced"))]
                                 call.hand_pinned(sample);
                                 reached = reached.saturating_add(1);
                             }

@@ -97,9 +97,11 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
     "keyexpr-dollar-star",
     "keyexpr-includes",
 ] }
-# `host-lock` comes with `std` below: on a host the runtime's critical sections are a lock of the
-# process and no `critical-section` implementation is linked (wz-runtime-coop's src/cs.rs); an MCU
-# image links its own.
+# `single-context` comes with `std` and `host-sys` below: on a host the engine reaches each
+# session's runtime only under the session's lock, so the runtime's critical sections take no lock
+# and no `critical-section` implementation is linked (wz-runtime-coop's src/cs.rs); an MCU image
+# links its own. The values the runtime lends that keep a lock of their own take the host's,
+# by the target.
 # A session that reassembles stages its fragments into a slot table of its own
 # (`reassembly-slots`): a fragment is copied once, from where the link holds it into its slot.
 wz-runtime-coop = { path = "../wz-runtime-coop", default-features = false, features = [
@@ -131,14 +133,17 @@ wz-session-mcu = { path = "../wz-session-mcu", default-features = false, feature
 wz-runtime-posix = { path = "../wz-runtime-posix", optional = true, features = ["host-multicast"] }
 # The secure channel (`tls-mbedtls` below): Mbed TLS, built from the pinned submodules.
 wz-tls-mbedtls = { path = "../wz-tls-mbedtls", optional = true }
-# The host's own calls the secure channel's host glue takes without `std` (`tls-mbedtls`): its one
-# start (`OnceLock`) and the wall clock a chain's dates are held to.
-wz-host-sync = { path = "../wz-host-sync", optional = true }
+# The flag a build of one thread holds its session's state behind (`in_place::Mutex<T, Flag>`),
+# made of `core` on a target with no host; and the host's own calls the secure channel's host glue
+# takes without `std` (`tls-mbedtls`): its one start (`OnceLock`) and the wall clock a chain's
+# dates are held to.
+wz-host-sync = { path = "../wz-host-sync" }
 
 [features]
-# The host: `std`'s mutex, threads and sleep behind the port's `os`, and the process's lock behind
-# the runtime's critical sections. Without it the engine is `no_std` with `alloc` and the image
-# supplies both (docs/upstream-parity.md section 5a).
+# The host: `std`'s mutex, threads and sleep behind the port's `os`, and the runtime's critical
+# sections taking no lock, since the engine reaches each runtime under the session's lock
+# (`single-context`). Without it the engine is `no_std` with `alloc` and the image supplies both
+# (docs/upstream-parity.md section 5a).
 default = [
     "std",
     "key-matching-listener",
@@ -154,14 +159,20 @@ default = [
     "ext-body-rules",
     "scouting-ext-read-past",
     "outbound-key-canon",
+    "declaration-refusal-excludes",
     "multicast-locator-keys",
     "query-replies-with-final",
     "multicast-send-hold",
     "accept-cookie",
     "face-send-places",
     "engine-rows",
+    "multicast-beside-unicast",
 ]
-std = ["wz-capi-port/std", "wz-runtime-coop/host-lock"]
+std = [
+    "wz-capi-port/std",
+    "wz-runtime-coop/std",
+    "wz-runtime-coop/single-context",
+]
 # A read task beside the program's calls (pico's multi-threaded arm): the session is stepped by a
 # thread of its own, so a callback's call may end on one thread while another undeclares its row,
 # and the rows count their calls on an atomic latch (`row_callback::Threads`). Off, which is
@@ -170,17 +181,21 @@ std = ["wz-capi-port/std", "wz-runtime-coop/host-lock"]
 # program that calls one session from two threads at once orders those calls itself, as it does
 # on zenoh-pico's single-threaded arm.
 threads = []
-# The host without `std` (the pico C ABI's `os-host`, a POSIX host or Windows): the port's `os` and the
-# runtime's critical sections made of the host's own calls (`os-sys`, `host-lock-sys`), so a host
-# library built without `std` runs the read task and holds the locks as one with `std` does, and
-# links no `critical-section` implementation, which it would export beside its C ABI.
-host-sys = ["wz-capi-port/os-sys", "wz-runtime-coop/host-lock-sys"]
+# The host without `std` (the pico C ABI's `os-host`, a POSIX host or Windows): the port's `os`
+# made of the host's own calls (`os-sys`; the runtime's locks are those calls on any host), and
+# the runtime's critical sections taking no lock (`single-context`), so a host library built
+# without `std` runs the read task and holds the locks as one with `std` does, and links no
+# `critical-section` implementation, which it would export beside its C ABI.
+host-sys = [
+    "wz-capi-port/os-sys",
+    "wz-runtime-coop/single-context",
+]
 # The rows the process's table of engines grows by on the heap policy (`engine-rows`), carved from
 # the host's fresh pages (`wz-host-sync`'s `pages`) in place of the global allocator: a row is
 # never given back, so one of the allocator's would be a block the program still holds once its
 # last session closed, where zenoh-pico's program holds none. A page holds the rows of many opens.
 # A host's: an image maps no pages, and its rows are the heap's or its static table's.
-host-pages = ["dep:wz-host-sync"]
+host-pages = []
 # Periodic jobs on the session (`SessionEngine::start_ticker`): a job run from the call that steps
 # the session once its time has come, which the advanced publisher's heartbeat is. A build that
 # starts none leaves it out, so the job table, the cut to a read's wait and the run after a step
@@ -209,10 +224,16 @@ scout = ["scout-datagram", "dep:wz-runtime-posix"]
 # A host window's socket joined to the scouting group beside its ask sockets
 # (`wz-runtime-posix`'s `scout-group-socket`), which zenoh-pico's scout does not open. Weak: a
 # build that does not scout on a host has no window to add it to.
-scout-group-socket = ["wz-runtime-posix?/scout-group-socket"]
+scout-group-socket = [
+    "wz-runtime-posix?/scout-group-socket",
+    "wz-session-core/carries-scout-group-socket",
+]
 # A window's verdicts on the datagrams it does not take (`wz-session-core`'s `scout-rx-verdicts`),
 # which zenoh-pico's scout does not name: without it they are one count.
-scout-rx-verdicts = ["wz-session-core/scout-rx-verdicts"]
+scout-rx-verdicts = [
+    "wz-session-core/scout-rx-verdicts",
+    "wz-session-core/carries-scout-rx-verdicts",
+]
 # Active scouting over ONE datagram socket of the stack the engine runs on (`scout_datagram`),
 # without `std`: zenoh-pico's window on a platform with no interface iterator (Zephyr), a socket the
 # Scout leaves by and the Hellos come back to. The session's window rules and the two codecs, and
@@ -247,12 +268,13 @@ queryable = [
     "wz-session-mcu/codec-response",
     "wz-session-mcu/codec-response-final",
 ]
-# Delivery to the session's own subscribers (zenoh-pico's `Z_FEATURE_LOCAL_SUBSCRIBER`): a put
-# reaches the subscribers of the session that made it, after it has gone out on the link, and a
-# write filter or a matching listener that counts the session's own entities counts them. Off,
-# which is pico's default build, the session delivers nothing locally. It needs nothing of
-# session-core that the engine does not already have.
-local-subscriber = []
+# Delivery to the session's own subscribers (zenoh-pico's `Z_FEATURE_LOCAL_SUBSCRIBER`), carried
+# into the build: a session whose `local-subscriber` policy is on has a put reach the subscribers
+# of the session that made it, after it has gone out on the link, and a write filter or a matching
+# listener that counts the session's own entities count them. With the policy off, as pico's
+# default build, or without the feature, the session delivers nothing locally. The feature puts
+# `on` in the policy's domain (`wz-session-core`'s `carries-local-subscriber`).
+local-subscriber = ["wz-session-core/carries-local-subscriber"]
 # A matching listener declared on a key rather than on an entity's write filter
 # (`SessionEngine::declare_matching_listener`): it judges through a write filter of its own, so
 # the session's filter table and its Interests take one row more for each matching listener. The
@@ -298,9 +320,16 @@ udp-listen = ["listen", "wz-runtime-coop/udp-listen"]
 # `z_result_t _z_transport_peer_unicast_add(`). The pico ABI's capability of the same name
 # (deploy/wz-config.toml) turns it on, which the zenoh-pico preset leaves off: without it no link
 # is asked about in its handshake, every link that ends its handshake is a face, and the build
-# holds no admission, no book of its links' nodes and no row of the arena for them. Nothing the
-# receive does for a message changes, only which links become faces.
-link-admission = ["listen", "wz-runtime-coop/link-admission"]
+# holds no admission, no book of its links' nodes and no row of the arena for them. A session asks
+# its admission only while its policy of the same name is on: off, upstream's, every link that ends
+# its handshake is a face, as in a build without it. Nothing the receive does for a message
+# changes, only which links become faces. The feature puts `on` in the policy's domain
+# (`wz-session-core`'s `carries-link-admission`).
+link-admission = [
+    "listen",
+    "wz-runtime-coop/link-admission",
+    "wz-session-core/carries-link-admission",
+]
 # `link-sets`: an entity limited to a set of links (policy `entity-link-restriction`), as the tokio
 # engine honours one: each face keeps the slot it is numbered by from its making (the dial role's 0,
 # a port's faces 1 and the port's row in the list the session listens on, a group's face 32 and the
@@ -341,41 +370,48 @@ publish-target = ["wz-session-core/publish-statements"]
 get-to-peer = ["query"]
 # `link-peer`: each sample, query and reply a face's link carried names the node at the link's far
 # end, as its handshake named it (`wz-session-core`'s `link-peer`), read off the face as the
-# message is handed out. The form that steps its faces as tasks of one set (`wz_round`) hands its
-# messages out of the session's round, which keeps no face, and states none
-# (`LINK_PEER_CARRIED`). Without it no message names one and the views keep no byte of it, as the
-# zenoh-pico preset builds it.
+# message is handed out, in every form (`LINK_PEER_CARRIED`). Without it no message names one and
+# the views keep no byte of it, as the zenoh-pico preset builds it.
 link-peer = ["wz-session-core/link-peer"]
 # The answering end of a peer's Interest on a link (`wz-session-core`'s `interest-answer`): what
 # the application registers after a peer asked is staged for that peer's face before each drain.
 # Neither `listen` nor `group` turns it on, as zenoh-pico's unicast session answers none
 # (`vendor/zenoh-pico/src/session/interest.c` @ `// Nothing to do on unicast`); the pico ABI's
 # capability of the same name (deploy/wz-config.toml) names it, and the zenoh-pico preset leaves it
-# off. A group's members are answered by the session core wherever the build joins groups (its
-# `session-multicast` turns the core's answer on, as zenoh-pico answers an Interest on a multicast
-# transport); a link of a build without this feature then drops its peer's Interest unread
-# (`lent_interest`, `RecordActions::DROPS_INTERESTS`), so the core's answer reaches no link. A
+# off. A group's members are answered by the engine from its tables wherever the build joins
+# groups told in zenoh-pico's dialects, as zenoh-pico answers an Interest on a multicast
+# transport, and by nothing in zenoh's, as zenoh's router answers none on a group; where another
+# crate of the graph turns the core's answer on, a link of a build without this feature drops its
+# peer's Interest unread (`lent_interest`, `RecordActions::drops_interests`). A
 # client that only dials answers no Interest and has none of it. The `DeclareFinal` of the initial
 # interest that ends what a peer face is told when its link comes up
-# (`CoopConfig::initial_interest`) is sent by a build that listens or answers, as zenoh-pico's peer
+# (`CoopConfig::initial_interest`) is sent by a build that listens, joins groups or answers
+# (`wz_initial_final`, build.rs), as zenoh-pico's peer
 # ends its push to a new peer with it; a client build links none of that either. The feature is the
 # request; the engine's code reads the core's own statement of what it built (`wz_interest_answer`,
 # build.rs), since another crate of the graph can turn the core's on while this one is off. A link's
 # answer keeps what it is asked (`interest-future`): a client's write filter asks an AGGREGATE
 # Interest, whose answer resolves through the kept row, and a link carries no declaration to a
-# peer that did not ask for it.
-interest-answer = ["interest-future", "wz-session-core/interest-answer"]
+# peer that did not ask for it. A link answers only while the session's policy of the same name is
+# on, which keeps what it is asked whatever `interest-future`'s policy says; off, the default, it
+# drops its peer's Interest unread, as a build without the feature does. The feature puts `on` in
+# the policy's domain (`wz-session-core`'s `carries-interest-answer`).
+interest-answer = [
+    "interest-future",
+    "wz-session-core/interest-answer",
+    "wz-session-core/carries-interest-answer",
+]
 # What the answer keeps of a peer's subscriber Interest (`wz-session-core`'s `interest-future`): a
 # row of it, through which a subscription declared after a FUTURE Interest is announced to that
 # peer as its answer and an AGGREGATE Interest is answered under its own key. `interest-answer`
-# turns it on for the links; for a group's members it is a capability of its own, which the
-# zenoh-pico preset leaves off, as zenoh-pico's multicast answer keeps nothing of an Interest
-# (`vendor/zenoh-pico/src/session/interest.c` @ `z_result_t _z_interest_process_interest(`) and a
-# later declaration reaches the group as every declaration does. Off, a group's member is answered
-# what is declared now, one declaration for each subscription and the `DeclareFinal`, and the
-# engine keeps and reconciles no Interest (`wz_interest_future`, build.rs, read as
-# `wz_interest_answer` is).
-interest-future = ["wz-session-core/interest-future"]
+# turns it on for the links. A group's member keeps no Interest with it or without it, as
+# zenoh-pico's multicast answer keeps nothing of one
+# (`vendor/zenoh-pico/src/session/interest.c` @
+# `z_result_t _z_interest_process_interest(_z_session_t *zn, const _z_wireexpr_t *wireexpr,`): a later declaration reaches the group as every declaration does. The session keeps a link's
+# only while its policy of the same name or its `interest-answer` policy is on. Off, the engine
+# keeps and reconciles no Interest (`wz_interest_future`, build.rs, read as `wz_interest_answer`
+# is).
+interest-future = ["wz-session-core/interest-future", "wz-session-core/carries-interest-future"]
 # The send's behaviours that zenoh-pico's transport does not have, each the session core's feature
 # of the same name: on in this crate's own build, and named by the pico ABI's capabilities of the
 # same names (deploy/wz-config.toml), which the zenoh-pico preset leaves off, so the engine of that
@@ -383,52 +419,83 @@ interest-future = ["wz-session-core/interest-future"]
 #
 # `tx-probe`: a publish that may not be dropped, on a listening session whose links share fewer
 # outbound slots than they are, sends each face without waiting for a slot and waits for one with
-# nothing of the session held. Without it each face is sent by the caller's own send, which waits
-# with the session held, as zenoh-pico's peer writes each of its sockets under one transmit lock.
-tx-probe = ["wz-session-core/tx-probe"]
+# nothing of the session held, where the session's `tx-probe` policy is on. Without it, or off,
+# each face is sent by the caller's own send, which waits with the session held, as zenoh-pico's
+# peer writes each of its sockets under one transmit lock.
+tx-probe = ["wz-session-core/tx-probe", "wz-session-core/carries-tx-probe"]
 # `tx-expiry-run`: the run of expiries that closes a session the expiry policy keeps.
 tx-expiry-run = ["wz-session-core/tx-expiry-run"]
-# `tx-fragment-credit`: the session's fragment budget and the stop fragment of a chain cut short.
-tx-fragment-credit = ["wz-session-core/tx-fragment-credit"]
+# `tx-fragment-credit`: the session's fragment budget and the stop fragment of a chain cut short,
+# under the policy of the same name.
+tx-fragment-credit = [
+    "wz-session-core/tx-fragment-credit",
+    "wz-session-core/carries-tx-fragment-credit",
+]
 # `tx-held-wait`: a droppable publish that finds the session held by another send asks the faces
-# for room out of its own `wait_before_drop` under zenoh's queue profile. Without it every profile
+# for room out of its own `wait_before_drop` under zenoh's queue profile, and under pico's when the
+# policy of the same name is on. Without it every profile
 # answers as pico's: dropped at once behind a send, and no face asked.
-tx-held-wait = ["wz-session-core/tx-held-wait"]
+tx-held-wait = ["wz-session-core/tx-held-wait", "wz-session-core/carries-tx-held-wait"]
 # `tx-stream-owed`: a stream link's send that never waits for its stream, the rest of a frame it
 # did not take owed and written by a later step, and a question of room that waits for the stream
-# within the message's wait. The runtime's feature of the same name. Without it each frame is
-# written whole by a send that waits for its stream, as zenoh-pico's link write does.
-tx-stream-owed = ["wz-runtime-coop/tx-stream-owed"]
+# within the message's wait, for a session whose policy of the same name is on. The runtime's
+# feature of the same name. Without it, or with the policy off, each frame is written whole by a
+# send that waits for its stream, as zenoh-pico's link write does.
+tx-stream-owed = ["wz-runtime-coop/tx-stream-owed", "wz-session-core/carries-tx-stream-owed"]
 # `dial-in-flight`: a dial that does not hold the session. The IP stack begins a stream's connect
 # without waiting and the face asks it at each step, and a connect refused once under way passes to
-# the next address of its host. The runtime's feature of the same name. Without it a dial connects
+# the next address of its host, for a session whose policy of the same name is on. The runtime's
+# feature of the same name. Without it, or with the policy off, a dial connects
 # and waits in the call that begins it, walking the host's addresses there, as zenoh-pico's open
 # does, so a connect the other end does not answer holds the open or the redial for as long.
-dial-in-flight = ["wz-runtime-coop/dial-in-flight"]
+dial-in-flight = ["wz-runtime-coop/dial-in-flight", "wz-session-core/carries-dial-in-flight"]
 # `dial-address-reader`: a dial reads the address its endpoint writes with the runtime's reader, held
-# to zenoh's grammar, and hands the host's resolver names alone. The runtime's feature of the same
-# name. Without it every host a dial names, an address as well as a name, is handed to the
-# resolver of a network that has one, as zenoh-pico hands it to `getaddrinfo`.
-dial-address-reader = ["wz-runtime-coop/dial-address-reader"]
+# to zenoh's grammar, and hands the host's resolver names alone, for a session whose policy of the
+# same name is on. The runtime's feature of the same name. Without it, or with the policy off,
+# every host a dial names, an address as well as a name, is handed to the resolver of a network
+# that has one, as zenoh-pico hands it to `getaddrinfo`.
+dial-address-reader = [
+    "wz-runtime-coop/dial-address-reader",
+    "wz-session-core/carries-dial-address-reader",
+]
 # `handshake-regions`: the region extensions of the unicast establishment, the session core's
 # feature of the same name: the peer's region name and bound read, a malformed one refusing the
 # handshake, and the bound announced for the peer decided. Without it each is an extension the
 # session does not know, skipped as zenoh-pico's decoder skips it, and no bound is announced, so
-# a face meets its peer as it would an `Auto` node's.
-handshake-regions = ["wz-session-core/handshake-regions"]
+# a face meets its peer as it would an `Auto` node's. With it the engine reads them only where its
+# config's link says so (`LinkRxConf::handshake_regions`), which the pico ABI takes from the
+# session's policy of the same name.
+handshake-regions = [
+    "wz-session-core/handshake-regions",
+    "wz-session-core/carries-handshake-regions",
+]
 # `ext-body-rules`: the rules of an extension chain's admission zenoh-pico's reader does not have,
 # the session core's feature of the same name: the reserved encoding refused, a timestamp stack
 # read, a zid held to an id, a suffix to UTF-8, a schema to 255 bytes and the bytes a body's fields
 # leave over refused. Without it a chain is read as zenoh-pico's reader reads it.
-ext-body-rules = ["wz-session-core/ext-body-rules"]
+ext-body-rules = ["wz-session-core/ext-body-rules", "wz-session-core/carries-ext-body-rules"]
 # `scouting-ext-read-past`: a Scout or a Hello whose extension chain carries a mandatory extension
-# is read past, as zenoh's reader does, the session core's feature of the same name. Without it such
-# a message is refused, as zenoh-pico's scouting decode refuses it.
-scouting-ext-read-past = ["wz-session-core/scouting-ext-read-past"]
-# `outbound-key-canon`: the outbound key gate, the session core's feature of the same name: a key
-# a face is told a declaration of is refused when it is not in canon form or when a zenoh-pico
-# peer's canonizer aborts on it. Without it every key is sent as the program holds it.
-outbound-key-canon = ["wz-session-core/outbound-key-canon"]
+# may be read past, as zenoh's reader does, the session core's feature of the same name: a window
+# reads past where its ask says (the session's policy of that name). Without it such a message is
+# refused, as zenoh-pico's scouting decode refuses it.
+scouting-ext-read-past = [
+    "wz-session-core/scouting-ext-read-past",
+    "wz-session-core/carries-scouting-ext-read-past",
+]
+# `outbound-key-canon`: the outbound key gate, the session core's feature of the same name: in a
+# session whose `outbound-key-canon` policy is on, a key a face is told a declaration of is
+# refused when it is not in canon form or when a zenoh-pico peer's canonizer aborts on it. The
+# feature puts `on` in the policy's domain (`wz-session-core`'s `carries-outbound-key-canon`).
+# Without it, or with the policy off, every key is sent as the program holds it.
+outbound-key-canon = [
+    "wz-session-core/outbound-key-canon",
+    "wz-session-core/carries-outbound-key-canon",
+]
+# `declaration-refusal-excludes`: a destination whose link refuses a change of the session's
+# declarations leaves the view, its link ended, so no later change reaches it and its return is a
+# join whose transfer repairs what it missed (`engine::replay::exclude_refusing`). Without it a
+# refusal is the refusing destination's miss alone, as zenoh-pico's peer reads no peer's refusal.
+declaration-refusal-excludes = []
 # `multicast-locator-keys`: a host group's `#ttl=`, `#bind=` and `#dscp=`, read by the session
 # core's feature of the same name and given to the group's sockets (`host_group`). Without it the
 # three are refused when the group's endpoint is read, and no send socket is marked.
@@ -436,15 +503,25 @@ multicast-locator-keys = ["wz-session-core/multicast-locator-keys"]
 # `query-replies-with-final`: the replies a queryable's callbacks make wait in the face's open frame
 # and leave with the query's Final in one send, a behaviour of the query plane that zenoh-pico does
 # not have, named as the send's are. Without it each reply leaves as it is made, and the Final
-# after them, as zenoh-pico's `_z_send_reply` sends each.
-query-replies-with-final = ["wz-session-core/query-replies-with-final"]
+# after them, as zenoh-pico's `_z_send_reply` sends each. A session holds them only while its
+# policy of the same name is on, which pico's queue reads (`TxQueueConf::pico_of_snapshot`).
+query-replies-with-final = [
+    "wz-session-core/query-replies-with-final",
+    "wz-session-core/carries-query-replies-with-final",
+]
 # `multicast-send-hold`: a group's send socket with no room for a datagram holds it in the slot of
 # the group's driver and the send returns, the next send offering it first and waiting for the
 # socket within its own wait (`wz-session-mcu`'s `group_drive::GroupDriver`). A behaviour of a
 # group's sends that zenoh-pico's does not have. Off, a send waits on the socket until it takes the
-# datagram, as zenoh-pico's group send blocks on its socket, and the driver keeps no held slot. It
-# changes nothing in a build that joins no group.
-multicast-send-hold = ["wz-session-mcu/multicast-send-hold"]
+# datagram, as zenoh-pico's group send blocks on its socket, and the driver keeps no held slot. A
+# session's group holds only while its policy of the same name is on (`with_send_hold`), whose
+# `on` this feature puts in the policy's domain (`wz-session-core`'s
+# `carries-multicast-send-hold`): the build carries the hold's code, so a session of it, a test's
+# among them, may turn it on. It changes nothing in a build that joins no group.
+multicast-send-hold = [
+    "wz-session-mcu/multicast-send-hold",
+    "wz-session-core/carries-multicast-send-hold",
+]
 # `accept-cookie`: the stateless acceptor, the session core's feature of the same name and the
 # runtime's draw it asks of the session's source for each accepted link: the InitAck carries what
 # the handshake negotiated, sealed under a key drawn for each attempt, and only an OpenSyn that
@@ -478,12 +555,14 @@ face-send-places = []
 # A transport the program supplies: the session shell's links over the program's own network
 # stack (`wz_runtime_coop::app_link`), re-exported for the ABI that opens the engine over them.
 app-transport = ["wz-runtime-coop/app-link"]
-# The multicast groups a session joins (`CoopConfig::groups`), each a face of the session beside
-# its links: the session shell's group session (`wz-session-mcu`'s `group_drive`, the one an MCU
+# The multicast groups a session joins (`CoopConfig::groups`), each a face of the session: the
+# session shell's group session (`wz-session-mcu`'s `group_drive`, the one an MCU
 # image runs) hosted as a task of the session's local set, over the group the stack joins
 # (`SessionLinks::open_group`). Its JOIN, its members and the framing of what it sends are the
 # session core's; the Push items the session puts on the group share the queue its replies take
 # (`codec-push`). Off, a config that names a group is refused by name and the text has none of it.
+# A session holds one group and no unicast link beside it unless `multicast-beside-unicast` is
+# named too.
 group = [
     "wz-runtime-coop/group",
     "wz-session-mcu/transport-multicast",
@@ -497,6 +576,14 @@ group = [
 # link are one decision for both engines. It needs no `std`: a host library without it joins a
 # group as one with it does.
 group-host = ["group", "dep:wz-runtime-posix"]
+# `multicast-beside-unicast`: a session's groups held beside its unicast links, and more than one
+# group (wz-own). Off, as zenoh-pico's session holds one transport, a unicast one or a group
+# (`vendor/zenoh-pico/include/zenoh-pico/transport/transport.h` @ `} _z_transport_t;`), an open
+# that names a group beside an endpoint to dial or listen on, or two groups, is refused by name
+# before anything is built, and a face attached to a session that joined a group is refused the
+# same. It changes nothing in a build that joins no group. The zenoh-pico ABI's door never asks for
+# either, so its library leaves it off.
+multicast-beside-unicast = []
 # The `reth/` groups of `group` joined on the host's raw packet sockets: the runtime's joiner of
 # them (`raweth_group`), re-exported for the ABI that wraps the host's groups in it beside
 # `wz_runtime_posix::raweth`'s sockets. Linux only, where zenoh-pico has its raweth transport.
@@ -510,30 +597,32 @@ raweth = ["group-host", "wz-runtime-coop/raweth", "wz-runtime-posix/raweth"]
 # stays where the datagram lies. The face holds `MAX_MEMBER_KEYEXPRS` aliases for each of its
 # `MAX_GROUP_MEMBERS` members, reserved in the session's pool at the open. Off, which is pico's
 # default build, whose members declare no keyexpr on a group, the face holds one peer's aliases.
-multicast-declarations = ["group"]
+multicast-declarations = ["group", "wz-session-core/carries-multicast-declarations"]
 # The `tls/` link on a host (`tls::HostTls`): the secure channel `wz-tls-mbedtls` runs, made from
 # the PEM material a C ABI resolved, for both roles. The library is built from the pinned
-# submodules (`vendored`), and every call into it is under one lock (`host-lock`), because the
+# submodules (`vendored`), and every call into it is under one lock (its `host-lock`), because the
 # engine's read tasks are threads and the library keeps process-wide state with no lock of its
 # own. Off, a `tls/` endpoint is the stack's `Unsupported`, and the text has none of it.
 #
-# It is a host's link and asks only the host's own calls, so it links no `std`: the lock is the
-# runtime's lock made of those calls (`host-sys`, which a build with `std` takes as well, being
-# the same lock of the process), and the library's one start, its wall clock and its lock of one
-# value are `wz-host-sync`'s. A C library without `std` (`wz-capi-pico-lib` under `capi-nostd`)
+# It is a host's link and asks only the host's own calls, so it links no `std`: the port's calls
+# are the host's own (`host-sys`, which a build with `std` takes as well), and the library's one
+# start, its wall clock, its lock and each stream's lock are `wz-host-sync`'s. A C library without `std` (`wz-capi-pico-lib` under `capi-nostd`)
 # carries it as it carries every other link; selecting `std` here put `std`'s panic handler
 # beside the library's own.
-tls-mbedtls = ["host-sys", "dep:wz-host-sync", "dep:wz-tls-mbedtls", "wz-tls-mbedtls/vendored", "wz-tls-mbedtls/host-lock", "wz-tls-mbedtls/rsa"]
+tls-mbedtls = ["host-sys", "dep:wz-tls-mbedtls", "wz-tls-mbedtls/vendored", "wz-tls-mbedtls/host-lock", "wz-tls-mbedtls/rsa"]
 # The node's event log (`wz-capi-port`'s `event-ring`), so that a `tls/` listener tells it when it
 # ended a connection without a stream (`tls::HostTls`): a handshake the arena or the key store had
 # no room for is otherwise a closed connection to the peer and nothing to the program. Without
 # `tls-mbedtls` there is no listener to tell it, and the feature adds only the log.
 event-ring = ["wz-capi-port/event-ring"]
-# Delivery of the session's own get to the session's own queryables (`Z_FEATURE_LOCAL_QUERYABLE`):
-# a get reaches the queryables of the session that made it, after it has gone out on the link,
-# and a querier's write filter or matching listener that counts the session's own entities counts
-# them. A queryable is the answering end and a get the requesting end, so it needs both planes.
-local-queryable = ["query", "queryable"]
+# Delivery of the session's own get to the session's own queryables (`Z_FEATURE_LOCAL_QUERYABLE`),
+# carried into the build: a session whose `local-queryable` policy is on has a get reach the
+# queryables of the session that made it, after it has gone out on the link, and a querier's write
+# filter or matching listener that counts the session's own entities count them. With the policy
+# off, as pico's default build, or without the feature, the session asks none of its own. The
+# feature puts `on` in the policy's domain (`wz-session-core`'s `carries-local-queryable`). A
+# queryable is the answering end and a get the requesting end, so it needs both planes.
+local-queryable = ["query", "queryable", "wz-session-core/carries-local-queryable"]
 # The faces the session stands on, as a connectivity plane reads them: a snapshot of each
 # transport and its links, and the events a watcher is told when one comes up or goes down. What
 # `wz-capi-core`'s `connectivity` names on its runtime. It needs nothing of session-core that the
@@ -700,8 +789,8 @@ time-base = []
 [dev-dependencies]
 # A test build with neither `std` nor `host-sys` links the runtime without a host lock, so the
 # runtime's critical sections need an implementation in the test binary: critical-section's std
-# one, as `wz-runtime-coop`'s and `wz-runtime-posix`'s own tests take. A build with a host lock
-# takes its sections itself and reaches none of it.
+# one, as `wz-runtime-coop`'s and `wz-runtime-posix`'s own tests take. A host build's sections
+# take no lock (`single-context`) and reach none of it.
 critical-section = { version = "1", features = ["std"] }
 # The stand-in names the subscriber of each declaration it is told, in both forms its session reads
 # one in (owned and where its frame lies), so a test of the replay reads what was told in order.
@@ -713,9 +802,6 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 # The tests run the engine against a router stand-in over the host's UDP sockets: a session that
 # accepts, which the engine itself never is, and holds a queryable a get asks.
 wz-runtime-posix = { path = "../wz-runtime-posix" }
-# The in-memory network, for a test of what one link gives the session that no socket's timing
-# decides (`admission_gate`).
-wz-session-mcu = { path = "../wz-session-mcu", default-features = false, features = ["test-support"] }
 # A test's stand-in peer is a session held over a link its test owns and read by key, which the
 # engine itself never holds, so only a test build carries the runtime's table of gates.
 wz-runtime-coop = { path = "../wz-runtime-coop", default-features = false, features = ["held-sessions"] }

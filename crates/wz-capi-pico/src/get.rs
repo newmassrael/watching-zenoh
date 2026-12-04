@@ -136,6 +136,7 @@ use wz_session_core::locality::Locality;
 use wz_session_core::query_mode::{ConsolidationMode, QueryTarget};
 use wz_session_core::query_options::QueryOptionsOf;
 use wz_session_core::reply_sink::{ReplyKind, ReplyView};
+use wz_session_core::value_records::ReplyRef;
 
 use crate::abi::{z_loaned_bytes_t, z_loaned_keyexpr_t, z_moved_bytes_t};
 use crate::door_links::DoorLinks;
@@ -257,14 +258,15 @@ impl ReplyMarshal {
     /// # Safety
     /// The marshal is dropped before the borrow of `view` ends.
     unsafe fn new(view: &dyn ReplyView) -> Self {
-        let kind = view.kind();
+        let view = ReplyRef::of(view);
+        let kind = view.kind;
         let is_ok = !matches!(kind, ReplyKind::Err);
         // A Del reply carries no payload bytes; an Err's payload is the error
         // blob and belongs on the err arm, not the sample.
         let (sample_payload, err_payload) = match kind {
-            ReplyKind::Put => (view.payload(), crate::bytes::ByteBuf::new()),
+            ReplyKind::Put => (view.payload, crate::bytes::ByteBuf::new()),
             ReplyKind::Del => (&[][..], crate::bytes::ByteBuf::new()),
-            ReplyKind::Err => (&[][..], crate::bytes::ByteBuf::lent(view.payload())),
+            ReplyKind::Err => (&[][..], crate::bytes::ByteBuf::lent(view.payload)),
         };
         let sample_kind = match kind {
             // Only Put/Del reach a sample; the Err arm's value is inert (the C
@@ -273,7 +275,7 @@ impl ReplyMarshal {
             _ => wz_session_core::sample::SampleKind::Put,
         };
         let mut sample = wz_session_core::sink::SampleRef::new(
-            view.keyexpr(),
+            view.keyexpr,
             sample_payload,
             sample_kind,
             wz_session_core::reliability::Reliability::default(),
@@ -284,26 +286,21 @@ impl ReplyMarshal {
         // attachment invisible to upstream's own `z_get_attachment.c`.
         //
         // An ERROR's encoding is the one exception to "rides the inner body":
-        // it rides the error itself, and `ReplyView::err_encoding` is the only
-        // reader of it. `z_reply_err_encoding` answers from this sample, so
-        // reading `put_encoding` for an error answered the default encoding
-        // whatever the peer sent (pico's answers what the error carried:
-        // `vendor/zenoh-pico/src/api/api.c` @ `z_reply_err_encoding`).
-        sample.attachment = view.attachment();
-        sample.encoding = if is_ok {
-            view.put_encoding()
-        } else {
-            view.err_encoding()
-        };
-        // Read where the view holds them: every view states its stamp as parts.
-        sample.timestamp = view.timestamp_parts().map(|stamp| (stamp.time, stamp.zid));
+        // it rides the error itself, and the record holds the error's for an Err.
+        // `z_reply_err_encoding` answers from this sample, so reading the value's
+        // encoding for an error answered the default encoding whatever the peer sent
+        // (pico's answers what the error carried: `vendor/zenoh-pico/src/api/api.c` @
+        // `z_reply_err_encoding`).
+        sample.attachment = view.attachment;
+        sample.encoding = view.encoding;
+        sample.timestamp = view.timestamp.map(|stamp| (stamp.time, stamp.zid));
         // A reply carries a source identity: `has_source_info` is computed off the shared
         // push-body `_commons` before the `_is_put` split
         // (`vendor/zenoh-pico/src/protocol/codec/message.c:259-261`).
-        sample.source_info = view.source_info();
+        sample.source_info = view.source_info;
         #[cfg(feature = "link-peer")]
         {
-            sample.link_peer = view.link_peer();
+            sample.link_peer = view.link_peer;
         }
         Self {
             is_ok,
@@ -315,7 +312,7 @@ impl ReplyMarshal {
                 _pad: [core::ptr::null_mut(); 3],
             },
             #[cfg(feature = "unstable-api")]
-            replier: replier_of(view.responder()),
+            replier: replier_of(view.responder),
         }
     }
 
@@ -1293,8 +1290,8 @@ pub(crate) unsafe fn parameters_in<'a>(
 }
 
 /// Where a get is asked from: a session, with the get's key, its options, the node it is
-/// addressed to (`zext_get_to_peer`) or the code that refusal answers (`Ok(None)` for every `z_*`
-/// door) and the set of links it is limited to (`zext_get_on_links`, [`DoorLinks::NONE`] for
+/// addressed to (`zext_get`'s destination) or the code that refusal answers (`Ok(None)` for every
+/// `z_*` door) and the set of links it is limited to (`zext_get`'s links, [`DoorLinks::NONE`] for
 /// every other door), or a querier, with the get's options. The one difference between the get
 /// doors, which [`get_door`] reads.
 pub(crate) enum GetFrom {
@@ -1331,11 +1328,11 @@ pub(crate) struct GetSource<'a> {
     pub(crate) asked_for: GetFor,
 }
 
-/// Whom a get is asked for beside its key: the node it is addressed to (`zext_get_to_peer`), the
+/// Whom a get is asked for beside its key: the node it is addressed to (`zext_get`), the
 /// write filter of the querier asking, by which the engine decides the links the get goes out on
 /// as the session's `write-filter-scope` says
 /// ([`wz_capi_port::SessionEngine::get_through_filter`]), and the set of links the get or its
-/// querier was limited to (`zext_get_on_links`, `zext_declare_querier_on_links`). None of them,
+/// querier was limited to (`zext_get`, `zext_declare_querier`). None of them,
 /// for a get of the session.
 pub(crate) struct GetFor {
     pub(crate) target_peer: Option<Vec<u8>>,
@@ -1345,7 +1342,7 @@ pub(crate) struct GetFor {
     pub(crate) ext: crate::get_end::GetExt,
 }
 
-/// The one body of every get door (`z_get`, `z_get_with_parameters_substr`, `zext_get_to_peer`,
+/// The one body of every get door (`z_get`, `z_get_with_parameters_substr`, `zext_get`,
 /// `z_querier_get`, `z_querier_get_with_parameters_substr`, `z_liveliness_get`): the moved parts of the options taken,
 /// the closure adopted, what the get asks under read from where it is asked ([`GetFrom`]), the
 /// closure counted where its owner waits for it, the ask lent and issued.
@@ -1400,7 +1397,11 @@ pub(crate) unsafe fn get_door_told(
         Ok(adopted) => adopted,
         Err(code) => return code,
     };
-    #[cfg(feature = "get-options")]
+    #[cfg(any(
+        feature = "get-options",
+        feature = "get-to-peer",
+        feature = "switch-doors"
+    ))]
     if ext.refused() != Z_OK {
         return ext.refused();
     }
@@ -1485,7 +1486,7 @@ pub(crate) unsafe fn asked_on_session<'a, 'k>(
 ) -> Result<(&'a EngineHold, &'k str), ZResult> {
     let handle = crate::session::open_session_handle(zs)?;
     crate::session::count_in_session(zs, closure);
-    let ke = crate::keyexpr::outbound_keyexpr(keyexpr)?;
+    let ke = crate::keyexpr::outbound_keyexpr(keyexpr, handle.ext.key_gate())?;
     Ok((crate::session::engine_held(handle), ke))
 }
 
@@ -1632,7 +1633,7 @@ impl PicoQueryQos {
 /// The caller has already adopted the C closure, so `closure` owns the
 /// `drop(context)` from here: every path below completes the get.
 ///
-/// `asked_for.target_peer` is the node the get is addressed to (`zext_get_to_peer`),
+/// `asked_for.target_peer` is the node the get is addressed to (`zext_get`'s destination),
 /// already admitted by the build's `targeted-query` policy; `None` is the get
 /// every `z_*` entry point asks. An engine that cannot address a get to one node
 /// asks no link and the get answers `ZEXT_ERR_UNSUPPORTED`, completed with no
@@ -1666,7 +1667,7 @@ pub(crate) fn issue_get(
     // acceptance it reads off the options in the session's dialect, zenoh-pico's for this ABI, so
     // the door judges none.
 
-    // A target reaches here only from `zext_get_to_peer`, which admitted it by the session's
+    // A target reaches here only from `zext_get`'s destination, admitted by the session's
     // snapshot, so only a build whose domain allows the `targeted-query` policy on can be handed
     // one. Read as a `const` item, the domain is decided when the crate is compiled, so a build
     // that allows only off has no addressed path below: off costs nothing. (A plain call of a
@@ -2385,18 +2386,18 @@ mod tests {
     #[cfg(feature = "link-peer")]
     #[test]
     fn a_reply_and_its_kept_copy_name_the_link_peer() {
-        use crate::result::{ZEXT_ERR_UNSUPPORTED, Z_ERR_INVALID, Z_OK};
+        use crate::result::{ZEXT_ERR_NOT_FOUND, ZEXT_ERR_UNSUPPORTED, Z_OK};
         let read = |marshal: &ReplyMarshal| {
             let mut out = crate::zid::z_id_t { id: [0; 16] };
             let loaned = marshal as *const ReplyMarshal as *const z_loaned_reply_t;
             // SAFETY: a reply this crate marshalled, and an out of this frame.
-            let code = unsafe { crate::link_peer::zext_reply_link_peer(loaned, &mut out) };
+            let code = unsafe { crate::link_peer::zext_reply_get_link_peer(loaned, &mut out) };
             (code, out.id)
         };
         let mut id = [0u8; 16];
         id[..4].copy_from_slice(&[0xc1; 4]);
         let (named, none) = if crate::link_peer::CARRIED {
-            ((Z_OK, id), Z_ERR_INVALID)
+            ((Z_OK, id), ZEXT_ERR_NOT_FOUND)
         } else {
             ((ZEXT_ERR_UNSUPPORTED, [0; 16]), ZEXT_ERR_UNSUPPORTED)
         };

@@ -135,7 +135,7 @@ int main(void) {
     /* The refused cases, before anything is sent. A buffer too small takes nothing and
      * consumes no counter; a stream the receiver does not have is no verdict. */
     size_t frame_size = 0;
-    CHECK(zext_e2e_sender_frame_size(tx, strlen(PAYLOAD), &frame_size) == Z_OK, "frame_size");
+    CHECK(zext_e2e_sender_get_frame_size(tx, strlen(PAYLOAD), &frame_size) == Z_OK, "frame_size");
     CHECK(frame_size == strlen(PAYLOAD) + 8, "a frame of this profile is the payload and 8 header bytes, not %zu",
           frame_size);
     uint8_t small[4] = {0};
@@ -146,7 +146,7 @@ int main(void) {
     CHECK(rc == _Z_ERR_OVERFLOW, "a buffer too small for the frame was not refused with _Z_ERR_OVERFLOW (rc %d)",
           (int)rc);
     uint64_t next = 99;
-    CHECK(zext_e2e_sender_next(tx, 0, &next) && next == 0, "a refused protect consumed a counter (next %llu)",
+    CHECK(zext_e2e_sender_get_next(tx, 0, &next) && next == 0, "a refused protect consumed a counter (next %llu)",
           (unsigned long long)next);
     zext_e2e_verdict_t none = {.struct_size = sizeof(zext_e2e_verdict_t)};
     CHECK(zext_e2e_receiver_judge(zext_e2e_receiver_loan(&receiver), 5, small, sizeof small, 0, &none) ==

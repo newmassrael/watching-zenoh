@@ -9,7 +9,6 @@ use super::*;
 use wz_runtime_coop::faces::{Dial, DialNamed};
 // The work form's engine names these for every build; a read that steps each face where it lies
 // names them here.
-#[cfg(not(wz_round))]
 use wz_session_core::link_life::{LinkInput, LinkPhase};
 use wz_session_core::locator_directory::LocatorText;
 
@@ -240,60 +239,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         Ok(id)
     }
 
-    /// Give a link taken off the port in row `port` of the list the session listens on a face,
-    /// numbered by that row (`link_sets::taken`), and run its session as the acceptor. A link that
-    /// arrives when the session holds as many faces as `max_faces` is closed unread: its peer
-    /// learns the node is full from the close, where one left queued would wait for a handshake
-    /// that never starts. None is taken while as many handshakes are under way as
-    /// `accept_pending` admits (`Self::hold_ports_while_handshaking`): those wait on the port.
-    #[cfg(wz_round)]
-    pub(super) fn accept_face(
-        &mut self,
-        opened: OpenedLink<L::Pump, LinkCount>,
-        endpoint: Option<DialEndpoint>,
-        port: usize,
-    ) {
-        if !self.takes_a_face() {
-            return;
-        }
-        let id = self.engine.transport.links.next_face_id();
-        // The face's record first, with its tables: the link's task dispatches to them from its
-        // first step. A link past the places the open counted is closed unread, as one past
-        // `max_faces` is.
-        let Some(held) = self.place_for(id) else {
-            return;
-        };
-        let life = (self.link_times(), LinkRole::Taken, 0);
-        if !self.push_face(held, Link::Idle, life, super::link_sets::taken(port)) {
-            return;
-        }
-        let at = held.at();
-        let Ok(wire) = self.engine.open_wire(
-            &mut self.session,
-            &mut self.registry_lend,
-            held,
-            opened,
-            SessionRole::Acceptor,
-            endpoint.as_ref(),
-        ) else {
-            self.engine.remove_face(&mut self.session, at);
-            return;
-        };
-        self.engine.transport.links.advance_face_id();
-        self.engine
-            .transport
-            .links
-            .put_link(&mut self.session.faces, at, Link::Wire(wire));
-        // The handshake is given up at the acceptor's whole-handshake bound (`link_times`); the
-        // session's own timer in the state machine is the same bound and ends the task, so
-        // whichever is first removes the face.
-        let now_us = self.engine.clock.now_us();
-        if let Some(place) = self.session.faces.get_mut(at) {
-            // A taken link's handshake asks for nothing of the session.
-            let _ = place.row.life.input(LinkInput::Taken, now_us);
-        }
-    }
-
     /// Give a link taken off a port a face of its own whose link the read that took it makes in
     /// the face's place itself (`CoopEngine::accept_links`): the face's tables and its record,
     /// with no link yet, at a free row of the face table, whose place is handed back. `None`, the
@@ -303,7 +248,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// (`Self::hold_ports_while_handshaking`). `make_row` makes the read's row of the place the
     /// face is given, and answers whether it did (`CoopEngine::make_row`). The face is numbered by `port`, the row of
     /// the port that took the link in the list the session listens on (`link_sets::taken`).
-    #[cfg(not(wz_round))]
     pub(super) fn take_face(
         &mut self,
         port: usize,
@@ -536,6 +480,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let Some(mut guard) = self.live() else {
             return Err(refused(Refusal::SessionClosed));
         };
+        // A session whose transport is its group holds no unicast link beside it where the build
+        // holds a group or links, not both.
+        #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
+        if !guard.0.engine.config.groups.is_empty() {
+            return Err(refused(Refusal::GroupBesideLinks));
+        }
         // The dial keeps the endpoint's text as its own, in a row's length, as the open keeps the
         // config's: no memory of the heap after the open.
         let Ok(named) = LocatorText::try_from(endpoint) else {
@@ -547,7 +497,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// [`Core::dial_named`] with the read's row of the face's place made and the face held by the
     /// read where the read steps each face itself; a build whose links are tasks makes neither.
     fn dial_named(&self, core: &mut Core<L, C>, named: LocatorText) -> Result<FaceId, Refusal> {
-        #[cfg(not(wz_round))]
         {
             core.dial_named(
                 named,
@@ -555,17 +504,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 |at| self.direct.hold_face(at, true),
             )
         }
-        #[cfg(wz_round)]
-        {
-            core.dial_named(named, |_, _| true, |_| {})
-        }
     }
 
     /// [`Core::dial_besides`] with the read's rows, as [`Self::dial_named`] makes them, under the
     /// session's lock: where the read steps each face itself, called once a pass whose look found
     /// the dial role's face settled has turned its rows (`LinkTurn::besides`), and by the open.
     /// A build whose links are tasks dials them from its pass over the links (`Core::poll_links`).
-    #[cfg(not(wz_round))]
     pub(super) fn dial_besides(&self) {
         let Some(mut live) = self.live() else {
             return;
@@ -574,5 +518,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             |core, at| self.make_row(core, at),
             |at| self.direct.hold_face(at, true),
         );
+    }
+
+    /// Whether the session would refuse a face now for holding as many as `max_faces` admits
+    /// (`Core::faces_full`), as a link taken off a port asks. Compiled where its readers are, the
+    /// tests of members stepped by their read tasks (`tests::group`).
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "group",
+        feature = "app-transport",
+        feature = "threads"
+    ))]
+    pub(crate) fn faces_full_now(&self) -> bool {
+        self.live().is_some_and(|mut core| core.0.faces_full())
     }
 }

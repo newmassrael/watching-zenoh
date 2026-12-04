@@ -63,21 +63,14 @@ pub(crate) fn join_at<'a>(
     let hook = match hook {
         Some(hook) => hook,
         None => {
-            made = crate::ext_admit::transport_read_hook(wire_const::T_MID_JOIN);
+            made = crate::ext_admit::transport_read_hook(
+                crate::ext_admit::ChainRules::BUILD,
+                wire_const::T_MID_JOIN,
+            );
             &mut made
         }
     };
     cursor.read_frame(|reader| TransportJoinView::read_with(reader, hook))
-}
-
-/// How many bytes the JOIN at the front of `bytes` occupies: its header, its base
-/// body and its extension chain, which the header's Z flag says is there.
-///
-/// What a walk over a batched datagram needs to reach the message behind a JOIN,
-/// read by [`read_join`], so no second statement of where a JOIN ends exists.
-/// `None` where [`read_join`] reads none.
-pub fn join_message_len(bytes: &[u8]) -> Option<usize> {
-    read_join(bytes).map(|(_, len)| len)
 }
 
 /// If `bytes` is a multicast JOIN datagram, its body (a borrowed view into

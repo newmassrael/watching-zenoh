@@ -35,8 +35,10 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use wz_platform::os::Mutex;
-use wz_platform::tls_material::CapiTlsConfig;
-use wz_runtime_coop::session_drive::LinkOpenError;
+use wz_platform::tls_material::{CapiTlsConfig, SessionTls, TlsRole};
+use wz_runtime_coop::erased_socket::{ErasedSocket, SOCKET_WORDS};
+use wz_runtime_coop::locator_text::{parse_listen_locator, parse_locator};
+use wz_runtime_coop::session_drive::{LinkOpenError, Locator};
 use wz_runtime_coop::stream_link::{StreamDial, StreamListen, StreamSocket};
 use wz_runtime_coop::ClockSource;
 use wz_tls_mbedtls::channel::{self, Identity, TlsError, Trust};
@@ -282,12 +284,36 @@ fn state_the_time(roots: Option<&'static Trust>) {
 ///
 /// An inbound handshake is timed on `C`, the clock the sessions it serves run on, so a session
 /// on a time base the program moves gives its peers the time that base says has passed.
-#[derive(Clone, Copy)]
+///
+/// An endpoint whose locator stated material of its own is dialled or listened on with that
+/// material ([`Self::from_session`]), found by the address it names: a `tls/` endpoint of this
+/// engine names its peer by address, so the address is what the stack hands the dial and the
+/// listen.
+#[derive(Clone)]
 pub struct HostTls<D, C> {
     dialer: Option<TlsDial<D>>,
     dial_roots: Option<&'static Trust>,
     listener: Option<TlsDial<D, ClockedAccept<C>>>,
     listen_roots: Option<&'static Trust>,
+    /// The dial of each endpoint that stated material of its own, by the address it names:
+    /// `None` when that material has no roots, so the dial is refused as the session's is.
+    own_dials: Vec<(SocketAddr, Option<OwnDial<D>>)>,
+    /// The listener of each endpoint that stated material of its own, by the address it names:
+    /// `None` when that material has no certificate chain and key.
+    own_listens: Vec<(SocketAddr, Option<OwnListen<D, C>>)>,
+}
+
+/// A dialer's half of the channel and the roots it verifies the server against.
+type OwnDial<D> = (TlsDial<D>, &'static Trust);
+
+/// A listener's half of the channel and the roots it verifies a client against.
+type OwnListen<D, C> = (TlsDial<D, ClockedAccept<C>>, Option<&'static Trust>);
+
+/// Whether `config` states any material the library has to be started for.
+fn has_material(config: &CapiTlsConfig) -> bool {
+    config.root_ca_pem.is_some()
+        || config.listen_cert_pem.is_some()
+        || config.listen_key_pem.is_some()
 }
 
 impl<D: StreamDial + Copy, C: ClockSource + Clone> HostTls<D, C>
@@ -304,12 +330,68 @@ where
         accept_timeout_ms: u64,
         clock: &C,
     ) -> Result<Self, HostTlsError> {
-        let has_material = config.root_ca_pem.is_some()
-            || config.listen_cert_pem.is_some()
-            || config.listen_key_pem.is_some();
-        if has_material {
+        if has_material(config) {
             ensure_started()?;
         }
+        let (dialer, dial_roots) = Self::dial_of(inner, config)?;
+        let (listener, listen_roots) = Self::listen_of(inner, config, accept_timeout_ms, clock)?
+            .map_or((None, None), |(l, r)| (Some(l), r));
+        Ok(Self {
+            dialer,
+            dial_roots,
+            listener,
+            listen_roots,
+            own_dials: Vec::new(),
+            own_listens: Vec::new(),
+        })
+    }
+
+    /// The dial and the listen of a session's material: [`Self::from_config`] of the session's
+    /// own, and, for each endpoint whose locator stated material of its own, the half of the
+    /// channel its role uses, made of that material. An endpoint's material that cannot make its
+    /// half refuses the value, as the session's does; one whose text names no address this engine
+    /// dials or listens on is never asked for, and makes nothing.
+    pub fn from_session(
+        inner: D,
+        tls: &SessionTls,
+        accept_timeout_ms: u64,
+        clock: &C,
+    ) -> Result<Self, HostTlsError> {
+        let mut made = Self::from_config(inner, &tls.session, accept_timeout_ms, clock)?;
+        for own in &tls.endpoints {
+            if has_material(&own.tls) {
+                ensure_started()?;
+            }
+            match own.role {
+                TlsRole::Dial => {
+                    let Ok(Locator::Ip(at)) = parse_locator(&own.endpoint) else {
+                        continue;
+                    };
+                    // An endpoint with no roots has no dial, as a session without them has none:
+                    // its dial is refused, never made with another endpoint's roots.
+                    let dial = match Self::dial_of(inner, &own.tls)? {
+                        (Some(dial), Some(roots)) => Some((dial, roots)),
+                        _ => None,
+                    };
+                    made.own_dials.push((at.at, dial));
+                }
+                TlsRole::Listen => {
+                    let Ok(Locator::Ip(at)) = parse_listen_locator(&own.endpoint) else {
+                        continue;
+                    };
+                    let listen = Self::listen_of(inner, &own.tls, accept_timeout_ms, clock)?;
+                    made.own_listens.push((at.at, listen));
+                }
+            }
+        }
+        Ok(made)
+    }
+
+    /// The dial `config` states and the roots it verifies against; none without roots.
+    fn dial_of(
+        inner: D,
+        config: &CapiTlsConfig,
+    ) -> Result<(Option<TlsDial<D>>, Option<&'static Trust>), HostTlsError> {
         let mutual = config.require_client_auth;
 
         // The dial verifies the server against the roots; under mutual TLS it presents the
@@ -335,11 +417,23 @@ where
                 (Some(dial), Some(roots))
             }
         };
+        Ok((dialer, dial_roots))
+    }
+
+    /// The listener `config` states and the roots it verifies a client against; `None` without
+    /// a certificate chain and key.
+    fn listen_of(
+        inner: D,
+        config: &CapiTlsConfig,
+        accept_timeout_ms: u64,
+        clock: &C,
+    ) -> Result<Option<OwnListen<D, C>>, HostTlsError> {
+        let mutual = config.require_client_auth;
 
         // The listen presents the `listen_*` pair; under mutual TLS it also requires a client
         // chain the roots vouch for.
-        let (listener, listen_roots) = match (&config.listen_cert_pem, &config.listen_key_pem) {
-            (None, None) => (None, None),
+        match (&config.listen_cert_pem, &config.listen_key_pem) {
+            (None, None) => Ok(None),
             (Some(chain), Some(key)) => {
                 let roots = match (mutual, config.root_ca_pem.as_deref()) {
                     (true, Some(bundle)) => Some(trust(bundle)?),
@@ -363,26 +457,34 @@ where
                     clock: clock.clone(),
                     timeout_ms: accept_timeout_ms,
                 });
-                (Some(dial), roots)
+                Ok(Some((dial, roots)))
             }
-            _ => {
-                return Err(HostTlsError::Config(
-                    "a listener needs both its certificate chain and its key",
-                ))
-            }
-        };
+            _ => Err(HostTlsError::Config(
+                "a listener needs both its certificate chain and its key",
+            )),
+        }
+    }
 
-        Ok(Self {
-            dialer,
-            dial_roots,
-            listener,
-            listen_roots,
-        })
+    /// The dial of a link to `to` and the roots it verifies against: the endpoint's own when its
+    /// locator stated material, the session's otherwise.
+    fn dial_for(
+        &self,
+        to: SocketAddr,
+    ) -> Result<(&TlsDial<D>, Option<&'static Trust>), LinkOpenError> {
+        if let Some((_, own)) = self.own_dials.iter().find(|(at, _)| *at == to) {
+            let (dial, roots) = own.as_ref().ok_or(LinkOpenError::Unsupported)?;
+            return Ok((dial, Some(*roots)));
+        }
+        let dialer = self.dialer.as_ref().ok_or(LinkOpenError::Unsupported)?;
+        Ok((dialer, self.dial_roots))
     }
 
     /// Whether the config gave this value any `tls/` link to carry.
     pub fn carries_any(&self) -> bool {
-        self.dialer.is_some() || self.listener.is_some()
+        self.dialer.is_some()
+            || self.listener.is_some()
+            || self.own_dials.iter().any(|(_, own)| own.is_some())
+            || self.own_listens.iter().any(|(_, own)| own.is_some())
     }
 
     /// The roots a dial verifies the server against, which the time of each dial is stated to;
@@ -398,6 +500,17 @@ where
     }
 }
 
+/// Whether the stream of a `tls/` link over the streams `D` dials fits the place every link holds
+/// its socket in (`SOCKET_WORDS`). The composer of a host's links states it of the host's dial
+/// in a constant, so the build is refused when it is checked, where a link's own refusal is met
+/// only where the link is made.
+pub const fn stream_fits_a_link<D: StreamDial>() -> bool
+where
+    D::Stream: 'static,
+{
+    ErasedSocket::<SOCKET_WORDS>::fits::<TlsStream<D::Stream>>()
+}
+
 impl<D: StreamDial + Copy, C: ClockSource + Clone> StreamDial for HostTls<D, C>
 where
     D::Stream: 'static,
@@ -405,16 +518,16 @@ where
     type Stream = TlsStream<D::Stream>;
 
     fn dial(&self, to: SocketAddr) -> Result<Self::Stream, LinkOpenError> {
-        let dialer = self.dialer.as_ref().ok_or(LinkOpenError::Unsupported)?;
-        state_the_time(self.dial_roots);
+        let (dialer, roots) = self.dial_for(to)?;
+        state_the_time(roots);
         dialer.dial(to)
     }
 
     // The roots are told the time when the dial begins, as for a waiting dial: the chain is
     // verified in a handshake step of the same dial, moments later.
     fn dial_started(&self, to: SocketAddr) -> Result<Self::Stream, LinkOpenError> {
-        let dialer = self.dialer.as_ref().ok_or(LinkOpenError::Unsupported)?;
-        state_the_time(self.dial_roots);
+        let (dialer, roots) = self.dial_for(to)?;
+        state_the_time(roots);
         dialer.dial_started(to)
     }
 
@@ -422,12 +535,21 @@ where
         &self,
         at: SocketAddr,
     ) -> Result<Box<dyn StreamListen<Stream = Self::Stream>>, LinkOpenError> {
-        let listener = self.listener.as_ref().ok_or(LinkOpenError::Unsupported)?;
-        state_the_time(self.listen_roots);
+        let (listener, roots) = match self.own_listens.iter().find(|(own, _)| *own == at) {
+            Some((_, own)) => {
+                let (listener, roots) = own.as_ref().ok_or(LinkOpenError::Unsupported)?;
+                (listener, *roots)
+            }
+            None => (
+                self.listener.as_ref().ok_or(LinkOpenError::Unsupported)?,
+                self.listen_roots,
+            ),
+        };
+        state_the_time(roots);
         let inner = listener.listen_counted(at)?;
         Ok(Box::new(Timed {
             inner,
-            roots: self.listen_roots,
+            roots,
             #[cfg(feature = "event-ring")]
             told: Cell::new(0),
         }))

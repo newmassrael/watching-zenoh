@@ -81,16 +81,16 @@ typedef struct zext_moved_channel_K_t { zext_owned_channel_K_t _this; } zext_mov
 void zext_channel_options_default(zext_channel_options_t *options);
 bool zext_channel_storage_held(const void *storage);
 
-z_result_t zext_channel_K_bytes(const zext_channel_options_t *options, size_t *out_bytes);
-z_result_t zext_channel_K_place(void *storage, size_t len, const zext_channel_options_t *options,
-                                z_owned_closure_K_t *callback, zext_owned_channel_K_t *channel);
+z_result_t zext_channel_K_storage_size(const zext_channel_options_t *options, size_t *out_bytes);
+z_result_t zext_channel_K_new_in(z_owned_closure_K_t *callback, zext_owned_channel_K_t *channel,
+                                 void *storage, size_t len, const zext_channel_options_t *options);
 z_result_t zext_channel_K_try_recv(const zext_loaned_channel_K_t *channel, z_owned_K_t *out);
 #if Z_FEATURE_MULTI_THREAD == 1
 z_result_t zext_channel_K_recv(const zext_loaned_channel_K_t *channel, z_owned_K_t *out,
                                const z_clock_t *deadline);
 #endif
-z_result_t zext_channel_K_counts(const zext_loaned_channel_K_t *channel,
-                                 zext_channel_counts_t *out);
+z_result_t zext_channel_K_get_counts(const zext_loaned_channel_K_t *channel,
+                                     zext_channel_counts_t *out);
 const zext_loaned_channel_K_t *zext_channel_K_loan(const zext_owned_channel_K_t *channel);
 zext_moved_channel_K_t *zext_channel_K_move(zext_owned_channel_K_t *channel);
 void zext_channel_K_drop(zext_moved_channel_K_t *channel);
@@ -98,12 +98,12 @@ void zext_internal_channel_K_null(zext_owned_channel_K_t *channel);
 bool zext_internal_channel_K_check(const zext_owned_channel_K_t *channel);
 ```
 
-**The storage.** `zext_channel_K_bytes` answers the bytes a channel of these options takes: the
+**The storage.** `zext_channel_K_storage_size` answers the bytes a channel of these options takes: the
 channel's state (its lock, its condition variable, its counts) and `capacity` places of
-`sizeof(z_owned_K_t)` each. `zext_channel_K_place` lays the channel out over the program's
+`sizeof(z_owned_K_t)` each. `zext_channel_K_new_in` lays the channel out over the program's
 `storage` of `len` bytes, aligned to 16, and writes the callback, a closure of the kind, and the
 handle. From then on the storage is the library's until both the handle and the callback have been
-dropped; `zext_channel_storage_held` answers whether it still is. Answers of `place`: `Z_OK`;
+dropped; `zext_channel_storage_held` answers whether it still is. Answers of `new_in`: `Z_OK`;
 `Z_ERR_NULL` for a NULL argument; `Z_EINVAL` for storage not aligned to 16, a capacity of 0, a
 `full` this library does not have, or a `struct_size` short of the base;
 `ZEXT_ERR_UNSUPPORTED` for a longer struct with a member set this library does not have;
@@ -160,10 +160,10 @@ both. What differs is what is outside it, as for every callback:
 
 - **The bytes are asked, not computed by the program.** The channel's state is the library's: a
   later library may lay it out otherwise, need another word for its lock on another kernel, or
-  grow its counts, and a program that asks `zext_channel_K_bytes` at its start is right for each.
+  grow its counts, and a program that asks `zext_channel_K_storage_size` at its start is right for each.
   No macro computes the size at compile time, because a macro would freeze the layout into every
   program built with it; a program with static storage reserves a buffer and checks it against
-  `bytes` once, as it checks `zext_object_pool_bytes` before `zext_object_pool_place`, whose
+  `bytes` once, as it checks `zext_object_pool_storage_size` before `zext_object_pool_place`, whose
   alignment of 16 it shares.
 - **The options and the counts are sized structs.** A behaviour of a full channel that is not
   here (a put that waits, for a producer that may) is a new value of `full`; a new count is a

@@ -18,6 +18,7 @@ use alloc::vec::Vec;
 use core::net::SocketAddr;
 use wz_runtime_core::Runtime;
 
+use crate::endpoint::{AddressText, ConfigText, EndpointText};
 #[cfg(feature = "session-slot")]
 use crate::text_out::FixedText;
 use crate::text_out::TextOut;
@@ -332,8 +333,10 @@ impl LinkKind {
     /// Heap profile only: the locator is built as a `String`.
     #[cfg(feature = "alloc")]
     pub fn locator_for(&self, address: &str) -> String {
-        use alloc::format;
-        format!("{}/{address}{}", self.scheme(), self.locator_suffix())
+        let mut locator = String::new();
+        self.locator_text(LinkEnd::Named(address))
+            .write(&mut locator);
+        locator
     }
 
     /// The scheme a locator of this kind opens with, before its `/`: the table
@@ -353,16 +356,16 @@ impl LinkKind {
         }
     }
 
-    /// What a locator of this kind carries after its address. The `rel=1` is what makes the
-    /// reliable udp link DIALABLE as itself: a peer reading `udp/{address}` alone dials the
-    /// datagram link, which cannot talk to a reliable listener. Upstream's listener keeps its
+    /// The metadata a locator of this kind carries after its address's `?`, empty for none. The
+    /// `rel=1` is what makes the reliable udp link DIALABLE as itself: a peer reading
+    /// `udp/{address}` alone dials the datagram link, which cannot talk to a reliable listener. Upstream's listener keeps its
     /// endpoint's metadata on the locator it returns for the same reason
     /// (`io/zenoh-link-commons/src/quic/unicast.rs` @ `endpoint.metadata(),`); the QUIC
     /// datagram link is told apart from the stream one by `rel=0` likewise.
-    pub const fn locator_suffix(self) -> &'static str {
+    pub const fn locator_metadata(self) -> &'static str {
         match self {
-            LinkKind::UdpReliable => "?rel=1",
-            LinkKind::QuicDatagram => "?rel=0",
+            LinkKind::UdpReliable => "rel=1",
+            LinkKind::QuicDatagram => "rel=0",
             LinkKind::Tcp
             | LinkKind::Udp
             | LinkKind::Tls
@@ -372,6 +375,22 @@ impl LinkKind {
             | LinkKind::UnixsockStream
             | LinkKind::Vsock
             | LinkKind::Ws => "",
+        }
+    }
+
+    /// The locator of a link of this kind whose end is `end`, `<scheme>/<address>[?<metadata>]`,
+    /// as the endpoint's one writer writes it: the one text every locator of a link is written
+    /// as, for a reader that keeps it (`Self::locator_for`) and for one lent its ends
+    /// ([`write_locator`]).
+    pub const fn locator_text(self, end: LinkEnd<'_>) -> EndpointText<'_> {
+        EndpointText {
+            scheme: self.scheme(),
+            address: match end {
+                LinkEnd::Ip(at) => AddressText::Socket(at),
+                LinkEnd::Named(name) => AddressText::Text(name),
+            },
+            metadata: self.locator_metadata(),
+            config: ConfigText::Span(""),
         }
     }
 }
@@ -1644,16 +1663,11 @@ impl<'a> LinkEnds<'a> {
     }
 }
 
-/// `<scheme>/<address><suffix>` of one end of a link of `kind`: the one writer of a link's
-/// locator, for the ends a driver lends and for the ends a face's row keeps of them.
-pub fn write_locator<W: TextOut + ?Sized>(kind: LinkKind, end: LinkEnd<'_>, out: &mut W) {
-    out.push_str(kind.scheme());
-    out.push_str("/");
-    match end {
-        LinkEnd::Ip(at) => out.push_socket_addr(at),
-        LinkEnd::Named(name) => out.push_str(name),
-    }
-    out.push_str(kind.locator_suffix());
+/// `<scheme>/<address>[?<metadata>]` of one end of a link of `kind` ([`LinkKind::locator_text`]),
+/// for the ends a driver lends and for the ends a face's row keeps of them: a shell that hands
+/// `out` to the endpoint's one writer ([`EndpointText::write`]) as a sink of pieces.
+pub fn write_locator<W: TextOut + ?Sized>(kind: LinkKind, end: LinkEnd<'_>, mut out: &mut W) {
+    kind.locator_text(end).write(&mut out);
 }
 
 /// The ends a heap-profile driver keeps, opened once and lent as [`LinkEnds`]: two socket
@@ -1920,6 +1934,62 @@ pub trait ShareValues: SessionRuntime {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LocalHeld;
 
+/// The values of a session that keep a lock of their own ([`SessionRuntime::OwnLock`]), whatever
+/// holds the rest of the session: each is reached by several of its holders on paths of their own
+/// (a send, the link's writer, the read's own sends), and a try of it that finds another holder is
+/// part of what the value means, or is reached by holders with no lock in common. The values:
+/// - a transmit conduit ([`TxConduits`](crate::transport_tx::TxConduits)), where a dropping send
+///   gives up on a conduit another send holds;
+/// - the session's facts (`SessionFacts`), by which the read's step judges a handshake and a
+///   frame, a publish's leg names its key, and the session's calls write;
+/// - the shape of a transport's queues (`TxQueueShape`), settled where the link is established
+///   and read by a send of any thread before it begins a fragment chain;
+/// - with `transport-stats`, a transport's partition of the stats registry
+///   (`TransportMetrics`), which a send counts into where it hands a frame to its link, the read
+///   where it reads one, and the session's calls read.
+///
+/// Each is reached under the locks of its own path alone. The list is the impls of this trait and
+/// no other: it is sealed, so no other value takes a lock of its own by naming the family.
+///
+/// ```compile_fail
+/// fn own_locked<T: wz_session_core::link::OwnLocked>() {}
+/// own_locked::<u32>();
+/// ```
+pub trait OwnLocked: own_locked::Listed + Send + 'static {}
+
+mod own_locked {
+    /// What [`super::OwnLocked`] is implemented for, and nothing else.
+    pub trait Listed {}
+
+    #[cfg(all(
+        feature = "storage-profile",
+        any(feature = "session-unicast", feature = "session-multicast")
+    ))]
+    impl Listed for crate::transport_tx::BatchTx {}
+
+    #[cfg(feature = "session-unicast")]
+    impl Listed for crate::session_actions::SessionFacts {}
+
+    impl Listed for Option<super::TxQueueShape> {}
+
+    #[cfg(feature = "transport-stats")]
+    impl Listed for crate::stats_registry::TransportMetrics {}
+}
+
+#[cfg(all(
+    feature = "storage-profile",
+    any(feature = "session-unicast", feature = "session-multicast")
+))]
+impl OwnLocked for crate::transport_tx::BatchTx {}
+
+#[cfg(feature = "session-unicast")]
+impl OwnLocked for crate::session_actions::SessionFacts {}
+
+impl OwnLocked for Option<TxQueueShape> {}
+
+#[cfg(feature = "transport-stats")]
+impl OwnLocked for crate::stats_registry::TransportMetrics {}
+
 /// The heap had no room for a value a runtime keeps behind its pointer
 /// ([`ShareValues::share`], `WrapsActions::wrap_actions` with `alloc` and no `session-slot`).
 /// The same answer from every runtime: what asked for the value refuses what it was making (an
@@ -2051,6 +2121,27 @@ pub trait SessionRuntime: Runtime + Sized {
     ) -> Result<U, LocalHeld>
     where
         T: Send + 'static;
+
+    /// A value with a lock of its own ([`OwnLocked`]): a lock where the session's holders are
+    /// threads, held across a wait for an event (a sender keeps its conduit while it waits for
+    /// room); where one lock of the session's owner keeps every value to one thread at a time, the
+    /// value as that owner holds the rest, as a lock there would keep out no one.
+    type OwnLock<T>: Send + Sync
+    where
+        T: OwnLocked;
+
+    /// `value` in a new [`Self::OwnLock`].
+    fn own_lock<T: OwnLocked>(value: T) -> Self::OwnLock<T>;
+
+    /// Run `f` on the value of `lock`, waiting for its holder.
+    fn with_own_lock<T: OwnLocked, U>(lock: &Self::OwnLock<T>, f: impl FnOnce(&mut T) -> U) -> U;
+
+    /// [`Self::with_own_lock`] that waits for no holder: `None`, and `f` not run, where another
+    /// holds the value now. Never `None` where no other holder can reach the value at once.
+    fn try_with_own_lock<T: OwnLocked, U>(
+        lock: &Self::OwnLock<T>,
+        f: impl FnOnce(&mut T) -> U,
+    ) -> Option<U>;
 
     /// The session's one entropy source, as each of its links' handshake bindings holds it
     /// ([`SessionActionsBinding`](crate::session_actions::SessionActionsBinding)): what every
@@ -2938,6 +3029,49 @@ impl LostCause {
 mod tests {
     use super::*;
 
+    /// A transmit conduit is the value that keeps a lock of its own (`OwnLocked`), whatever
+    /// holds the rest of the session; that no other value is, the trait's sealed list and its
+    /// `compile_fail` example hold. Turned red, at build, by the conduit taken off the list.
+    #[cfg(all(
+        feature = "storage-profile",
+        any(feature = "session-unicast", feature = "session-multicast")
+    ))]
+    #[test]
+    fn a_transmit_conduit_keeps_a_lock_of_its_own() {
+        fn own_locked<T: OwnLocked>() -> &'static str {
+            core::any::type_name::<T>()
+        }
+        assert!(own_locked::<crate::transport_tx::BatchTx>().ends_with("BatchTx"));
+    }
+
+    /// A transport's partition of the stats registry keeps a lock of its own (`OwnLocked`): a
+    /// send, the read and the session's calls each count into it under the locks of their own
+    /// paths, which hold none in common where several threads drive the faces. Turned red, at
+    /// build, by the partition taken off the list.
+    #[cfg(feature = "transport-stats")]
+    #[test]
+    fn a_transports_stats_partition_keeps_a_lock_of_its_own() {
+        fn own_locked<T: OwnLocked>() -> &'static str {
+            core::any::type_name::<T>()
+        }
+        assert!(
+            own_locked::<crate::stats_registry::TransportMetrics>().ends_with("TransportMetrics")
+        );
+    }
+
+    /// The session's facts and a transport's queue shape keep a lock of their own (`OwnLocked`):
+    /// the read's step, a publish's leg and the session's calls reach them with no lock in common
+    /// where several threads drive the faces. Turned red, at build, by either taken off the list.
+    #[cfg(feature = "session-unicast")]
+    #[test]
+    fn the_sessions_facts_and_queue_shape_keep_a_lock_of_their_own() {
+        fn own_locked<T: OwnLocked>() -> &'static str {
+            core::any::type_name::<T>()
+        }
+        assert!(own_locked::<crate::session_actions::SessionFacts>().ends_with("SessionFacts"));
+        assert!(own_locked::<Option<TxQueueShape>>().contains("TxQueueShape"));
+    }
+
     /// Each loss is told as its kind: the peer's close and a timeout as theirs, a host's number by
     /// its kind with the number kept, a failure with no number and this side's own teardowns as
     /// `Other`, and what a stack stated as it stated it. Turned red by a loss told as another
@@ -3006,6 +3140,31 @@ mod tests {
                 .expect("a String holds any");
             assert_eq!(named.src, kind.locator_for("/tmp/a.sock"), "{kind:?}");
             assert_eq!(named.dst, kind.locator_for("2:7447"), "{kind:?}");
+        }
+    }
+
+    /// Every kind's locator is its scheme, a `/`, the address as `Display` writes it, and the
+    /// kind's metadata after a `?` where it has one, from a socket's address and from a name alike.
+    /// Turned red by a metadata written without its `?` or a `?` written with none
+    /// (`EndpointText::write`'s `out.put("?")`), or by `LinkKind::locator_metadata` naming another
+    /// marker than the one written here.
+    #[test]
+    fn a_kinds_locator_carries_its_metadata_after_a_question_mark() {
+        use crate::text_out::FixedText;
+        let at = SocketAddr::from(([127, 0, 0, 1], 7447));
+        for &kind in LinkKind::ALL {
+            let suffix = match kind {
+                LinkKind::UdpReliable => "?rel=1",
+                LinkKind::QuicDatagram => "?rel=0",
+                _ => "",
+            };
+            let expected = std::format!("{}/127.0.0.1:7447{suffix}", kind.scheme());
+            let mut ip: FixedText<64> = FixedText::new();
+            write_locator(kind, LinkEnd::Ip(at), &mut ip);
+            assert_eq!(ip.finish(), Ok(expected.as_str()), "{kind:?}");
+            let mut named: FixedText<64> = FixedText::new();
+            write_locator(kind, LinkEnd::Named("127.0.0.1:7447"), &mut named);
+            assert_eq!(named.finish(), Ok(expected.as_str()), "{kind:?}");
         }
     }
 

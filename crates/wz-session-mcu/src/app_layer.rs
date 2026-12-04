@@ -584,6 +584,7 @@ mod tests {
                 .expect(">=32-byte key")
                 .into(),
             region: None,
+            key_gate: wz_session_core::session_init_params::OutboundKeyGate::Canon,
         }
     }
 
@@ -712,7 +713,8 @@ mod tests {
                     wz_session_core::locality::Locality::Any,
                     false,
                     wz_session_core::query_sink::BoxedQuerySink::new(|_query, responder| {
-                        responder.reply(b"pong");
+                        let _ =
+                            responder.send(wz_session_core::query_sink::AnswerParts::put(b"pong"));
                     }),
                 )
                 .expect("a fresh observer takes the queryable")

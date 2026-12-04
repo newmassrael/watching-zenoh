@@ -50,7 +50,8 @@
 //! # Waiting
 //!
 //! A wait for input, and an open the program finishes later, are made on the host by parking the
-//! thread with a waker the program's calls wake (`host-lock`, the host build). An image has no
+//! thread with a waker the program's calls wake (a host target, POSIX or Windows, whose locks and
+//! condition variables are `wz-host-sync`'s with `std` or without). An image has no
 //! thread to park: there a wait looks at the table for a bounded number of turns and returns, and
 //! the engine's loop comes back to it.
 //!
@@ -75,10 +76,11 @@ use wz_session_core::app_link_table::{
     SendGate, SendStep, StreamRead, DATAGRAM_MAX,
 };
 use wz_session_core::app_transport::{AppTransport, SessionTransport};
-use wz_session_core::byte_cells::ByteBuf;
+use wz_session_core::byte_cells::{ByteBuf, CellFlag};
 use wz_session_core::group_locator::{GroupLocator, UdpGroup};
 use wz_session_core::link::LostCause;
 
+use crate::erased_socket::HoldsSocket;
 use crate::group_transport::{
     GroupBuffer, GroupOpen, GroupReceive, GroupRx, GroupSend, GroupSource, GroupTransport,
     SplitGroup,
@@ -86,16 +88,16 @@ use crate::group_transport::{
 use crate::ip_link::{owned_open_opened, OwnedLink};
 use crate::ip_stack::heap_link;
 use crate::link_cells::{CellRc, CellSource, CountKind, OneTask};
-use crate::link_storage::{BufferSource, LinkBuffers, RxOf, RxStore, TxOf, TxStore};
+use crate::link_storage::{BufferSource, LinkBuffers, RxOf, TxOf};
 use crate::session_drive::{
     Dialled, LinkListener, LinkOpenError, LinkProto, LinkWait, LinkWaits, Locator, NoWaits,
     OpenedLink, PendingDial, PortOpen, SessionLinks, StackWake, WaitOn,
 };
 use crate::stream_link::{
-    stream_ends_fit, StreamDial, StreamDriver, StreamEnds, StreamListen, StreamSocket,
+    stream_ends_fit, StreamDial, StreamEnds, StreamFlow, StreamListen, StreamSocket,
     STREAM_RX_CAPACITY,
 };
-use crate::udp_link::{datagram_ends_fit, DatagramSocket, Received, UdpDriver, UDP_RX_CAPACITY};
+use crate::udp_link::{datagram_ends_fit, DatagramFlow, DatagramSocket, Received, UDP_RX_CAPACITY};
 
 /// The longest an open waits for the program to report the link up, in milliseconds: the
 /// connect timeout of a zenoh-pico session, which this engine's dial is held to as a whole.
@@ -127,9 +129,9 @@ pub enum AppLinkError {
 /// Waiting on a link: parking the waiting thread until the link's wake comes (`wait_parked`),
 /// or looking for a bounded number of turns on an image (`wait_turns`). The build names one of
 /// them `wait`.
-#[cfg(feature = "host-lock")]
+#[cfg(any(unix, windows))]
 use wait_parked as wait;
-#[cfg(not(feature = "host-lock"))]
+#[cfg(not(any(unix, windows)))]
 use wait_turns as wait;
 
 /// The wait of a host: each link owns one wake, made with the link, and every wait on it hands the
@@ -137,11 +139,8 @@ use wait_turns as wait;
 /// session's read waits on its link (once a turn), and every thread that waits on the link (its
 /// read, a publisher waiting for room) is woken and looks again. The lock and the condition
 /// variable are the host's (`wz-host-sync`), with `std` or without, which take no memory either.
-#[cfg(feature = "host-lock")]
+#[cfg(any(unix, windows))]
 mod wait_parked {
-    #[cfg(not(feature = "host-lock-sys"))]
-    extern crate std;
-
     use alloc::sync::Arc;
     use alloc::task::Wake;
     use core::sync::atomic::{AtomicBool, Ordering};
@@ -211,48 +210,25 @@ mod wait_parked {
         }
     }
 
-    /// When a wait of `timeout_ms` ends, on the host's monotonic clock: `std`'s `Instant`, or the
-    /// host's own reading of it.
+    /// When a wait of `timeout_ms` ends, on the host's monotonic clock (`wz_host_sync::monotonic_ns`),
+    /// with `std` or without.
     struct Deadline {
-        #[cfg(not(feature = "host-lock-sys"))]
-        at: Option<std::time::Instant>,
-        #[cfg(feature = "host-lock-sys")]
         at_ns: u64,
     }
 
     impl Deadline {
         fn after_ms(timeout_ms: u64) -> Self {
-            #[cfg(not(feature = "host-lock-sys"))]
-            {
-                Self {
-                    at: std::time::Instant::now().checked_add(Duration::from_millis(timeout_ms)),
-                }
-            }
-            #[cfg(feature = "host-lock-sys")]
-            {
-                Self {
-                    at_ns: wz_host_sync::monotonic_ns()
-                        .saturating_add(timeout_ms.saturating_mul(1_000_000)),
-                }
+            Self {
+                at_ns: wz_host_sync::monotonic_ns()
+                    .saturating_add(timeout_ms.saturating_mul(1_000_000)),
             }
         }
 
         /// What is left of the wait, `None` once it has passed. A deadline past what the clock
-        /// counts leaves the longest wait there is.
+        /// counts leaves the longest wait the clock counts.
         fn left(&self) -> Option<Duration> {
-            #[cfg(not(feature = "host-lock-sys"))]
-            {
-                let left = match self.at {
-                    Some(at) => at.checked_duration_since(std::time::Instant::now()),
-                    None => Some(Duration::MAX),
-                };
-                left.filter(|left| !left.is_zero())
-            }
-            #[cfg(feature = "host-lock-sys")]
-            {
-                let now = wz_host_sync::monotonic_ns();
-                (now < self.at_ns).then(|| Duration::from_nanos(self.at_ns.saturating_sub(now)))
-            }
+            let now = wz_host_sync::monotonic_ns();
+            (now < self.at_ns).then(|| Duration::from_nanos(self.at_ns.saturating_sub(now)))
         }
     }
 
@@ -354,7 +330,7 @@ mod wait_parked {
     }
 }
 
-#[cfg(not(feature = "host-lock"))]
+#[cfg(not(any(unix, windows)))]
 mod wait_turns {
     use core::task::Waker;
 
@@ -956,15 +932,6 @@ pub struct AppStreamSocket {
 impl StreamSocket for AppStreamSocket {
     type Error = AppLinkError;
 
-    type Link<
-        B: crate::link_storage::RxStore + 'static,
-        X: crate::link_storage::TxStore + 'static,
-        W: crate::session_drive::InputWaiter,
-    >
-        = crate::stream_link::StreamDriver<Self, B, X, crate::stream_link::LengthPrefix, W>
-    where
-        Self: 'static;
-
     fn ends(&self) -> StreamEnds<'_> {
         StreamEnds::Ip {
             proto: LinkProto::Tcp,
@@ -1030,7 +997,7 @@ impl StreamSocket for AppStreamSocket {
 
     // A host parks the owner's thread until the program's calls wake it; an image has no thread to
     // park, and its link waits in its loop.
-    #[cfg(feature = "host-lock")]
+    #[cfg(any(unix, windows))]
     fn input_wait(&self) -> Option<WaitOn> {
         Some(WaitOn::AppLink(self.held.handle))
     }
@@ -1109,14 +1076,17 @@ pub struct AppDial<N: CountKind = OneTask>(AppDialing<N>);
 pub type AppPump<N> = OwnedLink<dyn crate::session_drive::SessionDatagramLink, N>;
 
 /// Where an [`AppDial`] stands.
-// Held by value in its face's row of the dials, as `ip_stack::IpDial` is: not boxed.
+// Held by value in its face's row of the dials, as `ip_stack::LinkDial` is: not boxed.
 #[allow(clippy::large_enum_variant)]
 enum AppDialing<N: CountKind> {
     Made(Dialled<AppPump<N>, N>),
     Pending(PendingAppLink<N>),
 }
 
-impl<N: CountKind> PendingDial<AppPump<N>, N> for AppDial<N> {
+impl<N: CountKind> PendingDial<AppPump<N>, N> for AppDial<N>
+where
+    N::Flag: HoldsSocket<AppDatagramSocket> + HoldsSocket<AppStreamSocket>,
+{
     fn poll(&mut self) -> Option<Result<OpenedLink<AppPump<N>, N>, LinkOpenError>> {
         match &mut self.0 {
             AppDialing::Made(made) => made.poll(),
@@ -1140,13 +1110,16 @@ struct PendingAppLink<N: CountKind> {
     to: SocketAddr,
     /// A `udp/` link once up, else a `tcp/` one.
     datagram: bool,
-    /// Whether the link is waited on by its owner once it is up, as its links' are.
-    owner_waits: OwnerWaits,
+    /// How the link is set once it is up, as its links' are.
+    making: LinkMaking,
     /// Where the link is placed once it is up, as its links' are.
     cells: N::Cells,
 }
 
-impl<N: CountKind> PendingDial<AppPump<N>, N> for PendingAppLink<N> {
+impl<N: CountKind> PendingDial<AppPump<N>, N> for PendingAppLink<N>
+where
+    N::Flag: HoldsSocket<AppDatagramSocket> + HoldsSocket<AppStreamSocket>,
+{
     fn poll(&mut self) -> Option<Result<OpenedLink<AppPump<N>, N>, LinkOpenError>> {
         match self.held.as_ref()?.open_answer()? {
             // Refused by the program, or closed before it was up: as a waiting open that ends so.
@@ -1164,7 +1137,7 @@ impl<N: CountKind> PendingDial<AppPump<N>, N> for PendingAppLink<N> {
                         peer: self.to,
                         reads_sources: true,
                     };
-                    self.owner_waits
+                    self.making
                         .place_datagram::<N>(&self.cells, socket, self.to, rx, tx)
                 } else {
                     let stream = AppStreamSocket {
@@ -1172,8 +1145,7 @@ impl<N: CountKind> PendingDial<AppPump<N>, N> for PendingAppLink<N> {
                         local: SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0),
                         peer: self.to,
                     };
-                    self.owner_waits
-                        .place_stream::<N>(&self.cells, stream, rx, tx)
+                    self.making.place_stream::<N>(&self.cells, stream, rx, tx)
                 })
             }
         }
@@ -1212,7 +1184,7 @@ impl StreamListen for AppStreamListener {
     }
 
     // Ready when the program has accepted a stream on the listener, which wakes it.
-    #[cfg(feature = "host-lock")]
+    #[cfg(any(unix, windows))]
     fn input_wait(&self) -> Option<WaitOn> {
         Some(WaitOn::AppLink(self.port.held.handle))
     }
@@ -1353,7 +1325,7 @@ impl DatagramSocket for AppDatagramSocket {
         self.take(buf)
     }
 
-    #[cfg(feature = "host-lock")]
+    #[cfg(any(unix, windows))]
     fn input_wait(&self) -> Option<WaitOn> {
         Some(WaitOn::AppLink(self.held.handle))
     }
@@ -1678,8 +1650,9 @@ pub struct AppLinks<N: CountKind = OneTask> {
     /// session the links serve when it lent some, where every link claims its buffers and none
     /// allocates; the link's own otherwise, or always where the kind's buffers are the heap's.
     lent: N::Buffers,
-    /// Whether each link is waited on by its owner ([`Self::waited_by_owner`]).
-    owner_waits: OwnerWaits,
+    /// How each link is set where it lies ([`Self::waited_by_owner`],
+    /// [`SessionLinks::owe_streams`]).
+    making: LinkMaking,
     /// Where every link is placed ([`SessionLinks::lend_cells`]): in a cell of the session's
     /// table when it lent the links one, and none on the heap; on the heap otherwise.
     cells: N::Cells,
@@ -1689,29 +1662,38 @@ pub struct AppLinks<N: CountKind = OneTask> {
     group_rx: N::Groups,
 }
 
-/// Whether the links of an [`AppLinks`] are waited on by their owner
-/// ([`AppLinks::waited_by_owner`]), carried to the links a begun dial and a listener make later.
+/// How the links of an [`AppLinks`] are set where they lie, carried to the links a begun dial and
+/// a listener make later: whether each is waited on by its owner ([`AppLinks::waited_by_owner`]),
+/// and whether a stream link keeps what its stream did not take ([`SessionLinks::owe_streams`]).
 #[derive(Debug, Clone, Copy)]
-struct OwnerWaits(bool);
+struct LinkMaking {
+    owner_waits: bool,
+    #[cfg(feature = "tx-stream-owed")]
+    owes_streams: bool,
+}
 
-impl OwnerWaits {
+impl LinkMaking {
+    /// Links waited on in their loop, a stream link keeping what its stream did not take where the
+    /// build can.
+    const DEFAULT: Self = Self {
+        owner_waits: false,
+        #[cfg(feature = "tx-stream-owed")]
+        owes_streams: true,
+    };
+
     /// A stream link as the links open it, set where it lies.
-    fn stream<B: RxStore, X: TxStore>(
-        self,
-        link: &mut StreamDriver<AppStreamSocket, B, X>,
-    ) -> &mut StreamDriver<AppStreamSocket, B, X> {
-        if self.0 {
+    fn stream<C: CellFlag>(self, link: &mut StreamFlow<C>) -> &mut StreamFlow<C> {
+        if self.owner_waits {
             link.wait_by_owner();
         }
+        #[cfg(feature = "tx-stream-owed")]
+        link.owe_stream(self.owes_streams);
         link
     }
 
     /// A datagram link as the links open it, set where it lies.
-    fn datagram<B: RxStore, X: TxStore>(
-        self,
-        link: &mut UdpDriver<AppDatagramSocket, B, X>,
-    ) -> &mut UdpDriver<AppDatagramSocket, B, X> {
-        if self.0 {
+    fn datagram<C: CellFlag>(self, link: &mut DatagramFlow<C>) -> &mut DatagramFlow<C> {
+        if self.owner_waits {
             link.wait_by_owner();
         }
         link
@@ -1728,10 +1710,13 @@ impl OwnerWaits {
         peer: SocketAddr,
         rx: RxOf<N>,
         tx: TxOf<N>,
-    ) -> Result<OpenedLink<AppPump<N>, N>, LinkOpenError> {
+    ) -> Result<OpenedLink<AppPump<N>, N>, LinkOpenError>
+    where
+        N::Flag: HoldsSocket<AppDatagramSocket>,
+    {
         let link =
             heap_link::<_, N>(cells, datagram_ends_fit(&socket, Some(peer)))?.made(|place| {
-                self.datagram(place.write(UdpDriver::initiator_in(socket, peer, rx, tx)))
+                self.datagram(place.write(DatagramFlow::initiator_in(socket, peer, rx, tx)))
             })?;
         Ok(owned_open_opened(link))
     }
@@ -1745,9 +1730,12 @@ impl OwnerWaits {
         stream: AppStreamSocket,
         rx: RxOf<N>,
         tx: TxOf<N>,
-    ) -> Result<OpenedLink<AppPump<N>, N>, LinkOpenError> {
+    ) -> Result<OpenedLink<AppPump<N>, N>, LinkOpenError>
+    where
+        N::Flag: HoldsSocket<AppStreamSocket>,
+    {
         let link = heap_link::<_, N>(cells, stream_ends_fit(&stream))?
-            .made(|place| self.stream(StreamDriver::over_in(place, stream, rx, tx)))?;
+            .made(|place| self.stream(StreamFlow::over_in(place, stream, rx, tx)))?;
         Ok(owned_open_opened(link))
     }
 }
@@ -1767,7 +1755,7 @@ impl AppLinks {
             datagram_rx: UDP_RX_CAPACITY,
             open_bound: None,
             lent: None,
-            owner_waits: OwnerWaits(false),
+            making: LinkMaking::DEFAULT,
             cells: None,
             group_rx: None,
         }
@@ -1791,7 +1779,7 @@ impl<N: CountKind> AppLinks<N> {
             datagram_rx: self.datagram_rx,
             open_bound: self.open_bound,
             lent: Default::default(),
-            owner_waits: self.owner_waits,
+            making: self.making,
             cells: Default::default(),
             group_rx: Default::default(),
         }
@@ -1804,7 +1792,7 @@ impl<N: CountKind> AppLinks<N> {
     /// the owner's wait; an image's links give no such wait and still wait in their loop.
     #[must_use]
     pub fn waited_by_owner(mut self) -> Self {
-        self.owner_waits = OwnerWaits(true);
+        self.making.owner_waits = true;
         self
     }
 
@@ -1828,7 +1816,10 @@ impl<N: CountKind> AppLinks<N> {
     }
 }
 
-impl<N: CountKind> SessionLinks<N> for AppLinks<N> {
+impl<N: CountKind> SessionLinks<N> for AppLinks<N>
+where
+    N::Flag: HoldsSocket<AppDatagramSocket> + HoldsSocket<AppStreamSocket>,
+{
     type Pump = AppPump<N>;
 
     type Dial = AppDial<N>;
@@ -1868,14 +1859,13 @@ impl<N: CountKind> SessionLinks<N> for AppLinks<N> {
                     ip.at,
                     self.open_bound.as_ref(),
                 )?;
-                self.owner_waits
+                self.making
                     .place_datagram::<N>(&self.cells, socket, ip.at, rx, tx)
             }
             LinkProto::Tcp => {
                 let (rx, tx) = self.lent.buffers(STREAM_RX_CAPACITY, 0, 0)?;
                 let stream = self.dial.dial(ip.at)?;
-                self.owner_waits
-                    .place_stream::<N>(&self.cells, stream, rx, tx)
+                self.making.place_stream::<N>(&self.cells, stream, rx, tx)
             }
             LinkProto::Tls => Err(LinkOpenError::Unsupported),
         }
@@ -1903,7 +1893,7 @@ impl<N: CountKind> SessionLinks<N> for AppLinks<N> {
             buffers: Some(buffers),
             to: ip.at,
             datagram,
-            owner_waits: self.owner_waits,
+            making: self.making,
             cells: self.cells,
         })))
     }
@@ -1919,7 +1909,7 @@ impl<N: CountKind> SessionLinks<N> for AppLinks<N> {
             LinkProto::Tcp => Ok(Box::new(AppLinkListener {
                 listener: self.dial.port(ip.at)?,
                 lent: self.lent,
-                owner_waits: self.owner_waits,
+                making: self.making,
                 cells: self.cells,
             })),
             LinkProto::Udp => {
@@ -1936,7 +1926,7 @@ impl<N: CountKind> SessionLinks<N> for AppLinks<N> {
                     at: ip.at,
                     datagram_rx: self.datagram_rx,
                     lent: self.lent,
-                    owner_waits: self.owner_waits,
+                    making: self.making,
                     cells: self.cells,
                 }))
             }
@@ -1959,14 +1949,21 @@ impl<N: CountKind> SessionLinks<N> for AppLinks<N> {
 
     /// The larger cell of these links' two: a datagram link's and a stream link's.
     const LINK_CELL_BYTES: usize = crate::link_cells::larger_cell(
-        CellRc::<UdpDriver<AppDatagramSocket, RxOf<N>, TxOf<N>>>::cell_bytes(),
-        CellRc::<StreamDriver<AppStreamSocket, RxOf<N>, TxOf<N>>>::cell_bytes(),
+        CellRc::<DatagramFlow<<N as CountKind>::Flag>>::cell_bytes(),
+        CellRc::<StreamFlow<<N as CountKind>::Flag>>::cell_bytes(),
     );
 
     /// Every link opened from now on, and every one a listener opened after this takes, is placed
     /// through `cells`.
     fn lend_cells(&mut self, cells: N::Cells) {
         self.cells = cells;
+    }
+
+    /// Every stream link opened from now on, and every one a listener opened after this takes,
+    /// keeps what its stream did not take as `owes` says.
+    #[cfg(feature = "tx-stream-owed")]
+    fn owe_streams(&mut self, owes: bool) {
+        self.making.owes_streams = owes;
     }
 
     /// Every group the links join from now on takes its receive buffer through `groups`.
@@ -2006,13 +2003,16 @@ struct AppDatagramListener<N: CountKind> {
     datagram_rx: usize,
     /// Where each accepted link's buffers are taken, as its links' are ([`AppLinks`]).
     lent: N::Buffers,
-    /// Whether each accepted link is waited on by its owner, as its links' are.
-    owner_waits: OwnerWaits,
+    /// How each accepted link is set where it lies, as its links' are.
+    making: LinkMaking,
     /// Where each accepted link is placed, as its links' are.
     cells: N::Cells,
 }
 
-impl<N: CountKind> LinkListener<AppPump<N>, N> for AppDatagramListener<N> {
+impl<N: CountKind> LinkListener<AppPump<N>, N> for AppDatagramListener<N>
+where
+    N::Flag: HoldsSocket<AppDatagramSocket> + HoldsSocket<AppStreamSocket>,
+{
     fn local(&self) -> Locator {
         Locator::udp(self.at)
     }
@@ -2037,13 +2037,13 @@ impl<N: CountKind> LinkListener<AppPump<N>, N> for AppDatagramListener<N> {
         // Claimed once the source is taken, as an IP listener claims: one the session's tables
         // have no buffers left for is let go of, not left waiting.
         let (rx, tx) = self.lent.buffers(self.datagram_rx, 0, 0)?;
-        self.owner_waits
+        self.making
             .place_datagram::<N>(&self.cells, socket, peer, rx, tx)
             .map(Some)
     }
 
     // Ready when the program has accepted a source on the listener, which wakes it.
-    #[cfg(feature = "host-lock")]
+    #[cfg(any(unix, windows))]
     fn input_wait(&self) -> Option<WaitOn> {
         Some(WaitOn::AppLink(self.port.held.handle))
     }
@@ -2058,13 +2058,16 @@ struct AppLinkListener<N: CountKind> {
     listener: AppStreamListener,
     /// Where each accepted link's buffers are taken, as its links' are ([`AppLinks`]).
     lent: N::Buffers,
-    /// Whether each accepted link is waited on by its owner, as its links' are.
-    owner_waits: OwnerWaits,
+    /// How each accepted link is set where it lies, as its links' are.
+    making: LinkMaking,
     /// Where each accepted link is placed, as its links' are.
     cells: N::Cells,
 }
 
-impl<N: CountKind> LinkListener<AppPump<N>, N> for AppLinkListener<N> {
+impl<N: CountKind> LinkListener<AppPump<N>, N> for AppLinkListener<N>
+where
+    N::Flag: HoldsSocket<AppDatagramSocket> + HoldsSocket<AppStreamSocket>,
+{
     fn local(&self) -> Locator {
         Locator::tcp(self.listener.local())
     }
@@ -2074,7 +2077,7 @@ impl<N: CountKind> LinkListener<AppPump<N>, N> for AppLinkListener<N> {
             return Ok(None);
         };
         let (rx, tx) = self.lent.buffers(STREAM_RX_CAPACITY, 0, 0)?;
-        self.owner_waits
+        self.making
             .place_stream::<N>(&self.cells, stream, rx, tx)
             .map(Some)
     }
@@ -2464,14 +2467,14 @@ mod tests {
     }
 
     /// What the stream link's loss is told as when its write meets the end: the write's error,
-    /// read as `StreamDriver` reads a failed write.
+    /// read as `StreamFlow` reads a failed write.
     fn told_by_write(stream: &AppStreamSocket) -> LostCause {
         let error = stream.write(b"late").expect_err("the link has ended");
         AppStreamSocket::lost_cause_of(&error)
     }
 
     /// What the stream link's loss is told as when its read meets the end, read as
-    /// `StreamDriver`'s receive reads it: the stream's own end as the peer's close, an error by
+    /// `StreamFlow`'s receive reads it: the stream's own end as the peer's close, an error by
     /// its cause.
     fn told_by_read(stream: &AppStreamSocket) -> LostCause {
         let mut buf = [0u8; 8];
@@ -2815,7 +2818,7 @@ mod tests {
     /// hand the group out in: it is waited out while nothing is queued, returns once the program
     /// hands in a datagram from another thread, and returns at once while one is queued and once
     /// the group was left. A group that was left gives no wait.
-    #[cfg(feature = "host-lock")]
+    #[cfg(any(unix, windows))]
     #[test]
     fn a_groups_wait_for_input_returns_when_the_program_hands_in_a_datagram() {
         use std::time::{Duration, Instant};
@@ -3263,10 +3266,10 @@ mod tests {
     }
 
     /// A program whose opens stay under way: it never reports a link up.
-    #[cfg(feature = "host-lock")]
+    #[cfg(any(unix, windows))]
     struct Unanswered;
 
-    #[cfg(feature = "host-lock")]
+    #[cfg(any(unix, windows))]
     impl AppPort for Unanswered {
         fn open(&self, _link: LinkHandle, _kind: AppLinkKind, _locator: &str) -> ProgramOpen {
             ProgramOpen::Pending
@@ -3282,7 +3285,7 @@ mod tests {
     /// A sleep of a clock the test moves, in the one place every open of its links arms it: it
     /// ends once the test says the clock passed it, and wakes whoever waits on it then. It counts
     /// how often it was armed, for how long the last time, and how often it was let go of.
-    #[cfg(feature = "host-lock")]
+    #[cfg(any(unix, windows))]
     #[derive(Default)]
     struct Until {
         passed: std::sync::atomic::AtomicBool,
@@ -3292,7 +3295,7 @@ mod tests {
         disarms: std::sync::atomic::AtomicUsize,
     }
 
-    #[cfg(feature = "host-lock")]
+    #[cfg(any(unix, windows))]
     impl Until {
         /// The test's clock passes the sleep, and whoever waits on it is woken.
         fn pass(&self) {
@@ -3303,7 +3306,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "host-lock")]
+    #[cfg(any(unix, windows))]
     impl OpenSleep for Until {
         fn arm(&self, ms: u64) {
             self.arms.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -3332,7 +3335,7 @@ mod tests {
 
     /// An open bounded by the session's clock is given up when that clock passes the bound, long
     /// before the wall clock's ten seconds; while it has not, the open is still waiting.
-    #[cfg(feature = "host-lock")]
+    #[cfg(any(unix, windows))]
     #[test]
     fn an_open_bounded_on_the_sessions_clock_is_given_up_when_that_clock_passes() {
         let transport = Arc::new(AppTransport::new(
@@ -3368,7 +3371,7 @@ mod tests {
     /// A group's join and a datagram listen of links bounded on the session's clock wait on that
     /// clock as a dial does: still waiting while it stands still, given up once it passes the
     /// bound, long before the wall clock's ten seconds.
-    #[cfg(feature = "host-lock")]
+    #[cfg(any(unix, windows))]
     #[test]
     fn a_group_join_and_a_datagram_listen_are_bounded_on_the_sessions_clock() {
         for listen in [false, true] {
@@ -3425,7 +3428,7 @@ mod tests {
     /// for the bound of an open, and lets go of it once the open ends: no open makes a sleep of
     /// its own. Turned red by an open that waits on a sleep it makes, an open the links' stream
     /// dial bounds by another place, or a wait that ends with its sleep still armed.
-    #[cfg(feature = "host-lock")]
+    #[cfg(any(unix, windows))]
     #[test]
     fn every_bounded_open_arms_the_one_sleep_of_its_links_and_lets_it_go() {
         const ROUNDS: usize = 3;
@@ -3465,7 +3468,7 @@ mod tests {
     /// One wake of a link's waits ends every wait on the link, its read's and a publisher's for
     /// room alike: the waits share the one wake the link was opened with, and the waker the table
     /// holds is that wake's, whichever wait handed it over.
-    #[cfg(feature = "host-lock")]
+    #[cfg(any(unix, windows))]
     #[test]
     fn one_wake_of_a_link_ends_every_wait_on_it() {
         use core::task::Waker;
@@ -3510,7 +3513,7 @@ mod tests {
     /// link holds bytes for a program that said it is writable again, which the step after the
     /// wait offers; while the program would block the wait is for its word that the link is
     /// writable.
-    #[cfg(feature = "host-lock")]
+    #[cfg(any(unix, windows))]
     #[test]
     fn a_streams_wait_for_its_owner_ends_on_input_and_on_bytes_owed_to_the_program() {
         use std::time::{Duration, Instant};
@@ -3583,7 +3586,7 @@ mod tests {
 
     /// The owner's wait on a listener ends when the program accepts a stream on it, and on a
     /// datagram link when the program hands in a datagram.
-    #[cfg(feature = "host-lock")]
+    #[cfg(any(unix, windows))]
     #[test]
     fn a_listeners_wait_ends_on_an_accept_and_a_datagram_links_on_a_datagram() {
         use std::time::{Duration, Instant};
@@ -3652,7 +3655,7 @@ mod tests {
     /// the transport's one wake, so the waker the table keeps for the second link reaches the
     /// waiter. Turned red by a wake made per link, or by a wait that keeps a waker for its first
     /// entry alone.
-    #[cfg(feature = "host-lock")]
+    #[cfg(any(unix, windows))]
     #[test]
     fn a_wait_over_two_links_ends_on_the_second_ones_input() {
         use std::time::{Duration, Instant};
@@ -3695,7 +3698,7 @@ mod tests {
     /// names no other link), and the read that follows, which is the verdict the session's step
     /// makes under its lock, finds the link ended. Turned red by a wait that keeps waiting on a
     /// link that has gone, or by a stale handle that is waited on as a live one.
-    #[cfg(feature = "host-lock")]
+    #[cfg(any(unix, windows))]
     #[test]
     fn a_link_closed_during_the_wait_still_gets_the_right_verdict() {
         use std::time::{Duration, Instant};
@@ -3739,7 +3742,7 @@ mod tests {
     /// thread, though no link has anything, and also when it was woken before the wait began; the
     /// wait that finds it takes it. Before that, the wait sleeps its time. Turned red by a wait
     /// that sleeps past the wake, loses one that came first, or leaves it woken.
-    #[cfg(feature = "host-lock")]
+    #[cfg(any(unix, windows))]
     #[test]
     fn the_transports_wake_ends_the_wait_beside_its_links() {
         use std::time::{Duration, Instant};
@@ -3788,13 +3791,13 @@ mod tests {
     /// A wake of another stack's that a test parks on: the system's of a session over both stacks,
     /// which a wait naming it waits on until it is woken or the time is up, and which the wait
     /// that finds it woken takes.
-    #[cfg(all(feature = "host-lock", feature = "link-settings"))]
+    #[cfg(feature = "link-settings")]
     struct ParkedWake {
         woken: Mutex<bool>,
         changed: std::sync::Condvar,
     }
 
-    #[cfg(all(feature = "host-lock", feature = "link-settings"))]
+    #[cfg(feature = "link-settings")]
     impl alloc::task::Wake for ParkedWake {
         fn wake(self: Arc<Self>) {
             self.wake_by_ref();
@@ -3807,14 +3810,14 @@ mod tests {
     }
 
     /// The system's waits beside the transport's: no socket of their own, and the wake above.
-    #[cfg(all(feature = "host-lock", feature = "link-settings"))]
+    #[cfg(feature = "link-settings")]
     #[derive(Clone)]
     struct Parked(Arc<ParkedWake>);
 
-    #[cfg(all(feature = "host-lock", feature = "link-settings"))]
+    #[cfg(feature = "link-settings")]
     const PARKED: WaitOn = WaitOn::Wake(41);
 
-    #[cfg(all(feature = "host-lock", feature = "link-settings"))]
+    #[cfg(feature = "link-settings")]
     impl LinkWaits for Parked {
         fn wait(&self, on: &[LinkWait], timeout_ms: u32) {
             if !on.contains(&LinkWait::input(PARKED)) {
@@ -3851,7 +3854,7 @@ mod tests {
     /// anything comes, the wait sleeps its time. Turned red by a transport whose wake does not
     /// wake the one beside it (`wake_beside`), by a wait over both that parks on the system's
     /// entries alone, or by one that parks while a link of the program's has input.
-    #[cfg(all(feature = "host-lock", feature = "link-settings"))]
+    #[cfg(feature = "link-settings")]
     #[test]
     fn one_wait_over_both_stacks_ends_for_either_stack() {
         use crate::either_links::BothWaits;
@@ -3918,7 +3921,7 @@ mod tests {
     /// A handle of another stack's is not this transport's to wait on: the wait ends within a
     /// look, not at its timeout. Turned red by a wait that sleeps its whole timeout on a handle
     /// it cannot name.
-    #[cfg(feature = "host-lock")]
+    #[cfg(any(unix, windows))]
     #[test]
     fn a_wait_on_a_handle_of_another_stack_is_a_look() {
         use std::time::{Duration, Instant};
@@ -3932,7 +3935,7 @@ mod tests {
     /// An event object a socket of another stack sets is not this transport's either: the wait
     /// ends within a look. Turned red by a `foreign` that names sockets alone, which would sleep
     /// the whole timeout on an event.
-    #[cfg(feature = "host-lock")]
+    #[cfg(any(unix, windows))]
     #[test]
     fn a_wait_on_an_event_of_another_stack_is_a_look() {
         use std::time::{Duration, Instant};
@@ -3949,7 +3952,7 @@ mod tests {
     /// stream and datagram link, of a stream a listener accepted and of a begun dial once the
     /// program reports it up. The CONTROL is the same links of links not opened so: no wait for the
     /// owner, and each turn of a stream's loop waits its tick for input.
-    #[cfg(feature = "host-lock")]
+    #[cfg(any(unix, windows))]
     #[test]
     fn links_waited_by_their_owner_give_a_wait_and_do_not_wait_in_their_loop() {
         use crate::ip_stack::OwnedHeapLink;

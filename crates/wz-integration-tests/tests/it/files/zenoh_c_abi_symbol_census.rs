@@ -453,7 +453,7 @@ const BASELINES: &[(&str, usize, &str, &str)] = &[
     // its version column is what will catch upstream growing again.
     //
     // ⚠ The item's sentence about this last stray was half right. `QueryMarshal`
-    // really did not carry the value — but the TREE did: `QueryView::source_info`
+    // really did not carry the value — but the TREE did: the query's `source_info`
     // is filled by the receive path out of the query's own ext, so the work was
     // one layer of wiring rather than a new wire feature.
     //

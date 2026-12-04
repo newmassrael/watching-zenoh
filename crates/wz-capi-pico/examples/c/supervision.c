@@ -6,8 +6,8 @@
  * sends a sample every period, the subscriber tells the supervisor of each, and when the
  * samples stop the supervisor tells the program once that the stream is lost.
  *
- * The supervisor is judged by the program's own clock, here a model clock the program
- * moves by one period per cycle, so the run is the same on every host however slow its
+ * The supervisor is judged by a time base the program makes over its own clock, here a
+ * model clock the program moves by one period per cycle, so the run is the same on every host however slow its
  * sessions are: each cycle publishes, waits until the sample has been handed to the
  * subscriber, advances the clock and polls. The stream's period is 10 ms and it may miss 3
  * periods, so its deadline is 30 ms: three silent cycles are not a loss, the fourth is.
@@ -19,7 +19,7 @@
  *              stream's number and its sender, and the error counts are 1;
  *   back       a sample again ends the loss; the counts stay where they were.
  *
- * Built against the library with the e2e-supervision capability, under the build's
+ * Built against the library with the e2e-supervision and time-base capabilities, under the build's
  * e2e-supervision-notify policy at its default, status-only, so no value is kept per
  * stream and the loss carries none.
  */
@@ -31,6 +31,10 @@
 #include "zext.h"
 
 #include "example_common.h"
+
+#if !defined(WZ_FEATURE_TIME_BASE) || WZ_FEATURE_TIME_BASE != 1
+#error "the model clock is a time base: build against a library with time-base"
+#endif
 
 #define PERIOD_MS 10
 #define FACTOR 3
@@ -54,12 +58,12 @@ static struct {
     int had_value;
 } loss;
 
-static int8_t read_model_clock(void *context, uint32_t *now_ms) {
+static uint64_t read_model_clock(void *context) {
     (void)context;
     z_mutex_lock(z_mutex_loan_mut(&model.lock));
-    *now_ms = model.now_ms;
+    uint64_t now_ns = (uint64_t)model.now_ms * 1000000u;
     z_mutex_unlock(z_mutex_loan_mut(&model.lock));
-    return 0;
+    return now_ns;
 }
 
 static void advance(uint32_t ms) {
@@ -69,7 +73,7 @@ static void advance(uint32_t ms) {
 }
 
 /* Runs inside the poll, on the thread that polls. */
-static void on_loss(void *context, const zext_stream_loss_t *lost) {
+static void on_loss(const zext_stream_loss_t *lost, void *context) {
     (void)context;
     loss.told++;
     loss.stream = lost->stream;
@@ -109,31 +113,45 @@ int main(void) {
     model.now_ms = 1000;
     ex_counter_init(&received);
 
+    /* The supervisor holds the time base for as long as it lives, so the program's own
+     * reference goes as soon as the supervisor is made. */
+    zext_owned_time_base_t time_base;
+    zext_time_base_t calls = {
+        .struct_size = sizeof(zext_time_base_t), .context = NULL, .now_ns = read_model_clock, .drop = NULL};
+    z_result_t rc = zext_time_base_new(&time_base, &calls);
+    CHECK(rc == Z_OK, "zext_time_base_new (rc %d)", (int)rc);
+    if (rc != Z_OK) return ex_finish();
+
     /* The table is the program's storage; status-only keeps no value, so no value area. */
     static zext_stream_slot_t slots[2];
-    z_result_t rc = zext_stream_supervisor_new(&supervisor, slots, 2, NULL, 0, 20, read_model_clock, NULL);
+    rc = zext_stream_supervisor_new(&supervisor, slots, 2, NULL, 0, 20, zext_time_base_loan(&time_base));
+    zext_time_base_drop(zext_time_base_move(&time_base));
     CHECK(rc == Z_OK, "zext_stream_supervisor_new (rc %d)", (int)rc);
     if (rc != Z_OK) return ex_finish();
     const zext_loaned_stream_supervisor_t *sv = zext_stream_supervisor_loan(&supervisor);
-    CHECK(zext_stream_supervisor_notify(sv) == ZEXT_STREAM_NOTIFY_STATUS_ONLY,
+    zext_loaned_stream_supervisor_t *setup = zext_stream_supervisor_loan_mut(&supervisor);
+    CHECK(zext_stream_supervisor_get_notify(sv) == ZEXT_STREAM_NOTIFY_STATUS_ONLY,
           "the build's e2e-supervision-notify is not its default, status-only");
-    CHECK(zext_stream_supervisor_set_callback(sv, on_loss, NULL) == Z_OK, "set_callback");
+    zext_owned_closure_stream_loss_t told_of_loss;
+    CHECK(zext_closure_stream_loss(&told_of_loss, on_loss, NULL, NULL) == Z_OK, "zext_closure_stream_loss");
+    CHECK(zext_stream_supervisor_set_callback(setup, zext_closure_stream_loss_move(&told_of_loss)) == Z_OK,
+          "set_callback");
 
     /* The refused cases: a period of 0, and a reception of a stream there is none of. Both
-     * answer ZEXT_ERR_INVALID (zext/errors.h); the program reads only that they were
+     * answer Z_EINVAL (zext/errors.h); the program reads only that they were
      * refused. */
-    rc = zext_stream_supervisor_add(sv, 0, FACTOR, SENDER, true, NULL);
+    rc = zext_stream_supervisor_add(setup, 0, FACTOR, SENDER, true, NULL);
     CHECK(rc != Z_OK, "a period of 0 was not refused");
     rc = zext_stream_supervisor_received(sv, 99, NULL, 0);
     CHECK(rc != Z_OK, "a reception of stream 99, which was never added, was not refused");
-    CHECK(zext_stream_supervisor_add(sv, PERIOD_MS, FACTOR, SENDER, true, &stream) == Z_OK, "add");
+    CHECK(zext_stream_supervisor_add(setup, PERIOD_MS, FACTOR, SENDER, true, &stream) == Z_OK, "add");
 
-    CHECK(poll_once() == 0 && zext_stream_supervisor_phase(sv) == ZEXT_STREAM_DELAYING,
-          "the first clocked poll did not start the delay (phase %u)", (unsigned)zext_stream_supervisor_phase(sv));
+    CHECK(poll_once() == 0 && zext_stream_supervisor_get_phase(sv) == ZEXT_STREAM_DELAYING,
+          "the first clocked poll did not start the delay (phase %u)", (unsigned)zext_stream_supervisor_get_phase(sv));
     advance(20);
-    CHECK(poll_once() == 0 && zext_stream_supervisor_phase(sv) == ZEXT_STREAM_ACTIVE,
+    CHECK(poll_once() == 0 && zext_stream_supervisor_get_phase(sv) == ZEXT_STREAM_ACTIVE,
           "the supervisor is not active after its start delay (phase %u)",
-          (unsigned)zext_stream_supervisor_phase(sv));
+          (unsigned)zext_stream_supervisor_get_phase(sv));
 
     char locator[64];
     snprintf(locator, sizeof locator, "tcp/127.0.0.1:%u", ex_port());
@@ -192,9 +210,9 @@ int main(void) {
             advance(PERIOD_MS);
             CHECK(poll_once() == 0, "a stream received again was told lost");
             uint8_t errors = 0;
-            CHECK(zext_stream_supervisor_stream_errors(sv, stream, &errors) == Z_OK && errors == 1,
+            CHECK(zext_stream_supervisor_get_stream_errors(sv, stream, &errors) == Z_OK && errors == 1,
                   "the stream's error count is %u after it came back", (unsigned)errors);
-            CHECK(zext_stream_supervisor_node_errors(sv) == 1, "the node's error count moved");
+            CHECK(zext_stream_supervisor_get_node_errors(sv) == 1, "the node's error count moved");
             ex_close(&dialer);
         }
         z_subscriber_drop(z_subscriber_move(&subscriber));

@@ -47,14 +47,17 @@ std = []
 # What the core library this one runs over is built with, as far as the doors read it: the layout
 # of the C types the doors allocate (`unstable-api`, `local-queryable` in `z_get_options_t`), the
 # interface functions a core has (`query`: `zext_interface_session_facts`), the event log the
-# instance keys report to (`event-ring`) and the threads a supervisor may run on
-# (`multi-thread`). Each is the wz-capi-pico feature of that name, and the two libraries are built
-# from one feature list (scripts/pico-additional-forms.sh, scripts/lib/pico_windows_package.py).
+# instance keys report to (`event-ring`), the threads a supervisor may run on (`multi-thread`)
+# and the time base a supervisor and a replay subscriber may read (`time-base`: the interface's
+# `zext_interface_time_base_*`). Each is the wz-capi-pico feature of that name, and the two
+# libraries are built from one feature list (scripts/pico-additional-forms.sh,
+# scripts/lib/pico_windows_package.py).
 unstable-api = ["std"]
 local-queryable = []
 query = []
 event-ring = []
 multi-thread = []
+time-base = []
 # The doors, each the wz-capi-pico feature of that name, with what the doors' own rules need of
 # the libraries they link (`wz-app-frame`, the models of `wz-session-core`).
 e2e-sender = ["std", "unstable-api", "dep:wz-app-frame"]
@@ -67,6 +70,8 @@ message-payload = ["message-catalog", "dep:wz-app-frame", "wz-app-frame/message-
 # The doors of `message-payload` and `instance-key` that read a schema from `.proto` text, over the
 # text reader of `wz-app-frame`; it turns neither of them on.
 proto-text = ["wz-app-frame?/proto-text"]
+transfer-receiver = ["e2e-receiver"]
+transfer-sender = ["e2e-sender"]
 replay-cache = [
     "std",
     "unstable-api",

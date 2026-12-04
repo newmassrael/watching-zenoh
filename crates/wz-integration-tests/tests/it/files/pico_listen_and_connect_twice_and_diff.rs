@@ -11,7 +11,7 @@
 //! `_z_locators_by_config` refuses the pair only in a build without unicast peers and otherwise
 //! forces the mode to peer for any listen config and goes on (`vendor/zenoh-pico/src/net/session.c`
 //! @ `static z_result_t _z_locators_by_config(`). The wz ABI refused the pair with
-//! `Z_ERR_INVALID` until R3090, though the core it sits on has run a session that listens and
+//! its invalid-argument code until R3090, though the core it sits on has run a session that listens and
 //! dials since R3067.
 //!
 //! ## The comparison

@@ -53,7 +53,7 @@
 //!
 //! An inbound `T_MID_FRAME` from a live peer is decoded
 //! (`parse_inbound`), admitted against that peer's per-channel SN gate
-//! ([`ingest_frame_by_src`](MulticastDispatcher::ingest_frame_by_src) — the
+//! ([`admit_member_head`](MulticastDispatcher::admit_member_head) — the
 //! §2.3 half-window rule, zenoh-pico `_z_multicast_handle_frame`), and its
 //! NetworkMessage batch (`parse_frame_payload`) is fanned to the caller's
 //! `on_event` observer callback as an
@@ -5667,7 +5667,9 @@ mod tests {
             app_half
                 .queryables
                 .register("demo/mc", |_query, responder| {
-                    responder.reply(b"reply-over-multicast");
+                    let _ = responder.send(wz_session_core::query_sink::AnswerParts::put(
+                        b"reply-over-multicast",
+                    ));
                 })
                 .expect("no quota is stated on this table")
         });
@@ -5779,7 +5781,9 @@ mod tests {
             app_half
                 .queryables
                 .register("demo/mc", |_query, responder| {
-                    responder.reply(b"reply-over-multicast");
+                    let _ = responder.send(wz_session_core::query_sink::AnswerParts::put(
+                        b"reply-over-multicast",
+                    ));
                 })
                 .expect("no quota is stated on this table")
         });

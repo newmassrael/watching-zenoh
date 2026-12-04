@@ -221,6 +221,7 @@ fn init_params(zid: [u8; 16]) -> SessionInitParams {
         limits: wz_session_core::limits::SessionLimits::BUILD,
         cookie_signing_key: SigningKey::new(vec![0xAB; 32]).expect("32-byte key").into(),
         region: None,
+        key_gate: wz_session_core::session_init_params::OutboundKeyGate::Canon,
     }
 }
 

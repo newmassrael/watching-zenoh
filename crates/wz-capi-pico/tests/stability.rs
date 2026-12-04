@@ -40,10 +40,10 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use wz_capi_pico::app_transport::{
-    zext_config_transport, zext_link_event_t, zext_link_kind_t, zext_link_result_t, zext_link_t,
-    zext_loaned_transport_t, zext_owned_transport_t, zext_transport_accepted, zext_transport_event,
-    zext_transport_loan, zext_transport_received, zext_transport_t, ZEXT_LINK_CLOSED,
-    ZEXT_LINK_DATAGRAM, ZEXT_LINK_DATAGRAM_LISTEN, ZEXT_LINK_EVENT_CLOSED,
+    zext_config_set_transport, zext_link_event_t, zext_link_kind_t, zext_link_result_t,
+    zext_link_t, zext_loaned_transport_t, zext_owned_transport_t, zext_transport_accepted,
+    zext_transport_event, zext_transport_loan, zext_transport_received, zext_transport_t,
+    ZEXT_LINK_CLOSED, ZEXT_LINK_DATAGRAM, ZEXT_LINK_DATAGRAM_LISTEN, ZEXT_LINK_EVENT_CLOSED,
     ZEXT_LINK_EVENT_CONNECTED, ZEXT_LINK_EVENT_WRITABLE, ZEXT_LINK_OK, ZEXT_LINK_STREAM_DIAL,
     ZEXT_LINK_STREAM_LISTEN, ZEXT_LINK_WOULD_BLOCK,
 };
@@ -1279,7 +1279,7 @@ unsafe fn config_over(
         Z_OK
     );
     assert_eq!(
-        zext_config_transport(z_config_loan_mut(&mut cfg), zext_transport_loan(transport)),
+        zext_config_set_transport(z_config_loan_mut(&mut cfg), zext_transport_loan(transport)),
         Z_OK
     );
     cfg

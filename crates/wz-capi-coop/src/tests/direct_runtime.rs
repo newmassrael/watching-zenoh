@@ -4,18 +4,13 @@
 //! The runtime of a session whose read steps every face and every group itself (`direct`): no
 //! link and no group runs as a task, whether the session dials, listens, joins groups or reads on
 //! a thread beside the program's calls, so the runtime is made of no cell
-//! (`RuntimeForm::Taskless`), and the build links no walk that polls, settles or drops a task.
+//! (`CoopRuntime::placed`), and the build links no walk that polls, settles or drops a task.
 
-use wz_runtime_coop::RuntimeForm;
 use wz_runtime_posix::PosixClock;
 
-#[cfg(feature = "group")]
-use super::arena::group_join;
-use super::client_config;
 #[cfg(not(wz_on_use))]
 use crate::arena::{AllocatorMemory, ArenaPlan, SessionArena};
 use crate::engine::RuntimeTables;
-use crate::CoopConfig;
 
 /// The runtime `tables` are for, made as an open makes it (placed in a span of its arena, or of
 /// the allocator where the session's tables take their memory on use), holds no cell: a spawn on
@@ -56,50 +51,10 @@ fn assert_no_cell(tables: RuntimeTables) {
     );
 }
 
-/// The runtime such a session opens holds no cell, whatever the groups its config names. Turned
-/// red by a form of this build made for one task or for many, whose walks poll and drop them, or
-/// by a runtime that took the spawn.
+/// The runtime a session opens holds no cell, whether it dials, listens or joins groups: each
+/// face's and each group's session lies in the engine and is stepped by the read. Turned red by a
+/// runtime made with a cell, whose walks poll and drop a task, or one that took the spawn.
 #[test]
-fn a_session_whose_read_steps_its_link_opens_a_runtime_of_no_cell() {
-    assert_eq!(RuntimeTables::form(0), RuntimeForm::Taskless);
-    assert_eq!(RuntimeTables::form(3), RuntimeForm::Taskless);
-    assert_no_cell(RuntimeTables::of(&client_config()));
-}
-
-/// A session that listens takes each connection off its ports in its read and steps each face it
-/// accepts where it lies, so its runtime holds no cell either, whatever faces and handshakes its
-/// config admits. Turned red by a listening build whose runtime is a reserved table of many cells,
-/// which links the walks of many for a table no task is ever placed in.
-#[test]
-fn a_listening_session_whose_read_steps_its_faces_opens_a_runtime_of_no_cell() {
-    let listening = CoopConfig {
-        listen: vec!["tcp/127.0.0.1:0".to_owned()],
-        max_faces: 3,
-        accept_pending: 2,
-        ..client_config()
-    };
-    assert_eq!(
-        RuntimeTables::form(listening.groups.len()),
-        RuntimeForm::Taskless
-    );
-    assert_no_cell(RuntimeTables::of(&listening));
-}
-
-/// A session that joins groups builds and steps each group's session in its row of the read slots'
-/// table, as it steps each face, so its runtime holds no cell either, whatever groups its config
-/// names. Turned red by a read form with `group` whose runtime is the table that adds a cell for
-/// each group while the open lasts (`RuntimeForm::Opening`), which links the walks of many cells
-/// and takes memory at the open for cells no task is ever placed in.
-#[cfg(feature = "group")]
-#[test]
-fn a_session_that_joins_groups_whose_read_steps_them_opens_a_runtime_of_no_cell() {
-    let joining = CoopConfig {
-        groups: vec![group_join(1_024), group_join(2_048)],
-        ..client_config()
-    };
-    assert_eq!(
-        RuntimeTables::form(joining.groups.len()),
-        RuntimeForm::Taskless
-    );
-    assert_no_cell(RuntimeTables::of(&joining));
+fn a_sessions_runtime_is_of_no_cell() {
+    assert_no_cell(RuntimeTables);
 }

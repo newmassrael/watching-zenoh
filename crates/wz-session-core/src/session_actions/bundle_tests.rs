@@ -193,6 +193,30 @@ impl SessionRuntime for PlainRuntime {
         Ok(Self::with_mutex_mut(local, f))
     }
 
+    // The runtime's lock, as the threaded runtimes' own lock is one.
+    type OwnLock<T>
+        = Self::Mutex<T>
+    where
+        T: crate::link::OwnLocked;
+
+    fn own_lock<T: crate::link::OwnLocked>(value: T) -> Self::OwnLock<T> {
+        Self::new_mutex_held_across_waits(value)
+    }
+
+    fn with_own_lock<T: crate::link::OwnLocked, U>(
+        lock: &Self::OwnLock<T>,
+        f: impl FnOnce(&mut T) -> U,
+    ) -> U {
+        Self::with_mutex_mut(lock, f)
+    }
+
+    fn try_with_own_lock<T: crate::link::OwnLocked, U>(
+        lock: &Self::OwnLock<T>,
+        f: impl FnOnce(&mut T) -> U,
+    ) -> Option<U> {
+        Self::try_with_mutex_mut(lock, f)
+    }
+
     type ActionsHandle<T: TimeSource> = Arc<SessionLinkActions<Self, T>>;
 
     // A row the half owns by value, which the bundle's senders on any thread resolve under the
@@ -345,6 +369,7 @@ fn params() -> SessionInitParams {
         policy: crate::policy::SessionPolicy::defaults(),
         limits: crate::limits::SessionLimits::BUILD,
         region: None,
+        key_gate: crate::session_init_params::OutboundKeyGate::Canon,
     }
 }
 
@@ -359,6 +384,131 @@ fn bundle() -> (
         SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params(), StillClock)
             .expect("the heap has room");
     (actions, link)
+}
+
+/// [`bundle`] over a link that reads the handshake's region extensions where `reads` says so
+/// (`LinkRxConf::handshake_regions`): zenoh's link with `true`, pico's under the
+/// `handshake-regions` policy off with `false`.
+fn bundle_reading_regions(
+    reads: bool,
+) -> (
+    Arc<SessionLinkActions<PlainRuntime, StillClock>>,
+    Arc<CountingLink>,
+) {
+    let link = Arc::new(CountingLink::default());
+    let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+    let mut params = params();
+    params.link_rx.handshake_regions = reads;
+    let actions =
+        SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params, StillClock)
+            .expect("the heap has room");
+    (actions, link)
+}
+
+/// A session holds the keys it declares to canon form only where it states so
+/// (`SessionInitParams::key_gate`), in a build with the outbound key gate: a declaration of a key a
+/// zenoh-pico peer's canonizer aborts on, or of one not in canon form, is refused under `Canon` and
+/// built under `AsHeld`, as zenoh-pico sends the key it holds; a plain key is built under both.
+/// Turned red by the per-face gate read off the build alone, or by `AsHeld` judging a key.
+#[cfg(all(feature = "declare-token", feature = "alloc"))]
+#[test]
+fn a_session_judges_the_keys_it_declares_only_under_its_canon_gate() {
+    use crate::named_key::NamedKey;
+    use crate::send_declare_error::SendDeclareError;
+    use crate::session_init_params::OutboundKeyGate;
+    let built = cfg!(feature = "outbound-key-canon");
+    for gate in [OutboundKeyGate::Canon, OutboundKeyGate::AsHeld] {
+        let link = Arc::new(CountingLink::default());
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+        let mut params = params();
+        params.key_gate = gate;
+        let actions =
+            SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params, StillClock)
+                .expect("the heap has room");
+        let judged = built && gate == OutboundKeyGate::Canon;
+        for (id, text) in [(1, "**/c/*"), (2, "demo//a")] {
+            let key = NamedKey::literal(text).expect("a key");
+            assert_eq!(
+                matches!(
+                    actions.prepare_declare_token(id, key),
+                    Err(SendDeclareError::Keyexpr(_))
+                ),
+                judged,
+                "{text} under {gate:?}"
+            );
+        }
+        let plain = NamedKey::literal("demo/a").expect("a key");
+        assert!(
+            actions.prepare_declare_token(3, plain).is_ok(),
+            "a plain key under {gate:?}"
+        );
+    }
+}
+
+/// A session reads the region extensions of its handshake only in a build with
+/// `handshake-regions` and over a link that says so; zenoh's link does. A session that does not
+/// read them takes no remote bound off an Open and refuses none it could not read, as zenoh-pico's
+/// transport, which has no such extension. Turned red by `reads_handshake_regions` reading the
+/// build alone, or by `admit_read_peer_remote_bound` judging a bound it does not read.
+#[test]
+fn a_session_reads_the_remote_bound_only_where_its_link_reads_the_regions() {
+    use crate::extbound::{Bound, InvalidBound};
+    let built = cfg!(feature = "handshake-regions");
+    assert!(
+        LinkRxConf::default().handshake_regions,
+        "zenoh's link reads the regions"
+    );
+    for reads in [true, false] {
+        let (actions, _link) = bundle_reading_regions(reads);
+        let reading = built && reads;
+        assert_eq!(actions.reads_handshake_regions(), reading, "reads: {reads}");
+        assert_eq!(
+            actions.admit_read_peer_remote_bound(Err(InvalidBound(2))),
+            !reading,
+            "a bound that does not read refuses the Open only where it is read (reads: {reads})"
+        );
+        assert_eq!(
+            actions.peer_remote_bound(),
+            None,
+            "a refused bound is not written"
+        );
+        assert!(actions.admit_read_peer_remote_bound(Ok(Some(Bound::South))));
+        assert_eq!(
+            actions.peer_remote_bound(),
+            reading.then_some(Bound::South),
+            "the bound is taken only where it is read (reads: {reads})"
+        );
+    }
+}
+
+/// A session that does not read the region extensions decides no bound to announce, whatever its
+/// south partition would place the peer in, so its Open carries none, as zenoh-pico's. The
+/// CONTROL is the session that reads them, which places a peer its one unfiltered subregion
+/// holds in the south. Turned red by `decide_local_remote_bound` placing the peer whatever the
+/// link reads.
+#[cfg(feature = "south-subregions")]
+#[test]
+fn a_session_decides_a_bound_only_where_its_link_reads_the_regions() {
+    use crate::extbound::Bound;
+    use crate::region_partition::{SouthPartition, SouthSubregion};
+    for reads in [true, false] {
+        let (actions, _link) = bundle_reading_regions(reads);
+        actions.set_south_partition(SouthPartition::Custom(alloc::vec![
+            SouthSubregion::default()
+        ]));
+        actions.fact_peer_whatami(|slot| *slot = Some(crate::WhatAmI::Peer.to_wire()));
+        let decided = reads.then_some(Bound::South);
+        assert_eq!(
+            actions.decide_local_remote_bound(),
+            Ok(decided),
+            "reads: {reads}"
+        );
+        assert_eq!(
+            actions.fact_local_remote_bound(|slot| *slot),
+            decided,
+            "the decision the Open stages (reads: {reads})"
+        );
+    }
 }
 
 /// A request staged on the session from outside its loop is owed until the loop takes it, and no
@@ -959,6 +1109,33 @@ fn the_reply_hold_is_raised_only_with_its_switch() {
     actions.release_replies(again);
 }
 
+/// A face whose queue does not hold replies for their Final (`TxQueueConf::replies_with_final`
+/// false: pico's queue under the `query-replies-with-final` policy off) raises no hold whatever
+/// the build, so each reply leaves as it is made. The CONTROL is the queue that holds them, which
+/// raises the hold where the build has the switch. Turned red by a `hold_replies` that reads the
+/// build alone.
+#[cfg(feature = "transport-batching")]
+#[test]
+fn a_queue_that_holds_no_replies_raises_no_hold() {
+    let switched = cfg!(feature = "query-replies-with-final");
+    for holds in [true, false] {
+        let link = Arc::new(CountingLink::default());
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+        let mut params = params();
+        params.tx_queue.replies_with_final = holds;
+        let actions =
+            SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params, StillClock)
+                .expect("the heap has room");
+        let raised = actions.hold_replies();
+        assert_eq!(
+            raised,
+            switched && holds,
+            "the hold of a queue whose replies_with_final is {holds}"
+        );
+        actions.release_replies(raised);
+    }
+}
+
 /// A datagram the link let go of before the session read it is charged to the session's receive
 /// drops, once for each, and to nothing it sends. Turned red by `drive::note_rx_dropped`
 /// charging no counter, or the transmit side's.
@@ -1525,7 +1702,8 @@ mod handshake_records {
             0x02,
             0x03,
         ];
-        let (read, _) = read_control(&wire).expect("an InitAck");
+        let (read, _) =
+            read_control(crate::ext_admit::ChainRules::BUILD, &wire).expect("an InitAck");
         let facts = *read.facts();
         actions.observe_control(&facts, crate::session_actions::TurnTime(0));
         assert_eq!(
@@ -1887,7 +2065,8 @@ mod lent_handshake {
         let sent = link.sent.lock().expect("the sends");
         assert_eq!(sent.len(), 2, "both OpenSyns were sent");
         let bound_of = |bytes: &[u8]| {
-            let (read, _) = read_control(bytes).expect("an Open the reader reads");
+            let (read, _) = read_control(crate::ext_admit::ChainRules::BUILD, bytes)
+                .expect("an Open the reader reads");
             read.chain().remote_bound().ok()
         };
         // The reader of a build without the regions answers none whatever the Open carries, so
@@ -2458,16 +2637,16 @@ mod lent_frame_refusal {
     }
 }
 
-/// A chain of fragments its link cuts, in a build without the fragment credit and its stop
-/// fragment (`tx-fragment-credit`): nothing more of the chain leaves, as zenoh-pico's chain ends at
-/// the fragment whose write failed, and the next frame of the conduit carries the sequence number
-/// of the fragment that did not leave, so the reliable ring has no gap.
+/// A chain of fragments its link cuts, on a queue that does not credit its fragments (the
+/// `tx-fragment-credit` policy off, or a build without it): nothing more of the chain leaves, as
+/// zenoh-pico's chain ends at the fragment whose write failed, and the next frame of the conduit
+/// carries the sequence number of the fragment that did not leave, so the reliable ring has no
+/// gap. Under the policy the cut chain ends with its stop fragment.
 #[cfg(all(
     feature = "tx-lend-only",
     feature = "codec-push",
     feature = "alloc",
-    feature = "transport-fragmentation",
-    not(feature = "tx-fragment-credit")
+    feature = "transport-fragmentation"
 ))]
 mod chain_cut_without_a_stop_fragment {
     use alloc::sync::Arc;
@@ -2581,11 +2760,21 @@ mod chain_cut_without_a_stop_fragment {
         fn tx_slot_abort(&self, _slot: TxSlot) {}
     }
 
-    /// An established session over `link`.
+    /// An established session over `link`, whose queue does not credit its fragments.
     fn session(link: &Arc<CuttingLink>) -> Arc<SessionLinkActions<PlainRuntime, StillClock>> {
+        session_crediting(link, false)
+    }
+
+    /// An established session over `link`, whose queue credits its fragments as `credits` says.
+    fn session_crediting(
+        link: &Arc<CuttingLink>,
+        credits: bool,
+    ) -> Arc<SessionLinkActions<PlainRuntime, StillClock>> {
         let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+        let mut params = params();
+        params.tx_queue.fragment_credit = credits;
         let actions =
-            SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params(), StillClock)
+            SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params, StillClock)
                 .expect("the heap has room");
         actions.enter_established();
         actions
@@ -2620,7 +2809,7 @@ mod chain_cut_without_a_stop_fragment {
     /// A chain whose link has no room after its first fragment ends there: the put is the
     /// congestion drop a droppable message is, nothing follows the first fragment, and the next
     /// frame carries the sequence number the second fragment would have had. Turned red by a stop
-    /// fragment written in this build (a frame between the two), or by the cut fragment's number
+    /// fragment written on this queue (a frame between the two), or by the cut fragment's number
     /// spent (the next frame on SN 2).
     #[test]
     fn a_chain_cut_for_room_ends_where_it_was_cut() {
@@ -2649,11 +2838,73 @@ mod chain_cut_without_a_stop_fragment {
         );
     }
 
+    /// The same cut on a queue that credits its fragments ends the chain with its stop fragment,
+    /// on the number the cut fragment would have had, and the next frame takes the number after
+    /// it. Turned red by the stop fragment written whatever the queue says (the test above), or
+    /// by a queue that credits its fragments writing none (two frames held after the cut).
+    #[cfg(feature = "tx-fragment-credit")]
+    #[test]
+    fn a_chain_cut_under_the_credit_ends_with_its_stop_fragment() {
+        let link = CuttingLink::new(1, usize::MAX);
+        let actions = session_crediting(&link, true);
+        let long = chain_len(&actions);
+        assert_eq!(
+            put(&actions, long),
+            Some(Ok(())),
+            "a droppable chain cut for room is dropped, not refused"
+        );
+        assert_eq!(
+            link.held(),
+            2,
+            "the first fragment and the stop fragment left"
+        );
+        link.free();
+        assert_eq!(put(&actions, 1), Some(Ok(())));
+        let sent = link.sent.lock().expect("the sends");
+        assert_eq!(sent.len(), 3);
+        // The second byte of a frame or a fragment is its SN while it is below 128.
+        assert_eq!(sent[0][1], 0, "the first fragment carries SN 0");
+        assert_eq!(
+            sent[1][1], 1,
+            "the stop fragment carries the cut fragment's SN"
+        );
+        assert_eq!(sent[2][1], 2, "the next frame carries the SN after it");
+    }
+
+    /// A spent fragment budget refuses a chain on a queue that credits its fragments, before any
+    /// of it leaves, and binds nothing on one that does not, whose chain leaves whole. Turned red
+    /// by `admit_chain` or the walk drawing a credit whatever the queue says (the second chain
+    /// refused), or by neither drawing one (the first chain leaves).
+    #[cfg(feature = "tx-fragment-credit")]
+    #[test]
+    fn a_spent_budget_binds_only_a_queue_that_credits_its_fragments() {
+        let crediting = CuttingLink::new(usize::MAX, usize::MAX);
+        let actions = session_crediting(&crediting, true);
+        let long = chain_len(&actions);
+        actions.set_fragment_tx_budget(0);
+        assert_eq!(
+            put(&actions, long),
+            Some(Err(SendWireError::FragmentTxBudgetExhausted))
+        );
+        assert_eq!(crediting.held(), 0, "nothing of the chain left");
+
+        let plain = CuttingLink::new(usize::MAX, usize::MAX);
+        let actions = session_crediting(&plain, false);
+        actions.set_fragment_tx_budget(0);
+        assert_eq!(put(&actions, long), Some(Ok(())));
+        assert!(plain.held() >= 2, "the whole chain left");
+        assert_eq!(
+            actions.fragment_tx_budget(),
+            0,
+            "the budget was not drawn on"
+        );
+    }
+
     /// A chain whose link lends no slot for its second fragment ends there: the put is refused
     /// for want of a slot, nothing follows the first fragment, and the number the second fragment
     /// took is given back, so the next frame carries it. Turned red by the `unmint` of a chain
     /// cut without its stop fragment taken out (the next frame on SN 2), or by a stop fragment
-    /// written in this build.
+    /// written on this queue.
     #[test]
     fn a_chain_cut_for_want_of_a_slot_gives_the_cut_fragments_number_back() {
         let link = CuttingLink::new(usize::MAX, 1);
@@ -3749,8 +4000,8 @@ mod facts_lock {
     }
 
     /// An awaited OpenAck is admitted, ends the wait and takes the peer's lease and bound in one
-    /// hold. Turned red by an admission that asks whether one is awaited, or writes the bound, in
-    /// a hold of its own.
+    /// hold; a session that does not read the region extensions takes no bound. Turned red by an
+    /// admission that asks whether one is awaited, or writes the bound, in a hold of its own.
     #[cfg(feature = "codec-open-body")]
     #[test]
     fn an_admitted_open_ack_ends_the_wait_and_takes_the_lease() {
@@ -3775,7 +4026,11 @@ mod facts_lock {
         });
         assert!(!awaiting, "the one awaited OpenAck has been taken");
         assert_eq!(lease, Some(5), "the lease the OpenAck advertised");
-        assert_eq!(bound, Some(Bound::South), "the bound the OpenAck announced");
+        assert_eq!(
+            bound,
+            actions.reads_handshake_regions().then_some(Bound::South),
+            "the bound the OpenAck announced, where the session reads it"
+        );
     }
 
     /// An OpenAck no one awaits is dropped and takes nothing, whatever it carries: the wait, the
@@ -3804,37 +4059,53 @@ mod facts_lock {
     }
 
     /// An awaited OpenAck whose remote bound is present and invalid refuses the handshake and
-    /// takes nothing: it is still awaited, and neither its lease nor a bound is written.
+    /// takes nothing: it is still awaited, and neither its lease nor a bound is written. A session
+    /// that does not read the region extensions passes the entry over and takes the OpenAck, as
+    /// zenoh-pico's transport, which has none. Turned red by an admission that judges a bound it
+    /// does not read, or takes one it refused.
     #[cfg(feature = "codec-open-body")]
     #[test]
     fn an_awaited_open_ack_with_an_invalid_bound_takes_nothing() {
         use crate::extbound::{peer_remote_bound, InvalidBound, REMOTE_BOUND_EXT_HEADER};
         use crate::session_actions::OpenAckAdmission;
         use crate::transport_profile::{ExtEntryOwned, ExtEntryOwnedVariant};
-        let (actions, _link) = bundle();
-        actions.fact_awaiting_open_ack(|slot| *slot = true);
-        let invalid = [ExtEntryOwned {
-            header: REMOTE_BOUND_EXT_HEADER,
-            body: ExtEntryOwnedVariant::CodecZenohExtZint(wz_codecs::ext_zint::ExtZint {
-                value: 2,
-            }),
-        }];
-        let bound = peer_remote_bound(&invalid);
-        assert_eq!(bound, Err(InvalidBound(2)), "a bound of 2 is neither bound");
-        assert_eq!(
-            actions.admit_open_ack(5, 10, bound),
-            OpenAckAdmission::BoundRefused
-        );
-        let (awaiting, lease, bound) = actions.with_facts(|facts| {
-            (
-                facts.handshake.awaiting_open_ack,
-                actions.fact_peer_open_lease_ms(|slot| *slot),
-                facts.handshake.peer_remote_bound,
-            )
-        });
-        assert!(awaiting, "a refused OpenAck ends no wait");
-        assert_eq!(lease, None, "a refused OpenAck adopts no lease");
-        assert_eq!(bound, None, "a refused bound is not written");
+        for reads in [true, false] {
+            let (actions, _link) = super::bundle_reading_regions(reads);
+            actions.fact_awaiting_open_ack(|slot| *slot = true);
+            let invalid = [ExtEntryOwned {
+                header: REMOTE_BOUND_EXT_HEADER,
+                body: ExtEntryOwnedVariant::CodecZenohExtZint(wz_codecs::ext_zint::ExtZint {
+                    value: 2,
+                }),
+            }];
+            let bound = peer_remote_bound(&invalid);
+            assert_eq!(bound, Err(InvalidBound(2)), "a bound of 2 is neither bound");
+            let reading = actions.reads_handshake_regions();
+            assert_eq!(reading, reads && cfg!(feature = "handshake-regions"));
+            assert_eq!(
+                actions.admit_open_ack(5, 10, bound),
+                if reading {
+                    OpenAckAdmission::BoundRefused
+                } else {
+                    OpenAckAdmission::Taken
+                },
+                "reads: {reads}"
+            );
+            let (awaiting, lease, bound) = actions.with_facts(|facts| {
+                (
+                    facts.handshake.awaiting_open_ack,
+                    actions.fact_peer_open_lease_ms(|slot| *slot),
+                    facts.handshake.peer_remote_bound,
+                )
+            });
+            assert_eq!(awaiting, reading, "only a refused OpenAck ends no wait");
+            assert_eq!(
+                lease,
+                (!reading).then_some(5),
+                "only a taken OpenAck adopts its lease"
+            );
+            assert_eq!(bound, None, "no bound is written either way");
+        }
     }
 
     /// The chain-boundary markers are read off the negotiated patch level: none before an Init
@@ -4000,7 +4271,9 @@ mod facts_lock {
     }
 
     /// An Init whose region does not read is refused before its patch is taken; one whose region
-    /// reads writes the region and caps the patch at the peer's level.
+    /// reads writes the region and caps the patch at the peer's level. A session that does not
+    /// read the region extensions takes no region and refuses none, and caps the patch alike.
+    /// Turned red by an admission that judges a region it does not read.
     #[cfg(all(
         feature = "codec-init-body",
         any(
@@ -4010,11 +4283,28 @@ mod facts_lock {
     ))]
     #[test]
     fn an_init_whose_region_does_not_read_takes_no_patch() {
+        use crate::extregion::{RegionName, RegionNameError};
+        let (actions, _link) = super::bundle_reading_regions(false);
+        assert!(
+            actions.admit_init_region_and_patch(Err(RegionNameError::Empty), 0),
+            "a session that does not read the regions refuses no region"
+        );
+        assert_eq!(actions.fact_negotiated_patch(|slot| *slot), Some(0));
+        let south = RegionName::new("south").expect("a valid region name");
+        assert!(actions.admit_init_region_and_patch(Ok(Some(south)), 0));
+        assert!(
+            actions.fact_peer_region(|slot| slot.is_none()),
+            "a session that does not read the regions takes none"
+        );
+
         let (actions, _link) = bundle();
-        let earlier = crate::extregion::RegionName::new("south").expect("a valid region name");
+        if !actions.reads_handshake_regions() {
+            return;
+        }
+        let earlier = RegionName::new("south").expect("a valid region name");
         actions.fact_peer_region(|slot| *slot = Some(earlier));
         assert!(
-            !actions.admit_init_region_and_patch(Err(crate::extregion::RegionNameError::Empty), 0),
+            !actions.admit_init_region_and_patch(Err(RegionNameError::Empty), 0),
             "a region that does not read refuses the Init"
         );
         assert_eq!(
@@ -5150,8 +5440,18 @@ mod rx_sn_gate {
 
     use super::{bundle, holds_in};
     use crate::peer_init_caps::PeerInitCaps;
+    use crate::peer_rx::RxHead;
     use crate::qos::Priority;
     use crate::sn::RxAdmit;
+
+    /// The head of a frame of the DEFAULT conduit numbered `sn` on `reliable`'s channel.
+    fn head(reliable: bool, sn: u64) -> RxHead {
+        RxHead {
+            priority: Priority::DEFAULT,
+            reliable,
+            sn,
+        }
+    }
 
     /// The peer's capabilities with the sequence-number resolution `seq_num_res`.
     fn caps(seq_num_res: u8) -> Option<PeerInitCaps> {
@@ -5173,9 +5473,9 @@ mod rx_sn_gate {
         let mut verdicts = Vec::new();
         let holds = holds_in(|| {
             for sn in [5, 6, 6, 9] {
-                verdicts.push(actions.admit_rx_frame_sn_judged(Priority::DEFAULT, true, sn));
+                verdicts.push(actions.admit_rx_head(head(true, sn)));
             }
-            verdicts.push(actions.admit_rx_frame_sn_judged(Priority::DEFAULT, false, 5));
+            verdicts.push(actions.admit_rx_head(head(false, 5)));
         });
         assert_eq!(
             verdicts,
@@ -5201,18 +5501,15 @@ mod rx_sn_gate {
     fn the_gate_judges_on_the_ring_the_peers_capabilities_give() {
         let (actions, _link) = bundle();
         actions.set_peer_init_caps(caps(0x00));
+        assert_eq!(actions.admit_rx_head(head(true, 0)), RxAdmit::Accept);
         assert_eq!(
-            actions.admit_rx_frame_sn_judged(Priority::DEFAULT, true, 0),
-            RxAdmit::Accept
-        );
-        assert_eq!(
-            actions.admit_rx_frame_sn_judged(Priority::DEFAULT, true, 64),
+            actions.admit_rx_head(head(true, 64)),
             RxAdmit::Stale,
             "past half the seven-bit ring"
         );
         actions.set_peer_init_caps(None);
         assert_eq!(
-            actions.admit_rx_frame_sn_judged(Priority::DEFAULT, true, 64),
+            actions.admit_rx_head(head(true, 64)),
             RxAdmit::Gap { missing: 63 },
             "within half the session's own 28-bit ring"
         );
@@ -5240,10 +5537,83 @@ mod rx_sn_gate {
             "one before 0 on the seven-bit ring is 127"
         );
         assert_eq!(
-            actions.admit_rx_frame_sn_judged(Priority::DEFAULT, false, 0),
+            actions.admit_rx_head(head(false, 0)),
             RxAdmit::Accept,
             "the first frame at the initial SN passes"
         );
+    }
+
+    /// A link and a group's member judge one table of heads alike: the link seeded by its admitted
+    /// Open and the member by its JOIN, on the seven-bit ring with the same next number on both
+    /// channels, give every head the same verdict through their two doors, the session's and the
+    /// dispatcher's, each of which judges it by its peer row's one gate. The table is the next
+    /// head, a duplicate, a step back, gaps up to the ring's seam and across it, a step past half
+    /// the ring and one at its edge, and the other channel from its own baseline. Turned red by
+    /// either door judging a stale head, a gap or a wrap otherwise.
+    #[cfg(all(feature = "codec-open-body", feature = "session-multicast"))]
+    #[test]
+    fn a_link_and_a_member_judge_one_sn_sequence_alike() {
+        use crate::multicast_dispatch::{
+            JoinBaseline, JoinOutcome, MulticastConfig, MulticastDispatcher,
+        };
+        use crate::session_actions::OpenAckAdmission;
+        use crate::session_fsm_multicast::SessionFsmMulticastState;
+        use crate::session_zid::SessionZid;
+        use core::net::{IpAddr, Ipv4Addr, SocketAddr};
+        use wz_codecs::whatami::WhatAmI;
+
+        const NEXT: u64 = 120;
+        const MEMBER: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), 1);
+
+        let (actions, _link) = bundle();
+        actions.set_peer_init_caps(caps(0x00));
+        actions.fact_awaiting_open_ack(|slot| *slot = true);
+        assert_eq!(
+            actions.admit_open_ack(5, NEXT, Ok(None)),
+            OpenAckAdmission::Taken
+        );
+        let mut group = MulticastDispatcher::<1>::new(MulticastConfig::new(5_000));
+        assert!(group.create().open(), "the group asks for its link");
+        let ready = group.notify_link_ready();
+        assert!(!ready.open() && !ready.release());
+        assert_eq!(group.session_state(), SessionFsmMulticastState::Running);
+        let baseline = JoinBaseline {
+            sn_res: 0x00,
+            next_sn_reliable: NEXT,
+            next_sn_best_effort: NEXT,
+            lease_ms: 5_000,
+            whatami: WhatAmI::Peer,
+        };
+        assert_eq!(
+            group.ingest_join(SessionZid::from_array([0xAA; 16]), MEMBER, baseline, 0),
+            JoinOutcome::Admitted
+        );
+        let table = [
+            (true, NEXT, RxAdmit::Accept),
+            (true, NEXT, RxAdmit::Stale),
+            (true, NEXT - 1, RxAdmit::Stale),
+            (true, 123, RxAdmit::Gap { missing: 2 }),
+            (true, 127, RxAdmit::Gap { missing: 3 }),
+            (true, 1, RxAdmit::Gap { missing: 1 }),
+            (true, 65, RxAdmit::Stale),
+            (true, 64, RxAdmit::Gap { missing: 62 }),
+            (false, NEXT, RxAdmit::Accept),
+            (false, NEXT - 1, RxAdmit::Stale),
+        ];
+        for (step, (reliable, sn, verdict)) in table.into_iter().enumerate() {
+            assert_eq!(
+                actions.admit_rx_head(head(reliable, sn)),
+                verdict,
+                "the link, step {step}"
+            );
+            assert_eq!(
+                group
+                    .admit_member_head(MEMBER, head(reliable, sn), 1)
+                    .verdict(),
+                Some(verdict),
+                "the member, step {step}"
+            );
+        }
     }
 
     /// A reopen clears every channel and puts the gate back on the session's own ring, with the
@@ -5255,18 +5625,12 @@ mod rx_sn_gate {
 
         let (actions, _link) = bundle();
         actions.set_peer_init_caps(caps(0x00));
-        assert_eq!(
-            actions.admit_rx_frame_sn_judged(Priority::DEFAULT, true, 0),
-            RxAdmit::Accept
-        );
+        assert_eq!(actions.admit_rx_head(head(true, 0)), RxAdmit::Accept);
         actions.reset_for_reopen();
         assert_eq!(actions.rx_sn(), RxConduits::default(), "no baseline left");
+        assert_eq!(actions.admit_rx_head(head(true, 0)), RxAdmit::Accept);
         assert_eq!(
-            actions.admit_rx_frame_sn_judged(Priority::DEFAULT, true, 0),
-            RxAdmit::Accept
-        );
-        assert_eq!(
-            actions.admit_rx_frame_sn_judged(Priority::DEFAULT, true, 64),
+            actions.admit_rx_head(head(true, 64)),
             RxAdmit::Gap { missing: 63 },
             "judged on the session's own ring again"
         );
@@ -5419,40 +5783,68 @@ mod unicast_transport {
     }
 
     /// A peer's Close with `MAX_LINKS` before the session is established is the peer refusing the
-    /// link in its handshake: a build that admits its links (`link-admission`) reports it as the
-    /// link refused, and one without takes it as any Close, as zenoh-pico's open takes one. Turned
-    /// red by the refusal's arm compiled where the admission is not, or left out where it is.
+    /// link in its handshake: a link its node admits (a lease of the node's admission installed,
+    /// as a tokio peer or router installs on each link and a cooperative session under its
+    /// `link-admission` policy) reports it as the link refused, and a link with none, every link
+    /// of a build without `link-admission` among them, takes it as any Close, as zenoh-pico's open
+    /// takes one. Turned red by the refusal read off the build alone (a link with no lease
+    /// refused), or left out where a lease is installed.
     #[cfg(all(feature = "alloc", feature = "codec-close", feature = "rx-in-place"))]
     #[test]
     fn a_peers_max_links_close_is_a_refused_link_only_where_links_are_admitted() {
         use crate::driver_loop::DriverLoopOutcome;
 
-        let (actions, _link) = bundle();
-        let mut engine = engine(&actions);
-        let close = [
-            wz_codecs::wire_const::T_MID_CLOSE,
-            crate::close_reason::CloseReason::MaxLinks as u8,
-        ];
-        let mut reader = crate::drive::DatagramReader::new();
-        let mut refused = false;
-        let _ = crate::drive::dispatch_datagram(
-            &close,
-            &*actions,
-            &mut engine,
-            &mut reader,
-            0,
-            &mut |event: IterationEvent<'_, '_>| {
-                if let IterationEvent::Poll(DriverLoopOutcome::LinkRefused) = event {
-                    refused = true;
-                }
-            },
-        );
-        assert!(!actions.is_established(), "no handshake ran");
-        assert_eq!(
-            refused,
-            cfg!(feature = "link-admission"),
-            "the Close reads as a refused link exactly where links are admitted"
-        );
+        /// A node's admission that admits every link: what is read is only whether one is
+        /// installed.
+        #[cfg(all(feature = "link-admission", target_has_atomic = "ptr"))]
+        struct AdmitsEvery;
+
+        #[cfg(all(feature = "link-admission", target_has_atomic = "ptr"))]
+        impl crate::link_admission::LinkAdmission for AdmitsEvery {
+            fn open(&self, _dialled: bool) -> u64 {
+                1
+            }
+            fn reserve(&self, _token: u64, _remote_zid: &[u8]) -> bool {
+                true
+            }
+            fn confirm(&self, _token: u64) -> bool {
+                true
+            }
+            fn release(&self, _token: u64) {}
+        }
+
+        let admits_a_link = cfg!(all(feature = "link-admission", target_has_atomic = "ptr"));
+        for admitted in [false, true].into_iter().filter(|a| !a || admits_a_link) {
+            let (actions, _link) = bundle();
+            #[cfg(all(feature = "link-admission", target_has_atomic = "ptr"))]
+            if admitted {
+                actions.install_link_admission(Arc::new(AdmitsEvery), true);
+            }
+            let mut engine = engine(&actions);
+            let close = [
+                wz_codecs::wire_const::T_MID_CLOSE,
+                crate::close_reason::CloseReason::MaxLinks as u8,
+            ];
+            let mut reader = crate::drive::DatagramReader::new();
+            let mut refused = false;
+            let _ = crate::drive::dispatch_datagram(
+                &close,
+                &*actions,
+                &mut engine,
+                &mut reader,
+                0,
+                &mut |event: IterationEvent<'_, '_>| {
+                    if let IterationEvent::Poll(DriverLoopOutcome::LinkRefused) = event {
+                        refused = true;
+                    }
+                },
+            );
+            assert!(!actions.is_established(), "no handshake ran");
+            assert_eq!(
+                refused, admitted,
+                "the Close reads as a refused link exactly on a link its node admits"
+            );
+        }
     }
 
     /// A transport message other than a `Frame` that the in-place receive reads (a KeepAlive

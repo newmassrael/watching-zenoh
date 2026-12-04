@@ -305,6 +305,10 @@ EXTENSION_DOORS: frozenset[str] = frozenset(
         "replay_subscriber",
         "message_catalog",
         "message_payload",
+        # A message larger than one frame: the joining over lent storage and the cutting into
+        # protected segments.
+        "transfer_receiver",
+        "transfer_sender",
         # The `.proto` files the instance keys and the message payloads both read.
         "proto_file",
         # The interface version the doors were built against, asked of them.

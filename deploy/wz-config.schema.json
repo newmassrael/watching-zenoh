@@ -16,7 +16,8 @@
           "description": "The profile the document starts from: a named set of policy values the build declares, which the document's own policies override.",
           "enum": [
             "standard",
-            "fixed-keys"
+            "fixed-keys",
+            "extended"
           ]
         },
         "policies": {
@@ -30,10 +31,10 @@
                 "off"
               ],
               "default": "os-default",
-              "x-wz-scope": "link",
-              "x-wz-binding": "open",
-              "x-wz-mutability": "fixed",
-              "x-wz-wire": "none"
+              "x-zext-scope": "link",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "none"
             },
             "tx-no-progress-deadline": {
               "description": "Whether a blocking message gets a second bound beside its total wait: the wait with no progress.",
@@ -42,10 +43,10 @@
                 "on"
               ],
               "default": "off",
-              "x-wz-scope": "session",
-              "x-wz-binding": "live",
-              "x-wz-mutability": "hot",
-              "x-wz-wire": "timing"
+              "x-zext-scope": "session",
+              "x-zext-binding": "live",
+              "x-zext-mutability": "hot",
+              "x-zext-wire": "timing"
             },
             "tx-expiry-keeps-session": {
               "description": "What happens when a blocking message finds no room within its deadline.",
@@ -54,10 +55,10 @@
                 "on"
               ],
               "default": "off",
-              "x-wz-scope": "session",
-              "x-wz-binding": "live",
-              "x-wz-mutability": "hot",
-              "x-wz-wire": "visible"
+              "x-zext-scope": "session",
+              "x-zext-binding": "live",
+              "x-zext-mutability": "hot",
+              "x-zext-wire": "visible"
             },
             "declaration-sync-pacing": {
               "description": "How a node tells a peer its declarations again after a reconnect.",
@@ -66,11 +67,11 @@
                 "on"
               ],
               "default": "off",
-              "x-wz-scope": "link",
-              "x-wz-binding": "live",
-              "x-wz-mutability": "quiescent",
-              "x-wz-boundary": "the start of the next replay of declarations",
-              "x-wz-wire": "timing"
+              "x-zext-scope": "link",
+              "x-zext-binding": "live",
+              "x-zext-mutability": "quiescent",
+              "x-zext-boundary": "the start of the next replay of declarations",
+              "x-zext-wire": "timing"
             },
             "datagram-fragment-pacing": {
               "description": "How fast the fragments of one large message leave a UDP link, unicast or multicast.",
@@ -79,10 +80,10 @@
                 "on"
               ],
               "default": "off",
-              "x-wz-scope": "link",
-              "x-wz-binding": "open",
-              "x-wz-mutability": "fixed",
-              "x-wz-wire": "timing"
+              "x-zext-scope": "link",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "timing"
             },
             "multicast-link-requires-iface": {
               "description": "Whether a multicast link may be opened without an interface the locator chose.",
@@ -91,10 +92,10 @@
                 "on"
               ],
               "default": "off",
-              "x-wz-scope": "link",
-              "x-wz-binding": "open",
-              "x-wz-mutability": "fixed",
-              "x-wz-wire": "none"
+              "x-zext-scope": "link",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "none"
             },
             "reliable-gap-reconnect": {
               "description": "What a node does when a frame on the reliable channel arrives with a sequence number that jumped forward, which means frames were lost on the way.",
@@ -105,10 +106,10 @@
                 "until-declarations-synced-when-begun"
               ],
               "default": "off",
-              "x-wz-scope": "session",
-              "x-wz-binding": "live",
-              "x-wz-mutability": "hot",
-              "x-wz-wire": "visible"
+              "x-zext-scope": "session",
+              "x-zext-binding": "live",
+              "x-zext-mutability": "hot",
+              "x-zext-wire": "visible"
             },
             "entity-link-restriction": {
               "description": "Whether an entity may be declared with a set of links it is limited to.",
@@ -117,10 +118,10 @@
                 "on"
               ],
               "default": "off",
-              "x-wz-scope": "entity",
-              "x-wz-binding": "open",
-              "x-wz-mutability": "fixed",
-              "x-wz-wire": "visible"
+              "x-zext-scope": "entity",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
             },
             "targeted-query": {
               "description": "Whether a query may be addressed to one peer by its node identity.",
@@ -129,10 +130,10 @@
                 "on"
               ],
               "default": "off",
-              "x-wz-scope": "message",
-              "x-wz-binding": "live",
-              "x-wz-mutability": "hot",
-              "x-wz-wire": "visible"
+              "x-zext-scope": "message",
+              "x-zext-binding": "live",
+              "x-zext-mutability": "hot",
+              "x-zext-wire": "visible"
             },
             "targeted-publication": {
               "description": "Whether a put or a delete may be addressed to one node by its node identity, by the write itself or by the publisher it is made through, which names the node when it is declared and keeps it for as long as it stands.",
@@ -141,10 +142,10 @@
                 "on"
               ],
               "default": "off",
-              "x-wz-scope": "message",
-              "x-wz-binding": "live",
-              "x-wz-mutability": "hot",
-              "x-wz-wire": "visible"
+              "x-zext-scope": "message",
+              "x-zext-binding": "live",
+              "x-zext-mutability": "hot",
+              "x-zext-wire": "visible"
             },
             "publisher-admission-retry": {
               "description": "Whether a publish may state a bounded retry for the case where no link took it.",
@@ -153,10 +154,10 @@
                 "on"
               ],
               "default": "off",
-              "x-wz-scope": "message",
-              "x-wz-binding": "live",
-              "x-wz-mutability": "hot",
-              "x-wz-wire": "visible"
+              "x-zext-scope": "message",
+              "x-zext-binding": "live",
+              "x-zext-mutability": "hot",
+              "x-zext-wire": "visible"
             },
             "multi-route-atomic-tx": {
               "description": "Whether a publish may ask to be delivered to all of the links it reaches or to none.",
@@ -165,10 +166,10 @@
                 "on"
               ],
               "default": "off",
-              "x-wz-scope": "message",
-              "x-wz-binding": "live",
-              "x-wz-mutability": "hot",
-              "x-wz-wire": "visible"
+              "x-zext-scope": "message",
+              "x-zext-binding": "live",
+              "x-zext-mutability": "hot",
+              "x-zext-wire": "visible"
             },
             "entity-timestamp-opt-in": {
               "description": "What an entity does with a timestamp when its declaration says nothing.",
@@ -177,10 +178,10 @@
                 "on"
               ],
               "default": "off",
-              "x-wz-scope": "entity",
-              "x-wz-binding": "open",
-              "x-wz-mutability": "fixed",
-              "x-wz-wire": "visible"
+              "x-zext-scope": "entity",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
             },
             "reply-auto-timestamp": {
               "description": "What a queryable's reply carries when its handler gave it no timestamp.",
@@ -189,10 +190,10 @@
                 "on"
               ],
               "default": "off",
-              "x-wz-scope": "entity",
-              "x-wz-binding": "open",
-              "x-wz-mutability": "fixed",
-              "x-wz-wire": "visible"
+              "x-zext-scope": "entity",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
             },
             "subscriber-overload": {
               "description": "What a subscriber whose callback runs off the receive path does when its delivery lane is full and its declaration says nothing.",
@@ -202,10 +203,10 @@
                 "keep-latest"
               ],
               "default": "block",
-              "x-wz-scope": "entity",
-              "x-wz-binding": "open",
-              "x-wz-mutability": "fixed",
-              "x-wz-wire": "timing"
+              "x-zext-scope": "entity",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "timing"
             },
             "key-set": {
               "description": "Which keys the receive path takes a message on (the closed key set).",
@@ -214,10 +215,10 @@
                 "closed"
               ],
               "default": "open",
-              "x-wz-scope": "session",
-              "x-wz-binding": "open",
-              "x-wz-mutability": "fixed",
-              "x-wz-wire": "none"
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "none"
             },
             "sn-resolution": {
               "description": "The width of the sequence numbers the sessions of the C interfaces advertise when their configuration states none: in the InitSyn of a unicast session, where the two sides take the smaller of the two advertised widths, and in the Join of a multicast group, where a member refuses a Join that states another width than its own, so every member of a group states the same.",
@@ -228,10 +229,10 @@
                 "bits-64"
               ],
               "default": "bits-32",
-              "x-wz-scope": "session",
-              "x-wz-binding": "open",
-              "x-wz-mutability": "fixed",
-              "x-wz-wire": "negotiated"
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "negotiated"
             },
             "supervision-after-expiry": {
               "description": "What a checkpoint does when it is fed after its deadline was missed.",
@@ -240,10 +241,10 @@
                 "rearm"
               ],
               "default": "latch",
-              "x-wz-scope": "runtime",
-              "x-wz-binding": "live",
-              "x-wz-mutability": "hot",
-              "x-wz-wire": "none"
+              "x-zext-scope": "runtime",
+              "x-zext-binding": "live",
+              "x-zext-mutability": "hot",
+              "x-zext-wire": "none"
             },
             "e2e-supervision-notify": {
               "description": "What a reception supervisor tells the application when a stream stops arriving.",
@@ -252,10 +253,10 @@
                 "last-value"
               ],
               "default": "status-only",
-              "x-wz-scope": "runtime",
-              "x-wz-binding": "open",
-              "x-wz-mutability": "fixed",
-              "x-wz-wire": "none"
+              "x-zext-scope": "runtime",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "none"
             },
             "replay-reply-shape": {
               "description": "How a publisher's replay cache answers a query.",
@@ -264,10 +265,10 @@
                 "segmented"
               ],
               "default": "frame-per-sample",
-              "x-wz-scope": "message",
-              "x-wz-binding": "open",
-              "x-wz-mutability": "fixed",
-              "x-wz-wire": "visible"
+              "x-zext-scope": "message",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
             },
             "replay-serve-holds-sends": {
               "description": "Whether a publisher's sends of a message wait while its replay cache answers a query.",
@@ -276,10 +277,10 @@
                 "on"
               ],
               "default": "off",
-              "x-wz-scope": "message",
-              "x-wz-binding": "open",
-              "x-wz-mutability": "fixed",
-              "x-wz-wire": "timing"
+              "x-zext-scope": "message",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "timing"
             },
             "replay-live-before-answer": {
               "description": "How a subscriber that asks for a replay orders its live samples against it.",
@@ -288,10 +289,10 @@
                 "hold-back"
               ],
               "default": "deliver",
-              "x-wz-scope": "message",
-              "x-wz-binding": "open",
-              "x-wz-mutability": "fixed",
-              "x-wz-wire": "none"
+              "x-zext-scope": "message",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "none"
             },
             "event-ring-full": {
               "description": "Which event a full event ring gives up.",
@@ -300,11 +301,11 @@
                 "drop-newest"
               ],
               "default": "overwrite-oldest",
-              "x-wz-scope": "runtime",
-              "x-wz-binding": "live",
-              "x-wz-mutability": "quiescent",
-              "x-wz-boundary": "after the consumer has read every record",
-              "x-wz-wire": "none"
+              "x-zext-scope": "runtime",
+              "x-zext-binding": "live",
+              "x-zext-mutability": "quiescent",
+              "x-zext-boundary": "after the consumer has read every record",
+              "x-zext-wire": "none"
             },
             "clock-quality-stamping": {
               "description": "Whether a node stamps data with a time it does not trust.",
@@ -313,10 +314,10 @@
                 "trusted-only"
               ],
               "default": "always",
-              "x-wz-scope": "runtime",
-              "x-wz-binding": "live",
-              "x-wz-mutability": "hot",
-              "x-wz-wire": "visible"
+              "x-zext-scope": "runtime",
+              "x-zext-binding": "live",
+              "x-zext-mutability": "hot",
+              "x-zext-wire": "visible"
             },
             "routing-face-drive": {
               "description": "How a node that routes for others serves its links.",
@@ -325,10 +326,10 @@
                 "one-task"
               ],
               "default": "task-per-face",
-              "x-wz-scope": "runtime",
-              "x-wz-binding": "open",
-              "x-wz-mutability": "fixed",
-              "x-wz-wire": "timing"
+              "x-zext-scope": "runtime",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "timing"
             },
             "routing-table-sharing": {
               "description": "How a node that routes for others shares its routing tables between the links that route by them and the changes made to them.",
@@ -337,10 +338,10 @@
                 "snapshot"
               ],
               "default": "rwlock",
-              "x-wz-scope": "runtime",
-              "x-wz-binding": "open",
-              "x-wz-mutability": "fixed",
-              "x-wz-wire": "timing"
+              "x-zext-scope": "runtime",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "timing"
             },
             "reassembly-pool-overflow": {
               "description": "What a node does with the first fragment of a new fragmented message when every slot of its reassembly pool holds a message still arriving.",
@@ -350,10 +351,10 @@
                 "oldest-wins"
               ],
               "default": "reject",
-              "x-wz-scope": "session",
-              "x-wz-binding": "live",
-              "x-wz-mutability": "hot",
-              "x-wz-wire": "none"
+              "x-zext-scope": "session",
+              "x-zext-binding": "live",
+              "x-zext-mutability": "hot",
+              "x-zext-wire": "none"
             },
             "link-tie-order": {
               "description": "How a node orders two zids when it and a peer dialled each other at the same moment and both ends must keep the same one of the two links: the link the node with the lower zid dialled is kept, and this says which zid is lower.",
@@ -362,10 +363,10 @@
                 "zid-bytes"
               ],
               "default": "zid-number",
-              "x-wz-scope": "link",
-              "x-wz-binding": "open",
-              "x-wz-mutability": "fixed",
-              "x-wz-wire": "visible"
+              "x-zext-scope": "link",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
             },
             "query-unanswerable-final": {
               "description": "How a node answers a query from a peer that it cannot run at all because the query's key names an id the peer never declared to this node.",
@@ -374,10 +375,10 @@
                 "empty-final"
               ],
               "default": "none",
-              "x-wz-scope": "session",
-              "x-wz-binding": "open",
-              "x-wz-mutability": "fixed",
-              "x-wz-wire": "visible"
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
             },
             "zid-derivation": {
               "description": "How a node makes its zid when the configuration states none.",
@@ -386,10 +387,10 @@
                 "address-ports"
               ],
               "default": "random",
-              "x-wz-scope": "runtime",
-              "x-wz-binding": "open",
-              "x-wz-mutability": "fixed",
-              "x-wz-wire": "visible"
+              "x-zext-scope": "runtime",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
             },
             "handshake-stray-message": {
               "description": "What a unicast establishment does with an Init or an Open that is not the message its current step awaits: an InitAck repeated after the OpenSyn went out, an InitSyn repeated after the InitAck went out, or any other out of its step, and an OpenSyn whose cookie the acceptor refuses (`handshake-cookie`), which is the message its step awaits carrying what the step does not take.",
@@ -399,10 +400,10 @@
                 "ignore-and-replay"
               ],
               "default": "fail",
-              "x-wz-scope": "session",
-              "x-wz-binding": "open",
-              "x-wz-mutability": "fixed",
-              "x-wz-wire": "visible"
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
             },
             "handshake-cookie": {
               "description": "What cookie a node puts in the InitAck of a link it accepts, and what it takes back.",
@@ -411,10 +412,10 @@
                 "fixed"
               ],
               "default": "stateless",
-              "x-wz-scope": "link",
-              "x-wz-binding": "open",
-              "x-wz-mutability": "fixed",
-              "x-wz-wire": "visible"
+              "x-zext-scope": "link",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
             },
             "key-wire-form": {
               "description": "How a node names a key on the wire to the peer of a link.",
@@ -424,10 +425,10 @@
                 "literal"
               ],
               "default": "declared",
-              "x-wz-scope": "link",
-              "x-wz-binding": "open",
-              "x-wz-mutability": "fixed",
-              "x-wz-wire": "visible"
+              "x-zext-scope": "link",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
             },
             "held-publish-drop": {
               "description": "What a droppable publish is dropped on when it finds the session held by a send that waits on one of its faces, in an engine that holds every face under one lock.",
@@ -436,10 +437,10 @@
                 "every-face"
               ],
               "default": "held-faces",
-              "x-wz-scope": "session",
-              "x-wz-binding": "open",
-              "x-wz-mutability": "fixed",
-              "x-wz-wire": "visible"
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
             },
             "write-filter-scope": {
               "description": "Where a publisher's or a querier's write filter sends a put, a delete or a get.",
@@ -449,10 +450,298 @@
                 "off"
               ],
               "default": "session",
-              "x-wz-scope": "session",
-              "x-wz-binding": "open",
-              "x-wz-mutability": "fixed",
-              "x-wz-wire": "visible"
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
+            "multicast-declarations": {
+              "description": "Whether a session declares on a multicast group as zenoh-pico's multicast declarations switch does.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
+            "local-subscriber": {
+              "description": "Whether a session's own put and delete reach its own subscribers.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
+            "local-queryable": {
+              "description": "Whether a session's own get reaches its own queryables.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
+            "advanced-source-retention": {
+              "description": "Whether an advanced subscriber sweeps the sources that went away, as upstream zenoh's does.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "none"
+            },
+            "advanced-node-clock": {
+              "description": "What an advanced publisher stamps its samples from.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
+            "advanced-time-grammar": {
+              "description": "How an advanced publisher's cache reads the `_time` range of a query it answers.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
+            "advanced-miss-self-retract": {
+              "description": "Whether a sample-miss listener may be undeclared from inside a callback of the same session, its own included.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "none"
+            },
+            "scout-group-socket": {
+              "description": "Whether a scouting window also reads on a socket joined to the scouting group, and asks on it when no interface can be asked on.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
+            "scout-rx-verdicts": {
+              "description": "How a scouting window accounts for a datagram it does not take as a Hello.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "none"
+            },
+            "scouting-ext-read-past": {
+              "description": "Whether a Scout or a Hello whose extension chain carries a mandatory extension, which neither message declares, is read past, as zenoh's reader does.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
+            "tx-probe": {
+              "description": "Whether a listening session whose links share fewer outbound slots than it has links sends each face without waiting.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "timing"
+            },
+            "tx-fragment-credit": {
+              "description": "Whether a session holds a budget of fragments and tells a peer that a chain was cut.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
+            "tx-held-wait": {
+              "description": "What a droppable message does when its conduit or its session is held by another send.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "timing"
+            },
+            "tx-stream-owed": {
+              "description": "Whether a stream link's send may leave part of a frame owed.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "link",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "timing"
+            },
+            "dial-in-flight": {
+              "description": "Whether a stream link's dial holds the session while it connects.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "link",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "timing"
+            },
+            "dial-address-reader": {
+              "description": "How a dial reads the host its endpoint names.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "link",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
+            "interest-future": {
+              "description": "Whether the answer to a peer's subscriber Interest keeps a row of it.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
+            "interest-answer": {
+              "description": "Whether a session answers a peer's Interest on a unicast face.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
+            "query-replies-with-final": {
+              "description": "Whether the replies a queryable's callbacks make leave with the query's Final.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "timing"
+            },
+            "multicast-send-hold": {
+              "description": "What a group's send does when its socket has no room for a datagram.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "timing"
+            },
+            "link-admission": {
+              "description": "How many links a session keeps to one remote node.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
+            "handshake-regions": {
+              "description": "Whether the unicast establishment reads and states the region extensions.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
+            "ext-body-rules": {
+              "description": "Whether a session holds a peer's extension chains to the rules zenoh's readers apply.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
+            "outbound-key-canon": {
+              "description": "Whether a key a session declares, asks or sends is held to canon form before it leaves.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
             }
           },
           "additionalProperties": false
@@ -471,13 +760,13 @@
                   "const": "unbounded"
                 }
               ],
-              "x-wz-kind": "bound",
-              "x-wz-driven": "remote",
-              "x-wz-storage": "both",
-              "x-wz-scope": "session",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "build",
-              "x-wz-wire": "none"
+              "x-zext-kind": "bound",
+              "x-zext-driven": "remote",
+              "x-zext-storage": "both",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "build",
+              "x-zext-wire": "none"
             },
             "KEY_ARENA_BYTES": {
               "description": "How many bytes of key text a session holds at once, in one arena every keyed row keeps its key in: its declared key expressions, its entities with their write filters, Interests and matching listeners, its pending gets and what each peer declares to it.",
@@ -485,12 +774,12 @@
               "minimum": 1,
               "maximum": 4294967291,
               "default": 11984,
-              "x-wz-kind": "parameter",
-              "x-wz-storage": "both",
-              "x-wz-scope": "session",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "open",
-              "x-wz-wire": "none"
+              "x-zext-kind": "parameter",
+              "x-zext-storage": "both",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "none"
             },
             "MAX_SUBSCRIPTIONS": {
               "description": "The subscribers a session holds at once.",
@@ -503,13 +792,13 @@
                   "const": "unbounded"
                 }
               ],
-              "x-wz-kind": "bound",
-              "x-wz-driven": "local",
-              "x-wz-storage": "both",
-              "x-wz-scope": "session",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "open",
-              "x-wz-wire": "none"
+              "x-zext-kind": "bound",
+              "x-zext-driven": "local",
+              "x-zext-storage": "both",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "none"
             },
             "MATCH_MEMO_SLOTS": {
               "description": "How many distinct keys the receive match cache remembers at once: the keys whose matching subscriptions it can answer without matching again.",
@@ -517,12 +806,12 @@
               "minimum": 0,
               "maximum": 4294967295,
               "default": 8,
-              "x-wz-kind": "parameter",
-              "x-wz-storage": "quota",
-              "x-wz-scope": "session",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "none",
-              "x-wz-wire": "none"
+              "x-zext-kind": "parameter",
+              "x-zext-storage": "quota",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "none",
+              "x-zext-wire": "none"
             },
             "DELIVERY_LANE_EVENTS": {
               "description": "How many samples the delivery lane of an offloaded subscriber holds at once: the samples the receive path has copied in and its callback has not yet run on.",
@@ -535,13 +824,13 @@
                   "const": "unbounded"
                 }
               ],
-              "x-wz-kind": "bound",
-              "x-wz-driven": "remote",
-              "x-wz-storage": "both",
-              "x-wz-scope": "entity",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "build",
-              "x-wz-wire": "none"
+              "x-zext-kind": "bound",
+              "x-zext-driven": "remote",
+              "x-zext-storage": "both",
+              "x-zext-scope": "entity",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "build",
+              "x-zext-wire": "none"
             },
             "DELIVERY_LANE_BYTES": {
               "description": "How many bytes of copied samples a delivery lane holds at once: the key, the payload, the attachment and the encoding schema of each waiting sample, the ids of the subscribers a sample written once for several of them is for, and the end of the byte area a sample skipped to stay in one piece.",
@@ -549,12 +838,12 @@
               "minimum": 1,
               "maximum": 4294967295,
               "default": 65536,
-              "x-wz-kind": "parameter",
-              "x-wz-storage": "both",
-              "x-wz-scope": "entity",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "open",
-              "x-wz-wire": "none"
+              "x-zext-kind": "parameter",
+              "x-zext-storage": "both",
+              "x-zext-scope": "entity",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "none"
             },
             "DELIVERY_LANE_CALLBACKS": {
               "description": "How many callback invocations a delivery lane owes at once.",
@@ -567,13 +856,13 @@
                   "const": "unbounded"
                 }
               ],
-              "x-wz-kind": "bound",
-              "x-wz-driven": "remote",
-              "x-wz-storage": "both",
-              "x-wz-scope": "entity",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "build",
-              "x-wz-wire": "none"
+              "x-zext-kind": "bound",
+              "x-zext-driven": "remote",
+              "x-zext-storage": "both",
+              "x-zext-scope": "entity",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "build",
+              "x-zext-wire": "none"
             },
             "MAX_QUERYABLES": {
               "description": "The queryables a session holds at once, a background one included until the session closes.",
@@ -586,13 +875,13 @@
                   "const": "unbounded"
                 }
               ],
-              "x-wz-kind": "bound",
-              "x-wz-driven": "local",
-              "x-wz-storage": "both",
-              "x-wz-scope": "session",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "open",
-              "x-wz-wire": "none"
+              "x-zext-kind": "bound",
+              "x-zext-driven": "local",
+              "x-zext-storage": "both",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "none"
             },
             "MAX_HISTORY_QUERYABLES": {
               "description": "The queryables of history caches (an advanced publisher's cache, a replay publisher's) a session keeps rows for beside MAX_QUERYABLES.",
@@ -605,13 +894,13 @@
                   "const": "unbounded"
                 }
               ],
-              "x-wz-kind": "bound",
-              "x-wz-driven": "local",
-              "x-wz-storage": "both",
-              "x-wz-scope": "session",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "open",
-              "x-wz-wire": "none"
+              "x-zext-kind": "bound",
+              "x-zext-driven": "local",
+              "x-zext-storage": "both",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "none"
             },
             "MAX_PENDING_QUERIES": {
               "description": "The queries (gets) a session has waiting for their replies at once.",
@@ -624,13 +913,13 @@
                   "const": "unbounded"
                 }
               ],
-              "x-wz-kind": "bound",
-              "x-wz-driven": "local",
-              "x-wz-storage": "both",
-              "x-wz-scope": "session",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "open",
-              "x-wz-wire": "none"
+              "x-zext-kind": "bound",
+              "x-zext-driven": "local",
+              "x-zext-storage": "both",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "none"
             },
             "LINK_NOTED_REQUESTS": {
               "description": "How many queries a peer sent over one link the node remembers the key form of at once, so that its replies name the key as the query did, when the link names keys by the shared key ids.",
@@ -638,12 +927,12 @@
               "minimum": 1,
               "maximum": 4294967295,
               "default": 16,
-              "x-wz-kind": "parameter",
-              "x-wz-storage": "quota",
-              "x-wz-scope": "link",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "open",
-              "x-wz-wire": "none"
+              "x-zext-kind": "parameter",
+              "x-zext-storage": "quota",
+              "x-zext-scope": "link",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "none"
             },
             "MAX_DECL_OBSERVERS": {
               "description": "The observers an application installs on the declarations of its peers (subscribers, queryables and liveliness tokens appearing or leaving), per kind and per direction.",
@@ -656,13 +945,13 @@
                   "const": "unbounded"
                 }
               ],
-              "x-wz-kind": "bound",
-              "x-wz-driven": "local",
-              "x-wz-storage": "both",
-              "x-wz-scope": "session",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "open",
-              "x-wz-wire": "none"
+              "x-zext-kind": "bound",
+              "x-zext-driven": "local",
+              "x-zext-storage": "both",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "none"
             },
             "MAX_LIVELINESS_SUBSCRIPTIONS": {
               "description": "The liveliness subscribers a session holds at once.",
@@ -675,13 +964,13 @@
                   "const": "unbounded"
                 }
               ],
-              "x-wz-kind": "bound",
-              "x-wz-driven": "local",
-              "x-wz-storage": "both",
-              "x-wz-scope": "session",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "open",
-              "x-wz-wire": "none"
+              "x-zext-kind": "bound",
+              "x-zext-driven": "local",
+              "x-zext-storage": "both",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "none"
             },
             "MAX_LOCAL_TOKENS": {
               "description": "The liveliness tokens a session itself declares and holds at once.",
@@ -694,13 +983,13 @@
                   "const": "unbounded"
                 }
               ],
-              "x-wz-kind": "bound",
-              "x-wz-driven": "local",
-              "x-wz-storage": "both",
-              "x-wz-scope": "session",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "open",
-              "x-wz-wire": "none"
+              "x-zext-kind": "bound",
+              "x-zext-driven": "local",
+              "x-zext-storage": "both",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "none"
             },
             "MAX_PUBLISHERS": {
               "description": "The publishers a session holds at once, each with the write filter that asks whether anything subscribes to its key.",
@@ -713,13 +1002,13 @@
                   "const": "unbounded"
                 }
               ],
-              "x-wz-kind": "bound",
-              "x-wz-driven": "local",
-              "x-wz-storage": "both",
-              "x-wz-scope": "session",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "open",
-              "x-wz-wire": "none"
+              "x-zext-kind": "bound",
+              "x-zext-driven": "local",
+              "x-zext-storage": "both",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "none"
             },
             "MAX_QUERIERS": {
               "description": "The queriers a session holds at once, each with the write filter that asks whether anything answers on its key.",
@@ -732,13 +1021,13 @@
                   "const": "unbounded"
                 }
               ],
-              "x-wz-kind": "bound",
-              "x-wz-driven": "local",
-              "x-wz-storage": "both",
-              "x-wz-scope": "session",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "open",
-              "x-wz-wire": "none"
+              "x-zext-kind": "bound",
+              "x-zext-driven": "local",
+              "x-zext-storage": "both",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "none"
             },
             "MAX_MATCHING_LISTENERS": {
               "description": "The matching listeners a session holds at once, over all its publishers and queriers.",
@@ -751,13 +1040,13 @@
                   "const": "unbounded"
                 }
               ],
-              "x-wz-kind": "bound",
-              "x-wz-driven": "local",
-              "x-wz-storage": "both",
-              "x-wz-scope": "session",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "open",
-              "x-wz-wire": "none"
+              "x-zext-kind": "bound",
+              "x-zext-driven": "local",
+              "x-zext-storage": "both",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "none"
             },
             "MAX_DECL_WATCHES": {
               "description": "The declaration watches a session holds at once (what its peers declare and retract, told to the program), over every kind of entity watched.",
@@ -770,13 +1059,13 @@
                   "const": "unbounded"
                 }
               ],
-              "x-wz-kind": "bound",
-              "x-wz-driven": "local",
-              "x-wz-storage": "both",
-              "x-wz-scope": "session",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "open",
-              "x-wz-wire": "none"
+              "x-zext-kind": "bound",
+              "x-zext-driven": "local",
+              "x-zext-storage": "both",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "none"
             },
             "PLAN_SLOTS": {
               "description": "The operations of a session of the C ABI's cooperative engine that write to its faces at once: each decides what it sends under the session's lock into one of these slots, reserved when the session opens, and writes it to each face after the lock.",
@@ -789,13 +1078,13 @@
                   "const": "unbounded"
                 }
               ],
-              "x-wz-kind": "bound",
-              "x-wz-driven": "local",
-              "x-wz-storage": "both",
-              "x-wz-scope": "session",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "open",
-              "x-wz-wire": "none"
+              "x-zext-kind": "bound",
+              "x-zext-driven": "local",
+              "x-zext-storage": "both",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "none"
             },
             "MAX_TRANSPORT_EVENTS_LISTENERS": {
               "description": "The transport events listeners a session holds at once, each told when a transport to a peer opens or closes.",
@@ -808,13 +1097,13 @@
                   "const": "unbounded"
                 }
               ],
-              "x-wz-kind": "bound",
-              "x-wz-driven": "local",
-              "x-wz-storage": "both",
-              "x-wz-scope": "session",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "open",
-              "x-wz-wire": "none"
+              "x-zext-kind": "bound",
+              "x-zext-driven": "local",
+              "x-zext-storage": "both",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "none"
             },
             "MAX_LINK_EVENTS_LISTENERS": {
               "description": "The link events listeners a session holds at once, each told when a link to a peer comes up or goes.",
@@ -827,13 +1116,13 @@
                   "const": "unbounded"
                 }
               ],
-              "x-wz-kind": "bound",
-              "x-wz-driven": "local",
-              "x-wz-storage": "both",
-              "x-wz-scope": "session",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "open",
-              "x-wz-wire": "none"
+              "x-zext-kind": "bound",
+              "x-zext-driven": "local",
+              "x-zext-storage": "both",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "none"
             },
             "MAX_DECLARED_KEYEXPRS": {
               "description": "The key expressions a session declares to its peers at once, each held by the entities that name it and by the program's declarations.",
@@ -846,13 +1135,13 @@
                   "const": "unbounded"
                 }
               ],
-              "x-wz-kind": "bound",
-              "x-wz-driven": "local",
-              "x-wz-storage": "both",
-              "x-wz-scope": "session",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "open",
-              "x-wz-wire": "none"
+              "x-zext-kind": "bound",
+              "x-zext-driven": "local",
+              "x-zext-storage": "both",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "none"
             },
             "MAX_PENDING_LIVELINESS_GETS": {
               "description": "The liveliness gets (snapshots of the tokens alive) a session has waiting for their answer at once.",
@@ -865,13 +1154,13 @@
                   "const": "unbounded"
                 }
               ],
-              "x-wz-kind": "bound",
-              "x-wz-driven": "local",
-              "x-wz-storage": "both",
-              "x-wz-scope": "session",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "open",
-              "x-wz-wire": "none"
+              "x-zext-kind": "bound",
+              "x-zext-driven": "local",
+              "x-zext-storage": "both",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "none"
             },
             "MAX_PENDING_DECLARES": {
               "description": "The declarations a session can have ready to send in answer to its peers' interests between two sends: each answer is the session's matching declarations and a final.",
@@ -884,13 +1173,13 @@
                   "const": "unbounded"
                 }
               ],
-              "x-wz-kind": "bound",
-              "x-wz-driven": "remote",
-              "x-wz-storage": "both",
-              "x-wz-scope": "session",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "open",
-              "x-wz-wire": "none"
+              "x-zext-kind": "bound",
+              "x-zext-driven": "remote",
+              "x-zext-storage": "both",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "none"
             },
             "MAX_INBOUND_SUB_INTERESTS": {
               "description": "The peers' interests in this session's subscribers that the session remembers, so that a subscriber declared later is announced to them: one per publisher a peer holds with a write filter.",
@@ -903,13 +1192,13 @@
                   "const": "unbounded"
                 }
               ],
-              "x-wz-kind": "bound",
-              "x-wz-driven": "remote",
-              "x-wz-storage": "both",
-              "x-wz-scope": "session",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "open",
-              "x-wz-wire": "none"
+              "x-zext-kind": "bound",
+              "x-zext-driven": "remote",
+              "x-zext-storage": "both",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "none"
             },
             "MAX_PEER_KEYEXPR_ALIASES": {
               "description": "The key expressions one peer may have declared to this session at a time, to name them by a short id.",
@@ -922,13 +1211,13 @@
                   "const": "unbounded"
                 }
               ],
-              "x-wz-kind": "bound",
-              "x-wz-driven": "remote",
-              "x-wz-storage": "both",
-              "x-wz-scope": "session",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "build",
-              "x-wz-wire": "none"
+              "x-zext-kind": "bound",
+              "x-zext-driven": "remote",
+              "x-zext-storage": "both",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "build",
+              "x-zext-wire": "none"
             },
             "MAX_SHARED_KEY_IDS": {
               "description": "The entries of the key-id dictionary every node of a deployment shares (shared-key-ids) that one session may be given.",
@@ -941,13 +1230,13 @@
                   "const": "unbounded"
                 }
               ],
-              "x-wz-kind": "bound",
-              "x-wz-driven": "local",
-              "x-wz-storage": "quota",
-              "x-wz-scope": "session",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "none",
-              "x-wz-wire": "none"
+              "x-zext-kind": "bound",
+              "x-zext-driven": "local",
+              "x-zext-storage": "quota",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "none",
+              "x-zext-wire": "none"
             },
             "MAX_REMOTE_DECLS": {
               "description": "The declarations of one kind (subscribers, queryables, liveliness tokens) one peer may hold open to this session at a time.",
@@ -960,13 +1249,13 @@
                   "const": "unbounded"
                 }
               ],
-              "x-wz-kind": "bound",
-              "x-wz-driven": "remote",
-              "x-wz-storage": "both",
-              "x-wz-scope": "session",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "build",
-              "x-wz-wire": "none"
+              "x-zext-kind": "bound",
+              "x-zext-driven": "remote",
+              "x-zext-storage": "both",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "build",
+              "x-zext-wire": "none"
             },
             "MAX_PENDING_REPLIES": {
               "description": "The replies a dispatch that calls a session's queryables under the session's lock holds back until the lock is let go and they are sent.",
@@ -979,13 +1268,13 @@
                   "const": "unbounded"
                 }
               ],
-              "x-wz-kind": "bound",
-              "x-wz-driven": "remote",
-              "x-wz-storage": "both",
-              "x-wz-scope": "session",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "open",
-              "x-wz-wire": "none"
+              "x-zext-kind": "bound",
+              "x-zext-driven": "remote",
+              "x-zext-storage": "both",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "none"
             },
             "MAX_PENDING_FINALS": {
               "description": "The queries a session may owe the end of an answer between two sends.",
@@ -998,13 +1287,13 @@
                   "const": "unbounded"
                 }
               ],
-              "x-wz-kind": "bound",
-              "x-wz-driven": "remote",
-              "x-wz-storage": "both",
-              "x-wz-scope": "session",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "open",
-              "x-wz-wire": "none"
+              "x-zext-kind": "bound",
+              "x-zext-driven": "remote",
+              "x-zext-storage": "both",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "none"
             },
             "MAX_REPLY_PAYLOAD_BYTES": {
               "description": "The largest payload of one reply, in bytes, and the largest attachment beside it.",
@@ -1017,13 +1306,13 @@
                   "const": "unbounded"
                 }
               ],
-              "x-wz-kind": "bound",
-              "x-wz-driven": "local",
-              "x-wz-storage": "both",
-              "x-wz-scope": "session",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "open",
-              "x-wz-wire": "none"
+              "x-zext-kind": "bound",
+              "x-zext-driven": "local",
+              "x-zext-storage": "both",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "none"
             },
             "MAX_MULTICAST_REPLIES": {
               "description": "The replies a node holds for a multicast group before it sends them, with or without an allocator.",
@@ -1036,13 +1325,13 @@
                   "const": "unbounded"
                 }
               ],
-              "x-wz-kind": "bound",
-              "x-wz-driven": "remote",
-              "x-wz-storage": "both",
-              "x-wz-scope": "session",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "build",
-              "x-wz-wire": "none"
+              "x-zext-kind": "bound",
+              "x-zext-driven": "remote",
+              "x-zext-storage": "both",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "build",
+              "x-zext-wire": "none"
             },
             "GROUP_READS_PER_MOVE": {
               "description": "How many datagrams of a multicast group in a row a read of the C ABI's cooperative engine takes, a step each, before it moves the session's links, timers and sweeps again.",
@@ -1050,12 +1339,12 @@
               "minimum": 1,
               "maximum": 255,
               "default": 16,
-              "x-wz-kind": "parameter",
-              "x-wz-storage": "quota",
-              "x-wz-scope": "session",
-              "x-wz-binding-heap": "live",
-              "x-wz-binding-fixed": "live",
-              "x-wz-wire": "timing"
+              "x-zext-kind": "parameter",
+              "x-zext-storage": "quota",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "live",
+              "x-zext-binding-fixed": "live",
+              "x-zext-wire": "timing"
             },
             "MAX_ADVANCED_PUBLISHERS": {
               "description": "The advanced publishers a session holds at once, each the C object over the publisher, its cache and its detection token, which are counted in their own tables.",
@@ -1068,13 +1357,13 @@
                   "const": "unbounded"
                 }
               ],
-              "x-wz-kind": "bound",
-              "x-wz-driven": "local",
-              "x-wz-storage": "both",
-              "x-wz-scope": "session",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "open",
-              "x-wz-wire": "none"
+              "x-zext-kind": "bound",
+              "x-zext-driven": "local",
+              "x-zext-storage": "both",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "none"
             },
             "MAX_ADVANCED_SUBSCRIBERS": {
               "description": "The advanced subscribers a session holds at once, owned or background, each the C object over the subscriber, its history and recovery and its detection token, which are counted in their own tables.",
@@ -1087,13 +1376,13 @@
                   "const": "unbounded"
                 }
               ],
-              "x-wz-kind": "bound",
-              "x-wz-driven": "local",
-              "x-wz-storage": "both",
-              "x-wz-scope": "session",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "open",
-              "x-wz-wire": "none"
+              "x-zext-kind": "bound",
+              "x-zext-driven": "local",
+              "x-zext-storage": "both",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "none"
             },
             "MAX_LOCATOR_LEN": {
               "description": "The longest locator, in bytes, a node stores: one it is told to connect to, or one it listens on (for example udp/192.168.1.10:7447).",
@@ -1106,16 +1395,16 @@
                   "const": "unbounded"
                 }
               ],
-              "x-wz-kind": "bound",
-              "x-wz-driven": "remote",
-              "x-wz-storage": "both",
-              "x-wz-scope": [
+              "x-zext-kind": "bound",
+              "x-zext-driven": "remote",
+              "x-zext-storage": "both",
+              "x-zext-scope": [
                 "runtime",
                 "link"
               ],
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "build",
-              "x-wz-wire": "none"
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "build",
+              "x-zext-wire": "none"
             },
             "MAX_STATIC_CONNECT": {
               "description": "The locators a node is told to connect to.",
@@ -1128,13 +1417,13 @@
                   "const": "unbounded"
                 }
               ],
-              "x-wz-kind": "bound",
-              "x-wz-driven": "local",
-              "x-wz-storage": "both",
-              "x-wz-scope": "runtime",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "build",
-              "x-wz-wire": "none"
+              "x-zext-kind": "bound",
+              "x-zext-driven": "local",
+              "x-zext-storage": "both",
+              "x-zext-scope": "runtime",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "build",
+              "x-zext-wire": "none"
             },
             "MAX_FACES": {
               "description": "The faces a session that listens holds besides the one it dials: the links it accepts, those still in their handshake among them, and those it attaches.",
@@ -1147,13 +1436,13 @@
                   "const": "unbounded"
                 }
               ],
-              "x-wz-kind": "bound",
-              "x-wz-driven": "remote",
-              "x-wz-storage": "both",
-              "x-wz-scope": "session",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "open",
-              "x-wz-wire": "none"
+              "x-zext-kind": "bound",
+              "x-zext-driven": "remote",
+              "x-zext-storage": "both",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "none"
             },
             "MAX_ACCEPT_PENDING": {
               "description": "The inbound links a session that listens holds in their handshake at once.",
@@ -1166,13 +1455,13 @@
                   "const": "unbounded"
                 }
               ],
-              "x-wz-kind": "bound",
-              "x-wz-driven": "remote",
-              "x-wz-storage": "both",
-              "x-wz-scope": "session",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "open",
-              "x-wz-wire": "none"
+              "x-zext-kind": "bound",
+              "x-zext-driven": "remote",
+              "x-zext-storage": "both",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "none"
             },
             "RX_POOL_BUFFERS": {
               "description": "How many receive buffers, each of the batch a session advertises, the links of a session share when its engine lends their buffers from the session's memory at open.",
@@ -1180,12 +1469,12 @@
               "minimum": 1,
               "maximum": 4294967295,
               "default": 4,
-              "x-wz-kind": "parameter",
-              "x-wz-storage": "both",
-              "x-wz-scope": "session",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "open",
-              "x-wz-wire": "none"
+              "x-zext-kind": "parameter",
+              "x-zext-storage": "both",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "none"
             },
             "TX_POOL_SLOTS": {
               "description": "How many outbound slots, each of the batch a session advertises, the links of a session share when its engine lends their buffers from the session's memory at open.",
@@ -1193,12 +1482,12 @@
               "minimum": 1,
               "maximum": 4294967295,
               "default": 4,
-              "x-wz-kind": "parameter",
-              "x-wz-storage": "both",
-              "x-wz-scope": "session",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "open",
-              "x-wz-wire": "none"
+              "x-zext-kind": "parameter",
+              "x-zext-storage": "both",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "none"
             },
             "REASSEMBLY_CHAINS": {
               "description": "How many buffers, each as long as PICO_FRAG_MAX_BYTES, the links of a session share to rejoin fragmented messages in when its engine lends them from the session's memory at open: one pool for the session, whatever its faces.",
@@ -1211,13 +1500,13 @@
                   "const": "unbounded"
                 }
               ],
-              "x-wz-kind": "bound",
-              "x-wz-driven": "remote",
-              "x-wz-storage": "both",
-              "x-wz-scope": "session",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "open",
-              "x-wz-wire": "none"
+              "x-zext-kind": "bound",
+              "x-zext-driven": "remote",
+              "x-zext-storage": "both",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "none"
             },
             "SESSION_MAX_PEER_KEYEXPR_ALIASES": {
               "description": "The key expressions all the peers of a session may have declared to it at a time, each peer also held to MAX_PEER_KEYEXPR_ALIASES.",
@@ -1230,13 +1519,13 @@
                   "const": "unbounded"
                 }
               ],
-              "x-wz-kind": "bound",
-              "x-wz-driven": "remote",
-              "x-wz-storage": "both",
-              "x-wz-scope": "session",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "open",
-              "x-wz-wire": "none"
+              "x-zext-kind": "bound",
+              "x-zext-driven": "remote",
+              "x-zext-storage": "both",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "none"
             },
             "SESSION_MAX_REMOTE_DECLS": {
               "description": "The declarations of one kind (subscribers, queryables, liveliness tokens) all the peers of a session may hold open to it at a time, each peer also held to MAX_REMOTE_DECLS.",
@@ -1249,13 +1538,13 @@
                   "const": "unbounded"
                 }
               ],
-              "x-wz-kind": "bound",
-              "x-wz-driven": "remote",
-              "x-wz-storage": "both",
-              "x-wz-scope": "session",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "open",
-              "x-wz-wire": "none"
+              "x-zext-kind": "bound",
+              "x-zext-driven": "remote",
+              "x-zext-storage": "both",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "none"
             },
             "SESSION_MAX_INBOUND_SUB_INTERESTS": {
               "description": "The interests in this session's subscribers that all its peers may have it remember at a time, each peer also held to MAX_INBOUND_SUB_INTERESTS.",
@@ -1268,13 +1557,13 @@
                   "const": "unbounded"
                 }
               ],
-              "x-wz-kind": "bound",
-              "x-wz-driven": "remote",
-              "x-wz-storage": "both",
-              "x-wz-scope": "session",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "open",
-              "x-wz-wire": "none"
+              "x-zext-kind": "bound",
+              "x-zext-driven": "remote",
+              "x-zext-storage": "both",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "none"
             },
             "QUERIER_MAX_PENDING_QUERIES": {
               "description": "The queries one declared querier may have in flight at once; one more is refused until a pending one ends.",
@@ -1287,13 +1576,13 @@
                   "const": "unbounded"
                 }
               ],
-              "x-wz-kind": "bound",
-              "x-wz-driven": "local",
-              "x-wz-storage": "quota",
-              "x-wz-scope": "entity",
-              "x-wz-binding-heap": "live",
-              "x-wz-binding-fixed": "none",
-              "x-wz-wire": "none"
+              "x-zext-kind": "bound",
+              "x-zext-driven": "local",
+              "x-zext-storage": "quota",
+              "x-zext-scope": "entity",
+              "x-zext-binding-heap": "live",
+              "x-zext-binding-fixed": "none",
+              "x-zext-wire": "none"
             },
             "TX_NO_PROGRESS_WINDOW_US": {
               "description": "How long, in microseconds, a blocking message may wait with no progress when the tx-no-progress-deadline policy is on: no fragment of it going out.",
@@ -1301,12 +1590,12 @@
               "minimum": 1,
               "maximum": 5000000,
               "default": 1000000,
-              "x-wz-kind": "parameter",
-              "x-wz-storage": "quota",
-              "x-wz-scope": "session",
-              "x-wz-binding-heap": "live",
-              "x-wz-binding-fixed": "open",
-              "x-wz-wire": "timing"
+              "x-zext-kind": "parameter",
+              "x-zext-storage": "quota",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "live",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "timing"
             },
             "TX_EXPIRY_CLOSE_AFTER": {
               "description": "How many blocking messages in a row may find no room within their deadline before the session is closed as unresponsive, when the tx-expiry-keeps-session policy is on.",
@@ -1320,13 +1609,13 @@
                   "const": "unbounded"
                 }
               ],
-              "x-wz-kind": "bound",
-              "x-wz-driven": "remote",
-              "x-wz-storage": "quota",
-              "x-wz-scope": "session",
-              "x-wz-binding-heap": "live",
-              "x-wz-binding-fixed": "open",
-              "x-wz-wire": "timing"
+              "x-zext-kind": "bound",
+              "x-zext-driven": "remote",
+              "x-zext-storage": "quota",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "live",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "timing"
             },
             "DATAGRAM_FRAGMENT_BURST": {
               "description": "How many fragments of a message a UDP link's writer writes in a row when the datagram-fragment-pacing policy is on, before the next one waits for DATAGRAM_FRAGMENT_GAP_US.",
@@ -1334,12 +1623,12 @@
               "minimum": 1,
               "maximum": 4294967295,
               "default": 8,
-              "x-wz-kind": "parameter",
-              "x-wz-storage": "quota",
-              "x-wz-scope": "link",
-              "x-wz-binding-heap": "live",
-              "x-wz-binding-fixed": "none",
-              "x-wz-wire": "timing"
+              "x-zext-kind": "parameter",
+              "x-zext-storage": "quota",
+              "x-zext-scope": "link",
+              "x-zext-binding-heap": "live",
+              "x-zext-binding-fixed": "none",
+              "x-zext-wire": "timing"
             },
             "DATAGRAM_FRAGMENT_GAP_US": {
               "description": "How long, in microseconds, must pass after the last fragment was written before a UDP link's writer writes another one past the burst, when the datagram-fragment-pacing policy is on.",
@@ -1347,12 +1636,12 @@
               "minimum": 1,
               "maximum": 1000000,
               "default": 1000,
-              "x-wz-kind": "parameter",
-              "x-wz-storage": "quota",
-              "x-wz-scope": "link",
-              "x-wz-binding-heap": "live",
-              "x-wz-binding-fixed": "none",
-              "x-wz-wire": "timing"
+              "x-zext-kind": "parameter",
+              "x-zext-storage": "quota",
+              "x-zext-scope": "link",
+              "x-zext-binding-heap": "live",
+              "x-zext-binding-fixed": "none",
+              "x-zext-wire": "timing"
             },
             "QUERY_PARAMETERS_MAX_BYTES": {
               "description": "The most bytes of selector parameters a query from a peer may carry for this node to run it.",
@@ -1365,13 +1654,13 @@
                   "const": "unbounded"
                 }
               ],
-              "x-wz-kind": "bound",
-              "x-wz-driven": "remote",
-              "x-wz-storage": "quota",
-              "x-wz-scope": "session",
-              "x-wz-binding-heap": "live",
-              "x-wz-binding-fixed": "live",
-              "x-wz-wire": "none"
+              "x-zext-kind": "bound",
+              "x-zext-driven": "remote",
+              "x-zext-storage": "quota",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "live",
+              "x-zext-binding-fixed": "live",
+              "x-zext-wire": "none"
             },
             "QUERY_ATTACHMENT_MAX_BYTES": {
               "description": "The most bytes of attachment a query from a peer may carry for this node to run it.",
@@ -1384,13 +1673,13 @@
                   "const": "unbounded"
                 }
               ],
-              "x-wz-kind": "bound",
-              "x-wz-driven": "remote",
-              "x-wz-storage": "quota",
-              "x-wz-scope": "session",
-              "x-wz-binding-heap": "live",
-              "x-wz-binding-fixed": "live",
-              "x-wz-wire": "none"
+              "x-zext-kind": "bound",
+              "x-zext-driven": "remote",
+              "x-zext-storage": "quota",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "live",
+              "x-zext-binding-fixed": "live",
+              "x-zext-wire": "none"
             },
             "PICO_TX_QUEUE_SIZE": {
               "description": "How many batches each priority's outbound queue holds for the pico C ABI, in 1 to 16 (upstream's range for a queue size; a value outside it counts as the nearest end).",
@@ -1398,12 +1687,12 @@
               "minimum": 1,
               "maximum": 16,
               "default": 8,
-              "x-wz-kind": "parameter",
-              "x-wz-storage": "quota",
-              "x-wz-scope": "session",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "none",
-              "x-wz-wire": "timing"
+              "x-zext-kind": "parameter",
+              "x-zext-storage": "quota",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "none",
+              "x-zext-wire": "timing"
             },
             "SNAPSHOT_PERIOD_MS": {
               "description": "How often, in milliseconds, the node takes a snapshot of itself: what it spends and how its messages are spaced.",
@@ -1411,12 +1700,12 @@
               "minimum": 1,
               "maximum": 2147483,
               "default": 1000,
-              "x-wz-kind": "parameter",
-              "x-wz-storage": "quota",
-              "x-wz-scope": "runtime",
-              "x-wz-binding-heap": "live",
-              "x-wz-binding-fixed": "none",
-              "x-wz-wire": "timing"
+              "x-zext-kind": "parameter",
+              "x-zext-storage": "quota",
+              "x-zext-scope": "runtime",
+              "x-zext-binding-heap": "live",
+              "x-zext-binding-fixed": "none",
+              "x-zext-wire": "timing"
             },
             "SUPERVISION_CHECKPOINTS": {
               "description": "How many checkpoints the node's supervisor watches.",
@@ -1424,12 +1713,12 @@
               "minimum": 1,
               "maximum": 64,
               "default": 4,
-              "x-wz-kind": "parameter",
-              "x-wz-storage": "both",
-              "x-wz-scope": "runtime",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "build",
-              "x-wz-wire": "none"
+              "x-zext-kind": "parameter",
+              "x-zext-storage": "both",
+              "x-zext-scope": "runtime",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "build",
+              "x-zext-wire": "none"
             },
             "E2E_SUPERVISED_STREAMS": {
               "description": "How many periodic streams one reception supervisor holds.",
@@ -1442,13 +1731,13 @@
                   "const": "unbounded"
                 }
               ],
-              "x-wz-kind": "bound",
-              "x-wz-driven": "local",
-              "x-wz-storage": "quota",
-              "x-wz-scope": "runtime",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "open",
-              "x-wz-wire": "none"
+              "x-zext-kind": "bound",
+              "x-zext-driven": "local",
+              "x-zext-storage": "quota",
+              "x-zext-scope": "runtime",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "none"
             },
             "APP_LINK_QUEUE_BYTES": {
               "description": "The most bytes one link of a transport the program supplies queues in either direction: what the program handed in and the session has not read, and what a session that cannot wait handed over and the program has not taken.",
@@ -1461,13 +1750,13 @@
                   "const": "unbounded"
                 }
               ],
-              "x-wz-kind": "bound",
-              "x-wz-driven": "remote",
-              "x-wz-storage": "both",
-              "x-wz-scope": "link",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "open",
-              "x-wz-wire": "timing"
+              "x-zext-kind": "bound",
+              "x-zext-driven": "remote",
+              "x-zext-storage": "both",
+              "x-zext-scope": "link",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "timing"
             },
             "REPLAY_DEPTH_MAX": {
               "description": "The deepest replay a message may keep: how many of the frames it last sent, as they were sent, a publisher holds for a subscriber that arrives later and asks for them.",
@@ -1480,13 +1769,13 @@
                   "const": "unbounded"
                 }
               ],
-              "x-wz-kind": "bound",
-              "x-wz-driven": "local",
-              "x-wz-storage": "both",
-              "x-wz-scope": "entity",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "build",
-              "x-wz-wire": "none"
+              "x-zext-kind": "bound",
+              "x-zext-driven": "local",
+              "x-zext-storage": "both",
+              "x-zext-scope": "entity",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "build",
+              "x-zext-wire": "none"
             },
             "MESSAGE_CATALOG_ENTRIES": {
               "description": "How many messages one message catalog declares, when the message-catalog capability is on.",
@@ -1499,13 +1788,13 @@
                   "const": "unbounded"
                 }
               ],
-              "x-wz-kind": "bound",
-              "x-wz-driven": "local",
-              "x-wz-storage": "both",
-              "x-wz-scope": "runtime",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "build",
-              "x-wz-wire": "none"
+              "x-zext-kind": "bound",
+              "x-zext-driven": "local",
+              "x-zext-storage": "both",
+              "x-zext-scope": "runtime",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "build",
+              "x-zext-wire": "none"
             },
             "CLOCK_MAX_FORWARD_STEP_MS": {
               "description": "How far ahead of the node's clock, in milliseconds, a timestamp from another node may be before the node's hybrid logical clock refuses it, as zenoh's UHLC_MAX_DELTA_MS.",
@@ -1513,12 +1802,12 @@
               "minimum": 0,
               "maximum": 4294967295,
               "default": 500,
-              "x-wz-kind": "parameter",
-              "x-wz-storage": "quota",
-              "x-wz-scope": "runtime",
-              "x-wz-binding-heap": "live",
-              "x-wz-binding-fixed": "none",
-              "x-wz-wire": "none"
+              "x-zext-kind": "parameter",
+              "x-zext-storage": "quota",
+              "x-zext-scope": "runtime",
+              "x-zext-binding-heap": "live",
+              "x-zext-binding-fixed": "none",
+              "x-zext-wire": "none"
             },
             "DECLARATION_SYNC_BURST_MESSAGES": {
               "description": "How many declarations one turn of a paced declaration replay sends, when the declaration-sync-pacing policy is on.",
@@ -1526,12 +1815,12 @@
               "minimum": 1,
               "maximum": 4294967295,
               "default": 8,
-              "x-wz-kind": "parameter",
-              "x-wz-storage": "quota",
-              "x-wz-scope": "session",
-              "x-wz-binding-heap": "live",
-              "x-wz-binding-fixed": "open",
-              "x-wz-wire": "timing"
+              "x-zext-kind": "parameter",
+              "x-zext-storage": "quota",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "live",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "timing"
             },
             "DECLARATION_SYNC_FINAL_TIMEOUT_MS": {
               "description": "How long, in milliseconds, a node waits for the peer's answer to an interest it sent before it counts the interest as unanswered and goes on.",
@@ -1539,12 +1828,12 @@
               "minimum": 1,
               "maximum": 4294967295,
               "default": 1000,
-              "x-wz-kind": "parameter",
-              "x-wz-storage": "quota",
-              "x-wz-scope": "session",
-              "x-wz-binding-heap": "live",
-              "x-wz-binding-fixed": "live",
-              "x-wz-wire": "none"
+              "x-zext-kind": "parameter",
+              "x-zext-storage": "quota",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "live",
+              "x-zext-binding-fixed": "live",
+              "x-zext-wire": "none"
             },
             "DECLARATION_SYNC_INTERVAL_MS": {
               "description": "How long, in milliseconds, a paced declaration replay waits between two of its turns, when the declaration-sync-pacing policy is on.",
@@ -1552,12 +1841,12 @@
               "minimum": 1,
               "maximum": 4294967295,
               "default": 10,
-              "x-wz-kind": "parameter",
-              "x-wz-storage": "quota",
-              "x-wz-scope": "session",
-              "x-wz-binding-heap": "live",
-              "x-wz-binding-fixed": "open",
-              "x-wz-wire": "timing"
+              "x-zext-kind": "parameter",
+              "x-zext-storage": "quota",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "live",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "timing"
             },
             "DECLARATION_SYNC_RX_NO_PROGRESS_MS": {
               "description": "How long, in milliseconds, a session waits for the next of its peer's initial declarations before it takes the declaration sync as cut short, when the reliable-gap-reconnect policy is not off.",
@@ -1565,12 +1854,12 @@
               "minimum": 0,
               "maximum": 4294967295,
               "default": 0,
-              "x-wz-kind": "parameter",
-              "x-wz-storage": "quota",
-              "x-wz-scope": "session",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "none",
-              "x-wz-wire": "none"
+              "x-zext-kind": "parameter",
+              "x-zext-storage": "quota",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "none",
+              "x-zext-wire": "none"
             },
             "DECLARATION_SYNC_RETRY_INTERVAL_MS": {
               "description": "How long, in milliseconds, a paced declaration replay waits before it tries again a turn the link did not take for want of room, when the declaration-sync-pacing policy is on.",
@@ -1578,12 +1867,12 @@
               "minimum": 0,
               "maximum": 4294967295,
               "default": 0,
-              "x-wz-kind": "parameter",
-              "x-wz-storage": "quota",
-              "x-wz-scope": "session",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "open",
-              "x-wz-wire": "timing"
+              "x-zext-kind": "parameter",
+              "x-zext-storage": "quota",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "timing"
             },
             "DECLARATION_SYNC_TX_NO_PROGRESS_MS": {
               "description": "How long, in milliseconds, a paced declaration replay that retries refused turns (DECLARATION_SYNC_RETRY_INTERVAL_MS not 0) goes on with no declaration sent before it gives up, which ends the link as a refused turn does without retries.",
@@ -1591,12 +1880,12 @@
               "minimum": 0,
               "maximum": 4294967295,
               "default": 0,
-              "x-wz-kind": "parameter",
-              "x-wz-storage": "quota",
-              "x-wz-scope": "session",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "open",
-              "x-wz-wire": "none"
+              "x-zext-kind": "parameter",
+              "x-zext-storage": "quota",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "none"
             },
             "HANDED_LEG_BYTES": {
               "description": "How many bytes a session holds of the droppable publishes it owes its other faces when a publish finds the session held by a send that waits on one face: the publish is dropped on that face and kept, in room the session took at open, until whoever holds the session next sends it to the others.",
@@ -1604,12 +1893,12 @@
               "minimum": 1,
               "maximum": 4294967295,
               "default": 4096,
-              "x-wz-kind": "parameter",
-              "x-wz-storage": "both",
-              "x-wz-scope": "session",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "open",
-              "x-wz-wire": "none"
+              "x-zext-kind": "parameter",
+              "x-zext-storage": "both",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "none"
             },
             "UDP_PORT_SLOTS": {
               "description": "How many datagrams the udp ports a session listens on hold at once, read off their sockets and waiting for the links of their peers to take them, in slots of the batch the session advertises that it reserves when it opens.",
@@ -1617,12 +1906,12 @@
               "minimum": 1,
               "maximum": 4294967295,
               "default": 64,
-              "x-wz-kind": "parameter",
-              "x-wz-storage": "both",
-              "x-wz-scope": "session",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "open",
-              "x-wz-wire": "none"
+              "x-zext-kind": "parameter",
+              "x-zext-storage": "both",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "none"
             },
             "PICO_UNICAST_BATCH_BYTES": {
               "description": "The batch size, in bytes, a session of the zenoh-pico interface advertises when it opens a unicast session, as zenoh-pico's BATCH_UNICAST_SIZE.",
@@ -1630,12 +1919,12 @@
               "minimum": 1,
               "maximum": 65535,
               "default": 2048,
-              "x-wz-kind": "parameter",
-              "x-wz-storage": "both",
-              "x-wz-scope": "link",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "open",
-              "x-wz-wire": "negotiated"
+              "x-zext-kind": "parameter",
+              "x-zext-storage": "both",
+              "x-zext-scope": "link",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "negotiated"
             },
             "PICO_MULTICAST_BATCH_BYTES": {
               "description": "The batch size, in bytes, a session of the zenoh-pico interface advertises in the Join of a multicast group, as zenoh-pico's BATCH_MULTICAST_SIZE.",
@@ -1643,12 +1932,12 @@
               "minimum": 1,
               "maximum": 65535,
               "default": 2048,
-              "x-wz-kind": "parameter",
-              "x-wz-storage": "quota",
-              "x-wz-scope": "session",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "none",
-              "x-wz-wire": "visible"
+              "x-zext-kind": "parameter",
+              "x-zext-storage": "quota",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "none",
+              "x-zext-wire": "visible"
             },
             "PICO_LEASE_MS": {
               "description": "The lease, in milliseconds, a session of the zenoh-pico interface advertises, unicast and in a multicast group's Join, as zenoh-pico's Z_TRANSPORT_LEASE.",
@@ -1656,12 +1945,12 @@
               "minimum": 1,
               "maximum": 4294967295,
               "default": 10000,
-              "x-wz-kind": "parameter",
-              "x-wz-storage": "quota",
-              "x-wz-scope": "session",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "none",
-              "x-wz-wire": "negotiated"
+              "x-zext-kind": "parameter",
+              "x-zext-storage": "quota",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "none",
+              "x-zext-wire": "negotiated"
             },
             "PICO_SOCKET_TIMEOUT_MS": {
               "description": "How long, in milliseconds, one read step of the cooperative zenoh-pico session waits on its link before it returns with nothing, as zenoh-pico's Z_CONFIG_SOCKET_TIMEOUT.",
@@ -1669,12 +1958,12 @@
               "minimum": 0,
               "maximum": 4294967295,
               "default": 100,
-              "x-wz-kind": "parameter",
-              "x-wz-storage": "quota",
-              "x-wz-scope": "session",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "none",
-              "x-wz-wire": "timing"
+              "x-zext-kind": "parameter",
+              "x-zext-storage": "quota",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "none",
+              "x-zext-wire": "timing"
             },
             "PICO_CONNECT_TIMEOUT_MS": {
               "description": "How long, in milliseconds, each open of an endpoint by a zenoh-pico session waits for the dial and the handshake before it fails, on either engine, as zenoh-pico's Z_TRANSPORT_CONNECT_TIMEOUT.",
@@ -1682,12 +1971,12 @@
               "minimum": 1,
               "maximum": 4294967295,
               "default": 10000,
-              "x-wz-kind": "parameter",
-              "x-wz-storage": "quota",
-              "x-wz-scope": "session",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "none",
-              "x-wz-wire": "timing"
+              "x-zext-kind": "parameter",
+              "x-zext-storage": "quota",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "none",
+              "x-zext-wire": "timing"
             },
             "PICO_FRAG_MAX_BYTES": {
               "description": "The largest message, in bytes, a session of the zenoh-pico interface rejoins from fragments, unicast and in a multicast group, as zenoh-pico's FRAG_MAX_SIZE.",
@@ -1700,13 +1989,13 @@
                   "const": "unbounded"
                 }
               ],
-              "x-wz-kind": "bound",
-              "x-wz-driven": "remote",
-              "x-wz-storage": "quota",
-              "x-wz-scope": "link",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "open",
-              "x-wz-wire": "none"
+              "x-zext-kind": "bound",
+              "x-zext-driven": "remote",
+              "x-zext-storage": "quota",
+              "x-zext-scope": "link",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "none"
             },
             "PICO_ACCEPT_TIMEOUT_MS": {
               "description": "How long, in milliseconds, a listening session of the zenoh-pico interface gives an inbound link to complete its whole handshake, link handshake included, before it drops the link without a word, as zenoh-pico's Z_TRANSPORT_ACCEPT_TIMEOUT.",
@@ -1714,12 +2003,12 @@
               "minimum": 1,
               "maximum": 4294967295,
               "default": 1000,
-              "x-wz-kind": "parameter",
-              "x-wz-storage": "quota",
-              "x-wz-scope": "link",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "none",
-              "x-wz-wire": "timing"
+              "x-zext-kind": "parameter",
+              "x-zext-storage": "quota",
+              "x-zext-scope": "link",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "none",
+              "x-zext-wire": "timing"
             },
             "PICO_KEEPALIVES_PER_LEASE": {
               "description": "How many keepalives a session of the zenoh-pico interface sends in one lease, as zenoh-pico's Z_TRANSPORT_LEASE_EXPIRE_FACTOR: whenever the line has been idle for the adopted lease divided by this, the session sends one.",
@@ -1727,12 +2016,12 @@
               "minimum": 1,
               "maximum": 4294967295,
               "default": 3,
-              "x-wz-kind": "parameter",
-              "x-wz-storage": "quota",
-              "x-wz-scope": "session",
-              "x-wz-binding-heap": "open",
-              "x-wz-binding-fixed": "none",
-              "x-wz-wire": "timing"
+              "x-zext-kind": "parameter",
+              "x-zext-storage": "quota",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "none",
+              "x-zext-wire": "timing"
             }
           },
           "additionalProperties": false

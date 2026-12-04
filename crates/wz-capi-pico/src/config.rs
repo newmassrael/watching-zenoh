@@ -26,7 +26,7 @@ use crate::abi::{
     handle_ref, impl_value_ownership, z_loaned_config_t, z_moved_config_t, z_owned_config_t,
 };
 use crate::ffi::guarded;
-use crate::result::{ZResult, Z_ERR_INVALID, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK};
+use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK};
 
 /// pico `Z_CONFIG_MODE_KEY` (config.h.in:84).
 pub const Z_CONFIG_MODE_KEY: u8 = 0x40;
@@ -76,8 +76,9 @@ pub const Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_BASE64_KEY: u8 = 0x4E;
 /// pico `Z_CONFIG_TLS_LISTEN_CERTIFICATE_BASE64_KEY` (config.h.in:171) — inline form
 /// of [`Z_CONFIG_TLS_LISTEN_CERTIFICATE_KEY`].
 pub const Z_CONFIG_TLS_LISTEN_CERTIFICATE_BASE64_KEY: u8 = 0x50;
-/// pico `Z_CONFIG_TLS_ENABLE_MTLS_KEY` (config.h.in:172) — `"true"` turns on MUTUAL
-/// TLS: the dialer presents a client cert, and a listener requires one.
+/// pico `Z_CONFIG_TLS_ENABLE_MTLS_KEY` (config.h.in:172) — a value pico reads as yes
+/// (`"true"`, `"1"`, anything not opening with `0`/`n`/`f`) turns on MUTUAL TLS: the
+/// dialer presents a client cert, and a listener requires one. Off when absent.
 pub const Z_CONFIG_TLS_ENABLE_MTLS_KEY: u8 = 0x51;
 /// pico `Z_CONFIG_TLS_CONNECT_PRIVATE_KEY_KEY` (config.h.in:173) — FILE PATH of the
 /// private key an mTLS DIALER presents.
@@ -91,10 +92,11 @@ pub const Z_CONFIG_TLS_CONNECT_CERTIFICATE_KEY: u8 = 0x54;
 /// pico `Z_CONFIG_TLS_CONNECT_CERTIFICATE_BASE64_KEY` (config.h.in:176) — inline form
 /// of [`Z_CONFIG_TLS_CONNECT_CERTIFICATE_KEY`].
 pub const Z_CONFIG_TLS_CONNECT_CERTIFICATE_BASE64_KEY: u8 = 0x55;
-/// pico `Z_CONFIG_TLS_VERIFY_NAME_ON_CONNECT_KEY` (config.h.in:177) — `"true"`
-/// requires the peer cert's SAN to match the dialed host. pico's DEFAULT is
-/// `false`, and the stock examples depend on it: they dial a numeric
-/// `tls/127.0.0.1:<port>` while their bundled cert names `localhost`.
+/// pico `Z_CONFIG_TLS_VERIFY_NAME_ON_CONNECT_KEY` (config.h.in:177) — whether the peer
+/// cert must name the dialed host. pico checks unless the value reads as no (opens with
+/// `0`/`n`/`N`/`f`/`F`); an absent key checks. The stock examples state `"false"`
+/// themselves, as they dial a numeric `tls/127.0.0.1:<port>` while their bundled cert
+/// names `localhost`.
 pub const Z_CONFIG_TLS_VERIFY_NAME_ON_CONNECT_KEY: u8 = 0x56;
 
 /// pico `Z_CONFIG_CONNECT_TIMEOUT_KEY` (unstable API): how long the open tries the locators it
@@ -533,40 +535,40 @@ impl<'a> KeyValues<'a> {
 pub(crate) struct ConfigState {
     pub(crate) entries: ConfigEntries,
     /// What wz's own doors state about the session's policies, which no numbered key carries
-    /// (`zext_config_policy`, `zext_config_profile`, `zext_config_document`); nothing in a
+    /// (`zext_config_set_policy`, `zext_config_set_profile`, `zext_config_apply_document`); nothing in a
     /// build without `config-policy`.
     pub(crate) policies: crate::config_policy::PolicyStatements,
-    /// The transport the program supplies (`zext_config_transport`), which the session opened
+    /// The transport the program supplies (`zext_config_set_transport`), which the session opened
     /// from this config uses for every link in place of the system's sockets.
     #[cfg(feature = "app-transport")]
     pub(crate) transport: Option<alloc::sync::Arc<wz_session_core::app_transport::AppTransport>>,
-    /// The key ids every node of the deployment shares (`zext_config_key_ids`) and the
-    /// endpoints whose key-wire form is stated apart (`zext_config_key_wire_form_for`), which
+    /// The key ids every node of the deployment shares (`zext_config_set_key_ids`) and the
+    /// endpoints whose key-wire form is stated apart (`zext_config_set_key_wire_form`), which
     /// the open hands the engine.
     #[cfg(feature = "shared-key-ids")]
     pub(crate) key_ids: wz_session_core::shared_key_ids::KeyIdsAtOpen,
     /// What each link the session opens states apart from the session's, by its endpoint
-    /// (`zext_config_link_settings`), which the open hands the engine.
+    /// (`zext_config_set_link_settings`), which the open hands the engine.
     #[cfg(feature = "link-settings")]
     pub(crate) link_settings: wz_session_core::link_settings::LinkStatements,
-    /// The time base the program supplies (`zext_config_time_base`), which the session opened
+    /// The time base the program supplies (`zext_config_set_time_base`), which the session opened
     /// from this config times its deadlines by in place of the system's clock.
     #[cfg(feature = "time-base")]
     pub(crate) time_base: Option<wz_node_time::time_base::TimeBaseHold>,
-    /// How the session opened from this config is driven (`zext_config_drive`).
+    /// How the session opened from this config is driven (`zext_config_set_drive`).
     #[cfg(all(feature = "multi-thread", not(feature = "engine-tokio")))]
     pub(crate) drive: crate::drive_mode::Drive,
     /// The rows that give an entity declared with no set of links its set
-    /// (`zext_config_entity_links`), borrowed from the program; they replace the rows the
+    /// (`zext_config_set_entity_links`), borrowed from the program; they replace the rows the
     /// config's document states (`crate::link_table::LinkTable::of_config`).
     #[cfg(feature = "entity-link-table")]
     pub(crate) entity_links: crate::link_table::LinkTable,
-    /// The closed key set the program states (`zext_config_key_set`), its arrays borrowed from
+    /// The closed key set the program states (`zext_config_set_key_set`), its arrays borrowed from
     /// the program and judged whole when they were handed.
     #[cfg(feature = "key-set-closed")]
     pub(crate) key_set: Option<wz_session_core::key_catalogue::KeyCatalogue<'static>>,
     /// The region of the program's memory the session opened from this config reserves its arena
-    /// in (`zext_config_session_region`), in place of the build's memory.
+    /// in (`zext_config_set_session_region`), in place of the build's memory.
     #[cfg(all(feature = "object-pool-region", not(feature = "engine-tokio")))]
     pub(crate) region: Option<crate::session_region::SessionRegion>,
 }
@@ -754,7 +756,7 @@ pub unsafe extern "C" fn zp_config_insert(
         }
         let state = &mut *(handle as *mut ConfigState);
         let Some(val) = crate::abi::text_of(CStr::from_ptr(value).to_bytes()) else {
-            return Z_ERR_INVALID;
+            return Z_EINVAL;
         };
         state.insert(key, val)
     })
@@ -1359,7 +1361,7 @@ mod tests {
         let code = unsafe {
             zp_config_insert(z_config_loan_mut(&mut config.0), 0, invalid.as_ptr().cast())
         };
-        assert_eq!(code, Z_ERR_INVALID);
+        assert_eq!(code, Z_EINVAL);
         assert!(config.get(0).is_null());
     }
 

@@ -773,7 +773,7 @@ static z_result_t open_over(z_owned_session_t *session, int host, const char *mo
     z_config_default(&config);
     if (mode != NULL) zp_config_insert(z_config_loan_mut(&config), Z_CONFIG_MODE_KEY, mode);
     zp_config_insert(z_config_loan_mut(&config), key, locator);
-    z_result_t rc = zext_config_transport(z_config_loan_mut(&config), host_transport(host));
+    z_result_t rc = zext_config_set_transport(z_config_loan_mut(&config), host_transport(host));
     if (rc != Z_OK) {
         z_config_drop(z_config_move(&config));
         return rc;

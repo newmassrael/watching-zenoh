@@ -20,7 +20,7 @@
 //! name it. Not the config: a config that dials makes `z_open` wait for the handshake, whose bytes
 //! the program hands in through `zext_transport_received` from its own thread WHILE `z_open`
 //! runs, so the program needs the object before the session exists and apart from the config,
-//! which `z_open` consumes. `zext_config_transport` gives a config a reference to it; the
+//! which `z_open` consumes. `zext_config_set_transport` gives a config a reference to it; the
 //! session opened from that config holds one for as long as it has a link; the program's own
 //! drops when it drops it. The program's `drop(context)` runs once, when the last of them goes.
 //!
@@ -340,7 +340,7 @@ pub unsafe extern "C" fn zext_transport_new(
 /// # Safety
 /// `config` is null or a loaned config; `transport` is null or a loan of a live transport.
 #[no_mangle]
-pub unsafe extern "C" fn zext_config_transport(
+pub unsafe extern "C" fn zext_config_set_transport(
     config: *mut z_loaned_config_t,
     transport: *const zext_loaned_transport_t,
 ) -> ZResult {
@@ -442,7 +442,7 @@ pub unsafe extern "C" fn zext_transport_event(
 
 /// The program says `link` failed, and why: `cause` (no further than its `struct_size`), which
 /// the session tells of the link's end (a link events listener reads it with
-/// `zext_link_event_cause`). The link is closed, as `zext_transport_event` with
+/// `zext_link_event_get_cause`). The link is closed, as `zext_transport_event` with
 /// `ZEXT_LINK_EVENT_CLOSED` closes it; the bytes the session has not read are still read first.
 ///
 /// Z_OK; Z_ERR_NULL for a NULL transport or cause; Z_EINVAL for a `struct_size` short of the

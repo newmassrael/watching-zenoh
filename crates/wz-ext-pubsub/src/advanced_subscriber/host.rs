@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! An advanced subscriber hosted on an engine's port: what declares its entities, asks its gets,
-//! runs its two periodic jobs and takes it down, written over [`SessionEngine`] and nothing else.
+//! runs its periodic jobs and takes it down, written over [`SessionEngine`] and nothing else.
 //!
 //! The host is generic over what holds the engine, `E` ([`EngineHolder`]): the port's object by
 //! count by default, or a holder of an engine's own type, which an ABI built with one engine names
@@ -39,7 +39,7 @@
 //! ([`SessionEngine::attach_column`]), every entry of it (a sample, a heartbeat, a late
 //! publisher's token, a get's reply and end, a job's run) walked by the engine under the lock its
 //! deliveries to the row are serialized by, and what a walk hands on is handed by the column with
-//! no lock of the engine held, in the order the walks staged it. The application may drop the
+//! no lock of the engine held, in the order the walks kept it. The application may drop the
 //! handle inside one of its callbacks, a hand-out of the column: an engine waits there for no call
 //! of a get, which may wait behind the hand-out, and a walk made after the teardown finds no
 //! column for the row and reaches nothing. Made anywhere else, the teardown waits until no call of
@@ -59,10 +59,10 @@ use core::ffi::c_void;
 use core::fmt::Write as _;
 use core::mem::MaybeUninit;
 use core::ptr::{addr_of_mut, NonNull};
-use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use wz_capi_port::column::{
-    Ask, AskOn, Column, ColumnLife, ColumnOut, Entry, Handed, Job, Side, Staged,
+    Ask, AskOn, Column, ColumnLife, ColumnOut, Entry, Job, JobOut, Side, SnRange,
 };
 use wz_capi_port::{
     EngineHolder, EntityOrder, EntityRow, LivelinessSink, Refusal, ReplyCallback, SessionEngine,
@@ -79,7 +79,7 @@ use wz_session_core::sample_kind::SampleKind;
 use wz_session_core::sink::{SampleRef, SampleView as _};
 use wz_session_core::text_out::FixedText;
 
-use super::options::AdvancedSubscriberOptions;
+use super::options::{AdvancedSubscriberOptions, PeriodicJobs};
 use super::plans::{
     heartbeat_number, parse_heartbeat_source, recovery_query_timeout_ms, AdvPublisherSource,
     GetParameters, RecoveredView,
@@ -88,6 +88,7 @@ use super::state::{
     Delivery, HoldBack, Miss, OnSample, PendingSpan, RecoveryRequest, SampleMissListener,
     SourceTag, State,
 };
+use crate::advanced_contract::AdvancedContract;
 use crate::prelude::*;
 
 use wz_capi_port::ext_listeners::{ExtListener, ExtRow};
@@ -162,20 +163,24 @@ struct Shared<E: EngineHolder> {
     on_sample: UnsafeCell<OnSample>,
     /// The scope the hand-outs tell the miss listeners in, its host's ([`Callbacks::scope`]).
     scope: Option<CallScope>,
-    /// How many of the records staged to be handed on were handed since the last walk, which lets
-    /// them go ([`State::walk`]).
-    handed: AtomicUsize,
     /// The subscription's row, whose column the machine is: its word, 0 until it is declared.
     row: AtomicU64,
     /// The destination of every get.
     dest: Locality,
     /// The timeout of every get, in milliseconds.
     timeout_ms: u32,
+    /// Which upstream's `@adv` keys the subscriber writes and reads.
+    contract: AdvancedContract,
     /// The bounds of a detected late publisher's history get: its depth and its age.
     late: (Option<usize>, Option<core::time::Duration>),
     /// How long a source nobody hears from is kept, which the retention sweep reads each run.
     #[cfg(feature = "advanced-retention")]
     retention: core::time::Duration,
+    /// The period of each source's periodic job, in milliseconds ([`PeriodicJobs::PerSource`]).
+    period_ms: u64,
+    /// Set as the subscriber is taken down, before its sources' jobs are stopped: a job a hand-out
+    /// starts after it is stopped by that hand-out, so none outlives the teardown.
+    closing: AtomicBool,
     /// What lets go of the count of this part the engine holds for the subscription's column,
     /// which the engine runs once it is done with the row: written by [`attach_machine`] with
     /// that count, before the engine is handed it, and run by no one before.
@@ -183,9 +188,13 @@ struct Shared<E: EngineHolder> {
     /// How the place goes back once the column's let-go drops the part ([`let_go_part`]).
     place_back: PlaceBack,
     /// The ring the machine holds samples back in, in the span beside it or in one its host lent
-    /// ([`LentCore::holding_back_in`]): a record staged to be handed on is read there, where it
+    /// ([`LentCore::holding_back_in`]): a record kept to be handed on is read there, where it
     /// lies, with no lock held ([`hand_machine`]). Written once, with the machine.
     ring: RingAt,
+    /// The periodic job of each row of the machine's table of sources, where the machine asks for
+    /// one per source ([`PeriodicJobs::PerSource`]): sized by the table, so meeting a source takes
+    /// no memory for its job.
+    source_jobs: [SourceJob; caps::MAX_ADVANCED_SOURCES],
     /// The key expression this subscriber subscribes to, kept inline.
     base_keyexpr: FixedKey,
     /// The bytes the machine holds samples back in when its host lends none, which it names by
@@ -218,6 +227,28 @@ unsafe impl Send for RingAt {}
 // SAFETY: as `Send`.
 unsafe impl Sync for RingAt {}
 
+/// The periodic job of one row of a subscriber's table of sources ([`Shared::source_jobs`]).
+struct SourceJob {
+    /// The tag of the source the job was started for, as the machine names it
+    /// ([`SourceTag::word`]).
+    tag: AtomicU64,
+    /// The job's id, [`NO_JOB`] when none runs.
+    id: AtomicU64,
+}
+
+/// The id of no job: every engine counts its jobs' ids up from the bottom.
+const NO_JOB: TickerId = TickerId::MAX;
+
+impl SourceJob {
+    /// A row running no job.
+    fn vacant() -> Self {
+        Self {
+            tag: AtomicU64::new(0),
+            id: AtomicU64::new(NO_JOB),
+        }
+    }
+}
+
 /// How the place of a subscriber's part goes back once the part is dropped: a box of its own, or
 /// a place its host lent, given back by `give_back(context)` ([`LentCore::new`]).
 #[derive(Clone, Copy)]
@@ -249,6 +280,7 @@ impl<E: EngineHolder> Shared<E> {
         base_keyexpr: &str,
         dest: Locality,
         timeout_ms: u32,
+        contract: AdvancedContract,
         place_back: PlaceBack,
     ) {
         let at = place.as_ptr();
@@ -262,7 +294,6 @@ impl<E: EngineHolder> Shared<E> {
             addr_of_mut!((*at).ring).write(RingAt(ring));
             addr_of_mut!((*at).on_sample).write(UnsafeCell::new(on_sample));
             addr_of_mut!((*at).scope).write(scope);
-            addr_of_mut!((*at).handed).write(AtomicUsize::new(0));
             addr_of_mut!((*at).row).write(AtomicU64::new(0));
             // Written where the part keeps it, the length the declaration admitted.
             let key = addr_of_mut!((*at).base_keyexpr);
@@ -270,9 +301,13 @@ impl<E: EngineHolder> Shared<E> {
             let _ = (*key).write_str(base_keyexpr);
             addr_of_mut!((*at).dest).write(dest);
             addr_of_mut!((*at).timeout_ms).write(timeout_ms);
+            addr_of_mut!((*at).contract).write(contract);
             addr_of_mut!((*at).late).write((None, None));
             #[cfg(feature = "advanced-retention")]
             addr_of_mut!((*at).retention).write(core::time::Duration::ZERO);
+            addr_of_mut!((*at).period_ms).write(0);
+            addr_of_mut!((*at).closing).write(AtomicBool::new(false));
+            addr_of_mut!((*at).source_jobs).write(core::array::from_fn(|_| SourceJob::vacant()));
             // The place's own address: the column's let-go drops the part in it and gives it back.
             addr_of_mut!((*at).column_life).write(UnsafeCell::new(ColumnLife::new(
                 let_go_part::<E>,
@@ -376,6 +411,14 @@ impl Finish {
             Self::History => state.finish_history(),
             Self::Sequenced(tag) => state.finish_recovery(tag),
             Self::Timestamped(tag) => state.finish_timestamped_recovery(tag),
+        }
+    }
+
+    /// Take back the mark of the get this finish ends, which did not go out: no end of it comes.
+    fn take_back(self, state: &mut State) {
+        match self {
+            Self::History => state.take_back_history(),
+            Self::Sequenced(tag) | Self::Timestamped(tag) => state.take_back_source(tag),
         }
     }
 
@@ -587,6 +630,10 @@ unsafe fn let_go_miss<E: EngineHolder>(context: *mut c_void) {
 /// stands, so a declaration refused part way retracts exactly what stood.
 struct Rows<E: EngineHolder> {
     engine: E,
+    /// The place of the subscriber's part, whose sources' periodic jobs are stopped first, while
+    /// the subscription's column holds the part ([`stop_source_jobs`]): an address, read as the
+    /// part only while that column stands. None where the machine asks for no job of its own.
+    source_jobs: Option<usize>,
     subscriber: Option<EntityRow>,
     periodic: Option<TickerId>,
     #[cfg(feature = "advanced-retention")]
@@ -605,6 +652,7 @@ impl<E: EngineHolder> Rows<E> {
     fn on(engine: &E) -> Self {
         Self {
             engine: E::clone(engine),
+            source_jobs: None,
             subscriber: None,
             periodic: None,
             #[cfg(feature = "advanced-retention")]
@@ -619,6 +667,7 @@ impl<E: EngineHolder> Rows<E> {
     /// Let every row stand with nothing left to retract it: the jobs run on until their weak counts
     /// stop upgrading, and the gets in flight run to their Final.
     fn let_stand(&mut self) {
+        self.source_jobs = None;
         self.subscriber = None;
         self.periodic = None;
         #[cfg(feature = "advanced-retention")]
@@ -635,6 +684,11 @@ impl<E: EngineHolder> Rows<E> {
 impl<E: EngineHolder> Drop for Rows<E> {
     fn drop(&mut self) {
         let engine = &self.engine;
+        if let Some(part) = self.source_jobs.take() {
+            // SAFETY: the part the subscription's column holds, which stands until its row is
+            // retracted below.
+            stop_source_jobs(engine, unsafe { held::<E>(part as *mut c_void) });
+        }
         if let Some(row) = self.subscriber.take() {
             engine.undeclare_entity(row);
             // The subscription's listeners go with it.
@@ -1055,9 +1109,9 @@ impl<E: EngineHolder> EngineSubscriber<E> {
 
         // The retention sweep and the periodic re-ask: jobs the engine runs, over one body
         // (`start_job`). The sweep is a build's that lets go of the sources that went away
-        // (`advanced-retention`).
+        // (`advanced-retention`), run where the host asks for it.
         #[cfg(feature = "advanced-retention")]
-        if let Some(recovery) = recovery {
+        if let Some(recovery) = recovery.filter(|_| options.sweeps_sources) {
             rows.retention = Some(start_job(
                 engine,
                 shared,
@@ -1065,8 +1119,14 @@ impl<E: EngineHolder> EngineSubscriber<E> {
                 sweep_job::<E>,
             )?);
         }
-        if let Some(period) = recovery.and_then(|c| c.periodic_queries()) {
-            rows.periodic = Some(start_job(engine, shared, period, periodic_job::<E>)?);
+        // One job over every source from here, or one for each source as the machine meets it,
+        // which the declaration starts none of.
+        match (options.periodic_queries_period(), options.periodic_jobs) {
+            (Some(period), PeriodicJobs::AtDeclare) => {
+                rows.periodic = Some(start_job(engine, shared, period, periodic_job::<E>)?);
+            }
+            (Some(_), PeriodicJobs::PerSource) => rows.source_jobs = Some(shared.place() as usize),
+            (None, _) => {}
         }
 
         // The startup get, after the live subscription, so a live sample that arrives during it
@@ -1075,7 +1135,7 @@ impl<E: EngineHolder> EngineSubscriber<E> {
             ask(
                 shared,
                 GetOn::History,
-                &GetParameters::history(history.sample_depth, history.max_age),
+                &GetParameters::history(shared.contract, history.sample_depth, history.max_age),
                 Finish::History,
             );
         }
@@ -1276,6 +1336,7 @@ unsafe fn write_shared_part<E: EngineHolder>(
     hold_back: Option<HoldBack>,
 ) {
     let history = options.history;
+    let period = options.periodic_queries_period();
     // SAFETY: the caller's, which is `write_in`'s; the part is whole before its bounds are set.
     unsafe {
         Shared::write_in(
@@ -1293,6 +1354,8 @@ unsafe fn write_shared_part<E: EngineHolder>(
                         .as_ref()
                         .and_then(|h| h.sample_depth)
                         .unwrap_or(usize::MAX),
+                    period.is_some() && options.periodic_jobs == PeriodicJobs::PerSource,
+                    options.contract,
                 )
             },
             callbacks.on_sample,
@@ -1300,11 +1363,13 @@ unsafe fn write_shared_part<E: EngineHolder>(
             base_keyexpr,
             options.get_locality,
             recovery_query_timeout_ms(options.query_timeout),
+            options.contract,
             place_back,
         );
         (*place.as_ptr()).late = history
             .map(|h| (h.sample_depth, h.max_age))
             .unwrap_or((None, None));
+        (*place.as_ptr()).period_ms = period.map_or(0, period_ms);
         #[cfg(feature = "advanced-retention")]
         if let Some(recovery) = options.recovery.as_ref() {
             (*place.as_ptr()).retention = recovery.retention_period();
@@ -1329,6 +1394,7 @@ fn declare_detection_token<E: EngineHolder, D: Declarer<E>>(
     let mut key = FixedKey::new();
     crate::advanced_ke::write_entity_adv_ke(
         &mut key,
+        options.contract,
         keyexpr,
         crate::advanced_ke::KE_ADV_SUB,
         id.zid(),
@@ -1355,12 +1421,13 @@ fn get_options<'a, E: EngineHolder>(
     parameters: &'a GetParameters,
 ) -> QueryOptionsOf<'a> {
     // `_anyke`: a cached sample comes back on its own key, which a get on the `@adv` namespace
-    // does not intersect; the responder accepts it only with the flag.
+    // does not intersect; the responder accepts it only with the flag, which the get writes after
+    // the parameters unless they open with it.
     QueryOptionsOf::get()
         .with_expose_timestamp(true)
         .with_allowed_destination(shared.dest)
         .with_timeout_ms(shared.timeout_ms)
-        .with_parameters_lent_anyke(parameters.as_bytes(), true)
+        .with_parameters_lent_anyke(parameters.as_bytes(), !parameters.carries_anyke())
         .with_target(QueryTarget::All)
         .with_consolidation(ConsolidationMode::None)
 }
@@ -1418,10 +1485,11 @@ fn history_key(key: &mut FixedKey, base: &str) {
     crate::advanced_ke::write_history_get_ke(key, base);
 }
 
-/// The key of a get of one source's cache, `<base>/@adv/*/<zid>/<eid>/**`, written in `key`.
-fn recovery_key(key: &mut FixedKey, base: &str, zid: &[u8], eid: u32) {
+/// The key of a get of one source's cache, `<base>/@adv/*/<zid>/<eid>/**`, the zid in
+/// `contract`'s text, written in `key`.
+fn recovery_key(key: &mut FixedKey, contract: AdvancedContract, base: &str, zid: &[u8], eid: u32) {
     key.clear();
-    crate::advanced_ke::write_recovery_get_ke(key, base, zid, eid);
+    crate::advanced_ke::write_recovery_get_ke(key, contract, base, zid, eid);
 }
 
 /// Where a get of the subscriber is asked, as data: the key every get's one path writes or
@@ -1457,7 +1525,7 @@ fn ask<E: EngineHolder>(
             key.finish()
         }
         GetOn::Source(zid, eid) => {
-            recovery_key(&mut key, shared.base(), zid, eid);
+            recovery_key(&mut key, shared.contract, shared.base(), zid, eid);
             key.finish()
         }
         GetOn::Token(keyexpr) => Ok(keyexpr),
@@ -1473,8 +1541,13 @@ fn ask<E: EngineHolder>(
 /// the one reader of the `@adv` key ([`parse_heartbeat_source`]), and a key it refuses asks
 /// nothing; the get goes to the source's cache for a numbered publisher and to the token's own key
 /// otherwise, which the machine keeps until the get is asked.
-fn walk_late_publisher(state: &mut State, token: &LivelinessSample<'_>, now: u64) {
-    let Some(source) = parse_heartbeat_source(token.keyexpr) else {
+fn walk_late_publisher(
+    state: &mut State,
+    contract: AdvancedContract,
+    token: &LivelinessSample<'_>,
+    now: u64,
+) {
+    let Some(source) = parse_heartbeat_source(contract, token.keyexpr) else {
         return;
     };
     let (zid, eid) = match &source {
@@ -1516,17 +1589,21 @@ fn walk_late_publisher(state: &mut State, token: &LivelinessSample<'_>, now: u64
         }
         _ => state.keep_key(token.keyexpr).map(AskOn::Key),
     };
-    match on {
-        Some(on) => stage_or_end(
-            state,
-            Ask {
-                tag: finish.tag(),
-                on,
-                range: None,
-            },
-        ),
+    let Some(on) = on else {
         // A get no key could be kept for is over before it starts.
-        None => finish.run(state),
+        finish.run(state);
+        return;
+    };
+    let asked = state.stage_ask(Ask {
+        tag: finish.tag(),
+        on,
+        range: None,
+    });
+    if !asked {
+        if let AskOn::Key(at) = on {
+            state.let_go_record(at);
+        }
+        finish.take_back(state);
     }
 }
 
@@ -1539,9 +1616,12 @@ fn mark_alive(state: &mut State, zid: &[u8], eid: Option<u32>) {
     let _ = (state, zid, eid);
 }
 
-/// Stage the recovery get `request` asks for.
+/// Stage the recovery get `request` asks for, its mark taken back when it does not go out.
 fn stage_recovery(state: &mut State, request: RecoveryRequest) {
-    stage_or_end(state, ask_of_recovery(request));
+    let finish = Finish::Sequenced(request.tag);
+    if !state.stage_ask(ask_of_recovery(request)) {
+        finish.take_back(state);
+    }
 }
 
 /// The engine's ask of the recovery get `request` names.
@@ -1549,30 +1629,19 @@ fn ask_of_recovery(request: RecoveryRequest) -> Ask {
     Ask {
         tag: Finish::Sequenced(request.tag).tag(),
         on: AskOn::Source(request.source),
-        range: Some((request.from_sn, request.to_sn)),
+        range: Some(SnRange::new(request.from_sn, request.to_sn)),
     }
-}
-
-/// Stage `ask` for the walk under way; past the gets the machine keeps for an engine that owes
-/// them, end it unasked, as a get the engine refuses ends: its key let go of and its finish run.
-fn stage_or_end(state: &mut State, ask: Ask) {
-    if state.stage_ask(ask) {
-        return;
-    }
-    if let AskOn::Key(at) = ask.on {
-        state.let_go_record(at);
-    }
-    Finish::of_tag(ask.tag).run(state);
 }
 
 /// The heartbeat `view` carries, walked: a publisher's last sequence number, which asks for what
 /// the subscriber has not seen of it.
-fn walk_heartbeat(state: &mut State, view: &SampleRef<'_>, now: u64) {
+fn walk_heartbeat(state: &mut State, contract: AdvancedContract, view: &SampleRef<'_>, now: u64) {
     if view.kind != SampleKind::Put {
         return;
     }
     // Sequenced only: a heartbeat's payload IS a sequence number.
-    let Some(AdvPublisherSource::Sequenced { zid, eid }) = parse_heartbeat_source(view.keyexpr)
+    let Some(AdvPublisherSource::Sequenced { zid, eid }) =
+        parse_heartbeat_source(contract, view.keyexpr)
     else {
         return;
     };
@@ -1585,42 +1654,31 @@ fn walk_heartbeat(state: &mut State, view: &SampleRef<'_>, now: u64) {
 }
 
 /// The column's walk: `entry` through the machine at the engine's time `now`, under the engine's
-/// lock, what it hands on staged into `staged`.
+/// lock, what it hands on kept by the machine for the column's hand-out.
 ///
 /// # Safety
 /// `at` is the subscriber's part ([`Shared::place`]), which the engine holds while it walks the
 /// column; the walks of the column are made one at a time.
 // Out of line: every entry of the machine, on every engine, walks this one body.
 #[inline(never)]
-unsafe fn walk_machine<E: EngineHolder>(
-    at: *mut c_void,
-    entry: Entry<'_>,
-    now: u64,
-    staged: &mut dyn Staged,
-) {
+unsafe fn walk_machine<E: EngineHolder>(at: *mut c_void, entry: Entry<'_>, now: u64) {
     // SAFETY: the caller's.
     let shared = unsafe { held::<E>(at) };
-    // Only an engine of rounds hands a record as it is staged, and owes a walk what it refused.
-    let handed = if E::COLUMN_ROUNDS {
-        shared.handed.swap(0, Ordering::AcqRel)
-    } else {
-        0
-    };
     let entry_at = match &entry {
         Entry::Sample(sample) => core::ptr::from_ref::<SampleRef<'_>>(*sample).cast::<()>(),
         _ => core::ptr::null(),
     };
     // SAFETY: the caller's: this walk is the machine's one reach now.
     let state = unsafe { &mut *shared.state.get() };
-    state.walk(staged, entry_at, handed, |state| match entry {
+    state.walk(entry_at, |state| match entry {
         Entry::Sample(sample) => {
             if let Some(request) = state.handle_live(sample, now) {
                 stage_recovery(state, request);
             }
         }
-        Entry::Side(Side::Heartbeat, view) => walk_heartbeat(state, view, now),
+        Entry::Side(Side::Heartbeat, view) => walk_heartbeat(state, shared.contract, view, now),
         Entry::Side(Side::LatePublishers, _) => {}
-        Entry::Token(token) => walk_late_publisher(state, token, now),
+        Entry::Token(token) => walk_late_publisher(state, shared.contract, token, now),
         Entry::Reply { reply, .. } => {
             // `_anyke` opts out of the responder's reply-keyexpr guard, and this is the local half
             // upstream pairs it with. Recovered, not live: the get that produced this reply is the
@@ -1632,32 +1690,29 @@ unsafe fn walk_machine<E: EngineHolder>(
             }
         }
         Entry::GetEnd { tag } => Finish::of_tag(tag).run(state),
-        Entry::Tick(Job::Periodic) => state.stage_periodic(ask_of_recovery),
+        Entry::Tick(job @ (Job::Periodic | Job::Source(_))) => {
+            state.stage_periodic(job, ask_of_recovery);
+        }
         #[cfg(feature = "advanced-retention")]
         Entry::Tick(Job::Retention) => {
             state.reclaim_expired_sources(now, shared.retention);
         }
         #[cfg(not(feature = "advanced-retention"))]
         Entry::Tick(Job::Retention) => {}
-        Entry::Owed => {
-            if E::COLUMN_ROUNDS {
-                state.restage();
-            }
-        }
     });
     shared.count_losses(state.take_unattributed_losses());
 }
 
-/// Hand on `out`, one thing the machine staged: a held record to the application where it lies in
+/// Hand on `out`, one thing the machine kept: a held record to the application where it lies in
 /// `span`, a hole to the listeners, a get to the engine. `true` for a record of the span the
 /// hand-out read, which is let go of once it is handed.
 ///
 /// # Safety
-/// As [`hand_machine`]'s, `out` staged by a walk of this subscriber's column.
+/// As [`hand_machine`]'s, `out` kept by a walk of this subscriber's column.
 unsafe fn hand_out_one<E: EngineHolder>(shared: &Shared<E>, out: &ColumnOut) -> bool {
     match *out {
         ColumnOut::Held(at) => {
-            // SAFETY: the caller's: the record was staged to be handed and is kept until it is.
+            // SAFETY: the caller's: the record was kept to be handed and stands until it is.
             if let Some(view) =
                 unsafe { crate::advanced_cache::ring::record_view(shared.span(), at) }
             {
@@ -1692,8 +1747,8 @@ unsafe fn hand_out_one<E: EngineHolder>(shared: &Shared<E>, out: &ColumnOut) -> 
         ColumnOut::Ask(ask) => {
             let finish = Finish::of_tag(ask.tag);
             let parameters = match ask.range {
-                Some((from_sn, to_sn)) => GetParameters::recovery(from_sn, to_sn),
-                None => GetParameters::history(shared.late.0, shared.late.1),
+                Some(range) => GetParameters::recovery(shared.contract, range.from(), range.to()),
+                None => GetParameters::history(shared.contract, shared.late.0, shared.late.1),
             };
             match ask.on {
                 AskOn::History => self::ask(shared, GetOn::History, &parameters, finish),
@@ -1716,65 +1771,56 @@ unsafe fn hand_out_one<E: EngineHolder>(shared: &Shared<E>, out: &ColumnOut) -> 
             }
             false
         }
+        ColumnOut::Job(JobOut::Start(word)) => {
+            start_source_job(shared, word);
+            false
+        }
+        ColumnOut::Job(JobOut::Stop(word)) => {
+            stop_source_job(shared, word);
+            false
+        }
     }
 }
 
-/// The column's hand: what a walk staged, handed on with no lock of the engine held, one hand-out
-/// at a time as the engine makes them.
+/// The column's hand: what the walks kept, handed on in the order kept with no lock of the engine
+/// held, one hand-out at a time as the engine makes them, `lent` the sample of the walk just made,
+/// handed where that walk kept its place.
 ///
 /// # Safety
-/// As [`walk_machine`]'s; the hand-outs of the column are made one at a time.
-unsafe fn hand_machine<E: EngineHolder>(at: *mut c_void, handed: Handed<'_>) {
+/// As [`walk_machine`]'s; the walks and hand-outs of the column are made one at a time, save a
+/// walk made from inside this hand-out on its own thread, so the machine is this hand-out's alone
+/// between the outs it hands.
+unsafe fn hand_machine<E: EngineHolder>(at: *mut c_void, lent: Option<&SampleRef<'_>>) {
     // SAFETY: the caller's: the part stands while its row does, and the count is not let go of.
     let shared = unsafe { held::<E>(at) };
-    match handed {
-        Handed::Entry(sample) => {
-            if E::COLUMN_ROUNDS {
+    // SAFETY: as above, the state read afresh for each out, as one handed may walk the column.
+    while let Some(kept) = unsafe { (*shared.state.get()).take_kept() } {
+        let out = match (kept.out(), lent) {
+            (Some(out), _) => out,
+            // The walk's own sample, still lent, handed where the walk kept it.
+            (None, Some(sample)) => {
                 // SAFETY: the caller's.
                 unsafe { shared.hand_sample(Delivery::Lent(sample)) };
+                continue;
             }
-        }
-        Handed::Out(out) => {
-            // SAFETY: the caller's.
-            if E::COLUMN_ROUNDS && unsafe { hand_out_one(shared, out) } {
-                shared.handed.fetch_add(1, Ordering::AcqRel);
-            }
-        }
-        // An engine with no round hands what its walk kept here, its walks and hand-outs of the
-        // column made one at a time, so the machine is this hand-out's alone.
-        Handed::Kept(lent) => {
-            // SAFETY: as above.
-            while let Some(kept) = unsafe { (*shared.state.get()).take_kept() } {
-                let out = match (kept.out(), lent) {
-                    (Some(out), _) => out,
-                    // The walk's own sample, still lent, handed where the walk staged it.
-                    (None, Some(sample)) => {
-                        // SAFETY: the caller's.
-                        unsafe { shared.hand_sample(Delivery::Lent(sample)) };
-                        continue;
-                    }
-                    // A walk's own sample's place with no sample lent to its hand-out is lost.
-                    (None, None) => match kept {
-                        super::state::KeptOut::Entry(Some(source)) => {
-                            ColumnOut::Miss { source, nb: 1 }
-                        }
-                        _ => {
-                            shared.count_losses(1);
-                            continue;
-                        }
-                    },
-                };
-                // SAFETY: the caller's.
-                if unsafe { hand_out_one(shared, &out) } {
-                    if let ColumnOut::Held(at)
-                    | ColumnOut::Ask(Ask {
-                        on: AskOn::Key(at), ..
-                    }) = out
-                    {
-                        // SAFETY: as above.
-                        unsafe { (*shared.state.get()).let_go_record(at) };
-                    }
+            // A walk's own sample's place with no sample lent to its hand-out is lost.
+            (None, None) => match kept {
+                super::state::KeptOut::Entry(Some(source)) => ColumnOut::Miss { source, nb: 1 },
+                _ => {
+                    shared.count_losses(1);
+                    continue;
                 }
+            },
+        };
+        // SAFETY: the caller's.
+        if unsafe { hand_out_one(shared, &out) } {
+            if let ColumnOut::Held(at)
+            | ColumnOut::Ask(Ask {
+                on: AskOn::Key(at), ..
+            }) = out
+            {
+                // SAFETY: as above.
+                unsafe { (*shared.state.get()).let_go_record(at) };
             }
         }
     }
@@ -1823,7 +1869,7 @@ fn start_job<E: EngineHolder>(
     period: core::time::Duration,
     run: unsafe fn(owner: *mut c_void) -> bool,
 ) -> Result<TickerId, HostError> {
-    let period_ms = u64::try_from(period.as_millis()).unwrap_or(u64::MAX);
+    let period_ms = period_ms(period);
     // SAFETY: the owner is the part, which the engine holds for the job (above); a run reads it
     // through a shared borrow, which it admits from any thread.
     let tick = unsafe { Tick::of_owner(run, shared.place()) };
@@ -1852,6 +1898,90 @@ unsafe fn sweep_job<E: EngineHolder>(owner: *mut c_void) -> bool {
 unsafe fn periodic_job<E: EngineHolder>(owner: *mut c_void) -> bool {
     // SAFETY: the caller's.
     unsafe { held::<E>(owner) }.walk(Entry::Tick(Job::Periodic));
+    true
+}
+
+/// A job's period in the engine's milliseconds.
+fn period_ms(period: core::time::Duration) -> u64 {
+    u64::try_from(period.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// Start the periodic job of the source `word` names ([`SourceTag::word`]), as its machine asked,
+/// in its row's place, stopping the job a source that held the row before left there. A start
+/// the engine refuses leaves the source with no job, as zenoh-pico ignores a refused spawn, and a
+/// start made as the subscriber is taken down is stopped at once.
+///
+/// From a hand-out of the subscriber's column, which the engine makes one at a time.
+fn start_source_job<E: EngineHolder>(shared: &Shared<E>, word: u64) {
+    let Some(job) = shared.source_jobs.get(SourceTag::of_word(word).slot()) else {
+        return;
+    };
+    if shared.closing.load(Ordering::SeqCst) {
+        return;
+    }
+    let Some(engine) = E::upgrade(&shared.engine) else {
+        return;
+    };
+    // SAFETY: the owner is the part, which the engine holds for the job its column owns until it
+    // lets the job go; a run reads it through a shared borrow, which it admits from any thread.
+    let tick = unsafe { Tick::of_owner_word(source_job::<E>, shared.place(), word) };
+    let Ok(id) = engine.start_ticker(shared.period_ms, tick) else {
+        return;
+    };
+    job.tag.store(word, Ordering::Relaxed);
+    let before = job.id.swap(id, Ordering::SeqCst);
+    if before != NO_JOB {
+        engine.stop_ticker(before);
+    }
+    // The teardown sets `closing` before it takes the jobs, so either it took this one or this
+    // reads that it is closing.
+    if shared.closing.load(Ordering::SeqCst) {
+        let id = job.id.swap(NO_JOB, Ordering::SeqCst);
+        if id != NO_JOB {
+            engine.stop_ticker(id);
+        }
+    }
+}
+
+/// Stop the periodic job of the source `word` names, if its row's job is still that source's: a
+/// source that took the row since has a job of its own.
+///
+/// As [`start_source_job`]'s.
+fn stop_source_job<E: EngineHolder>(shared: &Shared<E>, word: u64) {
+    let Some(job) = shared.source_jobs.get(SourceTag::of_word(word).slot()) else {
+        return;
+    };
+    if job.tag.load(Ordering::Relaxed) != word {
+        return;
+    }
+    let id = job.id.swap(NO_JOB, Ordering::SeqCst);
+    if id != NO_JOB {
+        if let Some(engine) = E::upgrade(&shared.engine) {
+            engine.stop_ticker(id);
+        }
+    }
+}
+
+/// Stop every source's periodic job of `shared` on `engine`, and every one a hand-out starts
+/// after this: the subscriber is being taken down.
+fn stop_source_jobs<E: EngineHolder>(engine: &E, shared: &Shared<E>) {
+    shared.closing.store(true, Ordering::SeqCst);
+    for job in &shared.source_jobs {
+        let id = job.id.swap(NO_JOB, Ordering::SeqCst);
+        if id != NO_JOB {
+            engine.stop_ticker(id);
+        }
+    }
+}
+
+/// A source's periodic job's run, walked through the machine: the `_sn=last+1..` get of the source
+/// `word` names. The job goes on until it is stopped.
+///
+/// # Safety
+/// As [`sweep_job`]'s.
+unsafe fn source_job<E: EngineHolder>(owner: *mut c_void, word: u64) -> bool {
+    // SAFETY: the caller's.
+    unsafe { held::<E>(owner) }.walk(Entry::Tick(Job::Source(word)));
     true
 }
 

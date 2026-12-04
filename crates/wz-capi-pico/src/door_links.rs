@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The set of links a door hands the body it shares with its upstream twin: what a `*_on_links`
-//! door of `switch-doors` stated and the session's policy admitted, or the code its refusal
-//! answers, which the shared body answers once it has consumed what the call moved in. Every
-//! upstream door hands [`DoorLinks::NONE`]. A build without `switch-doors` keeps no byte of it,
-//! and every body reads no set. A publish's retry is handed the same way ([`DoorRetry`]), by a
-//! door of `publish-retry`; a build without it keeps no byte of the retry.
+//! The set of links a door hands the body it shares with its upstream twin: what the `links`
+//! bundle of a door's options stated (rule N1 of `docs/design/zext-conventions.md`) and the
+//! session's policy admitted, or the code its refusal answers, which the shared body answers once
+//! it has consumed what the call moved in. Every upstream door hands [`DoorLinks::NONE`]. A build
+//! without `switch-doors` keeps no byte of it, and every body reads no set. A publish's retry, the
+//! `retry` bundle, is handed the same way ([`DoorRetry`]); a build without `publish-retry` keeps no
+//! byte of the retry.
 
 use wz_session_core::admission_retry::AdmissionRetry;
 use wz_session_core::link_restriction::LinkRestriction;
@@ -27,7 +28,8 @@ impl DoorLinks {
         stated: Ok(LinkRestriction::Any),
     };
 
-    /// What a `*_on_links` door admitted (`crate::link_sets`), or the code it was refused with.
+    /// What a door's `links` admitted (`crate::link_sets::links_on`), or the code it was refused
+    /// with.
     #[cfg(feature = "switch-doors")]
     pub(crate) const fn of(stated: Result<LinkRestriction, ZResult>) -> Self {
         Self { stated }
@@ -48,7 +50,7 @@ impl DoorLinks {
     }
 }
 
-/// The retry a `*_with_retry` door of `publish-retry` stated and the session's policy admitted
+/// The retry a write door's `retry` stated and the session's policy admitted
 /// (`crate::publish_retry`), or the code of its refusal, handed to the body the door shares with
 /// its upstream twin as [`DoorLinks`] is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,7 +66,7 @@ impl DoorRetry {
         stated: Ok(None),
     };
 
-    /// What a `*_with_retry` door admitted, or the code it was refused with.
+    /// What a door's `retry` admitted, or the code it was refused with.
     #[cfg(feature = "publish-retry")]
     pub(crate) const fn of(stated: Result<Option<AdmissionRetry>, ZResult>) -> Self {
         Self { stated }

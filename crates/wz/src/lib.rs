@@ -289,7 +289,7 @@ pub mod ext {
     /// that holds that the peer lost declarations the session made. The count of declarations
     /// sent, or why none was: a build without `session-reconnect` keeps no record of them
     /// (`FeatureDisabled`), and a refused send stops the telling where it was. The C door is
-    /// `zext_redeclare`.
+    /// `zext_session_redeclare`.
     #[cfg(all(feature = "runtime-tokio", feature = "transport-unicast"))]
     pub fn redeclare(
         session: &crate::runtime_tokio::session::TokioSession,

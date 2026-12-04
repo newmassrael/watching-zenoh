@@ -507,21 +507,21 @@ impl NodeCensus {
         Self::default()
     }
 
-    /// The word of each message list's flow, or none for a census that was not
-    /// built over a dissection. See the field.
+    /// The word of each message list's flow, or none for a census assembled
+    /// with no dissection behind it. See the field.
     pub fn words(&self) -> &[Option<crate::session_table::ZenohVerdict>] {
         &self.words
     }
 
     /// The capture interfaces of each message list's flow, direction `A` then
-    /// `B`, in the order of [`Self::words`]; empty for a census that was not
-    /// built over a dissection.
+    /// `B`, in the order of [`Self::words`]; empty for a census assembled with
+    /// no dissection behind it.
     pub fn interfaces(&self) -> &[Option<[crate::filter::DirectionInterfaces; 2]>] {
         &self.interfaces
     }
 
-    /// The names the capture gives its interfaces; empty for a census that was
-    /// not built over a dissection.
+    /// The names the capture gives its interfaces; empty for a census
+    /// assembled with no dissection behind it.
     pub fn interface_names(&self) -> &crate::filter::InterfaceNames {
         &self.interface_names
     }

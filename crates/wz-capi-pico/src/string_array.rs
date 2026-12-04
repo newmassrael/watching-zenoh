@@ -68,7 +68,13 @@ impl StringArrayEntry {
     /// An entry over a copy of `bytes`, the program ended as `Box::new` ends it when the heap
     /// refuses the entry: what a scouted hello's locators, already copied into its strings, are
     /// kept in.
-    #[cfg(any(feature = "scout", feature = "scout-mcu", test))]
+    #[cfg(any(
+        test,
+        all(
+            feature = "engine-tokio",
+            any(feature = "scout", feature = "scout-mcu")
+        )
+    ))]
     fn new(bytes: &[u8]) -> Self {
         match Self::copy_of(bytes) {
             Ok(entry) => entry,
@@ -138,7 +144,13 @@ enum Items {
 }
 
 impl StringArrayState {
-    #[cfg(any(feature = "scout", feature = "scout-mcu", test))]
+    #[cfg(any(
+        test,
+        all(
+            feature = "engine-tokio",
+            any(feature = "scout", feature = "scout-mcu")
+        )
+    ))]
     pub(crate) fn new(items: Vec<String>) -> Box<Self> {
         Box::new(Self {
             items: Items::Owned(

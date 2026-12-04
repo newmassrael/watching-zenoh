@@ -39,6 +39,8 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("advanced-node-clock", &["core", "pico"]),
     ("advanced-time-grammar", &["core", "pico"]),
     ("advanced-miss-self-retract", &["core", "pico"]),
+    ("advanced-number-after-time", &["core", "pico"]),
+    ("advanced-periodic-at-declare", &["core", "pico", "c"]),
     ("scout-group-socket", &["core", "pico"]),
     ("scout-rx-verdicts", &["core", "pico"]),
     ("clock-source", &["core", "pico", "c"]),
@@ -63,6 +65,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("session-step", &["core", "pico"]),
     ("config-drive", &["core", "pico"]),
     ("redeclare", &["core", "pico"]),
+    ("testing-doors", &["core", "pico"]),
     ("transmit-hold", &["core", "pico"]),
     ("open-declared", &["core", "pico"]),
     ("link-peer", &["core", "pico"]),
@@ -90,6 +93,8 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("identity-make", &["core", "c"]),
     ("lifecycle-doors", &["core", "c"]),
     ("segment-sender", &["core", "pico", "c"]),
+    ("transfer-receiver", &["core", "pico"]),
+    ("transfer-sender", &["core", "pico"]),
     ("e2e-supervision", &["core", "pico"]),
     ("replay-cache", &["core", "pico"]),
     ("message-catalog", &["core", "pico"]),
@@ -113,6 +118,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("key-set-closed", &["core", "pico"]),
     ("config-policy", &["core", "pico"]),
     ("conformance-digest", &["core", "pico"]),
+    ("capability-query", &["core", "pico"]),
     ("config-document", &["core", "pico"]),
     ("device-requires", &["core", "pico"]),
     ("tx-probe", &["core", "pico"]),
@@ -131,6 +137,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("multicast-locator-keys", &["core", "pico"]),
     ("query-replies-with-final", &["core", "pico"]),
     ("multicast-send-hold", &["core", "pico"]),
+    ("multicast-beside-unicast", &["core", "pico"]),
     ("udp-listen", &["core", "pico"]),
     ("link-admission", &["core", "pico"]),
     ("accept-cookie", &["core", "pico"]),
@@ -139,6 +146,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("ext-body-rules", &["core", "pico"]),
     ("outbound-key-canon", &["core", "pico"]),
     ("scouting-ext-read-past", &["core", "pico"]),
+    ("declaration-refusal-excludes", &["core", "pico"]),
 ];
 
 /// Each layout switch that is not a capability (`wz_config.arm_switches`) and the ABIs whose
@@ -716,4 +724,192 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         &["session", "link", "off"],
         "session",
     ),
+    (
+        "multicast-declarations",
+        "WZ_POLICY_MULTICAST_DECLARATIONS",
+        &["off", "on"],
+        "off",
+    ),
+    (
+        "local-subscriber",
+        "WZ_POLICY_LOCAL_SUBSCRIBER",
+        &["off", "on"],
+        "off",
+    ),
+    (
+        "local-queryable",
+        "WZ_POLICY_LOCAL_QUERYABLE",
+        &["off", "on"],
+        "off",
+    ),
+    (
+        "advanced-source-retention",
+        "WZ_POLICY_ADVANCED_SOURCE_RETENTION",
+        &["off", "on"],
+        "off",
+    ),
+    (
+        "advanced-node-clock",
+        "WZ_POLICY_ADVANCED_NODE_CLOCK",
+        &["off", "on"],
+        "off",
+    ),
+    (
+        "advanced-time-grammar",
+        "WZ_POLICY_ADVANCED_TIME_GRAMMAR",
+        &["off", "on"],
+        "off",
+    ),
+    (
+        "advanced-miss-self-retract",
+        "WZ_POLICY_ADVANCED_MISS_SELF_RETRACT",
+        &["off", "on"],
+        "off",
+    ),
+    (
+        "scout-group-socket",
+        "WZ_POLICY_SCOUT_GROUP_SOCKET",
+        &["off", "on"],
+        "off",
+    ),
+    (
+        "scout-rx-verdicts",
+        "WZ_POLICY_SCOUT_RX_VERDICTS",
+        &["off", "on"],
+        "off",
+    ),
+    (
+        "scouting-ext-read-past",
+        "WZ_POLICY_SCOUTING_EXT_READ_PAST",
+        &["off", "on"],
+        "off",
+    ),
+    ("tx-probe", "WZ_POLICY_TX_PROBE", &["off", "on"], "off"),
+    (
+        "tx-fragment-credit",
+        "WZ_POLICY_TX_FRAGMENT_CREDIT",
+        &["off", "on"],
+        "off",
+    ),
+    (
+        "tx-held-wait",
+        "WZ_POLICY_TX_HELD_WAIT",
+        &["off", "on"],
+        "off",
+    ),
+    (
+        "tx-stream-owed",
+        "WZ_POLICY_TX_STREAM_OWED",
+        &["off", "on"],
+        "off",
+    ),
+    (
+        "dial-in-flight",
+        "WZ_POLICY_DIAL_IN_FLIGHT",
+        &["off", "on"],
+        "off",
+    ),
+    (
+        "dial-address-reader",
+        "WZ_POLICY_DIAL_ADDRESS_READER",
+        &["off", "on"],
+        "off",
+    ),
+    (
+        "interest-future",
+        "WZ_POLICY_INTEREST_FUTURE",
+        &["off", "on"],
+        "off",
+    ),
+    (
+        "interest-answer",
+        "WZ_POLICY_INTEREST_ANSWER",
+        &["off", "on"],
+        "off",
+    ),
+    (
+        "query-replies-with-final",
+        "WZ_POLICY_QUERY_REPLIES_WITH_FINAL",
+        &["off", "on"],
+        "off",
+    ),
+    (
+        "multicast-send-hold",
+        "WZ_POLICY_MULTICAST_SEND_HOLD",
+        &["off", "on"],
+        "off",
+    ),
+    (
+        "link-admission",
+        "WZ_POLICY_LINK_ADMISSION",
+        &["off", "on"],
+        "off",
+    ),
+    (
+        "handshake-regions",
+        "WZ_POLICY_HANDSHAKE_REGIONS",
+        &["off", "on"],
+        "off",
+    ),
+    (
+        "ext-body-rules",
+        "WZ_POLICY_EXT_BODY_RULES",
+        &["off", "on"],
+        "off",
+    ),
+    (
+        "outbound-key-canon",
+        "WZ_POLICY_OUTBOUND_KEY_CANON",
+        &["off", "on"],
+        "off",
+    ),
+];
+
+/// Each policy that turns on what a capability's code carries: its environment name and the
+/// capability. A build without that capability's feature takes upstream's value alone.
+pub const CARRIED: &[(&str, &str)] = &[
+    ("WZ_POLICY_MULTICAST_DECLARATIONS", "multicast-declarations"),
+    ("WZ_POLICY_LOCAL_SUBSCRIBER", "local-subscriber"),
+    ("WZ_POLICY_LOCAL_QUERYABLE", "local-queryable"),
+    (
+        "WZ_POLICY_ADVANCED_SOURCE_RETENTION",
+        "advanced-source-retention",
+    ),
+    ("WZ_POLICY_ADVANCED_NODE_CLOCK", "advanced-node-clock"),
+    ("WZ_POLICY_ADVANCED_TIME_GRAMMAR", "advanced-time-grammar"),
+    (
+        "WZ_POLICY_ADVANCED_MISS_SELF_RETRACT",
+        "advanced-miss-self-retract",
+    ),
+    ("WZ_POLICY_SCOUT_GROUP_SOCKET", "scout-group-socket"),
+    ("WZ_POLICY_SCOUT_RX_VERDICTS", "scout-rx-verdicts"),
+    ("WZ_POLICY_SCOUTING_EXT_READ_PAST", "scouting-ext-read-past"),
+    ("WZ_POLICY_TX_PROBE", "tx-probe"),
+    ("WZ_POLICY_TX_FRAGMENT_CREDIT", "tx-fragment-credit"),
+    ("WZ_POLICY_TX_HELD_WAIT", "tx-held-wait"),
+    ("WZ_POLICY_TX_STREAM_OWED", "tx-stream-owed"),
+    ("WZ_POLICY_DIAL_IN_FLIGHT", "dial-in-flight"),
+    ("WZ_POLICY_DIAL_ADDRESS_READER", "dial-address-reader"),
+    ("WZ_POLICY_INTEREST_FUTURE", "interest-future"),
+    ("WZ_POLICY_INTEREST_ANSWER", "interest-answer"),
+    (
+        "WZ_POLICY_QUERY_REPLIES_WITH_FINAL",
+        "query-replies-with-final",
+    ),
+    ("WZ_POLICY_MULTICAST_SEND_HOLD", "multicast-send-hold"),
+    ("WZ_POLICY_LINK_ADMISSION", "link-admission"),
+    ("WZ_POLICY_HANDSHAKE_REGIONS", "handshake-regions"),
+    ("WZ_POLICY_EXT_BODY_RULES", "ext-body-rules"),
+    ("WZ_POLICY_OUTBOUND_KEY_CANON", "outbound-key-canon"),
+];
+
+/// Each policy an engine runs one way whatever is stated: its environment name, the ABI and
+/// the engine, and that value. A build of that ABI on that engine states the value, and
+/// refuses another.
+pub const ENGINE_FIXED: &[(&str, &str, &str, &str)] = &[
+    ("WZ_POLICY_TX_PROBE", "pico", "tokio", "on"),
+    ("WZ_POLICY_TX_STREAM_OWED", "pico", "tokio", "on"),
+    ("WZ_POLICY_DIAL_IN_FLIGHT", "pico", "tokio", "on"),
+    ("WZ_POLICY_DIAL_ADDRESS_READER", "pico", "tokio", "on"),
+    ("WZ_POLICY_QUERY_REPLIES_WITH_FINAL", "pico", "tokio", "off"),
 ];

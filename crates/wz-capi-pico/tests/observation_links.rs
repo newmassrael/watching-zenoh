@@ -24,12 +24,16 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use wz_capi_pico::clock_source::{zext_clock_source_register, zext_clock_source_unregister};
+use wz_capi_pico::closures::{
+    zext_closure_supervision, zext_closure_supervision_move, zext_owned_closure_supervision_t,
+    zext_supervision_expiry_t,
+};
 use wz_capi_pico::event_log::{
     zext_event_emit, zext_event_read, zext_event_t, ZEXT_EVENT_LEVEL_LIBRARY, ZEXT_EVENT_RECORD,
     ZEXT_EVENT_SOURCE_LIBRARY, ZEXT_EVENT_SOURCE_SUPERVISION_EXPIRED,
 };
 use wz_capi_pico::result::Z_OK;
-use wz_capi_pico::snapshot::{zext_snapshot_poll, zext_snapshot_read, zext_snapshot_size};
+use wz_capi_pico::snapshot::{zext_snapshot_get_size, zext_snapshot_poll, zext_snapshot_read};
 use wz_capi_pico::supervision::{
     zext_supervision_check, zext_supervision_set_hook, zext_supervision_start,
     zext_supervision_stop,
@@ -48,9 +52,9 @@ use wz_session_core::resource_snapshot::{feature_bits, Snapshot, HAS_EVENTS};
 const AHEAD: u64 = 4_000_000_000;
 
 unsafe extern "C" fn registered_clock(
-    _context: *mut c_void,
     secs: *mut u64,
     nanos: *mut u32,
+    _context: *mut c_void,
 ) -> i8 {
     *secs = AHEAD;
     *nanos = 0;
@@ -59,7 +63,7 @@ unsafe extern "C" fn registered_clock(
 
 static HOOK_CALLS: AtomicU32 = AtomicU32::new(0);
 
-unsafe extern "C" fn hook(_context: *mut c_void, _checkpoint: u8) {
+unsafe extern "C" fn hook(_expiry: *const zext_supervision_expiry_t, _context: *mut c_void) {
     HOOK_CALLS.fetch_add(1, Ordering::SeqCst);
 }
 
@@ -116,7 +120,7 @@ fn the_instruments_are_linked_through_the_doors() {
         // LINK 1: an event written while a clock is registered carries that clock's seconds.
         let mut handle = 0u32;
         assert_eq!(
-            zext_clock_source_register(Some(registered_clock), std::ptr::null_mut(), &mut handle),
+            zext_clock_source_register(&mut handle, Some(registered_clock), std::ptr::null_mut()),
             Z_OK
         );
         assert_eq!(zext_event_emit(3, 0x4200, std::ptr::null(), 0), Z_OK);
@@ -131,8 +135,17 @@ fn the_instruments_are_linked_through_the_doors() {
 
         // LINK 2: a checkpoint that misses its deadline writes one event, carrying the library's
         // level and source and the checkpoint's number, and the program's hook still runs.
+        let mut owned = zext_owned_closure_supervision_t {
+            context: std::ptr::null_mut(),
+            call: None,
+            drop: None,
+        };
         assert_eq!(
-            zext_supervision_set_hook(Some(hook), std::ptr::null_mut()),
+            zext_closure_supervision(&mut owned, Some(hook), None, std::ptr::null_mut()),
+            Z_OK
+        );
+        assert_eq!(
+            zext_supervision_set_hook(zext_closure_supervision_move(&mut owned)),
             Z_OK
         );
         assert_eq!(zext_supervision_start(1, 100), Z_OK);
@@ -159,7 +172,7 @@ fn the_instruments_are_linked_through_the_doors() {
         let mut listener = open_on(Z_CONFIG_LISTEN_KEY, port);
         let mut dialler = open_on(Z_CONFIG_CONNECT_KEY, port);
         assert_eq!(zext_snapshot_poll(z_session_loan(&listener)), 1);
-        let mut bytes = vec![0u8; zext_snapshot_size()];
+        let mut bytes = vec![0u8; zext_snapshot_get_size()];
         let mut length = 0usize;
         assert_eq!(
             zext_snapshot_read(bytes.as_mut_ptr(), bytes.len(), &mut length),

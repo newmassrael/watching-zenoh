@@ -32,7 +32,7 @@ mod program_transports;
 use program_transports::ProgramTransports;
 
 use wz_capi_pico::app_transport::{
-    zext_config_transport, zext_link_kind_t, zext_link_result_t, zext_link_t,
+    zext_config_set_transport, zext_link_kind_t, zext_link_result_t, zext_link_t,
     zext_loaned_transport_t, zext_owned_transport_t, zext_transport_accepted, zext_transport_event,
     zext_transport_loan, zext_transport_received, zext_transport_t, ZEXT_LINK_CLOSED,
     ZEXT_LINK_EVENT_CLOSED, ZEXT_LINK_EVENT_CONNECTED, ZEXT_LINK_EVENT_WRITABLE, ZEXT_LINK_GROUP,
@@ -560,7 +560,7 @@ pub(crate) unsafe fn config_over(
         Z_OK
     );
     assert_eq!(
-        zext_config_transport(z_config_loan_mut(&mut cfg), zext_transport_loan(transport)),
+        zext_config_set_transport(z_config_loan_mut(&mut cfg), zext_transport_loan(transport)),
         Z_OK
     );
     cfg
@@ -981,7 +981,7 @@ unsafe fn open_member(transport: *mut zext_owned_transport_t) -> z_owned_session
         Z_OK
     );
     assert_eq!(
-        zext_config_transport(z_config_loan_mut(&mut cfg), zext_transport_loan(transport)),
+        zext_config_set_transport(z_config_loan_mut(&mut cfg), zext_transport_loan(transport)),
         Z_OK
     );
     let mut session: z_owned_session_t = std::mem::zeroed();

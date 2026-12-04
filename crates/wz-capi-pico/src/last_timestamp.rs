@@ -150,11 +150,15 @@ impl SessionTime {
 }
 
 /// What a program's history clock is read through: the time since the Unix epoch as whole seconds
-/// and the nanoseconds within the second, 0 with both written, any other value when the clock
-/// cannot say the time. The shape of a registered clock's read (`zext_clock_read_fn`).
+/// and the nanoseconds within the second, then the context (rule C1), `Z_OK` with both written,
+/// any other code when the clock cannot say the time. A registered clock's read
+/// (`zext_clock_read_fn`).
 #[cfg(feature = "advanced")]
-pub(crate) type HistoryReadFn =
-    unsafe extern "C" fn(context: *mut core::ffi::c_void, secs: *mut u64, nanos: *mut u32) -> i8;
+pub(crate) type HistoryReadFn = unsafe extern "C" fn(
+    secs: *mut u64,
+    nanos: *mut u32,
+    context: *mut core::ffi::c_void,
+) -> crate::result::ZResult;
 
 /// A clock a program set for one session's history stamps, and the context it is called with.
 #[cfg(feature = "advanced")]
@@ -188,8 +192,8 @@ impl HistoryClock {
         let (mut secs, mut nanos) = (0u64, 0u32);
         // SAFETY: the pointers are to locals that outlive the call; the read is the program's,
         // under the contract `Self::new` took.
-        let code = unsafe { (self.read)(self.context, &mut secs, &mut nanos) };
-        (code == 0 && nanos < 1_000_000_000)
+        let code = unsafe { (self.read)(&mut secs, &mut nanos, self.context) };
+        (code == crate::result::Z_OK && nanos < 1_000_000_000)
             .then(|| wz_session_core::ntp64::Ntp64::from_unix(secs, nanos).as_word())
     }
 }
@@ -370,7 +374,7 @@ mod tests {
         use wz_session_core::ntp64::Ntp64;
         use wz_session_core::publish_options::PublishError;
 
-        unsafe extern "C" fn at_ten(_: *mut c_void, secs: *mut u64, nanos: *mut u32) -> i8 {
+        unsafe extern "C" fn at_ten(secs: *mut u64, nanos: *mut u32, _: *mut c_void) -> i8 {
             // SAFETY: the library hands writable places.
             unsafe {
                 *secs = 10;
@@ -378,13 +382,13 @@ mod tests {
             }
             0
         }
-        unsafe extern "C" fn unset(_: *mut c_void, _: *mut u64, _: *mut u32) -> i8 {
+        unsafe extern "C" fn unset(_: *mut u64, _: *mut u32, _: *mut c_void) -> i8 {
             1
         }
         unsafe extern "C" fn past_the_second(
-            _: *mut c_void,
             secs: *mut u64,
             nanos: *mut u32,
+            _: *mut c_void,
         ) -> i8 {
             // SAFETY: as `at_ten`.
             unsafe {

@@ -1,0 +1,362 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+extern crate std;
+
+use super::*;
+use core::net::{IpAddr, Ipv4Addr};
+use std::rc::Rc;
+use std::vec::Vec;
+
+use crate::session_drive::LinkProto;
+
+/// What the test sockets were asked, in order, by the name of the socket asked.
+type Journal = Rc<RefCell<Vec<(&'static str, &'static str)>>>;
+
+use core::cell::RefCell;
+
+fn at(port: u16) -> SocketAddr {
+    SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)
+}
+
+/// A stream socket that writes down every call it is asked and how often it is dropped, and
+/// answers each read with its own mark.
+struct Probe {
+    name: &'static str,
+    mark: u8,
+    journal: Journal,
+    drops: Rc<Cell<u32>>,
+    made: bool,
+}
+
+impl Probe {
+    fn new(name: &'static str, mark: u8, journal: &Journal, drops: &Rc<Cell<u32>>) -> Self {
+        Self {
+            name,
+            mark,
+            journal: journal.clone(),
+            drops: drops.clone(),
+            made: false,
+        }
+    }
+
+    fn note(&self, call: &'static str) {
+        self.journal.borrow_mut().push((self.name, call));
+    }
+}
+
+impl Drop for Probe {
+    fn drop(&mut self) {
+        self.drops.set(self.drops.get() + 1);
+    }
+}
+
+/// A failure the stream names as the host's number 7.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Broken;
+
+impl StreamSocket for Probe {
+    type Error = Broken;
+
+    const WRITES_NOW: bool = true;
+
+    fn lost_cause_of(_error: &Broken) -> LostCause {
+        LostCause::OsError(7)
+    }
+
+    fn ends(&self) -> StreamEnds<'_> {
+        StreamEnds::Ip {
+            proto: LinkProto::Tcp,
+            local: at(u16::from(self.mark)),
+            peer: at(7447),
+        }
+    }
+
+    fn write(&self, bytes: &[u8]) -> Result<usize, Broken> {
+        self.note("write");
+        if bytes.is_empty() {
+            return Err(Broken);
+        }
+        Ok(bytes.len().min(usize::from(self.mark)))
+    }
+
+    fn wait_readable(&self, _timeout_ms: c_int) {
+        self.note("wait_readable");
+    }
+
+    fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, Broken> {
+        self.note("try_read");
+        match buf.first_mut() {
+            Some(first) => {
+                *first = self.mark;
+                Ok(Some(1))
+            }
+            None => Ok(None),
+        }
+    }
+
+    fn connected(&mut self) -> Result<bool, Broken> {
+        let was = self.made;
+        self.made = true;
+        Ok(was)
+    }
+
+    fn shutdown(&self) {
+        self.note("shutdown");
+    }
+}
+
+/// A datagram socket that writes down every call and answers each receive with its own mark.
+struct Port {
+    name: &'static str,
+    mark: u8,
+    journal: Journal,
+    drops: Rc<Cell<u32>>,
+}
+
+impl Drop for Port {
+    fn drop(&mut self) {
+        self.drops.set(self.drops.get() + 1);
+    }
+}
+
+impl DatagramSocket for Port {
+    type Error = Broken;
+
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    type Waits = crate::session_drive::NoWaits;
+
+    const CAN_SET_RECEIVE_TIMEOUT: bool = true;
+
+    fn bind(_at: SocketAddr) -> Result<Self, Broken> {
+        Err(Broken)
+    }
+
+    fn local(&self) -> SocketAddr {
+        at(u16::from(self.mark))
+    }
+
+    fn send_to(&self, _to: SocketAddr, bytes: &[u8]) -> Result<(), Broken> {
+        self.journal.borrow_mut().push((self.name, "send_to"));
+        if bytes.is_empty() {
+            Err(Broken)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn wait_readable(&self, _timeout_ms: c_int) {
+        self.journal.borrow_mut().push((self.name, "wait_readable"));
+    }
+
+    fn times_out(&self) -> bool {
+        true
+    }
+
+    fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, Broken> {
+        self.try_recv(buf)
+    }
+
+    fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, Broken> {
+        self.journal.borrow_mut().push((self.name, "try_recv"));
+        match buf.first_mut() {
+            Some(first) => {
+                *first = self.mark;
+                Ok(Some((1, at(9000))))
+            }
+            None => Err(Broken),
+        }
+    }
+}
+
+fn port(name: &'static str, mark: u8, journal: &Journal, drops: &Rc<Cell<u32>>) -> Port {
+    Port {
+        name,
+        mark,
+        journal: journal.clone(),
+        drops: drops.clone(),
+    }
+}
+
+/// The words of every test's place: room for either test socket.
+const WORDS: usize = 8;
+
+/// A socket held is dropped once, when its place goes, by the table of its own type: a stream
+/// and a datagram socket each, and neither by the other's. Turned red by a drop the table does
+/// not make (a socket leaked) or one made twice.
+#[test]
+fn a_socket_is_dropped_once_by_the_table_of_its_type() {
+    let journal = Journal::default();
+    let (stream_drops, port_drops) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+    let stream = ErasedSocket::<WORDS>::stream(Probe::new("a", 3, &journal, &stream_drops));
+    let datagram = ErasedSocket::<WORDS>::datagram(port("p", 4, &journal, &port_drops));
+    assert_eq!(
+        (stream_drops.get(), port_drops.get()),
+        (0, 0),
+        "held, not dropped"
+    );
+    drop(stream);
+    assert_eq!((stream_drops.get(), port_drops.get()), (1, 0));
+    drop(datagram);
+    assert_eq!((stream_drops.get(), port_drops.get()), (1, 1));
+}
+
+/// Each call reaches the socket its place was made for: two stream sockets of one type and a
+/// datagram socket, asked in turn, each answer the socket's own and each call written down under
+/// its name. Turned red by a table that reads another socket's words, or a call forwarded to
+/// another of the trait's.
+#[test]
+fn each_call_reaches_the_socket_it_was_made_for() {
+    let journal = Journal::default();
+    let drops = Rc::new(Cell::new(0));
+    let mut a = ErasedSocket::<WORDS>::stream(Probe::new("a", 3, &journal, &drops));
+    let b = ErasedSocket::<WORDS>::stream(Probe::new("b", 5, &journal, &drops));
+    let p = ErasedSocket::<WORDS>::datagram(port("p", 9, &journal, &drops));
+    assert_eq!((a.flow(), p.flow()), (Flow::Stream, Flow::Datagram));
+
+    assert_eq!(a.write(b"0123456789"), Ok(3));
+    assert_eq!(b.write(b"0123456789"), Ok(5));
+    let mut buf = [0u8; 4];
+    assert_eq!(b.try_read(&mut buf), Ok(Some(1)));
+    assert_eq!(buf[0], 5);
+    a.wait_readable(1);
+    b.shutdown();
+    assert!(matches!(
+        a.ends(),
+        Some(StreamEnds::Ip { local, .. }) if local == at(3)
+    ));
+    assert_eq!(a.connected(), Ok(false), "not made before it was asked");
+    assert_eq!(
+        a.connected(),
+        Ok(true),
+        "the socket's own state, written in place"
+    );
+
+    assert_eq!(p.local(), Some(at(9)));
+    assert_eq!(p.send_to(at(1), b"x"), Ok(()));
+    assert_eq!(p.try_recv(&mut buf), Ok(Some((1, at(9000)))));
+    assert_eq!(buf[0], 9);
+    p.wait_readable(1);
+    assert!(p.times_out() && p.can_set_receive_timeout());
+    assert!(a.writes_now() && !p.writes_now());
+    assert!(!a.completes_into_buffer());
+
+    assert_eq!(
+        *journal.borrow(),
+        [
+            ("a", "write"),
+            ("b", "write"),
+            ("b", "try_read"),
+            ("a", "wait_readable"),
+            ("b", "shutdown"),
+            ("p", "send_to"),
+            ("p", "try_recv"),
+            ("p", "wait_readable"),
+        ]
+    );
+}
+
+/// A socket's failure is the link's as the socket names it: a stream's always ends the link, for
+/// the cause the stream gives; a datagram socket's ends none unless the socket says so. A call of
+/// the other flow's is refused and reaches no socket. Turned red by a fault read without the
+/// socket's `lost_cause_of`, or a stream's call answered by a datagram socket.
+#[test]
+fn a_failure_carries_the_cause_its_socket_names_and_the_other_flow_is_refused() {
+    let journal = Journal::default();
+    let drops = Rc::new(Cell::new(0));
+    let stream = ErasedSocket::<WORDS>::stream(Probe::new("a", 3, &journal, &drops));
+    let datagram = ErasedSocket::<WORDS>::datagram(port("p", 4, &journal, &drops));
+    assert_eq!(
+        stream.write(b""),
+        Err(SocketFault {
+            lost: Some(LostCause::OsError(7)),
+            no_room: false,
+        })
+    );
+    assert_eq!(
+        datagram.send_to(at(1), b""),
+        Err(SocketFault {
+            lost: None,
+            no_room: false,
+        })
+    );
+    journal.borrow_mut().clear();
+
+    assert_eq!(datagram.write(b"x"), Err(SocketFault::WRONG_FLOW));
+    assert_eq!(
+        datagram.try_read(&mut [0u8; 1]),
+        Err(SocketFault::WRONG_FLOW)
+    );
+    assert!(datagram.ends().is_none());
+    assert_eq!(stream.send_to(at(1), b"x"), Err(SocketFault::WRONG_FLOW));
+    assert_eq!(stream.try_recv(&mut [0u8; 1]), Err(SocketFault::WRONG_FLOW));
+    assert!(stream.local().is_none() && !stream.times_out());
+    assert!(journal.borrow().is_empty(), "no socket was asked");
+}
+
+/// A socket fits its words only when it is no longer and no more aligned than they are: what
+/// the place's compile-time check reads. Turned red by a check that reads the length alone.
+#[test]
+fn a_socket_fits_its_words_only_when_no_longer_and_no_more_aligned() {
+    #[repr(align(16))]
+    struct Wide(#[allow(dead_code)] u8);
+    assert!(ErasedSocket::<2>::fits::<[usize; 2]>());
+    assert!(!ErasedSocket::<2>::fits::<[usize; 3]>());
+    assert!(!ErasedSocket::<4>::fits::<Wide>());
+    assert!(ErasedSocket::<WORDS>::fits::<Probe>() && ErasedSocket::<WORDS>::fits::<Port>());
+}
+
+/// A socket held with atomic flags may cross threads (`Send` and `Sync`, checked at compile time by
+/// the bound below; one held with cells has neither), and a held socket moved with its place, as a
+/// value sent to another thread is, is asked there and reaches the socket it was made for.
+#[cfg(target_has_atomic = "8")]
+#[test]
+fn a_socket_held_with_atomic_flags_crosses_threads_and_moves_with_its_place() {
+    struct Shared(std::sync::Arc<std::sync::atomic::AtomicU32>);
+    impl StreamSocket for Shared {
+        type Error = Broken;
+        fn ends(&self) -> StreamEnds<'_> {
+            StreamEnds::Ip {
+                proto: LinkProto::Tcp,
+                local: at(1),
+                peer: at(2),
+            }
+        }
+        fn write(&self, bytes: &[u8]) -> Result<usize, Broken> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Ok(bytes.len())
+        }
+        fn wait_readable(&self, _timeout_ms: c_int) {}
+        fn try_read(&self, _buf: &mut [u8]) -> Result<Option<usize>, Broken> {
+            Ok(None)
+        }
+        fn shutdown(&self) {}
+    }
+    fn crosses<T: Send + Sync>() {}
+    crosses::<ErasedSocket<WORDS, AtomicBool>>();
+
+    let writes = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let held = ErasedSocket::<WORDS, AtomicBool>::stream(Shared(writes.clone()));
+    let moved = std::boxed::Box::new(held);
+    assert_eq!(moved.write(b"abc"), Ok(3));
+    assert_eq!(writes.load(std::sync::atomic::Ordering::Relaxed), 1);
+}
+
+/// The place a link holds its socket in is the fewest words that hold both a platform's socket and
+/// a stream layered over one, on this target's width of a word. Turned red by a place of a fixed
+/// number of bytes, which the layered stream outgrows on a target of 64-bit words, or by one a
+/// word larger than both need.
+#[test]
+fn the_socket_place_holds_a_platform_socket_and_a_stream_layered_over_one() {
+    let word = core::mem::size_of::<usize>();
+    let needed = PLATFORM_SOCKET_BYTES.max(core::mem::size_of::<LayeredStream>());
+    assert!(SOCKET_WORDS * word >= needed, "the place holds both");
+    assert!(
+        (SOCKET_WORDS - 1) * word < needed,
+        "no word more than both need"
+    );
+    assert!(ErasedSocket::<SOCKET_WORDS>::fits::<LayeredStream>());
+    assert!(ErasedSocket::<SOCKET_WORDS>::fits::<
+        [u8; PLATFORM_SOCKET_BYTES],
+    >());
+}

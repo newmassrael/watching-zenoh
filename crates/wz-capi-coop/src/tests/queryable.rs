@@ -9,11 +9,12 @@
 //! (`Sim::rest`), where nothing more is coming.
 
 use std::sync::{Arc, Mutex};
+use wz_session_core::query_sink::AnswerParts;
 
 use wz_capi_port::{HeldQueryId, QueryHolder, QueryableSink, SessionDrive, SessionEngine, WireKey};
 use wz_session_core::limit_binding::Quota;
 use wz_session_core::locality::Locality;
-use wz_session_core::query_sink::{QueryView, ReplyOut};
+use wz_session_core::query_sink::{QueryRef, ReplyOut};
 
 use super::entity_tables::open_under;
 use super::sim::{each_seed, Sim, SimEngine};
@@ -25,7 +26,7 @@ use crate::EngineHold;
 fn declare(
     engine: &SimEngine,
     keyexpr: &str,
-    answer: impl Fn(&dyn QueryHolder, &dyn QueryView, &mut dyn ReplyOut) + Send + Sync + 'static,
+    answer: impl Fn(&dyn QueryHolder, &QueryRef<'_>, &mut dyn ReplyOut) + Send + Sync + 'static,
 ) {
     engine
         .declare_entity_on_wire(
@@ -56,7 +57,7 @@ fn a_query_is_answered_and_its_final_follows_the_reply() {
         declare(&engine, "demo/q/**", move |_, query, out| {
             // A step from inside the callback: the session's lock is free.
             let _ = SessionDrive::read(&*reentered, false);
-            out.reply_keyed(query.keyexpr(), b"one")
+            out.send(AnswerParts::keyed(query.keyexpr, b"one"))
                 .expect("a reply on the query's own key");
         });
         sim.steps_until(&engine, 0, "the router to see the queryable", || {
@@ -70,48 +71,113 @@ fn a_query_is_answered_and_its_final_follows_the_reply() {
     });
 }
 
-/// A turn of an answer holds its link's replies once and lets them go after its Final, so the
-/// replies and the Final leave in one send, in the order they were made: from its first reply
-/// where the query is handed out of the round, and across its callbacks where the read hands the
-/// query out itself (`queries`), whose replies then raise none of their own. The CONTROL is the
-/// order: two replies, then the Final. Turned red by a turn that raises no hold (the count stays
-/// where it was), a reply that raises another beside the read's, or an answer that never lets it
-/// go (the Final then never reaches the router).
+/// [`Sim::config`] with pico's queue under `policy`, as the pico ABI builds its session's queue
+/// from the policies it opened under.
+#[cfg(all(
+    feature = "std",
+    feature = "query-replies-with-final",
+    any(feature = "threads", feature = "listen", feature = "group")
+))]
+fn under(sim: &Sim, policy: &wz_session_core::policy::SessionPolicy) -> crate::CoopConfig {
+    let config = sim.config();
+    crate::CoopConfig {
+        tx_queue: wz_session_core::session_init_params::TxQueueConf::pico_of_snapshot(
+            policy,
+            &config.limits,
+        ),
+        ..config
+    }
+}
+
+/// The router asks a query of a queryable that replies twice, on a session `config` opens: what
+/// the router heard of the answer, in its order, and how many turns of an answer held their
+/// link's replies meanwhile.
+#[cfg(all(
+    feature = "std",
+    feature = "query-replies-with-final",
+    any(feature = "threads", feature = "listen", feature = "group")
+))]
+fn two_replies_and_the_holds(sim: &Sim, config: crate::CoopConfig) -> (Vec<&'static str>, usize) {
+    let router = sim.stand_in(CatchAll::None);
+    let engine = sim.open(config);
+    declare(&engine, "demo/h/**", move |_, query, out| {
+        out.send(AnswerParts::keyed(query.keyexpr, b"one"))
+            .expect("a reply on the query's own key");
+        out.send(AnswerParts::keyed(query.keyexpr, b"two"))
+            .expect("a reply on the query's own key");
+    });
+    sim.steps_until(&engine, 0, "the router to see the queryable", || {
+        router.seen(|s| s.declares) >= 1
+    });
+    let held = engine.answers_held();
+    router.send(Command::Query(5, "demo/h/a"));
+    sim.steps_until(&engine, 0, "the replies and the final", || {
+        router.seen(|s| s.answers.len()) >= 3
+    });
+    (
+        router.seen(|s| s.answers.clone()),
+        engine.answers_held() - held,
+    )
+}
+
+/// Under the `query-replies-with-final` policy on, which upstream leaves off, a turn of an answer
+/// holds its link's replies once and lets them go after its Final, so the replies and the Final
+/// leave in one send, in the order they were made: from its first reply where the query is
+/// handed out of the round, and across its callbacks where the read hands the query out itself
+/// (`queries`), whose replies then raise none of their own. The CONTROL is the order: two
+/// replies, then the Final. Turned red by a turn that raises no hold (the count stays where it
+/// was), a reply that raises another beside the read's, an answer that never lets it go (the
+/// Final then never reaches the router), or a queue that reads anything but the policy.
 #[cfg(all(
     feature = "std",
     feature = "query-replies-with-final",
     any(feature = "threads", feature = "listen", feature = "group")
 ))]
 #[test]
-fn an_answers_replies_are_held_to_leave_with_its_final() {
+fn an_answers_replies_are_held_to_leave_with_its_final_under_the_policy() {
+    let mut policy = wz_session_core::policy::SessionPolicy::defaults();
+    policy
+        .select_query_replies_with_final(wz_session_core::policy::QueryRepliesWithFinal::On)
+        .expect("a build carrying query-replies-with-final admits it on");
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open(sim.config());
-        declare(&engine, "demo/h/**", move |_, query, out| {
-            out.reply_keyed(query.keyexpr(), b"one")
-                .expect("a reply on the query's own key");
-            out.reply_keyed(query.keyexpr(), b"two")
-                .expect("a reply on the query's own key");
-        });
-        sim.steps_until(&engine, 0, "the router to see the queryable", || {
-            router.seen(|s| s.declares) >= 1
-        });
-        let held = engine.answers_held();
-        router.send(Command::Query(5, "demo/h/a"));
-        sim.steps_until(&engine, 0, "the replies and the final", || {
-            router.seen(|s| s.answers.len()) >= 3
-        });
+        let (answers, held) = two_replies_and_the_holds(&sim, under(&sim, &policy));
         assert_eq!(
-            router.seen(|s| s.answers.clone()),
+            answers,
             vec!["reply", "reply", "final"],
             "CONTROL: the replies, then the Final"
         );
         assert_eq!(
-            engine.answers_held() - held,
-            1,
+            held, 1,
             "one hold for the turn, raised by its first reply and let go after its Final"
         );
+    });
+}
+
+/// Under the `query-replies-with-final` policy off, the default, no turn of an answer holds its
+/// link's replies, as zenoh-pico sends each reply as its callback makes it and the Final after
+/// them: the router hears the same answer in the same order. The CONTROL is the order. Turned red
+/// by a hold raised whatever the policy.
+#[cfg(all(
+    feature = "std",
+    feature = "query-replies-with-final",
+    any(feature = "threads", feature = "listen", feature = "group")
+))]
+#[test]
+fn an_answers_replies_are_not_held_under_the_policy_off() {
+    let mut policy = wz_session_core::policy::SessionPolicy::defaults();
+    policy
+        .select_query_replies_with_final(wz_session_core::policy::QueryRepliesWithFinal::Off)
+        .expect("every build admits query-replies-with-final off");
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (answers, held) = two_replies_and_the_holds(&sim, under(&sim, &policy));
+        assert_eq!(
+            answers,
+            vec!["reply", "reply", "final"],
+            "CONTROL: the replies, then the Final"
+        );
+        assert_eq!(held, 0, "no turn held its replies");
     });
 }
 
@@ -128,7 +194,7 @@ fn a_query_between_pushes_is_answered_then_finalled_once() {
         let router = sim.stand_in(CatchAll::None);
         let engine = sim.open(sim.config());
         declare(&engine, "demo/between/**", move |_, query, out| {
-            out.reply_keyed(query.keyexpr(), b"one")
+            out.send(AnswerParts::keyed(query.keyexpr, b"one"))
                 .expect("a reply on the query's own key");
         });
         sim.steps_until(&engine, 0, "the router to see the queryable", || {
@@ -182,7 +248,7 @@ fn a_kept_query_holds_its_final_until_it_is_dropped() {
 
         let held = kept.lock().unwrap().take().expect("the kept query");
         engine.reply_held(held, "demo/k/a", &mut |out| {
-            out.reply_keyed("demo/k/a", b"later")
+            out.send(AnswerParts::keyed("demo/k/a", b"later"))
                 .expect("a reply on the query's own key");
         });
         sim.steps_until(&engine, 0, "the late reply", || {
@@ -222,7 +288,7 @@ fn replies_to_a_kept_query_take_no_keep_and_its_release_sends_the_final() {
         let held = kept.lock().unwrap().take().expect("the kept query");
         for payload in [&b"one"[..], &b"two"[..]] {
             engine.reply_held(held, "demo/t/a", &mut |out| {
-                out.reply_keyed("demo/t/a", payload)
+                out.send(AnswerParts::keyed("demo/t/a", payload))
                     .expect("a reply on the query's own key");
             });
         }
@@ -261,7 +327,7 @@ fn a_query_two_queryables_answer_hears_both_replies_before_its_one_final() {
         let engine = sim.open(sim.config());
         for keyexpr in ["demo/two/**", "demo/two/*"] {
             declare(&engine, keyexpr, move |_, query, out| {
-                out.reply_keyed(query.keyexpr(), b"one")
+                out.send(AnswerParts::keyed(query.keyexpr, b"one"))
                     .expect("a reply on the query's own key");
             });
         }
@@ -296,7 +362,7 @@ fn a_query_one_of_two_queryables_keeps_sends_its_final_after_the_keep() {
             *slot.lock().unwrap() = holder.keep_query(query).expect("room to keep the query");
         });
         declare(&engine, "demo/keep2/*", move |_, query, out| {
-            out.reply_keyed(query.keyexpr(), b"now")
+            out.send(AnswerParts::keyed(query.keyexpr, b"now"))
                 .expect("a reply on the query's own key");
         });
         sim.steps_until(&engine, 0, "the router to see the queryables", || {
@@ -415,10 +481,11 @@ fn replies_go_out_as_they_are_made_with_no_count_and_the_payload_bound() {
         let (refusal, slot) = (refused.clone(), kept.clone());
         declare(&engine, "demo/r/**", move |holder, query, out| {
             for _ in 0..many {
-                out.reply_keyed(query.keyexpr(), b"small")
+                out.send(AnswerParts::keyed(query.keyexpr, b"small"))
                     .expect("a reply under the bound");
             }
-            *refusal.lock().unwrap() = Some(out.reply_keyed(query.keyexpr(), &[0u8; 17]));
+            *refusal.lock().unwrap() =
+                Some(out.send(AnswerParts::keyed(query.keyexpr, &[0u8; 17])));
             *slot.lock().unwrap() = holder.keep_query(query).expect("room to keep the query");
         });
         sim.steps_until(&engine, 0, "the router to see the queryable", || {
@@ -435,7 +502,7 @@ fn replies_go_out_as_they_are_made_with_no_count_and_the_payload_bound() {
         );
         let held = kept.lock().unwrap().take().expect("the kept query");
         engine.reply_held(held, "demo/r/a", &mut |out| {
-            out.reply_keyed("demo/r/a", b"later")
+            out.send(AnswerParts::keyed("demo/r/a", b"later"))
                 .expect("a reply on the query's own key");
         });
         engine.release_held(held);
@@ -540,7 +607,7 @@ fn keeping_answering_and_letting_go_of_a_query_allocate_nothing() {
             let (held, keeping) = kept.lock().unwrap().take().expect("the kept query");
             let answering = counted(|| {
                 engine.reply_held(held, "demo/z/a", &mut |out| {
-                    out.reply_keyed("demo/z/a", b"late")
+                    out.send(AnswerParts::keyed("demo/z/a", b"late"))
                         .expect("a reply on the query's own key");
                 });
             });

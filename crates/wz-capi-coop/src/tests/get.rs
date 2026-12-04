@@ -373,13 +373,6 @@ fn a_latest_get_hands_each_key_it_held_after_its_final() {
             .collect();
         keys.sort_unstable();
         assert_eq!(keys, ["demo/m/a", "demo/m/b", "demo/m/b/c/deeper"]);
-        // A build whose read hands each reply to its get itself keeps no round to refuse one a place.
-        #[cfg(wz_round)]
-        assert_eq!(
-            engine.round_counts().held_over,
-            0,
-            "no reply was refused a place"
-        );
     });
 }
 
@@ -582,7 +575,6 @@ fn a_get_between_long_reads_ends_at_its_deadline() {
 /// still. CONTROL: each get is answered, after a first get and a rest that serve whatever the open
 /// left owed. Turned red by a leg held as a write of the face's tables (`registry::leg_place`),
 /// which owes the bookkeeping at the face's next look, once a get.
-#[cfg(not(wz_round))]
 #[test]
 fn a_run_of_answered_gets_runs_no_bookkeeping() {
     const GETS: usize = 20;
@@ -616,8 +608,8 @@ fn a_run_of_answered_gets_runs_no_bookkeeping() {
 /// get's and a ResponseFinal ends the leg it answers, the session's own ask, so neither stages
 /// anything for that peer and no read settles the face for them (`Dispatch::settle`). CONTROL:
 /// each get is answered and ended by its Final. Turned red by a reply that puts off a drain to the
-/// end of its frame (`after_pushes`, of `DirectSink`'s Final or of `FaceDispatch`'s replies),
-/// which settles the face once a get.
+/// end of its frame (`after_pushes`, of `DirectSink`'s Final), which settles
+/// the face once a get.
 #[test]
 fn a_run_of_answered_gets_settles_no_face() {
     const GETS: usize = 8;
@@ -1297,6 +1289,50 @@ fn a_peer_passes_over_a_face_whose_link_ended_and_a_client_is_refused() {
                 assert!(ended(&leg), "and ends before it returns");
             }
             assert!(key.is_ok(), "{whatami:?}: the key is declared: {key:?}");
+        });
+    }
+}
+
+/// A get's leg whose send a link refuses takes that link's face out of the view at the refusal,
+/// before the get returns, in every form of the session: sent under the session's lock
+/// (`Core::exclude_refused_now`) as written from a plan after it (`CoopEngine::leg_refused`),
+/// so how the session takes its locks does not decide what a later operation finds. The link's
+/// writer is lost (`Sim::lose_writes_to`): the first get's write is dropped, which closes the
+/// face's gate, and the second get's leg is refused at it, a client's as the link's refusal and
+/// a peer's as a link that ended. The CONTROL is the first get, issued with no face out of the
+/// view. Turned red by a form whose refused leg leaves its face in the view.
+#[cfg(feature = "declaration-refusal-excludes")]
+#[test]
+fn a_get_leg_a_link_refuses_takes_its_face_out_of_the_view_in_every_form() {
+    for whatami in [WhatAmI::Client, WhatAmI::Peer] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (_router, engine) = opened(
+                &sim,
+                CoopConfig {
+                    whatami,
+                    ..sim.config()
+                },
+                Command::Silence,
+            );
+            sim.lose_writes_to(STAND_IN_AT);
+            let (issued, _first) = ask(&engine, "demo/x/a", &remote_get(), None, None);
+            assert_eq!(
+                issued,
+                Ok(1),
+                "CONTROL: {whatami:?}: the first get's leg is written"
+            );
+            assert_eq!(
+                engine.excluded_faces(),
+                0,
+                "CONTROL: {whatami:?}: no face is out of the view"
+            );
+            let _ = ask(&engine, "demo/x/b", &remote_get(), None, None);
+            assert_eq!(
+                engine.excluded_faces(),
+                1,
+                "{whatami:?}: the refusing link's face left the view at the refusal"
+            );
         });
     }
 }

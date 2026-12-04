@@ -24,7 +24,7 @@
 //! original `SourceInfo` and a subscriber re-keys it by its sequence
 //! number. wz now mirrors this: each [`CachedSample`] stores the full
 //! [`SourceInfo`] (R311y76), and `answer_from_ring` replies it via
-//! [`ReplyOut::reply_keyed_sourced`] (R311y75), which threads the
+//! [`AnswerParts::keyed_meta`](wz_session_core::query_sink::AnswerParts::keyed_meta), which threads the
 //! `(zid, eid, sn)` onto the inner Put-body source_info ext (id 0x01).
 //! The wire EMISSION is gated `reply-source-info` at the codec: OFF (the
 //! default for `ext-pubsub-advanced-cache` alone) the recovery reply is
@@ -49,10 +49,11 @@
 #[cfg(any(test, feature = "cache-heap"))]
 use alloc::collections::VecDeque;
 use alloc::sync::Arc;
+use wz_session_core::query_sink::AnswerParts;
 
 use wz_session_core::publish_options::PublishError;
 use wz_session_core::qos::{CongestionControl, Priority};
-use wz_session_core::query_sink::{QueryView, ReplyMeta, ReplyOut};
+use wz_session_core::query_sink::{QueryRef, ReplyMeta, ReplyOut};
 use wz_session_core::sample::{
     EncodingHint, EncodingRef, QosLevel, SampleKind, SourceInfo, TimestampHint,
 };
@@ -77,14 +78,14 @@ pub struct CachedSample {
     /// The sample's source identity `(zid, eid, sn)`, or `None` under
     /// timestamp / no sequencing (a publisher that stamps no `SourceInfo`).
     /// The `_sn` range filter reads `sn` from it, and a recovery reply
-    /// re-stamps it ([`ReplyOut::reply_keyed_sourced`]) so a subscriber
+    /// re-stamps it ([`AnswerParts::keyed_meta`](wz_session_core::query_sink::AnswerParts::keyed_meta)) so a subscriber
     /// re-keys / reorders the retransmitted sample — zenoh caches the whole
     /// `Sample` with its `SourceInfo`, so the cached source identity ==
     /// the wire's. The SSOT for the sample's source: the publisher builds
     /// ONE `SourceInfo` for both the wire publish and this cache entry.
     pub source_info: Option<SourceInfo>,
     /// The sample's timestamp (the publisher stamps every cached put), used
-    /// to order replies and stamp them back ([`ReplyOut::reply_keyed_sourced`]).
+    /// to order replies and stamp them back ([`AnswerParts::keyed_meta`](wz_session_core::query_sink::AnswerParts::keyed_meta)).
     pub timestamp: TimestampHint,
     /// R311y561 — whether the retained sample was a PUT or a DELETE.
     ///
@@ -94,8 +95,8 @@ pub struct CachedSample {
     /// entirely — replaying a Del as a Put would RESURRECT a deleted key on a
     /// recovering subscriber, which is strictly worse than losing the
     /// retraction. With the kind stored, `answer_from_ring` dispatches the
-    /// reply arm ([`ReplyOut::reply_keyed_sourced`] vs
-    /// [`ReplyOut::reply_keyed_del_sourced`]) and deletes are retained like any
+    /// reply arm ([`AnswerParts::keyed_meta`](wz_session_core::query_sink::AnswerParts::keyed_meta) vs
+    /// [`AnswerParts::keyed_del_meta`](wz_session_core::query_sink::AnswerParts::keyed_del_meta)) and deletes are retained like any
     /// other sample.
     pub kind: SampleKind,
     /// R311y562 — the sample's value ENCODING, replayed on recovery.
@@ -695,7 +696,7 @@ impl CacheStore {
     pub fn query_handler(
         &self,
         now: impl Fn() -> u64 + Send + Sync + 'static,
-    ) -> impl Fn(&dyn QueryView, &mut dyn ReplyOut) + Send + Sync + 'static {
+    ) -> impl Fn(&QueryRef<'_>, &mut dyn ReplyOut) + Send + Sync + 'static {
         self.query_handler_reading(now, wz_session_core::time_range::core_float)
     }
 
@@ -708,20 +709,24 @@ impl CacheStore {
         &self,
         now: impl Fn() -> u64 + Send + Sync + 'static,
         read: wz_session_core::time_range::FloatRead,
-    ) -> impl Fn(&dyn QueryView, &mut dyn ReplyOut) + Send + Sync + 'static {
+    ) -> impl Fn(&QueryRef<'_>, &mut dyn ReplyOut) + Send + Sync + 'static {
+        self.query_handler_filtering(now, TimeGrammar(read))
+    }
+
+    /// [`Self::query_handler`], a query's `_time` range read by `filter`: zenoh's whole grammar
+    /// ([`TimeGrammar`]) or zenoh-pico's reading ([`PicoTimeReader`]), as the host's session
+    /// says.
+    pub fn query_handler_filtering<F: TimeFilter + Send + Sync + 'static>(
+        &self,
+        now: impl Fn() -> u64 + Send + Sync + 'static,
+        filter: F,
+    ) -> impl Fn(&QueryRef<'_>, &mut dyn ReplyOut) + Send + Sync + 'static {
         let samples = Arc::clone(&self.samples);
         let replies_config = self.replies_config;
-        move |view: &dyn QueryView, out: &mut dyn ReplyOut| {
+        move |view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
             let now_ntp64 = now();
             samples.with_held(&mut |held| {
-                answer_from_ring(
-                    held,
-                    view,
-                    &mut *out,
-                    now_ntp64,
-                    replies_config,
-                    &TimeGrammar(read),
-                );
+                answer_from_ring(held, view, &mut *out, now_ntp64, replies_config, &filter);
             });
         }
     }
@@ -945,7 +950,7 @@ impl CacheRows {
     pub fn answer<F: TimeFilter>(
         &self,
         span: &mut [u8],
-        view: &dyn QueryView,
+        view: &QueryRef<'_>,
         out: &mut dyn ReplyOut,
         now_ntp64: u64,
         filter: &F,
@@ -978,13 +983,13 @@ impl CacheRows {
 /// concrete keyexpr + timestamp).
 fn answer_from_ring<R: HeldSamples + ?Sized, F: TimeFilter>(
     ring: &R,
-    view: &dyn QueryView,
+    view: &QueryRef<'_>,
     out: &mut dyn ReplyOut,
     now_ntp64: u64,
     replies_config: RepliesConfig,
     filter: &F,
 ) {
-    let params = cache_params(view.parameters());
+    let params = cache_params(view.parameters);
     let sn_range = params.sn.map(parse_sn_range);
     // Read as upstream reads it, a `u32`: a cap past one caps no ring's samples, as no cap does.
     let max = params
@@ -1044,7 +1049,7 @@ fn answer_from_ring<R: HeldSamples + ?Sized, F: TimeFilter>(
         // no arm had an attachment slot alongside a timestamp, so a recovered
         // sample arrived stripped of both. The Del arm carries neither, and
         // that is the wire's rule rather than a leftover — see
-        // [`ReplyOut::reply_keyed_del_meta`].
+        // `AnswerParts::keyed_del_meta`.
         // R2596 — `replies_config` OVERRIDES the query's QoS on every reply,
         // both arms, which is what upstream's `SampleBuilder` chain and pico's
         // `z_query_reply_options_t` each do. Set on the shared `meta` so the
@@ -1060,12 +1065,12 @@ fn answer_from_ring<R: HeldSamples + ?Sized, F: TimeFilter>(
         #[cfg(feature = "transport-shm")]
         let meta = meta.with_shared(s.shared);
         let staged = match s.kind {
-            SampleKind::Put => out.reply_keyed_meta(
+            SampleKind::Put => out.send(AnswerParts::keyed_meta(
                 s.keyexpr,
                 s.bytes,
                 meta.with_encoding(s.encoding).with_attachment(s.attachment),
-            ),
-            SampleKind::Del => out.reply_keyed_del_meta(s.keyexpr, meta),
+            )),
+            SampleKind::Del => out.send(AnswerParts::keyed_del_meta(s.keyexpr, meta)),
         };
         // A refused sample is warned about and the replay goes on to the
         // next, as upstream's does (`zenoh-ext/src/advanced_cache.rs`

@@ -29,28 +29,107 @@ use core::ffi::c_void;
 
 use wz_capi_port::observation::snapshot;
 use wz_capi_port::observation::Refusal;
+use wz_platform::os::StaticMutex;
 
+use crate::ffi::SendPtr;
 use crate::result::{ZResult, Z_ERR_GENERIC, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK};
 use crate::session::{session_handle, z_loaned_session_t};
 
-/// What a source writes: the readings it has, and which of them it has.
-///
-/// `available` is the bits [`ZEXT_SNAPSHOT_HAS_CPU`], `_HAS_HEAP` and `_HAS_TASKS`; a field whose
-/// bit is clear is not read, whatever the source left in it.
-#[allow(non_camel_case_types)]
-pub type zext_resource_reading_t = snapshot::ResourceReadingC;
-
-/// The program's resource source: fills `out` and returns 0, or returns anything else when it
-/// cannot answer at all, which takes the snapshot with no part available.
-#[allow(non_camel_case_types)]
-pub type zext_snapshot_source_fn = snapshot::SourceFn;
+/// The parts of a reading a source answers, the `ZEXT_SNAPSHOT_HAS_*` bits below.
+pub type zext_snapshot_parts_t = u8;
 
 /// The source answers the CPU use.
-pub const ZEXT_SNAPSHOT_HAS_CPU: u8 = snapshot::AVAILABLE_CPU;
+pub const ZEXT_SNAPSHOT_HAS_CPU: zext_snapshot_parts_t = snapshot::AVAILABLE_CPU;
 /// The source answers the heap.
-pub const ZEXT_SNAPSHOT_HAS_HEAP: u8 = snapshot::AVAILABLE_HEAP;
+pub const ZEXT_SNAPSHOT_HAS_HEAP: zext_snapshot_parts_t = snapshot::AVAILABLE_HEAP;
 /// The source answers the task count.
-pub const ZEXT_SNAPSHOT_HAS_TASKS: u8 = snapshot::AVAILABLE_TASKS;
+pub const ZEXT_SNAPSHOT_HAS_TASKS: zext_snapshot_parts_t = snapshot::AVAILABLE_TASKS;
+
+/// What a source writes: the readings it has, and which of them it has. 32 bytes on every target,
+/// `struct_size` taking 8 on each.
+///
+/// `available` is the bits [`ZEXT_SNAPSHOT_HAS_CPU`], `_HAS_HEAP` and `_HAS_TASKS`; a field whose
+/// bit is clear is not read, whatever the source left in it. The library hands the source this
+/// struct with `struct_size` set to its bytes and every field zeroed, and the source writes no
+/// byte past `struct_size`: a field is only ever added at the end, so a source compiled before it
+/// leaves it unanswered.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct zext_resource_reading_t {
+    /// The bytes of the struct the library hands the source.
+    pub struct_size: usize,
+    /// Zero, and no bytes on a 64-bit target: the rest of the struct lies where it does on every
+    /// target.
+    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
+    /// Which of the readings the source answers.
+    pub available: zext_snapshot_parts_t,
+    /// Zero.
+    pub reserved: u8,
+    /// How much of the time the CPU was busy since the last reading, in thousandths.
+    pub cpu_permille: u16,
+    /// How many tasks the node runs.
+    pub tasks: u16,
+    /// Zero.
+    pub reserved2: u16,
+    /// Bytes on the heap in use now.
+    pub heap_in_use: u64,
+    /// The most bytes there have been in use.
+    pub heap_high_water: u64,
+}
+
+impl Default for zext_resource_reading_t {
+    /// Nothing answered, sized as this build's struct.
+    fn default() -> Self {
+        Self {
+            struct_size: core::mem::size_of::<Self>(),
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
+            available: 0,
+            reserved: 0,
+            cpu_permille: 0,
+            tasks: 0,
+            reserved2: 0,
+            heap_in_use: 0,
+            heap_high_water: 0,
+        }
+    }
+}
+
+/// The program's resource source: fills `out` and answers `Z_OK`, or answers any other code
+/// when it cannot answer at all, which takes the snapshot with no part available.
+pub type zext_snapshot_source_fn =
+    unsafe extern "C" fn(out: *mut zext_resource_reading_t, context: *mut c_void) -> ZResult;
+
+/// The source the program set, in this ABI's form; the sampler reads it through [`read_source`].
+#[derive(Clone, Copy)]
+struct Source {
+    read: zext_snapshot_source_fn,
+    context: SendPtr,
+}
+
+static SOURCE: StaticMutex<Option<Source>> = StaticMutex::new(None);
+
+/// The source the sampler calls: the program's, handed this ABI's struct and its context last,
+/// its answer copied into the sampler's reading.
+unsafe extern "C" fn read_source(
+    _context: *mut c_void,
+    out: *mut snapshot::ResourceReadingC,
+) -> i8 {
+    let Some(source) = *SOURCE.get().lock() else {
+        return Z_ERR_GENERIC;
+    };
+    let mut reading = zext_resource_reading_t::default();
+    let code = (source.read)(&mut reading, source.context.0);
+    if code != Z_OK {
+        return code;
+    }
+    let out = &mut *out;
+    out.available = reading.available;
+    out.cpu_permille = reading.cpu_permille;
+    out.tasks = reading.tasks;
+    out.heap_in_use = reading.heap_in_use;
+    out.heap_high_water = reading.heap_high_water;
+    Z_OK
+}
 
 /// The latest snapshot as the admin space's JSON document, or `None` before the program has taken
 /// the first one: the node does not sample on its own, so there is nothing to say until it is
@@ -81,7 +160,18 @@ pub unsafe extern "C" fn zext_snapshot_set_source(
     context: *mut c_void,
 ) -> ZResult {
     crate::ffi::guarded(|| {
-        snapshot::set_source(read, context);
+        let mut source = SOURCE.get().lock();
+        *source = read.map(|read| Source {
+            read,
+            context: SendPtr(context),
+        });
+        let sampled: Option<snapshot::SourceFn> = if source.is_some() {
+            Some(read_source)
+        } else {
+            None
+        };
+        // SAFETY: `read_source` reads its source from `SOURCE` alone and may run on any thread.
+        snapshot::set_source(sampled, core::ptr::null_mut());
         Z_OK
     })
 }
@@ -107,7 +197,7 @@ pub unsafe extern "C" fn zext_snapshot_poll(session: *const z_loaned_session_t) 
 /// How many bytes `zext_snapshot_read` writes: the size of the snapshot of this build, which
 /// grows with `SNAPSHOT_HISTOGRAM_BUCKETS`.
 #[no_mangle]
-pub extern "C" fn zext_snapshot_size() -> usize {
+pub extern "C" fn zext_snapshot_get_size() -> usize {
     snapshot::size()
 }
 
@@ -115,7 +205,7 @@ pub extern "C" fn zext_snapshot_size() -> usize {
 /// to `length`. The record is little-endian and starts with its own layout version and size, so a
 /// reader of an older build can tell a newer one.
 /// `Z_ERR_GENERIC` before the first snapshot, `Z_ERR_OVERFLOW` when `capacity` is less than
-/// `zext_snapshot_size`, `Z_ERR_NULL` for a null `out` or `length`.
+/// `zext_snapshot_get_size`, `Z_ERR_NULL` for a null `out` or `length`.
 ///
 /// # Safety
 /// `out` is writable for `capacity` bytes and `length` for one `size_t`.
@@ -140,4 +230,101 @@ pub unsafe extern "C" fn zext_snapshot_read(
             Err(refusal) => code(refusal),
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::mem::{offset_of, size_of};
+
+    #[test]
+    fn the_reading_has_the_layout_the_header_declares() {
+        assert_eq!(offset_of!(zext_resource_reading_t, struct_size), 0);
+        assert_eq!(offset_of!(zext_resource_reading_t, available), 8);
+        assert_eq!(offset_of!(zext_resource_reading_t, reserved), 9);
+        assert_eq!(offset_of!(zext_resource_reading_t, cpu_permille), 10);
+        assert_eq!(offset_of!(zext_resource_reading_t, tasks), 12);
+        assert_eq!(offset_of!(zext_resource_reading_t, reserved2), 14);
+        assert_eq!(offset_of!(zext_resource_reading_t, heap_in_use), 16);
+        assert_eq!(offset_of!(zext_resource_reading_t, heap_high_water), 24);
+        assert_eq!(size_of::<zext_resource_reading_t>(), 32);
+    }
+
+    /// What the test's platform answers, and the size it was handed.
+    struct Answer {
+        cpu: core::cell::Cell<Option<u16>>,
+        handed: core::cell::Cell<usize>,
+    }
+
+    /// Answers what `*context` says, as a platform does: the CPU and the heap, or nothing at all
+    /// when the context holds `None`. Records the size it was handed.
+    unsafe extern "C" fn platform(
+        out: *mut zext_resource_reading_t,
+        context: *mut c_void,
+    ) -> ZResult {
+        let answer = &*context.cast::<Answer>();
+        answer.handed.set((*out).struct_size);
+        let Some(cpu) = answer.cpu.get() else {
+            return Z_ERR_GENERIC;
+        };
+        (*out).available = ZEXT_SNAPSHOT_HAS_CPU | ZEXT_SNAPSHOT_HAS_HEAP;
+        (*out).cpu_permille = cpu;
+        (*out).heap_in_use = 4096;
+        (*out).heap_high_water = 8192;
+        Z_OK
+    }
+
+    /// The sampler reads the program's source through this ABI's struct, the context handed last:
+    /// its answer is copied, its refusal passed on, and with no source nothing is answered.
+    #[test]
+    fn the_sampler_reads_the_program_s_source_through_its_own_struct() {
+        let answer = Answer {
+            cpu: core::cell::Cell::new(Some(250)),
+            handed: core::cell::Cell::new(0),
+        };
+        *SOURCE.get().lock() = Some(Source {
+            read: platform,
+            context: SendPtr((&answer as *const Answer).cast_mut().cast()),
+        });
+        let mut out = snapshot::ResourceReadingC::default();
+        // SAFETY: the sampler's struct, and a source whose context is the local above.
+        assert_eq!(
+            unsafe { read_source(core::ptr::null_mut(), &mut out) },
+            Z_OK
+        );
+        assert_eq!(answer.handed.get(), size_of::<zext_resource_reading_t>());
+        assert_eq!(
+            (
+                out.available,
+                out.cpu_permille,
+                out.tasks,
+                out.heap_in_use,
+                out.heap_high_water
+            ),
+            (
+                ZEXT_SNAPSHOT_HAS_CPU | ZEXT_SNAPSHOT_HAS_HEAP,
+                250,
+                0,
+                4096,
+                8192
+            )
+        );
+        assert_eq!(out.struct_size, size_of::<snapshot::ResourceReadingC>());
+
+        answer.cpu.set(None);
+        let mut out = snapshot::ResourceReadingC::default();
+        // SAFETY: as above.
+        assert_eq!(
+            unsafe { read_source(core::ptr::null_mut(), &mut out) },
+            Z_ERR_GENERIC
+        );
+        assert_eq!(out.available, 0, "a refusal answers nothing");
+
+        *SOURCE.get().lock() = None;
+        // SAFETY: as above.
+        assert_eq!(
+            unsafe { read_source(core::ptr::null_mut(), &mut out) },
+            Z_ERR_GENERIC
+        );
+    }
 }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! `zext_config_drive`: how the session a config opens is driven, chosen at the open, and the
+//! `zext_config_set_drive`: how the session a config opens is driven, chosen at the open, and the
 //! drive thread of a session the application drives.
 //!
 //! A door wz has and zenoh-pico does not, declared in `zext.h` beside `zext_session_step`, in the
@@ -39,7 +39,7 @@ use crate::result::ZEXT_ERR_UNSUPPORTED;
 #[cfg(feature = "config-drive")]
 use crate::result::{Z_EINVAL, Z_ERR_NULL, Z_OK};
 
-/// How a session is driven (`zext_config_drive`).
+/// How a session is driven (`zext_config_set_drive`).
 pub type zext_drive_t = u8;
 /// The library's read task drives the session: the default.
 pub const ZEXT_DRIVE_LIBRARY: zext_drive_t = 0;
@@ -79,7 +79,7 @@ impl Drive {
 /// `config` is null or a loaned config.
 #[cfg(feature = "config-drive")]
 #[no_mangle]
-pub unsafe extern "C" fn zext_config_drive(
+pub unsafe extern "C" fn zext_config_set_drive(
     config: *mut z_loaned_config_t,
     drive: zext_drive_t,
 ) -> ZResult {
@@ -237,17 +237,17 @@ mod tests {
     fn the_drive_door_refuses_what_it_does_not_take() {
         // SAFETY: a config of this frame, dropped once at the end; null is a case the door handles.
         unsafe {
-            assert_eq!(zext_config_drive(core::ptr::null_mut(), 0), Z_ERR_NULL);
+            assert_eq!(zext_config_set_drive(core::ptr::null_mut(), 0), Z_ERR_NULL);
             let mut config: z_owned_config_t = core::mem::zeroed();
             assert_eq!(z_config_default(&mut config), Z_OK);
             let loaned = z_config_loan_mut(&mut config);
-            assert_eq!(zext_config_drive(loaned, 7), Z_EINVAL);
-            assert_eq!(zext_config_drive(loaned, ZEXT_DRIVE_LIBRARY), Z_OK);
+            assert_eq!(zext_config_set_drive(loaned, 7), Z_EINVAL);
+            assert_eq!(zext_config_set_drive(loaned, ZEXT_DRIVE_LIBRARY), Z_OK);
             #[cfg(not(feature = "engine-tokio"))]
-            assert_eq!(zext_config_drive(loaned, ZEXT_DRIVE_APPLICATION), Z_OK);
+            assert_eq!(zext_config_set_drive(loaned, ZEXT_DRIVE_APPLICATION), Z_OK);
             #[cfg(feature = "engine-tokio")]
             assert_eq!(
-                zext_config_drive(loaned, ZEXT_DRIVE_APPLICATION),
+                zext_config_set_drive(loaned, ZEXT_DRIVE_APPLICATION),
                 ZEXT_ERR_UNSUPPORTED
             );
             z_config_drop(z_config_move(&mut config));
@@ -309,7 +309,7 @@ mod tests {
             let mut config: z_owned_config_t = core::mem::zeroed();
             assert_eq!(z_config_default(&mut config), Z_OK);
             assert_eq!(
-                zext_config_drive(z_config_loan_mut(&mut config), ZEXT_DRIVE_APPLICATION),
+                zext_config_set_drive(z_config_loan_mut(&mut config), ZEXT_DRIVE_APPLICATION),
                 Z_OK
             );
             let mut session: z_owned_session_t = core::mem::zeroed();
@@ -341,9 +341,7 @@ mod world_tests {
     use crate::abi::{z_moved_bytes_t, z_owned_bytes_t};
     use crate::result::{ZEXT_ERR_APP_DRIVEN, Z_ERR_SESSION_CLOSED, Z_ERR_TRANSPORT_NOT_AVAILABLE};
     use crate::session::{engine_held, session_handle};
-    use crate::session_step::{
-        zext_session_step, zext_session_step_report, zext_session_step_report_t,
-    };
+    use crate::session_step::{zext_session_step, zext_session_step_report_t};
     use crate::sim_world::{Node, World};
     use crate::{
         z_close, z_closure_sample, z_closure_sample_move, z_declare_subscriber,
@@ -428,8 +426,7 @@ mod world_tests {
         assert_eq!(put(&driven), Z_ERR_TRANSPORT_NOT_AVAILABLE);
         let mut report = zext_session_step_report_t::default();
         // SAFETY: the test's session, on its drive thread, and a report of this frame.
-        let stepped =
-            unsafe { zext_session_step_report(z_session_loan(driven.place()), 0, &mut report) };
+        let stepped = unsafe { zext_session_step(z_session_loan(driven.place()), 0, &mut report) };
         assert_eq!(stepped, Z_OK);
         assert_eq!(
             (report.writes_not_sent, report.sends_not_made),
@@ -440,8 +437,7 @@ mod world_tests {
             faces_up(&driven) == 1
         });
         // SAFETY: as above.
-        let stepped =
-            unsafe { zext_session_step_report(z_session_loan(driven.place()), 0, &mut report) };
+        let stepped = unsafe { zext_session_step(z_session_loan(driven.place()), 0, &mut report) };
         assert_eq!(stepped, Z_OK);
         assert_eq!(report.faces_up, 1);
         assert_eq!(
@@ -472,7 +468,7 @@ mod world_tests {
                     // SAFETY: the test's session, standing until the thread is joined.
                     unsafe {
                         (
-                            zext_session_step(z_session_loan(session), 0),
+                            zext_session_step(z_session_loan(session), 0, core::ptr::null_mut()),
                             z_close(z_session_loan_mut(session), core::ptr::null()),
                         )
                     }
@@ -496,7 +492,7 @@ mod world_tests {
             );
             assert!(!zp_read_task_is_running(z_session_loan(driven.place())));
             assert_eq!(
-                zext_session_step(z_session_loan(driven.place()), 0),
+                zext_session_step(z_session_loan(driven.place()), 0, core::ptr::null_mut()),
                 Z_OK,
                 "CONTROL: the drive thread steps the session the other thread could not close"
             );
@@ -570,7 +566,7 @@ mod world_tests {
     /// One step of `node`'s session, on its drive thread, and what it answered.
     fn step(node: &Node) -> ZResult {
         // SAFETY: a session of the world's, on the test's thread, which drives it.
-        unsafe { zext_session_step(z_session_loan(node.place()), 0) }
+        unsafe { zext_session_step(z_session_loan(node.place()), 0, core::ptr::null_mut()) }
     }
 
     /// An application-driven session whose listener the program answers as under way, a stream

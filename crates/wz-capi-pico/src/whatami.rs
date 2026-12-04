@@ -54,12 +54,12 @@ pub unsafe extern "C" fn z_whatami_to_view_string(
     str_out: *mut z_view_string_t,
 ) -> ZResult {
     if str_out.is_null() {
-        return crate::result::Z_ERR_INVALID;
+        return crate::result::Z_EINVAL;
     }
     let idx = whatami as usize;
     let (text, res) = match WHATAMI_STRINGS.get(idx) {
         Some(text) if idx != 0 => (*text, crate::result::Z_OK),
-        _ => (WHATAMI_STRINGS[0], crate::result::Z_ERR_INVALID),
+        _ => (WHATAMI_STRINGS[0], crate::result::Z_EINVAL),
     };
     // The rendered strings are `'static`, so the view aliases program storage
     // that outlives any caller — the same lifetime pico's own map has.

@@ -269,7 +269,7 @@ fn a_snapshot_past_its_table_is_refused_whole_and_sends_nothing() {
 /// declaration's dispatch that leaves the engine's word of ended gets unset (`note_ended_gets` in
 /// `CoopEngine::dispatch_records`): the end then waits for a later look at the face, which a face
 /// that brings nothing more makes no sooner than its life or the snapshot's deadline is due.
-#[cfg(all(feature = "std", not(wz_round)))]
+#[cfg(feature = "std")]
 #[test]
 fn a_snapshot_its_final_ends_is_handed_out_by_the_read_that_read_the_final() {
     let router = Router::start(CatchAll::None);
