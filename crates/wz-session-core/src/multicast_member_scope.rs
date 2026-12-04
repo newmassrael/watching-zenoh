@@ -954,6 +954,7 @@ mod tests {
                 #[cfg(all(feature = "transport-stats", feature = "alloc"))]
                 let mut count = |_: &crate::network_message::RecordClass<'_>| {};
                 let walk = LentWalk::new(
+                    crate::ext_admit::ChainRules::BUILD,
                     &payload,
                     true,
                     1,
