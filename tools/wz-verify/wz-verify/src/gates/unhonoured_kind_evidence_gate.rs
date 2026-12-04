@@ -1350,7 +1350,9 @@ mod tests {
         // Two spellings on one line: one site per spelling, as Python counts them when its
         // set of spellings yields the slash form first.
         assert_eq!(lines_of("x aa/bb aa.bb\naa/bb.\n"), [1, 1, 2]);
-        assert!(disclaimer("NOT-THIS-KEY: cc/dd.", "cc/dd"));
+        assert!(disclaimer("NOT-THIS-KEY: cc/dd, and", "cc/dd"));
+        // A dot after the key continues a path, as in Python's `[A-Za-z0-9_./]`.
+        assert!(!disclaimer("NOT-THIS-KEY: cc/dd.", "cc/dd"));
         assert!(!disclaimer("NOT-THIS-KEY: cc/ddd", "cc/dd"));
     }
 
