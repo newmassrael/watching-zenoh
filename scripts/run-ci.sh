@@ -1515,7 +1515,8 @@ layer_0_preflight_lints() {
     # on the first. The `Diff in <path>` lines cargo prints above each FAIL
     # are the actual defect list. The unique reach of the six deploy lanes
     # is their OWN sources, which nothing else in the repo fmt-checks.
-    local fdir fmt_rc=0 owed owed_here
+    local fdir fmt_rc=0 owed owed_here fmt_log fmt_reached
+    fmt_reached="$(mktemp)"
     for owed in "${fmt_owed[@]}"; do
         owed_here=0
         for fdir in "${fmt_dirs[@]}"; do
@@ -1540,7 +1541,12 @@ layer_0_preflight_lints() {
             fi
             continue
         fi
-        if ! (cd "$fdir" && cargo "+${fmt_channel}" fmt --all -- --check --color=never); then
+        # --verbose names every file cargo fmt reaches, so 0.1b below can grade the
+        # ones it does not.
+        fmt_log="$(mktemp)"
+        if ! (cd "$fdir" && cargo "+${fmt_channel}" fmt --all -- --check --color=never --verbose) \
+            >"$fmt_log" 2>&1; then
+            command grep -avE '^(Formatting |Spent )' "$fmt_log" || true
             # R311y415 — ` FAIL: ` exactly, not the older ` FAIL `: that is
             # the token y414's GitHub `::error` extractor lifts. With the
             # old spelling every Layer 0 red produced an EMPTY annotation
@@ -1548,9 +1554,68 @@ layer_0_preflight_lints() {
             echo "  Layer0 FAIL: fmt --check ${fdir} — run \`(cd ${fdir} && cargo +${fmt_channel} fmt --all)\`" >&2
             fmt_rc=1
         fi
+        sed -n 's/^Formatting //p' "$fmt_log" >>"$fmt_reached"
+        rm -f "$fmt_log"
+    done
+
+    # 0.1b the sources `cargo fmt` cannot reach. It follows `mod` items from
+    # each crate root, so a module tree a build script writes (tools/wz-verify's
+    # gates come in by `include!` from OUT_DIR) is never formatted or checked,
+    # and its drift passed this lane. Every tracked source the population of
+    # scripts/lib/rust-fmt-scope.sh holds, outside an owed workspace, that no
+    # run above reached is checked by path with the same rustfmt; the
+    # population is pre-commit Check 2's too, so the two cannot disagree.
+    # shellcheck disable=SC1091  # constant path, resolved at run time
+    if ! source scripts/lib/rust-fmt-scope.sh || ! wz_fmt_scope_load '' 'Layer0 FAIL'; then
+        echo "  Layer0 FAIL: scripts/lib/rust-fmt-scope.sh could not place the sources" >&2
+        rm -f "$fmt_reached"
+        return 1
+    fi
+    local repo_phys reached rs place unreached_pkg unreached_ws unreached_ed blind_list="" blind_n=0
+    repo_phys="$(cd "$repo_root" && pwd -P)"
+    local reached_sorted tracked_sorted
+    reached_sorted="$(mktemp)"
+    tracked_sorted="$(mktemp)"
+    while IFS= read -r reached; do
+        reached="${reached#"${repo_root}"/}"
+        printf '%s\n' "${reached#"${repo_phys}"/}"
+    done <"$fmt_reached" | LC_ALL=C sort -u >"$reached_sorted"
+    for rs in "${index_files[@]}"; do
+        if [[ "$rs" == *.rs ]]; then printf '%s\n' "$rs"; fi
+    done | LC_ALL=C sort -u >"$tracked_sorted"
+    while IFS= read -r rs; do
+        place="$(wz_fmt_place "$rs")"
+        [[ -n "$place" ]] || continue
+        IFS=$'\t' read -r unreached_pkg unreached_ws <<<"$place"
+        owed_here=0
+        for owed in "${fmt_owed[@]}"; do
+            if [[ "$unreached_ws" == "$owed" ]]; then owed_here=1; fi
+        done
+        (( owed_here == 0 )) || continue
+        if ! unreached_ed="$(wz_fmt_edition '' "$unreached_pkg" "$unreached_ws")"; then
+            echo "  Layer0 FAIL: no edition resolves for ${rs} ($(wz_fmt_manifest_of "$unreached_pkg"))" >&2
+            fmt_rc=1
+            continue
+        fi
+        [[ "$unreached_ed" != - ]] || continue
+        blind_list="${blind_list}${unreached_ed}"$'\t'"${rs}"$'\n'
+        blind_n=$((blind_n + 1))
+    done < <(LC_ALL=C comm -23 "$tracked_sorted" "$reached_sorted")
+    rm -f "$fmt_reached" "$reached_sorted" "$tracked_sorted"
+    local blind_ed
+    local -a blind_paths
+    for blind_ed in $(printf '%s' "$blind_list" | cut -f1 | LC_ALL=C sort -u); do
+        blind_paths=()
+        while IFS=$'\t' read -r unreached_ed rs; do
+            if [[ "$unreached_ed" == "$blind_ed" ]]; then blind_paths+=("$rs"); fi
+        done <<<"$blind_list"
+        if ! rustfmt "+${fmt_channel}" --check --color=never --edition "$blind_ed" "${blind_paths[@]}"; then
+            echo "  Layer0 FAIL: fmt --check of the sources cargo fmt does not reach (edition ${blind_ed}) — run \`rustfmt +${fmt_channel} --edition ${blind_ed} <path>\` on each file named above" >&2
+            fmt_rc=1
+        fi
     done
     (( fmt_rc == 0 )) || return 1
-    echo "  fmt --check OK (${fmt_dirs[*]})"
+    echo "  fmt --check OK (${fmt_dirs[*]}; ${blind_n} source(s) cargo fmt does not reach, by path)"
 
     # 0.3 actionlint — optional locally, REQUIRED where WZ_LINT_REQUIRE=1.
     # (0.2 below runs first; both are gated on the same lint_required axis,

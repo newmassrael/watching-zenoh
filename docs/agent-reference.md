@@ -20,9 +20,10 @@ git config core.hooksPath .githooks
 ```
 
 - **pre-commit** -- four checks; ~0.35s for a ledger-only commit, plus
-  `cargo fmt` when a `crates/**.rs` is staged. (1) a staged
+  rustfmt when a `.rs` is staged. (1) a staged
   `crates/**/Cargo.toml` without its `crates/Cargo.lock` (R52.1);
-  (2) `cargo fmt --check` when any `crates/**.rs` is staged (R311au);
+  (2) rustfmt on the staged bytes of every `.rs` that
+  `scripts/lib/rust-fmt-scope.sh` holds (any Cargo workspace's) (R311au);
   (3) **schema pin (R311y418)**, via `scripts/lib/schema-pin-gate.sh` --
   refuses the commit when the **index's** store `schema_version` exceeds
   `MNEMOSYNE_MAX_SCHEMA` in `scripts/install-mnemosyne-cli.sh`, i.e.
