@@ -980,9 +980,13 @@ impl SessionEngine for SharedSession {
         }
         // Refused past the session's pending gets, as `get`'s is.
         let place = self.pending_queries.admit().ok_or(Refusal::TableFull)?;
-        // Registered on the token its callback names, as `get`'s is.
+        // Registered on its token, as `get`'s is.
         let token_fan = wz_capi_port::cancellation::fan_on(token)?;
         let fan = token_fan.as_deref();
+        // An owner's get is given a fan of its own, which its owner's undeclaration cancels, as
+        // `get`'s is.
+        let (own, callback) = crate::fan_undo::owned_get(fan, callback);
+        let fan = own.as_deref().or(fan);
         // Each leg keeps its options past the call: the slots the caller lent are copied.
         let opts = &opts.to_owned_options();
         // Each leg holds a count of the get's one callback, as `get`'s does, its fan and its place.

@@ -231,7 +231,7 @@ pub enum ReplyCallback {
     /// through the ABI's marshal and let go of as a subscriber's are ([`Self::c`]).
     C(ManuallyDrop<CReplyCallback>),
     /// A Rust program's closure, shared ([`Self::shared`]).
-    Shared(ManuallyDrop<Arc<SharedReplyFn>>),
+    Shared(SharedReplyCallback),
     /// A get of an owner the engine finds its gets by, with the tag its end hands back
     /// ([`Self::of_owner`]).
     Owned(OwnedReplyCallback),
@@ -239,6 +239,13 @@ pub enum ReplyCallback {
 
 /// A Rust program's reply callback, as [`ReplyCallback::Shared`] shares it.
 pub type SharedReplyFn = dyn Fn(&ReplyRef<'_>) + Send + Sync;
+
+/// A Rust program's closure ([`ReplyCallback::shared`]) and the owner it was asked for, null for
+/// none ([`ReplyCallback::asked_for`]).
+pub struct SharedReplyCallback {
+    call: ManuallyDrop<Arc<SharedReplyFn>>,
+    owner: *const core::ffi::c_void,
+}
 
 /// The parts of a C program's closure an engine calls ([`ReplyCallback::Raw`]).
 #[derive(Clone, Copy)]
@@ -366,21 +373,26 @@ impl ReplyCallback {
     /// pending queries by the querier's id as it undeclares it
     /// (`vendor/zenoh-pico/src/session/query.c` @
     /// `void _z_unregister_pending_queries_from_querier(_z_session_t *zn, uint32_t querier_id) {`).
-    /// The closure keeps its context: the owner is only what finds it. Any other form is handed
-    /// back as it is: an owner's get ([`Self::of_owner`]) names its owner already, and a Rust
-    /// program's closure is asked for no owner.
+    /// The closure keeps its context: the owner is only what finds it. A Rust program's shared
+    /// closure ([`Self::shared`]) is asked for one the same way: a session's or a querier's get,
+    /// which the session's close or the querier's undeclaration ends. An owner's get
+    /// ([`Self::of_owner`]) names its owner already, and is handed back as it is.
     pub fn asked_for(mut self, owner: *const core::ffi::c_void) -> Self {
         match &mut self {
             Self::Raw(raw) => raw.owner = owner,
             Self::C(c) => c.owner = owner,
-            Self::Shared(_) | Self::Owned(_) => {}
+            Self::Shared(shared) => shared.owner = owner,
+            Self::Owned(_) => {}
         }
         self
     }
 
-    /// A Rust program's closure, shared.
+    /// A Rust program's closure, shared, asked for no owner.
     pub fn shared(call: impl Fn(&ReplyRef<'_>) + Send + Sync + 'static) -> Self {
-        Self::Shared(ManuallyDrop::new(Arc::new(call)))
+        Self::Shared(SharedReplyCallback {
+            call: ManuallyDrop::new(Arc::new(call)),
+            owner: core::ptr::null(),
+        })
     }
 
     /// A get of `owner`: `call` with `owner` for each reply, and `end` with `owner` and `tag`
@@ -410,6 +422,7 @@ impl ReplyCallback {
             Self::Owned(owned) => Some(owned.owner.cast_const()),
             Self::Raw(raw) if !raw.owner.is_null() => Some(raw.owner),
             Self::C(c) if !c.owner.is_null() => Some(c.owner),
+            Self::Shared(shared) if !shared.owner.is_null() => Some(shared.owner),
             _ => None,
         }
     }
@@ -435,7 +448,7 @@ impl ReplyCallback {
             Self::Raw(raw) => unsafe { (raw.call)(raw.context, reply) },
             // SAFETY: `Self::c`'s contract: the call may be made from here, now.
             Self::C(c) => unsafe { (c.plain.marshal)(c.plain.call, c.plain.context, reply) },
-            Self::Shared(call) => call(reply),
+            Self::Shared(shared) => (shared.call)(reply),
             // SAFETY: `Self::of_owner`'s contract, as the raw form's.
             Self::Owned(owned) => unsafe { (owned.call)(owned.owner, reply) },
         }
@@ -468,7 +481,7 @@ impl Drop for ReplyCallback {
             }
             // SAFETY: the count is held in no other place and let go of here alone, once, as the
             // callback is; nothing reads it after.
-            Self::Shared(call) => unsafe { ManuallyDrop::drop(call) },
+            Self::Shared(shared) => unsafe { ManuallyDrop::drop(&mut shared.call) },
         }
     }
 }
@@ -727,6 +740,31 @@ mod tests {
             "no function, no call"
         );
         assert_eq!(silent.drops.load(Ordering::SeqCst), 1);
+    }
+
+    /// A Rust program's shared closure names no owner until it is asked for one, and then the one
+    /// it was asked for, which an engine's `cancel_gets_of` finds the get by; it is still called
+    /// and let go of as before. Turned red by a shared form that drops the owner it is asked for
+    /// (`ReplyCallback::asked_for`), whose session's close could not find its gets.
+    #[test]
+    fn a_shared_callback_asked_for_an_owner_names_it() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&calls);
+        let callback = ReplyCallback::shared(move |_| {
+            seen.fetch_add(1, Ordering::SeqCst);
+        });
+        assert_eq!(
+            callback.owner(),
+            None,
+            "a shared closure is asked for no owner"
+        );
+        let owner = &calls as *const Arc<AtomicUsize> as *const c_void;
+        let callback = callback.asked_for(owner);
+        assert_eq!(callback.owner(), Some(owner));
+        callback.call(&NO_REPLY);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        drop(callback);
+        assert_eq!(Arc::strong_count(&calls), 1, "the closure was let go of");
     }
 
     /// A get's callback lies in its engine's row of each pending get, so it is as large as its

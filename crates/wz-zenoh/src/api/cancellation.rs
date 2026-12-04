@@ -469,6 +469,101 @@ mod test {
         assert_eq!(t.join().unwrap(), 1);
     }
 
+    /// Upstream's handler registration (`zenoh/src/api/cancellation.rs` @
+    /// `fn add_on_cancel_handler_inner`, line 245, and `fn remove_on_cancel_handler`, line 273):
+    /// an id while the token is not cancelled, each id once, and the handler handed back once the
+    /// cancel has taken the handlers; a handler removed by its id is not run, and its id is found
+    /// once.
+    #[test]
+    fn a_handler_is_run_once_by_the_cancel_unless_removed_and_refused_after_it() {
+        use std::sync::atomic::Ordering;
+
+        let ct = CancellationToken::default();
+        let runs = std::sync::Arc::new(AtomicUsize::new(0));
+        let counting = |runs: &std::sync::Arc<AtomicUsize>| {
+            let runs = runs.clone();
+            move || {
+                runs.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+        };
+        let kept = ct
+            .add_on_cancel_handler(counting(&runs))
+            .unwrap_or_else(|_| panic!("a token not cancelled takes a handler"));
+        let removed = ct
+            .add_on_cancel_handler(counting(&runs))
+            .unwrap_or_else(|_| panic!("a token not cancelled takes a handler"));
+        assert_ne!(kept, removed, "each handler has an id of its own");
+        assert!(ct.remove_on_cancel_handler(removed));
+        assert!(!ct.remove_on_cancel_handler(removed), "an id is found once");
+        assert!(!ct.is_cancelled());
+        ct.cancel().wait().expect("cancels");
+        assert!(ct.is_cancelled());
+        assert_eq!(runs.load(Ordering::SeqCst), 1, "the kept handler ran once");
+        assert!(
+            ct.add_on_cancel_handler(counting(&runs)).is_err(),
+            "a cancelled token hands the handler back"
+        );
+        assert!(
+            !ct.remove_on_cancel_handler(kept),
+            "nothing is left to remove"
+        );
+        ct.cancel()
+            .wait()
+            .expect("a second cancel answers as the first");
+        assert_eq!(runs.load(Ordering::SeqCst), 1, "no handler runs twice");
+    }
+
+    /// Upstream's wait (`zenoh/src/api/cancellation.rs` @ `fn cancel_inner(&self)`, line 296,
+    /// whose `Ok(_)` arm waits on the sync group, line 299): a cancel
+    /// whose handlers succeeded returns only once every notifier taken before it was let go of,
+    /// and the token gives no notifier after it. A query holds one until its callback is dropped,
+    /// so this is what makes "the callback is called no more once cancel returns" hold.
+    #[test]
+    fn a_cancel_returns_once_every_notifier_taken_before_it_is_let_go_of() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let ct = CancellationToken::default();
+        let notifier = ct
+            .notifier()
+            .expect("a token not cancelled gives a notifier");
+        let let_go = std::sync::Arc::new(AtomicBool::new(false));
+        let holder = {
+            let let_go = let_go.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(300));
+                let_go.store(true, Ordering::SeqCst);
+                drop(notifier);
+            })
+        };
+        ct.cancel().wait().expect("cancels");
+        assert!(
+            let_go.load(Ordering::SeqCst),
+            "the cancel returned before the notifier was let go of"
+        );
+        holder.join().expect("the holder ends");
+        assert!(
+            ct.notifier().is_none(),
+            "a cancelled token gives no notifier"
+        );
+    }
+
+    /// Upstream's failed cancel (`zenoh/src/api/cancellation.rs` @ `fn cancel_inner(&self)`,
+    /// line 296, whose `Err(_)` arm closes the sync group, line 300):
+    /// a handler's error is the cancel's, which then waits for no notifier, and the token reads
+    /// cancelled.
+    #[test]
+    fn a_failed_handler_fails_the_cancel_which_then_waits_for_no_notifier() {
+        let ct = CancellationToken::default();
+        let _held = ct
+            .notifier()
+            .expect("a token not cancelled gives a notifier");
+        let _ = ct.add_on_cancel_handler(|| bail!("refused"));
+        let error = ct.cancel().wait().expect_err("the handler's error");
+        assert!(error.to_string().contains("refused"), "{error}");
+        assert!(ct.is_cancelled());
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn concurrent_cancel_async() {
         let ct = CancellationToken::default();
