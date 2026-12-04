@@ -693,7 +693,9 @@ mod tests {
             &mut sce_forge_runtime::codec::SceCursor::new(&wire),
         )
         .expect("it decodes");
-        match member.scope_lent(&view) {
+        // Bound before it is read, so it is dropped before the frame its scope borrows.
+        let scoped = member.scope_lent(&view);
+        match scoped {
             Ok(None) => "as sent",
             Ok(Some(_)) => "scoped",
             Err(PastBound::Keyexpr) => "past bound",
@@ -762,7 +764,9 @@ mod tests {
                 &mut sce_forge_runtime::codec::SceCursor::new(&wire),
             )
             .expect("it decodes");
-            match member.scope_lent(&view) {
+            // Bound before it is read, so it is dropped before the frame its scope borrows.
+            let scoped = member.scope_lent(&view);
+            match scoped {
                 Ok(Some(_)) => "scoped",
                 Ok(None) => "as sent",
                 Err(PastBound::Entity(_)) => "refused",
