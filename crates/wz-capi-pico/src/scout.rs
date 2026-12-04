@@ -57,7 +57,6 @@
 //! divergence in wz's favour. The order is the session's too, so both engines hand the peers over the same way.
 
 use core::ffi::c_void;
-use core::mem::ManuallyDrop;
 use wz_capi_port::ScoutAsk;
 
 use crate::prelude::*;
@@ -82,6 +81,8 @@ use crate::config::{ConfigState, Z_CONFIG_SESSION_ZID_KEY};
 use crate::config_policy::PolicyStatements;
 use crate::pubsub::z_closure_drop_callback_t;
 use crate::result::ZResult;
+#[cfg(any(feature = "engine-tokio", test, not(wz_process_pools)))]
+use crate::string_array::OwnedStringArray;
 use crate::string_array::{z_loaned_string_array_t, z_owned_string_array_t, StringArrayState};
 use crate::whatami::z_whatami_t;
 use crate::zid::z_id_t;
@@ -467,49 +468,67 @@ impl FirstHello {
 /// `zp_hello_locators` synthesises per call, because that function returns a
 /// POINTER and a stack temporary would dangle the moment it returned. This is
 /// the same cached-self-view shape `StringState` uses for `z_string_loan`.
+///
+/// It owns nothing: its array is one another object keeps (the frame of a delivery, a kept hello's
+/// own text, or an [`OwnedHello`] that holds it first), so it is plain data with nothing to let go
+/// of.
 pub(crate) struct HelloState {
     zid: z_id_t,
     whatami: z_whatami_t,
-    /// The locators an owned hello keeps (`z_hello_clone`), the target of `locators_loan`'s
-    /// handle, boxed so its address is stable when this state moves; none for the hello a scout
-    /// lends its callback, whose array lends the scouted Hello's own strings.
-    _owned: Option<Box<StringArrayState>>,
     locators_loan: z_loaned_string_array_t,
 }
 
-impl HelloState {
+/// A hello that owns its locators: the hello, and the array its loan names, boxed so its address
+/// is stable when this moves. A hello the tokio engine hands its callback, or that a build without
+/// the process pools keeps (`z_hello_clone`). `repr(C)` with the hello first, so a handle to it is
+/// a handle to the hello.
+#[cfg(any(feature = "engine-tokio", test, not(wz_process_pools)))]
+#[repr(C)]
+pub(crate) struct OwnedHello {
+    hello: HelloState,
+    _locators: Box<OwnedStringArray>,
+}
+
+#[cfg(any(feature = "engine-tokio", test, not(wz_process_pools)))]
+impl OwnedHello {
     /// A hello that owns copies of `locators`.
     #[cfg(any(feature = "engine-tokio", test))]
     fn new(zid: z_id_t, whatami: z_whatami_t, locators: Vec<String>) -> Box<Self> {
-        Self::owning(zid, whatami, StringArrayState::new(locators))
+        Self::owning(zid, whatami, OwnedStringArray::new(locators))
     }
 
     /// A hello that owns `locators`.
-    #[cfg(any(feature = "engine-tokio", test, not(wz_process_pools)))]
-    fn owning(zid: z_id_t, whatami: z_whatami_t, locators: Box<StringArrayState>) -> Box<Self> {
-        let locators_loan = loan_of(&locators);
+    fn owning(zid: z_id_t, whatami: z_whatami_t, locators: Box<OwnedStringArray>) -> Box<Self> {
         Box::new(Self {
-            zid,
-            whatami,
-            _owned: Some(locators),
-            locators_loan,
+            hello: HelloState::lent(zid, whatami, &locators),
+            _locators: locators,
         })
     }
+}
 
+#[cfg(any(feature = "engine-tokio", test, not(wz_process_pools)))]
+impl core::ops::Deref for OwnedHello {
+    type Target = HelloState;
+
+    fn deref(&self) -> &HelloState {
+        &self.hello
+    }
+}
+
+impl HelloState {
     /// A hello over `locators`, an array its caller keeps for as long as it lends the hello.
     fn lent(zid: z_id_t, whatami: z_whatami_t, locators: &StringArrayState) -> Self {
         Self {
             zid,
             whatami,
-            _owned: None,
             locators_loan: loan_of(locators),
         }
     }
 
     /// The array the hello lends its locators in.
     fn locators(&self) -> &StringArrayState {
-        // SAFETY: the loan's handle is the array the hello was made over: its own box, or the
-        // array the caller of `Self::lent` keeps for as long as it lends the hello.
+        // SAFETY: the loan's handle is the array the hello was made over, which the caller of
+        // `Self::lent` keeps for as long as it lends the hello.
         unsafe { &*(self.locators_loan.handle as *const StringArrayState) }
     }
 }
@@ -548,16 +567,9 @@ fn lend_locators(
             _len: locator.len(),
         };
     }
-    // A lent array and a lent hello own nothing, so neither is dropped: the callback is handed a
-    // pointer to them, after which the compiler cannot see they still hold no owned strings, and
-    // would link the drop of an owned array for a value that never has one.
     // SAFETY: `views` and the strings they view outlive the array, which this frame keeps.
-    let array = ManuallyDrop::new(unsafe {
-        StringArrayState::lent(views.get(..count).unwrap_or_default())
-    });
-    on_hello(&mut ManuallyDrop::new(HelloState::lent(
-        zid, whatami, &array,
-    )));
+    let array = unsafe { StringArrayState::lent(views.get(..count).unwrap_or_default()) };
+    on_hello(&mut HelloState::lent(zid, whatami, &array));
 }
 
 /// Hand `on_hello` a Hello the window's table recorded, its locators lent from the table's own
@@ -585,7 +597,7 @@ fn lend_hello(hello: &ScoutedHello, on_hello: &mut impl FnMut(&mut HelloState)) 
     let whatami = whatami_of(hello.whatami);
     let zid = z_id_t::from_wire(&hello.zid);
     if hello.locators.len() > caps::SCOUT_HELLO_LOCATORS {
-        on_hello(&mut HelloState::new(zid, whatami, hello.locators.clone()));
+        on_hello(&mut OwnedHello::new(zid, whatami, hello.locators.clone()).hello);
         return;
     }
     let mut locators = [""; caps::SCOUT_HELLO_LOCATORS];
@@ -800,6 +812,10 @@ pub unsafe extern "C" fn z_hello_clone(
 /// taken together, as the window keeps them.
 ///
 /// `repr(C)` with the hello first, so the handle is the hello's address as well as this object's.
+///
+/// The hello and the array are the forms that own nothing, over the object's own text, so letting
+/// go of a kept hello is giving its slot back, with no drop to run: zenoh-pico's `_z_hello_clear`
+/// frees only what its hello owns, and this one owns nothing apart from its slot.
 #[cfg(wz_process_pools)]
 #[repr(C)]
 pub(crate) struct KeptHello {
@@ -854,12 +870,11 @@ impl KeptHello {
         array.write(StringArrayState::lent(core::slice::from_raw_parts(
             views, count,
         )));
-        core::ptr::addr_of_mut!((*at).hello).write(HelloState {
-            zid: hello.zid,
-            whatami: hello.whatami,
-            _owned: None,
-            locators_loan: loan_of(&*array),
-        });
+        core::ptr::addr_of_mut!((*at).hello).write(HelloState::lent(
+            hello.zid,
+            hello.whatami,
+            &*array,
+        ));
     }
 }
 
@@ -910,7 +925,7 @@ unsafe fn drop_kept(handle: *mut c_void) {
 /// process pools keeps every locator, as its engine's sessions keep theirs.
 #[cfg(not(wz_process_pools))]
 fn keep(hello: &HelloState) -> Option<*mut c_void> {
-    let kept = HelloState::owning(hello.zid, hello.whatami, hello.locators().copied().ok()?);
+    let kept = OwnedHello::owning(hello.zid, hello.whatami, hello.locators().copied().ok()?);
     Some(Box::into_raw(kept).cast::<c_void>())
 }
 
@@ -920,7 +935,7 @@ fn keep(hello: &HelloState) -> Option<*mut c_void> {
 /// `handle` is a live handle [`keep`] made, not used again.
 #[cfg(not(wz_process_pools))]
 unsafe fn drop_kept(handle: *mut c_void) {
-    drop(Box::from_raw(handle.cast::<HelloState>()));
+    drop(Box::from_raw(handle.cast::<OwnedHello>()));
 }
 
 crate::abi::impl_type_facts!(z_owned_hello_t, Some(drop_kept as unsafe fn(*mut c_void)));
@@ -1339,7 +1354,7 @@ fn run_scout(
 /// Adopt a loaned hello into an owned one (pico `z_hello_take_from_loaned`).
 ///
 /// R311y559 — a symbol the census found missing. A DEEP COPY that leaves the
-/// source EMPTY, routed through the same `HelloState::new` `z_hello_clone`
+/// source EMPTY, routed through `z_hello_clone`, the copy every kept hello is made by,
 /// uses so the two cannot render a peer differently. Copying rather than moving
 /// the handle: a loaned hello is the scout dispatcher's own state, still
 /// borrowed by the frame around the callback — the same argument
@@ -1771,13 +1786,13 @@ mod tests {
 
     #[test]
     fn hello_lends_a_locator_array_that_outlives_the_call() {
-        let state = HelloState::new(
+        let state = OwnedHello::new(
             z_id_t::from_wire(&[0xAB, 0xCD]),
             2,
             vec!["tcp/127.0.0.1:7447".to_string()],
         );
         let loaned = z_loaned_hello_t {
-            handle: (&*state) as *const HelloState as *mut c_void,
+            handle: (&**state) as *const HelloState as *mut c_void,
             _pad: [core::ptr::null_mut(); 6],
         };
         unsafe {
@@ -2103,7 +2118,7 @@ mod tests {
     fn a_kept_hello_lies_in_the_pools_and_owns_its_locators() {
         let count = caps::SCOUT_HELLO_LOCATORS.min(2);
         let locators: Vec<String> = (0..count).map(|k| format!("udp/10.0.0.{k}:7447")).collect();
-        let source = HelloState::new(z_id_t::from_wire(&[0x5A; 16]), 2, locators.clone());
+        let source = OwnedHello::new(z_id_t::from_wire(&[0x5A; 16]), 2, locators.clone());
         let mut kept = z_owned_hello_t::null_value();
         // SAFETY: a live hello and a writable destination; the clone is dropped once.
         unsafe {
@@ -2155,7 +2170,7 @@ mod tests {
     fn a_kept_hello_writes_its_count_and_empties_the_rest() {
         let count = caps::SCOUT_HELLO_LOCATORS.saturating_sub(1).clamp(1, 2);
         let locators: Vec<String> = (0..count).map(|k| format!("tcp/h{k}:1")).collect();
-        let source = HelloState::new(z_id_t::from_wire(&[0x3C; 16]), 4, locators.clone());
+        let source = OwnedHello::new(z_id_t::from_wire(&[0x3C; 16]), 4, locators.clone());
         let mut place = core::mem::MaybeUninit::<KeptHello>::uninit();
         // SAFETY: the place is a `KeptHello`'s room, filled with a pattern and then written whole
         // by `write_at`, which the locators fit; it does not move while the kept hello is read.
@@ -2194,6 +2209,15 @@ mod tests {
         );
     }
 
+    /// A kept hello owns nothing a release must let go of, so its slot is given back with no drop
+    /// to run. Turned red by a field of `KeptHello`, `HelloState` or `StringArrayState` of a
+    /// type that owns (a boxed array, owned strings).
+    #[cfg(wz_process_pools)]
+    #[test]
+    fn a_kept_hello_holds_nothing_to_drop() {
+        assert!(!core::mem::needs_drop::<KeptHello>());
+    }
+
     /// A hello with more locators than a kept hello holds, or longer ones together, is refused
     /// as no memory, and the destination is left null.
     #[cfg(wz_process_pools)]
@@ -2204,7 +2228,7 @@ mod tests {
             .collect();
         let long = vec![String::from_utf8(vec![b'x'; KEPT_HELLO_TEXT + 1]).expect("ASCII")];
         for locators in [many, long] {
-            let source = HelloState::new(z_id_t::from_wire(&[1; 16]), 1, locators);
+            let source = OwnedHello::new(z_id_t::from_wire(&[1; 16]), 1, locators);
             let mut kept = z_owned_hello_t::null_value();
             // SAFETY: a live hello and a writable destination.
             let code = unsafe { z_hello_clone(&mut kept, &loaned_of(&source)) };
