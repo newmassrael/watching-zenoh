@@ -20,6 +20,7 @@ use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use wz_runtime_coop::group_transport::{GroupSend, GroupTransport};
+use wz_session_core::group_send::{conduit_of, GroupMessage};
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::link::SessionRuntime;
 use wz_session_core::multicast_params::MulticastParams;
@@ -28,6 +29,7 @@ use wz_session_core::owned_send::{with_send, OwnedSend};
 use wz_session_core::transport_tx::OutboundMessage;
 use wz_session_core::tx_deadline::PushOutcome;
 
+use super::driver::{try_batch, GroupBatch};
 use super::{GroupDriver, GroupPort, GroupTxCore, GroupTxPace, HeldFrame};
 
 impl<R: SessionRuntime, D: HeldFrame> GroupTxCore<R, D> {
@@ -40,29 +42,33 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxCore<R, D> {
     /// message leaves behind its JOIN, sent at once ahead of it; one whose JOIN cannot leave now
     /// is a drop of its conduit, answered congested.
     pub fn push_encoded(&self, message: &OutboundMessage<'_>) -> PushOutcome {
-        let conduit = self.tx.conduit_of(message.outbound.conduit.priority);
+        let conduit = conduit_of(self.params.is_qos, message.outbound.conduit.priority);
         if !self.lead() {
             self.count_drop(conduit);
             return PushOutcome::Congested;
         }
+        // Another sender inside the place is the dropping send's held lock; a refusal past the
+        // codec, which a group with no reassembly bound does not meet, is lost with the message.
         let outcome = self
-            .tx
-            .send(message.outbound, message.body)
+            .with_place(|place, wire| {
+                place.push(wire, GroupMessage::of(&message.outbound), message.body)
+            })
+            .unwrap_or(Ok(PushOutcome::Held))
             .unwrap_or(PushOutcome::Pushed);
         match outcome {
             PushOutcome::Pushed => self.count_sent(conduit, &message.count),
             PushOutcome::Congested | PushOutcome::Held => self.count_drop(conduit),
             PushOutcome::Refused(_) => {}
         }
-        self.note_held();
         outcome
     }
 
     /// Offer `datagram`, a transport message no frame carries (the group's JOIN, its Close), to the
-    /// socket through the driver now, without waiting and holding nothing: whether the socket took
-    /// it ([`HeldFrame::send_unframed`]).
+    /// socket now, behind what the batch holds, without waiting on it and keeping nothing of it:
+    /// whether the socket took it. Not while another sender is inside the send place.
     pub fn send_unframed(&self, datagram: &[u8]) -> bool {
-        self.driver().send_unframed(datagram)
+        self.with_place(|place, wire| place.send_unframed(wire, datagram))
+            .unwrap_or(false)
     }
 
     /// The first, fallible half of a group's join: its driver made over `link` (the transport the
@@ -74,8 +80,9 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxCore<R, D> {
     /// keeps the driver (`wz_runtime_coop::owned_session::place_held`): where the set holds the
     /// driver as one of its own kinds, the state's walk is the links' own. A transport whose
     /// datagram carries less than the group's batch (a raw Ethernet frame) has the driver's slots
-    /// cut to it. `None` when `hold` found no cell for the driver or its row. The state itself is
-    /// made by the infallible half ([`HeldDriver::placed`]), so a holder that keeps one state in
+    /// cut to it. `None` when the heap has no room for the state's batch, or `hold` found no cell
+    /// for the driver or its row. The state itself is made by the infallible half
+    /// ([`HeldDriver::placed`]), so a holder that keeps one state in
     /// place lets the state before go only once the join can no longer be refused, and writes the
     /// new one where it lies.
     ///
@@ -94,12 +101,14 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxCore<R, D> {
         P: GroupTxPace + 'static,
     {
         let framed = params.framed_to(link.frame_budget());
-        let batch = framed.as_ref().unwrap_or(params).batch_size;
-        let driver = GroupDriver::new(link.sender(), pace(link.sender()), usize::from(batch));
+        let batch = usize::from(framed.as_ref().unwrap_or(params).batch_size);
+        let bytes = try_batch(batch)?;
+        let driver = GroupDriver::new(link.sender(), pace(link.sender()), batch);
         let (place, driver) = hold(driver)?;
         Some(HeldDriver {
             place,
             driver,
+            bytes,
             framed,
         })
     }
@@ -111,6 +120,8 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxCore<R, D> {
 pub struct HeldDriver<R: SessionRuntime, D> {
     place: R::LinkPlace,
     driver: D,
+    /// The bytes the state's send place writes its batch into.
+    bytes: GroupBatch,
     framed: Option<MulticastParams>,
 }
 
@@ -123,12 +134,13 @@ impl<R: SessionRuntime, D: HeldFrame> HeldDriver<R, D> {
         let Self {
             place,
             driver,
+            bytes,
             framed,
         } = self;
         let framing = framed.as_ref().unwrap_or(params);
         // SAFETY: the pair `hold` answered keeps the place's gate as long as its driver
         // (`GroupTxCore::hold_driver`'s contract).
-        unsafe { GroupTxCore::placed(place, driver, params, framing, limits) }
+        unsafe { GroupTxCore::placed(place, driver, bytes, params, framing, limits) }
     }
 }
 
@@ -414,6 +426,8 @@ mod tests {
         budget: Option<u16>,
         /// How many of the drivers' paces were let go of, each with its driver.
         paces_gone: usize,
+        /// Whether the stack fails every send.
+        fail: bool,
     }
 
     /// A transport of the stack: it holds one of the stack's group tables until it is dropped.
@@ -456,6 +470,9 @@ mod tests {
 
         fn try_send_to_group(&mut self, datagram: &[u8]) -> GroupSend {
             let mut wire = self.0.borrow_mut();
+            if wire.fail {
+                return GroupSend::Failed;
+            }
             if wire.room == 0 {
                 return GroupSend::Full;
             }
@@ -990,22 +1007,40 @@ mod tests {
         assert_eq!(taken(&wire), ["join", "second", "third"]);
     }
 
-    /// A group's counts keep the width of what they count, a `u32` for each conduit's drops and the
-    /// replies' and a flag for its JOIN, so the counts take the room they took before they were
-    /// read by holders that send nothing. Turned red by counts held in 64-bit words
-    /// (`GroupTxCounts`, `SessionRuntime::Count`).
+    /// A group's counts keep the width of what they count, a `u32` for each conduit's drops, the
+    /// replies' and the datagrams the stack lost, and flags for its JOIN and its kept datagram,
+    /// so the counts take the room they took before they were read by holders that send nothing.
+    /// Turned red by counts held in 64-bit words (`GroupTxCounts`, `SessionRuntime::Count`).
     #[test]
     fn a_groups_counts_keep_the_width_of_what_they_count() {
         let counts = crate::group_drive::GroupTxCounts::<Rt>::default();
         assert!(
-            core::mem::size_of_val(&counts) <= (Priority::NUM + 2) * core::mem::size_of::<u32>(),
-            "a u32 for each count and a flag"
+            core::mem::size_of_val(&counts) <= (Priority::NUM + 3) * core::mem::size_of::<u32>(),
+            "a u32 for each count and the flags"
         );
         counts.count_drop(Priority::DEFAULT);
         assert_eq!(
             (counts.drops(Priority::DEFAULT), counts.drops_total()),
             (1, 1)
         );
+    }
+
+    /// A datagram the stack failed is lost, counted once where holders that send nothing read it,
+    /// and the next message leaves in a frame of its own. Turned red by a failed send kept for the
+    /// next write, or counted by no one (`TxWire::offer`).
+    #[test]
+    fn a_datagram_the_stack_failed_is_counted_lost_once() {
+        let wire = wire(8);
+        let stage_placed = joined(&wire, &SessionLimits::defaults());
+        let stage = &stage_placed.core;
+        assert_eq!(push_put(stage, "first"), PushOutcome::Pushed);
+        wire.borrow_mut().fail = true;
+        assert_eq!(push_put(stage, "second"), PushOutcome::Pushed);
+        assert_eq!(stage.lost(), 1);
+        wire.borrow_mut().fail = false;
+        assert_eq!(push_put(stage, "third"), PushOutcome::Pushed);
+        assert_eq!(taken(&wire), ["join", "first", "third"]);
+        assert_eq!(stage.lost(), 1);
     }
 
     /// A transport whose session ended carries nothing sent on it from then, though the half that

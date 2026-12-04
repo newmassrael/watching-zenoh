@@ -2980,18 +2980,12 @@ pub mod multicast_stats;
 pub mod multicast_tx;
 
 // A multicast group's send place in zenoh-pico's `_wbuf` form: one batch buffer, each conduit's
-// next number and the datagram the socket refused, written once and sent from where it lies. Gated
-// by the network messages a group sends.
+// next number and the datagram the socket refused, written once and sent from where it lies. Its
+// writes of a network message are gated inside by the messages a group sends.
 #[cfg(all(
     feature = "session-multicast",
     feature = "codec-frame",
-    feature = "storage-profile",
-    any(
-        feature = "codec-push",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "liveliness-token"
-    )
+    feature = "storage-profile"
 ))]
 pub mod group_send;
 

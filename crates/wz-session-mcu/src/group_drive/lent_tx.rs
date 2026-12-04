@@ -37,6 +37,7 @@ use wz_session_core::session_slot::DriverSlot;
 #[cfg(feature = "transport-stats")]
 use wz_session_core::stats::TransportStats;
 
+use super::driver::try_batch;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use super::driver::HEAP_SLOTS;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -148,6 +149,7 @@ impl<C: ClockSource> GroupTransmit<C> {
     ) -> Option<Self> {
         let framed = params.framed_to(store_budget(budget));
         let framing = framed.as_ref().unwrap_or(params);
+        let batch = try_batch(usize::from(framing.batch_size))?;
         let whole = CellRc::try_on_heap(lent_driver(framing)?)?;
         // Made just now, the cell has the one handle: the state's typed hold owns it, and its walk
         // sends through the row the hold keeps the driver in.
@@ -167,7 +169,7 @@ impl<C: ClockSource> GroupTransmit<C> {
         Some(Self {
             // SAFETY: `driver` is the typed hold `place_held` answered beside `place`, which keeps
             // the place's gate until it is dropped.
-            core: unsafe { GroupTxCore::placed(place, driver, params, framing, limits) },
+            core: unsafe { GroupTxCore::placed(place, driver, batch, params, framing, limits) },
         })
     }
 
@@ -182,9 +184,10 @@ impl<C: ClockSource> GroupTransmit<C> {
     ) -> Option<Self> {
         let framed = params.framed_to(store_budget(budget));
         let framing = framed.as_ref().unwrap_or(params);
+        let batch = try_batch(usize::from(framing.batch_size))?;
         let sink = place.place(lent_driver(framing)?).ok()?;
         Some(Self {
-            core: GroupTxCore::new(sink.clone(), sink, params, framing, limits),
+            core: GroupTxCore::new(sink.clone(), sink, batch, params, framing, limits),
         })
     }
 

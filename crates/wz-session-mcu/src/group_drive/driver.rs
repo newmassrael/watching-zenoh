@@ -51,6 +51,7 @@ use wz_runtime_coop::session_drive::SessionDatagramLink;
 use wz_runtime_coop::sync::LockKind;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use wz_session_core::byte_cells::zeroed_bytes;
+use wz_session_core::group_send::{GroupOffer, GroupWire, Waited};
 #[cfg(feature = "multicast-send-hold")]
 use wz_session_core::inbound::{frame_lane, FrameLane};
 #[cfg(feature = "alloc")]
@@ -115,6 +116,28 @@ pub type HeapBytes = alloc::boxed::Box<[UnsafeCell<u8>]>;
 /// Bytes of [`FIXED_TX_BYTES`] a group's slots lie in, by value in the driver and so wherever the
 /// driver is placed: what a driver encodes its frames into where no heap is asked for them.
 pub type FixedBytes = [UnsafeCell<u8>; FIXED_TX_BYTES];
+
+/// The bytes a group's send place writes its batch into (`wz_session_core::group_send`): on the
+/// heap, allocated once at the group's join, where the build has one beside no session slot; one
+/// datagram of fixed size by value in the transmit state otherwise.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub(super) type GroupBatch = alloc::boxed::Box<[u8]>;
+/// See the heap form of this alias.
+#[cfg(not(all(feature = "alloc", not(feature = "session-slot"))))]
+pub(super) type GroupBatch = [u8; FIXED_DATAGRAM_BYTES];
+
+/// The batch of a group whose batch is `len` bytes, or `None` where the heap has no room for it.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub(super) fn try_batch(len: usize) -> Option<GroupBatch> {
+    Some(zeroed_bytes(len)?.into_boxed_slice())
+}
+
+/// The batch of a group, of one datagram of fixed size, which holds the group's batch to it.
+#[cfg(not(all(feature = "alloc", not(feature = "session-slot"))))]
+pub(super) fn try_batch(len: usize) -> Option<GroupBatch> {
+    let _ = len;
+    Some([0; FIXED_DATAGRAM_BYTES])
+}
 
 /// A group's outbound storage: slots of the group's batch in the bytes `B` holds, on the heap
 /// ([`HeapBytes`]) or by value ([`FixedBytes`]), and the book of which are out with the session.
@@ -369,6 +392,17 @@ pub trait HeldFrame {
     /// while the frames wait still takes them when they leave.
     #[cfg(feature = "multicast-send-hold")]
     fn held_lanes(&self, each: &mut dyn FnMut(FrameLane));
+
+    /// How the group's send place reaches the socket and waits for its room.
+    type Wire: GroupWire;
+
+    /// The socket and the host's wait, as the group's send place reaches them.
+    fn wire(&self) -> &Self::Wire;
+
+    /// Whether a datagram the socket refuses is kept for the next write rather than waited on:
+    /// the session's `multicast-send-hold` policy as its holder told the driver. A build without
+    /// the hold keeps none.
+    fn holds_sends(&self) -> bool;
 }
 
 /// A group's socket as a link driver: the port it reaches the socket by (`L`), the host's wait
@@ -624,6 +658,50 @@ impl<L: GroupPort, P: GroupTxPace, B: AsRef<[UnsafeCell<u8>]>> HeldFrame
             }
         }
     }
+
+    type Wire = Self;
+
+    fn wire(&self) -> &Self {
+        self
+    }
+
+    fn holds_sends(&self) -> bool {
+        #[cfg(feature = "multicast-send-hold")]
+        {
+            self.holds_sends
+        }
+        #[cfg(not(feature = "multicast-send-hold"))]
+        {
+            false
+        }
+    }
+}
+
+// The driver is the group's socket as its send place reaches it: the port's send, and the host's
+// wait for the socket's room, which runs the host's tasks first.
+impl<L: GroupPort, P: GroupTxPace, B> GroupWire for GroupLinkDriver<L, P, B> {
+    fn offer(&self, datagram: &[u8]) -> GroupOffer {
+        match self.port.send_now(datagram) {
+            Some(GroupSend::Sent) => GroupOffer::Sent,
+            Some(GroupSend::Full) => GroupOffer::Full,
+            Some(GroupSend::Failed) => GroupOffer::Failed,
+            None => GroupOffer::Closed,
+        }
+    }
+
+    fn wait_room(&self, wait_us: u64) -> Waited {
+        let started = self.pace.now_us();
+        self.pace.pass();
+        let room = self.pace.wait_writable(wait_us);
+        Waited {
+            room,
+            waited_us: self.pace.now_us().saturating_sub(started).min(wait_us),
+        }
+    }
+
+    fn ended(&self) -> bool {
+        self.pace.ended()
+    }
 }
 
 // The holder keeps a typed hold on the driver beside the place its group's transmit state sends
@@ -657,6 +735,16 @@ where
     fn held_lanes(&self, each: &mut dyn FnMut(FrameLane)) {
         (**self).held_lanes(each)
     }
+
+    type Wire = X::Wire;
+
+    fn wire(&self) -> &X::Wire {
+        (**self).wire()
+    }
+
+    fn holds_sends(&self) -> bool {
+        (**self).holds_sends()
+    }
 }
 
 // A transmit state of the fixed-memory profile reads its driver through the sink its place handed
@@ -684,6 +772,16 @@ impl<X: HeldFrame + BoxedLinkDriver + ?Sized + 'static> HeldFrame for SlotSink<X
     #[cfg(feature = "multicast-send-hold")]
     fn held_lanes(&self, each: &mut dyn FnMut(FrameLane)) {
         self.driver().held_lanes(each)
+    }
+
+    type Wire = X::Wire;
+
+    fn wire(&self) -> &X::Wire {
+        self.driver().wire()
+    }
+
+    fn holds_sends(&self) -> bool {
+        self.driver().holds_sends()
     }
 }
 

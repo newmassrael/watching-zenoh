@@ -2758,33 +2758,26 @@ where
         &mut self,
         _link: &mut L,
         _params: &MulticastParams,
-        stats: &R,
+        _stats: &R,
     ) {
+        // The stage counts the datagram where the socket takes it.
         let lent = self.0.lend(&mut |stage| {
-            stage.write_join(&mut |join| {
-                let sent = stage.send_unframed(join);
-                if sent {
-                    stats.datagram_sent(join.len(), 1);
-                }
-                sent
-            });
+            stage.write_join(&mut |join| stage.send_unframed(join));
         });
         if !lent {
             self.0.owe_join();
         }
     }
 
-    // The Close leaves as the JOIN does, through the stage's driver.
+    // The Close leaves as the JOIN does, through the stage's driver, which counts it.
     fn write_close<R: MulticastStatsRecorder + ?Sized>(
         &mut self,
         _link: &mut L,
         close: &[u8],
-        stats: &R,
+        _stats: &R,
     ) {
         self.0.lend(&mut |stage| {
-            if stage.send_unframed(close) {
-                stats.datagram_sent(close.len(), 1);
-            }
+            let _ = stage.send_unframed(close);
         });
         self.0.close_link();
     }
