@@ -4297,3 +4297,16 @@ fn a_background_subscriber_is_freed_once_with_its_engine() {
         "the engine's let-go of its column freed the part, once"
     );
 }
+
+/// An advanced subscriber's undeclaration answers the first of its subscriptions' undeclarations
+/// that did not end its entity, and `Retracted` where each did, as zenoh-pico's sets its answer
+/// only while it is still `Z_OK`. Turned red by an answer the last undeclaration decides
+/// (`Retraction::Retracted => next` in `first_not_ended` taken for every answer).
+#[test]
+fn an_undeclaration_answers_the_first_subscription_not_ended() {
+    use wz_capi_port::Retraction::{Closed, Retracted, Unknown};
+    assert_eq!(super::first_not_ended(Retracted, Retracted), Retracted);
+    assert_eq!(super::first_not_ended(Retracted, Closed), Closed);
+    assert_eq!(super::first_not_ended(Closed, Unknown), Closed);
+    assert_eq!(super::first_not_ended(Unknown, Retracted), Unknown);
+}

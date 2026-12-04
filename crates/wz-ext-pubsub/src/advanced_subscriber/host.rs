@@ -65,8 +65,8 @@ use wz_capi_port::column::{
     Ask, AskOn, Column, ColumnLife, ColumnOut, Entry, Job, JobOut, Side, SnRange,
 };
 use wz_capi_port::{
-    EngineHolder, EntityOrder, EntityRow, LivelinessSink, Refusal, ReplyCallback, SessionEngine,
-    SubscriberSink, Tick, TickerId, Tickers, WireKey,
+    EngineHolder, EntityOrder, EntityRow, LivelinessSink, Refusal, ReplyCallback, Retraction,
+    SessionEngine, SubscriberSink, Tick, TickerId, Tickers, WireKey,
 };
 use wz_session_core::caps;
 use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
@@ -681,16 +681,24 @@ impl<E: EngineHolder> Rows<E> {
     }
 }
 
-impl<E: EngineHolder> Drop for Rows<E> {
-    fn drop(&mut self) {
+impl<E: EngineHolder> Rows<E> {
+    /// Retract every row that stands, in the order [`Rows`] names, and answer what the
+    /// undeclarations of its subscriptions found, as zenoh-pico's undeclaration of an advanced
+    /// subscriber answers: the first of the subscription's, the late-publisher subscription's and
+    /// the heartbeat subscription's that did not end its entity, as a close had, and
+    /// [`Retraction::Retracted`] where each did
+    /// (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @ `_Z_SET_IF_OK(ret, ret2)`). A row
+    /// retracted before stands no more, so a second call retracts nothing.
+    fn retract(&mut self) -> Retraction {
         let engine = &self.engine;
+        let mut found = Retraction::Retracted;
         if let Some(part) = self.source_jobs.take() {
             // SAFETY: the part the subscription's column holds, which stands until its row is
             // retracted below.
             stop_source_jobs(engine, unsafe { held::<E>(part as *mut c_void) });
         }
         if let Some(row) = self.subscriber.take() {
-            engine.undeclare_entity(row);
+            found = first_not_ended(found, engine.undeclare_entity(row));
             // The subscription's listeners go with it.
             if let Some(rows) = engine.ext_listeners() {
                 rows.retract_owner_waiting(owner_of(row), false);
@@ -711,14 +719,31 @@ impl<E: EngineHolder> Drop for Rows<E> {
             engine.cancel_gets_of(owner as *const c_void, true);
         }
         if let Some(row) = self.late_publishers.take() {
-            engine.undeclare_entity(row);
+            found = first_not_ended(found, engine.undeclare_entity(row));
         }
         if let Some(row) = self.heartbeat.take() {
-            engine.undeclare_entity(row);
+            found = first_not_ended(found, engine.undeclare_entity(row));
         }
+        // zenoh-pico's advanced subscriber declares no token, so the token's answer joins none.
         if let Some(row) = self.detection_token.take() {
             engine.undeclare_entity(row);
         }
+        found
+    }
+}
+
+/// `so_far`, the answer of the undeclarations made before, unless each of those ended its entity,
+/// then `next`: the first that did not end its entity is the answer of them all.
+fn first_not_ended(so_far: Retraction, next: Retraction) -> Retraction {
+    match so_far {
+        Retraction::Retracted => next,
+        not_ended => not_ended,
+    }
+}
+
+impl<E: EngineHolder> Drop for Rows<E> {
+    fn drop(&mut self) {
+        let _ = self.retract();
     }
 }
 
@@ -1276,9 +1301,11 @@ impl<E: EngineHolder> EngineSubscriber<E> {
         }
     }
 
-    /// Undeclare this subscriber. Consuming and infallible: everything it holds retracts on drop.
-    pub fn undeclare(self) {
-        drop(self);
+    /// Undeclare this subscriber: everything it holds is retracted, and the answer is what the
+    /// undeclarations of its subscriptions found, as zenoh-pico's answers. A subscriber dropped rather
+    /// than undeclared retracts the same, with no answer.
+    pub fn undeclare(mut self) -> Retraction {
+        self.rows.retract()
     }
 
     /// Run this subscriber in the background until the engine is dropped, with no handle left to
