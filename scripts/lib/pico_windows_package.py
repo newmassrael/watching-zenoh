@@ -348,29 +348,36 @@ THREAD_EXPORTS = {True: "zp_start_read_task", False: "zp_spin_once"}
 THREAD_WORDS = {True: "multi-threaded", False: "single-threaded"}
 # The features the release DLL has over `LIKE_PROFILE`, as both profiles resolve, in two lists, each
 # feature held apart by a row of the twin and that feature alone, as capability_cost_gate.py pairs
-# a capability with the build without it: wz's own doors (`zext_*`), each to a size budget the
-# owner approves, and the behaviours of wz's own the release turns on, each to a ratchet only:
-# those that change nothing a session does until the program states a config, an endpoint or a
-# policy that asks for them (owner, 2026-12-03; the others stay off in the release, and
-# docs/release-proof-pico-windows.md section 9.1 gives the reason for each). `--size-features`
-# holds the release's features to the two lists, so a feature the release gains without its rows
-# is a finding where they are read.
+# a capability with the build without it: wz's own doors, each to a size budget the owner
+# approves, and the behaviours of wz's own the release turns on that a session runs unasked, each
+# to a ratchet only (owner, 2026-12-03; docs/release-proof-pico-windows.md section 9.1 gives the
+# reason each behaviour is on or off). `--size-features` holds the release's features to the two
+# lists, so a feature the release gains without its rows is a finding where they are read.
+#
+# A behaviour whose code acts only where a config, an endpoint or a policy the program states asks
+# for it is a door of the release beside the `zext_*` ones: it changes nothing a session of
+# zenoh-pico's default does until asked, as a door changes nothing until called
+# (docs/design/behaviour-capabilities-as-policies.md section 4.4). `config-limits` (a config's
+# limits key), `multicast-locator-keys` (an endpoint's keys), `tx-expiry-run` (the
+# `tx-expiry-keeps-session` policy) and `udp-listen` (a `udp/` listen endpoint) are such, and
+# their rows state no budget until the owner approves one. The release turns on no behaviour a
+# session runs unasked, so `RELEASE_BEHAVIOURS` is empty and its machinery waits for the first.
 RELEASE_DOORS = (
     "app-transport", "callbacks-refused", "capability-query", "clock-source", "config-document",
-    "config-drive", "config-policy", "conformance-digest", "declarations-synced-event", "device-requires",
+    "config-drive", "config-limits", "config-policy", "conformance-digest",
+    "declarations-synced-event", "device-requires",
     "e2e-receiver", "e2e-sender", "e2e-sender-demux", "e2e-supervision", "encoding-parts",
     "entity-link-table", "event-ring", "get-options", "get-to-peer", "instance-key",
     "key-set-closed", "keyexpr-on-links", "link-event-cause", "link-facts", "link-peer",
     "link-set-reads", "link-settings", "locality-check", "matching-links", "message-catalog",
-    "message-payload", "object-pool", "object-pool-region", "open-declared", "placed-channels",
+    "message-payload", "multicast-locator-keys", "object-pool", "object-pool-region",
+    "open-declared", "placed-channels",
     "proto-text", "publication-options", "publish-retry", "publisher-settings", "redeclare",
     "remote-declaration-watch", "replay-cache", "resource-snapshot", "segment-sender",
     "session-memory", "session-step", "shared-key-ids", "supervision", "switch-doors", "time-base",
-    "tls-mbedtls", "token-state",
+    "tls-mbedtls", "token-state", "tx-expiry-run", "udp-listen",
 )
-RELEASE_BEHAVIOURS = (
-    "config-limits", "multicast-locator-keys", "tx-expiry-run", "udp-listen",
-)
+RELEASE_BEHAVIOURS: tuple[str, ...] = ()
 # Every feature held apart over the twin, the doors first.
 HELD_APART = RELEASE_DOORS + RELEASE_BEHAVIOURS
 # The like-for-like library of each width and each feature held apart over it, each held under the
@@ -1700,25 +1707,28 @@ def provided(decl: dict) -> dict[str, list[str]]:
     return {cid: list(cap["provided_by"]) for cid, cap in decl["caps"].items() if cap.get("provided_by")}
 
 
-def door_findings(release: list[str], like: list[str], providers: dict[str, list[str]]) -> list[str]:
+def door_findings(release: list[str], like: list[str], providers: dict[str, list[str]],
+                  behaviours: tuple[str, ...] = RELEASE_BEHAVIOURS) -> list[str]:
     """What keeps the release DLL's features `release` from being the like-for-like library's
-    `like` and exactly the features of `HELD_APART`: a feature of the like-for-like library the
+    `like` and exactly the features held apart, `RELEASE_DOORS` and `behaviours`
+    (`RELEASE_BEHAVIOURS` unless a test names others): a feature of the like-for-like library the
     release has not, a feature the release has over it with no rows, and a feature with rows it
     has not. A feature a provider brings (`providers`, from `provided`) has no build without
     one, so it is no finding over the twin while a provider of it is held apart: its bytes are
     that provider's row's."""
+    held_apart = RELEASE_DOORS + tuple(behaviours)
     over = [feature for feature in release if feature not in like]
-    carried = {feature for feature in over if feature not in HELD_APART
-               and set(providers.get(feature, [])) & set(over) & set(HELD_APART)}
+    carried = {feature for feature in over if feature not in held_apart
+               and set(providers.get(feature, [])) & set(over) & set(held_apart)}
     findings = [f"{LIKE_PROFILE} has {feature}, which the release DLL has not: it is no twin of "
                 f"the release DLL" for feature in like if feature not in release]
     findings += [f"the release DLL has {feature} over {LIKE_PROFILE}, a feature with no rows: add "
                  f"it to RELEASE_DOORS (a door, `zext_*`) or RELEASE_BEHAVIOURS (a behaviour of "
                  f"every session) with a row of each width"
-                 for feature in over if feature not in HELD_APART and feature not in carried]
+                 for feature in over if feature not in held_apart and feature not in carried]
     findings += [f"{feature} has rows, and the release DLL does not have it over {LIKE_PROFILE}: "
                  f"take it out of {'RELEASE_DOORS' if feature in RELEASE_DOORS else 'RELEASE_BEHAVIOURS'} "
-                 f"with its rows" for feature in HELD_APART if feature not in over]
+                 f"with its rows" for feature in held_apart if feature not in over]
     return findings
 
 
@@ -4061,7 +4071,7 @@ def selftest() -> int:
                    for case, (_, feature) in FEATURE_CASES.items() if feature in RELEASE_DOORS)
            and all(CASE_TARGETS[case] == ceiling.TARGET_RATCHET
                    for case, (_, feature) in FEATURE_CASES.items() if feature in RELEASE_BEHAVIOURS)
-           and CASE_TARGETS["pico-api-windows-x86-with-udp-listen"] == ceiling.TARGET_RATCHET
+           and CASE_TARGETS["pico-api-windows-x86-with-udp-listen"] == ceiling.TARGET_BUDGET
            and sum(target == ceiling.TARGET_BUDGET for target in CASE_TARGETS.values())
            == len(ARCHES) * len(RELEASE_DOORS)
            and sum(target == ceiling.TARGET_RATCHET for target in CASE_TARGETS.values())
@@ -4071,13 +4081,13 @@ def selftest() -> int:
            and len(set(HELD_APART)) == len(HELD_APART) == len(RELEASE_DOORS) + len(RELEASE_BEHAVIOURS))
     # A behaviour's row starts unfilled: well formed, and its first reading fails with the
     # ratchet row to paste, which states no door's bytes and no budget.
-    behaviour_case = "pico-api-windows-x64-with-tx-expiry-run"
+    behaviour_case = "pico-api-windows-x64-with-behaviour-x"
     unfilled_behaviour = {"target": ceiling.TARGET_RATCHET, "ratio_at_most": None}
     behaviour_found, _ = ceiling.grade_ceiling(
         behaviour_case, unfilled_behaviour,
         ceiling.ceiling_reading(1_100_000, 408_138, "6a881c21dad1", "t", "2026-11-28"))
     expect("a behaviour's unfilled row is well formed and its first reading prints a ratchet row",
-           ceiling.row_findings(behaviour_case, unfilled_behaviour, CASE_TARGETS[behaviour_case]) == []
+           ceiling.row_findings(behaviour_case, unfilled_behaviour, ceiling.TARGET_RATCHET) == []
            and len(behaviour_found) == 1 and '"target": "ratchet"' in behaviour_found[0]
            and ceiling.DOOR_BYTES not in behaviour_found[0] and '"budget"' not in behaviour_found[0])
     # The budgets the owner approved on 2026-11-28 (docs/c-abi-migration/arch-win-ext.md section 7,
@@ -4225,17 +4235,20 @@ def selftest() -> int:
            "provider is not held apart is a finding",
            door_findings(release + ["link-x"], like, {"link-x": [RELEASE_DOORS[0]]}) == []
            and len(door_findings(release + ["link-x"], like, {"link-x": ["gossip"]})) == 1)
-    for features, base, word in ((release + ["gossip"], like, "gossip"),
-                                 (release[:-1], like, RELEASE_BEHAVIOURS[-1]),
-                                 (without_door, like, RELEASE_DOORS[0]),
-                                 (release, like + ["raweth-transport"], "raweth-transport")):
-        found = door_findings(features, base, {})
+    # A behaviour of a test's own, held apart beside the doors, whose rows the release lacks.
+    behaviours = ("behaviour-x",)
+    for features, base, word, held in ((release + ["gossip"], like, "gossip", ()),
+                                       (release, like, behaviours[-1], behaviours),
+                                       (without_door, like, RELEASE_DOORS[0], ()),
+                                       (release, like + ["raweth-transport"], "raweth-transport",
+                                        ())):
+        found = door_findings(features, base, {}, held)
         expect(f"a feature with no rows, rows of no feature and a like-for-like feature the release "
                f"has not are each one finding naming it ({word}: {found})",
                len(found) == 1 and word in found[0])
     expect("a door with rows the release lacks is told to leave RELEASE_DOORS, a behaviour "
            "RELEASE_BEHAVIOURS",
-           "RELEASE_BEHAVIOURS" in door_findings(release[:-1], like, {})[0]
+           "RELEASE_BEHAVIOURS" in door_findings(release, like, {}, behaviours)[0]
            and "RELEASE_DOORS" in door_findings(without_door, like, {})[0])
     if wz_config.kconfiglib_module() is not None:
         twin_decl = wz_config.load_decl()
