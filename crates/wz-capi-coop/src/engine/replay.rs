@@ -529,7 +529,6 @@ impl Replay {
     /// Whether a turn is owed and due at `now_ms` (`Self::next_turn_ms`): never, in a build that
     /// reaches no pace. Asked by the read that steps each face itself (`direct`), which a build
     /// that keeps the round has not.
-    #[cfg(any(test, not(wz_round)))]
     pub(super) fn turn_due(&self, now_ms: u64) -> bool {
         self.next_turn_ms().is_some_and(|due_ms| now_ms >= due_ms)
     }
@@ -1676,7 +1675,7 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static> Legs<'a, C, L> {
     /// What the caller holds: the groups' rows, and the faces whose sends are made now.
     #[cfg(any(
         feature = "group",
-        all(wz_interest_answer, feature = "interest-answer", not(wz_round))
+        all(wz_interest_answer, feature = "interest-answer")
     ))]
     pub(super) fn tx(&self) -> super::LinkTxOf<'a, C, L> {
         self.tx
@@ -1685,7 +1684,7 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static> Legs<'a, C, L> {
     /// Whether the faces are sent to now, through what the caller holds, rather than by a plan's
     /// legs: what a send that is no leg of the plan (a face's settle) reads to reach the face by a
     /// try of its place instead.
-    #[cfg(all(wz_interest_answer, feature = "interest-answer", not(wz_round)))]
+    #[cfg(all(wz_interest_answer, feature = "interest-answer"))]
     pub(super) fn sends_now(&self) -> bool {
         #[cfg(wz_plans)]
         {

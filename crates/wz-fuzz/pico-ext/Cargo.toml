@@ -58,6 +58,8 @@ message-catalog = ["wz-capi-pico/message-catalog"]
 message-payload = ["wz-capi-pico/message-payload"]
 proto-text = ["wz-capi-pico/proto-text"]
 replay-cache = ["wz-capi-pico/replay-cache"]
+transfer-receiver = ["wz-capi-pico/transfer-receiver"]
+transfer-sender = ["wz-capi-pico/transfer-sender"]
 time-base = ["wz-capi-pico/time-base"]
 tx-probe = ["wz-capi-pico/tx-probe"]
 tx-expiry-run = ["wz-capi-pico/tx-expiry-run"]
@@ -215,6 +217,13 @@ bench = false
 [[bin]]
 name = "pico_links"
 path = "fuzz_targets/pico_links.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pico_transfer"
+path = "fuzz_targets/pico_transfer.rs"
 test = false
 doc = false
 bench = false

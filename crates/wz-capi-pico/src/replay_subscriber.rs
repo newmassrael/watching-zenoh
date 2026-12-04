@@ -88,9 +88,9 @@ use crate::decl_watch::{
 };
 use crate::e2e::{
     bytes_arg, holds_keys_to_the_gate, keyexpr_text, locked, refused_by_the_key_gate,
-    session_facts, unlocked, utf8_arg, Mutex, ReplayPolicies,
+    session_facts, utf8_arg, Mutex, ReplayPolicies,
 };
-use crate::e2e_receiver::{to_c, zext_e2e_verdict_t, zext_moved_e2e_receiver_t};
+use crate::e2e_receiver::{take_receiver, to_c, zext_e2e_verdict_t, zext_moved_e2e_receiver_t};
 use crate::ext_interface::{zext_interface_bytes_view, zext_interface_run_in_callback};
 use crate::ffi::{catch, guard_val, guarded};
 use crate::get::{
@@ -921,22 +921,6 @@ unsafe fn handle_of<'a>(this_: *const zext_loaned_replay_subscriber_t) -> Option
         return None;
     }
     Some(&*handle.cast::<Handle>())
-}
-
-/// Take the receiver a moved handle holds, and leave its gravestone.
-///
-/// # Safety
-/// `receiver` is null or a moved receiver of this library.
-unsafe fn take_receiver(receiver: *mut zext_moved_e2e_receiver_t) -> Option<Receiver> {
-    if receiver.is_null() {
-        return None;
-    }
-    let raw = core::mem::replace(&mut (*receiver)._this.handle, core::ptr::null_mut());
-    if raw.is_null() {
-        return None;
-    }
-    let held: Mutex<Receiver> = *Box::from_raw(raw.cast::<Mutex<Receiver>>());
-    Some(unlocked(held))
 }
 
 /// Fill in the default subscriber options: no storage, a depth of 1, the querier's bound, stream

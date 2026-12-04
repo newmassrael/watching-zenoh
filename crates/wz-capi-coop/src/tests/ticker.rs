@@ -100,7 +100,6 @@ fn a_read_with_no_job_due_takes_the_session_for_its_wait_and_its_step_alone() {
     SessionDrive::read(&*engine, false).expect("the session is open");
     assert_eq!(runs.load(Ordering::SeqCst), 1, "the job was due and ran");
     let hand_back = usize::from(cfg!(all(
-        not(wz_round),
         feature = "threads",
         any(feature = "listen", feature = "group")
     )));

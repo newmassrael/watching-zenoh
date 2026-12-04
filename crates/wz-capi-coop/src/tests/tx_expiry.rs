@@ -10,7 +10,7 @@
 //! The tests run in the simulated world (`tests::sim`) under each seed of its list: a peer that
 //! stops reading is a stream whose room the world withholds, and a wait for that room spends its
 //! whole bound of the session's clock. The sessions open with the `tx-stream-owed` policy on, so
-//! their stream links keep what the stream did not take, and run where the build selects it
+//! their stream links keep what the stream did not take, which the build admits
 //! (`each_owing_seed`).
 
 use wz_capi_port::{

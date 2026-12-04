@@ -17,4 +17,4 @@ rustflags = ["-C", "link-arg=-Tlink.x"]
 # `cargo run` boots the bin in QEMU (developer ergonomics). The Layer Q.4
 # lane invokes QEMU directly so it can capture the SYS_EXIT code for the
 # semihost PASS/FAIL assertion.
-runner = "qemu-system-arm -cpu cortex-m3 -machine mps2-an385 -nographic -semihosting-config enable=on,target=native -kernel"
+runner = "../../scripts/qemu-arm.sh -cpu cortex-m3 -machine mps2-an385 -nographic -semihosting-config enable=on,target=native -kernel"

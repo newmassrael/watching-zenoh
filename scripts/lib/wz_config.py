@@ -187,7 +187,9 @@ limit and binds the name the code uses to the generated value.
      reads that feature there, and a crate without it would read the limit in no build.
  11. Each capability a policy turns on (`capability`) has the feature `carries-<capability>` in
      wz-session-core, and the capability's feature of each ABI crate (pico, c) that has it forwards
-     it: the policy's generated domain reads it, and allows upstream's value alone without it.
+     it: the policy's generated domain reads it, and allows upstream's value alone without it. So
+     does the feature of the same name of each engine crate (`CARRIER_ENGINES`), whose own tests
+     of the value could otherwise never select it and would pass on nothing.
  12. The capability features of an ABI crate that forward `wz-session-core/policy-selection` are
      `POLICY_SELECTION_CAPS`, which the Kconfig reads as `WZ_POLICY_RUN_TIME_SELECTION`.
 
@@ -293,6 +295,10 @@ MANIFESTS = {
     "pico": ROOT / "crates" / "wz-capi-pico" / "Cargo.toml",
     "c": ROOT / "crates" / "wz-capi-c" / "Cargo.toml",
 }
+# The engine crates whose features of a capability's name carry that capability's code, which the
+# ABI crates' capabilities forward: each forwards the capability's carrier feature as well, so a
+# build of the engine alone, its own tests among them, admits the value its code runs.
+CARRIER_ENGINES = {"coop": ROOT / "crates" / "wz-capi-coop" / "Cargo.toml"}
 ABIS = ("core", "pico", "c")
 SCHEMA_VERSION = 1
 # rustfmt's default `max_width`; the crates carry no rustfmt.toml.
@@ -5632,17 +5638,22 @@ def check_manifest(decl: dict, abi: str, feats: dict) -> list[str]:
     return out
 
 
-def check_policy_carriers(decl: dict, core_feats: dict, abi_feats: dict[str, dict]) -> list[str]:
+def check_policy_carriers(decl: dict, core_feats: dict, abi_feats: dict[str, dict],
+                          engine_feats: dict[str, dict] | None = None) -> list[str]:
     """The features that say what a build carries and selects, against the manifests:
     `core_feats`, the `[features]` of the crate the policies are generated into
-    (wz-session-core), and `abi_feats`, each ABI crate's by its ABI.
+    (wz-session-core), `abi_feats`, each ABI crate's by its ABI, and `engine_feats`, each
+    engine crate's by its engine (`CARRIER_ENGINES`).
 
     Each capability a policy turns on (`capability`) has its carrier feature in the session core
     (`carrier_feature`), and the capability's feature of each ABI crate that has it forwards that
     feature: the generated domain reads it, and a build whose ABI does not forward it allows only
-    upstream's value, so neither the configuration nor a document could turn the behaviour on. A
-    capability feature of an ABI crate forwards `wz-session-core/policy-selection` exactly when it
-    is one of `POLICY_SELECTION_CAPS`, which the Kconfig reads as the stage after the build."""
+    upstream's value, so neither the configuration nor a document could turn the behaviour on. The
+    feature of the capability's name of each engine crate that has one carries its code and
+    forwards it too: an engine built alone, as its own tests build it, would otherwise allow only
+    upstream's value, and a test of the other value would find nothing to select. A capability
+    feature of an ABI crate forwards `wz-session-core/policy-selection` exactly when it is one of
+    `POLICY_SELECTION_CAPS`, which the Kconfig reads as the stage after the build."""
     crate = LIMIT_SNAPSHOTS_MANIFEST.relative_to(ROOT)
     out: list[str] = []
     for pol in decl["policies"]:
@@ -5656,6 +5667,12 @@ def check_policy_carriers(decl: dict, core_feats: dict, abi_feats: dict[str, dic
             if pol["capability"] in feats and f"wz-session-core/{feature}" not in feats[pol["capability"]]:
                 out.append(f"{abi}: `{pol['capability']}` does not forward wz-session-core/{feature}, "
                            f"so policy `{pol['id']}` could not be turned on")
+        for engine, feats in sorted((engine_feats or {}).items()):
+            if pol["capability"] in feats and f"wz-session-core/{feature}" not in feats[pol["capability"]]:
+                out.append(f"{engine} engine: `{pol['capability']}` carries the capability's code and "
+                           f"does not forward wz-session-core/{feature}, so no build of the engine "
+                           f"alone turns policy `{pol['id']}` on and its tests of that value select "
+                           f"nothing")
     selection = f"wz-session-core/{POLICY_SELECTION_FEATURE}"
     for abi, feats in sorted(abi_feats.items()):
         forwarding = {cid for cid in decl["caps"] if selection in feats.get(cid, [])}
@@ -6382,7 +6399,8 @@ def cmd_check() -> int:
         findings += check_limit_reader_features(decl, core_feats)
         findings += check_policy_carriers(
             decl, core_feats,
-            {abi: manifest_features(path) for abi, path in MANIFESTS.items() if abi != "core"})
+            {abi: manifest_features(path) for abi, path in MANIFESTS.items() if abi != "core"},
+            {engine: manifest_features(path) for engine, path in CARRIER_ENGINES.items()})
         findings += check_engine_fixed_features(
             decl, core_feats, {abi: manifest_features(path) for abi, path in MANIFESTS.items()})
     except (KeyError, OSError) as exc:
@@ -8648,6 +8666,15 @@ Close early.
            == ["pico: `a` does not forward wz-session-core/carries-a, so policy `eager-flush` could "
                "not be turned on"]
            and check_policy_carriers(pdecl, {}, {"pico": {"a": []}}) == [])
+    expect("the feature of a capability's name of an engine crate forwards the capability's carrier "
+           "feature, and an engine without such a feature is held to nothing",
+           check_policy_carriers(cpdecl, {"carries-a": []}, {},
+                                 {"coop": {"a": ["wz-session-core/carries-a"]}}) == []
+           and check_policy_carriers(cpdecl, {"carries-a": []}, {}, {"coop": {"b": []}}) == []
+           and check_policy_carriers(cpdecl, {"carries-a": []}, {}, {"coop": {"a": []}})
+           == ["coop engine: `a` carries the capability's code and does not forward "
+               "wz-session-core/carries-a, so no build of the engine alone turns policy "
+               "`eager-flush` on and its tests of that value select nothing"])
     expect("the capabilities that forward policy selection are the ones the Kconfig reads as the "
            "stage after the build",
            check_policy_carriers(pdecl, {}, {"pico": {"a": [f"wz-session-core/{POLICY_SELECTION_FEATURE}"]}})

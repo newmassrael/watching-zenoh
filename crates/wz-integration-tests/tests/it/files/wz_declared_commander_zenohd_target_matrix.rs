@@ -61,7 +61,7 @@ use wz_integration_tests::common::{graceful_terminate, read_captured, ChildGuard
 use wz_runtime_tokio_test_support::free_port;
 
 use super::wz_declared_commander_zenohd_interop::{
-    ask_within, dialling_router, printed_certificate, zid_by_the_tool, Client, Party,
+    ask_within, dialling_router, printed_certificate, repo_root, zid_by_the_tool, Client, Party,
     STATUS_REFUSED,
 };
 use super::wz_sealed_commander_zenohd_interop::{plain, Commander, Way, REPLAY};
@@ -405,9 +405,11 @@ impl ImageTarget {
         assert!(elf.is_file(), "{QEMU_ELF}: no file at {}", elf.display());
         let port = free_port();
         let console = tempfile::tempfile().expect("a capture for the image's console");
+        // scripts/qemu-arm.sh starts QEMU with the guest's clock decided (an open guest: held to
+        // the host's clock at the board's rate, docs/deterministic-tests.md section 12).
         let qemu = ChildGuard::wrap(
             "qemu-system-arm (deploy/zephyr-admin-node, mps2/an385)",
-            Command::new("qemu-system-arm")
+            Command::new(repo_root().join("scripts/qemu-arm.sh"))
                 .args(["-cpu", "cortex-m3", "-machine", "mps2-an385", "-nographic"])
                 .args(["-monitor", "none", "-serial", "stdio", "-nic"])
                 .arg(format!(

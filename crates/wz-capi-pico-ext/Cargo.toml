@@ -70,6 +70,8 @@ message-payload = ["message-catalog", "dep:wz-app-frame", "wz-app-frame/message-
 # The doors of `message-payload` and `instance-key` that read a schema from `.proto` text, over the
 # text reader of `wz-app-frame`; it turns neither of them on.
 proto-text = ["wz-app-frame?/proto-text"]
+transfer-receiver = ["e2e-receiver"]
+transfer-sender = ["e2e-sender"]
 replay-cache = [
     "std",
     "unstable-api",

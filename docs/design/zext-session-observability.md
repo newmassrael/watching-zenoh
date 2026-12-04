@@ -1,6 +1,6 @@
 # zext: what a session's links, declarations and gets tell the program
 
-The C ABI is frozen at revision 7 and grows by additions (`docs/design/capi-abi-baseline.md`). This
+Within one ABI major the C ABI grows by additions alone (`docs/design/capi-abi-baseline.md`). This
 note fixes the doors that pay `debt-capi-ext-session-observability` before they are written: what a
 program reads of each link of its session (which side opened it, whether the two ends have told each
 other what they hold, what it lost after the session took it), batching that a link made later
