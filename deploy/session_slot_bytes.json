@@ -7,14 +7,14 @@
       "gate_image": "mcu-admin-node-fixed",
       "build": "mps2-fixed",
       "target": "thumbv7m-none-eabi",
-      "slot_bytes": 39088,
+      "slot_bytes": 37696,
       "decision_ring_bytes": 252
     },
     "zephyr-admin-node": {
       "gate_image": "zephyr-admin-node-fixed",
       "build": "cyt4bf-lwip-fixed",
       "target": "thumbv7em-none-eabihf",
-      "slot_bytes": 39080,
+      "slot_bytes": 37688,
       "decision_ring_bytes": 252
     }
   }

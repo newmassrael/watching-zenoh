@@ -214,6 +214,27 @@ pub fn encode_frame_stuffing(
     out: &mut [u8],
     stuffed: &mut StuffBuffer,
 ) -> Result<usize, SerialFrameError> {
+    stuff_frame(header, payload, stuffed)?;
+    let body = stuffed.as_slice();
+    // The stuffed body, then the EOP byte after it: an `out` too short for both is refused.
+    let (frame, rest) = out
+        .split_at_mut_checked(body.len())
+        .ok_or(SerialFrameError::Cobs)?;
+    let eop = rest.first_mut().ok_or(SerialFrameError::Cobs)?;
+    frame.copy_from_slice(body);
+    *eop = SERIAL_EOP;
+    Ok(body.len().saturating_add(1))
+}
+
+/// The stuffed body of the frame of `payload` behind `header`, without its EOP, written into
+/// `stuffed`, which is emptied first: [`encode_frame_stuffing`] before its copy out. A link that
+/// writes the frame over the bytes `payload` was read from (its transmit slot) takes this, since
+/// the body is out of `payload`'s way once it is in `stuffed`.
+pub fn stuff_frame(
+    header: u8,
+    payload: &[u8],
+    stuffed: &mut StuffBuffer,
+) -> Result<(), SerialFrameError> {
     use sce_forge_runtime::codec::SliceSink;
     if payload.len() > SERIAL_MTU {
         return Err(SerialFrameError::TooLarge);
@@ -228,16 +249,7 @@ pub fn encode_frame_stuffing(
     let mut sink = SliceSink::new(&mut pre_cobs);
     env.encode(&mut sink)
         .map_err(|_| SerialFrameError::TooLarge)?;
-    cobs_encode(sink.into_written(), stuffed).map_err(|_| SerialFrameError::Cobs)?;
-    let body = stuffed.as_slice();
-    // The stuffed body, then the EOP byte after it: an `out` too short for both is refused.
-    let (frame, rest) = out
-        .split_at_mut_checked(body.len())
-        .ok_or(SerialFrameError::Cobs)?;
-    let eop = rest.first_mut().ok_or(SerialFrameError::Cobs)?;
-    frame.copy_from_slice(body);
-    *eop = SERIAL_EOP;
-    Ok(body.len().saturating_add(1))
+    cobs_encode(sink.into_written(), stuffed).map_err(|_| SerialFrameError::Cobs)
 }
 
 /// Decode one serial on-wire frame (mirror of `_z_serial_msg_deserialize`,
@@ -690,6 +702,23 @@ mod tests {
         let mut out = [0u8; SERIAL_MAX_COBS_BUF];
         assert_eq!(
             encode_frame_into(0x00, &vec![1u8; SERIAL_MTU + 1], &mut out),
+            Err(SerialFrameError::TooLarge)
+        );
+    }
+
+    /// The stuffed body alone is the frame without its EOP, and a payload past
+    /// the MTU is refused before anything is stuffed. Turned red by a body that
+    /// differs from the one `encode_frame` writes, or by one stuffed past the MTU.
+    #[test]
+    fn a_stuffed_body_is_the_frame_without_its_eop() {
+        let mut stuffed = StuffBuffer::new();
+        for payload in [&[0xAB, 0xCD, 0xEF][..], &[], &[0x11, 0x00, 0x22]] {
+            stuff_frame(0x00, payload, &mut stuffed).expect("a frame of at most the MTU");
+            let frame = encode_frame(0x00, payload).expect("a frame of at most the MTU");
+            assert_eq!(Some(&frame[..frame.len() - 1]), Some(stuffed.as_slice()));
+        }
+        assert_eq!(
+            stuff_frame(0x00, &vec![1u8; SERIAL_MTU + 1], &mut stuffed),
             Err(SerialFrameError::TooLarge)
         );
     }

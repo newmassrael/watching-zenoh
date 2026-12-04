@@ -56,10 +56,10 @@ mod posix_host {
     pub(crate) type WithSerial<S> =
         wz_runtime_posix::serial::PosixSerialLinks<S, wz_capi_coop::LinkCount>;
 
-    /// The link [`WithSerial`] makes over a tty, which the closed set of the links it wraps places
-    /// as one of its own.
+    /// The line a `serial/` link of [`WithSerial`] holds, in the place of the links it wraps.
     #[cfg(feature = "transport-link-serial")]
-    pub(crate) type SerialLink = wz_runtime_posix::serial::PosixSerialLink<wz_capi_coop::LinkCount>;
+    pub(crate) type SerialStream =
+        wz_runtime_posix::serial::PosixSerialStream<wz_capi_coop::LinkCount>;
 
     /// `links`, and links over the host's ttys beside them, set as zenoh-pico's POSIX tty sets a
     /// line.
@@ -76,11 +76,6 @@ mod posix_host {
     /// are dialled and listened on with.
     #[cfg(feature = "transport-link-ws")]
     pub(crate) type WithWs<S> = wz_runtime_posix::ws::PosixWsLinks<S, wz_capi_coop::LinkCount>;
-
-    /// The `ws/` link [`WithWs`] makes, which the closed set of the links it wraps places as one
-    /// of its own.
-    #[cfg(feature = "transport-link-ws")]
-    pub(crate) type WsLink = wz_runtime_posix::ws::PosixWsLink<wz_capi_coop::LinkCount>;
 
     /// `links`, and WebSocket links over the host's TCP beside them, whose listeners answer as
     /// many opening requests at once as `handshakes`, the session's `accept_pending`.
@@ -104,14 +99,13 @@ mod posix_host {
     pub(crate) type WithUnixpipe<S> =
         wz_runtime_posix::unixpipe::PosixUnixpipeLinks<S, wz_capi_coop::LinkCount>;
 
-    /// The link [`WithUnixpipe`] makes over a FIFO pair, which the closed set of the links it
-    /// wraps places as one of its own.
+    /// The two FIFOs a `unixpipe/` link of [`WithUnixpipe`] holds, in the place of the links it
+    /// wraps.
     #[cfg(all(
         feature = "transport-link-unixpipe",
         any(target_os = "linux", target_os = "android")
     ))]
-    pub(crate) type UnixpipeLink =
-        wz_runtime_posix::unixpipe::PosixUnixpipeLink<wz_capi_coop::LinkCount>;
+    pub(crate) type PipeStream = wz_runtime_posix::unixpipe::PosixFifoStream;
 
     /// `links`, and links over the host's named FIFOs beside them, made and locked as zenoh's
     /// unixpipe link makes and locks its own.
@@ -205,11 +199,6 @@ mod windows_host {
     #[cfg(feature = "transport-link-ws")]
     pub(crate) type WithWs<S> =
         wz_runtime_posix::windows::ws::WindowsWsLinks<S, wz_capi_coop::LinkCount>;
-
-    /// The `ws/` link [`WithWs`] makes, which the closed set of the links it wraps places as one
-    /// of its own.
-    #[cfg(feature = "transport-link-ws")]
-    pub(crate) type WsLink = wz_runtime_posix::windows::ws::WindowsWsLink<wz_capi_coop::LinkCount>;
 
     /// `links`, and WebSocket links over Winsock's TCP beside them, whose listeners answer as
     /// many opening requests at once as `handshakes`, the session's `accept_pending`.
