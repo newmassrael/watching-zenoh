@@ -13608,7 +13608,7 @@ layer_z8_upstream_suite() {
         names="$(python3 scripts/lib/z8_upstream_suite.py part-rows --part "$part" $names)" || return 1
         # shellcheck disable=SC2086
         scenarios="$(python3 scripts/lib/z8_upstream_suite.py part-rows --part "$part" --examples $scenarios)" || return 1
-        echo "Layer Z8: part $part runs ${names:-no row of the tests' table} and ${scenarios:-no scenario}"
+        echo "Layer Z8: part $part runs ${names:-no row of the tests table} and ${scenarios:-no scenario}"
     fi
     # A leg ledger (open-debt item 938). The two bridges stand apart: the tests' table is graded on
     # the report its measurement writes, the examples' table on the report its run writes, and a
