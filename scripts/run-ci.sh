@@ -4724,8 +4724,10 @@ layer_c0_test_discipline() {
     # needs one. The resolution arm runs in Layer Z, which builds zenohd; this
     # run PRINTS that deferral so a green form arm cannot be read as "every
     # citation resolves".
-    _runci_leg upstream_citation_anchor_gate.selftest -- python3 scripts/lib/upstream_citation_anchor_gate.py --selftest
-    _runci_leg upstream_citation_anchor_gate --after upstream_citation_anchor_gate.selftest -- python3 scripts/lib/upstream_citation_anchor_gate.py --check
+    #
+    # The gate is the wz-verify port (scripts/wz-verify.sh); its selftest's exit code is the verdict.
+    _runci_leg upstream_citation_anchor_gate.selftest -- bash scripts/wz-verify.sh upstream_citation_anchor_gate --selftest
+    _runci_leg upstream_citation_anchor_gate --after upstream_citation_anchor_gate.selftest -- bash scripts/wz-verify.sh upstream_citation_anchor_gate --check
     # R2358 — Layer E must not SELECT a test whose oracle it does not PROVISION.
     # That lane sweeps `-- --ignored` minus a hand-written token list, so it
     # ADOPTS every ignored test added to wz-integration-tests, and it builds only
@@ -9158,7 +9160,9 @@ layer_c1af_cargo_test_shm() {
     # two repairs of zenoh-shm a C program reaches (a blocking allocation with nothing
     # outstanding, a chunk mapped into a pool that did not issue it). EIGHT, counted from the
     # module (no other test of this crate has `shm_buffer` in its path); not yet printed by a run.
-    _runci_guarded_test C1af 8 cargo test -p wz-runtime-tokio --features session-extshm,transport-unicast,transport-link-tcp --lib shm_buffer --quiet \
+    # 8 -> 10, printed on 90e89497d3: 5f4d530ad7 added the two tests of the reactor ending with the
+    # last thing it polls.
+    _runci_guarded_test C1af 10 cargo test -p wz-runtime-tokio --features session-extshm,transport-unicast,transport-link-tcp --lib shm_buffer --quiet \
         || return 1
     # R3110 -- the auth segment's own tests (`shm_auth_segment`), which no lane counted: the
     # challenge, the protocol list and the receiver's handoff (16), and the node as a SENDER (6)
@@ -9172,7 +9176,9 @@ layer_c1af_cargo_test_shm() {
     # S6 step 3 -- 25 -> 24, counted from the module: the auth segment is zenoh-shm's
     # `StructInSHM`, which draws its ids at random, so the test of the engine's id counter went
     # with the counter; not yet printed by a run.
-    _runci_guarded_test C1af 24 cargo test -p wz-runtime-tokio --features session-extshm,transport-unicast,transport-link-tcp --lib shm_auth_segment --quiet \
+    # 24 -> 25, PRINTED by this command on f0e8b90c7c: the 24 above was counted from the module and
+    # not run, and the module selects 25.
+    _runci_guarded_test C1af 25 cargo test -p wz-runtime-tokio --features session-extshm,transport-unicast,transport-link-tcp --lib shm_auth_segment --quiet \
         || return 1
     # R3122 -- the same module WITH MULTILINK, which the leg above does not carry and so does not
     # select three tests: a second link of a session leases counters of its own and leaves the
@@ -9180,7 +9186,8 @@ layer_c1af_cargo_test_shm() {
     # shared-memory publish is counted on the link it leaves on, read through the real publish.
     # TWENTY-SEVEN, MEASURED by running this exact command (the 24 above and the three).
     # S6 step 3 -- 28 -> 27, the id counter's test, as above.
-    _runci_guarded_test C1af 27 cargo test -p wz-runtime-tokio --features session-extshm,transport-multilink,transport-unicast,transport-link-tcp,transport-qos,codec-push,codec-close --lib shm_auth_segment --quiet \
+    # 27 -> 28, PRINTED by this command on f0e8b90c7c, for the reason the leg above gives.
+    _runci_guarded_test C1af 28 cargo test -p wz-runtime-tokio --features session-extshm,transport-multilink,transport-unicast,transport-link-tcp,transport-qos,codec-push,codec-close --lib shm_auth_segment --quiet \
         || return 1
     # R3123 -- the region-hat forwarder with a link joined to its first face, which compiles
     # only with the router hat, the extension, multilink and the push codec together and so is
@@ -12717,15 +12724,16 @@ layer_c1g_cargo_test_observer() {
     # the three tests of the pull that hands the walk's records over one at a time, 7 until
     # de02b4e718 added the one that judges an Interest's node id in its own space), and each
     # registry that consumes one fed the owned and the lent form and held to the same
-    # answer. 41 = what that PRINTED: the filter is a substring, so it takes three
-    # modules: declare::lent_tests (9, the registries; 8 until 72a366964),
-    # peer_tables::lent_tests (13, since 60d0d8e31) and slot_observer::lent_tests (19,
-    # since bf3d317d6), all of which need this registry set. Both need the whole set of
+    # answer. 22 = what that PRINTED: the filter is a substring, so it takes two
+    # modules: declare::lent_tests (9, the registries; 8 until 72a366964) and
+    # peer_tables::lent_tests (13, since 60d0d8e31), both of which need this registry set.
+    # slot_observer::lent_tests (since bf3d317d6) went with the lent constructors only it
+    # called (fcb7eeed5), which took 42 to 22. Both legs need the whole set of
     # registries the slot profile carries, which is why they are not part of the leg above.
     _runci_guarded_test C1g 8 \
         cargo test -p wz-session-core --lib --no-default-features --features alloc,no_std,session-unicast,session-unicast-open,session-unicast-accept,codec-init-body,codec-open-body,codec-close,codec-frame,codec-keep-alive,transport-keepalive,codec-push,pubsub-put,keyexpr-wildcard-single,keyexpr-wildcard-double,keyexpr-includes,codec-declare,declare-final,codec-response-final,session-slot --quiet -- record_walk_tests::control || return 1
     # 41 -> 42 (2026-11-26, printed by guarded_count_gate.py --range 913bfef90..3fccf599e): the cases this filter selects grew while the hosted lane stopped at an earlier red.
-    _runci_guarded_test C1g 42 \
+    _runci_guarded_test C1g 22 \
         cargo test -p wz-session-core --lib --no-default-features --features alloc,no_std,session-unicast,session-unicast-open,session-unicast-accept,codec-init-body,codec-open-body,codec-close,codec-frame,codec-keep-alive,transport-keepalive,codec-push,pubsub-put,keyexpr-wildcard-single,keyexpr-wildcard-double,keyexpr-includes,codec-declare,codec-request,codec-response,codec-response-final,declare-subscriber,declare-queryable,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,session-slot --quiet -- lent_tests || return 1
     # S9d -- the control messages WRITTEN from the caller's own text
     # (`lent_control`): every writer byte-equal to the owned builder it mirrors across
@@ -12738,7 +12746,11 @@ layer_c1g_cargo_test_observer() {
     # 12 -> 15, printed on 20ee0c0a1: the merged lanes' writers added three cases to this filter.
     # 15 -> 19, printed on 8a8f6cd664: the writer refactors from b106f42e6a to 3bb42ddc5d
     # (2026-11-27..30) added four cases; the hosted lane stopped at an earlier guard.
-    _runci_guarded_test C1g 19 \
+    # 19 -> 13, printed on 68483af59d: c88bec1f0c (2026-12-02) gated the one writer's
+    # declaration-kind cases on the kinds it lays out (session-multicast, or tx-lend-only with
+    # the declare kinds), which these three features do not carry; the --all-features leg
+    # below runs them.
+    _runci_guarded_test C1g 13 \
         cargo test -p wz-session-core --lib --features codec-declare,declare-final,codec-response-final --quiet -- lent_control:: || return 1
     wz_test_args wz-session-core lent_control_alloc
     _runci_guarded_test C1g 1 \
@@ -13710,15 +13722,21 @@ layer_c1co_pico_client_dials_a_listener() {
         --features "os-host,peer,multi-thread,link-udp,connectivity,object-pool,link-admission" \
         "${WZ_TEST_ARGS[@]}" || return 1
     # The `tls/` link on the cooperative engine, reached through the exported `z_*` symbols (step
-    # T4 of L6, `crates/wz-capi-pico/tests/tls_coop_roundtrip.rs`): a listener presents a chain and
-    # a dial that trusts it opens a session that carries a put each way, by the inline keys and by
-    # the path keys whose files the library's host layer reads, and a dial that trusts another
-    # certificate, or names an empty roots file or none, does not open. `tls-mbedtls` is the
-    # cooperative engine's secure channel (Mbed TLS built from the pinned submodules), so there is
-    # no tokio engine in this build; with the link left out of the stack the listener itself is
-    # refused and all four tests fail.
+    # T4 of L6, `crates/wz-capi-pico/tests/it/files/tls_coop_roundtrip.rs`, every test of the file
+    # as `wz_test_args` selects them): a listener presents a chain and a dial that trusts it opens
+    # a session that carries a put each way, by the inline keys and by the path keys whose files
+    # the library's host layer reads; a dial that trusts another certificate, or names an empty
+    # roots file or none, does not open; the server's name is checked unless a key turns it off; a
+    # locator's own keys make its dial and its listen; a locator that names a host is resolved and
+    # checked against that name; and two locators of one address, or that differ only in their
+    # config, each take their own keys. `tls-mbedtls` is the cooperative engine's secure channel
+    # (Mbed TLS built from the pinned submodules), so there is no tokio engine in this build; with
+    # the link left out of the stack the listener itself is refused and all twelve tests fail. 4 -> 7:
+    # 04b0351293 and fe149a93e5 (2026-12-03) added the name check a dial states or leaves out, and
+    # a locator's own tls keys on a dial and a listen; 7 -> 12: W15 added the host-name dial, the
+    # sent server name, and the keys of two locators of one address.
     wz_test_args wz-capi-pico tls_coop_roundtrip
-    _runci_guarded_test "C1co tls os-host" 4 \
+    _runci_guarded_test "C1co tls os-host" 12 \
         cargo test -p wz-capi-pico --no-default-features \
         --features "tls-mbedtls,peer,multi-thread,link-udp,object-pool" \
         "${WZ_TEST_ARGS[@]}" || return 1
@@ -14251,8 +14269,10 @@ layer_c1l_reassembly() {
     # 67 -> 81 (2026-11-26, printed by guarded_count_gate.py --range 913bfef90..3fccf599e): the cases this filter selects grew while the hosted lane stopped at an earlier red.
     _runci_guarded_test C1l 81 cargo test -p wz-session-core --features reassembly --lib reassembly --quiet \
         || return 1
+    # 4 -> 3: cb6d869311 (2026-12-01) dropped the group's owned ingest, and with it the test of the
+    # chain band a reassembled outcome carried.
     wz_test_args wz-runtime-tokio layer3_reassembly_rx
-    _runci_guarded_test C1l 4 cargo test -p wz-runtime-tokio --features reassembly "${WZ_TEST_ARGS[@]}" --quiet \
+    _runci_guarded_test C1l 3 cargo test -p wz-runtime-tokio --features reassembly "${WZ_TEST_ARGS[@]}" --quiet \
         || return 1
     # R311y580 — the same eleven, on the sibling feature arm; 27 -> 37 with the
     # ten above, derived by `--list` under THIS feature set as well; 37 -> 42 with
@@ -14274,8 +14294,9 @@ layer_c1l_reassembly() {
     wz_test_args wz-runtime-tokio layer3_reassembly_tx
     _runci_guarded_test C1l 4 cargo test -p wz-runtime-tokio --features transport-fragmentation "${WZ_TEST_ARGS[@]}" --quiet \
         || return 1
+    # 4 -> 3, as on the reassembly arm above.
     wz_test_args wz-runtime-tokio layer3_reassembly_rx
-    _runci_guarded_test C1l 4 cargo test -p wz-runtime-tokio --features transport-fragmentation "${WZ_TEST_ARGS[@]}" --quiet \
+    _runci_guarded_test C1l 3 cargo test -p wz-runtime-tokio --features transport-fragmentation "${WZ_TEST_ARGS[@]}" --quiet \
         || return 1
     wz_test_args wz-runtime-tokio udp_frag_e2e
     _runci_guarded_test C1l 1 cargo test -p wz-runtime-tokio --features transport-fragmentation "${WZ_TEST_ARGS[@]}" --quiet \
@@ -15789,7 +15810,9 @@ layer_c1n_mcu_session_acceptor() {
     # without this they ran nowhere. Counted from the source, not printed: 35 in `faces::` (28
     # without `listen`).
     # 35 -> 38 (2026-11-26, printed by guarded_count_gate.py --range 913bfef90..3fccf599e): the cases this filter selects grew while the hosted lane stopped at an earlier red.
-    _runci_guarded_test "C1n coop listening faces" 38 \
+    # 38 -> 39: `faces::tests::every_address_of_a_host_is_dialled_as_its_endpoint`, compiled under
+    # `dial-in-flight`, which this leg keeps on as the crate's default.
+    _runci_guarded_test "C1n coop listening faces" 39 \
         cargo test -p wz-runtime-coop --features alloc,wz-session-core/alloc,session-unicast,listen \
         --lib faces:: --quiet || return 1
     _runci_guarded_test "C1n entropy port" 3 \
@@ -19376,8 +19399,13 @@ layer_c4b_facade_subset_matrix() {
 # (the facade selects a runtime; this crate IS one) and the facade-only
 # forwarding markers keyexpr-literal / transport-keepalive — the plane
 # extras are identical because they come from the shared map.
+#
+# The base also names the four features that put zenoh's own value in a behaviour policy's domain
+# (`local-subscriber`, `local-queryable`, `interest-future`, `interest-answer`), as the facade's
+# `runtime-tokio` does: they compile no code, and without them a session the tests open as zenoh's
+# would run as zenoh-pico's default build, which no subset here is about.
 _wz_runtime_tokio_coherent_subsets() {
-    local base="transport-unicast,transport-link-tcp,session-unicast-open,session-unicast-accept,codec-frame,codec-keep-alive,codec-init-body,codec-open-body,codec-close,keyexpr-canon"
+    local base="transport-unicast,transport-link-tcp,session-unicast-open,session-unicast-accept,codec-frame,codec-keep-alive,codec-init-body,codec-open-body,codec-close,keyexpr-canon,local-subscriber,local-queryable,interest-future,interest-answer"
     local name extra
     while IFS=$'\t' read -r name extra; do
         printf '%s\t%s\n' "$name" "$base${extra:+,$extra}"
@@ -23546,7 +23574,7 @@ layer_z_zenohd_interop() {
     # SOURCE tree, and this is the lane that provisions one. C0 grades the FORM
     # (buckets and budgets, which measure identically with or without a
     # checkout) and prints that it deferred this half.
-    if ! python3 scripts/lib/upstream_citation_anchor_gate.py --check --resolve; then
+    if ! bash scripts/wz-verify.sh upstream_citation_anchor_gate --check --resolve; then
         echo "  Layer Z FAIL: an upstream citation no longer resolves at the pin" >&2
         return 1
     fi
@@ -23575,8 +23603,8 @@ layer_z_zenohd_interop() {
     # unresolved claims are STALE GRADINGS rather than citation defects: five
     # atoms graded against 1.5.0 while the tree pins 1.10.0, whose subjects
     # upstream has since restructured away. Those are re-graded a round each.
-    python3 scripts/lib/store_reason_citation_gate.py --selftest || return 1
-    if ! python3 scripts/lib/store_reason_citation_gate.py --check; then
+    bash scripts/wz-verify.sh store_reason_citation_gate --selftest || return 1
+    if ! bash scripts/wz-verify.sh store_reason_citation_gate --check; then
         echo "  Layer Z FAIL: a store atom reason's upstream claim does not resolve" >&2
         return 1
     fi

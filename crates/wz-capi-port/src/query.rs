@@ -17,7 +17,7 @@ use alloc::sync::Arc;
 use core::mem::ManuallyDrop;
 
 use wz_session_core::query_sink::QueryRef;
-use wz_session_core::reply_sink::ReplyView;
+use wz_session_core::reply_sink::ReplyRef;
 use wz_session_core::wire_id::RequestId;
 
 /// The entity id a queryable is declared under on the wire, of the width [`crate::SubId`] has for
@@ -238,12 +238,12 @@ pub enum ReplyCallback {
 }
 
 /// A Rust program's reply callback, as [`ReplyCallback::Shared`] shares it.
-pub type SharedReplyFn = dyn Fn(&dyn ReplyView) + Send + Sync;
+pub type SharedReplyFn = dyn Fn(&ReplyRef<'_>) + Send + Sync;
 
 /// The parts of a C program's closure an engine calls ([`ReplyCallback::Raw`]).
 #[derive(Clone, Copy)]
 pub struct RawReplyCallback {
-    call: unsafe fn(context: *mut core::ffi::c_void, reply: &dyn ReplyView),
+    call: unsafe fn(context: *mut core::ffi::c_void, reply: &ReplyRef<'_>),
     context: *mut core::ffi::c_void,
     drop: Option<unsafe fn(context: *mut core::ffi::c_void)>,
     told: Option<unsafe fn(context: *mut core::ffi::c_void, end: GetOutcome)>,
@@ -254,10 +254,10 @@ pub struct RawReplyCallback {
 /// How a C program's reply closure held by its ABI is called ([`ReplyCallback::c`]): with its
 /// function, its context and the reply.
 pub type CReplyMarshal =
-    unsafe fn(call: crate::CCall, context: *mut core::ffi::c_void, reply: &dyn ReplyView);
+    unsafe fn(call: crate::CCall, context: *mut core::ffi::c_void, reply: &ReplyRef<'_>);
 
 /// The marshal of a C reply closure given no function: it calls nothing.
-fn no_reply_call(_call: crate::CCall, _context: *mut core::ffi::c_void, _reply: &dyn ReplyView) {}
+fn no_reply_call(_call: crate::CCall, _context: *mut core::ffi::c_void, _reply: &ReplyRef<'_>) {}
 
 /// A C program's reply closure as its ABI holds it ([`ReplyCallback::C`]): its parts, and whom
 /// the get was asked for ([`ReplyCallback::asked_for`]), null for none.
@@ -287,7 +287,7 @@ pub enum GetOutcome {
 /// and the caller's tag, which the get's row keeps and its end hands back.
 #[derive(Clone, Copy)]
 pub struct OwnedReplyCallback {
-    call: unsafe fn(owner: *mut core::ffi::c_void, reply: &dyn ReplyView),
+    call: unsafe fn(owner: *mut core::ffi::c_void, reply: &ReplyRef<'_>),
     owner: *mut core::ffi::c_void,
     tag: u64,
     end: unsafe fn(owner: *mut core::ffi::c_void, tag: u64),
@@ -307,7 +307,7 @@ impl ReplyCallback {
     /// # Safety
     /// As [`crate::SubscriberSink::raw`]'s.
     pub unsafe fn raw(
-        call: unsafe fn(context: *mut core::ffi::c_void, reply: &dyn ReplyView),
+        call: unsafe fn(context: *mut core::ffi::c_void, reply: &ReplyRef<'_>),
         context: *mut core::ffi::c_void,
         drop: Option<unsafe fn(context: *mut core::ffi::c_void)>,
     ) -> Self {
@@ -327,7 +327,7 @@ impl ReplyCallback {
     /// As [`Self::raw`]'s; `told` may be called from any thread with the engine's locks held, so
     /// it reaches nothing of the session.
     pub unsafe fn raw_told(
-        call: unsafe fn(context: *mut core::ffi::c_void, reply: &dyn ReplyView),
+        call: unsafe fn(context: *mut core::ffi::c_void, reply: &ReplyRef<'_>),
         context: *mut core::ffi::c_void,
         drop: Option<unsafe fn(context: *mut core::ffi::c_void)>,
         told: unsafe fn(context: *mut core::ffi::c_void, end: GetOutcome),
@@ -379,7 +379,7 @@ impl ReplyCallback {
     }
 
     /// A Rust program's closure, shared.
-    pub fn shared(call: impl Fn(&dyn ReplyView) + Send + Sync + 'static) -> Self {
+    pub fn shared(call: impl Fn(&ReplyRef<'_>) + Send + Sync + 'static) -> Self {
         Self::Shared(ManuallyDrop::new(Arc::new(call)))
     }
 
@@ -390,7 +390,7 @@ impl ReplyCallback {
     /// # Safety
     /// As [`crate::SubscriberSink::raw`]'s, `owner` as its context.
     pub unsafe fn of_owner(
-        call: unsafe fn(owner: *mut core::ffi::c_void, reply: &dyn ReplyView),
+        call: unsafe fn(owner: *mut core::ffi::c_void, reply: &ReplyRef<'_>),
         owner: *mut core::ffi::c_void,
         tag: u64,
         end: unsafe fn(owner: *mut core::ffi::c_void, tag: u64),
@@ -429,7 +429,7 @@ impl ReplyCallback {
     }
 
     /// Hand `reply` to the callback.
-    pub fn call(&self, reply: &dyn ReplyView) {
+    pub fn call(&self, reply: &ReplyRef<'_>) {
         match self {
             // SAFETY: `Self::raw`'s contract: the call may be made from here, now.
             Self::Raw(raw) => unsafe { (raw.call)(raw.context, reply) },
@@ -602,7 +602,7 @@ mod tests {
         );
     }
 
-    unsafe fn ignore_reply(_context: *mut c_void, _reply: &dyn ReplyView) {}
+    unsafe fn ignore_reply(_context: *mut c_void, _reply: &ReplyRef<'_>) {}
 
     unsafe fn note_told(context: *mut c_void, end: GetOutcome) {
         let counts = &*(context as *const Counts);
@@ -648,28 +648,15 @@ mod tests {
     }
 
     /// A reply of no content, for a callback that only counts what it is handed.
-    struct NoReply;
+    const NO_REPLY: ReplyRef<'static> = ReplyRef::new(
+        7,
+        "demo/q",
+        wz_session_core::reply_sink::ReplyKind::Put,
+        b"",
+    );
 
-    impl ReplyView for NoReply {
-        fn rid(&self) -> wz_session_core::wire_id::RequestId {
-            7
-        }
-        fn keyexpr(&self) -> &str {
-            "demo/q"
-        }
-        fn kind(&self) -> wz_session_core::reply_sink::ReplyKind {
-            wz_session_core::reply_sink::ReplyKind::Put
-        }
-        fn payload(&self) -> &[u8] {
-            b""
-        }
-        fn err_encoding(&self) -> Option<(u32, Option<&[u8]>)> {
-            None
-        }
-    }
-
-    unsafe fn count_reply(_call: crate::CCall, context: *mut c_void, reply: &dyn ReplyView) {
-        assert_eq!(reply.keyexpr(), "demo/q");
+    unsafe fn count_reply(_call: crate::CCall, context: *mut c_void, reply: &ReplyRef<'_>) {
+        assert_eq!(reply.keyexpr, "demo/q");
         (*(context as *const Counts))
             .calls
             .fetch_add(1, Ordering::SeqCst);
@@ -707,8 +694,8 @@ mod tests {
         assert_eq!(callback.owner(), None, "asked for no owner yet");
         let callback = callback.asked_for(context.cast_const());
         assert_eq!(callback.owner(), Some(context.cast_const()));
-        callback.call(&NoReply);
-        callback.call(&NoReply);
+        callback.call(&NO_REPLY);
+        callback.call(&NO_REPLY);
         callback.note_end(GetOutcome::Answered);
         assert_eq!(counts.calls.load(Ordering::SeqCst), 2, "each reply, no end");
         assert_eq!(
@@ -732,7 +719,7 @@ mod tests {
         let context = &silent as *const Counts as *mut c_void;
         // SAFETY: as above.
         let callback = unsafe { ReplyCallback::c(count_reply, None, context, Some(c_drop), None) };
-        callback.call(&NoReply);
+        callback.call(&NO_REPLY);
         drop(callback);
         assert_eq!(
             silent.calls.load(Ordering::SeqCst),
@@ -796,7 +783,7 @@ mod tests {
         drop(shared);
         assert_eq!(Arc::strong_count(&held), 1, "the get's closure let go");
 
-        unsafe fn no_reply(_context: *mut c_void, _reply: &dyn ReplyView) {}
+        unsafe fn no_reply(_context: *mut c_void, _reply: &ReplyRef<'_>) {}
         unsafe fn ended(owner: *mut c_void, tag: u64) {
             (*(owner as *const Counts))
                 .drops

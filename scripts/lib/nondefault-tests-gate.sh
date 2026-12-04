@@ -1171,7 +1171,8 @@ tests::group::watched::every_reader_reads_the_members_in_the_order_they_came"
         policy-selection,carries-multicast-declarations,carries-local-subscriber,\
         carries-local-queryable,carries-advanced-source-retention,carries-advanced-node-clock,\
         carries-advanced-time-grammar,carries-advanced-miss-self-retract,\
-        carries-scout-group-socket,carries-scout-rx-verdicts,carries-scouting-ext-read-past,\
+        carries-scout-group-socket,carries-scout-rx-verdicts,carries-scout-wildcard-ask,\
+        carries-scouting-ext-read-past,\
         carries-tx-probe,carries-tx-fragment-credit,carries-tx-held-wait,carries-tx-stream-owed,\
         carries-dial-in-flight,carries-dial-address-reader,carries-interest-future,\
         carries-interest-answer,carries-query-replies-with-final,carries-multicast-send-hold,\
@@ -1184,6 +1185,10 @@ policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it"
         fixed-by-engine-tokio,policy-selection,carries-tx-probe,carries-tx-stream-owed,\
         carries-dial-in-flight,carries-dial-address-reader,carries-query-replies-with-final|\
 policy::tests::a_policy_the_tokio_engine_runs_one_way_is_that_value_alone_in_its_builds"
+    # A session of an ABI that stands in for an original opens at that original's own value of a
+    # policy where the build's domain holds it, as a build that selects policies does.
+    "wz-session-core|hook|policy-selection|\
+policy::tests::a_session_of_an_original_opens_at_that_originals_own_values"
     # The process's one snapshot of its runtime limits (`process-runtime`): stated before its first
     # machine, refused after, and agreed with by an open (`process_limits::snapshot::`).
     "wz-session-core|hook|process-runtime|process_limits::snapshot::"
@@ -1246,6 +1251,12 @@ engine::sending_on_tests::a_droppable_put_is_judged_on_each_group_row_alone"
     # compiled with `time-base`): a wait for the next dial ends at the word, and the word joins a
     # wait on links and makes none where there was none.
     "wz-capi-coop|hook|time-base|clock_moves_tests::"
+    # The session's node clock the open builds from its config's ask and keeps in the engine's place
+    # (`node-clock`, which gates `NodeClockAsk` and `CoopEngine::node_clock`): an ask stamps over
+    # the session's zid and one clock, a config that asks for none leaves a clock that stamps
+    # nothing, and a bound the build does not allow opens nothing. One build for the two tests.
+    "wz-capi-coop|hook|node-clock|tests::the_open_builds_the_node_clock_its_config_asks_for_over_the_sessions_zid"
+    "wz-capi-coop|hook|node-clock|tests::an_open_whose_clock_bound_is_refused_opens_nothing"
     # The advanced publishers' and subscribers' places in the session's arena and the ring their
     # caches keep their samples in (`advanced`, which turns on `advanced-cache`): a plan with every
     # row lays out their places and the ring beside the key arena (`tests::arena::`), and an open
@@ -3746,15 +3757,31 @@ the pinned OpenMetrics text describes a build without transport-stats' four coun
     # engine's, which a library names alone: every build of this crate the table spells keeps the
     # tokio engine on (no leg of it is `-default`), beside which `tls-mbedtls` is refused. The
     # census lists them in the crate's cooperative feature set. The cooperative engine runs them
-    # in `run-ci.sh`, the lane `C1co tls os-host`, with 4 passed guarded.
+    # in `run-ci.sh`, the lane `C1co tls os-host`, with 12 passed guarded; a row for each.
     "wz-capi-pico|files::tls_coop_roundtrip::a_dial_that_trusts_the_listeners_certificate_opens_a_session_that_carries_a_put_each_way|\
-the cooperative engine's test, run by lane C1co tls os-host; this table's builds keep the tokio engine, beside which tls-mbedtls is refused"
+the cooperative engine's test, run by lane C1co tls os-host (12 passed guarded); this table's builds keep the tokio engine, beside which tls-mbedtls is refused"
     "wz-capi-pico|files::tls_coop_roundtrip::a_dial_that_trusts_another_certificate_does_not_open|\
-the cooperative engine's test, run by lane C1co tls os-host; this table's builds keep the tokio engine, beside which tls-mbedtls is refused"
+the cooperative engine's test, run by lane C1co tls os-host (12 passed guarded); this table's builds keep the tokio engine, beside which tls-mbedtls is refused"
     "wz-capi-pico|files::tls_coop_roundtrip::the_path_keys_open_the_session_the_base64_keys_open|\
-the cooperative engine's test, run by lane C1co tls os-host (4 passed guarded) in a build of Mbed TLS from the pinned submodules that no row here repeats"
+the cooperative engine's test, run by lane C1co tls os-host (12 passed guarded); this table's builds keep the tokio engine, beside which tls-mbedtls is refused"
     "wz-capi-pico|files::tls_coop_roundtrip::a_path_that_names_an_empty_file_or_none_refuses_the_open|\
-the cooperative engine's test, run by lane C1co tls os-host (4 passed guarded) in a build of Mbed TLS from the pinned submodules that no row here repeats"
+the cooperative engine's test, run by lane C1co tls os-host (12 passed guarded); this table's builds keep the tokio engine, beside which tls-mbedtls is refused"
+    "wz-capi-pico|files::tls_coop_roundtrip::a_dial_that_states_no_name_check_checks_the_listeners_name|\
+the cooperative engine's test, run by lane C1co tls os-host (12 passed guarded); this table's builds keep the tokio engine, beside which tls-mbedtls is refused"
+    "wz-capi-pico|files::tls_coop_roundtrip::a_dial_locators_own_tls_keys_stand_over_the_sessions|\
+the cooperative engine's test, run by lane C1co tls os-host (12 passed guarded); this table's builds keep the tokio engine, beside which tls-mbedtls is refused"
+    "wz-capi-pico|files::tls_coop_roundtrip::a_listen_locators_own_tls_keys_make_its_listener|\
+the cooperative engine's test, run by lane C1co tls os-host (12 passed guarded); this table's builds keep the tokio engine, beside which tls-mbedtls is refused"
+    "wz-capi-pico|files::tls_coop_roundtrip::a_dial_whose_roots_only_its_locator_names_opens_and_checks_the_name|\
+the cooperative engine's test, run by lane C1co tls os-host (12 passed guarded); this table's builds keep the tokio engine, beside which tls-mbedtls is refused"
+    "wz-capi-pico|files::tls_coop_roundtrip::a_dial_of_a_host_name_checks_the_certificate_against_that_name|\
+the cooperative engine's test, run by lane C1co tls os-host (12 passed guarded); this table's builds keep the tokio engine, beside which tls-mbedtls is refused"
+    "wz-capi-pico|files::tls_coop_roundtrip::two_dial_locators_of_one_address_each_take_their_own_keys|\
+the cooperative engine's test, run by lane C1co tls os-host (12 passed guarded); this table's builds keep the tokio engine, beside which tls-mbedtls is refused"
+    "wz-capi-pico|files::tls_coop_roundtrip::two_dial_locators_that_differ_only_in_their_config_each_take_their_own_keys|\
+the cooperative engine's test, run by lane C1co tls os-host (12 passed guarded); this table's builds keep the tokio engine, beside which tls-mbedtls is refused"
+    "wz-capi-pico|files::tls_coop_roundtrip::a_dial_locators_mutual_tls_keys_present_its_client_certificate|\
+the cooperative engine's test, run by lane C1co tls os-host (12 passed guarded); this table's builds keep the tokio engine, beside which tls-mbedtls is refused"
     # The listener's event for a dropped handshake (`tests/tls_handshake_drop_event.rs`, needs
     # `tls-mbedtls` and `event-ring`): the same cooperative engine, run by lane C1co tls handshake
     # drop event, with 2 passed guarded.

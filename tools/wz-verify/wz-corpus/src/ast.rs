@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //! CPython 3.12's abstract syntax tree, as much of it as the planner reads: every node kind
-//! `ast.parse` makes, each with its line, held in one arena so a node's identity (Python's
+//! `ast.parse` makes, each with its position, held in one arena so a node's identity (Python's
 //! `id(node)`) is its index. `children` follows each node's `_fields` in their order, which is
 //! `ast.iter_child_nodes`'s; the context and operator singletons are left out (nothing reads them
 //! as nodes, only as a field of their parent).
+
+pub use crate::pytok::Span;
 
 pub type Id = usize;
 
@@ -335,8 +337,9 @@ pub enum K {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Node {
     pub kind: K,
-    /// `lineno`, 1-based
-    pub line: u32,
+    /// `lineno` through `end_col_offset`; read through [`Tree::span`], which knows the kinds
+    /// that have none
+    pub span: Span,
 }
 
 /// A parsed module: the arena and its root.
@@ -347,8 +350,8 @@ pub struct Tree {
 }
 
 impl Tree {
-    pub fn add(&mut self, kind: K, line: u32) -> Id {
-        self.nodes.push(Node { kind, line });
+    pub fn add(&mut self, kind: K, span: Span) -> Id {
+        self.nodes.push(Node { kind, span });
         self.nodes.len() - 1
     }
 
@@ -356,8 +359,23 @@ impl Tree {
         &self.nodes[id].kind
     }
 
+    /// `lineno`, 1-based (0 for the module).
     pub fn line(&self, id: Id) -> u32 {
-        self.nodes[id].line
+        self.nodes[id].span.line
+    }
+
+    /// `lineno`, `col_offset`, `end_lineno` and `end_col_offset`, as CPython gives them; none
+    /// for the kinds that have no position there (the module, `arguments`, `comprehension`,
+    /// `withitem`, `match_case`).
+    pub fn span(&self, id: Id) -> Option<Span> {
+        match self.kind(id) {
+            K::Module { .. }
+            | K::Arguments { .. }
+            | K::Comprehension { .. }
+            | K::WithItem { .. }
+            | K::MatchCase { .. } => None,
+            _ => Some(self.nodes[id].span),
+        }
     }
 
     /// The module's top-level statements.

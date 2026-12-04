@@ -73,16 +73,16 @@ use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSa
 use wz_session_core::locality::Locality;
 use wz_session_core::query_mode::{ConsolidationMode, QueryTarget};
 use wz_session_core::query_options::QueryOptionsOf;
-use wz_session_core::reply_sink::ReplyView;
+use wz_session_core::reply_sink::ReplyRef;
 use wz_session_core::sample::EntityGlobalId;
 use wz_session_core::sample_kind::SampleKind;
-use wz_session_core::sink::{SampleRef, SampleView as _};
+use wz_session_core::sink::SampleRef;
 use wz_session_core::text_out::FixedText;
 
 use super::options::{AdvancedSubscriberOptions, PeriodicJobs};
 use super::plans::{
     heartbeat_number, parse_heartbeat_source, recovery_query_timeout_ms, AdvPublisherSource,
-    GetParameters, RecoveredView,
+    GetParameters,
 };
 use super::state::{
     Delivery, HoldBack, Miss, OnSample, PendingSpan, RecoveryRequest, SampleMissListener,
@@ -449,7 +449,7 @@ impl Finish {
 /// # Safety
 /// `owner` is the subscriber's part, which the engine holds for the get its column owns
 /// ([`issue_get`]).
-unsafe fn on_reply<E: EngineHolder>(owner: *mut c_void, reply: &dyn ReplyView) {
+unsafe fn on_reply<E: EngineHolder>(owner: *mut c_void, reply: &ReplyRef<'_>) {
     // SAFETY: the caller's.
     let shared = unsafe { held::<E>(owner) };
     shared.walk(Entry::Reply { tag: 0, reply });
@@ -1722,9 +1722,9 @@ unsafe fn walk_machine<E: EngineHolder>(at: *mut c_void, entry: Entry<'_>, now: 
             // `_anyke` opts out of the responder's reply-keyexpr guard, and this is the local half
             // upstream pairs it with. Recovered, not live: the get that produced this reply is the
             // one in flight, so a gap here must not fan another.
-            if wz_session_core::keyexpr_match::keyexpr_intersects(shared.base(), reply.keyexpr()) {
-                if let Some(view) = RecoveredView::of(reply) {
-                    let _ = state.handle_recovered(&view, now);
+            if wz_session_core::keyexpr_match::keyexpr_intersects(shared.base(), reply.keyexpr) {
+                if let Some(sample) = super::plans::recovered_record(reply) {
+                    let _ = state.handle_recovered(&sample, now);
                 }
             }
         }
@@ -1756,7 +1756,7 @@ unsafe fn hand_out_one<E: EngineHolder>(shared: &Shared<E>, out: &ColumnOut) -> 
                 unsafe { crate::advanced_cache::ring::record_view(shared.span(), at) }
             {
                 // SAFETY: the caller's: hand-outs are made one at a time.
-                unsafe { shared.hand_sample(Delivery::Lent(&view)) };
+                unsafe { shared.hand_sample(Delivery::Lent(&view.record())) };
             }
             true
         }
@@ -1801,7 +1801,12 @@ unsafe fn hand_out_one<E: EngineHolder>(shared: &Shared<E>, out: &ColumnOut) -> 
                     // SAFETY: as the held record's: the key is kept until the get is asked.
                     match unsafe { crate::advanced_cache::ring::record_view(shared.span(), at) } {
                         Some(view) => {
-                            self::ask(shared, GetOn::Token(view.keyexpr()), &parameters, finish);
+                            self::ask(
+                                shared,
+                                GetOn::Token(view.record().keyexpr),
+                                &parameters,
+                                finish,
+                            );
                         }
                         None => finish_get(shared, finish),
                     }

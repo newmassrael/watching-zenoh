@@ -438,7 +438,7 @@ fn routing_table_sharing_is_the_builds_value_until_one_is_named() {
 #[cfg(feature = "router-multicast-faces")]
 #[test]
 fn a_callback_of_the_nodes_own_subscriber_may_declare_while_the_group_ingress_routes_to_it() {
-    use wz_session_core::sink::SampleView;
+    use wz_session_core::sink::SampleRef;
     let fwd =
         Arc::new(RouterForwarder::new(zid(0x01)).with_table_sharing(RoutingTableSharing::Rwlock));
     fwd.tick();
@@ -447,8 +447,8 @@ fn a_callback_of_the_nodes_own_subscriber_may_declare_while_the_group_ingress_ro
     let inner = Arc::clone(&fwd);
     fwd.register_local_subscriber(
         "demo/outer/**",
-        Box::new(move |_sample: &dyn SampleView| {
-            inner.register_local_subscriber("demo/inner/**", Box::new(|_: &dyn SampleView| {}));
+        Box::new(move |_sample: &SampleRef<'_>| {
+            inner.register_local_subscriber("demo/inner/**", Box::new(|_: &SampleRef<'_>| {}));
             let _ = done.lock().unwrap().send(());
         }),
     );

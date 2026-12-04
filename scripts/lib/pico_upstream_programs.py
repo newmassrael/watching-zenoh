@@ -78,7 +78,7 @@ zenohd started afresh for each scenario. A routed API test is handed the router'
 (`examples/windows`, the C99 ping and pong) find this one the way they are written to. The
 latency pair plays as two peers on one link and no router, the way its querier can be answered.
 
-THE TLS LINK is played where the library's header states it (`WZ_FEATURE_LINK_TLS`; zenoh-pico's own
+THE TLS LINK is played where the library's header states it (`ZEXT_FEATURE_LINK_TLS`; zenoh-pico's own
 switch is 0 in every header of wz, `tls_guard`): the two TLS examples against a router that also
 listens on tls/ with the material they carry (`inline_pems`), the TLS configuration test alone, with
 the crypto library of the vendored Mbed TLS beside it for its own call of Mbed TLS (`vendored_crypto`),
@@ -356,13 +356,13 @@ def example(make, name: str) -> Program:
 
 # zenoh-pico's programs of the tls/ link gate their body on `Z_FEATURE_LINK_TLS`, which in zenoh-pico's
 # own header also declares its TLS stream over the headers of Mbed TLS 3. A header of wz states that
-# switch 0 and the link by `WZ_FEATURE_LINK_TLS` (deploy/wz-config.toml, `header_unstated`), so the
+# switch 0 and the link by `ZEXT_FEATURE_LINK_TLS` (deploy/wz-config.toml, `header_unstated`), so the
 # guard is read as either: it asks each library's header whether its build carries the tls/ link, the
 # one question it asks. The body calls the public API with the `Z_CONFIG_TLS_*` keys, which every
 # header defines
 # (`vendor/zenoh-pico/include/zenoh-pico/config.h.in` @ `#define Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY 0x4B`).
 TLS_SWITCH = "Z_FEATURE_LINK_TLS == 1"
-TLS_EITHER = "(Z_FEATURE_LINK_TLS == 1 || WZ_FEATURE_LINK_TLS == 1)"
+TLS_EITHER = "(Z_FEATURE_LINK_TLS == 1 || ZEXT_FEATURE_LINK_TLS == 1)"
 
 
 def tls_guard(guard: str) -> tuple[tuple[str, str], ...]:
@@ -1915,7 +1915,7 @@ def header_tls(header: str) -> bool:
     """Whether a library's config.h states that its build carries the tls/ link: zenoh-pico's switch,
     or wz's own capability macro where its header states that switch 0 (`TLS_EITHER`)."""
     on, _ = wz_config.pico_flag_states(header)
-    return "Z_FEATURE_LINK_TLS" in on or wz_config.wz_feature_states(header).get("WZ_FEATURE_LINK_TLS") == 1
+    return "Z_FEATURE_LINK_TLS" in on or wz_config.wz_feature_states(header).get("ZEXT_FEATURE_LINK_TLS") == 1
 
 
 def header_multi_thread(header: str, name: str) -> bool:
@@ -3239,7 +3239,7 @@ class Runner:
             return "NOT-MEASURED"
         if needs_tls(sc) and not subject.tls:
             self.line(sc, subject, "NOT-MEASURED: it needs the tls/ link, which the library's header does not state "
-                                   "(WZ_FEATURE_LINK_TLS is not 1)")
+                                   "(ZEXT_FEATURE_LINK_TLS is not 1)")
             return "NOT-MEASURED"
         uncontrolled = self.uncontrolled(sc)
         if self.control and uncontrolled:
@@ -3535,7 +3535,7 @@ def selftest() -> int:
         (top / "release" / "lib" / "pinned_pico.lib").write_bytes(b"lib")
         (top / "release" / "bin" / "pinned_pico-2.dll").write_bytes(b"dll")
         named = {"target": pwp.ARCHES["x64"][0], "form": "single", "libraries": ["pinned_pico"],
-                 "wz": {"abi_major": 2}, "features": ["f"]}
+                 "core": {"abi_major": 2}, "features": ["f"]}
         lib, features, arch = packaged_library(top, named, "pinned.zip")
         expect("a package built under another library's name is read by the names its manifest states, "
                "the import library as `<library>.lib` and the DLL under the ABI major",
@@ -3544,7 +3544,7 @@ def selftest() -> int:
                and features == ["f"] and arch == "x64" and lib.multi and not lib.tls, (lib, features, arch))
         for manifest, missing in (({k: v for k, v in named.items() if k != "libraries"},
                                    f"release/lib/{pwp.LIBRARY}.lib"),
-                                  ({**named, "wz": {"abi_major": 3}}, "release/bin/pinned_pico-3.dll")):
+                                  ({**named, "core": {"abi_major": 3}}, "release/bin/pinned_pico-3.dll")):
             try:
                 packaged_library(top, manifest, "pinned.zip")
                 expect(f"a package that has no {missing} is refused", False)
@@ -3770,8 +3770,8 @@ def selftest() -> int:
                for f in scenario_findings(Scenario(pub_tls.subject, pub_tls.peer, witnesses=pub_tls.witnesses))))
     expect("a header states the tls/ link by zenoh-pico's switch or by wz's own macro",
            header_tls("#define Z_FEATURE_LINK_TLS 1\n")
-           and header_tls("#define Z_FEATURE_LINK_TLS 0\n#define WZ_FEATURE_LINK_TLS 1\n")
-           and not header_tls("#define Z_FEATURE_LINK_TLS 0\n#define WZ_FEATURE_LINK_TLS 0\n"))
+           and header_tls("#define Z_FEATURE_LINK_TLS 0\n#define ZEXT_FEATURE_LINK_TLS 1\n")
+           and not header_tls("#define Z_FEATURE_LINK_TLS 0\n#define ZEXT_FEATURE_LINK_TLS 0\n"))
     expect("zenoh-pico's build with the tls/ link is refused without the prefix of an Mbed TLS 3",
            refused(lambda: mbedtls_prefix(None)) and refused(lambda: mbedtls_prefix(pathlib.Path("none"))))
 

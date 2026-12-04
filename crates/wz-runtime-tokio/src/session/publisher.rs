@@ -265,6 +265,7 @@ impl<R: SessionRuntime, T: TimeSource> Publisher<R, T> {
                 .remote_subscribers
                 .has_matching_at(&self.keyexpr, locality)
                 || (locality.allows_local()
+                    && self.session.policy().local_subscriber()
                     && obs.read_app(|app| app.subscribers.has_local_matching(&self.keyexpr)))
         });
         #[cfg(not(feature = "declare-subscriber"))]
@@ -479,7 +480,8 @@ impl<R: SessionRuntime, T: TimeSource> Publisher<R, T> {
             self.options.allowed_destination,
         )
         .map_err(|_| MatchingListenerError::KeyexprTooLong)?
-        .with_local_any_origin(local_any_origin);
+        .with_local_any_origin(local_any_origin)
+        .counting_own(self.session.policy().local_subscriber());
         let erased: BoxedMatchingCallback = Box::new(callback);
         let cell: MatchingListenerCell<R> =
             wz_session_core::deferred_fire::DeferredListenerCell::new(erased);
@@ -505,7 +507,7 @@ impl<R: SessionRuntime, T: TimeSource> Publisher<R, T> {
             obs.with_parts(|app, face| {
                 app.admits_matching_listener().then(|| {
                     app.remote_subscribers.declare_matching_listener_seeded(
-                        &*face.remote_subscribers,
+                        face.remote_subscribers.shared(),
                         criterion,
                         local,
                         sink,
@@ -688,6 +690,7 @@ impl<R: SessionRuntime, T: TimeSource> PublisherAliased<R, T> {
                     .remote_subscribers
                     .has_matching(&_effective_keyexpr))
                 || (locality.allows_local()
+                    && self.session.policy().local_subscriber()
                     && obs.read_app(|app| app.subscribers.has_local_matching(&_effective_keyexpr)))
         });
         #[cfg(not(feature = "declare-subscriber"))]

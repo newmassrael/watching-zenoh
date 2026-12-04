@@ -21,7 +21,7 @@ which gates the hook NAMES, and its own text records that it checks reach "in
 that EXTENDED sweep, not execution on an ordinary push". So a gate could be
 "run by the hook" in every sense any checker used and run on no push at all,
 and on 2026-10-09 three of them were: one push raised the root-less citation
-ratchet of `upstream_citation_anchor_gate.py` (the hook names it, below the
+ratchet of the upstream citation anchor gate (the hook names it, below the
 boundary), one made a doc-link blind-spot check red (hosted Layer C0d, which
 the hook never named), and several moved a test set without moving a count
 guard. Seven hosted runs went red for cheap, deterministic, tree-only checks
@@ -127,8 +127,8 @@ REQUIRED: tuple[Required, ...] = (
         judges=True,
     ),
     Required(
-        ("scripts/lib/upstream_citation_anchor_gate.py",),
-        "10.7 (form arm 9.9)",
+        ("scripts/wz-verify.sh", "upstream_citation_anchor_gate"),
+        "1.7 through scripts/wz-verify.sh (the script it replaced took 10.7)",
         "root-less citation ratchet: a README paragraph naming two upstream "
         "source lines without a root raised it by one and hosted Layer C0 "
         "went red, for a gate the hook named only below the boundary",
@@ -173,7 +173,7 @@ _SELDOM = (
 )
 
 DEFERRED: tuple[Deferred, ...] = (
-    Deferred("scripts/lib/store_reason_citation_gate.py", _SELDOM),
+    Deferred("scripts/wz-verify.sh store_reason_citation_gate", _SELDOM),
     Deferred("scripts/lib/prose_feature_gate.py", _SELDOM),
     Deferred("scripts/run-ci.sh --layer C0e", _SELDOM),
     Deferred("scripts/run-ci.sh --layer C0f", _SELDOM),
@@ -376,6 +376,9 @@ def _every_required() -> list[str]:
     for r in REQUIRED:
         if r.needles[0] == "scripts/run-ci.sh":
             cmds.append(f"bash scripts/run-ci.sh {r.needles[1]}")
+        elif r.needles[0] == "scripts/wz-verify.sh":
+            # a ported gate, named by its module, through the one entry point
+            cmds.append(f"bash scripts/wz-verify.sh {r.needles[1]} --resolve-if-pinned")
         elif r.needles[0].endswith(".py") and len(r.needles) == 2:
             cmds.append(f"python3 {r.needles[0]} --range x {r.needles[1]}")
         elif "/" not in r.needles[0]:

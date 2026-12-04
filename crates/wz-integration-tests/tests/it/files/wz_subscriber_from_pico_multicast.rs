@@ -106,13 +106,13 @@ fn wz_mc_params() -> MulticastParams {
         is_qos: false,
         compression: false,
         tx_queue: wz_session_core::session_init_params::TxQueueConf::of_snapshot(
-            &wz_session_core::policy::SessionPolicy::defaults(),
+            &wz_runtime_tokio_test_support::fixture_policy(),
             &wz_session_core::limits::SessionLimits::BUILD,
         ),
         link_rx: wz_session_core::session_init_params::LinkRxConf::default(),
         join_rule: wz_session_core::multicast_params::GroupJoinRule::Pico,
         max_sessions: None,
-        policy: wz_session_core::policy::SessionPolicy::defaults(),
+        policy: wz_runtime_tokio_test_support::fixture_policy(),
         limits: wz_session_core::limits::SessionLimits::BUILD,
     }
 }
@@ -154,8 +154,8 @@ async fn wz_subscriber_admits_pico_multicast_push() {
         let captured = captured.clone();
         observer
             .subscribe(KEY, move |sample| {
-                assert_eq!(sample.keyexpr(), KEY, "delivered keyexpr matches");
-                *captured.lock().expect("captured lock") = sample.payload().to_vec();
+                assert_eq!(sample.keyexpr, KEY, "delivered keyexpr matches");
+                *captured.lock().expect("captured lock") = sample.payload.to_vec();
                 fired.fetch_add(1, Ordering::SeqCst);
             })
             .expect("no quota is stated on this table");

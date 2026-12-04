@@ -2841,7 +2841,12 @@ pub(crate) fn expand_stock_zenoh_config_for_build(
         stated_for_other_modes: ingest.stated_for_other_modes,
         mode: ingest.config.mode,
         mode_unstated,
-        policies: ingest.config.policies,
+        // The reader is shared with the zenoh-c ABI, which rebases what it resolved on zenoh-c's
+        // values; this node rebases it on zenoh's, as `resolve_policy` opens one with no file.
+        policies: ingest
+            .config
+            .policies
+            .over_original(wz::runtime_tokio::policy::Original::Zenoh),
     }))
 }
 
@@ -6081,11 +6086,11 @@ mod stock_config_tests {
     }
 
     /// The file's `zext` member is the node's snapshot, each chosen value reported with its layer;
-    /// a file without it leaves the build defaults and prints no policies line, and a member the
+    /// a file without it leaves zenoh's own values and prints no policies line, and a member the
     /// reader refuses fails the expansion naming the refusal, so the node never starts on it.
     #[test]
     fn the_wz_member_of_the_file_is_the_node_policies_and_a_refused_one_fails_the_run() {
-        let defaults = wz::runtime_tokio::policy::SessionPolicy::defaults();
+        let defaults = super::resolve_policy();
         let silent = expand(
             &["--config", "z.json5"],
             r#"{ connect: { endpoints: ["tcp/r:7447"] } }"#,
@@ -11012,12 +11017,15 @@ pub(crate) struct TransportTuning {
 }
 
 /// The snapshot of the policies of a demo node no `--config` file describes, and of the sessions
-/// a sessions document runs, which has no `zext` member: the build defaults. A node a file
-/// describes runs under the snapshot the file's `zext` member resolved
+/// a sessions document runs, which has no `zext` member: zenoh's own values, the node standing in
+/// for a zenoh one, read from zenoh's config and speaking zenoh's API. A node a file describes runs
+/// under the snapshot the file's `zext` member resolved over those values
 /// (`StockConfigExpansion::policies`), which `main` hands its tuning
 /// ([`TransportTuning::from_argv_under`]) and its scouting sockets.
 pub(crate) fn resolve_policy() -> wz::runtime_tokio::policy::SessionPolicy {
-    wz::runtime_tokio::policy::SessionPolicy::defaults()
+    wz::runtime_tokio::policy::SessionPolicy::of_original(
+        wz::runtime_tokio::policy::Original::Zenoh,
+    )
 }
 
 /// The runtime limits of a demo node no `--config` file describes: the build defaults. A node a

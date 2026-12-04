@@ -34,9 +34,9 @@ async fn run(ctx: Ctx) {
         move |reply| {
             replies.line(&format!(
                 "reply key={} kind={:?} bytes={}",
-                reply.keyexpr(),
-                reply.kind(),
-                reply.payload().len()
+                reply.keyexpr,
+                reply.kind,
+                reply.payload.len()
             ));
         },
         move |_rid| finals.line("final"),

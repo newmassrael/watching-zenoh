@@ -242,7 +242,7 @@ typedef struct zext_transfer_event_t {
   uint64_t total;    /* the message's whole length */
 } zext_transfer_event_t;
 
-#if defined(WZ_FEATURE_TRANSFER_RECEIVER) && WZ_FEATURE_TRANSFER_RECEIVER == 1
+#if defined(ZEXT_FEATURE_TRANSFER_RECEIVER) && ZEXT_FEATURE_TRANSFER_RECEIVER == 1
 /* The bytes of storage one stream of shape takes: the longest message, then
  * one bit per segment of it. Z_OK; ZEXT_ERR_NULL for a NULL shape or out;
  * Z_EINVAL for a struct_size short of the struct, a total_max or
@@ -330,7 +330,7 @@ ZEXT_API void ZEXT_CALL
 zext_internal_transfer_receiver_null(zext_owned_transfer_receiver_t *this_);
 ZEXT_API bool ZEXT_CALL zext_internal_transfer_receiver_check(
     const zext_owned_transfer_receiver_t *this_);
-#endif /* WZ_FEATURE_TRANSFER_RECEIVER */
+#endif /* ZEXT_FEATURE_TRANSFER_RECEIVER */
 
 /* ================================================ the sender
  *
@@ -398,7 +398,7 @@ typedef struct zext_transfer_result_t {
 typedef z_result_t ZEXT_CALL
 zext_transfer_frame_fn(const uint8_t *frame, size_t len, void *context);
 
-#if defined(WZ_FEATURE_TRANSFER_SENDER) && WZ_FEATURE_TRANSFER_SENDER == 1
+#if defined(ZEXT_FEATURE_TRANSFER_SENDER) && ZEXT_FEATURE_TRANSFER_SENDER == 1
 /* A first transfer of 0 on stream 0, refusing after the largest number. */
 ZEXT_API void ZEXT_CALL
 zext_transfer_sender_options_default(zext_transfer_sender_options_t *this_);
@@ -412,6 +412,7 @@ zext_transfer_sender_options_default(zext_transfer_sender_options_t *this_);
  * Z_OK; ZEXT_ERR_NULL for a NULL this_, segment_profile_json or values_json,
  * or a NULL or dropped protection; Z_EINVAL for text that is not UTF-8, a
  * struct_size short of the struct, or a rollover this library does not know;
+ * ZEXT_ERR_UNSUPPORTED for a reserved byte of options set;
  * ZEXT_ERR_CONFIG_INVALID_VALUE (-89) for a segment profile or values refused,
  * a segment_bytes of 0 or not the profile's, a stream the protection does not
  * keep, or a segment whose frame the protection's length field cannot state,
@@ -476,7 +477,7 @@ ZEXT_API void ZEXT_CALL
 zext_internal_transfer_sender_null(zext_owned_transfer_sender_t *this_);
 ZEXT_API bool ZEXT_CALL zext_internal_transfer_sender_check(
     const zext_owned_transfer_sender_t *this_);
-#endif /* WZ_FEATURE_TRANSFER_SENDER */
+#endif /* ZEXT_FEATURE_TRANSFER_SENDER */
 
 /* ================================================ pointer types of the doors (rule D1) */
 

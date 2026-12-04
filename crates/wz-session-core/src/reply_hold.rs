@@ -19,13 +19,12 @@
 //! [`flush_latest`]: crate::reply_hold::flush_latest
 //! [`HeldReplies`]: crate::reply_hold::HeldReplies
 
-use crate::bounded::{BoundedVec, Profile, Storage};
+use crate::bounded::{BoundedVec, Profile, SeqBacking, Storage, VecColumn, VecRows};
 use crate::caps;
 use crate::query_mode::ConsolidationMode;
-use crate::reply_sink::{ReplyKind, ReplyView};
+use crate::reply_sink::{ReplyKind, ReplyRef};
 use crate::reply_stage::TimestampParts;
 use crate::sample::{QosLevel, SourceInfo};
-use crate::value_records::ReplyRef;
 
 /// The bytes one held reply keeps in its row: its key and its payload, and with them its encoding
 /// schema and its attachment, which share the room.
@@ -51,12 +50,12 @@ pub enum HoldRefused {
 /// What a consolidating get keeps of the replies it has seen, one per key.
 pub trait ReplyHold {
     /// Whether `reply` is at least as recent as what is held for its key, or nothing is.
-    fn displaces(&self, reply: &dyn ReplyView) -> bool;
+    fn displaces(&self, reply: &ReplyRef<'_>) -> bool;
     /// Hold `reply` as the latest of its key, in place of what was held for it. `whole` is
     /// `false` where only its key and its stamp are read again.
-    fn hold(&mut self, reply: &dyn ReplyView, whole: bool) -> Result<(), HoldRefused>;
+    fn hold(&mut self, reply: &ReplyRef<'_>, whole: bool) -> Result<(), HoldRefused>;
     /// Hand every whole reply held to `each`, and hold nothing after.
-    fn drain(&mut self, each: &mut dyn FnMut(&dyn ReplyView));
+    fn drain(&mut self, each: &mut dyn FnMut(&ReplyRef<'_>));
 }
 
 /// Whether a reply stamped `new` is at least as recent as one stamped `held`, by the ordering
@@ -111,10 +110,10 @@ pub enum Consolidated {
 pub fn consolidate<H: ReplyHold + ?Sized>(
     mode: ConsolidationMode,
     hold: &mut H,
-    reply: &dyn ReplyView,
-    forward: &mut dyn FnMut(&dyn ReplyView),
+    reply: &ReplyRef<'_>,
+    forward: &mut dyn FnMut(&ReplyRef<'_>),
 ) -> Consolidated {
-    if reply.kind() == ReplyKind::Err || mode == ConsolidationMode::None {
+    if reply.kind == ReplyKind::Err || mode == ConsolidationMode::None {
         forward(reply);
         return Consolidated::Forwarded;
     }
@@ -148,7 +147,7 @@ pub fn consolidate<H: ReplyHold + ?Sized>(
 pub fn flush_latest<H: ReplyHold + ?Sized>(
     mode: ConsolidationMode,
     hold: &mut H,
-    forward: &mut dyn FnMut(&dyn ReplyView),
+    forward: &mut dyn FnMut(&ReplyRef<'_>),
 ) {
     if mode == ConsolidationMode::Latest {
         hold.drain(forward);
@@ -220,8 +219,7 @@ impl<O, P: Storage> HeldReply<O, P> {
     /// owner is the caller's to set. One body for a hold's row and for a room a held reply is copied
     /// into, so neither caller keeps a copy of it.
     #[inline(never)]
-    fn fill(&mut self, reply: &dyn ReplyView, whole: bool) -> Result<(), HoldRefused> {
-        let reply = ReplyRef::of(reply);
+    fn fill(&mut self, reply: &ReplyRef<'_>, whole: bool) -> Result<(), HoldRefused> {
         let key = reply.keyexpr.as_bytes();
         let encoding = reply.encoding;
         let schema = encoding.and_then(|(_, schema)| schema);
@@ -304,17 +302,42 @@ impl<O, P: Storage> HeldReply<O, P> {
             .map(|(time, zid)| TimestampParts { time: *time, zid })
     }
 
-    fn encoding_of(&self, kind: ReplyKind) -> Option<(u32, Option<&[u8]>)> {
-        if self.kind != kind {
-            return None;
-        }
-        self.encoding.map(|id| {
-            (
-                id,
-                self.schema_len
-                    .map(|len| self.part(self.after_payload(), len)),
+    /// The reply the row holds, as the record a get's sink is handed: every field borrowed from
+    /// the row.
+    pub fn record(&self) -> ReplyRef<'_> {
+        // A Del's body carries no encoding on the wire, so a row of one names none.
+        let encoding = match self.kind {
+            ReplyKind::Del => None,
+            ReplyKind::Put | ReplyKind::Err => self.encoding.map(|id| {
+                (
+                    id,
+                    self.schema_len
+                        .map(|len| self.part(self.after_payload(), len)),
+                )
+            }),
+        };
+        ReplyRef {
+            encoding,
+            attachment: self
+                .attachment_len
+                .map(|len| self.part(self.after_schema(), len)),
+            source_info: self.source_info.as_ref(),
+            timestamp: self.stamp(),
+            qos: self.qos,
+            responder: self.responder.as_ref().map(|(id, eid)| (&**id, *eid)),
+            #[cfg(feature = "pubsub-ts-stack")]
+            ts_stack: self.ts_stack.as_ref(),
+            #[cfg(feature = "pubsub-ts-stack")]
+            routed: self.routed,
+            #[cfg(feature = "link-peer")]
+            link_peer: self.link_peer,
+            ..ReplyRef::new(
+                self.rid,
+                self.key(),
+                self.kind,
+                self.part(self.after_key(), self.payload_len),
             )
-        })
+        }
     }
 }
 
@@ -326,68 +349,29 @@ fn zid<P: Storage>(id: &[u8]) -> Result<BoundedVec<u8, ZID_BYTES, P>, HoldRefuse
     Ok(held)
 }
 
-impl<O, P: Storage> ReplyView for HeldReply<O, P> {
-    fn rid(&self) -> crate::wire_id::RequestId {
-        self.rid
-    }
-    fn keyexpr(&self) -> &str {
-        self.key()
-    }
-    fn kind(&self) -> ReplyKind {
-        self.kind
-    }
-    fn payload(&self) -> &[u8] {
-        self.part(self.after_key(), self.payload_len)
-    }
-    fn err_encoding(&self) -> Option<(u32, Option<&[u8]>)> {
-        self.encoding_of(ReplyKind::Err)
-    }
-    fn attachment(&self) -> Option<&[u8]> {
-        self.attachment_len
-            .map(|len| self.part(self.after_schema(), len))
-    }
-    fn put_encoding(&self) -> Option<(u32, Option<&[u8]>)> {
-        self.encoding_of(ReplyKind::Put)
-    }
-    fn source_info(&self) -> Option<&SourceInfo> {
-        self.source_info.as_ref()
-    }
-    fn timestamp_parts(&self) -> Option<TimestampParts<'_>> {
-        self.stamp()
-    }
-    fn responder(&self) -> Option<(&[u8], u32)> {
-        self.responder.as_ref().map(|(id, eid)| (&**id, *eid))
-    }
-    fn qos(&self) -> Option<QosLevel> {
-        self.qos
-    }
-    #[cfg(feature = "pubsub-ts-stack")]
-    fn ts_stack(&self) -> Option<&crate::ts_stack::TsStack> {
-        self.ts_stack.as_ref()
-    }
-    #[cfg(feature = "pubsub-ts-stack")]
-    fn routed(&self) -> bool {
-        self.routed
-    }
-    #[cfg(feature = "link-peer")]
-    fn link_peer(&self) -> Option<crate::session_zid::SessionZid> {
-        self.link_peer
-    }
-}
-
 /// The session's held replies: one row a key a consolidating get has seen, each tagged with its
 /// get (`O`, the get's handle in the session's tables), its bytes in the row. A fixed number of
 /// rows of a fixed size where the policy fixes them ([`caps::MAX_PENDING_REPLIES`] rows of
 /// [`HOLD_ROW_BYTES`]), so holding a reply allocates nothing; a full hold refuses, and counts.
+/// Its rows are read and changed through a lend of it ([`Self::lend`]), which is what its set
+/// lends it its rows by on the region policy and nothing elsewhere.
 pub struct HeldReplies<O, P: Storage = Profile> {
-    rows: BoundedVec<HeldReply<O, P>, { caps::MAX_PENDING_REPLIES }, P>,
+    rows: HeldColumn<O, P>,
     refused: u32,
 }
+
+/// The column of a [`HeldReplies`]' rows.
+type HeldColumn<O, P> = <P as Storage>::VecColumn<HeldReply<O, P>, { caps::MAX_PENDING_REPLIES }>;
+
+/// What the set of a [`HeldReplies`] lends it its rows by ([`Storage::Lend`]): nothing where the
+/// hold keeps them itself.
+pub type HeldLend<O, P> =
+    <P as Storage>::Lend<VecRows<HeldReply<O, P>, { caps::MAX_PENDING_REPLIES }>>;
 
 impl<O, P: Storage> Default for HeldReplies<O, P> {
     fn default() -> Self {
         Self {
-            rows: BoundedVec::default(),
+            rows: VecColumn::empty(),
             refused: 0,
         }
     }
@@ -395,25 +379,28 @@ impl<O, P: Storage> Default for HeldReplies<O, P> {
 
 #[cfg(feature = "alloc")]
 impl<O> HeldReplies<O, crate::bounded::OnUse> {
-    /// A hold of at most `rows` rows, under the build's bound, that takes their memory at the first
-    /// reply it holds.
-    pub fn counted(rows: usize) -> Self {
-        Self {
-            rows: BoundedVec::counted(rows),
-            refused: 0,
-        }
+    /// Hold a hold that holds nothing to at most `rows` rows, under the build's bound, their memory
+    /// taken at the first reply it holds: what an open writes over a hold where it lies, whose zero
+    /// bytes are a hold of the build's bound.
+    pub fn count_to(&mut self, rows: usize) {
+        self.rows.count_to(rows);
     }
 }
 
-// SAFETY: its rows are a sequence of a policy whose sequences are empty at all zero bytes
+// SAFETY: its rows are a column of a policy whose columns are empty at all zero bytes
 // (`ZeroSeqs`), and a hold that refused nothing is a zero count.
 unsafe impl<O, P: crate::bounded::ZeroSeqs> crate::bounded::ZeroEmpty for HeldReplies<O, P> {}
 
 impl<O, P: crate::bounded::LaidOut> HeldReplies<O, P> {
-    /// The line of a description ([`place_seqs`](crate::bounded::place_seqs),
-    /// [`lend_seqs`](crate::bounded::lend_seqs)) of this hold's rows: the hold at `at`, and in a
-    /// region its `MAX_PENDING_REPLIES` rows at `rows`.
+    /// The line of a description ([`lend_seqs`](crate::bounded::lend_seqs)) of this hold's rows:
+    /// the hold at `at`, its `MAX_PENDING_REPLIES` rows standing at `rows`, the lent policy's. A
+    /// hold whose set lends it its rows (the region policy's) has none, and stops the build that
+    /// asks for it.
     pub const fn place(at: usize, rows: usize) -> crate::bounded::SeqPlace {
+        assert!(
+            !P::ROWS_LENT_BY_SET,
+            "a hold whose set lends it its rows has no line of its own"
+        );
         crate::bounded::SeqPlace::of_room::<HeldReply<O, P>, { caps::MAX_PENDING_REPLIES }>(
             at.wrapping_add(core::mem::offset_of!(Self, rows)),
             rows,
@@ -421,24 +408,84 @@ impl<O, P: crate::bounded::LaidOut> HeldReplies<O, P> {
     }
 }
 
-impl<O: Copy + Eq, P: Storage> HeldReplies<O, P> {
+impl<O, P: Storage> HeldReplies<O, P> {
     /// How many replies were not held for want of room.
     pub fn refused(&self) -> u32 {
         self.refused
     }
 
+    /// The hold lent its rows for one operation, its set lending `rows`.
+    pub fn lend(&mut self, rows: HeldLend<O, P>) -> HeldView<'_, O, P> {
+        HeldView {
+            rows: self.rows.lent(rows),
+            refused: &mut self.refused,
+        }
+    }
+
+    /// Drop every reply the hold holds, where it lies, its set lending `rows`, for a hold whose
+    /// rows its own drop does not reach (the region policy's); nothing for the others.
+    ///
+    /// # Safety
+    /// `rows` is what the hold's set lends it, and no row is reached after.
+    pub unsafe fn drop_lent_rows(&mut self, rows: HeldLend<O, P>) {
+        // SAFETY: the caller's contract.
+        unsafe { self.rows.drop_lent_rows(rows) }
+    }
+}
+
+/// The tests' face of a hold that keeps its rows itself: each operation lends it its rows
+/// (nothing) and makes the one call, as its set's operation does.
+#[cfg(test)]
+impl<O: Copy + Eq, P: Storage> HeldReplies<O, P>
+where
+    HeldColumn<O, P>: VecColumn<HeldReply<O, P>, Lend = ()>,
+{
+    pub(crate) fn len(&mut self) -> usize {
+        self.lend(Default::default()).len()
+    }
+
+    pub(crate) fn is_empty(&mut self) -> bool {
+        self.lend(Default::default()).is_empty()
+    }
+
+    pub(crate) fn of(&mut self, owner: O) -> HeldFor<'_, O, P> {
+        self.lend(Default::default()).of(owner)
+    }
+
+    pub(crate) fn forget(&mut self, owner: O) {
+        self.lend(Default::default()).forget(owner);
+    }
+
+    pub(crate) fn take_into(&mut self, owner: O, room: &mut HeldReply<O, P>) -> bool {
+        self.lend(Default::default()).take_into(owner, room)
+    }
+}
+
+/// A [`HeldReplies`] lent its rows for one operation ([`HeldReplies::lend`]): every read and
+/// change of a hold's rows is made through one, so they are one body for every policy. A row is
+/// reached through where the lend says the rows lie, never through the hold.
+pub struct HeldView<'h, O: 'h, P: Storage> {
+    rows: <HeldColumn<O, P> as VecColumn<HeldReply<O, P>>>::Lent<'h>,
+    refused: &'h mut u32,
+}
+
+impl<'h, O: Copy + Eq + 'h, P: Storage> HeldView<'h, O, P> {
     /// How many replies are held, of every get: the rows a get owns, not the free ones.
     pub fn len(&self) -> usize {
-        self.rows.iter().filter(|row| row.owner.is_some()).count()
+        self.rows
+            .as_slice()
+            .iter()
+            .filter(|row| row.owner.is_some())
+            .count()
     }
 
     /// Whether no reply is held.
     pub fn is_empty(&self) -> bool {
-        self.rows.iter().all(|row| row.owner.is_none())
+        self.rows.as_slice().iter().all(|row| row.owner.is_none())
     }
 
     /// The hold of `owner`'s replies, as the rule reads it.
-    pub fn of(&mut self, owner: O) -> HeldFor<'_, O, P> {
+    pub fn of(self, owner: O) -> HeldFor<'h, O, P> {
         HeldFor { hold: self, owner }
     }
 
@@ -447,7 +494,7 @@ impl<O: Copy + Eq, P: Storage> HeldReplies<O, P> {
     /// for every retirement, and a get's retirement is inlined where it is called.
     #[inline(never)]
     pub fn forget(&mut self, owner: O) {
-        for row in self.rows.iter_mut() {
+        for row in self.rows.as_mut_slice() {
             if row.owner == Some(owner) {
                 row.owner = None;
             }
@@ -456,48 +503,49 @@ impl<O: Copy + Eq, P: Storage> HeldReplies<O, P> {
 
     fn held(&self, owner: O, key: &str) -> Option<&HeldReply<O, P>> {
         self.rows
+            .as_slice()
             .iter()
             .find(|row| row.owner == Some(owner) && row.key() == key)
     }
 
-    fn hold(&mut self, owner: O, reply: &dyn ReplyView, whole: bool) -> Result<(), HoldRefused> {
-        let key = reply.keyexpr();
+    fn hold(&mut self, owner: O, reply: &ReplyRef<'_>, whole: bool) -> Result<(), HoldRefused> {
+        let key = reply.keyexpr;
         // The row of the key, else a free row, else a row made now: a row is made once, and from
         // then on filled where it lies.
-        let found = self
-            .rows
+        let rows = self.rows.as_slice();
+        let found = rows
             .iter()
             .position(|row| row.owner == Some(owner) && row.key() == key)
-            .or_else(|| self.rows.iter().position(|row| row.owner.is_none()));
+            .or_else(|| rows.iter().position(|row| row.owner.is_none()));
         let at = match found {
             Some(at) => at,
             None => {
                 if self.rows.push(HeldReply::empty(None)).is_err() {
-                    self.refused = self.refused.saturating_add(1);
+                    *self.refused = self.refused.saturating_add(1);
                     return Err(HoldRefused::Full);
                 }
-                self.rows.len().saturating_sub(1)
+                self.rows.as_slice().len().saturating_sub(1)
             }
         };
-        let Some(row) = self.rows.get_mut(at) else {
+        let Some(row) = self.rows.as_mut_slice().get_mut(at) else {
             return Err(HoldRefused::Full);
         };
         if let Err(why) = row.fill(reply, whole) {
             // A row half written names no reply: it is freed, and the key is held no more.
             row.owner = None;
-            self.refused = self.refused.saturating_add(1);
+            *self.refused = self.refused.saturating_add(1);
             return Err(why);
         }
         row.owner = Some(owner);
         Ok(())
     }
 
-    fn drain(&mut self, owner: O, each: &mut dyn FnMut(&dyn ReplyView)) {
-        for row in self.rows.iter_mut() {
+    fn drain(&mut self, owner: O, each: &mut dyn FnMut(&ReplyRef<'_>)) {
+        for row in self.rows.as_mut_slice() {
             if row.owner == Some(owner) {
                 row.owner = None;
                 if row.whole {
-                    each(&*row);
+                    each(&row.record());
                 }
             }
         }
@@ -507,13 +555,13 @@ impl<O: Copy + Eq, P: Storage> HeldReplies<O, P> {
     /// the caller to deliver once the hold is let go, and free its row where it lies; a key held
     /// only for its stamp is freed on the way. `false` once none is left.
     pub fn take_into(&mut self, owner: O, room: &mut HeldReply<O, P>) -> bool {
-        for row in self.rows.iter_mut() {
+        for row in self.rows.as_mut_slice() {
             if row.owner != Some(owner) {
                 continue;
             }
             row.owner = None;
             // A room is a row's size, so what a row holds fits it.
-            if row.whole && room.fill(&*row, true).is_ok() {
+            if row.whole && room.fill(&row.record(), true).is_ok() {
                 return true;
             }
         }
@@ -521,24 +569,24 @@ impl<O: Copy + Eq, P: Storage> HeldReplies<O, P> {
     }
 }
 
-/// The replies one get holds in a [`HeldReplies`].
-pub struct HeldFor<'h, O, P: Storage> {
-    hold: &'h mut HeldReplies<O, P>,
+/// The replies one get holds in a [`HeldReplies`], through a lend of it ([`HeldView::of`]).
+pub struct HeldFor<'h, O: 'h, P: Storage> {
+    hold: HeldView<'h, O, P>,
     owner: O,
 }
 
 impl<O: Copy + Eq, P: Storage> ReplyHold for HeldFor<'_, O, P> {
-    fn displaces(&self, reply: &dyn ReplyView) -> bool {
+    fn displaces(&self, reply: &ReplyRef<'_>) -> bool {
         self.hold
-            .held(self.owner, reply.keyexpr())
-            .is_none_or(|held| stamp_at_least(reply.timestamp_parts(), held.stamp()))
+            .held(self.owner, reply.keyexpr)
+            .is_none_or(|held| stamp_at_least(reply.timestamp, held.stamp()))
     }
 
-    fn hold(&mut self, reply: &dyn ReplyView, whole: bool) -> Result<(), HoldRefused> {
+    fn hold(&mut self, reply: &ReplyRef<'_>, whole: bool) -> Result<(), HoldRefused> {
         self.hold.hold(self.owner, reply, whole)
     }
 
-    fn drain(&mut self, each: &mut dyn FnMut(&dyn ReplyView)) {
+    fn drain(&mut self, each: &mut dyn FnMut(&ReplyRef<'_>)) {
         self.hold.drain(self.owner, each);
     }
 }
@@ -551,47 +599,23 @@ mod tests {
 
     /// A reply as a test states it: a key, a kind, a payload and a stamp, with an encoding and an
     /// attachment on a Put.
-    struct Stated<'a> {
+    fn stated<'a>(
         key: &'a str,
         kind: ReplyKind,
         payload: &'a [u8],
         time: Option<u64>,
-    }
-
-    impl ReplyView for Stated<'_> {
-        fn rid(&self) -> crate::wire_id::RequestId {
-            9
-        }
-        fn keyexpr(&self) -> &str {
-            self.key
-        }
-        fn kind(&self) -> ReplyKind {
-            self.kind
-        }
-        fn payload(&self) -> &[u8] {
-            self.payload
-        }
-        fn err_encoding(&self) -> Option<(u32, Option<&[u8]>)> {
-            None
-        }
-        fn put_encoding(&self) -> Option<(u32, Option<&[u8]>)> {
-            (self.kind == ReplyKind::Put).then_some((0x0B, Some(b"json".as_slice())))
-        }
-        fn attachment(&self) -> Option<&[u8]> {
-            (self.kind == ReplyKind::Put).then_some(b"att".as_slice())
-        }
-        fn timestamp_parts(&self) -> Option<TimestampParts<'_>> {
-            self.time.map(|time| TimestampParts { time, zid: &[1, 2] })
+    ) -> ReplyRef<'a> {
+        let put = kind == ReplyKind::Put;
+        ReplyRef {
+            encoding: put.then_some((0x0B, Some(b"json".as_slice()))),
+            attachment: put.then_some(b"att".as_slice()),
+            timestamp: time.map(|time| TimestampParts { time, zid: &[1, 2] }),
+            ..ReplyRef::new(9, key, kind, payload)
         }
     }
 
-    fn put<'k>(key: &'k str, payload: &'static [u8], time: u64) -> Stated<'k> {
-        Stated {
-            key,
-            kind: ReplyKind::Put,
-            payload,
-            time: Some(time),
-        }
+    fn put<'k>(key: &'k str, payload: &'static [u8], time: u64) -> ReplyRef<'k> {
+        stated(key, ReplyKind::Put, payload, Some(time))
     }
 
     type Hold = HeldReplies<u32, Static>;
@@ -601,11 +625,11 @@ mod tests {
         hold: &mut Hold,
         owner: u32,
         mode: ConsolidationMode,
-        reply: &Stated<'_>,
+        reply: &ReplyRef<'_>,
     ) -> (Consolidated, Vec<Vec<u8>>) {
         let mut forwarded = Vec::new();
         let done = consolidate(mode, &mut hold.of(owner), reply, &mut |reply| {
-            forwarded.push(reply.payload().to_vec())
+            forwarded.push(reply.payload.to_vec())
         });
         (done, forwarded)
     }
@@ -635,14 +659,15 @@ mod tests {
         assert_eq!(hold.len(), 2, "one row a key a get");
         let mut taken = HeldReply::room();
         assert!(hold.take_into(1, &mut taken), "get 1 holds one reply");
+        let got = taken.record();
         assert_eq!(
-            (taken.keyexpr(), taken.payload(), taken.rid()),
+            (got.keyexpr, got.payload, got.rid),
             ("a", b"new".as_slice(), 9)
         );
-        assert_eq!(taken.put_encoding(), Some((0x0B, Some(b"json".as_slice()))));
-        assert_eq!(taken.attachment(), Some(b"att".as_slice()));
+        assert_eq!(got.encoding, Some((0x0B, Some(b"json".as_slice()))));
+        assert_eq!(got.attachment, Some(b"att".as_slice()));
         assert_eq!(
-            taken.timestamp_parts(),
+            got.timestamp,
             Some(TimestampParts {
                 time: 20,
                 zid: &[1, 2]
@@ -670,7 +695,8 @@ mod tests {
         );
         assert_eq!(hold.rows.len(), 1, "the first hold makes a row");
         assert!(hold.take_into(1, &mut room));
-        assert_eq!((room.keyexpr(), room.payload()), ("a", b"one".as_slice()));
+        let got = room.record();
+        assert_eq!((got.keyexpr, got.payload), ("a", b"one".as_slice()));
         assert!(hold.is_empty(), "the row taken out is free");
         assert_eq!(
             apply(&mut hold, 2, latest, &put("bb", b"two", 2)).0,
@@ -690,7 +716,10 @@ mod tests {
         );
         assert!(hold.take_into(3, &mut room));
         assert_eq!(
-            (room.keyexpr(), room.payload(), room.attachment()),
+            {
+                let got = room.record();
+                (got.keyexpr, got.payload, got.attachment)
+            },
             ("c", b"three".as_slice(), Some(b"att".as_slice())),
             "the room holds the row's last reply"
         );
@@ -731,12 +760,7 @@ mod tests {
             ConsolidationMode::Latest,
         ] {
             let mut hold = Hold::default();
-            let err = Stated {
-                key: "a",
-                kind: ReplyKind::Err,
-                payload: b"boom",
-                time: None,
-            };
+            let err = stated("a", ReplyKind::Err, b"boom", None);
             let (done, forwarded) = apply(&mut hold, 1, mode, &err);
             assert_eq!(
                 (done, forwarded),
@@ -780,12 +804,7 @@ mod tests {
         assert_eq!((done, forwarded.len()), (Consolidated::Forwarded, 1));
         hold.forget(1);
         let big = std::vec![0u8; HOLD_ROW_BYTES];
-        let too_large = Stated {
-            key: "big",
-            kind: ReplyKind::Put,
-            payload: &big,
-            time: Some(1),
-        };
+        let too_large = stated("big", ReplyKind::Put, &big, Some(1));
         let (done, forwarded) = apply(&mut hold, 1, latest, &too_large);
         assert_eq!(done, Consolidated::Refused(HoldRefused::TooLarge));
         assert_eq!(
@@ -797,6 +816,76 @@ mod tests {
         assert_eq!(hold.refused(), 3);
     }
 
+    /// A hold of the region policy and its rows, as its set lays them out: the hold beside the rows
+    /// it is lent, in one zeroed block reached through its pointer alone.
+    #[repr(C)]
+    struct RegionHold {
+        hold: HeldReplies<u32, crate::bounded::Region>,
+        rows: VecRows<HeldReply<u32, crate::bounded::Region>, { caps::MAX_PENDING_REPLIES }>,
+    }
+
+    /// A row of a hold of the region policy, reached through the block's pointer, still reads the
+    /// reply the hold put there after the hold, referenced as `&mut`, held another get's reply in
+    /// the next row and let it go through the rows it was lent: the rows lie apart from the hold,
+    /// its lend reaches them from the block, and a row does not move while the hold changes. The
+    /// reply is then taken out whole. Turned red, under Miri, by a hold that reaches its rows
+    /// through a reference to itself or to what holds it, whose writes end the block's pointer to
+    /// the row.
+    #[test]
+    fn a_region_holds_row_read_in_place_stands_while_its_hold_changes() {
+        use core::ptr::{addr_of, addr_of_mut, NonNull};
+        let layout = std::alloc::Layout::new::<RegionHold>();
+        // SAFETY: the layout is of a type of some bytes.
+        let block = unsafe { std::alloc::alloc_zeroed(layout) }.cast::<RegionHold>();
+        assert!(!block.is_null(), "the test allocator answers");
+        // SAFETY: the rows beside the hold, apart from it, reached through the block's pointer and
+        // by nothing but the hold; the block stays until the rows are dropped below.
+        let lend: HeldLend<u32, crate::bounded::Region> = unsafe {
+            crate::bounded::SetRows::at(NonNull::new_unchecked(addr_of_mut!((*block).rows)))
+        };
+        let latest = ConsolidationMode::Latest;
+        let mut forwarded = 0;
+        // SAFETY: the zeroed hold is empty (`ZeroEmpty`); each reference to it ends before the next
+        // is made, and none to its rows is made.
+        let hold = unsafe { &mut *addr_of_mut!((*block).hold) };
+        let done = consolidate(
+            latest,
+            &mut hold.lend(lend).of(1),
+            &put("a", b"one", 1),
+            &mut |_| forwarded += 1,
+        );
+        assert_eq!(done, Consolidated::Held);
+        // The first row's place, its provenance the block's: no reference to the hold or to its
+        // rows is made of it.
+        // SAFETY: a field of the block, read as a place only.
+        let row =
+            unsafe { addr_of!((*block).rows) }.cast::<HeldReply<u32, crate::bounded::Region>>();
+        // SAFETY: as above.
+        let hold = unsafe { &mut *addr_of_mut!((*block).hold) };
+        let done = consolidate(
+            latest,
+            &mut hold.lend(lend).of(2),
+            &put("bb", b"two", 2),
+            &mut |_| forwarded += 1,
+        );
+        assert_eq!(done, Consolidated::Held);
+        hold.lend(lend).forget(2);
+        assert_eq!((hold.lend(lend).len(), forwarded), (1, 0));
+        // SAFETY: the row holds the first get's reply, which nothing changes during the read.
+        let (owner, is_a) = unsafe { ((*row).owner, (*row).key() == "a") };
+        assert_eq!((owner, is_a), (Some(1), true));
+        let mut room = HeldReply::room();
+        assert!(hold.lend(lend).take_into(1, &mut room));
+        let held = room.record();
+        assert_eq!((held.keyexpr, held.payload), ("a", b"one".as_slice()));
+        // SAFETY: the lend is the hold's, and its rows are reached by nothing after; the block goes
+        // back with the layout it was given with.
+        unsafe {
+            hold.drop_lent_rows(lend);
+            std::alloc::dealloc(block.cast::<u8>(), layout);
+        }
+    }
+
     /// A row reads back the key it was filled with, and a fill refused part way leaves the row
     /// with no key rather than the part of one. Turned red by a fill that leaves the earlier
     /// key's length in place while the new key's bytes are written.
@@ -806,12 +895,7 @@ mod tests {
         assert_eq!(row.fill(&put("a", b"x", 1), true), Ok(()));
         assert_eq!(row.key(), "a");
         let big = std::vec![0u8; HOLD_ROW_BYTES];
-        let too_large = Stated {
-            key: "bb",
-            kind: ReplyKind::Put,
-            payload: &big,
-            time: Some(1),
-        };
+        let too_large = stated("bb", ReplyKind::Put, &big, Some(1));
         assert_eq!(row.fill(&too_large, true), Err(HoldRefused::TooLarge));
         assert_eq!(row.key(), "", "no part of a key is read");
     }
@@ -827,5 +911,28 @@ mod tests {
         assert!(stamp_at_least(at(1, &[1]), at(1, &[1])));
         assert!(stamp_at_least(at(1, &[2]), at(1, &[1])));
         assert!(!stamp_at_least(at(1, &[1]), at(2, &[0])));
+    }
+}
+
+#[cfg(all(test, feature = "link-peer"))]
+mod link_peer_tests {
+    use super::*;
+    use crate::bounded::Static;
+
+    /// A reply a consolidating get holds keeps its link's peer, and the room it is copied out
+    /// into hands it on. Turned red by `HeldReply::fill` not copying it, or `HeldReply::record`
+    /// not reading it.
+    #[test]
+    fn a_held_reply_keeps_its_link_peer() {
+        let peer = crate::session_zid::SessionZid::new(&[0xc7, 5]).expect("a zid");
+        let linked = ReplyRef {
+            link_peer: Some(peer),
+            ..ReplyRef::new(7, "a/b", ReplyKind::Put, b"answer")
+        };
+        let mut hold = HeldReplies::<u32, Static>::default();
+        ReplyHold::hold(&mut hold.of(1), &linked, true).expect("held");
+        let mut room = HeldReply::room();
+        assert!(hold.take_into(1, &mut room), "the reply held");
+        assert_eq!(room.record().link_peer, Some(peer));
     }
 }

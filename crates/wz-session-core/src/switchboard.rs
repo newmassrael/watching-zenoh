@@ -14,7 +14,7 @@
 //! SCXML 6.4.6). The switchboard is the inbound adapter that turns a
 //! keyexpr-matched inbound sample into a port call: wz owns the zenoh
 //! keyexpr demux — chunk wildcards (`*` / `**` / `$*`) and the peer
-//! DECLARE alias table, already resolved into `SampleView::keyexpr` by
+//! DECLARE alias table, already resolved into `SampleRef::keyexpr` by
 //! the time a sample reaches here — then injects a *domain* event
 //! (`"temp_update"`, not the keyexpr literal) so the SCXML core never
 //! learns the vendor wire naming (Ports-and-Adapters / ACL boundary).
@@ -155,7 +155,7 @@ mod alloc_impl {
     use crate::keyexpr_match::keyexpr_intersects;
     use crate::reliability::Reliability;
     use crate::sample_kind::SampleKind;
-    use crate::sink::{BorrowedSample, SampleView};
+    use crate::sink::SampleRef;
     use crate::wireexpr_resolve::{resolve_wireexpr_in, MappingSpaces};
     use alloc::string::String;
     use alloc::vec::Vec;
@@ -369,7 +369,7 @@ mod alloc_impl {
         /// a successful decode — byte-for-byte the static
         /// `dispatch_switchboard`'s per-arm semantics, so the AP dynamic and
         /// MCU static paths agree (one guard semantics across profiles).
-        pub fn dispatch(&self, sample: &dyn SampleView, injector: &mut dyn EventInjector) -> usize {
+        pub fn dispatch(&self, sample: &SampleRef<'_>, injector: &mut dyn EventInjector) -> usize {
             // R2662 (open-debt item 763) — INTERSECTION. A one-sided match that
             // reads the arriving key as a literal would never fire a row on
             // `demo/data` for a `demo/*` sample, even though such samples reach
@@ -378,7 +378,7 @@ mod alloc_impl {
             // `query.rs` @ `fn matches` — and its argument carries over
             // verbatim: for a CONCRETE arriving key intersection is the
             // one-sided match.
-            let target = sample.keyexpr();
+            let target = sample.keyexpr;
             let mut injected: usize = 0;
             for entry in &self.entries {
                 if !keyexpr_intersects(&entry.pattern, target) {
@@ -386,7 +386,7 @@ mod alloc_impl {
                 }
                 match entry.kind {
                     SwitchboardRowKind::Value => {
-                        if injector.inject_value(&entry.event_name, sample.payload()) {
+                        if injector.inject_value(&entry.event_name, sample.payload) {
                             injected = injected.saturating_add(1);
                         }
                     }
@@ -394,7 +394,7 @@ mod alloc_impl {
                     // object the ARRIVING key names, and the row's pattern may
                     // be a wildcard that names many.
                     SwitchboardRowKind::Command => {
-                        if injector.inject_command(&entry.event_name, sample.keyexpr()) {
+                        if injector.inject_command(&entry.event_name, sample.keyexpr) {
                             injected = injected.saturating_add(1);
                         }
                     }
@@ -466,7 +466,7 @@ mod alloc_impl {
             };
             // kind + payload are extracted faithfully: a signal row reads
             // only the keyexpr, but a value row decodes the payload into a
-            // typed `_event.data`, so the SampleView must already carry it.
+            // typed `_event.data`, so the sample must already carry it.
             // Mirrors SubscriberRegistry::dispatch_push's body arm.
             let (kind, payload): (SampleKind, &[u8]) = match &push.body {
                 // A sliced Put carries a shared-memory descriptor, not
@@ -484,12 +484,7 @@ mod alloc_impl {
                 // Del — drop rather than inject on an ambiguous sample.
                 _ => return 0,
             };
-            let sample = BorrowedSample {
-                keyexpr: resolved.as_str(),
-                payload,
-                kind,
-                reliability,
-            };
+            let sample = SampleRef::new(resolved.as_str(), payload, kind, reliability);
             self.dispatch(&sample, injector)
         }
     }
@@ -500,7 +495,8 @@ mod tests {
     use super::*;
     use crate::reliability::Reliability;
     use crate::sample_kind::SampleKind;
-    use crate::sink::BorrowedSample;
+    use crate::sink::SampleRef;
+
     use std::string::{String, ToString};
     use std::vec::Vec;
 
@@ -562,13 +558,8 @@ mod tests {
         }
     }
 
-    fn sample(keyexpr: &str) -> BorrowedSample<'_> {
-        BorrowedSample {
-            keyexpr,
-            payload: b"22.0",
-            kind: SampleKind::Put,
-            reliability: Reliability::Reliable,
-        }
+    fn sample(keyexpr: &str) -> SampleRef<'_> {
+        SampleRef::new(keyexpr, b"22.0", SampleKind::Put, Reliability::Reliable)
     }
 
     #[test]

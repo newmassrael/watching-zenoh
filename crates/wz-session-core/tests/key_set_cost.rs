@@ -54,7 +54,7 @@ use wz_session_core::key_gate::KeyGate;
 use wz_session_core::locality::Locality;
 use wz_session_core::pubsub::SubscriberTable;
 use wz_session_core::sample::Sample;
-use wz_session_core::sink::{SampleSink, SampleView};
+use wz_session_core::sink::{SampleRef, SampleSink};
 
 /// The system allocator, counting what this thread asks it for.
 struct Counting;
@@ -98,7 +98,7 @@ static COUNTING: Counting = Counting;
 struct Count(Rc<Cell<usize>>);
 
 impl SampleSink for Count {
-    fn deliver(&mut self, _sample: &dyn SampleView) {
+    fn deliver(&mut self, _sample: &SampleRef<'_>) {
         self.0.set(self.0.get() + 1);
     }
 }
@@ -140,7 +140,7 @@ fn measure(
     let run = |table: &mut SubscriberTable<Count>| {
         for number in 0..messages {
             let sample = &samples[order[number % order.len()]];
-            table.dispatch_borrowed(sample, true);
+            table.dispatch_borrowed(&sample.record(), true);
         }
     };
     // Warm: the match memory remembers what it is going to remember.

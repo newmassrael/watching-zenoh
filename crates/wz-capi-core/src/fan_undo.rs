@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
 
 use wz_capi_port::cancellation::{CancellableFan, Canceller, FanCanceller, FanKey};
-use wz_capi_port::ReplyCallback;
+use wz_capi_port::{EngineDeliveries, ReplyCallback};
 
 /// A one-shot undo of one issued leg.
 pub type Undo = Box<dyn FnOnce() + Send>;
@@ -150,6 +150,35 @@ pub fn owned_get(
     (Some(own), callback)
 }
 
+/// `callback` holding `fan`, the get's registration on the token it was asked under
+/// (`wz_capi_port::cancellation::fan_on`), for an engine that keeps no record of the get but its
+/// callback: the fan is let go of after the callback, so a cancel waiting on it returns once the
+/// callback was dropped. The callback as it is for a get of no token.
+pub fn holding_fan(
+    fan: Option<wz_capi_port::lodge::Strong<CancellableFan>>,
+    callback: ReplyCallback,
+) -> ReplyCallback {
+    let Some(fan) = fan else {
+        return callback;
+    };
+    let held = FannedGet {
+        callback,
+        _fan: fan,
+    };
+    // The whole of `held` is moved into the callback, as `owned_get`'s is.
+    ReplyCallback::shared(move |reply| {
+        let held = &held;
+        held.callback.call(reply);
+    })
+}
+
+/// A get as its callback holds it with its fan, let go of in its fields' order: the callback,
+/// whose drop is the get's end, then the fan.
+struct FannedGet {
+    callback: ReplyCallback,
+    _fan: wz_capi_port::lodge::Strong<CancellableFan>,
+}
+
 /// An owner's get as its callback holds it, let go of in its fields' order: the callback, whose
 /// drop is the get's end, then its fan, which tells a cancellation waiting for it, then the column
 /// that owns it.
@@ -161,8 +190,15 @@ struct OwnedGet {
 
 /// End every get `owner` asked that still stands, by the fan it was given: each leg
 /// ended through the face that issued it, and the get's callback let go of with its last. With
-/// `wait`, returns once every such get's callback was let go of, so no call of one runs.
-pub fn cancel_owned(owner: *const core::ffi::c_void, wait: bool) {
+/// `wait`, returns once every such get's callback was let go of, so no call of one runs, unless
+/// the calling thread delivers for the owner's engine, which `session` answers for: a call
+/// of the owner's get may be below on its stack, or wait for a column whose hand-out is, and ends
+/// the get as it ends.
+pub fn cancel_owned(
+    owner: *const core::ffi::c_void,
+    wait: bool,
+    session: &(impl EngineDeliveries + ?Sized),
+) {
     // Taken out of the table first: a cancel runs the legs' undos, whose drops may re-enter.
     let fans: Vec<Arc<CancellableFan>> = OWNED
         .lock()
@@ -174,11 +210,7 @@ pub fn cancel_owned(owner: *const core::ffi::c_void, wait: bool) {
     for fan in fans {
         fan.cancel();
     }
-    // From inside a hand-out of one of the owner's columns, a call of its get waits for the
-    // column this thread holds: the call ends the get as it ends.
-    #[cfg(feature = "advanced")]
-    let wait = wait && !crate::column::handing_here();
-    if !wait {
+    if !wait || session.delivers_here() {
         return;
     }
     let mut owned = OWNED.lock().unwrap_or_else(PoisonError::into_inner);
@@ -240,8 +272,8 @@ mod tests {
         assert_eq!(kept(key), None);
     }
 
-    /// The ends the owners' gets of [`cancel_owned_ends_only_that_owners_gets`] ran, by owner and
-    /// tag.
+    /// The ends the owners' gets of the tests below ran, by owner and tag: an owner is an address
+    /// on a test's stack, which a later test may reuse, so each test reads its own tags alone.
     static ENDED: Mutex<Vec<(usize, u64)>> = Mutex::new(Vec::new());
 
     fn ended(owner: usize, tag: u64) -> bool {
@@ -253,7 +285,7 @@ mod tests {
     fn owned_leg(owner: *mut core::ffi::c_void, tag: u64) {
         unsafe fn call(
             _owner: *mut core::ffi::c_void,
-            _reply: &dyn wz_session_core::reply_sink::ReplyView,
+            _reply: &wz_session_core::reply_sink::ReplyRef<'_>,
         ) {
         }
         unsafe fn end(owner: *mut core::ffi::c_void, tag: u64) {
@@ -277,15 +309,22 @@ mod tests {
         let second = core::ptr::from_mut(&mut second).cast::<core::ffi::c_void>();
         owned_leg(first, 7);
         owned_leg(second, 9);
-        cancel_owned(first, true);
+        cancel_owned(first, true, &crate::deliveries::Deliveries::new());
         assert!(
             ended(first as usize, 7),
             "the owner's get ended with its tag"
         );
         assert!(!ended(second as usize, 9), "another owner's get stands");
-        cancel_owned(second, true);
+        cancel_owned(second, true, &crate::deliveries::Deliveries::new());
         assert!(ended(second as usize, 9), "it ends with its own owner's");
-        let ends = ENDED.lock().unwrap().len();
+        // The table is every test's: only this test's owners and tags are its own ends.
+        let own = [(first as usize, 7), (second as usize, 9)];
+        let ends = ENDED
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|end| own.contains(end))
+            .count();
         assert_eq!(ends, 2, "each get ended once");
     }
 
@@ -298,7 +337,7 @@ mod tests {
     fn an_owners_get_under_a_programs_fan_ends_by_either() {
         unsafe fn call(
             _owner: *mut core::ffi::c_void,
-            _reply: &dyn wz_session_core::reply_sink::ReplyView,
+            _reply: &wz_session_core::reply_sink::ReplyRef<'_>,
         ) {
         }
         unsafe fn end(owner: *mut core::ffi::c_void, tag: u64) {
@@ -323,13 +362,13 @@ mod tests {
         by_fan.cancel();
         assert!(ended(owner as usize, 22), "the program's fan ended its get");
         assert!(!ended(owner as usize, 21), "and no other");
-        cancel_owned(owner, true);
+        cancel_owned(owner, true, &crate::deliveries::Deliveries::new());
         assert!(ended(owner as usize, 21), "the owner ended the other");
         let ends = ENDED
             .lock()
             .unwrap()
             .iter()
-            .filter(|(of, _)| *of == owner as usize)
+            .filter(|(of, tag)| *of == owner as usize && [21, 22].contains(tag))
             .count();
         assert_eq!(ends, 2, "each once");
     }
@@ -341,5 +380,61 @@ mod tests {
         let fan = CancellableFan::new();
         let (own, _callback) = owned_get(Some(&fan), ReplyCallback::shared(|_| {}));
         assert!(own.is_none());
+    }
+
+    /// An owner's get, its callback handed back for the test to hold as a call of it under way
+    /// holds it: a cancellation that waits waits until it goes.
+    fn owned_and_called(owner: *mut core::ffi::c_void, tag: u64) -> ReplyCallback {
+        unsafe fn call(
+            _owner: *mut core::ffi::c_void,
+            _reply: &wz_session_core::reply_sink::ReplyRef<'_>,
+        ) {
+        }
+        unsafe fn end(owner: *mut core::ffi::c_void, tag: u64) {
+            ENDED.lock().unwrap().push((owner as usize, tag));
+        }
+        // SAFETY: neither function reads the owner, which is only compared.
+        let callback = unsafe { ReplyCallback::of_owner(call, owner, tag, end) };
+        let (own, callback) = owned_get(None, callback);
+        drop(own.expect("an owner's get with no fan is given one"));
+        callback
+    }
+
+    /// A cancellation of an owner's gets made inside a delivery of another engine waits for the
+    /// call of one still under way, and one made inside a delivery of the owner's engine returns
+    /// with it standing: what it would wait for may be below on its stack. Turned red by a wait
+    /// read from any engine's delivery, or from none.
+    #[test]
+    fn a_cancellation_waits_for_a_call_unless_it_delivers_for_the_owners_engine() {
+        use crate::deliveries::Deliveries;
+        use std::sync::mpsc::{channel, RecvTimeoutError};
+        use std::time::Duration;
+
+        let (mine, other) = (Deliveries::new(), Deliveries::new());
+        let mut owner = 0u8;
+        let owner = core::ptr::from_mut(&mut owner).cast::<core::ffi::c_void>();
+        let callback = owned_and_called(owner, 31);
+        mine.within(|| cancel_owned(owner, true, &mine));
+        assert!(
+            !ended(owner as usize, 31),
+            "inside its own engine's delivery the cancellation returned with the call standing"
+        );
+        let at = owner as usize;
+        let (cancelled, returned) = channel::<()>();
+        let cancelling = std::thread::spawn(move || {
+            other.within(|| cancel_owned(at as *const core::ffi::c_void, true, &mine));
+            let _ = cancelled.send(());
+        });
+        assert_eq!(
+            returned.recv_timeout(Duration::from_millis(100)),
+            Err(RecvTimeoutError::Timeout),
+            "inside another engine's delivery it waits for the call"
+        );
+        drop(callback);
+        returned
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the cancellation returns once the call let the get go");
+        cancelling.join().expect("the cancelling thread");
+        assert!(ended(owner as usize, 31), "the get ended with its call");
     }
 }

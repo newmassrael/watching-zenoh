@@ -137,9 +137,9 @@ async fn wz_to_wz_over_unixsock_reaches_established_and_delivers_put() {
         let expect = payload.clone();
         observer
             .subscribe(KEYEXPR, move |sample| {
-                assert_eq!(sample.keyexpr(), KEYEXPR);
+                assert_eq!(sample.keyexpr, KEYEXPR);
                 assert_eq!(
-                    sample.payload(),
+                    sample.payload,
                     &expect[..],
                     "the payload delivered over unixsock matches the Put byte-for-byte"
                 );
@@ -320,9 +320,9 @@ async fn wz_accepts_a_session_over_unixsock_via_the_bind_endpoint_seam() {
         let expect = payload.clone();
         observer
             .subscribe(KEYEXPR, move |sample| {
-                assert_eq!(sample.keyexpr(), KEYEXPR);
+                assert_eq!(sample.keyexpr, KEYEXPR);
                 assert_eq!(
-                    sample.payload(),
+                    sample.payload,
                     &expect[..],
                     "the payload delivered over the unixsock seam matches the Put byte-for-byte"
                 );

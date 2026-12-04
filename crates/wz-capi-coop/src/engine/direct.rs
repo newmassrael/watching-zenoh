@@ -79,6 +79,7 @@ use wz_runtime_coop::pump_rows::PumpRows;
 use wz_runtime_coop::pump_rows::RowMarks;
 use wz_runtime_coop::session_runtime::CoopActions;
 use wz_runtime_coop::session_runtime::RowCell;
+use wz_runtime_coop::stream_link::DialPeer;
 #[cfg(not(feature = "threads"))]
 use wz_runtime_coop::sync::ConfinedOwner;
 use wz_runtime_coop::transport::{LinkOf, LinkPump, OpenedAs, PlacedWire, PumpPlace};
@@ -758,8 +759,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
             RecordKind::Push => *self.records.after_pushes = true,
             _ => {}
         }
-        // A closed session hands the record nothing.
-        let Some(mut held) = self.engine.live() else {
+        // A closed session hands the record nothing. Only the arms that write through the hold take
+        // it mutably, and a build may leave out all of them.
+        let Some(held) = self.engine.live() else {
             return AfterRecord::NOTHING;
         };
         let face = self.records.face;
@@ -784,6 +786,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
             // once the hold is let go of, before the records that follow it.
             #[cfg(feature = "query")]
             RecordKind::ResponseFinal => {
+                let mut held = held;
                 held.0.hand().dispatch_reply(face, record);
                 AfterRecord {
                     gets_ended: self.engine.ended_gets(&held.0.session),
@@ -795,14 +798,17 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
             // The Declare's own entry: the peer's aliases and the declaration planes, and what
             // they staged sent after it.
             #[cfg(not(feature = "liveliness"))]
-            RecordKind::Declare => AfterRecord::watched(self.engine.dispatch_declare(
-                &mut held,
-                &self.records,
-                record,
-            )),
+            RecordKind::Declare => {
+                let mut held = held;
+                AfterRecord::watched(
+                    self.engine
+                        .dispatch_declare(&mut held, &self.records, record),
+                )
+            }
             // The Interest's own arm: answered from the session's tables as it is read.
             #[cfg(feature = "interest-answer")]
             RecordKind::Interest => {
+                let mut held = held;
                 self.engine
                     .answer_link_interest(&mut held, &self.records, record);
                 AfterRecord::NOTHING
@@ -917,13 +923,13 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
             // is neither written nor let go of while it runs (`replies`).
             Ok(Some(reply)) => {
                 let reply = unsafe { super::reply_past_the_read(reply, record) };
-                self.engine.hand_reply(held, face, &reply);
+                self.engine.hand_reply(held, face, &reply.record());
             }
             Ok(None) => {}
             Err(wz_session_core::driver_loop::OwedToProjection) => {
                 let projected = held.0.hand().project_reply(face, record);
                 if let Some(reply) = projected {
-                    self.engine.hand_reply(held, face, &reply);
+                    self.engine.hand_reply(held, face, &reply.record());
                 }
             }
         }
@@ -3566,7 +3572,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectFace<L, C> 
     ) -> LinkInput {
         let at = self.at();
         let transport = &half.transport;
-        let begun = match transport.begin_dial(transport.endpoints.dial_text(row)) {
+        let peer = DialPeer::in_row(transport.endpoints.dial_text(row), row);
+        let begun = match transport.begin_dial(peer) {
             Ok(begun) => begun,
             Err(why) => {
                 keep_refusal(half, session, at, EndpointAt::Dial(row), why);
@@ -3594,10 +3601,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectFace<L, C> 
         session: &mut SessionState<FaceRec<C, L>>,
     ) -> Option<LinkInput> {
         let at = self.at();
-        let (answer, endpoint) = half
-            .transport
-            .links
-            .answer_face_dial(&mut session.faces, at)?;
+        let transport = &mut half.transport;
+        let (answer, endpoint) =
+            transport
+                .links
+                .answer_face_dial(&mut session.faces, at, &transport.endpoints)?;
         Some(match answer {
             // The made link waits in the face's record for its handshake.
             Ok(opened) => {

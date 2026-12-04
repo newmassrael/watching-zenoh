@@ -119,7 +119,7 @@ fn driver_on(link: &Rc<LwipLink>, port: u16) -> LwipUdpDriver {
 fn interest(table: &mut SubscriberTable<BoxedSink>, peers: &mut PeerTables, id: u64) {
     let ke = format!("peer/{id}");
     table.respond_to_subscriber_interest_borrowed(
-        &mut peers.subscribers,
+        peers.subscribers_mut(),
         id,
         Some(&ke),
         false,
@@ -210,11 +210,11 @@ fn each_session_has_peer_tables_of_its_own_and_a_flood_stays_with_the_flooded() 
     let (a_peers, b_peers) = (a.peers().borrow(), b.peers().borrow());
     assert_eq!(
         (
-            a_peers.subscribers.interest_count(),
-            a_peers.subscribers.interest_staging_refusals().future_interests,
+            a_peers.subscribers().interest_count(),
+            a_peers.subscribers().interest_staging_refusals().future_interests,
             a_peers.finals.refused(),
-            b_peers.subscribers.interest_count(),
-            b_peers.subscribers.interest_staging_refusals().future_interests,
+            b_peers.subscribers().interest_count(),
+            b_peers.subscribers().interest_staging_refusals().future_interests,
             b_peers.finals.refused(),
             b_peers.finals.len(),
         ),
@@ -253,7 +253,7 @@ fn a_slot_comes_back_with_empty_peer_tables() {
             9,
             QosLevel::DEFAULT,
         );
-        assert_eq!(peers.subscribers.interest_count(), 4);
+        assert_eq!(peers.subscribers().interest_count(), 4);
     }
     drop(first);
     assert_eq!(TABLE.in_use(), 0, "the slot came back");
@@ -267,8 +267,8 @@ fn a_slot_comes_back_with_empty_peer_tables() {
     let peers = second.peers().borrow();
     assert_eq!(
         (
-            peers.subscribers.interest_count(),
-            peers.subscribers.alias_count(),
+            peers.subscribers().interest_count(),
+            peers.subscribers().alias_count(),
             peers.finals.len(),
             peers.replies.len()
         ),

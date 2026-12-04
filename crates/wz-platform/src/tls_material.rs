@@ -109,6 +109,10 @@ pub enum TlsRole {
 pub struct EndpointTls {
     /// The endpoint's text as the engine is handed it: what its dial or its listen names it by.
     pub endpoint: String,
+    /// The endpoint's row among those of its role the engine is handed, in the order it is handed
+    /// them: what tells apart two endpoints whose texts are one, which the engine is handed
+    /// without the config their material was read from.
+    pub row: usize,
     /// Whether the endpoint is dialled or listened on.
     pub role: TlsRole,
     /// The material a link of the endpoint is made of.
@@ -134,7 +138,9 @@ pub struct SessionTls {
 
 impl SessionTls {
     /// The material a link of `endpoint` in `role` is made of: the endpoint's own when its locator
-    /// stated keys, the session's otherwise. `endpoint` is the text the engine was handed.
+    /// stated keys, the session's otherwise. `endpoint` is the text the engine was handed; an
+    /// engine that holds its endpoints by that text alone, and not by their rows, is answered the
+    /// first endpoint's of two whose texts are one.
     pub fn for_link(&self, role: TlsRole, endpoint: &str) -> &CapiTlsConfig {
         self.endpoints
             .iter()
@@ -219,6 +225,7 @@ mod tests {
             },
             endpoints: alloc::vec![EndpointTls {
                 endpoint: String::from("tls/127.0.0.1:7447"),
+                row: 0,
                 role: TlsRole::Dial,
                 tls: CapiTlsConfig {
                     root_ca_pem: Some(b"own".to_vec()),

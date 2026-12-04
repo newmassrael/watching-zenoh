@@ -72,7 +72,9 @@
 //! emits them through the sink. Wire ordering is preserved — every
 //! `DeclToken` precedes the terminating `DeclFinal`.
 
-use crate::bounded::{BoundedVec, CapacityFull, KeyMaker, KeyUnkept, Profile, Storage};
+use crate::bounded::{
+    BoundedVec, CapacityFull, KeyMaker, KeyUnkept, Profile, SeqBacking, SetVec, Storage, VecRows,
+};
 use crate::caps;
 use crate::keyexpr_match::keyexpr_intersects;
 use crate::link_restriction::{FaceLink, RowLinks};
@@ -350,7 +352,7 @@ impl<P: Storage> LocalTokenRegistry<P> {
 /// is staged from are handed to each answer ([`HeldTokens`]), the session's registry of them
 /// ([`LocalTokenRegistry`]) or its one table set, whichever keeps them.
 pub struct TokenAnswers<P: Storage = Profile> {
-    staged: BoundedVec<DeclResponseItem, { caps::MAX_PENDING_DECLARES }, P>,
+    staged: SetVec<DeclResponseItem, { caps::MAX_PENDING_DECLARES }, P>,
     refused_chains: u32,
     /// The most items staged between two drains (`MAX_PENDING_DECLARES`): what the creator of
     /// the session resolved ([`Self::limit_to`]), the build's value until it does. A growable
@@ -366,7 +368,7 @@ pub struct TokenAnswers<P: Storage = Profile> {
 impl<P: Storage> Default for TokenAnswers<P> {
     fn default() -> Self {
         Self {
-            staged: BoundedVec::default(),
+            staged: SetVec::default(),
             refused_chains: 0,
             quota: crate::limits::MaxPendingDeclaresHeld::build_default(),
             face: FaceLink::UNNAMED,
@@ -379,7 +381,7 @@ impl TokenAnswers<crate::bounded::Static> {
     /// `static` whatever the build's profile is.
     pub const fn new_static() -> Self {
         Self {
-            staged: BoundedVec::new_static(),
+            staged: SetVec::new_static(),
             refused_chains: 0,
             quota: crate::limits::MaxPendingDeclaresHeld::build_default(),
             face: FaceLink::UNNAMED,
@@ -393,7 +395,7 @@ impl TokenAnswers<crate::bounded::OnUse> {
     /// of the rows held so far, which are emptied; the quota and the count of refused chains are
     /// kept.
     pub fn count_rows(&mut self, rows: usize) {
-        self.staged = BoundedVec::counted(rows);
+        self.staged = SetVec::counted(rows);
     }
 
     /// Whether the staging took its rows.
@@ -409,13 +411,30 @@ impl TokenAnswers<crate::bounded::OnUse> {
 unsafe impl<P: crate::bounded::ZeroSeqs> crate::bounded::ZeroEmpty for TokenAnswers<P> {}
 
 impl<P: crate::bounded::LaidOut> TokenAnswers<P> {
-    /// The line of a description that places this staging's rows, the staging at `at` and, in a
-    /// region, its `MAX_PENDING_DECLARES` rows of [`DeclResponseItem`] at `rows`.
+    /// The line of a description that places this staging's rows, the staging at `at` and its
+    /// `MAX_PENDING_DECLARES` rows of [`DeclResponseItem`] at `rows`, the lent policy's. A staging
+    /// that keeps the place of its rows (the region policy's) has none, and stops the build that
+    /// asks for it.
     pub const fn place(at: usize, rows: usize) -> crate::bounded::SeqPlace {
-        crate::bounded::SeqPlace::of_room::<DeclResponseItem, { caps::MAX_PENDING_DECLARES }>(
+        SetVec::<DeclResponseItem, { caps::MAX_PENDING_DECLARES }, P>::place(
             at.wrapping_add(core::mem::offset_of!(Self, staged)),
             rows,
         )
+    }
+}
+
+/// The rows of a [`TokenAnswers`] of the region policy, which its set lays out beside it.
+pub type TokenAnswerRows = VecRows<DeclResponseItem, { caps::MAX_PENDING_DECLARES }>;
+
+impl TokenAnswers<crate::bounded::Region> {
+    /// Lend the staging its rows at `rows`, for good: what its set does once the staging is where
+    /// it stays.
+    ///
+    /// # Safety
+    /// As [`SetVec::lend_rows`]'s.
+    pub unsafe fn lend_rows(&mut self, rows: core::ptr::NonNull<TokenAnswerRows>) {
+        // SAFETY: the caller's contract.
+        unsafe { self.staged.lend_rows(rows) }
     }
 }
 
@@ -459,7 +478,7 @@ impl<P: Storage> TokenAnswers<P> {
 
     /// Drop every staged answer; the count of refused chains is kept.
     pub fn clear(&mut self) {
-        self.staged.clear();
+        self.staged.rows().clear();
     }
 
     /// Take the first staged answer out, in the order it was staged: what the drain sends next.
@@ -468,7 +487,7 @@ impl<P: Storage> TokenAnswers<P> {
         if self.staged.is_empty() {
             None
         } else {
-            Some(self.staged.remove(0))
+            Some(self.staged.rows().remove(0))
         }
     }
 
@@ -520,27 +539,34 @@ impl<P: Storage> TokenAnswers<P> {
         // The room was checked above; a push refused all the same takes back what this chain
         // staged, so the chain is staged whole or not at all whatever the staging answers.
         let start = self.staged.len();
-        let staged = &mut self.staged;
-        let mut refused = false;
-        held.each_token(to, &mut |token_id, keyexpr| {
-            if !refused && token_matches(keyexpr, pattern) {
-                // Staged by id only: the keyexpr stays with the holder and is read at the drain
-                // (`HeldTokens::keyexpr_for`).
-                refused = staged
-                    .push(DeclResponseItem::Token {
-                        token_id,
-                        interest_id,
-                    })
-                    .is_err();
+        let taken = {
+            let mut staged = self.staged.rows();
+            let mut refused = false;
+            held.each_token(to, &mut |token_id, keyexpr| {
+                if !refused && token_matches(keyexpr, pattern) {
+                    // Staged by id only: the keyexpr stays with the holder and is read at the drain
+                    // (`HeldTokens::keyexpr_for`).
+                    refused = staged
+                        .push(DeclResponseItem::Token {
+                            token_id,
+                            interest_id,
+                        })
+                        .is_err();
+                }
+            });
+            if refused
+                || staged
+                    .push(DeclResponseItem::Final { interest_id })
+                    .is_err()
+            {
+                // Take back what this chain staged; `truncate` is the byte list's alone.
+                while staged.as_slice().len() > start && staged.pop().is_some() {}
+                false
+            } else {
+                true
             }
-        });
-        if refused
-            || staged
-                .push(DeclResponseItem::Final { interest_id })
-                .is_err()
-        {
-            // Take back what this chain staged; `truncate` is the byte list's alone.
-            while staged.len() > start && staged.pop().is_some() {}
+        };
+        if !taken {
             return Err(self.refuse());
         }
         Ok(matching)
@@ -553,6 +579,7 @@ impl<P: Storage> TokenAnswers<P> {
         if !self.has_room(1)
             || self
                 .staged
+                .rows()
                 .push(DeclResponseItem::Final { interest_id })
                 .is_err()
         {

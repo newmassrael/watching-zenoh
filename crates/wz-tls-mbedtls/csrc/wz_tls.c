@@ -505,19 +505,33 @@ static int64_t unix_of(const mbedtls_x509_time *t)
 /* The library is built without a clock (no MBEDTLS_HAVE_TIME_DATE), so it holds no certificate
  * to its dates. The caller that has a time states it, and this hook, called for every certificate
  * of the chain, holds each one to it. */
-static int verify_dates(void *p, mbedtls_x509_crt *crt, int depth, uint32_t *flags)
+static void hold_to_dates(const struct wz_tls_trust *t, const mbedtls_x509_crt *crt,
+			  uint32_t *flags)
 {
-	const struct wz_tls_trust *t = p;
-
-	(void)depth;
-	if (!t->check_dates) {
-		return 0;
+	if (t == NULL || !t->check_dates) {
+		return;
 	}
 	if (t->now < unix_of(&crt->valid_from)) {
 		*flags |= MBEDTLS_X509_BADCERT_FUTURE;
 	}
 	if (t->now > unix_of(&crt->valid_to)) {
 		*flags |= MBEDTLS_X509_BADCERT_EXPIRED;
+	}
+}
+
+/* Whether the certificate names `address` among its IP addresses, compared byte for byte as
+ * Mbed TLS compares an address it was handed as text (`x509_crt_check_san_ip`). */
+static int covers_address(const mbedtls_x509_crt *crt, const unsigned char *address, size_t len)
+{
+	const mbedtls_x509_sequence *cur;
+
+	for (cur = &crt->subject_alt_names; cur != NULL; cur = cur->next) {
+		unsigned char type = (unsigned char)cur->buf.tag & MBEDTLS_ASN1_TAG_VALUE_MASK;
+
+		if (type == MBEDTLS_X509_SAN_IP_ADDRESS && cur->buf.len == len &&
+		    memcmp(cur->buf.p, address, len) == 0) {
+			return 1;
+		}
 	}
 	return 0;
 }
@@ -533,7 +547,38 @@ struct wz_tls_session {
 	/* The peer is known by the key its certificate carries, so a handshake without one is no
 	 * handshake; a chain session's server may ask for no client certificate at all. */
 	int peer_cert_required;
+	/* What a chain is verified against beyond its roots (`verify_peer`): the time the trust
+	 * holds, the address a client dialled when it knows the server by no name, and whether the
+	 * server's certificate must cover the name or the address at all. */
+	const struct wz_tls_trust *trust;
+	unsigned char address[16];
+	size_t address_len;
+	int check_name;
 };
+
+/* Called for every certificate of the chain, the server's own last (depth 0), whose flags carry
+ * a name the certificate does not cover. A server known by its address was handed to Mbed TLS
+ * with no name, so the address is checked here; a client that checks no name forgives the
+ * mismatch alone, the chain still verified against the roots and its dates, as zenoh-pico reads
+ * its verdict (`vendor/zenoh-pico/src/link/transport/upper/tls_stream.c` @
+ * `uint32_t ignored_flags = verify_name ? 0u : MBEDTLS_X509_BADCERT_CN_MISMATCH;`). */
+static int verify_peer(void *p, mbedtls_x509_crt *crt, int depth, uint32_t *flags)
+{
+	const struct wz_tls_session *s = p;
+
+	hold_to_dates(s->trust, crt, flags);
+	if (depth != 0) {
+		return 0;
+	}
+	if (s->check_name && s->address_len != 0 &&
+	    !covers_address(crt, s->address, s->address_len)) {
+		*flags |= MBEDTLS_X509_BADCERT_CN_MISMATCH;
+	}
+	if (!s->check_name) {
+		*flags &= ~(uint32_t)MBEDTLS_X509_BADCERT_CN_MISMATCH;
+	}
+	return 0;
+}
 
 static int bio_send(void *ctx, const unsigned char *buf, size_t len)
 {
@@ -595,7 +640,7 @@ enum answer {
 
 static int session_open(struct wz_tls_session **out, int role, enum answer answer,
 			const struct wz_tls_identity *own, const struct wz_tls_trust *trust,
-			const char *server_name, const struct wz_tls_io *io)
+			const struct wz_tls_server_name *name, const struct wz_tls_io *io)
 {
 	int endpoint = role == WZ_TLS_SERVER ? MBEDTLS_SSL_IS_SERVER : MBEDTLS_SSL_IS_CLIENT;
 	struct wz_tls_session *s;
@@ -610,6 +655,10 @@ static int session_open(struct wz_tls_session **out, int role, enum answer answe
 	if (own == NULL && (answer == ANSWER_PINNED || endpoint == MBEDTLS_SSL_IS_SERVER)) {
 		return WZ_TLS_E_NO_TRUST;
 	}
+	if (name != NULL && name->host == NULL && name->address_len != 4 &&
+	    name->address_len != 16) {
+		return MBEDTLS_ERR_SSL_BAD_INPUT_DATA;
+	}
 	s = mbedtls_calloc(1, sizeof(*s));
 	if (s == NULL) {
 		return MBEDTLS_ERR_SSL_ALLOC_FAILED;
@@ -618,6 +667,14 @@ static int session_open(struct wz_tls_session **out, int role, enum answer answe
 	mbedtls_ssl_init(&s->ssl);
 	s->io = *io;
 	s->peer_cert_required = answer == ANSWER_PINNED;
+	s->trust = trust;
+	if (name != NULL) {
+		s->check_name = name->check != 0;
+		if (name->host == NULL) {
+			memcpy(s->address, name->address, name->address_len);
+			s->address_len = name->address_len;
+		}
+	}
 
 	rc = mbedtls_ssl_config_defaults(&s->conf, endpoint, MBEDTLS_SSL_TRANSPORT_STREAM,
 					 MBEDTLS_SSL_PRESET_DEFAULT);
@@ -636,7 +693,7 @@ static int session_open(struct wz_tls_session **out, int role, enum answer answe
 			 * only under mutual TLS, when it was given roots to verify the client by. */
 			mbedtls_ssl_conf_authmode(&s->conf, MBEDTLS_SSL_VERIFY_REQUIRED);
 			mbedtls_ssl_conf_ca_chain(&s->conf, (mbedtls_x509_crt *)&trust->roots, NULL);
-			mbedtls_ssl_conf_verify(&s->conf, verify_dates, (void *)trust);
+			mbedtls_ssl_conf_verify(&s->conf, verify_peer, s);
 		} else {
 			mbedtls_ssl_conf_authmode(&s->conf, MBEDTLS_SSL_VERIFY_NONE);
 		}
@@ -649,11 +706,16 @@ static int session_open(struct wz_tls_session **out, int role, enum answer answe
 		rc = mbedtls_ssl_setup(&s->ssl, &s->conf);
 	}
 	if (rc == 0 && endpoint == MBEDTLS_SSL_IS_CLIENT) {
-		/* Pinned: the identity is the zid, never a name, so none is sent or checked. Chain:
-		 * the name the caller states is sent and its certificate must cover it, and a caller
-		 * that states none opts out of the name check, as pico does when it is not asked
-		 * to verify names (`Z_CONFIG_TLS_VERIFY_NAME_ON_CONNECT_KEY` false). */
-		rc = mbedtls_ssl_set_hostname(&s->ssl, answer == ANSWER_CHAIN ? server_name : NULL);
+		/* Pinned: the identity is the zid, never a name, so none is sent or checked. Chain: a
+		 * host name is sent whether or not it is checked, as zenoh-pico sends it
+		 * (`vendor/zenoh-pico/src/link/transport/upper/tls_stream.c` @
+		 * `mbedret = mbedtls_ssl_set_hostname(&sock->_tls_ctx->_ssl, hostname);`), and whether
+		 * the certificate must cover it is `verify_peer`'s; an address is no server name
+		 * (RFC 6066 section 3), so none is sent for it. Stating no name is a choice Mbed TLS
+		 * is told, not a name forgotten. */
+		const char *host = answer == ANSWER_CHAIN && name != NULL ? name->host : NULL;
+
+		rc = mbedtls_ssl_set_hostname(&s->ssl, host);
 	}
 	if (rc != 0) {
 		wz_tls_session_free(s);
@@ -672,9 +734,9 @@ int wz_tls_session_open(struct wz_tls_session **out, int role, const struct wz_t
 
 int wz_tls_session_open_chain(struct wz_tls_session **out, int role,
 			      const struct wz_tls_identity *own, const struct wz_tls_trust *trust,
-			      const char *server_name, const struct wz_tls_io *io)
+			      const struct wz_tls_server_name *name, const struct wz_tls_io *io)
 {
-	return session_open(out, role, ANSWER_CHAIN, own, trust, server_name, io);
+	return session_open(out, role, ANSWER_CHAIN, own, trust, name, io);
 }
 
 void wz_tls_session_set_io_ctx(struct wz_tls_session *s, void *ctx)

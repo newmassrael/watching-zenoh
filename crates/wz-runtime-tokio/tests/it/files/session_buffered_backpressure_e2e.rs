@@ -131,7 +131,7 @@ async fn the_drive_loop_waits_for_a_lagging_buffered_consumer() {
             "demo/**",
             SubscribeOptions::default(),
             CAPACITY,
-            |sample: &dyn wz_session_core::sink::SampleView| sample.payload().to_vec(),
+            |sample: &wz_session_core::sink::SampleRef<'_>| sample.payload.to_vec(),
         )
         .expect("buffered subscriber declares");
 
@@ -259,7 +259,7 @@ async fn a_parked_drain_does_not_starve_this_sessions_keepalive() {
             "demo/**",
             SubscribeOptions::default(),
             1,
-            |sample: &dyn wz_session_core::sink::SampleView| sample.payload().to_vec(),
+            |sample: &wz_session_core::sink::SampleRef<'_>| sample.payload.to_vec(),
         )
         .expect("buffered subscriber declares");
 
@@ -366,7 +366,7 @@ async fn a_host_that_wires_no_stage_still_delivers_under_backpressure() {
             "demo/**",
             SubscribeOptions::default(),
             CAPACITY,
-            |sample: &dyn wz_session_core::sink::SampleView| sample.payload().to_vec(),
+            |sample: &wz_session_core::sink::SampleRef<'_>| sample.payload.to_vec(),
         )
         .expect("buffered subscriber declares");
 

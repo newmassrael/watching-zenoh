@@ -438,7 +438,7 @@ impl CancellableFan {
     ///
     /// # Safety
     /// Called once, by the fan's owner before it hands the fan to an engine; the fan does not
-    /// move from here until it is dropped.
+    /// move from here until it is dropped or taken off its token's list ([`Self::leave_token`]).
     pub unsafe fn register(&self, token: TokenRef) -> bool {
         let slot = self.token.get();
         // SAFETY: the caller's: nothing else reaches the token slot yet.
@@ -466,6 +466,43 @@ impl CancellableFan {
             drop(unsafe { (*slot).take() });
         }
         linked
+    }
+
+    /// Take the fan off its token's list where it lies, the token's count of it kept until its
+    /// drop: what the holder of a fan registered where it lay does before it moves the fan, as a
+    /// table moves a row it retired out of its slot to let it go. The token reaches a listed fan
+    /// by where it lies, so a later cancel reaches nothing of the moved one, and still waits for
+    /// its drop. A fan not listed (registered on no token, cancelled, or taken off already) is
+    /// left as it is. Called where nothing writes the fan's token, which is written only by
+    /// [`Self::register`], before the fan is handed on, and by its drop.
+    pub fn leave_token(&self) {
+        // SAFETY: as said above, nothing writes the token slot while the fan is shared.
+        let Some(token) = (unsafe { &*self.token.get() }).as_ref() else {
+            return;
+        };
+        self.unlink(&mut token.get().lock().head);
+    }
+
+    /// Take the fan off the list `head` begins, its token's, read under that token's lock, which
+    /// the caller holds; nothing when it is not listed.
+    fn unlink(&self, head: &mut Option<NonNull<Self>>) {
+        let me: *const Self = self;
+        let link = self.link.get();
+        // SAFETY: the links are read and written under the token's lock, which the caller holds,
+        // and a linked fan stands where it lies until it is taken off the list.
+        unsafe {
+            if (*link).linked {
+                let mut at: *mut Option<NonNull<Self>> = head;
+                while let Some(node) = *at {
+                    if core::ptr::eq(node.as_ptr(), me) {
+                        *at = (*link).next.take();
+                        break;
+                    }
+                    at = &mut (*node.as_ref().link.get()).next;
+                }
+                (*link).linked = false;
+            }
+        }
     }
 
     /// Attach the engine that ends this fan's get, which it knows the get by `key`. `false` when
@@ -526,25 +563,9 @@ impl Drop for CancellableFan {
         let Some(token) = self.token.get_mut().take() else {
             return;
         };
-        let me: *const Self = self;
         {
             let mut inner = token.get().lock();
-            let link = self.link.get();
-            // SAFETY: the links are read and written under the token's lock, held here, and a
-            // linked fan stands until its own drop unlinks it.
-            unsafe {
-                if (*link).linked {
-                    let mut at: *mut Option<NonNull<Self>> = &mut inner.head;
-                    while let Some(node) = *at {
-                        if core::ptr::eq(node.as_ptr(), me) {
-                            *at = (*link).next.take();
-                            break;
-                        }
-                        at = &mut (*node.as_ref().link.get()).next;
-                    }
-                    (*link).linked = false;
-                }
-            }
+            self.unlink(&mut inner.head);
             // The count `register` took for this fan.
             inner.active = inner.active.saturating_sub(1);
             if inner.active == 0 {
@@ -566,6 +587,29 @@ pub fn register_fan(
     // SAFETY: the fan lies in its box, which does not move until its last count drops it, and no
     // engine has it yet.
     Ok(unsafe { fan.register(TokenRef::shared(token.clone())) }.then_some(fan))
+}
+
+/// The fan of a get asked under `token` ([`crate::SessionEngine::get`]), in a box of its own and
+/// registered on it, for an engine that keeps the get's legs on the heap and no row of the get to
+/// keep the fan in: `Ok(None)` for a get of no token, [`crate::Refusal::Cancelled`] when the
+/// token started cancelling already, and [`crate::Refusal::NoRoom`] when the heap has no room for
+/// the fan. The engine holds the fan until after the get's callback is let go of, so a cancel
+/// waiting on it returns after the callback's drop.
+pub fn fan_on(token: Option<TokenRef>) -> Result<Option<Strong<CancellableFan>>, crate::Refusal> {
+    let Some(token) = token else {
+        return Ok(None);
+    };
+    let fan = Strong::new_at(
+        Lent::try_boxed().map_err(|NoPlace| crate::Refusal::NoRoom)?,
+        CancellableFan::new(),
+    );
+    // SAFETY: the fan lies in its box, which does not move until its last count drops it, and no
+    // engine has it yet.
+    if unsafe { fan.register(token) } {
+        Ok(Some(fan))
+    } else {
+        Err(crate::Refusal::Cancelled)
+    }
 }
 
 /// How many tokens a kernel's build on the fixed storage policy holds at once, read off the
@@ -742,6 +786,67 @@ mod tests {
             register_fan(&token).expect("the test's heap").is_none(),
             "cancel has started"
         );
+    }
+
+    /// A fan taken off its token's list where it lies is reached by no later cancel of the token,
+    /// so it may move, and the token still counts it until its drop; a fan of the same token left
+    /// on the list is cancelled. The CONTROL is that fan. Turned red by a `leave_token` that
+    /// leaves the fan listed (the cancel marks it), or that gives back its count (the token falls
+    /// idle before the moved fan's drop).
+    #[test]
+    fn a_fan_taken_off_its_token_is_not_reached_and_is_still_counted() {
+        let token = CancellationToken::new().expect("a token place is free");
+        let left = Box::new(CancellableFan::new());
+        let listed = Box::new(CancellableFan::new());
+        // SAFETY: each fan lies in its box and moves only once taken off the list.
+        unsafe {
+            assert!(left.register(TokenRef::shared(token.clone())));
+            assert!(listed.register(TokenRef::shared(token.clone())));
+        }
+        assert_eq!(token.active(), 2);
+        left.leave_token();
+        left.leave_token();
+        let moved: CancellableFan = *left;
+        token.cancel_without_waiting();
+        assert!(
+            !moved.is_cancelled(),
+            "the cancel reached no fan off its list"
+        );
+        assert!(
+            listed.is_cancelled(),
+            "CONTROL: the listed fan is cancelled"
+        );
+        assert_eq!(token.active(), 2, "both are counted until their drop");
+        drop(listed);
+        assert_eq!(token.active(), 1);
+        drop(moved);
+        assert_eq!(
+            token.active(),
+            0,
+            "the moved fan's drop gives its count back"
+        );
+    }
+
+    /// A get of no token is given no fan; one asked under a token gets a fan registered on it,
+    /// counted by the token until the fan's drop; one whose token was cancelled already is
+    /// refused as cancelled. Turned red by a fan made for a get of no token, a fan left
+    /// unregistered, or a cancelled token read as want of room.
+    #[test]
+    fn a_gets_token_gives_it_a_registered_fan_or_refuses_it_cancelled() {
+        assert!(matches!(fan_on(None), Ok(None)));
+        let token = CancellationToken::new().expect("a token place is free");
+        let fan = fan_on(Some(TokenRef::shared(token.clone())))
+            .expect("a fresh token registers")
+            .expect("a token's get has a fan");
+        assert_eq!(token.active(), 1, "the fan is registered");
+        drop(fan);
+        assert_eq!(token.active(), 0);
+        token.cancel();
+        assert!(matches!(
+            fan_on(Some(TokenRef::shared(token.clone()))),
+            Err(crate::Refusal::Cancelled)
+        ));
+        assert_eq!(token.active(), 0, "a refused get registered nothing");
     }
 
     /// A cancel that does not wait cancels every registered fan through its engine and returns

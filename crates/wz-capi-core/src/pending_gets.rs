@@ -110,18 +110,23 @@ impl Drop for PendingPlace {
 }
 
 /// A get's one callback held with its place among the session's pending gets, which every leg of
-/// the get holds ([`crate::faces::SharedSession::face_leg`]). The callback goes first, then the
-/// place, so a get admitted to the place finds the end of the one before it handed out, as a
+/// the get holds ([`crate::faces::SharedSession::face_leg`]). The callback goes first, then its
+/// fan, then the place, so a get admitted to the place finds the end of the one before it handed out, as a
 /// zenoh-pico pending query is freed after its drop handler ran.
 #[cfg(any(feature = "query", feature = "liveliness-get"))]
 pub(crate) struct PlacedGet {
     pub(crate) callback: wz_capi_port::ReplyCallback,
+    /// The fan of a get asked under a token, registered on it
+    /// (`wz_capi_port::cancellation::fan_on`), let go of after the callback, so a cancel waiting
+    /// on the fan returns after the callback's drop.
+    pub(crate) _fan:
+        Option<wz_capi_port::lodge::Strong<wz_capi_port::cancellation::CancellableFan>>,
     pub(crate) _place: PendingPlace,
 }
 
 #[cfg(any(feature = "query", feature = "liveliness-get"))]
 impl crate::faces::LegCallback for PlacedGet {
-    fn hand(&self, reply: &dyn wz_session_core::reply_sink::ReplyView) {
+    fn hand(&self, reply: &wz_session_core::reply_sink::ReplyRef<'_>) {
         self.callback.call(reply);
     }
 }

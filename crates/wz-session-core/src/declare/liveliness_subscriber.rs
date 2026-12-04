@@ -192,6 +192,51 @@ pub trait LocalLivelinessSubscribers {
     }
 }
 
+/// A table lent exclusively is told as the table, its own news rule kept: what a set of tables
+/// that hands its own liveliness subscribers out as a reference
+/// ([`crate::slot_observer::LivelinessTables::liveliness_mut`]) lends.
+impl<L: LocalLivelinessSubscribers> LocalLivelinessSubscribers for &mut L {
+    type Sink = L::Sink;
+    type RowId = L::RowId;
+
+    fn fire_matching<A, D>(
+        &mut self,
+        keyexpr: &str,
+        historical: bool,
+        admits: A,
+        deliver: D,
+    ) -> usize
+    where
+        A: FnMut(RowLinks) -> bool,
+        D: FnMut(Self::RowId, RowAccess<'_, Self::Sink>),
+    {
+        (**self).fire_matching(keyexpr, historical, admits, deliver)
+    }
+
+    fn pattern_of(&self, interest_id: u64) -> Option<&str> {
+        (**self).pattern_of(interest_id)
+    }
+
+    fn row_of(&mut self, interest_id: u64) -> Option<(Self::RowId, RowAccess<'_, Self::Sink>)> {
+        (**self).row_of(interest_id)
+    }
+
+    fn mark_history_complete(&mut self, interest_id: u64) {
+        (**self).mark_history_complete(interest_id);
+    }
+
+    fn links_of(&self, interest_id: u64) -> RowLinks {
+        (**self).links_of(interest_id)
+    }
+
+    fn fire_news<D>(&mut self, keyexpr: &str, holding: Holding, from: NewsFrom, deliver: D) -> usize
+    where
+        D: FnMut(Self::RowId, RowAccess<'_, Self::Sink>),
+    {
+        (**self).fire_news(keyexpr, holding, from, deliver)
+    }
+}
+
 /// What a peer token's news does to the holders of its key: the faces' peers that hold a token on
 /// it, which a half several faces share counts ([`LocalLivelinessSubscribers::fire_news`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -285,11 +330,12 @@ impl<X, Id> LivelinessDelivered<X, Id> for core::convert::Infallible {
 
 /// One peer token's news for the session's liveliness subscribers, taken under the tables' lock by
 /// a caller that hands it to each row it reaches once the lock is let go of
-/// ([`PeerTokens::take_lost`] and its kin): the token's key copied whole, so nothing of the peer's
+/// (`PeerTokens::take_lost` and its kin): the token's key copied whole, so nothing of the peer's
 /// table is borrowed past the lock.
 #[cfg(feature = "storage-profile")]
 pub struct TokenNews {
-    kind: LivelinessSampleKind,
+    /// What the news does to the holders of its key, which names the sample's kind too.
+    holding: Holding,
     token_id: u64,
     historical: bool,
     /// Of the static policy whatever the build's profile: the news is written for each token a
@@ -304,7 +350,7 @@ pub struct TokenNews {
 impl Default for TokenNews {
     fn default() -> Self {
         Self {
-            kind: LivelinessSampleKind::Put,
+            holding: Holding::Gained,
             token_id: 0,
             historical: false,
             key: KeyexprRow::new_static(),
@@ -318,10 +364,16 @@ impl TokenNews {
     /// The sample each row the token reaches is handed.
     pub fn sample(&self) -> LivelinessSample<'_> {
         LivelinessSample {
-            kind: self.kind,
+            kind: self.holding.kind(),
             keyexpr: KeyexprOut::as_str(&self.key),
             token_id: self.token_id,
         }
+    }
+
+    /// What the news does to the holders of its key: a token bound, let go of, or retracted
+    /// though no table held it, which a half several faces share counts apart.
+    pub fn holding(&self) -> Holding {
+        self.holding
     }
 
     /// Whether the token answers a CURRENT interest, which only the rows that asked for history
@@ -341,7 +393,7 @@ impl TokenNews {
     /// of the same bound always does.
     fn write(
         &mut self,
-        kind: LivelinessSampleKind,
+        holding: Holding,
         keyexpr: &str,
         token_id: u64,
         historical: bool,
@@ -351,7 +403,7 @@ impl TokenNews {
         if KeyexprOut::push_str(&mut self.key, keyexpr).is_err() {
             return false;
         }
-        self.kind = kind;
+        self.holding = holding;
         self.token_id = token_id;
         self.historical = historical;
         self.link = link;
@@ -440,6 +492,12 @@ where
     })
 }
 
+/// What a token's reading hands what it found to (`PeerTokens::read_token_view`): what the token
+/// does to its key's holders, the key it is told under, the key of the session's key arena its row
+/// keeps where the policy keeps one there, and its id; whether the token was told.
+#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+type TokenTold<'t> = dyn FnMut(Holding, &str, Option<&crate::key_arena::KeyRef>, u64) -> bool + 't;
+
 /// Per-subscriber slot. Private to this module; consumers interact
 /// through [`LivelinessSubscriberRegistry::register`] /
 /// [`LivelinessSubscriberRegistry::unregister`] and the RAII handle
@@ -491,6 +549,9 @@ struct LivelinessSubscriberSlot<C: LivelinessSampleSink, P: Storage = Profile> {
 pub struct LivelinessSubscriberRegistry<C: LivelinessSampleSink, P: Storage = Profile> {
     table: LivelinessSubscriberTable<C, P>,
     peer: PeerTokens<P>,
+    /// Where the peer's tokens keep their keys ([`Storage::Keys`]): the registry's one handle,
+    /// lent to the tokens on every call that reaches their rows.
+    keys: P::Keys,
 }
 
 /// The application's half of [`LivelinessSubscriberRegistry`]: the subscriber
@@ -582,15 +643,6 @@ impl<P: Storage> Default for PeerTokens<P> {
 // unnamed (`FaceLink`'s zero byte).
 unsafe impl<P: crate::bounded::ZeroTables> crate::bounded::ZeroEmpty for PeerTokens<P> {}
 
-#[cfg(feature = "storage-profile")]
-impl<P: crate::bounded::LaidOut> PeerTokens<P> {
-    /// Where a table at `at` keeps its handle to the key arena: the key line of a description
-    /// ([`place_region`](crate::key_arena::place_region)) that hands it the arena.
-    pub const fn key_line(at: usize) -> usize {
-        RemoteDeclPeer::<P>::key_line(at.wrapping_add(core::mem::offset_of!(Self, peer)))
-    }
-}
-
 impl PeerTokens<Static> {
     /// A peer of the static policy that has declared no token. `const`, so a session
     /// slot that holds one can be a `static`.
@@ -621,6 +673,164 @@ impl PeerTokens<Profile> {
     }
 }
 
+impl<P: Storage> crate::table_view::KeyedTable for PeerTokens<P> {
+    type Keys = P::Keys;
+}
+
+/// What its set lends of the tokens the peer declared, to read: each operation lent the set's key
+/// handle.
+impl<'v, P: Storage> crate::table_view::TableView<'v, PeerTokens<P>> {
+    /// Snapshot of how many peer-side `DeclToken` records are
+    /// currently tracked. Equal to the number of `DeclToken` arrivals
+    /// minus matching `UndeclToken` arrivals; bounded by the peer's
+    /// declared token set. Test / diagnostic surface only.
+    #[cfg(feature = "storage-profile")]
+    pub fn count(self) -> usize {
+        let (table, keys) = self.parts();
+        table.count(keys)
+    }
+
+    /// How many `DeclToken`s this table refused: for a NEW id because it was
+    /// full ([`caps::MAX_REMOTE_DECLS`]) or held the quota its creator stated
+    /// (`limit_to`), or for a keyexpr longer than a row's text. Zero on
+    /// the growable backing while no quota is stated, as its room refuses nothing.
+    #[cfg(feature = "storage-profile")]
+    pub fn refusals(self) -> u32 {
+        let (table, keys) = self.parts();
+        table.refusals(keys)
+    }
+
+    /// The peer tokens this session currently knows, as `(decl id, keyexpr)`: the liveliness
+    /// twin of `RemoteSubscriberRegistry::iter_declared`, and what the pure-Session admin host's
+    /// `token/**` leg folds (§5.23). The insert runs before the callback fan and is not
+    /// conditioned on a matching subscriber, mirroring `zenoh`'s
+    /// `if let Entry::Vacant(e) = state.remote_tokens.entry(m.id)`, so a session with no
+    /// liveliness subscriber still reports what its peer holds, as upstream's client hat does
+    /// (`zenoh/src/net/routing/hat/client/token.rs` @ `fn sourced_tokens`).
+    #[cfg(feature = "storage-profile")]
+    pub fn iter(self) -> impl Iterator<Item = (u64, &'v str)> + 'v {
+        let (table, keys) = self.parts();
+        table.iter(keys)
+    }
+}
+
+/// What its set lends of the tokens the peer declared, to write: each operation lent the set's key
+/// handle.
+impl<'v, P: Storage> crate::table_view::TableViewMut<'v, PeerTokens<P>> {
+    /// The next token of a lost link, unbound, its `Delete` written into `news`: the one of the
+    /// lowest id, as `flush_on_link_loss_while` retracts them, for a caller that hands it
+    /// to the liveliness subscribers itself, one row at a time with the tables let go of. A link
+    /// loss is a live event, so the news is not historical. `false` once none is left.
+    #[cfg(feature = "storage-profile")]
+    pub fn take_lost(&mut self, news: &mut TokenNews) -> bool {
+        let (table, keys) = self.parts();
+        table.take_lost(keys, news)
+    }
+
+    /// `dispatch_declare_view_historical` for a caller that hands the token to the
+    /// liveliness subscribers itself, one row at a time with the tables let go of: the token is
+    /// bound or unbound as there, and what the rows are to be told of it written into `news`.
+    /// Whether there is any: none for a declaration of no token, a repeat, a refusal, and a
+    /// retraction that names no key.
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    pub fn take_token_view<'a, PS: Storage, OS: Storage>(
+        &mut self,
+        body: &DeclareVariant<'_>,
+        peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
+        historical: bool,
+        news: &mut TokenNews,
+    ) -> bool {
+        let (table, keys) = self.parts();
+        table.take_token_view(keys, body, peer_keyexpr_table, historical, news)
+    }
+
+    /// [`LivelinessSubscriberTable::dispatch_declare`], told whether the declaration is a
+    /// HISTORICAL one — i.e. an answer to a CURRENT interest, which on the
+    /// wire is a `Declare` carrying an outer `interest_id`.
+    ///
+    /// A historical token is delivered ONLY to slots that asked for history.
+    /// zenoh spells the rule `(!historical || sub.history)` at
+    /// `zenoh/src/api/session.rs` @ `&& (!historical || sub.history)`, and
+    /// derives the flag at its `DeclareToken` arm from the envelope, with the
+    /// reason in its own comment: `zenoh/src/api/session.rs` @ `// interest_id is set if the Token is an Interest::Current.`
+    ///
+    /// WHY IT MATTERS, and why the flag cannot be dropped: `history = false`
+    /// means "tell me about tokens that come alive FROM NOW ON". A second
+    /// subscriber declaring with `history = true` pulls the peer's whole
+    /// CURRENT set onto the same session, and without this gate every one of
+    /// those pre-existing tokens is announced to the `history = false`
+    /// subscriber as if it had just appeared — the exact event that subscriber
+    /// declined. The tokens still enter `peer_token_table` either way (the gate
+    /// is on DELIVERY, not on the table), which is upstream's split too: its
+    /// `Entry::Vacant` insert runs before the callback fan.
+    ///
+    /// zenoh-pico has NO counterpart and cannot have one: its subscription
+    /// record stores no `history` bit at all —
+    /// `vendor/zenoh-pico/include/zenoh-pico/net/subscribe.h` @ `_z_subscriber_t`
+    /// — the flag being consumed at register time and discarded, so pico fans a
+    /// historical token to every matching subscription. wz follows zenoh here
+    /// rather than pico: the two disagree, and this gate is the side that keeps
+    /// `history = false` truthful.
+    #[cfg(all(feature = "codec-declare", feature = "alloc"))]
+    pub fn dispatch_declare_historical<
+        'a,
+        L: LocalLivelinessSubscribers,
+        X,
+        PS: Storage,
+        OS: Storage,
+    >(
+        &mut self,
+        subs: &mut L,
+        cx: &mut X,
+        body: &DeclareOwnedVariant,
+        peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
+        historical: bool,
+    ) where
+        L::Sink: LivelinessDelivered<X, L::RowId>,
+    {
+        let (table, keys) = self.parts();
+        table.dispatch_declare_historical(keys, subs, cx, body, peer_keyexpr_table, historical)
+    }
+}
+
+/// More of what its set lends of the tokens the peer declared, to write.
+impl<'v, P: Storage> crate::table_view::TableViewMut<'v, PeerTokens<P>> {
+    /// Drop every token the peer declared, in place; the refusal counts are kept.
+    #[cfg(feature = "storage-profile")]
+    pub fn forget(&mut self) {
+        let (table, keys) = self.parts();
+        table.forget(keys)
+    }
+}
+
+/// What its set lends of the tokens the peer declared to change that reaches no row.
+impl<'v, P: Storage> crate::table_view::TableViewMut<'v, PeerTokens<P>> {
+    /// Say which link this peer's face came in on: its tokens are told to the liveliness
+    /// subscribers of a half several faces share through it ([`RowLinks::admits`]).
+    #[cfg(feature = "link-sets")]
+    pub fn set_face_link(&mut self, face: FaceLink) {
+        self.parts().0.set_face_link(face)
+    }
+
+    /// Hold the peer's table to the `MAX_REMOTE_DECLS` the creator of the session's tables
+    /// resolved: a `DeclToken` for a NEW id that would leave more tokens than `quota` admits
+    /// is refused and counted as a full table refuses it (`refusals`), and the tokens
+    /// already held are kept, as a lowered soft limit keeps what it holds.
+    #[cfg(feature = "storage-profile")]
+    pub fn limit_to(&mut self, quota: crate::limits::MaxRemoteDeclsHeld) {
+        self.parts().0.limit_to(quota)
+    }
+
+    /// Hold the peer's table to the `MAX_KEYEXPR_BYTES` the creator of the session's tables
+    /// resolved: a `DeclToken` whose keyexpr is longer than `quota` admits is refused and
+    /// counted (`refusals`), as one longer than a fixed row holds is, and the tokens
+    /// already held are kept.
+    #[cfg(feature = "storage-profile")]
+    pub fn limit_keys_to(&mut self, quota: crate::limits::MaxKeyexprBytesHeld) {
+        self.parts().0.limit_keys_to(quota)
+    }
+}
+
 impl<P: Storage> PeerTokens<P> {
     /// Say which link this peer's face came in on: its tokens are told to the liveliness
     /// subscribers of a half several faces share through it ([`RowLinks::admits`]).
@@ -639,8 +849,8 @@ impl<P: Storage> PeerTokens<P> {
     /// minus matching `UndeclToken` arrivals; bounded by the peer's
     /// declared token set. Test / diagnostic surface only.
     #[cfg(feature = "storage-profile")]
-    pub fn count(&self) -> usize {
-        self.peer.declared_count(TOKEN)
+    pub(crate) fn count(&self, keys: &P::Keys) -> usize {
+        self.peer.declared_count(keys, TOKEN)
     }
 
     /// Hold the peer's table to the `MAX_REMOTE_DECLS` the creator of the session's tables
@@ -668,15 +878,6 @@ impl<P: Storage> PeerTokens<P> {
         self.peer.key_quota()
     }
 
-    /// Keep the keys of the tokens the peer declares from here on in `keys`: the session's key
-    /// arena, on the lent policy. The tokens already held keep theirs where the table keeps its
-    /// own rows; on the lent policy they are given back first, through the keys their rows are
-    /// reached by, as no other keys reach them.
-    #[cfg(feature = "storage-profile")]
-    pub fn keep_keys_in(&mut self, keys: P::Keys) {
-        self.peer.keep_keys_in(TOKEN, keys);
-    }
-
     /// The quota the peer's table is held to (`MAX_REMOTE_DECLS`): what the creator of the
     /// session's tables stated ([`Self::limit_to`]), the build's value until it did.
     #[cfg(feature = "storage-profile")]
@@ -689,8 +890,24 @@ impl<P: Storage> PeerTokens<P> {
     /// ([`Self::limit_to`]), or for a keyexpr longer than a row's text. Zero on
     /// the growable backing while no quota is stated, as its room refuses nothing.
     #[cfg(feature = "storage-profile")]
-    pub fn refusals(&self) -> u32 {
-        self.peer.refusals(TOKEN)
+    pub(crate) fn refusals(&self, keys: &P::Keys) -> u32 {
+        self.peer.refusals(keys, TOKEN)
+    }
+
+    /// Count a `DeclToken` refused before it reached the token rows (one a group member made past
+    /// the ids it may hold), with their refusals.
+    #[cfg(all(
+        wz_lent_records,
+        feature = "session-multicast",
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    pub(crate) fn count_refused(&mut self, keys: &P::Keys) {
+        self.tokens_mut(keys).count_refused();
     }
 
     /// The peer tokens this session currently knows, as `(decl id, keyexpr)`: the liveliness
@@ -701,14 +918,17 @@ impl<P: Storage> PeerTokens<P> {
     /// liveliness subscriber still reports what its peer holds, as upstream's client hat does
     /// (`zenoh/src/net/routing/hat/client/token.rs` @ `fn sourced_tokens`).
     #[cfg(feature = "storage-profile")]
-    pub fn iter(&self) -> impl Iterator<Item = (u64, &str)> + '_ {
-        self.peer.iter_declared(TOKEN)
+    pub(crate) fn iter<'a>(
+        &'a self,
+        keys: &'a P::Keys,
+    ) -> impl Iterator<Item = (u64, &'a str)> + 'a {
+        self.peer.iter_declared(keys, TOKEN)
     }
 
     /// Drop every token the peer declared, in place; the refusal counts are kept.
     #[cfg(feature = "storage-profile")]
-    pub fn forget(&mut self) {
-        self.peer.forget(TOKEN);
+    pub(crate) fn forget(&mut self, keys: &P::Keys) {
+        self.peer.forget(keys, TOKEN);
     }
 }
 
@@ -717,24 +937,39 @@ impl<P: Storage> PeerTokens<P> {
 #[cfg(feature = "storage-profile")]
 impl<P: Storage> PeerTokens<P> {
     /// The rows, to read.
-    fn tokens(&self) -> <PeerDeclarations<P> as PeerIds<PeerDeclaration<P>, P::Keys>>::Ref<'_> {
-        self.peer.rows(TOKEN)
+    fn tokens<'a>(
+        &'a self,
+        keys: &'a P::Keys,
+    ) -> <PeerDeclarations<P> as PeerIds<PeerDeclaration<P>, P::Keys>>::Ref<'a> {
+        self.peer.rows(keys, TOKEN)
     }
 
     /// The rows, to unbind.
-    fn tokens_mut(
-        &mut self,
-    ) -> <PeerDeclarations<P> as PeerIds<PeerDeclaration<P>, P::Keys>>::Mut<'_> {
-        self.peer.rows_mut(TOKEN)
+    fn tokens_mut<'a>(
+        &'a mut self,
+        keys: &'a P::Keys,
+    ) -> <PeerDeclarations<P> as PeerIds<PeerDeclaration<P>, P::Keys>>::Mut<'a> {
+        self.peer.rows_mut(keys, TOKEN)
     }
 }
 
-/// The rows of a lent table lie in the session's pool, which the table cannot reach without its
-/// keys: they are given back here, through them, as the table itself gives nothing back.
-#[cfg(feature = "storage-profile")]
-impl<P: Storage> Drop for PeerTokens<P> {
-    fn drop(&mut self) {
-        self.peer.release(TOKEN);
+/// More of what its set lends of the tokens the peer declared, to write.
+impl<'v, P: Storage> crate::table_view::TableViewMut<'v, PeerTokens<P>> {
+    /// Give the rows lent through the set's handle back through it: what the owner of the keys does
+    /// before the keys change or the table goes, as the table cannot reach its rows without them.
+    #[cfg(feature = "storage-profile")]
+    pub fn release(&mut self) {
+        let (table, keys) = self.parts();
+        table.release(keys)
+    }
+}
+
+impl<P: Storage> PeerTokens<P> {
+    /// Give the rows lent through `keys` back through them: what the owner of the keys does
+    /// before the keys change or the table goes, as the table cannot reach its rows without them.
+    #[cfg(feature = "storage-profile")]
+    pub(crate) fn release(&mut self, keys: &P::Keys) {
+        self.peer.release(keys, TOKEN);
     }
 }
 
@@ -746,16 +981,16 @@ impl<P: Storage> Drop for PeerTokens<P> {
 impl<P: Storage> PeerTokens<P> {
     /// The id the token declared by its keyexpr `keyexpr` is held under ([`SOURCED_ID_BASE`]), if
     /// the table holds one.
-    fn sourced_id(&self, keyexpr: &str) -> Option<u64> {
-        self.tokens().into_entries().find_map(|(id, held)| {
+    fn sourced_id(&self, keys: &P::Keys, keyexpr: &str) -> Option<u64> {
+        self.tokens(keys).into_entries().find_map(|(id, held)| {
             (id >= SOURCED_ID_BASE && held.keyexpr.as_ref() == keyexpr).then_some(id)
         })
     }
 
     /// The id the next token declared by its keyexpr is held under: past every one held, and
     /// none when the greatest id there is is held.
-    fn next_sourced_id(&self) -> Option<u64> {
-        self.tokens()
+    fn next_sourced_id(&self, keys: &P::Keys) -> Option<u64> {
+        self.tokens(keys)
             .into_entries()
             .map(|(id, _)| id)
             .filter(|id| *id >= SOURCED_ID_BASE)
@@ -769,7 +1004,16 @@ impl<C: LivelinessSampleSink, P: Storage> Default for LivelinessSubscriberRegist
         Self {
             table: LivelinessSubscriberTable::default(),
             peer: PeerTokens::default(),
+            keys: Default::default(),
         }
+    }
+}
+
+/// The tokens' rows lent through the registry's keys go back through them.
+#[cfg(feature = "storage-profile")]
+impl<C: LivelinessSampleSink, P: Storage> Drop for LivelinessSubscriberRegistry<C, P> {
+    fn drop(&mut self) {
+        self.peer.release(&self.keys);
     }
 }
 
@@ -817,20 +1061,36 @@ impl<C: LivelinessSampleSink> LivelinessSubscriberRegistry<C, Profile> {
 impl<C: LivelinessSampleSink, P: Storage> LivelinessSubscriberRegistry<C, P> {
     /// The peer's side of this registry, for a caller that wants its table or its
     /// counters by name.
-    pub fn peer(&self) -> &PeerTokens<P> {
-        &self.peer
+    pub fn peer(&self) -> crate::table_view::TableView<'_, PeerTokens<P>> {
+        crate::table_view::TableView::new(&self.peer, &self.keys)
     }
 
     /// The two halves apart: the application's `LivelinessSubscriberTable<C, P>` and the peer's `PeerTokens<P>`, for a caller
     /// that hands the second to a method of the first, as a session whose application half is
     /// shared with other faces must.
-    pub fn split_mut(&mut self) -> (&mut LivelinessSubscriberTable<C, P>, &mut PeerTokens<P>) {
-        (&mut self.table, &mut self.peer)
+    pub fn split_mut(
+        &mut self,
+    ) -> (
+        &mut LivelinessSubscriberTable<C, P>,
+        crate::table_view::TableViewMut<'_, PeerTokens<P>>,
+    ) {
+        (
+            &mut self.table,
+            crate::table_view::TableViewMut::new(&mut self.peer, &self.keys),
+        )
     }
 
     /// The two halves apart, to read ([`Self::split_mut`]).
-    pub fn split(&self) -> (&LivelinessSubscriberTable<C, P>, &PeerTokens<P>) {
-        (&self.table, &self.peer)
+    pub fn split(
+        &self,
+    ) -> (
+        &LivelinessSubscriberTable<C, P>,
+        crate::table_view::TableView<'_, PeerTokens<P>>,
+    ) {
+        (
+            &self.table,
+            crate::table_view::TableView::new(&self.peer, &self.keys),
+        )
     }
 
     /// [`PeerTokens::limit_to`] for this registry's peer.
@@ -853,27 +1113,32 @@ impl<C: LivelinessSampleSink, P: Storage> LivelinessSubscriberRegistry<C, P> {
         history: bool,
         sink: C,
     ) -> Result<bool, RegisterError> {
-        self.table
-            .register(&self.peer, interest_id, keyexpr, history, sink)
+        self.table.register(
+            crate::table_view::TableView::new(&self.peer, &self.keys),
+            interest_id,
+            keyexpr,
+            history,
+            sink,
+        )
     }
 
     /// Snapshot of how many peer-side `DeclToken` records are currently tracked;
-    /// see [`PeerTokens::count`].
+    /// see `PeerTokens::count`.
     #[cfg(feature = "storage-profile")]
     pub fn peer_token_count(&self) -> usize {
-        self.peer.count()
+        self.peer.count(&self.keys)
     }
 
-    /// How many `DeclToken`s this registry refused; see [`PeerTokens::refusals`].
+    /// How many `DeclToken`s this registry refused; see `PeerTokens::refusals`.
     #[cfg(feature = "storage-profile")]
     pub fn peer_token_refusals(&self) -> u32 {
-        self.peer.refusals()
+        self.peer.refusals(&self.keys)
     }
 
-    /// The peer tokens this session currently knows; see [`PeerTokens::iter`].
+    /// The peer tokens this session currently knows; see `PeerTokens::iter`.
     #[cfg(feature = "storage-profile")]
     pub fn iter_peer_tokens(&self) -> impl Iterator<Item = (u64, &str)> + '_ {
-        self.peer.iter()
+        self.peer.iter(&self.keys)
     }
 
     /// [`LivelinessSubscriberTable::dispatch_declare`] for this registry's peer.
@@ -883,8 +1148,11 @@ impl<C: LivelinessSampleSink, P: Storage> LivelinessSubscriberRegistry<C, P> {
         body: &DeclareOwnedVariant,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
     ) {
-        self.table
-            .dispatch_declare(&mut self.peer, body, peer_keyexpr_table);
+        self.table.dispatch_declare(
+            crate::table_view::TableViewMut::new(&mut self.peer, &self.keys),
+            body,
+            peer_keyexpr_table,
+        );
     }
 
     /// [`LivelinessSubscriberTable::dispatch_declare_historical`] for this
@@ -897,7 +1165,7 @@ impl<C: LivelinessSampleSink, P: Storage> LivelinessSubscriberRegistry<C, P> {
         historical: bool,
     ) {
         self.table.dispatch_declare_historical(
-            &mut self.peer,
+            crate::table_view::TableViewMut::new(&mut self.peer, &self.keys),
             body,
             peer_keyexpr_table,
             historical,
@@ -907,12 +1175,19 @@ impl<C: LivelinessSampleSink, P: Storage> LivelinessSubscriberRegistry<C, P> {
     /// [`LivelinessSubscriberTable::flush_peer_tokens_on_link_loss`] for this
     /// registry's peer.
     pub fn flush_peer_tokens_on_link_loss(&mut self) -> usize {
-        self.table.flush_peer_tokens_on_link_loss(&mut self.peer)
+        self.table
+            .flush_peer_tokens_on_link_loss(crate::table_view::TableViewMut::new(
+                &mut self.peer,
+                &self.keys,
+            ))
     }
 
     /// [`LivelinessSubscriberTable::replay_known_tokens`] for this registry's peer.
     pub fn replay_known_tokens(&mut self, interest_id: u64) -> usize {
-        self.table.replay_known_tokens(&self.peer, interest_id)
+        self.table.replay_known_tokens(
+            crate::table_view::TableView::new(&self.peer, &self.keys),
+            interest_id,
+        )
     }
 
     /// [`LivelinessSubscriberTable::register_unreplayed`].
@@ -929,7 +1204,11 @@ impl<C: LivelinessSampleSink, P: Storage> LivelinessSubscriberRegistry<C, P> {
 
     /// [`LivelinessSubscriberTable::next_known_token`] for this registry's peer.
     pub fn next_known_token(&self, interest_id: u64, after: Option<u64>) -> Option<(u64, &str)> {
-        self.table.next_known_token(&self.peer, interest_id, after)
+        self.table.next_known_token(
+            crate::table_view::TableView::new(&self.peer, &self.keys),
+            interest_id,
+            after,
+        )
     }
 
     /// [`LivelinessSubscriberTable::dispatch_messages`] for this registry's peer.
@@ -939,8 +1218,11 @@ impl<C: LivelinessSampleSink, P: Storage> LivelinessSubscriberRegistry<C, P> {
         messages: &[NetworkMessage],
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
     ) {
-        self.table
-            .dispatch_messages(&mut self.peer, messages, peer_keyexpr_table);
+        self.table.dispatch_messages(
+            crate::table_view::TableViewMut::new(&mut self.peer, &self.keys),
+            messages,
+            peer_keyexpr_table,
+        );
     }
 
     /// [`LivelinessSubscriberTable::dispatch_messages_unclaimed`] for this
@@ -953,7 +1235,7 @@ impl<C: LivelinessSampleSink, P: Storage> LivelinessSubscriberRegistry<C, P> {
         claimed: &dyn Fn(u64) -> bool,
     ) {
         self.table.dispatch_messages_unclaimed(
-            &mut self.peer,
+            crate::table_view::TableViewMut::new(&mut self.peer, &self.keys),
             messages,
             peer_keyexpr_table,
             claimed,
@@ -961,7 +1243,7 @@ impl<C: LivelinessSampleSink, P: Storage> LivelinessSubscriberRegistry<C, P> {
     }
 
     /// One record lent where its frame lies, by its kind: a Declare told to this registry's
-    /// liveliness subscribers through its peer's tokens ([`PeerTokens::dispatch_record_unclaimed`]),
+    /// liveliness subscribers through its peer's tokens (`PeerTokens::dispatch_record_unclaimed`),
     /// with no get claiming any.
     #[cfg(all(feature = "storage-profile", feature = "codec-declare"))]
     pub fn dispatch_record<'a, PS: Storage, OS: Storage>(
@@ -970,6 +1252,7 @@ impl<C: LivelinessSampleSink, P: Storage> LivelinessSubscriberRegistry<C, P> {
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
     ) {
         self.peer.dispatch_record_unclaimed(
+            &self.keys,
             &mut self.table,
             &mut (),
             record,
@@ -1041,12 +1324,13 @@ impl<C: LivelinessSampleSink, P: Storage> LivelinessSubscriberTable<C, P> {
     /// is replayed the tokens THAT peer holds.
     pub fn register<Q: Storage>(
         &mut self,
-        peer: &PeerTokens<Q>,
+        peer: crate::table_view::TableView<'_, PeerTokens<Q>>,
         interest_id: u64,
         keyexpr: &str,
         history: bool,
         sink: C,
     ) -> Result<bool, RegisterError> {
+        let (peer, keys) = peer.parts();
         if !self.insert_slot(interest_id, keyexpr, history, RowLinks::ANY, sink)? {
             return Ok(false);
         }
@@ -1063,7 +1347,7 @@ impl<C: LivelinessSampleSink, P: Storage> LivelinessSubscriberTable<C, P> {
         // (literal and aliased) correct with one rule instead of two
         // call-site copies that can drift.
         if history {
-            self.replay_known_tokens(peer, interest_id);
+            self.replay_known_tokens(crate::table_view::TableView::new(peer, keys), interest_id);
         }
         Ok(true)
     }
@@ -1242,35 +1526,45 @@ impl<C: LivelinessSampleSink, P: Storage> LivelinessSubscriberTable<C, P> {
     #[cfg(all(feature = "codec-declare", feature = "alloc"))]
     pub fn dispatch_declare<'a, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
-        peer: &mut PeerTokens<Q>,
+        peer: crate::table_view::TableViewMut<'_, PeerTokens<Q>>,
         body: &DeclareOwnedVariant,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
     ) {
-        peer.dispatch_declare_historical(self, &mut (), body, peer_keyexpr_table, false);
+        let (peer, keys) = peer.into_parts();
+        peer.dispatch_declare_historical(keys, self, &mut (), body, peer_keyexpr_table, false);
     }
 
-    /// [`PeerTokens::dispatch_declare_historical`] with the slots' own sinks.
+    /// `PeerTokens::dispatch_declare_historical` with the slots' own sinks.
     #[cfg(all(feature = "codec-declare", feature = "alloc"))]
     pub fn dispatch_declare_historical<'a, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
-        peer: &mut PeerTokens<Q>,
+        peer: crate::table_view::TableViewMut<'_, PeerTokens<Q>>,
         body: &DeclareOwnedVariant,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         historical: bool,
     ) {
-        peer.dispatch_declare_historical(self, &mut (), body, peer_keyexpr_table, historical);
+        let (peer, keys) = peer.into_parts();
+        peer.dispatch_declare_historical(keys, self, &mut (), body, peer_keyexpr_table, historical);
     }
 
-    /// [`PeerTokens::dispatch_declare_view_historical`] with the slots' own sinks.
+    /// `PeerTokens::dispatch_declare_view_historical` with the slots' own sinks.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub fn dispatch_declare_view_historical<'a, 'f, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
-        peer: &mut PeerTokens<Q>,
+        peer: crate::table_view::TableViewMut<'_, PeerTokens<Q>>,
         body: &DeclareVariant<'f>,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         historical: bool,
     ) {
-        peer.dispatch_declare_view_historical(self, &mut (), body, peer_keyexpr_table, historical);
+        let (peer, keys) = peer.into_parts();
+        peer.dispatch_declare_view_historical(
+            keys,
+            self,
+            &mut (),
+            body,
+            peer_keyexpr_table,
+            historical,
+        );
     }
 
     /// R311y521 — flush EVERY remote token, firing a `Delete` to each matching
@@ -1324,38 +1618,41 @@ impl<C: LivelinessSampleSink, P: Storage> LivelinessSubscriberTable<C, P> {
     /// backing. `peer` is the session whose link was lost.
     pub fn flush_peer_tokens_on_link_loss<Q: Storage>(
         &mut self,
-        peer: &mut PeerTokens<Q>,
+        peer: crate::table_view::TableViewMut<'_, PeerTokens<Q>>,
     ) -> usize {
         self.flush_peer_tokens_on_link_loss_while(peer, &mut || true)
             .0
     }
 
-    /// [`PeerTokens::flush_on_link_loss_while`] with the slots' own sinks.
+    /// `PeerTokens::flush_on_link_loss_while` with the slots' own sinks.
     pub fn flush_peer_tokens_on_link_loss_while<Q: Storage>(
         &mut self,
-        peer: &mut PeerTokens<Q>,
+        peer: crate::table_view::TableViewMut<'_, PeerTokens<Q>>,
         room: &mut dyn FnMut() -> bool,
     ) -> (usize, bool) {
-        peer.flush_on_link_loss_while(self, &mut (), room)
+        let (peer, keys) = peer.into_parts();
+        peer.flush_on_link_loss_while(keys, self, &mut (), room)
     }
 
-    /// [`PeerTokens::replay_known_tokens`] with the slots' own sinks.
+    /// `PeerTokens::replay_known_tokens` with the slots' own sinks.
     pub fn replay_known_tokens<Q: Storage>(
         &mut self,
-        peer: &PeerTokens<Q>,
+        peer: crate::table_view::TableView<'_, PeerTokens<Q>>,
         interest_id: u64,
     ) -> usize {
-        peer.replay_known_tokens(self, &mut (), interest_id)
+        let (peer, keys) = peer.parts();
+        peer.replay_known_tokens(keys, self, &mut (), interest_id)
     }
 
-    /// [`PeerTokens::next_known_token`] for subscriber `interest_id` of these slots.
+    /// `PeerTokens::next_known_token` for subscriber `interest_id` of these slots.
     pub fn next_known_token<'p, Q: Storage>(
         &self,
-        peer: &'p PeerTokens<Q>,
+        peer: crate::table_view::TableView<'p, PeerTokens<Q>>,
         interest_id: u64,
         after: Option<u64>,
     ) -> Option<(u64, &'p str)> {
-        peer.next_known_token(self, interest_id, after)
+        let (peer, keys) = peer.parts();
+        peer.next_known_token(keys, self, interest_id, after)
     }
 
     /// Drain a `&[NetworkMessage]` through `Self::dispatch_declare`
@@ -1376,23 +1673,31 @@ impl<C: LivelinessSampleSink, P: Storage> LivelinessSubscriberTable<C, P> {
     #[cfg(feature = "alloc")]
     pub fn dispatch_messages<'a, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
-        peer: &mut PeerTokens<Q>,
+        peer: crate::table_view::TableViewMut<'_, PeerTokens<Q>>,
         messages: &[NetworkMessage],
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
     ) {
         self.dispatch_messages_unclaimed(peer, messages, peer_keyexpr_table, &|_| false);
     }
 
-    /// [`PeerTokens::dispatch_messages_unclaimed`] with the slots' own sinks.
+    /// `PeerTokens::dispatch_messages_unclaimed` with the slots' own sinks.
     #[cfg(feature = "alloc")]
     pub fn dispatch_messages_unclaimed<'a, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
-        peer: &mut PeerTokens<Q>,
+        peer: crate::table_view::TableViewMut<'_, PeerTokens<Q>>,
         messages: &[NetworkMessage],
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         claimed: &dyn Fn(u64) -> bool,
     ) {
-        peer.dispatch_messages_unclaimed(self, &mut (), messages, peer_keyexpr_table, claimed);
+        let (peer, keys) = peer.into_parts();
+        peer.dispatch_messages_unclaimed(
+            keys,
+            self,
+            &mut (),
+            messages,
+            peer_keyexpr_table,
+            claimed,
+        );
     }
 }
 
@@ -1461,6 +1766,206 @@ impl<C: LivelinessSampleSink, P: Storage> LocalLivelinessSubscribers
     }
 }
 
+/// More of what its set lends of the tokens the peer declared, to read.
+impl<'v, P: Storage> crate::table_view::TableView<'v, PeerTokens<P>> {
+    /// R311y790 — replay the peer tokens this session ALREADY knows to the one
+    /// subscriber `interest_id` names, as `Put` samples. Returns how many were
+    /// replayed. Called by [`register`](LivelinessSubscriberTable::register) for a `history = true`
+    /// slot; both upstreams do exactly this at declare time — zenoh collects
+    /// `state.remote_tokens` intersecting the new subscriber's keyexpr and
+    /// calls its callback with an empty-payload `Put`
+    /// (`zenoh/src/api/session.rs`
+    /// @ `let known_tokens = if history {`), and zenoh-pico's
+    /// `_z_liveliness_subscription_trigger_history` walks `zn->_remote_tokens`
+    /// and does the same (`vendor/zenoh-pico/src/net/liveliness.c:133-166`).
+    ///
+    /// The peer's CURRENT reply is NOT a substitute for this, which is why it
+    /// is not merely a latency optimisation: a zenoh router suppresses
+    /// re-declaring a token it has already declared to that face
+    /// (`net/routing/hat/router/token.rs:127`), so a SECOND history subscriber
+    /// on one wz session received an EMPTY history where both upstreams give
+    /// it the full set — silently, since the responder still terminates the
+    /// replay with its `Declare(DeclFinal)` and `history_complete` flips true.
+    ///
+    /// ONLY the named slot fires; this is deliberately not
+    /// `tell` (a code span, not a link: that helper is
+    /// private and a doc link to it is a broken one). The replay is
+    /// owed to the subscriber that just declared — every other matching slot
+    /// was already told about these tokens when they arrived live, and firing
+    /// them again would report the same token appearing twice to an
+    /// application that counts presence.
+    ///
+    /// The replay cannot double-fire against the peer's own CURRENT reply
+    /// either: an inbound `DeclToken` for an id already in `peer_token_table`
+    /// is dropped by the R311y769 first-declaration-wins guard in
+    /// `dispatch_declare` (a code span, not a link: that method is gated on
+    /// `all(codec-declare, alloc)` and the link breaks in builds without it).
+    ///
+    /// Replay order is by token id. That is a TEST-determinism choice and not
+    /// a wire property — the same call the sibling
+    /// [`flush_peer_tokens_on_link_loss`](LivelinessSubscriberTable::flush_peer_tokens_on_link_loss)
+    /// records, and neither upstream's map order is defined.
+    ///
+    /// The BODY is `alloc`-gated, not the function (signature stability, the
+    /// same shape as the sibling flush): `peer_token_table` is the wire-side
+    /// resolution state and does not exist on the no-alloc control plane, so
+    /// `0` is the honest answer there — nothing is known to replay.
+    pub fn replay_known_tokens<L: LocalLivelinessSubscribers, X>(
+        self,
+        subs: &mut L,
+        cx: &mut X,
+        interest_id: u64,
+    ) -> usize
+    where
+        L::Sink: LivelinessDelivered<X, L::RowId>,
+    {
+        let (table, keys) = self.parts();
+        table.replay_known_tokens(keys, subs, cx, interest_id)
+    }
+
+    /// The token of this peer subscriber `interest_id` of `subs` is owed next by its history: the one of the
+    /// lowest id above `after` (any, for `None`) whose keyexpr intersects the subscriber's
+    /// pattern. `None` once there is none, for an id no slot holds, and on a backing with no peer
+    /// token table. The scan is over at most `caps::MAX_REMOTE_DECLS` rows.
+    pub fn next_known_token<L: LocalLivelinessSubscribers>(
+        self,
+        subs: &L,
+        interest_id: u64,
+        after: Option<u64>,
+    ) -> Option<(u64, &'v str)> {
+        let (table, keys) = self.parts();
+        table.next_known_token(keys, subs, interest_id, after)
+    }
+}
+
+/// More of what its set lends of the tokens the peer declared, to write.
+impl<'v, P: Storage> crate::table_view::TableViewMut<'v, PeerTokens<P>> {
+    /// `LivelinessSubscriberTable::dispatch_declare_historical` for a `Declare` the in-place receive
+    /// path lends ([`IterationEvent::InPlace`](crate::driver_loop::IterationEvent::InPlace)): the same two arms over the
+    /// declaration as it is decoded where its frame lies. Only the reading differs
+    /// (the keyexpr by [`resolve_wireexpr_viewed`], the retraction's extension chain by
+    /// [`crate::declare_ext_keyexpr::resolve_ext_keyexpr_in`], each the rule the
+    /// owned form's resolver shares); the reading is `Self::read_token_view`, the one a caller
+    /// that takes each token's news reads through too (`Self::take_token_view`).
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    pub fn dispatch_declare_view_historical<
+        'a,
+        'f,
+        L: LocalLivelinessSubscribers,
+        X,
+        PS: Storage,
+        OS: Storage,
+    >(
+        &mut self,
+        subs: &mut L,
+        cx: &mut X,
+        body: &DeclareVariant<'f>,
+        peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
+        historical: bool,
+    ) where
+        L::Sink: LivelinessDelivered<X, L::RowId>,
+    {
+        let (table, keys) = self.parts();
+        table.dispatch_declare_view_historical(keys, subs, cx, body, peer_keyexpr_table, historical)
+    }
+
+    /// `Self::take_token_view` for a declaration the copying receive decoded.
+    #[cfg(all(
+        feature = "codec-declare",
+        feature = "storage-profile",
+        feature = "alloc"
+    ))]
+    pub fn take_token<'a, PS: Storage, OS: Storage>(
+        &mut self,
+        body: &DeclareOwnedVariant,
+        peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
+        historical: bool,
+        news: &mut TokenNews,
+    ) -> bool {
+        let (table, keys) = self.parts();
+        table.take_token(keys, body, peer_keyexpr_table, historical, news)
+    }
+
+    /// [`LivelinessSubscriberTable::flush_peer_tokens_on_link_loss`] for a caller whose subscribers take a bounded
+    /// number of samples at a time: before each token `room` says whether its `Delete` can be
+    /// taken now, and the tokens left when it says no stay here for a later call, in the
+    /// same order. How many were flushed, and whether none is left.
+    pub fn flush_on_link_loss_while<L: LocalLivelinessSubscribers, X>(
+        &mut self,
+        subs: &mut L,
+        cx: &mut X,
+        room: &mut dyn FnMut() -> bool,
+    ) -> (usize, bool)
+    where
+        L::Sink: LivelinessDelivered<X, L::RowId>,
+    {
+        let (table, keys) = self.parts();
+        table.flush_on_link_loss_while(keys, subs, cx, room)
+    }
+
+    /// [`LivelinessSubscriberTable::dispatch_messages`], skipping any `Declare` whose outer
+    /// `interest_id` a caller CLAIMS.
+    ///
+    /// A liveliness GET's replies are interest_id-tagged and match this
+    /// registry's keyexpr patterns just as an unsolicited declaration does, so
+    /// without this filter a snapshot fires every matching subscription: the
+    /// application is told a token "came alive" at the instant of its own
+    /// unrelated query, and the token enters the peer table as if it had been
+    /// announced. zenoh routes such a declare to the query and `return`s
+    /// before both (`zenoh/src/api/session.rs`
+    /// @ `query.callback.call(reply);`).
+    ///
+    /// THE CLAIM IS PER-ID, NOT PER-SOLICITATION, and that distinction is the
+    /// whole of the rule: a HISTORY subscriber's own CURRENT replay is
+    /// interest_id-tagged too, and it must arrive. Only an id a pending GET
+    /// still owns is skipped.
+    ///
+    /// The two entry points share ONE body: `dispatch_messages` is this with a
+    /// closure that claims nothing.
+    #[cfg(feature = "alloc")]
+    pub fn dispatch_messages_unclaimed<
+        'a,
+        L: LocalLivelinessSubscribers,
+        X,
+        PS: Storage,
+        OS: Storage,
+    >(
+        &mut self,
+        subs: &mut L,
+        cx: &mut X,
+        messages: &[NetworkMessage],
+        peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
+        claimed: &dyn Fn(u64) -> bool,
+    ) where
+        L::Sink: LivelinessDelivered<X, L::RowId>,
+    {
+        let (table, keys) = self.parts();
+        table.dispatch_messages_unclaimed(keys, subs, cx, messages, peer_keyexpr_table, claimed)
+    }
+
+    #[inline(never)]
+    #[cfg(all(feature = "storage-profile", feature = "codec-declare"))]
+    pub fn dispatch_record_unclaimed<
+        'a,
+        L: LocalLivelinessSubscribers,
+        X,
+        PS: Storage,
+        OS: Storage,
+    >(
+        &mut self,
+        subs: &mut L,
+        cx: &mut X,
+        record: &crate::driver_loop::InPlaceRecord<'_, '_>,
+        peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
+        claimed: &dyn Fn(u64) -> bool,
+    ) where
+        L::Sink: LivelinessDelivered<X, L::RowId>,
+    {
+        let (table, keys) = self.parts();
+        table.dispatch_record_unclaimed(keys, subs, cx, record, peer_keyexpr_table, claimed)
+    }
+}
+
 /// The token fan of ONE peer: what that peer's `Decl*Token` records, its link's loss and a
 /// history subscriber's replay do to the session's liveliness subscribers `subs`, each matched
 /// row told through `cx` ([`LivelinessDelivered`]). The subscribers are the application's, one
@@ -1494,7 +1999,7 @@ impl<P: Storage> PeerTokens<P> {
     /// rather than pico: the two disagree, and this gate is the side that keeps
     /// `history = false` truthful.
     #[cfg(all(feature = "codec-declare", feature = "alloc"))]
-    pub fn dispatch_declare_historical<
+    pub(crate) fn dispatch_declare_historical<
         'a,
         L: LocalLivelinessSubscribers,
         X,
@@ -1502,6 +2007,7 @@ impl<P: Storage> PeerTokens<P> {
         OS: Storage,
     >(
         &mut self,
+        keys: &P::Keys,
         subs: &mut L,
         cx: &mut X,
         body: &DeclareOwnedVariant,
@@ -1511,39 +2017,16 @@ impl<P: Storage> PeerTokens<P> {
         L::Sink: LivelinessDelivered<X, L::RowId>,
     {
         let peer_keyexpr_table = peer_keyexpr_table.into();
-        match body {
-            DeclareOwnedVariant::CodecZenohDeclToken(decl) => {
-                // S9a — resolved into a bounded buffer: the fixed backing takes
-                // the declaration without the heap.
-                let mut composed = KeyexprBuf::new();
-                let resolved = match resolve_wireexpr_into(
-                    &decl.keyexpr.body,
-                    peer_keyexpr_table,
-                    &mut composed,
-                ) {
-                    Ok(Some(s)) => s,
-                    Ok(None) => return,
-                    Err(_) => {
-                        self.peer.count_oversize();
-                        return;
-                    }
-                };
-                self.apply_token_declared(subs, cx, decl.id, resolved, historical);
-            }
-            DeclareOwnedVariant::CodecZenohUndeclToken(undecl) => {
-                self.apply_token_undeclared(
-                    subs,
-                    cx,
-                    undecl.id,
-                    crate::held_list::HeldList::entries(&undecl.extensions),
-                    peer_keyexpr_table,
-                    historical,
-                );
-            }
-            // Other DeclareOwnedVariant arms are not the liveliness layer's
-            // concern.
-            _ => {}
-        }
+        let from = NewsFrom {
+            historical,
+            face: self.face,
+        };
+        self.read_token(
+            keys,
+            body,
+            peer_keyexpr_table,
+            &mut |holding, key, held, id| tell_holding(subs, cx, holding, key, held, id, from) > 0,
+        );
     }
 
     /// `LivelinessSubscriberTable::dispatch_declare_historical` for a `Declare` the in-place receive
@@ -1551,10 +2034,10 @@ impl<P: Storage> PeerTokens<P> {
     /// declaration as it is decoded where its frame lies. Only the reading differs
     /// (the keyexpr by [`resolve_wireexpr_viewed`], the retraction's extension chain by
     /// [`crate::declare_ext_keyexpr::resolve_ext_keyexpr_in`], each the rule the
-    /// owned form's resolver shares); what is done with the result is
-    /// `apply_token_declared` / `apply_token_undeclared` for both.
+    /// owned form's resolver shares); the reading is `Self::read_token_view`, the one a caller
+    /// that takes each token's news reads through too (`Self::take_token_view`).
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    pub fn dispatch_declare_view_historical<
+    pub(crate) fn dispatch_declare_view_historical<
         'a,
         'f,
         L: LocalLivelinessSubscribers,
@@ -1563,6 +2046,7 @@ impl<P: Storage> PeerTokens<P> {
         OS: Storage,
     >(
         &mut self,
+        keys: &P::Keys,
         subs: &mut L,
         cx: &mut X,
         body: &DeclareVariant<'f>,
@@ -1571,67 +2055,16 @@ impl<P: Storage> PeerTokens<P> {
     ) where
         L::Sink: LivelinessDelivered<X, L::RowId>,
     {
-        let peer_keyexpr_table = peer_keyexpr_table.into();
-        match body {
-            DeclareVariant::CodecZenohDeclToken(decl) => {
-                let mut composed = KeyexprBuf::new();
-                let resolved = match resolve_wireexpr_viewed(
-                    &decl.keyexpr.body,
-                    peer_keyexpr_table,
-                    &mut composed,
-                ) {
-                    Ok(Some(s)) => s,
-                    Ok(None) => return,
-                    Err(_) => {
-                        self.peer.count_oversize();
-                        return;
-                    }
-                };
-                self.apply_token_declared(subs, cx, decl.id, resolved, historical);
-            }
-            DeclareVariant::CodecZenohUndeclToken(undecl) => {
-                let named =
-                    crate::declare_ext_keyexpr::keyexpr_ext_walked(undecl.extensions.as_option());
-                self.apply_token_undeclared(
-                    subs,
-                    cx,
-                    undecl.id,
-                    named.as_ref().map(core::slice::from_ref),
-                    peer_keyexpr_table,
-                    historical,
-                );
-            }
-            // Other arms are not the liveliness layer's concern.
-            _ => {}
-        }
-    }
-
-    /// What a declared peer token does once its keyexpr is resolved, whichever
-    /// form carried the declaration: bind it and fan a `Put` to the matching slots.
-    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    fn apply_token_declared<L: LocalLivelinessSubscribers, X>(
-        &mut self,
-        subs: &mut L,
-        cx: &mut X,
-        id: u64,
-        resolved: &str,
-        historical: bool,
-    ) where
-        L::Sink: LivelinessDelivered<X, L::RowId>,
-    {
-        let Some(id) = self.bind_declared(id, resolved) else {
-            return;
-        };
         let from = NewsFrom {
             historical,
             face: self.face,
         };
-        // The row now holds the key, which a context that keeps the sample may hold too.
-        let held = self
-            .tokens()
-            .find(id)
-            .and_then(|row| crate::bounded::KeyBacking::held(&row.keyexpr));
-        tell_holding(subs, cx, Holding::Gained, resolved, held, id, from);
+        self.read_token_view(
+            keys,
+            body,
+            peer_keyexpr_table.into(),
+            &mut |holding, key, held, id| tell_holding(subs, cx, holding, key, held, id, from) > 0,
+        );
     }
 
     /// Bind the token a peer declared under `id` on `resolved`, whichever form carried the
@@ -1640,7 +2073,7 @@ impl<P: Storage> PeerTokens<P> {
     // Out of line: the owned and the lent forms of a token's declaration both bind it.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     #[inline(never)]
-    fn bind_declared(&mut self, id: u64, resolved: &str) -> Option<u64> {
+    fn bind_declared(&mut self, keys: &P::Keys, id: u64, resolved: &str) -> Option<u64> {
         // R311y769 — the FIRST declaration of an id wins, and a repeat
         // is silent. zenoh wraps this whole arm in
         // `if let Entry::Vacant(e) = state.remote_tokens.entry(m.id)`
@@ -1661,20 +2094,20 @@ impl<P: Storage> PeerTokens<P> {
         // keyexpr: it is held under an id of its own, found again by the keyexpr.
         #[cfg(feature = "alloc")]
         let id = if id == 0 {
-            if self.sourced_id(resolved).is_some() {
+            if self.sourced_id(keys, resolved).is_some() {
                 return None;
             }
             // No id left past the ones held: refused and counted as a full table refuses, and
             // not held under an id another token has.
-            let Some(next) = self.next_sourced_id() else {
-                self.tokens_mut().count_refused();
+            let Some(next) = self.next_sourced_id(keys) else {
+                self.tokens_mut(keys).count_refused();
                 return None;
             };
             next
         } else {
             id
         };
-        if self.tokens().find(id).is_some() {
+        if self.tokens(keys).find(id).is_some() {
             return None;
         }
         // S9a — a token the table has no room for, or none under the quota its creator stated
@@ -1682,57 +2115,9 @@ impl<P: Storage> PeerTokens<P> {
         // and counted, and is not announced to the subscribers: what they are told is what the
         // table holds, so a later `UndeclToken` can name it. A token answers for nothing beyond
         // itself, so its row's completeness is `false`.
-        self.peer.bind(TOKEN, id, resolved, false).then_some(id)
-    }
-
-    /// What an undeclared peer token does, whichever form carried the
-    /// undeclaration (`exts` is its extension chain, `peer_keyexpr_table` the
-    /// spaces it resolves against): fan a `Delete` to the matching slots, under the
-    /// keyexpr the table held for the id or, for an id it never held, the one the
-    /// retraction carries.
-    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    fn apply_token_undeclared<
-        'k,
-        E: crate::ext_view::ExtEntryView,
-        L: LocalLivelinessSubscribers,
-        X,
-        PS: Storage,
-        OS: Storage,
-    >(
-        &mut self,
-        subs: &mut L,
-        cx: &mut X,
-        id: u64,
-        exts: Option<&'k [E]>,
-        peer_keyexpr_table: MappingSpaces<'k, PS, OS>,
-        historical: bool,
-    ) where
-        L::Sink: LivelinessDelivered<X, L::RowId>,
-    {
-        let (id, removed) = self.unbind_undeclared(id, exts, peer_keyexpr_table);
-        let holding = if removed.is_some() {
-            Holding::Lost
-        } else {
-            Holding::Unheld
-        };
-        let mut composed = KeyexprBuf::new();
-        let Some(resolved) =
-            Self::retracted_key(removed.as_ref(), exts, peer_keyexpr_table, &mut composed)
-        else {
-            return;
-        };
-        tell_holding(
-            subs,
-            cx,
-            holding,
-            resolved,
-            removed.as_ref().and_then(crate::bounded::KeyBacking::held),
-            id,
-            NewsFrom {
-                historical,
-                face: self.face,
-            },
-        );
+        self.peer
+            .bind(keys, TOKEN, id, resolved, false)
+            .then_some(id)
     }
 
     /// The id a peer's retraction of `id` names and the row it unbinds, whichever form carried it
@@ -1741,6 +2126,7 @@ impl<P: Storage> PeerTokens<P> {
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     fn unbind_undeclared<'k, E: crate::ext_view::ExtEntryView, PS: Storage, OS: Storage>(
         &mut self,
+        keys: &P::Keys,
         id: u64,
         exts: Option<&'k [E]>,
         peer_keyexpr_table: MappingSpaces<'k, PS, OS>,
@@ -1755,7 +2141,7 @@ impl<P: Storage> PeerTokens<P> {
                 peer_keyexpr_table,
                 &mut named,
             ) {
-                Ok(Some(text)) => self.sourced_id(text).unwrap_or(id),
+                Ok(Some(text)) => self.sourced_id(keys, text).unwrap_or(id),
                 _ => id,
             }
         } else {
@@ -1765,7 +2151,7 @@ impl<P: Storage> PeerTokens<P> {
         // holds none of.
         #[cfg(not(feature = "alloc"))]
         let _ = (exts, peer_keyexpr_table);
-        (id, self.tokens_mut().unbind(id).map(|row| row.keyexpr))
+        (id, self.tokens_mut(keys).unbind(id).map(|row| row.keyexpr))
     }
 
     /// The keyexpr a retraction is told under: the text `removed`, the row it unbound, held, or,
@@ -1825,21 +2211,68 @@ impl<P: Storage> PeerTokens<P> {
     /// Whether there is any: none for a declaration of no token, a repeat, a refusal, and a
     /// retraction that names no key.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    pub fn take_token_view<'a, PS: Storage, OS: Storage>(
+    pub(crate) fn take_token_view<'a, PS: Storage, OS: Storage>(
         &mut self,
+        keys: &P::Keys,
         body: &DeclareVariant<'_>,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         historical: bool,
         news: &mut TokenNews,
     ) -> bool {
-        let peer_keyexpr_table = peer_keyexpr_table.into();
+        let link = self.face;
+        self.read_token_view(
+            keys,
+            body,
+            peer_keyexpr_table.into(),
+            &mut |holding, key, _, id| news.write(holding, key, id, historical, link),
+        )
+    }
+
+    /// `Self::take_token_view` for a declaration the copying receive decoded.
+    #[cfg(all(
+        feature = "codec-declare",
+        feature = "storage-profile",
+        feature = "alloc"
+    ))]
+    pub(crate) fn take_token<'a, PS: Storage, OS: Storage>(
+        &mut self,
+        keys: &P::Keys,
+        body: &DeclareOwnedVariant,
+        peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
+        historical: bool,
+        news: &mut TokenNews,
+    ) -> bool {
+        let link = self.face;
+        self.read_token(
+            keys,
+            body,
+            peer_keyexpr_table.into(),
+            &mut |holding, key, _, id| news.write(holding, key, id, historical, link),
+        )
+    }
+
+    /// The one reading of a token's declaration or retraction lent where its frame lies: the
+    /// token bound or unbound, and what its key's holders and the rows are told of it handed to
+    /// `told` (`Self::told_declared`, `Self::told_undeclared`), whose answer it returns; `false`
+    /// for a declaration of no token. The subscribers told at once and the news a caller hands
+    /// out later are both read here.
+    // Out of line: the fan to the subscribers and the news both read a token through it.
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    #[inline(never)]
+    fn read_token_view<PS: Storage, OS: Storage>(
+        &mut self,
+        keys: &P::Keys,
+        body: &DeclareVariant<'_>,
+        peer_keyexpr_table: MappingSpaces<'_, PS, OS>,
+        told: &mut TokenTold<'_>,
+    ) -> bool {
         match body {
             DeclareVariant::CodecZenohDeclToken(decl) => {
                 // Composed in the frame on every profile: a token read where it lies takes no heap.
                 let mut composed = KeyexprRow::new_static();
                 match resolve_wireexpr_viewed(&decl.keyexpr.body, peer_keyexpr_table, &mut composed)
                 {
-                    Ok(Some(resolved)) => self.news_declared(decl.id, resolved, historical, news),
+                    Ok(Some(resolved)) => self.told_declared(keys, decl.id, resolved, told),
                     Ok(None) => false,
                     Err(_) => {
                         self.peer.count_oversize();
@@ -1850,37 +2283,34 @@ impl<P: Storage> PeerTokens<P> {
             DeclareVariant::CodecZenohUndeclToken(undecl) => {
                 let named =
                     crate::declare_ext_keyexpr::keyexpr_ext_walked(undecl.extensions.as_option());
-                self.news_undeclared(
+                self.told_undeclared(
+                    keys,
                     undecl.id,
                     named.as_ref().map(core::slice::from_ref),
                     peer_keyexpr_table,
-                    historical,
-                    news,
+                    told,
                 )
             }
             _ => false,
         }
     }
 
-    /// `Self::take_token_view` for a declaration the copying receive decoded.
-    #[cfg(all(
-        feature = "codec-declare",
-        feature = "storage-profile",
-        feature = "alloc"
-    ))]
-    pub fn take_token<'a, PS: Storage, OS: Storage>(
+    /// `Self::read_token_view` for a declaration the copying receive decoded.
+    #[cfg(all(feature = "codec-declare", feature = "alloc"))]
+    fn read_token<PS: Storage, OS: Storage>(
         &mut self,
+        keys: &P::Keys,
         body: &DeclareOwnedVariant,
-        peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
-        historical: bool,
-        news: &mut TokenNews,
+        peer_keyexpr_table: MappingSpaces<'_, PS, OS>,
+        told: &mut TokenTold<'_>,
     ) -> bool {
-        let peer_keyexpr_table = peer_keyexpr_table.into();
         match body {
             DeclareOwnedVariant::CodecZenohDeclToken(decl) => {
+                // S9a — resolved into a bounded buffer: the fixed backing takes the declaration
+                // without the heap.
                 let mut composed = KeyexprBuf::new();
                 match resolve_wireexpr_into(&decl.keyexpr.body, peer_keyexpr_table, &mut composed) {
-                    Ok(Some(resolved)) => self.news_declared(decl.id, resolved, historical, news),
+                    Ok(Some(resolved)) => self.told_declared(keys, decl.id, resolved, told),
                     Ok(None) => false,
                     Err(_) => {
                         self.peer.count_oversize();
@@ -1888,48 +2318,69 @@ impl<P: Storage> PeerTokens<P> {
                     }
                 }
             }
-            DeclareOwnedVariant::CodecZenohUndeclToken(undecl) => self.news_undeclared(
+            DeclareOwnedVariant::CodecZenohUndeclToken(undecl) => self.told_undeclared(
+                keys,
                 undecl.id,
                 crate::held_list::HeldList::entries(&undecl.extensions),
                 peer_keyexpr_table,
-                historical,
-                news,
+                told,
             ),
             _ => false,
         }
     }
 
-    /// Bind the token declared under `id` on `resolved` and write its `Put` into `news`:
-    /// whether it was bound.
+    /// Bind the token declared under `id` on `resolved` and hand `told` its gain of the key:
+    /// `told`'s answer, and `false` for a repeat or a refusal, which tell nothing.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    fn news_declared(
+    fn told_declared(
         &mut self,
+        keys: &P::Keys,
         id: u64,
         resolved: &str,
-        historical: bool,
-        news: &mut TokenNews,
+        told: &mut TokenTold<'_>,
     ) -> bool {
-        let link = self.face;
-        self.bind_declared(id, resolved)
-            .is_some_and(|id| news.write(LivelinessSampleKind::Put, resolved, id, historical, link))
+        let Some(id) = self.bind_declared(keys, id, resolved) else {
+            return false;
+        };
+        // The row now holds the key, which a context that keeps the sample may hold too.
+        let held = self
+            .tokens(keys)
+            .find(id)
+            .and_then(|row| crate::bounded::KeyBacking::held(&row.keyexpr));
+        told(Holding::Gained, resolved, held, id)
     }
 
-    /// Unbind the token a retraction of `id` names and write its `Delete` into `news`: whether
-    /// it names a key.
+    /// Unbind the token a retraction of `id` names and hand `told` its `Delete`, under the
+    /// keyexpr the table held for the id or, for an id it never held, the one the retraction
+    /// carries (`exts` against `peer_keyexpr_table`): `told`'s answer, and `false` when it
+    /// names no key. A retraction of a token no table held changes no holder of its key
+    /// ([`Holding::Unheld`]).
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    fn news_undeclared<'k, E: crate::ext_view::ExtEntryView, PS: Storage, OS: Storage>(
+    fn told_undeclared<'k, E: crate::ext_view::ExtEntryView, PS: Storage, OS: Storage>(
         &mut self,
+        keys: &P::Keys,
         id: u64,
         exts: Option<&'k [E]>,
         peer_keyexpr_table: MappingSpaces<'k, PS, OS>,
-        historical: bool,
-        news: &mut TokenNews,
+        told: &mut TokenTold<'_>,
     ) -> bool {
-        let link = self.face;
-        let (id, removed) = self.unbind_undeclared(id, exts, peer_keyexpr_table);
+        let (id, removed) = self.unbind_undeclared(keys, id, exts, peer_keyexpr_table);
+        let holding = if removed.is_some() {
+            Holding::Lost
+        } else {
+            Holding::Unheld
+        };
         let mut composed = KeyexprBuf::new();
-        Self::retracted_key(removed.as_ref(), exts, peer_keyexpr_table, &mut composed)
-            .is_some_and(|key| news.write(LivelinessSampleKind::Delete, key, id, historical, link))
+        Self::retracted_key(removed.as_ref(), exts, peer_keyexpr_table, &mut composed).is_some_and(
+            |key| {
+                told(
+                    holding,
+                    key,
+                    removed.as_ref().and_then(crate::bounded::KeyBacking::held),
+                    id,
+                )
+            },
+        )
     }
 
     /// The next token of a lost link, unbound, its `Delete` written into `news`: the one of the
@@ -1937,32 +2388,32 @@ impl<P: Storage> PeerTokens<P> {
     /// to the liveliness subscribers itself, one row at a time with the tables let go of. A link
     /// loss is a live event, so the news is not historical. `false` once none is left.
     #[cfg(feature = "storage-profile")]
-    pub fn take_lost(&mut self, news: &mut TokenNews) -> bool {
+    pub(crate) fn take_lost(&mut self, keys: &P::Keys, news: &mut TokenNews) -> bool {
         let link = self.face;
-        let mut tokens = self.tokens_mut();
-        while let Some(id) = tokens.entries().map(|(id, _)| id).min() {
-            let Some(row) = tokens.unbind(id) else {
-                break;
-            };
-            if news.write(
-                LivelinessSampleKind::Delete,
-                row.keyexpr.as_ref(),
-                id,
-                false,
-                link,
-            ) {
+        while let Some((id, keyexpr)) = self.unbind_lowest(keys) {
+            if news.write(Holding::Lost, keyexpr.as_ref(), id, false, link) {
                 return true;
             }
         }
         false
     }
 
+    /// The token of the lowest id, taken out of the table: the order a lost link's tokens are
+    /// retracted in, whether the rows are told at once or by a caller handed each.
+    #[cfg(feature = "storage-profile")]
+    fn unbind_lowest(&mut self, keys: &P::Keys) -> Option<(u64, crate::id_map::KeyText<P>)> {
+        let mut tokens = self.tokens_mut(keys);
+        let id = tokens.entries().map(|(id, _)| id).min()?;
+        tokens.unbind(id).map(|row| (id, row.keyexpr))
+    }
+
     /// [`LivelinessSubscriberTable::flush_peer_tokens_on_link_loss`] for a caller whose subscribers take a bounded
     /// number of samples at a time: before each token `room` says whether its `Delete` can be
     /// taken now, and the tokens left when it says no stay here for a later call, in the
     /// same order. How many were flushed, and whether none is left.
-    pub fn flush_on_link_loss_while<L: LocalLivelinessSubscribers, X>(
+    pub(crate) fn flush_on_link_loss_while<L: LocalLivelinessSubscribers, X>(
         &mut self,
+        keys: &P::Keys,
         subs: &mut L,
         cx: &mut X,
         room: &mut dyn FnMut() -> bool,
@@ -1976,16 +2427,14 @@ impl<P: Storage> PeerTokens<P> {
                 historical: false,
                 face: self.face,
             };
-            let mut tokens = self.tokens_mut();
             let mut flushed = 0usize;
-            while let Some(id) = tokens.entries().map(|(id, _)| id).min() {
+            while self.count(keys) > 0 {
                 if !room() {
                     return (flushed, false);
                 }
-                let Some(row) = tokens.unbind(id) else {
+                let Some((id, keyexpr)) = self.unbind_lowest(keys) else {
                     break;
                 };
-                let keyexpr = row.keyexpr;
                 // A link loss is a LIVE event — the peer's tokens are going
                 // away NOW — so it reaches every matching slot regardless of
                 // its history flag, exactly as the live `UndeclToken` fan does.
@@ -2012,10 +2461,14 @@ impl<P: Storage> PeerTokens<P> {
     /// The key of the session's key arena the token `token_id`'s row keeps, when the policy keeps
     /// its keys there: what a context that keeps a sample of the token may hold. None on a backing
     /// with no peer token table.
-    fn held_key(&self, token_id: u64) -> Option<&crate::key_arena::KeyRef> {
+    fn held_key<'a>(
+        &'a self,
+        keys: &'a P::Keys,
+        token_id: u64,
+    ) -> Option<&'a crate::key_arena::KeyRef> {
         #[cfg(feature = "storage-profile")]
         {
-            self.tokens()
+            self.tokens(keys)
                 .find(token_id)
                 .and_then(|row| crate::bounded::KeyBacking::held(&row.keyexpr))
         }
@@ -2068,8 +2521,9 @@ impl<P: Storage> PeerTokens<P> {
     /// same shape as the sibling flush): `peer_token_table` is the wire-side
     /// resolution state and does not exist on the no-alloc control plane, so
     /// `0` is the honest answer there — nothing is known to replay.
-    pub fn replay_known_tokens<L: LocalLivelinessSubscribers, X>(
+    pub(crate) fn replay_known_tokens<L: LocalLivelinessSubscribers, X>(
         &self,
+        keys: &P::Keys,
         subs: &mut L,
         cx: &mut X,
         interest_id: u64,
@@ -2085,12 +2539,14 @@ impl<P: Storage> PeerTokens<P> {
         // finds the lowest matching id above the last one fired.
         let mut replayed = 0usize;
         let mut after: Option<u64> = None;
-        while let Some((token_id, keyexpr)) = self.next_known_token(&*subs, interest_id, after) {
+        while let Some((token_id, keyexpr)) =
+            self.next_known_token(keys, &*subs, interest_id, after)
+        {
             let Some((id, row)) = subs.row_of(interest_id) else {
                 break;
             };
             // The token's row keeps its key, which a context that keeps the sample may hold.
-            let held = self.held_key(token_id);
+            let held = self.held_key(keys, token_id);
             L::Sink::tell_held(
                 cx,
                 id,
@@ -2112,15 +2568,16 @@ impl<P: Storage> PeerTokens<P> {
     /// lowest id above `after` (any, for `None`) whose keyexpr intersects the subscriber's
     /// pattern. `None` once there is none, for an id no slot holds, and on a backing with no peer
     /// token table. The scan is over at most `caps::MAX_REMOTE_DECLS` rows.
-    pub fn next_known_token<L: LocalLivelinessSubscribers>(
-        &self,
+    pub(crate) fn next_known_token<'a, L: LocalLivelinessSubscribers>(
+        &'a self,
+        keys: &'a P::Keys,
         subs: &L,
         interest_id: u64,
         after: Option<u64>,
-    ) -> Option<(u64, &str)> {
+    ) -> Option<(u64, &'a str)> {
         #[cfg(feature = "storage-profile")]
         {
-            let peer_token_table = self.tokens();
+            let peer_token_table = self.tokens(keys);
             if !peer_token_table.is_bound() {
                 return None;
             }
@@ -2174,7 +2631,7 @@ impl<P: Storage> PeerTokens<P> {
     /// The two entry points share ONE body: `dispatch_messages` is this with a
     /// closure that claims nothing.
     #[cfg(feature = "alloc")]
-    pub fn dispatch_messages_unclaimed<
+    pub(crate) fn dispatch_messages_unclaimed<
         'a,
         L: LocalLivelinessSubscribers,
         X,
@@ -2182,6 +2639,7 @@ impl<P: Storage> PeerTokens<P> {
         OS: Storage,
     >(
         &mut self,
+        keys: &P::Keys,
         subs: &mut L,
         cx: &mut X,
         messages: &[NetworkMessage],
@@ -2193,7 +2651,7 @@ impl<P: Storage> PeerTokens<P> {
         let peer_keyexpr_table = peer_keyexpr_table.into();
         // As the table and `claimed` below: consumed only by the `Declare` arm.
         #[cfg(not(feature = "codec-declare"))]
-        let _ = (&subs, &cx);
+        let _ = (keys, &subs, &cx);
         // R311q — `peer_keyexpr_table` is only consumed inside the
         // cfg-gated `NetworkMessage::Declare` arm below; the
         // explicit `let _ = ...` on the codec-declare-OFF build
@@ -2250,6 +2708,7 @@ impl<P: Storage> PeerTokens<P> {
                     // pending GET owns, so what survives to here and carries an
                     // id is a SUBSCRIBER's own CURRENT replay.
                     self.dispatch_declare_historical(
+                        keys,
                         subs,
                         cx,
                         &decl.body,
@@ -2288,7 +2747,7 @@ impl<P: Storage> PeerTokens<P> {
     // calls each plane in turn, and each plane's temporaries stay in a frame of its own.
     #[inline(never)]
     #[cfg(all(feature = "storage-profile", feature = "codec-declare"))]
-    pub fn dispatch_record_unclaimed<
+    pub(crate) fn dispatch_record_unclaimed<
         'a,
         L: LocalLivelinessSubscribers,
         X,
@@ -2296,6 +2755,7 @@ impl<P: Storage> PeerTokens<P> {
         OS: Storage,
     >(
         &mut self,
+        keys: &P::Keys,
         subs: &mut L,
         cx: &mut X,
         record: &crate::driver_loop::InPlaceRecord<'_, '_>,
@@ -2311,6 +2771,7 @@ impl<P: Storage> PeerTokens<P> {
             return;
         }
         self.dispatch_declare_view_historical(
+            keys,
             subs,
             cx,
             &decl.body,
@@ -2381,7 +2842,7 @@ mod tests {
             );
         }
         let held: Vec<(u64, String)> = reg
-            .peer
+            .peer()
             .iter()
             .map(|(id, keyexpr)| (id, keyexpr.to_string()))
             .collect();
@@ -2405,7 +2866,7 @@ mod tests {
             );
         }
         let held: Vec<(u64, String)> = reg
-            .peer
+            .peer()
             .iter()
             .map(|(id, keyexpr)| (id, keyexpr.to_string()))
             .collect();
@@ -2417,11 +2878,11 @@ mod tests {
         let rows: Vec<(u64, String, bool)> = reg
             .peer
             .peer
-            .iter_declared_info(TOKEN)
+            .iter_declared_info(&reg.keys, TOKEN)
             .map(|(id, keyexpr, complete)| (id, keyexpr.to_string(), complete))
             .collect();
         assert_eq!(rows, [(7, "liveliness/a".to_string(), false)]);
-        assert_eq!(reg.peer.peer.declared_count(TOKEN), 1);
+        assert_eq!(reg.peer.peer.declared_count(&reg.keys, TOKEN), 1);
     }
     use wz_session_core_test_support::*;
 
@@ -3132,15 +3593,19 @@ mod tests {
             fits
         };
         assert_eq!(
-            reg.table
-                .flush_peer_tokens_on_link_loss_while(&mut reg.peer, &mut once),
+            reg.table.flush_peer_tokens_on_link_loss_while(
+                crate::table_view::TableViewMut::new(&mut reg.peer, &reg.keys),
+                &mut once
+            ),
             (1, false),
             "one Delete had room, the rest wait"
         );
         assert_eq!(reg.peer_token_count(), 2, "the rest stay in the table");
         assert_eq!(
-            reg.table
-                .flush_peer_tokens_on_link_loss_while(&mut reg.peer, &mut || true),
+            reg.table.flush_peer_tokens_on_link_loss_while(
+                crate::table_view::TableViewMut::new(&mut reg.peer, &reg.keys),
+                &mut || true
+            ),
             (2, true)
         );
         let names: Vec<String> = sink.lock().unwrap().iter().map(|c| c.1.clone()).collect();
@@ -3196,6 +3661,7 @@ mod tests {
     #[cfg(feature = "storage-profile")]
     #[test]
     fn a_token_taken_for_its_caller_writes_what_the_rows_are_told() {
+        let keys = crate::bounded::InlineKeys::default();
         let mut peer: PeerTokens = PeerTokens::default();
         let mut news = TokenNews::default();
         let told = |news: &TokenNews| {
@@ -3210,17 +3676,24 @@ mod tests {
         let declare = |id: u64, key: &str| {
             DeclareOwnedVariant::CodecZenohDeclToken(decl_token(id, 0, Some(key)))
         };
-        assert!(peer.take_token(&declare(7, "t/a"), &HashMap::new(), true, &mut news));
+        assert!(peer.take_token(&keys, &declare(7, "t/a"), &HashMap::new(), true, &mut news));
         assert_eq!(
             told(&news),
             (LivelinessSampleKind::Put, "t/a".to_string(), 7, true)
         );
         assert!(
-            !peer.take_token(&declare(7, "t/other"), &HashMap::new(), false, &mut news),
+            !peer.take_token(
+                &keys,
+                &declare(7, "t/other"),
+                &HashMap::new(),
+                false,
+                &mut news
+            ),
             "a repeat writes no news"
         );
         assert!(
             !peer.take_token(
+                &keys,
                 &DeclareOwnedVariant::CodecZenohUndeclToken(undecl_token(9)),
                 &HashMap::new(),
                 false,
@@ -3229,6 +3702,7 @@ mod tests {
             "CONTROL: a retraction of an id never held, naming no key, writes none"
         );
         assert!(peer.take_token(
+            &keys,
             &DeclareOwnedVariant::CodecZenohUndeclToken(undecl_token(7)),
             &HashMap::new(),
             false,
@@ -3238,22 +3712,98 @@ mod tests {
             told(&news),
             (LivelinessSampleKind::Delete, "t/a".to_string(), 7, false)
         );
-        assert_eq!(peer.count(), 0, "the retraction unbound it");
+        assert_eq!(peer.count(&keys,), 0, "the retraction unbound it");
         for (id, key) in [(4, "t/four"), (2, "t/two")] {
-            assert!(peer.take_token(&declare(id, key), &HashMap::new(), false, &mut news));
+            assert!(peer.take_token(&keys, &declare(id, key), &HashMap::new(), false, &mut news));
         }
-        assert!(peer.take_lost(&mut news));
+        assert!(peer.take_lost(&keys, &mut news));
         assert_eq!(
             told(&news),
             (LivelinessSampleKind::Delete, "t/two".to_string(), 2, false)
         );
-        assert!(peer.take_lost(&mut news));
+        assert!(peer.take_lost(&keys, &mut news));
         assert_eq!(
             told(&news),
             (LivelinessSampleKind::Delete, "t/four".to_string(), 4, false)
         );
-        assert!(!peer.take_lost(&mut news), "none left");
-        assert_eq!(peer.count(), 0);
+        assert!(!peer.take_lost(&keys, &mut news), "none left");
+        assert_eq!(peer.count(&keys,), 0);
+    }
+
+    /// A token's news says what it does to the holders of its key, as the subscribers told at once
+    /// are told it: a declaration gains it, a retraction of a token the table held and a lost
+    /// link's token let go of it, and a retraction of an id the table never held, told under the
+    /// key it carries, changes no holder. The CONTROL is the sample's kind, `Put` for the gain and
+    /// `Delete` for the other three. Turned red by the reading's choice of holding swapped for a
+    /// retraction (`told_undeclared`), or a lost link's token written as anything but let go of
+    /// (`take_lost`).
+    #[cfg(feature = "storage-profile")]
+    #[test]
+    fn a_tokens_news_tells_a_retraction_no_table_held_apart_from_one_it_held() {
+        let keys = crate::bounded::InlineKeys::default();
+        use crate::declare_build::build_undeclare_token_with_keyexpr;
+
+        let mut peer: PeerTokens = PeerTokens::default();
+        let mut news = TokenNews::default();
+        let told = |news: &TokenNews| {
+            (
+                news.holding(),
+                news.sample().kind,
+                news.sample().keyexpr.to_string(),
+            )
+        };
+        let declare = |id: u64, key: &str| {
+            DeclareOwnedVariant::CodecZenohDeclToken(decl_token(id, 0, Some(key)))
+        };
+        assert!(peer.take_token(&keys, &declare(7, "t/a"), &HashMap::new(), false, &mut news));
+        assert_eq!(
+            told(&news),
+            (
+                Holding::Gained,
+                LivelinessSampleKind::Put,
+                "t/a".to_string()
+            ),
+            "CONTROL: a declaration gains its key"
+        );
+        assert!(peer.take_token(
+            &keys,
+            &DeclareOwnedVariant::CodecZenohUndeclToken(undecl_token(7)),
+            &HashMap::new(),
+            false,
+            &mut news
+        ));
+        assert_eq!(
+            told(&news),
+            (
+                Holding::Lost,
+                LivelinessSampleKind::Delete,
+                "t/a".to_string()
+            )
+        );
+        let unheld = build_undeclare_token_with_keyexpr("t/b")
+            .expect("build sourced undeclare")
+            .body;
+        assert!(peer.take_token(&keys, &unheld, &HashMap::new(), false, &mut news));
+        assert_eq!(
+            told(&news),
+            (
+                Holding::Unheld,
+                LivelinessSampleKind::Delete,
+                "t/b".to_string()
+            ),
+            "a retraction of a token no table held changes no holder"
+        );
+        assert!(peer.take_token(&keys, &declare(4, "t/c"), &HashMap::new(), false, &mut news));
+        assert!(peer.take_lost(&keys, &mut news));
+        assert_eq!(
+            told(&news),
+            (
+                Holding::Lost,
+                LivelinessSampleKind::Delete,
+                "t/c".to_string()
+            )
+        );
+        assert!(!peer.take_lost(&keys, &mut news), "none left");
     }
 
     /// A token's news holds its key in a buffer of the static policy on every profile, so writing
@@ -3264,13 +3814,7 @@ mod tests {
     fn a_token_news_holds_its_key_to_the_bound_on_every_profile() {
         let mut news = TokenNews::default();
         let at_bound = "k".repeat(caps::MAX_KEYEXPR_BYTES);
-        assert!(news.write(
-            LivelinessSampleKind::Put,
-            &at_bound,
-            3,
-            false,
-            FaceLink::UNNAMED
-        ));
+        assert!(news.write(Holding::Gained, &at_bound, 3, false, FaceLink::UNNAMED));
         let sample = news.sample();
         assert_eq!(
             (sample.kind, sample.keyexpr, sample.token_id),
@@ -3278,13 +3822,7 @@ mod tests {
         );
         let past = "k".repeat(caps::MAX_KEYEXPR_BYTES + 1);
         assert!(
-            !news.write(
-                LivelinessSampleKind::Delete,
-                &past,
-                4,
-                false,
-                FaceLink::UNNAMED
-            ),
+            !news.write(Holding::Lost, &past, 4, false, FaceLink::UNNAMED),
             "a key past the bound was held"
         );
     }
@@ -3427,7 +3965,7 @@ mod tests {
                 )),
                 &HashMap::new(),
             );
-            reg.peer.forget();
+            reg.peer.forget(&reg.keys);
         }
         let captured = sink.lock().unwrap();
         assert_eq!(
@@ -3947,11 +4485,12 @@ mod tests {
     /// through slot 1, and through slot 2 or an unnamed face reach only the unrestricted
     /// subscriber beside it. Red on `&& admits(slot.links)` dropped from the table's
     /// `fire_matching` (the far and unnamed faces tell the restricted row), or on the
-    /// `face: self.face` of `apply_token_declared` read as `FaceLink::UNNAMED` (the near face
-    /// tells it no `Put`).
+    /// `face: self.face` of `dispatch_declare_historical` read as `FaceLink::UNNAMED` (the near
+    /// face tells it no `Put`).
     #[cfg(feature = "shared-application-half")]
     #[test]
     fn a_restricted_subscriber_hears_a_peers_token_only_through_a_face_its_links_name() {
+        let keys = crate::bounded::InlineKeys::default();
         use crate::link_restriction::{LinkRestriction, LinkSlot};
         let near = FaceLink::of(LinkSlot::new(1));
         let far = FaceLink::of(LinkSlot::new(2));
@@ -3974,8 +4513,15 @@ mod tests {
             let mut peer = PeerTokens::<Profile>::new();
             peer.set_face_link(face);
             assert_eq!(peer.face_link(), face);
-            peer.apply_token_declared(&mut table, &mut (), 5, "t/a", false);
-            let flushed = peer.flush_on_link_loss_while(&mut table, &mut (), &mut || true);
+            peer.dispatch_declare_historical(
+                &keys,
+                &mut table,
+                &mut (),
+                &DeclareOwnedVariant::CodecZenohDeclToken(decl_token(5, 0, Some("t/a"))),
+                &HashMap::new(),
+                false,
+            );
+            let flushed = peer.flush_on_link_loss_while(&keys, &mut table, &mut (), &mut || true);
             assert_eq!(flushed, (1, true));
             let both = vec![
                 (LivelinessSampleKind::Put, "t/a".to_string(), 5),

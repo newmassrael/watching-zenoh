@@ -862,6 +862,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-heap"
+version = "0.1.0"
+dependencies = [
+ "wz-runtime-core",
+]
+
+[[package]]
 name = "wz-host-sync"
 version = "0.1.0"
 dependencies = [
@@ -966,6 +973,7 @@ dependencies = [
  "sce-rust-runtime",
  "sha2",
  "wz-codecs",
+ "wz-heap",
  "wz-link-cause",
  "wz-runtime-core",
  "zeroize",

@@ -290,9 +290,10 @@ pub(crate) struct QueryRequest<'a> {
     #[cfg(feature = "unstable")]
     pub(crate) cancellation_token: Option<CancellationToken>,
     /// What stops the legs of the query before they end by themselves, when something may: a
-    /// cancellation token or the undeclaration of the querier that asks. The query holds it for as
-    /// long as it is under way, so whoever keeps a `Weak` of it knows when the query is over.
-    pub(crate) fan: Option<Arc<QueryFan>>,
+    /// cancellation token, the undeclaration of the querier that asks, or the close of the
+    /// session. The engine holds it for as long as the query is under way, so whoever keeps a
+    /// weak count of it knows when the query is over.
+    pub(crate) query_token: Option<QueryToken>,
     /// Held until the callback can be called no more: the wait of a querier's undeclaration on its
     /// callbacks ends then.
     pub(crate) querier_notifier: Option<SyncGroupNotifier>,
@@ -325,8 +326,8 @@ pub(crate) struct LivelinessRequest<'a> {
     pub(crate) callback: Callback<Reply>,
     #[cfg(feature = "unstable")]
     pub(crate) cancellation_token: Option<CancellationToken>,
-    /// What stops the legs of the query, when something may: see [`QueryRequest::fan`].
-    pub(crate) fan: Option<Arc<QueryFan>>,
+    /// What stops the legs of the query, when something may: see [`QueryRequest::query_token`].
+    pub(crate) query_token: Option<QueryToken>,
     /// Held until the callback is dropped, so that a close of the session that waits for
     /// callbacks waits for this query's as well: they run on a task of their own.
     pub(crate) notifier: Option<SyncGroupNotifier>,
@@ -355,18 +356,77 @@ pub(crate) struct LivelinessSubscription<'a> {
     pub(crate) keeps: Arc<dyn Send + Sync>,
 }
 
-/// What stops the legs of a query: the engine's.
+/// What stops the legs of a query: a token of the engine's, which the query is asked under and the
+/// engine registers the query's fan on, and which the engine holds until it lets go of the query's
+/// callback. One per query, since three things may stop it: the cancellation token it was made
+/// with, the undeclaration of the querier that asks it, and the close of the session.
 #[cfg(feature = "engine-tokio")]
-pub(crate) type QueryFan = wz_capi_port::cancellation::CancellableFan;
+#[derive(Clone)]
+pub(crate) struct QueryToken(
+    wz_capi_port::lodge::Strong<wz_capi_port::cancellation::CancellationToken>,
+);
+
+/// A query's token as a close or a querier keeps it: a weak count, which reads the query over
+/// once the engine let go of it.
+#[cfg(feature = "engine-tokio")]
+struct QueryTokenWeak(wz_capi_port::lodge::WeakRef<wz_capi_port::cancellation::CancellationToken>);
+
+#[cfg(feature = "engine-tokio")]
+impl QueryToken {
+    /// A fresh token, refused when no token can be made.
+    fn new() -> ZResult<Self> {
+        wz_capi_port::cancellation::CancellationToken::new()
+            .map(Self)
+            .map_err(|_| zerror!("no cancellation token could be made for the query").into())
+    }
+
+    /// The token as the engine is handed it.
+    fn engine_ref(&self) -> wz_capi_port::cancellation::TokenRef {
+        wz_capi_port::cancellation::TokenRef::shared(self.0.clone())
+    }
+
+    fn downgrade(&self) -> QueryTokenWeak {
+        QueryTokenWeak(wz_capi_port::lodge::Strong::downgrade(&self.0))
+    }
+
+    /// End every leg of the query, its callback let go of as the legs end. It does not wait for
+    /// that: a close or an undeclaration may run on a thread a reply is delivered on.
+    fn cancel(&self) {
+        self.0.cancel_without_waiting();
+    }
+}
+
+#[cfg(feature = "engine-tokio")]
+impl QueryTokenWeak {
+    fn upgrade(&self) -> Option<QueryToken> {
+        self.0.upgrade().map(QueryToken)
+    }
+}
 
 /// What stops the legs of a query. A build with no engine asks no query, so there is none.
 #[cfg(not(feature = "engine-tokio"))]
-pub(crate) enum QueryFan {}
+pub(crate) enum QueryToken {}
+
+/// A query's token as it is kept, in a build with no engine: there is none to keep, but the place
+/// a query's would be kept in is there, as the code that keeps one is.
+#[cfg(not(feature = "engine-tokio"))]
+struct QueryTokenWeak;
 
 #[cfg(not(feature = "engine-tokio"))]
-impl QueryFan {
+impl QueryToken {
+    fn downgrade(&self) -> QueryTokenWeak {
+        match *self {}
+    }
+
     fn cancel(&self) {
         match *self {}
+    }
+}
+
+#[cfg(not(feature = "engine-tokio"))]
+impl QueryTokenWeak {
+    fn upgrade(&self) -> Option<QueryToken> {
+        None
     }
 }
 
@@ -1219,7 +1279,7 @@ impl Engine {
                 let id = router.node.forwarder().host_subscriber_from(
                     key,
                     tokio_engine::engine_locality(origin),
-                    Box::new(move |view: &dyn tokio_engine::SampleView| sink.call(view)),
+                    Box::new(move |view: &tokio_engine::SampleRef<'_>| sink.call(view)),
                 );
                 Id::try_from(id).map_err(|_| {
                     zerror!("the router numbered a subscriber {id}, which is more than an id holds")
@@ -1499,9 +1559,9 @@ impl Engine {
     }
 
     /// What stops the legs of a query that is about to be asked.
-    fn new_query_fan(&self) -> Arc<QueryFan> {
+    fn new_query_token(&self) -> ZResult<QueryToken> {
         match self {
-            Engine::Tokio(_) | Engine::Router(_) => Arc::new(QueryFan::new()),
+            Engine::Tokio(_) | Engine::Router(_) => QueryToken::new(),
         }
     }
 
@@ -1767,7 +1827,7 @@ impl Engine {
                 let node: &dyn wz_capi_port::SessionEngine = &*router.node;
                 tokio_engine::ask_liveliness(
                     request,
-                    Box::new(move |key, wire, timeout_ms, fan, reply| {
+                    Box::new(move |key, wire, timeout_ms, token, reply| {
                         node.get(
                             wz_capi_port::GetAsk {
                                 keyexpr: key,
@@ -1777,7 +1837,7 @@ impl Engine {
                                     told: wz_session_core::reply_sink::DeadlineTold::Reply,
                                 },
                             },
-                            fan,
+                            token,
                             reply,
                         )
                     }),
@@ -1789,9 +1849,16 @@ impl Engine {
                 let (shared, links) = (&state.shared, request.links);
                 tokio_engine::ask_liveliness(
                     request,
-                    Box::new(move |key, _wire, timeout_ms, fan, reply| {
-                        // Each face's leg holds a count of the query's one callback.
-                        let reply = Arc::new(reply);
+                    Box::new(move |key, _wire, timeout_ms, token, reply| {
+                        // The registry's door is handed the query's fan, registered on its token
+                        // before any leg is asked, as the port's is, and held by the query's one
+                        // callback, after it. Each face's leg holds a count of that callback.
+                        let token_fan = wz_capi_port::cancellation::fan_on(token)?;
+                        let fan = token_fan.as_deref();
+                        let reply = Arc::new(wz_capi_core::fan_undo::holding_fan(
+                            token_fan.clone(),
+                            reply,
+                        ));
                         let mut leg = || shared.face_leg(&reply);
                         Ok(shared.liveliness_get_on_links(
                             key,
@@ -1952,7 +2019,7 @@ impl Engine {
         match *self {}
     }
 
-    fn new_query_fan(&self) -> Arc<QueryFan> {
+    fn new_query_token(&self) -> ZResult<QueryToken> {
         match *self {}
     }
 
@@ -2018,6 +2085,7 @@ impl Engine {
 /// plan is made from, and the words an open that cannot be carried out is refused in.
 #[cfg(feature = "engine-tokio")]
 mod tokio_engine {
+    use super::QueryToken;
     pub(super) use wz_capi_core::drive::{FaceDrive, NodeRole};
     pub(super) use wz_capi_core::runtime::declare::LivelinessSample;
     use wz_capi_core::runtime::declare::LivelinessSampleKind;
@@ -2036,25 +2104,23 @@ mod tokio_engine {
     // A build with shared memory gives every session a reader.
     #[cfg(not(feature = "shared-memory"))]
     pub(super) use wz_capi_core::faces::no_shm_clients;
-    pub(super) use wz_capi_core::runtime::sink::SampleView;
+    pub(super) use wz_capi_core::runtime::sink::SampleRef;
     use wz_capi_core::{
         faces::{FanoutError, WireKey},
         runtime::{
             locality::Locality as EngineLocality,
             qos::{CongestionControl as EngineCongestion, Priority as EnginePriority},
             query_sink::{QueryRef, ReplyMeta, ReplyOut},
-            reply_sink::{ReplyKind, ReplyView},
+            reply_sink::{ReplyKind, ReplyRef},
             sample::{EncodingHint, QosLevel, SampleKind as EngineSampleKind, TimestampHint},
             session::{InterestForm, PublishOptions, QueryOptions},
             session_glue::{ConsolidationMode as EngineConsolidation, QueryTarget as EngineTarget},
         },
     };
-    use wz_capi_port::cancellation::CancellableFan;
     use wz_capi_port::{
         EntityRow, MatchingSink, QueryRow, QueryableSink, Refusal, ReplyCallback, SessionEngine,
         SharedLivelinessFn, SubscriberSink,
     };
-    use wz_session_core::{sink::SampleRef, value_records::ReplyRef};
     use zenoh_config::{wrappers::ZenohId, ExpandedConfig, ModeDependent};
     use zenoh_protocol::{
         core::{CongestionControl, EndPoints, ExprId, Parameters, WhatAmI},
@@ -2830,7 +2896,7 @@ mod tokio_engine {
         #[cfg(feature = "unstable")] timestamps: Arc<TimestampSource>,
     ) -> SubscriberSink {
         let ordered = Ordered::new(callback, notifier);
-        SubscriberSink::shared(move |view: &dyn SampleView| {
+        SubscriberSink::shared(move |view: &SampleRef<'_>| {
             match sample_of(
                 view,
                 #[cfg(feature = "unstable")]
@@ -2982,10 +3048,9 @@ mod tokio_engine {
     }
 
     fn sample_of(
-        view: &dyn SampleView,
+        sample: &SampleRef<'_>,
         #[cfg(feature = "unstable")] receive: Option<&TimestampSource>,
     ) -> ZResult<Sample> {
-        let sample = SampleRef::of(view);
         let key_expr = KeyExpr::try_from(sample.keyexpr.to_owned())?;
         let kind = match sample.kind {
             EngineSampleKind::Put => SampleKind::Put,
@@ -2998,7 +3063,7 @@ mod tokio_engine {
         let qos = sample.qos.map_or_else(QoS::default, qos_from);
         Ok(Sample {
             key_expr,
-            payload: payload_of_sample(&sample),
+            payload: payload_of_sample(sample),
             kind,
             encoding,
             timestamp,
@@ -3364,28 +3429,27 @@ mod tokio_engine {
             #[cfg(feature = "shared-memory")]
             shm_value,
             callback,
-            fan,
+            query_token,
             consolidation,
         } = asked_of(
             request,
             #[cfg(feature = "shared-memory")]
             || engine.has_shm_peer(),
         )?;
-        let reply = reply_callback(callback, fan.clone(), consolidation);
+        let reply = reply_callback(callback, consolidation);
+        let token = query_token.as_ref().map(QueryToken::engine_ref);
         // A value that is a buffer of shared memory is asked with as the buffer, as a put of one
         // is published.
         #[cfg(feature = "shared-memory")]
         let issued = match shm_value {
-            Some(value) => {
-                engine.get_shm_on_wire(key, &wire, &options, value, fan.as_deref(), reply)
-            }
+            Some(value) => engine.get_shm_on_wire(key, &wire, &options, value, token, reply),
             None => engine.get(
                 wz_capi_port::GetAsk {
                     keyexpr: key,
                     wire: &wire,
                     of: wz_capi_port::GetOf::Query(&options),
                 },
-                fan.as_deref(),
+                token,
                 reply,
             ),
         };
@@ -3396,7 +3460,7 @@ mod tokio_engine {
                 wire: &wire,
                 of: wz_capi_port::GetOf::Query(&options),
             },
-            fan.as_deref(),
+            token,
             reply,
         );
         issued
@@ -3409,7 +3473,7 @@ mod tokio_engine {
     /// on the face's thread. The callback is dropped once the router has told the face the end of
     /// the replies, which ends the channel of a handler.
     pub(super) fn router_ask(
-        node: &wz_capi_core::drive::RouterState,
+        node: &Arc<wz_capi_core::drive::RouterState>,
         request: QueryRequest<'_>,
     ) -> ZResult<()> {
         let Asked {
@@ -3418,7 +3482,7 @@ mod tokio_engine {
             #[cfg(feature = "shared-memory")]
             shm_value,
             callback,
-            fan,
+            query_token,
             consolidation,
             ..
         } = asked_of(
@@ -3437,7 +3501,16 @@ mod tokio_engine {
         // One leg: the router's. The face holds the query's one callback for as long as the query
         // is under way and lets go of it when the router tells it the end, which is what ends the
         // query for the callback.
-        let on_reply = reply_callback(callback, fan, consolidation);
+        // The query's fan, registered on its token before the router is asked, as the port's get
+        // registers one, and held by the query's callback, after it; its cancel ends the router's
+        // query by the id the router asked it under.
+        let token_fan =
+            wz_capi_port::cancellation::fan_on(query_token.as_ref().map(QueryToken::engine_ref))
+                .map_err(|refused| zerror!("the engine refused the query: {refused}"))?;
+        let on_reply = wz_capi_core::fan_undo::holding_fan(
+            token_fan.clone(),
+            reply_callback(callback, consolidation),
+        );
         // A reply of an instrumented query is completed as the node hands it to the session, on
         // the thread that hands it and ahead of the consolidation: upstream's session records the
         // receive of a reply as it arrives, so the first of two replies is received before the
@@ -3451,18 +3524,25 @@ mod tokio_engine {
             });
         #[cfg(not(feature = "unstable"))]
         let ingress = None;
-        let on_reply = Box::new(move |view: &dyn ReplyView| on_reply.call(view));
+        let on_reply = Box::new(move |view: &ReplyRef<'_>| on_reply.call(view));
         // A value that is a buffer of shared memory goes as the buffer: its descriptor to a face
         // that negotiated shared memory, its bytes to any other, as the registry's get sends it.
         #[cfg(feature = "shared-memory")]
-        if let Some(value) = shm_value {
-            return node
-                .get_numbered_shm(key, &options, value, ingress, on_reply, Box::new(|| {}))
-                .map(|_id| ())
-                .map_err(|error| zerror!("{error}").into());
+        let asked = match shm_value {
+            Some(value) => {
+                node.get_numbered_shm(key, &options, value, ingress, on_reply, Box::new(|| {}))
+            }
+            None => node.get_numbered(key, &options, ingress, on_reply, Box::new(|| {})),
+        };
+        #[cfg(not(feature = "shared-memory"))]
+        let asked = node.get_numbered(key, &options, ingress, on_reply, Box::new(|| {}));
+        let id = asked.map_err(|error| zerror!("{error}"))?;
+        if let Some(fan) = token_fan.as_deref() {
+            let node = Arc::clone(node);
+            // A fan cancelled while the router was asked runs the undo here.
+            let _ = wz_capi_core::fan_undo::record(fan, Box::new(move || node.cancel_get(id)));
         }
-        node.get(key, &options, ingress, on_reply, Box::new(|| {}))
-            .map_err(|error| zerror!("{error}").into())
+        Ok(())
     }
 
     /// What a query asks of an engine, in the engine's own types: the key, how the wire names
@@ -3478,7 +3558,7 @@ mod tokio_engine {
         #[cfg(feature = "shared-memory")]
         shm_value: Option<wz_session_core::extshm::ShmSendHandle>,
         callback: Callback<Reply>,
-        fan: Option<Arc<CancellableFan>>,
+        query_token: Option<QueryToken>,
         consolidation: ConsolidationMode,
     }
 
@@ -3523,7 +3603,7 @@ mod tokio_engine {
             callback,
             #[cfg(feature = "unstable")]
             cancellation_token,
-            fan,
+            query_token,
             querier_notifier,
             #[cfg(all(
                 feature = "unstable",
@@ -3538,7 +3618,7 @@ mod tokio_engine {
         #[cfg(feature = "unstable")]
         tie_to_end(
             cancellation_token,
-            fan.as_ref(),
+            query_token.as_ref(),
             querier_notifier,
             &mut callback,
         )?;
@@ -3620,19 +3700,19 @@ mod tokio_engine {
             #[cfg(feature = "shared-memory")]
             shm_value,
             callback,
-            fan,
+            query_token,
             consolidation,
         })
     }
 
     /// What issues the legs of a liveliness query: the key, the key as the wire names it, the
-    /// timeout in milliseconds, what cancels the legs, and the query's one callback.
+    /// timeout in milliseconds, the token that cancels the legs, and the query's one callback.
     /// The number of legs issued, or `None` from an engine that asks no liveliness queries.
     pub(super) type IssueLiveliness<'a> = dyn FnOnce(
             &str,
             &WireKey,
             u32,
-            Option<&CancellableFan>,
+            Option<wz_capi_port::cancellation::TokenRef>,
             ReplyCallback,
         ) -> Result<usize, wz_capi_port::Refusal>
         + 'a;
@@ -3653,12 +3733,17 @@ mod tokio_engine {
             callback,
             #[cfg(feature = "unstable")]
             cancellation_token,
-            fan,
+            query_token,
             notifier,
         } = request;
         let mut callback = callback;
         #[cfg(feature = "unstable")]
-        tie_to_end(cancellation_token, fan.as_ref(), notifier, &mut callback)?;
+        tie_to_end(
+            cancellation_token,
+            query_token.as_ref(),
+            notifier,
+            &mut callback,
+        )?;
         #[cfg(not(feature = "unstable"))]
         if let Some(notifier) = notifier {
             callback.set_on_drop(move || drop(notifier));
@@ -3667,26 +3752,30 @@ mod tokio_engine {
         // As for a query, `0` is the default timeout of the engine and a timeout of nothing is an
         // instant one.
         let timeout_ms = u32::try_from(timeout.as_millis().max(1)).unwrap_or(u32::MAX);
-        let reply = reply_callback(callback, fan.clone(), ConsolidationMode::None);
-        issue(key, &wire, timeout_ms, fan.as_deref(), reply)
-            .map(|_| ())
-            .map_err(|refused| zerror!("the engine refused the liveliness query: {refused}").into())
+        let reply = reply_callback(callback, ConsolidationMode::None);
+        issue(
+            key,
+            &wire,
+            timeout_ms,
+            query_token.as_ref().map(QueryToken::engine_ref),
+            reply,
+        )
+        .map(|_| ())
+        .map_err(|refused| zerror!("the engine refused the liveliness query: {refused}").into())
     }
 
     /// The one callback of a query: it holds what the query delivers through (its callback,
-    /// ordered and consolidated, and its fan), and its drop at the query's end is what ends the
-    /// channel of a handler.
+    /// ordered and consolidated), and its drop at the query's end is what ends the channel of a
+    /// handler.
     fn reply_callback(
         callback: Callback<Reply>,
-        fan: Option<Arc<CancellableFan>>,
         consolidation: ConsolidationMode,
     ) -> ReplyCallback {
         let delivery = ReplyDelivery {
             ordered: Ordered::new(callback, None),
             consolidator: Consolidator::new(consolidation),
-            _fan: fan,
         };
-        ReplyCallback::shared(move |view: &dyn ReplyView| match reply_of(view) {
+        ReplyCallback::shared(move |view: &ReplyRef<'_>| match reply_of(view) {
             Ok(reply) => delivery.deliver(reply),
             Err(error) => tracing::error!("a reply could not be delivered: {error}"),
         })
@@ -3850,44 +3939,21 @@ mod tokio_engine {
         }
 
         /// A reply whose timestamp lies only as parts, its encoding on the arm its kind is.
-        struct PartsReply {
-            kind: ReplyKind,
-        }
-
-        impl ReplyView for PartsReply {
-            fn rid(&self) -> wz_session_core::wire_id::RequestId {
-                1
-            }
-            fn keyexpr(&self) -> &str {
-                "demo/r"
-            }
-            fn kind(&self) -> ReplyKind {
-                self.kind
-            }
-            fn payload(&self) -> &[u8] {
-                b"body"
-            }
-            fn err_encoding(&self) -> Option<(u32, Option<&[u8]>)> {
-                (self.kind == ReplyKind::Err).then_some(TEXT_UTF8)
-            }
-            fn put_encoding(&self) -> Option<(u32, Option<&[u8]>)> {
-                (self.kind == ReplyKind::Put).then_some(TEXT_UTF8)
-            }
-            fn timestamp_parts(&self) -> Option<TimestampParts<'_>> {
-                Some(TimestampParts {
+        fn parts_reply(kind: ReplyKind) -> ReplyRef<'static> {
+            ReplyRef {
+                encoding: (kind != ReplyKind::Del).then_some(TEXT_UTF8),
+                timestamp: Some(TimestampParts {
                     time: 0x99,
                     zid: &[5, 6],
-                })
+                }),
+                ..ReplyRef::new(1, "demo/r", kind, b"body")
             }
         }
 
         /// A Put reply's sample carries the value's encoding and the timestamp it holds as parts.
         #[test]
         fn a_put_replys_sample_carries_its_encoding_and_timestamp() {
-            let reply = reply_of(&PartsReply {
-                kind: ReplyKind::Put,
-            })
-            .expect("the key is one");
+            let reply = reply_of(&parts_reply(ReplyKind::Put)).expect("the key is one");
             let sample = reply.result().expect("a Put is a sample");
             assert_eq!(sample.encoding().to_string(), "text/plain;utf8");
             assert_eq!(
@@ -3899,10 +3965,7 @@ mod tokio_engine {
         /// An Err reply is an error with the error's encoding.
         #[test]
         fn an_err_reply_is_an_error_with_its_encoding() {
-            let reply = reply_of(&PartsReply {
-                kind: ReplyKind::Err,
-            })
-            .expect("an error needs no key");
+            let reply = reply_of(&parts_reply(ReplyKind::Err)).expect("an error needs no key");
             let error = reply.result().expect_err("an Err is an error");
             assert_eq!(error.encoding().to_string(), "text/plain;utf8");
             assert_eq!(error.payload().to_bytes().as_ref(), b"body");
@@ -4007,9 +4070,6 @@ mod tokio_engine {
         ordered: Arc<Ordered<Reply>>,
         /// What the replies of every leg are consolidated by, when the query asks for it.
         consolidator: Option<Consolidator>,
-        /// What stops the legs, held for as long as the query is under way: whoever keeps a
-        /// `Weak` of it reads the end of the query in it.
-        _fan: Option<Arc<CancellableFan>>,
     }
 
     impl ReplyDelivery {
@@ -4208,12 +4268,12 @@ mod tokio_engine {
 
     /// Have the callback of the query tell, when it is dropped with the last leg, whoever waits on
     /// its end: the `token` it was made with, which it is also tied to (cancelling the token
-    /// cancels every leg through `fan`, and a token that was cancelled refuses the query), and the
-    /// querier that asks it, through `notifier`.
+    /// cancels every leg through the query's own token, `query_token`, and a token that was
+    /// cancelled refuses the query), and the querier that asks it, through `notifier`.
     #[cfg(feature = "unstable")]
     fn tie_to_end(
         token: Option<CancellationToken>,
-        fan: Option<&Arc<CancellableFan>>,
+        query_token: Option<&QueryToken>,
         notifier: Option<SyncGroupNotifier>,
         callback: &mut Callback<Reply>,
     ) -> ZResult<()> {
@@ -4223,12 +4283,15 @@ mod tokio_engine {
             }
             return Ok(());
         };
-        let fan = fan.ok_or_else(|| zerror!("a query with a cancellation token has no fan"))?;
+        let query_token = query_token
+            .ok_or_else(|| zerror!("a query with a cancellation token has no token of its own"))?;
         if let Some(token_notifier) = token.notifier() {
+            // The cancel's wait for the query is the notifier's, let go of with the callback: the
+            // handler only starts the query's end.
             let on_cancel = {
-                let fan = Arc::clone(fan);
+                let query_token = query_token.clone();
                 move || {
-                    fan.cancel();
+                    query_token.cancel();
                     Ok(())
                 }
             };
@@ -4248,8 +4311,8 @@ mod tokio_engine {
     ///
     /// As with a sample, the payload is copied out of the frame. The qualities a response does
     /// not carry read as upstream reads them: the default quality of service, and no timestamp.
-    fn reply_of(view: &dyn ReplyView) -> ZResult<Reply> {
-        let reply = ReplyRef::of(view);
+    fn reply_of(view: &ReplyRef<'_>) -> ZResult<Reply> {
+        let reply = *view;
         // The stack of the response as the application is given it: what the nodes it crossed
         // recorded, and what this node recorded when the response arrived (the query's
         // `ReplyArrival` did, ahead of any consolidation).
@@ -4530,38 +4593,38 @@ mod tokio_engine {
     }
 }
 
-/// The fans of the queries a session has asked, held weakly: a query that has ended leaves an
+/// The tokens of the queries a session has asked, held weakly: a query that has ended leaves an
 /// entry that holds nothing. The ended ones are dropped from the list each time it has doubled
 /// since it was last pruned, which keeps a push constant in time on average and the list within a
 /// small multiple of the queries that are under way.
 #[derive(Default)]
 struct PendingQueries {
-    fans: Vec<std::sync::Weak<QueryFan>>,
+    tokens: Vec<QueryTokenWeak>,
     prune_at: usize,
 }
 
 impl PendingQueries {
     const FIRST_PRUNE: usize = 16;
 
-    fn push(&mut self, fan: std::sync::Weak<QueryFan>) {
-        if self.fans.len() >= self.prune_at.max(Self::FIRST_PRUNE) {
-            self.fans.retain(|fan| fan.strong_count() > 0);
-            self.prune_at = self.fans.len() * 2;
+    fn push(&mut self, token: QueryTokenWeak) {
+        if self.tokens.len() >= self.prune_at.max(Self::FIRST_PRUNE) {
+            self.tokens.retain(|token| token.upgrade().is_some());
+            self.prune_at = self.tokens.len() * 2;
         }
-        self.fans.push(fan);
+        self.tokens.push(token);
     }
 
-    fn into_live(self) -> impl Iterator<Item = Arc<QueryFan>> {
-        self.fans.into_iter().filter_map(|fan| fan.upgrade())
+    fn into_live(self) -> impl Iterator<Item = QueryToken> {
+        self.tokens.into_iter().filter_map(|token| token.upgrade())
     }
 }
 
 /// A querier of a session: its id, which is the engine's for its interest, and the queries it has
-/// asked, each by the fan that stops it while it is under way. A query that has ended is a fan
-/// nobody holds any more.
+/// asked, each by the token that stops it while it is under way. A query that has ended is a
+/// token nobody holds any more.
 struct QuerierEntry {
     id: Id,
-    pending: Vec<std::sync::Weak<QueryFan>>,
+    pending: Vec<QueryTokenWeak>,
 }
 
 /// The state of a session. A handle ([`Session`]) is one more reference to it, and the entities a
@@ -4632,7 +4695,7 @@ pub(crate) struct SessionInner {
     /// The queriers declared on the session and not undeclared, which a close lets go of, each
     /// with the queries it has asked that may still be under way.
     queriers: std::sync::Mutex<Vec<QuerierEntry>>,
-    /// The queries the session has asked that may still be under way, by the fan that stops each:
+    /// The queries the session has asked that may still be under way, by the token that stops each:
     /// the queries of the session itself and of its queriers alike. A close stops them all, as
     /// upstream's drops the state of every query it holds, so that the channel of a `get` that
     /// has not been answered ends with its session and does not wait for its timeout.
@@ -4770,11 +4833,12 @@ impl SessionInner {
         }
         admit_links(links, self.engine.session_policy())?;
         #[cfg(feature = "unstable")]
-        let fan = cancellation_token
-            .is_some()
-            .then(|| self.engine.new_query_fan());
+        let query_token = match cancellation_token {
+            Some(_) => Some(self.engine.new_query_token()?),
+            None => None,
+        };
         #[cfg(not(feature = "unstable"))]
-        let fan = None;
+        let query_token = None;
         let anchor: SessionAnchor = self.clone();
         let wire = key_expr.to_wire(&anchor);
         let suffix = (!wire.suffix.is_empty()).then(|| wire.suffix.to_string());
@@ -4787,7 +4851,7 @@ impl SessionInner {
             callback,
             #[cfg(feature = "unstable")]
             cancellation_token,
-            fan,
+            query_token,
             notifier: self.callbacks_drop_sync_group.notifier(),
         })
     }
@@ -5087,24 +5151,24 @@ impl SessionInner {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Remember the fan of a query that may be under way, for a close to stop.
-    fn track_query(&self, fan: &Arc<QueryFan>) {
+    /// Remember the token of a query that may be under way, for a close to stop.
+    fn track_query(&self, token: &QueryToken) {
         self.pending_queries
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .push(Arc::downgrade(fan));
+            .push(token.downgrade());
     }
 
     /// Stop every query that is under way: the callback of each is dropped and its channel ends.
     fn release_queries(&self) {
-        let fans = std::mem::take(
+        let tokens = std::mem::take(
             &mut *self
                 .pending_queries
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner()),
         );
-        for fan in fans.into_live() {
-            fan.cancel();
+        for token in tokens.into_live() {
+            token.cancel();
         }
     }
 
@@ -5120,8 +5184,8 @@ impl SessionInner {
     /// callbacks are dropped and whose channels end, as upstream's undeclaration removes them.
     fn end_querier(&self, entry: QuerierEntry) {
         self.engine.undeclare_querier(entry.id);
-        for fan in entry.pending.iter().filter_map(std::sync::Weak::upgrade) {
-            fan.cancel();
+        for token in entry.pending.iter().filter_map(QueryTokenWeak::upgrade) {
+            token.cancel();
         }
     }
 
@@ -5428,22 +5492,21 @@ impl SessionInner {
             ConsolidationMode::Auto => ConsolidationMode::Latest,
             mode => mode,
         };
-        // Every query is given a fan, because something may stop any of them before it ends by
-        // itself: a cancellation token, the undeclaration of the querier that asks it (which keeps
-        // the fans of the queries it has under way), and the close of the session, which keeps
-        // the fans of all of them.
-        let fan = Some(self.engine.new_query_fan());
-        if let Some(fan) = &fan {
-            self.track_query(fan);
-        }
-        if let (Some(id), Some(fan)) = (querier_id, &fan) {
+        // Every query is given a token of its own, because something may stop any of them before
+        // it ends by itself: a cancellation token, the undeclaration of the querier that asks it
+        // (which keeps the tokens of the queries it has under way), and the close of the session,
+        // which keeps the tokens of all of them.
+        let query_token = self.engine.new_query_token()?;
+        self.track_query(&query_token);
+        if let Some(id) = querier_id {
             let mut queriers = self.queriers();
             let Some(entry) = queriers.iter_mut().find(|entry| entry.id == id) else {
                 bail!("Unable to find querier");
             };
-            entry.pending.retain(|pending| pending.strong_count() > 0);
-            entry.pending.push(Arc::downgrade(fan));
+            entry.pending.retain(|pending| pending.upgrade().is_some());
+            entry.pending.push(query_token.downgrade());
         }
+        let query_token = Some(query_token);
         let anchor: SessionAnchor = self.clone();
         let wire = key_expr.to_wire(&anchor);
         let suffix = (!wire.suffix.is_empty()).then(|| wire.suffix.to_string());
@@ -5472,7 +5535,7 @@ impl SessionInner {
             callback,
             #[cfg(feature = "unstable")]
             cancellation_token,
-            fan,
+            query_token,
             querier_notifier,
             #[cfg(all(
                 feature = "unstable",
@@ -7484,7 +7547,7 @@ mod tests {
     }
 
     /// The `zext` member of the configuration is what the session runs under, and a configuration
-    /// with none runs under the build defaults.
+    /// with none runs as zenoh does.
     #[test]
     fn a_session_runs_under_the_policies_its_wz_member_states() {
         let value = another_overload();
@@ -7506,7 +7569,7 @@ mod tests {
         let plain = open(peer("c8a1a2")).wait().expect("opens");
         assert_eq!(
             *plain.0.engine.session_policy(),
-            wz_session_core::policy::SessionPolicy::defaults()
+            wz_session_core::policy::SessionPolicy::of_original(crate::api::config::STANDS_IN_FOR)
         );
     }
 
@@ -9685,7 +9748,7 @@ mod tests {
             callback: crate::api::handlers::Callback::from(|_reply: Reply| {}),
             #[cfg(feature = "unstable")]
             cancellation_token: None,
-            fan: None,
+            query_token: None,
             notifier: None,
         };
         let error = session
@@ -9970,10 +10033,10 @@ mod tests {
         assert!(!session.delete("demo/reach/a2").publisher.atomic);
     }
 
-    /// The snapshot of a session opened with the build defaults, which is what `open` resolves
-    /// until a run-time document is read.
+    /// The snapshot of a session opened with no document: zenoh's own values, which is what
+    /// `open` resolves until a run-time document is read.
     fn build_policy() -> Policy {
-        wz_session_core::policy::SessionPolicy::defaults()
+        wz_session_core::policy::SessionPolicy::of_original(crate::api::config::STANDS_IN_FOR)
     }
 
     #[test]
@@ -10876,7 +10939,7 @@ mod tests {
         use wz_capi_core::{
             faces::WireKey,
             runtime::{
-                reply_sink::ReplyView,
+                reply_sink::ReplyRef,
                 session::QueryOptions,
                 session_glue::{ConsolidationMode, QueryTarget},
             },
@@ -10888,12 +10951,12 @@ mod tests {
         const WAIT: Duration = Duration::from_secs(5);
 
         /// One reply, as a line.
-        fn line(view: &dyn ReplyView) -> String {
+        fn line(view: &ReplyRef<'_>) -> String {
             format!(
                 "{} {:?} {}",
-                view.keyexpr(),
-                view.kind(),
-                String::from_utf8_lossy(view.payload())
+                view.keyexpr,
+                view.kind,
+                String::from_utf8_lossy(view.payload)
             )
         }
 
@@ -10906,7 +10969,7 @@ mod tests {
                 unreachable!("these tests open peers")
             };
             let (into, guard) = (Arc::clone(&lines), ended.clone());
-            let callback = wz_capi_port::ReplyCallback::shared(move |view: &dyn ReplyView| {
+            let callback = wz_capi_port::ReplyCallback::shared(move |view: &ReplyRef<'_>| {
                 let _ = &guard;
                 into.lock().unwrap().push(line(view));
             });
@@ -15524,6 +15587,75 @@ mod tests {
             assert!(
                 none.recv_timeout(Duration::from_secs(2)).is_err(),
                 "nothing answers a key no queryable meets, and the channel ends"
+            );
+        }
+
+        /// A get of a router asked under a cancellation token is ended by the token's cancel while
+        /// the queryable of a peer still keeps the query: the router's query is ended by the id
+        /// the router asked it under, its channel ends unanswered, and the cancel returns once the
+        /// get's callback was let go of, long before the get's timeout. Turned red by a node's get
+        /// whose fan reaches nothing of the router's query (`router_ask` recording no undo), which
+        /// leaves the cancel waiting for the timeout.
+        #[cfg(feature = "unstable")]
+        #[test]
+        fn a_get_of_a_router_is_ended_by_its_cancellation_token() {
+            use std::sync::mpsc;
+            use std::time::Duration;
+
+            use crate::api::cancellation::CancellationToken;
+
+            const WAIT: Duration = Duration::from_secs(5);
+            let port = unautoselected_port();
+            let router = router("d3b0a1", port);
+            let peer = peer_of("d3b0a2", port);
+            assert_eq!(connected(&peer, 1).0.len(), 1, "the peer is linked");
+            let kept = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let keeper = kept.clone();
+            let _queryable = peer
+                .declare_queryable("demo/ct/**")
+                .callback(move |query| keeper.lock().unwrap().push(query))
+                .wait()
+                .expect("declares");
+            let token = CancellationToken::default();
+            // The declaration reaches the router a moment after the link: a get that meets no
+            // queryable ends at once, so the get is asked until the queryable keeps one.
+            let deadline = std::time::Instant::now() + WAIT;
+            let replies = loop {
+                let replies = router
+                    .get("demo/ct/a")
+                    .timeout(Duration::from_secs(60))
+                    .cancellation_token(token.clone())
+                    .wait()
+                    .expect("a router asks");
+                std::thread::sleep(Duration::from_millis(100));
+                if !kept.lock().unwrap().is_empty() {
+                    break replies;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the queryable of the peer is asked"
+                );
+            };
+            assert!(
+                matches!(replies.recv_timeout(Duration::from_millis(200)), Ok(None)),
+                "CONTROL: the kept query holds the get open"
+            );
+            let cancelling = token.clone();
+            let (cancelled_tx, cancelled) = mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = cancelled_tx.send(cancelling.cancel().wait());
+            });
+            cancelled
+                .recv_timeout(WAIT)
+                .expect("the cancellation returned before the get's timeout")
+                .expect("cancels");
+            assert!(
+                replies.recv_timeout(Duration::from_millis(200)).is_err(),
+                "the cancelled get's channel ended unanswered"
+            );
+            assert!(
+                !kept.lock().unwrap().is_empty(),
+                "the query is still kept: the cancel ended the get"
             );
         }
 

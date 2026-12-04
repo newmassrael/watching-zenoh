@@ -8,7 +8,6 @@
 
 use wz_capi_port::{Refusal, SessionEngine};
 use wz_session_core::key_catalogue::{EntityId, EntityKind, EntityRow, KeyCatalogue, KeyId};
-use wz_session_core::key_gate::Refusal as KeyRefusal;
 use wz_session_core::policy::{KeySet, SessionPolicy};
 
 use super::sim::{Sim, SimEngine};
@@ -92,7 +91,7 @@ fn a_closed_session_asks_the_catalogue_it_held_before_its_open() {
     assert_eq!(asked(&engine, "lab/ks/pub", EntityKind::Publisher), Ok(()));
     assert_eq!(
         asked(&engine, "lab/ks/out", EntityKind::Publisher),
-        Err(Refusal::KeyRoleNotDeclared),
+        Err(Refusal::KeyRoleUndeclared),
         "a key of the set no entity is declared on"
     );
     assert_eq!(
@@ -101,7 +100,7 @@ fn a_closed_session_asks_the_catalogue_it_held_before_its_open() {
     );
     assert_eq!(
         asked(&engine, "lab/ks/pub", EntityKind::Subscriber),
-        Err(Refusal::KeyRoleNotDeclared)
+        Err(Refusal::KeyRoleUndeclared)
     );
 }
 
@@ -135,10 +134,10 @@ fn a_refusal_is_one_byte_with_the_closed_key_set() {
     );
     assert_eq!(
         Refusal::from(KeyRefusal::RoleNotDeclared(EntityKind::Querier)),
-        Refusal::KeyRoleNotDeclared
+        Refusal::KeyRoleUndeclared
     );
     assert_eq!(
         Refusal::from(KeyRefusal::PeerUnknown),
-        Refusal::KeyRoleNotDeclared
+        Refusal::KeyRoleUndeclared
     );
 }

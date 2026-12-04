@@ -11,7 +11,7 @@ use wz_capi_port::{ReplyCallback, SessionEngine, WireKey};
 use wz_session_core::locality::Locality;
 use wz_session_core::query_options::QueryOptions;
 use wz_session_core::query_sink::AnswerParts;
-use wz_session_core::reply_sink::ReplyView;
+use wz_session_core::reply_sink::ReplyRef;
 
 use super::listen::{world_client, world_listening};
 use super::sim::{each_seed, HandedSession, Sim};
@@ -57,9 +57,9 @@ fn ask(sim: &Sim, session: &dyn SessionEngine, opts: &QueryOptions) -> (usize, V
                 of: wz_capi_port::GetOf::Query(opts),
             },
             None,
-            ReplyCallback::shared(move |view: &dyn ReplyView| {
+            ReplyCallback::shared(move |view: &ReplyRef<'_>| {
                 let _held = &end;
-                into.lock().unwrap().push(view.keyexpr().to_owned());
+                into.lock().unwrap().push(view.keyexpr.to_owned());
             }),
         )
         .expect("the engine asks an addressed get");

@@ -4,7 +4,6 @@
 use super::*;
 use crate::plane_lock::StdLocks;
 use crate::session_tables::{Absent, Present};
-use crate::wire_id::RequestId;
 use alloc::sync::Arc;
 use core::ptr::NonNull;
 use std::format;
@@ -68,9 +67,9 @@ impl SampleCall for Call {
 }
 
 impl ReplyCall for Call {
-    fn hand(&self, reply: &dyn ReplyView) {
+    fn hand(&self, reply: &ReplyRef<'_>) {
         self.log
-            .note(format!("{} reply {}", self.row, reply.keyexpr()));
+            .note(format!("{} reply {}", self.row, reply.keyexpr));
     }
 }
 
@@ -344,49 +343,16 @@ fn a_rounds_tables_placed_in_a_region_take_its_rows_at_most() {
 }
 
 /// A sample on `key` with no payload.
-struct Sample(&'static str);
-
-impl SampleView for Sample {
-    fn keyexpr(&self) -> &str {
-        self.0
-    }
-
-    fn payload(&self) -> &[u8] {
-        &[]
-    }
-
-    fn kind(&self) -> SampleKind {
-        SampleKind::Put
-    }
-
-    fn reliability(&self) -> Reliability {
-        Reliability::BestEffort
-    }
+fn put_on(key: &'static str) -> SampleRef<'static> {
+    SampleRef::new(key, &[], SampleKind::Put, Reliability::BestEffort)
 }
 
 /// A sample on `key` with no payload that holds its sender: sent reliably, with `block`.
-struct Blocking(&'static str);
-
-impl SampleView for Blocking {
-    fn keyexpr(&self) -> &str {
-        self.0
-    }
-
-    fn payload(&self) -> &[u8] {
-        &[]
-    }
-
-    fn kind(&self) -> SampleKind {
-        SampleKind::Put
-    }
-
-    fn reliability(&self) -> Reliability {
-        Reliability::Reliable
-    }
-
-    fn qos(&self) -> Option<QosLevel> {
+fn blocking(key: &'static str) -> SampleRef<'static> {
+    SampleRef {
         // The data priority, with the `nodrop` bit: congestion control `block`.
-        Some(QosLevel::from_raw(0x05 | 0x08))
+        qos: Some(QosLevel::from_raw(0x05 | 0x08)),
+        ..SampleRef::new(key, &[], SampleKind::Put, Reliability::Reliable)
     }
 }
 
@@ -398,7 +364,7 @@ impl SampleView for Blocking {
 unsafe fn fan_out<C: RoundCalls<Subscriber = Call>>(
     round: &Round<C>,
     rows: &[u32],
-    sample: &dyn SampleView,
+    sample: &SampleRef<'_>,
     log: &Arc<Log>,
 ) {
     for (at, row) in rows.iter().enumerate() {
@@ -417,28 +383,8 @@ fn query(key: &'static str) -> QueryRef<'static> {
 }
 
 /// A reply on `key` with no payload.
-struct Reply(&'static str);
-
-impl ReplyView for Reply {
-    fn rid(&self) -> RequestId {
-        5
-    }
-
-    fn keyexpr(&self) -> &str {
-        self.0
-    }
-
-    fn kind(&self) -> ReplyKind {
-        ReplyKind::Put
-    }
-
-    fn payload(&self) -> &[u8] {
-        &[]
-    }
-
-    fn err_encoding(&self) -> Option<(u32, Option<&[u8]>)> {
-        None
-    }
+fn reply(key: &'static str) -> ReplyRef<'static> {
+    ReplyRef::new(5, key, ReplyKind::Put, &[])
 }
 
 /// What answers the queries a round hands out: it notes each one's key and generation.
@@ -521,8 +467,8 @@ fn a_round_of_one_thread_takes_one_record_at_a_time() {
     // is.
     unsafe {
         assert!(single.has_room(room), "an empty round takes a record");
-        fan_out(&threads, &[1], &Sample("k/1"), &log);
-        fan_out(&single, &[2], &Sample("k/2"), &log);
+        fan_out(&threads, &[1], &put_on("k/1"), &log);
+        fan_out(&single, &[2], &put_on("k/2"), &log);
         assert!(
             threads.has_room(room),
             "CONTROL: a round of threads takes the next while it has room"
@@ -556,7 +502,7 @@ fn a_capture_hands_out_the_calls_only_where_the_round_keeps_captures() {
     // SAFETY: the test is the round's one writer, as a holder of the session's lock is.
     let mut captured = unsafe {
         kept.capture();
-        kept.offer_sample(call, &Sample("k/1"), true);
+        kept.offer_sample(call, &put_on("k/1"), true);
         kept.captured()
     };
     assert_eq!(captured.len(), 1, "the put is handed the call");
@@ -577,7 +523,7 @@ fn a_capture_hands_out_the_calls_only_where_the_round_keeps_captures() {
     // SAFETY: as above.
     let captured = unsafe {
         lean.capture();
-        lean.offer_sample(call, &Sample("k/2"), true);
+        lean.offer_sample(call, &put_on("k/2"), true);
         lean.captured()
     };
     assert!(captured.is_empty(), "the put is handed no call");
@@ -596,7 +542,7 @@ fn a_round_handed_out_is_told_to_its_tally() {
     let call = Call { row: 1, log };
     // SAFETY: the test is the round's one writer, as a holder of the session's lock is.
     unsafe {
-        kept.offer_sample(call, &Sample("k/1"), true);
+        kept.offer_sample(call, &put_on("k/1"), true);
         kept.seal();
     }
     assert!(kept.deliver());
@@ -626,7 +572,7 @@ fn a_sample_with_no_room_or_no_place_is_refused_and_its_call_ended() {
     let unplaced = round::<Lean>();
     let long: &'static str = "k".repeat(2 * caps::MAX_KEYEXPR_BYTES + 1).leak();
     // SAFETY: the test is the round's one writer, as a holder of the session's lock is.
-    unsafe { unplaced.offer_sample(call(1), &Sample(long), true) };
+    unsafe { unplaced.offer_sample(call(1), &put_on(long), true) };
     assert_eq!(
         unplaced.counts(),
         RoundCounts {
@@ -645,11 +591,11 @@ fn a_sample_with_no_room_or_no_place_is_refused_and_its_call_ended() {
     unsafe {
         for row in 0..room {
             let key: &'static str = format!("k/{row}").leak();
-            full.offer_sample(call(2), &Sample(key), true);
+            full.offer_sample(call(2), &put_on(key), true);
         }
-        full.offer_sample(call(3), &Sample("k/past"), true);
+        full.offer_sample(call(3), &put_on("k/past"), true);
         full.seal();
-        full.offer_sample(call(4), &Sample("k/sealed"), true);
+        full.offer_sample(call(4), &put_on("k/sealed"), true);
     }
     assert_eq!(
         full.counts(),
@@ -682,7 +628,7 @@ fn a_gated_record_with_a_part_past_the_rounds_keys_is_counted_and_not_a_defect()
     #[cfg(debug_assertions)]
     lean.offering_gated(true);
     // SAFETY: the test is the round's one writer, as a holder of the session's lock is.
-    unsafe { lean.offer_sample(call, &Blocking(long), true) };
+    unsafe { lean.offer_sample(call, &blocking(long), true) };
     #[cfg(debug_assertions)]
     lean.offering_gated(false);
     assert_eq!(
@@ -709,7 +655,7 @@ fn a_reply_is_held_where_replies_are_kept_and_refused_where_they_are_not() {
     let kept = round::<Kept>();
     // SAFETY: the test is the round's one writer, as a holder of the session's lock is.
     unsafe {
-        kept.offer_reply(call(4), &Reply("r/1"));
+        kept.offer_reply(call(4), &reply("r/1"));
         kept.seal();
     }
     assert!(kept.deliver());
@@ -719,7 +665,7 @@ fn a_reply_is_held_where_replies_are_kept_and_refused_where_they_are_not() {
     let lean = round::<Lean>();
     // SAFETY: the test is the round's one writer, as a holder of the session's lock is.
     unsafe {
-        lean.offer_reply(call(4), &Reply("r/2"));
+        lean.offer_reply(call(4), &reply("r/2"));
         lean.seal();
     }
     assert!(!lean.deliver(), "nothing was held");
@@ -744,10 +690,10 @@ fn a_columns_record_is_handed_in_the_rounds_order_with_its_samples() {
     let kept = round_of::<Kept>(4, 8);
     // SAFETY: the test is the round's one writer, as a holder of the session's lock is.
     let offered = unsafe {
-        fan_out(&kept, &[1], &Sample("k/a"), &log);
+        fan_out(&kept, &[1], &put_on("k/a"), &log);
         let held = kept.offer_column(call(1), ColumnOut::Held(3));
         let missed = kept.offer_column(call(1), ColumnOut::Miss { source, nb: 2 });
-        fan_out(&kept, &[1], &Sample("k/b"), &log);
+        fan_out(&kept, &[1], &put_on("k/b"), &log);
         kept.seal();
         (held, missed)
     };
@@ -768,7 +714,7 @@ fn a_columns_record_is_handed_in_the_rounds_order_with_its_samples() {
     let sealed = round::<Kept>();
     // SAFETY: as above.
     let late = unsafe {
-        fan_out(&sealed, &[2], &Sample("k/c"), &log);
+        fan_out(&sealed, &[2], &put_on("k/c"), &log);
         sealed.seal();
         sealed.offer_column(call(1), ColumnOut::Held(0))
     };
@@ -796,9 +742,9 @@ fn a_machines_sample_keeps_its_order_while_the_put_captures() {
     // SAFETY: the test is the round's one writer, as a holder of the session's lock is.
     let captured = unsafe {
         kept.capture();
-        kept.offer_sample(call(2), &Sample("k/a"), true);
+        kept.offer_sample(call(2), &put_on("k/a"), true);
         let held = kept.offer_column(call(1), ColumnOut::Held(3));
-        kept.offer_sample_held(call(1), &SampleRef::of(&Sample("k/a")), true);
+        kept.offer_sample_held(call(1), &put_on("k/a"), true);
         let captured = kept.captured();
         kept.seal();
         assert!(held);
@@ -1103,7 +1049,7 @@ fn a_fan_out_past_the_callbacks_left_counts_and_ends_each_call_past_them() {
     let rows: Vec<u32> = (1..=room as u32 + 2).collect();
     // SAFETY: the test is the round's one writer, as a holder of the session's lock is.
     unsafe {
-        fan_out(&round, &rows, &Sample("k/a"), &log);
+        fan_out(&round, &rows, &put_on("k/a"), &log);
         round.seal();
     }
     assert_eq!(
@@ -1136,9 +1082,9 @@ fn a_fan_out_with_no_record_left_counts_every_call() {
     let round = round_of::<Kept>(1, 4);
     // SAFETY: the test is the round's one writer, as a holder of the session's lock is.
     unsafe {
-        fan_out(&round, &[1], &Sample("k/a"), &log);
-        fan_out(&round, &[2, 3, 4], &Sample("k/b"), &log);
-        fan_out(&round, &[5, 6], &Blocking("k/c"), &log);
+        fan_out(&round, &[1], &put_on("k/a"), &log);
+        fan_out(&round, &[2, 3, 4], &put_on("k/b"), &log);
+        fan_out(&round, &[5, 6], &blocking("k/c"), &log);
         round.seal();
     }
     assert_eq!(
@@ -1164,10 +1110,10 @@ fn a_fan_out_offered_to_a_sealed_round_counts_every_call() {
     let round = round_of::<Lean>(4, 4);
     // SAFETY: the test is the round's one writer, as a holder of the session's lock is.
     unsafe {
-        fan_out(&round, &[1], &Sample("k/a"), &log);
+        fan_out(&round, &[1], &put_on("k/a"), &log);
         round.seal();
-        fan_out(&round, &[2, 3], &Sample("k/b"), &log);
-        fan_out(&round, &[4, 5, 6], &Blocking("k/c"), &log);
+        fan_out(&round, &[2, 3], &put_on("k/b"), &log);
+        fan_out(&round, &[4, 5, 6], &blocking("k/c"), &log);
     }
     assert_eq!(
         round.counts(),
@@ -1192,7 +1138,7 @@ fn a_fan_out_of_a_sample_with_no_place_counts_every_call_unplaced() {
     let long: &'static str = "k".repeat(2 * caps::MAX_KEYEXPR_BYTES + 1).leak();
     // SAFETY: the test is the round's one writer, as a holder of the session's lock is.
     unsafe {
-        fan_out(&round, &[1, 2, 3], &Sample(long), &log);
+        fan_out(&round, &[1, 2, 3], &put_on(long), &log);
         round.seal();
     }
     assert_eq!(
@@ -1218,9 +1164,9 @@ fn each_fan_out_is_one_record_handed_in_the_order_its_rows_came() {
     let round = round_of::<Kept>(4, 8);
     // SAFETY: the test is the round's one writer, as a holder of the session's lock is.
     unsafe {
-        fan_out(&round, &[1, 2], &Sample("k/a"), &log);
-        fan_out(&round, &[2, 1], &Sample("k/b"), &log);
-        fan_out(&round, &[3], &Sample("k/a"), &log);
+        fan_out(&round, &[1, 2], &put_on("k/a"), &log);
+        fan_out(&round, &[2, 1], &put_on("k/b"), &log);
+        fan_out(&round, &[3], &put_on("k/a"), &log);
         round.seal();
     }
     assert!(round.deliver());
@@ -1253,7 +1199,7 @@ fn a_captured_fan_out_hands_every_call_in_order() {
     // SAFETY: the test is the round's one writer, as a holder of the session's lock is.
     let mut captured = unsafe {
         round.capture();
-        fan_out(&round, &[3, 1, 2], &Sample("k/a"), &log);
+        fan_out(&round, &[3, 1, 2], &put_on("k/a"), &log);
         round.captured()
     };
     let rows: Vec<u32> = captured.iter().map(|call| call.row).collect();
@@ -1298,8 +1244,8 @@ fn a_round_of_one_thread_keeps_two_records_in_itself_and_refuses_a_third() {
             "no room for more records than one message makes"
         );
         for (row, key) in [(1, "k/1"), (2, "k/2"), (3, "k/3")] {
-            fan_out(&threads, &[row], &Sample(key), &log);
-            fan_out(&single, &[row + 10], &Sample(key), &log);
+            fan_out(&threads, &[row], &put_on(key), &log);
+            fan_out(&single, &[row + 10], &put_on(key), &log);
         }
         threads.seal();
         single.seal();
@@ -1534,7 +1480,7 @@ impl RoundCalls for Grouped {
 #[test]
 fn a_given_back_group_buffer_is_kept_while_a_record_reads_in_it() {
     use crate::byte_cells::{ByteCells, ByteSource};
-    use crate::sink::BorrowedSample;
+    use crate::sink::SampleRef;
 
     static RX: ByteCells<16, 2> = ByteCells::new();
     let round = round::<Grouped>();
@@ -1545,12 +1491,12 @@ fn a_given_back_group_buffer_is_kept_while_a_record_reads_in_it() {
     // SAFETY: the first two bytes of the buffer, which the claim holds until it is given back and
     // the round, which keeps it, lets go of it after the delivery read them.
     let datagram = unsafe { core::slice::from_raw_parts(base.cast_const(), 2) };
-    let sample = BorrowedSample {
-        keyexpr: "demo/round",
-        payload: datagram,
-        kind: SampleKind::Put,
-        reliability: Reliability::BestEffort,
-    };
+    let sample = SampleRef::new(
+        "demo/round",
+        datagram,
+        SampleKind::Put,
+        Reliability::BestEffort,
+    );
     let call = At {
         row: 1,
         seen: seen.clone(),
@@ -1623,13 +1569,13 @@ fn a_round_counted_on_use_takes_its_rows_at_its_first_record() {
     let log = Arc::new(Log::default());
     // SAFETY (each block): the test is the round's one writer, as a holder of the session's lock
     // is.
-    unsafe { fan_out(&round, &[1], &Sample("k/1"), &log) };
+    unsafe { fan_out(&round, &[1], &put_on("k/1"), &log) };
     assert_eq!(
         rows_taken(&round),
         (true, true),
         "the first record took the rows"
     );
-    unsafe { fan_out(&round, &[2], &Sample("k/2"), &log) };
+    unsafe { fan_out(&round, &[2], &put_on("k/2"), &log) };
     assert_eq!(
         round.counts(),
         RoundCounts {
@@ -1665,7 +1611,7 @@ fn a_record_whose_rows_the_heap_refuses_is_counted_unplaced() {
     // SAFETY (each block): the test is the round's one writer, as a holder of the session's lock
     // is, and the key is static, so it lies where it is while the round reads it.
     unsafe { round.set_lending(Some(LENT_KEY.as_bytes())) };
-    crate::test_heap::refused(|| unsafe { round.offer_sample(first, &Blocking(LENT_KEY), true) });
+    crate::test_heap::refused(|| unsafe { round.offer_sample(first, &blocking(LENT_KEY), true) });
     assert_eq!(
         round.counts(),
         RoundCounts {
@@ -1681,7 +1627,7 @@ fn a_record_whose_rows_the_heap_refuses_is_counted_unplaced() {
         log: log.clone(),
     };
     unsafe {
-        round.offer_sample(second, &Blocking(LENT_KEY), true);
+        round.offer_sample(second, &blocking(LENT_KEY), true);
         round.seal();
     }
     assert!(round.deliver());

@@ -7,6 +7,7 @@
 
 use super::*;
 use wz_runtime_coop::faces::{Dial, DialNamed};
+use wz_runtime_coop::stream_link::DialPeer;
 // The work form's engine names these for every build; a read that steps each face where it lies
 // names them here.
 use wz_session_core::link_life::{LinkInput, LinkPhase};
@@ -143,10 +144,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         if !make_row(self, held.at()) {
             return Err(Refusal::FacesFull);
         }
-        let begun = self
-            .engine
-            .transport
-            .begin_dial(self.engine.transport.endpoints.dial_text(row));
+        let peer = DialPeer::in_row(self.engine.transport.endpoints.dial_text(row), row);
+        let begun = self.engine.transport.begin_dial(peer);
         if let (Err(why), OpenRetry::Once) = (&begun, retry) {
             return Err(*why);
         }
@@ -217,7 +216,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         }
         // The dial is begun here and asked at each step, as the dial role's is: the session is
         // held here, and a connection is not waited for while it is.
-        let begun = self.engine.transport.begin_dial(named.as_str())?;
+        let begun = self
+            .engine
+            .transport
+            .begin_dial(DialPeer::of(named.as_str()))?;
         self.engine.transport.links.advance_face_id();
         let at = held.at();
         // Its life dials its one endpoint once: the dial begun above is that dial, under way, and

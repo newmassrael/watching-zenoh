@@ -17,7 +17,7 @@ use std::sync::{Arc, Weak};
 #[cfg(any(feature = "query", feature = "liveliness-get"))]
 use wz_capi_port::ReplyCallback;
 #[cfg(any(feature = "query", feature = "liveliness-get"))]
-use wz_session_core::reply_sink::ReplyView;
+use wz_session_core::reply_sink::ReplyRef;
 
 /// The session's own gets that still hold their callback: how many, and each, held weakly, which
 /// the close ends.
@@ -87,7 +87,7 @@ struct Get(Mutex<Option<Arc<Counted>>>);
 #[cfg(any(feature = "query", feature = "liveliness-get"))]
 impl Get {
     /// Hand `reply` to the get's callback, outside the get's lock; nothing once it was ended.
-    fn call(&self, reply: &dyn ReplyView) {
+    fn call(&self, reply: &ReplyRef<'_>) {
         let held = self
             .0
             .lock()
@@ -141,11 +141,7 @@ mod tests {
                 self.0.store(true, Ordering::SeqCst);
             }
         }
-        unsafe fn no_reply(
-            _owner: *mut core::ffi::c_void,
-            _reply: &dyn wz_session_core::reply_sink::ReplyView,
-        ) {
-        }
+        unsafe fn no_reply(_owner: *mut core::ffi::c_void, _reply: &ReplyRef<'_>) {}
         unsafe fn no_end(_owner: *mut core::ffi::c_void, _tag: u64) {}
 
         let live = Arc::new(LiveGets::default());
@@ -196,24 +192,12 @@ mod tests {
                 self.0.fetch_add(1, Ordering::SeqCst);
             }
         }
-        struct NoReply;
-        impl ReplyView for NoReply {
-            fn rid(&self) -> wz_session_core::wire_id::RequestId {
-                1
-            }
-            fn keyexpr(&self) -> &str {
-                "demo/end"
-            }
-            fn kind(&self) -> wz_session_core::reply_sink::ReplyKind {
-                wz_session_core::reply_sink::ReplyKind::Put
-            }
-            fn payload(&self) -> &[u8] {
-                b""
-            }
-            fn err_encoding(&self) -> Option<(u32, Option<&[u8]>)> {
-                None
-            }
-        }
+        let no_reply = ReplyRef::new(
+            1,
+            "demo/end",
+            wz_session_core::reply_sink::ReplyKind::Put,
+            b"",
+        );
 
         let live = Arc::new(LiveGets::default());
         let (ends, calls) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
@@ -222,7 +206,7 @@ mod tests {
             let _ = &end;
             called.fetch_add(1, Ordering::SeqCst);
         }));
-        leg.call(&NoReply);
+        leg.call(&no_reply);
         assert_eq!(
             calls.load(Ordering::SeqCst),
             1,
@@ -235,7 +219,7 @@ mod tests {
             "the end was handed out at once"
         );
         live.join();
-        leg.call(&NoReply);
+        leg.call(&no_reply);
         assert_eq!(
             calls.load(Ordering::SeqCst),
             1,

@@ -17,7 +17,7 @@
  * Include the drop-in header of the library first; the declarations use its types.
  *
  * A door of a capability a build may leave out is declared under the macro
- * the build's config.h states that capability with (WZ_FEATURE_*, or one of
+ * the build's config.h states that capability with (ZEXT_FEATURE_*, or one of
  * zenoh-pico's Z_FEATURE_* switches), so the header declares what the library
  * it is installed with exports: a call of a door that library does not have
  * fails to compile rather than to link. Only the functions are guarded; the

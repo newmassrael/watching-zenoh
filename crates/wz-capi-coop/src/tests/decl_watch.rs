@@ -208,7 +208,7 @@ mod watched {
         use wz_capi_port::{SubscriberSink, WireKey};
         use wz_session_core::locality::Locality;
         use wz_session_core::round::ONE_THREAD_RECORDS;
-        use wz_session_core::sink::SampleView;
+        use wz_session_core::sink::SampleRef;
 
         const KEYS: [&str; 4] = ["demo/w/a", "demo/w/b", "demo/w/c", "demo/w/d"];
         const _: () = assert!(KEYS.len() > ONE_THREAD_RECORDS);
@@ -223,7 +223,7 @@ mod watched {
                 None,
                 wz_capi_port::EntityOrder::Subscriber {
                     allowed_origin: Locality::Any,
-                    sink: SubscriberSink::shared(move |_: &dyn SampleView| {
+                    sink: SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         into.lock().unwrap().push("sample".to_owned());
                     }),
                 },
@@ -714,7 +714,7 @@ mod watched {
     fn a_declaration_is_told_ahead_of_the_sample_sent_after_it() {
         use wz_capi_port::{SubscriberSink, WireKey};
         use wz_session_core::locality::Locality;
-        use wz_session_core::sink::SampleView;
+        use wz_session_core::sink::SampleRef;
 
         let router = Router::start(CatchAll::None);
         let engine = open(&router);
@@ -743,7 +743,7 @@ mod watched {
                     allowed_origin: Locality::Any,
                     sink: {
                         let order = Arc::clone(&order);
-                        SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                        SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                             order.lock().unwrap().push("sample");
                         })
                     },

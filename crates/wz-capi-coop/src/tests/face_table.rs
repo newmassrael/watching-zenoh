@@ -19,7 +19,7 @@ use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::query_mode::ConsolidationMode;
 use wz_session_core::reply_sink::ReplyKind;
-use wz_session_core::sink::SampleView;
+use wz_session_core::sink::SampleRef;
 
 use super::get::{ask, remote_get, settle};
 use super::sim::{each_seed, Sim};
@@ -66,7 +66,7 @@ fn a_declaration_and_a_put_reach_every_face() {
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(|_: &dyn SampleView| {}),
+                sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
             },
         )
     };
@@ -142,7 +142,7 @@ fn a_get_is_asked_of_every_face_and_ends_with_the_last_final() {
         // Both faces answer on the asked key: with no consolidation each answer is handed as it
         // comes, where the default (latest) holds them to the get's end and keeps one.
         let opts = remote_get().with_consolidation(ConsolidationMode::None);
-        let (issued, leg) = ask(&engine, "demo/g/a", &opts, None, None);
+        let (issued, leg) = ask(&engine, "demo/g/a", &opts, None);
         assert_eq!(issued, Ok(2), "one leg for each face");
         sim.reads_until(&engine, "the first face's reply", || {
             !leg.lock().unwrap().replies.is_empty()

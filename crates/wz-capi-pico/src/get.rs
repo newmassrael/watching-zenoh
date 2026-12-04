@@ -132,14 +132,13 @@
 use core::ffi::c_void;
 use wz_capi_port::lodge::Strong;
 
-use wz_capi_port::cancellation::{CancellableFan, CancellationToken, TokenRef};
+use wz_capi_port::cancellation::{CancellationToken, TokenRef};
 use wz_capi_port::{Refusal, ReplyCallback};
 use wz_session_core::link_restriction::LinkRestriction;
 use wz_session_core::locality::Locality;
 use wz_session_core::query_mode::{ConsolidationMode, QueryTarget};
 use wz_session_core::query_options::QueryOptionsOf;
-use wz_session_core::reply_sink::{ReplyKind, ReplyView};
-use wz_session_core::value_records::ReplyRef;
+use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
 
 use crate::abi::{z_loaned_bytes_t, z_loaned_keyexpr_t, z_moved_bytes_t};
 use crate::door_links::DoorLinks;
@@ -225,7 +224,7 @@ pub struct z_loaned_reply_err_t {
 
 /// The owned marshal behind a borrowed `z_loaned_reply_t` during one callback.
 ///
-/// Its sample reads the reply's parts where the wz [`ReplyView`] holds them, and a kept reply
+/// Its sample reads the reply's parts where the wz [`ReplyRef`] lends them, and a kept reply
 /// copies them ([`Self::deep_copy_into`]). The Ok arm reuses [`SampleMarshal`] because `z_reply_ok` must hand back a
 /// `z_loaned_sample_t` — so the sample accessors serve this plane unchanged.
 ///
@@ -343,8 +342,8 @@ impl ReplyMarshal {
     ///
     /// # Safety
     /// The marshal is dropped before the borrow of `view` ends.
-    unsafe fn new(view: &dyn ReplyView) -> Self {
-        let view = ReplyRef::of(view);
+    unsafe fn new(view: &ReplyRef<'_>) -> Self {
+        let view = *view;
         let kind = view.kind;
         let is_ok = !matches!(kind, ReplyKind::Err);
         // A Del reply carries no payload bytes; an Err's payload is the error
@@ -672,7 +671,7 @@ pub(crate) fn reply_callback(
     /// # Safety
     /// `call` is a reply callback `erase_reply_call` erased, and the port's contract for a call
     /// of the get's callback holds.
-    unsafe fn marshal(call: wz_capi_port::CCall, context: *mut c_void, view: &dyn ReplyView) {
+    unsafe fn marshal(call: wz_capi_port::CCall, context: *mut c_void, view: &ReplyRef<'_>) {
         // SAFETY: the caller's: `call` was erased from this type, and is called only as it.
         let call = unsafe {
             core::mem::transmute::<
@@ -706,13 +705,13 @@ fn erase_reply_call(
 /// Hand one reply to the C reply function `call` with `context`: the row judges each reply by
 /// the reading of the session's dialect, zenoh-pico's for this ABI, so this judges none again.
 ///
-/// Marshals the wz [`ReplyView`] into a borrowed `z_loaned_reply_t` and invokes
+/// Marshals the wz [`ReplyRef`] into a borrowed `z_loaned_reply_t` and invokes
 /// `call`. The marshal is valid only for that call — pico's contract, which is
 /// why the C side must copy anything it keeps.
 fn hand_reply(
     call: unsafe extern "C" fn(*mut z_loaned_reply_t, *mut c_void),
     context: *mut c_void,
-    view: &dyn ReplyView,
+    view: &ReplyRef<'_>,
 ) {
     // SAFETY: the marshal is dropped at the end of this call, inside the borrow of `view`.
     let mut marshal = unsafe { ReplyMarshal::new(view) };
@@ -1846,7 +1845,7 @@ pub(crate) fn issue_get(
         keyexpr,
         token,
         ext,
-        &mut |asked, fan, leg| {
+        &mut |asked, token, leg| {
             let ask = wz_capi_port::GetAsk {
                 keyexpr: asked,
                 wire: &wire,
@@ -1854,17 +1853,17 @@ pub(crate) fn issue_get(
             };
             let leg = leg.asked_for(owner);
             match filter {
-                Some(filter) => engine.get_through_filter(filter, ask, fan, leg),
-                None => engine.get(ask, fan, leg),
+                Some(filter) => engine.get_through_filter(filter, ask, token, leg),
+                None => engine.get(ask, token, leg),
             }
         },
     )
 }
 
-/// The engine's issue of one get, as [`fan_get_told`] hands it the key, the fan a token cancels
+/// The engine's issue of one get, as [`fan_get_told`] hands it the key, the token that cancels it
 /// and the get's one callback.
 pub(crate) type IssueGet<'a> =
-    dyn FnMut(&str, Option<&CancellableFan>, ReplyCallback) -> Result<usize, Refusal> + 'a;
+    dyn FnMut(&str, Option<TokenRef>, ReplyCallback) -> Result<usize, Refusal> + 'a;
 
 // Its tests ask a session of the cooperative engine that listens.
 #[cfg(all(test, not(feature = "engine-tokio"), feature = "peer"))]
@@ -1892,11 +1891,15 @@ pub(crate) fn fan_get(
 /// engine's one get ([`wz_capi_port::SessionEngine::get`]): the tokio engine's registry fan,
 /// shared with the zenoh-c ABI, or the cooperative engine's links, groups and own queryables.
 ///
-/// A get with no token and no told end is handed to the engine as its one callback, made of its
-/// C closure ([`reply_callback`]), and lies in no place: the engine's row of it is all it
-/// holds, and the engine's table of pending gets is what refuses one past its bound. A get with
-/// either lies in a place of its session's ([`GetPlace`], of `kind`): its callback, its
-/// registration on its token and how its end is told, so it takes no memory of its own. A session
+/// A get is handed to the engine with its token, which the engine registers the get's fan on
+/// before any leg is asked, keeping the fan in its own record of the get, so the door keeps no
+/// registration; a token already cancelling refuses the get (`Refusal::Cancelled`,
+/// `Z_ERR_CANCELLED`, as pico's `_z_query` answers the handler's refusal,
+/// `vendor/zenoh-pico/src/session/cancellation.c` @ `? Z_ERR_CANCELLED`). A get with no told end
+/// is handed as its one callback, made of its C closure ([`reply_callback`]), and lies in no
+/// place: the engine's row of it is all it holds, and the engine's table of pending gets is what
+/// refuses one past its bound. A told get lies in a place of its session's ([`GetPlace`], of
+/// `kind`): its callback and how its end is told, so it takes no memory of its own. A session
 /// with no place left refuses it, as pico refuses a pending query its heap cannot hold
 /// (`_Z_ERR_SYSTEM_OUT_OF_MEMORY`), the callback dropped, so the get is reported over with
 /// nothing sent. The engine is handed a callback over the place ([`get_callback`]), whose drop at
@@ -1919,10 +1922,9 @@ pub(crate) fn fan_get(
 /// (`src/net/primitives.c:560-562`).
 ///
 /// `issue` is the engine's call, handed `keyexpr`, the key the get asks under, which the engine
-/// keeps in the get's rows, the fan the engine tags the legs with, which lies in the place, and
-/// the get's callback: the engine's one get, of a query or of a liveliness snapshot.
-/// Both are asked in the one way, so the place, the cancellation, the callback's
-/// ownership and the order they are dropped in are stated once.
+/// keeps in the get's rows, the get's token, and the get's callback: the engine's one get, of a
+/// query or of a liveliness snapshot. Both are asked in the one way, so the place, the
+/// cancellation, the callback's ownership and the order they are dropped in are stated once.
 /// It is compiled once: `issue` is a trait object, the edge where the two kinds part, so a
 /// build with both links one body of the fan and not a copy for each.
 pub(crate) fn fan_get_told(
@@ -1948,28 +1950,15 @@ pub(crate) fn fan_get_told(
         let _ = ext;
         false
     };
-    let issued = if token.is_none() && !told {
+    // The token is the get's, handed to the engine, which registers the get's fan on it before
+    // any leg is asked and keeps it with its own record of the get, after its callback.
+    let issued = if !told {
         // Nothing of the get is the door's to keep: its callback is all of it.
-        issue(keyexpr, None, callback)
+        issue(keyexpr, token, callback)
     } else {
         let Some(slot) = crate::object_slot::Slot::<GetRecord>::take_entity(engine, kind) else {
             return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
         };
-        // R311y575 — the cancellation is registered BEFORE the first face is
-        // issued, which is upstream's ordering
-        // (`vendor/zenoh-pico/src/net/primitives.c:606-609`: register the
-        // cancellation under the session mutex, THEN `_z_send_n_msg`). Registering
-        // afterwards would leave a window in which a token cancelled mid-fan left
-        // live pending queries behind.
-        //
-        // R2949 — the registration lies in the get's place, so it drops only when the
-        // get's callback lets the place go, after the C closure, and the token's `cancel`
-        // waits for that, as pico's `_z_sync_group_wait` does.
-        //
-        // The fan is the registration: it lies in the place, and is linked into the token's
-        // list where it lies, so registering takes no memory. A told get with no token has
-        // none: no engine is handed one and no token holds one.
-        let cancellable = token.is_some();
         // SAFETY: the place is sized and aligned for a record and holds none, and a whole one is
         // written there.
         let place = unsafe {
@@ -1977,7 +1966,6 @@ pub(crate) fn fan_get_told(
                 at.write(GetRecord {
                     program: core::mem::ManuallyDrop::new(GetPlace {
                         callback,
-                        fan: cancellable.then(CancellableFan::new),
                         #[cfg(feature = "get-options")]
                         told: door.map(crate::get_end::DoorTold::told_end),
                     }),
@@ -1988,32 +1976,8 @@ pub(crate) fn fan_get_told(
         if let Some(door) = door {
             door.placed(place);
         }
-        // SAFETY: the place was filled just above and no callback of it is made yet, so it
-        // stands here; the fan read here does not move until the place is given back, which
-        // drops it, and the engine reads it only while it holds the get's callback.
-        let fan = unsafe { &(*place).program }.fan.as_ref();
-        if let (Some(token), Some(fan)) = (token, fan) {
-            // SAFETY: the fan lies in the place, where it stays until the place is given back,
-            // and no engine has it yet.
-            if !unsafe { fan.register(token) } {
-                // ALREADY CANCELLED. Upstream's
-                // `_z_cancellation_token_add_on_cancel_handler` answers
-                // `Z_ERR_CANCELLED` here, `_z_query` unregisters the pending
-                // query it had just created and returns that error, and NO
-                // Query reaches the wire
-                // (`src/session/cancellation.c:171-181`,
-                // `src/net/primitives.c:606-629`). The place goes back with no callback
-                // made, so the C `drop(context)` still runs: the get is reported over,
-                // as upstream's `_z_unregister_pending_query` rollback reports it. It goes back
-                // by the body a callback's end gives it back by, so the place's drop is compiled
-                // once.
-                // SAFETY: no callback of the place was made: the door gives it back once, here.
-                unsafe { end_get(place.cast::<c_void>()) };
-                return crate::result::Z_ERR_CANCELLED;
-            }
-        }
         // SAFETY: the place was filled just above, and its one callback is made here.
-        issue(keyexpr, fan, unsafe { get_callback(place) })
+        issue(keyexpr, token, unsafe { get_callback(place) })
     };
     // R2959 — a declared key goes out as its alias where the leg can name one, and the row's
     // reply gate still matches the literal. The engine drops the callback once the get is over,
@@ -2026,18 +1990,12 @@ pub(crate) fn fan_get_told(
     }
 }
 
-/// The record of one get the program issued with a token or a told end, the program's kind of its
-/// row's (`GetRecord::program`), held by the callback over it ([`get_callback`]), whose drop at
-/// the get's end gives the row back: the get's one callback is dropped, its C `drop(context)`
-/// runs, and the get is over.
-///
-/// R2949 — the DROP ORDER is the contract: fields drop in declaration order, so
-/// the get's callback, whose drop is the C closure's, goes before the fan, which is the
-/// registration on its token of a get that has one, and a `cancel` waiting on the fan cannot
-/// return while the C `drop(context)` is still pending.
+/// The record of one get the program issued with a told end, the program's kind of its row's
+/// (`GetRecord::program`), held by the callback over it ([`get_callback`]), whose drop at the
+/// get's end gives the row back: the get's one callback is dropped, its C `drop(context)` runs,
+/// and the get is over.
 pub(crate) struct GetPlace {
     callback: ReplyCallback,
-    fan: Option<CancellableFan>,
     /// How the get's end reaches a program that asked to be told it (`crate::get_end`).
     #[cfg(feature = "get-options")]
     told: Option<crate::get_end::ToldEnd>,
@@ -2053,7 +2011,7 @@ pub(crate) struct GetPlace {
 unsafe fn get_callback(place: *mut GetRecord) -> ReplyCallback {
     /// # Safety
     /// `context` is a place the callback holds.
-    unsafe fn call(context: *mut c_void, view: &dyn ReplyView) {
+    unsafe fn call(context: *mut c_void, view: &ReplyRef<'_>) {
         // SAFETY: the caller's: the place stands while the callback holds it.
         let get = unsafe { &(*context.cast::<GetRecord>()).program };
         get.callback.call(view);
@@ -2520,30 +2478,12 @@ mod tests {
     use super::*;
 
     /// A Put reply of `"demo/stamped"` whose timestamp, when it has one, is held as parts, as every
-    /// view states it.
-    struct Stamped {
-        time: Option<u64>,
-    }
-
-    impl ReplyView for Stamped {
-        fn rid(&self) -> wz_session_core::wire_id::RequestId {
-            1
-        }
-        fn keyexpr(&self) -> &str {
-            "demo/stamped"
-        }
-        fn kind(&self) -> ReplyKind {
-            ReplyKind::Put
-        }
-        fn payload(&self) -> &[u8] {
-            b"v"
-        }
-        fn err_encoding(&self) -> Option<(u32, Option<&[u8]>)> {
-            None
-        }
-        fn timestamp_parts(&self) -> Option<wz_session_core::reply_stage::TimestampParts<'_>> {
-            self.time
-                .map(|time| wz_session_core::reply_stage::TimestampParts { time, zid: &[7, 8] })
+    /// record states it.
+    fn stamped(time: Option<u64>) -> ReplyRef<'static> {
+        ReplyRef {
+            timestamp: time
+                .map(|time| wz_session_core::reply_stage::TimestampParts { time, zid: &[7, 8] }),
+            ..ReplyRef::new(1, "demo/stamped", ReplyKind::Put, b"v")
         }
     }
 
@@ -2569,10 +2509,10 @@ mod tests {
         } else {
             ((ZEXT_ERR_UNSUPPORTED, [0; 16]), ZEXT_ERR_UNSUPPORTED)
         };
-        let view = Stamped { time: Some(42) };
-        let linked = wz_session_core::link_peer::LinkedReply {
-            inner: &view,
+        let view = stamped(Some(42));
+        let linked = ReplyRef {
             link_peer: wz_session_core::session_zid::SessionZid::new(&[0xc1; 4]).ok(),
+            ..view
         };
         // SAFETY: the marshal is dropped before `linked` and `view`.
         let mut marshal = unsafe { ReplyMarshal::new(&linked) };
@@ -2592,7 +2532,7 @@ mod tests {
     /// and a reply kept past it holds a copy of its own.
     #[test]
     fn a_reply_reads_its_payload_in_place_and_a_kept_one_copies_it() {
-        let view = Stamped { time: Some(42) };
+        let view = stamped(Some(42));
         let read = |marshal: &ReplyMarshal| {
             // SAFETY: the marshal is bound and alive while it is read.
             unsafe {
@@ -2607,7 +2547,7 @@ mod tests {
         marshal.bind();
         assert_eq!(
             read(&marshal),
-            view.payload().as_ptr(),
+            view.payload.as_ptr(),
             "read where the view holds it"
         );
         let mut kept = marshal.deep_copy().expect("room for the copy");
@@ -2615,7 +2555,7 @@ mod tests {
         kept.bind();
         assert_ne!(
             read(&kept),
-            view.payload().as_ptr(),
+            view.payload.as_ptr(),
             "the kept reply owns its bytes"
         );
     }
@@ -2630,7 +2570,7 @@ mod tests {
     /// stale handle in place and reds the last assertion.
     #[test]
     fn both_reply_clones_keep_a_copy_through_one_body() {
-        let view = Stamped { time: Some(42) };
+        let view = stamped(Some(42));
         // SAFETY: the marshal is dropped before `view`.
         let mut marshal = unsafe { ReplyMarshal::new(&view) };
         marshal.bind();
@@ -2673,7 +2613,7 @@ mod tests {
     /// the place back while an owner still holds it.
     #[test]
     fn a_kept_reply_cloned_is_one_object_given_back_at_its_last_owners_drop() {
-        let view = Stamped { time: Some(42) };
+        let view = stamped(Some(42));
         // SAFETY: the marshal is dropped before `view`.
         let mut lent = unsafe { ReplyMarshal::new(&view) };
         lent.bind();
@@ -2704,7 +2644,7 @@ mod tests {
             .expect("a payload");
             assert_eq!(
                 payload.as_slice(),
-                view.payload(),
+                view.payload,
                 "read after the other owners let go"
             );
             assert!(let_go_of_reply(again), "the last owner gives it back");
@@ -2716,7 +2656,7 @@ mod tests {
     /// good).
     #[test]
     fn a_kept_reply_of_one_owner_is_given_back_at_its_drop() {
-        let view = Stamped { time: None };
+        let view = stamped(None);
         // SAFETY: the marshal is dropped before `view`.
         let mut lent = unsafe { ReplyMarshal::new(&view) };
         lent.bind();
@@ -2743,27 +2683,13 @@ mod tests {
     }
 
     #[cfg(feature = "unstable-api")]
-    impl ReplyView for Answered {
-        fn rid(&self) -> wz_session_core::wire_id::RequestId {
-            1
-        }
-        fn keyexpr(&self) -> &str {
-            "demo/answered"
-        }
-        fn kind(&self) -> ReplyKind {
-            self.kind
-        }
-        fn payload(&self) -> &[u8] {
-            b"v"
-        }
-        fn err_encoding(&self) -> Option<(u32, Option<&[u8]>)> {
-            None
-        }
-        fn source_info(&self) -> Option<&wz_session_core::sample::SourceInfo> {
-            self.source.as_ref()
-        }
-        fn responder(&self) -> Option<(&[u8], u32)> {
-            self.responder
+    impl Answered {
+        fn record(&self) -> ReplyRef<'_> {
+            ReplyRef {
+                responder: self.responder,
+                source_info: self.source.as_ref(),
+                ..ReplyRef::new(1, "demo/answered", self.kind, b"v")
+            }
         }
     }
 
@@ -2783,9 +2709,10 @@ mod tests {
 
     /// The replier of a reply as its marshal is built for the callback.
     #[cfg(feature = "unstable-api")]
-    fn replier_of_view(view: &Answered) -> (bool, [u8; 16], u32) {
-        // SAFETY: the marshal is dropped before `view`.
-        let mut marshal = unsafe { ReplyMarshal::new(view) };
+    fn replier_of_record(view: &Answered) -> (bool, [u8; 16], u32) {
+        let record = view.record();
+        // SAFETY: the marshal is dropped before `record`.
+        let mut marshal = unsafe { ReplyMarshal::new(&record) };
         marshal.bind();
         replier_answer(&marshal)
     }
@@ -2817,7 +2744,7 @@ mod tests {
             )),
         };
         assert_eq!(
-            replier_of_view(&routed),
+            replier_of_record(&routed),
             (true, padded(&[0x11, 0x22]), 7),
             "the responder, zero-padded, not the source"
         );
@@ -2826,7 +2753,7 @@ mod tests {
             ..routed
         };
         assert_eq!(
-            replier_of_view(&err),
+            replier_of_record(&err),
             (true, padded(&[0x11, 0x22]), 7),
             "an Err reply names its replier too"
         );
@@ -2836,8 +2763,9 @@ mod tests {
             responder: Some((&[0x33; 16][..], u32::MAX)),
             source: None,
         };
-        // SAFETY: the marshal is dropped before `full`; the copy owns what it holds.
-        let mut marshal = unsafe { ReplyMarshal::new(&full) };
+        let record = full.record();
+        // SAFETY: the marshal is dropped before `record`; the copy owns what it holds.
+        let mut marshal = unsafe { ReplyMarshal::new(&record) };
         marshal.bind();
         let mut kept = marshal.deep_copy().expect("room for the copy");
         drop(marshal);
@@ -2863,7 +2791,7 @@ mod tests {
             source: Some(wz_session_core::sample::SourceInfo::new(&[0x99], 3, 1)),
         };
         assert_eq!(
-            replier_of_view(&anonymous),
+            replier_of_record(&anonymous),
             (false, [0xa5; 16], 0xa5a5),
             "no replier, and the id left as it was"
         );
@@ -2872,20 +2800,20 @@ mod tests {
             responder: Some((&[0x00][..], 0)),
             source: None,
         };
-        assert_eq!(replier_of_view(&zero), (false, [0xa5; 16], 0xa5a5));
+        assert_eq!(replier_of_record(&zero), (false, [0xa5; 16], 0xa5a5));
         let entity_only = Answered {
             kind: ReplyKind::Del,
             responder: Some((&[0x00][..], 5)),
             source: None,
         };
-        assert_eq!(replier_of_view(&entity_only), (true, [0u8; 16], 5));
+        assert_eq!(replier_of_record(&entity_only), (true, [0u8; 16], 5));
         // SAFETY: a null reply is refused before anything is read.
         let named = unsafe { z_reply_replier_id(core::ptr::null(), core::ptr::null_mut()) };
         assert!(!named);
     }
 
     /// The time word the reply's sample answers `z_sample_timestamp` with.
-    fn sample_time(view: &Stamped) -> Option<u64> {
+    fn sample_time(view: &ReplyRef<'_>) -> Option<u64> {
         // SAFETY: the marshal is dropped before `view`.
         let mut marshal = unsafe { ReplyMarshal::new(view) };
         marshal.bind();
@@ -2899,12 +2827,8 @@ mod tests {
     /// none has none.
     #[test]
     fn a_reply_timestamp_is_read_from_its_parts() {
-        assert_eq!(
-            sample_time(&Stamped { time: Some(42) }),
-            Some(42),
-            "from the parts"
-        );
-        assert_eq!(sample_time(&Stamped { time: None }), None, "none stated");
+        assert_eq!(sample_time(&stamped(Some(42))), Some(42), "from the parts");
+        assert_eq!(sample_time(&stamped(None)), None, "none stated");
     }
 
     /// A pico get asks its deadline told silently, as zenoh-pico's get ends at its deadline with
@@ -3266,19 +3190,18 @@ mod tests {
         );
         assert_eq!(named(7, ""), None);
     }
-    /// A get with no token and no told end lies in no place: the engine is handed its one callback,
-    /// made of its C closure, whose drop is the get's end, so a session whose places are all held
-    /// still asks it; a get with no leg and a refused get are over within the call, their callback
-    /// dropped by the engine. A get with a token lies in a place of its session's until the engine
-    /// drops the callback over it: a session with no place left refuses it, its C drop run; its fan,
-    /// registered on the token where it lies in the place, goes with the place; and one whose token
-    /// is cancelled already is refused with its place given back. Turned red by a tokenless get that
-    /// takes a place (the count of free places falls while its callback is held, or it is refused
-    /// with every place held), by a token get that takes none, or whose place goes back under a
-    /// callback still held, twice, or never.
+    /// A get with no told end lies in no place: the engine is handed its one callback, made of its
+    /// C closure, whose drop is the get's end, so a session whose places are all held still asks
+    /// it; a get with no leg and a refused get are over within the call, their callback dropped by
+    /// the engine. A get with a token is handed so too, its token handed to the engine to register
+    /// the get's fan on in its own record, the door registering nothing; the engine's refusal of a
+    /// token cancelling already answers `Z_ERR_CANCELLED`. Turned red by a get that takes a place
+    /// (the count of free places falls while its callback is held, or it is refused with every
+    /// place held), by a token the engine is not handed or the door registers itself, or by a
+    /// callback dropped twice or never.
     #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
     #[test]
-    fn a_tokenless_get_takes_no_place_and_a_token_gets_place_goes_back_with_its_callback() {
+    fn a_get_of_no_told_end_takes_no_place_and_hands_its_token_to_the_engine() {
         use crate::object_slot::{Kind, Slot};
         use crate::session::{
             engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
@@ -3317,12 +3240,12 @@ mod tests {
             callback(),
             "demo/get",
             None,
-            &mut |asked, fan, callback| {
+            &mut |asked, token, callback| {
                 assert_eq!(
                     asked, "demo/get",
                     "the get asks under the key it was handed"
                 );
-                assert!(fan.is_none(), "a get with no token hands no fan");
+                assert!(token.is_none(), "a get with no token hands none");
                 held = Some(callback);
                 Ok(2)
             },
@@ -3381,25 +3304,8 @@ mod tests {
         );
         assert_eq!(code, Z_OK, "a get in no place is not refused by the places");
         assert_eq!(DROPS.load(Ordering::SeqCst), 4);
-        let code = fan_get(
-            &engine,
-            Kind::Get,
-            callback(),
-            "demo/get",
-            Some(TokenRef::shared(token.clone())),
-            &mut |_, _, _| panic!("a get refused its place issues no leg"),
-        );
-        assert_eq!(code, crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
-        assert_eq!(
-            DROPS.load(Ordering::SeqCst),
-            5,
-            "the refused get is reported over"
-        );
-        assert_eq!(token.active(), 0, "and registered nothing on its token");
-        drop(all);
-
-        // A get with a token: its fan, registered on the token where it lies in the place, is
-        // the one the engine is handed, and goes with the get's callback.
+        // A get with a token lies in no place either: its token is handed to the engine, which
+        // registers the get's fan in its own record of the get.
         let mut kept = None;
         let code = fan_get(
             &engine,
@@ -3407,25 +3313,32 @@ mod tests {
             callback(),
             "demo/get",
             Some(TokenRef::shared(token.clone())),
-            &mut |_, fan, callback| {
-                assert!(fan.is_some(), "a get with a token hands its fan");
+            &mut |_, token, callback| {
+                assert!(token.is_some(), "the get's token is handed to the engine");
                 kept = Some(callback);
                 Ok(1)
             },
         );
-        assert_eq!(code, Z_OK);
-        assert_eq!(token.active(), 1, "the fan in the place is registered");
         assert_eq!(
-            free(&engine),
-            places - 1,
-            "a get with a token holds one place"
+            code, Z_OK,
+            "a get with a token is not refused by the places"
         );
+        assert_eq!(
+            token.active(),
+            0,
+            "the door registered nothing on the token"
+        );
+        drop(all);
+        assert_eq!(free(&engine), places, "and took no place");
         drop(kept);
-        assert_eq!(DROPS.load(Ordering::SeqCst), 6);
-        assert_eq!(token.active(), 0, "the fan went with the place");
-        assert_eq!(free(&engine), places, "and the place went back once");
+        assert_eq!(
+            DROPS.load(Ordering::SeqCst),
+            5,
+            "the callback's drop is the get's end"
+        );
 
-        // A token already cancelled refuses the get before any leg, its place given back.
+        // The engine's refusal of a token cancelling already answers pico's code for it, the get
+        // reported over.
         token.cancel();
         let code = fan_get(
             &engine,
@@ -3433,95 +3346,19 @@ mod tests {
             callback(),
             "demo/get",
             Some(TokenRef::shared(token.clone())),
-            &mut |_, _, _| panic!("a cancelled get issues no leg"),
+            &mut |_, _, _| Err(Refusal::Cancelled),
         );
         assert_eq!(code, crate::result::Z_ERR_CANCELLED);
         assert_eq!(
             DROPS.load(Ordering::SeqCst),
-            7,
+            6,
             "the cancelled get is reported over"
         );
-        assert_eq!(free(&engine), places, "and its place is back");
 
         drop(engine);
         // SAFETY: the session is live and owned here, and given up by this call.
         unsafe { z_session_drop(z_session_move(&mut session)) };
     }
-    /// A query and a liveliness snapshot with a token are fanned by the one body, each in a place of
-    /// its own kind: the place is taken from the kind's pool, held while a leg holds it, and given back
-    /// with the leg's end, the get reported over once. Turned red by a fan that takes its place
-    /// from one pool whatever the kind, or one that mints a leg without holding the place.
-    #[cfg(all(
-        not(feature = "engine-tokio"),
-        feature = "peer",
-        feature = "liveliness-get"
-    ))]
-    #[test]
-    fn a_query_and_a_snapshot_are_fanned_by_one_body() {
-        use crate::object_slot::{Kind, Slot};
-        use crate::session::{
-            engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
-            z_session_move,
-        };
-        use core::sync::atomic::{AtomicUsize, Ordering};
-
-        static DROPS: AtomicUsize = AtomicUsize::new(0);
-        unsafe extern "C" fn counted_drop(_context: *mut c_void) {
-            DROPS.fetch_add(1, Ordering::SeqCst);
-        }
-        let mut session = listening_on_loopback();
-        // SAFETY: the session is live and owned by this frame.
-        let handle = unsafe { session_handle(z_session_loan(&session)) };
-        let engine = engine_held(handle.expect("an open session has its handle")).clone();
-        let free = |kind: Kind| {
-            let claimed: Vec<Slot<u64>> =
-                core::iter::from_fn(|| Slot::<u64>::take_entity(&engine, kind)).collect();
-            claimed.len()
-        };
-        for (round, kind) in [Kind::Get, Kind::LivelinessGet].into_iter().enumerate() {
-            let other = if kind == Kind::Get {
-                Kind::LivelinessGet
-            } else {
-                Kind::Get
-            };
-            let (places, others) = (free(kind), free(other));
-            assert!(places > 0, "the session's limit admits {kind:?}");
-            let mut legs = Vec::new();
-            // A token is what gives the get a place; one with neither a token nor a told end
-            // takes none.
-            let token = CancellationToken::new().expect("a token place is free");
-            let code = fan_get(
-                &engine,
-                kind,
-                reply_callback(
-                    CReplyClosure::uncounted(core::ptr::null_mut(), None, Some(counted_drop)),
-                    None,
-                ),
-                "demo/get",
-                Some(TokenRef::shared(token.clone())),
-                &mut |_, _, callback| {
-                    legs.push(callback);
-                    Ok(1)
-                },
-            );
-            assert_eq!(code, Z_OK);
-            assert_eq!(free(kind), places - 1, "the place is of {kind:?}");
-            assert_eq!(free(other), others, "and of no other kind");
-            assert_eq!(DROPS.load(Ordering::SeqCst), round, "the leg holds it");
-            drop(legs);
-            assert_eq!(
-                DROPS.load(Ordering::SeqCst),
-                round + 1,
-                "its end is the get's"
-            );
-            assert_eq!(free(kind), places, "and gives the place back");
-        }
-
-        drop(engine);
-        // SAFETY: the session is live and owned here, and given up by this call.
-        unsafe { z_session_drop(z_session_move(&mut session)) };
-    }
-
     /// A NULL options pointer shapes a get as the options `z_get_options_default` writes do, read
     /// through the one reader a caller's options go through.
     #[test]

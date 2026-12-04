@@ -170,8 +170,8 @@ async fn rest_bridge_put_get_delete_traverse_the_wire() {
     let _subscriber = session_acc
         .declare_subscriber(DATA_KEY, SubscribeOptions::default(), move |sample| {
             received_cb.lock().unwrap().push(Received {
-                kind: sample.kind(),
-                payload: sample.payload().to_vec(),
+                kind: sample.kind,
+                payload: sample.payload.to_vec(),
             });
         })
         .expect("acceptor declares the subscriber");

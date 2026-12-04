@@ -5434,7 +5434,7 @@ mod tests {
                 ..LinkRxConf::default()
             },
             accept: AcceptBounds::default(),
-            policy: SessionPolicy::defaults(),
+            policy: SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
             limits: SessionLimits::BUILD,
             key_gate: OutboundKeyGate::AsHeld,
         };
@@ -5516,7 +5516,7 @@ mod tests {
             },
             rx: LinkRxConf::default(),
             accept: AcceptBounds::default(),
-            policy: SessionPolicy::defaults(),
+            policy: SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
             limits: handed,
             key_gate: OutboundKeyGate::Canon,
         };
@@ -5899,7 +5899,9 @@ mod tests {
                         },
                         rx: LinkRxConf::default(),
                         accept: AcceptBounds::default(),
-                        policy: SessionPolicy::defaults(),
+                        policy: SessionPolicy::of_original(
+                            wz_session_core::policy::Original::ZenohC,
+                        ),
                         limits: SessionLimits::BUILD,
                         key_gate: OutboundKeyGate::Canon,
                     },
@@ -6063,7 +6065,9 @@ mod tests {
                         },
                         rx: LinkRxConf::default(),
                         accept: AcceptBounds::default(),
-                        policy: SessionPolicy::defaults(),
+                        policy: SessionPolicy::of_original(
+                            wz_session_core::policy::Original::ZenohC,
+                        ),
                         limits: SessionLimits::BUILD,
                         key_gate: OutboundKeyGate::Canon,
                     },
@@ -6164,7 +6168,9 @@ mod tests {
                         },
                         rx: LinkRxConf::default(),
                         accept: AcceptBounds::default(),
-                        policy: SessionPolicy::defaults(),
+                        policy: SessionPolicy::of_original(
+                            wz_session_core::policy::Original::ZenohC,
+                        ),
                         limits: SessionLimits::BUILD,
                         key_gate: OutboundKeyGate::Canon,
                     },
@@ -6762,10 +6768,14 @@ mod tests {
             gateway_south: wz_session_core::region_partition::SouthPartition::Auto,
             groups: Vec::new(),
             session_defaults: Default::default(),
-            session_policy: SessionPolicy::defaults(),
+            session_policy: SessionPolicy::of_original(
+                wz_session_core::policy::Original::ZenohPico,
+            ),
             session_limits: wz_session_core::limits::SessionLimits::defaults(),
             runtime_limits: wz_session_core::limits::RuntimeLimits::defaults(),
-            key_gate: OutboundKeyGate::of_policy(&SessionPolicy::defaults()),
+            key_gate: OutboundKeyGate::of_policy(&SessionPolicy::of_original(
+                wz_session_core::policy::Original::ZenohPico,
+            )),
             pending_gets: crate::pending_gets::PendingGetBounds::UNBOUNDED,
             #[cfg(feature = "app-transport")]
             app_transport: None,
@@ -6777,12 +6787,12 @@ mod tests {
     #[test]
     fn the_registry_an_open_makes_holds_the_snapshot_of_its_stance() {
         use wz_runtime_tokio::policy::LinkTieOrder;
-        let other = if SessionPolicy::defaults().link_tie_order() == LinkTieOrder::ZidNumber {
+        let other = if peer_stance().session_policy.link_tie_order() == LinkTieOrder::ZidNumber {
             LinkTieOrder::ZidBytes
         } else {
             LinkTieOrder::ZidNumber
         };
-        let mut handed = SessionPolicy::defaults();
+        let mut handed = peer_stance().session_policy;
         if handed.select_link_tie_order(other).is_err() {
             // The build allows one order: there is no other snapshot to hand.
             return;
@@ -6800,7 +6810,7 @@ mod tests {
         )
         .expect("a peer with nothing to dial or bind opens alone");
         assert_eq!(*state.shared.session_policy(), handed);
-        assert_ne!(*state.shared.session_policy(), SessionPolicy::defaults());
+        assert_ne!(*state.shared.session_policy(), peer_stance().session_policy);
         state.close();
     }
 
@@ -6841,7 +6851,7 @@ mod tests {
             ClockQualityStamping::Always,
             ClockQualityStamping::TrustedOnly,
         ] {
-            let mut handed = SessionPolicy::defaults();
+            let mut handed = peer_stance().session_policy;
             if handed.select_clock_quality_stamping(value).is_err() {
                 continue;
             }
@@ -7597,12 +7607,12 @@ mod multicast_face_tests {
     #[cfg(feature = "queryable")]
     use wz_runtime_tokio::query_sink::{QueryRef, ReplyOut};
     #[cfg(feature = "queryable")]
-    use wz_runtime_tokio::reply_sink::ReplyView;
+    use wz_runtime_tokio::reply_sink::ReplyRef;
     use wz_runtime_tokio::runtime_impl::TokioTime;
     use wz_runtime_tokio::session::PublishOptions;
     #[cfg(feature = "queryable")]
     use wz_runtime_tokio::session::QueryOptions;
-    use wz_runtime_tokio::sink::SampleView;
+    use wz_runtime_tokio::sink::SampleRef;
     use wz_runtime_tokio_test_support::multicast_bus::GroupBus;
 
     use super::{
@@ -7830,7 +7840,7 @@ mod multicast_face_tests {
             link_rx: Default::default(),
             join_rule: wz_runtime_tokio::multicast_glue::GroupJoinRule::Zenoh,
             max_sessions: None,
-            policy: wz_runtime_tokio::policy::SessionPolicy::defaults(),
+            policy: SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
             limits: wz_session_core::limits::SessionLimits::BUILD,
         }
     }
@@ -7841,7 +7851,7 @@ mod multicast_face_tests {
             SharedSession::new(
                 TokioTime::new(),
                 [byte; 16].into(),
-                wz_runtime_tokio::policy::SessionPolicy::defaults(),
+                SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
             )
             .expect("test host entropy"),
         )
@@ -7888,8 +7898,8 @@ mod multicast_face_tests {
         let heard = heard.clone();
         Arc::new(move || {
             let heard = heard.clone();
-            Box::new(move |sample: &dyn SampleView| {
-                assert_eq!(sample.keyexpr(), "demo/mc/put");
+            Box::new(move |sample: &SampleRef<'_>| {
+                assert_eq!(sample.keyexpr, "demo/mc/put");
                 heard.fetch_add(1, Ordering::SeqCst);
             })
         })
@@ -7928,11 +7938,11 @@ mod multicast_face_tests {
 
     #[cfg(feature = "queryable")]
     impl Leg {
-        fn fire(&self, view: &dyn ReplyView) {
+        fn fire(&self, view: &ReplyRef<'_>) {
             self.replies
                 .lock()
                 .expect("replies")
-                .push(view.payload().to_vec());
+                .push(view.payload.to_vec());
         }
     }
 
@@ -8035,7 +8045,7 @@ mod multicast_face_tests {
                         .query(
                             "demo/mc/q",
                             QueryOptions::default().with_timeout_ms(10_000),
-                            move |view: &dyn ReplyView| leg.fire(view),
+                            move |view: &ReplyRef<'_>| leg.fire(view),
                         )
                         .ok()
                         .map(|handle| handle.rid())

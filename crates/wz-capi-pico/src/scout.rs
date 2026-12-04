@@ -62,7 +62,6 @@ use wz_capi_port::ScoutAsk;
 use crate::prelude::*;
 
 use wz_session_core::caps;
-use wz_session_core::ext_admit::ScoutingExtRule;
 #[cfg(not(feature = "engine-tokio"))]
 use wz_session_core::scouting_host::hello_table::TableHello;
 #[cfg(feature = "engine-tokio")]
@@ -77,6 +76,8 @@ use wz_session_core::policy::SessionPolicy;
 use wz_session_core::session_zid::SessionZid;
 
 use crate::abi::z_loaned_string_t;
+#[cfg(any(feature = "engine-tokio", test, not(wz_process_pools)))]
+use crate::bytes::{try_box, NoRoom};
 use crate::config::{ConfigState, Z_CONFIG_SESSION_ZID_KEY};
 use crate::config_policy::PolicyStatements;
 use crate::pubsub::z_closure_drop_callback_t;
@@ -107,9 +108,10 @@ pub const Z_CONFIG_SCOUTING_WHAT_KEY: u8 = 0x48;
 /// needs no session, so the window is a plane beside the engine and not one of its methods; each
 /// engine's is the host that pumps the session's window rules over its sockets.
 ///
-/// Each window is handed the two snapshots of the scout's config. The tokio engine opens its
-/// sockets under its policies; the cooperative engine's sockets read the one its ask carries
-/// (`ScoutAsk::on_group`, the `scout-group-socket` policy), and its windows read each datagram into a buffer of the multicast batch its limits hold
+/// Each window is handed the ask, which carries what the session's policies say of the window (its
+/// group socket, its verdicts and how it reads a Hello's chain), and the two snapshots of the
+/// scout's config. The tokio engine opens its sockets under its policies; the cooperative engine's
+/// windows read each datagram into a buffer of the multicast batch its limits hold
 /// (`PICO_MULTICAST_BATCH_BYTES`), as zenoh-pico reads a scout.
 mod window {
     use wz_capi_port::ScoutAsk;
@@ -305,22 +307,8 @@ mod window {
         _limits: &SessionLimits,
         on_hello: impl FnMut(&ScoutedHello),
     ) -> Result<usize, ZResult> {
-        // This engine's runtime reads the group's socket, each datagram's verdict and each Hello's
-        // chain whatever the policies say: the tokio engine is the reference the cooperative one is
-        // measured against until it leaves.
-        let ScoutAsk {
-            group,
-            port,
-            what,
-            zid,
-            budget_ms,
-            on_group: _,
-            rx_verdicts: _,
-            chains: _,
-            chain_rules: _,
-        } = ask;
         Ok(wz_capi_core::scouting::run_scout(
-            *clock, group, port, what, zid, budget_ms, policy, on_hello,
+            *clock, ask, policy, on_hello,
         ))
     }
 
@@ -332,23 +320,7 @@ mod window {
         policy: &SessionPolicy,
         _limits: &SessionLimits,
     ) -> Result<Option<ScoutedHello>, ZResult> {
-        // This engine's runtime reads the group's socket, each datagram's verdict and each Hello's
-        // chain whatever the policies say: the tokio engine is the reference the cooperative one is
-        // measured against until it leaves.
-        let ScoutAsk {
-            group,
-            port,
-            what,
-            zid,
-            budget_ms,
-            on_group: _,
-            rx_verdicts: _,
-            chains: _,
-            chain_rules: _,
-        } = ask;
-        Ok(wz_capi_core::scouting::scout_first(
-            *clock, group, port, what, zid, budget_ms, policy,
-        ))
+        Ok(wz_capi_core::scouting::scout_first(*clock, ask, policy))
     }
 
     /// One window of the host's: over a socket for each interface with `scout`, over one datagram
@@ -505,15 +477,25 @@ pub(crate) struct OwnedHello {
 
 #[cfg(any(feature = "engine-tokio", test, not(wz_process_pools)))]
 impl OwnedHello {
-    /// A hello that owns copies of `locators`.
+    /// A hello that owns copies of `locators`, at most `count` of them, or [`NoRoom`] with
+    /// nothing kept when the heap refuses a copy or the hello.
     #[cfg(any(feature = "engine-tokio", test))]
-    fn new(zid: z_id_t, whatami: z_whatami_t, locators: Vec<String>) -> Box<Self> {
-        Self::owning(zid, whatami, OwnedStringArray::new(locators))
+    fn new<'a>(
+        zid: z_id_t,
+        whatami: z_whatami_t,
+        count: usize,
+        locators: impl Iterator<Item = &'a [u8]>,
+    ) -> Result<Box<Self>, NoRoom> {
+        Self::owning(zid, whatami, OwnedStringArray::of_copies(count, locators)?)
     }
 
-    /// A hello that owns `locators`.
-    fn owning(zid: z_id_t, whatami: z_whatami_t, locators: Box<OwnedStringArray>) -> Box<Self> {
-        Box::new(Self {
+    /// A hello that owns `locators`, or [`NoRoom`] when the heap refuses its box.
+    fn owning(
+        zid: z_id_t,
+        whatami: z_whatami_t,
+        locators: Box<OwnedStringArray>,
+    ) -> Result<Box<Self>, NoRoom> {
+        try_box(Self {
             hello: HelloState::lent(zid, whatami, &locators),
             _locators: locators,
         })
@@ -605,13 +587,21 @@ fn lend_hello(hello: TableHello<'_>, on_hello: &mut impl FnMut(&mut HelloState))
 
 /// Hand `on_hello` a Hello the tokio engine decoded onto the heap, its locators lent from its own
 /// strings. Such a Hello has no bound, so one with more locators than a table of views holds is
-/// handed through an array of its own copies.
+/// handed through an array of its own copies; one whose copies the heap has no room for is not
+/// handed at all, and the scout goes on, as pico drops the hello it could not copy
+/// (`vendor/zenoh-pico/src/session/scout.c` @
+/// `_Z_CLEAN_RETURN_IF_ERR(ret, *hellos = _z_hello_slist_pop(*hellos));`) and reads on past it
+/// (`_Z_ERROR("Failed to receive scouting message from link %zu: %d", i, ret);`).
 #[cfg(feature = "engine-tokio")]
 fn lend_hello(hello: &ScoutedHello, on_hello: &mut impl FnMut(&mut HelloState)) {
     let whatami = whatami_of(hello.whatami);
     let zid = z_id_t::from_wire(&hello.zid);
-    if hello.locators.len() > caps::SCOUT_HELLO_LOCATORS {
-        on_hello(&mut OwnedHello::new(zid, whatami, hello.locators.clone()).hello);
+    let count = hello.locators.len();
+    if count > caps::SCOUT_HELLO_LOCATORS {
+        let locators = hello.locators.iter().map(String::as_bytes);
+        if let Ok(mut owned) = OwnedHello::new(zid, whatami, count, locators) {
+            on_hello(&mut owned.hello);
+        }
         return;
     }
     let mut locators = [""; caps::SCOUT_HELLO_LOCATORS];
@@ -939,7 +929,8 @@ unsafe fn drop_kept(handle: *mut c_void) {
 /// process pools keeps every locator, as its engine's sessions keep theirs.
 #[cfg(not(wz_process_pools))]
 fn keep(hello: &HelloState) -> Option<*mut c_void> {
-    let kept = OwnedHello::owning(hello.zid, hello.whatami, hello.locators().copied().ok()?);
+    let kept =
+        OwnedHello::owning(hello.zid, hello.whatami, hello.locators().copied().ok()?).ok()?;
     Some(Box::into_raw(kept).cast::<c_void>())
 }
 
@@ -1172,38 +1163,12 @@ pub(crate) fn locators_by_scout(
     let clock = window::clock_of(Some(cfg));
     window::first(
         &clock,
-        scout_ask((group, port), read.what, zid, read.budget_ms, policy),
+        ScoutAsk::under((group, port), read.what, zid, read.budget_ms, policy),
         policy,
         limits,
     )?
     .and_then(node_of)
     .ok_or(crate::result::Z_ERR_SCOUT_NO_RESULTS)
-}
-
-/// The window a scout of `what` naming `zid` asks of `at` for `budget_ms`, under `policy`: a
-/// window that reads the scouting group's own socket beside its ask sockets only under the
-/// session's `scout-group-socket` policy, a datagram it does not take for its verdict only under
-/// its `scout-rx-verdicts` policy, and a Hello past an unknown mandatory extension only under its
-/// `scouting-ext-read-past` policy, and a Hello's chain by C33's rules only under its
-/// `ext-body-rules` policy, each of which zenoh-pico's scout leaves off.
-fn scout_ask(
-    (group, port): (core::net::IpAddr, u16),
-    what: u8,
-    zid: Option<SessionZid>,
-    budget_ms: u64,
-    policy: &SessionPolicy,
-) -> ScoutAsk {
-    ScoutAsk {
-        group,
-        port,
-        what,
-        zid,
-        budget_ms,
-        on_group: policy.scout_group_socket(),
-        rx_verdicts: policy.scout_rx_verdicts(),
-        chains: ScoutingExtRule::under(policy),
-        chain_rules: wz_session_core::ext_admit::ChainRules::under(policy),
-    }
 }
 
 /// The node an open's lookup found, as the engine the build runs keeps it: the tokio engine dials
@@ -1332,7 +1297,7 @@ unsafe fn scout_for(
     let Some((group, port)) = parse_multicast_locator(locator) else {
         return crate::result::Z_EINVAL;
     };
-    let ask = scout_ask((group, port), what, zid, budget_ms, &policy);
+    let ask = ScoutAsk::under((group, port), what, zid, budget_ms, &policy);
     match run_scout(&clock, ask, &policy, &limits, on_hello) {
         Ok(_) => crate::result::Z_OK,
         Err(code) => code,
@@ -1402,6 +1367,7 @@ pub unsafe extern "C" fn z_hello_take_from_loaned(
 mod tests {
     use super::*;
     use crate::string_array::{z_string_array_get, z_string_array_len};
+    use wz_session_core::ext_admit::ScoutingExtRule;
     #[cfg(not(feature = "engine-tokio"))]
     use wz_session_core::scouting_host::{hello_table::HelloTable, window::HelloRecord};
 
@@ -1533,7 +1499,7 @@ mod tests {
     /// A scout reads the scouting group's own socket only under the session's
     /// `scout-group-socket` policy: off, zenoh-pico's scout, its ask names no group socket; a
     /// build carrying the capability turns it on, and one without it refuses on. Turned red by an
-    /// ask that reads the build rather than the policy (`scout_ask`).
+    /// ask that reads the build rather than the policy (`ScoutAsk::under`).
     #[test]
     fn a_scout_reads_the_group_socket_only_under_its_policy() {
         use wz_session_core::policy::ScoutGroupSocket;
@@ -1543,7 +1509,7 @@ mod tests {
             .select_scout_group_socket(ScoutGroupSocket::Off)
             .expect("every build admits scout-group-socket off");
         assert!(
-            !scout_ask(at, 3, None, 100, &policy).on_group,
+            !ScoutAsk::under(at, 3, None, 100, &policy).on_group,
             "off, as zenoh-pico"
         );
         #[cfg(feature = "scout-group-socket")]
@@ -1551,7 +1517,7 @@ mod tests {
             policy
                 .select_scout_group_socket(ScoutGroupSocket::On)
                 .expect("a build carrying scout-group-socket admits it on");
-            assert!(scout_ask(at, 3, None, 100, &policy).on_group);
+            assert!(ScoutAsk::under(at, 3, None, 100, &policy).on_group);
         }
         #[cfg(not(feature = "scout-group-socket"))]
         assert!(
@@ -1565,7 +1531,7 @@ mod tests {
     /// A scout reads a datagram it does not take for its verdict only under the session's
     /// `scout-rx-verdicts` policy: off, zenoh-pico's one error, its ask reads none; a build
     /// carrying the capability turns it on, and one without it refuses on. Turned red by an ask
-    /// that reads the build rather than the policy (`scout_ask`).
+    /// that reads the build rather than the policy (`ScoutAsk::under`).
     #[test]
     fn a_scout_reads_verdicts_only_under_its_policy() {
         use wz_session_core::policy::ScoutRxVerdicts;
@@ -1575,7 +1541,7 @@ mod tests {
             .select_scout_rx_verdicts(ScoutRxVerdicts::Off)
             .expect("every build admits scout-rx-verdicts off");
         assert!(
-            !scout_ask(at, 3, None, 100, &policy).rx_verdicts,
+            !ScoutAsk::under(at, 3, None, 100, &policy).rx_verdicts,
             "off, as zenoh-pico"
         );
         #[cfg(feature = "scout-rx-verdicts")]
@@ -1583,7 +1549,7 @@ mod tests {
             policy
                 .select_scout_rx_verdicts(ScoutRxVerdicts::On)
                 .expect("a build carrying scout-rx-verdicts admits it on");
-            assert!(scout_ask(at, 3, None, 100, &policy).rx_verdicts);
+            assert!(ScoutAsk::under(at, 3, None, 100, &policy).rx_verdicts);
         }
         #[cfg(not(feature = "scout-rx-verdicts"))]
         assert!(
@@ -1597,7 +1563,7 @@ mod tests {
     /// A scout reads a Hello past an unknown mandatory extension of its chain only under the
     /// session's `scouting-ext-read-past` policy: off, as zenoh-pico's scouting decode, its ask
     /// refuses such a Hello; a build carrying the capability turns it on, and one without it
-    /// refuses on. Turned red by an ask that reads the build rather than the policy (`scout_ask`).
+    /// refuses on. Turned red by an ask that reads the build rather than the policy (`ScoutAsk::under`).
     #[test]
     fn a_scout_reads_past_a_chain_only_under_its_policy() {
         use wz_session_core::policy::ScoutingExtReadPast;
@@ -1607,7 +1573,7 @@ mod tests {
             .select_scouting_ext_read_past(ScoutingExtReadPast::Off)
             .expect("every build admits scouting-ext-read-past off");
         assert_eq!(
-            scout_ask(at, 3, None, 100, &policy).chains,
+            ScoutAsk::under(at, 3, None, 100, &policy).chains,
             ScoutingExtRule::Refuse,
             "off, as zenoh-pico"
         );
@@ -1617,7 +1583,7 @@ mod tests {
                 .select_scouting_ext_read_past(ScoutingExtReadPast::On)
                 .expect("a build carrying scouting-ext-read-past admits it on");
             assert_eq!(
-                scout_ask(at, 3, None, 100, &policy).chains,
+                ScoutAsk::under(at, 3, None, 100, &policy).chains,
                 ScoutingExtRule::ReadPast
             );
         }
@@ -1633,13 +1599,13 @@ mod tests {
     /// A scout judges a Hello's chain by C33's rules only under the session's `ext-body-rules`
     /// policy: off, as zenoh-pico's scouting decode, its ask states zenoh-pico's rules, and the
     /// policy moves nothing else it asks. Turned red by an ask that states the build's rules
-    /// (`ChainRules::BUILD`) rather than the policy's (`scout_ask`).
+    /// (`ChainRules::BUILD`) rather than the policy's (`ScoutAsk::under`).
     #[test]
     fn a_scout_judges_a_hellos_chain_by_the_rules_its_policy_states() {
         use wz_session_core::ext_admit::ChainRules;
         use wz_session_core::policy::ExtBodyRules;
         let at = (core::net::IpAddr::from([224, 0, 0, 224]), 7446);
-        let defaults = scout_ask(at, 3, None, 100, &SessionPolicy::defaults());
+        let defaults = ScoutAsk::under(at, 3, None, 100, &SessionPolicy::defaults());
         for value in [ExtBodyRules::Off, ExtBodyRules::On] {
             let mut policy = SessionPolicy::defaults();
             // A build without the capability has `on` outside its domain; one that carries it
@@ -1649,7 +1615,7 @@ mod tests {
                 continue;
             }
             selected.expect("a build carrying ext-body-rules admits each value");
-            let ask = scout_ask(at, 3, None, 100, &policy);
+            let ask = ScoutAsk::under(at, 3, None, 100, &policy);
             let has_rules = ChainRules::BUILD != ChainRules::Pico;
             assert_eq!(
                 ask.chain_rules == ChainRules::Pico,
@@ -1822,8 +1788,10 @@ mod tests {
         let state = OwnedHello::new(
             z_id_t::from_wire(&[0xAB, 0xCD]),
             2,
-            vec!["tcp/127.0.0.1:7447".to_string()],
-        );
+            1,
+            [b"tcp/127.0.0.1:7447".as_slice()].into_iter(),
+        )
+        .expect("the test's heap");
         let loaned = z_loaned_hello_t {
             handle: (&**state) as *const HelloState as *mut c_void,
             _pad: [core::ptr::null_mut(); 6],
@@ -1835,6 +1803,45 @@ mod tests {
             assert_eq!(z_string_array_len(locs), 1);
         }
     }
+    /// The bytes of each of `locators`, as a hello's copies are made from: read by the tests of a
+    /// kept hello, which lies in the process pools.
+    #[cfg(wz_process_pools)]
+    fn bytes_of(locators: &[String]) -> impl Iterator<Item = &[u8]> {
+        locators.iter().map(String::as_bytes)
+    }
+
+    /// A Hello too long for a table of views, met by a full heap while a scout hands it on, is not
+    /// handed to the callback, and nothing ends the program; a Hello the table of views holds
+    /// takes no copy and is handed all the same.
+    ///
+    /// # Control
+    ///
+    /// Copies whose refusal ends the program (`Box::new`, `handle_alloc_error`) abort the test
+    /// binary; a delivery of a hello whose copies were refused counts one long hello and reds.
+    #[cfg(feature = "engine-tokio")]
+    #[test]
+    fn a_full_heap_drops_a_long_hello_and_the_scout_goes_on() {
+        let long = scouted(caps::SCOUT_HELLO_LOCATORS + 1);
+        let short = scouted(caps::SCOUT_HELLO_LOCATORS.min(2));
+        let mut seen = 0;
+        crate::test_heap::refused(|| {
+            for hello in [&long, &short] {
+                lend_hello(hello, &mut |state: &mut HelloState| {
+                    let loaned = lent_to_callback(state);
+                    // SAFETY: a live hello, lent for this call.
+                    let count = unsafe { z_string_array_len(zp_hello_locators(&loaned)) };
+                    assert_eq!(
+                        count,
+                        short.locators.len(),
+                        "only the short hello is handed"
+                    );
+                    seen += 1;
+                });
+            }
+        });
+        assert_eq!(seen, 1);
+    }
+
     /// The loaned form of the hello `state`, as a scout hands it to the callback.
     fn lent_to_callback(state: &mut HelloState) -> z_loaned_hello_t {
         z_loaned_hello_t {
@@ -2175,7 +2182,13 @@ mod tests {
     fn a_kept_hello_lies_in_the_pools_and_owns_its_locators() {
         let count = caps::SCOUT_HELLO_LOCATORS.min(2);
         let locators: Vec<String> = (0..count).map(|k| format!("udp/10.0.0.{k}:7447")).collect();
-        let source = OwnedHello::new(z_id_t::from_wire(&[0x5A; 16]), 2, locators.clone());
+        let source = OwnedHello::new(
+            z_id_t::from_wire(&[0x5A; 16]),
+            2,
+            count,
+            bytes_of(&locators),
+        )
+        .expect("the test's heap");
         let mut kept = z_owned_hello_t::null_value();
         // SAFETY: a live hello and a writable destination; the clone is dropped once.
         unsafe {
@@ -2227,7 +2240,13 @@ mod tests {
     fn a_kept_hello_writes_its_count_and_empties_the_rest() {
         let count = caps::SCOUT_HELLO_LOCATORS.saturating_sub(1).clamp(1, 2);
         let locators: Vec<String> = (0..count).map(|k| format!("tcp/h{k}:1")).collect();
-        let source = OwnedHello::new(z_id_t::from_wire(&[0x3C; 16]), 4, locators.clone());
+        let source = OwnedHello::new(
+            z_id_t::from_wire(&[0x3C; 16]),
+            4,
+            count,
+            bytes_of(&locators),
+        )
+        .expect("the test's heap");
         let mut place = core::mem::MaybeUninit::<KeptHello>::uninit();
         // SAFETY: the place is a `KeptHello`'s room, filled with a pattern and then written whole
         // by `write_at`, which the locators fit; it does not move while the kept hello is read.
@@ -2285,7 +2304,13 @@ mod tests {
             .collect();
         let long = vec![String::from_utf8(vec![b'x'; KEPT_HELLO_TEXT + 1]).expect("ASCII")];
         for locators in [many, long] {
-            let source = OwnedHello::new(z_id_t::from_wire(&[1; 16]), 1, locators);
+            let source = OwnedHello::new(
+                z_id_t::from_wire(&[1; 16]),
+                1,
+                locators.len(),
+                bytes_of(&locators),
+            )
+            .expect("the test's heap");
             let mut kept = z_owned_hello_t::null_value();
             // SAFETY: a live hello and a writable destination.
             let code = unsafe { z_hello_clone(&mut kept, &loaned_of(&source)) };

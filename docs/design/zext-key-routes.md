@@ -273,8 +273,7 @@ it as before. The gate is asked only where `wz_session_core::key_gate::CLOSED_BU
 the closed mode is compiled only with `wz-session-core/key-set-closed`): every build of the C ABIs
 today takes no lock and makes no call for it.
 
-The refusal is the port's `Refusal::KeyOutsideSet` or `Refusal::KeyRoleNotDeclared`, each a cause
-of the refusal's one byte (P10), answered by the C ABI as
+The refusal is the port's `Refusal::KeyOutsideSet` or `Refusal::KeyRoleUndeclared`, answered by the C ABI as
 `ZEXT_ERR_KEY_OUTSIDE_SET` (-31, the key is not one of the set) or `ZEXT_ERR_KEY_ROLE_UNDECLARED`
 (-32, the key is one, and the image declares no entity of this kind on it), and counted by the
 gate by reason, as a refused message is.

@@ -25,13 +25,17 @@ use rcgen::ExtendedKeyUsagePurpose;
 
 use common::{library, now_unix, rustls_client, serve, server_config, Authority};
 use wz_tls_mbedtls::channel::{
-    arena_peak, Identity, Io, Role, Session, Step, TlsError, Transport, Trust, Zid,
+    arena_peak, Identity, Io, Role, ServerName, Session, Step, TlsError, Transport, Trust, Zid,
 };
 
 /// What a client that verifies a two-link chain (root, end) with a name check may take from the
 /// arena, in bytes. Measured at 26,656 on the pinned Mbed TLS; a verification that grows past
 /// this is a failing test, not a late surprise on a device whose arena is its whole budget.
 const CHAIN_CLIENT_ARENA: usize = 32 << 10;
+
+/// The IPv4 loopback as the address a client dialled.
+const LOOPBACK: ServerName<'static> =
+    ServerName::Address(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
 
 /// A blocking TCP stream as the channel's transport: no call ever reports "would block".
 struct Tcp(TcpStream);
@@ -83,15 +87,27 @@ fn echo(session: &mut Session<'_, Tcp>, io: &Tcp, data: &[u8]) -> Result<(), Tls
 }
 
 /// A wz client: connect to `port`, handshake, and echo a few bytes. The zid of the key the server
-/// proved, or why the session failed.
+/// proved, or why the session failed. The server is known by `name`, which the certificate must
+/// cover.
 fn wz_client(
     port: u16,
     own: Option<&Identity>,
     trust: &Trust,
-    server_name: Option<&std::ffi::CStr>,
+    name: Option<ServerName<'_>>,
+) -> Result<Zid, TlsError> {
+    wz_client_checking(port, own, trust, name, true)
+}
+
+/// [`wz_client`], the certificate's cover of `name` checked only when `check_name`.
+fn wz_client_checking(
+    port: u16,
+    own: Option<&Identity>,
+    trust: &Trust,
+    name: Option<ServerName<'_>>,
+    check_name: bool,
 ) -> Result<Zid, TlsError> {
     let io = Tcp(TcpStream::connect(("127.0.0.1", port)).expect("the server listens"));
-    let mut session = Session::open_chain(Role::Client, own, Some(trust), server_name)?;
+    let mut session = Session::open_chain(Role::Client, own, Some(trust), name, check_name)?;
     handshake(&mut session, &io)?;
     let zid = session.peer_zid()?;
     echo(&mut session, &io, b"ping")?;
@@ -107,7 +123,8 @@ fn a_client_verifies_the_servers_chain_and_names_the_key_it_proved() {
     let (port, served) = serve(server_config(&server, None));
 
     let trust = Trust::roots(&authority.root_pem(), Some(now_unix())).expect("the roots");
-    let zid = wz_client(port, None, &trust, Some(c"localhost")).expect("the chain verifies");
+    let zid = wz_client(port, None, &trust, Some(ServerName::Host(c"localhost")))
+        .expect("the chain verifies");
 
     assert_eq!(
         zid,
@@ -131,7 +148,7 @@ fn an_address_literal_is_matched_against_the_certificates_ip_address() {
     let (port, served) = serve(server_config(&server, None));
 
     let trust = Trust::roots(&authority.root_pem(), None).expect("the roots");
-    wz_client(port, None, &trust, Some(c"127.0.0.1")).expect("the IP SAN covers the address");
+    wz_client(port, None, &trust, Some(LOOPBACK)).expect("the IP SAN covers the address");
     served.join().expect("thread").expect("the server served");
 }
 
@@ -155,7 +172,49 @@ fn a_name_the_certificate_does_not_cover_is_refused() {
     let (port, served) = serve(server_config(&server, None));
 
     let trust = Trust::roots(&authority.root_pem(), None).expect("the roots");
-    let refused = wz_client(port, None, &trust, Some(c"router.invalid"));
+    let refused = wz_client(
+        port,
+        None,
+        &trust,
+        Some(ServerName::Host(c"router.invalid")),
+    );
+    assert!(matches!(refused, Err(TlsError::Code(_))), "{refused:?}");
+    let _ = served.join();
+}
+
+/// An address the certificate does not name among its IP addresses is refused when the name is
+/// checked: the address is checked by the channel itself, as it is handed to the library as no
+/// server name. With the check off the mismatch alone is forgiven, for an address and a host name
+/// alike, as zenoh-pico forgives it
+/// (`vendor/zenoh-pico/src/link/transport/upper/tls_stream.c` @
+/// `uint32_t ignored_flags = verify_name ? 0u : MBEDTLS_X509_BADCERT_CN_MISMATCH;`), while a chain
+/// the roots do not vouch for is still refused. Turned red by an address left unchecked, or by a
+/// check that is off forgiving more than the name.
+#[test]
+fn a_name_mismatch_alone_is_forgiven_when_the_name_is_not_checked() {
+    let _library = library();
+    let authority = Authority::new();
+    let server = authority.issue(ExtendedKeyUsagePurpose::ServerAuth);
+    let trust = Trust::roots(&authority.root_pem(), None).expect("the roots");
+    let elsewhere =
+        ServerName::Address(std::net::IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 1)));
+
+    let (port, served) = serve(server_config(&server, None));
+    let refused = wz_client(port, None, &trust, Some(elsewhere));
+    assert!(matches!(refused, Err(TlsError::Code(_))), "{refused:?}");
+    let _ = served.join();
+
+    for name in [elsewhere, ServerName::Host(c"router.invalid")] {
+        let (port, served) = serve(server_config(&server, None));
+        wz_client_checking(port, None, &trust, Some(name), false)
+            .unwrap_or_else(|e| panic!("{name:?} unchecked: {e:?}"));
+        served.join().expect("thread").expect("the server served");
+    }
+
+    let stranger = Authority::new();
+    let foreign = stranger.issue(ExtendedKeyUsagePurpose::ServerAuth);
+    let (port, served) = serve(server_config(&foreign, None));
+    let refused = wz_client_checking(port, None, &trust, Some(LOOPBACK), false);
     assert!(matches!(refused, Err(TlsError::Code(_))), "{refused:?}");
     let _ = served.join();
 }
@@ -169,7 +228,7 @@ fn a_chain_that_does_not_end_in_the_given_root_is_refused() {
     let (port, served) = serve(server_config(&server, None));
 
     let trust = Trust::roots(&stranger.root_pem(), None).expect("the roots");
-    let refused = wz_client(port, None, &trust, Some(c"localhost"));
+    let refused = wz_client(port, None, &trust, Some(ServerName::Host(c"localhost")));
     assert!(matches!(refused, Err(TlsError::Code(_))), "{refused:?}");
     let _ = served.join();
 }
@@ -182,7 +241,7 @@ fn dates_are_held_to_the_time_the_caller_supplies_and_to_none_without_one() {
 
     let (port, served) = serve(server_config(&expired, None));
     let trust = Trust::roots(&authority.root_pem(), Some(now_unix())).expect("the roots");
-    let refused = wz_client(port, None, &trust, Some(c"localhost"));
+    let refused = wz_client(port, None, &trust, Some(ServerName::Host(c"localhost")));
     assert!(
         matches!(refused, Err(TlsError::Code(_))),
         "an expired certificate at a supplied time: {refused:?}"
@@ -191,14 +250,14 @@ fn dates_are_held_to_the_time_the_caller_supplies_and_to_none_without_one() {
 
     let (port, served) = serve(server_config(&expired, None));
     let clockless = Trust::roots(&authority.root_pem(), None).expect("the roots");
-    wz_client(port, None, &clockless, Some(c"localhost"))
+    wz_client(port, None, &clockless, Some(ServerName::Host(c"localhost")))
         .expect("a device with no clock holds no certificate to its dates");
     served.join().expect("thread").expect("the server served");
 
     // Before the certificate's first day, the same time is a refusal too.
     let future = authority.issue_valid(ExtendedKeyUsagePurpose::ServerAuth, Some((2090, 2091)));
     let (port, served) = serve(server_config(&future, None));
-    let refused = wz_client(port, None, &trust, Some(c"localhost"));
+    let refused = wz_client(port, None, &trust, Some(ServerName::Host(c"localhost")));
     assert!(
         matches!(refused, Err(TlsError::Code(_))),
         "a certificate not yet valid: {refused:?}"
@@ -218,13 +277,14 @@ fn the_time_a_trust_holds_dates_to_can_be_moved_for_the_next_handshake() {
 
     // The program started while the certificate was valid: it is accepted.
     let (port, served) = serve(server_config(&lapsing, None));
-    wz_client(port, None, &trust, Some(c"localhost")).expect("valid at the time the trust holds");
+    wz_client(port, None, &trust, Some(ServerName::Host(c"localhost")))
+        .expect("valid at the time the trust holds");
     served.join().expect("thread").expect("the server served");
 
     // It lives on and dials again after the certificate lapsed: the time of this dial refuses it.
     trust.set_now(Some(now_unix()));
     let (port, served) = serve(server_config(&lapsing, None));
-    let refused = wz_client(port, None, &trust, Some(c"localhost"));
+    let refused = wz_client(port, None, &trust, Some(ServerName::Host(c"localhost")));
     assert!(
         matches!(refused, Err(TlsError::Code(_))),
         "a certificate that lapsed since the trust was made: {refused:?}"
@@ -234,7 +294,8 @@ fn the_time_a_trust_holds_dates_to_can_be_moved_for_the_next_handshake() {
     // No time at all is no date as a verdict, as it is for a trust made without one.
     trust.set_now(None);
     let (port, served) = serve(server_config(&lapsing, None));
-    wz_client(port, None, &trust, Some(c"localhost")).expect("no clock, no date verdict");
+    wz_client(port, None, &trust, Some(ServerName::Host(c"localhost")))
+        .expect("no clock, no date verdict");
     served.join().expect("thread").expect("the server served");
 }
 
@@ -248,7 +309,13 @@ fn mutual_tls_presents_the_clients_chain_and_a_client_without_one_is_refused() {
     let trust = Trust::roots(&authority.root_pem(), Some(now_unix())).expect("the roots");
 
     let (port, served) = serve(server_config(&server, Some(&authority)));
-    wz_client(port, Some(&identity), &trust, Some(c"localhost")).expect("the client is verified");
+    wz_client(
+        port,
+        Some(&identity),
+        &trust,
+        Some(ServerName::Host(c"localhost")),
+    )
+    .expect("the client is verified");
     let presented = served.join().expect("thread").expect("the server served");
     assert_eq!(
         presented.as_deref(),
@@ -260,7 +327,7 @@ fn mutual_tls_presents_the_clients_chain_and_a_client_without_one_is_refused() {
     // certificate reaches it, so the refusal comes at the handshake or at the first read; either
     // way the client is never left with a session that carries data.
     let (port, served) = serve(server_config(&server, Some(&authority)));
-    let refused = wz_client(port, None, &trust, Some(c"localhost"));
+    let refused = wz_client(port, None, &trust, Some(ServerName::Host(c"localhost")));
     assert!(
         refused.is_err(),
         "a client with no certificate: {refused:?}"
@@ -280,7 +347,7 @@ fn wz_server(
 ) -> Result<Option<Zid>, TlsError> {
     let (tcp, _) = listener.accept().expect("a client");
     let io = Tcp(tcp);
-    let mut session = Session::open_chain(Role::Server, Some(own), trust, None)?;
+    let mut session = Session::open_chain(Role::Server, Some(own), trust, None, false)?;
     handshake(&mut session, &io)?;
     let zid = session.peer_zid().ok();
     let mut buf = [0u8; 64];
@@ -357,11 +424,12 @@ fn a_chain_session_needs_what_its_role_needs() {
     let identity = server.identity();
     let trust = Trust::roots(&authority.root_pem(), None).expect("the roots");
 
-    let no_roots = Session::<Tcp>::open_chain(Role::Client, None, None, None);
+    let no_roots = Session::<Tcp>::open_chain(Role::Client, None, None, None, false);
     assert!(matches!(no_roots, Err(TlsError::NoTrust)));
-    let no_identity = Session::<Tcp>::open_chain(Role::Server, None, Some(&trust), None);
+    let no_identity = Session::<Tcp>::open_chain(Role::Server, None, Some(&trust), None, false);
     assert!(matches!(no_identity, Err(TlsError::NoTrust)));
-    let client = Session::<Tcp>::open_chain(Role::Client, Some(&identity), Some(&trust), None);
+    let client =
+        Session::<Tcp>::open_chain(Role::Client, Some(&identity), Some(&trust), None, false);
     assert!(client.is_ok(), "a client may present a chain of its own");
 }
 

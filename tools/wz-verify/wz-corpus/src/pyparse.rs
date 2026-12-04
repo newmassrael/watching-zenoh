@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //! A parser of CPython 3.12's grammar into `ast`: `ast.parse(text)`'s tree, node for node, with
-//! the line each node starts on. It follows the PEG grammar's rules in the shape they produce
+//! each node's position. A node spans the tokens its grammar rule consumed, as CPython's `EXTRA`
+//! does, the line structure aside. It follows the PEG grammar's rules in the shape they produce
 //! (left-associative operator chains, a parenthesized expression keeping its own position, the
 //! literal pieces of adjacent strings merged into one constant at the first piece's line) and is
 //! held to CPython by the test that parses every tracked python file with both.
 
 use crate::ast::{BinOpKind, CmpOp, Ctx, Id, Tree, C, K};
-use crate::pytok::{tokenize, FPart, Tok, Token};
+use crate::pytok::{tokenize, FPart, Span, Tok, Token};
 
 type R<T> = Result<T, String>;
 
@@ -62,7 +63,7 @@ pub fn parse(text: &str) -> R<Tree> {
         tree: Tree::default(),
     };
     let body = p.file()?;
-    p.tree.root = p.tree.add(K::Module { body }, 0);
+    p.tree.root = p.tree.add(K::Module { body }, Span::default());
     Ok(p.tree)
 }
 
@@ -85,15 +86,18 @@ pub fn number_value(text: &str) -> C {
 }
 
 enum Piece {
-    Lit(String, u32),
+    Lit(String, Span),
     Node(Id),
 }
 
-fn push_lit(out: &mut Vec<Piece>, text: &str, line: u32) {
-    if let Some(Piece::Lit(t, _)) = out.last_mut() {
+/// A literal piece, merged into the one before it, which then reaches to its end.
+fn push_lit(out: &mut Vec<Piece>, text: &str, span: Span) {
+    if let Some(Piece::Lit(t, at)) = out.last_mut() {
         t.push_str(text);
+        at.end_line = span.end_line;
+        at.end_col = span.end_col;
     } else {
-        out.push(Piece::Lit(text.to_string(), line));
+        out.push(Piece::Lit(text.to_string(), span));
     }
 }
 
@@ -119,7 +123,7 @@ impl Parser {
     }
 
     fn err(&self, what: &str) -> String {
-        format!("line {}: {what}", self.toks[self.pos].line)
+        format!("line {}: {what}", self.toks[self.pos].span.line)
     }
 
     fn is_op(&self, op: &str) -> bool {
@@ -181,9 +185,22 @@ impl Parser {
         }
     }
 
+    /// A node of the rule that began at token `start`: from that token to the end of the last
+    /// one consumed since.
     fn add(&mut self, kind: K, start: usize) -> Id {
-        let line = self.toks[start].line;
-        self.tree.add(kind, line)
+        let first = self.toks[start].span;
+        let last = self.toks[start..self.pos]
+            .iter()
+            .rev()
+            .find(|t| !matches!(t.tok, Tok::Newline | Tok::Indent | Tok::Dedent | Tok::End))
+            .map_or(first, |t| t.span);
+        let span = Span {
+            line: first.line,
+            col: first.col,
+            end_line: last.end_line,
+            end_col: last.end_col,
+        };
+        self.tree.add(kind, span)
     }
 
     fn at_async_for(&self) -> bool {
@@ -1250,7 +1267,6 @@ impl Parser {
         {
             let start = self.pos;
             let id = self.name()?;
-            self.bump();
             let target = self.add(
                 K::Name {
                     id,
@@ -1258,6 +1274,7 @@ impl Parser {
                 },
                 start,
             );
+            self.bump();
             let value = self.expression()?;
             return Ok(self.add(K::NamedExpr { target, value }, start));
         }
@@ -1384,8 +1401,7 @@ impl Parser {
         }
         let start = self.pos;
         let mut left = self.binary(level + 1)?;
-        loop {
-            let Tok::Op(o) = self.tok() else { break };
+        while let Tok::Op(o) = self.tok() {
             let Some(&(_, op)) = LEVELS[level].iter().find(|(s, _)| s == o) else {
                 break;
             };
@@ -1500,8 +1516,11 @@ impl Parser {
             } else {
                 let e = self.named_expression()?;
                 if self.at_async_for() {
+                    // The sole argument's parentheses are the generator's own.
                     let generators = self.comprehensions()?;
+                    self.expect_op(")")?;
                     args.push(self.add(K::GeneratorExp { elt: e, generators }, paren));
+                    return Ok((args, keywords));
                 } else {
                     args.push(e);
                 }
@@ -1837,7 +1856,8 @@ impl Parser {
     }
 
     /// Adjacent string literals: one `Constant` when none is an f-string, else one `JoinedStr`
-    /// whose adjacent literal pieces are merged at the line of the first.
+    /// whose adjacent literal pieces are merged, from the first one's start to the last one's end
+    /// (a plain literal spans its quotes, an f-string's piece only its text).
     fn strings(&mut self) -> R<Id> {
         let start = self.pos;
         let mut toks = Vec::new();
@@ -1871,7 +1891,7 @@ impl Parser {
         let mut pieces = Vec::new();
         for t in toks {
             match t.tok {
-                Tok::Str { value, .. } => push_lit(&mut pieces, &value, t.line),
+                Tok::Str { value, .. } => push_lit(&mut pieces, &value, t.span),
                 Tok::FStr(parts) => self.fparts(parts, &mut pieces)?,
                 _ => {}
             }
@@ -1883,18 +1903,18 @@ impl Parser {
     fn fparts(&mut self, parts: Vec<FPart>, out: &mut Vec<Piece>) -> R<()> {
         for part in parts {
             match part {
-                FPart::Lit { text, line } => push_lit(out, &text, line),
+                FPart::Lit { text, span } => push_lit(out, &text, span),
                 FPart::Field(f) => {
-                    if let Some(debug) = &f.debug {
-                        push_lit(out, debug, f.line);
+                    if let Some((debug, span)) = &f.debug {
+                        push_lit(out, debug, *span);
                     }
                     let value = self.field_expr(f.tokens)?;
                     let format_spec = match f.spec {
-                        Some((parts, line)) => {
+                        Some((parts, span)) => {
                             let mut spec = Vec::new();
                             self.fparts(parts, &mut spec)?;
                             let values = self.finish(spec);
-                            Some(self.tree.add(K::JoinedStr(values), line))
+                            Some(self.tree.add(K::JoinedStr(values), span))
                         }
                         None => None,
                     };
@@ -1904,7 +1924,7 @@ impl Parser {
                             conversion: f.conversion,
                             format_spec,
                         },
-                        f.line,
+                        f.span,
                     );
                     out.push(Piece::Node(fv));
                 }
@@ -1920,7 +1940,7 @@ impl Parser {
         for p in pieces {
             match p {
                 Piece::Lit(text, _) if text.is_empty() => {}
-                Piece::Lit(text, line) => out.push(self.tree.add(K::Constant(C::Str(text)), line)),
+                Piece::Lit(text, span) => out.push(self.tree.add(K::Constant(C::Str(text)), span)),
                 Piece::Node(id) => out.push(id),
             }
         }
@@ -2097,10 +2117,48 @@ pub(crate) mod tests {
             .collect()
     }
 
-    /// The same dump made by CPython; the singleton context and operator nodes, which no reader
-    /// of the tree looks at, are left out, and so are empty literal pieces of an f-string.
+    /// A node's position as the dumps write it; nothing for a kind that has none.
+    fn at(tree: &Tree, id: Id) -> String {
+        tree.span(id).map_or_else(String::new, |s| {
+            format!(" {}:{}-{}:{}", s.line, s.col, s.end_line, s.end_col)
+        })
+    }
+
+    /// The comments of a text as the dumps write them.
+    fn notes(text: &str) -> Vec<String> {
+        match crate::pytok::comments(text) {
+            Ok(found) => found
+                .iter()
+                .map(|c| {
+                    format!(
+                        "comment {} {}:{}-{}:{}",
+                        dumps(&J::Str(c.text.clone()), Dump::DEFAULT),
+                        c.start.0,
+                        c.start.1,
+                        c.end.0,
+                        c.end.1
+                    )
+                })
+                .collect(),
+            Err(_) => vec!["comments: tokenize refuses the text".into()],
+        }
+    }
+
+    /// The dump with every node's position, then the text's comments.
+    fn full_dump(tree: &Tree, text: &str) -> Vec<String> {
+        let mut out: Vec<String> = tree
+            .walk(tree.root)
+            .into_iter()
+            .map(|id| item(tree, id) + &at(tree, id))
+            .collect();
+        out.extend(notes(text));
+        out
+    }
+
+    /// The same full dump made by CPython; the singleton context and operator nodes, which no
+    /// reader of the tree looks at, are left out, and so are empty literal pieces of an f-string.
     const DUMP: &str = r##"
-import ast, json, sys, warnings
+import ast, io, json, sys, tokenize, warnings
 warnings.simplefilter("ignore")
 if sys.version_info[:2] != (3, 12):
     sys.exit("the planner's python is 3.12; this host runs " + sys.version)
@@ -2131,6 +2189,16 @@ def item(n):
     if isinstance(n, ast.MatchClass): return "MatchClass " + ",".join(n.kwd_attrs)
     if isinstance(n, (ast.TypeVar, ast.ParamSpec, ast.TypeVarTuple)): return f"{t} {n.name}"
     return t
+def at(n):
+    if not hasattr(n, "end_lineno"): return ""
+    return f" {n.lineno}:{n.col_offset}-{n.end_lineno}:{n.end_col_offset}"
+def notes(text):
+    try:
+        toks = list(tokenize.generate_tokens(io.StringIO(text).readline))
+    except (tokenize.TokenError, SyntaxError):
+        return ["comments: tokenize refuses the text"]
+    return [f"comment {json.dumps(t.string)} {t.start[0]}:{t.start[1]}-{t.end[0]}:{t.end[1]}"
+            for t in toks if t.type == tokenize.COMMENT]
 def dump(text):
     try:
         tree = ast.parse(text)
@@ -2138,7 +2206,9 @@ def dump(text):
         return None
     empty = {id(v) for n in ast.walk(tree) if isinstance(n, ast.JoinedStr)
              for v in n.values if isinstance(v, ast.Constant) and v.value == ""}
-    return [item(n) for n in ast.walk(tree) if not isinstance(n, SINGLETONS) and id(n) not in empty]
+    nodes = [item(n) + at(n) for n in ast.walk(tree)
+             if not isinstance(n, SINGLETONS) and id(n) not in empty]
+    return nodes + notes(text)
 json.dump([dump(t) for t in json.load(sys.stdin)], sys.stdout)
 "##;
 
@@ -2174,6 +2244,9 @@ json.dump([dump(t) for t in json.load(sys.stdin)], sys.stdout)
         "def f(:\n",
         "'\\N{BULLET}'\n",
         "a = 1\r\nb = 2\rc = 3\n",
+        "\u{e9} = '\u{e9}'  # \u{fc}\nf(x for x in y)\n(n := 1)\na[:]; a[::]; a[1:2, 3]\n",
+        "f\"a{x=}\" \"b\" f\"{y:>{w}}\"\nf\"a{{b\" f\"{x!r:{y}.{z}}\" \"\"\n\"a\" \"b\" f\"{x}\" \"c\"\n",
+        "x = 1  # c\r\n# top\n  # in\ny = (1, # z\n 2)\nz = f'''{\nx # f\n}'''\n#",
     ];
 
     fn first_difference(
@@ -2265,7 +2338,7 @@ json.dump([dump(t) for t in json.load(sys.stdin)], sys.stdout)
             .iter()
             .zip(&expected)
             .filter_map(|((name, text), want)| {
-                let got = parse(text).ok().map(|t| dump(&t));
+                let got = parse(text).ok().map(|t| full_dump(&t, text));
                 (got != *want).then(|| first_difference(name, &got, want))
             })
             .collect();
@@ -2308,5 +2381,35 @@ json.dump([dump(t) for t in json.load(sys.stdin)], sys.stdout)
                 "Name b Load@2"
             ]
         );
+    }
+
+    #[test]
+    fn pyparse_a_node_spans_what_its_rule_consumed() {
+        let text = "f(x for x in y)\n(n := 1)\nif a:\n  pass\nelif b:\n  x = '\u{e9}'\nf\"a{x=}\" \"b\" f\"{y:>{w}}\"\n";
+        let tree = parse(text).unwrap();
+        let got: Vec<String> = tree
+            .walk(tree.root)
+            .into_iter()
+            .map(|id| format!("{}{}", class_name(tree.kind(id)), at(&tree, id)))
+            .collect();
+        for want in [
+            "Module",
+            "comprehension",
+            "Call 1:0-1:15",
+            "GeneratorExp 1:1-1:15",
+            "NamedExpr 2:1-2:7",
+            "Name 2:1-2:2",
+            "If 3:0-6:10",
+            "If 5:0-6:10",
+            "Assign 6:2-6:10",
+            "Constant 6:6-6:10",
+            "JoinedStr 7:0-7:24",
+            "Constant 7:2-7:6",
+            "FormattedValue 7:3-7:7",
+            "JoinedStr 7:17-7:22",
+            "FormattedValue 7:19-7:22",
+        ] {
+            assert!(got.iter().any(|g| g == want), "{want} is not in {got:?}");
+        }
     }
 }

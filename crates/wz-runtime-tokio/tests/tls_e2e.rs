@@ -90,9 +90,9 @@ async fn wz_to_wz_over_tls_reaches_established_and_delivers_put() {
         let expect = payload.clone();
         observer
             .subscribe(KEYEXPR, move |sample| {
-                assert_eq!(sample.keyexpr(), KEYEXPR);
+                assert_eq!(sample.keyexpr, KEYEXPR);
                 assert_eq!(
-                    sample.payload(),
+                    sample.payload,
                     &expect[..],
                     "the payload delivered over tls matches the Put byte-for-byte"
                 );

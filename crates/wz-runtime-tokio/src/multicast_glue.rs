@@ -2978,7 +2978,9 @@ mod tests {
             link_rx: wz_session_core::session_init_params::LinkRxConf::default(),
             join_rule: GroupJoinRule::Pico,
             max_sessions: None,
-            policy: wz_session_core::policy::SessionPolicy::defaults(),
+            policy: wz_session_core::policy::SessionPolicy::of_original(
+                wz_session_core::policy::Original::Zenoh,
+            ),
             limits: wz_session_core::limits::SessionLimits::BUILD,
         }
     }
@@ -3194,7 +3196,9 @@ mod tests {
             },
             join_rule: GroupJoinRule::Pico,
             max_sessions: None,
-            policy: wz_session_core::policy::SessionPolicy::defaults(),
+            policy: wz_session_core::policy::SessionPolicy::of_original(
+                wz_session_core::policy::Original::Zenoh,
+            ),
             limits: wz_session_core::limits::SessionLimits::BUILD,
         });
         assert_eq!(group.tx_queue, operator);
@@ -3229,7 +3233,9 @@ mod tests {
             beacon,
             join_rule: GroupJoinRule::Zenoh,
             max_sessions: Some(9),
-            policy: wz_session_core::policy::SessionPolicy::defaults(),
+            policy: wz_session_core::policy::SessionPolicy::of_original(
+                wz_session_core::policy::Original::Zenoh,
+            ),
             limits: wz_session_core::limits::SessionLimits::BUILD,
         });
         assert_eq!(group.join_rule, GroupJoinRule::Zenoh);
@@ -5263,8 +5269,8 @@ mod tests {
             let fired = fired.clone();
             observer
                 .subscribe("demo/mc", move |sample| {
-                    assert_eq!(sample.keyexpr(), "demo/mc");
-                    assert_eq!(sample.payload(), b"over-multicast");
+                    assert_eq!(sample.keyexpr, "demo/mc");
+                    assert_eq!(sample.payload, b"over-multicast");
                     fired.fetch_add(1, Ordering::SeqCst);
                 })
                 .expect("no quota is stated on this table");
@@ -5595,8 +5601,8 @@ mod tests {
             // The app names the RELATIVE keyexpr; the namespace is transparent.
             observer
                 .subscribe("demo/mc", move |sample| {
-                    assert_eq!(sample.keyexpr(), "demo/mc");
-                    assert_eq!(sample.payload(), b"in-ns");
+                    assert_eq!(sample.keyexpr, "demo/mc");
+                    assert_eq!(sample.payload, b"in-ns");
                     fired.fetch_add(1, Ordering::SeqCst);
                 })
                 .expect("no quota is stated on this table");
@@ -6233,7 +6239,7 @@ mod tests {
                 let fired = fired.clone();
                 observer
                     .subscribe("demo/mc", move |sample| {
-                        assert_eq!(sample.payload(), expect_payload);
+                        assert_eq!(sample.payload, expect_payload);
                         fired.fetch_add(1, Ordering::SeqCst);
                     })
                     .expect("no quota is stated on this table");
@@ -6665,7 +6671,7 @@ mod tests {
                 let expect = payload.clone();
                 observer
                     .subscribe("demo/mc", move |sample| {
-                        assert_eq!(sample.payload(), &expect[..]);
+                        assert_eq!(sample.payload, &expect[..]);
                         fired.fetch_add(1, Ordering::SeqCst);
                     })
                     .expect("no quota is stated on this table");
@@ -7053,7 +7059,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .subscribe("**", move |sample| {
-                    delivered.lock().unwrap().push(sample.keyexpr().to_owned());
+                    delivered.lock().unwrap().push(sample.keyexpr.to_owned());
                 })
                 .expect("no quota is stated on this table");
         }

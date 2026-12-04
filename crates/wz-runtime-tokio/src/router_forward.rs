@@ -436,7 +436,7 @@ use wz_session_core::encoded_push::{RelayPush, Rewrite};
 use wz_session_core::query_sink::{QueryRef, ReplyOut};
 use wz_session_core::region_partition::{region_of, RemoteFacts, SouthPartition};
 use wz_session_core::routed_push::RoutedPush;
-use wz_session_core::sink::SampleView;
+use wz_session_core::sink::SampleRef;
 // R2393 — the host-subscriber dispatch's sample types, the same ones the peer
 // plane's `dispatch_local_subscribers` builds from.
 use wz_session_core::sample::Sample;
@@ -3507,7 +3507,7 @@ struct LocalNamespace {
 pub(crate) type HostedQueryHandler = Box<dyn FnMut(&QueryRef<'_>, &mut dyn ReplyOut) + Send>;
 
 /// The handler of a subscriber a host registered on the router (see [`HostedQueryHandler`]).
-pub(crate) type HostedSubscriberHandler = Box<dyn FnMut(&dyn SampleView) + Send>;
+pub(crate) type HostedSubscriberHandler = Box<dyn FnMut(&SampleRef<'_>) + Send>;
 
 thread_local! {
     /// The handlers this thread is inside of now, by address: what tells a handler that is called
@@ -4802,8 +4802,9 @@ impl RouterForwarder {
                     if handler.is_retracted() {
                         continue;
                     }
-                    if handler.call(|h| h(&*sample as &dyn SampleView)).is_none() {
-                        OnTables::<TablesRead<'_>>::enqueue_self_echo(&handler, &*sample);
+                    let sample = sample.record();
+                    if handler.call(|h| h(&sample)).is_none() {
+                        OnTables::<TablesRead<'_>>::enqueue_self_echo(&handler, &sample);
                     }
                 }
                 local_publish::OwedDelivery::Query(job) => self.run_query_job(*job),
@@ -5094,16 +5095,35 @@ impl RouterForwarder {
     }
 
     /// The snapshot a forwarder made by [`new`](Self::new) or [`with_clock`](Self::with_clock),
-    /// which are handed none, resolves: the build defaults, until a run-time document is read
-    /// here. Such a forwarder runs under the build's runtime limits as well. A node whose creator
-    /// holds its own snapshots is made by [`Self::for_node`].
+    /// which are handed none, resolves: zenoh's own values, the forwarder standing in for zenoh's
+    /// router, until a run-time document is read here. Such a forwarder runs under the build's
+    /// runtime limits as well. A node whose creator holds its own snapshots is made by
+    /// [`Self::for_node`].
     fn resolve_policy() -> wz_session_core::policy::SessionPolicy {
-        wz_session_core::policy::SessionPolicy::defaults()
+        wz_session_core::policy::SessionPolicy::of_original(
+            wz_session_core::policy::Original::Zenoh,
+        )
     }
 
     /// The snapshot of this node's policies.
     pub fn policy(&self) -> &wz_session_core::policy::SessionPolicy {
         &self.policy
+    }
+
+    /// Whether the node's own session reaches its own entities of `plane`, and counts them where a
+    /// matching status of its own face is asked: its `local-subscriber` and `local-queryable`
+    /// policies, read by its publications, its queries and its matching alike so that what is
+    /// counted is what is delivered. zenoh's router hands a publication of its session to that
+    /// session's subscribers in the session itself, whenever the destination admits it
+    /// (`zenoh/src/api/session.rs` @
+    /// `state.subscriber_callbacks(true, SubscriberKind::Subscriber, &wire_expr, false);`), and
+    /// zenoh-c's session is zenoh's; zenoh-pico's default build reaches none of its own
+    /// (`vendor/zenoh-pico/src/net/primitives.c` @ `#if Z_FEATURE_LOCAL_SUBSCRIBER == 1`).
+    pub(crate) fn counts_own(&self, plane: MatchPlane) -> bool {
+        match plane {
+            MatchPlane::Subscribers => self.policy.local_subscriber(),
+            MatchPlane::Queryables { .. } => self.policy.local_queryable(),
+        }
     }
 
     /// Hold the node's own machines to `limits`, the snapshot of session limits its creator
@@ -12381,8 +12401,8 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         // A publication of a face reaches the subscribers that admit a remote origin.
         self.deliver_to_hosted_subscribers(
             false,
-            &sample,
-            relative.as_ref().map(|view| view as &dyn SampleView),
+            &sample.record(),
+            relative.as_ref().map(Sample::record).as_ref(),
         );
     }
 
@@ -12461,15 +12481,15 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
     fn deliver_to_hosted_subscribers(
         &self,
         from_local: bool,
-        full: &dyn SampleView,
-        relative: Option<&dyn SampleView>,
+        full: &SampleRef<'_>,
+        relative: Option<&SampleRef<'_>>,
     ) {
         if self.tables.local_subscribers.is_empty() {
             return;
         }
         let matched: Vec<(bool, Arc<Hosted<HostedSubscriberHandler>>)> = {
             let locals = &self.tables.local_subscribers;
-            let target = full.keyexpr();
+            let target = full.keyexpr;
             locals
                 .iter()
                 .filter(|sub| sub.takes(target, from_local))
@@ -12488,7 +12508,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
             };
             // Inside a route that opened a span for them the deliveries are handed over when its
             // tables are released ([`local_publish::owe_delivery`]); anywhere else, here.
-            let owed = local_publish::owe_delivery(handler, || Sample::from_view(view));
+            let owed = local_publish::owe_delivery(handler, || Sample::from_record(view));
             // Every route that can reach a hosted subscriber opens a span, so a delivery made
             // here would run the program's callback under the routing tables, which it may
             // write: the deadlock the span exists to prevent. A debug build stops at it.
@@ -12514,13 +12534,13 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
     /// inside it already (it published into its own pattern), for redelivery once it is out. The
     /// peer plane's `enqueue_self_echo`, with the cap and the drop-oldest rule of zenoh's ring
     /// channel; the sample is copied, as the borrowed view ends with this delivery.
-    fn enqueue_self_echo(handler: &Arc<Hosted<HostedSubscriberHandler>>, view: &dyn SampleView) {
+    fn enqueue_self_echo(handler: &Arc<Hosted<HostedSubscriberHandler>>, view: &SampleRef<'_>) {
         HOSTED_ECHO.with(|queue| {
             let mut queue = queue.borrow_mut();
             if queue.len() >= SELF_ECHO_QUEUE_CAP {
                 queue.pop_front();
             }
-            queue.push_back((Arc::clone(handler), Sample::from_view(view)));
+            queue.push_back((Arc::clone(handler), Sample::from_record(view)));
         });
     }
 
@@ -12543,7 +12563,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
             if handler.is_retracted() {
                 continue;
             }
-            let _ = handler.call(|h| h(&sample as &dyn SampleView));
+            let _ = handler.call(|h| h(&sample.record()));
         }
     }
 
@@ -12656,8 +12676,8 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
             &push,
             &wire,
             options.allowed_destination,
-            &own,
-            own_relative.as_ref().unwrap_or(&own),
+            &own.record(),
+            &own_relative.as_ref().unwrap_or(&own).record(),
         );
         Ok(())
     }
@@ -12702,8 +12722,8 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
             &push,
             &wire,
             options.allowed_destination,
-            &own,
-            own_relative.as_ref().unwrap_or(&own),
+            &own.record(),
+            &own_relative.as_ref().unwrap_or(&own).record(),
         );
         Ok(())
     }
@@ -12723,8 +12743,8 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         push: &PushOwned,
         keyexpr: &str,
         destination: wz_session_core::locality::Locality,
-        own: &dyn SampleView,
-        own_relative: &dyn SampleView,
+        own: &SampleRef<'_>,
+        own_relative: &SampleRef<'_>,
     ) {
         // The node's own session stamps what it publishes, a delete as well as a put, which is
         // what a relayed message is not given.
@@ -12750,7 +12770,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
                 false,
             );
         }
-        if destination.allows_local() {
+        if destination.allows_local() && self.counts_own(MatchPlane::Subscribers) {
             self.deliver_to_hosted_subscribers(true, own, Some(own_relative));
         }
         if destination.allows_remote() {
@@ -12897,16 +12917,25 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         calls: &local_publish::DeliveryScope<'_>,
     ) -> usize {
         let target = read_request_target(request);
+        let complete_required = matches!(target, Some(QueryTarget::AllComplete));
+        // The admin space the node hosts is one of its own queryables and follows the same rule:
+        // zenoh-pico's admin space is a queryable of its session like any other
+        // (`vendor/zenoh-pico/src/api/admin_space.c` @
+        // `ret = z_declare_queryable(zs, &admin_space_queryable, z_keyexpr_loan(&ke), z_closure_query_move(&callback), NULL);`),
+        // which a query of that session reaches only through the local delivery its default build
+        // leaves out (`vendor/zenoh-pico/src/session/loopback.c` @
+        // `#if Z_FEATURE_QUERYABLE == 1 && Z_FEATURE_LOCAL_QUERYABLE == 1`).
+        let asks_own = self.counts_own(MatchPlane::Queryables { complete_required });
         let matched: Vec<(bool, Arc<Hosted<HostedQueryHandler>>)> = {
             let locals = &self.tables.local_queryables;
             locals
                 .iter()
                 .filter(|lq| keyexpr_intersects(&lq.keyexpr, keyexpr))
-                .filter(|lq| !matches!(target, Some(QueryTarget::AllComplete)) || lq.complete)
+                .filter(|lq| !complete_required || lq.complete)
                 // The query is the node's own session's when it came from the `Local` face.
                 .filter(|lq| {
                     if inbound == LOCAL_FACE {
-                        lq.origin.allows_local()
+                        asks_own && lq.origin.allows_local()
                     } else {
                         lq.origin.allows_remote()
                     }
@@ -13137,7 +13166,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         };
         self.tables.hats.iter().any(|(region, hat)| {
             let admitted = if region == Region::Local {
-                locality.allows_local()
+                locality.allows_local() && self.counts_own(plane)
             } else {
                 locality.allows_remote()
             };
@@ -18943,9 +18972,9 @@ mod tests {
             let seen = Arc::clone(&seen);
             fwd.register_local_subscriber(
                 "demo/host/**",
-                Box::new(move |s: &dyn SampleView| {
+                Box::new(move |s: &SampleRef<'_>| {
                     hits.set(hits.get() + 1);
-                    *seen.guard() = s.payload().to_vec();
+                    *seen.guard() = s.payload.to_vec();
                 }),
             );
         }
@@ -19011,7 +19040,7 @@ mod tests {
     #[test]
     fn a_router_hosted_subscriber_sees_a_del_under_the_del_kind() {
         use wz_session_core::sample_kind::SampleKind;
-        use wz_session_core::sink::SampleView;
+        use wz_session_core::sink::SampleRef;
 
         let fwd = RouterForwarder::new(zid(0x01));
         let (a, _sink_a) = face(zid(0xAA), WIRE_PEER);
@@ -19024,8 +19053,8 @@ mod tests {
             let seen = Arc::clone(&seen);
             fwd.register_local_subscriber(
                 "demo/host/**",
-                Box::new(move |s: &dyn SampleView| {
-                    seen.guard().push((s.kind(), s.payload().to_vec()));
+                Box::new(move |s: &SampleRef<'_>| {
+                    seen.guard().push((s.kind, s.payload.to_vec()));
                 }),
             );
         }
@@ -19073,7 +19102,7 @@ mod tests {
     /// predicate lost the contributor instead, which is the same bug mirrored.
     #[test]
     fn a_router_hosted_subscriber_is_re_advertised_to_a_late_joiner() {
-        use wz_session_core::sink::SampleView;
+        use wz_session_core::sink::SampleRef;
 
         let fwd = RouterForwarder::new(zid(0x01));
         let ke = "@/aabb/router/config/**";
@@ -19088,7 +19117,7 @@ mod tests {
             );
         }
 
-        fwd.register_local_subscriber(ke, Box::new(move |_s: &dyn SampleView| {}));
+        fwd.register_local_subscriber(ke, Box::new(move |_s: &SampleRef<'_>| {}));
 
         // The set now carries it, in BOTH meshes — this is what a late joiner reads.
         for tier in [NORTH_REGION, PEERS_REGION] {
@@ -24300,7 +24329,7 @@ mod tests {
         fwd.host_subscriber_from(
             "demo/pub",
             wz_session_core::locality::Locality::Any,
-            Box::new(move |_: &dyn SampleView| *counted.lock().unwrap() += 1),
+            Box::new(move |_: &SampleRef<'_>| *counted.lock().unwrap() += 1),
         );
 
         // The build's bound is none: a message of any length is routed.
@@ -24351,7 +24380,7 @@ mod tests {
             fwd.host_subscriber_from(
                 "demo/pub",
                 origin,
-                Box::new(move |_: &dyn SampleView| *counted.lock().unwrap() += 1),
+                Box::new(move |_: &SampleRef<'_>| *counted.lock().unwrap() += 1),
             );
             heard
         };
@@ -24511,8 +24540,8 @@ mod tests {
         let kept = heard.clone();
         fwd.host_subscriber(
             "zenoh/**",
-            Box::new(move |view: &dyn SampleView| {
-                kept.lock().unwrap().push(view.keyexpr().to_owned());
+            Box::new(move |view: &SampleRef<'_>| {
+                kept.lock().unwrap().push(view.keyexpr.to_owned());
             }),
         );
         for key in ["ext/ns/zenoh/pub", "other/zenoh/pub"] {
@@ -25599,7 +25628,7 @@ mod tests {
     /// resource, and the hosted pattern is its own advertisement.
     #[test]
     fn a_client_under_a_hosted_wildcard_withdraws_its_own_advertisement() {
-        use wz_session_core::sink::SampleView;
+        use wz_session_core::sink::SampleRef;
         let fwd = RouterForwarder::new(zid(0x01));
         let (client, _) = face(zid(0xAA), WIRE_CLIENT);
         let (p, sink_p) = face(zid(0xBB), WIRE_PEER);
@@ -25607,7 +25636,7 @@ mod tests {
         fwd.register(FaceId(1), &p);
         advertise_link_back(&fwd, FaceId(1), 0x01, 0xBB, 5);
         fwd.tick();
-        fwd.register_local_subscriber("demo/host/**", Box::new(|_s: &dyn SampleView| {}));
+        fwd.register_local_subscriber("demo/host/**", Box::new(|_s: &SampleRef<'_>| {}));
         forward_one(&fwd, FaceId(0), declare_sub("demo/host/k"));
         sink_p.reset();
         forward_one(&fwd, FaceId(0), undeclare_sub("demo/host/k"));
@@ -25633,7 +25662,7 @@ mod tests {
     /// other clients, the group and the natives.
     #[test]
     fn a_hosted_and_a_client_subscriber_advertise_a_keyexpr_once() {
-        use wz_session_core::sink::SampleView;
+        use wz_session_core::sink::SampleRef;
         for host_first in [true, false] {
             let fwd = RouterForwarder::new(zid(0x01));
             let (client, _) = face(zid(0xAA), WIRE_CLIENT);
@@ -25644,7 +25673,7 @@ mod tests {
             fwd.tick();
             sink_p.reset();
             let host = |fwd: &RouterForwarder| {
-                fwd.register_local_subscriber("demo/k", Box::new(|_s: &dyn SampleView| {}));
+                fwd.register_local_subscriber("demo/k", Box::new(|_s: &SampleRef<'_>| {}));
             };
             if host_first {
                 host(&fwd);
@@ -27483,15 +27512,15 @@ mod tests {
     /// tables are released.
     #[test]
     fn a_callback_of_the_nodes_own_subscriber_may_declare_while_its_session_publishes() {
-        use wz_session_core::sink::SampleView;
+        use wz_session_core::sink::SampleRef;
         let fwd = Arc::new(RouterForwarder::new(zid(0x01)));
         let (done, finished) = std::sync::mpsc::channel::<()>();
         let done = std::sync::Mutex::new(done);
         let inner = Arc::clone(&fwd);
         fwd.register_local_subscriber(
             "demo/outer/**",
-            Box::new(move |_sample: &dyn SampleView| {
-                inner.register_local_subscriber("demo/inner/**", Box::new(|_: &dyn SampleView| {}));
+            Box::new(move |_sample: &SampleRef<'_>| {
+                inner.register_local_subscriber("demo/inner/**", Box::new(|_: &SampleRef<'_>| {}));
                 let _ = done.lock().unwrap().send(());
             }),
         );
@@ -27510,7 +27539,7 @@ mod tests {
     #[test]
     fn a_callback_of_the_nodes_own_queryable_may_declare_while_its_session_asks() {
         use wz_session_core::query_sink::{QueryRef, ReplyOut};
-        use wz_session_core::sink::SampleView;
+        use wz_session_core::sink::SampleRef;
         let fwd = Arc::new(RouterForwarder::new(zid(0x01)));
         let (done, finished) = std::sync::mpsc::channel::<()>();
         let done = std::sync::Mutex::new(done);
@@ -27519,7 +27548,7 @@ mod tests {
             "demo/q",
             false,
             Box::new(move |_view: &QueryRef<'_>, _out: &mut dyn ReplyOut| {
-                inner.register_local_subscriber("demo/inner/**", Box::new(|_: &dyn SampleView| {}));
+                inner.register_local_subscriber("demo/inner/**", Box::new(|_: &SampleRef<'_>| {}));
                 let _ = done.lock().unwrap().send(());
             }),
         );
@@ -27549,7 +27578,7 @@ mod tests {
     #[test]
     fn a_callback_of_the_nodes_own_queryable_may_ask_and_declare_while_a_face_routes_to_it() {
         use wz_session_core::query_sink::{QueryRef, ReplyOut};
-        use wz_session_core::sink::SampleView;
+        use wz_session_core::sink::SampleRef;
         let fwd = Arc::new(RouterForwarder::new(zid(0x01)));
         let (client, _sink) = face(zid(0xAA), WIRE_CLIENT);
         fwd.register(FaceId(0), &client);
@@ -27563,7 +27592,7 @@ mod tests {
             Box::new(move |_view: &QueryRef<'_>, _out: &mut dyn ReplyOut| {
                 declaring.register_local_subscriber(
                     "demo/declared/**",
-                    Box::new(|_: &dyn SampleView| {}),
+                    Box::new(|_: &SampleRef<'_>| {}),
                 );
                 let _ = inner_called.lock().unwrap().send(());
             }),
@@ -27629,7 +27658,7 @@ mod tests {
     #[test]
     fn callbacks_of_the_nodes_own_queryables_on_two_threads_may_both_declare() {
         use wz_session_core::query_sink::{QueryRef, ReplyOut};
-        use wz_session_core::sink::SampleView;
+        use wz_session_core::sink::SampleRef;
         let fwd = Arc::new(RouterForwarder::new(zid(0x01)));
         let (done, finished) = std::sync::mpsc::channel::<()>();
         for key in ["demo/a", "demo/b"] {
@@ -27641,7 +27670,7 @@ mod tests {
                 Box::new(move |_view: &QueryRef<'_>, _out: &mut dyn ReplyOut| {
                     inner.register_local_subscriber(
                         "demo/declared/**",
-                        Box::new(|_: &dyn SampleView| {}),
+                        Box::new(|_: &SampleRef<'_>| {}),
                     );
                     let _ = done.lock().unwrap().send(());
                 }),
@@ -27676,7 +27705,7 @@ mod tests {
     /// the guard the route of the message held is let go, and not inside it.
     #[test]
     fn a_callback_of_the_nodes_own_subscriber_may_declare_while_a_face_routes_to_it() {
-        use wz_session_core::sink::SampleView;
+        use wz_session_core::sink::SampleRef;
         let fwd = Arc::new(RouterForwarder::new(zid(0x01)));
         let (client, _sink) = face(zid(0xAA), WIRE_CLIENT);
         fwd.register(FaceId(0), &client);
@@ -27686,8 +27715,8 @@ mod tests {
         let inner = Arc::clone(&fwd);
         fwd.register_local_subscriber(
             "demo/outer/**",
-            Box::new(move |_sample: &dyn SampleView| {
-                inner.register_local_subscriber("demo/inner/**", Box::new(|_: &dyn SampleView| {}));
+            Box::new(move |_sample: &SampleRef<'_>| {
+                inner.register_local_subscriber("demo/inner/**", Box::new(|_: &SampleRef<'_>| {}));
                 let _ = done.lock().unwrap().send(());
             }),
         );
@@ -32794,13 +32823,13 @@ mod tests {
                 is_qos: false,
                 compression: false,
                 tx_queue: wz_session_core::session_init_params::TxQueueConf::of_snapshot(
-                    &wz_session_core::policy::SessionPolicy::defaults(),
+                    &wz_runtime_tokio_test_support::fixture_policy(),
                     &wz_session_core::limits::SessionLimits::BUILD,
                 ),
                 link_rx: wz_session_core::session_init_params::LinkRxConf::default(),
                 join_rule: wz_session_core::multicast_params::GroupJoinRule::Pico,
                 max_sessions: None,
-                policy: wz_session_core::policy::SessionPolicy::defaults(),
+                policy: wz_runtime_tokio_test_support::fixture_policy(),
                 limits: wz_session_core::limits::SessionLimits::BUILD,
             },
         )

@@ -404,11 +404,11 @@ impl Pair {
                 Locality::Any,
                 BoxedSink::new(move |sample| {
                     let mut bytes = [0u8; 8];
-                    bytes.copy_from_slice(sample.payload());
-                    let key = sample.keyexpr().as_bytes();
+                    bytes.copy_from_slice(sample.payload);
+                    let key = sample.keyexpr.as_bytes();
                     let mut key_bytes = [0u8; 16];
                     key_bytes[..key.len()].copy_from_slice(key);
-                    let at = sample.payload().as_ptr() as usize;
+                    let at = sample.payload.as_ptr() as usize;
                     seen.lock()
                         .expect("not poisoned")
                         .push((bytes, key_bytes, key.len(), at));
@@ -731,7 +731,7 @@ fn the_frame_path_of_an_inbound_frame_is_counted_per_frame_and_per_record() {
 #[cfg(feature = "query-queryable")]
 mod query_and_reply {
     use super::*;
-    use wz_session_core::reply_sink::ReplyView;
+    use wz_session_core::reply_sink::ReplyRef;
     use wz_session_core::wire_id::RequestId;
 
     /// Rids the pending get waits on and the queries carry.
@@ -838,11 +838,11 @@ mod query_and_reply {
                 wz_session_core::reply_acceptance::ReplyAcceptance::Any,
                 wz_session_core::reply_sink::ConsolidatingSink::passthrough(
                     wz_session_core::reply_sink::BoxedReplySink::new(
-                        move |view: &dyn ReplyView| {
+                        move |view: &ReplyRef<'_>| {
                             into.lock().expect("not poisoned").push(record(
-                                view.payload(),
-                                view.keyexpr(),
-                                view.rid(),
+                                view.payload,
+                                view.keyexpr,
+                                view.rid,
                             ));
                         },
                         |_| {},
@@ -900,8 +900,8 @@ mod query_and_reply {
                     wz_session_core::query_sink::BoxedQuerySink::new(move |view, _out| {
                         into.lock().expect("not poisoned").push(record(
                             &[],
-                            view.keyexpr(),
-                            view.rid(),
+                            view.keyexpr,
+                            view.rid,
                         ));
                     }),
                 )

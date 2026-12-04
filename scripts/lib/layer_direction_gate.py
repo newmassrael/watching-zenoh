@@ -62,8 +62,8 @@ Every one of them is built on it, so it is built on none of them:
 
 9. THE PLATFORM'S EDGES, as `cargo metadata` reads them. A crate of `BELOW_CORE`
    has no dependency of any kind (normal, build, dev, any target's) on a workspace
-   member outside its own row: the host's lock and threads (`wz-host-sync`) and
-   nothing that names a session. A crate of the table that is not a workspace
+   member outside its own row: the host's lock and threads (`wz-host-sync`), the
+   runtime's allocator trait (`wz-runtime-core`), and nothing that names a session. A crate of the table that is not a workspace
    member is a failure to grade, not a pass.
 
 ## The extension layer of the pico C ABI
@@ -156,6 +156,8 @@ ABOVE_CORE = {
 # names no session either.
 BELOW_CORE: dict[str, frozenset[str]] = {
     "wz-platform": frozenset({"wz-host-sync"}),
+    # The one body of every global heap block: built on the allocator trait alone.
+    "wz-heap": frozenset({"wz-runtime-core"}),
 }
 
 # A module stem is server-layer when it matches this. `extauth` itself and
@@ -881,7 +883,9 @@ def _fixture(
             "dependencies": list(core_deps),
         }
     ]
-    for name, deps in {"wz-host-sync": (), "wz-platform": platform_deps, **upper}.items():
+    # Every crate of `BELOW_CORE` and every member its rows allow, so the fixture follows the table.
+    below = sorted(set(BELOW_CORE).union(*BELOW_CORE.values()))
+    for name, deps in {**{n: () for n in below}, "wz-platform": platform_deps, **upper}.items():
         packages.append(
             {
                 "name": name,

@@ -579,7 +579,7 @@ impl BoundedEncoding {
 }
 
 // R311gb-2 — `SampleKind` hoisted to the unconditional `crate::sample_kind`
-// module so the no-alloc `sink::SampleView` accessor contract can name it on
+// module so the no-alloc `sink::SampleRef` record can name it on
 // every profile. Re-exported here so existing `crate::sample::SampleKind`
 // paths (and this module's `Sample` field type) are unaffected.
 pub use crate::sample_kind::SampleKind;
@@ -925,90 +925,32 @@ pub struct Sample {
     pub reliability: Reliability,
 }
 
-// R311gb-2 — `Sample` is the AP (`alloc`) projection of the
-// `sink::SampleView` delivery contract. The subscriber registry dispatches
-// an owned `Sample` to a `SampleSink` as `&self as &dyn SampleView`, so the
-// borrowed-accessor reads cost nothing (no copy, no third sample type).
-#[cfg(feature = "alloc")]
-impl crate::sink::SampleView for Sample {
-    fn keyexpr(&self) -> &str {
-        &self.keyexpr
-    }
-    fn payload(&self) -> &[u8] {
-        &self.payload
-    }
-    fn kind(&self) -> SampleKind {
-        self.kind
-    }
-    fn reliability(&self) -> Reliability {
-        self.reliability
-    }
-    // R311gb-2b — AP keeps full-fidelity field access through the seam:
-    // override every `alloc`-gated rich accessor so a subscriber reading
-    // `&dyn SampleView` sees the same QoS / attachment / timestamp /
-    // encoding / source-info the owned `Sample` projection carries.
-    fn qos(&self) -> Option<QosLevel> {
-        self.qos
-    }
-    fn attachment(&self) -> Option<&[u8]> {
-        self.attachment.as_deref()
-    }
-    fn attachment_shared(&self) -> Option<&RxBytes> {
-        self.attachment.as_ref()
-    }
-    fn timestamp(&self) -> Option<&TimestampHint> {
-        self.timestamp.as_ref()
-    }
-    fn encoding(&self) -> Option<&EncodingHint> {
-        self.encoding.as_ref()
-    }
-    fn source_info(&self) -> Option<&SourceInfo> {
-        self.source_info.as_ref()
-    }
-    #[cfg(feature = "pubsub-ts-stack")]
-    fn ts_stack(&self) -> Option<&crate::ts_stack::TsStack> {
-        self.ts_stack.as_ref()
-    }
-    #[cfg(feature = "pubsub-ts-stack")]
-    fn routed(&self) -> bool {
-        self.routed
-    }
-    fn payload_shared(&self) -> Option<&RxBytes> {
-        Some(&self.payload)
-    }
-    fn timestamp_parts(&self) -> Option<(u64, &[u8])> {
-        self.timestamp
-            .as_ref()
-            .map(|timestamp| (timestamp.time, timestamp.zid.as_slice()))
-    }
-    fn encoding_parts(&self) -> Option<(u32, Option<&[u8]>)> {
-        self.encoding
-            .as_ref()
-            .map(|encoding| (encoding.packed_id, encoding.schema.as_deref()))
-    }
-}
-
 #[cfg(feature = "alloc")]
 impl Sample {
-    /// R311gb-2b — materialize a borrowed [`SampleView`](crate::sink::SampleView)
-    /// into an owned retention `Sample` (the AP retention form). Copies
-    /// every field the view exposes; a view carrying no rich metadata
-    /// (the loose-bytes / loopback [`BorrowedSample`](crate::sink::BorrowedSample))
-    /// yields `None` for the optional fields via the trait's default
-    /// accessors. The inverse of dispatching `&Sample as &dyn SampleView`:
-    /// use it when a subscriber must own the sample past the delivery
-    /// call (buffering, deferred processing) rather than read-and-drop.
-    ///
-    /// The payload is copied unless the view holds it in a shareable value
-    /// ([`SampleView::payload_shared`](crate::sink::SampleView::payload_shared)),
-    /// as the view of a received sample does: then the retained sample is a second
-    /// reference to the storage the frame arrived in, which stays out of its pool
-    /// until the retained sample is dropped.
-    ///
-    /// The view is read into its record ([`SampleRef::of`](crate::sink::SampleRef::of)), and the
-    /// record is what is kept ([`Self::from_record`]).
-    pub fn from_view(view: &dyn crate::sink::SampleView) -> Self {
-        Self::from_record(&crate::sink::SampleRef::of(view))
+    /// The sample as the record a subscriber is handed: every part a borrow of this sample, and
+    /// the payload and the attachment named as the shared values they are held in, so a keeper
+    /// takes a second reference to them rather than a copy.
+    pub fn record(&self) -> crate::sink::SampleRef<'_> {
+        crate::sink::SampleRef {
+            qos: self.qos,
+            attachment: self.attachment.as_deref(),
+            source_info: self.source_info.as_ref(),
+            timestamp: self
+                .timestamp
+                .as_ref()
+                .map(|timestamp| (timestamp.time, timestamp.zid.as_slice())),
+            encoding: self
+                .encoding
+                .as_ref()
+                .map(|encoding| (encoding.packed_id, encoding.schema.as_deref())),
+            #[cfg(feature = "pubsub-ts-stack")]
+            ts_stack: self.ts_stack.as_ref(),
+            #[cfg(feature = "pubsub-ts-stack")]
+            routed: self.routed,
+            payload_shared: Some(&self.payload),
+            attachment_shared: self.attachment.as_ref(),
+            ..crate::sink::SampleRef::new(&self.keyexpr, &self.payload, self.kind, self.reliability)
+        }
     }
 
     /// Keep the sample `record` is: every part copied, or a second reference taken to the storage
@@ -1019,8 +961,7 @@ impl Sample {
             SampleKind::Put => Self::new_put_shared(
                 record.keyexpr,
                 record
-                    .payload_shared
-                    .cloned()
+                    .payload_shared_owned()
                     .unwrap_or_else(|| RxBytes::from(record.payload.to_vec())),
             ),
             SampleKind::Del => Self::new_del(record.keyexpr),
@@ -1998,40 +1939,16 @@ mod tests {
         assert_eq!(si.sn, 16384);
     }
 
-    /// A view that borrows its attachment and holds nothing shareable, as a view
-    /// over loose bytes does.
-    #[cfg(feature = "alloc")]
-    struct LooseAttachment<'a>(&'a [u8]);
-
-    #[cfg(feature = "alloc")]
-    impl crate::sink::SampleView for LooseAttachment<'_> {
-        fn keyexpr(&self) -> &str {
-            "k"
-        }
-        fn payload(&self) -> &[u8] {
-            b"p"
-        }
-        fn kind(&self) -> SampleKind {
-            SampleKind::Put
-        }
-        fn reliability(&self) -> Reliability {
-            Reliability::Reliable
-        }
-        fn attachment(&self) -> Option<&[u8]> {
-            Some(self.0)
-        }
-    }
-
     /// Retaining a sample whose attachment is a range of a frame takes a second
     /// reference to that frame; it does not copy the bytes out.
     #[cfg(feature = "rx-shared-bytes")]
     #[test]
-    fn a_kept_sample_shares_the_attachment_its_view_holds_shared() {
+    fn a_kept_sample_shares_the_attachment_its_record_names_shared() {
         let frame = RxBytes::lend(b"xxATTACHyy".to_vec());
         let attachment = frame.subslice(2..8).expect("a range of the frame");
         let live = Sample::new_put("k", b"p".to_vec()).with_attachment_shared(attachment.clone());
 
-        let kept = Sample::from_view(&live);
+        let kept = Sample::from_record(&live.record());
 
         let got = kept.attachment.as_ref().expect("the attachment is kept");
         assert_eq!(got.as_slice(), b"ATTACH");
@@ -2141,13 +2058,16 @@ mod tests {
         assert_eq!(got.as_ptr(), attachment.as_ptr());
     }
 
-    /// A view that only borrows its attachment has nothing to share, so retaining
+    /// A record that only borrows its attachment names nothing to share, so keeping
     /// it copies, as every retention did before the attachment could be shared.
     #[cfg(feature = "alloc")]
     #[test]
-    fn a_kept_sample_copies_the_attachment_a_loose_view_borrows() {
+    fn a_kept_sample_copies_the_attachment_a_loose_record_borrows() {
         let bytes = b"loose".to_vec();
-        let kept = Sample::from_view(&LooseAttachment(&bytes));
+        let kept = Sample::from_record(&crate::sink::SampleRef {
+            attachment: Some(&bytes),
+            ..crate::sink::SampleRef::new("k", b"p", SampleKind::Put, Reliability::Reliable)
+        });
 
         let got = kept.attachment.as_ref().expect("the attachment is kept");
         assert_eq!(got.as_slice(), b"loose");

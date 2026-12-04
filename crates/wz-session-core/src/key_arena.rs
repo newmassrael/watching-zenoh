@@ -731,6 +731,22 @@ impl<const BYTES: usize> KeyArena<BYTES> {
         bytes: usize,
         longest: crate::limits::MaxKeyexprBytesHeld,
     ) -> KeySpace {
+        // SAFETY: the caller's contract, which is `space_at`'s for the arena referenced.
+        unsafe { Self::space_at(NonNull::from(self), bytes, longest) }
+    }
+
+    /// [`Self::space_of`] of the arena at `at`, made of the pointer and never of a reference to the
+    /// arena: the space and every key made from it reach the arena with the provenance `at` has,
+    /// a region's block's where the arena is a field of a region reached through its pointer alone.
+    ///
+    /// # Safety
+    /// `at` is valid for reads and writes of the arena and aligned for it; otherwise as
+    /// [`Self::space`]'s.
+    pub unsafe fn space_at(
+        at: NonNull<Self>,
+        bytes: usize,
+        longest: crate::limits::MaxKeyexprBytesHeld,
+    ) -> KeySpace {
         const {
             assert!(
                 BYTES <= MAX_KEY_ARENA_BYTES,
@@ -753,7 +769,7 @@ impl<const BYTES: usize> KeyArena<BYTES> {
         // for any write; the caller's contract keeps them in place and unused by anything else
         // while the space or a key of it lives, and the blocks given, at most `BYTES`, are within
         // what a key arena addresses.
-        unsafe { KeySpace::over(NonNull::from(self).cast::<u8>(), bytes.min(BYTES), longest) }
+        unsafe { KeySpace::over(at.cast::<u8>(), bytes.min(BYTES), longest) }
     }
 }
 

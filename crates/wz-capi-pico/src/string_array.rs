@@ -65,26 +65,6 @@ impl StringArrayEntry {
             .ok()
     }
 
-    /// An entry over a copy of `bytes`, the program ended as `Box::new` ends it when the heap
-    /// refuses the entry: what a scouted hello's locators, already copied into its strings, are
-    /// kept in.
-    #[cfg(any(
-        test,
-        all(
-            feature = "engine-tokio",
-            any(feature = "scout", feature = "scout-mcu")
-        )
-    ))]
-    fn new(bytes: &[u8]) -> Self {
-        match Self::copy_of(bytes) {
-            Ok(entry) => entry,
-            Err(NoRoom) => alloc::alloc::handle_alloc_error(
-                Self::layout(bytes.len())
-                    .map_or_else(Layout::new::<z_loaned_string_t>, |(layout, _)| layout),
-            ),
-        }
-    }
-
     /// An entry over a copy of `bytes` as the program gave them, UTF-8 or not, as pico copies a
     /// string's, the view and the bytes in one block. Never inlined: a push
     /// and both arms of a deep copy, which the compiler splits by the array's kind, make their
@@ -92,8 +72,7 @@ impl StringArrayEntry {
     #[inline(never)]
     fn copy_of(bytes: &[u8]) -> Result<Self, NoRoom> {
         let (layout, offset) = Self::layout(bytes.len()).ok_or(NoRoom)?;
-        // SAFETY: the layout has bytes: a view's at least.
-        let block = NonNull::new(unsafe { alloc::alloc::alloc(layout) }).ok_or(NoRoom)?;
+        let block = crate::object::take(layout).ok_or(NoRoom)?;
         let view = block.cast::<z_loaned_string_t>();
         // SAFETY: a new block of `layout`, this call's alone and apart from `bytes`: the bytes are
         // written `offset` in, past the view, and the view at its start, which the layout aligns
@@ -121,7 +100,7 @@ impl Drop for StringArrayEntry {
         // The layout it was made with: the view's length is the length the bytes were copied at.
         if let Some((layout, _)) = Self::layout(self.view()._len) {
             // SAFETY: the block `copy_of` took with this layout, given back once.
-            unsafe { alloc::alloc::dealloc(self.0.as_ptr().cast::<u8>(), layout) };
+            unsafe { crate::object::give(self.0.cast::<u8>(), layout) };
         }
     }
 }
@@ -162,6 +141,9 @@ pub(crate) struct OwnedStringArray {
 }
 
 impl OwnedStringArray {
+    /// An array of copies of `items`, at most `count` of them, or [`NoRoom`] with nothing kept
+    /// when the heap refuses an entry or the array: what a scouted hello too long for a table of
+    /// views is handed through.
     #[cfg(any(
         test,
         all(
@@ -169,15 +151,17 @@ impl OwnedStringArray {
             any(feature = "scout", feature = "scout-mcu")
         )
     ))]
-    pub(crate) fn new(items: Vec<String>) -> Box<Self> {
-        let mut array = Box::new(Self::unlaid(
-            items
-                .into_iter()
-                .map(|item| StringArrayEntry::new(item.as_bytes()))
-                .collect(),
-        ));
-        array.lay();
-        array
+    pub(crate) fn of_copies<'a>(
+        count: usize,
+        items: impl Iterator<Item = &'a [u8]>,
+    ) -> Result<Box<Self>, NoRoom> {
+        let mut entries = Vec::new();
+        entries.try_reserve_exact(count).map_err(|_| NoRoom)?;
+        for bytes in items {
+            // The room of every entry is reserved above, so a push here grows nothing.
+            push_within(&mut entries, StringArrayEntry::copy_of(bytes)?)?;
+        }
+        Self::boxed(entries)
     }
 
     /// An array of `entries`, boxed, or `NoRoom` when the heap refuses the box.
@@ -698,10 +682,9 @@ mod tests {
     /// a use-after-free.
     #[test]
     fn string_array_lends_each_locator_by_pointer() {
-        let state = OwnedStringArray::new(vec![
-            "tcp/127.0.0.1:7447".to_string(),
-            "udp/127.0.0.1:7448".to_string(),
-        ]);
+        let locators = ["tcp/127.0.0.1:7447", "udp/127.0.0.1:7448"];
+        let state = OwnedStringArray::of_copies(2, locators.iter().map(|l| l.as_bytes()))
+            .expect("the test's heap");
         let handle = (&*state) as *const OwnedStringArray as *mut c_void;
         let loaned = z_loaned_string_array_t {
             handle,

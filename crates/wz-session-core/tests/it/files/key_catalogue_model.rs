@@ -88,14 +88,14 @@ fn a_selection_is_the_subscriber_tables_own_answer() {
     use wz_session_core::locality::Locality;
     use wz_session_core::pubsub::SubscriberTable;
     use wz_session_core::sample::Sample;
-    use wz_session_core::sink::{SampleSink, SampleView};
+    use wz_session_core::sink::{SampleRef, SampleSink};
 
     struct Tagged {
         tag: usize,
         fired: Rc<RefCell<Vec<usize>>>,
     }
     impl SampleSink for Tagged {
-        fn deliver(&mut self, _sample: &dyn SampleView) {
+        fn deliver(&mut self, _sample: &SampleRef<'_>) {
             self.fired.borrow_mut().push(self.tag);
         }
     }
@@ -123,7 +123,7 @@ fn a_selection_is_the_subscriber_tables_own_answer() {
         wz_session_core::pubsub::LocalSubscribers::local_publish(
             &mut table,
             &mut (),
-            &Sample::new_put(text, Vec::new()),
+            &Sample::new_put(text, Vec::new()).record(),
         );
         let mut scanned: Vec<usize> = fired.borrow().clone();
         scanned.sort_unstable();
@@ -184,7 +184,7 @@ struct Counted {
 
 #[cfg(feature = "alloc")]
 impl wz_session_core::sink::SampleSink for Counted {
-    fn deliver(&mut self, _sample: &dyn wz_session_core::sink::SampleView) {
+    fn deliver(&mut self, _sample: &wz_session_core::sink::SampleRef<'_>) {
         self.fired.borrow_mut().push(self.tag);
     }
 }
@@ -204,25 +204,28 @@ fn a_closed_table_drops_a_peers_key_outside_the_set_and_an_open_one_does_not() {
         !KeyGate::of_build().is_closed(),
         "this test runs on an open build"
     );
-    assert!(open.dispatch_borrowed(&undeclared, true) > 0);
+    assert!(open.dispatch_borrowed(&undeclared.record(), true) > 0);
     assert!(!fired.borrow().is_empty());
     assert_eq!(open.key_gate_refused().total, 0);
 
     let (mut closed, fired) = table_of_the_fixtures_subscribers();
     closed.set_key_gate(KeyGate::closed(&CATALOGUE));
     // A peer's message on a key outside the set reaches no subscriber, and is counted.
-    assert_eq!(closed.dispatch_borrowed(&undeclared, true), 0);
+    assert_eq!(closed.dispatch_borrowed(&undeclared.record(), true), 0);
     assert!(fired.borrow().is_empty());
     assert_eq!(closed.key_gate_refused().outside_set, 1);
     // A peer's message on a declared key reaches exactly the subscribers its selection names.
     let key = CATALOGUE.find_exact("lab/sensor/temp").expect("declared");
     let selection = CATALOGUE.selection(key, EntityKind::Subscriber).len();
-    assert_eq!(closed.dispatch_borrowed(&declared, true), selection);
+    assert_eq!(
+        closed.dispatch_borrowed(&declared.record(), true),
+        selection
+    );
     assert_eq!(fired.borrow().len(), selection);
     assert_eq!(closed.key_gate_refused().total, 1);
     // The application's own publish is not a peer's message and is not gated.
     fired.borrow_mut().clear();
-    assert!(closed.dispatch_borrowed(&undeclared, false) > 0);
+    assert!(closed.dispatch_borrowed(&undeclared.record(), false) > 0);
     assert_eq!(closed.key_gate_refused().total, 1);
 }
 
@@ -235,7 +238,7 @@ fn fired_on(
 ) -> Vec<usize> {
     fired.borrow_mut().clear();
     let sample = wz_session_core::sample::Sample::new_put(text, Vec::new());
-    let count = table.dispatch_borrowed(&sample, true);
+    let count = table.dispatch_borrowed(&sample.record(), true);
     let seen = fired.borrow().clone();
     assert_eq!(count, seen.len(), "the count is what fired, on `{text}`");
     seen

@@ -37,7 +37,7 @@ use wz_session_core::face::FaceEventKind;
 use wz_session_core::query_mode::ConsolidationMode;
 use wz_session_core::query_options::QueryOptions;
 use wz_session_core::query_sink::{QueryRef, ReplyOut};
-use wz_session_core::reply_sink::{ReplyKind, ReplyView};
+use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
 
 use super::*;
 use crate::drive::{FaceDrive, NodeRole};
@@ -60,7 +60,7 @@ fn answering(
             .upgrade()
             .expect("the engine outlives the calls of its queryables");
         assert_eq!(
-            engine.answer_query(row, query.keyexpr(), &mut |out| answer(query, out)),
+            engine.answer_query(row, query.keyexpr, &mut |out| answer(query, out)),
             Ok(()),
             "the row of a call answers its query"
         );
@@ -123,6 +123,7 @@ fn plan_stating(
         whatami,
         StatedEndpoints { connect, listen },
         Some(&document),
+        wz_runtime_tokio::policy::Original::ZenohC,
     )
     .expect("a document a session opens on")
 }
@@ -281,12 +282,12 @@ fn a_queryable_declared_through_the_port_answers_a_get_through_the_port() {
                     of: wz_capi_port::GetOf::Query(&QueryOptions::default()),
                 },
                 None,
-                wz_capi_port::ReplyCallback::shared(move |reply: &dyn ReplyView| {
-                    if reply.kind() == ReplyKind::Put {
+                wz_capi_port::ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
+                    if reply.kind == ReplyKind::Put {
                         replies
                             .lock()
                             .unwrap()
-                            .push((reply.keyexpr().to_owned(), reply.payload().to_vec()));
+                            .push((reply.keyexpr.to_owned(), reply.payload.to_vec()));
                     }
                 }),
             )
@@ -433,7 +434,7 @@ fn a_nodes_one_undeclaration_takes_the_entity_of_any_kind() {
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(|_: &dyn wz_session_core::sink::SampleView| {}),
+                sink: SubscriberSink::shared(|_: &wz_session_core::sink::SampleRef<'_>| {}),
             },
         )
         .expect("a node has subscribers")
@@ -687,10 +688,10 @@ fn a_liveliness_get_through_the_port_finds_the_tokens_alive() {
         let ended = Arc::new(AtomicUsize::new(0));
         let into = Arc::clone(&keys);
         let end = Ended(Arc::clone(&ended));
-        let callback = wz_capi_port::ReplyCallback::shared(move |reply: &dyn ReplyView| {
+        let callback = wz_capi_port::ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
             let _ = &end;
-            if reply.kind() == ReplyKind::Put {
-                into.lock().unwrap().push(reply.keyexpr().to_owned());
+            if reply.kind == ReplyKind::Put {
+                into.lock().unwrap().push(reply.keyexpr.to_owned());
             }
         });
         engine
@@ -783,7 +784,7 @@ fn a_matching_listener_through_the_port_follows_a_subscriber_of_the_other_node()
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
                 sink: wz_capi_port::SubscriberSink::shared(
-                    |_: &dyn wz_session_core::sink::SampleView| {},
+                    |_: &wz_session_core::sink::SampleRef<'_>| {},
                 ),
             },
         )
@@ -836,7 +837,7 @@ fn a_matching_listener_through_the_port_follows_a_subscriber_of_the_other_node()
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
                 sink: wz_capi_port::SubscriberSink::shared(
-                    |_: &dyn wz_session_core::sink::SampleView| {},
+                    |_: &wz_session_core::sink::SampleRef<'_>| {},
                 ),
             },
         )
@@ -856,6 +857,107 @@ fn a_matching_listener_through_the_port_follows_a_subscriber_of_the_other_node()
         "an undeclared matching listener was told"
     );
     other.undeclare_entity(again);
+}
+
+/// A router node on loopback opened under `handed`, listening on a port it chooses.
+fn open_node_under(handed: wz_session_core::policy::SessionPolicy) -> Arc<RouterState> {
+    let plan = OpenPlan::resolve_under(
+        WhatAmI::Router,
+        StatedEndpoints {
+            connect: Vec::new(),
+            listen: vec![format!(
+                "tcp/127.0.0.1:{}",
+                wz_runtime_tokio_test_support::free_port()
+            )],
+        },
+        Some(r#"{ mode: "router", scouting: { multicast: { enabled: false } } }"#),
+        |_| wz_session_core::policy_document::Resolved::unchanged(handed),
+    )
+    .expect("a document a router opens on");
+    Arc::new(
+        plan.into_arguments(abi_choices())
+            .run_node(NodeRole::Router)
+            .expect("the node opens"),
+    )
+}
+
+/// A node counts its own subscriber, for a matching listener and a write filter that ask for the
+/// session's own, only where its snapshot's `local-subscriber` is on, as a session does: zenoh-c's
+/// snapshot counts it and zenoh-pico's does not. Turned red by a node that counts its own
+/// entities whatever its snapshot (`counts_own` not read where a listener or a filter is
+/// declared).
+#[test]
+fn a_node_counts_its_own_subscriber_only_under_its_local_subscriber_policy() {
+    use wz_session_core::policy::{Original, SessionPolicy};
+    for (original, own) in [(Original::ZenohC, true), (Original::ZenohPico, false)] {
+        let handed = SessionPolicy::of_original(original);
+        if handed.local_subscriber() != own {
+            // The build's domain holds one value, which both originals open at.
+            continue;
+        }
+        let node = open_node_under(handed);
+        let engine = node.as_engine();
+        let subscriber = engine
+            .declare_entity_on_wire(
+                "wz/port/own/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::Subscriber {
+                    allowed_origin: Locality::Any,
+                    sink: wz_capi_port::SubscriberSink::shared(
+                        |_: &wz_session_core::sink::SampleRef<'_>| {},
+                    ),
+                },
+            )
+            .expect("a node with ids left declares")
+            .id;
+        let told: Arc<Mutex<Vec<bool>>> = Arc::default();
+        let sink = Arc::clone(&told);
+        let listener = engine
+            .declare_matching_listener(
+                FilterPlane::Subscribers,
+                "wz/port/own/a",
+                wz_capi_port::MatchingSink::shared(move |matching| {
+                    sink.lock().unwrap().push(matching)
+                }),
+                true,
+            )
+            .expect("a node holds every matching listener it is asked for");
+        if own {
+            assert!(
+                eventually(|| told.lock().unwrap().last() == Some(&true)),
+                "{original:?}: the listener was not told of the node's own subscriber"
+            );
+        } else {
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(
+                !told.lock().unwrap().contains(&true),
+                "{original:?}: the listener counted the node's own subscriber"
+            );
+        }
+        let filter = engine
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                "wz/port/own/b",
+                &WireKey::literal(),
+                None,
+                true,
+                None,
+            )
+            .expect("a node keeps every filter")
+            .id;
+        assert_eq!(
+            node.engine
+                .filter_facts(filter)
+                .map(|(_, _, counts)| counts),
+            Some(own),
+            "{original:?}: the filter's count of the node's own"
+        );
+        engine.undeclare_write_filter(filter);
+        engine.undeclare_matching_listener(listener);
+        engine.undeclare_entity(subscriber);
+        node.close();
+    }
 }
 
 /// A write filter's record keeps its entity's schema as given, a non-UTF-8 one included, and the
@@ -1007,7 +1109,7 @@ fn a_listeners_undeclaration_through_the_port_waits_for_its_running_call() {
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
                 sink: wz_capi_port::SubscriberSink::shared(
-                    |_: &dyn wz_session_core::sink::SampleView| {},
+                    |_: &wz_session_core::sink::SampleRef<'_>| {},
                 ),
             },
         )
@@ -1167,7 +1269,7 @@ fn a_node_that_dials_a_node_holds_it_as_a_face() {
 fn a_node_refuses_each_statement_by_name_and_takes_a_call_that_states_none() {
     use wz_session_core::admission_retry::AdmissionRetry;
     use wz_session_core::link_restriction::LinkRestriction;
-    use wz_session_core::sink::SampleView;
+    use wz_session_core::sink::SampleRef;
 
     let router = open_node();
     let engine = router.as_engine();
@@ -1223,7 +1325,7 @@ fn a_node_refuses_each_statement_by_name_and_takes_a_call_that_states_none() {
                 None,
                 {
                     let into = Arc::clone(&called);
-                    wz_capi_port::ReplyCallback::shared(move |_: &dyn ReplyView| {
+                    wz_capi_port::ReplyCallback::shared(move |_: &ReplyRef<'_>| {
                         into.fetch_add(1, Ordering::SeqCst);
                     })
                 }
@@ -1245,13 +1347,13 @@ fn a_node_refuses_each_statement_by_name_and_takes_a_call_that_states_none() {
                 of: wz_capi_port::GetOf::Query(&QueryOptions::default())
             },
             None,
-            wz_capi_port::ReplyCallback::shared(|_: &dyn ReplyView| {})
+            wz_capi_port::ReplyCallback::shared(|_: &ReplyRef<'_>| {})
         ),
         Ok(1),
         "a get that states no set is the node's one leg"
     );
 
-    let sink = || SubscriberSink::shared(|_: &dyn SampleView| {});
+    let sink = || SubscriberSink::shared(|_: &SampleRef<'_>| {});
     assert_eq!(
         engine.declare_entity_on_link_set(
             key,
@@ -1357,14 +1459,14 @@ fn ask_counting_legs(
                     legs: Arc::clone(&legs),
                     answered: AtomicBool::new(false),
                 };
-                wz_capi_port::ReplyCallback::shared(move |reply: &dyn ReplyView| {
-                    if reply.kind() == ReplyKind::Put {
+                wz_capi_port::ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
+                    if reply.kind == ReplyKind::Put {
                         end.answered.store(true, Ordering::SeqCst);
                         end.legs
                             .replies
                             .lock()
                             .unwrap()
-                            .push(reply.payload().to_vec());
+                            .push(reply.payload.to_vec());
                     }
                 })
             },
@@ -1513,6 +1615,157 @@ fn a_kept_query_answers_and_ends_through_the_port(
     keeper.undeclare_entity(queryable);
 }
 
+/// A get asked through `asker`'s port under a token, of a queryable of `keeper` that keeps the
+/// query and answers nothing: the token's cancel ends the get while the query is still kept, and
+/// returns once the get's callback was let go of, the engine holding the get's fan until after it;
+/// a get asked under a token already cancelled is refused `Cancelled` and let go of in the call.
+fn a_get_under_a_token_is_ended_by_its_cancel_through_the_port(
+    keeper: &Arc<dyn SessionEngine>,
+    asker: &Arc<dyn SessionEngine>,
+    key: &str,
+) {
+    use wz_capi_port::cancellation::{CancellationToken, TokenRef};
+
+    let kept: Arc<Mutex<Vec<(String, QueryRow)>>> = Arc::default();
+    let into = Arc::clone(&kept);
+    let engine = Arc::downgrade(keeper);
+    let queryable = keeper
+        .declare_entity_on_wire(
+            &format!("{key}/*"),
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Queryable {
+                history: false,
+                complete: false,
+                allowed_origin: Locality::Any,
+                sink: QueryableSink::shared(move |query: &QueryRef<'_>, row: QueryRow| {
+                    let held = engine
+                        .upgrade()
+                        .expect("the keeper outlives the calls of its queryable")
+                        .keep_query(row)
+                        .expect("room to keep the query")
+                        .expect("the query this handler answers");
+                    into.lock().unwrap().push((query.keyexpr.to_owned(), held));
+                }),
+            },
+        )
+        .expect("a session has queryables")
+        .id;
+    let ask = |asked: &str, token: &wz_capi_port::lodge::Strong<CancellationToken>| {
+        let legs = Arc::new(Legs::default());
+        let end = LegEnd {
+            legs: Arc::clone(&legs),
+            answered: AtomicBool::new(false),
+        };
+        let issued = asker.get(
+            wz_capi_port::GetAsk {
+                keyexpr: asked,
+                wire: &WireKey::literal(),
+                of: wz_capi_port::GetOf::Query(&QueryOptions::default()),
+            },
+            Some(TokenRef::shared(token.clone())),
+            wz_capi_port::ReplyCallback::shared(move |_: &dyn ReplyView| {
+                let _held = &end;
+            }),
+        );
+        (issued, legs)
+    };
+
+    // Each ask names a key of its own, under a token of its own, so the keep of the last one is
+    // told from a keep of an earlier ask that arrived late.
+    let deadline = Instant::now() + WAIT;
+    let mut attempt = 0_u32;
+    let (token, legs) = loop {
+        attempt += 1;
+        let asked = format!("{key}/{attempt}");
+        let token = CancellationToken::new().expect("a token place is free");
+        let (issued, legs) = ask(&asked, &token);
+        assert!(issued.is_ok(), "{issued:?}");
+        let waited = Instant::now() + Duration::from_millis(500);
+        let is_kept = || kept.lock().unwrap().iter().any(|(of, _)| *of == asked);
+        while !is_kept() && Instant::now() < waited {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if is_kept() {
+            break (token, legs);
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no query reached the keeping queryable"
+        );
+    };
+    assert_eq!(
+        legs.ended.load(Ordering::SeqCst),
+        0,
+        "CONTROL: the get is open while its query is kept"
+    );
+    let cancelling = token.clone();
+    let (cancelled_tx, cancelled) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        cancelling.cancel();
+        let _ = cancelled_tx.send(());
+    });
+    cancelled
+        .recv_timeout(WAIT)
+        .expect("the cancel returned while the query is kept");
+    assert_eq!(
+        legs.ended.load(Ordering::SeqCst),
+        1,
+        "the cancel returned once the get's callback was let go of"
+    );
+    assert_eq!(token.active(), 0, "the get's fan was let go of");
+    assert!(!kept.lock().unwrap().is_empty(), "the query is still kept");
+
+    let (issued, refused) = ask(&format!("{key}/cancelled"), &token);
+    assert_eq!(issued, Err(Refusal::Cancelled));
+    assert_eq!(
+        refused.ended.load(Ordering::SeqCst),
+        1,
+        "a refused get's callback is let go of in the call"
+    );
+
+    let all: Vec<QueryRow> = kept
+        .lock()
+        .unwrap()
+        .drain(..)
+        .map(|(_, held)| held)
+        .collect();
+    for each in all {
+        keeper.release_query(each);
+    }
+    keeper.undeclare_entity(queryable);
+}
+
+/// A get of the node asked under a token, the registry's client keeping its query: the node keeps
+/// the get's fan with its callback and its cancel ends the node's query. Turned red by a node that
+/// refuses a get's token or keeps no fan of it (`fan_on` in the node's `get`), or one that lets
+/// the fan go before the callback (`fan_undo::holding_fan`).
+#[test]
+fn a_get_of_the_node_under_a_token_is_ended_by_its_cancel() {
+    let (router, peer) = pair();
+    a_get_under_a_token_is_ended_by_its_cancel_through_the_port(
+        &peer.as_engine(),
+        &router.as_engine(),
+        "wz/port/token/node",
+    );
+    peer.close();
+    router.close();
+}
+
+/// The same of the registry's client asking, the node keeping the query: the registry holds the
+/// get's fan in its record of the get (`PlacedGet`), after the callback.
+#[test]
+fn a_get_of_the_registry_under_a_token_is_ended_by_its_cancel() {
+    let (router, peer) = pair();
+    a_get_under_a_token_is_ended_by_its_cancel_through_the_port(
+        &router.as_engine(),
+        &peer.as_engine(),
+        "wz/port/token/registry",
+    );
+    peer.close();
+    router.close();
+}
+
 /// A query a node's own queryable keeps past its handler is answered and ended through the node's
 /// port, the registry's client asking.
 #[test]
@@ -1611,7 +1864,7 @@ fn a_node_keeps_nothing_by_a_row_outside_a_call_and_refuses_once_closed() {
 mod shared_memory {
     use wz_runtime_tokio::shm_buffer::IssuedBuffer;
     use wz_session_core::query_sink::AnswerParts;
-    use wz_session_core::sink::SampleView;
+    use wz_session_core::sink::SampleRef;
 
     use super::*;
 
@@ -1663,14 +1916,12 @@ mod shared_memory {
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: wz_capi_port::SubscriberSink::shared(move |sample: &dyn SampleView| {
+                sink: wz_capi_port::SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     let shared = sample
-                        .payload_shared()
+                        .payload_shared
                         .and_then(|bytes| bytes.shm_chunk())
                         .is_some();
-                    sink.lock()
-                        .unwrap()
-                        .push((sample.payload().to_vec(), shared));
+                    sink.lock().unwrap().push((sample.payload.to_vec(), shared));
                 }),
             },
         );
@@ -1765,12 +2016,12 @@ mod shared_memory {
                 false, allowed_origin: Locality::Any, sink: QueryableSink::shared(
                     move |query: &QueryRef<'_>, _row: QueryRow| {
                         let shared = query
-                            .payload_shared()
+                            .payload_shared
                             .and_then(|bytes| bytes.shm_chunk())
                             .is_some();
                         sink.lock()
                             .unwrap()
-                            .push((query.payload().unwrap_or_default().to_vec(), shared));
+                            .push((query.payload.unwrap_or_default().to_vec(), shared));
                     },
                 ) },
             )
@@ -1829,7 +2080,7 @@ mod shared_memory {
                     &QueryOptions::default(),
                     value.send_handle(),
                     None,
-                    wz_capi_port::ReplyCallback::shared(|_: &dyn ReplyView| {}),
+                    wz_capi_port::ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
                 ),
                 Ok(1),
                 "a node asks with a chunk on one leg"
@@ -1882,7 +2133,7 @@ mod shared_memory {
                     &QueryOptions::default(),
                     value.send_handle(),
                     None,
-                    wz_capi_port::ReplyCallback::shared(|_: &dyn ReplyView| {}),
+                    wz_capi_port::ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
                 )
                 .expect("a client asks with a chunk");
         });
@@ -1962,15 +2213,13 @@ mod shared_memory {
                         of: wz_capi_port::GetOf::Query(&QueryOptions::default()),
                     },
                     None,
-                    wz_capi_port::ReplyCallback::shared(move |reply: &dyn ReplyView| {
-                        if reply.kind() == ReplyKind::Put {
+                    wz_capi_port::ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
+                        if reply.kind == ReplyKind::Put {
                             let shared = reply
-                                .payload_shared()
+                                .payload_shared
                                 .and_then(|bytes| bytes.shm_chunk())
                                 .is_some();
-                            sink.lock()
-                                .unwrap()
-                                .push((reply.payload().to_vec(), shared));
+                            sink.lock().unwrap().push((reply.payload.to_vec(), shared));
                         }
                     }),
                 )
@@ -1998,15 +2247,13 @@ mod shared_memory {
                     of: wz_capi_port::GetOf::Query(&QueryOptions::default()),
                 },
                 None,
-                wz_capi_port::ReplyCallback::shared(move |reply: &dyn ReplyView| {
-                    if reply.kind() == ReplyKind::Put {
+                wz_capi_port::ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
+                    if reply.kind == ReplyKind::Put {
                         let shared = reply
-                            .payload_shared()
+                            .payload_shared
                             .and_then(|bytes| bytes.shm_chunk())
                             .is_some();
-                        sink.lock()
-                            .unwrap()
-                            .push((reply.payload().to_vec(), shared));
+                        sink.lock().unwrap().push((reply.payload.to_vec(), shared));
                     }
                 }),
             )
@@ -2113,7 +2360,7 @@ struct Holding {
 /// most, so a wait that should not happen ends rather than hangs.
 fn subscribe_holding(node: &Arc<RouterState>, key: &str, holding: &Arc<Holding>) -> EntityRow {
     use wz_capi_port::EngineDeliveries;
-    use wz_session_core::sink::SampleView;
+    use wz_session_core::sink::SampleRef;
 
     let held = LetGoFlag(Arc::clone(&holding.dropped));
     let told = Arc::clone(holding);
@@ -2125,7 +2372,7 @@ fn subscribe_holding(node: &Arc<RouterState>, key: &str, holding: &Arc<Holding>)
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                sink: SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     let _ = &held;
                     told.inside
                         .store(deliveries.delivers_here(), Ordering::SeqCst);
@@ -2267,7 +2514,7 @@ fn the_node_lends_a_subscriptions_key_as_its_own_literal_until_it_is_retracted()
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
                 sink: wz_capi_port::SubscriberSink::shared(
-                    |_: &dyn wz_session_core::sink::SampleView| {},
+                    |_: &wz_session_core::sink::SampleRef<'_>| {},
                 ),
             },
         )

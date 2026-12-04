@@ -15,12 +15,11 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::oneshot;
 use tokio::time::{timeout, Duration};
 
-use wz_runtime_tokio::reply_sink::{ReplyKind, ReplyView};
+use wz_runtime_tokio::reply_sink::{ReplyKind, ReplyRef};
 use wz_runtime_tokio::session::{PublishOptions, QueryOptions, TokioSession};
 use wz_runtime_tokio::session_glue::ConsolidationMode;
 use wz_session_core::encoding::encoding_from_mime;
 use wz_session_core::sample::{EncodingHint, TimestampHint};
-use wz_session_core::value_records::ReplyRef;
 
 use wz_session_core::keyexpr_canon::canonize_keyexpr;
 use wz_session_core::selector_params::has_param;
@@ -36,8 +35,8 @@ const RAW_KEY: &str = "_raw";
 const TIME_KEY: &str = "_time";
 use crate::{json, QUERY_TIMEOUT_MS};
 
-/// One collected reply, copied out of the borrowed `&dyn ReplyView` inside the
-/// callback (the view does not outlive the call).
+/// One collected reply, copied out of the borrowed [`ReplyRef`] inside the
+/// callback (the record does not outlive the call).
 struct ReplyRow {
     key: String,
     kind: ReplyKind,
@@ -202,11 +201,8 @@ async fn handle_query(session: &TokioSession, zid: &[u8], req: &Request) -> Resp
     let mut tx = Some(tx);
     let rows_cb = Arc::clone(&rows);
 
-    let on_reply = move |rv: &dyn ReplyView| {
-        rows_cb
-            .lock()
-            .unwrap()
-            .push(ReplyRow::of(&ReplyRef::of(rv)));
+    let on_reply = move |rv: &ReplyRef<'_>| {
+        rows_cb.lock().unwrap().push(ReplyRow::of(rv));
     };
     let on_final = move |_rid: wz_session_core::wire_id::RequestId| {
         if let Some(tx) = tx.take() {
@@ -395,30 +391,26 @@ mod tests {
     /// as parts.
     #[test]
     fn a_reply_row_keeps_the_encoding_of_its_arm_and_its_timestamp() {
-        let borrowed = |kind| wz_runtime_tokio::reply_sink::BorrowedReply {
-            rid: 1,
-            keyexpr: "demo/r",
-            kind,
-            payload: b"v",
-            err_encoding: Some((9, Some(&b"e"[..]))),
-            attachment: None,
-            put_encoding: Some((8, None)),
+        let put = ReplyRef {
+            encoding: Some((8, None)),
+            timestamp: Some(wz_session_core::reply_stage::TimestampParts {
+                time: 0x42,
+                zid: &[1, 2],
+            }),
+            ..ReplyRef::new(1, "demo/r", ReplyKind::Put, b"v")
         };
-        let put = borrowed(ReplyKind::Put);
-        let mut reply = ReplyRef::of(&put);
-        reply.timestamp = Some(wz_session_core::reply_stage::TimestampParts {
-            time: 0x42,
-            zid: &[1, 2],
-        });
-        let row = ReplyRow::of(&reply);
+        let row = ReplyRow::of(&put);
         assert_eq!(row.key, "demo/r");
         assert_eq!(row.kind, ReplyKind::Put);
         assert_eq!(row.payload, b"v");
         assert_eq!(row.encoding, Some(EncodingHint::of((8, None))));
         assert_eq!(row.timestamp, TimestampHint::new(0x42, &[1, 2]));
 
-        let err = borrowed(ReplyKind::Err);
-        let row = ReplyRow::of(&ReplyRef::of(&err));
+        let err = ReplyRef {
+            encoding: Some((9, Some(&b"e"[..]))),
+            ..ReplyRef::new(1, "demo/r", ReplyKind::Err, b"v")
+        };
+        let row = ReplyRow::of(&err);
         assert_eq!(row.encoding, Some(EncodingHint::of((9, Some(b"e")))));
         assert_eq!(row.timestamp, None);
     }

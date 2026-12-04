@@ -366,7 +366,7 @@ enum OwnSpaceRepr<'a, P: Storage> {
     Handle(&'a dyn OwnMappingSpace),
     /// The session's table of its declarations; under the lent policy its keys lie in the
     /// session's key arena.
-    Table(&'a crate::session_tables::Keyexprs<P>),
+    Table(crate::session_tables::KeyexprsRef<'a, P>),
 }
 
 impl<P: Storage> Clone for OwnSpaceRepr<'_, P> {
@@ -385,7 +385,7 @@ impl<'a, P: Storage> OwnSpace<'a, P> {
 
     /// The session's table of its declarations, as its own space.
     #[cfg(feature = "storage-profile")]
-    pub(crate) fn of_keyexprs(table: &'a crate::session_tables::Keyexprs<P>) -> Self {
+    pub(crate) fn of_keyexprs(table: crate::session_tables::KeyexprsRef<'a, P>) -> Self {
         Self(OwnSpaceRepr::Table(table))
     }
 

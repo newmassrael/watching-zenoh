@@ -514,8 +514,12 @@ dependencies = [
  "indexmap",
  "proc-macro2",
  "ra-ap-rustc_lexer",
+ "regex",
+ "regex-automata",
+ "regex-syntax",
  "serde_json",
  "sha1_smol",
+ "sha2",
  "syn 2.0.119",
  "toml",
  "unicode_names2",
@@ -537,6 +541,7 @@ name = "wz-verify"
 version = "0.1.0"
 dependencies = [
  "regex",
+ "serde_json",
  "toml",
  "wz-corpus",
 ]

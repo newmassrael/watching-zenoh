@@ -84,6 +84,10 @@ pub struct PublisherCriterion {
     /// is shared: the engine of the C sessions answers both ABIs over one half.
     #[cfg(feature = "shared-application-half")]
     pub local_any_origin: bool,
+    /// Whether the session's own subscribers count at all: the session's `local-subscriber`
+    /// policy, under which its own put reaches them. Off, as in zenoh-pico's default build, the
+    /// verdict is its peers' alone, whatever the publisher's destination admits.
+    pub counts_own: bool,
 }
 
 #[cfg(feature = "storage-profile")]
@@ -101,6 +105,7 @@ impl PublisherCriterion {
             locality,
             #[cfg(feature = "shared-application-half")]
             local_any_origin: false,
+            counts_own: true,
         })
     }
 
@@ -111,13 +116,19 @@ impl PublisherCriterion {
         self
     }
 
-    /// The local half of the verdict: whether the publisher admits a local destination and one
-    /// of the session's own subscriptions in `tables` intersects its key, counted by the rule
-    /// the criterion names. Every re-evaluation reads it, so the seed, the declarations of the
-    /// session and those of its peers judge alike.
+    /// This criterion with [`Self::counts_own`] set as `counts` says.
+    pub fn counting_own(mut self, counts: bool) -> Self {
+        self.counts_own = counts;
+        self
+    }
+
+    /// The local half of the verdict: whether the session counts its own subscribers, the
+    /// publisher admits a local destination and one of the session's own subscriptions in
+    /// `tables` intersects its key, counted by the rule the criterion names. Every re-evaluation
+    /// reads it, so the seed, the declarations of the session and those of its peers judge alike.
     #[inline]
     pub fn matches_local<T: crate::pubsub::LocalSubscribers>(&self, tables: &T) -> bool {
-        if !self.locality.allows_local() {
+        if !self.counts_own || !self.locality.allows_local() {
             return false;
         }
         #[cfg(feature = "shared-application-half")]
@@ -173,6 +184,9 @@ fn publisher_half<'l>(
 pub struct RemoteSubscriberRegistry<D: DeclSink, U: UndeclSink, P: Storage = Profile> {
     table: RemoteSubscriberTable<D, U, P>,
     peer: RemoteSubscriberPeer<P>,
+    /// Where the peer's rows keep their keys ([`Storage::Keys`]): the registry's one handle, lent
+    /// to the peer's table on every call.
+    keys: P::Keys,
 }
 
 /// The application's half of [`RemoteSubscriberRegistry`]: the observer lists and
@@ -217,15 +231,6 @@ impl<P: Storage> Default for RemoteSubscriberPeer<P> {
 // is a peer that has not ended them.
 unsafe impl<P: crate::bounded::ZeroTables> crate::bounded::ZeroEmpty for RemoteSubscriberPeer<P> {}
 
-#[cfg(feature = "storage-profile")]
-impl<P: crate::bounded::LaidOut> RemoteSubscriberPeer<P> {
-    /// Where a table at `at` keeps its handle to the key arena: the key line of a description
-    /// ([`place_region`](crate::key_arena::place_region)) that hands it the arena.
-    pub const fn key_line(at: usize) -> usize {
-        RemoteDeclPeer::<P>::key_line(at.wrapping_add(core::mem::offset_of!(Self, 0)))
-    }
-}
-
 impl RemoteSubscriberPeer<Static> {
     /// A peer of the static policy that has declared nothing. `const`, so a session
     /// slot that holds one can be a `static`.
@@ -260,6 +265,112 @@ impl RemoteSubscriberPeer<crate::bounded::Heap> {
     /// read without this table's lock; see [`crate::declare::DeclEpoch`].
     pub fn epoch(&self) -> crate::declare::DeclEpoch {
         self.0.epoch()
+    }
+}
+
+impl<P: Storage> crate::table_view::KeyedTable for RemoteSubscriberPeer<P> {
+    type Keys = P::Keys;
+}
+
+/// What its set lends of the subscribers the peer declared, to read: each operation lent the
+/// set's key handle.
+impl<'v, P: Storage> crate::table_view::TableView<'v, RemoteSubscriberPeer<P>> {
+    /// Count of currently-declared peer subscribers (those whose inbound `DeclSubscriber` has
+    /// been dispatched and whose `UndeclSubscriber` has not).
+    #[cfg(feature = "storage-profile")]
+    pub fn declared_count(self) -> usize {
+        let (table, keys) = self.parts();
+        table.declared_count(keys)
+    }
+
+    /// The currently-declared peer subscribers as `(id, resolved_keyexpr)` pairs, in no
+    /// stated order.
+    #[cfg(feature = "storage-profile")]
+    pub fn iter_declared(self) -> impl Iterator<Item = (u64, &'v str)> + 'v {
+        let (table, keys) = self.parts();
+        table.iter_declared(keys)
+    }
+
+    /// [`Self::iter_declared`] with the key of the session's key arena each key is the whole text
+    /// of, when its row keeps it there ([`crate::bounded::KeyBacking::held`]): what a holder that
+    /// reads the key past the call holds a count of rather than copy it.
+    #[cfg(feature = "storage-profile")]
+    pub fn iter_declared_held(
+        self,
+    ) -> impl Iterator<Item = (u64, &'v str, Option<&'v crate::key_arena::KeyRef>)> + 'v {
+        let (table, keys) = self.parts();
+        table.iter_declared_held(keys)
+    }
+
+    /// How many `DeclSubscriber` this peer's table refused: for a NEW id because it was full
+    /// ([`crate::caps::MAX_REMOTE_DECLS`]) or held the quota its creator stated
+    /// (`limit_to`), or for a keyexpr longer than a row's text. Zero on the growable
+    /// backing while no quota is stated, as its room refuses nothing.
+    #[cfg(feature = "storage-profile")]
+    pub fn refusals(self) -> u32 {
+        let (table, keys) = self.parts();
+        table.refusals(keys)
+    }
+
+    /// Backbone for `Publisher::get_matching_status`: whether at least one
+    /// currently-declared peer subscriber's keyexpr intersects `publish_keyexpr` under
+    /// [`crate::keyexpr_match::keyexpr_intersects`], i.e. some literal keyexpr both sides
+    /// match (literal against literal, one side's wildcard, or two patterns' overlap).
+    #[cfg(feature = "storage-profile")]
+    pub fn has_matching(self, publish_keyexpr: &str) -> bool {
+        let (table, keys) = self.parts();
+        table.has_matching(keys, publish_keyexpr)
+    }
+
+    /// The criterion-aware consult: the REMOTE half of a publisher's matching verdict, gated by
+    /// that publisher's own locality. [`Self::has_matching`] is the locality-blind membership
+    /// question and stays exactly that for its other callers.
+    #[cfg(feature = "alloc")]
+    pub fn has_matching_for(self, criterion: &PublisherCriterion) -> bool {
+        let (table, keys) = self.parts();
+        table.has_matching_for(keys, criterion)
+    }
+
+    /// `Self::has_matching_for` over the publisher's own two knobs, the keyexpr borrowed: a
+    /// poll asks it with no criterion made, so no keyexpr is copied and none is refused.
+    #[cfg(feature = "storage-profile")]
+    pub fn has_matching_at(self, keyexpr: &str, locality: crate::locality::Locality) -> bool {
+        let (table, keys) = self.parts();
+        table.has_matching_at(keys, keyexpr, locality)
+    }
+}
+
+/// More of what its set lends of the subscribers the peer declared, to write.
+impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteSubscriberPeer<P>> {
+    /// Drop everything the peer declared, in place; the refusal count is kept.
+    /// Returns how many declarations were dropped.
+    #[cfg(feature = "storage-profile")]
+    pub fn forget(&mut self) -> usize {
+        let (table, keys) = self.parts();
+        table.forget(keys)
+    }
+}
+
+/// What its set lends of the subscribers the peer declared to change that reaches no row.
+impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteSubscriberPeer<P>> {
+    /// Hold the peer's table to the `MAX_REMOTE_DECLS` the creator of the session's tables
+    /// resolved: a `DeclSubscriber` for a NEW id that would leave more declarations than
+    /// `quota` admits is refused and counted as a full table refuses it (`refusals`),
+    /// and the declarations already held are kept, as a lowered soft limit keeps what it holds.
+    #[cfg(feature = "storage-profile")]
+    pub fn limit_to(&mut self, quota: crate::limits::MaxRemoteDeclsHeld) {
+        self.parts().0.limit_to(quota)
+    }
+}
+
+/// What its set lends of the subscribers the peer declared to change that reaches no row.
+impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteSubscriberPeer<P>> {
+    /// Hold the peer's table to the `MAX_KEYEXPR_BYTES` the creator of the session's tables
+    /// resolved: a `DeclSubscriber` whose keyexpr is longer than `quota` admits is refused and
+    /// counted (`refusals`), and the declarations already held are kept.
+    #[cfg(feature = "storage-profile")]
+    pub fn limit_keys_to(&mut self, quota: crate::limits::MaxKeyexprBytesHeld) {
+        self.parts().0.limit_keys_to(quota)
     }
 }
 
@@ -298,25 +409,29 @@ impl<P: Storage> RemoteSubscriberPeer<P> {
     /// Count of currently-declared peer subscribers (those whose inbound `DeclSubscriber` has
     /// been dispatched and whose `UndeclSubscriber` has not).
     #[cfg(feature = "storage-profile")]
-    pub fn declared_count(&self) -> usize {
-        self.0.declared_count(KIND)
+    pub(crate) fn declared_count(&self, keys: &P::Keys) -> usize {
+        self.0.declared_count(keys, KIND)
     }
 
     /// The currently-declared peer subscribers as `(id, resolved_keyexpr)` pairs, in no
     /// stated order.
     #[cfg(feature = "storage-profile")]
-    pub fn iter_declared(&self) -> impl Iterator<Item = (u64, &str)> + '_ {
-        self.0.iter_declared(KIND)
+    pub(crate) fn iter_declared<'a>(
+        &'a self,
+        keys: &'a P::Keys,
+    ) -> impl Iterator<Item = (u64, &'a str)> + 'a {
+        self.0.iter_declared(keys, KIND)
     }
 
     /// [`Self::iter_declared`] with the key of the session's key arena each key is the whole text
     /// of, when its row keeps it there ([`crate::bounded::KeyBacking::held`]): what a holder that
     /// reads the key past the call holds a count of rather than copy it.
     #[cfg(feature = "storage-profile")]
-    pub fn iter_declared_held(
-        &self,
-    ) -> impl Iterator<Item = (u64, &str, Option<&crate::key_arena::KeyRef>)> + '_ {
-        self.0.iter_declared_held(KIND)
+    pub(crate) fn iter_declared_held<'a>(
+        &'a self,
+        keys: &'a P::Keys,
+    ) -> impl Iterator<Item = (u64, &'a str, Option<&'a crate::key_arena::KeyRef>)> + 'a {
+        self.0.iter_declared_held(keys, KIND)
     }
 
     /// Hold the peer's table to the `MAX_REMOTE_DECLS` the creator of the session's tables
@@ -344,14 +459,6 @@ impl<P: Storage> RemoteSubscriberPeer<P> {
         self.0.key_quota()
     }
 
-    /// Keep the keys of the rows the peer declares from here on in `keys`: the session's key
-    /// arena, on the lent policy. Rows lent from the space the keys before name are given back
-    /// first, through them, as no other keys reach them; rows a table keeps itself are kept.
-    #[cfg(feature = "storage-profile")]
-    pub fn keep_keys_in(&mut self, keys: P::Keys) {
-        self.0.keep_keys_in(KIND, keys);
-    }
-
     /// The quota the peer's table is held to (`MAX_REMOTE_DECLS`): what the creator of the
     /// session's tables stated ([`Self::limit_to`]), the build's value until it did.
     #[cfg(feature = "storage-profile")]
@@ -364,8 +471,24 @@ impl<P: Storage> RemoteSubscriberPeer<P> {
     /// ([`Self::limit_to`]), or for a keyexpr longer than a row's text. Zero on the growable
     /// backing while no quota is stated, as its room refuses nothing.
     #[cfg(feature = "storage-profile")]
-    pub fn refusals(&self) -> u32 {
-        self.0.refusals(KIND)
+    pub(crate) fn refusals(&self, keys: &P::Keys) -> u32 {
+        self.0.refusals(keys, KIND)
+    }
+
+    /// Count a `DeclSubscriber` refused before it reached this table (one a group member made past the
+    /// ids it may hold), with the table's refusals.
+    #[cfg(all(
+        wz_lent_records,
+        feature = "session-multicast",
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    pub(crate) fn count_refused(&mut self, keys: &P::Keys) {
+        self.0.count_refused(keys, KIND);
     }
 
     /// How many `UndeclSubscriber` named an id this peer's table does not hold: one the peer
@@ -381,8 +504,9 @@ impl<P: Storage> RemoteSubscriberPeer<P> {
     /// [`crate::keyexpr_match::keyexpr_intersects`], i.e. some literal keyexpr both sides
     /// match (literal against literal, one side's wildcard, or two patterns' overlap).
     #[cfg(feature = "storage-profile")]
-    pub fn has_matching(&self, publish_keyexpr: &str) -> bool {
+    pub(crate) fn has_matching(&self, keys: &P::Keys, publish_keyexpr: &str) -> bool {
         self.0.reaches(
+            keys,
             KIND,
             publish_keyexpr,
             crate::locality::Locality::Any,
@@ -395,33 +519,55 @@ impl<P: Storage> RemoteSubscriberPeer<P> {
     /// that publisher's own locality. [`Self::has_matching`] is the locality-blind membership
     /// question and stays exactly that for its other callers.
     #[cfg(feature = "alloc")]
-    pub fn has_matching_for(&self, criterion: &PublisherCriterion) -> bool {
-        self.0
-            .reaches(KIND, &criterion.keyexpr, criterion.locality, false, false)
+    pub(crate) fn has_matching_for(&self, keys: &P::Keys, criterion: &PublisherCriterion) -> bool {
+        self.0.reaches(
+            keys,
+            KIND,
+            &criterion.keyexpr,
+            criterion.locality,
+            false,
+            false,
+        )
     }
 
     /// `Self::has_matching_for` over the publisher's own two knobs, the keyexpr borrowed: a
     /// poll asks it with no criterion made, so no keyexpr is copied and none is refused.
     #[cfg(feature = "storage-profile")]
-    pub fn has_matching_at(&self, keyexpr: &str, locality: crate::locality::Locality) -> bool {
-        self.0.reaches(KIND, keyexpr, locality, false, false)
+    pub(crate) fn has_matching_at(
+        &self,
+        keys: &P::Keys,
+        keyexpr: &str,
+        locality: crate::locality::Locality,
+    ) -> bool {
+        self.0.reaches(keys, KIND, keyexpr, locality, false, false)
     }
 
     /// Drop everything the peer declared, in place; the refusal count is kept.
     /// Returns how many declarations were dropped.
     #[cfg(feature = "storage-profile")]
-    pub fn forget(&mut self) -> usize {
+    pub(crate) fn forget(&mut self, keys: &P::Keys) -> usize {
         self.final_forgotten();
-        self.0.forget(KIND)
+        self.0.forget(keys, KIND)
     }
 }
 
-/// The rows of a lent table lie in the session's space, which the table cannot reach without the
-/// peer's keys: they are given back here, through them, as the table itself gives nothing back.
-#[cfg(feature = "storage-profile")]
-impl<P: Storage> Drop for RemoteSubscriberPeer<P> {
-    fn drop(&mut self) {
-        self.0.release(KIND);
+/// More of what its set lends of the subscribers the peer declared, to write.
+impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteSubscriberPeer<P>> {
+    /// Give the rows lent through the set's handle back through it: what the owner of the keys does
+    /// before the keys change or the table goes, as the table cannot reach its rows without them.
+    #[cfg(feature = "storage-profile")]
+    pub fn release(&mut self) {
+        let (table, keys) = self.parts();
+        table.release(keys)
+    }
+}
+
+impl<P: Storage> RemoteSubscriberPeer<P> {
+    /// Give the rows lent through `keys` back through them: what the owner of the keys does
+    /// before the keys change or the table goes, as the table cannot reach its rows without them.
+    #[cfg(feature = "storage-profile")]
+    pub(crate) fn release(&mut self, keys: &P::Keys) {
+        self.0.release(keys, KIND);
     }
 }
 
@@ -430,7 +576,16 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> Default for RemoteSubscriberRegistr
         Self {
             table: RemoteSubscriberTable::default(),
             peer: RemoteSubscriberPeer::default(),
+            keys: Default::default(),
         }
+    }
+}
+
+/// The peer's rows lent through the registry's keys go back through them.
+#[cfg(feature = "storage-profile")]
+impl<D: DeclSink, U: UndeclSink, P: Storage> Drop for RemoteSubscriberRegistry<D, U, P> {
+    fn drop(&mut self) {
+        self.peer.release(&self.keys);
     }
 }
 
@@ -480,8 +635,8 @@ impl<D: DeclSink, U: UndeclSink> RemoteSubscriberRegistry<D, U, Profile> {
 impl<D: DeclSink, U: UndeclSink, P: Storage> RemoteSubscriberRegistry<D, U, P> {
     /// The peer's side of this registry, for a caller that wants its table or its
     /// counters by name.
-    pub fn peer(&self) -> &RemoteSubscriberPeer<P> {
-        &self.peer
+    pub fn peer(&self) -> crate::table_view::TableView<'_, RemoteSubscriberPeer<P>> {
+        crate::table_view::TableView::new(&self.peer, &self.keys)
     }
 
     /// The two halves apart: the application's `RemoteSubscriberTable<D, U, P>` and the peer's `RemoteSubscriberPeer<P>`, for a caller
@@ -491,14 +646,25 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> RemoteSubscriberRegistry<D, U, P> {
         &mut self,
     ) -> (
         &mut RemoteSubscriberTable<D, U, P>,
-        &mut RemoteSubscriberPeer<P>,
+        crate::table_view::TableViewMut<'_, RemoteSubscriberPeer<P>>,
     ) {
-        (&mut self.table, &mut self.peer)
+        (
+            &mut self.table,
+            crate::table_view::TableViewMut::new(&mut self.peer, &self.keys),
+        )
     }
 
     /// The two halves apart, to read ([`Self::split_mut`]).
-    pub fn split(&self) -> (&RemoteSubscriberTable<D, U, P>, &RemoteSubscriberPeer<P>) {
-        (&self.table, &self.peer)
+    pub fn split(
+        &self,
+    ) -> (
+        &RemoteSubscriberTable<D, U, P>,
+        crate::table_view::TableView<'_, RemoteSubscriberPeer<P>>,
+    ) {
+        (
+            &self.table,
+            crate::table_view::TableView::new(&self.peer, &self.keys),
+        )
     }
 
     /// [`RemoteSubscriberPeer::limit_to`] for this registry's peer.
@@ -514,31 +680,31 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> RemoteSubscriberRegistry<D, U, P> {
     }
 
     /// R290 — count of currently-declared peer subscribers; see
-    /// [`RemoteSubscriberPeer::declared_count`].
+    /// `RemoteSubscriberPeer::declared_count`.
     #[cfg(feature = "storage-profile")]
     pub fn declared_count(&self) -> usize {
-        self.peer.declared_count()
+        self.peer.declared_count(&self.keys)
     }
 
     /// R290 — iterate over currently-declared peer subscribers; see
-    /// [`RemoteSubscriberPeer::iter_declared`].
+    /// `RemoteSubscriberPeer::iter_declared`.
     #[cfg(feature = "storage-profile")]
     pub fn iter_declared(&self) -> impl Iterator<Item = (u64, &str)> + '_ {
-        self.peer.iter_declared()
+        self.peer.iter_declared(&self.keys)
     }
 
     /// Backbone for `Publisher::get_matching_status`; see
-    /// [`RemoteSubscriberPeer::has_matching`].
+    /// `RemoteSubscriberPeer::has_matching`.
     #[cfg(feature = "storage-profile")]
     pub fn has_matching(&self, publish_keyexpr: &str) -> bool {
-        self.peer.has_matching(publish_keyexpr)
+        self.peer.has_matching(&self.keys, publish_keyexpr)
     }
 
     /// R311y797 — the criterion-aware consult; see
-    /// [`RemoteSubscriberPeer::has_matching_for`].
+    /// `RemoteSubscriberPeer::has_matching_for`.
     #[cfg(feature = "alloc")]
     pub fn has_matching_for(&self, criterion: &PublisherCriterion) -> bool {
-        self.peer.has_matching_for(criterion)
+        self.peer.has_matching_for(&self.keys, criterion)
     }
 
     /// R311kh — register a matching-listener watch over `keyexpr`; see
@@ -554,8 +720,11 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> RemoteSubscriberRegistry<D, U, P> {
         keyexpr: &str,
         sink: BoxedMatchingSink,
     ) -> Result<u64, RegisterError> {
-        self.table
-            .declare_matching_listener(&self.peer, keyexpr, sink)
+        self.table.declare_matching_listener(
+            crate::table_view::TableView::new(&self.peer, &self.keys),
+            keyexpr,
+            sink,
+        )
     }
 
     /// R311y788 — [`Self::declare_matching_listener`] with the
@@ -567,8 +736,12 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> RemoteSubscriberRegistry<D, U, P> {
         local_matching: bool,
         sink: BoxedMatchingSink,
     ) -> u64 {
-        self.table
-            .declare_matching_listener_seeded(&self.peer, criterion, local_matching, sink)
+        self.table.declare_matching_listener_seeded(
+            crate::table_view::TableView::new(&self.peer, &self.keys),
+            criterion,
+            local_matching,
+            sink,
+        )
     }
 
     /// R311y788 — re-evaluate every matching watch after a change this
@@ -578,7 +751,10 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> RemoteSubscriberRegistry<D, U, P> {
         &mut self,
         local_matching: &dyn Fn(&PublisherCriterion) -> bool,
     ) -> usize {
-        self.table.reevaluate_matching(&self.peer, local_matching)
+        self.table.reevaluate_matching(
+            crate::table_view::TableView::new(&self.peer, &self.keys),
+            local_matching,
+        )
     }
 
     /// R311y799 — the peer's link died: drop every declaration it had made; see
@@ -588,8 +764,10 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> RemoteSubscriberRegistry<D, U, P> {
         &mut self,
         local_matching: &dyn Fn(&PublisherCriterion) -> bool,
     ) -> usize {
-        self.table
-            .flush_declarations_on_link_loss(&mut self.peer, local_matching)
+        self.table.flush_declarations_on_link_loss(
+            crate::table_view::TableViewMut::new(&mut self.peer, &self.keys),
+            local_matching,
+        )
     }
 
     /// Route an inbound `Declare` envelope's inner body through the
@@ -601,8 +779,11 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> RemoteSubscriberRegistry<D, U, P> {
         body: &DeclareOwnedVariant,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
     ) {
-        self.table
-            .dispatch_declare(&mut self.peer, body, peer_keyexpr_table);
+        self.table.dispatch_declare(
+            crate::table_view::TableViewMut::new(&mut self.peer, &self.keys),
+            body,
+            peer_keyexpr_table,
+        );
     }
 
     /// R311y788 — [`Self::dispatch_declare`] with the SESSION-LOCAL half
@@ -615,7 +796,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> RemoteSubscriberRegistry<D, U, P> {
         local_matching: &dyn Fn(&PublisherCriterion) -> bool,
     ) {
         self.table.dispatch_declare_with_local(
-            &mut self.peer,
+            crate::table_view::TableViewMut::new(&mut self.peer, &self.keys),
             body,
             peer_keyexpr_table,
             local_matching,
@@ -629,8 +810,11 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> RemoteSubscriberRegistry<D, U, P> {
         messages: &[NetworkMessage],
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
     ) {
-        self.table
-            .dispatch_messages(&mut self.peer, messages, peer_keyexpr_table);
+        self.table.dispatch_messages(
+            crate::table_view::TableViewMut::new(&mut self.peer, &self.keys),
+            messages,
+            peer_keyexpr_table,
+        );
     }
 
     /// R311y788 — [`Self::dispatch_messages`] carrying the session-local
@@ -643,7 +827,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> RemoteSubscriberRegistry<D, U, P> {
         local_matching: &dyn Fn(&PublisherCriterion) -> bool,
     ) {
         self.table.dispatch_messages_with_local(
-            &mut self.peer,
+            crate::table_view::TableViewMut::new(&mut self.peer, &self.keys),
             messages,
             peer_keyexpr_table,
             local_matching,
@@ -659,8 +843,12 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> RemoteSubscriberRegistry<D, U, P> {
         record: &crate::driver_loop::InPlaceRecord<'_, '_>,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
     ) {
-        self.table
-            .dispatch_record_of_kind(&mut self.peer, record, peer_keyexpr_table, &|_| false);
+        self.table.dispatch_record_of_kind(
+            crate::table_view::TableViewMut::new(&mut self.peer, &self.keys),
+            record,
+            peer_keyexpr_table,
+            &|_| false,
+        );
     }
 }
 
@@ -672,22 +860,23 @@ impl<D: DeclSink, U: UndeclSink> RemoteSubscriberTable<D, U, Profile> {
     }
 }
 
-/// The lines a region's description holds for one [`RemoteSubscriberTable`] of the region policy: its
+/// The lines a description holds for one [`RemoteSubscriberTable`] of the lent policy: its
 /// watchers'.
 pub const REMOTE_SUBSCRIBER_TABLE_LINES: usize = super::remote::REMOTE_DECL_TABLE_LINES;
 
-// SAFETY: of the region policy, at all zero bytes: the one application side is
-// (`RemoteDeclTable`'s), and the kind is no byte of it.
-unsafe impl<D: DeclSink, U: UndeclSink, M: MatchingReport> crate::bounded::ZeroEmpty
-    for RemoteSubscriberTable<D, U, crate::bounded::Region, M>
+// SAFETY: of a policy whose sequences are empty at all zero bytes, at all zero bytes: the one
+// application side is (`RemoteDeclTable`'s), and the kind is no byte of it.
+unsafe impl<D: DeclSink, U: UndeclSink, P: crate::bounded::ZeroSeqs, M: MatchingReport>
+    crate::bounded::ZeroEmpty for RemoteSubscriberTable<D, U, P, M>
 {
 }
 
 impl<D: DeclSink, U: UndeclSink, P: crate::bounded::LaidOut, M: MatchingReport>
     RemoteSubscriberTable<D, U, P, M>
 {
-    /// The description of a table at `at` and, in a region, its watchers'
-    /// [`DeclObserverRows`](crate::decl_sink::DeclObserverRows) at `rows`: its pair's lines.
+    /// The description of a table at `at` and its watchers'
+    /// [`DeclObserverRows`](crate::decl_sink::DeclObserverRows) standing at `rows`: its pair's
+    /// lines, the lent policy's ([`DeclObserverPair::places`](crate::decl_sink::DeclObserverPair::places)).
     pub const fn places(
         at: usize,
         rows: usize,
@@ -696,14 +885,30 @@ impl<D: DeclSink, U: UndeclSink, P: crate::bounded::LaidOut, M: MatchingReport>
     }
 }
 
+impl<D: DeclSink, U: UndeclSink, M: MatchingReport>
+    RemoteSubscriberTable<D, U, crate::bounded::Region, M>
+{
+    /// Lend the table its watchers' rows at `rows` ([`DeclObserverPair::lend_rows`](crate::decl_sink::DeclObserverPair::lend_rows)).
+    ///
+    /// # Safety
+    /// As [`DeclObserverPair::lend_rows`](crate::decl_sink::DeclObserverPair::lend_rows)'s.
+    pub unsafe fn lend_rows(
+        &mut self,
+        rows: core::ptr::NonNull<crate::decl_sink::DeclObserverRows<D, U>>,
+    ) {
+        // SAFETY: the caller's contract.
+        unsafe { self.0.lend_rows(rows) }
+    }
+}
+
 #[cfg(feature = "alloc")]
 impl<D: DeclSink, U: UndeclSink, M: MatchingReport>
     RemoteSubscriberTable<D, U, crate::bounded::OnUse, M>
 {
-    /// A table with no observer whose two observer lists hold at most `rows` rows each, taken at
-    /// each list's first observer ([`crate::decl_sink::DeclObserverPair::counted`]).
-    pub fn counted(rows: usize) -> Self {
-        Self(RemoteDeclTable::counted(rows))
+    /// Hold a table with no observer to at most `rows` rows in each observer list, taken at each
+    /// list's first observer ([`crate::decl_sink::DeclObserverPair::count_to`]).
+    pub fn count_to(&mut self, rows: usize) {
+        self.0.count_to(rows);
     }
 }
 
@@ -754,7 +959,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
     }
 
     /// Register a matching-listener watch over `keyexpr` (pico `Z_FEATURE_MATCHING`): fires on
-    /// every verdict flip of [`RemoteSubscriberPeer::has_matching`]`(keyexpr)` an inbound
+    /// every verdict flip of `RemoteSubscriberPeer::has_matching``(keyexpr)` an inbound
     /// `DeclSubscriber` / `UndeclSubscriber` causes. Returns the watch id for
     /// [`Self::undeclare_matching_listener`].
     ///
@@ -765,7 +970,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
     #[cfg(all(feature = "session-matching", feature = "alloc"))]
     pub fn declare_matching_listener<Q: Storage>(
         &mut self,
-        peer: &RemoteSubscriberPeer<Q>,
+        peer: crate::table_view::TableView<'_, RemoteSubscriberPeer<Q>>,
         keyexpr: &str,
         sink: M,
     ) -> Result<u64, RegisterError> {
@@ -784,14 +989,16 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
     #[cfg(all(feature = "session-matching", feature = "alloc"))]
     pub fn declare_matching_listener_seeded<Q: Storage>(
         &mut self,
-        peer: &RemoteSubscriberPeer<Q>,
+        peer: crate::table_view::TableView<'_, RemoteSubscriberPeer<Q>>,
         criterion: PublisherCriterion,
         local_matching: bool,
         sink: M,
     ) -> u64 {
+        let (peer, keys) = peer.parts();
         self.0.declare_matching_listener_seeded(
             KIND,
             &peer.0,
+            keys,
             Criterion::Publisher(criterion),
             local_matching,
             sink,
@@ -805,11 +1012,12 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
     #[cfg(all(feature = "session-matching", feature = "alloc"))]
     pub fn reevaluate_matching<Q: Storage>(
         &mut self,
-        peer: &RemoteSubscriberPeer<Q>,
+        peer: crate::table_view::TableView<'_, RemoteSubscriberPeer<Q>>,
         local_matching: &dyn Fn(&PublisherCriterion) -> bool,
     ) -> usize {
+        let (peer, keys) = peer.parts();
         self.0
-            .reevaluate_matching(KIND, &peer.0, &publisher_half(local_matching))
+            .reevaluate_matching(KIND, &peer.0, keys, &publisher_half(local_matching))
     }
 
     /// The peer's link died: drop every declaration it had made and re-evaluate the matching
@@ -819,12 +1027,17 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub fn flush_declarations_on_link_loss<Q: Storage>(
         &mut self,
-        peer: &mut RemoteSubscriberPeer<Q>,
+        peer: crate::table_view::TableViewMut<'_, RemoteSubscriberPeer<Q>>,
         local_matching: &dyn Fn(&PublisherCriterion) -> bool,
     ) -> usize {
+        let (peer, keys) = peer.into_parts();
         peer.final_forgotten();
-        self.0
-            .flush_declarations_on_link_loss(KIND, &mut peer.0, &publisher_half(local_matching))
+        self.0.flush_declarations_on_link_loss(
+            KIND,
+            &mut peer.0,
+            keys,
+            &publisher_half(local_matching),
+        )
     }
 
     /// Remove a matching-listener watch. Returns whether one was removed (pico
@@ -859,7 +1072,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
     #[cfg(all(feature = "codec-declare", feature = "alloc"))]
     pub fn dispatch_declare<'a, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
-        peer: &mut RemoteSubscriberPeer<Q>,
+        peer: crate::table_view::TableViewMut<'_, RemoteSubscriberPeer<Q>>,
         body: &DeclareOwnedVariant,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
     ) {
@@ -870,18 +1083,20 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
     /// the caller: a watch held `true` by a local subscriber must not be flipped to `false` by an
     /// unrelated remote undeclaration. A `DeclSubscriber` the peer's table has no room for, or
     /// whose keyexpr is longer than a row's text, is refused: counted
-    /// ([`RemoteSubscriberPeer::refusals`]), not recorded and not announced.
+    /// (`RemoteSubscriberPeer::refusals`), not recorded and not announced.
     #[cfg(all(feature = "codec-declare", feature = "alloc"))]
     pub fn dispatch_declare_with_local<'a, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
-        peer: &mut RemoteSubscriberPeer<Q>,
+        peer: crate::table_view::TableViewMut<'_, RemoteSubscriberPeer<Q>>,
         body: &DeclareOwnedVariant,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         local_matching: &dyn Fn(&PublisherCriterion) -> bool,
     ) {
+        let (peer, keys) = peer.into_parts();
         self.0.dispatch_declare_with_local(
             KIND,
             &mut peer.0,
+            keys,
             body,
             peer_keyexpr_table,
             &publisher_half(local_matching),
@@ -894,14 +1109,16 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub fn dispatch_declare_view_with_local<'a, 'f, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
-        peer: &mut RemoteSubscriberPeer<Q>,
+        peer: crate::table_view::TableViewMut<'_, RemoteSubscriberPeer<Q>>,
         body: &DeclareVariant<'f>,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         local_matching: &dyn Fn(&PublisherCriterion) -> bool,
     ) {
+        let (peer, keys) = peer.into_parts();
         self.0.dispatch_declare_view_with_local(
             KIND,
             &mut peer.0,
+            keys,
             body,
             peer_keyexpr_table,
             &publisher_half(local_matching),
@@ -913,7 +1130,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
     #[cfg(all(feature = "codec-declare", feature = "alloc"))]
     pub fn dispatch_messages<'a, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
-        peer: &mut RemoteSubscriberPeer<Q>,
+        peer: crate::table_view::TableViewMut<'_, RemoteSubscriberPeer<Q>>,
         messages: &[NetworkMessage],
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
     ) {
@@ -925,14 +1142,16 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
     #[cfg(all(feature = "codec-declare", feature = "alloc"))]
     pub fn dispatch_messages_with_local<'a, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
-        peer: &mut RemoteSubscriberPeer<Q>,
+        peer: crate::table_view::TableViewMut<'_, RemoteSubscriberPeer<Q>>,
         messages: &[NetworkMessage],
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         local_matching: &dyn Fn(&PublisherCriterion) -> bool,
     ) {
+        let (peer, keys) = peer.into_parts();
         let ended = self.0.dispatch_messages_with_local(
             KIND,
             &mut peer.0,
+            keys,
             messages,
             peer_keyexpr_table,
             &publisher_half(local_matching),
@@ -945,14 +1164,16 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
     #[cfg(all(feature = "codec-declare", feature = "alloc"))]
     pub fn dispatch_messages_of_kind<'a, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
-        peer: &mut RemoteSubscriberPeer<Q>,
+        peer: crate::table_view::TableViewMut<'_, RemoteSubscriberPeer<Q>>,
         messages: &[NetworkMessage],
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         local: &dyn Fn(&Criterion) -> bool,
     ) {
+        let (peer, keys) = peer.into_parts();
         let ended = self.0.dispatch_messages_with_local(
             KIND,
             &mut peer.0,
+            keys,
             messages,
             peer_keyexpr_table,
             local,
@@ -965,12 +1186,13 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub fn flush_declarations_on_link_loss_of_kind<Q: Storage>(
         &mut self,
-        peer: &mut RemoteSubscriberPeer<Q>,
+        peer: crate::table_view::TableViewMut<'_, RemoteSubscriberPeer<Q>>,
         local: &dyn Fn(&Criterion) -> bool,
     ) -> usize {
+        let (peer, keys) = peer.into_parts();
         peer.final_forgotten();
         self.0
-            .flush_declarations_on_link_loss(KIND, &mut peer.0, local)
+            .flush_declarations_on_link_loss(KIND, &mut peer.0, keys, local)
     }
 
     /// One record lent where its frame lies, through this kind's table with the session's own half
@@ -978,14 +1200,20 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub fn dispatch_record_of_kind<'a, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
-        peer: &mut RemoteSubscriberPeer<Q>,
+        peer: crate::table_view::TableViewMut<'_, RemoteSubscriberPeer<Q>>,
         record: &crate::driver_loop::InPlaceRecord<'_, '_>,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         local: &dyn Fn(&Criterion) -> bool,
     ) {
-        let ended =
-            self.0
-                .dispatch_record_with_local(KIND, &mut peer.0, record, peer_keyexpr_table, local);
+        let (peer, keys) = peer.into_parts();
+        let ended = self.0.dispatch_record_with_local(
+            KIND,
+            &mut peer.0,
+            keys,
+            record,
+            peer_keyexpr_table,
+            local,
+        );
         peer.final_arrived(ended);
     }
 }
@@ -1413,6 +1641,7 @@ mod tests {
     #[cfg(feature = "session-matching")]
     #[test]
     fn a_table_hands_flips_to_the_sink_type_its_holder_names() {
+        let keys = crate::bounded::InlineKeys::default();
         struct Counted(Arc<Mutex<Vec<bool>>>);
         impl crate::declare::matching::MatchingSink for Counted {
             fn on_matching_changed(&mut self, matching: bool) {
@@ -1429,7 +1658,7 @@ mod tests {
         let log = Arc::new(Mutex::new(Vec::new()));
         // Already matching by the seed, so the registration hands the sink `true`.
         let id = table.declare_matching_listener_seeded(
-            &peer,
+            crate::table_view::TableView::new(&peer, &keys),
             PublisherCriterion::any_locality("home/temp").expect("a short key"),
             true,
             Counted(log.clone()),
@@ -1447,6 +1676,7 @@ mod tests {
     #[cfg(all(feature = "session-matching", feature = "shared-application-half"))]
     #[test]
     fn a_watch_over_two_peers_matches_while_either_declares() {
+        let keys = crate::bounded::InlineKeys::default();
         let mut table: RemoteSubscriberTable<
             crate::decl_sink::BoxedDeclSink,
             crate::decl_sink::BoxedUndeclSink,
@@ -1457,7 +1687,7 @@ mod tests {
         let log_cb = log.clone();
         table
             .declare_matching_listener(
-                &first,
+                crate::table_view::TableView::new(&first, &keys),
                 "home/temp",
                 crate::declare::matching::BoxedMatchingSink::new(move |matching| {
                     log_cb.lock().unwrap().push(matching);
@@ -1467,15 +1697,31 @@ mod tests {
         let declare =
             DeclareOwnedVariant::CodecZenohDeclSubscriber(decl_subscriber(1, 0, Some("home/temp")));
         let undeclare = DeclareOwnedVariant::CodecZenohUndeclSubscriber(undecl_subscriber(1));
-        table.dispatch_declare(&mut first, &declare, &HashMap::new());
-        table.dispatch_declare(&mut second, &declare, &HashMap::new());
-        table.dispatch_declare(&mut first, &undeclare, &HashMap::new());
+        table.dispatch_declare(
+            crate::table_view::TableViewMut::new(&mut first, &keys),
+            &declare,
+            &HashMap::new(),
+        );
+        table.dispatch_declare(
+            crate::table_view::TableViewMut::new(&mut second, &keys),
+            &declare,
+            &HashMap::new(),
+        );
+        table.dispatch_declare(
+            crate::table_view::TableViewMut::new(&mut first, &keys),
+            &undeclare,
+            &HashMap::new(),
+        );
         assert_eq!(
             *log.lock().unwrap(),
             vec![true],
             "the second peer still declares one"
         );
-        table.dispatch_declare(&mut second, &undeclare, &HashMap::new());
+        table.dispatch_declare(
+            crate::table_view::TableViewMut::new(&mut second, &keys),
+            &undeclare,
+            &HashMap::new(),
+        );
         assert_eq!(*log.lock().unwrap(), vec![true, false]);
     }
 
@@ -1501,7 +1747,7 @@ mod tests {
         for key in ["home/temp", "garage/door"] {
             for locality in [Locality::Any, Locality::Remote, Locality::SessionLocal] {
                 assert_eq!(
-                    reg.peer.has_matching_at(key, locality),
+                    reg.peer().has_matching_at(key, locality),
                     reg.has_matching_for(
                         &PublisherCriterion::new(key, locality).expect("a short key")
                     ),
@@ -1509,11 +1755,11 @@ mod tests {
                 );
             }
         }
-        assert!(reg.peer.has_matching_at("home/temp", Locality::Remote));
+        assert!(reg.peer().has_matching_at("home/temp", Locality::Remote));
         assert!(!reg
-            .peer
+            .peer()
             .has_matching_at("home/temp", Locality::SessionLocal));
-        assert!(!reg.peer.has_matching_at("garage/door", Locality::Any));
+        assert!(!reg.peer().has_matching_at("garage/door", Locality::Any));
     }
 
     /// A matching listener on a key longer than a criterion holds is refused, and no watch is
@@ -1701,8 +1947,12 @@ mod tests {
                 Some("home/temp"),
             ));
             reg.dispatch_declare(&body, &HashMap::new());
-            reg.table
-                .dispatch_messages_of_kind(&mut reg.peer, &undeclared, &HashMap::new(), local);
+            reg.table.dispatch_messages_of_kind(
+                crate::table_view::TableViewMut::new(&mut reg.peer, &reg.keys),
+                &undeclared,
+                &HashMap::new(),
+                local,
+            );
             log
         };
         assert_eq!(
@@ -1902,18 +2152,28 @@ mod tests {
         ))];
         let start = counter.load(Acquire);
 
-        reg.table
-            .dispatch_messages_of_kind(&mut reg.peer, &initial, &HashMap::new(), &|_| false);
+        reg.table.dispatch_messages_of_kind(
+            crate::table_view::TableViewMut::new(&mut reg.peer, &reg.keys),
+            &initial,
+            &HashMap::new(),
+            &|_| false,
+        );
         assert!(reg.peer().initial_declarations_final());
         let ended = counter.load(Acquire);
         assert!(ended > start, "the final moves the counter");
 
-        reg.table
-            .dispatch_messages_of_kind(&mut reg.peer, &initial, &HashMap::new(), &|_| false);
+        reg.table.dispatch_messages_of_kind(
+            crate::table_view::TableViewMut::new(&mut reg.peer, &reg.keys),
+            &initial,
+            &HashMap::new(),
+            &|_| false,
+        );
         assert_eq!(counter.load(Acquire), ended, "a repeat of it moves nothing");
 
-        reg.table
-            .flush_declarations_on_link_loss_of_kind(&mut reg.peer, &|_| false);
+        reg.table.flush_declarations_on_link_loss_of_kind(
+            crate::table_view::TableViewMut::new(&mut reg.peer, &reg.keys),
+            &|_| false,
+        );
         assert!(
             !reg.peer().initial_declarations_final(),
             "the link's loss clears it"
@@ -1967,6 +2227,7 @@ mod tests {
     ))]
     #[test]
     fn the_peers_declaration_counter_moves_after_every_change_and_only_then() {
+        let keys = crate::bounded::InlineKeys::default();
         use core::sync::atomic::Ordering::Acquire;
         let mut reg = RemoteSubscriberRegistry::new();
         let counter = reg.peer().epoch();
@@ -2014,7 +2275,7 @@ mod tests {
         let mut peer = RemoteSubscriberPeer::new();
         let other = peer.epoch();
         assert_eq!(other.load(Acquire), 0, "a new peer starts at zero");
-        assert_eq!(peer.forget(), 0);
+        assert_eq!(peer.forget(&keys,), 0);
         assert!(other.load(Acquire) > 0, "forgetting the table moves it");
         assert_eq!(
             at(&counter),

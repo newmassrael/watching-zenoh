@@ -1101,8 +1101,9 @@ mod tests {
     /// A told get on the cooperative engine, through the one body every get shares: the end the
     /// engine notes is told when its callback is let go of after the door returned; an error the
     /// call answers is told as refused though the engine noted an end and let go of its callback
-    /// later; a get the engine let go of within the call is told by the door; a token cancelled
-    /// before the call is told as cancelled; each place goes back once. Turned red by a door that
+    /// later; a get the engine let go of within the call is told by the door; a get the engine
+    /// refused for a token cancelled before the call is told as cancelled; each place goes back
+    /// once. Turned red by a door that
     /// tells before the engine lets go (`ToldEnd::let_go`), by an engine note that replaces the
     /// call's refusal, or by a place given back twice or never.
     #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
@@ -1135,6 +1136,7 @@ mod tests {
             engine: &crate::session::EngineHold,
             seen: &'static Seen,
             token: Option<TokenRef>,
+            kind: Kind,
             issue: &mut crate::get::IssueGet<'_>,
         ) -> ZResult {
             let mut callback = moved(seen);
@@ -1145,7 +1147,7 @@ mod tests {
                     let closure = crate::get::adopt_reply_closure(at);
                     crate::get::fan_get_told(
                         engine,
-                        Kind::Get,
+                        kind,
                         crate::get::reply_callback(closure, None),
                         "demo/get",
                         token,
@@ -1158,7 +1160,7 @@ mod tests {
 
         let seen = Seen::leaked();
         let mut held: Option<ReplyCallback> = None;
-        let code = ask(&engine, seen, None, &mut |_, _, callback| {
+        let code = ask(&engine, seen, None, Kind::Get, &mut |_, _, callback| {
             callback.note_end(GetOutcome::TimedOut);
             held = Some(callback);
             Ok(1)
@@ -1173,7 +1175,7 @@ mod tests {
         assert_eq!(free(&engine), places, "the place is back");
 
         let seen = Seen::leaked();
-        let code = ask(&engine, seen, None, &mut |_, _, callback| {
+        let code = ask(&engine, seen, None, Kind::Get, &mut |_, _, callback| {
             callback.note_end(GetOutcome::Answered);
             held = Some(callback);
             Err(Refusal::TableFull)
@@ -1188,7 +1190,7 @@ mod tests {
         assert_eq!(free(&engine), places);
 
         let seen = Seen::leaked();
-        let code = ask(&engine, seen, None, &mut |_, _, callback| {
+        let code = ask(&engine, seen, None, Kind::Get, &mut |_, _, callback| {
             callback.note_end(GetOutcome::Cancelled);
             drop(callback);
             Ok(0)
@@ -1207,7 +1209,8 @@ mod tests {
             &engine,
             seen,
             Some(TokenRef::shared(token.clone())),
-            &mut |_, _, _| panic!("a cancelled get issues no leg"),
+            Kind::Get,
+            &mut |_, _, _| Err(Refusal::Cancelled),
         );
         assert_eq!(code, Z_ERR_CANCELLED);
         assert_eq!(
@@ -1216,6 +1219,82 @@ mod tests {
         );
         assert_eq!(free(&engine), places);
         assert_eq!(seen.told_after_drop.load(Ordering::SeqCst), 0);
+
+        drop(engine);
+        // SAFETY: the session is live and owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+
+    /// A told query and a told liveliness snapshot are placed by the one body, each in a place of
+    /// its own kind: the place is taken from the kind's pool, held while the engine holds the
+    /// get's callback, and given back with it, the get told once. Turned red by a body that takes
+    /// its place from one pool whatever the kind, or one that hands the engine a callback without
+    /// holding the place.
+    #[cfg(all(
+        not(feature = "engine-tokio"),
+        feature = "peer",
+        feature = "liveliness-get"
+    ))]
+    #[test]
+    fn a_told_query_and_a_told_snapshot_are_placed_by_one_body() {
+        use crate::object_slot::{Kind, Slot};
+        use crate::session::{
+            engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
+            z_session_move,
+        };
+        use wz_capi_port::ReplyCallback;
+
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let handle = unsafe { session_handle(z_session_loan(&session)) };
+        let engine = engine_held(handle.expect("an open session has its handle")).clone();
+        let free = |kind: Kind| {
+            let claimed: crate::prelude::Vec<Slot<u64>> =
+                core::iter::from_fn(|| Slot::<u64>::take_entity(&engine, kind)).collect();
+            claimed.len()
+        };
+        for kind in [Kind::Get, Kind::LivelinessGet] {
+            let other = if kind == Kind::Get {
+                Kind::LivelinessGet
+            } else {
+                Kind::Get
+            };
+            let (places, others) = (free(kind), free(other));
+            assert!(places > 0, "the session's limit admits {kind:?}");
+            let seen = Seen::leaked();
+            let mut callback = moved(seen);
+            let at: *mut z_moved_closure_reply_t = &mut callback;
+            let mut held: Option<ReplyCallback> = None;
+            // SAFETY: the closure at `at` is live, and the body consumes it.
+            let code = unsafe {
+                told_door(at, Some(seen_ended), Z_OK, |ext| {
+                    let closure = crate::get::adopt_reply_closure(at);
+                    crate::get::fan_get_told(
+                        &engine,
+                        kind,
+                        crate::get::reply_callback(closure, None),
+                        "demo/get",
+                        None,
+                        ext,
+                        &mut |_, _, callback| {
+                            held = Some(callback);
+                            Ok(1)
+                        },
+                    )
+                })
+            };
+            assert_eq!(code, Z_OK);
+            assert_eq!(free(kind), places - 1, "the place is of {kind:?}");
+            assert_eq!(free(other), others, "and of no other kind");
+            assert_eq!(seen.told(), 0, "the engine holds the get");
+            drop(held.take());
+            assert_eq!(
+                (seen.told(), seen.dropped()),
+                (1, 1),
+                "its end is the get's"
+            );
+            assert_eq!(free(kind), places, "and gives the place back");
+        }
 
         drop(engine);
         // SAFETY: the session is live and owned here, and given up by this call.

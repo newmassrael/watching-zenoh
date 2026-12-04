@@ -129,6 +129,7 @@ on:
       - "crates/wz-rest/**"
       - "crates/wz-routing-graph/**"
       - "crates/wz-runtime-core/**"
+      - "crates/wz-heap/**"
       - "crates/wz-runtime-tokio-test-support/**"
       - "crates/wz-session-core-test-support/**"
       - "crates/wz-session-wire-fixtures/**"
@@ -1372,7 +1373,7 @@ jobs:
             iface=lo
           fi
           echo "group interface: ${iface:-none}"
-          echo "WZ_EXAMPLE_GROUP_IFACE=${iface}" >> "$GITHUB_ENV"
+          echo "ZEXT_EXAMPLE_GROUP_IFACE=${iface}" >> "$GITHUB_ENV"
 
       - name: example, pub/sub and query under profiles chosen at open (gated)
         if: ${{ !cancelled() && env.WZ_HOST_SELECTED == 'true' }}
@@ -1483,7 +1484,7 @@ jobs:
         if: ${{ !cancelled() && env.WZ_HOST_SELECTED == 'true' }}
         timeout-minutes: 40
         shell: bash
-        run: WZ_POLICY_ENTITY_TIMESTAMP_OPT_IN=on bash scripts/pico-c-program.sh crates/wz-capi-pico/examples/c/profiles.c "example of profiles chosen at open over a build defaulting to timestamp opt-in" "$WZ_EXAMPLE_FEATURES"
+        run: WZ_POLICY_ENTITY_TIMESTAMP_OPT_IN=on ZEXT_EXAMPLE_TIMESTAMP_OPT_IN=on bash scripts/pico-c-program.sh crates/wz-capi-pico/examples/c/profiles.c "example of profiles chosen at open over a build defaulting to timestamp opt-in" "$WZ_EXAMPLE_FEATURES"
 
   # The Windows packages of the pico C ABI library (scripts/lib/pico_windows_package.py), one per
   # width of Windows and form of the library, a row of the matrix each. The widths: x64

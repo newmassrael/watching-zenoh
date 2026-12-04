@@ -423,6 +423,7 @@ fn every_handshake_message_is_encoded_without_the_heap() {
             is_ack: true, body, ..
         } => body
             .cookie
+            .as_option()
             .expect("the acceptor minted a cookie")
             .as_slice()
             .to_vec(),

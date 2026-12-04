@@ -96,13 +96,13 @@ fn wz_mc_params() -> MulticastParams {
         is_qos: false,
         compression: false,
         tx_queue: wz_session_core::session_init_params::TxQueueConf::of_snapshot(
-            &wz_session_core::policy::SessionPolicy::defaults(),
+            &wz_runtime_tokio_test_support::fixture_policy(),
             &wz_session_core::limits::SessionLimits::BUILD,
         ),
         link_rx: wz_session_core::session_init_params::LinkRxConf::default(),
         join_rule: wz_session_core::multicast_params::GroupJoinRule::Pico,
         max_sessions: None,
-        policy: wz_session_core::policy::SessionPolicy::defaults(),
+        policy: wz_runtime_tokio_test_support::fixture_policy(),
         limits: wz_session_core::limits::SessionLimits::BUILD,
     }
 }
@@ -122,7 +122,7 @@ async fn receive(cfg: McastSocketConfig<'_>, budget: Duration) -> (usize, usize)
         observer
             .subscribe(KEY, move |sample| {
                 assert!(
-                    String::from_utf8_lossy(sample.payload()).ends_with(VALUE),
+                    String::from_utf8_lossy(sample.payload).ends_with(VALUE),
                     "a decoded Push carries pico's value"
                 );
                 fired.fetch_add(1, Ordering::SeqCst);

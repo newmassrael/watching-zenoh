@@ -1008,6 +1008,52 @@ impl<C, P: Storage> LocalQueryables for QueryableRegistry<C, P> {
     }
 }
 
+/// A table lent exclusively is asked as the table: what a set of tables that hands its own
+/// queryables out as a reference (`QueryTables::queries_mut`) lends.
+///
+/// [`QueryTables::queries_mut`]: crate::slot_observer::QueryTables::queries_mut
+impl<L: LocalQueryables> LocalQueryables for &mut L {
+    type Sink = L::Sink;
+    type RowId = L::RowId;
+
+    #[cfg(feature = "storage-profile")]
+    fn has_local_queryable(&self, query_keyexpr: &str, require_complete: bool) -> bool {
+        (**self).has_local_queryable(query_keyexpr, require_complete)
+    }
+
+    #[cfg(all(feature = "storage-profile", feature = "shared-application-half"))]
+    fn has_local_queryable_any_origin(&self, query_keyexpr: &str, require_complete: bool) -> bool {
+        (**self).has_local_queryable_any_origin(query_keyexpr, require_complete)
+    }
+
+    #[cfg(all(
+        feature = "alloc",
+        feature = "declare-queryable",
+        any(feature = "liveliness-token", feature = "declare-subscriber")
+    ))]
+    fn answer_queryable_interest<S: DeclareReplySink + ?Sized>(
+        &self,
+        interest_id: u64,
+        pattern: Option<&str>,
+        aggregate: bool,
+        to: FaceLink,
+        sink: &S,
+    ) -> usize {
+        (**self).answer_queryable_interest(interest_id, pattern, aggregate, to, sink)
+    }
+
+    fn fire_matching_queryables<D: FnMut(Self::RowId, crate::sink::RowAccess<'_, Self::Sink>)>(
+        &mut self,
+        keyexpr: &str,
+        keyexpr_facts: crate::keyexpr_match::KeyFacts,
+        heard: HeardFrom,
+        target: Option<QueryTarget>,
+        deliver: D,
+    ) -> usize {
+        (**self).fire_matching_queryables(keyexpr, keyexpr_facts, heard, target, deliver)
+    }
+}
+
 /// Body arm for a `QueryReply::Reply` — mirrors zenoh-pico's
 /// `_z_reply` inner `_z_push_body_t` dispatch on `_z_is_put` (Put
 /// path = data Reply; Del path = delete-keyexpr Reply).
@@ -8259,6 +8305,29 @@ mod local_matching_tests {
             !complete.matches_local(&reg),
             "an incomplete queryable answers no complete target"
         );
+    }
+
+    /// A criterion of a session that counts none of its own queryables (its `local-queryable`
+    /// policy off) sees none of them, whatever the querier's destination admits, and one that
+    /// counts them, as a criterion does unless told otherwise, sees the queryable that answers
+    /// the session. Red on `QuerierCriterion::matches_local` not reading `counts_own`.
+    #[cfg(feature = "storage-profile")]
+    #[test]
+    fn a_criterion_that_counts_no_own_queryable_sees_none() {
+        use crate::declare::queryable::QuerierCriterion;
+        let mut reg = QueryableRegistry::new();
+        reg.register_with_locality("home/temp", Locality::Any, |_q, _r| {})
+            .expect("no quota is stated on this table");
+        for destination in [Locality::Any, Locality::SessionLocal] {
+            let criterion =
+                QuerierCriterion::new("home/temp", destination, false).expect("a short key");
+            assert!(criterion.counts_own, "{destination:?}");
+            assert!(criterion.matches_local(&reg), "{destination:?}");
+            assert!(
+                !criterion.counting_own(false).matches_local(&reg),
+                "{destination:?}: a session that counts none of its own sees none"
+            );
+        }
     }
 
     #[test]

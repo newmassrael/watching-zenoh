@@ -59,8 +59,7 @@ fn a_row_is_whole_once_its_set_and_its_face_are_written() {
     assert_eq!(row.life.phase(), LinkPhase::Idle);
     assert_eq!(row.life.role(), LinkRole::Taken);
     assert!(!row.retracting, "a new row owes no retraction");
-    assert_eq!(row.peer.subscribers.alias_count(), 0);
-    assert!(row.peer.finals.is_empty());
+    assert_eq!(row.peer.subscribers.alias_count(&row.peer.keys), 0);
     row.retracting = true;
     row.give_back();
     assert!(!row.retracting, "a row given back owes no retraction");
@@ -106,15 +105,16 @@ fn a_rows_peer_is_held_to_the_limits_before_its_face_is_written() {
 /// asked for none.
 #[test]
 fn a_rows_description_adds_the_finals_line_only_where_asked() {
+    use crate::bounded::Lent;
     const AT: usize = 64;
-    let peer = AT + core::mem::offset_of!(FaceRow<Region>, peer);
-    let without = FaceRow::<Region>::places(AT, 4096, None);
-    let with = FaceRow::<Region>::places(AT, 4096, Some(8192));
-    let alone = PeerTables::<Region>::places(peer, 4096);
+    let peer = AT + core::mem::offset_of!(FaceRow<Lent>, peer);
+    let without = FaceRow::<Lent>::places(AT, 4096, None);
+    let with = FaceRow::<Lent>::places(AT, 4096, Some(8192));
+    let alone = PeerTables::<Lent>::places(peer, 4096);
     assert_eq!(without.seq_lines().len(), alone.seq_lines().len());
     assert_eq!(with.seq_lines().len(), alone.seq_lines().len() + 1);
     let finals = &with.seq_lines()[alone.seq_lines().len()];
-    let expected = PeerTables::<Region>::finals_place(peer, 8192);
+    let expected = PeerTables::<Lent>::finals_place(peer, 8192);
     assert_eq!((finals.seq, finals.rows), (expected.seq, expected.rows));
     for (line, peer_line) in without.seq_lines().iter().zip(alone.seq_lines()) {
         assert_eq!(line.seq, peer_line.seq, "the peer's lines at its offset");

@@ -676,7 +676,7 @@ mod tests {
     /// the way a subscriber's data goes: the transport frame is decoded out of the
     /// slot (`parse_inbound_consuming_in`), its batch is walked
     /// (`parse_frame_payload_in`), the registry projects the Push into a sample
-    /// and the subscriber KEEPS it (`Sample::from_view`, which is what the session
+    /// and the subscriber KEEPS it (`Sample::from_record`, which is what the session
     /// does for every user callback). Two things are read, both off the pool and
     /// not off this test's arithmetic: the kept sample's payload is an address
     /// inside the slot's frame, and the slot stays out of the freelist until the
@@ -729,7 +729,7 @@ mod tests {
             let mut registry = SubscriberRegistry::new();
             registry
                 .register("demo/kept", move |view| {
-                    *sink.lock().unwrap() = Some(Sample::from_view(view));
+                    *sink.lock().unwrap() = Some(Sample::from_record(view));
                 })
                 .expect("no quota is stated on this table");
             registry.dispatch(&messages[0], crate::Reliability::Reliable);

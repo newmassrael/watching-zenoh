@@ -1,0 +1,489 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! `foreign-query-readiness`: a foreign one-shot query is spawned under a bounded retry.
+//!
+//! The port of `scripts/lib/foreign_query_readiness_gate.py`, whose docstring states the
+//! ordering it guards, the population (every integration test that resolves both a foreign
+//! declarer and a foreign querier) and the two accepted retry forms. The script runs its selftest
+//! when `--selftest` appears anywhere in its arguments and the check otherwise, whatever else
+//! they hold.
+//!
+//! Differences:
+//! 1. The population is the corpus's files the pathspecs of `test_sources.tracked_pathspecs`
+//!    match (tracked, and untracked but not ignored), where the script lists the tracked ones
+//!    (`git ls-files`); the two readings differ only on an untracked file.
+//! 2. The selftest reads each fixture from memory, where the script writes it to a temporary
+//!    file and reads it back.
+
+use std::collections::BTreeSet;
+use std::sync::LazyLock;
+
+use wz_corpus::py;
+use wz_corpus::pyre::{self, Re};
+use wz_corpus::Corpus;
+
+use crate::gate::{Context, Gate, Report};
+use crate::pylib::test_sources;
+use crate::text::fnmatch;
+
+const DECLARER_BINS: [&str; 2] = ["z_queryable", "z_storage"];
+const QUERIER_BINS: [&str; 2] = ["z_get", "z_querier"];
+
+static BIND_RE: LazyLock<Re> = LazyLock::new(|| {
+    Re::new(
+        r#"\blet\s+(?P<var>[A-Za-z_][A-Za-z0-9_]*)\s*=\s*[A-Za-z_][A-Za-z0-9_]*_binary\(\s*"(?P<bin>[a-z0-9_]+)""#,
+        pyre::NONE,
+    )
+});
+static RETRY_RE: LazyLock<Re> =
+    LazyLock::new(|| Re::new(r"\bfor\s+[A-Za-z_][A-Za-z0-9_]*\s+in\s+1\.\.=", pyre::NONE));
+const HELPER: &str = "run_query_until_answered";
+static STRING_RE: LazyLock<Re> =
+    LazyLock::new(|| Re::new(r##"r#*"(?:[^"]|"(?!#))*"#*|"(?:\\.|[^"\\])*""##, pyre::NONE));
+static FN_RE: LazyLock<Re> = LazyLock::new(|| {
+    Re::new(
+        r"^\s*(?:pub\s+)?(?:async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)",
+        pyre::NONE,
+    )
+});
+static IDENT_RE: LazyLock<Re> = LazyLock::new(|| Re::new(r"[A-Za-z_][A-Za-z0-9_]*", pyre::NONE));
+static SPAWN_RE: LazyLock<Re> =
+    LazyLock::new(|| Re::new(r"\.arg\(\s*&?([A-Za-z_][A-Za-z0-9_]*)\s*\)", pyre::NONE));
+
+/// The integration tests the pathspecs of `test_sources::tracked_pathspecs` name, in the order
+/// `git ls-files` gives; a pathspec's `*` crosses `/`, as git reads it.
+fn tracked_tests(corpus: &Corpus) -> Vec<String> {
+    let specs = test_sources::tracked_pathspecs("wz-integration-tests");
+    let mut out: Vec<String> = corpus
+        .files()
+        .iter()
+        .map(|f| f.path())
+        .filter(|p| specs.iter().any(|spec| fnmatch(spec, p)))
+        .map(str::to_string)
+        .collect();
+    out.sort();
+    out
+}
+
+/// The line with string literals and a trailing `//` comment removed.
+fn code_only(line: &str) -> String {
+    let mut line = STRING_RE.sub_str(line, "\"\"");
+    if let Some(cut) = line.find("//") {
+        line.truncate(cut);
+    }
+    line
+}
+
+/// The last line of the brace block opened on line `i`, counted over `code_only`.
+fn block_end(lines: &[&str], i: usize) -> Option<usize> {
+    let mut depth: i64 = 0;
+    let mut opened = false;
+    for (j, line) in lines.iter().enumerate().skip(i) {
+        let code = code_only(line);
+        let opens = code.matches('{').count();
+        depth += opens as i64 - code.matches('}').count() as i64;
+        if opens > 0 {
+            opened = true;
+        }
+        if opened && depth <= 0 {
+            return Some(j);
+        }
+    }
+    None
+}
+
+/// Line ranges (0-based, inclusive) covered by a `for x in 1..=N` block.
+fn retry_spans(lines: &[&str]) -> Vec<(usize, usize)> {
+    let mut spans = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        if RETRY_RE.search(line).is_none() {
+            continue;
+        }
+        spans.push((i, block_end(lines, i).unwrap_or(lines.len() - 1)));
+    }
+    spans
+}
+
+/// Name of the `fn` the given line sits in, by scanning upward.
+fn enclosing_fn<'t>(lines: &[&'t str], index: usize) -> Option<&'t str> {
+    lines[..=index]
+        .iter()
+        .rev()
+        .find_map(|line| FN_RE.match_(line).map(|m| m.g(1)))
+}
+
+/// What each `run_query_until_answered(...)` call reaches: the identifiers it names and its
+/// own line span.
+fn helper_calls(lines: &[&str]) -> (BTreeSet<String>, Vec<(usize, usize)>) {
+    let mut named = BTreeSet::new();
+    let mut spans = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        if !code_only(line).contains(HELPER) {
+            continue;
+        }
+        let mut depth: i64 = 0;
+        let mut opened = false;
+        for (j, line) in lines.iter().enumerate().skip(i) {
+            let code = code_only(line);
+            let opens = code.matches('(').count();
+            depth += opens as i64 - code.matches(')').count() as i64;
+            if opens > 0 {
+                opened = true;
+                named.extend(IDENT_RE.findall(&code));
+            }
+            if opened && depth <= 0 {
+                spans.push((i, j));
+                break;
+            }
+        }
+    }
+    (named, spans)
+}
+
+/// (in the population, the 1-based lines of the offending spawns, the verdict word).
+fn audit(text: &str) -> (bool, Vec<usize>, &'static str) {
+    let lines = py::splitlines(text);
+    let mut declarers: BTreeSet<(Option<&str>, &str)> = BTreeSet::new();
+    let mut queriers: BTreeSet<(Option<&str>, &str)> = BTreeSet::new();
+    for m in BIND_RE.finditer(text) {
+        let line_no = text[..m.start()].matches('\n').count();
+        let scope = enclosing_fn(&lines, line_no.min(lines.len().saturating_sub(1)));
+        let (var, bin) = (m.g(1), m.g(2));
+        if DECLARER_BINS.contains(&bin) {
+            declarers.insert((scope, var));
+        }
+        if QUERIER_BINS.contains(&bin) {
+            queriers.insert((scope, var));
+        }
+    }
+    if declarers.is_empty() || queriers.is_empty() {
+        return (false, Vec::new(), "-");
+    }
+    let verdict = if lines.iter().any(|line| code_only(line).contains(HELPER)) {
+        "helper"
+    } else {
+        "inline"
+    };
+    let mut spans = retry_spans(&lines);
+    let (helper_named, helper_spans) = helper_calls(&lines);
+    spans.extend(helper_spans);
+    let mut offenders = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        let Some(m) = SPAWN_RE.search(line) else {
+            continue;
+        };
+        let scope = enclosing_fn(&lines, i);
+        let var = m.g(1);
+        if !queriers.contains(&(scope, var)) && !QUERIER_BINS.contains(&var) {
+            continue;
+        }
+        if spans.iter().any(|(lo, hi)| *lo <= i && i <= *hi) {
+            continue;
+        }
+        if scope.is_some_and(|s| helper_named.contains(s)) {
+            continue;
+        }
+        offenders.push(i + 1);
+    }
+    (true, offenders, verdict)
+}
+
+/// The fixtures: name, whether a finding is wanted, the source.
+const SELFTEST: [(&str, bool, &str); 7] = [
+    (
+        "plain one-shot",
+        true,
+        r#"
+fn t() {
+    let z_queryable = zenoh_core_example_binary("z_queryable");
+    let z_get = zenoh_core_example_binary("z_get");
+    let c = Command::new("stdbuf").arg(&z_get).spawn();
+}
+"#,
+    ),
+    (
+        "retried through the shared helper, inline closure",
+        false,
+        r#"
+fn t() {
+    let z_queryable = zenoh_core_example_binary("z_queryable");
+    let z_get = zenoh_core_example_binary("z_get");
+    let r = run_query_until_answered("l", QueryAttempts::UpTo(6), N, B, || {
+        let c = Command::new("stdbuf").arg(&z_get).spawn();
+        (c, out)
+    });
+}
+"#,
+    ),
+    (
+        "retried through the shared helper, named factory",
+        false,
+        r#"
+fn spawn_zget(z_get: &Path) -> (ChildGuard, File) {
+    let c = Command::new("stdbuf").arg(z_get).spawn();
+    (c, out)
+}
+fn t() {
+    let z_queryable = zenoh_core_example_binary("z_queryable");
+    let z_get = zenoh_core_example_binary("z_get");
+    let r = run_query_until_answered("l", QueryAttempts::UpTo(6), N, B, || spawn_zget(&z_get));
+}
+"#,
+    ),
+    (
+        "a DOC COMMENT naming the helper is not a call to it",
+        true,
+        r#"
+/// See [`run_query_until_answered`] for why one attempt is not a verdict.
+fn spawn_zget(z_get: &Path) -> (ChildGuard, File) {
+    let c = Command::new("stdbuf").arg(z_get).spawn();
+    (c, out)
+}
+fn t() {
+    let z_queryable = zenoh_core_example_binary("z_queryable");
+    let z_get = zenoh_core_example_binary("z_get");
+    let (c, r) = spawn_zget(&z_get);
+}
+"#,
+    ),
+    (
+        "a brace inside a format string must not extend a retry span",
+        true,
+        r#"
+fn t() {
+    let z_queryable = zenoh_core_example_binary("z_queryable");
+    let z_get = zenoh_core_example_binary("z_get");
+    for attempt in 1..=ATTEMPTS {
+        let q = spawn_queryable();
+    }
+    panic!("gave up after {ATTEMPTS} attempts");
+    let c = Command::new("stdbuf").arg(&z_get).spawn();
+}
+"#,
+    ),
+    (
+        "a name rebound to a NON-querier binary is not a querier spawn",
+        false,
+        r#"
+fn t() {
+    let z_queryable = zenoh_core_example_binary("z_queryable");
+    let z_get = zenoh_core_example_binary("z_get");
+    let r = run_query_until_answered("l", QueryAttempts::UpTo(6), N, B, || {
+        let c = Command::new("stdbuf").arg(&z_get).spawn();
+        (c, out)
+    });
+}
+fn other() {
+    let dropin = dropin_binary("z_sub", dir);
+    let c = Command::new("stdbuf").arg(&dropin).spawn();
+}
+"#,
+    ),
+    (
+        "no declarer means no window, so the file is out of the population",
+        false,
+        r#"
+fn t() {
+    let z_get = zenoh_core_example_binary("z_get");
+    let c = Command::new("stdbuf").arg(&z_get).spawn();
+}
+"#,
+    ),
+];
+
+/// The selftest: its stdout lines and its failure count.
+fn selftest_lines() -> (Vec<String>, usize) {
+    let mut out = Vec::new();
+    let mut failures = 0;
+    for (name, want_fail, src) in SELFTEST {
+        let (in_pop, offenders, _) = audit(src);
+        let got_fail = !offenders.is_empty();
+        let shown = py::py_repr_str(name);
+        if !in_pop && want_fail {
+            out.push(format!(
+                "  FAIL selftest {shown}: fixture fell out of the population"
+            ));
+            failures += 1;
+            continue;
+        }
+        if got_fail != want_fail {
+            out.push(format!(
+                "  FAIL selftest {shown}: expected {}, got {} finding(s)",
+                if want_fail { "a finding" } else { "no finding" },
+                offenders.len()
+            ));
+            failures += 1;
+        } else {
+            out.push(format!("  ok   selftest {shown}"));
+        }
+    }
+    (out, failures)
+}
+
+/// The check over `corpus`.
+fn run(corpus: &Corpus) -> Report {
+    let mut population: Vec<(String, Vec<usize>, &'static str)> = Vec::new();
+    for path in tracked_tests(corpus) {
+        let text = match corpus.read(&path) {
+            Ok(Some(bytes)) => py::decode_replace(bytes),
+            Ok(None) => continue,
+            Err(e) => return Report::refused(format!("foreign-query-readiness: {path}: {e}")),
+        };
+        let (in_pop, offenders, verdict) = audit(&text);
+        if in_pop {
+            population.push((path, offenders, verdict));
+        }
+    }
+    let mut report = Report::default();
+    if population.is_empty() {
+        report.err(
+            "foreign-query-readiness: FAIL - the derived population is EMPTY. \
+             No tracked integration test resolves both a foreign declarer and a \
+             foreign querier, so either the resolver names moved or this gate \
+             lost its subject. A population of zero must not report green.",
+        );
+        report.code = 1;
+        return report;
+    }
+    report.out(format!(
+        "foreign-query-readiness: {} file(s) in the derived population",
+        population.len()
+    ));
+    population.sort_by(|a, b| a.0.split('/').cmp(b.0.split('/')));
+    let mut failed = 0;
+    for (rel, offenders, verdict) in &population {
+        if offenders.is_empty() {
+            report.out(format!("  ok   {rel} [{verdict}]"));
+            continue;
+        }
+        failed += 1;
+        report.out(format!(
+            "  FAIL {rel} - {} un-retried querier spawn(s)",
+            offenders.len()
+        ));
+        for line_no in offenders {
+            report.out(format!("        {rel}:{line_no}"));
+        }
+    }
+    if failed > 0 {
+        report.err(format!(
+            "\nforeign-query-readiness: FAIL - {failed} file(s) spawn a foreign \
+             querier outside any bounded retry.\n\
+             A foreign one-shot that arrives before the declaration it queries \
+             has propagated is finalized against an empty route and exits with \
+             no reply; believing that single result is how hosted Layer Ewirez \
+             went red (run 33737007770) while every local run passed.\n\
+             Route the spawn through `run_query_until_answered(...)`. A deny \
+             leg passes `attempts = 1` and stays inside the helper, so its \
+             intent is legible rather than indistinguishable from an oversight."
+        ));
+        report.code = 1;
+        return report;
+    }
+    report.out("foreign-query-readiness: ok - every foreign querier spawn is retried");
+    report
+}
+
+/// The gate.
+pub struct ForeignQueryReadiness;
+
+/// The gate, as the registry finds it.
+pub const GATE: &dyn Gate = &ForeignQueryReadiness;
+
+impl Gate for ForeignQueryReadiness {
+    fn python(&self) -> &'static str {
+        "scripts/lib/foreign_query_readiness_gate.py"
+    }
+
+    fn check_args(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// `--selftest` anywhere runs the selftest; every other argv is the check.
+    fn main(&self, cx: &Context, argv: &[String]) -> Report {
+        if argv.iter().any(|a| a == "--selftest") {
+            return self.selftest(cx);
+        }
+        self.check(cx)
+    }
+
+    fn check(&self, cx: &Context) -> Report {
+        match cx.corpus() {
+            Ok(corpus) => run(corpus),
+            Err(e) => Report::refused(format!("foreign-query-readiness: {e}")),
+        }
+    }
+
+    fn selftest(&self, _cx: &Context) -> Report {
+        let (lines, failures) = selftest_lines();
+        let mut report = Report::default();
+        for line in &lines {
+            report.out(line);
+        }
+        if failures > 0 {
+            report.err(format!(
+                "foreign-query-readiness: SELFTEST FAILED ({failures})"
+            ));
+            report.code = 1;
+            return report;
+        }
+        report.out(format!(
+            "foreign-query-readiness: selftest ok ({} fixture(s))",
+            SELFTEST.len()
+        ));
+        report
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{audit, code_only, run, selftest_lines, SELFTEST};
+    use wz_corpus::Corpus;
+
+    #[test]
+    fn foreign_query_readiness_judges_every_fixture_as_the_script_does() {
+        let (lines, failures) = selftest_lines();
+        assert_eq!(failures, 0, "{lines:?}");
+        assert_eq!(lines.len(), SELFTEST.len());
+        assert_eq!(lines[0], "  ok   selftest 'plain one-shot'");
+    }
+
+    #[test]
+    fn foreign_query_readiness_names_the_offending_line_and_the_form() {
+        assert_eq!(audit(SELFTEST[0].2), (true, vec![5], "inline"));
+        assert_eq!(audit(SELFTEST[1].2), (true, vec![], "helper"));
+        assert_eq!(audit(SELFTEST[6].2), (false, vec![], "-"));
+    }
+
+    #[test]
+    fn foreign_query_readiness_blanks_strings_and_line_comments() {
+        assert_eq!(code_only(r#"panic!("{x} // y"); // z"#), r#"panic!(""); "#);
+        assert_eq!(code_only(r##"let a = r#"q"#;"##), r#"let a = "";"#);
+    }
+
+    #[test]
+    fn foreign_query_readiness_reads_the_integration_tests_and_refuses_none() {
+        let corpus = Corpus::in_memory([
+            ("crates/wz-integration-tests/tests/b.rs", SELFTEST[1].2),
+            ("crates/wz-integration-tests/tests/a.rs", SELFTEST[0].2),
+            ("crates/other/tests/c.rs", SELFTEST[0].2),
+        ]);
+        let report = run(&corpus);
+        assert_eq!(report.code, 1);
+        assert_eq!(
+            report.stdout,
+            "foreign-query-readiness: 2 file(s) in the derived population\n  \
+             FAIL crates/wz-integration-tests/tests/a.rs - 1 un-retried querier spawn(s)\n        \
+             crates/wz-integration-tests/tests/a.rs:5\n  \
+             ok   crates/wz-integration-tests/tests/b.rs [helper]\n"
+        );
+        assert!(report
+            .stderr
+            .starts_with("\nforeign-query-readiness: FAIL - 1 file(s)"));
+        let empty = Corpus::in_memory([("crates/wz-integration-tests/tests/a.rs", SELFTEST[6].2)]);
+        let report = run(&empty);
+        assert_eq!(report.code, 1);
+        assert!(report.stderr.contains("the derived population is EMPTY"));
+    }
+}

@@ -14,7 +14,11 @@
 //! each way, by either form of the keys; a dial that trusts another certificate does not open; a
 //! path that names an empty file or none refuses the open; a dial checks the listener's name
 //! unless the key turns the check off, as zenoh-pico's does; and a `tls/` locator's own keys make
-//! its dial and its listen, laid over the session's, as zenoh-pico lays them.
+//! its dial and its listen, laid over the session's, as zenoh-pico lays them: its roots alone
+//! open a dial, its name-check key stands over the session's, and its mutual TLS keys present the
+//! client's certificate. A locator that names a host is resolved and dialled at its addresses,
+//! the certificate checked against the name written; and each endpoint's own keys make its
+//! dial, though two endpoints reach one address or differ only in their config.
 //!
 //! RED reproduction (proof it binds to the resolution and the provider): with the open's `tls`
 //! left out of `HostTls::from_config` (the links built without `with_tls`), the `tls/` endpoint is
@@ -35,13 +39,13 @@ use wz_capi_pico::{
     z_session_loan_mut, z_session_move, z_string_data, z_string_len, z_subscriber_move,
     z_undeclare_subscriber, z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t,
     z_view_string_loan, z_view_string_t, zp_config_insert, Z_CONFIG_CONNECT_KEY,
-    Z_CONFIG_LISTEN_KEY, Z_CONFIG_TLS_LISTEN_CERTIFICATE_BASE64_KEY,
+    Z_CONFIG_LISTEN_KEY, Z_CONFIG_TLS_ENABLE_MTLS_KEY, Z_CONFIG_TLS_LISTEN_CERTIFICATE_BASE64_KEY,
     Z_CONFIG_TLS_LISTEN_CERTIFICATE_KEY, Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_BASE64_KEY,
     Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_KEY, Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY,
     Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY, Z_CONFIG_TLS_VERIFY_NAME_ON_CONNECT_KEY, Z_OK,
 };
 use wz_runtime_tokio_test_support::{
-    free_port, localhost_cert_key_pem, loopback_cert_key_pem_expiring_at,
+    free_port, localhost_cert_key_pem, loopback_cert_key_pem_expiring_at, named_cert_key_pem,
 };
 
 struct SetCtx {
@@ -509,6 +513,312 @@ fn a_listen_locators_own_tls_keys_make_its_listener() {
         assert_eq!(rc, Z_OK, "the dial opens to the locator's listener");
 
         close_session(&mut client);
+        close_session(&mut listener);
+    }
+}
+
+/// A dial whose roots only its locator names opens, the session stating no TLS key, as the TLS
+/// arm of zenoh-pico's `routed.sh` dials (`vendor/zenoh-pico/tests/routed.sh` @
+/// `tls/127.0.0.1:7447#root_ca_certificate=`), and the server's name is checked unless a key
+/// says not to: a certificate that names only `localhost` is refused at the address and opens
+/// once the locator turns the check off, as the first two cases of `tls_verify.sh` hold
+/// (`vendor/zenoh-pico/tests/tls_verify.sh` @
+/// `run_test "$LOC_BASE#root_ca_certificate=$TESTDIR/ca.pem" 0`), and the locator's key that
+/// turns it on stands over the session's that turns it off. The CONTROL: the same dial without the
+/// locator's keys has no roots and does not open. Turned red by a dial made of the session's keys
+/// alone, and by a name check that is on only when its key reads `"true"`.
+#[test]
+fn a_dial_whose_roots_only_its_locator_names_opens_and_checks_the_name() {
+    let _program = crate::programs::admit();
+    let scratch = Scratch::new("locator-roots");
+    unsafe {
+        let in_an_hour = std::time::SystemTime::now() + Duration::from_secs(3600);
+        let (named, named_key) = loopback_cert_key_pem_expiring_at(in_an_hour);
+        let port = free_port();
+        let mut listener = listen(port, &named, &named_key);
+        let endpoint = format!("tls/127.0.0.1:{port}");
+
+        let (_session, rc) = dial_with(&endpoint, &[]);
+        assert_ne!(rc, Z_OK, "a dial that names no roots does not open");
+
+        let root = scratch.file("named.pem", &named);
+        let own = format!("{endpoint}#root_ca_certificate={}", root.to_str().unwrap());
+        let (mut client, rc) = dial_with(&own, &[]);
+        assert_eq!(rc, Z_OK, "the locator's roots open the dial");
+        let (heard_by_listener, mut listener_sub) = hearing(&listener);
+        assert!(
+            put_until_seen(&client, c"demo/from/client", &heard_by_listener),
+            "a put of the dial reaches the listener over the locator's channel"
+        );
+        z_undeclare_subscriber(z_subscriber_move(&mut listener_sub));
+        close_session(&mut client);
+        close_session(&mut listener);
+
+        let (cert, key) = localhost_cert_key_pem();
+        let port = free_port();
+        let mut listener = listen(port, &cert, &key);
+        let root = scratch.file("localhost.pem", &cert);
+        let own = format!(
+            "tls/127.0.0.1:{port}#root_ca_certificate={}",
+            root.to_str().unwrap()
+        );
+        let (_session, rc) = dial_with(&own, &[]);
+        assert_ne!(
+            rc, Z_OK,
+            "a certificate that does not name the address is refused by default"
+        );
+        let (_session, rc) = dial_with(
+            &format!("{own};verify_name_on_connect=1"),
+            &[name_check(c"false")],
+        );
+        assert_ne!(
+            rc, Z_OK,
+            "the locator's check stands over the session's that turns it off"
+        );
+        for off in ["0", "false", "no"] {
+            let (mut client, rc) = dial_with(&format!("{own};verify_name_on_connect={off}"), &[]);
+            assert_eq!(rc, Z_OK, "{off} in the locator turns the name check off");
+            close_session(&mut client);
+        }
+        close_session(&mut listener);
+    }
+}
+
+/// A dial of a locator that names a host resolves the name and checks the certificate against
+/// that name at the address it reached, as zenoh-pico hands the host to its resolver
+/// (`vendor/zenoh-pico/src/link/transport/tcp/tcp_posix.c` @ `getaddrinfo(`) and the name to Mbed
+/// TLS (`vendor/zenoh-pico/src/link/transport/upper/tls_stream.c` @
+/// `mbedret = mbedtls_ssl_set_hostname(&sock->_tls_ctx->_ssl, hostname);`): a certificate that
+/// names `localhost` alone opens `tls/localhost`, and one that names another host is refused
+/// there. The CONTROLS: the first certificate dialled at the address it does not name is refused,
+/// so the open is the name's; and the second opens with the check turned off, so its refusal is
+/// the name's and not the roots'. Turned red by a name refused before any dial, or by a dial that
+/// checks the address it reached in place of the name written.
+#[test]
+fn a_dial_of_a_host_name_checks_the_certificate_against_that_name() {
+    let _program = crate::programs::admit();
+    unsafe {
+        let (cert, key) = localhost_cert_key_pem();
+        let port = free_port();
+        let mut listener = listen(port, &cert, &key);
+        let roots = (
+            Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY,
+            base64_of(&cert),
+        );
+
+        let (_session, rc) = dial_with(
+            &format!("tls/127.0.0.1:{port}"),
+            std::slice::from_ref(&roots),
+        );
+        assert_ne!(rc, Z_OK, "the address is not a name the certificate holds");
+
+        let (mut client, rc) = dial_with(
+            &format!("tls/localhost:{port}"),
+            std::slice::from_ref(&roots),
+        );
+        assert_eq!(
+            rc, Z_OK,
+            "the name dialled is the name the certificate holds"
+        );
+        let (heard_by_listener, mut listener_sub) = hearing(&listener);
+        assert!(
+            put_until_seen(&client, c"demo/from/client", &heard_by_listener),
+            "a put of the dial reaches the listener over the channel to the name"
+        );
+        z_undeclare_subscriber(z_subscriber_move(&mut listener_sub));
+        close_session(&mut client);
+        close_session(&mut listener);
+
+        let (other, other_key) = named_cert_key_pem(&["router.invalid"]);
+        let port = free_port();
+        let mut listener = listen(port, &other, &other_key);
+        let endpoint = format!("tls/localhost:{port}");
+        let roots = (
+            Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY,
+            base64_of(&other),
+        );
+        let (_session, rc) = dial_with(&endpoint, std::slice::from_ref(&roots));
+        assert_ne!(rc, Z_OK, "a certificate for another host is refused");
+        let (mut client, rc) = dial_with(&endpoint, &[roots, name_check(c"false")]);
+        assert_eq!(
+            rc, Z_OK,
+            "the roots vouch for it once the name is not checked"
+        );
+        close_session(&mut client);
+        close_session(&mut listener);
+    }
+}
+
+/// Two dial locators that reach one address, one by the address and one by a name it resolves
+/// to, are each dialled with their own keys, as zenoh-pico makes each link of its own endpoint's
+/// keys (`vendor/zenoh-pico/src/link/unicast/tls.c` @
+/// `static _z_config_t _z_tls_merge_config(`): the first trusts a
+/// stranger and is refused, and the second, which trusts the listener, opens the session. The
+/// CONTROL: the first locator alone does not open. Turned red by an endpoint's keys found by the
+/// address its dial reaches, where the second dial takes the first's roots.
+#[test]
+fn two_dial_locators_of_one_address_each_take_their_own_keys() {
+    let _program = crate::programs::admit();
+    let scratch = Scratch::new("one-address");
+    unsafe {
+        let (cert, key) = localhost_cert_key_pem();
+        let (stranger, _) = localhost_cert_key_pem();
+        let port = free_port();
+        let mut listener = listen(port, &cert, &key);
+        let strange = scratch.file("stranger.pem", &stranger);
+        let trusted = scratch.file("listener.pem", &cert);
+        let by_address = format!(
+            "tls/127.0.0.1:{port}#root_ca_certificate={};verify_name_on_connect=0",
+            strange.to_str().unwrap()
+        );
+        let by_name = format!(
+            "tls/localhost:{port}#root_ca_certificate={}",
+            trusted.to_str().unwrap()
+        );
+
+        let (_session, rc) = dial_with(&by_address, &[]);
+        assert_ne!(
+            rc, Z_OK,
+            "the first locator's roots do not vouch for the listener"
+        );
+
+        let mut cfg: z_owned_config_t = std::mem::zeroed();
+        assert_eq!(z_config_default(&mut cfg), Z_OK);
+        for endpoint in [&by_address, &by_name] {
+            insert(
+                &mut cfg,
+                Z_CONFIG_CONNECT_KEY,
+                &CString::new(endpoint.as_str()).unwrap(),
+            );
+        }
+        let (mut client, rc) = open(cfg);
+        assert_eq!(rc, Z_OK, "the second locator's own roots open the session");
+        let (heard_by_listener, mut listener_sub) = hearing(&listener);
+        assert!(
+            put_until_seen(&client, c"demo/from/client", &heard_by_listener),
+            "a put reaches the listener over the second locator's channel"
+        );
+
+        z_undeclare_subscriber(z_subscriber_move(&mut listener_sub));
+        close_session(&mut client);
+        close_session(&mut listener);
+    }
+}
+
+/// Two dial locators of one address that differ only in their config, which the engine is handed
+/// as one text, are each dialled with their own keys, as zenoh-pico makes each link of its own
+/// endpoint's keys (`vendor/zenoh-pico/src/link/unicast/tls.c` @
+/// `static _z_config_t _z_tls_merge_config(`): the one the open dials first (the last inserted)
+/// trusts a stranger and is refused, and the second, which trusts the listener, opens the session.
+/// The CONTROL: the first locator alone does not open. Turned red by an endpoint's keys found by
+/// the text the engine is handed, where the second dial takes the first's roots.
+#[test]
+fn two_dial_locators_that_differ_only_in_their_config_each_take_their_own_keys() {
+    let _program = crate::programs::admit();
+    let scratch = Scratch::new("one-text");
+    unsafe {
+        let (cert, key) = localhost_cert_key_pem();
+        let (stranger, _) = localhost_cert_key_pem();
+        let port = free_port();
+        let mut listener = listen(port, &cert, &key);
+        let strange = scratch.file("stranger.pem", &stranger);
+        let trusted = scratch.file("listener.pem", &cert);
+        let of_roots = |roots: &CString| {
+            format!(
+                "tls/127.0.0.1:{port}#root_ca_certificate={};verify_name_on_connect=0",
+                roots.to_str().unwrap()
+            )
+        };
+        let (first, second) = (of_roots(&strange), of_roots(&trusted));
+
+        let (_session, rc) = dial_with(&first, &[]);
+        assert_ne!(
+            rc, Z_OK,
+            "the first locator's roots do not vouch for the listener"
+        );
+
+        let mut cfg: z_owned_config_t = std::mem::zeroed();
+        assert_eq!(z_config_default(&mut cfg), Z_OK);
+        for endpoint in [&second, &first] {
+            insert(
+                &mut cfg,
+                Z_CONFIG_CONNECT_KEY,
+                &CString::new(endpoint.as_str()).unwrap(),
+            );
+        }
+        let (mut client, rc) = open(cfg);
+        assert_eq!(rc, Z_OK, "the second locator's own roots open the session");
+        let (heard_by_listener, mut listener_sub) = hearing(&listener);
+        assert!(
+            put_until_seen(&client, c"demo/from/client", &heard_by_listener),
+            "a put reaches the listener over the second locator's channel"
+        );
+
+        z_undeclare_subscriber(z_subscriber_move(&mut listener_sub));
+        close_session(&mut client);
+        close_session(&mut listener);
+    }
+}
+
+/// A dial whose locator turns mutual TLS on and names the client's chain and key presents them
+/// to a listener that requires a client certificate, the session stating no TLS key, as the last
+/// case of `tls_verify.sh` holds (`vendor/zenoh-pico/tests/tls_verify.sh` @
+/// `run_test "$LOC_BASE#root_ca_certificate=$TESTDIR/ca.pem;enable_mtls=1;connect_private_key=`).
+/// The CONTROL, its case before: a locator that turns mutual TLS on and names no client pair
+/// does not open. Turned red by a locator's `enable_mtls` or `connect_*` keys left unread.
+#[test]
+fn a_dial_locators_mutual_tls_keys_present_its_client_certificate() {
+    let _program = crate::programs::admit();
+    let scratch = Scratch::new("locator-mtls");
+    unsafe {
+        let in_an_hour = std::time::SystemTime::now() + Duration::from_secs(3600);
+        let (server, server_key) = loopback_cert_key_pem_expiring_at(in_an_hour);
+        let (client, client_key) = localhost_cert_key_pem();
+        let port = free_port();
+        let mut listener = listen_by(
+            port,
+            &[
+                (
+                    Z_CONFIG_TLS_LISTEN_CERTIFICATE_BASE64_KEY,
+                    base64_of(&server),
+                ),
+                (
+                    Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_BASE64_KEY,
+                    base64_of(&server_key),
+                ),
+                (Z_CONFIG_TLS_ENABLE_MTLS_KEY, c"1".to_owned()),
+                (
+                    Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY,
+                    base64_of(&client),
+                ),
+            ],
+        );
+        let root = scratch.file("server.pem", &server);
+        let mutual = format!(
+            "tls/127.0.0.1:{port}#root_ca_certificate={};enable_mtls=1",
+            root.to_str().unwrap()
+        );
+
+        let (_session, rc) = dial_with(&mutual, &[]);
+        assert_ne!(rc, Z_OK, "mutual TLS with no client pair does not open");
+
+        let chain = scratch.file("client.pem", &client);
+        let private = scratch.file("client-key.pem", &client_key);
+        let presenting = format!(
+            "{mutual};connect_private_key={};connect_certificate={}",
+            private.to_str().unwrap(),
+            chain.to_str().unwrap()
+        );
+        let (mut dialer, rc) = dial_with(&presenting, &[]);
+        assert_eq!(rc, Z_OK, "the locator's client pair is presented");
+        let (heard_by_listener, mut listener_sub) = hearing(&listener);
+        assert!(
+            put_until_seen(&dialer, c"demo/from/client", &heard_by_listener),
+            "a put of the dial reaches the listener over the mutual channel"
+        );
+
+        z_undeclare_subscriber(z_subscriber_move(&mut listener_sub));
+        close_session(&mut dialer);
         close_session(&mut listener);
     }
 }

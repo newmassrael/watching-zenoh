@@ -487,8 +487,8 @@ mod tests {
             keyexpr: Wireexpr {
                 body: WireexprVariant::WireexprNonlocal(WireexprNonlocal {
                     id: 0,
-                    suffix_len: Some(key.len() as u64),
-                    suffix: Some(wz_codecs::Bounded::new(key).unwrap()),
+                    suffix_len: Some(key.len() as u64).into(),
+                    suffix: Some(wz_codecs::Text::try_from(key).unwrap()).into(),
                 }),
             },
             body: RequestVariant::CodecZenohQuery(Query::default()),

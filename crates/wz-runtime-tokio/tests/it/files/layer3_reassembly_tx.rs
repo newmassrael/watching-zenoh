@@ -149,9 +149,9 @@ async fn unicast_oversize_put_fragments_on_tx_and_reassembles_on_rx() {
         let expect = payload.clone();
         observer
             .subscribe(KEYEXPR, move |sample| {
-                assert_eq!(sample.keyexpr(), KEYEXPR);
+                assert_eq!(sample.keyexpr, KEYEXPR);
                 assert_eq!(
-                    sample.payload(),
+                    sample.payload,
                     &expect[..],
                     "the reassembled payload matches the oversize Put byte-for-byte"
                 );
@@ -358,9 +358,9 @@ async fn an_exhausted_fragment_budget_abandons_the_chain_and_says_so_on_the_wire
         let expect = payload.clone();
         observer
             .subscribe(KEYEXPR, move |sample| {
-                assert_eq!(sample.keyexpr(), KEYEXPR);
+                assert_eq!(sample.keyexpr, KEYEXPR);
                 assert_eq!(
-                    sample.payload(),
+                    sample.payload,
                     &expect[..],
                     "the control arm's payload arrives byte-for-byte"
                 );
@@ -729,7 +729,7 @@ async fn two_nodes_with_different_rx_bounds_answer_one_message_apart() {
         let mut observer = ApplicationLayerObserver::new();
         observer
             .subscribe(KEYEXPR, move |sample| {
-                got.lock().unwrap().push(sample.payload().len());
+                got.lock().unwrap().push(sample.payload.len());
             })
             .expect("no quota is stated on this table");
         observer

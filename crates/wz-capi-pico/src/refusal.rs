@@ -68,7 +68,7 @@ pub(crate) fn refusal_code(refusal: Refusal, door: Door) -> ZResult {
     // zenoh-pico has no closed key set, so neither refusal of it has a pico code at any door.
     match refusal {
         Refusal::KeyOutsideSet => return ZEXT_ERR_KEY_OUTSIDE_SET,
-        Refusal::KeyRoleNotDeclared => return ZEXT_ERR_KEY_ROLE_UNDECLARED,
+        Refusal::KeyRoleUndeclared => return ZEXT_ERR_KEY_ROLE_UNDECLARED,
         _ => {}
     }
     // An entity copies its key, which takes one more holder of the key's declaration, and pico
@@ -157,6 +157,10 @@ pub(crate) fn refusal_code(refusal: Refusal, door: Door) -> ZResult {
             // A get past the groups its row counts is one pico has no room to hold pending.
             Refusal::GroupsPastBound => Z_ERR_SYSTEM_OUT_OF_MEMORY,
             Refusal::Unavailable => crate::result::Z_ERR_TRANSPORT_NOT_AVAILABLE,
+            // A token cancelling as the get's fan is registered: pico's `_z_query` answers the
+            // handler's refusal (`vendor/zenoh-pico/src/session/cancellation.c` @
+            // `? Z_ERR_CANCELLED`).
+            Refusal::Cancelled => crate::result::Z_ERR_CANCELLED,
             _ => Z_ERR_SYSTEM_OUT_OF_MEMORY,
         },
     }
@@ -225,17 +229,17 @@ mod tests {
     #[test]
     fn a_closed_key_sets_refusals_answer_wzs_codes() {
         for door in [
-            Door::MatchingListener,
-            Door::WriteFilter,
-            Door::Keyexpr,
             Door::Entity,
+            Door::Keyexpr,
+            Door::WriteFilter,
+            Door::MatchingListener,
         ] {
             assert_eq!(
                 refusal_code(Refusal::KeyOutsideSet, door),
                 ZEXT_ERR_KEY_OUTSIDE_SET
             );
             assert_eq!(
-                refusal_code(Refusal::KeyRoleNotDeclared, door),
+                refusal_code(Refusal::KeyRoleUndeclared, door),
                 ZEXT_ERR_KEY_ROLE_UNDECLARED
             );
         }
@@ -294,6 +298,24 @@ mod tests {
         );
     }
 
+    /// A get whose token was cancelling before the engine registered the get's fan answers pico's
+    /// code for a cancelled token at the get's door. The CONTROL is a full table, which answers
+    /// pico's out of memory at the same door. Turned red by a get door that reads the cancellation
+    /// as want of room.
+    #[cfg(feature = "query")]
+    #[test]
+    fn a_get_under_a_cancelled_token_answers_picos_cancelled() {
+        assert_eq!(
+            refusal_code(Refusal::Cancelled, Door::Get),
+            crate::result::Z_ERR_CANCELLED
+        );
+        assert_eq!(
+            refusal_code(Refusal::TableFull, Door::Get),
+            Z_ERR_SYSTEM_OUT_OF_MEMORY,
+            "CONTROL: a full table at the same door"
+        );
+    }
+
     /// A declaration whose count of holders is full refuses the entity that would hold it with
     /// pico's code for a count past its bound, at every door an entity is declared at. Turned red by
     /// a `refusal_code` that reads it as a full table (out of memory).
@@ -314,9 +336,9 @@ mod tests {
         );
     }
 
-    /// A key's declaration and a token on a closed session are `Z_ERR_SESSION_CLOSED`, where an
-    /// entity's registration there is out of memory, as pico answers each; a full table is out of
-    /// memory at every one of them.
+    /// A key's declaration, a token and an entity on a closed session are `Z_ERR_SESSION_CLOSED`
+    /// (pico answers an entity's there as out of memory; wz names the cause, `refusal_code`); a
+    /// full table is out of memory at every one of them.
     #[test]
     fn each_refusal_of_a_declaration_answers_picos_code() {
         for door in [Door::Keyexpr, Door::Entity] {
@@ -345,7 +367,7 @@ mod tests {
         );
         assert_eq!(
             refusal_code(Refusal::Closed, Door::Entity),
-            Z_ERR_SYSTEM_OUT_OF_MEMORY
+            Z_ERR_SESSION_CLOSED
         );
     }
 

@@ -54,14 +54,16 @@ pub enum DialRefused {
     /// leaves out, so no endpoint can be dialled until the node's parameters change. Decided by
     /// the dialer before it opens a link.
     SnResolution,
-    /// The endpoint names a host and the network the build dials on has no resolver to turn it
-    /// into an address (`SessionLinks::RESOLVES`). Decided by the reader of a dial's text
-    /// ([`read_dial_target`]) before any dial.
+    /// The endpoint names a host and the platform the build dials on has no resolver to turn a
+    /// name into an address (`SessionLinks::RESOLVES`): what the platform can do, an image with
+    /// no operating system having no resolver, and not a fault of the endpoint, which a platform
+    /// with one dials. Decided by the reader of a dial's text ([`read_dial_target`]) before any
+    /// dial.
     NoResolver,
-    /// The endpoint names a host for a link that names or verifies its peer by the address it
-    /// dials: a `tls/` channel checks the certificate against that address, and a `ws/` request
-    /// names it as its host, so a dial of the name would check or name an address and never the
-    /// host written. Decided by the reader of a dial's text before the name is resolved.
+    /// The endpoint names a host for a link that names its peer by the address it dials: a `ws/`
+    /// request names that address as its host, so a dial of the name would name an address and
+    /// never the host written. Decided by the reader of a dial's text before the name is
+    /// resolved.
     PeerNamedByAddress,
 }
 
@@ -115,12 +117,14 @@ pub enum NamedLink {
 }
 
 impl NamedLink {
-    /// Whether the link names or verifies its peer by the address it dials, so that no host name
-    /// is dialled over it ([`DialRefused::PeerNamedByAddress`]): a `tls/` channel checks the
-    /// peer's certificate against that address, and a `ws/` request names it as its host.
+    /// Whether the link names its peer by the address it dials, so that no host name is dialled
+    /// over it ([`DialRefused::PeerNamedByAddress`]): a `ws/` request names that address as its
+    /// host. A `tls/` channel is not one: its dial is handed the endpoint it dials
+    /// (`crate::stream_link::DialPeer`) and checks the certificate against the name written, at
+    /// whichever address the name resolved to, as zenoh-pico's does.
     pub fn names_peer_by_address(self) -> bool {
         match self {
-            NamedLink::Ip(proto) => matches!(proto, LinkProto::Tls),
+            NamedLink::Ip(_) => false,
             #[cfg(feature = "ws")]
             NamedLink::Ws => true,
         }
@@ -184,8 +188,8 @@ impl<'a> NamedHost<'a> {
 /// bytes it is made of are the resolver's to judge, as zenoh-pico leaves them.
 ///
 /// A name read is refused before any resolver is asked where no dial of it reaches the host
-/// written: for a link that names or verifies its peer by the address it dials, whatever the
-/// network ([`DialRefused::PeerNamedByAddress`]), and over a network without a resolver
+/// written: for a link that names its peer by the address it dials, whatever the network
+/// ([`DialRefused::PeerNamedByAddress`]), and on a platform without a resolver
 /// ([`DialRefused::NoResolver`]).
 ///
 /// Without `dial-address-reader` a network that resolves is handed every host the text names,
@@ -224,7 +228,7 @@ pub fn read_dial_target(endpoint: &str, resolves: bool) -> Result<DialTarget<'_>
 /// part ([`DialRefused::Unsupported`]), as [`read_dial_target`] refuses them; no port, a port of
 /// 0 or past 65535, no host, and a host past [`HOST_NAME_MAX`] bytes or with a 0 byte, which the
 /// resolver's buffer would not hold or would read shorter ([`DialRefused::BadAddress`]); and a
-/// name over a link that names or verifies its peer by the address it dials
+/// name over a link that names its peer by the address it dials
 /// ([`DialRefused::PeerNamedByAddress`]), a name being a host whose last label opens with a letter,
 /// as [`read_dial_target`] tells one. A host the resolver answers no address for is the dial's
 /// refusal of a link the other end did not take, as a name's is.
@@ -249,6 +253,18 @@ pub fn read_dial_host(endpoint: &str) -> Result<DialTarget<'_>, DialRefused> {
         return Err(DialRefused::PeerNamedByAddress);
     }
     Ok(DialTarget::Named(NamedHost { host, port, link }))
+}
+
+/// The host name a dial's endpoint text names, read as [`read_dial_host`] hands a host to the
+/// resolver, so every reading of a dial (with the reader of addresses or without it) names the
+/// one host: `None` for a text that names an address ([`NamedHost::is_name`]) and for one no
+/// dial reads. What a secure channel checks the server's certificate against at each address the
+/// name resolved to (`crate::stream_link::DialPeer::host_name`).
+pub fn dial_host_name(endpoint: &str) -> Option<&str> {
+    match read_dial_host(endpoint) {
+        Ok(DialTarget::Named(name)) if name.is_name() => Some(name.host()),
+        _ => None,
+    }
 }
 
 /// [`read_dial_target`] over a network without a resolver, under either value of the
@@ -606,21 +622,15 @@ mod tests {
     }
 
     /// A host name is refused before the resolver only where no dial of it reaches the host
-    /// written: a `tls/` host whatever the network, by the reason its channel verifies an
-    /// address, and a `udp/` or `tcp/` host over a network with no resolver; over one with a
-    /// resolver it is read. A text no name is read in is the address reader's refusal first, on
-    /// every link. Turned red by a `tls/` host read as a name, by a name refused over a network
-    /// that resolves or read over one that does not, by the two reasons swapped, or by a numeric
-    /// text refused by its link's reason.
+    /// written, a host over a platform with no resolver; over one with a resolver it is read, a
+    /// `tls/` host as a `udp/` or `tcp/` one, since its channel is handed the name. A text no
+    /// name is read in is the address reader's refusal first, on every link. Turned red by a
+    /// `tls/` host refused over a platform that resolves, by a name refused over a network that
+    /// resolves or read over one that does not, or by a numeric text refused by its link's reason.
     #[cfg(feature = "dial-address-reader")]
     #[test]
     fn a_host_name_is_refused_where_no_dial_of_it_reaches_the_host() {
         for resolves in [true, false] {
-            std::assert_eq!(
-                read_dial_target("tls/router.example:7447", resolves),
-                Err(DialRefused::PeerNamedByAddress),
-                "resolves: {resolves}"
-            );
             std::assert_eq!(
                 read_dial_target("tls/127.1:7447", resolves),
                 Err(DialRefused::BadAddress),
@@ -633,7 +643,11 @@ mod tests {
                 "an address is dialled over any network"
             );
         }
-        for text in ["udp/router.example:7447", "tcp/router.example:7447"] {
+        for text in [
+            "udp/router.example:7447",
+            "tcp/router.example:7447",
+            "tls/router.example:7447",
+        ] {
             std::assert!(
                 matches!(read_dial_target(text, true), Ok(DialTarget::Named(_))),
                 "{text}"
@@ -647,7 +661,7 @@ mod tests {
     }
 
     /// A WebSocket dial reads an address as the IP schemes do, and refuses a host name by the
-    /// reason its request names the address it reached, as a `tls/` one is refused. Turned red
+    /// reason its request names the address it reached. Turned red
     /// by a `ws/` name handed to the resolver, or a `ws/` address opened as another link.
     #[cfg(all(feature = "ws", feature = "dial-address-reader"))]
     #[test]
@@ -667,8 +681,8 @@ mod tests {
     /// that resolves hands every host its text names to the resolver as written, an address as a
     /// name is, out of the brackets an IPv6 address is written in, with its port read as every
     /// reader here reads one; a text that names no host or port, or one the resolver's buffer
-    /// cannot be handed, is refused before it, and so is a name over a link that names its peer by
-    /// its address. Over a network without a resolver the reader of addresses reads as with it.
+    /// cannot be handed, is refused before it; a `tls/` name is handed on as any other. Over a
+    /// network without a resolver the reader of addresses reads as with it.
     /// Turned red by an address read here over a network that resolves (`DialTarget::At`), by
     /// brackets handed to the resolver, or by a refused text handed on.
     #[test]
@@ -681,6 +695,7 @@ mod tests {
             ("tcp/[fe80::1%eth0]:7447", "fe80::1%eth0", 7447),
             ("tcp/localhost:00080", "localhost", 80),
             ("tls/127.0.0.1:7447", "127.0.0.1", 7447),
+            ("tls/router.example:7447", "router.example", 7447),
         ] {
             let Ok(DialTarget::Named(name)) = hands_on(text) else {
                 panic!("{text} is handed to the resolver");
@@ -697,7 +712,6 @@ mod tests {
             ("tcp/127.0.0.1:7447?prio=1", DialRefused::Unsupported),
             ("tcp/[::1]:7447#iface=eth0", DialRefused::Unsupported),
             ("quic/127.0.0.1:7447", DialRefused::Unsupported),
-            ("tls/router.example:7447", DialRefused::PeerNamedByAddress),
         ] {
             std::assert_eq!(hands_on(text), Err(why), "{text}");
         }
@@ -713,6 +727,28 @@ mod tests {
             read_dial_address("tcp/router.example:7447"),
             Err(DialRefused::NoResolver)
         );
+    }
+
+    /// The host name a dial's text names is the host the resolver is handed when it is a name, and
+    /// none for an address, whether or not the reader of addresses reads it first, nor for a text
+    /// no dial reads. Turned red by an address taken for a name (a channel would check the
+    /// certificate against the address's text as a name), or by a name kept with its port.
+    #[test]
+    fn the_host_name_of_a_dial_is_the_name_its_text_writes() {
+        for (text, name) in [
+            ("tls/localhost:7447", Some("localhost")),
+            ("tls/router.example.:7447", Some("router.example.")),
+            ("tcp/router.example:7447", Some("router.example")),
+            ("tls/127.0.0.1:7447", None),
+            ("tls/[::1]:7447", None),
+            ("tls/127.1:7447", None),
+            ("tls/localhost", None),
+            ("tls/localhost:7447?rel=1", None),
+            ("quic/localhost:7447", None),
+            ("", None),
+        ] {
+            std::assert_eq!(dial_host_name(text), name, "{text}");
+        }
     }
 
     /// A host is a name the resolver looks up only by its text, whether or not the reader of

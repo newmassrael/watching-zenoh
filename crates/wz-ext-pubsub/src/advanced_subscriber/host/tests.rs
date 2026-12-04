@@ -12,7 +12,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Barrier, Mutex, Weak};
 use std::time::Duration;
 
-use wz_capi_port::cancellation::CancellableFan;
+use wz_capi_port::cancellation::TokenRef;
 use wz_capi_port::column::{Column, Entry};
 use wz_capi_port::EngineHolder;
 use wz_capi_port::IdentifiedLoan;
@@ -32,7 +32,6 @@ use wz_session_core::sample::{EntityGlobalId, Sample, SourceInfo};
 use wz_session_core::serde_codec::z_serialize;
 use wz_session_core::session_tables::KEY_LOAN_WORDS;
 use wz_session_core::session_zid::SessionZid;
-use wz_session_core::sink::SampleRef;
 use wz_session_core::zid_hex::zid_to_zenoh_hex;
 
 use crate::advanced_contract::AdvancedContract;
@@ -56,7 +55,7 @@ use wz_capi_port::lodge::{Lodging, Strong};
 const ZID: [u8; 4] = [0xAB, 0xCD, 0xEF, 0x01];
 
 /// What a subscription's sink mints.
-type SampleFn = Box<dyn FnMut(&dyn wz_session_core::sink::SampleView) + Send>;
+type SampleFn = Box<dyn FnMut(&wz_session_core::sink::SampleRef<'_>) + Send>;
 /// A liveliness subscription's callback as a test calls it.
 type TokenFn = Box<dyn FnMut(LivelinessSample<'_>) + Send>;
 
@@ -214,15 +213,12 @@ impl Script {
     fn callback(self: &Arc<Self>, n: usize) -> SampleFn {
         let row = Arc::clone(&self.subscriptions.lock().unwrap()[n].3);
         let script = Arc::clone(self);
-        Box::new(move |sample: &dyn wz_session_core::sink::SampleView| {
+        Box::new(move |sample: &wz_session_core::sink::SampleRef<'_>| {
             if !row.stands.load(Ordering::SeqCst) {
                 return;
             }
             match row.sink.column_route() {
-                Some(route) => script.walk_column(
-                    route.row,
-                    Entry::Side(route.side, &wz_session_core::sink::SampleRef::of(sample)),
-                ),
+                Some(route) => script.walk_column(route.row, Entry::Side(route.side, &*sample)),
                 None => row.sink.call(sample),
             }
         })
@@ -277,7 +273,7 @@ impl Script {
         let slot = Arc::clone(&self.gets.lock().unwrap()[get].legs[leg]);
         let callback = slot.lock().unwrap().clone();
         if let Some(callback) = callback {
-            callback.call(reply);
+            callback.call(&reply.record());
         }
     }
 
@@ -353,6 +349,13 @@ impl wz_capi_port::Tickers for Script {
                 .map(|at| holds.swap_remove(at))
         };
         drop(hold);
+    }
+}
+
+// The script calls the subscriber from the test's own frames, which no wait of it waits under.
+impl wz_capi_port::EngineDeliveries for Script {
+    fn delivers_here(&self) -> bool {
+        false
     }
 }
 
@@ -648,7 +651,7 @@ impl SessionEngine for Script {
     fn get(
         &self,
         ask: wz_capi_port::GetAsk<'_, '_>,
-        _fan: Option<&CancellableFan>,
+        _token: Option<TokenRef>,
         callback: ReplyCallback,
     ) -> Result<usize, Refusal> {
         // The script asks queries alone, as the subscriber does.
@@ -858,7 +861,7 @@ fn recording(script: &Arc<Script>, options: AdvancedSubscriberOptions) -> Record
         &engine(script),
         "demo/data",
         options,
-        move |s: Delivery<'_>| d.lock().unwrap().push(s.view().payload()[0]),
+        move |s: Delivery<'_>| d.lock().unwrap().push(s.view().payload[0]),
         move |miss| m.lock().unwrap().push(miss.nb()),
     )
     .expect("the subscriber declares on the scripted engine");
@@ -907,10 +910,10 @@ fn a_plain_subscriber_orders_reports_a_miss_and_is_named_by_the_trimmed_zid() {
     assert_eq!(subscriber.keyexpr(), "demo/data");
 
     let mut callback = script.callback(0);
-    callback(&sample(0, 10));
-    callback(&sample(1, 11));
-    callback(&sample(1, 99)); // a duplicate
-    callback(&sample(4, 14)); // a forward gap of two
+    callback(&sample(0, 10).record());
+    callback(&sample(1, 11).record());
+    callback(&sample(1, 99).record()); // a duplicate
+    callback(&sample(4, 14).record()); // a forward gap of two
     assert_eq!(*delivered.lock().unwrap(), [10, 11, 14]);
     assert_eq!(*misses.lock().unwrap(), [2]);
     assert_eq!(script.get_count(), 0, "no recovery was asked for");
@@ -957,9 +960,9 @@ fn the_miss_listeners_are_called_in_their_hosts_scope() {
         })
         .background();
     let mut callback = script.callback(0);
-    callback(&sample(0, 10));
+    callback(&sample(0, 10).record());
     assert_eq!(SCOPES.load(SeqCst), 0, "no hole, no scope");
-    callback(&sample(4, 14)); // a forward gap of three
+    callback(&sample(4, 14).record()); // a forward gap of three
     assert_eq!(*told.lock().unwrap(), [(3, 1)], "told inside the scope");
     assert_eq!(SCOPES.load(SeqCst), 1);
     drop(subscriber);
@@ -978,8 +981,8 @@ fn a_gap_asks_the_cache_and_the_get_ends_with_the_last_leg() {
     let (subscriber, delivered, misses) = recording(&script, options);
 
     let mut callback = script.callback(0);
-    callback(&sample(0, 10));
-    callback(&sample(3, 13));
+    callback(&sample(0, 10).record());
+    callback(&sample(3, 13).record());
     assert_eq!(*delivered.lock().unwrap(), [10], "sn 3 waits for the hole");
     assert_eq!(script.get_count(), 1);
     {
@@ -1026,8 +1029,8 @@ fn the_gets_of(contract: AdvancedContract, history: &str, recovery: &str) {
     let (subscriber, delivered, _misses) = recording(&script, options);
     script.end_leg(0, 0);
     let mut callback = script.callback(0);
-    callback(&sample(0, 10));
-    callback(&sample(3, 13));
+    callback(&sample(0, 10).record());
+    callback(&sample(3, 13).record());
     assert_eq!(*delivered.lock().unwrap(), [10], "{contract:?}: sn 3 waits");
     let gets = script.gets.lock().unwrap();
     let sent: Vec<&str> = gets.iter().map(|get| get.parameters.as_str()).collect();
@@ -1068,8 +1071,8 @@ fn a_reply_outside_the_subscription_is_dropped() {
     let options = AdvancedSubscriberOptions::new().with_recovery(RecoveryConfig::new());
     let (_subscriber, delivered, _misses) = recording(&script, options);
     let mut callback = script.callback(0);
-    callback(&sample(0, 10));
-    callback(&sample(2, 12));
+    callback(&sample(0, 10).record());
+    callback(&sample(2, 12).record());
 
     let mut stray = reply(1, 11);
     stray.keyexpr_literal = "other/key".into();
@@ -1090,8 +1093,8 @@ fn a_get_with_no_leg_ends_at_once() {
     let options = AdvancedSubscriberOptions::new().with_recovery(RecoveryConfig::new());
     let (_subscriber, delivered, misses) = recording(&script, options);
     let mut callback = script.callback(0);
-    callback(&sample(0, 10));
-    callback(&sample(2, 12));
+    callback(&sample(0, 10).record());
+    callback(&sample(2, 12).record());
     assert_eq!(script.get_count(), 1);
     assert_eq!(*delivered.lock().unwrap(), [10, 12]);
     assert_eq!(*misses.lock().unwrap(), [1]);
@@ -1108,8 +1111,8 @@ fn a_teardown_cancels_the_get_and_the_ending_legs_deliver_nothing() {
     let options = AdvancedSubscriberOptions::new().with_recovery(RecoveryConfig::new());
     let (subscriber, delivered, misses) = recording(&script, options);
     let mut callback = script.callback(0);
-    callback(&sample(0, 10));
-    callback(&sample(2, 12));
+    callback(&sample(0, 10).record());
+    callback(&sample(2, 12).record());
     assert_eq!(script.get_count(), 1);
 
     drop(subscriber);
@@ -1120,7 +1123,7 @@ fn a_teardown_cancels_the_get_and_the_ending_legs_deliver_nothing() {
         .lock()
         .unwrap()
         .is_none());
-    callback(&sample(3, 13));
+    callback(&sample(3, 13).record());
     assert_eq!(*delivered.lock().unwrap(), [10]);
     let get = format!(
         "get {}",
@@ -1156,8 +1159,8 @@ fn an_in_flight_recovery_get_at_the_undeclare_ends_once_and_hands_nothing_after(
     let (subscriber, delivered, misses) = recording(&script, options);
     let part = subscriber.rows.subscriber.expect("its row");
     let mut live = script.callback(0);
-    live(&sample(0, 10));
-    live(&sample(2, 12));
+    live(&sample(0, 10).record());
+    live(&sample(2, 12).record());
     assert_eq!(script.get_count(), 1, "the gap asks the cache");
     let call = script.calling(0, 0);
 
@@ -1166,7 +1169,7 @@ fn an_in_flight_recovery_get_at_the_undeclare_ends_once_and_hands_nothing_after(
     while !retracted(&script, part) {
         std::thread::sleep(Duration::from_millis(1));
     }
-    call.call(&reply(1, 11));
+    call.call(&(reply(1, 11)).record());
     assert!(!script.get_over(0), "CONTROL: the call still holds the get");
     drop(call);
     tearing_down.join().expect("the teardown");
@@ -1203,10 +1206,10 @@ fn a_teardown_ends_its_own_subscribers_gets_and_no_others() {
     let (first, _, _) = recording(&script, options());
     let (second, _, _) = recording(&script, options());
     let (mut to_first, mut to_second) = (script.callback(0), script.callback(1));
-    to_first(&sample(0, 10));
-    to_first(&sample(2, 12));
-    to_second(&sample(0, 10));
-    to_second(&sample(2, 12));
+    to_first(&sample(0, 10).record());
+    to_first(&sample(2, 12).record());
+    to_second(&sample(0, 10).record());
+    to_second(&sample(2, 12).record());
     assert_eq!(
         script.get_count(),
         2,
@@ -1270,7 +1273,7 @@ fn undeclaring(
         "demo/data",
         AdvancedSubscriberOptions::new().with_recovery(RecoveryConfig::new()),
         move |s: Delivery<'_>| {
-            let v = s.view().payload()[0];
+            let v = s.view().payload[0];
             d.lock().unwrap().push(v);
             if v != at {
                 return;
@@ -1297,8 +1300,8 @@ fn an_undeclare_inside_a_recovered_sample_returns_and_the_get_ends_after_it() {
     let script = Script::new(1);
     let (delivered, part) = undeclaring(&script, 11, drop);
     let mut live = script.callback(0);
-    live(&sample(0, 10));
-    live(&sample(3, 13));
+    live(&sample(0, 10).record());
+    live(&sample(3, 13).record());
     assert_eq!(script.get_count(), 1, "the gap asks the cache");
 
     let on_reply = Arc::clone(&script);
@@ -1332,8 +1335,8 @@ fn an_undeclare_inside_a_sample_a_gets_end_flushes_returns() {
     let script = Script::new(1);
     let (delivered, part) = undeclaring(&script, 12, drop);
     let mut live = script.callback(0);
-    live(&sample(0, 10));
-    live(&sample(2, 12));
+    live(&sample(0, 10).record());
+    live(&sample(2, 12).record());
     assert_eq!(*delivered.lock().unwrap(), [10], "sn 2 waits for the hole");
 
     let ender = Arc::clone(&script);
@@ -1374,7 +1377,7 @@ fn a_callback_that_puts_gets_and_undeclares_on_its_own_session_returns() {
     });
     let mut live = script.callback(0);
     assert!(
-        returns(move || live(&sample(0, 10))),
+        returns(move || live(&sample(0, 10).record())),
         "the delivery whose callback calls its own session returns"
     );
     assert_eq!(*delivered.lock().unwrap(), [10]);
@@ -1407,8 +1410,8 @@ fn a_reply_waiting_behind_a_teardown_made_inside_a_delivery_delivers_nothing() {
         to_pause.wait();
     });
     let mut live = script.callback(0);
-    live(&sample(0, 10));
-    live(&sample(3, 13));
+    live(&sample(0, 10).record());
+    live(&sample(3, 13).record());
 
     let on_reply = Arc::clone(&script);
     assert!(
@@ -1447,7 +1450,7 @@ fn a_teardown_outside_a_delivery_waits_for_a_gets_call_on_another_thread() {
         "demo/data",
         AdvancedSubscriberOptions::new().with_recovery(RecoveryConfig::new()),
         move |s: Delivery<'_>| {
-            let v = s.view().payload()[0];
+            let v = s.view().payload[0];
             d.lock().unwrap().push(v);
             if v == 11 {
                 // Inside the recovered sample's call until the test has seen the teardown wait.
@@ -1459,8 +1462,8 @@ fn a_teardown_outside_a_delivery_waits_for_a_gets_call_on_another_thread() {
     .expect("the subscriber declares on the scripted engine");
     let part = subscriber.rows.subscriber.expect("its row");
     let mut live = script.callback(0);
-    live(&sample(0, 10));
-    live(&sample(3, 13));
+    live(&sample(0, 10).record());
+    live(&sample(3, 13).record());
 
     let on_reply = Arc::clone(&script);
     let replying = std::thread::spawn(move || on_reply.reply(0, 0, &reply(1, 11)));
@@ -1507,8 +1510,8 @@ fn a_heartbeat_beacon_ahead_of_the_stream_asks_for_the_bounded_range() {
     );
 
     let mut live = script.callback(0);
-    live(&sample(0, 10));
-    live(&sample(1, 11));
+    live(&sample(0, 10).record());
+    live(&sample(1, 11).record());
 
     let mut beacon = Sample::new_put(
         format!("demo/data/@adv/pub/{}/7/_", publisher_hex()),
@@ -1516,7 +1519,7 @@ fn a_heartbeat_beacon_ahead_of_the_stream_asks_for_the_bounded_range() {
     );
     beacon.source_info = None;
     let mut heartbeat = script.callback(1);
-    heartbeat(&beacon);
+    heartbeat(&beacon.record());
     assert_eq!(script.get_count(), 1);
     assert_eq!(script.gets.lock().unwrap()[0].parameters, "_sn=2..4;_anyke");
     script.reply(0, 0, &reply(2, 12));
@@ -1526,7 +1529,7 @@ fn a_heartbeat_beacon_ahead_of_the_stream_asks_for_the_bounded_range() {
     assert_eq!(*delivered.lock().unwrap(), [10, 11, 12, 13, 14]);
 
     // A beacon at or behind the stream asks for nothing.
-    heartbeat(&beacon);
+    heartbeat(&beacon.record());
     assert_eq!(script.get_count(), 1);
 }
 
@@ -1559,7 +1562,7 @@ fn the_periodic_jobs_run_on_the_engine_and_stop_with_the_subscriber() {
     );
 
     let mut live = script.callback(0);
-    live(&sample(0, 10));
+    live(&sample(0, 10).record());
     let (periodic, period) = {
         let tickers = script.tickers.lock().unwrap();
         let last = tickers.len() - 1;
@@ -1581,7 +1584,7 @@ fn the_periodic_jobs_run_on_the_engine_and_stop_with_the_subscriber() {
     if let Some(retention) = retention {
         assert!(script.tick(retention));
     }
-    live(&sample(7, 17));
+    live(&sample(7, 17).record());
     if sweeps() {
         assert_eq!(*delivered.lock().unwrap(), [10, 11, 17]);
     } else {
@@ -1726,12 +1729,12 @@ fn a_subscriber_sweeps_its_sources_only_where_its_host_asks() {
         assert_eq!(script.events(), declared, "sweep {sweep}");
 
         let mut live = script.callback(0);
-        live(&sample(0, 10));
+        live(&sample(0, 10).record());
         script.now.store(10 * 60 * 1000, Ordering::SeqCst);
         if sweep {
             assert!(script.tick(0), "the sweep goes on");
         }
-        live(&sample(7, 17));
+        live(&sample(7, 17).record());
         if sweep {
             assert_eq!(
                 *delivered.lock().unwrap(),
@@ -1776,7 +1779,7 @@ fn a_period_given_apart_from_the_recovery_asks_each_period() {
         ["declare subscriber demo/data", "start ticker 500"]
     );
     let mut live = script.callback(0);
-    live(&sample(0, 10));
+    live(&sample(0, 10).record());
     assert!(script.tick(0));
     assert_eq!(script.get_count(), 1);
     assert_eq!(script.gets.lock().unwrap()[0].parameters, "_sn=1..;_anyke");
@@ -1826,8 +1829,8 @@ fn a_subscriber_of_jobs_per_source_starts_one_for_each_source_a_live_sample_meet
         "no job at the declaration"
     );
     let mut live = script.callback(0);
-    live(&sample(0, 10));
-    live(&sample(1, 11));
+    live(&sample(0, 10).record());
+    live(&sample(1, 11).record());
     {
         let tickers = script.tickers.lock().unwrap();
         assert_eq!(tickers.len(), 1, "one job for the one source, started once");
@@ -1849,7 +1852,7 @@ fn a_subscriber_of_jobs_per_source_starts_one_for_each_source_a_live_sample_meet
 
     let mut other = sample(0, 20);
     other.source_info = Some(SourceInfo::new(&[0x03], 9, 0));
-    live(&other);
+    live(&other.record());
     assert_eq!(
         script.tickers.lock().unwrap().len(),
         2,
@@ -1885,7 +1888,7 @@ fn a_source_met_while_the_history_is_out_has_its_job_once_it_is_in() {
         .with_history(HistoryConfig::new().max_samples(8));
     let (_subscriber, delivered, _misses) = recording(&script, options);
     let mut live = script.callback(0);
-    live(&sample(2, 12));
+    live(&sample(2, 12).record());
     assert!(
         script.tickers.lock().unwrap().is_empty(),
         "no job while the history is out"
@@ -1919,7 +1922,7 @@ fn a_zenoh_source_job_starts_under_the_history_and_asks_every_period() {
         jobs_per_source(AdvancedContract::Zenoh).with_history(HistoryConfig::new().max_samples(8));
     let (_subscriber, delivered, _misses) = recording(&script, options);
     let mut live = script.callback(0);
-    live(&sample(2, 12));
+    live(&sample(2, 12).record());
     assert_eq!(
         script.tickers.lock().unwrap().len(),
         1,
@@ -1955,7 +1958,7 @@ fn the_history_end_starts_every_zenoh_source_job_again() {
         jobs_per_source(AdvancedContract::Zenoh).with_history(HistoryConfig::new().max_samples(8));
     let (_subscriber, delivered, _misses) = recording(&script, options);
     let mut live = script.callback(0);
-    live(&sample(0, 10));
+    live(&sample(0, 10).record());
     assert_eq!(script.tickers.lock().unwrap().len(), 1);
     script.end_leg(0, 0);
     assert_eq!(*delivered.lock().unwrap(), [10]);
@@ -2033,8 +2036,8 @@ fn a_refused_source_job_leaves_the_subscriber_standing() {
     let (subscriber, delivered, _misses) =
         recording(&script, jobs_per_source(AdvancedContract::ZenohPico));
     let mut live = script.callback(0);
-    live(&sample(0, 10));
-    live(&sample(1, 11));
+    live(&sample(0, 10).record());
+    live(&sample(1, 11).record());
     assert_eq!(*delivered.lock().unwrap(), [10, 11]);
     assert!(script.tickers.lock().unwrap().is_empty());
     drop(subscriber);
@@ -2064,14 +2067,14 @@ fn a_source_job_whose_row_was_taken_stops_itself() {
         let [.., high, low] = eid.to_be_bytes();
         let mut met = sample(0, 1);
         met.source_info = Some(SourceInfo::new(&[0x01, high, low], eid, 0));
-        live(&met);
+        live(&met.record());
     }
     assert_eq!(script.tickers.lock().unwrap().len(), rows);
     // A timestamped sample takes the row met longest ago, the first source's.
     let mut stamped = Sample::new_put("demo/data", vec![2]);
     stamped.timestamp =
         Some(wz_session_core::sample::TimestampHint::new(1, &[0x04]).expect("a 1-byte test zid"));
-    live(&stamped);
+    live(&stamped.record());
     assert!(script.tick(0), "the run itself goes on");
     assert_eq!(script.get_count(), 0, "and asks nothing");
     assert_eq!(
@@ -2104,7 +2107,7 @@ fn the_sweep_stops_the_job_of_a_source_it_lets_go_of() {
         ["declare subscriber demo/data", "start ticker 60000"]
     );
     let mut live = script.callback(0);
-    live(&sample(0, 10));
+    live(&sample(0, 10).record());
     assert_eq!(script.tickers.lock().unwrap().len(), 2);
     script.now.store(10 * 60 * 1000, Ordering::SeqCst);
     assert!(script.tick(0), "the sweep");
@@ -2151,7 +2154,7 @@ fn the_startup_get_holds_live_samples_until_the_history_is_in() {
     assert_eq!(script.gets.lock().unwrap()[0].parameters, "_max=8;_anyke");
 
     let mut live = script.callback(0);
-    live(&sample(2, 12));
+    live(&sample(2, 12).record());
     assert!(
         delivered.lock().unwrap().is_empty(),
         "held while the history is out"
@@ -2248,7 +2251,7 @@ fn an_adv_key_without_a_numbered_id_asks_nothing_in_either_arm() {
         });
         let mut beacon = Sample::new_put(keyexpr.clone(), z_serialize::<u32>(&4));
         beacon.source_info = None;
-        heartbeat(&beacon);
+        heartbeat(&beacon.record());
         assert_eq!(script.get_count(), asked, "{keyexpr} asks nothing");
     }
     // CONTROL: a key with a numbered id asks in each arm, each for a publisher of its own.
@@ -2257,7 +2260,7 @@ fn an_adv_key_without_a_numbered_id_asks_nothing_in_either_arm() {
         z_serialize::<u32>(&4),
     );
     beacon.source_info = None;
-    heartbeat(&beacon);
+    heartbeat(&beacon.record());
     assert_eq!(
         script.get_count(),
         asked + 1,
@@ -2306,7 +2309,7 @@ fn a_zenoh_pico_subscriber_reads_and_asks_in_zenoh_picos_text_in_each_arm() {
         });
         let mut beacon = Sample::new_put(keyexpr.clone(), z_serialize::<u32>(&4));
         beacon.source_info = None;
-        heartbeat(&beacon);
+        heartbeat(&beacon.record());
         assert_eq!(script.get_count(), asked, "{keyexpr} asks nothing");
     }
     let mut beacon = Sample::new_put(
@@ -2314,7 +2317,7 @@ fn a_zenoh_pico_subscriber_reads_and_asks_in_zenoh_picos_text_in_each_arm() {
         z_serialize::<u32>(&4),
     );
     beacon.source_info = None;
-    heartbeat(&beacon);
+    heartbeat(&beacon.record());
     assert_eq!(
         script.get_count(),
         asked + 1,
@@ -2775,7 +2778,7 @@ fn shared_on_key(
 ) -> &'static super::Shared<Arc<dyn SessionEngine>> {
     let d = Arc::clone(delivered);
     let on_sample = OnSample::boxed(Box::new(move |s: Delivery<'_>| {
-        d.lock().unwrap().push(s.view().payload()[0])
+        d.lock().unwrap().push(s.view().payload[0])
     }));
     let handle = Arc::downgrade(&engine(script));
     let base_keyexpr = base;
@@ -2868,7 +2871,7 @@ fn a_gets_callback_and_its_end_take_no_memory() {
             super::end_get::<Arc<dyn SessionEngine>>,
         )
     };
-    callback.call(&outside);
+    callback.call(&outside.record());
     drop(callback);
     let during = allocations() - before;
 
@@ -2933,7 +2936,7 @@ fn a_get_the_engine_refuses_ends_at_once() {
     let delivered = Arc::new(Mutex::new(Vec::new()));
     let shared = shared_on(&script, &delivered);
     script.gets_refused.store(true, Ordering::SeqCst);
-    shared.walk(Entry::Sample(&SampleRef::of(&sample(0, 10))));
+    shared.walk(Entry::Sample(&sample(0, 10).record()));
     assert_eq!(
         script.get_count(),
         0,
@@ -2995,11 +2998,11 @@ fn a_recovery_ask_the_staging_cannot_keep_is_asked_again_by_the_next_sample() {
     let options = AdvancedSubscriberOptions::new().with_recovery(RecoveryConfig::new());
     let (subscriber, delivered, _misses) = recording(&script, options);
     let mut live = script.callback(0);
-    live(&sample(0, 10));
+    live(&sample(0, 10).record());
     fill_staging(&subscriber);
-    live(&sample(2, 12));
+    live(&sample(2, 12).record());
     assert_eq!(script.get_count(), 0, "the full staging sent no get");
-    live(&sample(3, 13));
+    live(&sample(3, 13).record());
     assert_eq!(script.get_count(), 1, "the next sample asks again");
     assert_eq!(script.gets.lock().unwrap()[0].parameters, "_sn=1..;_anyke");
     assert_eq!(*delivered.lock().unwrap(), [10], "the gap holds 12 and 13");
@@ -3084,7 +3087,7 @@ fn an_unidentified_publishers_ask_the_staging_cannot_keep_leaves_the_history_in(
     });
     assert_eq!(script.get_count(), 1, "the startup get alone");
     let mut live = script.callback(0);
-    live(&sample(0, 10));
+    live(&sample(0, 10).record());
     assert_eq!(*delivered.lock().unwrap(), [10], "no history holds it");
 }
 
@@ -3269,7 +3272,7 @@ fn a_history_get_whose_key_does_not_fit_ends_at_once() {
     let shared = shared_on_key(&script, &delivered, &base);
     let mut live = sample(0, 10);
     live.keyexpr = base.clone();
-    shared.walk(Entry::Sample(&SampleRef::of(&live)));
+    shared.walk(Entry::Sample(&live.record()));
     assert_eq!(
         script.get_count(),
         0,
@@ -3330,7 +3333,7 @@ unsafe fn seen_sample(context: *mut core::ffi::c_void, sample: Delivery<'_>) {
     let seen = unsafe { &*context.cast_const().cast::<Seen>() };
     seen.samples.fetch_add(1, Ordering::SeqCst);
     seen.last
-        .store(u64::from(sample.view().payload()[0]), Ordering::SeqCst);
+        .store(u64::from(sample.view().payload[0]), Ordering::SeqCst);
 }
 
 /// # Safety
@@ -3380,8 +3383,8 @@ fn lent_callbacks_take_no_memory_and_are_let_go_once() {
         r.lock().unwrap().push(miss.nb());
     }));
     assert_ne!(second, 0, "the lent listener keeps its own id");
-    assert!(state.handle_live(&sample(0, 10), 1).is_none());
-    assert!(state.handle_live(&sample(2, 12), 2).is_none());
+    assert!(state.handle_live(&sample(0, 10).record(), 1).is_none());
+    assert!(state.handle_live(&sample(2, 12).record(), 2).is_none());
     assert_eq!(
         seen.samples.load(Ordering::SeqCst),
         2,
@@ -3405,7 +3408,7 @@ fn lent_callbacks_take_no_memory_and_are_let_go_once() {
         1,
         "retracting it let it go"
     );
-    assert!(state.handle_live(&sample(4, 14), 3).is_none());
+    assert!(state.handle_live(&sample(4, 14).record(), 3).is_none());
     assert_eq!(
         seen.missed.load(Ordering::SeqCst),
         1,
@@ -3507,7 +3510,7 @@ fn a_subscriber_holds_samples_back_in_the_bytes_its_host_lends() {
         &Literal,
         Callbacks {
             on_sample: OnSample::boxed(Box::new(move |s: Delivery<'_>| {
-                d.lock().unwrap().push(s.view().payload()[0])
+                d.lock().unwrap().push(s.view().payload[0])
             })),
             scope: None,
         },
@@ -3523,9 +3526,9 @@ fn a_subscriber_holds_samples_back_in_the_bytes_its_host_lends() {
     );
 
     let mut callback = script.callback(0);
-    callback(&sample(0, 10));
-    callback(&sample(2, 12));
-    callback(&sample(3, 13));
+    callback(&sample(0, 10).record());
+    callback(&sample(2, 12).record());
+    callback(&sample(3, 13).record());
     assert_eq!(*delivered.lock().unwrap(), [10], "sn 2 and 3 wait for sn 1");
     assert_eq!(script.get_count(), 1);
     script.reply(0, 0, &reply(1, 11));
@@ -3621,7 +3624,7 @@ fn lent_recording(
     let subscriber = declared_in_lent(
         script,
         lent,
-        move |s: Delivery<'_>| d.lock().unwrap().push(s.view().payload()[0]),
+        move |s: Delivery<'_>| d.lock().unwrap().push(s.view().payload[0]),
         move |miss: Miss| m.lock().unwrap().push(miss.nb()),
     );
     (subscriber, delivered, misses)
@@ -3655,11 +3658,11 @@ fn a_sample_that_evicts_from_a_full_lent_ring_goes_on_after_what_it_evicts() {
     );
 
     let mut callback = script.callback(0);
-    callback(&sample(0, 10));
-    callback(&sample(2, 12));
-    callback(&sample(3, 13));
+    callback(&sample(0, 10).record());
+    callback(&sample(2, 12).record());
+    callback(&sample(3, 13).record());
     assert_eq!(*delivered.lock().unwrap(), [10], "sn 2 and 3 fill the ring");
-    callback(&sample(4, 14));
+    callback(&sample(4, 14).record());
     assert_eq!(
         *delivered.lock().unwrap(),
         [10, 12, 13, 14],
@@ -3692,10 +3695,10 @@ fn a_sample_in_order_goes_on_while_another_sources_samples_fill_the_lent_ring() 
     );
 
     let mut callback = script.callback(0);
-    callback(&sample(0, 10));
-    callback(&sample(2, 12));
-    callback(&sample(3, 13));
-    callback(&other_source(0, 20));
+    callback(&sample(0, 10).record());
+    callback(&sample(2, 12).record());
+    callback(&sample(3, 13).record());
+    callback(&other_source(0, 20).record());
     assert_eq!(
         *delivered.lock().unwrap(),
         [10, 20],
@@ -3729,9 +3732,9 @@ fn a_recovered_sample_the_lent_ring_has_no_room_for_is_told_as_a_hole() {
     );
 
     let mut callback = script.callback(0);
-    callback(&sample(0, 10));
-    callback(&sample(2, 12));
-    callback(&sample(3, 13));
+    callback(&sample(0, 10).record());
+    callback(&sample(2, 12).record());
+    callback(&sample(3, 13).record());
     assert_eq!(script.get_count(), 1, "the hole at sn 1 is asked for");
     script.reply(0, 0, &reply(1, 11));
     script.end_leg(0, 0);
@@ -3777,7 +3780,7 @@ fn a_walks_own_sample_kept_as_its_place_is_handed_lent_or_told_lost() {
     let subscriber = declared_in_lent(
         &script,
         lent,
-        move |s: Delivery<'_>| d.lock().unwrap().push(s.view().payload()[0]),
+        move |s: Delivery<'_>| d.lock().unwrap().push(s.view().payload[0]),
         move |miss: Miss| m.lock().unwrap().push(miss.nb()),
     );
     let column = script.columns.lock().unwrap()[0].1.column;
@@ -3787,9 +3790,9 @@ fn a_walks_own_sample_kept_as_its_place_is_handed_lent_or_told_lost() {
         for live in &first {
             // SAFETY: the test's thread alone walks and hands on the column, which stands while
             // its row does.
-            unsafe { column.walk(Entry::Sample(&SampleRef::of(live)), 0) };
+            unsafe { column.walk(Entry::Sample(&live.record()), 0) };
         }
-        let last = SampleRef::of(last);
+        let last = last.record();
         // SAFETY: as above; what is lent is the sample of the walk just made.
         unsafe {
             column.walk(Entry::Sample(&last), 0);
@@ -3873,7 +3876,7 @@ fn send_once(column: Column, n: u8, sn: u16) {
     if n < RUN_SOURCES {
         live.source_info = Some(SourceInfo::new(&[0x80 + n], 7, u32::from(sn)));
     }
-    let lent = SampleRef::of(&live);
+    let lent = live.record();
     // SAFETY: the test's thread alone walks and hands on the column, which stands while its row
     // does; what is handed is what this walk kept, handed once.
     unsafe {
@@ -3914,7 +3917,7 @@ fn property_run(seed: u64, samples: usize, overflow: crate::advanced_cache::Over
         &script,
         lent,
         move |s: Delivery<'_>| {
-            let payload = s.view().payload();
+            let payload = s.view().payload;
             let sn = u16::from_le_bytes([payload[1], payload[2]]);
             d.lock().unwrap().push((payload[0], sn));
         },
@@ -4434,7 +4437,7 @@ fn a_background_subscriber_is_freed_once_with_its_engine() {
         "the part, its callback with it, stands past its handle"
     );
     let mut live = script.callback(0);
-    live(&sample(0, 10));
+    live(&sample(0, 10).record());
     drop(live);
     drop(script);
     assert_eq!(

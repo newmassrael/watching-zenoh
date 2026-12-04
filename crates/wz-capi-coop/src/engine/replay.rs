@@ -793,30 +793,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         // A face whose peer is told only what its kept Interests ask is told it where they do.
         #[cfg(feature = "interest-answer")]
         {
-            let mut took = 0;
-            for (at, held) in faces.placed_mut() {
-                let Some(wire) = held
-                    .face
-                    .up(held.row)
-                    .filter(|_| emits_now(held.face, held.row, place, links))
-                else {
-                    continue;
-                };
-                let asked = asked_by(asks, held.face.facts.as_ref(), held.row);
-                let told = tell_face(
-                    legs,
-                    at,
-                    wire,
-                    Some(declared),
-                    &value,
-                    &mut entry,
-                    asked.map(|peer| (peer, tables)),
-                );
-                if told == Telling::Told(Some(true)) {
-                    took += 1;
-                }
-            }
-            Ok(took)
+            Ok(faces
+                .placed_mut()
+                .map(|(at, held)| {
+                    let Some(wire) = held
+                        .face
+                        .up(held.row)
+                        .filter(|_| emits_now(held.face, held.row, place, links))
+                    else {
+                        return false;
+                    };
+                    let asked = asked_by(asks, held.face.facts.as_ref(), held.row);
+                    tell_face(
+                        legs,
+                        at,
+                        wire,
+                        Some(declared),
+                        &value,
+                        &mut entry,
+                        asked.map(|peer| (peer, tables)),
+                    ) == Telling::Told(Some(true))
+                })
+                .filter(|told| *told)
+                .count())
         }
     }
 
@@ -1004,13 +1003,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EngineHalf<L, C> 
         let link = link_sets::face_link(&*held.row);
         let done = transfer_rows::<C, L>(
             tables,
-            face.link.wire(),
-            at,
-            link,
+            TransferTo {
+                wire: face.link.wire(),
+                at,
+                link,
+                #[cfg(feature = "interest-answer")]
+                asked: asked_by(asks, face.facts.as_ref(), held.row),
+            },
             turn.places.clone(),
             turn.end,
-            #[cfg(feature = "interest-answer")]
-            asked_by(asks, face.facts.as_ref(), held.row),
             legs,
         );
         face.replay
@@ -1602,7 +1603,18 @@ enum Place {
     Gone(usize),
 }
 
-/// Tell the peer of the face at place `at` the declarations at `places` in the replay's order,
+/// The face a transfer tells ([`transfer_rows`]): its place `at`, its `wire`, the `link` a
+/// declaration's links are asked to admit, and, where a peer is told only what its kept Interests
+/// ask, what it `asked`.
+struct TransferTo<'a, C: ClockSource + 'static, L: CoopLinks + 'static> {
+    wire: Option<&'a super::FaceLink<C, L>>,
+    at: usize,
+    link: FaceLink,
+    #[cfg(feature = "interest-answer")]
+    asked: Option<wz_session_core::table_view::TableViewMut<'a, SubscriberPeer<crate::FacePolicy>>>,
+}
+
+/// Tell the peer of the face `to` the declarations at `places` in the replay's order,
 /// then `end` when there is one, through the face's `wire` and `legs` ([`Legs::tell`]), each
 /// read off its row in `tables` as it is told: the one loop of every transfer, a lap's of the
 /// whole sequence and a paced turn's of its burst alike, over the tables in [`ORDER`] ([`Scan`]),
@@ -1616,14 +1628,18 @@ enum Place {
 /// send.
 fn transfer_rows<C: ClockSource + 'static, L: CoopLinks + 'static>(
     tables: &super::CoopTables,
-    wire: Option<&super::FaceLink<C, L>>,
-    at: usize,
-    link: FaceLink,
+    to: TransferTo<'_, C, L>,
     places: Range<usize>,
     mut end: Option<Delta<'static>>,
-    #[cfg(feature = "interest-answer")] mut asked: Option<&mut SubscriberPeer<crate::FacePolicy>>,
     legs: &mut Legs<'_, C, L>,
 ) -> Transferred {
+    let TransferTo {
+        wire,
+        at,
+        link,
+        #[cfg(feature = "interest-answer")]
+        mut asked,
+    } = to;
     let Some(wire) = wire.filter(|_| !legs.lends_no_link()) else {
         return Transferred {
             told: false,
@@ -1669,7 +1685,7 @@ fn transfer_rows<C: ClockSource + 'static, L: CoopLinks + 'static>(
                 row,
                 delta,
                 &mut None,
-                asked.as_deref_mut().map(|peer| (peer, tables)),
+                asked.as_mut().map(|peer| (peer.reborrow(), tables)),
             )
             .took();
             #[cfg(not(feature = "interest-answer"))]
@@ -1799,9 +1815,9 @@ fn asked_by<'r>(
     asks: bool,
     facts: Option<&super::UpFacts>,
     row: &'r mut super::registry::FaceRow,
-) -> Option<&'r mut SubscriberPeer<crate::FacePolicy>> {
+) -> Option<wz_session_core::table_view::TableViewMut<'r, SubscriberPeer<crate::FacePolicy>>> {
     let client = facts.and_then(|facts| facts.whatami) == Some(WhatAmI::Client.to_wire());
-    (asks && client).then_some(&mut row.peer.subscribers)
+    (asks && client).then(|| row.peer.subscribers_mut())
 }
 
 /// What a tell to a face whose peer may be told only what it asks came to ([`tell_face`]).
@@ -1841,9 +1857,12 @@ fn tell_face<C: ClockSource + 'static, L: CoopLinks + 'static>(
     row: Option<DeclaredRow>,
     delta: &Delta<'_>,
     entry: &mut EntryAt,
-    asked: Option<(&mut SubscriberPeer<crate::FacePolicy>, &super::CoopTables)>,
+    asked: Option<(
+        wz_session_core::table_view::TableViewMut<'_, SubscriberPeer<crate::FacePolicy>>,
+        &super::CoopTables,
+    )>,
 ) -> Telling {
-    let Some((peer, tables)) = asked else {
+    let Some((mut peer, tables)) = asked else {
         return Telling::Told(legs.tell(at, wire, row, delta, entry));
     };
     let mut took = Some(true);
@@ -2629,23 +2648,17 @@ mod tests {
         keys: wz_session_core::key_arena::KeyArena<4096>,
     }
 
-    /// Run `test` on tables placed over a zeroed `OneTables` by their description, dropped in
-    /// place and given back after.
+    /// Run `test` on tables of a zeroed `OneTables`, lent their rows and the key arena there as a
+    /// region's set lends them, dropped in place and given back after.
     #[cfg(not(wz_on_use))]
     fn with_placed_tables(test: impl FnOnce(&mut super::super::CoopTables)) {
         use alloc::alloc::{alloc_zeroed, dealloc, Layout};
         use core::ptr::{addr_of_mut, NonNull};
-        use wz_session_core::bounded::RegionLines;
-        use wz_session_core::session_tables::SESSION_TABLE_LINES;
 
-        const LINES: RegionLines<SESSION_TABLE_LINES> = super::super::CoopTables::places(
-            core::mem::offset_of!(OneTables, tables),
-            core::mem::offset_of!(OneTables, rows),
-        );
         let layout = Layout::new::<OneTables>();
         // SAFETY: the layout is of a type of some bytes.
         let block = unsafe { alloc_zeroed(layout) };
-        let region = NonNull::new(block).expect("the test allocator answers");
+        assert!(!block.is_null(), "the test allocator answers");
         let at = block.cast::<OneTables>();
         // SAFETY: the zeroed block is a `OneTables`, each field of which is empty at zero bytes;
         // the key arena is reached by this one reference, made before any key exists and not used
@@ -2654,12 +2667,14 @@ mod tests {
             (*addr_of_mut!((*at).keys))
                 .space(wz_session_core::limits::SessionLimits::defaults().max_keyexpr_bytes_held())
         };
-        // SAFETY: the description is the block's own, its lines naming the tables' columns and
-        // handle in it and the rows beside them, which nothing else reaches.
-        unsafe { wz_session_core::key_arena::place_region(region, keys, &LINES) };
         // SAFETY: the tables field alone; the rows and the key arena are reached only through the
         // tables from here on.
-        test(unsafe { &mut *addr_of_mut!((*at).tables) });
+        let tables = unsafe { &mut *addr_of_mut!((*at).tables) };
+        // SAFETY: the rows field of the block, apart from the tables, of zero bytes; the block stays
+        // until the tables are dropped below, and the pointer is the block's, made of no reference.
+        unsafe { tables.lend_rows(NonNull::new_unchecked(addr_of_mut!((*at).rows))) };
+        tables.keep_keys_in(wz_session_core::key_arena::LentKeys::from(keys));
+        test(tables);
         // SAFETY: the tables are dropped once, in place, while the key arena their keys lie in is
         // still in the block; then the block goes back with its layout.
         unsafe {
