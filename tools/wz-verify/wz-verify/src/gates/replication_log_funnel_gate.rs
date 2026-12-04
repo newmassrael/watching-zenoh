@@ -303,11 +303,13 @@ fn selftest_failures() -> Vec<String> {
         "a write path that forgets the log is not named",
         format!("{failures:?}"),
     );
-    let readonly = GOOD.replace("pub fn peek(&self)", "pub fn peek(&self)");
-    let (_, failures) = scan(&readonly);
+    // `peek` reads a digest source and never names the log: the good tree passes only
+    // because it takes `&self`, so the same method taking `&mut self` is an offender.
+    let writer = GOOD.replace("pub fn peek(&self)", "pub fn peek(&mut self)");
+    let (_, failures) = scan(&writer);
     expect(
-        failures.is_empty(),
-        "a read-only method fails",
+        failures.iter().any(|f| f.contains("`peek`")),
+        "a read-only method passes for a reason other than its receiver",
         format!("{failures:?}"),
     );
     let renamed = GOOD.replace("fn replication_event_stream", "fn something_else");
