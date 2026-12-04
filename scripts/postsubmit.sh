@@ -8,6 +8,7 @@
 #   bash scripts/postsubmit.sh --plan      print what a run would judge at the tip; run nothing
 #   bash scripts/postsubmit.sh --again     judge the tip again although it has a record
 #   --tip <ref>                            judge this commit instead of origin/main's tip
+#   --depth <n>                            landings walked back for a red lane's last pass (40)
 #
 # ## What it judges
 #
@@ -17,6 +18,11 @@
 # `bx --checks ci` call, and each lane's receipt goes to the clone's store, with the call's log kept
 # beside it (`scripts/lib/postsubmit.py`, whose docstring says what each step decides). A tip is
 # judged once: its record says so to the next run, from any worktree of the clone.
+#
+# A lane red at the tip is then attributed: the landings since its last pass that moved its
+# inputs are bisected, the lane alone run at each step, and the first landing that turns it red is
+# written as the files of the round that will repay it, with the `scripts/land.sh` line that
+# files them beside the fix (`postsubmit.py`, "Finding the culprit"). Nothing is reverted.
 #
 # ## Where it runs
 #
@@ -49,9 +55,10 @@ tool="scripts/lib/postsubmit.py"
 tip_ref="origin/main"
 plan_only=0
 again=0
+depth=40
 
 usage() {
-    sed -n '5,10p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '5,11p' "$0" | sed 's/^# \{0,1\}//'
 }
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -63,6 +70,11 @@ while [[ $# -gt 0 ]]; do
     --plan)
         plan_only=1
         shift
+        ;;
+    --depth)
+        [[ $# -ge 2 && "$2" =~ ^[1-9][0-9]*$ ]] || { echo "postsubmit: --depth needs a count" >&2; exit 2; }
+        depth="$2"
+        shift 2
         ;;
     --again)
         again=1
@@ -198,8 +210,38 @@ case "$plan_rc" in
     ;;
 esac
 
+# find_culprit <lane>: the culprit search of a lane red at the tip, judging each landing it asks
+# for; 0 when it named one. A landing judged and still without a verdict (the run was not
+# measured) ends the search rather than asking for it again.
+find_culprit() {
+    local lane="$1" asked=" " next rc
+    while true; do
+        rc=0
+        python3 -I "$tool" culprit --lane "$lane" --tip "$tip" --depth "$depth" \
+            --next-out "$work/next" || rc=$?
+        case "$rc" in
+        0)
+            return 0
+            ;;
+        5)
+            next="$(cat "$work/next")"
+            if [[ "$asked" == *" $next "* ]]; then
+                echo "postsubmit: $lane was run at ${next:0:12} and has no verdict there; the search stops" >&2
+                return 1
+            fi
+            asked+="$next "
+            checkout "$next"
+            run_units "$next" "$lane" bisect "bisect-${next:0:12}" || true
+            ;;
+        *)
+            return 1
+            ;;
+        esac
+    done
+}
+
 close_rc=0
-python3 -I "$tool" close --head "$tip" || close_rc=$?
+python3 -I "$tool" close --head "$tip" --red-out "$work/red" || close_rc=$?
 case "$close_rc" in
 0)
     echo "postsubmit: every lane passed at ${tip:0:12}"
@@ -211,5 +253,14 @@ case "$close_rc" in
     exit 2
     ;;
 esac
+if [[ -s "$work/red" ]]; then
+    # The file holds no newline, so read ends at end of file with status 1 and the words read.
+    IFS=, read -ra red_lanes < "$work/red" || true
+    for lane in "${red_lanes[@]}"; do
+        echo "postsubmit: finding the landing that turned $lane red"
+        find_culprit "$lane" || echo "postsubmit: no culprit named for $lane (above)" >&2
+    done
+    checkout "$tip"
+fi
 echo "postsubmit: a lane is red or unmeasured at ${tip:0:12} (above)" >&2
 exit 1
