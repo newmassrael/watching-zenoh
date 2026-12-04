@@ -1481,7 +1481,7 @@ mod tests {
             "layer_z() {\n",
             "    (cd crates && cargo build -p wz-ap-demo --features zenoh-config,transport-qos)\n",
             "    wz_test_args wz-integration-tests wz_reads_a_stock_zenohd_config\n",
-            "    (cd crates && cargo test -p wz-integration-tests \"DLR{WZ_TEST_ARGS[@]}\" -- --ignored)\n",
+            "    (cd crates && cargo test -p wz-integration-tests \"${WZ_TEST_ARGS[@]}\" -- --ignored)\n",
             "}\n",
         );
         assert_eq!(
