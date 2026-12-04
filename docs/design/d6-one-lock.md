@@ -248,6 +248,11 @@ CoreLock { lock: RawLock, changed: RawCondvar, state: StateCell<Confined<Core>> 
 - **Fairness.** `SessionTurns`, `InTurns`, `take_in_turn`, `take_in_one_body`'s turn and the
   10 ms look go. The read task that releases the lock with a program's call waiting hands it to that
   call (4.1), which is what the turns bought.
+- **Which lock is the monitor's.** `wz_platform::os::monitor`: on a host `in_place::Mutex` over
+  `HostLock` and `in_place::Condvar`, with `std` or without, since the host's typed lock
+  (`os::Mutex`) is `std`'s on Linux, Android, the BSDs and Windows and a `std` release lets the
+  lock go to whichever thread takes it first; on an image the kernel's (`KernelLock`), whose
+  release hands the mutex to its highest waiter. Every other lock keeps `os::Mutex`.
 - **The reader's seat** is one field of the state, `seated: bool`: a reader sits by taking the
   monitor, finding the field clear and setting it, and lets the monitor go; a read that finds it set
   answers at once (4.2.1); the reader that stands up clears it. The seat's own `Mutex<bool>` and

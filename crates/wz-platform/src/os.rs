@@ -116,6 +116,43 @@ pub unsafe fn condvar_in(place: core::ptr::NonNull<Condvar>) {
     }
 }
 
+/// The lock and the condition of a monitor: a lock whose release, while a thread sleeps waiting for
+/// it, hands it to that thread, so a holder that takes it again at once waits behind the thread it
+/// kept waiting, and the condition its holders wait on with it held. A host's is
+/// `wz-host-sync`'s word with its hand-off ([`wz_host_sync::HostLock`]) whether or not `std` is
+/// in the build, where the host's typed lock (`os::Mutex`) may be `std`'s, whose release lets the
+/// lock go to whichever thread takes it first; an image's is the kernel's, whose release hands the
+/// mutex to its highest waiter.
+pub mod monitor {
+    #[cfg(all(not(feature = "std"), not(feature = "os-sys")))]
+    pub use super::kernel::{Condvar, KernelLock as Raw};
+    #[cfg(any(feature = "std", feature = "os-sys"))]
+    pub use wz_host_sync::{in_place::Condvar, HostLock as Raw};
+
+    /// A value behind the monitor's lock, made where it stays (`Mutex::init_lock_at`).
+    pub type Mutex<T> = wz_host_sync::in_place::Mutex<T, Raw>;
+
+    /// What a take of a [`Mutex`] hands back; the lock is let go when it is dropped.
+    pub type MutexGuard<'a, T> = wz_host_sync::in_place::MutexGuard<'a, T, Raw>;
+
+    /// A condition no thread waits on, made in `place`, as [`super::condvar_in`] makes the host's.
+    ///
+    /// # Safety
+    /// As for [`super::mutex_in`], of a [`Condvar`].
+    pub unsafe fn condvar_in(place: core::ptr::NonNull<Condvar>) {
+        #[cfg(any(feature = "std", feature = "os-sys"))]
+        {
+            // SAFETY: `place` is valid for writes of a `Condvar` (the caller's contract).
+            unsafe { place.as_ptr().write(Condvar::new()) };
+        }
+        #[cfg(all(not(feature = "std"), not(feature = "os-sys")))]
+        {
+            // SAFETY: the caller's contract is `condvar_in`'s, of the kernel's condition.
+            unsafe { super::condvar_in(place) };
+        }
+    }
+}
+
 /// A mutex in a `static`, made where it lies the first time it is reached ([`Self::get`]): a
 /// `static` never moves, so nothing is asked of a pool or a heap for it and it cannot be refused.
 #[cfg(any(feature = "std", feature = "os-sys"))]
