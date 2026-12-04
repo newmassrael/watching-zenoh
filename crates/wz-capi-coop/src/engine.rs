@@ -14690,9 +14690,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             // column stays attached while its row stands.
             unsafe { machine.walk(entry, now_ms) };
         }
-        // SAFETY: no lock of the session is held, and what is handed was kept by the walk just
-        // made of this column.
-        unsafe { machine.hand_out(lent) };
+        // The hand-out calls the program's callbacks, so it runs as a delivery of the session, on
+        // whichever thread walked the column: a wait of the session made inside one of them reads
+        // it so.
+        self.deliveries.within(|_| {
+            // SAFETY: no lock of the session is held, and what is handed was kept by the walk
+            // just made of this column.
+            unsafe { machine.hand_out(lent) }
+        });
     }
 
     /// `end` the gets under the hold a cancellation takes: the session's while it is live, else
@@ -16406,6 +16411,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> wz_capi_port::Tic
             }
             ticker::Stopped::Not => {}
         }
+    }
+}
+
+// Whether this thread is inside a callback of the session: the one mark its deliveries keep.
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EngineDeliveries
+    for CoopEngine<L, C>
+{
+    fn delivers_here(&self) -> bool {
+        self.deliveries.delivers_here()
     }
 }
 

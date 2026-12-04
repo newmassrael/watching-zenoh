@@ -412,6 +412,14 @@ impl wz_capi_port::face_record::FaceFeed for RouterState {
     }
 }
 
+// Whether this thread is inside a callback of the node's session: the one mark its callbacks run
+// under.
+impl wz_capi_port::EngineDeliveries for RouterState {
+    fn delivers_here(&self) -> bool {
+        wz_capi_port::EngineDeliveries::delivers_here(&self.engine.deliveries)
+    }
+}
+
 impl SessionEngine for RouterState {
     fn is_closed(&self) -> bool {
         RouterState::is_closed(self)
@@ -666,10 +674,7 @@ impl SessionEngine for RouterState {
     // As the registry's: a column's let-go runs where its last holder lets it go.
     fn join_let_gos(&self) {
         #[cfg(feature = "advanced")]
-        crate::column::join_detached(
-            core::ptr::from_ref(self).cast(),
-            !wz_capi_port::EngineDeliveries::delivers_here(&self.engine.deliveries),
-        );
+        crate::column::join_detached(core::ptr::from_ref(self).cast(), self);
     }
 
     fn longest_key(&self) -> wz_session_core::limit_binding::Quota {
@@ -927,6 +932,7 @@ impl SessionEngine for RouterState {
         let attached = unsafe {
             crate::column::attach(
                 core::ptr::from_ref(self).cast(),
+                self.engine.deliveries,
                 row,
                 machine,
                 life,
@@ -959,7 +965,7 @@ impl SessionEngine for RouterState {
 
     // The fans the owner's gets were given ([`crate::fan_undo::owned_get`]), cancelled.
     fn cancel_gets_of(&self, owner: *const core::ffi::c_void, wait: bool) {
-        crate::fan_undo::cancel_owned(owner, wait);
+        crate::fan_undo::cancel_owned(owner, wait, self);
     }
 
     #[cfg(feature = "transport-shm")]
