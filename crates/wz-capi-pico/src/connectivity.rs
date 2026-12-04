@@ -1035,8 +1035,8 @@ mod cause_tests {
             kind,
             link: z_loaned_link_t {
                 zid: z_id_t { id: [7; 16] },
-                src: ConnText::new(b"tcp/192.0.2.1:7447"),
-                dst: ConnText::new(b"tcp/192.0.2.2:7447"),
+                src: ConnText::new(b"tcp/192.0.2.1:7447").expect("the test's heap"),
+                dst: ConnText::new(b"tcp/192.0.2.2:7447").expect("the test's heap"),
                 mtu: 1500,
                 is_streamed: true,
                 is_reliable: true,
