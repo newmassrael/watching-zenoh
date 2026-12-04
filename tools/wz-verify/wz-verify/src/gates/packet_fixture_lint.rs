@@ -524,7 +524,7 @@ mod tests {
         assert_eq!(advice_failure(), None);
         let (got, _) = one(&segment_write());
         assert!(got[0].starts_with(
-            "fx.rs:4: `f` was built by a packet builder on line 3 and is written at byte 36, "
+            "fx.rs:8: `f` was built by a packet builder on line 7 and is written at byte 36, "
         ));
     }
 
