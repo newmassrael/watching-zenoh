@@ -10,4 +10,5 @@
 #![allow(dead_code)]
 
 pub mod artifact_root;
+pub mod retarget_test_refs;
 pub mod test_sources;
