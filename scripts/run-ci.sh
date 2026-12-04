@@ -12717,15 +12717,16 @@ layer_c1g_cargo_test_observer() {
     # the three tests of the pull that hands the walk's records over one at a time, 7 until
     # de02b4e718 added the one that judges an Interest's node id in its own space), and each
     # registry that consumes one fed the owned and the lent form and held to the same
-    # answer. 41 = what that PRINTED: the filter is a substring, so it takes three
-    # modules: declare::lent_tests (9, the registries; 8 until 72a366964),
-    # peer_tables::lent_tests (13, since 60d0d8e31) and slot_observer::lent_tests (19,
-    # since bf3d317d6), all of which need this registry set. Both need the whole set of
+    # answer. 22 = what that PRINTED: the filter is a substring, so it takes two
+    # modules: declare::lent_tests (9, the registries; 8 until 72a366964) and
+    # peer_tables::lent_tests (13, since 60d0d8e31), both of which need this registry set.
+    # slot_observer::lent_tests (since bf3d317d6) went with the lent constructors only it
+    # called (fcb7eeed5), which took 42 to 22. Both legs need the whole set of
     # registries the slot profile carries, which is why they are not part of the leg above.
     _runci_guarded_test C1g 8 \
         cargo test -p wz-session-core --lib --no-default-features --features alloc,no_std,session-unicast,session-unicast-open,session-unicast-accept,codec-init-body,codec-open-body,codec-close,codec-frame,codec-keep-alive,transport-keepalive,codec-push,pubsub-put,keyexpr-wildcard-single,keyexpr-wildcard-double,keyexpr-includes,codec-declare,declare-final,codec-response-final,session-slot --quiet -- record_walk_tests::control || return 1
     # 41 -> 42 (2026-11-26, printed by guarded_count_gate.py --range 913bfef90..3fccf599e): the cases this filter selects grew while the hosted lane stopped at an earlier red.
-    _runci_guarded_test C1g 42 \
+    _runci_guarded_test C1g 22 \
         cargo test -p wz-session-core --lib --no-default-features --features alloc,no_std,session-unicast,session-unicast-open,session-unicast-accept,codec-init-body,codec-open-body,codec-close,codec-frame,codec-keep-alive,transport-keepalive,codec-push,pubsub-put,keyexpr-wildcard-single,keyexpr-wildcard-double,keyexpr-includes,codec-declare,codec-request,codec-response,codec-response-final,declare-subscriber,declare-queryable,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,session-slot --quiet -- lent_tests || return 1
     # S9d -- the control messages WRITTEN from the caller's own text
     # (`lent_control`): every writer byte-equal to the owned builder it mirrors across
@@ -12738,7 +12739,11 @@ layer_c1g_cargo_test_observer() {
     # 12 -> 15, printed on 20ee0c0a1: the merged lanes' writers added three cases to this filter.
     # 15 -> 19, printed on 8a8f6cd664: the writer refactors from b106f42e6a to 3bb42ddc5d
     # (2026-11-27..30) added four cases; the hosted lane stopped at an earlier guard.
-    _runci_guarded_test C1g 19 \
+    # 19 -> 13, printed on 68483af59d: c88bec1f0c (2026-12-02) gated the one writer's
+    # declaration-kind cases on the kinds it lays out (session-multicast, or tx-lend-only with
+    # the declare kinds), which these three features do not carry; the --all-features leg
+    # below runs them.
+    _runci_guarded_test C1g 13 \
         cargo test -p wz-session-core --lib --features codec-declare,declare-final,codec-response-final --quiet -- lent_control:: || return 1
     wz_test_args wz-session-core lent_control_alloc
     _runci_guarded_test C1g 1 \
