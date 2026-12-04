@@ -447,6 +447,11 @@ KEPT_INTEREST_RECONCILE = r"wz_capi_coop::engine::registry::reconcile_face\b"
 # of line by `#[inline(never)]`. Off, as in the zenoh-pico preset, the session has one reader and a
 # read beside it reads nothing, so none of it is linked.
 CONCURRENT_READS = r"wz_capi_coop::engine::direct::.*::(lead_read|step_lent)\b"
+# The cooperative engine's transfer of a link's declarations paced by the cursor
+# (`declaration-sync-pacing`, docs/design/d4-declarations-once.md 8.4): the paced turn is the one
+# transfer body itself, so what a pace links is the cursor's own code. The pico preset reaches no
+# pace, and the explain report reads 0 bytes of `replay_cursor.rs` on its images.
+PACED_TRANSFER = r"wz_session_core::replay_cursor::"
 # Forbidden patterns whose control build (one that must link the pattern) is not yet a case, each
 # with why: the selftest holds every other forbidden pattern to a case that requires it, or to the
 # case it was removed from (`REMOVED`). A pattern leaves this table in the commit that adds its
@@ -487,11 +492,6 @@ QUERY_HOLDER = (r"wz_capi_port::query::(?:QueryHolder|HeldQueryId)\b"
 # The engine's second way to answer and release a kept query, by the id of its keep (D3-4): a kept
 # query is answered and released by its row through the one answer every row takes.
 HELD_REPLY = r"wz_capi_port::engine::SessionEngine>?::(?:reply|release)_held\b"
-# The cooperative engine's transfer of a link's declarations paced by the cursor
-# (`declaration-sync-pacing`, docs/design/d4-declarations-once.md 8.4): the paced turn is the one
-# transfer body itself, so what a pace links is the cursor's own code. The pico preset reaches no
-# pace, and the explain report reads 0 bytes of `replay_cursor.rs` on its images.
-PACED_TRANSFER = r"wz_session_core::replay_cursor::"
 # The one walk of the faces that tells every face a change of the session's declarations (D4.1,
 # b4709c13a0), out of line by `#[inline(never)]`: every build of the engine links it.
 FAN_OUT = r"wz_capi_coop::engine::.*::fan_out\b"
