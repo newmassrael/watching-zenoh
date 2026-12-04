@@ -44,6 +44,7 @@ use wz_session_core::bounded::{Arena, LendRefused, Lent};
 use wz_session_core::bounded::{BoundedVec, KeyBacking};
 use wz_session_core::caps;
 use wz_session_core::driver_loop::IterationEvent;
+use wz_session_core::group_send::GroupWire;
 use wz_session_core::interest_build::InterestKinds;
 use wz_session_core::lent_control::{declare_kexpr, interest_exact, interest_final};
 use wz_session_core::limits::SessionLimits;
@@ -81,7 +82,6 @@ use {
     wz_session_core::multicast_stats::MulticastStatsRecorder,
     wz_session_core::owned_send::{with_send, OwnedSend},
     wz_session_core::tx_buf::{kept_body, write_body_into},
-    wz_session_mcu::group_drive::HeldFrame,
 };
 #[cfg(wz_on_use)]
 use {crate::arena::ArenaRefused, wz_session_core::bounded::OnUse};
@@ -89,6 +89,7 @@ use {crate::arena::ArenaRefused, wz_session_core::bounded::OnUse};
 use super::direct::FaceRecords;
 use wz_session_mcu::group_drive::{
     GroupDriver, GroupLink, GroupLinkCell, GroupSender, GroupTxCore, GroupTxCounts, GroupTxPace,
+    ReadyDriver,
 };
 #[cfg(feature = "connectivity")]
 use {
@@ -775,65 +776,16 @@ pub(super) const GROUP_TICK_MS: u32 = 50;
 const GROUP_TICK_US: u64 = GROUP_TICK_MS as u64 * 1_000;
 
 /// The driver a group's transmit state sends through: the face's link over the stack's own group
-/// transport `G` (`SessionLinks::Group`), held weakly, waited on with the session's pace, which
-/// holds the stack's waits. It names no other type of the session's stack, so the stack's closed
-/// set can hold it as the one kind it adds (`ComposedLinks::Closed`).
-pub(super) type FaceDriver<G> = GroupDriver<G, DriverPace<G>>;
+/// transport `G`, held weakly, waited on with the session's pace, which holds the stack's waits.
+type FaceDriver<G> = GroupDriver<G, DriverPace<G>>;
 
-/// A group's driver as the session's links hold it (`CoopLinks::hold_group`), in one cell: its
-/// owner, the sink of the type the links' sessions send through, `K`, and a reference on the
-/// driver the stage reads.
-pub(super) type HeldGroup<K, G> =
-    wz_runtime_coop::session_drive::HeldLink<K, FaceDriver<G>, super::LinkCount>;
-
-/// The typed handle a group's transmit state reads its driver by: the hold that owns the driver's
-/// cell beside the row the state's walk sends through (`place_held`).
-pub(super) type GroupDriverHold<K, G> =
-    wz_runtime_coop::owned_session::TypedHold<FaceDriver<G>, K, super::SessionLock>;
-
-/// A group's driver placed in a row of its own ([`place_group`]): the place the group's walk sends
-/// through, as the engine's runtime names it, and the typed hold on the driver.
-type PlacedGroup<K, C, G> = (
-    <super::LinkRuntime<C, K> as SessionRuntime>::LinkPlace,
-    GroupDriverHold<K, G>,
-);
-
-/// `held`, a group's driver the session's links hold, placed on a gate of `gates`, the runtime's
-/// table: the place the group's walk sends through and the typed hold on the driver. `None` when
-/// the heap has no room for another chunk of the table.
-///
-/// # Safety
-///
-/// As for `place_held`: every copy of the place is let go of, or never read again, before the
-/// last count on the table goes, the typed hold's among them, as the group's transmit state does
-/// with the pair (`GroupTxCore::placed`).
-unsafe fn place_group<K, C, G>(
-    held: HeldGroup<K, G>,
-    gates: &wz_runtime_coop::gates::GatesRef,
-) -> Option<PlacedGroup<K, C, G>>
-where
-    K: ?Sized + wz_runtime_coop::session_drive::DynSink,
-    C: ClockSource + 'static,
-    G: GroupTransport + 'static,
-{
-    // SAFETY: this function's contract is `place_held`'s.
-    unsafe {
-        wz_runtime_coop::owned_session::place_held::<FaceDriver<G>, K, super::SessionLock>(
-            held, gates,
-        )
-    }
-}
-
-/// What a join holds its group's driver with: the session's links' own (`CoopLinks::hold_group`).
-///
-/// Unsafe to call: the driver's reference is read only while its owner lives (`HoldsLink::hold`).
-pub(super) type HoldGroup<K, G> = unsafe fn(FaceDriver<G>) -> Option<HeldGroup<K, G>>;
-
-/// A group's transmit state, in the runtime the engine's links run on, over its typed driver, its
-/// sink the type the links' sessions send through (`K`, `SinkOf`): the driver is held as a link of
-/// the links' set, so where the set is closed over it the stage's walk is the links' own instance,
-/// and no call through an object is made on a send. Placed in the group's row ([`GroupRow`]).
-pub(super) type GroupCore<K, C, G> = GroupTxCore<super::LinkRuntime<C, K>, GroupDriverHold<K, G>>;
+/// A group's transmit state, in the runtime the engine's links run on, over the driver it owns:
+/// its sends are written into the group's send place and leave by the driver, with no link of the
+/// session's set between, as zenoh-pico's multicast send writes its buffer to the socket
+/// (`vendor/zenoh-pico/src/transport/common/tx.c` @
+/// `static z_result_t _z_transport_tx_send_n_msg_inner(`). Placed in the group's row
+/// ([`GroupRow`]).
+pub(super) type GroupCore<K, C, G> = GroupTxCore<super::LinkRuntime<C, K>, FaceDriver<G>>;
 
 /// A group's stage: a handle on the transmit state its row holds ([`GroupCore`]), which the row
 /// keeps for the session's life.
@@ -1378,9 +1330,6 @@ pub(super) struct GroupJoining<K: ?Sized + DynSink, C: ClockSource, G: SplitGrou
     /// The session limits the session's open resolved: the group's replies are held to them.
     pub(super) limits: SessionLimits,
     pub(super) pace: PaceRef,
-    /// A count on the runtime's gate table the group's driver is placed on a gate of
-    /// (`wz_runtime_coop::gates`), which its typed hold keeps.
-    pub(super) gates: wz_runtime_coop::gates::GatesRef,
     /// The generation a member's query is held and answered under (`queryable`).
     #[cfg(feature = "queryable")]
     pub(super) generation: u64,
@@ -1521,14 +1470,13 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// owes the group's read slot what it takes of this join (`GroupSeat`, `Self::take_seat`), a
     /// member's query held in `plane` (`queryable`). The session is built in the slot's place when
     /// the seat is taken (`GroupPump::new`, `GroupPump::rejoin`), and opens the transport as its
-    /// link then; one that does not open is told by the first step. The group's driver is held as
-    /// a link of the session's links by `hold`. `None` when the heap refused the group's driver.
+    /// link then; one that does not open is told by the first step. `None` when the heap refused
+    /// the group's batch.
     pub(super) fn join(
         joining: GroupJoining<K, C, G>,
         #[cfg(feature = "queryable")] plane: PlacedRef<super::query::QueryPlane>,
-        hold: HoldGroup<K, G>,
     ) -> Option<Self> {
-        let (mut face, parts) = Self::made(joining, hold)?;
+        let (mut face, parts) = Self::made(joining)?;
         // A read that hands each record out as it is read needs no room for it: no input gate.
         let seed = GroupSessionSeed {
             config: parts.config,
@@ -1573,11 +1521,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// The face of the group `joining` names, and the parts its session is built of: the one body
     /// both forms of the join make them in. What the face shares with the session (its stage and
     /// the cells of the join) is the face's, which each form hands its session. `None` when the
-    /// heap refused the group's driver.
-    fn made(
-        joining: GroupJoining<K, C, G>,
-        hold: HoldGroup<K, G>,
-    ) -> Option<(Self, GroupParts<K, C, G>)> {
+    /// heap refused the group's batch.
+    fn made(joining: GroupJoining<K, C, G>) -> Option<(Self, GroupParts<K, C, G>)> {
         let GroupJoining {
             face,
             declarations,
@@ -1590,7 +1535,6 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
             params,
             limits,
             pace,
-            gates,
             #[cfg(feature = "queryable")]
             generation,
             #[cfg(feature = "link-settings")]
@@ -1612,27 +1556,22 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         // SAFETY: the row lies in the session's table of groups, where the open made it, until the
         // session's state goes, after every holder of a handle of the join (the read slot, the
         // task); a group is joined under the session's lock with no step of it under way, so no
-        // reference made through a handle of the join before is live. The transmit state is
-        // joined over `place_group`'s pair, whose typed hold keeps the place's gate, and it lets
-        // the place go before the hold (`GroupTxCore::placed`).
+        // reference made through a handle of the join before is live.
         let (link, tx, shared) = unsafe {
             slot.row().place(
                 transport,
                 cells,
+                // A kept datagram is the session's to have only by its policy: off, as zenoh-pico's
+                // group send, a send waits on the socket.
                 |link| {
-                    GroupCore::<K, C, G>::hold_driver(
+                    ReadyDriver::over(
                         link,
                         &params,
+                        params.policy.multicast_send_hold(),
                         |sender| DriverPace {
                             pace,
                             room,
                             link: sender,
-                        },
-                        // A held datagram is the session's to have only by its policy: off, as
-                        // zenoh-pico's group send, a send waits on the socket.
-                        |driver| {
-                            let driver = driver.with_send_hold(params.policy.multicast_send_hold());
-                            place_group::<K, C, G>(hold(driver)?, &gates)
                         },
                     )
                 },
@@ -2711,8 +2650,8 @@ impl<T: GroupTransport + ?Sized> wz_session_core::group_step::GroupLink for Step
 trait StepSends {
     /// The runtime the stage's transmit state is made in.
     type Runtime: SessionRuntime + 'static;
-    /// The typed handle the stage reads its driver by.
-    type Driver: HeldFrame + 'static;
+    /// The driver the stage sends through.
+    type Driver: GroupWire + 'static;
 
     /// Lend `f` the group's stage, as the holder reaches it now: whether it was lent.
     fn lend(&mut self, f: &mut dyn FnMut(&StageOf<Self>)) -> bool;
@@ -2824,7 +2763,7 @@ where
     H: HeldRow<K, C, G>,
 {
     type Runtime = super::LinkRuntime<C, K>;
-    type Driver = GroupDriverHold<K, G>;
+    type Driver = FaceDriver<G>;
 
     fn lend(&mut self, f: &mut dyn FnMut(&GroupCore<K, C, G>)) -> bool {
         if let Some(held) = self.held.as_mut() {
@@ -5515,49 +5454,23 @@ mod place_tests {
     /// A transmit state of a test's group row.
     type RowCore = GroupCore<dyn wz_session_core::link::BoxedLinkDriver, Frozen, Noted>;
 
-    /// A row's driver held, the first half of its join (`GroupTxCore::hold_driver`).
-    type RowHeld = wz_session_mcu::group_drive::HeldDriver<
-        super::super::LinkRuntime<Frozen, dyn wz_session_core::link::BoxedLinkDriver>,
-        GroupDriverHold<dyn wz_session_core::link::BoxedLinkDriver, Noted>,
-    >;
+    /// A row's driver made, the first half of its join (`ReadyDriver::over`).
+    type RowHeld = ReadyDriver<Noted, DriverPace<Noted>>;
 
-    /// The transmit state of a held driver, the second half of its join (`HeldDriver::placed`).
+    /// The transmit state of a made driver, the second half of its join (`ReadyDriver::placed`).
     fn made(held: RowHeld) -> RowCore {
         held.placed(&params(), &SessionLimits::BUILD)
     }
 
-    /// What makes a transmit state over a row's transport, its driver waiting with `pace`.
+    /// What makes a transmit state over a row's transport, its driver waiting with `pace` and
+    /// keeping what a full socket refuses where the build keeps it.
     fn joined_over(pace: Noted) -> impl FnOnce(FaceLink<Noted>) -> Option<RowHeld> {
         move |link| {
-            let gates = wz_runtime_coop::gates::new_gates().expect("the heap has room");
-            let hold: HoldGroup<dyn wz_session_core::link::BoxedLinkDriver, Noted> =
-                <dyn wz_session_core::link::BoxedLinkDriver as wz_runtime_coop::session_drive::HoldsLink<
-                    FaceDriver<Noted>,
-                    super::super::LinkCount,
-                >>::hold;
-            // SAFETY: `place_group`'s pair goes whole to the transmit state, whose typed hold
-            // keeps the place's gate and which lets the place go before the hold
-            // (`GroupTxCore::placed`).
-            unsafe {
-                RowCore::hold_driver(
-                    link,
-                    &params(),
-                    move |sender| DriverPace {
-                        pace: PlacedRef::of_static(alloc::boxed::Box::leak(
-                            alloc::boxed::Box::new(pace),
-                        )),
-                        room: None,
-                        link: sender,
-                    },
-                    move |driver| {
-                        super::place_group::<
-                            dyn wz_session_core::link::BoxedLinkDriver,
-                            Frozen,
-                            Noted,
-                        >(hold(driver)?, &gates)
-                    },
-                )
-            }
+            ReadyDriver::over(link, &params(), true, move |sender| DriverPace {
+                pace: PlacedRef::of_static(alloc::boxed::Box::leak(alloc::boxed::Box::new(pace))),
+                room: None,
+                link: sender,
+            })
         }
     }
 

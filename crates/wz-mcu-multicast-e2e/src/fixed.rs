@@ -133,7 +133,7 @@ pub struct MulticastE2eStatics<C: ClockSource + 'static> {
     sockets: SessionMulticastRxPool<1>,
     /// The other member's socket's storage: one cell of its few short datagrams.
     members: UdpSocketPool<MEMBER_DATAGRAM, MEMBER_QUEUE, 1>,
-    /// Where the driver of the other member's transmit state lies.
+    /// Where the batch of the other member's transmit state lies.
     member_tx: TransmitPlace,
 }
 

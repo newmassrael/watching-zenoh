@@ -138,8 +138,6 @@ use wz_runtime_coop::link_cells::CellRef;
 #[cfg(feature = "reassembly-router")]
 use wz_runtime_coop::reassembly_rx::session_reassembly;
 use wz_runtime_coop::reassembly_rx::ChainStore;
-#[cfg(feature = "group")]
-use wz_runtime_coop::session_drive::HoldsLink;
 #[cfg(any(feature = "time-base", feature = "threads"))]
 use wz_runtime_coop::session_drive::LinkWait;
 #[cfg(any(feature = "time-base", feature = "threads"))]
@@ -4363,24 +4361,10 @@ impl<T> OnThisThread<T> {
 
 /// The network stacks an engine opens its links over: those that serve sessions whose handles are
 /// counted as the engine's `SessionLock` counts a link's parts ([`LinkCount`]), so the form's
-/// choice of lock reaches every stack the engine is built over. In a build that joins groups a
-/// stack also holds a group's driver as one of its links (`CoopLinks::hold_group`).
-pub trait CoopLinks: FormLinks {
-    /// `driver`, a group's, held as a link of these links in a cell of the heap: the sink of the
-    /// type the links' sessions send through, which the group's stage sends through, and the driver
-    /// as the stage reads it, on the one cell. `None` when the heap refuses the cell.
-    ///
-    /// # Safety
-    ///
-    /// The driver's reference, and every copy of it, is read only while the owner lives
-    /// (`HoldsLink::hold`'s contract).
-    #[cfg(feature = "group")]
-    unsafe fn hold_group(
-        driver: group::FaceDriver<GroupOf<Self>>,
-    ) -> Option<group::HeldGroup<SinkOf<Self>, GroupOf<Self>>>;
-}
+/// choice of lock reaches every stack the engine is built over. A group's transmit state owns its
+/// driver and sends through no link of the stack (`group::GroupCore`).
+pub trait CoopLinks: FormLinks {}
 
-#[cfg(not(feature = "group"))]
 impl<L: FormLinks + ?Sized> CoopLinks for L {}
 
 /// The stacks the engine's form opens its links over: each link held by one owner, the link's
@@ -4390,21 +4374,6 @@ impl<L: FormLinks + ?Sized> CoopLinks for L {}
 pub trait FormLinks: SessionLinks<LinkCount> {}
 
 impl<L: SessionLinks<LinkCount> + ?Sized> FormLinks for L {}
-
-/// A stack whose sink holds a group's driver beside its links: a closed set over the driver as the
-/// kind it adds (`ComposedLinks::Closed`), or the driver's table where the set is open.
-#[cfg(feature = "group")]
-impl<L: FormLinks + ?Sized> CoopLinks for L
-where
-    SinkOf<L>: HoldsLink<group::FaceDriver<GroupOf<L>>, LinkCount>,
-{
-    unsafe fn hold_group(
-        driver: group::FaceDriver<GroupOf<L>>,
-    ) -> Option<group::HeldGroup<SinkOf<L>, GroupOf<L>>> {
-        // SAFETY: this function's contract is `hold`'s.
-        unsafe { <SinkOf<L> as HoldsLink<group::FaceDriver<GroupOf<L>>, LinkCount>>::hold(driver) }
-    }
-}
 
 /// The type the actions of a link of the stack `L` send through the link as: the stack's own type
 /// where its set of links is closed, the driver's trait where it is open (`SharedPump::Sink`).
@@ -7910,9 +7879,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         // stands, and every join, seat and driver that holds the handle is let go of before it
         // (`EngineHalf::group_pace`).
         let pace = unsafe { PlacedRef::of_place(at) };
-        // The gate table the group's driver is placed on a gate of: the group's own, which every
-        // holder of a place on it keeps a count on.
-        let gates = wz_runtime_coop::gates::new_gates().ok_or(OpenError::HeapRefused)?;
         Ok(GroupJoining {
             face,
             declarations: join.declarations,
@@ -7925,7 +7891,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             params,
             limits: *resolve_limits(&self.engine.config),
             pace,
-            gates,
             #[cfg(feature = "queryable")]
             generation,
             #[cfg(feature = "link-settings")]
@@ -7958,7 +7923,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             joining,
             #[cfg(feature = "queryable")]
             plane,
-            L::hold_group,
         )
         .ok_or(OpenError::HeapRefused)
     }
@@ -18129,9 +18093,8 @@ pub trait ComposedLinks {
     type WithGroups<J>;
     /// The links `closed` makes, which their sessions read as the one type they are, every link
     /// of the build with no table between: the stacks wrapping them (a WebSocket, serial or
-    /// unixpipe link's) place each link they make as the links' own stream variant. Where the
-    /// engine joins groups the set is closed over the group's driver too, as the one kind the
-    /// engine adds (`CoopLinks::hold_group`), so a group's stage sends through the links' own type.
+    /// unixpipe link's) place each link they make as the links' own stream variant. A group's
+    /// stage sends through its own driver, not a link of the set, so the set adds no kind for it.
     type Closed;
     /// The place every link of these holds its socket in (`wz_runtime_coop::erased_socket`).
     type Place;
@@ -18151,19 +18114,8 @@ where
     type WithTls<S: wz_runtime_coop::stream_link::StreamDial> =
         wz_runtime_coop::ip_stack::IpLinks<U, D, S, G, N, X>;
     type WithGroups<J> = wz_runtime_coop::ip_stack::IpLinks<U, D, L, J, N, X, P>;
-    #[cfg(not(feature = "group"))]
     type Closed =
         wz_runtime_coop::ip_stack::IpLinks<U, D, L, G, N, wz_runtime_coop::ip_link::NoLink, P>;
-    #[cfg(feature = "group")]
-    type Closed = wz_runtime_coop::ip_stack::IpLinks<
-        U,
-        D,
-        L,
-        G,
-        N,
-        group::FaceDriver<<G as wz_runtime_coop::group_transport::GroupJoiner>::Transport>,
-        P,
-    >;
     type Place = P;
     type PlacedIn<Q> = wz_runtime_coop::ip_stack::IpLinks<U, D, L, G, N, X, Q>;
 }

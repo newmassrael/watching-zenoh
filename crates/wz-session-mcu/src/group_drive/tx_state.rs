@@ -11,7 +11,7 @@
 //! A reply (what the group's dispatch answers a member's interest, query or ask with, and what a
 //! pump's pull seam yields) is sent at once, with no wait, since it is answered inside the wait a
 //! sender of the group waits with. It is admitted while the group holds fewer replies than
-//! `MAX_MULTICAST_REPLIES`, the one a hold keeps out being the frame the driver holds; one past
+//! `MAX_MULTICAST_REPLIES`, the one a hold keeps out being the datagram the send place keeps; one past
 //! that, or one the socket had no room for, is dropped and counted apart from the session's own
 //! messages, which tells a deployment its declared limit is too small. No frame leaves ahead of
 //! the group's first JOIN: the first sent takes the JOIN out at once ahead of it.
@@ -54,7 +54,6 @@ use wz_session_core::transport_tx::{OutboundMessage, TxCount};
 use wz_session_core::tx_deadline::PushOutcome;
 
 use super::driver::GroupBatch;
-use super::HeldFrame;
 
 /// What a group's driver waits with when the group's socket has no room for a frame: the host
 /// runs its tasks, the socket is waited on, and the wait is spent on the host's clock.
@@ -105,7 +104,7 @@ pub struct GroupTxCounts<R: SessionRuntime> {
     announced: R::Flag,
     /// How many datagrams a send the stack failed lost.
     lost: R::Count,
-    /// Whether the driver holds a frame the socket refused, as the state's last send left it.
+    /// Whether the send place keeps a datagram the socket refused, as the state's last send left it.
     #[cfg(feature = "multicast-send-hold")]
     held: R::Flag,
 }
@@ -192,8 +191,8 @@ impl<R: SessionRuntime> GroupTxCounts<R> {
         Self::count(&self.lost)
     }
 
-    /// Whether the driver held a frame the socket refused as the state's last send left it: what a
-    /// holder that sends nothing reads to offer the frame again within a tick. A build without
+    /// Whether the send place kept a datagram the socket refused as the state's last send left it:
+    /// what a holder that sends nothing reads to offer the datagram again within a tick. A build without
     /// `multicast-send-hold` holds none.
     pub fn holds(&self) -> bool {
         #[cfg(feature = "multicast-send-hold")]
@@ -207,62 +206,25 @@ impl<R: SessionRuntime> GroupTxCounts<R> {
     }
 }
 
-impl<R: SessionRuntime, D: HeldFrame> GroupTxCore<R, D> {
-    /// The state of the group `params` describes, sending through the driver `driver` is a typed
-    /// handle on, its batch written into `batch`: its conduits numbered from 0, its frames cut by
-    /// the frame budget of `framing` (the group's parameters cut to the transport's datagram,
-    /// `params` itself where the datagram carries the group's batch) and numbered on its ring, no
-    /// chain refused for its length (a member's reassembly cap is its own), its replies held to the
-    /// `MAX_MULTICAST_REPLIES` of `limits`, and its JOIN stating `params`. `sink`, the session's
-    /// handle on the driver's place, is let go of: the state reaches the driver through `driver`.
-    pub fn new(
-        _sink: R::LinkSink,
+impl<R: SessionRuntime, D: GroupWire> GroupTxCore<R, D> {
+    /// The state of the group `params` describes, sending through `driver`, its batch written
+    /// into `batch`: its conduits numbered from 0, its frames cut by the frame budget of `framing`
+    /// (the group's parameters cut to the transport's datagram, `params` itself where the
+    /// datagram carries the group's batch) and numbered on its ring, no chain refused for its
+    /// length (a member's reassembly cap is its own), its replies held to the
+    /// `MAX_MULTICAST_REPLIES` of `limits`, and its JOIN stating `params`. A datagram the
+    /// socket refuses is kept for the next write where `holds` and the build keeps one
+    /// (`multicast-send-hold`), and waited on otherwise.
+    pub(super) fn new(
         driver: D,
         batch: GroupBatch,
+        holds: bool,
         params: &MulticastParams,
         framing: &MulticastParams,
         limits: &SessionLimits,
     ) -> Self {
-        Self::of(driver, batch, params, framing, limits)
-    }
-
-    /// [`Self::new`] over a link its holder placed already: `place`, the handle the state's
-    /// transmit half keeps on the link, and `driver`, the typed handle the state reads the driver
-    /// by, which keeps the link where its holder keeps it there (`TypedHold`): it goes after the
-    /// transmit half, which this state's drop lets go of first.
-    ///
-    /// # Safety
-    ///
-    /// `driver` keeps the gate `place` names where it lies until `driver` is dropped, as the
-    /// typed hold `wz_runtime_coop::owned_session::place_held` answers beside its place does: the
-    /// place counts nothing, and the state reads it until its transmit half goes.
-    pub unsafe fn placed(
-        _place: R::LinkPlace,
-        driver: D,
-        batch: GroupBatch,
-        params: &MulticastParams,
-        framing: &MulticastParams,
-        limits: &SessionLimits,
-    ) -> Self {
-        Self::of(driver, batch, params, framing, limits)
-    }
-
-    /// The state over `driver`, its batch in `batch` framed by `framing`, a datagram the socket
-    /// refuses kept as the driver was told. A message another sender holds the place against is
-    /// dropped at once whatever the profile, as a sender of the group may share the host's one
-    /// thread with the holder, which is below it and cannot let go while it waits.
-    fn of(
-        driver: D,
-        batch: GroupBatch,
-        params: &MulticastParams,
-        framing: &MulticastParams,
-        limits: &SessionLimits,
-    ) -> Self {
-        let place = GroupSendPlace::new(
-            batch,
-            GroupTxLimits::of_group(framing),
-            driver.holds_sends(),
-        );
+        let holds = holds && cfg!(feature = "multicast-send-hold");
+        let place = GroupSendPlace::new(batch, GroupTxLimits::of_group(framing), holds);
         Self {
             place: GroupSendCell::new(place),
             driver,
@@ -279,10 +241,10 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxCore<R, D> {
     /// whether the place keeps a refused datagram.
     pub(super) fn with_place<U>(
         &self,
-        f: impl FnOnce(&mut GroupSendPlace<GroupBatch>, &TxWire<'_, R, D::Wire>) -> U,
+        f: impl FnOnce(&mut GroupSendPlace<GroupBatch>, &TxWire<'_, R, D>) -> U,
     ) -> Option<U> {
         let wire = TxWire {
-            wire: self.driver.wire(),
+            wire: &self.driver,
             counts: &self.counts,
             #[cfg(feature = "transport-stats")]
             stats: &self.stats,
@@ -305,7 +267,7 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxCore<R, D> {
         &self.counts
     }
 
-    /// The typed handle on the driver the state sends through.
+    /// The driver the state sends through.
     pub fn driver(&self) -> &D {
         &self.driver
     }
@@ -325,8 +287,8 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxCore<R, D> {
     }
 
     /// Every message the group dropped before it took a frame number: the session's own of every
-    /// conduit and the replies. A frame the driver dropped once it had its number is the
-    /// transport's drop, counted once, where the walk's emit is told so (`transport-stats`).
+    /// conduit and the replies. A datagram the send place gave up once its frames had their
+    /// numbers is the transport's drop, counted once where it is given up (`transport-stats`).
     pub fn drops_total(&self) -> u32 {
         self.counts.drops_total()
     }
@@ -435,8 +397,8 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxCore<R, D> {
         self.counts.count_drop(conduit);
     }
 
-    /// Whether a reply is admitted now: the replies the group holds, the frame the driver holds
-    /// among them, and this one, within the quota.
+    /// Whether a reply is admitted now: the replies the group holds, the datagram the send place
+    /// keeps among them, and this one, within the quota.
     fn reply_slot(&self) -> bool {
         self.quota
             .get()
@@ -475,9 +437,9 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxCore<R, D> {
     }
 }
 
-impl<R: SessionRuntime, D: HeldFrame> GroupTxCore<R, D> {
-    /// Offer the frame the driver holds to the socket again, without waiting: whether it is still
-    /// refused. A build without `multicast-send-hold` holds none, and so offers none.
+impl<R: SessionRuntime, D: GroupWire> GroupTxCore<R, D> {
+    /// Offer the datagram the send place keeps to the socket again, without waiting: whether it is
+    /// still refused. A build without `multicast-send-hold` keeps none, and so offers none.
     pub fn offer_held(&self) -> bool {
         self.with_place(|place, wire| place.offer_held(wire))
             .unwrap_or_else(|| self.counts.holds())

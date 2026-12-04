@@ -186,6 +186,19 @@ pub struct GroupSendPlace<B> {
     /// Whether the batch window is open.
     #[cfg(feature = "transport-batching")]
     window: bool,
+    /// The stop fragment owed for a chain cut behind the kept datagram, sent once that leaves.
+    #[cfg(all(
+        feature = "tx-fragment-credit",
+        feature = "transport-fragmentation",
+        any(feature = "transport-tx-lend", feature = "alloc"),
+        any(
+            feature = "codec-push",
+            feature = "codec-response",
+            feature = "codec-response-final",
+            feature = "liveliness-token"
+        )
+    ))]
+    stop: Option<FrameHead>,
 }
 
 impl<B: AsRef<[u8]> + AsMut<[u8]>> GroupSendPlace<B> {
@@ -204,6 +217,18 @@ impl<B: AsRef<[u8]> + AsMut<[u8]>> GroupSendPlace<B> {
             held: false,
             #[cfg(feature = "transport-batching")]
             window: false,
+            #[cfg(all(
+                feature = "tx-fragment-credit",
+                feature = "transport-fragmentation",
+                any(feature = "transport-tx-lend", feature = "alloc"),
+                any(
+                    feature = "codec-push",
+                    feature = "codec-response",
+                    feature = "codec-response-final",
+                    feature = "liveliness-token"
+                )
+            ))]
+            stop: None,
         }
     }
 
@@ -276,9 +301,40 @@ impl<B: AsRef<[u8]> + AsMut<[u8]>> GroupSendPlace<B> {
             GroupOffer::Full => true,
             offered => {
                 self.settle(wire, offered);
-                false
+                self.pay_stop(wire);
+                self.held
             }
         }
+    }
+
+    /// Send the stop fragment owed behind the kept datagram, which has just left.
+    fn pay_stop(&mut self, wire: &impl GroupWire) {
+        #[cfg(all(
+            feature = "tx-fragment-credit",
+            feature = "transport-fragmentation",
+            any(feature = "transport-tx-lend", feature = "alloc"),
+            any(
+                feature = "codec-push",
+                feature = "codec-response",
+                feature = "codec-response-final",
+                feature = "liveliness-token"
+            )
+        ))]
+        if let Some(stop) = self.stop.take() {
+            self.send_stop(wire, stop);
+        }
+        #[cfg(not(all(
+            feature = "tx-fragment-credit",
+            feature = "transport-fragmentation",
+            any(feature = "transport-tx-lend", feature = "alloc"),
+            any(
+                feature = "codec-push",
+                feature = "codec-response",
+                feature = "codec-response-final",
+                feature = "liveliness-token"
+            )
+        )))]
+        let _ = wire;
     }
 
     /// Offer `datagram`, a transport message no frame carries (the group's JOIN, its Close), to
@@ -579,6 +635,10 @@ impl<B: AsRef<[u8]> + AsMut<[u8]>> GroupSendPlace<B> {
         let mut first = true;
         while let Some(span) = plan.next_span() {
             if !first && !self.room(wire, &mut deadline) {
+                #[cfg(feature = "tx-fragment-credit")]
+                if deadline.credits_fragments() {
+                    self.owe_stop(wire, lane, span.sn);
+                }
                 return Ok(PushOutcome::Congested);
             }
             let written = self.write_at(0, |buf| {
@@ -604,6 +664,58 @@ impl<B: AsRef<[u8]> + AsMut<[u8]>> GroupSendPlace<B> {
             deadline.next_fragment();
         }
         Ok(PushOutcome::Pushed)
+    }
+
+    /// Cut the chain on `lane` whose fragment numbered `sn` found no room, where the queue
+    /// credits its fragments: the stop fragment at that number (the `0x3 Drop` marker), which
+    /// tells a member to let go of what it staged, sent outside the room a message waits for, as
+    /// zenoh's queue sends it in a batch outside its pool
+    /// (`io/zenoh-transport/src/common/pipeline.rs` @
+    /// `// Otherwise, an ephemeral batch is created to send the stop fragment`). Behind a kept
+    /// datagram it is owed, and leaves once that does.
+    #[cfg(all(
+        feature = "tx-fragment-credit",
+        feature = "transport-fragmentation",
+        any(feature = "transport-tx-lend", feature = "alloc")
+    ))]
+    fn owe_stop(&mut self, wire: &impl GroupWire, lane: Lane, sn: Sn) {
+        let _ = self.sns.mint(lane.priority, lane.reliable);
+        let stop = FrameHead { lane, sn };
+        if self.held {
+            self.stop = Some(stop);
+        } else {
+            self.send_stop(wire, stop);
+        }
+    }
+
+    /// Write the stop fragment `stop` names into the empty batch and send it without waiting:
+    /// kept where the socket refuses it and the place keeps, as a fragment is. One that does not
+    /// encode is lost, as one a link lends no slot for.
+    #[cfg(all(
+        feature = "tx-fragment-credit",
+        feature = "transport-fragmentation",
+        any(feature = "transport-tx-lend", feature = "alloc")
+    ))]
+    fn send_stop(&mut self, wire: &impl GroupWire, stop: FrameHead) {
+        use crate::frame_encode::{write_fragment, FragmentBody, FragmentSpan};
+
+        let span = FragmentSpan::stop(stop.sn);
+        let ext_qos = ext_qos(stop.lane.priority);
+        let written = self.write_at(0, |buf| {
+            write_fragment(
+                buf,
+                &span,
+                FragmentBody::Bytes(&[]),
+                stop.lane.reliable,
+                ext_qos,
+            )
+        });
+        if let Ok((_, written)) = written {
+            self.len = written;
+            self.head = Some(stop);
+            self.open = false;
+            self.send_batch(wire, false);
+        }
     }
 
     /// A build that cuts no chain, or has no buffer to cut one from, refuses a message past the
@@ -1203,6 +1315,48 @@ mod tests {
         }
         assert!(seen.last().is_some_and(|last| last.ends_with(b"GHIJ")));
         assert_eq!(advertised(&place).0, seen.len() as u64);
+    }
+
+    /// Where the queue credits its fragments, a chain cut behind the kept fragment owes the stop
+    /// fragment at the number of the fragment that found no room, and it leaves right behind the
+    /// kept one; the numbers after it follow it. Turned red by a cut chain that ends with no stop
+    /// fragment, one that leaves ahead of the kept fragment, or a number skipped or reused.
+    #[cfg(all(feature = "transport-fragmentation", feature = "tx-fragment-credit"))]
+    #[test]
+    fn a_chain_cut_behind_a_kept_fragment_owes_its_stop_fragment() {
+        use crate::frame_encode::{write_fragment, FragmentBody, FragmentSpan};
+
+        const LONG: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJ";
+        let socket = Socket::with_room(0);
+        let mut credited = limits(24, 5);
+        credited.tx_queue.fragment_credit = true;
+        let mut place = GroupSendPlace::new(vec![0; 256], credited, true);
+        assert_eq!(
+            push(&mut place, &socket, message(true, true), LONG),
+            PushOutcome::Congested
+        );
+        assert!(socket.seen().is_empty());
+        assert!(place.holds(), "the first fragment is kept");
+        socket.room.set(8);
+        assert!(!place.offer_held(&socket));
+        let mut stop = Vec::new();
+        write_fragment(
+            &mut stop,
+            &FragmentSpan::stop(crate::sn::from_wire(1)),
+            FragmentBody::Bytes(&[]),
+            true,
+            None,
+        )
+        .expect("the stop fragment encodes");
+        let seen = socket.seen();
+        assert_eq!(seen.len(), 2);
+        assert_eq!(
+            (seen[0][0] & 0x1f, seen[0][1]),
+            (T_MID_FRAGMENT, 0),
+            "the kept fragment first"
+        );
+        assert_eq!(seen[1], stop, "then the stop fragment at the next number");
+        assert_eq!(advertised(&place).0, 2);
     }
 
     /// Without fragmentation a message past the whole batch is refused, nothing of it leaves and

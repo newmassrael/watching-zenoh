@@ -392,19 +392,22 @@ fn a_group_past_the_task_cells_is_refused_for_want_of_a_task() {
 }
 
 /// A member's stack that joins [`GROUP`] as [`MemberStack`] does and, once it has joined, has the
-/// heap refuse the join's table of gates (`wz_runtime_coop::gates::new_gates`): the session's join
-/// is refused after the stack joined the group and before the group's face is made. The first
-/// allocation of the table's layout after the stack joined is the table's: the transport's record
-/// of the link the stack answered (the `Rc` of the link's hold that
-/// `AppGroupTransport::join_bounded` makes) is of another layout. Were the two to meet, that
-/// infallible `Rc` would be refused and the test would abort rather than pass.
-struct GatesRefusedAtJoin(MemberStack);
+/// heap refuse the join's batch (the bytes of the group's send place, one datagram of the profile's
+/// batch, `group_drive::ReadyDriver::over`): the session's join is refused after the stack joined
+/// the group and before the group's face is made. The first allocation of the batch's layout after
+/// the stack joined is the batch's: the transport's record of the link the stack answered (the
+/// `Rc` of the link's hold that `AppGroupTransport::join_bounded` makes) is of another layout.
+/// Were the two to meet, that infallible `Rc` would be refused and the test would abort rather
+/// than pass.
+struct BatchRefusedAtJoin(MemberStack);
 
-impl AppPort for GatesRefusedAtJoin {
+impl AppPort for BatchRefusedAtJoin {
     fn open(&self, link: LinkHandle, kind: AppLinkKind, locator: &str) -> ProgramOpen {
         let opened = self.0.open(link, kind, locator);
         if opened == ProgramOpen::Up {
-            super::redial_heap::refuse_after(wz_runtime_coop::gates::GatesRef::layout(), 0);
+            let batch = usize::from(profile().batch_size);
+            let layout = std::alloc::Layout::array::<u8>(batch).expect("a batch's layout");
+            super::redial_heap::refuse_after(layout, 0);
         }
         opened
     }
@@ -422,8 +425,8 @@ impl AppPort for GatesRefusedAtJoin {
 /// is made refuses the open by the heap and lets the stack's join go: the stack holds no link of
 /// the group and was told once to leave it. The CONTROL is the same member's open over the same
 /// network with the heap's room, which joins. Turned red by a refused join that keeps the stack's
-/// link (the group's transport not let go with the refused join, `Core::group_joining`), and made
-/// moot, which its own assertion tells, by a join that takes its gates before the stack joins.
+/// link (the group's transport not let go with the refused batch, `GroupRow::place`), and made
+/// moot, which its own assertion tells, by a join that takes its batch before the stack joins.
 #[test]
 fn a_join_refused_after_the_stack_joined_lets_the_stacks_join_go() {
     let network = Arc::new(Network::default());
@@ -431,7 +434,7 @@ fn a_join_refused_after_the_stack_joined_lets_the_stacks_join_go() {
     let own = Arc::new(Mutex::new(Weak::new()));
     let transport = Arc::new(AppTransport::new(
         Box::new(Table(Mutex::new(AppLinkTable::new()))),
-        Box::new(GatesRefusedAtJoin(MemberStack {
+        Box::new(BatchRefusedAtJoin(MemberStack {
             network: Arc::clone(&network),
             member: 1,
             transport: Arc::clone(&own),
@@ -442,7 +445,7 @@ fn a_join_refused_after_the_stack_joined_lets_the_stacks_join_go() {
     let refused = Engine::open(links, PosixClock, PosixEntropy, config).err();
     let owed = super::redial_heap::refusal_owed();
     assert_eq!(refused, Some(OpenError::HeapRefused), "refused by the heap");
-    assert!(!owed, "the heap refused the join's table of gates");
+    assert!(!owed, "the heap refused the join's batch");
     assert_eq!(
         network.joins_of(1),
         1,
@@ -2947,8 +2950,8 @@ mod cut {
     /// Under the policy off, upstream's, a blocking put on a full socket returns only once the
     /// socket takes its frame, as zenoh-pico's group send blocks on its socket: the frame is
     /// neither held nor dropped. Another thread frees the socket, as a program's stack says it is
-    /// writable from its own. Turned red by a driver that holds under the policy off (the
-    /// session's `multicast-send-hold` not told to it, `GroupLinkDriver::with_send_hold`), the put
+    /// writable from its own. Turned red by a send place that keeps under the policy off (the
+    /// session's `multicast-send-hold` not told to it, `group_drive::ReadyDriver::over`), the put
     /// then returning before the socket took its frame.
     #[test]
     fn without_the_hold_a_put_on_a_full_socket_returns_once_the_socket_takes_its_frame() {
