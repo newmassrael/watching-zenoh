@@ -33,8 +33,10 @@ use wz::link_lwip::rx_sockets::{
     SESSION_MULTICAST_GROUP_DEFAULT, SESSION_MULTICAST_RX_SLOTS,
 };
 use wz::link_lwip::LwipLink;
+use wz::runtime_coop::owned_session::{HeldActionsOf, HeldKey};
 use wz::runtime_coop::session_drive::{Locator, SessionDriveConfig, SessionLinks, SessionRole};
-use wz::runtime_coop::session_runtime::{SessionEntropy, SessionHandle};
+use wz::runtime_coop::session_runtime::SessionEntropy;
+use wz::runtime_coop::sync::Shared;
 use wz::runtime_coop::{ClockSource, CoopLocalJoinHandle, CoopLocalSet, CoopRuntime, CoopTime};
 use wz::runtime_freertos::{FreertosClock, FreertosEntropy};
 use wz::session_lwip::multicast_drive::{
@@ -47,6 +49,7 @@ use wz_codecs::push::PushViewVariant;
 use wz_session_core::close_reason::CloseReason;
 use wz_session_core::driver_loop::{DriverOutcome, IterationEvent};
 use wz_session_core::limits::SessionLimits;
+use wz_session_core::link::BoxedLinkDriver;
 use wz_session_core::multicast_dispatch::MulticastConfig;
 use wz_session_core::multicast_params::{GroupJoinRule, MulticastOutcome, MulticastParams};
 use wz_session_core::multicast_tx::multicast_put_literal;
@@ -60,7 +63,10 @@ use wz_session_core::WhatAmI;
 use crate::board::{heap_free_bytes, TICK_HZ};
 
 type Clock = FreertosClock<TICK_HZ>;
-type Actions = SessionHandle<Clock>;
+/// The key a session's actions are read by, through the runtime its task runs on.
+type Actions = HeldKey<Clock, dyn BoxedLinkDriver, Shared>;
+/// What a session's key reads.
+type HeldActions = HeldActionsOf<Clock, dyn BoxedLinkDriver, Shared>;
 
 /// The group's JOIN interval: the deploy manifest's
 /// (`deploy/mcu_client_and_group.yaml`, `group.join_interval_ms`).
@@ -101,6 +107,8 @@ fn unicast_params(
         policy: *policy,
         limits: *limits,
         cookie_signing_key: cookie_signing_key.into(),
+        // The host baseline's gate, so both run the scenarios under one key rule.
+        key_gate: wz_session_core::session_init_params::OutboundKeyGate::Canon,
     })
 }
 
@@ -274,6 +282,7 @@ pub struct OpenCost {
 struct TwoSessions {
     link: Rc<LwipLink>,
     clock: Clock,
+    runtime: CoopRuntime<Clock>,
     local: CoopLocalSet<Clock>,
     router: Actions,
     router_log: Rc<RouterLog>,
@@ -325,7 +334,6 @@ impl TwoSessions {
         let _router_task = spawn_session(
             &local,
             router_link,
-            router.clone(),
             entropy.clone(),
             CoopTime::new(&runtime),
             SessionDriveConfig {
@@ -353,7 +361,6 @@ impl TwoSessions {
         let client_task = spawn_session(
             &local,
             client_link,
-            client.clone(),
             entropy,
             CoopTime::new(&runtime),
             SessionDriveConfig {
@@ -394,6 +401,7 @@ impl TwoSessions {
         Ok(Self {
             link,
             clock,
+            runtime,
             local,
             router,
             router_log,
@@ -410,7 +418,13 @@ impl TwoSessions {
     }
 
     fn established(&self) -> bool {
-        self.client.is_established() && self.router.is_established()
+        let established = |key: Actions| self.read(key, |session| session.is_established());
+        established(self.client) == Some(true) && established(self.router) == Some(true)
+    }
+
+    /// What `f` reads of the session `key` names; `None` once its task has let its actions go.
+    fn read<R>(&self, key: Actions, f: impl FnOnce(&HeldActions) -> R) -> Option<R> {
+        self.runtime.held(key).with(f)
     }
 
     /// Pump until `done` holds, at most `passes` times; the number taken.
@@ -443,11 +457,10 @@ impl TwoSessions {
 
     /// The client answers: a Put it sends reaches the router intact.
     fn client_put_reaches_the_router(&self, payload: &[u8]) -> bool {
-        if self
-            .client
-            .send_push_literal("uni/k", payload, true)
-            .is_err()
-        {
+        let sent = self.read(self.client, |client| {
+            client.send_push_literal("uni/k", payload, true)
+        });
+        if !matches!(sent, Some(Ok(_))) {
             return false;
         }
         self.pump_until(64, |s| {
@@ -635,7 +648,10 @@ pub fn unicast_close(link: &Rc<LwipLink>) -> Result<String, String> {
     s.pump_until(64, |s| s.established() && s.group_puts() == 1)
         .ok_or_else(|| String::from("both sessions up, the member heard: not reached"))?;
 
-    s.router.send_close_with_reason(CloseReason::Generic);
+    s.read(s.router, |router| {
+        router.send_close_with_reason(CloseReason::Generic)
+    })
+    .ok_or_else(|| String::from("the router's session ended before it could close"))?;
     let passes = s
         .pump_until(64, |s| s.client_task.is_finished())
         .ok_or_else(|| String::from("the client session did not end on the router's Close"))?;
