@@ -20009,7 +20009,7 @@ async fn under_block_a_full_lane_holds_and_the_drain_admits_in_order_when_room_c
 #[cfg(feature = "transport-unicast")]
 #[test]
 fn a_subscription_takes_the_overload_answer_of_the_session_unless_it_says_its_own() {
-    use wz_session_core::policy::{SessionPolicy, SubscriberOverload};
+    use wz_session_core::policy::SubscriberOverload;
     const ALL: [SubscriberOverload; 3] = [
         SubscriberOverload::Block,
         SubscriberOverload::Reject,
