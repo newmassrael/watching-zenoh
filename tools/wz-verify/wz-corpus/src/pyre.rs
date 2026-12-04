@@ -299,12 +299,26 @@ impl Re {
     /// The pattern as Python source writes it, with the flags passed to `re.compile` (inline
     /// flags at its start are read as well).
     pub fn new(pattern: &str, flags: Flags) -> Re {
+        Re::compile(pattern, flags, None)
+    }
+
+    /// [`Re::new`] with the backtracking VM's limit set, as a test sets it to reach the limit.
+    #[cfg(test)]
+    fn with_backtrack_limit(pattern: &str, flags: Flags, limit: usize) -> Re {
+        Re::compile(pattern, flags, Some(limit))
+    }
+
+    fn compile(pattern: &str, flags: Flags, backtrack_limit: Option<usize>) -> Re {
         let (body, flags) = leading_flags(pattern, flags);
         let (rust, _) = translate(body, flags, false);
         let (native, dollar) = translate(body, flags, true);
         let bounds = has_bound(body);
         let build = |p: String| {
-            Regex::new(&p).unwrap_or_else(|e| {
+            let mut builder = fancy_regex::RegexBuilder::new(&p);
+            if let Some(limit) = backtrack_limit {
+                builder.backtrack_limit(limit);
+            }
+            builder.build().unwrap_or_else(|e| {
                 panic!("the pattern {pattern:?} (as {p:?}) does not compile: {e}")
             })
         };
@@ -916,8 +930,11 @@ mod tests {
     #[test]
     fn pyre_an_engine_limit_is_an_error_never_no_match() {
         // Overlapping alternatives the backtracking VM runs (the lookahead keeps the pattern
-        // off the automaton) exhaust its backtrack limit on 40 repetitions of "ab".
-        let re = Re::new(r"(a|b|ab)*(?=c)", NONE);
+        // off the automaton) exhaust a backtrack limit of 50 on 40 repetitions of "ab".
+        let re = Re::with_backtrack_limit(r"(a|b|ab)*(?=c)", NONE, 50);
+        assert!(Re::with_backtrack_limit("ab", NONE, 50)
+            .search("xab")
+            .is_some());
         let text = "ab".repeat(40);
         let refused = re.try_search(&text).unwrap_err().to_string();
         assert!(refused.contains("(a|b|ab)*(?=c)"), "{refused}");
