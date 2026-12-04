@@ -432,9 +432,10 @@ impl Gate for MulticastStopWiring {
 
 #[cfg(test)]
 mod tests {
-    use super::{audit, last_argument, report, strip_test_module, MulticastStopWiring};
+    use super::{audit, last_argument, report, shipped, strip_test_module, MulticastStopWiring};
     use crate::gate::{Context, Gate};
     use std::path::PathBuf;
+    use wz_corpus::Corpus;
 
     const ENTRY: &str =
         "pub async fn drive_multicast_session(cfg: Cfg, stop: Option<watch::Receiver<bool>>) {}\n\
@@ -465,7 +466,7 @@ mod tests {
     #[test]
     fn multicast_stop_wiring_gate_refuses_each_unwired_shape() {
         let host = "fn f() {\n    run_multicast_session(Cfg { max_iters: None });\n    \
-                    drive_multicast_session(Cfg { max_iters: None }, None /* no */);\n    \
+                    drive_multicast_session(Cfg { max_iters: None }, None,);\n    \
                     drive_multicast_session(Cfg { max_iters: None }, Some(rx));\n    \
                     drive_multicast_session(Cfg { max_iters: Some(3) }, None);\n}\n";
         let (population, violations, _) = audit(files(host));
@@ -495,12 +496,18 @@ mod tests {
             strip_test_module(host).lines().count(),
             host.lines().count()
         );
-        let mut outside = files("");
-        outside.push((
-            "crates/b/tests/t.rs".to_string(),
-            "loop { run_multicast_session(Cfg { max_iters: None }); }".to_string(),
-        ));
-        assert!(audit(outside).0.is_empty());
+        let corpus = Corpus::in_memory([
+            ("crates/a/src/drive.rs", ENTRY),
+            (
+                "crates/b/tests/t.rs",
+                "loop { run_multicast_session(Cfg { max_iters: None }); }",
+            ),
+            ("vendor/x/src/lib.rs", "fn x() {}"),
+            ("crates/a/src/notes.md", "x"),
+        ]);
+        let shipped = shipped(&corpus).unwrap();
+        assert_eq!(shipped.len(), 1);
+        assert!(audit(shipped).0.is_empty());
     }
 
     #[test]
