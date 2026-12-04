@@ -13935,6 +13935,16 @@ layer_c1nh_no_heap_after_open() {
     _runci_leg measure -- _runci_guarded_test "C1nh no heap after open" 1 \
         env "${limit_env[@]}" cargo test -p wz-capi-pico "${args[@]}" \
         "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1
+    # The release's batches are wider than zenoh-pico's own, so this is the build whose program
+    # links carry a frame wider than one batch of 2,048: the measurement's pipe hands such a frame
+    # in parts, and a link's bound, which the resolver derives from the two batches, holds a whole
+    # batch of either kind.
+    _runci_leg bounds_pipe --after measure -- _runci_guarded_test "C1nh a frame past the bound" 1 \
+        env "${limit_env[@]}" cargo test -p wz-capi-pico "${args[@]}" "${WZ_TEST_ARGS[@]}" \
+        a_frame_longer_than_the_receiving_links_bound_crosses_the_pipe -- --test-threads=1
+    _runci_leg bounds_link --after measure -- _runci_guarded_test "C1nh a whole batch a link" 1 \
+        env "${limit_env[@]}" cargo test -p wz-runtime-coop --features app-link --lib \
+        the_builds_bound_carries_a_whole_batch_of_either_kind
     # The library without `std` brings its own allocator and panic handler, so no Rust test links
     # it: a C program built against it in its single-threaded arm counts what each of its two
     # processes allocates from the open on, in a reading of its own, which the gate reads with the
