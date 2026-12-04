@@ -113,6 +113,11 @@ advanced publisher's block and subscriber host (the advanced lane's).
 
 ## 4. The target structure
 
+**Amended by D1** (`docs/design/receive-one-reader.md`, section 4.5). The one turn's look per due
+face below is replaced by the life on events: a face is looked at where its life's entry of the
+session's timers comes or an event of its own asks, and the read waits on one bound of those
+timers, not on dues gathered from the rows a pass.
+
 Per `twin-budget.md` 3.0 (L0, and the concurrency rule):
 
 - **The platform is a set of calls.** The allocator, the clock, the sleep and the socket wait are

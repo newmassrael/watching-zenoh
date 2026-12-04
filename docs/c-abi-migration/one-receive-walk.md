@@ -117,9 +117,11 @@ Per `twin-budget.md` section 3.0, L3:
    are deleted. What is left of the owned path is the projection of a lent record the lent form
    cannot carry (a payload in shared-memory slices, a key past the bounded buffer, a timestamp
    stack), which the tokio runtime delivers and the C library refuses (`rx-lent-only`).
-   `dispatch_unit_in`, `read_unit_in` and `decode_unit_in` (`wz-session-core/src/drive.rs`) are
-   not a copying receive and stay: they are the no-alloc build's in-place read of a unit that is
-   not a `Frame` (a handshake), which the control read (`dispatch_unit_borrowed`) calls.
+   A unit that is not a `Frame` (a handshake, a KeepAlive, a Close, a refused JOIN or OAM) is
+   read where it lies by one reader in every build, with an allocator or without
+   (`inbound::read_control`, judged by `drive::read_control_in_place`): the no-alloc build's
+   owned decode of such a unit into an `InboundFrame` slot (`dispatch_unit_borrowed`,
+   `read_unit_in`, `decode_unit_in`, `decide_unit_in`) is deleted.
 
 ## 4. What the structure deletes, and the steps
 
