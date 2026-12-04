@@ -392,6 +392,28 @@ pub fn latest_verdict(root: &Path, lane_id: &str, digest: &str) -> Result<Option
         .last())
 }
 
+/// `verdicts_of`: the measured verdicts of one key's receipts, oldest first.
+pub fn verdicts_of(recs: &[J]) -> Vec<String> {
+    recs.iter()
+        .filter_map(verdict_of)
+        .filter(|v| matches!(*v, "pass" | "fail"))
+        .map(str::to_string)
+        .collect()
+}
+
+/// `standing`: what one key's verdicts say together; a key holding a pass and a fail is
+/// "flaky" whichever came last, and a flaky key is never a pass.
+pub fn standing(verdicts: &[String]) -> Option<&'static str> {
+    let pass = verdicts.iter().any(|v| v == "pass");
+    let fail = verdicts.iter().any(|v| v == "fail");
+    match (pass, fail) {
+        (true, true) => Some("flaky"),
+        _ => verdicts
+            .last()
+            .map(|v| if v == "pass" { "pass" } else { "fail" }),
+    }
+}
+
 /// `clone_id`: a random id for this clone, made once; it names no host, path or person.
 pub fn clone_id(root: &Path) -> Result<String, Error> {
     let path = store_root(root)?.join(CLONE_ID);
@@ -483,6 +505,14 @@ impl Plan {
         self.rows
             .iter()
             .filter(|r| r.state == "run")
+            .map(|r| r.id.clone())
+            .collect()
+    }
+
+    pub fn flaky(&self) -> Vec<String> {
+        self.rows
+            .iter()
+            .filter(|r| r.state == "flaky")
             .map(|r| r.id.clone())
             .collect()
     }
@@ -578,25 +608,32 @@ pub fn make_tier_plan(
         }
         let held = held_by(lane, tier)?;
         let digest = provider.digest(&head_sha, lane_id, None)?;
-        let last = latest_verdict(root, lane_id, &digest)?;
-        let verdict = last.as_ref().and_then(verdict_of).map(str::to_string);
+        let measured: Vec<J> = receipts(root, lane_id, &digest)?
+            .into_iter()
+            .filter(|r| matches!(verdict_of(r), Some("pass" | "fail")))
+            .collect();
+        let stands = standing(&verdicts_of(&measured));
+        let last = measured.last().cloned();
         let state = if mode == "all" {
             "run"
         } else if mode == "only-red" {
-            if verdict.as_deref() != Some("fail") {
-                continue;
+            match stands {
+                Some("fail") => "run",
+                Some("flaky") => "flaky",
+                _ => continue,
             }
-            "run"
         } else if base_lanes.contains_key(lane_id)
             && provider.digest(&base_sha, lane_id, Some(&head_sha))? == digest
         {
             "unchanged"
-        } else if verdict.as_deref() == Some("pass") {
+        } else if stands == Some("flaky") {
+            "flaky"
+        } else if stands == Some("pass") {
             "inherited"
         } else {
             "run"
         };
-        let state = if state == "run" && !held {
+        let state = if matches!(state, "run" | "flaky") && !held {
             "postsubmit"
         } else {
             state
@@ -649,6 +686,12 @@ pub fn describe(row: &Row) -> String {
         ("postsubmit", _) => {
             return format!(
                 "  postsubmit {id}  tier postsubmit: judged on main after the landing, not here"
+            )
+        }
+        ("flaky", _) => {
+            return format!(
+                "  flaky      {id}  passed and failed at digest {}; not run again here",
+                head_chars(&row.digest, 12)
             )
         }
         ("unchanged", _) => {
@@ -900,7 +943,16 @@ pub fn record(
             String::new()
         };
         out(&format!("  {verdict:<10} {lane_id}{shown}"));
-        if verdict != "pass" {
+        let digest = py::py_str(receipt.get("digest"));
+        if verdict == "pass"
+            && standing(&verdicts_of(&receipts(root, lane_id, &digest)?)) == Some("flaky")
+        {
+            out(&format!(
+                "  flaky      {lane_id}  passed and failed at digest {}; change its inputs to clear it",
+                head_chars(&digest, 12)
+            ));
+            failed += 1;
+        } else if verdict != "pass" {
             failed += 1;
         }
     }
@@ -933,7 +985,12 @@ pub fn summary_lines(
                         ))
                     }
                 };
-                (field(last, "verdict"), executor)
+                let verdict = if r.state == "flaky" {
+                    "flaky".to_string()
+                } else {
+                    field(last, "verdict")
+                };
+                (verdict, executor)
             }
         };
         out.push(format!("{} {} {verdict} {executor}", r.id, r.digest));

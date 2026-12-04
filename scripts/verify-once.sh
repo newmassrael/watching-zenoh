@@ -36,8 +36,9 @@
 # It refuses a dirty or untracked tree: bx ships the working state, and a receipt binds
 # to committed bytes.
 #
-# Exit codes: 0 every lane the branch moved has a pass at its digest; 1 a lane failed
-# or was not measured, or (--plan, --check) a lane is still to run; 2 usage, a dirty tree, no bx, or a plan that could not
+# Exit codes: 0 every lane the branch moved has a pass at its digest; 1 a lane failed,
+# was not measured or is flaky (it passed and failed at the same digest, which no run
+# there clears), or (--plan, --check) a lane is still to run; 2 usage, a dirty tree, no bx, or a plan that could not
 # be made; 3 --all refused because the store already judged these inputs.
 set -euo pipefail
 
@@ -137,7 +138,8 @@ fi
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
-plan_args=(plan --mode "$mode" --base "$base" --head "$head" --ids-out "$work/ids")
+plan_args=(plan --mode "$mode" --base "$base" --head "$head" --ids-out "$work/ids"
+    --flaky-out "$work/flaky")
 if [[ -n "$reason" ]]; then
     plan_args+=(--reason "$reason")
 fi
@@ -151,6 +153,11 @@ case "$plan_rc" in
 1) ;;
 3)
     exit 3
+    ;;
+4)
+    echo "verify-once: no lane is to run, and a lane is flaky at its digest (above): it passed" >&2
+    echo "             and failed at these inputs, so it has no pass here; change its inputs" >&2
+    exit 1
     ;;
 *)
     echo "verify-once: no plan was made (exit $plan_rc; the lines above say why)" >&2
@@ -214,6 +221,11 @@ python3 -I "$ledger" "${record_args[@]}" || record_rc=$?
 if [[ $record_rc -ne 0 ]]; then
     echo "verify-once: a lane failed or was not measured (above); repair it and run" >&2
     echo "             \`bash scripts/verify-once.sh --only-red\`" >&2
+    exit 1
+fi
+if [[ -s "$work/flaky" ]]; then
+    echo "verify-once: the lanes that ran passed, and $(tr ',' ' ' <"$work/flaky") is flaky at its" >&2
+    echo "             digest (above): it passed and failed at these inputs; change its inputs" >&2
     exit 1
 fi
 echo "verify-once: every lane the branch moved has a pass at its digest"
