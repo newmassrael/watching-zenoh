@@ -22,6 +22,8 @@
         {
           "config": "TransportChart.cfg",
           "expect": "holds",
+          "states": 54628,
+          "depth": 27,
           "outside": [
             "departure.told",
             "dial.ended",
@@ -220,7 +222,8 @@
       "runs": [
         {
           "config": "TransportSeam.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 12544
         }
       ]
     },
@@ -231,7 +234,8 @@
       "runs": [
         {
           "config": "SessionSeam.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 12
         }
       ]
     }
