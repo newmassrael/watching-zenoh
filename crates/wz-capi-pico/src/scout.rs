@@ -1116,7 +1116,7 @@ impl<'a> ScoutConfig<'a> {
                 .and_then(|n| u8::try_from(n).ok())
                 .unwrap_or(SCOUTING_WHAT_DEFAULT),
             budget_ms: config_number(get(Z_CONFIG_SCOUTING_TIMEOUT_KEY))
-                .unwrap_or(SCOUTING_TIMEOUT_DEFAULT_MS),
+                .map_or(SCOUTING_TIMEOUT_DEFAULT_MS, u64::from),
             locator: get(Z_CONFIG_MULTICAST_LOCATOR_KEY).unwrap_or(MULTICAST_LOCATOR_DEFAULT),
             zid: crate::session::stated_zid(cfg.and_then(|c| c.get(Z_CONFIG_SESSION_ZID_KEY)))?,
         })
@@ -1132,12 +1132,16 @@ fn config_text(cfg: Option<&ConfigState>, key: u8) -> Option<&str> {
     cfg?.get(key).map(str::trim_ascii)
 }
 
-/// A scout config's number, as `str::parse` reads an unsigned one, or `None` for a value that
-/// states none. Out of line: both numeric keys are read through it, where a reader of each width
-/// inlined at each was a copy of the integer reader for each.
+/// A scout config's number, as `str::parse` reads a `u32`, or `None` for a value that states
+/// none. A `u32` because the budget is one in zenoh-pico's options (`z_scout_options_t`'s
+/// `timeout_ms`) and its config read is cast to one (`vendor/zenoh-pico/src/api/api.c` @
+/// `timeout = (uint32_t)strtoul(opt_as_str, NULL, 10);`), and because the image links the reader of
+/// that width already, out of line, which a reader of another width inlined here would copy. A
+/// value past it states none and leaves the default, where zenoh-pico's cast would wrap it to
+/// another budget. Out of line: both numeric keys are read through it.
 #[inline(never)]
-fn config_number(text: Option<&str>) -> Option<u64> {
-    text?.parse::<u64>().ok()
+fn config_number(text: Option<&str>) -> Option<u32> {
+    text?.parse::<u32>().ok()
 }
 
 /// The locators a `z_open` whose config names none opens on: pico's `_z_locators_by_scout`,
@@ -1490,6 +1494,21 @@ mod tests {
             Ok((SCOUTING_WHAT_DEFAULT, SCOUTING_TIMEOUT_DEFAULT_MS)),
             "a no-break space is no ASCII whitespace"
         );
+    }
+
+    /// The scout's budget is read at the width zenoh-pico's options give it: the most a `u32`
+    /// holds is taken, and a number past it states none and leaves the default. Turned red by a
+    /// budget read at another width, which takes a number past it or refuses one within it.
+    #[test]
+    fn a_scout_budget_is_read_at_the_width_of_picos_options() {
+        let budget = |text: &str| {
+            let mut cfg = ConfigState::default();
+            cfg.insert(Z_CONFIG_SCOUTING_TIMEOUT_KEY, text);
+            ScoutConfig::read(Some(&cfg)).map(|read| read.budget_ms)
+        };
+        assert_eq!(budget("4294967295"), Ok(u64::from(u32::MAX)));
+        assert_eq!(budget("4294967296"), Ok(SCOUTING_TIMEOUT_DEFAULT_MS));
+        assert_eq!(budget("0"), Ok(0));
     }
 
     /// The scout's `what` is the number its value names when it fits a byte, read as `u8`'s own
