@@ -792,7 +792,12 @@ unsafe fn answer_cache_with<F: wz_ext_pubsub::advanced_cache::TimeFilter>(
 ///
 /// # Safety
 /// `place` is the object of a live advanced publisher's place.
-#[cfg(all(test, not(feature = "engine-tokio")))]
+#[cfg(all(
+    test,
+    not(feature = "engine-tokio"),
+    feature = "peer",
+    feature = "config-policy"
+))]
 pub(crate) unsafe fn cache_reads_time_grammar(place: *mut AdvPubState) -> bool {
     // SAFETY: the caller's.
     unsafe { (*crate::object_slot::kept_at::<AdvPubState, AdvPubKept>(place)).time_grammar }

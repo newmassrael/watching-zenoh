@@ -50,14 +50,15 @@
 //! long as its session is. The time base itself is never freed: when its last hold goes it returns
 //! to a pool a later one is taken from, so a reference never dangles, and a reference that
 //! outlives the holds it was taken under reads the time base as past every deadline. Whatever
-//! still waits on it then ends, and nothing reads another program's time through it. Each time
-//! base has its place in the pool from when it is made, so the last hold's going takes no memory,
-//! whichever hold that is.
+//! still waits on it then ends, and nothing reads another program's time through it. The pool is a
+//! list threaded through the time bases, so the last hold's going takes no memory, whichever hold
+//! that is.
 
 use core::fmt;
 use core::future::Future;
+use core::mem::MaybeUninit;
 use core::pin::Pin;
-use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 use core::task::{Context, Poll, Waker};
 
 use alloc::boxed::Box;
@@ -158,16 +159,17 @@ pub enum RoomRefused {
     Full,
 }
 
-/// The wakers taken from the tables under their lock, to wake after it.
+/// The wakers taken from the tables under their lock, to wake after it: the first `len` slots
+/// hold one each, and the rest were never written, so making a batch writes nothing but its length.
 struct WakeBatch {
-    wakers: [Option<Waker>; WAKE_BATCH],
+    wakers: [MaybeUninit<Waker>; WAKE_BATCH],
     len: usize,
 }
 
 impl WakeBatch {
     const fn new() -> Self {
         Self {
-            wakers: [const { None }; WAKE_BATCH],
+            wakers: [const { MaybeUninit::uninit() }; WAKE_BATCH],
             len: 0,
         }
     }
@@ -178,18 +180,30 @@ impl WakeBatch {
 
     /// Keep `waker`; the caller has seen the batch is not full.
     fn push(&mut self, waker: Waker) {
-        self.wakers[self.len] = Some(waker);
+        self.wakers[self.len].write(waker);
         self.len += 1;
+    }
+
+    /// The wakers kept, in the order kept, each to be read once: the batch keeps none after this,
+    /// so a waker that unwinds as it runs leaves the rest to leak, never to be read again.
+    fn take_kept(&mut self) -> impl Iterator<Item = Waker> + '_ {
+        let len = core::mem::replace(&mut self.len, 0);
+        self.wakers[..len].iter().map(|slot| {
+            // SAFETY: each of the first `len` slots was written by `push`, and the length was set
+            // to zero before any is read, so none is read twice.
+            unsafe { slot.assume_init_read() }
+        })
     }
 
     /// Wake every waker kept, in the order kept, and keep none.
     fn wake_all(&mut self) {
-        for slot in &mut self.wakers[..self.len] {
-            if let Some(waker) = slot.take() {
-                waker.wake();
-            }
-        }
-        self.len = 0;
+        self.take_kept().for_each(Waker::wake);
+    }
+}
+
+impl Drop for WakeBatch {
+    fn drop(&mut self) {
+        self.take_kept().for_each(drop);
     }
 }
 
@@ -333,15 +347,6 @@ impl Sleepers {
         Some(watcher)
     }
 
-    /// Take the watch made last out of its table.
-    fn pop_watch(&mut self) -> Option<Watcher> {
-        let watcher = self.watching.pop()?;
-        if watcher.roomed {
-            self.watch_slots.give();
-        }
-        Some(watcher)
-    }
-
     /// Keep in `batch` the wakers of the watches made after the one `after` names (every watch
     /// for `None`), which stay, and then of the waits whose time has come by `now`, earliest first,
     /// which leave their table: whether the batch filled with some left for another.
@@ -371,20 +376,11 @@ impl Sleepers {
         false
     }
 
-    /// Keep in `batch` the wakers of every wait, earliest first, and then of every watch, each of
-    /// which leaves its table: whether the batch filled with some left for another.
-    fn take_all(&mut self, batch: &mut WakeBatch) -> bool {
-        while !batch.is_full() {
-            let next = match self.pop_wait() {
-                Some(sleeper) => Some(sleeper.waker),
-                None => self.pop_watch().map(|watcher| watcher.waker),
-            };
-            let Some(waker) = next else {
-                return false;
-            };
-            batch.push(waker);
-        }
-        !self.waiting.is_empty() || !self.watching.is_empty()
+    /// Take every watch out of its table, to let go of after the lock. For the end of a lease: no
+    /// room remains then (each is a hold), so no slot of a watch is set aside or taken after it.
+    fn let_go_of_watches(&mut self) -> Vec<Watcher> {
+        self.watch_slots = Slots::NONE;
+        core::mem::take(&mut self.watching)
     }
 }
 
@@ -395,39 +391,37 @@ struct TimeBase {
     last_ns: AtomicU64,
     holders: AtomicUsize,
     sleepers: Mutex<Sleepers>,
+    /// The next time base of the pool's list while this one is in it, null at the list's end;
+    /// read and written under the pool's lock alone ([`Pool`]).
+    next_free: AtomicPtr<TimeBase>,
 }
 
-/// The time bases no hold has, which the next one made is taken from, and how many were ever made.
+/// The time bases no hold has, which the next one made is taken from: a list threaded through
+/// them, so a return writes a link in the time base itself and takes no memory, though the hold
+/// that went may be a session's that took none once it opened.
 struct Pool {
-    free: Vec<&'static TimeBase>,
-    made: usize,
+    free: Option<&'static TimeBase>,
 }
 
 impl Pool {
-    /// A time base no hold has: a pooled one, or one made now with its place in the pool taken
-    /// with it, so that its return ([`Self::give_back`]) never grows the pool.
+    /// A time base no hold has: the first of the list, or one made now.
     fn take(&mut self) -> &'static TimeBase {
-        if let Some(base) = self.free.pop() {
-            return base;
-        }
-        self.made += 1;
-        // The pool is empty when nothing is popped, so this is a place for every base made.
-        self.free.reserve(self.made);
-        Box::leak(Box::new(TimeBase::new()))
+        let Some(base) = self.free else {
+            return Box::leak(Box::new(TimeBase::new()));
+        };
+        self.free = base.next_free();
+        base
     }
 
-    /// Take back `base`, whose last hold went, into the place it was given when it was made: no
-    /// memory is taken, though that hold may be a session's that took none once it opened.
+    /// Put `base`, whose last hold went, first in the list.
     fn give_back(&mut self, base: &'static TimeBase) {
-        self.free.push(base);
+        base.set_next_free(self.free);
+        self.free = Some(base);
     }
 }
 
 /// The pool of every time base made.
-static POOL: Mutex<Pool> = Mutex::new(Pool {
-    free: Vec::new(),
-    made: 0,
-});
+static POOL: Mutex<Pool> = Mutex::new(Pool { free: None });
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock()
@@ -443,7 +437,25 @@ impl TimeBase {
             last_ns: AtomicU64::new(0),
             holders: AtomicUsize::new(0),
             sleepers: Mutex::new(Sleepers::new()),
+            next_free: AtomicPtr::new(core::ptr::null_mut()),
         }
+    }
+
+    /// The time base after this one in the pool's list. Under the pool's lock, which orders it
+    /// after the link's write.
+    fn next_free(&self) -> Option<&'static TimeBase> {
+        let next = self.next_free.load(Ordering::Relaxed);
+        // SAFETY: the link is null or was written by `set_next_free` from a `&'static TimeBase`,
+        // and no time base is ever freed.
+        unsafe { next.as_ref() }
+    }
+
+    /// Link `next` after this time base in the pool's list. Under the pool's lock.
+    fn set_next_free(&self, next: Option<&'static TimeBase>) {
+        let next = next.map_or(core::ptr::null_mut(), |next| {
+            core::ptr::from_ref(next).cast_mut()
+        });
+        self.next_free.store(next, Ordering::Relaxed);
     }
 
     /// Install `program` under a new lease, for its first hold; the lease.
@@ -458,7 +470,9 @@ impl TimeBase {
     }
 
     /// The time under `lease`: the program's reading held monotonic, or `u64::MAX` once the lease
-    /// is over.
+    /// is over. One body for every reader (a session's clock, the word, a wait's poll): inlined,
+    /// its lock and its raise of the mark are linked into each.
+    #[inline(never)]
     fn now_ns(&self, lease: u64) -> u64 {
         let installed = self.installed.read();
         let Some(program) = installed
@@ -479,7 +493,14 @@ impl TimeBase {
     /// first. The wakers run with no lock of the time base held: a woken task may poll at once on
     /// another thread.
     fn wake_due(&self, lease: u64) {
-        let now = self.now_ns(lease);
+        self.wake(self.now_ns(lease));
+    }
+
+    /// Wake every watch, and every wait whose time has come by `now`, which leaves its table, a
+    /// batch at a time, each batch with no lock of the time base held. One body for the word and
+    /// the retirement, which wakes at the end of time.
+    #[inline(never)]
+    fn wake(&self, now: u64) {
         let mut after = None;
         let mut batch = WakeBatch::new();
         loop {
@@ -550,14 +571,9 @@ impl TimeBase {
             installed.program.take()
         };
         drop(program);
-        let mut batch = WakeBatch::new();
-        loop {
-            let more = locked(&self.sleepers).take_all(&mut batch);
-            batch.wake_all();
-            if !more {
-                return;
-            }
-        }
+        self.wake(u64::MAX);
+        let watching = locked(&self.sleepers).let_go_of_watches();
+        drop(watching);
     }
 }
 
@@ -1089,6 +1105,37 @@ mod tests {
         );
     }
 
+    /// The end of a lease wakes each watch once more and lets go of it, and the next lease's room
+    /// has every slot it sets aside, whatever watch of a room the last one left. A base of the
+    /// test's own, so no other test's hold takes it from the pool. Turned red by a retirement that
+    /// keeps the watches (their wakers held) or leaves their slots taken.
+    #[test]
+    fn the_end_of_a_lease_lets_go_of_its_watches_and_their_slots() {
+        let base: &'static TimeBase = Box::leak(Box::new(TimeBase::new()));
+        let first = base.install(Box::new(SetTime(Arc::new(AtomicU64::new(0)))));
+        let (woken, waker) = wakes();
+        {
+            let mut sleepers = locked(&base.sleepers);
+            sleepers.set_aside(0, 1).expect("the heap gives the slot");
+            let placed = sleepers.place_watch_in_room(waker.clone());
+            assert!(placed.is_some(), "CONTROL: the room's slot");
+            // The room goes while its watch stays, as a watch that outlives its room does.
+            sleepers.give_back(0, 1);
+        }
+        base.retire();
+        assert_eq!(woken.0.load(Ordering::SeqCst), 1, "the end woke the watch");
+        assert_eq!(Arc::strong_count(&woken), 2, "the end let go of the watch");
+
+        let second = base.install(Box::new(SetTime(Arc::new(AtomicU64::new(0)))));
+        assert_ne!(first, second);
+        let mut sleepers = locked(&base.sleepers);
+        sleepers.set_aside(0, 1).expect("the heap gives the slot");
+        assert!(
+            sleepers.place_watch_in_room(waker.clone()).is_some(),
+            "the next lease's room has its slot"
+        );
+    }
+
     /// A waker that writes its name into a log shared by several, in the order they are woken.
     struct Logs {
         name: u64,
@@ -1253,9 +1300,8 @@ mod tests {
         assert_eq!(ended.0.load(Ordering::SeqCst), many, "every wait due, once");
     }
 
-    /// The last hold of a time base goes with no memory taken, however many go at once: each base
-    /// has its place in the pool from when it was made. Turned red by a pool that grows as a base
-    /// comes back to it.
+    /// The last hold of a time base goes with no memory taken, however many go at once: the pool
+    /// is a list through the bases. Turned red by a pool that grows as a base comes back to it.
     #[test]
     fn the_last_holds_go_back_to_the_pool_with_no_memory_taken() {
         // More bases than every other test of the binary holds, so a pool that grew as they came
@@ -1273,6 +1319,37 @@ mod tests {
             0,
             "a base's return to the pool took memory"
         );
+    }
+
+    /// A base given back is the next one taken, the last given back first, and a pool with none
+    /// makes one. A pool of the test's own, so no other test's hold takes from it. Turned red by a
+    /// return that does not link the base in, or a take that does not unlink it.
+    #[test]
+    fn a_time_base_given_back_is_the_next_one_taken() {
+        let mut pool = Pool { free: None };
+        let first = pool.take();
+        let second = pool.take();
+        assert!(!core::ptr::eq(first, second), "CONTROL: two bases made");
+        pool.give_back(first);
+        pool.give_back(second);
+        assert!(core::ptr::eq(pool.take(), second));
+        assert!(core::ptr::eq(pool.take(), first));
+        let made = pool.take();
+        assert!(!core::ptr::eq(made, first) && !core::ptr::eq(made, second));
+    }
+
+    /// A batch dropped before its wake lets go of the wakers it kept and wakes none of them.
+    /// Turned red by a batch whose drop leaves its written slots unread.
+    #[test]
+    fn a_batch_dropped_before_its_wake_lets_its_wakers_go() {
+        let (woken, waker) = wakes();
+        let mut batch = WakeBatch::new();
+        batch.push(waker.clone());
+        batch.push(waker.clone());
+        assert_eq!(Arc::strong_count(&woken), 4, "CONTROL: the batch holds two");
+        drop(batch);
+        assert_eq!(Arc::strong_count(&woken), 2);
+        assert_eq!(woken.0.load(Ordering::SeqCst), 0);
     }
 
     #[test]

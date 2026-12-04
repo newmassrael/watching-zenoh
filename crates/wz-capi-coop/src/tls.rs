@@ -36,7 +36,6 @@ use alloc::vec::Vec;
 
 use wz_platform::os::Mutex;
 use wz_platform::tls_material::{CapiTlsConfig, SessionTls, TlsRole};
-use wz_runtime_coop::erased_socket::{ErasedSocket, SOCKET_WORDS};
 use wz_runtime_coop::locator_text::{parse_listen_locator, parse_locator};
 use wz_runtime_coop::session_drive::{LinkOpenError, Locator};
 use wz_runtime_coop::stream_link::{StreamDial, StreamListen, StreamSocket};
@@ -498,17 +497,6 @@ where
     pub fn listen_roots(&self) -> Option<&'static Trust> {
         self.listen_roots
     }
-}
-
-/// Whether the stream of a `tls/` link over the streams `D` dials fits the place every link holds
-/// its socket in (`SOCKET_WORDS`). The composer of a host's links states it of the host's dial
-/// in a constant, so the build is refused when it is checked, where a link's own refusal is met
-/// only where the link is made.
-pub const fn stream_fits_a_link<D: StreamDial>() -> bool
-where
-    D::Stream: 'static,
-{
-    ErasedSocket::<SOCKET_WORDS>::fits::<TlsStream<D::Stream>>()
 }
 
 impl<D: StreamDial + Copy, C: ClockSource + Clone> StreamDial for HostTls<D, C>
