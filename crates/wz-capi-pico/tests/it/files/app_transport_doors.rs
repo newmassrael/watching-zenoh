@@ -1467,8 +1467,8 @@ fn a_two_member_group_carries_a_put_and_a_get() {
 /// assertion red.
 ///
 /// Only a session that answers a peer's Interest on a unicast face has the case: the tokio engine,
-/// and the cooperative one built with `interest-answer`. Without it the cooperative engine answers
-/// none, as zenoh-pico's unicast session answers none, which the library's facts name
+/// and the cooperative one built with `interest-answer` and its policy on. Without it the
+/// cooperative engine answers none, as zenoh-pico's unicast session answers none, which the library's facts name
 /// (`BEYOND_PRESET_INTEREST_ANSWER`, `src/revision.rs`).
 #[cfg(all(
     feature = "liveliness-get",
@@ -1555,6 +1555,30 @@ mod living {
         keys
     }
 
+    /// The listener on `transport`, answering a peer's Interest. The cooperative engine answers
+    /// one only under the session's `interest-answer` policy, which upstream leaves off; a build
+    /// without the policy doors states it in its environment (`WZ_POLICY_INTEREST_ANSWER=on`).
+    unsafe fn open_answering(transport: *mut zext_owned_transport_t) -> z_owned_session_t {
+        let mut cfg = config_over(Z_CONFIG_LISTEN_KEY, LISTEN, transport);
+        #[cfg(all(feature = "config-policy", feature = "interest-answer"))]
+        assert_eq!(
+            wz_capi_pico::config_policy::zext_config_set_policy(
+                z_config_loan_mut(&mut cfg),
+                c"interest-answer".as_ptr(),
+                c"on".as_ptr()
+            ),
+            Z_OK,
+            "the listener answers a peer's Interest"
+        );
+        let mut session: z_owned_session_t = std::mem::zeroed();
+        assert_eq!(
+            z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
+            Z_OK,
+            "{LISTEN} opens over the program's transport"
+        );
+        session
+    }
+
     #[test]
     fn a_peers_liveliness_interest_is_answered_with_the_listeners_token() {
         let _program = crate::programs::admit();
@@ -1562,7 +1586,7 @@ mod living {
         let listening = make_transport(&pipe, Side::Listening);
         let dialling = make_transport(&pipe, Side::Dialling);
         unsafe {
-            let listener = open_over(Z_CONFIG_LISTEN_KEY, LISTEN, listening);
+            let listener = open_answering(listening);
             let dialler = open_over(Z_CONFIG_CONNECT_KEY, LISTEN, dialling);
             wait_for_peer(&dialler);
             let mut ke: z_view_keyexpr_t = std::mem::zeroed();
