@@ -2876,6 +2876,10 @@ layer_c0_test_discipline() {
     # the fleet as one unit per lane (docs/verdicts-in-the-fleet.md).
     _runci_leg runci_plan.selftest -- python3 scripts/lib/runci_plan.py --selftest
     _runci_leg runci_plan --after runci_plan.selftest -- python3 scripts/lib/runci_plan.py --check
+    # R4954 -- the reader of the cargo build shapes of these lanes (bx.toml's [checks.preflight],
+    # scripts/preflight-shapes.sh). Its selftest reads a dispatch script of its own and spawns
+    # nothing; its plan runs cargo metadata and the lanes' planners, so no leg here makes one.
+    _runci_leg preflight_shapes.selftest -- python3 scripts/lib/preflight_shapes.py --selftest
     # The landing queue's merge of the atomic store (bx.toml, [land.merge.atomic-store]) runs only
     # on the integrator, when an item's store meets the tip's, so a fault in it would first show
     # as an item refused or merged wrongly there. Its selftest drives each merge rule on stores it
