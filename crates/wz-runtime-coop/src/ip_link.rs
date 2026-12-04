@@ -44,15 +44,17 @@ use crate::session_drive::{
 
 /// A link the stack opens, of [`IpLink`]: a `udp/` link (a dial's, an acceptor's, or, in a build
 /// that listens on `udp/`, a port's peer's over its share of the port), a `tcp/` link over a plain
-/// stream or a `tls/` one over a secure channel, one body whatever the protocol and the socket.
-pub type BodyOf<N> = LinkBody<<N as CountKind>::Flag>;
+/// stream or a `tls/` one over a secure channel, one body whatever the protocol and the socket,
+/// holding its socket in the place `P` the stack's composer states.
+pub type BodyOf<N, P> = LinkBody<P, <N as CountKind>::Flag>;
 
 /// A link of an IP stack over its datagram sockets and its streams, counted as `N` counts a
 /// session's handles: the body of a link the stack opened, whatever the protocol its dial or its
 /// port named, or the one kind of link `X` the set it is read through adds beside the stack's
 /// ([`LinkBody::Added`]). One value in one cell, under one tag, so a stack's links are one type
-/// and one table of each trait where they are read behind one.
-pub type IpLink<N, X = NoLink> = LinkBody<<N as CountKind>::Flag, X>;
+/// and one table of each trait where they are read behind one. Its socket is held in the place `P`
+/// the stack's composer states ([`crate::erased_socket`]).
+pub type IpLink<N, P, X = NoLink> = LinkBody<P, <N as CountKind>::Flag, X>;
 
 /// The link `make` writes in `cell`, the cell `crate::ip_stack::heap_link` had for it, as the
 /// set `F` hands it to the session. The cell is had before `make` is built, so what `make`
@@ -61,12 +63,13 @@ pub type IpLink<N, X = NoLink> = LinkBody<<N as CountKind>::Flag, X>;
 /// it for a socket held in its words. A link refused is never made, and what `make` would have
 /// made it of is let go of where it lies.
 #[inline]
-pub(crate) fn open_link<N, F>(
-    cell: LinkCell<IpLink<N, F::Added>, N>,
-    make: impl FnOnce(&mut MaybeUninit<IpLink<N, F::Added>>) -> &mut IpLink<N, F::Added>,
-) -> crate::ip_stack::SetOpened<N, F>
+pub(crate) fn open_link<N, P, F>(
+    cell: LinkCell<IpLink<N, P, F::Added>, N>,
+    make: impl FnOnce(&mut MaybeUninit<IpLink<N, P, F::Added>>) -> &mut IpLink<N, P, F::Added>,
+) -> crate::ip_stack::SetOpened<N, P, F>
 where
     N: CountKind,
+    P: 'static,
     F: LinkSet<N>,
 {
     let whole = cell.made(make)?;
@@ -96,9 +99,10 @@ unsafe fn field_of<E, V>(whole: NonNull<E>) -> NonNull<V> {
 /// heap, written where it lies as a stack's link is in its cell, and handed back as the whole link
 /// the session sends through and as a handle on the held link, which the composer reads it by.
 #[cfg(any(feature = "ws", feature = "serial", feature = "unixpipe"))]
-impl<N, X, K> HoldsLink<X, N> for LinkBody<N::Flag, AddedLink<X, K>>
+impl<N, P, X, K> HoldsLink<X, N> for LinkBody<P, N::Flag, AddedLink<X, K>>
 where
     N: CountKind,
+    P: 'static,
     X: SessionDatagramLink + BoxedLinkDriver + 'static,
     K: AddedKinds,
 {
@@ -134,9 +138,10 @@ where
 /// stack's link is in its cell, and handed back as the whole link the session sends through and as
 /// a handle on the variant's field, which the composer reads it by.
 #[cfg(not(any(feature = "ws", feature = "serial", feature = "unixpipe")))]
-impl<N, X> HoldsLink<X, N> for LinkBody<N::Flag, X>
+impl<N, P, X> HoldsLink<X, N> for LinkBody<P, N::Flag, X>
 where
     N: CountKind,
+    P: 'static,
     X: SessionDatagramLink + BoxedLinkDriver + 'static,
 {
     unsafe fn hold(link: X) -> Option<HeldLink<Self, X, N>> {
@@ -523,7 +528,7 @@ where
 
 /// The cell of a link of the closed set that adds the kinds `X` and `K` ([`place_added`]).
 #[cfg(any(feature = "ws", feature = "serial", feature = "unixpipe"))]
-pub(crate) type AddedCell<N, X, K> = CellRc<IpLink<N, AddedLink<X, K>>, N>;
+pub(crate) type AddedCell<N, P, X, K> = CellRc<IpLink<N, P, AddedLink<X, K>>, N>;
 
 /// The added link of the kind `kind` names, a `V`, that `make` writes in a claimed cell of
 /// `cells`, as the whole link of the stack's one type.
@@ -532,18 +537,19 @@ pub(crate) type AddedCell<N, X, K> = CellRc<IpLink<N, AddedLink<X, K>>, N>;
 /// `kind` is the discriminant of the variant of [`AddedLink`] whose field is a `V`, and `make`
 /// leaves a whole `V` at the place it is handed.
 #[cfg(any(feature = "ws", feature = "serial", feature = "unixpipe"))]
-pub(crate) unsafe fn place_added<N, X, K, V>(
+pub(crate) unsafe fn place_added<N, P, X, K, V>(
     cells: &N::Cells,
     fits: bool,
     kind: u8,
     make: impl FnOnce(&mut MaybeUninit<V>) -> &mut V,
-) -> Result<AddedCell<N, X, K>, LinkOpenError>
+) -> Result<AddedCell<N, P, X, K>, LinkOpenError>
 where
     N: CountKind,
+    P: 'static,
     X: SessionDatagramLink + BoxedLinkDriver + 'static,
     K: AddedKinds,
 {
-    heap_link::<IpLink<N, AddedLink<X, K>>, N>(cells, fits)?
+    heap_link::<IpLink<N, P, AddedLink<X, K>>, N>(cells, fits)?
         // SAFETY: `ADDED` names the variant whose field is an `AddedLink`, and the caller's
         // contract names the variant of that link whose field is a `V`, which `make` leaves
         // whole.
@@ -556,7 +562,7 @@ where
 
 /// The added link's `ws/` kind, when the link is one.
 #[cfg(feature = "ws")]
-pub(crate) fn ws_of<C, X, K>(link: &LinkBody<C, AddedLink<X, K>>) -> Option<&K::Ws>
+pub(crate) fn ws_of<P, C, X, K>(link: &LinkBody<P, C, AddedLink<X, K>>) -> Option<&K::Ws>
 where
     C: CellFlag,
     K: AddedKinds,
@@ -569,7 +575,7 @@ where
 
 /// The added link's `serial/` kind, when the link is one.
 #[cfg(feature = "serial")]
-pub(crate) fn serial_of<C, X, K>(link: &LinkBody<C, AddedLink<X, K>>) -> Option<&K::Serial>
+pub(crate) fn serial_of<P, C, X, K>(link: &LinkBody<P, C, AddedLink<X, K>>) -> Option<&K::Serial>
 where
     C: CellFlag,
     K: AddedKinds,
@@ -582,7 +588,7 @@ where
 
 /// The added link's `unixpipe/` kind, when the link is one.
 #[cfg(feature = "unixpipe")]
-pub(crate) fn pipe_of<C, X, K>(link: &LinkBody<C, AddedLink<X, K>>) -> Option<&K::Pipe>
+pub(crate) fn pipe_of<P, C, X, K>(link: &LinkBody<P, C, AddedLink<X, K>>) -> Option<&K::Pipe>
 where
     C: CellFlag,
     K: AddedKinds,

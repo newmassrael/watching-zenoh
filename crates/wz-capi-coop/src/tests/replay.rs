@@ -785,7 +785,6 @@ fn a_face_taken_off_a_port_is_sent_the_initial_final_once_after_its_replay() {
 /// declaration was made in that window. Turned red, in a build that reaches no pace, by an
 /// announce that tells such a link at once (`fan_out`'s `synced`): the peer hears it
 /// twice.
-#[cfg(not(wz_round))]
 #[test]
 fn a_declaration_made_before_the_first_lap_is_told_once() {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -888,7 +887,7 @@ fn changes_made_while_no_link_is_lent_fail_nothing_and_the_next_lap_tells_what_s
 #[test]
 fn a_query_kept_across_a_redial_is_answered_on_no_link() {
     use std::sync::{Arc, Mutex};
-    use wz_capi_port::{HeldQueryId, QueryableSink};
+    use wz_capi_port::{QueryRow, QueryableSink};
 
     let first = Router::start(CatchAll::None);
     let port = first.port;
@@ -897,8 +896,9 @@ fn a_query_kept_across_a_redial_is_answered_on_no_link() {
         open_timeout_ms: 300,
         ..config(&first)
     });
-    let kept: Arc<Mutex<Option<HeldQueryId>>> = Arc::default();
+    let kept: Arc<Mutex<Option<QueryRow>>> = Arc::default();
     let slot = kept.clone();
+    let session = crate::EngineHold::downgrade(&engine);
     engine
         .declare_entity_on_wire(
             "demo/stale/**",
@@ -908,9 +908,9 @@ fn a_query_kept_across_a_redial_is_answered_on_no_link() {
                 history: false,
                 complete: false,
                 allowed_origin: Locality::Remote,
-                sink: QueryableSink::shared(move |query, _out, holder| {
-                    *slot.lock().unwrap() =
-                        holder.keep_query(query).expect("room to keep the query");
+                sink: QueryableSink::shared(move |_query, row| {
+                    let engine = session.upgrade().expect("the session answering its query");
+                    *slot.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
                 }),
             },
         )
@@ -932,13 +932,14 @@ fn a_query_kept_across_a_redial_is_answered_on_no_link() {
         !engine.peer_identities().is_empty()
     });
     let held = kept.lock().unwrap().take().expect("the kept query");
-    engine.reply_held(held, "demo/stale/a", &mut |out| {
+    let answered = engine.answer_query(held, "demo/stale/a", &mut |out| {
         let _ = out.send(wz_session_core::query_sink::AnswerParts::keyed(
             "demo/stale/a",
             b"late",
         ));
     });
-    engine.release_held(held);
+    assert_eq!(answered, Ok(()), "a kept query is answered, on no link");
+    engine.release_query(held);
     step_for(&engine, Duration::from_millis(200));
     assert!(
         second.seen(|s| s.answers.is_empty()),

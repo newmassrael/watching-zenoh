@@ -115,6 +115,17 @@ impl LinkRestriction {
         Ok(Self::Only(mask))
     }
 
+    /// A restriction to the links of the slots `mask` holds, one bit per slot, as [`Self::only`]
+    /// gathers them: refused when it holds none. Each bit of the word is a slot below
+    /// [`LINK_SLOTS`], so none is past them.
+    pub const fn of_mask(mask: u64) -> Result<Self, LinkRestrictionError> {
+        if mask == 0 {
+            Err(LinkRestrictionError::Empty)
+        } else {
+            Ok(Self::Only(mask))
+        }
+    }
+
     /// Whether the entity may use the link of `slot`. A link with no slot is allowed only by
     /// [`LinkRestriction::Any`].
     pub const fn allows(self, slot: Option<LinkSlot>) -> bool {
@@ -332,6 +343,27 @@ mod tests {
             !both.covers(LinkRestriction::Any),
             "a set covers no link outside it"
         );
+    }
+
+    /// A mask is the set of the slots it holds, as those slots named one by one gather it, and a
+    /// mask of no slot is refused as no slot named is. Turned red by a mask read as another set,
+    /// or by an empty mask taken as a set.
+    #[test]
+    fn a_mask_is_the_set_of_the_slots_it_holds() {
+        assert_eq!(
+            u32::from(LINK_SLOTS),
+            u64::BITS,
+            "every bit of a mask is a slot"
+        );
+        for mask in [1u64, 1 << 63, 0b1010_0110, u64::MAX] {
+            let named = (0..LINK_SLOTS).filter(|n| mask & (1u64 << n) != 0);
+            assert_eq!(LinkRestriction::of_mask(mask), LinkRestriction::only(named));
+        }
+        assert_eq!(
+            LinkRestriction::of_mask(0),
+            Err(LinkRestrictionError::Empty)
+        );
+        assert_eq!(LinkRestriction::of_mask(0), LinkRestriction::only([]));
     }
 
     #[test]

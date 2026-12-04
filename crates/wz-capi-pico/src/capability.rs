@@ -126,6 +126,9 @@ capabilities! {
     102 "multicast-beside-unicast"
     103 "declaration-refusal-excludes"
     104 "testing-doors"
+    105 "transfer-sender"
+    106 "transfer-receiver"
+    107 "concurrent-reads"
 }
 
 /// Whether this library was built with the capability `cap`; an id it does not know, 0

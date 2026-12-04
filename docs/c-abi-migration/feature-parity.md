@@ -176,6 +176,10 @@ engine then answers its groups and drops its links' Interests.
   `LINK_INTEREST_ANSWER` (`wz_capi_coop::engine::Core..::settle_links`) in `pico-api-coop-nostd`;
   its control is pending (`CONTROL_PENDING`) until a case builds the pico library with
   `interest-answer`.
+- Since `docs/design/d4-declarations-once.md` D4.5 a link's Interest is answered in its own arm
+  (`Dispatch::answer_link_interest`, `replay::answer_link`) and no settle is left:
+  `LINK_INTEREST_ANSWER` is in `REMOVED`, forbidden in every case of the engine, and a build
+  without `interest-answer` drops a link's Interest unread, the preset among them.
 - Tests: `a_subscriber_declared_after_a_peers_interest_is_answered_by_the_declaration` runs with
   the engine's `interest-answer` (it was the core's statement), and
   `a_build_without_the_answer_answers_no_interest_on_a_link` without it (it was without the core's
@@ -208,7 +212,9 @@ engine then answers its groups and drops its links' Interests.
   `wz-capi-coop`'s build script as the cfg `wz_interest_future`, which gates the registry's
   reconcile of a face's kept Interests (`Registry::reconcile_subscribers`, `reconcile_face`).
   `capability_cost_gate.py` forbids `reconcile_face` in `pico-api-coop-nostd`, its control pending
-  as `settle_links`' is.
+  as `settle_links`' is. Since D4.5 a kept Interest filters each declaration as it is told
+  (`SubscriberPeer::ask_declared`, `ask_retracted`) and `KEPT_INTEREST_RECONCILE` is in
+  `REMOVED`.
 - The capability `interest-future` (`deploy/wz-config.toml`, `Kconfig.capabilities`, the
   zenoh-pico defconfig `n`, `host-peer-ext` and `host-peer-raweth` `y`, `host-client-tcp-query`
   `n`), `interest-answer` implying it; `wz-capi-pico`, `wz-capi-core` and `wz-fuzz/pico-ext` name it,

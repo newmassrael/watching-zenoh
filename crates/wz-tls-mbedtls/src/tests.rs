@@ -12,8 +12,9 @@ use std::vec::Vec;
 use wz_session_core::credential_identity::zid_from_spki_der;
 
 use crate::channel::{
-    arena_peak, arena_peak_reset, key_store_slots, make_identity_der, pem, start, Identity, Io,
-    PemLabel, Role, Session, Step, Transport, Want, MADE_CERT_DER_MAX, MADE_KEY_DER_MAX,
+    arena_peak, arena_peak_reset, key_store_slots, make_identity_der, pem, start, Identity,
+    IdentitySlot, Io, PemLabel, Role, Session, Step, TlsError, Transport, Want, MADE_CERT_DER_MAX,
+    MADE_KEY_DER_MAX,
 };
 
 /// The library keeps process-wide state with no lock (the profile has one thread), and the test
@@ -248,6 +249,53 @@ fn both_ends_prove_their_keys_and_each_names_the_others_zid() {
             *ring.max_write.borrow() <= record_max,
             "every record {direction} fits the 1,500-byte send buffer"
         );
+    }
+}
+
+/// A slot is filled once: a make that fails leaves it to a later fill, and a fill after the one
+/// that made the identity is refused.
+#[test]
+fn an_identity_slot_fills_once_and_a_failed_fill_leaves_it_empty() {
+    let _library = library();
+    let slot: &'static IdentitySlot =
+        std::boxed::Box::leak(std::boxed::Box::new(IdentitySlot::new()));
+    assert!(slot.from_pem(c"not a certificate", c"not a key").is_err());
+    slot.generate(c"CN=wz-slot")
+        .expect("a failed fill leaves the slot to the next");
+    assert!(matches!(slot.generate(c"CN=wz-slot"), Err(TlsError::State)));
+    let again = std::ffi::CString::new("CN=wz-slot").expect("no NUL");
+    assert!(matches!(
+        slot.from_pem(&again, &again),
+        Err(TlsError::State)
+    ));
+}
+
+/// Two threads that fill one slot at once make one identity: one fill lends it and the other is
+/// refused, not lent the winner's.
+#[cfg(feature = "host-lock")]
+#[test]
+fn two_threads_filling_one_identity_slot_make_one_identity() {
+    use std::sync::Barrier;
+
+    let _library = library();
+    let slot: &'static IdentitySlot =
+        std::boxed::Box::leak(std::boxed::Box::new(IdentitySlot::new()));
+    let start = Barrier::new(2);
+    let fill = || {
+        start.wait();
+        slot.generate(c"CN=wz-slot-race").map(Identity::zid)
+    };
+    let (one, other) = std::thread::scope(|scope| {
+        let one = scope.spawn(fill);
+        let other = scope.spawn(fill);
+        (
+            one.join().expect("the first fill"),
+            other.join().expect("the second fill"),
+        )
+    });
+    match (one, other) {
+        (Ok(_), Err(TlsError::State)) | (Err(TlsError::State), Ok(_)) => {}
+        both => panic!("one fill makes the identity and the other is refused: {both:?}"),
     }
 }
 

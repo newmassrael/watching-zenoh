@@ -24,7 +24,9 @@ use crate::once_rows::OnceRows;
 
 /// How far a walk of a table's rows reaches ([`PumpRows::walked`]): the rows up to the last that
 /// holds a face or a group. Moved under the session's lock, where every change of a row's face is
-/// made, and loaded by a walk with no lock.
+/// made, and loaded by a walk with no lock. Beside it, the count of the changes of what the rows
+/// hold ([`PumpRows::moves`]), which a read that keeps its wait set across its passes compares
+/// with the count it kept the set at, in the place of a walk of the rows.
 pub trait RowBound {
     /// The bound of a table whose first row alone, the dial role's, is held.
     fn first() -> Self;
@@ -32,21 +34,47 @@ pub trait RowBound {
     fn load(&self) -> usize;
     /// Reach `rows` rows from here on.
     fn store(&self, rows: usize);
+    /// Count a change of what a row holds: a face or a group placed or let go of, or a face that
+    /// came to rest or woke.
+    fn moved(&self);
+    /// The changes counted so far.
+    fn moves(&self) -> usize;
 }
 
-impl RowBound for AtomicUsize {
+/// The bound of a table of several rows, and the count of the changes of what they hold.
+pub struct HeldRows {
+    held: AtomicUsize,
+    moves: AtomicUsize,
+}
+
+impl RowBound for HeldRows {
     fn first() -> Self {
-        AtomicUsize::new(1)
+        Self {
+            held: AtomicUsize::new(1),
+            moves: AtomicUsize::new(0),
+        }
     }
 
     #[inline(always)]
     fn load(&self) -> usize {
-        AtomicUsize::load(self, Ordering::Acquire)
+        self.held.load(Ordering::Acquire)
     }
 
     #[inline(always)]
     fn store(&self, rows: usize) {
-        AtomicUsize::store(self, rows, Ordering::Release);
+        self.held.store(rows, Ordering::Release);
+    }
+
+    // A read-modify-write: a face's rest is changed by its read slot's holder, and two slots'
+    // holders may change two faces' at once, neither of whose counts may be lost.
+    #[inline(always)]
+    fn moved(&self) {
+        self.moves.fetch_add(1, Ordering::AcqRel);
+    }
+
+    #[inline(always)]
+    fn moves(&self) -> usize {
+        self.moves.load(Ordering::Acquire)
     }
 }
 
@@ -67,6 +95,14 @@ impl RowBound for OneRow {
 
     #[inline(always)]
     fn store(&self, _rows: usize) {}
+
+    #[inline(always)]
+    fn moved(&self) {}
+
+    #[inline(always)]
+    fn moves(&self) -> usize {
+        0
+    }
 }
 
 /// Where a table of the pump's rows keeps them ([`PumpRows`]).
@@ -121,7 +157,7 @@ impl<R> RowStore for [R; 1] {
 /// The rows lent from the session's arena at the open, each made there.
 impl<R, const N: usize> RowStore for BoundedVec<R, N, Lent> {
     type Row = R;
-    type Bound = AtomicUsize;
+    type Bound = HeldRows;
 
     #[inline(always)]
     fn row(&self, at: usize) -> Option<&R> {
@@ -147,7 +183,7 @@ impl<R, const N: usize> RowStore for BoundedVec<R, N, Lent> {
 /// The rows counted at the open, each made at its place's first use.
 impl<R, const N: usize> RowStore for OnceRows<R, N> {
     type Row = R;
-    type Bound = AtomicUsize;
+    type Bound = HeldRows;
 
     #[inline(always)]
     fn row(&self, at: usize) -> Option<&R> {
@@ -175,7 +211,7 @@ impl<R, const N: usize> RowStore for OnceRows<R, N> {
 /// first use.
 impl<R, const N: usize> RowStore for crate::once_rows::LentOnceRows<R, N> {
     type Row = R;
-    type Bound = AtomicUsize;
+    type Bound = HeldRows;
 
     #[inline(always)]
     fn row(&self, at: usize) -> Option<&R> {
@@ -310,6 +346,13 @@ impl<S: RowStore> PumpRows<S> {
     pub fn made_mut(&mut self) -> impl Iterator<Item = &mut S::Row> {
         self.rows.made_mut()
     }
+
+    /// The changes of what the rows hold so far ([`RowBound::moved`]): a read that kept its wait
+    /// set at one count steps by the set while the count stays there.
+    #[inline(always)]
+    pub fn moves(&self) -> usize {
+        self.held.moves()
+    }
 }
 
 impl<S: RowStore> PumpRows<S>
@@ -338,9 +381,12 @@ where
             .filter(|(_, row)| row.marks().kind() == RowKind::Group)
     }
 
-    /// Whether any row walked holds a face that does not rest.
+    /// Whether any row a whole read reaches holds a face that does not rest: a row let go of
+    /// holds none, whatever its face's last rest was, and a group's row rests for its life. Out of
+    /// line: the one walk of every caller that asks.
+    #[inline(never)]
     pub fn any_awake(&self) -> bool {
-        self.walked().any(|row| !row.marks().rests())
+        self.read_rows().any(|row| !row.marks().rests())
     }
 
     /// Mark whether the row of the place `at`, past the dial role's, holds a face, and move the
@@ -360,6 +406,7 @@ where
             marks.set_rests(false);
         }
         marks.set_kind(if holds { RowKind::Face } else { RowKind::Free });
+        self.held.moved();
         let rows = if holds {
             self.held.load().max(at.saturating_add(1))
         } else {
@@ -382,7 +429,21 @@ where
             return;
         };
         row.marks().set_kind(RowKind::Group);
+        self.held.moved();
         self.held.store(self.held.load().max(at.saturating_add(1)));
+    }
+
+    /// Mark whether `row`'s face rests, counting the change where it is one: a face that comes to
+    /// rest or wakes leaves a wait set kept before it naming the wrong links. Made by the holder of
+    /// the row's read slot.
+    // Out of line: one body for the look, the open and a link's place.
+    #[inline(never)]
+    pub fn set_rests(&self, row: &S::Row, rests: bool) {
+        let marks = row.marks();
+        if marks.rests() != rests {
+            marks.set_rests(rests);
+            self.held.moved();
+        }
     }
 }
 
@@ -497,6 +558,31 @@ mod tests {
         assert_eq!(table.get(6).map(|row| row.at), None, "past the rows");
     }
 
+    /// A row let go of holds no face, so it is not awake whatever its face's last rest was, and
+    /// the walk that asks reaches it all the same. CONTROL: with every face held at rest, nothing
+    /// is awake. Turned red by `any_awake` over every row walked, not those a read reaches.
+    #[test]
+    fn a_row_let_go_of_is_not_awake() {
+        // SAFETY: the first row is made, and stays.
+        let table = unsafe { PumpRows::new(lent(6)) };
+        table.set_rests(table.dial(), true);
+        assert!(!table.any_awake(), "CONTROL: the dial role's face rests");
+        table.hold_face(4, true);
+        table.hold_face(2, true);
+        table.hold_face(2, false);
+        assert_eq!(
+            places(table.walked()),
+            [0, 1, 2, 3, 4],
+            "the walk reaches row 2"
+        );
+        assert!(table.any_awake(), "the face of row 4 is awake");
+        table.set_rests(table.get(4).expect("the row is made"), true);
+        assert!(
+            !table.any_awake(),
+            "row 2 holds no face, though its face was awake as it went"
+        );
+    }
+
     /// A table of rows made on use walks only the rows made, each at its place: a row not made
     /// is passed over and keeps its place, and a face held in a row not made marks nothing.
     /// CONTROL: the table counts its rows made or not. Turned red by a walk that hands a row not
@@ -524,6 +610,33 @@ mod tests {
             [(0, 0), (2, 2), (4, 4)]
         );
         assert_eq!(places(table.faces()), [0, 4]);
+    }
+
+    /// Each change of what a row holds moves the table's count, a rest set to what it was moves
+    /// nothing, and a table of the dial role's row alone counts nothing. CONTROL: a face placed is
+    /// counted. Turned red by a hold that counts nothing (`hold_face`'s or `hold_group`'s
+    /// `moved`), or by a rest counted whether it changed or not (`PumpRows::set_rests`).
+    #[test]
+    fn a_change_of_what_a_row_holds_moves_the_count() {
+        // SAFETY: the first row is made, and stays.
+        let table = unsafe { PumpRows::new(lent(4)) };
+        let start = table.moves();
+        table.hold_face(2, true);
+        assert_eq!(table.moves(), start + 1, "CONTROL: a face placed");
+        let row = table.get(2).expect("the row is made");
+        table.set_rests(row, false);
+        assert_eq!(table.moves(), start + 1, "a face awake is not woken again");
+        table.set_rests(row, true);
+        assert!(row.marks().rests(), "the face rests");
+        assert_eq!(table.moves(), start + 2, "a face that came to rest");
+        table.hold_group(1);
+        assert_eq!(table.moves(), start + 3, "a group's row");
+        table.hold_face(2, false);
+        assert_eq!(table.moves(), start + 4, "a face let go of");
+        // SAFETY: the one row is made.
+        let one = unsafe { PumpRows::new([Row::of(0)]) };
+        one.set_rests(one.dial(), true);
+        assert_eq!(one.moves(), 0, "a table of one row counts nothing");
     }
 
     /// A table of the dial role's row alone walks that row, whatever its bound is asked, and

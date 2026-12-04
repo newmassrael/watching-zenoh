@@ -43,7 +43,7 @@ wz_runtime_coop::with_heap_link_seams! {
     /// The `ws/` link [`PosixWsLinks`] make, for sessions that count its handles as `N` does:
     /// the kind a closed set of links they wrap places as one of its own.
     pub type PosixWsLink<N = wz_runtime_coop::link_cells::OneTask> =
-        wz_runtime_coop::ws_link::WsDriverOf<N>;
+        wz_runtime_coop::ws_link::WsDriverOf<PosixWsOpen, N>;
 }
 
 wz_runtime_coop::with_heap_link_seams! {

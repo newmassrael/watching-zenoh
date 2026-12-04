@@ -78,7 +78,11 @@ pub(crate) fn locked<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// The value a lock held, the lock gone, as [`locked`] reads it.
-#[cfg(feature = "replay-cache")]
+#[cfg(any(
+    feature = "replay-cache",
+    feature = "transfer-receiver",
+    feature = "transfer-sender"
+))]
 pub(crate) fn unlocked<T>(value: Mutex<T>) -> T {
     value.into_inner()
 }

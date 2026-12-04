@@ -1076,7 +1076,7 @@ impl Engine {
     /// (`ADMIN_QUERYABLE_COMPLETE`, after `zenoh/src/net/runtime/adminspace.rs` @
     /// `ext_info: QueryableInfoType::DEFAULT,`).
     fn host_admin_queryable(&self, key: &str, handler: AdminQueryHandler) {
-        use wz_capi_port::{QueryHolder, QueryableSink};
+        use wz_capi_port::{QueryRow, QueryableSink};
         use wz_runtime_tokio::adminspace::ADMIN_QUERYABLE_COMPLETE;
         use wz_session_core::query_sink::{QueryRef, ReplyOut};
 
@@ -1089,14 +1089,19 @@ impl Engine {
                 );
             }
             Engine::Tokio(state) => {
-                // One callback, answering through the handler: the answer is made inside the
-                // call, so the face's own query is never kept.
-                let sink = QueryableSink::shared(
-                    move |view: &QueryRef<'_>,
-                          out: &mut dyn ReplyOut,
-                          _holder: &dyn QueryHolder| { handler(view, out) },
-                );
-                let _ = state.shared.as_engine().declare_entity_on_wire(
+                // One callback, answering through the handler by the row of the call: the answer
+                // is made inside the call, so the face's own query is never kept. The session is
+                // held weakly, as the queryable lives in it.
+                let engine = state.shared.as_engine();
+                let answering = Arc::downgrade(&engine);
+                let sink = QueryableSink::shared(move |view: &QueryRef<'_>, row: QueryRow| {
+                    if let Some(engine) = answering.upgrade() {
+                        let _ = engine.answer_query(row, view.keyexpr, &mut |out| {
+                            handler(view, out);
+                        });
+                    }
+                });
+                let _ = engine.declare_entity_on_wire(
                     key,
                     tokio_engine::wire_key_of(0, None),
                     None,
@@ -1392,19 +1397,14 @@ impl Engine {
                     #[cfg(all(feature = "unstable", feature = "shared-memory"))]
                     promotion,
                 );
-                // The node's queries are held through the node itself, which the one sink is
-                // called with.
-                let holder = router.node.node_query_holder();
+                // The node hands each query to the one sink with the row of its call, which the
+                // sink keeps the query by.
+                let handler = router.node.query_handler(sink);
                 let id = router.node.forwarder().host_queryable_from(
                     key,
                     complete,
                     tokio_engine::engine_locality(origin),
-                    Box::new(
-                        move |query: &wz_session_core::query_sink::QueryRef<'_>,
-                              out: &mut dyn wz_session_core::query_sink::ReplyOut| {
-                            sink.call(query, out, &holder);
-                        },
-                    ),
+                    handler,
                 );
                 Id::try_from(id).map_err(|_| {
                     zerror!("the router numbered a queryable {id}, which is more than an id holds")
@@ -2051,8 +2051,8 @@ mod tokio_engine {
     };
     use wz_capi_port::cancellation::CancellableFan;
     use wz_capi_port::{
-        EntityRow, HeldQueryId, MatchingSink, QueryHolder, QueryableSink, Refusal, ReplyCallback,
-        SessionEngine, SharedLivelinessFn, SubscriberSink,
+        EntityRow, MatchingSink, QueryRow, QueryableSink, Refusal, ReplyCallback, SessionEngine,
+        SharedLivelinessFn, SubscriberSink,
     };
     use wz_session_core::{sink::SampleRef, value_records::ReplyRef};
     use zenoh_config::{wrappers::ZenohId, ExpandedConfig, ModeDependent};
@@ -3116,46 +3116,48 @@ mod tokio_engine {
             #[cfg(all(feature = "unstable", feature = "shared-memory"))]
             promotion,
         });
-        QueryableSink::shared(
-            move |view: &QueryRef<'_>, _out: &mut dyn ReplyOut, holder: &dyn QueryHolder| {
-                // A closed session keeps nothing, and a reply on it would send nothing.
-                let kept = match holder.keep_query(view) {
-                    Ok(kept) => kept.map(|id| KeptQuery {
-                        engine: delivery.engine.clone(),
-                        id,
-                        key: view.keyexpr.into(),
-                    }),
-                    Err(Refusal::Closed) => None,
-                    Err(refusal) => {
-                        tracing::error!("a query could not be kept to be answered: {refusal}");
-                        None
-                    }
-                };
-                match query_of(
-                    view,
-                    kept,
-                    delivery.zid,
-                    delivery.eid,
-                    #[cfg(feature = "unstable")]
-                    &delivery.timestamps,
-                    #[cfg(all(feature = "unstable", feature = "shared-memory"))]
-                    delivery.promotion.clone(),
-                ) {
-                    Ok(query) => delivery.ordered.deliver(query),
-                    Err(error) => tracing::error!("a query could not be delivered: {error}"),
+        QueryableSink::shared(move |view: &QueryRef<'_>, row: QueryRow| {
+            // A closed or gone session keeps nothing, and a reply on it would send nothing.
+            let kept = match delivery
+                .engine
+                .upgrade()
+                .map_or(Err(Refusal::Closed), |engine| engine.keep_query(row))
+            {
+                Ok(kept) => kept.map(|row| KeptQuery {
+                    engine: delivery.engine.clone(),
+                    row,
+                    key: view.keyexpr.into(),
+                }),
+                Err(Refusal::Closed) => None,
+                Err(refusal) => {
+                    tracing::error!("a query could not be kept to be answered: {refusal}");
+                    None
                 }
-            },
-        )
+            };
+            match query_of(
+                view,
+                kept,
+                delivery.zid,
+                delivery.eid,
+                #[cfg(feature = "unstable")]
+                &delivery.timestamps,
+                #[cfg(all(feature = "unstable", feature = "shared-memory"))]
+                delivery.promotion.clone(),
+            ) {
+                Ok(query) => delivery.ordered.deliver(query),
+                Err(error) => tracing::error!("a query could not be delivered: {error}"),
+            }
+        })
     }
 
-    /// One keep of a query, by the id its engine answered: replies go out through the engine, and
+    /// One keep of a query, by the row its engine answered: replies go out through the engine, and
     /// the keep is released when the last copy of the query is dropped, which is when its final
     /// goes out. The engine is held weakly, since it holds the queryable whose sink made this.
     struct KeptQuery {
         engine: std::sync::Weak<dyn SessionEngine>,
-        id: HeldQueryId,
+        row: QueryRow,
         /// The query's key, which the engine reads each reply under: an engine that keeps a query
-        /// by id keeps no key of it.
+        /// by row keeps no key of it.
         key: Box<str>,
     }
 
@@ -3164,7 +3166,8 @@ mod tokio_engine {
         /// with nothing.
         fn reply(&self, answer: &mut dyn FnMut(&mut dyn ReplyOut)) {
             if let Some(engine) = self.engine.upgrade() {
-                engine.reply_held(self.id, &self.key, answer);
+                // The keep holds its row until the drop, so the engine finds the query.
+                let _ = engine.answer_query(self.row, &self.key, answer);
             }
         }
     }
@@ -3172,7 +3175,7 @@ mod tokio_engine {
     impl Drop for KeptQuery {
         fn drop(&mut self) {
             if let Some(engine) = self.engine.upgrade() {
-                engine.release_held(self.id);
+                engine.release_query(self.row);
             }
         }
     }
@@ -7462,7 +7465,6 @@ mod tests {
         entry
             .values()
             .iter()
-            .copied()
             .find(|value| *value != held && entry.domain().contains(value))
             .expect(
                 "a hosted build allows a second value of `subscriber-overload`; \

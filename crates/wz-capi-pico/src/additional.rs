@@ -91,7 +91,11 @@ pub(crate) fn runtime_facts() -> Result<crate::ext_interface::zext_runtime_facts
 /// at.
 #[cfg(all(
     feature = "time-base",
-    any(feature = "e2e-supervision", feature = "replay-cache")
+    any(
+        feature = "e2e-supervision",
+        feature = "replay-cache",
+        feature = "transfer-receiver"
+    )
 ))]
 pub(crate) type TimeBaseLoan = *const crate::time_base::zext_loaned_time_base_t;
 /// The time base a door of the additional features is handed, by pointer: the core's loan in a
@@ -100,14 +104,22 @@ pub(crate) type TimeBaseLoan = *const crate::time_base::zext_loaned_time_base_t;
 /// at.
 #[cfg(all(
     not(feature = "time-base"),
-    any(feature = "e2e-supervision", feature = "replay-cache")
+    any(
+        feature = "e2e-supervision",
+        feature = "replay-cache",
+        feature = "transfer-receiver"
+    )
 ))]
 pub(crate) type TimeBaseLoan = *const core::ffi::c_void;
 
 /// A hold of the program's time base, ended when the door that keeps it goes.
 #[cfg(all(
     feature = "time-base",
-    any(feature = "e2e-supervision", feature = "replay-cache")
+    any(
+        feature = "e2e-supervision",
+        feature = "replay-cache",
+        feature = "transfer-receiver"
+    )
 ))]
 pub(crate) struct HeldTimeBase(crate::time_base::zext_owned_time_base_t);
 
@@ -115,13 +127,21 @@ pub(crate) struct HeldTimeBase(crate::time_base::zext_owned_time_base_t);
 // may call.
 #[cfg(all(
     feature = "time-base",
-    any(feature = "e2e-supervision", feature = "replay-cache")
+    any(
+        feature = "e2e-supervision",
+        feature = "replay-cache",
+        feature = "transfer-receiver"
+    )
 ))]
 unsafe impl Send for HeldTimeBase {}
 
 #[cfg(all(
     feature = "time-base",
-    any(feature = "e2e-supervision", feature = "replay-cache")
+    any(
+        feature = "e2e-supervision",
+        feature = "replay-cache",
+        feature = "transfer-receiver"
+    )
 ))]
 impl Drop for HeldTimeBase {
     fn drop(&mut self) {
@@ -135,14 +155,22 @@ impl Drop for HeldTimeBase {
 /// for as long as the door lives, or the host's monotonic clock from the door's creation when the
 /// program gives none. Either reads as milliseconds in 32 bits that wrap, the time base's derived
 /// by the core.
-#[cfg(any(feature = "e2e-supervision", feature = "replay-cache"))]
+#[cfg(any(
+    feature = "e2e-supervision",
+    feature = "replay-cache",
+    feature = "transfer-receiver"
+))]
 pub(crate) enum Clock {
     #[cfg(feature = "time-base")]
     Program(HeldTimeBase),
     Host(wz_host_sync::Instant),
 }
 
-#[cfg(any(feature = "e2e-supervision", feature = "replay-cache"))]
+#[cfg(any(
+    feature = "e2e-supervision",
+    feature = "replay-cache",
+    feature = "transfer-receiver"
+))]
 impl Clock {
     /// The clock of `time_base`: a hold of it, or the host's clock from now for a null one.
     /// `Err` with `Z_ERR_NULL` for the gravestone, and in a build without the time base's doors

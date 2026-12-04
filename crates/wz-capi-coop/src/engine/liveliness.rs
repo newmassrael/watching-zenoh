@@ -23,7 +23,6 @@ use super::LinkActions;
 use wz_capi_port::{LivelinessSink, SubId, WireKey};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::declare::liveliness_sample::LivelinessSample;
-use wz_session_core::row_callback::RowCallback;
 use wz_session_core::session_tables::WireForm;
 
 #[allow(unused_imports)]
@@ -81,7 +80,7 @@ impl LivelinessCall {
 
     /// Whether `other` is a call of the same row. Read by the round's token call (`calls`), and
     /// compiled where that module is.
-    #[cfg(any(wz_round, feature = "queryable"))]
+    #[cfg(feature = "queryable")]
     pub(crate) fn same_row(&self, other: &Self) -> bool {
         self.call.0 == other.call.0
     }
@@ -108,13 +107,12 @@ impl LivelinessCall {
         unsafe { self.call.0.as_ref() }.hand(sample);
     }
 
-    /// End the call: `true` when it was the last call of an undeclared subscriber, whose row the
-    /// session's walk of its tables then lets go of
-    /// (`SessionTables::release_drained_subscriber`).
-    pub(crate) fn end(self) -> bool {
+    /// End the call: what its ender does of the row, the last call of an undeclared subscriber
+    /// letting it go (`SessionTables::release_entity_over`) or waking its undeclaration.
+    pub(crate) fn end(self) -> super::CallEnd {
         // SAFETY: the row lies where the call began (the tables never move a row) and keeps its
         // slot until its last call ended, which this one is not yet; a call ends with no lock held
         // (`Latch::ENDS_HELD` is asserted false where the rows are chosen).
-        unsafe { <LivelinessRow as RowCallback>::end(self.call) }
+        unsafe { self.call.finish() }
     }
 }

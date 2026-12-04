@@ -152,6 +152,25 @@ pub(crate) fn adopt_sender(this_: &mut zext_owned_e2e_sender_t, sender: StreamSe
     this_.handle = adopt(sender);
 }
 
+/// Take the sender a moved handle holds and leave its gravestone, for a door that keeps the sender
+/// it is handed; `None` for a null pointer or the gravestone.
+///
+/// # Safety
+/// `sender` is null or a moved sender of this library.
+#[cfg(feature = "transfer-sender")]
+pub(crate) unsafe fn take_sender(sender: *mut zext_moved_e2e_sender_t) -> Option<StreamSender> {
+    if sender.is_null() {
+        return None;
+    }
+    let raw = core::mem::replace(&mut (*sender)._this.handle, core::ptr::null_mut());
+    if raw.is_null() {
+        return None;
+    }
+    let held: crate::e2e::Mutex<StreamSender> =
+        *alloc::boxed::Box::from_raw(raw.cast::<crate::e2e::Mutex<StreamSender>>());
+    Some(crate::e2e::unlocked(held))
+}
+
 /// Fill in the default sender options: one stream, a first counter of 0, refuse after the largest
 /// value, no CRC cache.
 ///

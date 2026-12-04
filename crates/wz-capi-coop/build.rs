@@ -1,37 +1,38 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The one statement of which builds keep the session's round of deliveries (`src/round.rs`) and
-//! the work form that steps the faces as tasks of one set, as the cfg `wz_round` every use reads
-//! (the engine's form among them: `src/form.rs`, `LockForm::SessionLock`), and of which storage
-//! policy the session's tables take ([`TablePolicy`]), as the cfg of its name.
+//! The one statement of which form a `threads` build's locks take, as the cfg `wz_one_lock` every
+//! use reads (the engine's form among them: `src/form.rs`, `LockForm::SessionLock`), and of which
+//! storage policy the session's tables take ([`TablePolicy`]), as the cfg of its name.
 //!
-//! The read that hands each record out as it is read (`direct`), the faces a session listening
-//! takes and the groups it joins among them, hands out every sample, token, query, reply and
-//! declaration watch's event itself, and puts nothing in the round: its text keeps none of what
-//! hands a round out. A read task beside the program's calls (`threads`) reads that way too where
-//! its values are held under the face's locks: it reaches a face's values with no session's lock
-//! held, and a group's, of one thread's types, under that lock. A `threads` build keeps the round
-//! where its target has no host's lock to make the face's locks of.
+//! The read hands each record out as it is read (`src/engine/direct.rs`), in every form. A read
+//! task beside the program's calls (`threads`) reaches a face's values under the face's locks
+//! where its target gives a host's lock to make them of; where it gives none (an image), every
+//! value a link is lent is reached under the session's one lock (`wz_one_lock`): the read holds it
+//! for each step of a link and lets it go only while it hands a record out, and every send is made
+//! under it, as zenoh-pico's read task reads under its executor's lock.
 //!
-//! The environment may withhold those locks from a build whose target would give them
-//! (`WZ_COOP_VALUE_LOCKS=off`): the form of a `threads` image with no host lock, which keeps the
-//! round, is then built on a host, whose tests have `std`. No feature can say it, since the
-//! target is what gives the locks; a leg of the non-default tests gate builds the crate's tests
-//! so, and it is the one host build that compiles the round.
+//! The environment may withhold the face's locks from a build whose target would give them
+//! (`WZ_COOP_VALUE_LOCKS=off`): the one-lock form of a `threads` image is then built on a host,
+//! whose tests have `std` and the lockset check. No feature can say it, since the target is what
+//! gives the locks; a leg of the non-default tests gate builds the crate's tests so, and it is the
+//! one host build of that form.
 //!
 //! And of how the direct form's sends hold the faces they send on, where the read takes faces
 //! past the dial role's (`listen`, `group`): each face's send place apart, taken before the
 //! session's lock, as the cfg `wz_face_places` reads it, where `face-send-places` is named or a
-//! read task beside the program's calls sends from another thread (`threads`); else one place for
-//! every face, the session's lock on the one thread of the form, as the cfg `wz_one_send_place`
-//! reads it (`src/engine/direct.rs`). A build whose only face is the dial role's has neither.
+//! read task beside the program's calls sends from another thread under the face's locks; else one
+//! place for every face, the session's lock, as the cfg `wz_one_send_place` reads it: the one
+//! thread of a form without `threads`, and the one-lock form, whose places are flags no thread
+//! takes but under the session's lock. A build whose only face is the dial role's has neither.
 //! A hold of every face's send place kept across the program's calls (`transmit-hold`) is built,
 //! as the cfg `wz_transmit_hold` reads it, where those places are locks a read task beside the
-//! program's calls waits on: a `threads` build without the round.
-//! Where a read task beside the program's calls steps the faces (`threads`, the round not kept),
-//! an operation writes its sends to the faces after the session's lock, from a plan decided under
-//! it, as the cfg `wz_plans` reads it (`src/engine/plan.rs`).
+//! program's calls waits on: a `threads` build with the face's locks.
+//! Where a read task beside the program's calls steps the faces under the face's locks, an
+//! operation writes its sends to the faces after the session's lock, from a plan decided under it,
+//! as the cfg `wz_plans` reads it (`src/engine/plan.rs`). Where such a build reads from several
+//! threads at once (`concurrent-reads`), the reads lead and follow each other on the reader's seat,
+//! as the cfg `wz_leaders` reads it (`src/engine/leader_seat.rs`).
 //!
 //! And of whether the build keeps the process's table of engines (`engine-rows`), through which
 //! an `EngineHandle` reaches an engine, as the metadata key `engine_rows` of
@@ -69,11 +70,12 @@ const INTEREST_ANSWER: &str = "DEP_WZ_SESSION_CORE_INTEREST_ANSWER";
 const INTEREST_FUTURE: &str = "DEP_WZ_SESSION_CORE_INTEREST_FUTURE";
 
 fn main() {
-    println!("cargo:rustc-check-cfg=cfg(wz_round)");
+    println!("cargo:rustc-check-cfg=cfg(wz_one_lock)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_places)");
     println!("cargo:rustc-check-cfg=cfg(wz_one_send_place)");
     println!("cargo:rustc-check-cfg=cfg(wz_transmit_hold)");
     println!("cargo:rustc-check-cfg=cfg(wz_plans)");
+    println!("cargo:rustc-check-cfg=cfg(wz_leaders)");
     println!("cargo:rustc-check-cfg=cfg(wz_on_use)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_spans)");
     let policy = table_policy();
@@ -93,19 +95,19 @@ fn main() {
     let withheld = withheld();
     let face_locks = face_locks() && !withheld;
     let threads = set("CARGO_FEATURE_THREADS");
-    let round = threads && !face_locks;
-    if round {
-        println!("cargo:rustc-cfg=wz_round");
+    let one_lock = threads && !face_locks;
+    if one_lock {
+        println!("cargo:rustc-cfg=wz_one_lock");
     }
     // Each link's send place is a lock another thread waits on only where the read task reads
-    // beside the program's calls without the round.
-    if threads && !round && set("CARGO_FEATURE_TRANSMIT_HOLD") {
+    // beside the program's calls under the face's locks.
+    if threads && !one_lock && set("CARGO_FEATURE_TRANSMIT_HOLD") {
         println!("cargo:rustc-cfg=wz_transmit_hold");
     }
-    // A form that keeps the round reaches each link under the session's lock and holds no face's
-    // send place at all.
-    if !round && takes_faces {
-        if threads || set("CARGO_FEATURE_FACE_SEND_PLACES") {
+    // A face's place is a lock of its own only where the face's locks are made: in the one-lock
+    // form it is a flag the session's lock keeps, so every face shares that one place.
+    if takes_faces {
+        if !one_lock && (threads || set("CARGO_FEATURE_FACE_SEND_PLACES")) {
             println!("cargo:rustc-cfg=wz_face_places");
         } else {
             println!("cargo:rustc-cfg=wz_one_send_place");
@@ -113,10 +115,16 @@ fn main() {
     }
     // An operation decides what it sends under the session's lock and writes it to each face after
     // the lock (`src/engine/plan.rs`) where another thread may be kept waiting for that lock by a
-    // face's write: one thread has no one behind it, and the round reaches each link under the
-    // lock.
-    if threads && !round {
+    // face's write: one thread has no one behind it, and in the one-lock form the write is made
+    // under that lock.
+    if threads && !one_lock {
         println!("cargo:rustc-cfg=wz_plans");
+    }
+    // Reads from several threads lead and follow each other on the reader's seat where the read
+    // steps each face under the face's locks (`src/engine/leader_seat.rs`): the one-lock form
+    // steps every face under the session's lock, so its reads wait for the seat as one reader's do.
+    if set("CARGO_FEATURE_CONCURRENT_READS") && !one_lock {
+        println!("cargo:rustc-cfg=wz_leaders");
     }
     println!(
         "cargo:engine_rows={}",
@@ -136,6 +144,21 @@ fn main() {
     println!("cargo:rerun-if-env-changed={INTEREST_FUTURE}");
     if std::env::var(INTEREST_FUTURE).is_ok_and(|keeps| keeps == "1") {
         println!("cargo:rustc-cfg=wz_interest_future");
+    }
+    // A face's records are lent with what answers them only where a record is answered or names
+    // the face's peer; a build of neither drops a linked peer's Interest unread and replies to
+    // nothing.
+    println!("cargo:rustc-check-cfg=cfg(wz_record_answers)");
+    if [
+        "CARGO_FEATURE_QUERYABLE",
+        "CARGO_FEATURE_INTEREST_ANSWER",
+        "CARGO_FEATURE_REMOTE_DECLARATION_WATCH",
+        "CARGO_FEATURE_DECLARATIONS_SYNCED_EVENT",
+    ]
+    .into_iter()
+    .any(set)
+    {
+        println!("cargo:rustc-cfg=wz_record_answers");
     }
 }
 

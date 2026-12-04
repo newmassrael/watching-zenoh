@@ -187,7 +187,9 @@ limit and binds the name the code uses to the generated value.
      reads that feature there, and a crate without it would read the limit in no build.
  11. Each capability a policy turns on (`capability`) has the feature `carries-<capability>` in
      wz-session-core, and the capability's feature of each ABI crate (pico, c) that has it forwards
-     it: the policy's generated domain reads it, and allows upstream's value alone without it.
+     it: the policy's generated domain reads it, and allows upstream's value alone without it. So
+     does the feature of the same name of each engine crate (`CARRIER_ENGINES`), whose own tests
+     of the value could otherwise never select it and would pass on nothing.
  12. The capability features of an ABI crate that forward `wz-session-core/policy-selection` are
      `POLICY_SELECTION_CAPS`, which the Kconfig reads as `WZ_POLICY_RUN_TIME_SELECTION`.
 
@@ -293,6 +295,10 @@ MANIFESTS = {
     "pico": ROOT / "crates" / "wz-capi-pico" / "Cargo.toml",
     "c": ROOT / "crates" / "wz-capi-c" / "Cargo.toml",
 }
+# The engine crates whose features of a capability's name carry that capability's code, which the
+# ABI crates' capabilities forward: each forwards the capability's carrier feature as well, so a
+# build of the engine alone, its own tests among them, admits the value its code runs.
+CARRIER_ENGINES = {"coop": ROOT / "crates" / "wz-capi-coop" / "Cargo.toml"}
 ABIS = ("core", "pico", "c")
 SCHEMA_VERSION = 1
 # rustfmt's default `max_width`; the crates carry no rustfmt.toml.
@@ -4788,7 +4794,9 @@ def emit_rust_policies(decl: dict) -> str:
     else:
         out.append("use crate::policy_binding::PolicyEntry;")
     if any(prof["policies"] for prof in profiles):
-        out += ["use crate::policy_document::{Profile, Statement};", ""]
+        out += ["use crate::policy_document::{PolicySet, Profile, Statement};", ""]
+    elif profiles:
+        out += ["use crate::policy_document::{PolicySet, Profile};", ""]
     else:
         out += ["use crate::policy_document::Profile;", ""]
     if pols:
@@ -4938,18 +4946,28 @@ def profile_const(prof: dict) -> str:
 
 
 def profiles_rust(pols: list[dict], profiles: list[dict]) -> list[str]:
-    """Each profile as a constant, its statements in the order of the declaration's policies,
-    and `PROFILES`, every one of them; each preceded by a blank line."""
+    """Each profile as a constant, its statements in the order of the declaration's policies held
+    as the set the build evaluates (`PolicySet::declared`), each set's count asserted against the
+    statements so a policy or value the build does not have refuses it; and `PROFILES`, every one
+    of them; each preceded by a blank line."""
     out: list[str] = []
     for prof in profiles:
         stated = prof["policies"]
+        count = sum(1 for pol in pols if pol["id"] in stated)
         lines = [line for pol in pols if pol["id"] in stated
                  for line in rust_statement(pol["id"], stated[pol["id"]])]
         out += [""] + rust_doc(f"The profile `{prof['id']}`: {' '.join(prof['help'].split())}", "")
         out += [f"const {profile_const(prof)}: Profile = Profile {{",
                 f"    id: {rust_word(prof['id'])},"]
-        out += ["    statements: &["] + lines + ["    ],"] if lines else ["    statements: &[],"]
+        if lines:
+            out += ["    statements: PolicySet::declared(&["] + lines + ["    ]),"]
+        else:
+            out += ["    statements: PolicySet::new(),"]
         out.append("};")
+        if lines:
+            out += ["",
+                    "// The set holds a statement only when the build has its policy and value, once.",
+                    f"const _: () = assert!({profile_const(prof)}.statements.len() == {count});"]
     out += ["", "/// Every profile the declaration states, which a document names by its id (`zext/profile`)."]
     head = f"pub static PROFILES: [Profile; {len(profiles)}] ="
     return out + rust_static_array(head, [profile_const(prof) for prof in profiles])
@@ -5131,6 +5149,7 @@ def policy_value_rust(pol: dict) -> list[str]:
             f"    const POLICY: &'static str = {rust_word(pol['id'])};"]
     out += rust_const_slice("ALL", "&'static [Self]", [f"Self::{camel(v)}" for v in values])
     out += rust_const_slice("IDS", "&'static [&'static str]", [rust_word(v) for v in values])
+    out += rust_policy_names(pol["id"], values)
     carrier = carrier_feature(pol)
     constructor = "from_stated" if carrier is None else "from_stated_carried"
     out += [f"    const DOMAIN: Domain<Self> = Domain::{constructor}(", "        &["]
@@ -5205,6 +5224,17 @@ def rust_engine_fixed_asserts(pol: dict) -> list[str]:
                 f'    "{pol["kconfig"]} states a value the {engine} engine does not run"',
                 ");"]
     return out
+
+
+def rust_policy_names(pid: str, values: list[str]) -> list[str]:
+    """`const NAMES`, the policy's id and then each of its values after a NUL, the text its row
+    of the table keeps its names in; as rustfmt lays it out: on one line when it fits, else the
+    literal on a line of its own."""
+    literal = '"' + "\\0".join(rust_word(word)[1:-1] for word in [pid, *values]) + '"'
+    one = f"    const NAMES: &'static str = {literal};"
+    if len(one) <= RUST_MAX_WIDTH:
+        return [one]
+    return ["    const NAMES: &'static str =", f"        {literal};"]
 
 
 def rust_value_index(pol: dict) -> str:
@@ -5608,17 +5638,22 @@ def check_manifest(decl: dict, abi: str, feats: dict) -> list[str]:
     return out
 
 
-def check_policy_carriers(decl: dict, core_feats: dict, abi_feats: dict[str, dict]) -> list[str]:
+def check_policy_carriers(decl: dict, core_feats: dict, abi_feats: dict[str, dict],
+                          engine_feats: dict[str, dict] | None = None) -> list[str]:
     """The features that say what a build carries and selects, against the manifests:
     `core_feats`, the `[features]` of the crate the policies are generated into
-    (wz-session-core), and `abi_feats`, each ABI crate's by its ABI.
+    (wz-session-core), `abi_feats`, each ABI crate's by its ABI, and `engine_feats`, each
+    engine crate's by its engine (`CARRIER_ENGINES`).
 
     Each capability a policy turns on (`capability`) has its carrier feature in the session core
     (`carrier_feature`), and the capability's feature of each ABI crate that has it forwards that
     feature: the generated domain reads it, and a build whose ABI does not forward it allows only
-    upstream's value, so neither the configuration nor a document could turn the behaviour on. A
-    capability feature of an ABI crate forwards `wz-session-core/policy-selection` exactly when it
-    is one of `POLICY_SELECTION_CAPS`, which the Kconfig reads as the stage after the build."""
+    upstream's value, so neither the configuration nor a document could turn the behaviour on. The
+    feature of the capability's name of each engine crate that has one carries its code and
+    forwards it too: an engine built alone, as its own tests build it, would otherwise allow only
+    upstream's value, and a test of the other value would find nothing to select. A capability
+    feature of an ABI crate forwards `wz-session-core/policy-selection` exactly when it is one of
+    `POLICY_SELECTION_CAPS`, which the Kconfig reads as the stage after the build."""
     crate = LIMIT_SNAPSHOTS_MANIFEST.relative_to(ROOT)
     out: list[str] = []
     for pol in decl["policies"]:
@@ -5632,6 +5667,12 @@ def check_policy_carriers(decl: dict, core_feats: dict, abi_feats: dict[str, dic
             if pol["capability"] in feats and f"wz-session-core/{feature}" not in feats[pol["capability"]]:
                 out.append(f"{abi}: `{pol['capability']}` does not forward wz-session-core/{feature}, "
                            f"so policy `{pol['id']}` could not be turned on")
+        for engine, feats in sorted((engine_feats or {}).items()):
+            if pol["capability"] in feats and f"wz-session-core/{feature}" not in feats[pol["capability"]]:
+                out.append(f"{engine} engine: `{pol['capability']}` carries the capability's code and "
+                           f"does not forward wz-session-core/{feature}, so no build of the engine "
+                           f"alone turns policy `{pol['id']}` on and its tests of that value select "
+                           f"nothing")
     selection = f"wz-session-core/{POLICY_SELECTION_FEATURE}"
     for abi, feats in sorted(abi_feats.items()):
         forwarding = {cid for cid in decl["caps"] if selection in feats.get(cid, [])}
@@ -6358,7 +6399,8 @@ def cmd_check() -> int:
         findings += check_limit_reader_features(decl, core_feats)
         findings += check_policy_carriers(
             decl, core_feats,
-            {abi: manifest_features(path) for abi, path in MANIFESTS.items() if abi != "core"})
+            {abi: manifest_features(path) for abi, path in MANIFESTS.items() if abi != "core"},
+            {engine: manifest_features(path) for engine, path in CARRIER_ENGINES.items()})
         findings += check_engine_fixed_features(
             decl, core_feats, {abi: manifest_features(path) for abi, path in MANIFESTS.items()})
     except (KeyError, OSError) as exc:
@@ -7886,6 +7928,10 @@ Close early.
            and "impl PolicyValue for EagerFlush {" in rpolicies
            and "    const ALL: &'static [Self] = &[Self::OsDefault, Self::On, Self::Off];\n" in rpolicies
            and '    const IDS: &\'static [&\'static str] = &["off", "on"];\n' in rpolicies
+           and '    const NAMES: &\'static str = "eager-flush\\0off\\0on";\n' in rpolicies
+           and rust_policy_names("p" * 60, ["v" * 20, "w" * 20])
+           == ["    const NAMES: &'static str =",
+               '        "' + "p" * 60 + "\\0" + "v" * 20 + "\\0" + "w" * 20 + '";']
            and "    const DOMAIN: Domain<Self> = Domain::from_stated(\n        &[\n"
                '            option_env!("WZ_POLICY_EAGER_FLUSH_ALLOWS_OFF"),\n'
                '            option_env!("WZ_POLICY_EAGER_FLUSH_ALLOWS_ON"),\n'
@@ -8110,14 +8156,19 @@ Close early.
            and not _refuses_toml('[[p]]\n[p.q]\nk = "v"\n[[p]]\n[p.q]\nk = "w"\n'))
     profile_decl = decl_of(read_decl_toml(with_profile))
     rprofiles = emit_rust_policies(profile_decl)
-    expect("a profile is a constant whose statements follow the declaration's order of policies",
-           "use crate::policy_document::{Profile, Statement};\n" in rprofiles
+    expect("a profile is a constant whose statements follow the declaration's order of policies,"
+           " held as the set the build evaluates and asserted to hold each of them",
+           "use crate::policy_document::{PolicySet, Profile, Statement};\n" in rprofiles
            and "const PROFILE_STANDARD: Profile = Profile {\n    id: \"standard\",\n"
-               "    statements: &[\n        Statement::new(\"wire-mode\", \"os-default\"),\n"
-               "        Statement::new(\"eager-flush\", \"off\"),\n    ],\n};\n" in rprofiles
-           and "const PROFILE_QUIET: Profile = Profile {\n    id: \"quiet\",\n    statements: &[\n"
+               "    statements: PolicySet::declared(&[\n"
+               "        Statement::new(\"wire-mode\", \"os-default\"),\n"
+               "        Statement::new(\"eager-flush\", \"off\"),\n    ]),\n};\n" in rprofiles
+           and "const _: () = assert!(PROFILE_STANDARD.statements.len() == 2);\n" in rprofiles
+           and "const PROFILE_QUIET: Profile = Profile {\n    id: \"quiet\",\n"
+               "    statements: PolicySet::declared(&[\n"
                "        Statement::new(\"wire-mode\", \"off\"),\n"
-               "        Statement::new(\"eager-flush\", \"on\"),\n    ],\n};\n" in rprofiles)
+               "        Statement::new(\"eager-flush\", \"on\"),\n    ]),\n};\n" in rprofiles
+           and "const _: () = assert!(PROFILE_QUIET.statements.len() == 2);\n" in rprofiles)
     expect("a profile's doc is its help, and PROFILES holds every profile",
            "/// The profile `quiet`: Flush early, wire off.\nconst PROFILE_QUIET" in rprofiles
            and "pub static PROFILES: [Profile; 2] = [PROFILE_STANDARD, PROFILE_QUIET];\n" in rprofiles)
@@ -8128,10 +8179,10 @@ Close early.
            and rust_statement("p", "v") == ['        Statement::new("p", "v"),'])
     empty_profile = emit_rust_policies(dict(pdecl, profiles=[{"id": "none", "help": "None.",
                                                               "policies": {}}]))
-    expect("a profile that states nothing has an empty table and no Statement import",
-           "    id: \"none\",\n    statements: &[],\n};\n" in empty_profile
-           and "use crate::policy_document::Profile;\n" in empty_profile
-           and "Statement" not in empty_profile)
+    expect("a profile that states nothing has an empty set, no assertion and no Statement import",
+           "    id: \"none\",\n    statements: PolicySet::new(),\n};\n" in empty_profile
+           and "use crate::policy_document::{PolicySet, Profile};\n" in empty_profile
+           and "Statement" not in empty_profile and "const _: () = assert!(PROFILE" not in empty_profile)
     pschema = json.loads(emit_config_schema(dict(profile_decl, limits=sdecl["limits"])))
     expect("the schema names the profiles a document may start from, before its policies",
            list(pschema["properties"]["zext"]["properties"])
@@ -8615,6 +8666,15 @@ Close early.
            == ["pico: `a` does not forward wz-session-core/carries-a, so policy `eager-flush` could "
                "not be turned on"]
            and check_policy_carriers(pdecl, {}, {"pico": {"a": []}}) == [])
+    expect("the feature of a capability's name of an engine crate forwards the capability's carrier "
+           "feature, and an engine without such a feature is held to nothing",
+           check_policy_carriers(cpdecl, {"carries-a": []}, {},
+                                 {"coop": {"a": ["wz-session-core/carries-a"]}}) == []
+           and check_policy_carriers(cpdecl, {"carries-a": []}, {}, {"coop": {"b": []}}) == []
+           and check_policy_carriers(cpdecl, {"carries-a": []}, {}, {"coop": {"a": []}})
+           == ["coop engine: `a` carries the capability's code and does not forward "
+               "wz-session-core/carries-a, so no build of the engine alone turns policy "
+               "`eager-flush` on and its tests of that value select nothing"])
     expect("the capabilities that forward policy selection are the ones the Kconfig reads as the "
            "stage after the build",
            check_policy_carriers(pdecl, {}, {"pico": {"a": [f"wz-session-core/{POLICY_SELECTION_FEATURE}"]}})

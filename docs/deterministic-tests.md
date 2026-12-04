@@ -913,3 +913,51 @@ Kept, with what would retire each:
 - `it::pico_link_qos_on_wz_capi`'s C probe judges the link full by a blocking put that stays in
   `z_put` for 300 ms (`FULL_US`), and `SLOW_US`: zenoh-pico reports nothing of a put waiting for
   its link, so the probe has only the wall clock on that arm.
+
+## 12. The emulator's clock
+
+The Zephyr and bare-metal lanes boot their images under QEMU, and an image measures time: its
+leases, its retransmissions, its handshake deadlines. Without `-icount` the guest's clock is the
+host's, so the time an image's own work takes in guest time grows with the load on the host, and a
+deadline the image sets over that work fires on one run and not on the next. Layer Qz was red on
+most hosted runs for five days through this: the session fixture the acceptor image answered with
+gave a lease of 0 ms, which the host tests' frozen clocks never let expire and which the board
+clock under QEMU expired whenever a tick fell between two reads. The image was wrong; the clock
+decided on which run it showed.
+
+`scripts/qemu-arm.sh` is the one way the tree starts `qemu-system-arm`: the run-ci lanes, the
+cargo runners of the deploy crates and the integration test that boots the Zephyr admin image.
+The caller states what to boot; the wrapper adds the clock.
+
+Each instruction advances the guest's clock by 2^S ns. S is the largest shift at which the guest
+runs at least as fast as its board at one instruction a cycle (5 for the 25 MHz mps2 machines and
+the 16 MHz microbit), so a deadline the board meets is met here and the image's interrupts arrive
+about as often per instruction as on the board. A machine the wrapper has no clock for is refused.
+
+- A CLOSED guest (no network, or `-net none` / `-nic none`) runs with
+  `-icount shift=S,align=off,sleep=off -rtc clock=vm`. An idle guest jumps to its next deadline,
+  so the guest's whole timeline is a function of the image and its arguments: a deadline that
+  holds, holds on every run, and one that does not fails on every run. The host's load changes how
+  long the run takes and nothing the guest sees.
+- An OPEN guest (any other network) has a peer on the host that keeps real time. It runs with
+  `-icount shift=S,align=on,sleep=on -rtc clock=vm`: QEMU holds the guest's clock to the host's
+  (it waits when the guest runs ahead) and an idle guest waits in real time. The guest is then its
+  board talking to a real peer: its work takes the instructions it takes at the board's rate, and a
+  lease it holds a silent peer to expires in the peer's real time. A host too loaded to emulate
+  the board's rate leaves the guest's clock behind the host's, so the guest's deadlines fire late,
+  never early; the peer's deadline on a guest the host starves is the direction that stays open.
+
+The first cut gave an open guest shift 0 without align, a clock that could never run ahead of the
+host's. It ran far behind instead: the bare-metal lwIP node polls without sleeping, so its clock
+advanced one nanosecond an instruction, a fifth of real time, and Qa.tcp.39 saw a silent peer
+still listed 20 s after it went quiet. Holding the clock to the host's, at the board's rate, is
+what a board does.
+
+QEMU 8.2's manual describes `sleep=` the wrong way round; what QEMU does is what the wrapper
+relies on: `align=on,sleep=off` is refused as incompatible, and sleep=off is the jump.
+
+`scripts/lib/qemu_guest_clock_gate.py` refuses a start of QEMU anywhere else: a
+`qemu-system-<arch>` followed by an option in any tracked script, runner, hook or test, comments
+removed. `scripts/host-bench/mcu_speed.py` builds its argv from a name it is given and states its
+own clock (shift 0, sleep=on: a figure there is a count of instructions, read on the platform its
+table pins), which its selftest holds.
