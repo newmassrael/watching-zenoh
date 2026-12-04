@@ -6,8 +6,8 @@
 # A `#![no_std]` library that owns ONE thing: `run_acceptor_e2e<C>` — the
 # acceptor half of the zenoh unicast handshake (InitSyn -> InitAck ->
 # OpenSyn -> OpenAck -> Established) followed by an application Frame
-# dispatch, driven over a real lwIP loopback by the Stage 4b
-# `wz_session_lwip::run_session` sync loop. The session machinery is the
+# dispatch, driven over a real lwIP loopback by the cooperative drive loop
+# (`OwnedPump` over lwIP's heap links). The session machinery is the
 # shared `wz-session-core` SSOT; this crate is only the e2e TOPOLOGY (two
 # loopback endpoints, a reactive crafted peer) plus the PASS/FAIL verdict.
 #
@@ -38,7 +38,7 @@
 #
 # # Why `#![cfg(lwip_real_build)]`
 #
-# The crate names `wz::session_lwip::run_session`, which only exists in a
+# The crate names `wz::session_lwip`, which only exists in a
 # real lwIP build (host, or cross with WZ_LWIP_PORT). build.rs relays the
 # lwip-sys `DEP_LWIP_LWIP_REAL_BUILD` bit into the `lwip_real_build` cfg;
 # without it the crate collapses to an empty body (mirrors wz-link-lwip /
@@ -55,7 +55,7 @@ authors.workspace = true
 repository.workspace = true
 readme.workspace = true
 publish = false
-description = "Stage 5 MCU acceptor session e2e SSOT — run_acceptor_e2e<C> drives a real lwIP-loopback unicast handshake to Established + Frame dispatch via wz_session_lwip::run_session, shared by the host test and the QEMU bin."
+description = "Stage 5 MCU acceptor session e2e SSOT — run_acceptor_e2e<C> drives a real lwIP-loopback unicast handshake to Established + Frame dispatch via the cooperative drive loop over lwIP's links, shared by the host test and the QEMU bin."
 
 [lib]
 name = "wz_mcu_session_acceptor"

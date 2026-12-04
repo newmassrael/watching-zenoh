@@ -25,7 +25,7 @@
 //! own BSD sockets, which a wz Zephyr profile could not do without writing a
 //! second copy of this loop. The loop now names only what it needs from a
 //! link — [`SessionDatagramLink`] — and each network stack implements that
-//! seam (`wz_session_lwip::LwipSessionLink` over lwIP).
+//! seam (over lwIP, the engine's own link over `wz_session_lwip::datagram::LwipDatagram`).
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use alloc::boxed::Box;
@@ -3446,7 +3446,8 @@ impl<D: SessionDatagramLink + 'static, A: 'static> SessionDatagramLink for Drive
 /// `SessionSlots`, and declared the same way:
 ///
 /// ```ignore
-/// static PUMPS: PumpSlots<BoardClock, LwipSessionLink<&'static LwipLink>, 3> = PumpSlots::new();
+/// static PUMPS: PumpSlots<BoardClock, LwipPump<&'static LwipLink>, 3, LwipBody<&'static LwipLink>> =
+///     PumpSlots::new();
 /// let pump = PUMPS.claim(runtime.clone(), link, actions, entropy, clock, config)?;
 /// spawn_pump(&local, pump, on_event)?;
 /// ```

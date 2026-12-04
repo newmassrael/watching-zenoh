@@ -13,11 +13,12 @@
 //! windows under one counting `#[global_allocator]`:
 //!
 //! - CREATION: everything that makes a session's per-session state: the link
-//!   driver (over its socket, by value), the entropy source, the init
-//!   parameters (zid, cookie, signing key), the kernel, the link state and the
-//!   bundle that names them, and the link the drive loop reads. The socket is
-//!   bound before the window (the socket's own storage is step S7's), and so are
-//!   the runtime, the pump and the application layer (the pump is step S6's, the
+//!   (on the slot profile written into the session's slot over its socket), the
+//!   entropy source, the init parameters (zid, cookie, signing key), the kernel,
+//!   the link state and the bundle that names them, and the link the drive loop
+//!   reads. The socket is bound before the window (the socket's own storage is
+//!   step S7's; the heap profile's link is opened with it), and so are the
+//!   runtime, the pump and the application layer (the pump is step S6's, the
 //!   observer is the application's);
 //! - HANDSHAKE: the two ends driven to Established, InitSyn to OpenAck, which
 //!   reads the peer's zid, cookie and extension chains into the session and
@@ -64,7 +65,7 @@
 // by the C1m leg that names it; clippy builds the other, which is why the gate is
 // here and not at the use.
 #![cfg(not(all(feature = "session-slot", feature = "reassembly")))]
-// A refused claim hands back what it was offered, a whole driver and its socket,
+// A refused claim hands back what it was offered, a whole link and its socket,
 // which is what makes the refusal free of the heap; boxing it would allocate.
 #![allow(clippy::result_large_err)]
 
@@ -75,16 +76,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use wz_link_lwip::rx_sockets::SessionRxSocket;
-// Round 3277 -- the binder of `test_bind`: the constructor itself by default, and
-// with `static-link-storage` also on (the two selectors compose) a socket claimed
-// from a pool of one cell that the test leaks. Every bind in this file is outside
-// a counting window, so the leak is not read as a cost.
-#[cfg(not(feature = "static-link-storage"))]
-use wz_link_lwip::rx_sockets::bind_session_rx;
-#[cfg(feature = "static-link-storage")]
-use wz_link_lwip::test_bind::session_rx as bind_session_rx;
-use wz_link_lwip::{ipv4_addr_from_octets, LwipLink};
+use wz_link_lwip::LwipLink;
 #[cfg(not(feature = "session-slot"))]
 use wz_runtime_coop::owned_session::OwnedPump;
 #[cfg(feature = "session-slot")]
@@ -104,22 +96,16 @@ use wz_session_core::signing_key::SigningKey;
 use wz_session_core::sink::BoxedSink;
 use wz_session_core::WhatAmI;
 use wz_session_lwip::app_layer;
-use wz_session_lwip::driver::{share_socket, LwipUdpDriver};
+#[cfg(feature = "session-slot")]
+use wz_session_lwip::datagram::{LwipBody, LwipPump};
 #[cfg(not(feature = "session-slot"))]
 use wz_session_lwip::LwipPump;
-#[cfg(feature = "session-slot")]
-use wz_session_lwip::LwipSessionLink;
 
-/// The driver of one end over `socket`: a link to `peer` when the end dials it, an
-/// accepting link (bound by the first `InitSyn` it takes) when `peer` is `None`.
-#[cfg(feature = "session-slot")]
-fn driver_over(socket: SessionRxSocket, peer: Option<([u8; 4], u16)>) -> LwipUdpDriver {
-    let socket = share_socket(socket);
-    match peer {
-        Some((addr, port)) => LwipUdpDriver::new(socket, ipv4_addr_from_octets(addr), port),
-        None => LwipUdpDriver::accepting(socket),
-    }
-}
+// Round 3277 -- every bind of `lwip_link` is outside a counting window: with
+// `static-link-storage` also on (the two selectors compose) it claims a socket from
+// a pool the test leaks, which is not read as a cost.
+#[path = "support/lwip_link.rs"]
+mod lwip_link;
 
 /// Counts the allocations of the measurement the allocating thread works for.
 struct CountingAllocator;
@@ -308,13 +294,13 @@ impl wz_session_core::entropy::EntropySource for Counting {
 /// The driver the runtime names: the slot profile holds the concrete one, in its slot, and the
 /// others take whichever driver at run time, through the trait object their seam is written for.
 #[cfg(feature = "session-slot")]
-type Driver = LwipUdpDriver;
+type Driver = LwipBody<Rc<LwipLink>>;
 #[cfg(not(feature = "session-slot"))]
 type Driver = dyn wz_session_core::link::BoxedLinkDriver;
 
 type Rt = CoopRuntime<Frozen, Driver>;
 #[cfg(feature = "session-slot")]
-type Pump = SessionPump<Frozen, LwipSessionLink<Rc<LwipLink>>, Driver>;
+type Pump = SessionPump<Frozen, LwipPump<Rc<LwipLink>>, Driver>;
 /// The heap profile's pump owns its end's link and lets it go after itself.
 #[cfg(not(feature = "session-slot"))]
 type Pump = OwnedPump<Frozen, Driver, Shared, LwipPump>;
@@ -367,27 +353,39 @@ use placing_in_slot as placing;
 #[cfg(feature = "session-slot")]
 mod placing_in_slot {
     use super::*;
+    use wz_runtime_coop::session_drive::DriverPump;
     use wz_runtime_coop::session_runtime::new_session_in_slot;
     use wz_session_core::session_slot::SessionSlots;
+    use wz_session_lwip::datagram::LwipIpStack;
 
     /// Two slots: one per end of the pair under test.
-    pub type Slots = SessionSlots<Rt, CoopTime<Frozen>, LwipUdpDriver, Counting, 2>;
+    pub type Slots = SessionSlots<Rt, CoopTime<Frozen>, Driver, Counting, 2>;
     pub static SESSIONS: Slots = SessionSlots::new();
 
-    /// One end's state, in a slot: the driver over its socket, the entropy source,
-    /// the bundle, and the link the loop reads. Nothing here is on the heap.
+    /// What an end's link is opened with, made before any window: the stack that writes it and
+    /// the socket it is written over.
+    pub type End = lwip_link::End<Rc<LwipLink>>;
+
+    /// The stack and the two ends of the pair: the acceptor's socket bound on `port`, the
+    /// initiator's on a port lwIP picks.
+    pub fn ends(link: &Rc<LwipLink>, port: u16) -> (LwipIpStack<Rc<LwipLink>>, End, End) {
+        let (acceptor, initiator) = lwip_link::pair(link, port);
+        (lwip_link::stack(link), acceptor, initiator)
+    }
+
+    /// One end's state, in a slot: the link the stack writes there over the end's socket, the
+    /// entropy source, the bundle, and the pump's hold on the link the loop reads. Nothing here
+    /// is on the heap.
     pub fn create(
-        link: &Rc<LwipLink>,
+        stack: &LwipIpStack<Rc<LwipLink>>,
         runtime: &Rt,
-        socket: SessionRxSocket,
-        peer: Option<([u8; 4], u16)>,
+        end: End,
         zid: u8,
-    ) -> (Handle, SessionEntropy, LwipSessionLink<Rc<LwipLink>>) {
-        let driver = driver_over(socket, peer);
-        let Ok(claim) = SESSIONS.claim(driver, Counting(zid)) else {
-            panic!("a slot is free");
+    ) -> (Handle, SessionEntropy, LwipPump<Rc<LwipLink>>) {
+        let Ok(claim) = SESSIONS.claim_with(|out| end.body_in(stack, out), Counting(zid)) else {
+            panic!("a slot is free and the frame table has a buffer");
         };
-        let pump_link = LwipSessionLink::new(link.clone(), claim.driver_handle());
+        let pump_link = DriverPump(claim.driver_handle(), None);
         let (actions, entropy) = new_session_in_slot(claim, || params(zid), CoopTime::new(runtime));
         (actions, entropy, pump_link)
     }
@@ -400,7 +398,7 @@ mod placing_in_slot {
     /// The pump of one end over `link`, handed the end's `actions`.
     pub fn pump(
         runtime: &Rt,
-        link: LwipSessionLink<Rc<LwipLink>>,
+        link: LwipPump<Rc<LwipLink>>,
         actions: &Handle,
         entropy: SessionEntropy,
         role: SessionRole,
@@ -425,50 +423,30 @@ use placing_on_the_heap as placing;
 #[cfg(not(feature = "session-slot"))]
 mod placing_on_the_heap {
     use super::*;
-    use core::mem::MaybeUninit;
-    use wz_runtime_coop::ip_link::owned_link;
-    use wz_session_lwip::owned_links::LwipOwnedLink;
     use wz_session_lwip::{session_actions, LwipLinkParts};
 
-    /// The driver of one end over `socket`, written in `place`, where its link keeps it: a link
-    /// to `peer` when the end dials it, an accepting link when `peer` is `None`.
-    fn driver_in(
-        place: &mut MaybeUninit<LwipUdpDriver>,
-        socket: SessionRxSocket,
-        peer: Option<([u8; 4], u16)>,
-    ) -> &mut LwipUdpDriver {
-        let socket = share_socket(socket);
-        match peer {
-            Some((addr, port)) => {
-                LwipUdpDriver::new_in(place, socket, ipv4_addr_from_octets(addr), port)
-            }
-            None => LwipUdpDriver::accepting_in(place, socket),
-        }
+    /// What an end's session is opened over: its link, opened before any window, with its socket.
+    pub type End = lwip_link::Opened<Rc<LwipLink>>;
+
+    /// The two ends of the pair, opened: the acceptor's link on `port`, the initiator's dialled
+    /// to it. The heap profile has no stack apart from its links.
+    pub fn ends(link: &Rc<LwipLink>, port: u16) -> ((), End, End) {
+        let (acceptor, initiator) = lwip_link::pair(link, port);
+        ((), acceptor, initiator)
     }
 
-    /// One end's state, as every profile but the slot makes it: the link in a cell of the heap,
-    /// the driver beside the lwIP link it pumps, owned by the session's sink; the bundle in a
-    /// cell with the gate it sends through and each of its halves in one; a boxed entropy
-    /// source, vectors for the parameters.
-    ///
-    /// In number these are the cells the counted form made: the link's cell where the driver's
-    /// was, the bundle's cell with its gate where the bundle's handle was, the same two halves
-    /// and the same entropy source. The creation window, which this profile holds only to be
-    /// above zero, counts as many allocations as before.
+    /// One end's state, as every profile but the slot makes it: the bundle in a cell with the
+    /// gate it sends through and each of its halves in one, over the link its sink owns; a
+    /// boxed entropy source, vectors for the parameters. The creation window, which this
+    /// profile holds only to be above zero, counts them.
     pub fn create(
-        link: &Rc<LwipLink>,
+        _stack: &(),
         runtime: &Rt,
-        socket: SessionRxSocket,
-        peer: Option<([u8; 4], u16)>,
+        end: End,
         zid: u8,
     ) -> (Handle, SessionEntropy, LwipLinkParts<Frozen>) {
-        let whole = LwipOwnedLink::made(link.clone(), |place| driver_in(place, socket, peer))
-            .expect("the heap has room");
-        let Ok(opened) = owned_link(whole) else {
-            panic!("a link made just now is its owner's alone");
-        };
-        let (_key, parts) = session_actions(opened, params(zid), CoopTime::new(runtime))
-            .expect("the heap has room");
+        let (_key, parts) =
+            session_actions(end, params(zid), CoopTime::new(runtime)).expect("the heap has room");
         (
             parts.actions().clone(),
             SessionEntropy::try_new(Counting(zid)).expect("the heap has room"),
@@ -623,8 +601,7 @@ fn a_session_costs_the_heap_nothing_from_its_slot_to_its_close() {
     // The sockets are bound, and the pumps and applications built, outside any
     // window: the socket's storage is step S7's, the pump's step S6's, and the
     // application's is the application's.
-    let acceptor_socket = bind_session_rx(&link, port).expect("bind the acceptor");
-    let initiator_socket = bind_session_rx(&link, 0).expect("bind the initiator");
+    let (stack, acceptor_end, initiator_end) = placing::ends(&link, port);
 
     let m = Measurement::new();
     let mut costs = Costs::default();
@@ -638,14 +615,8 @@ fn a_session_costs_the_heap_nothing_from_its_slot_to_its_close() {
         n,
     ) = m.count("creation", || {
         (
-            placing::create(&link, &runtime, acceptor_socket, None, 0xa1),
-            placing::create(
-                &link,
-                &runtime,
-                initiator_socket,
-                Some(([127, 0, 0, 1], port)),
-                0xb1,
-            ),
+            placing::create(&stack, &runtime, acceptor_end, 0xa1),
+            placing::create(&stack, &runtime, initiator_end, 0xb1),
         )
     });
     costs.check("creation of the per-session state", n);
@@ -790,6 +761,12 @@ fn a_session_costs_the_heap_nothing_from_its_slot_to_its_close() {
 #[cfg(feature = "session-slot")]
 mod table {
     use super::*;
+    // Round 3277 -- the binder of `test_bind`, with `static-link-storage` a socket claimed from
+    // a pool of one cell the test leaks.
+    #[cfg(not(feature = "static-link-storage"))]
+    use wz_link_lwip::rx_sockets::bind_session_rx;
+    #[cfg(feature = "static-link-storage")]
+    use wz_link_lwip::test_bind::session_rx as bind_session_rx;
     use wz_runtime_coop::session_runtime::new_session_in_slot;
     use wz_session_core::entropy::{EntropySource, EntropyUnavailable};
     use wz_session_core::session_slot::{SessionSlots, SlotsFull};
@@ -815,16 +792,11 @@ mod table {
         }
     }
 
-    type Table = SessionSlots<Rt, CoopTime<Frozen>, LwipUdpDriver, Tracked, 2>;
+    type Table = SessionSlots<Rt, CoopTime<Frozen>, Driver, Tracked, 2>;
 
-    /// A driver over a socket bound on `port`, as a slot is claimed with it.
-    fn driver_on(link: &Rc<LwipLink>, port: u16) -> LwipUdpDriver {
-        let socket = bind_session_rx(link, port).expect("bind");
-        LwipUdpDriver::new(
-            share_socket(socket),
-            ipv4_addr_from_octets([127, 0, 0, 1]),
-            port,
-        )
+    /// A link over a socket bound on `port`, as a slot is claimed with it.
+    fn driver_on(link: &Rc<LwipLink>, port: u16) -> Driver {
+        lwip_link::looped(link, port).body(&lwip_link::stack(link))
     }
 
     /// With every slot taken the next claim is refused, counted, and gives its
@@ -861,9 +833,9 @@ mod table {
         assert_eq!(TABLE.refused(), 1, "the refusal is counted");
         assert_eq!(TABLE.in_use(), 2, "and took no slot");
         assert_eq!(
-            driver.peer().map(|peer| peer.1),
+            lwip_link::peer_port(&driver),
             Some(7723),
-            "the driver comes back, the one that was offered"
+            "the link comes back, the one that was offered"
         );
 
         drop(first);
@@ -889,7 +861,7 @@ mod table {
         static RUNTIME: wz_runtime_coop::RuntimeCell<Frozen, 1, 64, 1> =
             wz_runtime_coop::RuntimeCell::new();
         let runtime = RUNTIME
-            .start::<LwipUdpDriver>(Frozen)
+            .start::<Driver>(Frozen)
             .expect("the runtime is started once");
         let dropped = || DROPPED.with(Cell::get);
         let before = dropped();
@@ -940,7 +912,7 @@ mod table {
         );
     }
 
-    /// The bytes a slot takes, printed with its parts (the lwIP driver with its
+    /// The bytes a slot takes, printed with its parts (the link body with its
     /// socket, the bundle) so the number in the step's record can be re-derived,
     /// and bounded below by its parts so a slot that held less than it claims to
     /// would be caught. Host-sized (the test runs on the host): the target's
@@ -949,7 +921,7 @@ mod table {
     fn a_slot_is_at_least_the_sum_of_what_it_holds() {
         use wz_session_core::session_actions::SessionLinkActions;
         let slot = Table::slot_bytes();
-        let driver = core::mem::size_of::<LwipUdpDriver>();
+        let driver = core::mem::size_of::<Driver>();
         let bundle = core::mem::size_of::<SessionLinkActions<Rt, CoopTime<Frozen>>>();
         println!("slot {slot} B = driver {driver} B + bundle {bundle} B + rest");
         assert!(slot >= driver + bundle + core::mem::size_of::<Tracked>());
@@ -959,7 +931,7 @@ mod table {
     /// table refuses and counts it without running the link's maker, so a full node binds no
     /// socket for a session it cannot hold. A maker that fails over a free slot is refused as
     /// the link's failure, takes no slot and is not counted; one that succeeds builds the
-    /// driver in the slot.
+    /// link in the slot.
     #[test]
     fn a_full_table_refuses_a_claim_that_makes_its_link_before_the_link_is_made() {
         use wz_session_core::session_slot::ClaimRefused;
@@ -1012,25 +984,14 @@ mod table {
             "and takes no slot and is not counted"
         );
 
-        let socket = bind_session_rx(&link, 7728).expect("bind");
+        let (end, stack) = (lwip_link::looped(&link, 7728), lwip_link::stack(&link));
         let third = TABLE
-            .claim_with(
-                |place| {
-                    LwipUdpDriver::new_in(
-                        place,
-                        share_socket(socket),
-                        ipv4_addr_from_octets([127, 0, 0, 1]),
-                        7728,
-                    );
-                    Ok::<(), u8>(())
-                },
-                Tracked,
-            )
+            .claim_with(|place| end.body_in(&stack, place), Tracked)
             .expect("the slot that came back takes a link made in it");
         assert_eq!(
-            third.driver().peer().map(|peer| peer.1),
+            lwip_link::peer_port(third.driver()),
             Some(7728),
-            "the driver made in the slot is the one the claim holds"
+            "the link made in the slot is the one the claim holds"
         );
         assert_eq!(TABLE.in_use(), 2);
         drop((second, third));

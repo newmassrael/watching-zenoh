@@ -9,7 +9,7 @@
 //! unicast handshake (InitSyn -> InitAck -> OpenSyn with the real
 //! round-tripped cookie -> OpenAck -> Established) followed by an
 //! application Frame dispatch, over a live lwIP loopback, driven by the
-//! Stage 4b `wz_session_lwip::run_session` sync loop.
+//! cooperative drive loop over lwIP's heap links.
 //!
 //! The e2e LOGIC lives in the `wz-mcu-session-acceptor` lib, shared verbatim
 //! with the host integration test (Layer C1n). This bin is only the SysTick

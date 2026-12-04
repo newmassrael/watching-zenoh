@@ -10,7 +10,7 @@
 //! whole `T_MID_FRAME`. The acceptor reads each fragment where the link
 //! holds it, stages it in the `ReassemblyDispatcher` (the const-generic MCU
 //! `CoopReassembly<4, 4096>`) wired into the swept
-//! `wz_session_lwip::run_session` loop, and on chain completion walks the
+//! cooperative drive loop (`OwnedPump`), and on chain completion walks the
 //! rejoined message's records in its slot and reports them at the final
 //! fragment's SN — the steady-state data path of the session's receive. This is the live MCU consumer the
 //! R311ir reassembly carry awaited, now exercised end-to-end (the auto-sweep

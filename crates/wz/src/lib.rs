@@ -239,8 +239,8 @@ compile_error!(
 pub use wz_link_lwip as link_lwip;
 
 // Stage 4b — the MCU session shell re-export. `wz::session_lwip` binds the
-// runtime + link tiers to the session SSOT: `run_session` (the synchronous
-// MCU drive loop) + `LwipUdpDriver` (the BoxedLinkDriver adapter). Gated on
+// runtime + link tiers to the session SSOT: lwIP's links as the engine's own
+// (`datagram`) and the MCU session's entry points (`session_drive`). Gated on
 // the same `lwip_real_build` condition as `link_lwip` (the crate names
 // LwipUdpSocket, present only in a real lwIP build), so the namespace is
 // populated exactly when the underlying crate body is non-empty.

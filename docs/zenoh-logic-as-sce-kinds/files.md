@@ -1230,12 +1230,10 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/zid_derivation.rs` | S12 | |
 | `crates/wz-session-core/src/zid_hex.rs` | S3 | |
 | `crates/wz-session-lwip/src/datagram.rs` | S9 | |
-| `crates/wz-session-lwip/src/driver.rs` | S9 | |
 | `crates/wz-session-lwip/src/lib.rs` | S9 | |
 | `crates/wz-session-lwip/src/links.rs` | S9 | |
 | `crates/wz-session-lwip/src/listener.rs` | S9 | |
 | `crates/wz-session-lwip/src/multicast_drive.rs` | S9 | |
-| `crates/wz-session-lwip/src/owned_links.rs` | S9 | |
 | `crates/wz-session-lwip/src/session_drive.rs` | S9 | |
 | `crates/wz-session-lwip/src/session_host.rs` | S9 | |
 | `crates/wz-session-lwip/src/slot_node.rs` | S9 | |

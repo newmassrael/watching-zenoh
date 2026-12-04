@@ -13,8 +13,8 @@
 //! the socket behind another `Rc<RefCell<..>>`), and a boxed entropy source. All
 //! of them are one slot now:
 //!
-//! - the driver, by value (`D`: the lwIP profile's `LwipUdpDriver`, which holds
-//!   its socket by value too);
+//! - the driver, by value (`D`: the lwIP profile's `LwipBody`, the engine's link
+//!   over lwIP's socket, which holds its socket by value too);
 //! - the entropy source, by value (`E`: the board's TRNG type);
 //! - the bundle, by value, which holds the kernel and the link state as its own
 //!   fields (see `SessionLinkActions`'s `session-slot` form).
@@ -228,7 +228,7 @@ unsafe fn release_cell<R: SessionRuntime, T: TimeSource, D, E>(head: &'static Sl
 /// Declare it as a `static`:
 ///
 /// ```text
-/// static SESSIONS: SessionSlots<CoopRuntime<Clock>, CoopTime<Clock>, LwipUdpDriver, Trng, 2> =
+/// static SESSIONS: SessionSlots<CoopRuntime<Clock>, CoopTime<Clock>, LwipBody, Trng, 2> =
 ///     SessionSlots::new();
 /// ```
 pub struct SessionSlots<R: SessionRuntime, T: TimeSource, D, E, const N: usize> {
