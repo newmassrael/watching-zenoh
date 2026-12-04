@@ -162,6 +162,13 @@ pub enum Walked {
 }
 ```
 
+**Amended by D1** (`docs/design/receive-one-reader.md`, sections 4.1 to 4.5 and 8.6). The read
+half's slot and the `look` from the read are replaced by the one reader and the life on events.
+`Walked::Owed` and the `Resume` after owed calls are gone: a hand makes the calls a record pinned
+before it returns, so a walk ends `Done` or `Ended`. `RecordHand` is the receive's one sink
+(`EventSink`) plus `reads_on`, and `HandSink` is gone; the kind is matched once in the hand's
+record (`CoopEngine::on_record`), which is the `on_message` of that note.
+
 `FaceIo` is today's `link_life::LinkIo` (dial, begin the handshake, lose, take out, the departure)
 plus the write of a batch through the face's send place; `carry` stays the one carrier of the
 life's effects. `RecordHand` is where the receive's records reach the rows: the one sink keyed by

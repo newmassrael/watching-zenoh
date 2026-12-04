@@ -694,7 +694,37 @@ Neither had landed on main when this was written.
   coming up are not received records and do not pass the dispatch; S11's records of a sample and a
   reply are what the arms hand the callbacks, read by D1's bodies as they find them.
 
+### 8.6 D1.12 as built
+
+D1.12a (`06876fe30b`) and D1.12b (`1705d10579`) match the kind once in the direct form and
+bring the walk's hand to one trait. Two parts of the row are kept, each for a reason the row did
+not weigh.
+
+- **The kind is matched once in the direct form.** `CoopEngine::on_record` matches the record's
+  kind and hands each kind to its own entry under one take of the session: a Push and a Request to
+  their planes as D1.2 made them, a Declare to `SlotObserverOf::dispatch_declare_record`, an
+  Interest to `dispatch_interest_record` (the entries counted by `Takes::record_entries`).
+  `dispatch_record_but_samples` and `SubscriberPeer::take_control_of_record` are gone, split into
+  those entries and `take_declare_of_record` / `take_interest_of_record`.
+- **`planes_of_record` stays** behind `dispatch_record_among` and
+  `dispatch_event_beside_subscribers`, the bodies by which a caller that does not match the kind
+  itself reads a record (the round form's `Registry::dispatch_record`, the observer's fan in
+  `observer.rs`): its match is that caller's first, not a second.
+- **One sink trait.** `EventSink` is the one sink the receive (`FaceRx`, `lend_batch`, the unicast
+  receive) hands what it reads to; `RecordHand` is that sink with the one question only a walk
+  asks (`reads_on`: whether the walk reads another unit once the session closed). `HandSink`, the
+  adapter between the two, and `Walked::Owed` are gone: a hand makes the calls a record pinned
+  before it returns (D1.3, D1.11), so no record leaves a walk owing. `EventSink` itself is kept,
+  against the row: it is the seam through which every host reads the one walk (the direct form's
+  `DirectSink`, a group's step, the tokio host's `HostSink` and `DriveSink`, the router's
+  `FaceRead`), and every receive takes it as a type parameter, so a build compiles one body for its
+  one sink and calls it directly. What the row priced is the adapter and the second match.
+
 ## 9. Documents it amends, and why
+
+Brought in line at D1.8: each section named below opens with a note of what this design replaced
+in it, pointing here, and keeps its text as the record other notes cite.
+`docs/zenoh-logic-as-sce-kinds/S1.md` row 90 is restated on the walk as built (8.6).
 
 - `docs/c-abi-architecture.md` **section 8** (the read): 8.2 (every face read by any thread) becomes
   the reactor of 4.1, with Leader/Followers as the `concurrent-reads` switch; 8.3's read slot per face

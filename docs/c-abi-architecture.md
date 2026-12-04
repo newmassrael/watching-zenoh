@@ -155,6 +155,12 @@ and its feature is measured by a sibling program; it is never retried until it p
 The AP (tokio) engine and the router are other DRIVERS of the same L2/L3 (the router adds a
 routing table to L3 behind a feature). No engine keeps protocol tables of its own.
 
+**Amended by D1** (`docs/design/receive-one-reader.md`, sections 4.1 and 4.3). L0's read task is
+the session's one reader, which owns every face's receive columns. L3's delivery that "calls it
+from the row, holding the row pinned" is the two phases of one dispatch: the record's kind matched
+once, its rows pinned under the session's lock, and their callbacks called after the lock is let
+go by the thread that pinned them.
+
 ## 4. What moves (from the measured structure)
 
 | today | target |
@@ -338,6 +344,16 @@ engine and the entity modules, and is converted with them.
 
 Status: decision of the owner, 2026-11-25. It replaces the round of deliveries and the executor's
 per-message pass in every build, and it is the structure the L0 driver of section 5 step 6 keeps.
+
+**Amended by D1** (`docs/design/receive-one-reader.md`, the contract ruling of 2026-12-02). Every
+face read by any thread (8.2) and a read slot per face (8.3) are now the `concurrent-reads`
+switch's form, off in the pico preset: there one reader reads every face and its receive columns
+take no lock (that note's 4.1, 4.2); with the switch the reads take turns at the reader's seat as
+Leader/Followers and a face's read slot is the claim of its handle (that note's 8.4). 8.4's order
+loses the read slot where the switch is off. 8.5's undeclare joins in every build on a count of the
+row's calls in flight (D1.6), its own call found by form (C3a). 8.9's per-pass look and gathering of
+the dues are gone: the read waits on one bound of the session's timers and looks at a face only
+where its life's entry comes (D1.5c c3). 8.13 and 8.14 stay as the measured history that led here.
 
 ### 8.1 What is measured, and why the round goes
 
