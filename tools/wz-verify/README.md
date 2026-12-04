@@ -150,6 +150,11 @@ Population and inputs:
 15. `-h` prints the usage line only; argparse prints the description and every option's help
     as well. A usage error is argparse's, word for word, with the script's name as the program.
 
+## Porting further gates
+
+`PORTING.md` says how to port one gate (one file under `wz-verify/src/gates/`) and holds the work
+list: every gate script `scripts/run-ci.sh` and `.githooks/pre-push` run, with what each reads.
+
 ## Strangler order
 
 1. Now: this workspace lands beside the Python gates. Python stays authoritative and stays
