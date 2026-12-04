@@ -191,9 +191,9 @@ pub mod query;
 pub mod snapshot;
 #[cfg(feature = "supervision")]
 pub mod supervision;
-// The rule both ends of a query apply to the key of a reply: the requesting end before it accepts
-// one, the answering end before it queues one.
-#[cfg(any(feature = "query", feature = "queryable"))]
+// The rule the answering end of a query applies to the key of a reply before it queues one; the
+// requesting end is the engine's row of the get.
+#[cfg(feature = "queryable")]
 pub(crate) mod reply_keyexpr;
 pub mod result;
 pub mod sample;

@@ -20,12 +20,13 @@
 //! the NEXT face's query is issued would otherwise take the refcount to zero and
 //! complete the get while it was still being issued.
 //!
-//! ## Replies are admitted by the `reply ⊆ query` gate on RECEIVE too
+//! ## Replies are admitted by the get's own row
 //!
 //! A foreign peer is free to answer under a key the query does not cover, and
 //! upstream drops such a reply BEFORE building it — the callback never sees it.
-//! The gate is `crate::reply_keyexpr::reply_keyexpr_is_covered`, the same SSOT the
-//! responder side enforces, so the two halves cannot drift apart.
+//! The engine's row of the get judges each reply by the acceptance it reads off
+//! the query's selector (`ReplyAcceptance::for_query`, `_anyke` among it), the
+//! registry's and a node's alike, so the door judges none again.
 
 use std::ffi::{c_char, c_int, c_void, CStr};
 use std::sync::Arc;
@@ -484,28 +485,11 @@ pub(crate) unsafe fn escape_reply(src: *const z_loaned_reply_t) -> Handle {
     Box::into_raw(boxed) as Handle
 }
 
-/// The admission gate one get applies to every inbound reply.
-pub(crate) struct ReplyGate {
-    /// The keyexpr the get asked under.
-    pub(crate) query_keyexpr: String,
-    /// Whether the selector waives the coverage check.
-    pub(crate) anyke: bool,
-}
-
-/// Fire the C reply callback for one inbound reply on one face.
-pub(crate) fn fire_reply(closure: &CReplyClosure, gate: &ReplyGate, view: &ReplyRef<'_>) {
+/// Fire the C reply callback for one reply the get's row admitted.
+pub(crate) fn fire_reply(closure: &CReplyClosure, view: &ReplyRef<'_>) {
     let Some(call) = closure.callback() else {
         return;
     };
-    // Dropped BEFORE the marshal is built — upstream's callback never sees a
-    // reply the query does not accept.
-    if !crate::reply_keyexpr::reply_keyexpr_is_covered(
-        &gate.query_keyexpr,
-        view.keyexpr,
-        gate.anyke,
-    ) {
-        return;
-    }
     let mut marshal = ReplyMarshal::new(view);
     // Bind AFTER the move out of `new` — final address only here.
     marshal.bind();
@@ -1056,9 +1040,7 @@ pub unsafe extern "C" fn z_reply_drop(this_: *mut z_moved_reply_t) {
 /// Issue one get on an already-resolved registry, fanned across every face.
 ///
 /// Shared with [`crate::querier`], which differs only in where the keyexpr and
-/// options come from. Duplicating this would put the receive-side [`ReplyGate`]
-/// in two places, and the gate must agree with what was transmitted or a reply
-/// is silently dropped.
+/// options come from.
 pub(crate) fn issue_get(
     shared: &Arc<SharedSession>,
     keyexpr: String,
@@ -1079,13 +1061,6 @@ pub(crate) fn issue_get(
         Ok(fan) => fan,
         Err(refusal) => return refusal,
     };
-    let anyke = parameters
-        .as_deref()
-        .is_some_and(crate::reply_keyexpr::parameters_has_anyke);
-    let gate = Arc::new(ReplyGate {
-        query_keyexpr: keyexpr.clone(),
-        anyke,
-    });
     let opts = match parameters {
         Some(params) if !params.is_empty() => opts.with_parameters(params),
         _ => opts,
@@ -1107,7 +1082,6 @@ pub(crate) fn issue_get(
         |query| {
             let leg = LegReply {
                 closure: closure.clone(),
-                gate: gate.clone(),
                 _fan: fan.clone(),
             };
             // Only `on_reply` carries the `Arc`. Completion is signalled by the
@@ -1209,25 +1183,22 @@ pub(crate) fn register_on(
     }
 }
 
-/// R2949 — what one leg's reply callback owns: the C closure, the reply gate,
-/// and the get's fan, which is its registration on its token, dropped in that
-/// order (fields drop in declaration order, so a `cancel` waiting on the fan
+/// R2949 — what one leg's reply callback owns: the C closure and the get's fan,
+/// which is its registration on its token, dropped in that order (fields drop in declaration order, so a `cancel` waiting on the fan
 /// cannot return while this leg's share of the C `drop(context)` is pending).
 ///
 /// ⚠ The callback must name the WHOLE struct, which [`Self::fire`] taking
-/// `&self` guarantees. A closure writing `leg.closure` and `leg.gate` captures
-/// only those two fields (Rust 2021 disjoint capture) and drops the
-/// registration at once — the defect the pico ABI's differential test measured
+/// `&self` guarantees. A closure writing `leg.closure` captures only that
+/// field (Rust 2021 disjoint capture) and drops the registration at once — the defect the pico ABI's differential test measured
 /// when this shape was first built there.
 pub(crate) struct LegReply {
     pub(crate) closure: Arc<CReplyClosure>,
-    pub(crate) gate: Arc<ReplyGate>,
     pub(crate) _fan: Option<Strong<CancellableFan>>,
 }
 
 impl LegReply {
     pub(crate) fn fire(&self, view: &ReplyRef<'_>) {
-        fire_reply(&self.closure, &self.gate, view);
+        fire_reply(&self.closure, view);
     }
 }
 
@@ -1559,20 +1530,12 @@ pub(crate) fn issue_get_on_node(
         Ok(fan) => fan,
         Err(refusal) => return refusal,
     };
-    let anyke = parameters
-        .as_deref()
-        .is_some_and(crate::reply_keyexpr::parameters_has_anyke);
-    let gate = Arc::new(ReplyGate {
-        query_keyexpr: keyexpr.clone(),
-        anyke,
-    });
     let opts = match parameters {
         Some(params) if !params.is_empty() => opts.with_parameters(params),
         _ => opts,
     };
     let leg = LegReply {
         closure,
-        gate,
         _fan: fan.clone(),
     };
     let on_reply = Box::new(move |view: &ReplyRef<'_>| leg.fire(view));

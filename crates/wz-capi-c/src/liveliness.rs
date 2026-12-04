@@ -659,14 +659,6 @@ pub(crate) unsafe fn liveliness_get_on(
         // and expires the snapshot immediately.
         let timeout_ms = timeout_ms.min(u32::MAX as u64) as u32;
 
-        // A liveliness reply's keyexpr is the TOKEN's, which intersects the
-        // interest by construction; the gate is carried anyway so this plane
-        // uses the same admission rule as `z_get` rather than a second one.
-        let gate = std::sync::Arc::new(crate::get::ReplyGate {
-            query_keyexpr: ke.clone(),
-            anyke: false,
-        });
-
         // R2949 — registered BEFORE the first face is issued, as for `z_get`
         // (`crate::get::issue_get`); a token whose cancel has started fails the
         // snapshot with `Z_EGENERIC`, upstream's answer to the same refusal.
@@ -675,13 +667,12 @@ pub(crate) unsafe fn liveliness_get_on(
             Err(refusal) => return refusal,
         };
 
-        // Each leg owns its share of the closure, the gate and the fan (the get's registration on
-        // its token), and its drop is that leg's end, which covers a real final, a timeout sweep
+        // Each leg owns its share of the closure and the fan (the get's registration on its
+        // token), and its drop is that leg's end, which covers a real final, a timeout sweep
         // and a face death alike.
         let mut leg = || -> LegCallback {
             let per_leg = crate::get::LegReply {
                 closure: closure.clone(),
-                gate: gate.clone(),
                 _fan: fan.clone(),
             };
             Box::new(move |view: &wz_runtime_tokio::reply_sink::ReplyRef<'_>| {
@@ -723,10 +714,6 @@ fn liveliness_get_on_node(
         Ok(fan) => fan,
         Err(refusal) => return refusal,
     };
-    let gate = crate::get::ReplyGate {
-        query_keyexpr: keyexpr.to_owned(),
-        anyke: false,
-    };
     for alive in node.liveliness().alive(keyexpr) {
         let reply = wz_session_core::reply_sink::ReplyRef::new(
             0,
@@ -734,7 +721,7 @@ fn liveliness_get_on_node(
             wz_runtime_tokio::reply_sink::ReplyKind::Put,
             &[],
         );
-        crate::get::fire_reply(&closure, &gate, &reply);
+        crate::get::fire_reply(&closure, &reply);
     }
     Z_OK
 }

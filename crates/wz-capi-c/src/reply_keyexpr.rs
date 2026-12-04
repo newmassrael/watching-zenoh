@@ -4,9 +4,9 @@
 //! The rule that decides whether a reply's key is one the query allows, and the reading of the
 //! `_anyke` parameter that waives it.
 //!
-//! Its own module, not part of [`crate::query`], because both ends of a query apply it: the
-//! answering end before it queues a reply, and the requesting end ([`crate::get`]) before it
-//! accepts one. A build with only one of the two keeps the rule.
+//! The answering end applies it before it queues a reply ([`crate::query`]); the requesting end
+//! is the engine's row of the get, which judges each reply by the same intersection and the same
+//! reading of `_anyke` (`ReplyAcceptance::for_query`).
 
 use wz_runtime_tokio::reply_acceptance;
 
@@ -14,8 +14,7 @@ use wz_runtime_tokio::reply_acceptance;
 ///
 /// INTERSECTION, never string equality. The keyexpr a queryable is asked under
 /// is routinely a PATTERN while its replies carry CONCRETE keys, so equality
-/// would reject the ordinary wildcard case rather than an edge case. Shared
-/// with the RECEIVE gate in [`crate::get`] so the two halves agree.
+/// would reject the ordinary wildcard case rather than an edge case.
 ///
 /// R2306 (open-debt item 156) routed it through the workspace SSOT
 /// [`reply_acceptance::reply_keyexpr_intersects`], which is what the sibling
