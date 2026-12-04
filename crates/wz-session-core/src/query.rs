@@ -101,7 +101,7 @@ use alloc::vec::Vec;
 
 // R311gb (Track 2) — bounded backing + the capacity SSOT for the
 // no-alloc control plane (queryable table + per-row keyexpr pattern).
-use crate::bounded::{BoundedString, BoundedVec, KeyMaker, KeyUnkept, Profile, Storage};
+use crate::bounded::{BoundedString, BoundedVec, KeyMaker, KeyUnkept, Profile, SeqsGrow, Storage};
 use crate::caps;
 use crate::link_restriction::{FaceLink, RowLinks};
 use crate::pubsub::HeardFrom;
@@ -2647,7 +2647,10 @@ impl<C, P: Storage> QueryableRegistry<C, P> {
         allowed_origin: crate::locality::Locality,
         complete: bool,
         sink: C,
-    ) -> Result<QueryableId, RegisterError> {
+    ) -> Result<QueryableId, RegisterError>
+    where
+        P: SeqsGrow,
+    {
         self.register_sink_linked(
             keyexpr_pattern,
             allowed_origin,
@@ -2667,7 +2670,10 @@ impl<C, P: Storage> QueryableRegistry<C, P> {
         links: RowLinks,
         complete: bool,
         sink: C,
-    ) -> Result<QueryableId, RegisterError> {
+    ) -> Result<QueryableId, RegisterError>
+    where
+        P: SeqsGrow,
+    {
         // R221/R311gb — canonicalize into the bounded pattern buffer. A
         // grammar-invalid pattern falls back to the raw form (non-
         // breaking; the matcher still operates). An over-capacity
@@ -9146,7 +9152,7 @@ mod storage_policy_tests {
     /// neither refuses. A fixed build states the capacity as every table's quota, so a
     /// table it builds on the heap policy is held to it too: the bound is the session's,
     /// and the storage is only how a table holds it.
-    fn fill_to_n_then_refuse_at_n_plus_one<P: Storage>() {
+    fn fill_to_n_then_refuse_at_n_plus_one<P: crate::bounded::SeqsGrow>() {
         let mut reg: QueryableRegistry<Noop, P> = QueryableRegistry::default();
         for _ in 0..caps::MAX_QUERYABLES {
             assert!(reg.register_sink("a/b", Locality::Any, false, Noop).is_ok());
@@ -9167,7 +9173,7 @@ mod storage_policy_tests {
 
     /// A refused registration leaves no gap in the ids, and an unregistered slot can
     /// be taken again.
-    fn unregister_frees_a_slot_and_ids_do_not_gap<P: Storage>() {
+    fn unregister_frees_a_slot_and_ids_do_not_gap<P: crate::bounded::SeqsGrow>() {
         let mut reg: QueryableRegistry<Noop, P> = QueryableRegistry::default();
         let mut first = None;
         for _ in 0..caps::MAX_QUERYABLES {
@@ -9187,7 +9193,7 @@ mod storage_policy_tests {
 
     /// A pattern past `MAX_KEYEXPR_BYTES` is refused, never truncated, on every policy: by the
     /// row where the capacity is hard, and by the quota the registry holds where it grows.
-    fn pattern_past_the_bound<P: Storage>() {
+    fn pattern_past_the_bound<P: crate::bounded::SeqsGrow>() {
         let long = "k".repeat(caps::MAX_KEYEXPR_BYTES + 1);
         let mut reg: QueryableRegistry<Noop, P> = QueryableRegistry::default();
         let outcome = reg.register_sink(&long, Locality::Any, false, Noop);
@@ -9218,7 +9224,7 @@ mod storage_policy_tests {
     /// Every matching queryable fires, in registration order, once; one that does
     /// not match, or whose locality does not admit the query's origin, does not. The
     /// matching is the table's one rule and does not depend on how it is stored.
-    fn dispatch_fires_matching_in_registration_order<P: Storage>() {
+    fn dispatch_fires_matching_in_registration_order<P: crate::bounded::SeqsGrow>() {
         let log = Log::new();
         let mut reg: QueryableRegistry<Tag<'_>, P> = QueryableRegistry::default();
         let table = [

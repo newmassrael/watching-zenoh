@@ -56,8 +56,8 @@ use core::num::{NonZeroU16, NonZeroU32};
 
 use crate::bounded::{
     drop_row, drop_rows_from, first_erased, push_erased, take_row_at, Arena, BoundedVec,
-    CapacityFull, LaidOut, LendRefused, Lent, LentSeq, Profile, SeqBacking, SeqPlace, SetRows,
-    Storage, ZeroEmpty, ZeroSeqs, ARENA_ALIGN,
+    CapacityFull, LaidOut, LendRefused, Lent, LentSeq, Profile, SeqBacking, SeqGrow, SeqPlace,
+    SeqsGrow, SetRows, Storage, ZeroEmpty, ZeroSeqs, ARENA_ALIGN,
 };
 use core::mem::MaybeUninit;
 use core::ptr::NonNull;
@@ -1037,7 +1037,7 @@ pub trait RowColumn<T> {
 
 // A sequence of a policy that never moves an element to make room: a fixed buffer, or what it was
 // lent.
-impl<T, const N: usize, P: Storage> RowColumn<T> for BoundedVec<T, N, P> {
+impl<T, const N: usize, P: SeqsGrow> RowColumn<T> for BoundedVec<T, N, P> {
     fn empty() -> Self {
         Self::default()
     }
@@ -1260,7 +1260,7 @@ pub struct OwnSlots<T, const N: usize, P: Storage, R = BoundedVec<Option<T>, N, 
 // (`ZeroSeqs`), and the marker is no bytes.
 unsafe impl<T, const N: usize, P: ZeroSeqs> ZeroEmpty for OwnSlots<T, N, P> {}
 
-impl<T, const N: usize, P: Storage, R: RowColumn<Option<T>>> SlotColumns<T>
+impl<T, const N: usize, P: SeqsGrow, R: RowColumn<Option<T>>> SlotColumns<T>
     for OwnSlots<T, N, P, R>
 {
     type Lend = ();

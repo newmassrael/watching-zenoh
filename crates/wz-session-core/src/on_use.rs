@@ -381,31 +381,6 @@ impl<T, const N: usize> SeqBacking<T> for FirstUse<T, N> {
         self.count().wrapping_sub(self.len())
     }
 
-    fn make_room(&mut self) -> bool {
-        self.room_for(1)
-    }
-
-    fn push(&mut self, value: T) -> Result<(), CapacityFull<T>> {
-        if !self.room_for(1) {
-            return Err(CapacityFull(value));
-        }
-        // SAFETY: `len < count` and the rows are taken, so the row at `len` is the column's and holds
-        // no value.
-        unsafe { self.base().as_ptr().add(self.len()).write(value) };
-        self.len = self.len.wrapping_add(1);
-        Ok(())
-    }
-
-    fn push_with<F: FnOnce() -> T>(&mut self, make: F) -> bool {
-        if !self.room_for(1) {
-            return false;
-        }
-        // SAFETY: as `push`; `make` panicking leaves the row and the length as they were.
-        unsafe { self.base().as_ptr().add(self.len()).write(make()) };
-        self.len = self.len.wrapping_add(1);
-        true
-    }
-
     fn pop(&mut self) -> Option<T> {
         if self.len == 0 {
             return None;
@@ -456,7 +431,31 @@ impl<T, const N: usize> SeqBacking<T> for FirstUse<T, N> {
     fn truncate(&mut self, len: usize) {
         self.drop_from(len);
     }
+}
 
+impl<T, const N: usize> crate::bounded::SeqGrow<T> for FirstUse<T, N> {
+    fn make_room(&mut self) -> bool {
+        self.room_for(1)
+    }
+    fn push(&mut self, value: T) -> Result<(), CapacityFull<T>> {
+        if !self.room_for(1) {
+            return Err(CapacityFull(value));
+        }
+        // SAFETY: `len < count` and the rows are taken, so the row at `len` is the column's and holds
+        // no value.
+        unsafe { self.base().as_ptr().add(self.len()).write(value) };
+        self.len = self.len.wrapping_add(1);
+        Ok(())
+    }
+    fn push_with<F: FnOnce() -> T>(&mut self, make: F) -> bool {
+        if !self.room_for(1) {
+            return false;
+        }
+        // SAFETY: as `push`; `make` panicking leaves the row and the length as they were.
+        unsafe { self.base().as_ptr().add(self.len()).write(make()) };
+        self.len = self.len.wrapping_add(1);
+        true
+    }
     fn resize(&mut self, len: usize, fill: T) -> Result<(), CapacityFull<()>>
     where
         T: Clone,
@@ -473,7 +472,6 @@ impl<T, const N: usize> SeqBacking<T> for FirstUse<T, N> {
         }
         Ok(())
     }
-
     fn extend_from_slice(&mut self, src: &[T]) -> Result<(), CapacityFull<()>>
     where
         T: Copy,
@@ -1173,6 +1171,7 @@ mod tests {
     use core::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 
     use super::*;
+    use crate::bounded::SeqGrow;
     use crate::limit_binding::{LimitSpec, Quota};
     use crate::limits::SessionLimits;
 

@@ -107,7 +107,7 @@ use alloc::vec::Vec;
 
 // R311gb (Track 2) — bounded backing + the capacity SSOT for the no-alloc
 // pending table.
-use crate::bounded::{BoundedVec, Profile, Storage};
+use crate::bounded::{BoundedVec, Profile, SeqsGrow, Storage};
 use crate::caps;
 use crate::key_gate::KeyGate;
 use crate::registry_error::RegisterError;
@@ -1667,7 +1667,10 @@ impl<C: ReplySink, P: Storage> ReplyRegistry<C, P> {
         deadline_ms: Option<u64>,
         accept: ReplyAcceptance<'_>,
         sink: C,
-    ) -> Result<ReplyHandle, RegisterError> {
+    ) -> Result<ReplyHandle, RegisterError>
+    where
+        P: SeqsGrow,
+    {
         let accept = accept.store(&self.keys, self.key_quota)?;
         if !self.has_room() {
             return Err(RegisterError::TableFull);

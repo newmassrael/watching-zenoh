@@ -50,7 +50,7 @@
 //! the stage's. The allocation has moved from the moment the handler replies to the
 //! moment the session sends, which is where the codec mirrors are replaced.
 
-use crate::bounded::{BoundedVec, Lent, Profile, SpanOffset, Static, Storage};
+use crate::bounded::{BoundedVec, Lent, Profile, SeqsGrow, SpanOffset, Static, Storage};
 use crate::caps;
 use crate::limit_binding::Quota;
 #[cfg(feature = "alloc")]
@@ -235,14 +235,10 @@ impl<'a> ReplyParts<'a> {
 /// The longest `zid` a timestamp or a responder identity carries on the wire.
 const ZID_BYTES: usize = 16;
 
-/// How a queryable's replies are staged, the same for every storage policy.
+/// How a queryable's staged replies are read and drained, the same for every storage policy. A
+/// reply is put in a stage by [`ReplyStage::stage_parts`], of a policy whose sequences hold
+/// values ([`SeqsGrow`]).
 pub trait ReplyStaging {
-    /// Stage one reply, or refuse it and count it: a stage with no room
-    /// ([`ReplyError::StagingFull`]) or a payload past the bound
-    /// ([`ReplyError::PayloadTooLarge`]). Asked with the reply still BORROWED, so a
-    /// refusal costs nothing, not even a record that is then dropped.
-    fn stage_parts(&mut self, parts: ReplyParts<'_>) -> Result<(), ReplyError>;
-
     /// How many replies are staged.
     fn staged(&self) -> usize;
 
@@ -722,7 +718,10 @@ impl<P: Storage> ReplyStage<P> {
 
     /// Copy `bytes` onto the end of the arena. Room was checked by the caller
     /// ([`Self::stage_parts`] sizes the whole reply first), so this cannot refuse.
-    fn put(&mut self, bytes: &[u8]) -> Span<P> {
+    fn put(&mut self, bytes: &[u8]) -> Span<P>
+    where
+        P: SeqsGrow,
+    {
         let start = self.arena.len();
         // Checked by `stage_parts` before anything is written: the whole reply fits,
         // and every offset of it is within what the policy's width can address.
@@ -733,7 +732,10 @@ impl<P: Storage> ReplyStage<P> {
         }
     }
 
-    fn put_encoding(&mut self, encoding: Option<(u32, Option<&[u8]>)>) -> RowEncoding<P> {
+    fn put_encoding(&mut self, encoding: Option<(u32, Option<&[u8]>)>) -> RowEncoding<P>
+    where
+        P: SeqsGrow,
+    {
         encoding.map(|(id, schema)| (id, schema.map(|schema| self.put(schema))))
     }
 
@@ -926,18 +928,49 @@ impl<P: crate::bounded::LaidOut> ReplyStage<P> {
 /// [`ReplyStaging`] so a responder holds the stage of any storage policy behind one reference,
 /// whatever policy the session's tables of its peer are.
 pub trait StagesReplies {
-    /// [`ReplyStaging::stage_parts`].
+    /// [`ReplyStage::stage_parts`].
     fn stage_reply(&mut self, parts: ReplyParts<'_>) -> Result<(), ReplyError>;
 }
 
+/// A stage of any policy takes a reply where its policy's tables hold values; one whose tables
+/// hold none (the region policy's, whose tables keep no stage of a peer's) refuses it as a stage
+/// with no room, and counts it.
 impl<P: Storage> StagesReplies for ReplyStage<P> {
     fn stage_reply(&mut self, parts: ReplyParts<'_>) -> Result<(), ReplyError> {
-        ReplyStaging::stage_parts(self, parts)
+        match P::when_grows(Staging { stage: self, parts }) {
+            Ok(staged) => staged,
+            Err(Staging { stage, .. }) => {
+                stage.refusals.staging_full = stage.refusals.staging_full.saturating_add(1);
+                Err(ReplyError::StagingFull)
+            }
+        }
     }
 }
 
-impl<P: Storage> ReplyStaging for ReplyStage<P> {
-    fn stage_parts(&mut self, parts: ReplyParts<'_>) -> Result<(), ReplyError> {
+/// One reply put in a stage ([`ReplyStage::stage_parts`]), run where the stage's policy's tables
+/// hold values ([`Storage::when_grows`](crate::bounded::Storage::when_grows)).
+struct Staging<'s, 'p, P: Storage> {
+    stage: &'s mut ReplyStage<P>,
+    parts: ReplyParts<'p>,
+}
+
+impl<P: Storage> crate::bounded::GrowsWith<P> for Staging<'_, '_, P> {
+    type Out = Result<(), ReplyError>;
+
+    fn run(self) -> Self::Out
+    where
+        P: SeqsGrow,
+    {
+        self.stage.stage_parts(self.parts)
+    }
+}
+
+impl<P: SeqsGrow> ReplyStage<P> {
+    /// Stage one reply, or refuse it and count it: a stage with no room
+    /// ([`ReplyError::StagingFull`]) or a payload past the bound
+    /// ([`ReplyError::PayloadTooLarge`]). Asked with the reply still BORROWED, so a
+    /// refusal costs nothing, not even a record that is then dropped.
+    pub fn stage_parts(&mut self, parts: ReplyParts<'_>) -> Result<(), ReplyError> {
         // The sizes the reply would put in the arena, and the two bounds a peer's
         // query must not be able to move: the payload (and attachment) length, and
         // the identity lengths the wire cannot carry.
@@ -1064,7 +1097,9 @@ impl<P: Storage> ReplyStaging for ReplyStage<P> {
         });
         Ok(())
     }
+}
 
+impl<P: Storage> ReplyStaging for ReplyStage<P> {
     fn staged(&self) -> usize {
         self.rows.len()
     }
@@ -1197,10 +1232,31 @@ mod tests {
         }
     }
 
+    /// A stage of the region policy, whose tables hold no values, refuses every reply a responder
+    /// hands it as a stage with no room and counts it, where a stage of the static policy takes
+    /// it. Turned red by a region stage that takes a reply, or a refusal it does not count.
+    #[test]
+    fn a_region_stage_refuses_a_responders_reply_and_counts_it() {
+        let mut region = ReplyStage::<crate::bounded::Region>::default();
+        assert_eq!(
+            StagesReplies::stage_reply(&mut region, put_reply(1, "a/b", b"x")),
+            Err(ReplyError::StagingFull)
+        );
+        assert_eq!(region.staged(), 0);
+        assert_eq!(region.refusals().staging_full, 1);
+        let mut fixed = ReplyStage::<Static>::default();
+        assert_eq!(
+            StagesReplies::stage_reply(&mut fixed, put_reply(1, "a/b", b"x")),
+            Ok(()),
+            "CONTROL: a stage whose policy's tables hold values"
+        );
+        assert_eq!(fixed.staged(), 1);
+    }
+
     /// Fill the row table to `MAX_PENDING_REPLIES`, then stage one more: refused and
     /// counted where the capacity is hard or the build's quota is the capacity, taken
     /// where neither refuses.
-    fn rows_fill_to_n_then_refuse_at_n_plus_one<P: Storage>() {
+    fn rows_fill_to_n_then_refuse_at_n_plus_one<P: crate::bounded::SeqsGrow>() {
         let mut stage: ReplyStage<P> = ReplyStage::default();
         for rid in 0..caps::MAX_PENDING_REPLIES as u32 {
             assert!(stage.stage_parts(put_reply(rid, "a/b", b"x")).is_ok());
@@ -1238,7 +1294,7 @@ mod tests {
     /// A payload past `MAX_REPLY_PAYLOAD_BYTES` is a refusal where the stage's bound is that
     /// value (the fixed policy, or the snapshot's default bound of a build on the fixed profile)
     /// and leaves the stage as it was; a growable stage with no bound takes it.
-    fn payload_past_the_bound<P: Storage>() {
+    fn payload_past_the_bound<P: crate::bounded::SeqsGrow>() {
         let big = [7u8; caps::MAX_REPLY_PAYLOAD_BYTES + 1];
         let mut stage: ReplyStage<P> = ReplyStage::default();
         let outcome = stage.stage_parts(put_reply(1, "a", &big));
@@ -1256,7 +1312,7 @@ mod tests {
 
     /// An exchange moves the staged replies, rows and bytes, to the other stage, in their
     /// order, and leaves each stage the counts of what it refused itself.
-    fn exchange_moves_the_replies_and_keeps_the_refusals<P: Storage>() {
+    fn exchange_moves_the_replies_and_keeps_the_refusals<P: crate::bounded::SeqsGrow>() {
         let big = [7u8; caps::MAX_REPLY_PAYLOAD_BYTES + 1];
         let mut staging: ReplyStage<P> = ReplyStage::default();
         // Refused on a policy that enforces its bound, and so counted there; staged on one
@@ -1292,7 +1348,7 @@ mod tests {
 
     /// The arena has its own room, apart from the rows: replies fat enough to use up
     /// the declared bytes before the rows are used up are refused as `StagingFull`.
-    fn arena_runs_out_before_the_rows<P: Storage>() {
+    fn arena_runs_out_before_the_rows<P: crate::bounded::SeqsGrow>() {
         let payload = [1u8; caps::MAX_REPLY_PAYLOAD_BYTES];
         let schema = [2u8; caps::MAX_REPLY_PAYLOAD_BYTES];
         let per_reply = 1 + payload.len() + schema.len();
@@ -1319,7 +1375,7 @@ mod tests {
 
     /// What was staged is handed out as borrowed parts, in order, with every field
     /// as it went in, and the stage is left empty with its counts kept.
-    fn drain_parts_hands_out_what_was_staged<P: Storage>() {
+    fn drain_parts_hands_out_what_was_staged<P: crate::bounded::SeqsGrow>() {
         let zid = [9u8; 4];
         let mut stage: ReplyStage<P> = ReplyStage::default();
         for rid in 0..3u32 {
@@ -1372,7 +1428,7 @@ mod tests {
 
     /// A reply's timestamp is held and handed back by a build that sends it
     /// (`pubsub-timestamp`), and not held by one that does not.
-    fn staged_timestamp_follows_the_build<P: Storage>() {
+    fn staged_timestamp_follows_the_build<P: crate::bounded::SeqsGrow>() {
         let info = some_source_info();
         let zid = [9u8; 4];
         let mut stage: ReplyStage<P> = ReplyStage::default();
@@ -1408,7 +1464,7 @@ mod tests {
     /// A reply's attachment is held in the arena and handed back by a build that sends it
     /// (`pubsub-attachment`); a build that does not holds none of its bytes. Either way the
     /// reply is sized as it was described.
-    fn staged_attachment_follows_the_build<P: Storage>() {
+    fn staged_attachment_follows_the_build<P: crate::bounded::SeqsGrow>() {
         let info = some_source_info();
         let zid = [9u8; 4];
         let mut stage: ReplyStage<P> = ReplyStage::default();
@@ -1446,7 +1502,7 @@ mod tests {
 
     /// A reply's source info is held and handed back by a build that sends it
     /// (`reply-source-info`), and not held by one that does not.
-    fn staged_source_info_follows_the_build<P: Storage>() {
+    fn staged_source_info_follows_the_build<P: crate::bounded::SeqsGrow>() {
         let info = some_source_info();
         let zid = [9u8; 4];
         let mut stage: ReplyStage<P> = ReplyStage::default();
@@ -1476,7 +1532,7 @@ mod tests {
     /// An attachment past the payload bound is refused where the stage's bound is that value
     /// (`refuses_past_the_build`) whether or not the build holds attachments: a handler is
     /// told the same in every build.
-    fn attachment_past_the_bound_is_refused_in_every_build<P: Storage>() {
+    fn attachment_past_the_bound_is_refused_in_every_build<P: crate::bounded::SeqsGrow>() {
         let big = [7u8; caps::MAX_REPLY_PAYLOAD_BYTES + 1];
         let info = some_source_info();
         let zid = [9u8; 4];
@@ -1495,13 +1551,13 @@ mod tests {
     /// The owned drain builds exactly the record `QueryReply::from_parts` builds from
     /// the same description, in order, and `pop` takes the last and gives its bytes
     /// back.
-    fn owned_drain_is_from_parts<P: Storage>() {
+    fn owned_drain_is_from_parts<P: crate::bounded::SeqsGrow>() {
         #[cfg(feature = "alloc")]
         owned_drain_is_from_parts_body::<P>();
     }
 
     #[cfg(feature = "alloc")]
-    fn owned_drain_is_from_parts_body<P: Storage>() {
+    fn owned_drain_is_from_parts_body<P: crate::bounded::SeqsGrow>() {
         let mut stage: ReplyStage<P> = ReplyStage::default();
         let described = [
             put_reply(1, "a/b", b"one"),
@@ -1539,7 +1595,7 @@ mod tests {
     }
 
     /// `clear` drops what is staged and its bytes and keeps what was refused.
-    fn clear_keeps_the_refusals<P: Storage>() {
+    fn clear_keeps_the_refusals<P: crate::bounded::SeqsGrow>() {
         let mut stage: ReplyStage<P> = ReplyStage::default();
         let big = [0u8; caps::MAX_REPLY_PAYLOAD_BYTES + 1];
         let _ = stage.stage_parts(put_reply(1, "a", &big));

@@ -69,7 +69,7 @@ mod tests {
     use crate::caps;
     use crate::limit_binding::{LimitSpec, Quota};
     use crate::limits::{MaxPendingReplies, MaxReplyPayloadBytes, SessionLimits};
-    use crate::reply_stage::{PartsBody, PartsKind, ReplyStage, ReplyStaging};
+    use crate::reply_stage::{PartsBody, PartsKind, ReplyStage};
     use crate::sample::QosLevel;
     use crate::wire_id::RequestId;
 

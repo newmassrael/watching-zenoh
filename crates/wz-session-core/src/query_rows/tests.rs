@@ -5,7 +5,7 @@
 //! held by its calls and keeps, and let go of with the Final it owes.
 
 use super::*;
-use crate::bounded::{Arena, BoundedVec, Lent, OnUse, Storage, ARENA_ALIGN};
+use crate::bounded::{Arena, BoundedVec, Lent, OnUse, ARENA_ALIGN};
 use core::ptr::NonNull;
 
 /// One block of an arena's memory, aligned as an arena's spans start.
@@ -301,12 +301,33 @@ fn unstated_rows_admit_nothing_until_their_quota_is_stated() {
     assert!(unstated.arrive(1, 8, 0), "the stated quota admits");
 }
 
+/// A table of the region policy, whose tables hold no values, takes no Request's row under its
+/// stated quota: each arrives refused and counted. The CONTROL is a table of the static policy
+/// under the build's quota, which takes it. Turned red by a region table that holds a row, or a
+/// refusal it does not count.
+#[test]
+fn a_region_table_takes_no_requests_row_and_counts_it() {
+    use crate::limits::MaxPendingFinalsHeld;
+    let mut region = FinalHolds::<crate::bounded::Region>::default();
+    region.limit_to(MaxPendingFinalsHeld::build_default());
+    assert!(!region.arrive(1, 7, 0));
+    assert_eq!(region.refused(), 1);
+    assert!(region.is_empty());
+    let mut fixed = FinalHolds::new_static();
+    assert!(
+        fixed.arrive(1, 7, 0),
+        "CONTROL: a table whose policy's tables hold values"
+    );
+}
+
 /// Rows of each policy take `MAX_PENDING_FINALS` requests and refuse the next, counted; the
 /// Finals owed leave in the order their requests arrived, and letting them go keeps the count of
 /// refusals and the room the rows had, as clearing them does. The CONTROL is the last request the
 /// rows take. Turned red by rows that take one past their bound, refuse one under it, send the
 /// Finals out of order, or forget a refusal when they let go.
-fn rows_take_their_bound_and_keep_their_count<P: Storage>(mut rows: FinalHolds<P>) {
+fn rows_take_their_bound_and_keep_their_count<P: crate::bounded::SeqsGrow>(
+    mut rows: FinalHolds<P>,
+) {
     let bound = u32::try_from(caps::MAX_PENDING_FINALS).expect("a bound of request ids");
     for rid in 0..bound {
         assert!(rows.has_room());

@@ -1695,7 +1695,10 @@ impl<P: Storage> EndpointTexts<P> {
     /// listens on them: its place, which a dial names it by ([`DialEndpoint::Listed`]) or a port
     /// by (`DialEndpoint::Port`, with `listen`).
     #[inline(never)]
-    pub fn write(&mut self, role: EndpointRole, text: &str) -> Result<usize, EndpointTextRefused> {
+    pub fn write(&mut self, role: EndpointRole, text: &str) -> Result<usize, EndpointTextRefused>
+    where
+        P: wz_session_core::bounded::SeqsGrow,
+    {
         let rows = match role {
             EndpointRole::Dial => &mut self.dial,
             EndpointRole::Listen => &mut self.listen,
@@ -1720,13 +1723,19 @@ impl<P: Storage> EndpointTexts<P> {
 
     /// [`Self::write`] of an endpoint to dial.
     #[inline]
-    pub fn write_dial(&mut self, text: &str) -> Result<usize, EndpointTextRefused> {
+    pub fn write_dial(&mut self, text: &str) -> Result<usize, EndpointTextRefused>
+    where
+        P: wz_session_core::bounded::SeqsGrow,
+    {
         self.write(EndpointRole::Dial, text)
     }
 
     /// [`Self::write`] of an endpoint to listen on.
     #[inline]
-    pub fn write_listen(&mut self, text: &str) -> Result<usize, EndpointTextRefused> {
+    pub fn write_listen(&mut self, text: &str) -> Result<usize, EndpointTextRefused>
+    where
+        P: wz_session_core::bounded::SeqsGrow,
+    {
         self.write(EndpointRole::Listen, text)
     }
 
