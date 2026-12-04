@@ -260,7 +260,6 @@ mod tests {
         );
         assert_eq!(peer.subscribers.alias_count(), 0);
         assert_eq!(peer.remote_subscribers.declared_count(), 0);
-        assert_eq!(peer.finals.len(), 0);
         let times = wz_session_core::link_life::LinkTimes {
             open_timeout_ms: 1_000,
             redial_ms: None,
@@ -464,9 +463,10 @@ mod tests {
         );
         assert_eq!(peer.remote_subscribers.refusals(), 0);
         assert_eq!(peer.remote_subscribers.declared_count(), 1);
-        assert!(
-            !peer.finals.has_room(),
-            "a face's tables lay out no row of Finals: the plane's rows hold them"
+        assert_eq!(
+            core::mem::size_of_val(&peer.finals) + core::mem::size_of_val(&peer.replies),
+            0,
+            "a face's tables keep no stage of Finals or replies: the plane's rows hold them"
         );
         assert!(
             placed.keys.counts().used > 0,
