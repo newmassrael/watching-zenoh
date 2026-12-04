@@ -756,7 +756,9 @@ crate::abi::impl_handle_ownership7!(
 
 crate::abi::retire_doors! {
     /// Retract an advanced publisher (pico `ze_undeclare_advanced_publisher`): its family's drop,
-    /// answering `Z_OK` on every path as pico's does.
+    /// answering `Z_OK` for a live one and `Z_ERR_ENTITY_UNKNOWN` for a gravestone as pico's does
+    /// (`vendor/zenoh-pico/src/api/advanced_publisher.c` @
+    /// `if (pub == NULL || !_ze_advanced_publisher_check(pub)) {`).
     ze_undeclare_advanced_publisher(ze_moved_advanced_publisher_t => ze_owned_advanced_publisher_t)
         -> ZResult;
 }
@@ -1707,7 +1709,9 @@ crate::abi::impl_handle_ownership7!(
 
 crate::abi::retire_doors! {
     /// Retract an advanced subscriber (pico `ze_undeclare_advanced_subscriber`): its family's
-    /// drop, answering `Z_OK` on every path as pico's does.
+    /// drop, answering `Z_OK` for a live one and `Z_ERR_ENTITY_UNKNOWN` for a gravestone as pico's
+    /// does (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
+    /// `if (sub == NULL || !_ze_advanced_subscriber_check(sub)) {`).
     ze_undeclare_advanced_subscriber(
         ze_moved_advanced_subscriber_t => ze_owned_advanced_subscriber_t
     ) -> ZResult;
@@ -4925,7 +4929,8 @@ mod tests {
 
     /// The advanced publisher's and subscriber's families move the whole block and leave the source
     /// null, null clears the whole block, check reads the handle, and drop and undeclare of a null
-    /// block or pointer answer `Z_OK` and touch nothing. Turned red by a family emitted over another
+    /// block or pointer touch nothing, the undeclare answering `Z_ERR_ENTITY_UNKNOWN` as pico's
+    /// does. Turned red by a family emitted over another
     /// type's facts: the subscriber's block is shorter than the publisher's, so the publisher's take
     /// over it would leave the last byte of the source's padding behind.
     #[test]
@@ -4959,9 +4964,12 @@ mod tests {
             ze_advanced_publisher_drop(ze_advanced_publisher_move(&mut dst));
             assert_eq!(
                 ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&mut dst)),
-                Z_OK
+                crate::result::Z_ERR_ENTITY_UNKNOWN
             );
-            assert_eq!(ze_undeclare_advanced_publisher(core::ptr::null_mut()), Z_OK);
+            assert_eq!(
+                ze_undeclare_advanced_publisher(core::ptr::null_mut()),
+                crate::result::Z_ERR_ENTITY_UNKNOWN
+            );
         }
 
         let subscriber_tail = SUBSCRIBER_PAD.checked_sub(1);
@@ -4986,11 +4994,11 @@ mod tests {
             ze_advanced_subscriber_drop(ze_advanced_subscriber_move(&mut dst));
             assert_eq!(
                 ze_undeclare_advanced_subscriber(ze_advanced_subscriber_move(&mut dst)),
-                Z_OK
+                crate::result::Z_ERR_ENTITY_UNKNOWN
             );
             assert_eq!(
                 ze_undeclare_advanced_subscriber(core::ptr::null_mut()),
-                Z_OK
+                crate::result::Z_ERR_ENTITY_UNKNOWN
             );
         }
     }

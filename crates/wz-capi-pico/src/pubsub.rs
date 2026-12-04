@@ -2329,14 +2329,17 @@ impl z_owned_subscriber_t {
 
 /// Let go of a publisher's block: its write filter is retracted, its matching listeners with it,
 /// each waited for until its closure's `drop(context)` has run, and the row lets the publisher's
-/// key and declaration go with it; then the block's count of the engine is given back.
+/// key and declaration go with it; then the block's count of the engine is given back. Answers
+/// `Z_OK` on a closed session too, as zenoh-pico's undeclaration of a publisher asks nothing of
+/// its session (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_write_filter_clear(&pub->_filter);`).
 ///
 /// # Safety
 /// `block` is a publisher's owned block holding a live handle, let go of once, here.
-unsafe fn release_publisher(block: *mut u8) {
+unsafe fn release_publisher(block: *mut u8) -> crate::result::ZResult {
     // SAFETY: the caller's: the block holds a live handle, read out once and not used after.
     let handle = unsafe { block.cast::<PublisherHandle>().read() };
     handle.publisher.retract(&handle.engine);
+    crate::result::Z_OK
 }
 impl_handle_ownership7!(
     z_owned_publisher_t,
