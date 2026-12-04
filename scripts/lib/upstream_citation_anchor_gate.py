@@ -27,7 +27,8 @@ The file stays only until its importers are ported, and holds only what they use
                                      upstream_link_axis_gate,
                                      upstream_link_config_keys_gate,
                                      upstream_reads_the_surface
-    UPSTREAM_ROOTS, resolved_spans   depth_axis_census, store_reasons_resolve
+    UPSTREAM_ROOTS, resolved_spans   depth_axis_census, store_reasons_resolve,
+                                     gate_reason_claims
     ANCHOR_CITE, PICO_ANCHOR_CITE,   wz_config
     PICO_ROOT
 

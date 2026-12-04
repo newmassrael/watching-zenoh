@@ -220,7 +220,7 @@ pub const OWN_VOCABULARY: &[(&str, &str)] = &[
     ),
     (
         "alice_segment",
-        "the segment an InitSyn offers -- upstream's own field name (`zenoh:zenoh-transport` `zenoh:unicast/establishment/ext/shm.rs`)",
+        "the segment an InitSyn offers -- upstream's own field name (`zenoh:zenoh-transport` `io/zenoh-transport/src/unicast/establishment/ext/shm/auth.rs` @ `pub(crate) alice_segment: AuthSegmentID,`)",
     ),
     (
         "alice_challenge",
@@ -248,7 +248,7 @@ pub const OWN_VOCABULARY: &[(&str, &str)] = &[
     ),
     (
         "user",
-        "the username in a usrpwd OpenSyn. Upstream's own field name (zenoh `establishment/ext/auth/usrpwd.rs` `OpenSyn { user, hmac }`)",
+        "the username in a usrpwd OpenSyn. Upstream's own field name (zenoh `io/zenoh-transport/src/unicast/establishment/ext/auth/usrpwd.rs` @ `Ok(OpenSyn { user, hmac })`)",
     ),
     (
         "user_len",

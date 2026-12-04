@@ -339,7 +339,9 @@ fn findings(corpus: &Corpus) -> (Vec<String>, Option<Counts>) {
     if bare.is_empty() {
         out.push(format!(
             "EVERY builder in {BUILDER_FILE} stamps `ext_qos`. Upstream leaves it at DEFAULT on six \
-             of its seven api-level Interests (`api/session.rs`), so a uniform wz is a wz that \
+             of its seven api-level Interests \
+             (`zenoh/src/api/session.rs` @ `ext_qos: interest::ext::QoSType::DEFAULT`), so a \
+             uniform wz is a wz that \
              diverges -- the stamp has been applied a layer too low."
         ));
     }
@@ -417,7 +419,8 @@ fn findings(corpus: &Corpus) -> (Vec<String>, Option<Counts>) {
                 out.push(format!(
                     "{key}:{line} calls `{ROUTER_PLANE_BUILDER}` from an api-plane file. \
                      Upstream's api plane leaves `ext_qos` at DEFAULT on six of seven sites \
-                     (`api/session.rs`); stamping here makes wz uniform where upstream is not."
+                     (`zenoh/src/api/session.rs` @ `ext_qos: interest::ext::QoSType::DEFAULT`); \
+                     stamping here makes wz uniform where upstream is not."
                 ));
             }
         }

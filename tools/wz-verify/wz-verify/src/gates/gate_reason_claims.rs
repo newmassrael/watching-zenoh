@@ -35,6 +35,7 @@ use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, pyparse, Corpus, Literals};
 
 use crate::gate::{prog, Context, Gate, Report};
+use crate::gates::upstream_citation_anchor_gate::resolved_spans;
 use crate::text::{fnmatch, py_str, py_str_list};
 
 const GATES: &str = "scripts/lib";
@@ -74,7 +75,7 @@ const RE_FUNCS: [&str; 9] = [
 const BUDGET: &[(&str, usize)] = &[];
 
 /// How many citations declare an upstream, pinned.
-const DECLARED_UPSTREAM: usize = 4;
+const DECLARED_UPSTREAM: usize = 3;
 
 static TAG_ARCHIVE: LazyLock<Re> = LazyLock::new(|| {
     Re::new(
@@ -626,6 +627,22 @@ pub fn sibling_keys(tree: &Tree) -> BTreeSet<String> {
     keys
 }
 
+/// The backticked tokens of `text` that are this gate's to resolve. An upstream citation the
+/// anchor gate grades against the pin (a span of [`resolved_spans`]) is that gate's claim, both
+/// halves of it: the path is not a file of this tree and the needle is upstream's text.
+fn claimed_tokens(text: &str) -> Vec<String> {
+    let spans = resolved_spans(text);
+    BACKTICKED
+        .finditer(text)
+        .iter()
+        .filter(|m| {
+            let (start, end) = (m.start() + 1, m.end() - 1);
+            !spans.iter().any(|&(a, b)| a <= start && end <= b)
+        })
+        .map(|m| m.g(1).to_string())
+        .collect()
+}
+
 /// One table that carries backticked tokens: its name, its class and the tokens.
 pub type Table = (String, &'static str, Vec<String>);
 
@@ -655,7 +672,7 @@ pub fn classify(tree: &Tree) -> Vec<Table> {
             .walk(assign_value(tree, *node))
             .into_iter()
             .filter_map(|sub| tree.const_str(sub))
-            .flat_map(|s| BACKTICKED.findall(s))
+            .flat_map(claimed_tokens)
             .collect();
         if tokens.is_empty() {
             continue;
@@ -926,6 +943,23 @@ fn classifier_cases() -> Result<(), String> {
         "REASON",
         "a table in a module with no selftest was classed",
     )?;
+    // The fixture's path is split in this source so that the line is not itself a citation.
+    let anchored = concat!(
+        "TABLE = {'k': 'cites `zenoh/src/api/' 'session.rs` @ `fn x()` and `something`'}\n",
+        "def main():\n    return TABLE\n"
+    );
+    let read = pyparse::parse(anchored).ok().and_then(|tree| {
+        classify(&tree)
+            .into_iter()
+            .find(|(name, ..)| name == "TABLE")
+            .map(|(_, kind, tokens)| (kind, tokens))
+    });
+    if read != Some(("REASON", vec!["something".to_string()])) {
+        return Err(
+            "the halves of an anchored upstream citation were read as tokens of this gate"
+                .to_string(),
+        );
+    }
     let not_a_pattern = "import re\nSUBJ = 'a `token` here'\ndef main():\n    return \
                          re.sub(r'x', '', SUBJ) + SUBJ.split(',')[0]\n";
     expect_class(
@@ -1243,7 +1277,7 @@ mod tests {
         );
         assert_eq!(
             report.stderr,
-            "gate-reason-claims: FAIL\n  - 1 citation(s) declare an upstream, pinned at 4 -- \
+            "gate-reason-claims: FAIL\n  - 1 citation(s) declare an upstream, pinned at 3 -- \
              this change REMOVED one (['zenoh:a/b.rs']). The name is checked against the \
              repositories this tree clones and the REMAINDER is checked by nothing, so a \
              declaration moves this number rather than buying silence: move the pin and say \
@@ -1251,13 +1285,13 @@ mod tests {
              ['zz_missing_name']. A count above budget is a citation this change ADDED: fix the \
              citation, never the budget.\n"
         );
-        let pinned = "REASONS = {'a': '`zenoh:a` `zenoh:b` `zenoh:c` `zenoh:d` `real_name`'}\n\
+        let pinned = "REASONS = {'a': '`zenoh:a` `zenoh:b` `zenoh:c` `real_name`'}\n\
                       def main():\n    return REASONS\n";
         let report = run(&files(pinned), None).unwrap();
         assert_eq!(report.code, 0, "{}", report.stderr);
         assert!(report.stdout.ends_with(
             "  budget: 0 citation(s) resolve nowhere, across 0 file(s), exactly as pinned\n  \
-             declared upstream: 4 citation(s) name a repository this tree clones (1 known), \
+             declared upstream: 3 citation(s) name a repository this tree clones (1 known), \
              exactly as pinned; what follows the colon is checked by nothing and says so\n"
         ));
     }
