@@ -428,9 +428,10 @@ impl ArenaPart {
 /// the tables take their memory on use, whose texts take their own rows as they are written.
 const ENDPOINT_ROWS: usize = !cfg!(wz_on_use) as usize;
 /// The links' receive flags, buffers and the heads that count each buffer's holders, their
-/// transmit flags and slots, and with `listen` their places: none where the tables take their
-/// memory on use, whose links take their own as they open.
-const LINK_ROWS: usize = (5 + cfg!(feature = "listen") as usize) * !cfg!(wz_on_use) as usize;
+/// transmit flags and slots, and with `listen` the flags of their places and the reserved slots
+/// the places are: none where the tables take their memory on use, whose links take their own as
+/// they open.
+const LINK_ROWS: usize = (5 + 2 * cfg!(feature = "listen") as usize) * !cfg!(wz_on_use) as usize;
 /// The reassembly buffers' flags and the buffers: none where the tables take their memory on use,
 /// whose chains each take a buffer of their own at their first fragment.
 const REASSEMBLY_ROWS: usize = 2 * !cfg!(wz_on_use) as usize;
