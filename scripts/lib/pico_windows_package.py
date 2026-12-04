@@ -3849,13 +3849,14 @@ def selftest() -> int:
                           "<!-- licence: name --> is under `<!-- licence: spdx -->`.\n", licensing)
            == "SPDX-License-Identifier: LicenseRef-pinned OR MIT\n| `LICENSE`, `NOTICE.txt` | the licence |\n"
            "Pinned Pico is under `LicenseRef-pinned OR MIT`.\n")
-    for notes, why in (("no licence here\n", "nowhere"),
-                       ("<!-- licence: files --> <!-- licence: holder -->\n", "names nothing")):
+    # Not `notes`: the release notes' checks below read the notes made above under that name.
+    for marked, why in (("no licence here\n", "nowhere"),
+                        ("<!-- licence: files --> <!-- licence: holder -->\n", "names nothing")):
         try:
-            licensed_notes(notes, licensing)
-            expect(f"notes {notes!r} are refused", False)
+            licensed_notes(marked, licensing)
+            expect(f"notes {marked!r} are refused", False)
         except Refusal as err:
-            expect(f"notes {notes!r} are refused, saying why ({err})", why in str(err))
+            expect(f"notes {marked!r} are refused, saying why ({err})", why in str(err))
     readme = licensed_notes(named_text(arm_text(README.read_text(encoding="utf-8"), True), Naming()), licensing)
     expect("the package's usage notes name its maker's licence and not the core's",
            "`LICENSE`, `NOTICE.txt`" in readme and "Pinned Pico" in readme
@@ -3938,7 +3939,8 @@ def selftest() -> int:
            manifest_name(named_manifest) == named_manifest["name"]
            and name_findings(named_manifest, named_manifest["name"], named_manifest["name"] + ".zip") == [])
     wz_named = "wz-capi-pico-0.1.0-p-windows-x64-nostd-0123456789"
-    expect("a package of another library under wz's name, in its directory or its zip, is a finding",
+    expect("a package of another library under the default library's name, in its directory or its zip, "
+           "is a finding",
            name_findings(named_manifest, wz_named) == [
                f"its manifest makes it {named_manifest['name']}, and its directory is {wz_named}"]
            and name_findings(named_manifest, named_manifest["name"], wz_named + ".zip") == [
@@ -5057,12 +5059,24 @@ def selftest() -> int:
                                       for p in renamed_release.glob("*.zip")))
         findings, _ = release_in_major(release_dir(
             [(arch, "single", {"libraries": ["pinned_pico"], "profile": profile,
-                               "name": package_name("0.1.0", profile, arch, commit)})
+                               "name": package_name("0.1.0", profile, arch, commit, library="other_pico")})
              for profile in RELEASE_PROFILES for arch in ARCHES]), commit, "v0.1.0")
-        expect("packages of another library under wz's name are each a finding, in their manifest's name, "
-               "their directory and their zip",
+        expect("packages of another library under a third library's name are each a finding, in their "
+               f"manifest's name, their directory and their zip ({findings})",
                len(findings) == 3 * len(every)
                and all(": its manifest makes it pinned-pico-0.1.0-host-peer-ext-admin" in f for f in findings))
+        # The default library's name holds the core's, which refuses the package before its name is
+        # held to its manifest's.
+        findings, _ = release_in_major(release_dir(
+            [(arch, "single", {"libraries": ["pinned_pico"], "profile": profile,
+                               "name": package_name("0.1.0", profile, arch, commit)})
+             for profile in RELEASE_PROFILES for arch in ARCHES]), commit, "v0.1.0")
+        refused = [f for f in findings if not f.startswith("no package of ")]
+        expect("packages of another library under the default library's name each hold a name of the "
+               f"core in their name, which keeps each out of its place in the release ({findings})",
+               sum(": the package's name: " in f for f in refused) == len(every)
+               and all(shipped_names.CORE_NAME_KIND in f for f in refused)
+               and len(findings) == len(refused) + 1)
         expect("a tag of another version is a finding",
                release_in_major(good, commit, "v0.2.0")[0]
                == ["the tag `v0.2.0` does not name version 0.1.0 (v0.1.0 or v0.1.0-<suffix>)"])
