@@ -1578,15 +1578,14 @@ mod tests {
         );
         // SAFETY: `object` was filled for an `Answering` just above, and its owner holds it.
         unsafe { count_in_entity::<_, (), _>(object, &mut closure) };
-        {
-            // An owner inside a callback does not wait for the closures it counts.
-            let _inside = crate::ffi::InCallback::enter().expect("a thread is marked");
+        // An owner inside a callback does not wait for the closures it counts.
+        crate::ffi::InCallback::run(&mut || {
             // SAFETY: as above; the owner lets go of `object` once, here.
             unsafe {
                 closures_of::<_, ()>(object).wait_none();
                 retire_entity::<_, ()>(object);
             }
-        }
+        });
         assert_eq!(drops.get(), 1, "the owner's release drops the object");
         assert_eq!(
             free(&engine),

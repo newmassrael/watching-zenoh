@@ -1569,9 +1569,10 @@ abis = ["core", "pico"]
 implies = ["unstable-api", "query"]
 help = "A get told how it ended (the ended member of zext_get's options, and zext_liveliness_get, wz-own doors)."
 
-# How many of the program's callbacks the library did not run because the threads inside callbacks
-# filled its table (zext_callbacks_get_refused). On in a build that names nothing and off in the
-# zenoh-pico preset, which has no such door.
+# How many of the program's callbacks the library did not run (zext_callbacks_get_refused): none in
+# every build, as the mark of the threads inside callbacks has no room to fill; the door stays for
+# the programs that read it. On in a build that names nothing and off in the zenoh-pico preset,
+# which has no such door.
 [[capability]]
 id = "callbacks-refused"
 kconfig = "WZ_CAP_CALLBACKS_REFUSED"
@@ -1579,7 +1580,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = []
-help = "How many callbacks the library did not run for want of room in its table of threads inside callbacks (zext_callbacks_get_refused, wz-own door)."
+help = "How many callbacks the library did not run, none in every build as no mark of the threads inside callbacks has a room to fill (zext_callbacks_get_refused, wz-own door)."
 
 # zenoh-pico's two predicates of a locality (whether it admits the session's own traffic, and the
 # traffic of others), which its library keeps in an internal header, exported as doors
@@ -3837,13 +3838,13 @@ binding_heap = "build"
 binding_fixed = "build"
 wire = "none"
 help = '''
-How many threads may be inside the program's callbacks at once in a pico C
-ABI library built without std and with threads: the entries of the table
-that marks each such thread, since the library has no thread-local storage.
-A thread delivers as a session's read task, or as a program thread whose
-call delivers in place. A callback a thread past it would run is not run
-and is counted (zext_callbacks_get_refused). The single-threaded arm holds
-one entry whatever this says, as one thread calls the library at a time.
+How many threads may answer queries from inside the program's callbacks at
+once in a library built without std and with threads: the rows of the table
+that holds each such thread's answer in flight, since the library has no
+thread-local storage. A thread delivers as a session's read task, or as a
+program thread whose call delivers in place. A thread past it answers with
+no answer of its own. The single-threaded arm takes one row whatever this
+says, as one thread calls the library at a time.
 '''
 
 [limit.upstream]

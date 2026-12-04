@@ -753,6 +753,17 @@ the door's process-wide table (`ffi::callback_table`, a table of one entry in a 
 3. A periodic job is a program's or the advanced plane's job (`Tick`), and its stop keeps the
    undeclaration's contract (a run in flight waited for, the job dropped after its last run, at once
    inside its own run or a delivery of the engine). It is joined by the same body.
+4. Two questions, two answers, both kept. Whether the calling thread delivers for one engine (an
+   undeclaration's wait) is that engine's `Deliveries`. Whether it is inside any of the program's
+   callbacks (the exported `zext_interface_run_in_callback`, whose signature names no session and
+   stays as it is; the supervision hook's replacement from inside a hook; the advanced plane's miss
+   callbacks; the door's own waits until D3-10) is a mark of the thread, raised around each call of
+   the program and lowered as it returns or unwinds, in three forms: a thread-local count where
+   `std` is linked (the tokio engine's build); without `std` and with threads, a set each thread
+   is in by the owner's word or by a link in its own frame (`wz_platform::os::ThreadSet`, the
+   shape of the engine's `Deliveries`), as an MCU kernel gives a Rust image no thread-local
+   storage; and one count in the single-threaded arm. None has a room to fill, so a refusal is
+   structurally absent: `zext_callbacks_get_refused` stays exported and answers 0.
 
 **The step.**
 
@@ -768,13 +779,14 @@ the door's process-wide table (`ffi::callback_table`, a table of one entry in a 
   `an_undeclare_in_its_own_callback_returns_and_the_drop_follows_the_call` (both forms);
   a listener's and a job's stop restated on the join; the close's test above kept; the refused case,
   an undeclaration made inside another session's callback, waits.
-- **D1.6b, the door asks the engine.** `InCallback::here` becomes the hook's question to the
-  engine the door's owner belongs to, and `InCallback::enter` goes where the engine's delivery
-  already marks the thread. Deleted: `ffi::callback_table` and its `enter`, `here` and drop.
-  Three users of the table have no session to ask, and are read before D1.6b's code:
-  the supervision hooks (`supervision.rs`, run on the supervisor's thread), the exported
-  `zext_interface_run_in_callback` (no session in its signature), and the advanced plane's miss
-  callbacks (`advanced.rs` @ `fn in_callback_scope(`).
+- **D1.6b, the mark of a thread in a callback, with no room.** Ruling 4: `InCallback::run` marks
+  the calling thread around each call of the program (every site that called `InCallback::enter`,
+  which could refuse), and `InCallback::here` reads the mark. Deleted: `ffi::callback_table`,
+  its room and its count of refusals. The set's tests run two threads beside the owner, each
+  nesting, out of the middle of the list and off its head, and a section that unwinds; the
+  interpreter's lane reads them (`os::`, the unit `host-os`). Not moved: the answer heads of the
+  engine's queries (`Heads<CALLBACK_THREADS>`), a value per thread rather than a set, which
+  `CALLBACK_THREADS` now bounds alone.
 
 **Expected bytes** (estimates before the code, on the 12-02 ruler): api (`pico-api-coop-nostd`,
 `threads`) -1.0 to -2.5 KB, client (`pico-client-coop-nostd`) -0.3 to -0.8 KB; read by the

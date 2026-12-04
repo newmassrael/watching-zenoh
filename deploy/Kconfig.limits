@@ -254,13 +254,13 @@ config WZ_LIMIT_CALLBACK_THREADS
 	int "CALLBACK_THREADS"
 	default 8
 	help
-	  How many threads may be inside the program's callbacks at once in a pico C
-	  ABI library built without std and with threads: the entries of the table
-	  that marks each such thread, since the library has no thread-local storage.
-	  A thread delivers as a session's read task, or as a program thread whose
-	  call delivers in place. A callback a thread past it would run is not run
-	  and is counted (zext_callbacks_get_refused). The single-threaded arm holds
-	  one entry whatever this says, as one thread calls the library at a time.
+	  How many threads may answer queries from inside the program's callbacks at
+	  once in a library built without std and with threads: the rows of the table
+	  that holds each such thread's answer in flight, since the library has no
+	  thread-local storage. A thread delivers as a session's read task, or as a
+	  program thread whose call delivers in place. A thread past it answers with
+	  no answer of its own. The single-threaded arm takes one row whatever this
+	  says, as one thread calls the library at a time.
 
 config WZ_LIMIT_ENGINE_ROWS
 	int "ENGINE_ROWS"
