@@ -28,6 +28,7 @@ tools/wz-verify/
     argparse.rs         CPython 3.12's argparse over a table a port declares: parse, help, errors
     pytok.rs, pyparse.rs, ast.rs   a Python 3.12 parser
     yaml.rs, shell.rs   PyYAML's safe_load; the shell reader of lane_digest
+    xml.rs              xml.etree.ElementTree over expat: the tree, or ParseError's text
     strip.rs            comments (and literal bodies) blanked, by ra_ap_rustc_lexer
     syntax.rs           items, structs, test-only spans, module declarations, by syn
     cfg.rs              cfg predicates, derived Default, #[path]

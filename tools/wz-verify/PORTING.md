@@ -55,6 +55,10 @@ port gates side by side and merge without a conflict.
      `wz_corpus::py` (and `crate::text` for the gates' own `repr` of lists and tuples).
    - Python source read as syntax: `wz_corpus::pyparse` and `ast`; YAML: `wz_corpus::yaml`;
      a shell script's functions: `wz_corpus::shell`.
+   - `xml.etree.ElementTree.fromstring` / `parse` and the `ParseError` text they raise:
+     `wz_corpus::xml::fromstring` (a `str`) and `xml::parse` (bytes). A document it does not
+     model (a non-ASCII name in UTF-8, an encoding expat leaves to Python's codecs, an entity
+     expansion past its bounds) is `XmlError::Unsupported`, never a guess.
 8. Inputs. Read through the one `Corpus` of the process (`cx.corpus()`), never the disk or a
    process of your own, so gates run together share one read of everything:
    - Rust sources: `SourceFile::stripped` (comments blanked by the language's lexer, where the
