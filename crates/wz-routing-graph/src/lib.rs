@@ -5924,6 +5924,34 @@ mod tests {
         );
     }
 
+    /// A list of the 64 entries a node stores, read by the node's storing decode and moved into
+    /// the heap profile on the test thread's own stack: the owned projection takes the entries
+    /// out of the inline list where it stands, one at a time, so no frame on the way holds a
+    /// copy of the whole bound beyond the one the move itself hands over.
+    #[test]
+    fn a_stored_list_of_64_entries_moves_into_the_heap_profile_on_the_default_stack() {
+        let mut net = LinkstateNetwork::new(zid(0x01), WhatAmI::Peer);
+        let nodes: Vec<Zid> = (0..64u8).map(|n| zid(0x10 + n)).collect();
+        for node in &nodes {
+            net.add_link(*node, WhatAmI::Peer);
+        }
+        let wire = net
+            .build_linkstate_gossip(&nodes)
+            .expect("a list of what a node stores is built")
+            .encode_to_vec();
+
+        let owned = LinkstateList::decode(&mut SceCursor::new(&wire))
+            .expect("a node stores 64 entries")
+            .try_into_owned_in::<Heap>()
+            .expect("own the stored list");
+        assert_eq!(owned.link_states.len(), 64, "every entry the wire held");
+        assert_eq!(
+            owned,
+            read_back(&wire),
+            "the move keeps each entry as the peer's heap decode reads it"
+        );
+    }
+
     /// Self has no cap on its links, and the protocol bounds an entry's links by
     /// nothing, so its own entry is built with every link it has. The heap
     /// decode reads them all back; a node's storing decode (`Node`, 64 links an
