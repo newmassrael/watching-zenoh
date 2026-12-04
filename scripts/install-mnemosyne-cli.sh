@@ -123,7 +123,11 @@ set -euo pipefail
 # same revision, git is asked about the directory a hook names rather than an
 # inherited GIT_DIR (the UNDECIDABLE census line in a linked worktree's
 # pre-commit), and no rung was added to the ladder.
-MNEMOSYNE_REV="74e392e3b7deac8bb7fc1bc3b11acd9995a4651f"
+# Moved 74e392e3 -> a0811bc1 (mnemosyne Round 1348) with the ceiling standing
+# at 49 (generations.rs and lib.rs are the same at both revs): validate-workspace
+# reads each file, the store and each committed blob once per run, and its
+# output is byte-identical; on this tree one run went from 69 s to 19-26 s.
+MNEMOSYNE_REV="a0811bc15353a2622fa357e4194578f2ce08fbc9"
 
 # The pinned rev's CURRENT_SCHEMA_VERSION: the HIGHEST atomic-store schema this
 # CLI can read. Verified at the pin, not inherited from prose —
