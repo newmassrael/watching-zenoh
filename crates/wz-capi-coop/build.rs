@@ -31,7 +31,9 @@
 //! program's calls waits on: a `threads` build without the round.
 //! Where a read task beside the program's calls steps the faces (`threads`, the round not kept),
 //! an operation writes its sends to the faces after the session's lock, from a plan decided under
-//! it, as the cfg `wz_plans` reads it (`src/engine/plan.rs`).
+//! it, as the cfg `wz_plans` reads it (`src/engine/plan.rs`). Where such a build answers queries
+//! and asks its links for room without waiting (`queryable`, `tx-probe`), a Final a link has no
+//! room for stays in its query's row and is sent again, as the cfg `wz_finals_kept` reads it.
 //!
 //! And of whether the build keeps the process's table of engines (`engine-rows`), through which
 //! an `EngineHandle` reaches an engine, as the metadata key `engine_rows` of
@@ -74,6 +76,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_one_send_place)");
     println!("cargo:rustc-check-cfg=cfg(wz_transmit_hold)");
     println!("cargo:rustc-check-cfg=cfg(wz_plans)");
+    println!("cargo:rustc-check-cfg=cfg(wz_finals_kept)");
     println!("cargo:rustc-check-cfg=cfg(wz_on_use)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_spans)");
     let policy = table_policy();
@@ -117,6 +120,9 @@ fn main() {
     // lock.
     if threads && !round {
         println!("cargo:rustc-cfg=wz_plans");
+        if set("CARGO_FEATURE_QUERYABLE") && set("CARGO_FEATURE_TX_PROBE") {
+            println!("cargo:rustc-cfg=wz_finals_kept");
+        }
     }
     println!(
         "cargo:engine_rows={}",

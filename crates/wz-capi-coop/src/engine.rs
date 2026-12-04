@@ -10300,6 +10300,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         }
     }
 
+    /// Whether the face at the place a Final left in its row goes to is up on the session its
+    /// query came on ([`Self::answer_wire`], read off the generation's key the row keeps).
+    #[cfg(wz_finals_kept)]
+    fn answers_unsent(&self, unsent: &wz_session_core::query_plane::UnsentFinal) -> bool {
+        let Some(place) = self.session.faces.place(unsent.place()) else {
+            return false;
+        };
+        matches!(
+            (place.face.up(place.row), &place.face.facts),
+            (Some(_), Some(facts)) if unsent.is_of(facts.generation)
+        )
+    }
+
     /// The place in the replay's order of the declaration `prefix` names, when the entity going is
     /// the last that holds it, and the links it was told to: read while the rows stand. `None`
     /// when the entity's key is named by no declaration, or another entity holds it too. The one
@@ -16421,7 +16434,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// is sent the leg by a send that has spent its wait (`FaceSend::Spent`), whose want of room
     /// is the message's expiry, which the session's `tx-expiry-keeps-session` policy settles: the
     /// caller is told, or the session is closed by its drive loop, outside every hold. What the last
-    /// leg that failed came to, else `Ok(0)`.
+    /// leg that failed came to, else `Ok(0)`. The session's reader, a callback's put on it among
+    /// them, waits for nothing: its wait is spent at once, as the room its links lack is made by
+    /// the reads of peers that may be waiting for this reader's own.
     #[cfg(all(wz_face_places, feature = "listen", feature = "tx-probe"))]
     fn legs_unheld(
         &self,
@@ -16429,6 +16444,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         take: u64,
         wait_us: u64,
     ) -> Result<usize, FanoutError> {
+        let wait_us = if self.seat.sits_here() { 0 } else { wait_us };
         let mut how = FaceSend::Probe;
         let mut again: Option<DroppedOn> = None;
         let mut deadline_us: Option<u64> = None;
@@ -18968,6 +18984,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // face as they lie.
         let hold = !*raised;
         let held = core::cell::Cell::new(false);
+        // The session's reader waits for no room (`Self::write_plan`): a reply it makes, in a
+        // callback of a query it read, that its link has no room for is not sent, and the callback
+        // is told, while the query's Final still leaves (`Self::answer`).
+        #[cfg(wz_finals_kept)]
+        let reads = self.seat.sits_here();
+        #[cfg(wz_finals_kept)]
+        let unsent = core::cell::Cell::new(false);
         let reply = |actions: &LinkActions<C, SinkOf<L>>| {
             // A reply the link had no room for is written again by the plan's write once it has:
             // the hold an earlier try raised stands, and is not raised twice.
@@ -18975,6 +18998,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 held.set(actions.hold_replies());
             }
             wz_session_core::response_sink::ResponseSink::send_reply_parts(actions, parts);
+            // Read here, the refusal is the reply's own, and the plan's write finds none to
+            // write again.
+            #[cfg(wz_finals_kept)]
+            if reads && actions.take_room_refused() {
+                unsent.set(true);
+            }
             true
         };
         let sent = self.planned_with(Some(&reply), |core, legs| -> Result<(), ReplyError> {
@@ -19010,6 +19039,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         if held.get() {
             *raised = true;
         }
+        #[cfg(wz_finals_kept)]
+        if unsent.get() {
+            return Err(ReplyError::NoRoom);
+        }
         sent.unwrap_or(Ok(()))
     }
 
@@ -19036,14 +19069,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         replies: bool,
     ) {
         // Let go of the hold under the session's lock, the place the query came by read before,
-        // as the last hold takes the row with it.
-        let due = || {
+        // as the last hold takes the row with it; or, with `keep`, leaves it leaving until the
+        // link took the Final (`FinalHolds::keeping_finals`).
+        let due = |keep: bool| {
             self.plane.with_holds(|holds| {
                 let at = holds.place_of(generation, rid);
-                let due = match release {
-                    query::Release::Hold => holds.release(generation, rid),
-                    query::Release::Kept => holds.release_kept(generation, rid),
-                    query::Release::Turn => None,
+                let due = if keep {
+                    holds.keeping_finals(|holds| match release {
+                        query::Release::Hold => holds.release(generation, rid),
+                        query::Release::Kept => holds.release_kept(generation, rid),
+                        query::Release::Turn => None,
+                    })
+                } else {
+                    match release {
+                        query::Release::Hold => holds.release(generation, rid),
+                        query::Release::Kept => holds.release_kept(generation, rid),
+                        query::Release::Turn => None,
+                    }
                 };
                 (at, due)
             })
@@ -19052,7 +19094,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         #[cfg(feature = "local-queryable")]
         if generation == query::LOCAL_QUERY {
             let end_leg = |core: &mut Core<L, C>| {
-                if due().1.is_some() {
+                if due(false).1.is_some() {
                     core.hand().end_local_leg(rid);
                     // The Final may have ended its get: the delivery below hands it out.
                     self.note_ended_gets(&core.session);
@@ -19072,11 +19114,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // let go of after it, so the replies and the Final leave in one send: the operation's own
         // message, written to the query's face. Whether the Final is owed is read at the decision.
         let due_now = core::cell::Cell::new(None);
-        // A Final the link had no room for is written again by the plan's write once it has: the
+        // A leg the link had no room for is written again by the plan's write once it has: the
         // hold is let go of by the first try, so the replies it held leave, and only once.
         let released = core::cell::Cell::new(false);
+        // Whether the link took the Final, once it was sent on the share of the link's room kept
+        // for it (`direct::send_final_reserved`): sent once, a Final the link had no room for
+        // staying in its query's row to be sent again (`Self::send_finals_owed`), so no requester
+        // waits out its get for a Final a full link dropped.
+        #[cfg(wz_finals_kept)]
+        let took = core::cell::Cell::new(None);
         let end = |actions: &LinkActions<C, SinkOf<L>>| {
             if let Some(qos) = due_now.get() {
+                #[cfg(wz_finals_kept)]
+                if took.get().is_none() {
+                    took.set(Some(direct::send_final_reserved(actions, rid, qos)));
+                }
+                #[cfg(not(wz_finals_kept))]
                 actions.send_response_final(rid, qos);
             }
             if !released.replace(true) {
@@ -19085,7 +19138,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             true
         };
         let answered = self.planned_with(Some(&end), |core, legs| {
-            let (at, due) = due();
+            let (at, due) = due(cfg!(wz_finals_kept));
             // A query with no row was answered already: its turn holds no reply of the link.
             let Some(at) = at else {
                 return;
@@ -19120,10 +19173,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             };
             let _ = legs.own(at, link, &mut None);
         });
+        // A Final that was due left its row leaving: the row goes with the link's take of it, or
+        // with a place that holds another session since or a leg written on no link, and stays to
+        // be sent again where the link had no room.
+        #[cfg(wz_finals_kept)]
+        if due_now.get().is_some() {
+            let kept = took.get() == Some(false);
+            self.plane
+                .with_holds(|holds| holds.final_left(generation, rid, !kept));
+            if kept {
+                self.plane.note_unsent();
+            }
+        }
         // The session a step ended has no link to send on: its hold is let go of alone.
         if answered.is_none() {
             if let Some(_core) = self.unreleased() {
-                let _ = due();
+                let _ = due(false);
             }
         }
         #[cfg(test)]

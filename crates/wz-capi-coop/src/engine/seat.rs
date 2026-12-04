@@ -25,8 +25,27 @@
 use core::cell::UnsafeCell;
 use core::ops::{Deref, DerefMut};
 use core::ptr::{addr_of_mut, NonNull};
+use core::sync::atomic::Ordering;
+
+use portable_atomic::AtomicUsize;
 
 use wz_runtime_coop::sync::{HoldRank, RankHeld};
+
+/// The word of no thread: what the seat notes while nobody sits in it.
+const NOBODY: usize = 0;
+
+/// The word of the calling thread as the seat notes its sitter: the thread's own where threads
+/// call the session, and the one thread's, never [`NOBODY`], where one does.
+#[cfg(feature = "threads")]
+fn this_thread() -> usize {
+    wz_platform::os::current_word()
+}
+
+/// [`this_thread`] in a build of one thread.
+#[cfg(not(feature = "threads"))]
+const fn this_thread() -> usize {
+    1
+}
 
 /// The seat's mark in the session's state, read and written under the session's lock.
 pub(crate) struct SeatMark {
@@ -86,6 +105,9 @@ pub(crate) fn tell_waiting<M: SeatMonitor>(monitor: &M) {
 pub(crate) struct ReaderSeat<T> {
     /// What the reader owns, reached through the one [`Seated`] that marked the seat taken.
     own: UnsafeCell<T>,
+    /// The word of the thread that sits in the seat, none while nobody does
+    /// ([`Self::sits_here`]).
+    sitter: AtomicUsize,
 }
 
 // SAFETY: `own` is reached only through a `Seated`, and one is made only by a sit that found the
@@ -102,7 +124,23 @@ impl<T> ReaderSeat<T> {
     /// without being dropped.
     pub(crate) unsafe fn init_at(at: NonNull<Self>, own: T) {
         // SAFETY: `at` is valid for writes of a `Self` (the caller's contract).
-        unsafe { addr_of_mut!((*at.as_ptr()).own).write(UnsafeCell::new(own)) };
+        unsafe {
+            addr_of_mut!((*at.as_ptr()).own).write(UnsafeCell::new(own));
+            addr_of_mut!((*at.as_ptr()).sitter).write(AtomicUsize::new(NOBODY));
+        }
+    }
+
+    /// Whether the calling thread sits in the seat: the session's reader, whose sends, its
+    /// callbacks' among them, may not wait for a link's room, as the read that makes the room on
+    /// the other side of a link pair may be waiting for this reader's own. Read with no lock: only
+    /// the sitter writes its own word here, so a thread that does not sit never finds its word.
+    pub(crate) fn sits_here(&self) -> bool {
+        self.sitter.load(Ordering::Relaxed) == this_thread()
+    }
+
+    /// The seat is taken by the calling thread, its mark set: its word noted.
+    fn seat_taken(&self) {
+        self.sitter.store(this_thread(), Ordering::Relaxed);
     }
 
     /// Sit in the seat where it is free; `None` at once where a reader sits in it. A try waits
@@ -118,6 +156,7 @@ impl<T> ReaderSeat<T> {
         }
         mark.seated = true;
         drop(mark);
+        self.seat_taken();
         Some(Seated {
             seat: self,
             monitor,
@@ -148,6 +187,7 @@ impl<T> ReaderSeat<T> {
         }
         mark.seated = true;
         drop(mark);
+        self.seat_taken();
         Some(Seated {
             seat: self,
             monitor,
@@ -223,6 +263,7 @@ impl<T, M: SeatMonitor> Drop for Seated<'_, T, M> {
     /// Stand up: the mark cleared under the session's lock, and a reader that waits for the seat
     /// told before the lock is let go.
     fn drop(&mut self) {
+        self.seat.sitter.store(NOBODY, Ordering::Relaxed);
         let mut mark = self.monitor.hold();
         mark.seated = false;
         #[cfg(feature = "threads")]
@@ -328,6 +369,27 @@ mod tests {
             8,
             "the next sitter's"
         );
+    }
+
+    /// The sitter alone finds itself seated, and nobody once it stood up; a thread that does not
+    /// sit never does. Turned red by a seat that tells every thread it sits, or a stand-up that
+    /// leaves the sitter's word.
+    #[test]
+    fn only_the_sitter_sits_here() {
+        let (seat, monitor) = (seat(1), Monitor::new());
+        assert!(!seat.sits_here(), "CONTROL: nobody sits");
+        let held = seat.sit(&monitor).expect("a free seat is sat in");
+        assert!(seat.sits_here(), "the sitter sits here");
+        #[cfg(feature = "threads")]
+        std::thread::scope(|scope| {
+            let other = scope.spawn(|| seat.sits_here());
+            assert!(
+                !other.join().expect("the other thread"),
+                "another thread does not"
+            );
+        });
+        drop(held);
+        assert!(!seat.sits_here(), "nobody once the sitter stood up");
     }
 
     /// A read that finds the seat taken is refused at once, in every form, and a stand-up nobody

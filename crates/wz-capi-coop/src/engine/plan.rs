@@ -178,6 +178,9 @@ pub(super) struct FaceLegs {
     /// For each slot: its ticket, the link it was decided on and the entries the face is told,
     /// none while the slot's plan has no leg to the face.
     owed: [AtomicU64; caps::PLAN_SLOTS],
+    /// One bit for each slot whose leg stepped out of the face's order for want of room
+    /// ([`Self::step_aside`]): its turn passed on, written at no turn.
+    aside: AtomicU64,
 }
 
 /// One face's leg of a plan, as its word holds it.
@@ -222,6 +225,7 @@ impl FaceLegs {
             addr_of_mut!((*at).turn).write(AtomicU64::new(0));
             addr_of_mut!((*at).link).write(AtomicU64::new(0));
             addr_of_mut!((*at).owed).write([const { AtomicU64::new(0) }; caps::PLAN_SLOTS]);
+            addr_of_mut!((*at).aside).write(AtomicU64::new(0));
         }
     }
 
@@ -289,11 +293,17 @@ impl FaceLegs {
     }
 
     /// The leg of slot `slot` was written but for `entries`, which its link had no room for: the
-    /// leg keeps those and its ticket, so the face is told the rest at the same turn, ahead of
-    /// every later decision. Under the face's send place, by the leg's writer: a decision writes
-    /// only a slot it holds, and a refusal's `Self::leave_untold` holds the place too.
+    /// leg keeps those and steps out of the face's order, its turn passed on at once, and its
+    /// writer writes the rest whenever the link has room, at no turn. A leg that kept its turn
+    /// while its writer waits for room would keep every later decision's leg to the face waiting
+    /// behind that wait, the reader's own among them, and the reader on one side of a link pair
+    /// is what makes the room the writer on the other side waits for. What this gives up is the
+    /// order of the rest against legs decided after it on other threads, whose operations ran at
+    /// once with it: the writer's own thread decides nothing more until the rest is written.
+    /// Under the face's send place, by the leg's writer: a decision writes only a slot it holds,
+    /// and a refusal's `Self::leave_untold` holds the place too.
     #[cfg(feature = "tx-probe")]
-    pub(super) fn keep_only(&self, slot: usize, entries: u16) {
+    pub(super) fn step_aside(&self, slot: usize, entries: u16) {
         let Some(owed) = self.owed.get(slot) else {
             return;
         };
@@ -301,17 +311,43 @@ impl FaceLegs {
             leg.entries &= entries;
             owed.store(leg.word(), Ordering::Release);
         }
+        let bit = slot_bit(slot);
+        if self.aside.fetch_or(bit, Ordering::AcqRel) & bit == 0 {
+            self.pass_turn();
+        }
     }
 
-    /// The leg of slot `slot` is written: the face's next ticket is at its turn. Under the face's
-    /// send place.
+    /// Whether the leg of slot `slot` stepped out of the face's order ([`Self::step_aside`]):
+    /// written at no turn. Read by the slot's own writer, the one thread that writes its bit.
+    pub(super) fn is_aside(&self, slot: usize) -> bool {
+        self.aside.load(Ordering::Acquire) & slot_bit(slot) != 0
+    }
+
+    /// The leg of slot `slot` is written: the face's next ticket is at its turn, unless the leg
+    /// had passed its turn on already as it stepped aside. Under the face's send place.
     pub(super) fn written(&self, slot: usize) {
         if let Some(owed) = self.owed.get(slot) {
             owed.store(0, Ordering::Release);
         }
+        let bit = slot_bit(slot);
+        if self.aside.fetch_and(!bit, Ordering::AcqRel) & bit == 0 {
+            self.pass_turn();
+        }
+    }
+
+    /// The face's next ticket is at its turn. Under the face's send place.
+    fn pass_turn(&self) {
         let turn = self.turn.load(Ordering::Relaxed);
         self.turn.store(turn.wrapping_add(1), Ordering::SeqCst);
     }
+}
+
+/// The bit of slot `slot` in a word of one bit per slot, none past the word.
+fn slot_bit(slot: usize) -> u64 {
+    u32::try_from(slot)
+        .ok()
+        .and_then(|slot| 1u64.checked_shl(slot))
+        .unwrap_or(0)
 }
 
 /// A plan's slot an operation holds, given back to the room as it drops.
@@ -728,26 +764,45 @@ mod tests {
         );
     }
 
-    /// A leg written but for the entries its link had no room for keeps those and its turn, ahead
-    /// of the next decision's leg, and passes the turn on once they are written. Turned red by
-    /// `keep_only` keeping the written entries, or by one that passes the turn or drops the
-    /// ticket.
+    /// A leg written but for the entries its link had no room for keeps those and steps aside: the
+    /// next decision's leg is at its turn at once, and the leg aside passes no turn on when its
+    /// rest is written, nor twice when it steps aside again. The CONTROL is the next decision
+    /// waiting while the first is at its turn. Turned red by `step_aside` keeping the written
+    /// entries or keeping the turn, which leaves every later leg to the face waiting behind a
+    /// writer's wait for room, or by a turn passed twice for one leg, which lets a later leg
+    /// overtake one still at its turn.
     #[cfg(feature = "tx-probe")]
     #[test]
-    fn a_leg_left_for_room_keeps_what_is_left_and_its_turn() {
+    fn a_leg_left_for_room_steps_aside_and_passes_its_turn_on() {
         let face = legs();
         face.mark(0, 0);
         face.mark(0, 1);
         face.mark(0, 2);
         face.mark(1, 0);
-        face.keep_only(0, 0b110);
+        face.mark(2, 0);
+        let (first, next, last) = (
+            face.leg(0).expect("slot 0 has a leg"),
+            face.leg(1).expect("slot 1 has a leg"),
+            face.leg(2).expect("slot 2 has a leg"),
+        );
+        assert!(face.at_turn(first));
+        assert!(!face.at_turn(next), "CONTROL: the next decision waits");
+        assert!(!face.is_aside(0));
+        face.step_aside(0, 0b110);
         let left = face.leg(0).expect("the leg stands");
-        assert_eq!((left.ticket, left.entries), (0, 0b110));
-        assert!(face.at_turn(left), "at its turn still");
-        let next = face.leg(1).expect("slot 1 has a leg");
-        assert!(!face.at_turn(next), "the next decision waits for the rest");
+        assert_eq!(left.entries, 0b110, "the rest is kept");
+        assert!(face.is_aside(0), "out of the face's order");
+        assert!(face.at_turn(next), "the next decision is at its turn");
+        face.step_aside(0, 0b100);
+        assert!(face.at_turn(next), "a second step aside passes nothing on");
         face.written(0);
-        assert!(face.at_turn(next), "and is at its turn once it is written");
+        assert!(!face.is_aside(0) && face.leg(0).is_none());
+        assert!(
+            face.at_turn(next),
+            "the rest written aside passes no turn on"
+        );
+        face.written(1);
+        assert!(face.at_turn(last), "the next writer passes its turn on");
     }
 
     /// The declaration a plan fails whole is the one its own decision marked: a slot taken again
