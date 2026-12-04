@@ -645,7 +645,7 @@ def selftest() -> int:
             "interop": {
                 "env": {"WZ_PICO_REQUIRE": "1"},
                 "steps": [
-                    {"run": "bash scripts/build-zenohd.sh", "env": {"ZENOHD_ALLOW_CLONE": "1"},
+                    {"run": "bash scripts/build-zenohd.sh", "env": {"ZENOHD_SHM": "1"},
                      "if": "steps.c.outputs.cache-hit != 'true'"},
                     {"run": "# bash scripts/build-in-a-comment.sh\nbash scripts/run-ci.sh --layer A"},
                     {"run": "bash scripts/lib/apt-install.sh libsnappy-dev \\\n    valgrind"},
@@ -699,7 +699,7 @@ def selftest() -> int:
     carried = hosted_runs({
         "jobs": {
             "maker": {"steps": [
-                {"run": "bash scripts/build-zenohd.sh", "env": {"ZENOHD_ALLOW_CLONE": "1"}},
+                {"run": "bash scripts/build-zenohd.sh", "env": {"ZENOHD_SHM": "1"}},
                 {"uses": "actions/upload-artifact@v4", "with": {"name": "oracle"}},
                 {"run": "bash scripts/build-after-the-publish.sh"},
             ]},
@@ -710,7 +710,7 @@ def selftest() -> int:
             ]},
         },
     })
-    assert carried["Q"].prep == [({"ZENOHD_ALLOW_CLONE": "1"}, ["scripts/build-zenohd.sh"])], (
+    assert carried["Q"].prep == [({"ZENOHD_SHM": "1"}, ["scripts/build-zenohd.sh"])], (
         f"the taker's lane provisions {carried['Q'].prep}, want the producer's build before its "
         f"publish and nothing after it"
     )
@@ -796,7 +796,7 @@ def selftest() -> int:
         f"lane A carries {a.env}: the workflow's and the job's env, no CARGO_ key"
     )
     assert a.prep == [
-        ({"WZ_DECLINED_EXPECT": "", "RUST_BACKTRACE": "1", "WZ_PICO_REQUIRE": "1", "ZENOHD_ALLOW_CLONE": "1"},
+        ({"WZ_DECLINED_EXPECT": "", "RUST_BACKTRACE": "1", "WZ_PICO_REQUIRE": "1", "ZENOHD_SHM": "1"},
          ["scripts/build-zenohd.sh"])
     ], f"lane A provisions {a.prep}: the line before it with its step's env, a commented one not"
     cases += 1
