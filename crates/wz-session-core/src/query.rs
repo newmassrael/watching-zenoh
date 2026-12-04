@@ -1008,6 +1008,52 @@ impl<C, P: Storage> LocalQueryables for QueryableRegistry<C, P> {
     }
 }
 
+/// A table lent exclusively is asked as the table: what a set of tables that hands its own
+/// queryables out as a reference (`QueryTables::queries_mut`) lends.
+///
+/// [`QueryTables::queries_mut`]: crate::slot_observer::QueryTables::queries_mut
+impl<L: LocalQueryables> LocalQueryables for &mut L {
+    type Sink = L::Sink;
+    type RowId = L::RowId;
+
+    #[cfg(feature = "storage-profile")]
+    fn has_local_queryable(&self, query_keyexpr: &str, require_complete: bool) -> bool {
+        (**self).has_local_queryable(query_keyexpr, require_complete)
+    }
+
+    #[cfg(all(feature = "storage-profile", feature = "shared-application-half"))]
+    fn has_local_queryable_any_origin(&self, query_keyexpr: &str, require_complete: bool) -> bool {
+        (**self).has_local_queryable_any_origin(query_keyexpr, require_complete)
+    }
+
+    #[cfg(all(
+        feature = "alloc",
+        feature = "declare-queryable",
+        any(feature = "liveliness-token", feature = "declare-subscriber")
+    ))]
+    fn answer_queryable_interest<S: DeclareReplySink + ?Sized>(
+        &self,
+        interest_id: u64,
+        pattern: Option<&str>,
+        aggregate: bool,
+        to: FaceLink,
+        sink: &S,
+    ) -> usize {
+        (**self).answer_queryable_interest(interest_id, pattern, aggregate, to, sink)
+    }
+
+    fn fire_matching_queryables<D: FnMut(Self::RowId, crate::sink::RowAccess<'_, Self::Sink>)>(
+        &mut self,
+        keyexpr: &str,
+        keyexpr_facts: crate::keyexpr_match::KeyFacts,
+        heard: HeardFrom,
+        target: Option<QueryTarget>,
+        deliver: D,
+    ) -> usize {
+        (**self).fire_matching_queryables(keyexpr, keyexpr_facts, heard, target, deliver)
+    }
+}
+
 /// Body arm for a `QueryReply::Reply` — mirrors zenoh-pico's
 /// `_z_reply` inner `_z_push_body_t` dispatch on `_z_is_put` (Put
 /// path = data Reply; Del path = delete-keyexpr Reply).

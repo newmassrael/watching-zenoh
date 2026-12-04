@@ -192,6 +192,51 @@ pub trait LocalLivelinessSubscribers {
     }
 }
 
+/// A table lent exclusively is told as the table, its own news rule kept: what a set of tables
+/// that hands its own liveliness subscribers out as a reference
+/// ([`crate::slot_observer::LivelinessTables::liveliness_mut`]) lends.
+impl<L: LocalLivelinessSubscribers> LocalLivelinessSubscribers for &mut L {
+    type Sink = L::Sink;
+    type RowId = L::RowId;
+
+    fn fire_matching<A, D>(
+        &mut self,
+        keyexpr: &str,
+        historical: bool,
+        admits: A,
+        deliver: D,
+    ) -> usize
+    where
+        A: FnMut(RowLinks) -> bool,
+        D: FnMut(Self::RowId, RowAccess<'_, Self::Sink>),
+    {
+        (**self).fire_matching(keyexpr, historical, admits, deliver)
+    }
+
+    fn pattern_of(&self, interest_id: u64) -> Option<&str> {
+        (**self).pattern_of(interest_id)
+    }
+
+    fn row_of(&mut self, interest_id: u64) -> Option<(Self::RowId, RowAccess<'_, Self::Sink>)> {
+        (**self).row_of(interest_id)
+    }
+
+    fn mark_history_complete(&mut self, interest_id: u64) {
+        (**self).mark_history_complete(interest_id);
+    }
+
+    fn links_of(&self, interest_id: u64) -> RowLinks {
+        (**self).links_of(interest_id)
+    }
+
+    fn fire_news<D>(&mut self, keyexpr: &str, holding: Holding, from: NewsFrom, deliver: D) -> usize
+    where
+        D: FnMut(Self::RowId, RowAccess<'_, Self::Sink>),
+    {
+        (**self).fire_news(keyexpr, holding, from, deliver)
+    }
+}
+
 /// What a peer token's news does to the holders of its key: the faces' peers that hold a token on
 /// it, which a half several faces share counts ([`LocalLivelinessSubscribers::fire_news`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

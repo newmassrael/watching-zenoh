@@ -196,11 +196,30 @@ pub trait Storage: 'static {
     /// The element sequence of a [`BoundedVec<T, N, Self>`].
     type Seq<T, const N: usize>: SeqBacking<T>;
 
-    /// The column a [`SlotMap`](crate::slot_map::SlotMap) of this policy keeps its rows in, in
-    /// which a row stays where it was put while it stands: the policy's own sequence where it
-    /// never moves an element to make room, and on the growable policy chunks that are only ever
-    /// added (`Chunked`).
-    type Rows<T, const N: usize>: crate::slot_map::RowColumn<T>;
+    /// The two columns of a [`SlotMap`](crate::slot_map::SlotMap) of this policy, of at most `N`
+    /// rows of `T`, in which a row stays where it was put while it stands: the policy's own
+    /// sequences ([`OwnSlots`](crate::slot_map::OwnSlots)), the rows' one in chunks that are only
+    /// ever added on the growable policy (`Chunked`); on the region policy the count of slots
+    /// made alone ([`RegionSlots`](crate::slot_map::RegionSlots)), whose rows the table's set lends
+    /// it for each operation ([`Self::Lend`]).
+    type SlotColumns<T, const N: usize>: crate::slot_map::SlotColumns<
+        T,
+        Lend = Self::Lend<crate::slot_map::SlotRows<T, N>>,
+    >;
+
+    /// What a table set of this policy lends a table of it its rows by for one operation, `R` the
+    /// rows the set's tables are lent: nothing where each table keeps its rows itself, and on the
+    /// region policy the place of the set's rows in the session's block ([`SetRows`]), reached
+    /// from the block's base, so no pointer a table holds and no reference to the set reaches a row.
+    /// All zero bytes are a set lent no rows.
+    type Lend<R>: Copy + Default + ZeroEmpty;
+
+    /// Whether a table set of this policy lends its tables their rows ([`Self::Lend`]) rather than
+    /// each table keeping where its own lie: the region policy's, whose open writes no table.
+    const ROWS_LENT_BY_SET: bool;
+
+    /// `at`, the place of a set's rows `R`, moved to the field `offset` bytes into them, a `S`.
+    fn lend_field<R, S>(at: Self::Lend<R>, offset: usize) -> Self::Lend<S>;
 
     /// The UTF-8 text of a [`BoundedString<N, Self>`].
     type Text<const N: usize>: TextBacking;
@@ -493,7 +512,8 @@ unsafe impl<T> ZeroEmpty for ZeroOption<T> {}
 /// naming the row's type, a private one of the table's own.
 ///
 /// # Safety
-/// For every `T` and `N`, `Self::Seq<T, N>` and `Self::Text<N>` are `ZeroEmpty`.
+/// For every `T` and `N`, `Self::Seq<T, N>`, `Self::SlotColumns<T, N>` and `Self::Text<N>` are
+/// `ZeroEmpty`.
 pub unsafe trait ZeroSeqs: Storage {}
 
 /// A policy each of whose tables a peer writes is [`ZeroEmpty`] too: its tables of ids and its
@@ -614,13 +634,6 @@ pub trait SeqBacking<T>: Sized + IntoIterator<Item = T> {
     /// lent and the region policies), so a body compiled once for every row type can grow it by
     /// the rows' stride. `None` for a sequence that grows by its own type.
     fn as_lent(&mut self) -> Option<&mut LentSeq<T>> {
-        None
-    }
-
-    /// [`Self::as_lent`] to read through: the sequence as a lent table where it is one, so a body
-    /// compiled once for every row type reads it where it lies. `None` for a sequence of its own
-    /// type.
-    fn as_lent_ref(&self) -> Option<&LentSeq<T>> {
         None
     }
 
@@ -812,7 +825,11 @@ impl Storage for Heap {
     const TAKEN: Taken = Taken::AsItGrows;
     type Scratch = Heap;
     type Seq<T, const N: usize> = Vec<T>;
-    type Rows<T, const N: usize> = crate::slot_map::Chunked<T>;
+    type SlotColumns<T, const N: usize> =
+        crate::slot_map::OwnSlots<T, N, Heap, crate::slot_map::Chunked<Option<T>>>;
+    type Lend<R> = ();
+    const ROWS_LENT_BY_SET: bool = false;
+    fn lend_field<R, S>(_: (), _: usize) {}
     type Text<const N: usize> = String;
     type Key = String;
     type KeyLen = u32;
@@ -853,7 +870,10 @@ impl Storage for Static {
     const TAKEN: Taken = Taken::AtBuild;
     type Scratch = Static;
     type Seq<T, const N: usize> = heapless::Vec<T, N>;
-    type Rows<T, const N: usize> = BoundedVec<T, N, Static>;
+    type SlotColumns<T, const N: usize> = crate::slot_map::OwnSlots<T, N, Static>;
+    type Lend<R> = ();
+    const ROWS_LENT_BY_SET: bool = false;
+    fn lend_field<R, S>(_: (), _: usize) {}
     type Text<const N: usize> = PlacedText<N>;
     type Key = heapless::String<{ crate::caps::MAX_KEYEXPR_BYTES }>;
     type KeyLen = crate::caps::KeyLen;
@@ -897,7 +917,10 @@ impl Storage for Lent {
     const TAKEN: Taken = Taken::AtOpen;
     type Scratch = Static;
     type Seq<T, const N: usize> = LentSeq<T>;
-    type Rows<T, const N: usize> = BoundedVec<T, N, Lent>;
+    type SlotColumns<T, const N: usize> = crate::slot_map::OwnSlots<T, N, Lent>;
+    type Lend<R> = ();
+    const ROWS_LENT_BY_SET: bool = false;
+    fn lend_field<R, S>(_: (), _: usize) {}
     // A working text (a key being canonized) is on the stack; what a row keeps is its `Key`.
     type Text<const N: usize> = PlacedText<N>;
     type Key = crate::key_arena::KeyRef;
@@ -945,7 +968,12 @@ impl Storage for Region {
     const TAKEN: Taken = Taken::AtOpen;
     type Scratch = Static;
     type Seq<T, const N: usize> = LentSeq<T>;
-    type Rows<T, const N: usize> = BoundedVec<T, N, Region>;
+    type SlotColumns<T, const N: usize> = crate::slot_map::RegionSlots<T, N>;
+    type Lend<R> = SetRows<R>;
+    const ROWS_LENT_BY_SET: bool = true;
+    fn lend_field<R, S>(at: SetRows<R>, offset: usize) -> SetRows<S> {
+        at.field(offset)
+    }
     type Text<const N: usize> = PlacedText<N>;
     type Key = crate::key_arena::KeyRef;
     type KeyLen = crate::caps::KeyLen;
@@ -961,6 +989,71 @@ impl Storage for Region {
     #[cfg(feature = "storage-profile")]
     type Compose = crate::wireexpr_resolve::ComposeInline;
 }
+
+/// The place of a table set's rows in the session's block: what a set of the [`Region`] policy
+/// lends its tables their rows by ([`Storage::Lend`]). Made from a pointer to the block, never
+/// from a reference to the set or to anything that holds it, so a row it reaches lies apart from
+/// every `&mut` of a table: a call that reads its row where it lies, with the tables let go, is
+/// reached by none. A table holds no pointer to its rows; the set holds this one. All zero bytes
+/// are a set lent no rows, whose tables hold none and refuse every row.
+pub struct SetRows<R>(Option<NonNull<R>>);
+
+impl<R> SetRows<R> {
+    /// The set's rows at `rows`.
+    ///
+    /// # Safety
+    /// `rows` is derived from the pointer to the block the rows lie in, not from a reference to
+    /// the set or to anything that holds it; the rows are aligned, hold no value but what the set's
+    /// tables put there, are reached by nothing but those tables, and neither move nor are given
+    /// back while the set lives.
+    pub const unsafe fn at(rows: NonNull<R>) -> Self {
+        Self(Some(rows))
+    }
+
+    /// The rows, or none for a set lent none.
+    pub fn get(self) -> Option<NonNull<R>> {
+        self.0
+    }
+
+    /// The place `offset` bytes into the rows, a `S`: one table's rows among the set's.
+    pub fn field<S>(self, offset: usize) -> SetRows<S> {
+        // The place keeps the rows' provenance, the block's: it is moved, never made again.
+        SetRows(self.0.map(|rows| {
+            let at = rows.as_ptr().cast::<u8>().wrapping_add(offset).cast::<S>();
+            // SAFETY: inside the set's rows, which are not at the end of the address space.
+            unsafe { NonNull::new_unchecked(at) }
+        }))
+    }
+}
+
+impl<R> Clone for SetRows<R> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<R> Copy for SetRows<R> {}
+
+impl<R> Default for SetRows<R> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+impl<R> fmt::Debug for SetRows<R> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("SetRows").field(&self.0).finish()
+    }
+}
+
+// SAFETY: the set owns the rows its tables put there, which nothing else reaches, as a `Vec` owns
+// its buffer: it may move to another thread when they may, and be shared when they may be.
+unsafe impl<R: Send> Send for SetRows<R> {}
+// SAFETY: as `Send`: a shared set hands out shared references to its rows only.
+unsafe impl<R: Sync> Sync for SetRows<R> {}
+
+// SAFETY: an `Option` of a `NonNull`, whose null is `None`: a set lent no rows.
+unsafe impl<R> ZeroEmpty for SetRows<R> {}
 
 /// The policy of storage taken on use: [`Region`]'s shape, its memory taken from the allocator by
 /// each table at its first value rather than reserved when the session opens. A table is made with
@@ -990,7 +1083,10 @@ impl Storage for OnUse {
     const TAKEN: Taken = Taken::AtFirstUse;
     type Scratch = Static;
     type Seq<T, const N: usize> = crate::on_use::FirstUse<T, N>;
-    type Rows<T, const N: usize> = BoundedVec<T, N, OnUse>;
+    type SlotColumns<T, const N: usize> = crate::slot_map::OwnSlots<T, N, OnUse>;
+    type Lend<R> = ();
+    const ROWS_LENT_BY_SET: bool = false;
+    fn lend_field<R, S>(_: (), _: usize) {}
     type Text<const N: usize> = PlacedText<N>;
     type Key = crate::on_use::HeapKey;
     type KeyLen = crate::caps::KeyLen;
@@ -1635,12 +1731,6 @@ impl<T, const N: usize, P: Storage> BoundedVec<T, N, P> {
         self.inner.as_lent()
     }
 
-    /// The policy's sequence as a lent table to read through, where it is one
-    /// ([`SeqBacking::as_lent_ref`]).
-    pub(crate) fn as_lent_ref(&self) -> Option<&LentSeq<T>> {
-        self.inner.as_lent_ref()
-    }
-
     /// Append `value`. On `Heap` this always returns `Ok(())`. On [`Static`]
     /// it returns `Err(CapacityFull(value))` once `N` entries are present.
     pub fn push(&mut self, value: T) -> Result<(), CapacityFull<T>> {
@@ -2003,14 +2093,14 @@ impl<T, const N: usize> BoundedVec<T, N, Region> {
     }
 }
 
-/// A policy whose every sequence is a [`LentSeq`] and whose every table of rows is a
-/// [`BoundedVec`] of it: the two whose tables a description places ([`Lent`], whose plan lends
-/// the rows from an arena, and [`Region`], whose build lays them out), so one description of a
-/// table's sequences, written once over this bound, is read by both.
+/// A policy whose every sequence is a [`LentSeq`]: the two whose tables a description places
+/// ([`Lent`], whose plan lends the rows from an arena, and [`Region`], whose build lays them
+/// out), so one description of a table's sequences, written once over this bound, is read by both.
+/// A slot map's columns are described only where they are such sequences, the lent policy's: a
+/// region's set lends its slot maps their rows ([`Storage::ROWS_LENT_BY_SET`]).
 ///
 /// # Safety
-/// For every `T` and `N`, `Self::Seq<T, N>` is `LentSeq<T>` and `Self::Rows<T, N>` is
-/// `BoundedVec<T, N, Self>`.
+/// For every `T` and `N`, `Self::Seq<T, N>` is `LentSeq<T>`.
 pub unsafe trait LaidOut: Storage {}
 
 // SAFETY: the two associated types are those, as `Lent`'s `Storage` states them.
@@ -2439,17 +2529,6 @@ unsafe fn drop_tail_erased(
     }
 }
 
-/// Whether the lent table at `seq`, whatever its row type, has a row it was lent and holds no
-/// value in: what [`push_erased`] would put the next row in.
-///
-/// # Safety
-/// `seq` points at a live [`LentSeq`] of rows of some type.
-pub(crate) unsafe fn has_room_erased(seq: NonNull<LentSeq<u8>>) -> bool {
-    let seq = seq.as_ptr();
-    // SAFETY: the caller's contract; read through the raw pointer, as in `first_erased`.
-    unsafe { (*seq).len != (*seq).room }
-}
-
 // ---- The bodies every column shares, wherever it keeps its rows -----------------------------
 //
 // A column is its rows and its length, which need not lie together: a lent table keeps the
@@ -2769,10 +2848,6 @@ impl<T> SeqBacking<T> for LentSeq<T> {
     }
 
     fn as_lent(&mut self) -> Option<&mut LentSeq<T>> {
-        Some(self)
-    }
-
-    fn as_lent_ref(&self) -> Option<&LentSeq<T>> {
         Some(self)
     }
 

@@ -900,6 +900,12 @@ pub trait QueryTables<Sink, Id> {
     #[cfg(feature = "query-queryable")]
     fn queryables(&self) -> &Self::Queryables;
 
+    /// The queryables lent to be asked ([`Self::queries_mut`]).
+    #[cfg(feature = "query-queryable")]
+    type QueriesMut<'a>: LocalQueryables<Sink = Sink, RowId = Id>
+    where
+        Self: 'a;
+
     /// The queryables to ask, with our own id space beside them where the tables hold the key
     /// expressions the session declared: a peer's query names its key through the one while the
     /// other is asked, so the two are borrowed apart. Tables that keep no queryable hand queryables
@@ -909,7 +915,7 @@ pub trait QueryTables<Sink, Id> {
         &mut self,
     ) -> (
         Option<crate::wireexpr_resolve::OwnSpace<'_, Self::QueryOwnPolicy>>,
-        &mut Self::Queryables,
+        Self::QueriesMut<'_>,
     );
 }
 
@@ -930,6 +936,12 @@ pub trait LivelinessTables<Sink, Id> {
     #[cfg(feature = "liveliness-subscriber")]
     fn liveliness_subscribers(&self) -> Option<&Self::LivelinessSubscribers>;
 
+    /// The liveliness subscribers lent to be told ([`Self::liveliness_mut`]).
+    #[cfg(feature = "liveliness-subscriber")]
+    type LivelinessMut<'a>: LocalLivelinessSubscribers<Sink = Sink, RowId = Id>
+    where
+        Self: 'a;
+
     /// The liveliness subscribers to tell where the tables keep them, with our own id space beside
     /// them where the tables hold the key expressions the session declared: a peer's token names
     /// its key through the one while the other is told, so the two are borrowed apart.
@@ -938,7 +950,7 @@ pub trait LivelinessTables<Sink, Id> {
         &mut self,
     ) -> (
         Option<crate::wireexpr_resolve::OwnSpace<'_, Self::LivelinessOwnPolicy>>,
-        Option<&mut Self::LivelinessSubscribers>,
+        Option<Self::LivelinessMut<'_>>,
     );
 }
 
@@ -1141,6 +1153,11 @@ impl<S, Q, L: LivelinessSampleSink, P: Storage> QueryTables<Q, crate::query::Que
     #[cfg(feature = "query-queryable")]
     type Queryables = QueryableRegistry<Q, P>;
     #[cfg(feature = "query-queryable")]
+    type QueriesMut<'a>
+        = &'a mut QueryableRegistry<Q, P>
+    where
+        Self: 'a;
+    #[cfg(feature = "query-queryable")]
     type QueryOwnPolicy = P;
 
     #[cfg(feature = "query-queryable")]
@@ -1168,6 +1185,11 @@ impl<S, Q, L: LivelinessSampleSink, P: Storage> LivelinessTables<L, u64>
 {
     #[cfg(feature = "liveliness-subscriber")]
     type LivelinessSubscribers = LivelinessSubscriberTable<L, P>;
+    #[cfg(feature = "liveliness-subscriber")]
+    type LivelinessMut<'a>
+        = &'a mut LivelinessSubscriberTable<L, P>
+    where
+        Self: 'a;
     #[cfg(feature = "liveliness-subscriber")]
     type LivelinessOwnPolicy = P;
 
@@ -1218,6 +1240,11 @@ impl<F: RowCallbacks, P: Storage> QueryTables<F::Queryable, crate::session_table
     #[cfg(feature = "query-queryable")]
     type Queryables = crate::session_tables::OwnQueryables<F, P>;
     #[cfg(feature = "query-queryable")]
+    type QueriesMut<'a>
+        = crate::session_tables::OwnQueriesMut<'a, F, P>
+    where
+        Self: 'a;
+    #[cfg(feature = "query-queryable")]
     type QueryOwnPolicy = P;
 
     #[cfg(feature = "query-queryable")]
@@ -1230,7 +1257,7 @@ impl<F: RowCallbacks, P: Storage> QueryTables<F::Queryable, crate::session_table
         &mut self,
     ) -> (
         Option<crate::wireexpr_resolve::OwnSpace<'_, P>>,
-        &mut Self::Queryables,
+        Self::QueriesMut<'_>,
     ) {
         let (own, queryables) = SessionTables::queries_mut(self);
         (Some(own), queryables)
@@ -1243,6 +1270,11 @@ impl<F: RowCallbacks, P: Storage>
 {
     #[cfg(feature = "liveliness-subscriber")]
     type LivelinessSubscribers = crate::session_tables::LivelinessSubscribers<F, P>;
+    #[cfg(feature = "liveliness-subscriber")]
+    type LivelinessMut<'a>
+        = crate::session_tables::LivelinessSubscribersMut<'a, F, P>
+    where
+        Self: 'a;
     #[cfg(feature = "liveliness-subscriber")]
     type LivelinessOwnPolicy = P;
 
@@ -1258,7 +1290,7 @@ impl<F: RowCallbacks, P: Storage>
         &mut self,
     ) -> (
         Option<crate::wireexpr_resolve::OwnSpace<'_, P>>,
-        Option<&mut Self::LivelinessSubscribers>,
+        Option<Self::LivelinessMut<'_>>,
     ) {
         let (own, subscribers) = SessionTables::liveliness_mut(self);
         (Some(own), Some(subscribers))
@@ -2088,10 +2120,10 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         }
         // Tables that keep no queryable hand queryables none of which is reached, so a peer's query
         // is ended as one no queryable answers (`QueryTables::queries_mut`).
-        let (own, queryables) = self.tables.queries_mut();
+        let (own, mut queryables) = self.tables.queries_mut();
         let spaces = peers.subscribers.mapping_spaces_over(own);
         peers.queries.dispatch_record(
-            queryables,
+            &mut queryables,
             cx,
             record,
             spaces,
@@ -2111,11 +2143,16 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         record: &crate::driver_loop::InPlaceRecord<'_, '_>,
         finals: &mut F,
     ) {
-        let (own, queryables) = self.tables.queries_mut();
+        let (own, mut queryables) = self.tables.queries_mut();
         let spaces = peers.subscribers.mapping_spaces_over(own);
-        peers
-            .queries
-            .dispatch_record(queryables, cx, record, spaces, &mut peers.replies, finals);
+        peers.queries.dispatch_record(
+            &mut queryables,
+            cx,
+            record,
+            spaces,
+            &mut peers.replies,
+            finals,
+        );
     }
 
     /// The planes of a Declare lent where its frame lies, in the order the planes of an event take
@@ -2160,9 +2197,9 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
             let claimed = |_: u64| false;
             let (own, subscribers) = self.tables.liveliness_mut();
             if taken.ahead.tokens {
-                if let Some(subscribers) = subscribers {
+                if let Some(mut subscribers) = subscribers {
                     crate::declare::liveliness_subscriber::mark_history_of_record(
-                        subscribers,
+                        &mut subscribers,
                         record,
                         &claimed,
                     );
@@ -2170,14 +2207,14 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
             } else {
                 let spaces = peers.subscribers.mapping_spaces_over(own);
                 match subscribers {
-                    Some(subscribers) => {
+                    Some(mut subscribers) => {
                         #[cfg(feature = "shared-application-half")]
-                        let subscribers = &mut CountedSubscribers {
-                            subs: subscribers,
+                        let mut subscribers = CountedSubscribers {
+                            subs: &mut subscribers,
                             holders: &mut self.token_holders,
                         };
                         peers.tokens.dispatch_record_unclaimed(
-                            subscribers,
+                            &mut subscribers,
                             cx,
                             record,
                             spaces,
@@ -2377,15 +2414,15 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         {
             let (_, subscribers) = self.tables.liveliness_mut();
             match subscribers {
-                Some(subscribers) => {
+                Some(mut subscribers) => {
                     #[cfg(feature = "shared-application-half")]
-                    let subscribers = &mut CountedSubscribers {
-                        subs: subscribers,
+                    let mut subscribers = CountedSubscribers {
+                        subs: &mut subscribers,
                         holders: &mut self.token_holders,
                     };
                     peers
                         .tokens
-                        .flush_on_link_loss_while(subscribers, cx, &mut || true)
+                        .flush_on_link_loss_while(&mut subscribers, cx, &mut || true)
                         .0
                 }
                 None => {
@@ -2426,13 +2463,15 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
             let tokens = &mut peers.tokens;
             let (_, subscribers) = self.tables.liveliness_mut();
             match subscribers {
-                Some(subscribers) => {
+                Some(mut subscribers) => {
                     #[cfg(feature = "shared-application-half")]
-                    let subscribers = &mut CountedSubscribers {
-                        subs: subscribers,
+                    let mut subscribers = CountedSubscribers {
+                        subs: &mut subscribers,
                         holders: &mut self.token_holders,
                     };
-                    tokens.flush_on_link_loss_while(subscribers, cx, room).1
+                    tokens
+                        .flush_on_link_loss_while(&mut subscribers, cx, room)
+                        .1
                 }
                 None => {
                     tokens
@@ -4148,9 +4187,9 @@ mod tests {
         );
         // The trait's lend, not the tables' own: it is the one every storage of the table shares.
         let (_, subscribers) = LivelinessTables::liveliness_mut(&mut observer.tables);
-        let subscribers = subscribers.expect("the session tables keep liveliness subscribers");
+        let mut subscribers = subscribers.expect("the session tables keep liveliness subscribers");
         assert_eq!(
-            presence.replay_to(subscribers, &mut log, u64::from(asked.id)),
+            presence.replay_to(&mut subscribers, &mut log, u64::from(asked.id)),
             2
         );
         assert_eq!(

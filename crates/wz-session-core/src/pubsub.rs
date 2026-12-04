@@ -2514,7 +2514,7 @@ pub(crate) struct PeerOf {
 /// positions, and the session-local half of a matching verdict (`any_local_match`). The
 /// subscriber table's list and the table set's slot map both implement it, so both deliver
 /// through the same functions, each compiled for its own rows (`docs/c-abi-l3-tables.md`).
-pub(crate) trait SubscriberRows {
+pub(crate) trait SubscriberRows: SubscriberRowsView {
     /// What a matched row is delivered through, with a context ([`SampleDelivery`]).
     type Sink;
     /// The id the table gives a row, which a delivery names it by.
@@ -2527,12 +2527,17 @@ pub(crate) trait SubscriberRows {
         f: F,
     );
 
-    /// Whether `f` holds for any row, asked in the table's order until it does.
-    fn any_row<F: FnMut(RowRef<'_>) -> bool>(&self, f: F) -> bool;
-
     /// The id and the sink of the row at `position`, `None` where no row is: what a remembered
     /// match, which keeps positions, is delivered through.
     fn sink_at(&mut self, position: usize) -> Option<(Self::RowId, RowAccess<'_, Self::Sink>)>;
+}
+
+/// The rows of a table of the session's subscribers, to read: what the session-local half of a
+/// matching verdict asks (`any_local_match`), which a reader that holds the table shared reaches
+/// as one that holds it to deliver does ([`SubscriberRows`]).
+pub(crate) trait SubscriberRowsView {
+    /// Whether `f` holds for any row, asked in the table's order until it does.
+    fn any_row<F: FnMut(RowRef<'_>) -> bool>(&self, f: F) -> bool;
 }
 
 impl<C, P: Storage> Subscriber<C, P> {
@@ -2544,6 +2549,14 @@ impl<C, P: Storage> Subscriber<C, P> {
             origin: self.allowed_origin,
             links: self.links,
         }
+    }
+}
+
+impl<C, P: Storage> SubscriberRowsView
+    for BoundedVec<Subscriber<C, P>, { caps::MAX_SUBSCRIPTIONS }, P>
+{
+    fn any_row<F: FnMut(RowRef<'_>) -> bool>(&self, mut f: F) -> bool {
+        self.iter().any(|subscriber| f(subscriber.row_ref()))
     }
 }
 
@@ -2573,10 +2586,6 @@ impl<C, P: Storage> SubscriberRows
         }
     }
 
-    fn any_row<F: FnMut(RowRef<'_>) -> bool>(&self, mut f: F) -> bool {
-        self.iter().any(|subscriber| f(subscriber.row_ref()))
-    }
-
     fn sink_at(&mut self, position: usize) -> Option<(SubscriptionId, RowAccess<'_, C>)> {
         self.get_mut(position)
             .map(|subscriber| (subscriber.id, RowAccess::Held(&mut subscriber.sink)))
@@ -2587,7 +2596,7 @@ impl<C, P: Storage> SubscriberRows
 /// session-local half of a publisher's matching verdict. The key is read only once a row that
 /// hears the session is found, so a publisher with no subscriber in its own process, which asks
 /// this once per message, is answered without taking the key apart.
-pub(crate) fn any_local_match<R: SubscriberRows>(rows: &R, key: &str) -> bool {
+pub(crate) fn any_local_match<R: SubscriberRowsView>(rows: &R, key: &str) -> bool {
     let mut key_facts = None;
     rows.any_row(|row| {
         if !row.origin.allows_local() {
@@ -2602,7 +2611,7 @@ pub(crate) fn any_local_match<R: SubscriberRows>(rows: &R, key: &str) -> bool {
 
 /// [`any_local_match`] over every row, whatever origin it accepts.
 #[cfg(feature = "shared-application-half")]
-pub(crate) fn any_local_match_any_origin<R: SubscriberRows>(rows: &R, key: &str) -> bool {
+pub(crate) fn any_local_match_any_origin<R: SubscriberRowsView>(rows: &R, key: &str) -> bool {
     let facts = KeyFacts::of(key);
     rows.any_row(|row| keyexpr_intersects_text_with(row.pattern, row.facts, key, facts))
 }

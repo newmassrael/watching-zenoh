@@ -23,8 +23,12 @@ use core::sync::atomic::Ordering;
 #[cfg(not(target_has_atomic = "32"))]
 use portable_atomic::AtomicU32;
 
-use crate::bounded::Storage;
-use crate::session_tables::{WriteFilterHandle, WriteFilterRow, WriteFilters, FILTER_ROWS};
+use crate::bounded::KeyBacking;
+use crate::session_tables::{kind, WriteFilterHandle, WriteFilterRow, FILTER_ROWS};
+use crate::slot_map::SlotsRef;
+
+/// The write filters lent for one read, whatever the policy keeps their keys in.
+type FilterRows<'a, Key> = SlotsRef<'a, kind::WriteFilter, WriteFilterRow<Key>>;
 
 /// The high half of a word: the generation of the row it was written for, as a handle's word
 /// keeps it ([`crate::slot_map::Handle::to_bits`]).
@@ -42,10 +46,10 @@ fn generation_of(filter: WriteFilterHandle) -> u32 {
 /// The word of a row `rows` holds at each place, `write` making it of the row's handle and
 /// the row, and `0` at each place that holds none: one walk in slot order, each word stored with
 /// release, so a reader that reads a word with acquire reads what was written before it.
-fn publish_rows<P: Storage>(
+fn publish_rows<Key: KeyBacking>(
     words: &[AtomicU32; FILTER_ROWS],
-    rows: Option<&WriteFilters<P>>,
-    mut write: impl FnMut(WriteFilterHandle, &WriteFilterRow<P::Key>) -> u32,
+    rows: Option<FilterRows<'_, Key>>,
+    mut write: impl FnMut(WriteFilterHandle, &WriteFilterRow<Key>) -> u32,
 ) {
     let mut next = 0usize;
     for (filter, row) in rows.into_iter().flat_map(|rows| rows.iter()) {
@@ -92,10 +96,10 @@ impl FilterVerdicts {
     /// Write the verdict of every row `rows` holds, `holds_back` reading it off the row, and no
     /// verdict where a row was let go of. Under the session's lock, before it is let go of, so a
     /// reader that finds the session held by a later holder reads at least what this wrote.
-    pub fn publish<P: Storage>(
+    pub fn publish<Key: KeyBacking>(
         &self,
-        rows: Option<&WriteFilters<P>>,
-        mut holds_back: impl FnMut(&WriteFilterRow<P::Key>) -> bool,
+        rows: Option<FilterRows<'_, Key>>,
+        mut holds_back: impl FnMut(&WriteFilterRow<Key>) -> bool,
     ) {
         publish_rows(&self.words, rows, |filter, row| {
             let held = if holds_back(row) { HOLDS_BACK } else { 0 };
@@ -193,7 +197,7 @@ mod ways {
 
         /// Write the plain way of every row `rows` holds, and none where a row keeps none or was
         /// let go of, as [`FilterVerdicts::publish`] writes.
-        pub fn publish<P: Storage>(&self, rows: Option<&WriteFilters<P>>) {
+        pub fn publish<Key: KeyBacking>(&self, rows: Option<FilterRows<'_, Key>>) {
             publish_rows(&self.words, rows, |filter, row| {
                 row.plain()
                     .and_then(|way| way_word(&way.params))
