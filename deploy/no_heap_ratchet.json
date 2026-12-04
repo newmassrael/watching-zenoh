@@ -536,6 +536,9 @@
         "keyexpr-on-links"
       ]
     },
+    "lease-expiry-close": {
+      "reason": "the expiry is the end of the session's link, which no round repeats on an open pair: the session stages the reason in a word the link holds (crates/wz-session-core/src/session_actions.rs:18132 and :2354), writes its Close into a slot the link lends, the release form being lend-only (crates/wz-session-core/src/session_actions.rs:5896 and :5605), and lets the link go as a lost one is let go (crates/wz-session-core/src/session_actions.rs:18026); with the capability off the same expiry lets it go with no Close"
+    },
     "link-event-cause": {
       "families": [
         "link-event-cause"
