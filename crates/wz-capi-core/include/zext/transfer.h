@@ -412,6 +412,7 @@ zext_transfer_sender_options_default(zext_transfer_sender_options_t *this_);
  * Z_OK; ZEXT_ERR_NULL for a NULL this_, segment_profile_json or values_json,
  * or a NULL or dropped protection; Z_EINVAL for text that is not UTF-8, a
  * struct_size short of the struct, or a rollover this library does not know;
+ * ZEXT_ERR_UNSUPPORTED for a reserved byte of options set;
  * ZEXT_ERR_CONFIG_INVALID_VALUE (-89) for a segment profile or values refused,
  * a segment_bytes of 0 or not the profile's, a stream the protection does not
  * keep, or a segment whose frame the protection's length field cannot state,
