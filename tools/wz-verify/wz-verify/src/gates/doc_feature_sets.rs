@@ -155,7 +155,7 @@ Exit: 0 sets printed; 1 usage or the workspace could not be read; 2 the manifest
 type Features = Vec<(String, Vec<String>)>;
 
 /// One configuration: its label and its features.
-type Set = (String, Vec<String>);
+pub(crate) type Set = (String, Vec<String>);
 
 /// Python's truth of a value read from JSON.
 fn truthy(value: Option<&J>) -> bool {
@@ -312,7 +312,7 @@ fn declared_entries(config: &J) -> Vec<&J> {
 }
 
 /// `[(set name, [feature, ...])]` for a package, or none when it documents once.
-fn documentation_sets(package: &J) -> Result<Vec<Set>, String> {
+pub(crate) fn documentation_sets(package: &J) -> Result<Vec<Set>, String> {
     let Some(config) = config_of(package) else {
         return Ok(Vec::new());
     };

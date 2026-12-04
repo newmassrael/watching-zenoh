@@ -150,7 +150,7 @@ fn test_cfg_attrs(text: &str) -> Vec<(usize, usize)> {
 }
 
 /// The spans of every item under a cfg that requires a test build, by brace matching.
-fn cfg_test_spans(text: &str) -> Vec<(usize, usize)> {
+pub(crate) fn cfg_test_spans(text: &str) -> Vec<(usize, usize)> {
     let bytes = text.as_bytes();
     let mut spans = Vec::new();
     for (start, end) in test_cfg_attrs(text) {
