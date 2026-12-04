@@ -1060,7 +1060,7 @@ pub(crate) fn issue_get(
     parameters: Option<Vec<u8>>,
     opts: QueryOptions,
     value: crate::bytes::ValueChunk,
-    closure: Arc<CReplyClosure>,
+    callback: ReplyCallback,
     token: Option<CancelToken>,
 ) -> ZResult {
     let opts = match parameters {
@@ -1072,7 +1072,7 @@ pub(crate) fn issue_get(
         not(feature = "zenoh-c-no-unstable-api")
     ))]
     if let Some(buffer) = value {
-        return issue_shm_get(engine, &keyexpr, opts, buffer, closure, token);
+        return issue_shm_get(engine, &keyexpr, opts, buffer, callback, token);
     }
     #[cfg(not(all(
         feature = "zenoh-c-shared-memory",
@@ -1086,7 +1086,7 @@ pub(crate) fn issue_get(
         wire: &wz_capi_port::WireKey::literal(),
         of: wz_capi_port::GetOf::Query(&opts),
     };
-    let issued = engine.get(ask, token.map(TokenRef::shared), reply_callback(closure));
+    let issued = engine.get(ask, token.map(TokenRef::shared), callback);
     get_answer(issued)
 }
 
@@ -1130,7 +1130,7 @@ fn issue_shm_get(
     keyexpr: &str,
     opts: QueryOptions,
     value: wz_session_core::extshm::ShmSendHandle,
-    closure: Arc<CReplyClosure>,
+    callback: ReplyCallback,
     token: Option<CancelToken>,
 ) -> ZResult {
     let issued = engine.get_shm_on_wire(
@@ -1139,7 +1139,7 @@ fn issue_shm_get(
         &opts,
         value,
         token.map(TokenRef::shared),
-        reply_callback(closure),
+        callback,
     );
     get_answer(issued)
 }
@@ -1496,7 +1496,8 @@ pub(crate) unsafe fn get_with_selector(
                         bytes,
                     )
                 });
-                return issue_get(&**node, ke, params, opts, value, closure, token);
+                let callback = reply_callback(closure);
+                return issue_get(&**node, ke, params, opts, value, callback, token);
             }
         };
         let opts = stated.apply(opts);
@@ -1513,7 +1514,8 @@ pub(crate) unsafe fn get_with_selector(
                 bytes,
             )
         });
-        issue_get(&*state.shared, ke, params, opts, value, closure, token)
+        let callback = reply_callback(closure);
+        issue_get(&*state.shared, ke, params, opts, value, callback, token)
     })
 }
 

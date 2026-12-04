@@ -13,13 +13,7 @@
 //! QUERYABLES rather than subscribers, which is the one thing that differs from
 //! the publisher's ([`crate::matching`]).
 
-use std::ffi::{c_char, c_int};
-// R311y563 — the cfg'd `c_void` import that used to live here is GONE, and the
-// reason is worth one line: its only user was
-// `z_querier_get_options_t::source_info`, which is typed
-// `*mut z_moved_source_info_t` now that the source-info family exists. The
-// y536 rule it illustrated ("a symbol's cfg is the OR of every arm that uses
-// it") stands; this module simply has no such symbol any more.
+use std::ffi::{c_char, c_int, c_void};
 use std::sync::{Arc, Mutex};
 
 use wz_runtime_tokio::session::QueryOptions;
@@ -42,6 +36,7 @@ use crate::session::{session_handle, SessionHandle};
 use crate::statement::QueryStatement;
 
 use wz_capi_core::faces::SharedSession;
+use wz_capi_port::SessionEngine;
 
 /// zenoh-c `z_querier_options_t` (`zenoh_commons.h:702-728`) — 32 bytes on the
 /// no-unstable oracle, 40 with `Z_FEATURE_UNSTABLE_API`.
@@ -676,6 +671,9 @@ unsafe fn querier_get_with_selector(
         let Some(held) = (unsafe { querier_handle(querier) }) else {
             return Z_ENULL;
         };
+        // The querier's handle is the owner its gets are asked for, which its undeclaration ends
+        // them by ([`undeclare`]).
+        let callback = crate::get::reply_callback(closure).asked_for(owner_of(held));
         let base = match held {
             QuerierHandle::Registry(state) => &state.base,
             #[cfg(feature = "router-node")]
@@ -703,11 +701,6 @@ unsafe fn querier_get_with_selector(
             QuerierHandle::Registry(state) => state,
             #[cfg(feature = "router-node")]
             QuerierHandle::Node(node) => {
-                // The node was closed with its session: a get on it is not asked and not left
-                // waiting for an answer that cannot come.
-                if node.node.is_closed() {
-                    return crate::result::Z_ESESSION_CLOSED;
-                }
                 #[cfg(all(
                     feature = "zenoh-c-shared-memory",
                     not(feature = "zenoh-c-no-unstable-api")
@@ -719,7 +712,7 @@ unsafe fn querier_get_with_selector(
                     params,
                     opts,
                     value,
-                    closure,
+                    callback,
                     token,
                 );
             }
@@ -735,7 +728,7 @@ unsafe fn querier_get_with_selector(
             params,
             opts,
             value,
-            closure,
+            callback,
             token,
         )
     })
@@ -855,6 +848,29 @@ pub unsafe extern "C" fn z_internal_querier_null(this_: *mut z_owned_querier_t) 
     }
 }
 
+/// The owner a querier's gets are asked for: its handle, which stays where it is from its
+/// declaration to its undeclaration.
+fn owner_of(held: &QuerierHandle) -> *const c_void {
+    core::ptr::from_ref(held).cast()
+}
+
+/// End every get the querier asked that is still pending, as upstream's undeclaration removes
+/// its querier's pending queries, their callbacks with them
+/// (`zenoh/src/api/session.rs` @ `// Remove all pending queries from this querier.`). Returns
+/// once no call of them runs and their closures were let go of, unless it is made from inside a
+/// callback of the session, which ends them as it ends
+/// ([`wz_capi_port::SessionEngine::cancel_gets_of`]).
+fn undeclare(held: &QuerierHandle) {
+    let owner = owner_of(held);
+    match held {
+        QuerierHandle::Registry(state) => {
+            SessionEngine::cancel_gets_of(&*state.shared, owner, true)
+        }
+        #[cfg(feature = "router-node")]
+        QuerierHandle::Node(node) => SessionEngine::cancel_gets_of(&*node.node, owner, true),
+    }
+}
+
 /// Undeclare a querier (zenoh-c `z_undeclare_querier`) — which also releases
 /// any matching listener it carries.
 ///
@@ -871,7 +887,9 @@ pub unsafe extern "C" fn z_undeclare_querier(this_: *mut z_moved_querier_t) -> Z
         if !handle.is_null() {
             // SAFETY: a live `Box<QuerierHandle>` this crate leaked; dropping it
             // drops the `MatchingHold`, which undeclares the listener.
-            drop(unsafe { Box::from_raw(handle as *mut QuerierHandle) });
+            let held = unsafe { Box::from_raw(handle as *mut QuerierHandle) };
+            undeclare(&held);
+            drop(held);
             unsafe { (*this_)._this = z_owned_querier_t::null_value() };
         }
         Z_OK
