@@ -4,13 +4,19 @@
 //! `capi-c-config-verdict-population`: every config-defect variant is reached through the C doors,
 //! with the population derived from the enums that define them.
 //!
-//! The port of `scripts/lib/capi_c_config_verdict_population.py`, whose docstring states what is
-//! derived (the members of `ConfigDefect` and `TopologyDefect`, from the one file defining each),
-//! what is reached (the variant names the `wz-capi-c` test sources hold as string literals), and
-//! why the difference has nothing to excuse. Its output is that script's, byte for byte, on a
-//! tree where the two readers agree.
+//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! capi_c_config_verdict_population`. It is the port of the script of the same name, whose output
+//! it gave byte for byte; that script is deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! Every config-defect variant is reached through the C doors. The variants are the members of
+//! `ConfigDefect` and `TopologyDefect`, read from the one tracked file that defines each; the
+//! reached ones are the variant names the `wz-capi-c` test sources assert on. The check is a plain
+//! difference with nothing to excuse: a variant no C-door test reaches is a finding, and an empty
+//! population on either side fails.
+//!
+//! # Differences from the script
 //!
 //! 1. The files read are the corpus's: the tracked files and the untracked ones git does not
 //!    ignore, where the Python asks `git ls-files` (tracked only).
@@ -209,6 +215,10 @@ impl Gate for CapiCConfigVerdictPopulation {
         "scripts/lib/capi_c_config_verdict_population.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &[]
     }
@@ -239,6 +249,12 @@ impl Gate for CapiCConfigVerdictPopulation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "capi_c_config_verdict_population");
+    }
 
     const ENUMS_RS: &str = "pub enum ConfigDefect {\n    /// Names Ghost in prose.\n    BadKey { key: String },\n    BadValue(String),\n}\n\npub enum TopologyDefect {\n    Loop,\n    // Orphan was dropped\n    Island,\n}\n";
 

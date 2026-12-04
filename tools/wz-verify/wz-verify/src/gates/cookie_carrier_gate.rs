@@ -3,13 +3,23 @@
 
 //! `cookie-carrier`: wz's accept cookie carries every field upstream's `Cookie` struct does.
 //!
-//! The port of `scripts/lib/cookie_carrier_gate.py`, whose docstring states the case: the
-//! fields of upstream's cookie struct (read at the pinned checkout) and of wz's
-//! `AcceptCookieState` and its `NegotiatedExtensions` group are both parsed, and [`CARRIED`],
-//! the hand-written map between them, is checked against both ends. The selftest runs first in
-//! every mode; without a checkout the grade DEFERS, and with `--require` that is a FAIL.
+//! The gate the pre-push hook and Layers C0 and Z of `scripts/run-ci.sh` run, as
+//! `scripts/wz-verify.sh cookie_carrier_gate`. It is the port of the script of the same name, whose
+//! output it gave byte for byte; that script is deleted, and the rule is this file's. The selftest
+//! runs first in every mode; without a checkout the grade DEFERS, and with `--require` that is a
+//! FAIL.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! wz's accept cookie carries every field upstream's `Cookie` struct does
+//! (`io/zenoh-transport/src/unicast/establishment/cookie.rs` @ `pub(crate) struct Cookie {`). Both
+//! sides are parsed: the upstream fields at the pinned checkout, and the fields of wz's
+//! `AcceptCookieState` and its `NegotiatedExtensions` group. [`CARRIED`] maps each upstream field
+//! to the wz member that carries it, and both of its ends are checked: a row whose field or member
+//! is gone, an upstream field no row names, or a wz member no row uses is a finding. Without a
+//! checkout the grade defers, and with `--require` that is a failure.
+//!
+//! # Differences from the script
 //!
 //! 1. Comments are blanked by [`wz_corpus::strip`], where the script's scanner removes them; a
 //!    struct's fields are read the same either way.
@@ -367,6 +377,10 @@ impl Gate for CookieCarrier {
         "scripts/lib/cookie_carrier_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check(&self, cx: &Context) -> Report {
         run(cx, &["--check".to_string()])
     }
@@ -383,6 +397,12 @@ impl Gate for CookieCarrier {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "cookie_carrier_gate");
+    }
 
     #[test]
     fn cookie_carrier_gate_selftest_cases_hold() {

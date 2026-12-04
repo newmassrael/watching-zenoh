@@ -3,11 +3,21 @@
 
 //! `armed_skip_guard`: an arming flag has to be read on every branch that declines to run.
 //!
-//! The port of `scripts/lib/armed_skip_guard.py`, whose docstring states the GUARD, CONSUME and
-//! LIVE axes and why each population must be non-empty. Its findings and its OK line go to
-//! stdout, as the script prints them.
+//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! armed_skip_guard`. It is the port of the script of the same name, whose output it gave byte for
+//! byte; that script is deleted, and the rule is this file's. Its findings and its OK line go to
+//! stdout.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! An arming flag is read on every branch that declines to run. A lane that needs a machine-local
+//! oracle skips when it is absent, and its `WZ_..._REQUIRE` flag turns that skip into a failure on
+//! the job that provisions it; the flag read at one decline and not at another lets an armed lane
+//! pass having run nothing. Three populations are derived, with no exemption table: the declines
+//! guarded by a flag (GUARD), the flags each lane consumes (CONSUME) and the lanes that run (LIVE),
+//! and each must be non-empty; a decline in an armed lane that does not read the flag is a finding.
+//!
+//! # Differences from the script
 //!
 //! 1. The files are the corpus's: the tracked ones and the untracked ones git does not ignore. The
 //!    script lists the shell scripts and the lane surface with `git ls-files` (tracked only) and
@@ -32,8 +42,6 @@ use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, pyparse, Corpus};
 
 use crate::gate::{prog, Context, Gate, Report};
-
-const SELF_PATH: &str = "scripts/lib/armed_skip_guard.py";
 
 static HANDLE: LazyLock<Re> = LazyLock::new(|| Re::new(r"\bWZ_[A-Z0-9_]*_REQUIRE\b", pyre::NONE));
 static FUNC: LazyLock<Re> = LazyLock::new(|| {
@@ -682,7 +690,7 @@ fn tree_inputs(corpus: &Corpus) -> Inputs {
     shell.sort();
     let mut python: Vec<String> = files("scripts")
         .into_iter()
-        .filter(|p| p.ends_with(".py") && p != SELF_PATH)
+        .filter(|p| p.ends_with(".py"))
         .collect();
     by_components(&mut python);
     let mut listed: Vec<String> = ["scripts", ".github", "crates"]
@@ -1067,6 +1075,10 @@ impl Gate for ArmedSkipGuard {
         "scripts/lib/armed_skip_guard.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check(&self, cx: &Context) -> Report {
         let corpus = match cx.corpus() {
             Ok(corpus) => corpus,
@@ -1121,6 +1133,12 @@ impl Gate for ArmedSkipGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "armed_skip_guard");
+    }
 
     fn case(name: &str) -> (u8, Report, bool) {
         let (_, files, want) = cases()

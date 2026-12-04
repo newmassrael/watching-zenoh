@@ -3,11 +3,18 @@
 
 //! `hook-script-reference`: every `scripts/…` path a git hook names exists.
 //!
-//! The port of `scripts/lib/hook_script_reference_gate.py`, whose docstring states why the
-//! subject is the hooks, why every mention (a comment's too) is claimed, and the two
-//! population-zero refusals.
+//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! hook_script_reference_gate`. It is the port of the script of the same name, whose output it gave
+//! byte for byte; that script is deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! Every `scripts/...` path a git hook names exists. The population is the files under `.githooks`,
+//! and every `scripts/<path>.sh` or `.py` token they contain, in a comment too, must name a file of
+//! the tree; a hook directory with no file, or hooks that name no script, is a failure rather than
+//! a pass.
+//!
+//! # Differences from the script
 //!
 //! 1. The hooks are the corpus's files under `.githooks` (tracked, and untracked ones git does
 //!    not ignore), where the script lists `git ls-files .githooks`; a named path exists when
@@ -248,6 +255,10 @@ impl Gate for HookScriptReference {
         "scripts/lib/hook_script_reference_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check(&self, cx: &Context) -> Report {
         match cx.corpus() {
             Ok(corpus) => check(corpus),
@@ -280,6 +291,12 @@ mod tests {
     use crate::gate::{Context, Gate};
     use std::path::PathBuf;
     use wz_corpus::Corpus;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "hook_script_reference_gate");
+    }
 
     fn fixture(name: &str) {
         let fixture = FIXTURES.iter().find(|f| f.0 == name).unwrap();

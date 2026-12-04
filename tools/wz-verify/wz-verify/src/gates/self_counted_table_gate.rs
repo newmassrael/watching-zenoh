@@ -4,13 +4,19 @@
 //! `self-counted-table`: a list written in the source must not be checked against its own
 //! length.
 //!
-//! The port of `scripts/lib/self_counted_table_gate.py`, whose docstring states the class and
-//! its measured blind spots. The population is every binding whose initialiser opens a
-//! collection literal; a finding is one of them asserted equal to an integer literal by
-//! `assert_eq!(x.len(), N)` or `assert!(x.len() == N)`, with one alias hop followed and a
-//! `let mut` that is grown before the assertion read as a product.
+//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! self_counted_table_gate`. It is the port of the script of the same name, whose output it gave
+//! byte for byte; that script is deleted, and the rule is this file's.
 //!
-//! Differences:
+//! # The rule
+//!
+//! A list written in the source is not checked against its own length. The population is every
+//! binding in tracked Rust whose initialiser opens a collection literal (`vec![...]`, `[...]`,
+//! `&[...]`), `let`, `const` or `static`; a finding is one of them asserted equal to an integer
+//! literal by `assert_eq!(x.len(), N)` or `assert!(x.len() == N)`, with one alias hop followed, and
+//! a `let mut` grown before the assertion is read as a product rather than a table.
+//!
+//! # Differences from the script
 //! 1. The sources are the corpus's `.rs` files under `crates/`, where the script globs the disk
 //!    (`rglob`), so an untracked or ignored file there is read by the script only. A path part
 //!    named `target` or `vendor` is skipped by both; the script also skips one in the absolute
@@ -451,6 +457,10 @@ impl Gate for SelfCountedTableGate {
         "scripts/lib/self_counted_table_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check(&self, cx: &Context) -> Report {
         match cx.corpus() {
             Ok(corpus) => check(corpus),
@@ -485,6 +495,12 @@ impl Gate for SelfCountedTableGate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "self_counted_table_gate");
+    }
 
     #[test]
     fn self_counted_table_gate_selftest_finds_both_shapes() {

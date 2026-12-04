@@ -4,12 +4,18 @@
 //! `negotiated-axis`: every handshake-negotiated axis is asserted somewhere, as a number a
 //! command produces rather than a sentence a reply makes.
 //!
-//! The port of `scripts/lib/negotiated_axis_witness_gate.py`, whose docstring states how the
-//! axes are derived, what a result accessor is, what "read inside an assertion" means and the
-//! shared-accessor rule. Its output is that script's, byte for byte, on a tree where the two
-//! readers agree.
+//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! negotiated_axis_witness_gate`. It is the port of the script of the same name, whose output it
+//! gave byte for byte; that script is deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! Every handshake-negotiated axis is asserted somewhere, as a number a command produces rather
+//! than a sentence a reply makes. The axes are derived from the source, not listed here, and each
+//! must be read inside an assertion through a result accessor in the tests; an axis no assertion
+//! reads, or an accessor two axes share so that one assertion stands for both, is a finding.
+//!
+//! # Differences from the script
 //!
 //! 1. The sources an assertion is looked for in are the corpus's `.rs` files under `crates/`
 //!    (tracked, and untracked but not ignored), less those under a `target` or `vendor`
@@ -789,6 +795,10 @@ impl Gate for NegotiatedAxisWitness {
         "scripts/lib/negotiated_axis_witness_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check(&self, cx: &Context) -> Report {
         match cx.corpus() {
             Ok(corpus) => run(corpus),
@@ -824,6 +834,12 @@ impl Gate for NegotiatedAxisWitness {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "negotiated_axis_witness_gate");
+    }
 
     fn holds(n: u8) {
         let arm = arms().into_iter().find(|a| a.n == n).unwrap();

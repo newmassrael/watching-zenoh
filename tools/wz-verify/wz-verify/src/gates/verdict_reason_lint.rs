@@ -4,10 +4,19 @@
 //! `verdict-reason lint`: every `VerdictReason` variant arrives with a wire name, a doc comment
 //! and a test that names it.
 //!
-//! The port of `scripts/lib/verdict_reason_lint.py`, whose docstring states what a binding is and
-//! is not, and why comments and string literals are blanked before any match.
+//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! verdict_reason_lint`. It is the port of the script of the same name, whose output it gave byte
+//! for byte; that script is deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! Every `VerdictReason` variant arrives with a wire name, a doc comment and a test that names it.
+//! The variants are read from the enum's own declaration, never listed; each must have an arm in
+//! `name()`, a doc comment, and a `#[test]` body in the workspace that names
+//! `VerdictReason::<Variant>`, read after comments and string literals are blanked. A variant
+//! missing any of the three is a finding.
+//!
+//! # Differences from the script
 //!
 //! 1. The files walked are the corpus's `.rs` files under `crates/` (tracked, and untracked
 //!    files git does not ignore), where the script's `rglob` walks the disk and so also reads a
@@ -339,6 +348,10 @@ impl Gate for VerdictReasonLint {
         "scripts/lib/verdict_reason_lint.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     /// The script takes no argument.
     fn check_args(&self) -> &'static [&'static str] {
         &[]
@@ -365,6 +378,12 @@ impl Gate for VerdictReasonLint {
 mod tests {
     use super::{bind_file, declared, mask, run, undocumented, Bindings, ENUM_FILE, MIN_FILES};
     use wz_corpus::Corpus;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "verdict_reason_lint");
+    }
 
     /// A declaration of `count` variants, each documented and named.
     fn declaration(count: usize) -> String {

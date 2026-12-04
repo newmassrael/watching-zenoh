@@ -73,7 +73,6 @@ nothing. A population-of-zero green, arriving through the front door.
 
 from __future__ import annotations
 
-import importlib.util
 import os
 import re
 import shutil
@@ -86,6 +85,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from artifact_root import artifact  # noqa: E402  (a sibling: where products are)
+# The static lint's parser, imported rather than rewritten: the population of
+# legs must be the one both gates check.
+import verdict_reason_lint  # noqa: E402
 
 #: What ends this process from outside while a mutant is on disk: a `timeout`
 #: or a cancelled job (SIGTERM), a closed session (SIGHUP), a terminal
@@ -171,7 +173,6 @@ def interrupt_probe(path: Path, signame: str, guarded: bool) -> int:
     return 0
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-LINT = Path(__file__).resolve().parent / "verdict_reason_lint.py"
 
 # The file the legs live in, and where its untouched bytes are held while a
 # mutant is on disk.
@@ -1606,18 +1607,6 @@ OPERATORS = (
 RUN_TIMEOUT_S = 900
 
 
-def load_lint():
-    """The static gate's parser, imported rather than rewritten.
-
-    The population of legs must be the SAME population both gates check, and two
-    parsers over one declaration is two chances to disagree about it.
-    """
-    spec = importlib.util.spec_from_file_location("verdict_reason_lint", LINT)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
 def crate_of(rel_path: str) -> str | None:
     """The cargo package name owning `rel_path`, read from its own Cargo.toml."""
     at = (REPO_ROOT / rel_path).parent
@@ -1937,7 +1926,7 @@ def main() -> int:
 
     pristine = source_path.read_text(encoding="utf-8")
 
-    lint = load_lint()
+    lint = verdict_reason_lint
     declared, _wire = lint.declared(pristine)
     pushes = PUSH.findall(pristine)
     raised = sorted({variant for _indent, variant in pushes})

@@ -4,14 +4,24 @@
 //! `allfeat-clippy-plan`: the configurations every workspace member is clippied in (Layer
 //! C1bf), and which shard runs each.
 //!
-//! The port of `scripts/lib/allfeat_clippy_plan.py`, whose docstring ([`USAGE_DOC`], printed
-//! whole on a usage error) states the population, the targets and the partition. The sets and
-//! their arguments are [`crate::gates::doc_feature_sets::clippy_arguments`]'s, as the script
-//! imports them.
-//! The script reads its argv by hand, and so does this port: `plan [--shard I --shards N]`,
-//! `--check` and `--selftest`.
+//! The gate the pre-push hook and Layer C1bf of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! allfeat_clippy_plan`. It is the port of the script of the same name, whose output it gave byte
+//! for byte; that script is deleted, and the rule is this file's. The sets and their arguments are
+//! [`crate::gates::doc_feature_sets::clippy_arguments`]'s. It reads its argv by hand: `plan
+//! [--shard I --shards N]`, `--check` and `--selftest`.
 //!
-//! Differences:
+//! # The rule
+//!
+//! Every member of the `crates` workspace is clippied (Layer C1bf) in each of its largest
+//! configurations: one build with every feature on, or, for a crate that refuses some combination
+//! of its features by `compile_error!`, each set its manifest declares under
+//! `[package.metadata.wz-docs]`, read through `doc_feature_sets`. Every configuration is clippied
+//! with every target unless its set declares `clippy-targets`. The configurations are partitioned
+//! into shards by their measured cost (`scripts/lib/allfeat_clippy_costs.txt`); `plan` prints a
+//! shard's commands, and `--check` refuses a manifest whose sets leave a feature out, a selector it
+//! does not know, or a cost row with no configuration.
+//!
+//! # Differences from the script
 //! 1. A failing selftest check prints its own line on stderr and exits 1, where the script dies
 //!    with an `AssertionError` traceback (exit 1); a passing selftest prints the same line.
 //! 2. A `cargo metadata` whose output is no JSON, and a cost table that cannot be read, are
@@ -581,6 +591,10 @@ impl Gate for AllfeatClippyPlan {
         "scripts/lib/allfeat_clippy_plan.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check(&self, cx: &Context) -> Report {
         Self::with_corpus(cx, |corpus| match workspace_plan(corpus, 0, 1) {
             Ok((listed, _)) => {
@@ -648,6 +662,12 @@ impl Gate for AllfeatClippyPlan {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "allfeat_clippy_plan");
+    }
 
     #[test]
     fn allfeat_clippy_plan_selftest_checks_pass() {

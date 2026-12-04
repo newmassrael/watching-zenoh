@@ -2,10 +2,20 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! `prose-build-closure`: what a crate's own file says its build pulls, held to the closure
-//! `cargo metadata` resolves. The port of `scripts/lib/prose_build_closure_gate.py`, whose
-//! docstring is the account of the rule.
+//! `cargo metadata` resolves.
 //!
-//! Deliberate differences:
+//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! prose_build_closure_gate`. It is the port of the script of the same name, whose output it gave
+//! byte for byte; that script is deleted, and the rule is this file's.
+//!
+//! # The rule
+//!
+//! What a crate's own file says its build pulls is held to the closure `cargo metadata` resolves. A
+//! sentence in a crate's sources or manifest that says the crate pulls, or no longer pulls, a crate
+//! or a native library is adjudicated against the resolved dependency closure of that crate with
+//! every feature on; a claim the closure contradicts is a finding.
+//!
+//! # Differences from the script
 //!
 //! 1. The files are the corpus's (tracked, and untracked but not ignored; README, case 12),
 //!    where the script reads `git ls-files` split on whitespace: a path with a space, or one git
@@ -767,6 +777,10 @@ impl Gate for ProseBuildClosureGate {
         "scripts/lib/prose_build_closure_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check(&self, cx: &Context) -> Report {
         run_check(cx)
     }
@@ -792,6 +806,12 @@ impl Gate for ProseBuildClosureGate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "prose_build_closure_gate");
+    }
 
     #[test]
     fn prose_build_closure_selftest_holds() {

@@ -3,12 +3,22 @@
 
 //! `dissect_name_census`: the dissect walkers' field names against the generated codecs'.
 //!
-//! The port of `scripts/lib/dissect_name_census.py`, whose docstring states the four invariants
-//! and why this is a census rather than a golden test. The script takes no argparse: `--selftest`
-//! as its first argument runs the selftest, any other first argument is the walker file to read in
-//! place of `dissect.rs`, and no argument reads the tree.
+//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! dissect_name_census`. It is the port of the script of the same name, whose output it gave byte
+//! for byte; that script is deleted, and the rule is this file's. It takes no argparse:
+//! `--selftest` as its first argument runs the selftest, any other first argument is the walker
+//! file to read in place of `dissect.rs`, and no argument reads the tree.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! The dissect walkers' field names agree with the generated codecs'. Four invariants hold: every
+//! walker name is a codec field or declared protocol or own vocabulary; every codec field is
+//! emitted by a walker or declared as awaiting one; no declared entry is stale; and every
+//! identifier a declaration's reason cites is a live name. A census rather than a golden output: a
+//! new walker does not red it, an accidental rename does, and a gap is carried by name with its
+//! reason.
+//!
+//! # Differences from the script
 //!
 //! 1. A walker file named on the command line is looked up in the corpus first (relative to the
 //!    root, or absolute under it) and read from the disk only when the corpus has no such file;
@@ -970,6 +980,10 @@ impl Gate for DissectNameCensus {
         "scripts/lib/dissect_name_census.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &[]
     }
@@ -1210,6 +1224,12 @@ fn case_overrides() -> Result<(Vec<String>, usize), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "dissect_name_census");
+    }
 
     fn holds(case: Case) {
         let (bad, _) = case().expect("the case refuses nothing");

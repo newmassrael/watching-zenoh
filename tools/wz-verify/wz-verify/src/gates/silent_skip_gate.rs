@@ -403,7 +403,7 @@ fn report(report: &mut Report, findings: &[String], pop: &Populations) -> u8 {
     ));
     report.out(format!(
         "  silent-skip: {} further skip site(s) are reached only by #[ignore]d tests and are NOT \
-         graded here -- the lane's preflight owns them (armed_skip_guard.py)",
+         graded here -- the lane's preflight owns them (armed_skip_guard)",
         pop.lane_owned
     ));
     if pop.skip_sites == 0 || pop.consumers == 0 {

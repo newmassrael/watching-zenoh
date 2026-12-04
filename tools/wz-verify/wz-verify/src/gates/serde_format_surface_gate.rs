@@ -4,12 +4,21 @@
 //! `serde-format-surface`: the serialization format's type surface, derived from upstream's
 //! codec and wz's by one parser and compared, five axes, an empty upstream population red.
 //!
-//! The port of `scripts/lib/serde_format_surface_gate.py`, whose docstring (its argparse
-//! description, [`DESCRIPTION`]) states why the surface is derived and what each axis is. The
-//! upstream file is read from the pinned checkout the anchor gate resolves
-//! ([`cite::pinned`]).
+//! The gate the pre-push hook and Layers C0 and Z of `scripts/run-ci.sh` run, as
+//! `scripts/wz-verify.sh serde_format_surface_gate`. It is the port of the script of the same name,
+//! whose output it gave byte for byte; that script is deleted, and the rule is this file's. The
+//! upstream file is read from the pinned checkout the anchor gate resolves ([`cite::pinned`]).
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! The serialization format's type surface is derived from upstream's codec and wz's by one parser
+//! and compared (`zenoh-ext/src/serialization.rs` @ `impl<T: Serialize> Serialize for Vec<T>` at
+//! the pin, and `crates/wz-session-core/src/serde_codec.rs`). Five axes come out of the parse: the
+//! impl targets, the numeric type list, the tuple arities, the two traits' method sets and the
+//! serializer's public methods. A difference on any axis is a finding unless it is a declared
+//! residual of the atom, and an empty upstream population fails.
+//!
+//! # Differences from the script
 //!
 //! 1. The pinned checkout is read as `Corpus::external` (its tracked files when it is a
 //!    checkout's top level), where the script opens the path on disk: an untracked upstream file
@@ -673,6 +682,10 @@ impl Gate for SerdeFormatSurface {
         "scripts/lib/serde_format_surface_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &[]
     }
@@ -701,6 +714,12 @@ impl Gate for SerdeFormatSurface {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "serde_format_surface_gate");
+    }
 
     /// A wz module that answers every axis of the fixture, in wz's per-arity dialect.
     const WZ_FIXTURE: &str = "

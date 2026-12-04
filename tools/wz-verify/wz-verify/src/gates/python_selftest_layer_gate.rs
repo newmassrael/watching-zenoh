@@ -5,10 +5,21 @@
 //! its own, no host randomness and no process; a script whose selftest must is a row of the
 //! Python system layer's table, with its reason.
 //!
-//! The port of `scripts/lib/python_selftest_layer_gate.py`, whose docstring states the
-//! population, the reach and the table's rules (`docs/deterministic-tests.md` section 10).
+//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! python_selftest_layer_gate`. It is the port of the script of the same name, whose output it gave
+//! byte for byte; that script is deleted, and the rule is this file's.
 //!
-//! Differences:
+//! # The rule
+//!
+//! A Python selftest reaches no wall clock, no host socket, no thread of its own, no host
+//! randomness and no process; a script whose selftest must is a row of the Python system layer's
+//! table, with its reason (`docs/deterministic-tests.md`, section 10). The population is every
+//! tracked `.py` file under `scripts/` that has a selftest entry, each read as Python; a selftest
+//! reaches a source when it calls one of the source's functions, followed to a fixed point through
+//! what each unit it reaches names. A reach from a script not in the table, and a row whose script
+//! reaches nothing or is gone, are findings.
+//!
+//! # Differences from the script
 //! 1. The scripts are the corpus's `.py` files under `scripts/` (`git ls-files -- scripts` in
 //!    the script), which add a work tree's untracked files git does not ignore.
 //! 2. A file that does not parse is named with the corpus parser's error text where the script
@@ -902,7 +913,8 @@ fn check(corpus: &Corpus) -> Report {
 
 const TABLE_HEAD: &str = "\
 # The system layer of the Python selftests the Python selftest layer gate covers
-# (scripts/lib/python_selftest_layer_gate.py; docs/deterministic-tests.md section 10).
+# (tools/wz-verify/wz-verify/src/gates/python_selftest_layer_gate.rs; docs/deterministic-tests.md
+# section 10).
 # One row per script whose selftest reaches a source a unit selftest may not: kind pending is
 # owed a seam between its judgement and its fact-gathering, and its row goes when it has one;
 # kind system has the host as its subject. The gate holds each row to the sources its script
@@ -1495,6 +1507,10 @@ impl Gate for PythonSelftestLayerGate {
         "scripts/lib/python_selftest_layer_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check(&self, cx: &Context) -> Report {
         match cx.corpus() {
             Ok(corpus) => check(corpus),
@@ -1532,6 +1548,12 @@ impl Gate for PythonSelftestLayerGate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "python_selftest_layer_gate");
+    }
 
     fn holds(expects: Vec<Expect>) {
         let failed: Vec<String> = expects

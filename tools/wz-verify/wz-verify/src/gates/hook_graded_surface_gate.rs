@@ -4,11 +4,20 @@
 //! `hook-surface`: every check of the commit hook declares which surface it grades (`# grades:
 //! <surface>`), and the declaration holds against the check's own code.
 //!
-//! The port of `scripts/lib/hook_graded_surface_gate.py`, whose docstring states the defect,
-//! how the four surfaces were measured and why the population is `pre-commit` alone.
-//! `scripts/run-ci.sh` runs it with `--check`.
+//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! hook_graded_surface_gate`. It is the port of the script of the same name, whose output it gave
+//! byte for byte; that script is deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! Every check of `.githooks/pre-commit` declares which surface it grades (`# grades: <surface>`),
+//! and the declaration holds against the check's own code: a check that selects its population from
+//! the index must not judge the working tree, and the reverse. The population is every `# ─── Check
+//! <n>` section of the hook, read from its own headers, and the four surfaces are the ones the
+//! checks' markers measured; a check with no declaration, an unknown surface, or code that reads
+//! another surface is a finding, and no check is a failure.
+//!
+//! # Differences from the script
 //!
 //! 1. The hook is read from the corpus (README, case 12); Python reads the working tree.
 //! 2. A hook that is not there: Python dies with a traceback (exit 1); the port prints the
@@ -387,6 +396,10 @@ impl Gate for HookGradedSurface {
         "scripts/lib/hook_graded_surface_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check(&self, cx: &Context) -> Report {
         Self::run(cx, true, false)
     }
@@ -417,6 +430,12 @@ impl Gate for HookGradedSurface {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "hook_graded_surface_gate");
+    }
 
     #[test]
     fn hook_graded_surface_judges_every_case_as_the_script_does() {

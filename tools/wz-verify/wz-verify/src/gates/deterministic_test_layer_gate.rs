@@ -5,11 +5,20 @@
 //! thread of its own, no host randomness and no process; a module that must is a row of the
 //! system layer's table, with its reason.
 //!
-//! The port of `scripts/lib/deterministic_test_layer_gate.py`, whose docstring states the rule,
-//! the population, how a module is placed in its target and what a reach is. Its output is that
-//! script's, byte for byte, on a tree where the two readers agree.
+//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! deterministic_test_layer_gate`. It is the port of the script of the same name, whose output it
+//! gave byte for byte; that script is deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! A unit test module reaches no wall clock, no host socket, no thread of its own, no host
+//! randomness and no process; a module that must is a row of the system layer's table, with its
+//! reason (`docs/deterministic-tests.md`, sections 4 and 5). The population is every test file of a
+//! crate with a tracked manifest under `crates/`, read with comments and literal bodies blanked and
+//! placed in the cargo target it is compiled into. A reach from a module not in the table, and a
+//! row for a module that reaches nothing or is gone, are findings.
+//!
+//! # Differences from the script
 //!
 //! 1. The population is the corpus's: the tracked files and the untracked ones git does not
 //!    ignore. The script lists `git ls-files -- crates`, tracked files alone, so an untracked
@@ -2243,6 +2252,10 @@ impl Gate for DeterministicTestLayer {
         "scripts/lib/deterministic_test_layer_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check(&self, cx: &Context) -> Report {
         match cx.corpus() {
             Ok(corpus) => check(corpus),
@@ -2280,6 +2293,12 @@ impl Gate for DeterministicTestLayer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "deterministic_test_layer_gate");
+    }
 
     fn holds(cases: Vec<Case>) {
         for (name, got, want) in cases {
