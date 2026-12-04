@@ -161,7 +161,7 @@ pub(crate) fn params(whatami: WhatAmI, zid: u8) -> SessionInitParams {
         lease_ms: 10_000,
         keep_alive: KeepAliveConf::PICO,
         initial_sn: 0,
-        cookie: vec![],
+        cookie: Default::default(),
         tx_queue: TxQueueConf::of_snapshot(
             &wz_session_core::policy::SessionPolicy::defaults(),
             &wz_session_core::limits::SessionLimits::BUILD,
@@ -1398,7 +1398,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             BoxedQuerySink::new(
                                 move |query: &QueryRef<'_>, out: &mut dyn ReplyOut| {
                                     asked.lock().unwrap().selectors.push(
-                                        String::from_utf8_lossy(query.parameters().unwrap_or(&[]))
+                                        String::from_utf8_lossy(query.parameters.unwrap_or(&[]))
                                             .into_owned(),
                                     );
                                     cache(query, out);
@@ -5151,6 +5151,7 @@ mod arena;
 mod arena_host;
 // What the links the engine opens on a host do with the buffers their session's arena lends them.
 mod arena_links;
+// The CPU an open's walk of its config takes, on the host's clock.
 mod closure_drops;
 mod congestion;
 mod decl_watch;
@@ -5161,6 +5162,8 @@ mod ended_session;
 #[cfg(feature = "listen")]
 mod dial_set;
 mod direct_receive;
+#[cfg(all(not(wz_on_use), feature = "runtime-plan"))]
+mod open_walk_time;
 // The runtime of a build whose read steps every face and every group itself, which runs no task.
 mod direct_runtime;
 mod entity_tables;

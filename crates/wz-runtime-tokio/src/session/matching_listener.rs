@@ -473,7 +473,16 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
     /// and future, under an interest id of this session (the node's, when its links share one
     /// space), recorded for the reconnect replay and sent as one step, as
     /// [`Publisher::declare_matching_listener`](super::Publisher::declare_matching_listener)
-    /// asks. Refused with [`MatchingListenerError::IdsExhausted`] when no interest id is left and
+    /// asks.
+    ///
+    /// What the link's peer declared before the row existed counts at once: this link's vote on
+    /// the half's watches is cast from the rows it holds before anything is asked, as the
+    /// registering session's own peer's was when the row was seeded. A peer that answers no
+    /// `Interest` on a unicast link told this link everything it held as the link opened
+    /// (`vendor/zenoh-pico/src/session/interest.c` @
+    /// `return _Z_RES_OK;  // Nothing to do on unicast`), so without the vote a row registered
+    /// after that push would not count it until the peer declared again. A vote that flips a
+    /// watch stages its fire on the half's queue; the caller runs it, as a registration's. Refused with [`MatchingListenerError::IdsExhausted`] when no interest id is left and
     /// [`MatchingListenerError::Wire`] when the send fails; the row is left as it was. A build
     /// without `declare-interest` asks nothing; one without the registries refuses with
     /// [`MatchingListenerError::FeatureDisabled`].
@@ -481,6 +490,11 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         &self,
         row: &MatchingListenerRow<R>,
     ) -> Result<MatchingListenerAnnouncement<R, T>, MatchingListenerError> {
+        #[cfg(all(
+            feature = "session-matching",
+            any(feature = "declare-subscriber", feature = "declare-queryable")
+        ))]
+        self.vote_held_declarations(row.scope);
         #[cfg(all(
             feature = "session-matching",
             feature = "declare-interest",
@@ -574,6 +588,37 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             let _ = row;
             Err(MatchingListenerError::FeatureDisabled)
         }
+    }
+
+    /// Cast this link's vote on every matching watch of `scope` in the half this session reaches,
+    /// from the declarations its peer holds now, with the session's own entities as the local
+    /// half: what a declaration arriving on this link would re-judge, judged without one. A watch
+    /// whose verdict moves stages its fire; one already judged so fires nothing.
+    #[cfg(all(
+        feature = "session-matching",
+        any(feature = "declare-subscriber", feature = "declare-queryable")
+    ))]
+    fn vote_held_declarations(&self, scope: MatchingScope) {
+        R::with_mutex_mut(&self.observer, |observer| {
+            observer.with_parts(|app, face| match scope {
+                #[cfg(feature = "declare-subscriber")]
+                MatchingScope::RemoteSubscribers => {
+                    let subscribers = &*app.subscribers;
+                    app.remote_subscribers
+                        .reevaluate_matching(&*face.remote_subscribers, &|c| {
+                            c.matches_local(subscribers)
+                        });
+                }
+                #[cfg(feature = "declare-queryable")]
+                MatchingScope::RemoteQueryables => {
+                    let queryables = &*app.queryables;
+                    app.remote_queryables
+                        .reevaluate_matching(&*face.remote_queryables, &|c| {
+                            c.matches_local(queryables)
+                        });
+                }
+            });
+        });
     }
 }
 

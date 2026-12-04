@@ -10,9 +10,9 @@
 //! (the zenoh-c open plan, the pico C ABI, the demo's sessions document) reads it into
 //! [`OpenFacts`], the same reading its open acts on, and [`device_requires`] answers from it, so
 //! the answer cannot read a configuration differently from the open. A reader whose open reads an
-//! endpoint's text with a grammar of its own (the pico C ABI on the cooperative engine) reads each
-//! endpoint with that grammar into [`ReadFacts`] and asks [`device_requires_of`], so no second
-//! grammar judges what the open has already judged.
+//! endpoint's text with a grammar of its own (the pico C ABI on the cooperative engine) hands each
+//! endpoint, read with that grammar, to a [`RequirementReader`] as its open reads it, so no second
+//! grammar judges what the open has already judged, and writes the [`Requirement`] it answers.
 //!
 //! The two sets keep the manifest's meanings. `requires` is what the open cannot go on without:
 //! the engine's threads and entropy, each file the run reads and cannot go on without, each
@@ -77,6 +77,7 @@ struct Facilities(u16);
 
 impl Facilities {
     const NONE: Self = Self(0);
+    const ENTROPY: Self = Self(0x001);
     const FILESYSTEM: Self = Self(0x002);
     const INTERFACE_LIST: Self = Self(0x004);
     const MULTICAST: Self = Self(0x008);
@@ -84,10 +85,14 @@ impl Facilities {
     const RAW_ETHERNET: Self = Self(0x020);
     const SOCKETS_TCP: Self = Self(0x040);
     const SOCKETS_UDP: Self = Self(0x080);
+    const THREADS: Self = Self(0x100);
     const UNIX_SOCKETS: Self = Self(0x200);
     const WALL_CLOCK: Self = Self(0x400);
+    /// [`ENGINE`] as a set, so no answer matches words against the vocabulary.
+    const ENGINE: Self = Self::ENTROPY.with(Self::THREADS);
 
     /// The set of those of `words` the vocabulary has.
+    #[cfg(test)]
     fn named(words: &[&str]) -> Self {
         SORTED
             .iter()
@@ -114,13 +119,12 @@ impl Facilities {
     }
 
     /// The words of the set, sorted.
-    fn words(self) -> Vec<&'static str> {
+    fn words(self) -> impl Iterator<Item = &'static str> {
         SORTED
             .iter()
             .zip(0u32..)
-            .filter(|(_, bit)| self.0.wrapping_shr(*bit) & 1 != 0)
+            .filter(move |(_, bit)| self.0.wrapping_shr(*bit) & 1 != 0)
             .map(|(word, _)| *word)
-            .collect()
     }
 }
 
@@ -193,29 +197,74 @@ impl DeviceRequires {
 
     /// The requirement as one JSON object with the manifest's keys and `unknown`.
     pub fn to_json(&self) -> String {
-        let mut out = String::from("{\"requires\": ");
-        push_words(&mut out, &self.requires);
-        out.push_str(", \"may_require\": ");
-        match &self.may_require {
-            Some(may) => push_words(&mut out, may),
-            None => out.push_str("null"),
-        }
-        out.push_str(", \"unknown\": [");
-        for (at, reason) in self.unknown.iter().enumerate() {
-            if at > 0 {
-                out.push_str(", ");
-            }
-            push_json_string(&mut out, reason);
-        }
-        out.push_str("]}");
-        out
+        write_json(
+            self.requires.iter().copied(),
+            self.may_require.as_ref().map(|may| may.iter().copied()),
+            &self.unknown,
+        )
     }
 }
 
+impl From<Requirement> for DeviceRequires {
+    fn from(requirement: Requirement) -> Self {
+        DeviceRequires {
+            requires: requirement.requires.words().collect(),
+            may_require: requirement.may.map(|may| may.words().collect()),
+            unknown: requirement.unknown,
+        }
+    }
+}
+
+/// One configuration's device requirement as the sets of the vocabulary it names, the answer a
+/// [`RequirementReader`] gives; [`DeviceRequires`] is the same answer as lists of words.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Requirement {
+    requires: Facilities,
+    /// Never holding what `requires` holds; `None` when part of it has no name.
+    may: Option<Facilities>,
+    unknown: Vec<String>,
+}
+
+impl Requirement {
+    /// The requirement as the JSON object [`DeviceRequires::to_json`] writes for its words.
+    pub fn to_json(&self) -> String {
+        write_json(
+            self.requires.words(),
+            self.may.map(Facilities::words),
+            &self.unknown,
+        )
+    }
+}
+
+/// The one writer of a requirement's JSON object, from its sorted words, whether a reader holds
+/// them as sets or as lists.
+fn write_json<'w>(
+    requires: impl Iterator<Item = &'w str>,
+    may: Option<impl Iterator<Item = &'w str>>,
+    unknown: &[String],
+) -> String {
+    let mut out = String::from("{\"requires\": ");
+    push_words(&mut out, requires);
+    out.push_str(", \"may_require\": ");
+    match may {
+        Some(may) => push_words(&mut out, may),
+        None => out.push_str("null"),
+    }
+    out.push_str(", \"unknown\": [");
+    for (at, reason) in unknown.iter().enumerate() {
+        if at > 0 {
+            out.push_str(", ");
+        }
+        push_json_string(&mut out, reason);
+    }
+    out.push_str("]}");
+    out
+}
+
 /// `words` as a JSON array of strings; a word of the vocabulary needs no escape.
-fn push_words(out: &mut String, words: &[&str]) {
+fn push_words<'w>(out: &mut String, words: impl Iterator<Item = &'w str>) {
     out.push('[');
-    for (at, word) in words.iter().enumerate() {
+    for (at, word) in words.enumerate() {
         if at > 0 {
             out.push_str(", ");
         }
@@ -229,25 +278,45 @@ fn push_words(out: &mut String, words: &[&str]) {
 /// `text` as a JSON string: a quote, a backslash and a control character escaped.
 fn push_json_string(out: &mut String, text: &str) {
     out.push('"');
-    for c in text.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            c if u32::from(c) < 0x20 => {
-                let code = u32::from(c);
-                out.push_str("\\u00");
-                out.push(hex_digit(code.wrapping_shr(4)));
-                out.push(hex_digit(code));
-            }
-            c => out.push(c),
-        }
+    let mut rest = text;
+    // Each byte escaped is an ASCII one, so the text on either side of it is whole characters,
+    // and the run up to it is copied whole.
+    while let Some((run, escaped)) = rest
+        .bytes()
+        .position(|byte| matches!(byte, b'"' | b'\\' | 0..=0x1f))
+        .and_then(|at| rest.split_at_checked(at))
+    {
+        out.push_str(run);
+        out.push_str(escape_of(
+            escaped.as_bytes().first().copied().unwrap_or_default(),
+        ));
+        rest = escaped.get(1..).unwrap_or_default();
     }
+    out.push_str(rest);
     out.push('"');
 }
 
-/// The lower-case hexadecimal digit of the low four bits of `nibble`.
-fn hex_digit(nibble: u32) -> char {
-    char::from_digit(nibble & 0xf, 16).unwrap_or('0')
+/// Each control character's escape in a JSON string, in the order of their codes: six bytes each.
+const CONTROL_ESCAPES: &str = concat!(
+    "\\u0000\\u0001\\u0002\\u0003\\u0004\\u0005\\u0006\\u0007",
+    "\\u0008\\u0009\\u000a\\u000b\\u000c\\u000d\\u000e\\u000f",
+    "\\u0010\\u0011\\u0012\\u0013\\u0014\\u0015\\u0016\\u0017",
+    "\\u0018\\u0019\\u001a\\u001b\\u001c\\u001d\\u001e\\u001f",
+);
+
+/// What a JSON string holds for `byte`, one a string must escape: a quote, a backslash or a
+/// control character.
+fn escape_of(byte: u8) -> &'static str {
+    match byte {
+        b'"' => "\\\"",
+        b'\\' => "\\\\",
+        control => {
+            let at = usize::from(control).saturating_mul(6);
+            CONTROL_ESCAPES
+                .get(at..at.saturating_add(6))
+                .unwrap_or_default()
+        }
+    }
 }
 
 /// `endpoint` and the reason after it.
@@ -280,30 +349,6 @@ pub enum Endpoint {
 /// One endpoint as its reader read it: what it is, or why what it asks has no name in the
 /// vocabulary.
 pub type EndpointReading = Result<Endpoint, String>;
-
-/// [`OpenFacts`] with every endpoint already read, each by the grammar of the open that acts on
-/// it. A reader whose open reads endpoints with a grammar of its own reads them into these, so the
-/// answer cannot read an endpoint differently from the open; [`device_requires`] reads them with
-/// [`read_any_endpoint`].
-#[derive(Clone, Debug)]
-pub struct ReadFacts {
-    /// The endpoints dialled.
-    pub connect: Vec<EndpointReading>,
-    /// Whether a dial that reaches none of them fails the open.
-    pub dial_must_succeed: bool,
-    /// The unicast endpoints bound.
-    pub listen: Vec<EndpointReading>,
-    /// The multicast groups joined.
-    pub groups: Vec<EndpointReading>,
-    /// Whether an endpoint or group that cannot be bound fails the open.
-    pub bind_must_succeed: bool,
-    /// How the open scouts.
-    pub scouting: Scouting,
-    /// As [`OpenFacts::reads_files`].
-    pub reads_files: bool,
-    /// As [`OpenFacts::reads_calendar`].
-    pub reads_calendar: bool,
-}
 
 /// What one endpoint asks for: `strict`, without which its link cannot be made, and `loose`, which
 /// its link may ask for and goes on without.
@@ -376,6 +421,8 @@ pub fn serial_reading(endpoint: &str) -> EndpointReading {
 }
 
 /// What dialling or binding `endpoint` asks for.
+// One body for the binds and the dials an open reads, rather than a copy at each.
+#[inline(never)]
 fn needs_of(endpoint: Endpoint) -> EndpointNeeds {
     match endpoint {
         Endpoint::Ip { proto, named } => {
@@ -414,114 +461,153 @@ fn group_needs(endpoint: Endpoint) -> EndpointNeeds {
 /// What a run of an open of `facts` asks of the operating system, each endpoint read with
 /// [`read_any_endpoint`]. See the module documentation.
 pub fn device_requires(facts: &OpenFacts<'_>) -> DeviceRequires {
-    device_requires_of(&ReadFacts {
-        connect: facts
-            .connect
-            .iter()
-            .map(|endpoint| read_any_endpoint(endpoint))
-            .collect(),
+    let mut reader = RequirementReader::new(OpenTerms {
         dial_must_succeed: facts.dial_must_succeed,
-        listen: facts
-            .listen
-            .iter()
-            .map(|endpoint| read_any_endpoint(endpoint))
-            .collect(),
-        groups: facts
-            .groups
-            .iter()
-            .map(|group| read_any_endpoint(group))
-            .collect(),
         bind_must_succeed: facts.bind_must_succeed,
         scouting: facts.scouting,
         reads_files: facts.reads_files,
         reads_calendar: facts.reads_calendar,
-    })
+    });
+    for endpoint in facts.listen {
+        reader.bound(read_any_endpoint(endpoint));
+    }
+    for group in &facts.groups {
+        reader.joined(read_any_endpoint(group));
+    }
+    for endpoint in facts.connect {
+        reader.dialled(read_any_endpoint(endpoint));
+    }
+    reader.requirement().into()
 }
 
-/// What a run of an open of `facts` asks of the operating system, its endpoints read by the
-/// reader's own grammar. See the module documentation.
-pub fn device_requires_of(facts: &ReadFacts) -> DeviceRequires {
-    let mut requires = Facilities::named(&ENGINE);
-    let mut may = Facilities::NONE;
-    let mut unknown: Vec<String> = Vec::new();
+/// What an open does besides its endpoints, as its reader reads it from its configuration: the
+/// terms a [`RequirementReader`] reads its endpoints under, each as [`OpenFacts`] states it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OpenTerms {
+    /// As [`OpenFacts::dial_must_succeed`].
+    pub dial_must_succeed: bool,
+    /// As [`OpenFacts::bind_must_succeed`].
+    pub bind_must_succeed: bool,
+    /// As [`OpenFacts::scouting`].
+    pub scouting: Scouting,
+    /// As [`OpenFacts::reads_files`].
+    pub reads_files: bool,
+    /// As [`OpenFacts::reads_calendar`].
+    pub reads_calendar: bool,
+}
 
-    if facts.reads_files {
-        requires = requires.with(Facilities::FILESYSTEM);
-    }
+/// What a run of an open asks of the operating system, read one endpoint at a time, each handed
+/// in as the grammar of the open that acts on it read it, so the answer cannot read an endpoint
+/// differently from the open and no list of the endpoints is made. The reasons of an endpoint no
+/// facility names keep the order the endpoints are handed in. See the module documentation.
+#[derive(Clone, Debug)]
+pub struct RequirementReader {
+    terms: OpenTerms,
+    requires: Facilities,
+    may: Facilities,
+    /// What every dial target handed in so far needs; `None` before the first.
+    dialled: Option<Facilities>,
+    unknown: Vec<String>,
+}
 
-    // Every listener and every group is bound by the open; one that cannot be bound fails it when
-    // the open says so.
-    let bound = facts
-        .listen
-        .iter()
-        .map(|read| read.as_ref().map(|endpoint| needs_of(*endpoint)))
-        .chain(
-            facts
-                .groups
-                .iter()
-                .map(|read| read.as_ref().map(|endpoint| group_needs(*endpoint))),
-        );
-    for needs in bound {
-        match needs {
-            Ok(needs) => {
-                if facts.bind_must_succeed {
-                    requires = requires.with(needs.strict);
-                } else {
-                    may = may.with(needs.strict);
-                }
-                may = may.with(needs.loose);
-            }
-            Err(reason) => unknown.push(reason.clone()),
+impl RequirementReader {
+    /// A reader of an open under `terms`, no endpoint handed in yet.
+    pub fn new(terms: OpenTerms) -> Self {
+        let requires = if terms.reads_files {
+            Facilities::ENGINE.with(Facilities::FILESYSTEM)
+        } else {
+            Facilities::ENGINE
+        };
+        Self {
+            terms,
+            requires,
+            may: Facilities::NONE,
+            dialled: None,
+            unknown: Vec::new(),
         }
     }
 
-    // One dial target that answers is enough, so what the open cannot go on without is what every
-    // target needs.
-    let mut common: Option<Facilities> = None;
-    for read in &facts.connect {
-        let strict = match read {
+    /// A unicast endpoint the open binds, as its reader read it.
+    pub fn bound(&mut self, reading: EndpointReading) {
+        self.bind(reading.map(needs_of));
+    }
+
+    /// A group the open joins, as its reader read it.
+    pub fn joined(&mut self, reading: EndpointReading) {
+        self.bind(reading.map(group_needs));
+    }
+
+    /// An endpoint or a group the open binds, which fails the open when it cannot be bound and
+    /// the terms say so.
+    fn bind(&mut self, needs: Result<EndpointNeeds, String>) {
+        match needs {
+            Ok(needs) => {
+                if self.terms.bind_must_succeed {
+                    self.requires = self.requires.with(needs.strict);
+                } else {
+                    self.may = self.may.with(needs.strict);
+                }
+                self.may = self.may.with(needs.loose);
+            }
+            Err(reason) => self.unknown.push(reason),
+        }
+    }
+
+    /// An endpoint the open dials, as its reader read it.
+    pub fn dialled(&mut self, reading: EndpointReading) {
+        let strict = match reading {
             Ok(endpoint) => {
-                let needs = needs_of(*endpoint);
-                may = may.with(needs.loose);
+                let needs = needs_of(endpoint);
+                self.may = self.may.with(needs.loose);
                 needs.strict
             }
             Err(reason) => {
-                unknown.push(reason.clone());
+                self.unknown.push(reason);
                 Facilities::NONE
             }
         };
-        may = may.with(strict);
-        common = Some(common.map_or(strict, |common| common.and(strict)));
-    }
-    if facts.dial_must_succeed {
-        requires = requires.with(common.unwrap_or_default());
+        self.may = self.may.with(strict);
+        // One dial target that answers is enough, so what the open cannot go on without is what
+        // every target needs.
+        self.dialled = Some(self.dialled.map_or(strict, |every| every.and(strict)));
     }
 
-    if facts.scouting != Scouting::Off {
-        let scout = Facilities::SOCKETS_UDP.with(Facilities::MULTICAST);
-        if facts.scouting == Scouting::OnlyWay {
-            requires = requires.with(scout);
-        } else {
-            may = may.with(scout);
+    /// The requirement of the open, every endpoint handed in.
+    pub fn requirement(self) -> Requirement {
+        let Self {
+            terms,
+            mut requires,
+            mut may,
+            dialled,
+            unknown,
+        } = self;
+        if terms.dial_must_succeed {
+            requires = requires.with(dialled.unwrap_or_default());
         }
-        // The interface scouting goes out on, and the links to what it finds, whose schemes are
-        // the found node's and not the configuration's.
-        may = may.with(
-            Facilities::INTERFACE_LIST
-                .with(Facilities::SOCKETS_TCP)
-                .with(Facilities::SOCKETS_UDP),
-        );
-    }
-
-    // A stamp read from an unset clock is a wrong stamp and not a stopped node.
-    if facts.reads_calendar {
-        may = may.with(Facilities::WALL_CLOCK);
-    }
-
-    DeviceRequires {
-        requires: requires.words(),
-        may_require: unknown.is_empty().then(|| may.without(requires).words()),
-        unknown,
+        if terms.scouting != Scouting::Off {
+            let scout = Facilities::SOCKETS_UDP.with(Facilities::MULTICAST);
+            if terms.scouting == Scouting::OnlyWay {
+                requires = requires.with(scout);
+            } else {
+                may = may.with(scout);
+            }
+            // The interface scouting goes out on, and the links to what it finds, whose schemes
+            // are the found node's and not the configuration's.
+            may = may.with(
+                Facilities::INTERFACE_LIST
+                    .with(Facilities::SOCKETS_TCP)
+                    .with(Facilities::SOCKETS_UDP),
+            );
+        }
+        // A stamp read from an unset clock is a wrong stamp and not a stopped node.
+        if terms.reads_calendar {
+            may = may.with(Facilities::WALL_CLOCK);
+        }
+        Requirement {
+            requires,
+            may: unknown.is_empty().then(|| may.without(requires)),
+            unknown,
+        }
     }
 }
 
@@ -628,17 +714,40 @@ mod tests {
         assert_eq!(unknown.unknown.len(), 1);
     }
 
-    fn read_facts(connect: Vec<EndpointReading>, listen: Vec<EndpointReading>) -> ReadFacts {
-        ReadFacts {
-            connect,
-            dial_must_succeed: true,
-            listen,
-            groups: Vec::new(),
-            bind_must_succeed: true,
-            scouting: Scouting::Off,
-            reads_files: false,
-            reads_calendar: false,
+    /// The terms of an open that fails when a dial reaches no target or a bind fails, and does
+    /// nothing else.
+    const TERMS: OpenTerms = OpenTerms {
+        dial_must_succeed: true,
+        bind_must_succeed: true,
+        scouting: Scouting::Off,
+        reads_files: false,
+        reads_calendar: false,
+    };
+
+    /// The requirement of an open under `terms` that binds `listen` and dials `connect`, each as
+    /// its reader read it.
+    fn read_by(
+        terms: OpenTerms,
+        connect: Vec<EndpointReading>,
+        listen: Vec<EndpointReading>,
+    ) -> Requirement {
+        let mut reader = RequirementReader::new(terms);
+        for reading in listen {
+            reader.bound(reading);
         }
+        for reading in connect {
+            reader.dialled(reading);
+        }
+        reader.requirement()
+    }
+
+    /// As [`read_by`], as the lists of words.
+    fn device_requires_of(
+        terms: OpenTerms,
+        connect: Vec<EndpointReading>,
+        listen: Vec<EndpointReading>,
+    ) -> DeviceRequires {
+        read_by(terms, connect, listen).into()
     }
 
     /// The answer is read off the reader's own reading of each endpoint, not off its text: an
@@ -650,21 +759,23 @@ mod tests {
             proto: Proto::Tcp,
             named: false,
         };
-        let got = device_requires_of(&read_facts(vec![Ok(address)], Vec::new()));
+        let got = device_requires_of(TERMS, vec![Ok(address)], Vec::new());
         assert_eq!(got.requires, ["entropy", "sockets-tcp", "threads"]);
         assert_eq!(got.may_require, Some(vec!["interface-list"]));
-        let listened = device_requires_of(&read_facts(
+        let listened = device_requires_of(
+            TERMS,
             Vec::new(),
             vec![Ok(Endpoint::Ip {
                 proto: Proto::Udp,
                 named: false,
             })],
-        ));
+        );
         assert_eq!(listened.requires, ["entropy", "sockets-udp", "threads"]);
-        let refused = device_requires_of(&read_facts(
+        let refused = device_requires_of(
+            TERMS,
             vec![Err("tcp/x: no name for it".to_owned())],
             Vec::new(),
-        ));
+        );
         assert_eq!(refused.may_require, None);
         assert_eq!(refused.unknown, ["tcp/x: no name for it"]);
     }
@@ -718,12 +829,16 @@ mod tests {
             (Facilities::WALL_CLOCK, "wall-clock"),
         ];
         for (set, word) in named {
-            assert_eq!(set.words(), [word]);
+            assert_eq!(set.words().collect::<Vec<_>>(), [word]);
             assert_eq!(Facilities::named(&[word]), set);
         }
-        assert_eq!(Facilities::named(&ENGINE).words(), ["entropy", "threads"]);
+        assert_eq!(Facilities::named(&ENGINE), Facilities::ENGINE);
+        assert_eq!(
+            Facilities::ENGINE.words().collect::<Vec<_>>(),
+            ["entropy", "threads"]
+        );
         assert_eq!(Facilities::named(&["serial"]), Facilities::NONE);
-        assert_eq!(Facilities::NONE.words(), Vec::<&str>::new());
+        assert_eq!(Facilities::NONE.words().count(), 0);
     }
 
     #[test]
@@ -733,7 +848,7 @@ mod tests {
         assert_eq!(tcp_and_list.and(udp_and_list), Facilities::INTERFACE_LIST);
         assert_eq!(tcp_and_list.without(udp_and_list), Facilities::SOCKETS_TCP);
         assert_eq!(
-            tcp_and_list.with(udp_and_list).words(),
+            tcp_and_list.with(udp_and_list).words().collect::<Vec<_>>(),
             ["interface-list", "sockets-tcp", "sockets-udp"]
         );
     }
@@ -803,7 +918,11 @@ mod tests {
     /// requires is never repeated there.
     #[test]
     fn a_bind_that_may_fail_is_only_may() {
-        let mut facts = read_facts(
+        let got = device_requires_of(
+            OpenTerms {
+                bind_must_succeed: false,
+                ..TERMS
+            },
             vec![Ok(Endpoint::Ip {
                 proto: Proto::Tls,
                 named: true,
@@ -813,12 +932,108 @@ mod tests {
                 named: false,
             })],
         );
-        facts.bind_must_succeed = false;
-        let got = device_requires_of(&facts);
         assert_eq!(
             got.requires,
             ["entropy", "name-resolution", "sockets-tcp", "threads"]
         );
         assert_eq!(got.may_require, Some(vec!["interface-list", "wall-clock"]));
+    }
+
+    /// A requirement read as sets is written byte for byte as its lists of words are, for every
+    /// kind of endpoint in each role an open gives one, a reason no facility names among them,
+    /// under each of the terms; the words are sorted, and `may_require` holds none of `requires`.
+    /// Turned red by a set walked out of the vocabulary's sorted order, or by a writer of the sets'
+    /// own that writes other bytes.
+    #[test]
+    fn a_requirement_is_written_as_its_words_are() {
+        let ip = |proto, named| Ok(Endpoint::Ip { proto, named });
+        let kinds: [EndpointReading; 9] = [
+            ip(Proto::Tcp, false),
+            ip(Proto::Udp, true),
+            ip(Proto::Tls, false),
+            ip(Proto::Quic, true),
+            ip(Proto::Ws, false),
+            Ok(Endpoint::RawEthernet),
+            Ok(Endpoint::UnixSocket),
+            Ok(Endpoint::UnixPipe),
+            Err("serial/0: no word".to_owned()),
+        ];
+        let terms = [
+            TERMS,
+            OpenTerms {
+                bind_must_succeed: false,
+                ..TERMS
+            },
+            OpenTerms {
+                dial_must_succeed: false,
+                ..TERMS
+            },
+            OpenTerms {
+                scouting: Scouting::Beside,
+                ..TERMS
+            },
+            OpenTerms {
+                scouting: Scouting::OnlyWay,
+                reads_files: true,
+                reads_calendar: true,
+                ..TERMS
+            },
+        ];
+        for terms in terms {
+            for kind in &kinds {
+                for role in [
+                    RequirementReader::bound,
+                    RequirementReader::joined,
+                    RequirementReader::dialled,
+                ] {
+                    let mut reader = RequirementReader::new(terms);
+                    role(&mut reader, kind.clone());
+                    // A second target, so what every dial target needs is a meet of two.
+                    reader.dialled(ip(Proto::Udp, false));
+                    let requirement = reader.requirement();
+                    let words = DeviceRequires::from(requirement.clone());
+                    assert_eq!(requirement.to_json(), words.to_json(), "{terms:?} {kind:?}");
+                    assert!(words.requires.windows(2).all(|pair| pair[0] < pair[1]));
+                    if let Some(may) = &words.may_require {
+                        assert!(may.windows(2).all(|pair| pair[0] < pair[1]));
+                        assert!(may.iter().all(|word| !words.requires.contains(word)));
+                    }
+                }
+            }
+        }
+        let mut reader = RequirementReader::new(OpenTerms {
+            reads_calendar: true,
+            ..TERMS
+        });
+        reader.bound(ip(Proto::Udp, false));
+        reader.dialled(ip(Proto::Tcp, true));
+        reader.dialled(ip(Proto::Tls, false));
+        assert_eq!(
+            reader.requirement().to_json(),
+            r#"{"requires": ["entropy", "sockets-tcp", "sockets-udp", "threads"], "may_require": ["interface-list", "name-resolution", "wall-clock"], "unknown": []}"#
+        );
+    }
+
+    /// The reasons of endpoints no facility names are kept in the order they are handed in, and
+    /// leave `may_require` unknown whatever else is known; a file read is required. Turned red by
+    /// a reason dropped or reordered, or by a bound written while a reason stands.
+    #[test]
+    fn the_reasons_keep_the_order_the_endpoints_are_handed_in() {
+        let mut reader = RequirementReader::new(OpenTerms {
+            scouting: Scouting::Beside,
+            reads_files: true,
+            ..TERMS
+        });
+        reader.bound(Ok(Endpoint::UnixSocket));
+        reader.joined(Err("serial/1: a".to_owned()));
+        reader.dialled(Err("vsock/1: b".to_owned()));
+        let requirement = reader.requirement();
+        assert_eq!(
+            requirement.to_json(),
+            r#"{"requires": ["entropy", "filesystem", "threads", "unix-sockets"], "may_require": null, "unknown": ["serial/1: a", "vsock/1: b"]}"#
+        );
+        let words = DeviceRequires::from(requirement);
+        assert_eq!(words.may_require, None);
+        assert_eq!(words.unknown, ["serial/1: a", "vsock/1: b"]);
     }
 }
