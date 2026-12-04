@@ -83,6 +83,12 @@ port gates side by side and merge without a conflict.
     inside an `include!`). The main session runs `wz-verify parity <module>` against the
     script on the real tree. Parity reproduces the production invocation, `python3
     scripts/lib/<module>.py ARGS` with the root as the working directory, as `run-ci.sh` calls it.
+11. Drivers stay outside. A mode of a script that drives a tool over build outputs (`objdump`,
+    `nm`, `size`, an ELF or image reader) is not ported: wz-verify reads the tree, never a build.
+    The port refuses that mode with exit 2 and one line on stderr that names the script still
+    serving it (`<prog>: error: --elf is served by scripts/lib/<module>.py`), and its own
+    selftest covers the refusal. Its row in the table below says which modes stay with the
+    script.
 
 ## The work list
 
