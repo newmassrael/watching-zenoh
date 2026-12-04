@@ -350,6 +350,10 @@ impl crate::scouting::ReadableAmong for PosixUdpSocket {
     fn wait_readable_among(set: &mut [libc::pollfd], timeout_ms: core::ffi::c_int) {
         PosixUdpSocket::wait_readable_among(set, timeout_ms)
     }
+
+    fn ignore_entry(entry: &mut libc::pollfd) {
+        PosixUdpSocket::ignore_entry(entry)
+    }
 }
 
 impl<S: MulticastSocket, const RX: usize> GroupTransport for GroupSockets<S, RX> {
