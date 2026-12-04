@@ -115,6 +115,9 @@ default = [
     # wz's periodic gets of an advanced subscriber, one job from its declaration; off in the
     # zenoh-c preset (`deploy/wz-config.toml`, `advanced-periodic-at-declare`).
     "advanced-periodic-at-declare",
+    # The scout's ask socket on the family wildcard where the host lists no multicast interface,
+    # as zenoh-c's `z_scout` asks (`deploy/wz-config.toml`, `scout-wildcard-ask`).
+    "scout-wildcard-ask",
 ]
 # The roles beyond the client: a listener, a router or a peer, and the gossip that introduces
 # the nodes of a mesh. A build without them opens a client session to the endpoints it dials.
@@ -127,6 +130,13 @@ link-udp = ["wz-capi-core/link-udp"]
 timestamping = ["wz-capi-core/timestamping"]
 # `z_scout`, the hello family, and a client finding its router by scouting.
 scout = ["link-udp", "wz-capi-core/scout"]
+# A scouting window's ask socket bound to the family wildcard where the host lists no multicast
+# interface, as zenoh-c's `z_scout` asks on `[::]`: the session's `scout-wildcard-ask` policy turns
+# it on, and the zenoh-c original's own value is on (`deploy/wz-config.toml`).
+scout-wildcard-ask = [
+    "wz-capi-core/scout-wildcard-ask",
+    "wz-session-core/carries-scout-wildcard-ask",
+]
 # `z_get` and the querier, the requesting end of a query.
 query = ["wz-capi-core/query"]
 # `z_declare_queryable` and the replies, the answering end of a query.

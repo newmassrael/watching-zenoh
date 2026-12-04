@@ -1778,6 +1778,40 @@ config WZ_POLICY_SCOUT_GROUP_SOCKET_ALLOWS_ON
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
+config WZ_POLICY_SCOUT_WILDCARD_ASK
+	bool "scout-wildcard-ask"
+	default y if !WZ_POLICY_RUN_TIME_SELECTION
+	depends on WZ_CAP_SCOUT_WILDCARD_ASK
+	help
+	  Whether a scouting window of a host that lists no multicast interface asks on
+	  one socket bound to the family wildcard on an ephemeral port, its egress left
+	  to the kernel. Off, as zenoh-pico's scout, such a window has no socket to ask
+	  on: it finds nobody unless it reads the scouting group's own socket
+	  (scout-group-socket). On, as zenoh's and zenoh-c's scout, it asks on the
+	  wildcard socket and reads the Hellos that answer it there. A host that lists an
+	  interface asks on that interface's socket either way. A build without the
+	  scout-wildcard-ask capability has only off.
+	  Upstream: zenoh-pico's scout opens a link per interface and fails with none
+	  (`vendor/zenoh-pico/src/session/scout.c` @
+	  `return _z_scout_links_size(&scout->_links) > 0 ? _Z_RES_OK : _Z_ERR_TRANSPORT_OPEN_FAILED;`).
+
+config WZ_POLICY_SCOUT_WILDCARD_ASK_ALLOWS_OFF
+	bool "scout-wildcard-ask allows off" if WZ_POLICY_SCOUT_WILDCARD_ASK
+	default y
+	help
+	  Whether `off` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_SCOUT_WILDCARD_ASK_ALLOWS_ON
+	bool "scout-wildcard-ask allows on" if !WZ_POLICY_SCOUT_WILDCARD_ASK
+	default y
+	depends on WZ_CAP_SCOUT_WILDCARD_ASK
+	help
+	  Whether `on` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
 config WZ_POLICY_SCOUT_RX_VERDICTS
 	bool "scout-rx-verdicts"
 	default y if !WZ_POLICY_RUN_TIME_SELECTION

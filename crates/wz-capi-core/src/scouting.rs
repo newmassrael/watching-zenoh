@@ -113,7 +113,7 @@ fn scout_window(
     policy: &SessionPolicy,
 ) -> Vec<ScoutedHello> {
     use wz_runtime_tokio::scouting_fanout::{
-        bind_scout_sockets, scout_interface_addresses, ScoutFanOut,
+        asks_on_the_wildcard, bind_scout_sockets, scout_interface_addresses, ScoutFanOut,
     };
     use wz_runtime_tokio::scouting_glue::drive_scouting_until_resolved;
 
@@ -143,10 +143,15 @@ fn scout_window(
         // `_z_udp_unicast_interface_iterator_next(&iter)`), and this is the same
         // window, so it asks the same way. A build that cannot enumerate or
         // cannot pin offers nothing and the group socket asks alone, which is
-        // the pre-R2611 behaviour kept as a floor.
-        let locals = scout_interface_addresses().unwrap_or_default();
+        // the pre-R2611 behaviour kept as a floor. A walk that found no interface asks on the
+        // wildcard only where the ask says (`scout-wildcard-ask`): zenoh's scout takes `[::]`
+        // (`zenoh/src/net/runtime/orchestrator.rs` @ `vec![Ipv6Addr::UNSPECIFIED.into()]`),
+        // zenoh-pico's finds nobody.
+        let walked = scout_interface_addresses();
+        let wildcard = asks_on_the_wildcard(walked.as_deref(), ask.wildcard);
+        let locals = walked.unwrap_or_default();
         let (asking, refused) =
-            bind_scout_sockets(ask.group, ask.port, &locals, None, policy).await;
+            bind_scout_sockets(ask.group, ask.port, &locals, None, policy, wildcard).await;
         // The shape `over` returns is REPORTED by `over` itself, at the one
         // place that knows it — this crate carries no logger, and a value
         // dropped here would make "the survey found nothing" and "the Scout
@@ -211,8 +216,8 @@ mod tests {
 
     use wz_session_core::ext_admit::{ChainRules, ScoutingExtRule};
 
-    /// An ask of a survey of routers and peers for a second, with each of the four the policies
-    /// state off, as zenoh-pico's scout leaves them.
+    /// An ask of a survey of routers and peers for a second, with each of what the policies state
+    /// off, as zenoh-pico's scout leaves them.
     fn ask() -> ScoutAsk {
         ScoutAsk {
             group: std::net::IpAddr::from([224, 0, 0, 224]),
@@ -224,6 +229,7 @@ mod tests {
             rx_verdicts: false,
             chains: ScoutingExtRule::Refuse,
             chain_rules: ChainRules::Pico,
+            wildcard: false,
         }
     }
 

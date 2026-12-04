@@ -42,6 +42,11 @@ pub struct ScoutAsk {
     /// The rules a Hello's extension chain is judged by: C33's as well under the session's
     /// `ext-body-rules` policy (`ChainRules::under`); off, as zenoh-pico's scout, zenoh-pico's.
     pub chain_rules: ChainRules,
+    /// Whether a window whose interface walk found no interface asks on the family wildcard: the
+    /// session's `scout-wildcard-ask` policy. Off, as zenoh-pico's scout, such a window asks
+    /// nobody; on, as zenoh's, it asks on `[::]`. A build that cannot walk the interfaces asks
+    /// on the wildcard whatever this says.
+    pub wildcard: bool,
 }
 
 impl ScoutAsk {
@@ -50,8 +55,10 @@ impl ScoutAsk {
     /// under the session's `scout-group-socket` policy, a datagram it does not take for its
     /// verdict only under its `scout-rx-verdicts` policy, a Hello past an unknown mandatory
     /// extension only under its `scouting-ext-read-past` policy, and a Hello's chain by C33's rules
-    /// only under its `ext-body-rules` policy, each of which zenoh-pico's scout leaves off. Every
-    /// ABI's scout and every engine's window takes the ask this makes, so the four read one way.
+    /// only under its `ext-body-rules` policy, and on the family wildcard with no interface to ask
+    /// on only under its `scout-wildcard-ask` policy, each of which zenoh-pico's scout leaves
+    /// off. Every ABI's scout and every engine's window takes the ask this makes, so the four read
+    /// one way.
     pub fn under(
         (group, port): (IpAddr, u16),
         what: u8,
@@ -69,6 +76,7 @@ impl ScoutAsk {
             rx_verdicts: policy.scout_rx_verdicts(),
             chains: ScoutingExtRule::under(policy),
             chain_rules: ChainRules::under(policy),
+            wildcard: policy.scout_wildcard_ask(),
         }
     }
 }
@@ -95,5 +103,6 @@ mod tests {
         assert!(!ask.rx_verdicts);
         assert_eq!(ask.chains, ScoutingExtRule::Refuse);
         assert_eq!(ask.chain_rules, ChainRules::Pico);
+        assert_eq!(ask.wildcard, SessionPolicy::defaults().scout_wildcard_ask());
     }
 }

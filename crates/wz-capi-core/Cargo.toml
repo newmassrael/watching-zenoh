@@ -138,6 +138,9 @@ default = [
     "scout-group-socket",
     # A scouting window's verdicts on what it does not take (`scout-rx-verdicts`).
     "scout-rx-verdicts",
+    # A scouting window's wildcard ask socket on a host that lists no interface
+    # (`scout-wildcard-ask`).
+    "scout-wildcard-ask",
     # wz's own doors of the pico ABI that were in every build before each had a feature of its own
     # (`deploy/wz-config.toml`): on here as they are declared.
     "session-step",
@@ -500,6 +503,10 @@ scout-group-socket = []
 # classifies under the session's policy of that name, so the feature only carries the capability's
 # name.
 scout-rx-verdicts = []
+# A scouting window's ask socket bound to the family wildcard where the host lists no multicast
+# interface (`wz-capi-c/scout-wildcard-ask`, deploy/wz-config.toml): this engine's window binds it
+# under the session's policy of that name (`scouting`), which the carrier lets a session turn on.
+scout-wildcard-ask = ["wz-session-core/carries-scout-wildcard-ask"]
 # A unicast `udp/` endpoint a peer listens on (`wz-capi-pico/udp-listen`): this engine's runtime
 # listens on `udp/` whatever is named, so the feature only carries the capability's name.
 udp-listen = []

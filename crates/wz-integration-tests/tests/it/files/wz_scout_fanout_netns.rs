@@ -133,7 +133,9 @@ async fn in_a_netns_the_fan_out_reaches_an_interface_the_default_route_does_not(
         "the veth must be IN the enumeration or this leg is not testing the \
          fan-out; got {locals:?}"
     );
-    let (ask, refused) = bind_scout_sockets(IpAddr::V4(GROUP), PORT, &locals, None, &policy).await;
+    let wildcard = policy.scout_wildcard_ask();
+    let (ask, refused) =
+        bind_scout_sockets(IpAddr::V4(GROUP), PORT, &locals, None, &policy, wildcard).await;
     let group_socket =
         UdpDriver::bind_multicast_tx(GROUP, PORT, McastSocketConfig::of_policy(&policy))
             .await

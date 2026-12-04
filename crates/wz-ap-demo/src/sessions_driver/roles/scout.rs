@@ -32,7 +32,7 @@ use wz::runtime_tokio::config::scout_multicast_socket;
 use wz::runtime_tokio::runtime_impl::TokioTime;
 #[cfg(feature = "scouting-active")]
 use wz::runtime_tokio::scouting_fanout::{
-    bind_scout_sockets, scout_interface_addresses, ScoutFanOut,
+    asks_on_the_wildcard, bind_scout_sockets, scout_interface_addresses, ScoutFanOut,
 };
 #[cfg(feature = "scouting-active")]
 use wz::runtime_tokio::scouting_glue::{
@@ -162,15 +162,18 @@ fn play(_ctx: Ctx) -> Play {
 #[cfg(feature = "scouting-active")]
 async fn bind_window(group: SocketAddr, socket: &ScoutSocketArgs) -> Result<ScoutFanOut, String> {
     let (group_ip, port) = (group.ip(), group.port());
-    let locals = if socket.interface.is_some() {
-        Vec::new()
+    let walked = if socket.interface.is_some() {
+        None
     } else {
-        scout_interface_addresses().unwrap_or_default()
+        scout_interface_addresses()
     };
     // The snapshot of a sessions document's node, which has no `zext` member: every socket of the
     // window is opened under it.
     let policy = crate::args::resolve_policy();
-    let (mut ask, refused) = bind_scout_sockets(group_ip, port, &locals, socket.ttl, &policy).await;
+    let wildcard = asks_on_the_wildcard(walked.as_deref(), policy.scout_wildcard_ask());
+    let locals = walked.unwrap_or_default();
+    let (mut ask, refused) =
+        bind_scout_sockets(group_ip, port, &locals, socket.ttl, &policy, wildcard).await;
     if ask.is_empty() {
         let one = UdpDriver::bind_multicast_tx(group_ip, port, socket.as_socket_config(&policy))
             .await

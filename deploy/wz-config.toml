@@ -1167,6 +1167,23 @@ abis = ["core", "pico"]
 implies = []
 help = "A scouting window classifies each datagram it does not take as a Hello (its own Scout looped back, another node's Scout, a Hello with no locator, an unknown message, bytes that do not decode), counts it by verdict and logs it at the verdict's severity (wz-own). Off, a window counts what it did not take in one count, as zenoh-pico's scout names one error; a datagram not taken is dropped either way."
 
+# A scouting window of a host that lists no multicast interface asks on one socket bound to the
+# family wildcard, as zenoh's scout does: with no interface it takes `[::]`
+# (`zenoh/src/net/runtime/orchestrator.rs` @ `vec![Ipv6Addr::UNSPECIFIED.into()]`) and binds its
+# ask socket to the wildcard on an ephemeral port (`zenoh/src/api/scouting.rs` @
+# `Runtime::bind_ucast_port(iface, multicast_ttl).ok()`). zenoh-pico's scout opens a link per
+# interface and fails with none, and the pico ABI's cooperative window has no such socket, so the
+# pico ABI does not have the capability and its sessions ask as zenoh-pico's. A behaviour of the
+# tokio engine's window, not a door, so it implies nothing, as `scout-group-socket`.
+[[capability]]
+id = "scout-wildcard-ask"
+kconfig = "WZ_CAP_SCOUT_WILDCARD_ASK"
+os_needs = ["multicast"]
+upstream_on = ["zenoh", "zenoh-c"]
+abis = ["core", "c"]
+implies = []
+help = "A scouting window of a host that lists no multicast interface asks on one socket bound to the family wildcard, its egress left to the kernel, as zenoh's scout does. Off, as zenoh-pico's scout, such a window has no socket to ask on and finds nobody unless it reads the scouting group's own socket."
+
 # A clock the application registers (the observation plane's time, a clock with a quality): a
 # hardware clock or a time
 # master the device has, which the node reads in place of the system clock. wz's own door, with no
@@ -7482,6 +7499,37 @@ capability has only off.
 '''
 
 [[policy]]
+id = "scout-wildcard-ask"
+kind = "bool"
+kconfig = "WZ_POLICY_SCOUT_WILDCARD_ASK"
+default = "off"
+capability = "scout-wildcard-ask"
+upstream = "zenoh-pico's scout opens a link per interface and fails with none (`vendor/zenoh-pico/src/session/scout.c` @ `return _z_scout_links_size(&scout->_links) > 0 ? _Z_RES_OK : _Z_ERR_TRANSPORT_OPEN_FAILED;`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+wire = "visible"
+since = 2
+help = '''
+Whether a scouting window of a host that lists no multicast interface asks on
+one socket bound to the family wildcard on an ephemeral port, its egress left
+to the kernel. Off, as zenoh-pico's scout, such a window has no socket to ask
+on: it finds nobody unless it reads the scouting group's own socket
+(scout-group-socket). On, as zenoh's and zenoh-c's scout, it asks on the
+wildcard socket and reads the Hellos that answer it there. A host that lists an
+interface asks on that interface's socket either way. A build without the
+scout-wildcard-ask capability has only off.
+'''
+
+[policy.original_default]
+# zenoh's scout asks on `[::]` when it finds no multicast interface
+# (`zenoh/src/net/runtime/orchestrator.rs` @ `vec![Ipv6Addr::UNSPECIFIED.into()]`), and zenoh-c's
+# `z_scout` is zenoh's, which binds that ask socket to the wildcard (`zenoh/src/api/scouting.rs` @
+# `Runtime::bind_ucast_port(iface, multicast_ttl).ok()`).
+zenoh = "on"
+zenoh-c = "on"
+
+[[policy]]
 id = "scout-rx-verdicts"
 kind = "bool"
 kconfig = "WZ_POLICY_SCOUT_RX_VERDICTS"
@@ -7907,6 +7955,7 @@ advanced-node-clock = "off"
 advanced-time-grammar = "off"
 advanced-miss-self-retract = "off"
 scout-group-socket = "off"
+scout-wildcard-ask = "off"
 scout-rx-verdicts = "off"
 scouting-ext-read-past = "off"
 tx-probe = "off"
@@ -7982,6 +8031,7 @@ advanced-node-clock = "off"
 advanced-time-grammar = "off"
 advanced-miss-self-retract = "off"
 scout-group-socket = "off"
+scout-wildcard-ask = "off"
 scout-rx-verdicts = "off"
 scouting-ext-read-past = "off"
 tx-probe = "off"
@@ -8054,6 +8104,7 @@ advanced-node-clock = "on"
 advanced-time-grammar = "on"
 advanced-miss-self-retract = "on"
 scout-group-socket = "on"
+scout-wildcard-ask = "on"
 scout-rx-verdicts = "on"
 scouting-ext-read-past = "on"
 tx-probe = "on"

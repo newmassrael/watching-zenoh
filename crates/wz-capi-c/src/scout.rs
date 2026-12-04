@@ -771,4 +771,25 @@ mod tests {
             assert!(z_string_array_get(std::ptr::null(), 0).is_null());
         }
     }
+
+    /// A scout of this ABI asks on the family wildcard with no interface to ask on, as zenoh-c's
+    /// `z_scout`, where the build's domain holds `scout-wildcard-ask` on and its environment
+    /// states nothing: it opens at zenoh-c's own value, not the declared default, which is
+    /// zenoh-pico's. A build without the capability holds only off. Turned red by a scout resolved
+    /// over the declared default rather than the ABI's original (`crate::session::STANDS_IN_FOR`).
+    #[test]
+    fn a_scout_asks_on_the_wildcard_as_zenoh_cs_where_the_build_holds_it() {
+        use wz_session_core::policy::{ScoutWildcardAsk, SessionPolicy};
+        let policy = wz_capi_core::open_plan::resolve_policy(None, crate::session::STANDS_IN_FOR);
+        let group = std::net::IpAddr::from([224, 0, 0, 224]);
+        let ask = ScoutAsk::under((group, 7446), 3, None, 100, &policy);
+        let holds_on = SessionPolicy::defaults()
+            .select_scout_wildcard_ask(ScoutWildcardAsk::On)
+            .is_ok();
+        #[cfg(not(feature = "scout-wildcard-ask"))]
+        assert!(!holds_on, "a build without the capability holds only off");
+        if !ScoutWildcardAsk::STATED {
+            assert_eq!(ask.wildcard, holds_on);
+        }
+    }
 }

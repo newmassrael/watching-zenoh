@@ -43,6 +43,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("advanced-periodic-at-declare", &["core", "pico", "c"]),
     ("scout-group-socket", &["core", "pico"]),
     ("scout-rx-verdicts", &["core", "pico"]),
+    ("scout-wildcard-ask", &["core", "c"]),
     ("clock-source", &["core", "pico", "c"]),
     ("event-ring", &["core", "pico", "c"]),
     ("supervision", &["core", "pico", "c"]),
@@ -771,6 +772,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "off",
     ),
     (
+        "scout-wildcard-ask",
+        "WZ_POLICY_SCOUT_WILDCARD_ASK",
+        &["off", "on"],
+        "off",
+    ),
+    (
         "scout-rx-verdicts",
         "WZ_POLICY_SCOUT_RX_VERDICTS",
         &["off", "on"],
@@ -880,6 +887,7 @@ pub const CARRIED: &[(&str, &str)] = &[
         "advanced-miss-self-retract",
     ),
     ("WZ_POLICY_SCOUT_GROUP_SOCKET", "scout-group-socket"),
+    ("WZ_POLICY_SCOUT_WILDCARD_ASK", "scout-wildcard-ask"),
     ("WZ_POLICY_SCOUT_RX_VERDICTS", "scout-rx-verdicts"),
     ("WZ_POLICY_SCOUTING_EXT_READ_PAST", "scouting-ext-read-past"),
     ("WZ_POLICY_TX_PROBE", "tx-probe"),
@@ -919,8 +927,11 @@ pub const ORIGINALS: &[(&str, &str)] =
 
 /// Each policy whose value in an original's own build is not its declared default: its
 /// environment name, the original and that value.
-pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] =
-    &[("WZ_POLICY_HANDSHAKE_COOKIE", "zenoh-pico", "fixed")];
+pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
+    ("WZ_POLICY_HANDSHAKE_COOKIE", "zenoh-pico", "fixed"),
+    ("WZ_POLICY_SCOUT_WILDCARD_ASK", "zenoh-c", "on"),
+    ("WZ_POLICY_SCOUT_WILDCARD_ASK", "zenoh", "on"),
+];
 
 /// The features through which a build on the cooperative engine selects a policy after
 /// it; a build on the tokio engine always does.
