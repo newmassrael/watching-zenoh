@@ -117,7 +117,8 @@ fn re(pattern: &str) -> Re {
 }
 
 /// A function name that is the end of the program (a panic).
-static COLD: LazyLock<Re> = LazyLock::new(|| {
+/// A function no bound counts: a panic path, which ends in an abort and is cold.
+pub(crate) static COLD: LazyLock<Re> = LazyLock::new(|| {
     re(r"panic|unwrap_failed|expect_failed|rust_begin_unwind|index_fail|slice_(?:start|end)_index")
 });
 static HEAD: LazyLock<Re> = LazyLock::new(|| re(r"^([0-9a-f]{8}) <(.*)>:$"));
@@ -131,11 +132,9 @@ static SUB_REG: LazyLock<Re> = LazyLock::new(|| re(r"\bsub(?:\.w)?\s+sp,\s*sp,\s
 static PREDEC: LazyLock<Re> = LazyLock::new(|| re(r"\bstr(?:\.w)?\s+\w+,\s*\[sp,\s*#-(\d+)\]!"));
 static CALL: LazyLock<Re> = LazyLock::new(|| re(r"\t(?:bl|b|b\.w)\t([0-9a-f]+) <"));
 /// A call through a register, `blx rN` or the tail call `bx rN`; `bx lr` is a return.
-static INDIRECT: LazyLock<Re> = LazyLock::new(|| {
-    re(
-        r"\tbl?x(?:eq|ne|cs|hs|cc|lo|mi|pl|vs|vc|hi|ls|ge|lt|gt|le|al)?(?:\.n|\.w)?\s+(?:r\d+|sl|fp|ip)\s*$",
-    )
-});
+/// A call through a register: a `blx`, or a `bx` to any register but `lr`.
+pub(crate) const REGISTER_CALL: &str = r"bl?x(?:eq|ne|cs|hs|cc|lo|mi|pl|vs|vc|hi|ls|ge|lt|gt|le|al)?(?:\.n|\.w)?\s+(?:r\d+|sl|fp|ip)\s*$";
+static INDIRECT: LazyLock<Re> = LazyLock::new(|| re(&format!(r"\t{REGISTER_CALL}")));
 
 /// `int(text)` of the decimal digits a pattern captured (difference 3).
 fn int(text: &str) -> i64 {
