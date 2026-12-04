@@ -13710,15 +13710,18 @@ layer_c1co_pico_client_dials_a_listener() {
         --features "os-host,peer,multi-thread,link-udp,connectivity,object-pool,link-admission" \
         "${WZ_TEST_ARGS[@]}" || return 1
     # The `tls/` link on the cooperative engine, reached through the exported `z_*` symbols (step
-    # T4 of L6, `crates/wz-capi-pico/tests/tls_coop_roundtrip.rs`): a listener presents a chain and
-    # a dial that trusts it opens a session that carries a put each way, by the inline keys and by
-    # the path keys whose files the library's host layer reads, and a dial that trusts another
-    # certificate, or names an empty roots file or none, does not open. `tls-mbedtls` is the
-    # cooperative engine's secure channel (Mbed TLS built from the pinned submodules), so there is
-    # no tokio engine in this build; with the link left out of the stack the listener itself is
-    # refused and all four tests fail.
+    # T4 of L6, `crates/wz-capi-pico/tests/it/files/tls_coop_roundtrip.rs`, every test of the file
+    # as `wz_test_args` selects them): a listener presents a chain and a dial that trusts it opens
+    # a session that carries a put each way, by the inline keys and by the path keys whose files
+    # the library's host layer reads; a dial that trusts another certificate, or names an empty
+    # roots file or none, does not open; the server's name is checked unless a key turns it off; a
+    # locator's own keys make its dial and its listen; a locator that names a host is resolved and
+    # checked against that name; and two locators of one address each take their own keys.
+    # `tls-mbedtls` is the cooperative engine's secure channel (Mbed TLS built from the pinned
+    # submodules), so there is no tokio engine in this build; with the link left out of the stack
+    # the listener itself is refused and all eleven tests fail.
     wz_test_args wz-capi-pico tls_coop_roundtrip
-    _runci_guarded_test "C1co tls os-host" 4 \
+    _runci_guarded_test "C1co tls os-host" 11 \
         cargo test -p wz-capi-pico --no-default-features \
         --features "tls-mbedtls,peer,multi-thread,link-udp,object-pool" \
         "${WZ_TEST_ARGS[@]}" || return 1
@@ -15789,7 +15792,9 @@ layer_c1n_mcu_session_acceptor() {
     # without this they ran nowhere. Counted from the source, not printed: 35 in `faces::` (28
     # without `listen`).
     # 35 -> 38 (2026-11-26, printed by guarded_count_gate.py --range 913bfef90..3fccf599e): the cases this filter selects grew while the hosted lane stopped at an earlier red.
-    _runci_guarded_test "C1n coop listening faces" 38 \
+    # 38 -> 39: `faces::tests::every_address_of_a_host_is_dialled_as_its_endpoint`, compiled under
+    # `dial-in-flight`, which this leg keeps on as the crate's default.
+    _runci_guarded_test "C1n coop listening faces" 39 \
         cargo test -p wz-runtime-coop --features alloc,wz-session-core/alloc,session-unicast,listen \
         --lib faces:: --quiet || return 1
     _runci_guarded_test "C1n entropy port" 3 \
