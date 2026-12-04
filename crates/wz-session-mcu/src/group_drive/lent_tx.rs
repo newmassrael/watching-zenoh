@@ -32,7 +32,7 @@ use wz_session_core::stats::TransportStats;
 #[cfg(not(feature = "session-slot"))]
 use super::driver::try_batch;
 use super::driver::GroupBatch;
-#[cfg(not(all(feature = "alloc", not(feature = "session-slot"))))]
+#[cfg(feature = "session-slot")]
 use super::FIXED_DATAGRAM_BYTES;
 use super::{GroupLinkDriver, GroupTxCore, GroupTxPace, LentPort};
 
@@ -145,7 +145,7 @@ fn store_budget(transport_budget: Option<u16>) -> Option<u16> {
     {
         transport_budget
     }
-    #[cfg(not(all(feature = "alloc", not(feature = "session-slot"))))]
+    #[cfg(feature = "session-slot")]
     {
         let fixed = u16::try_from(FIXED_DATAGRAM_BYTES).unwrap_or(u16::MAX);
         Some(transport_budget.map_or(fixed, |budget| budget.min(fixed)))

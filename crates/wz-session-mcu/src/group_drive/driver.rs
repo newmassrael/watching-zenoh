@@ -43,13 +43,10 @@ use super::GroupTxPace;
 pub const FIXED_DATAGRAM_BYTES: usize = 1500 - 20 - 8;
 
 /// The bytes a group's send place writes its batch into: on the heap, allocated once at the
-/// group's join, where the build has one beside no session slot.
+/// group's join, where the build has one beside no session slot. A build with neither has no
+/// task pool, which `wz-runtime-coop` refuses, so it needs no form here.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 pub(super) type GroupBatch = alloc::boxed::Box<[u8]>;
-/// See the heap form of this alias: one datagram of fixed size, by value in the transmit state,
-/// where the build has no heap.
-#[cfg(all(not(feature = "alloc"), not(feature = "session-slot")))]
-pub(super) type GroupBatch = [u8; FIXED_DATAGRAM_BYTES];
 /// See the heap form of this alias: one datagram of fixed size in a place the image declares
 /// (`super::TransmitPlace`), held by the transmit state while it lives.
 #[cfg(feature = "session-slot")]
@@ -59,13 +56,6 @@ pub(super) type GroupBatch = super::lent_tx::PlacedBatch;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 pub(super) fn try_batch(len: usize) -> Option<GroupBatch> {
     Some(zeroed_bytes(len)?.into_boxed_slice())
-}
-
-/// The batch of a group, of one datagram of fixed size, which holds the group's batch to it.
-#[cfg(all(not(feature = "alloc"), not(feature = "session-slot")))]
-pub(super) fn try_batch(len: usize) -> Option<GroupBatch> {
-    let _ = len;
-    Some([0; FIXED_DATAGRAM_BYTES])
 }
 
 /// How a group's driver reaches the group's socket.
