@@ -7496,7 +7496,8 @@ layer_c1bb_cargo_test_qos() {
     # 39 -> 40, READ off the command, which printed 40: the lane-size test
     # in `link::tests` (`a_lane_is_bounded_in_units_and_a_session_without_qos_has_one`).
     # 40 -> 44 (2026-11-26, printed by guarded_count_gate.py --range 913bfef90..3fccf599e): the cases this filter selects grew while the hosted lane stopped at an earlier red.
-    _runci_guarded_test C1bb 44 cargo test -p wz-session-core --features transport-qos,transport-fragmentation,transport-batching,reassembly,session-multicast --lib qos --quiet \
+    # 44 -> 46 (2026-12-04, printed on a build host at 780ff127a): the cases this filter selects grew while the hosted lane stopped at an earlier red.
+_runci_guarded_test C1bb 46 cargo test -p wz-session-core --features transport-qos,transport-fragmentation,transport-batching,reassembly,session-multicast --lib qos --quiet \
         || return 1
     (cd crates \
         && cargo clippy -p wz-session-core --all-targets --features transport-qos,transport-fragmentation,transport-batching,reassembly,session-multicast --quiet -- -D warnings \
@@ -14387,7 +14388,9 @@ layer_c1p_multicast() {
     # beside them; C1p was not reached on hosted since.
     # 65 -> 67 (2026-11-22, measured by guarded_count_gate.py): the cases this filter selects grew and the count stayed; the hosted lane stopped at an earlier guard, so it went unseen.
     # 67 -> 64 (2026-11-26, printed by guarded_count_gate.py --range 913bfef90..3fccf599e): 67 was never what this ran; a5a22d875 and 913bfef90 list 63, and 69aa400a9 added one.
-    _runci_guarded_test C1p 64 cargo test -p wz-session-core --features session-multicast --lib multicast --quiet \
+    # 64 -> 71 (2026-12-04, printed on a build host at 780ff127a): the cases this filter selects
+    # grew while the hosted lane stopped at an earlier red.
+    _runci_guarded_test C1p 71 cargo test -p wz-session-core --features session-multicast --lib multicast --quiet \
         || return 1
     # R2928 — 63 -> 64, the printed number: of the four `multicast_tx::push_tests`
     # only the no-room case compiles here; the rest need `codec-response-final`
@@ -14420,7 +14423,14 @@ layer_c1p_multicast() {
     # 102 -> 109 (2026-11-22, measured by guarded_count_gate.py): the cases this filter selects grew and the count stayed; the hosted lane stopped at an earlier guard, so it went unseen.
     # 109 -> 111 (2026-11-26, printed by guarded_count_gate.py --range 913bfef90..3fccf599e): the cases this filter selects grew while the hosted lane stopped at an earlier red.
     # 111 -> 112 (2026-11-26, printed by guarded_count_gate.py --range 2435165c4..108afaa0d): the group reservation's datagram count (multicast_tx push_tests).
-    _runci_guarded_test C1p 112 cargo test -p wz-session-core --features session-multicast,reassembly,codec-push,codec-join --lib multicast --quiet \
+    # 112 -> 127 (2026-12-04, printed on a build host at 780ff127a), and the arm names three more
+    # features. At 112 this arm printed 102: eighteen multicast_tx cases went with the group's
+    # queue (4938f518e8) and the role test with the role's type (26d97d298b), both on purpose,
+    # but the eight `fragment_pipeline` cases this arm exists to reach (R2417) went because
+    # cb6d869311 gated that module on storage-profile, codec-frame and codec-close too, which
+    # this arm did not name; no other arm names them either. With the three named the module
+    # compiles and runs again (127 passed, the eight among them).
+    _runci_guarded_test C1p 127 cargo test -p wz-session-core --features session-multicast,reassembly,codec-push,codec-join,storage-profile,codec-frame,codec-close --lib multicast --quiet \
         || return 1
     # R311y633 (§17.6 / §11.2) — the arm that BUILDS `multicast_rx` and RUNS it.
     # The two arms above omit `codec-close`, and `pub mod multicast_rx` is gated
