@@ -13449,6 +13449,35 @@
       "carry_forward_bullets": [
         "Import both seams and call them when SCE order step 8 translates a seam invoke; move the 18 timers to target #_internal when SCE translates a delayed internal send; add the timed run when SCE writes a per-document timed module; first formal models --record run after SCE item 697. D-d (wait_at_most in crates/wz-capi-pico/src/ffi.rs returns on any session's callback) is still open."
       ]
+    },
+    "Round 4942": {
+      "decision_summary": "A refusal of the engine port stays one byte in every build (P10). With key-set-closed built, as the release profiles build it, KeyNotDeclared carried the key gate's reason, a second one-byte payload beside the statement NotHonoured carries, so the port's size assertion failed to compile and no Windows release package was built. A key refusal is now named by its cause alone, KeyOutsideSet or KeyRoleUndeclared, the two the C ABI answers (ZEXT_ERR_KEY_OUTSIDE_SET, ZEXT_ERR_KEY_ROLE_UNDECLARED); the gate's own reason stays counted by the gate. The same round clears the clippy reds of wz-capi-pico's default build: reannounce's interest-answer arm counted with arithmetic, transfer_rows took eight arguments there, and erased_socket's lend pointer type was too complex.",
+      "changes_bullets": [
+        "wz-capi-port Refusal: KeyNotDeclared(key_gate::Refusal) becomes KeyOutsideSet and KeyRoleUndeclared, with From<key_gate::Refusal>; Display and the cause test cover both",
+        "wz-capi-coop and wz-capi-core admit_declared map the gate's refusal with Refusal::from",
+        "wz-capi-pico refusal_code answers the two causes directly; its test reads them at four doors",
+        "wz-capi-coop tests::key_set match the two causes",
+        "wz-capi-coop replay: reannounce counts the faces that took it with filter/count; transfer_rows takes the face it tells as TransferTo",
+        "wz-runtime-coop erased_socket: type LendRecv for the lend pointer",
+        "docs/c-abi-architecture.md P10 and docs/design/zext-key-routes.md say how the byte holds"
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-port --lib refusal: 4 passed",
+        "cargo test -p wz-capi-coop --features key-set-closed --lib tests::key_set::: 2 passed (compiles the port with the closed key set, where the size assertion failed before)",
+        "cargo test -p wz-capi-pico --features key-set-closed --lib refusal: 32 passed",
+        "cargo check -p wz-capi-core --features key-set-closed --tests: rc 0",
+        "cargo test -p wz-capi-coop --features interest-answer --lib -- replay link_sets interest reannounce: 40 passed",
+        "cargo clippy -D warnings, --all-targets: wz-capi-port, wz-runtime-coop, wz-capi-coop, wz-capi-core, wz-capi-pico (red before at replay.rs:816 and :1617); wz-capi-coop --features interest-answer,key-set-closed: all rc 0",
+        "prose_named_identifier_gate --check: OK"
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The Windows release package build is rerun on the Windows host at the landed SHA (x64 then x86, both release profiles)",
+        "No lane compiled wz-capi-port with key-set-closed per landing: the coop key_set leg does, run by digest only; a release-profile cargo check per landing would have caught the assertion"
+      ]
     }
   },
   "inventory_entries": {
