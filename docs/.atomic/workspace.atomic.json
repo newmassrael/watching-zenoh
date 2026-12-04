@@ -13117,6 +13117,22 @@
       "carry_forward_bullets": [
         "Not yet decided in code: Python json's exact integers and NaN against serde_json, strict UTF-8 of cargo metadata output, and a format check that reaches the gate files build.rs declares (cargo fmt does not follow them). The wiring still calls the Python gates and planner; it switches gate by gate as parity holds."
       ]
+    },
+    "Round 4923": {
+      "decision_summary": "Repay the red of wz-session-core's all-features test build. The shared-memory query tests called accessor methods on QueryRef, which is a plain record of public fields; the tests now read the fields, and QueryRef gains no methods.",
+      "changes_bullets": [
+        "session-core: the shm query tests read the query record's fields"
+      ],
+      "verification_bullets": [
+        "The six shm_value_tests passed by name with every feature of wz-session-core; its all-features library tests and integration targets compiled. Every other lane runs once after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
