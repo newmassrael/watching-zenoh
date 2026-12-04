@@ -1224,7 +1224,7 @@ fn pico_crate(meta: &Value, tree: &Tree) -> Result<(Place, BTreeSet<String>), St
 }
 
 /// `cargo_workspaces.metadata("crates")`: `cargo metadata --all-features` of `crates/`.
-fn metadata(cx: &Context) -> Result<Value, String> {
+pub fn metadata(cx: &Context) -> Result<Value, String> {
     let corpus = cx.corpus().map_err(|e| e.to_string())?;
     let root = std::fs::canonicalize(cx.root()).unwrap_or_else(|_| cx.root().to_path_buf());
     let manifest = root.join("crates").join("Cargo.toml");
