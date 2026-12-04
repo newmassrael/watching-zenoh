@@ -10,10 +10,10 @@
 //! subscriber's) is its owner's to end and join (`SessionEngine::cancel_gets_of`), as zenoh-pico's
 //! close leaves it, and is not counted here.
 
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::{Condvar, Mutex, PoisonError};
 
 #[cfg(any(feature = "query", feature = "liveliness-get"))]
-use std::sync::Weak;
+use std::sync::{Arc, Weak};
 #[cfg(any(feature = "query", feature = "liveliness-get"))]
 use wz_capi_port::ReplyCallback;
 #[cfg(any(feature = "query", feature = "liveliness-get"))]
@@ -126,6 +126,7 @@ struct Counted {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
 
     /// A join returns at once with nothing counted, and after the last counted callback was let
     /// go of, its drop over by then; an owner's get is not counted. Turned red by a count let go
