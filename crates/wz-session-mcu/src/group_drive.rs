@@ -285,7 +285,7 @@ use wz_session_core::multicast_reply_sink::MulticastReplyEnqueue;
     )
 )]
 mod tx_state;
-pub use tx_state::{GroupTxAnswers, GroupTxCore, GroupTxCounts, GroupTxPace};
+pub use tx_state::{GroupTxCore, GroupTxCounts, GroupTxPace};
 // The stage a host's producers push onto framed and numbered, as the tokio engine's producers push
 // onto its group's pipeline: the heap profile's, the transmit state shared with the group's face.
 #[cfg(all(
@@ -312,7 +312,7 @@ mod stage;
     not(feature = "session-slot"),
     feature = "codec-push"
 ))]
-pub use stage::{GroupLink, GroupLinkCell, GroupSender, GroupTxStage, HeldDriver};
+pub use stage::{GroupLink, GroupLinkCell, GroupSender, HeldDriver};
 // A group's send socket as the driver of the link its transmit state sends on: reached through the
 // link the group's face shares, or through the transport its holder lends for a call.
 mod driver;
@@ -333,10 +333,6 @@ mod lent_tx;
 #[cfg(feature = "session-slot")]
 pub use lent_tx::TransmitPlace;
 pub use lent_tx::{AtOnce, GroupTransmit, LentCore, LentDriver, LentRuntime, LentSink, LentStore};
-// What a group's holder and its session share, made as one value the holder places where the group
-// is joined.
-mod shared;
-pub use shared::{GroupShared, JoinCells};
 
 /// R311ma/R311mb/R311md — the no_std multicast reply backing: the MCU
 /// [`MulticastReplyEnqueue`] provider for the shared generic
@@ -383,8 +379,8 @@ pub use shared::{GroupShared, JoinCells};
 /// The queue frames nothing and numbers nothing: its items are framed, and given their sequence
 /// numbers, as the loop takes them, in the order they were queued. A host whose producers frame
 /// and number their own messages against lanes bounded as the tokio engine's group pipeline is
-/// pushes them onto a `GroupTxStage` instead, which bounds the replies put on it by the same
-/// limit.
+/// sends them through a `GroupTxCore` it places itself instead, which bounds the replies sent
+/// through it by the same limit.
 #[cfg(all(
     not(feature = "session-slot"),
     feature = "alloc",
@@ -1147,15 +1143,6 @@ enum PumpTx<C: ClockSource> {
     /// The pump's own (`OwnTransmit`), the pump's transport lent to its driver for each call
     /// that sends.
     Own(OwnTransmit<C>),
-    /// The stage the holder's producers send through too (`GroupTxStage::answers`), whose driver
-    /// reaches the transport the group's face shares. The holder places the stage where it keeps
-    /// the group's row, for as long as the program runs it, so the pump borrows nothing of it.
-    #[cfg(all(
-        feature = "alloc",
-        not(feature = "session-slot"),
-        feature = "codec-push"
-    ))]
-    Shared(&'static dyn GroupTxAnswers),
     /// None could be made: the heap refused the driver's buffers or its cell, or the place of
     /// fixed size held another's. The session is lost at its open, before it sends anything.
     Unmade,
@@ -1198,12 +1185,6 @@ impl<C: ClockSource> PumpTx<C> {
     fn offer_held<T: GroupTransport>(&self, transport: &mut T) -> bool {
         match self {
             Self::Own(own) => own.offer_held(transport),
-            #[cfg(all(
-                feature = "alloc",
-                not(feature = "session-slot"),
-                feature = "codec-push"
-            ))]
-            Self::Shared(stage) => stage.offer_held(),
             Self::Unmade => false,
         }
     }
@@ -1212,12 +1193,6 @@ impl<C: ClockSource> PumpTx<C> {
     fn holds(&self) -> bool {
         match self {
             Self::Own(own) => own.holds(),
-            #[cfg(all(
-                feature = "alloc",
-                not(feature = "session-slot"),
-                feature = "codec-push"
-            ))]
-            Self::Shared(stage) => stage.holds(),
             Self::Unmade => false,
         }
     }
@@ -1227,12 +1202,6 @@ impl<C: ClockSource> PumpTx<C> {
     fn lost(&self) -> u32 {
         match self {
             Self::Own(own) => own.lost().saturating_add(own.dropped()),
-            #[cfg(all(
-                feature = "alloc",
-                not(feature = "session-slot"),
-                feature = "codec-push"
-            ))]
-            Self::Shared(stage) => stage.lost().saturating_add(stage.dropped()),
             Self::Unmade => 0,
         }
     }
@@ -1242,12 +1211,6 @@ impl<C: ClockSource> PumpTx<C> {
     fn stats(&self) -> Option<&TransportStats> {
         match self {
             Self::Own(own) => Some(own.stats()),
-            #[cfg(all(
-                feature = "alloc",
-                not(feature = "session-slot"),
-                feature = "codec-push"
-            ))]
-            Self::Shared(stage) => Some(stage.stats()),
             Self::Unmade => None,
         }
     }
@@ -1260,19 +1223,6 @@ impl<C: ClockSource> PumpTx<C> {
             Self::Own(own) => {
                 let _ = own.beacon(transport);
             }
-            #[cfg(all(
-                feature = "alloc",
-                not(feature = "session-slot"),
-                feature = "codec-push"
-            ))]
-            Self::Shared(stage) => {
-                stage.write_join(&mut |join| {
-                    transport.send_to_group(join);
-                    #[cfg(feature = "transport-stats")]
-                    stage.stats().datagram_sent(join.len(), 1);
-                    true
-                });
-            }
             Self::Unmade => {}
         }
     }
@@ -1282,12 +1232,6 @@ impl<C: ClockSource> PumpTx<C> {
     fn batch_flush<T: GroupTransport>(&self, transport: &mut T) {
         match self {
             Self::Own(own) => own.batch_flush(transport),
-            #[cfg(all(
-                feature = "alloc",
-                not(feature = "session-slot"),
-                feature = "codec-push"
-            ))]
-            Self::Shared(stage) => stage.batch_flush(),
             Self::Unmade => {}
         }
     }
@@ -1307,12 +1251,6 @@ impl<C: ClockSource> PumpTx<C> {
     {
         match self {
             Self::Own(own) => own.lend(transport, |state| pull(state, next_tx)),
-            #[cfg(all(
-                feature = "alloc",
-                not(feature = "session-slot"),
-                feature = "codec-push"
-            ))]
-            Self::Shared(stage) => pull(&**stage, next_tx),
             Self::Unmade => {}
         }
     }
@@ -1327,8 +1265,8 @@ impl<C: ClockSource> PumpTx<C> {
     feature = "codec-response-final",
     feature = "liveliness-token"
 ))]
-fn pull<'g, G: FnMut() -> Option<MulticastTxOffer<'g>>>(
-    state: &dyn GroupTxAnswers,
+fn pull<'g, C: ClockSource, G: FnMut() -> Option<MulticastTxOffer<'g>>>(
+    state: &LentCore<C>,
     next_tx: &mut G,
 ) {
     while state.has_reply_slot() {
@@ -1530,10 +1468,6 @@ pub struct MulticastPump<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS:
     // built when `reassembly` is on; otherwise the Fragment arm is a drop.
     #[cfg(feature = "reassembly")]
     reasm: CoopReassembly,
-    // The cells of the join whose meter the transport messages the group receives are spaced on;
-    // `None` for a holder that keeps none.
-    #[cfg(all(feature = "resource-snapshot", not(feature = "session-slot")))]
-    meter: Option<GroupShared<'a>>,
 }
 
 impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
@@ -1583,35 +1517,6 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
         Self::with_pass(table, cfg, policy, runtime, transport, ExecutorPass::Hosted)
     }
 
-    /// [`Self::over`] sending through `stage`, which the group's producers send through framed and
-    /// numbered (`GroupTxStage::push_encoded`): each JOIN advertises the numbers it handed its
-    /// driver, less a frame the driver holds, which each step offers again first; what the pull
-    /// seam yields is sent through it as a reply; and what the group sends and receives is counted
-    /// into its counters, so that one transmit state numbers and counts everything the group sends.
-    #[cfg(all(
-        feature = "alloc",
-        not(feature = "session-slot"),
-        feature = "codec-push"
-    ))]
-    pub fn over_shared(
-        table: TableRef<'a, MAX_PEERS>,
-        cfg: MulticastDriveConfig<'a>,
-        policy: &SessionPolicy,
-        runtime: &'a CoopRuntime<C>,
-        transport: &'a mut T,
-        stage: &'static dyn GroupTxAnswers,
-    ) -> Self {
-        Self::made(
-            table,
-            cfg,
-            policy,
-            runtime,
-            transport,
-            ExecutorPass::Hosted,
-            PumpTx::Shared(stage),
-        )
-    }
-
     /// [`Self::new`] on the fixed-memory profile: the driver of the pump's transmit state in
     /// `place`, which a cell of the image's table holds beside the pump.
     #[cfg(feature = "session-slot")]
@@ -1651,14 +1556,6 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
     #[cfg(feature = "transport-stats")]
     pub fn stats(&self) -> Option<&TransportStats> {
         self.tx.stats()
-    }
-
-    /// Space on the meter of `shared` ([`JoinCells::meter`]), the cells of the join its holder
-    /// keeps and reads, each transport message the group receives, at the seam its counters count
-    /// it (`IntervalTap`), whether or not the build counts them.
-    #[cfg(all(feature = "resource-snapshot", not(feature = "session-slot")))]
-    pub fn attach_meter(&mut self, shared: GroupShared<'a>) {
-        self.meter = Some(shared);
     }
 
     /// The pump with its own transmit state, the executor's pass taken as `pass` says.
@@ -1731,8 +1628,6 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
                 reasm.set_max_message_bytes(params.link_rx.max_message_size);
                 reasm
             },
-            #[cfg(all(feature = "resource-snapshot", not(feature = "session-slot")))]
-            meter: None,
         }
     }
 
@@ -1839,18 +1734,6 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
         let stats = &tx.stats();
         #[cfg(not(feature = "transport-stats"))]
         let stats = &();
-        // The low 32 bits of the microsecond clock: the meter reads spans modulo 2^32.
-        #[cfg(all(feature = "resource-snapshot", not(feature = "session-slot")))]
-        let meter = self.meter.as_ref().map(|shared| shared.meter());
-        // The slot profile's holder steps its group itself and keeps no meter.
-        #[cfg(all(feature = "resource-snapshot", feature = "session-slot"))]
-        let meter = None;
-        #[cfg(feature = "resource-snapshot")]
-        let tapped = wz_session_core::multicast_stats::IntervalTap::new(stats, meter, || {
-            clock.now_monotonic_us() as u32
-        });
-        #[cfg(feature = "resource-snapshot")]
-        let stats = &tapped;
         let mut host = PumpHost {
             tx,
             next_tx,
@@ -1955,33 +1838,13 @@ where
         on_event,
         next_tx,
         should_stop,
-        // A session spawned whole has no holder: nothing asks it for a JOIN between its beacons
-        // or reads when it is due, and it frames what its pull seam yields.
-        GroupHolding::default(),
     )
     .await
 }
 
-/// What the holder of a group session shares with the session's task on the heap profile: the
-/// cells of its join (the JOIN it asks for between two beacons, where the task says when it is
-/// next due, the meter), and the stage its producers push onto. Empty on the slot
-/// profile, whose image steps its group itself.
-#[derive(Default)]
-#[cfg(not(feature = "session-slot"))]
-struct GroupHolding {
-    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    shared: Option<GroupShared<'static>>,
-    #[cfg(all(
-        feature = "alloc",
-        not(feature = "session-slot"),
-        feature = "codec-push"
-    ))]
-    tx_stage: Option<&'static dyn GroupTxAnswers>,
-}
-
 /// The loop of a multicast session task over a dispatcher it is lent: the part of
 /// `multicast_session_task` and `multicast_session_task_seeded` that does not depend on where
-/// the dispatcher was built. What `holding` holds is read, and written, around each step.
+/// the dispatcher was built.
 #[allow(clippy::too_many_arguments)]
 #[cfg(not(feature = "session-slot"))]
 async fn drive_group_session<'g, C, T, F, G, H, const MAX_PEERS: usize>(
@@ -1995,7 +1858,6 @@ async fn drive_group_session<'g, C, T, F, G, H, const MAX_PEERS: usize>(
     mut on_event: F,
     mut next_tx: G,
     mut should_stop: H,
-    holding: GroupHolding,
 ) -> MulticastOutcome
 where
     C: ClockSource,
@@ -2004,48 +1866,15 @@ where
     G: FnMut() -> Option<MulticastTxOffer<'g>>,
     H: FnMut() -> bool,
 {
-    let GroupHolding {
-        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-        shared,
-        #[cfg(all(
-            feature = "alloc",
-            not(feature = "session-slot"),
-            feature = "codec-push"
-        ))]
-        tx_stage,
-    } = holding;
     let config = MulticastDriveConfig {
         params: &params,
         tick_ms,
         max_iters,
     };
-    // A holder whose producers send through a stage of their own has the pump send through it too.
-    #[cfg(all(feature = "alloc", feature = "codec-push"))]
-    let mut pump = match tx_stage {
-        Some(stage) => {
-            MulticastPump::over_shared(dispatcher, config, policy, &runtime, &mut transport, stage)
-        }
-        None => MulticastPump::over(dispatcher, config, policy, &runtime, &mut transport),
-    };
-    #[cfg(not(all(feature = "alloc", feature = "codec-push")))]
     let mut pump = MulticastPump::over(dispatcher, config, policy, &runtime, &mut transport);
-    #[cfg(all(feature = "resource-snapshot", not(feature = "session-slot")))]
-    if let Some(shared) = &shared {
-        pump.attach_meter(*shared);
-    }
     loop {
-        // A JOIN the session's holder asked for is sent at this step.
-        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-        if shared.as_ref().is_some_and(|shared| shared.take_join_ask()) {
-            pump.join_now();
-        }
         if let Some(outcome) = pump.step(&mut on_event, &mut next_tx, Some(&mut should_stop)) {
             return outcome;
-        }
-        // The holder waits for the group's input no longer than this.
-        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-        if let Some(shared) = &shared {
-            shared.publish_due(pump.next_due_us());
         }
         yield_now().await;
     }
@@ -2068,8 +1897,6 @@ pub struct MulticastSessionSeed<T: GroupTransport, const MAX_PEERS: usize> {
     policy: SessionPolicy,
     tick_ms: u64,
     max_iters: Option<usize>,
-    /// What the session's holder shares with it ([`Self::with_shared`], [`Self::with_tx_stage`]).
-    holding: GroupHolding,
 }
 
 #[cfg(not(feature = "session-slot"))]
@@ -2090,39 +1917,12 @@ impl<T: GroupTransport, const MAX_PEERS: usize> MulticastSessionSeed<T, MAX_PEER
             policy,
             tick_ms,
             max_iters: None,
-            holding: GroupHolding::default(),
         }
     }
 
     /// The test budget (see [`MulticastDriveConfig::max_iters`]); `None` in production.
     pub fn with_max_iters(mut self, max_iters: Option<usize>) -> Self {
         self.max_iters = max_iters;
-        self
-    }
-
-    /// The session shares the cells of its join with its holder, who keeps the value typed
-    /// ([`JoinCells`], reached through a [`GroupShared`]): it sends its JOIN at the step after the
-    /// holder asks for one ([`JoinCells::ask_join`]), as well as on its cadence; it publishes there,
-    /// after each of its steps, when it is next due with nothing arriving on it
-    /// ([`JoinCells::due_us`]), which
-    /// the holder waits for the group's input no longer than; and, with `resource-snapshot`, it
-    /// spaces each transport message it receives on the value's meter
-    /// (`MulticastPump::attach_meter`).
-    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    pub fn with_shared(mut self, shared: GroupShared<'static>) -> Self {
-        self.holding.shared = Some(shared);
-        self
-    }
-
-    /// The session reads `stage`, which the holder's producers send through framed and numbered
-    /// ([`MulticastPump::over_shared`]): the holder keeps the stage and sends through it.
-    #[cfg(all(
-        feature = "alloc",
-        not(feature = "session-slot"),
-        feature = "codec-push"
-    ))]
-    pub fn with_tx_stage(mut self, stage: &'static dyn GroupTxAnswers) -> Self {
-        self.holding.tx_stage = Some(stage);
         self
     }
 }
@@ -2182,7 +1982,6 @@ where
         policy,
         tick_ms,
         max_iters,
-        holding,
     } = seed;
     // A local that lives across the await below lies in the future's state, so this slot is
     // where the dispatcher is stored for as long as the task runs.
@@ -2199,7 +1998,6 @@ where
         on_event,
         next_tx,
         should_stop,
-        holding,
     )
     .await
 }
@@ -2325,7 +2123,6 @@ where
         policy,
         tick_ms,
         max_iters,
-        holding,
     } = seed;
     // SAFETY: the place lies whole at `table` for as long as the task lives, reached elsewhere
     // through shared references alone (the contract of this function).
@@ -2350,7 +2147,6 @@ where
         on_event,
         next_tx,
         should_stop,
-        holding,
     )
     .await
 }
@@ -3139,54 +2935,6 @@ mod tests {
         assert_eq!(pump.dispatcher().active_peers(), 1, "the member admitted");
         assert!(pump.step(&mut quiet, &mut next_tx, None).is_none());
         assert_eq!(pump.next_due_us(), 5_001_000, "the member's first lapse");
-    }
-
-    /// Each transport message the group receives is spaced on the meter its holder attached, a
-    /// build without the counters too. Turned red by a pump that leaves the meter out of the
-    /// recorder its receive counts on.
-    #[cfg(feature = "resource-snapshot")]
-    #[test]
-    fn what_the_group_receives_is_spaced_on_the_meter_its_holder_attached() {
-        let wire = Rc::new(RefCell::new(Wire::default()));
-        let mut socket = Socket(Rc::clone(&wire));
-        let params = params();
-        let runtime = CoopRuntime::try_new(Frozen).expect("the heap has room");
-        let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
-        let queue: RefCell<VecDeque<OwnedSend>> = RefCell::new(VecDeque::new());
-        let mut next_tx = || queue.borrow_mut().pop_front();
-        let mut quiet = |_event: IterationEvent<'_, '_>| {};
-        let cells = super::JoinCells::new(());
-        let mut pump = MulticastPump::new(
-            &mut dispatcher,
-            MulticastDriveConfig {
-                params: &params,
-                tick_ms: 5,
-                max_iters: None,
-            },
-            &SessionPolicy::defaults(),
-            &runtime,
-            &mut socket,
-        );
-        pump.attach_meter(super::GroupShared::of(&cells).unnamed());
-        let meter = cells.meter();
-        assert_eq!(meter.reading().messages, 0, "nothing received yet");
-
-        let mut theirs = params.clone();
-        theirs.zid = wz_session_core::session_zid::SessionZid::from_array([0x01, 0x02, 0x03, 0x04]);
-        let mut join = [0u8; JOIN_MAX_BYTES];
-        let len = encode_join_into_slice(
-            &theirs,
-            &MulticastTxConduits::new(mask_from_res(theirs.seq_num_res)),
-            &mut join,
-        )
-        .expect("a JOIN");
-        wire.borrow_mut().inbound.push_back(join[..len].to_vec());
-        assert!(pump.step(&mut quiet, &mut next_tx, None).is_none());
-        assert_eq!(
-            meter.reading().messages,
-            1,
-            "the member's JOIN is a transport message the group received"
-        );
     }
 
     /// What the group receives and sends is counted into the counters of the pump's transmit

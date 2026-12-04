@@ -754,7 +754,6 @@ transport-stats = ["wz-session-core/transport-stats", "wz-session-mcu/transport-
 resource-snapshot = [
     "wz-session-core/resource-snapshot",
     "wz-runtime-coop/resource-snapshot",
-    "wz-session-mcu/resource-snapshot",
 ]
 # The declaration watch (`SessionEngine::declare_decl_watch`): what the peers of the session's links
 # declare and retract, told to a watch with the session's other deliveries, outside its lock. The

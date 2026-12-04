@@ -142,20 +142,16 @@ transport-multicast = [
 # image selects the hold by its build and a session by its policy. The held datagram's lane is
 # read back off its head by the session core's receive decode, which the storage profile carries.
 multicast-send-hold = ["wz-session-core/storage-profile"]
-# The group's batch window (`GroupTxStage::batch_start`): a message joins its conduit's open frame
+# The group's batch window (`GroupTxCore::batch_start`): a message joins its conduit's open frame
 # until the frame fills, an express message takes it, or the window is flushed or stopped, the
 # session core's window over the group's conduits. The pump flushes it ahead of each beacon.
 transport-batching = ["wz-session-core/transport-batching"]
-# The group session counts what it sends and receives into the counters its holder attaches
-# (`MulticastSessionSeed::with_stats`, `GroupTxStage::attach_stats`): the bytes and transport
+# The group session counts what it sends and receives into the counters of its transmit state
+# (`GroupTxCore::stats`, `MulticastPump::stats`): the bytes and transport
 # messages of each datagram either way, and each network message a member sent, the session core's
 # `transport-stats` counters. An MCU image builds without it, and its group passes the recorder
 # that counts nothing.
 transport-stats = ["alloc", "wz-session-core/transport-stats"]
-# The group session spaces each transport message it receives on the meter its holder attaches
-# (`MulticastSessionSeed::with_shared`), at the seam its counters count it, for the node's resource
-# snapshot. Without it no meter is held and the receive counts as it did.
-resource-snapshot = ["alloc", "wz-session-core/resource-snapshot"]
 # Transport reassembly on the group loop: the router that stages a fragment chain
 # per member (`wz-runtime-coop`'s), and the shared ingest that feeds it.
 reassembly = [

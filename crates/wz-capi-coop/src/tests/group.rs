@@ -2476,7 +2476,7 @@ mod mapped {
     /// because a JOIN of the member asked leaves between the ask and the answer. Read off the order
     /// the group's datagrams were sent in once the answer has left, not off how long it took.
     /// Turned red by an answer sent at once while the JOIN the ask asked for is left to the next
-    /// step (`GroupTxStage::join_ahead`).
+    /// step (`GroupPush::join_ahead`).
     #[test]
     fn a_members_ask_for_keyexprs_is_answered_behind_a_join_of_the_member_asked() {
         use wz_session_core::wire_const::T_MID_JOIN;
@@ -2529,7 +2529,7 @@ mod mapped {
     /// off the order the datagrams were sent in once the ask was answered, not off how long it
     /// took. Turned red by an ask made before the join's link is up, spent there and reaching no
     /// one (`GroupFace::owes_keyexpr_ask`), or one that leaves ahead of the join's first JOIN
-    /// (`GroupTxStage::announced`).
+    /// (`GroupTxCore::announced`).
     #[test]
     fn a_member_joined_again_asks_for_keyexprs_behind_its_first_join() {
         use wz_session_core::wire_const::T_MID_JOIN;

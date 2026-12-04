@@ -389,8 +389,8 @@ pub struct GroupLinkDriver<L, P, B> {
     held: core::cell::RefCell<heapless::Deque<Held, HELD_MOST>>,
 }
 
-/// The driver of a group whose face shares its transport, on the heap: what the group's stage
-/// sends through (`super::GroupTxStage::joined`).
+/// The driver of a group whose face shares its transport, on the heap: what the group's transmit
+/// state sends through (`super::GroupTxCore::hold_driver`).
 #[cfg(all(
     feature = "alloc",
     not(feature = "session-slot"),
