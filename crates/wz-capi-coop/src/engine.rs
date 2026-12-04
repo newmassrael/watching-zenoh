@@ -14310,10 +14310,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// subscriber alone returns at a failed send before it unregisters
     /// (`vendor/zenoh-pico/src/net/liveliness.c` @ `_Z_ERROR_RETURN(_Z_ERR_TRANSPORT_TX_FAILED);`),
     /// leaving its closure to the close; here it goes as every other kind's does.
+    ///
+    /// A row the close let go of, or is letting go of, is waited for as one undeclared here: the
+    /// call returns once the row's last call has returned and its callback was let go of, and
+    /// answers [`wz_capi_port::Retraction::Closed`] (at once inside a callback, as above).
     // Out of line: the port's undeclarations of every kind are this one call.
     #[inline(never)]
-    fn undeclare_row(&self, row: DeclaredRow) {
-        let undeclared = match self.planned(|core, legs| {
+    fn undeclare_row(&self, row: DeclaredRow) -> wz_capi_port::Retraction {
+        // What the tables found of the row, `None` for no row: on an open session, or on one a
+        // step ended, which the program's close has not let go of yet. `None` whole once it has.
+        let found = match self.planned(|core, legs| {
             let removed = core.remove_row(row, true, legs);
             // A row that stood in no slot changed nothing more.
             if removed.is_some() {
@@ -14333,24 +14339,36 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             }
             removed
         }) {
-            Some(undeclared) => undeclared,
+            Some(undeclared) => Some(undeclared),
             // On a session a step ended the row goes all the same, with nothing told.
-            None => self.unreleased().and_then(|mut core| {
+            None => self.unreleased().map(|mut core| {
                 tables_mut(&mut core.0.session.app)
                     .undeclare_row(row)
                     .map(|undeclared| undeclared.taken)
             }),
         };
-        match undeclared {
-            Some(Some(taken)) => drop(taken),
-            Some(None) => {
-                self.wait_until_let_go(&|tables: &CoopTables| tables.holds_row(row));
+        let held = |tables: &CoopTables| tables.holds_row(row);
+        let retraction = match found {
+            Some(Some(Some(taken))) => {
+                drop(taken);
+                wz_capi_port::Retraction::Retracted
             }
-            None => {}
-        }
+            Some(Some(None)) => {
+                self.wait_until_let_go(&held);
+                wz_capi_port::Retraction::Retracted
+            }
+            Some(None) => wz_capi_port::Retraction::Unknown,
+            // The close took the session's rows: this one is out of its table once the close's walk
+            // reached it, and let go of once its last call ended.
+            None => {
+                self.wait_until_let_go(&held);
+                wz_capi_port::Retraction::Closed
+            }
+        };
         if self.counted_locally(row.table) {
             self.deliver();
         }
+        retraction
     }
 
     /// Whether an operation's hold says now, before any send, that no send through it reaches a
@@ -14436,12 +14454,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                         break;
                     };
                     let row = DeclaredRow { table, row };
-                    tables
-                        .undeclare_row(row)
-                        .map(|undeclared| (row, undeclared.taken))
+                    // A row taken now is counted as under way until it is dropped, after the
+                    // lock: an undeclaration of it that waits reads it out of its table then.
+                    tables.undeclare_row(row).map(|undeclared| {
+                        let taken = undeclared
+                            .taken
+                            .map(|taken| (taken, self.releases().releasing()));
+                        (row, taken)
+                    })
                 };
                 match undeclared {
-                    Some((_, Some(taken))) => drop(taken),
+                    Some((_, Some((taken, releasing)))) => {
+                        drop(taken);
+                        drop(releasing);
+                        #[cfg(feature = "threads")]
+                        self.deliveries.tell_let_go();
+                    }
                     Some((row, None)) => {
                         self.wait_until_let_go(&|tables: &CoopTables| tables.holds_row(row));
                     }
@@ -16680,11 +16708,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         self.get_on(ask, link_sets::of_set(links), None, fan, callback)
     }
 
-    fn undeclare_entity(&self, row: EntityRow) {
+    fn undeclare_entity(&self, row: EntityRow) -> wz_capi_port::Retraction {
         // Every kind is a row of the one table of entities, whose kind `undeclare_row` reads off
         // the row: a write filter's row, or a word no row writes, is let be.
-        if let Some(row) = DeclaredRow::from_bits(row.bits()) {
-            self.undeclare_row(row);
+        match DeclaredRow::from_bits(row.bits()) {
+            Some(row) => self.undeclare_row(row),
+            None => wz_capi_port::Retraction::Unknown,
         }
     }
 

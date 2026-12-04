@@ -444,7 +444,8 @@ impl SessionEngine for Script {
             _ => Err(Refusal::NotBuilt),
         }
     }
-    fn undeclare_entity(&self, row: EntityRow) {
+    // The script ends every row it is asked to: none of its sessions closes.
+    fn undeclare_entity(&self, row: EntityRow) -> wz_capi_port::Retraction {
         // The row goes first: no sample reaches a subscription's sink from here on, as an engine
         // finds no row for it, so nothing reads the part its column lets go of below.
         if let Some(record) = self
@@ -470,7 +471,7 @@ impl SessionEngine for Script {
         let token = self.tokens.lock().unwrap().iter().any(|t| Some(*t) == id);
         if token {
             self.event("retract token");
-            return;
+            return wz_capi_port::Retraction::Retracted;
         }
         let known = self
             .subscriptions
@@ -488,6 +489,7 @@ impl SessionEngine for Script {
                     .map(|s| s.1.clone())
             });
         self.event(format!("retract {}", known.unwrap_or_default()));
+        wz_capi_port::Retraction::Retracted
     }
     fn entity_key(&self, row: EntityRow) -> wz_capi_port::KeyView {
         let Some(id) = row.as_id() else {

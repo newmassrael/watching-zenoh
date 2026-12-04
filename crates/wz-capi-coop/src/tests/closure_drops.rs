@@ -858,3 +858,77 @@ fn a_declaration_made_once_the_close_has_begun_is_refused_closed() {
         "its callback was let go of with the refusal"
     );
 }
+
+/// An undeclaration of a row the close took while a call of it still runs waits, as one before the
+/// close does, until that call has returned and its callback was let go of, and answers that a
+/// close ended it: the subscriber's callback closes the session from the read task, which returns
+/// with the call still running, and another thread then undeclares the subscriber. CONTROL: the
+/// callback is held while its call runs. Turned red by an undeclaration after the close that
+/// returns at once, or that answers the row as one it ended.
+#[cfg(feature = "threads")]
+#[test]
+fn an_undeclaration_after_the_close_waits_for_the_rows_call_and_answers_closed() {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::mpsc;
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    let counts = Counts::default();
+    let (closed_tx, closed) = mpsc::channel::<()>();
+    let (release, release_rx) = mpsc::channel::<()>();
+    let sink = {
+        // Taken by the one call that closes, and let go of as that call returns.
+        let held = Mutex::new(Some(engine.clone()));
+        let guard = Dropped(counts.callbacks_dropped.clone());
+        let closed_tx = Mutex::new(closed_tx);
+        let release_rx = Mutex::new(release_rx);
+        SubscriberSink::shared(move |_sample: &dyn SampleView| {
+            let _held = &guard;
+            let Some(engine) = held.lock().unwrap().take() else {
+                return;
+            };
+            SessionDrive::close(&*engine);
+            let _ = closed_tx.lock().unwrap().send(());
+            let _ = release_rx
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(5));
+        })
+    };
+    let id = declare(&engine, "demo/closed/**", sink).expect("declared");
+    SessionDrive::start_read_task(&*engine).expect("the read task starts");
+    router.send(super::Command::Push("demo/closed/a", b"p"));
+    closed
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the callback closed the session");
+    let returned = Arc::new(AtomicBool::new(false));
+    let undeclarer = {
+        let engine = engine.clone();
+        let returned = Arc::clone(&returned);
+        std::thread::spawn(move || {
+            let answer = engine.undeclare_entity(id);
+            returned.store(true, Ordering::SeqCst);
+            answer
+        })
+    };
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(
+        !returned.load(Ordering::SeqCst),
+        "the undeclaration waits while the row's call runs"
+    );
+    assert_eq!(
+        counts.callbacks_dropped(),
+        0,
+        "CONTROL: the callback is held"
+    );
+    release.send(()).expect("the call waits");
+    let answer = undeclarer.join().expect("the undeclaration returns");
+    assert_eq!(answer, wz_capi_port::Retraction::Closed, "a close ended it");
+    assert_eq!(
+        counts.callbacks_dropped(),
+        1,
+        "it returned with the callback let go of, once"
+    );
+}
