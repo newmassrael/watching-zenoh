@@ -613,50 +613,31 @@ fn router_links(batch_size: u16) -> RouterLinks {
 }
 
 /// Answer each CURRENT Interest in tokens that `event` carries with the tokens `observer` holds:
-/// one `DeclToken` for each that matches, then the `DeclareFinal`, staged and drained as the
-/// session core does where it answers a peer's Interest (`interest-answer`), through the same
-/// staging (`TokenAnswers::answer_record` for the Interest the receive lends), answered from the
-/// stand-in's tokens. The
-/// router stand-in's session is built with the session core of the engine under test, and a core
-/// built without `interest-answer` (`wz_interest_answer`, the zenoh-pico preset's peer that joins
-/// no group) answers none; a router answers every one, so the stand-in answers here.
+/// one `DeclToken` for each that matches, then the `DeclareFinal`, written into `sink` as the
+/// session core writes them where it answers a peer's Interest (`interest-answer`), through the
+/// same writer (`TokenAnswers::answer_record` for the Interest the receive lends), answered from
+/// the stand-in's tokens. The router stand-in's session is built with the session core of the
+/// engine under test, and a core built without `interest-answer` (`wz_interest_answer`, the
+/// zenoh-pico preset's peer that joins no group) answers none; a router answers every one, so the
+/// stand-in answers here.
 #[cfg(all(feature = "liveliness", not(wz_interest_answer)))]
-fn answer_token_interests<S>(
+fn answer_token_interests(
     observer: &ApplicationLayerObserver,
     event: IterationEvent<'_, '_>,
-    sink: &S,
-) where
-    S: wz_session_core::response_sink::DeclareReplySink + ?Sized,
-{
-    use wz_session_core::declare::local_token::{DeclResponseItem, TokenAnswers};
-    observer.read_parts(|app, face| {
-        let mut answers: TokenAnswers = TokenAnswers::default();
-        let spaces = face.subscribers.mapping_spaces();
-        // A lent Interest is taken by its kind, as the session core's own planes take it.
-        if let IterationEvent::InPlace(record) = event {
-            answers.answer_record(app.local_tokens, &record, spaces);
-        }
-        assert_eq!(
-            answers.refusals(),
-            0,
-            "the stand-in stages every answer it owes"
-        );
-        while let Some(item) = answers.next_answer() {
-            match item {
-                DeclResponseItem::Token {
-                    token_id,
-                    interest_id,
-                } => {
-                    if let Some(keyexpr) = app.local_tokens.keyexpr_for(token_id) {
-                        sink.send_declare_token_reply(token_id, keyexpr, interest_id);
-                    }
-                }
-                DeclResponseItem::Final { interest_id } => {
-                    sink.send_declare_final_reply(interest_id);
-                }
-            }
-        }
-    });
+    sink: &dyn wz_session_core::response_sink::DeclareReplySink,
+) {
+    use wz_session_core::declare::local_token::TokenAnswers;
+    // A lent Interest is taken by its kind, as the session core's own planes take it.
+    if let IterationEvent::InPlace(record) = event {
+        observer.read_parts(|app, face| {
+            TokenAnswers::default().answer_record(
+                app.local_tokens,
+                &record,
+                face.subscribers.mapping_spaces(),
+                sink,
+            );
+        });
+    }
 }
 
 fn run_router(

@@ -213,7 +213,6 @@ mod tests {
     ) -> (AppHold, super::super::Departed, super::super::Sets) {
         let peers = FacePeers {
             rows: PeerRows {
-                pending_declares: 1,
                 replies: 1,
                 reply_bytes: 64,
                 finals: 1,

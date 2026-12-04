@@ -108,9 +108,9 @@ fn a_rows_description_adds_the_finals_line_only_where_asked() {
     use crate::bounded::Lent;
     const AT: usize = 64;
     let peer = AT + core::mem::offset_of!(FaceRow<Lent>, peer);
-    let without = FaceRow::<Lent>::places(AT, 4096, None);
-    let with = FaceRow::<Lent>::places(AT, 4096, Some(8192));
-    let alone = PeerTables::<Lent>::places(peer, 4096);
+    let without = FaceRow::<Lent>::places(AT, None);
+    let with = FaceRow::<Lent>::places(AT, Some(8192));
+    let alone = PeerTables::<Lent>::places(peer);
     assert_eq!(without.seq_lines().len(), alone.seq_lines().len());
     assert_eq!(with.seq_lines().len(), alone.seq_lines().len() + 1);
     let finals = &with.seq_lines()[alone.seq_lines().len()];

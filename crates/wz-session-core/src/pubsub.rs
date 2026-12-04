@@ -75,7 +75,7 @@
 //!   reliability without taking ownership.
 //! - **MCU / `alloc` off** — the consumer supplies a closed `enum`
 //!   that impls [`SampleSink`] with no heap, registered through the
-//!   generic [`register_sink`](SubscriberRegistry::register_sink).
+//!   generic [`register_sink`](SubscriberTable::register_sink).
 //!
 //! Dispatch passes the projected owned `Sample`'s record
 //! (`Sample::record`) as `&SampleRef<'_>`, a borrow of its parts, so no
@@ -97,13 +97,16 @@ use alloc::string::String;
 // a subset no lane built until Layer C1bj. Fully qualifying removes the
 // coupling rather than restating it in a longer cfg.
 
-#[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
-use crate::bounded::SeqBacking;
 use crate::bounded::{
     Arena, BoundedString, BoundedVec, KeyMaker, KeyUnkept, LendRefused, Lent, Profile, Storage,
 };
 // Not every build reads a held chain here: the arms that do are gated on the body codecs.
 use crate::caps;
+#[cfg(any(
+    feature = "storage-profile",
+    all(feature = "declare-subscriber", feature = "interest-answer")
+))]
+use crate::declare_reply_sink::DeclareReplySink;
 #[cfg(feature = "storage-profile")]
 #[allow(unused_imports)]
 use crate::held_list::HeldList;
@@ -292,8 +295,8 @@ pub use crate::keyexpr_match::{keyexpr_intersects, keyexpr_matches};
 
 /// The application-written half of the subscriber registry: the local
 /// subscriptions, the counter that numbers them, and what only the application
-/// configures. What a PEER writes (its keyexpr aliases, its interests, what is
-/// staged back to it) is [`SubscriberPeer`], which this never holds.
+/// configures. What a PEER writes (its keyexpr aliases, its interests) is
+/// [`SubscriberPeer`], which this never holds.
 ///
 /// Fixed-memory step S9a split the registry along that line. A registry that the
 /// application fills once and every session reads is ONE per process, while the
@@ -325,7 +328,7 @@ pub struct SubscriberTable<C, P: Storage = Profile> {
     /// how the table knows every id has been handed out (`next_entity_id`).
     next_id: u64,
     /// How many times a subscription was registered or retired since this was
-    /// built. A session that stages announcements from the subscription table
+    /// built. A session that writes announcements from the subscription table
     /// (`SubscriberPeer::reconcile`) compares it with the epoch it last saw, so
     /// it learns that the table moved without the table having to know the
     /// session: that is what lets one table serve many peers.
@@ -359,24 +362,23 @@ pub struct SubscriberTable<C, P: Storage = Profile> {
     keys: P::Keys,
 }
 
-/// What a PEER writes into the subscriber registry, and what is staged back to it:
-/// one session's side of it.
+/// What a PEER writes into the subscriber registry: one session's side of it.
 ///
 /// Every field is scoped by the transport session it belongs to, which is why it
 /// is not part of [`SubscriberTable`]: the alias ids and interest ids a peer names
-/// mean nothing in another session, and what is staged is owed to THIS peer only.
+/// mean nothing in another session, and what is answered is owed to THIS peer only.
 /// The fixed backing bounds each table ([`caps::MAX_PEER_KEYEXPR_ALIASES`],
-/// [`caps::MAX_INBOUND_SUB_INTERESTS`], [`caps::MAX_PENDING_DECLARES`]). The
-/// [`SubscriberTable`] that answers the side holds its interests and its staging
-/// to the quotas its creator stated, on every backing, and the alias table is held
+/// [`caps::MAX_INBOUND_SUB_INTERESTS`]). The
+/// [`SubscriberTable`] that answers the side holds its interests
+/// to the quota its creator stated, on every backing, and the alias table is held
 /// on both backings to the `MAX_PEER_KEYEXPR_ALIASES` the creator of the session's
 /// tables states (`limit_aliases_to`); a peer that fills one is refused and
 /// counted, and no other session's side changes.
 ///
 /// Two halves that are borrowed apart: `PeerNaming`, what the peer's ids name
 /// (read by every plane that resolves a keyexpr), and `InterestSide`, what it
-/// asked to be told and what is staged back (written by the interest plane while
-/// it holds a keyexpr resolved out of the first).
+/// asked to be told (written by the interest plane while it holds a keyexpr
+/// resolved out of the first).
 pub struct SubscriberPeer<P: Storage = Profile> {
     #[cfg(feature = "storage-profile")]
     naming: PeerNaming<P>,
@@ -573,21 +575,15 @@ impl OwnZid {
     }
 }
 
-/// What a session's peer asked to be told about our subscriptions, and what is
-/// staged back to it. See [`SubscriberPeer`].
+/// What a session's peer asked to be told about our subscriptions. See [`SubscriberPeer`].
 #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
 struct InterestSide<P: Storage = Profile> {
     /// R311y530 — inbound SUBSCRIBER `Interest`s this session has been told
     /// about, zenoh's per-face `remote-interests` table restricted to the
     /// session-local half. Retired on that interest's `Interest(Final)`.
     ///
-    /// Its only consumer is [`SubscriberTable::respond_to_subscriber_interest_borrowed`],
-    /// which needs the interest's OWN keyexpr at DRAIN time to build an
-    /// aggregate reply — and a staged reply item cannot carry it (the staging
-    /// buffer is an inline array sized to its largest variant, and a
-    /// `BoundedString` slot per item is what overflowed a Cortex-M0 stack when
-    /// the liveliness twin tried it). So the keyexpr lives here, once, and the
-    /// staged item is two `u64`s that resolve through it.
+    /// The keyexpr a row holds is what an AGGREGATE declaration is made under, and what a
+    /// subscription declared later is matched against for the interest's FUTURE half.
     ///
     /// At most `MAX_INBOUND_SUB_INTERESTS` rows, in the policy's sequence of a peer's rows
     /// (`Storage::Pooled`): on the lent policy each row lies in a pool every face of the session
@@ -596,30 +592,18 @@ struct InterestSide<P: Storage = Profile> {
     /// session's `SESSION_MAX_INBOUND_SUB_INTERESTS` its key budget holds.
     #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
     rows: InterestTable<P>,
-    /// R311y530 — the staged interest-response chain, drained by
-    /// [`Self::take_staged_sub_interest_replies`] through a
-    /// [`crate::response_sink::DeclareReplySink`].
-    #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
-    staged: crate::bounded::SetVec<SubInterestReply, { caps::MAX_PENDING_DECLARES }, P>,
-    /// What the two tables above could not take, counted rather than dropped
-    /// in silence. Every field stays zero on the growable backing with no
-    /// quota stated, where nothing is refused; see [`SubInterestRefusals`].
+    /// What the answers could not do, counted rather than dropped in silence; see
+    /// [`SubInterestRefusals`].
     #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
     refusals: SubInterestRefusals,
-    /// The [`SubscriberTable`] epoch this side last staged announcements for.
-    /// Only a side that does NOT see registrations as they happen (a session slot,
-    /// under `session-slot`) reads it; see [`Self::reconcile`].
+    /// The [`SubscriberTable`] epoch this side last wrote announcements for; see
+    /// [`Self::reconcile`].
     #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
     reconciled_epoch: u64,
     /// The most interests the side remembers (`MAX_INBOUND_SUB_INTERESTS`): what the session's
     /// creator resolved ([`SubscriberPeer::limit_interests_to`]), the build's value until it does.
     #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
     quota: crate::limits::MaxInboundSubInterestsHeld,
-    /// The most items the side stages between two drains (`MAX_PENDING_DECLARES`): what the
-    /// session's creator resolved ([`SubscriberPeer::limit_interest_replies_to`]), the build's
-    /// value until it does.
-    #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
-    reply_quota: crate::limits::MaxPendingDeclaresHeld,
     /// The longest key an interest is remembered under (`MAX_KEYEXPR_BYTES`): what the session's
     /// creator resolved ([`SubscriberPeer::limit_keys_to`]), the build's value until it does.
     #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
@@ -707,35 +691,25 @@ impl InPlaceFallbacks {
 /// its half of the answer on that statement can be held to this crate's.
 pub const ANSWERS_INTERESTS: bool = cfg!(feature = "interest-answer");
 
-/// The counted refusals of the session-local subscriber-interest staging, by
-/// what was refused.
+/// The counted refusals of the answers to a peer's subscriber interests, by what was refused.
 ///
-/// Reachable where the tables are held to a count: on the fixed backing
-/// ([`crate::bounded::ENFORCES_CAPACITY`]) by their storage, and on every backing
-/// by the quotas the creator of the subscriber table states
-/// (`SubscriberPeer::limit_interests_to`,
-/// [`SubscriberPeer::limit_interest_replies_to`]). The interest table then holds
-/// at most [`caps::MAX_INBOUND_SUB_INTERESTS`] rows and the staging buffer at most
-/// [`caps::MAX_PENDING_DECLARES`] items between two drains, and one frame of
-/// Interests is staged before the drain runs. A refusal is the peer's to see as
-/// an unanswered or un-pushed interest; this is where the session says how many
-/// there were.
+/// Reachable where the interest table is held to a count: on the fixed backing
+/// ([`crate::bounded::ENFORCES_CAPACITY`]) by its storage, and on every backing by the quota the
+/// creator of the session states (`SubscriberPeer::limit_interests_to`): the table then holds at
+/// most [`caps::MAX_INBOUND_SUB_INTERESTS`] rows. The answers themselves are written as they are
+/// read and refuse nothing. A refusal is the peer's to see as an unanswered or un-pushed interest;
+/// this is where the session says how many there were.
 #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct SubInterestRefusals {
-    /// CURRENT reply chains staged NOT AT ALL, because the staging buffer could
-    /// not take the whole chain with its terminating `Final`. A chain is staged
-    /// whole or not at all: a truncated chain under a `Final` would tell the
-    /// peer that the subscriptions it lacks do not exist.
+    /// CURRENT AGGREGATE interests answered NOT AT ALL, because no row could hold the interest
+    /// whose id its declaration is made by, while a subscription matched: a `Final` alone would
+    /// tell the peer that the subscriptions it lacks do not exist.
     pub chains: u32,
     /// FUTURE interests not remembered, because the interest table was full. A
     /// subscription declared later is not pushed to that publisher. A build that keeps no
     /// interest (`interest-future` off) remembers none and counts none here.
     pub future_interests: u32,
-    /// Unsolicited announcements (a FUTURE push for a new subscription, or the
-    /// retraction of an aggregate declaration) not staged, because the staging
-    /// buffer was full. None is made where no interest is kept (`interest-future` off).
-    pub announcements: u32,
 }
 
 /// A linked peer's CURRENT Interest as an answer written from the session's own tables reads it
@@ -883,12 +857,12 @@ struct InboundSubInterest<P: Storage = Profile> {
     /// wire and has not been retracted since.
     ///
     /// It is what makes the retraction retract only what was ANNOUNCED. The
-    /// declare-rollback path unregisters a subscription whose reply was staged
-    /// and then dropped (R2291), so a purely structural "the last match went
+    /// declare-rollback path unregisters a subscription whose declaration was
+    /// never sent (R2291), so a purely structural "the last match went
     /// away" rule would emit an `UndeclSubscriber` for an id no peer was ever
     /// told about. Upstream needs no such flag because its declare and its
-    /// table insert are one transaction; wz stages and drains on two threads,
-    /// so the fact has to be recorded.
+    /// table insert are one transaction; wz writes an answer apart from the
+    /// table insert, so the fact has to be recorded.
     ///
     /// Only meaningful when [`aggregate`](Self::aggregate) is set: a
     /// non-aggregate interest is answered per subscription, and each of those
@@ -904,53 +878,23 @@ struct InboundSubInterest<P: Storage = Profile> {
     announced: bool,
 }
 
-/// R311y530 — one staged item of a session-local subscriber interest-response
-/// chain. Deliberately two `u64`s wide at most: see `inbound_sub_interests`.
+/// What a peer's subscriber Interest asks, as its answer reads it: the Interest's id, which each
+/// declaration of the answer and its `Final` carry; the key it names (`None` for every key);
+/// whether it asks the subscribers aggregated under that key; and its CURRENT and FUTURE halves.
+/// Neither half set is the Interest's cancellation.
 #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
-pub enum SubInterestReply {
-    /// Reply ONCE with the interest's own keyexpr (the AGGREGATE form), which resolves through
-    /// the interest's kept row (`interest-future`).
-    #[cfg(feature = "interest-future")]
-    Aggregate {
-        /// Resolves to the interest row holding the keyexpr and the decl id.
-        interest_id: u64,
-    },
-    /// Reply with local subscription `subscription_id`'s own pattern (the
-    /// non-aggregate form: one item per matching subscription).
-    Concrete {
-        /// Echoed on the reply.
-        interest_id: u64,
-        /// The local subscription whose pattern is the reply keyexpr, and whose
-        /// id is the wire `DeclSubscriber.id`.
-        subscription_id: u64,
-    },
-    /// The terminating `Declare(DeclFinal)`. Staged even when nothing matched,
-    /// so the peer's CURRENT interest always resolves.
-    Final {
-        /// Echoed on the terminator.
-        interest_id: u64,
-    },
-    /// R2292 (open-debt item 627) — retract the AGGREGATE declaration this
-    /// session answered `interest_id` with, because the last local
-    /// subscription it stood for has gone away.
-    ///
-    /// The counterpart of [`Aggregate`](Self::Aggregate), and the only item in
-    /// this enum that is staged by a RETIREMENT rather than by a declaration.
-    /// zenoh emits exactly this transition: its aggregated resource's info is
-    /// `Some` iff at least one simple resource is aggregated into it, and
-    /// `remove_simple_resource` reports the aggregate's own id when that flips
-    /// to `None`, which `maybe_unpropagate_subscriber` turns into an
-    /// `UndeclareSubscriber { id }`
-    /// (`zenoh/src/net/routing/dispatcher/local_resources.rs`
-    /// @ `pub(crate) fn remove_simple_resource` and
-    /// `zenoh/src/net/routing/hat/broker/pubsub.rs`
-    /// @ `fn maybe_unpropagate_subscriber`, 1.10.0).
-    #[cfg(all(feature = "interest-future", feature = "declare-undeclare"))]
-    AggregateRetract {
-        /// Resolves to the interest row holding the decl id, RE-CHECKED at
-        /// drain: what a retraction says has to be true when it is SENT.
-        interest_id: u64,
-    },
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SubInterestAsk<'p> {
+    /// The Interest's id.
+    pub interest_id: u64,
+    /// The key the Interest names, resolved; `None` for every key.
+    pub pattern: Option<&'p str>,
+    /// Whether the subscribers are asked for aggregated, one declaration under `pattern`.
+    pub aggregate: bool,
+    /// The CURRENT half: the subscriptions of the moment are told.
+    pub current: bool,
+    /// The FUTURE half: a subscription declared later is told.
+    pub future: bool,
 }
 
 /// The subscriber registry a single peer's session holds: the application's
@@ -1268,10 +1212,9 @@ impl<C, P: Storage> SubscriberTable<C, P> {
     /// R311y530 / R2292 — what the registry's two reasons to tell a PEER about a
     /// change in the subscription table (a subscription declared after the peer's
     /// interest, an aggregate declaration the last match of which went away) are
-    /// staged from is the change, and the change is recorded here once, in the
-    /// table's epoch. A [`SubscriberRegistry`], which has one peer, stages them as
-    /// it is told ([`SubscriberRegistry::register_sink`]); a table with many peers
-    /// leaves each of them to see the epoch move (`SubscriberPeer::reconcile`).
+    /// written from is the change, and the change is recorded here once, in the
+    /// table's epoch, which each peer's side reads when it is next asked what it
+    /// owes its peer (`SubscriberPeer::reconcile`).
     pub fn unregister(&mut self, id: SubscriptionId) -> bool {
         let Some(at) = self.subscribers.iter().position(|s| s.id == id) else {
             return false;
@@ -1345,11 +1288,12 @@ impl<C, P: Storage> SubscriberTable<C, P> {
         &mut self,
         peer: crate::table_view::TableViewMut<'_, SubscriberPeer<Q>>,
         record: &crate::driver_loop::InPlaceRecord<'_, '_>,
+        answers: &dyn DeclareReplySink,
     ) where
         C: SampleSink,
     {
         let (peer, keys) = peer.into_parts();
-        peer.dispatch_record(keys, self, &mut (), record);
+        peer.dispatch_record(keys, self, &mut (), record, answers);
     }
 
     /// `SubscriberPeer::dispatch` over this table, from `peer`, the side of the registry the
@@ -1360,16 +1304,16 @@ impl<C, P: Storage> SubscriberTable<C, P> {
         peer: crate::table_view::TableViewMut<'_, SubscriberPeer<Q>>,
         message: &NetworkMessage,
         reliability: Reliability,
+        answers: &dyn DeclareReplySink,
     ) where
         C: SampleSink,
     {
         let (peer, keys) = peer.into_parts();
-        peer.dispatch(keys, self, &mut (), message, reliability);
+        peer.dispatch(keys, self, &mut (), message, reliability, answers);
     }
 
-    /// R311y530 — the no-heap staging SSOT for an inbound SUBSCRIBER
-    /// `Interest`, and the reason a zenoh-pico DECLARED publisher can reach
-    /// this session at all.
+    /// R311y530 — the answer to an inbound SUBSCRIBER `Interest`, written into `answers` as it
+    /// is read, and the reason a zenoh-pico DECLARED publisher can reach this session at all.
     ///
     /// pico arms a write filter per `z_declare_publisher` and drops every put
     /// LOCALLY until it observes a matching `DeclSubscriber`
@@ -1382,190 +1326,33 @@ impl<C, P: Storage> SubscriberTable<C, P> {
     ///   (`session/interest.c:274-276`) — answering `demo/**` to an interest on
     ///   `demo/a` decodes fine and matches NOTHING. Non-aggregate gets one
     ///   reply per matching subscription, with the subscription's own keyexpr.
-    /// - **FUTURE** registers the interest so a subscription declared LATER is
-    ///   pushed to that publisher (`Self::stage_future_subscriber_pushes`).
+    /// - **FUTURE** keeps the interest so a subscription declared LATER is
+    ///   told to that publisher ([`SubscriberPeer::reconcile`]).
     ///
-    /// Both the AGGREGATE reply and the FUTURE half resolve through a row kept for the
+    /// Both the AGGREGATE reply and the FUTURE half go through a row kept for the
     /// interest, which only a build with `interest-future` keeps. Without it the CURRENT dump
     /// is one reply per matching subscription whatever the AGGREGATE flag says, and nothing of
     /// the interest is kept, as zenoh-pico's multicast answer is.
     ///
-    /// The terminating `Final` is staged even with zero replies: a peer whose
+    /// The terminating `Final` is written even with zero replies: a peer whose
     /// CURRENT interest is never terminated keeps the solicitation open, and
     /// "no matching subscriber" is a legitimate answer (its filter correctly
     /// stays ACTIVE and it does not put).
     ///
-    /// Returns the number of reply items staged (the `Final` is not counted).
+    /// Returns the number of declarations written (the `Final` is not counted).
     ///
     /// S9a — `peer` is the asking peer's side, whose interest rows are read and
-    /// written and whose staging buffer is filled; the subscription table this
-    /// answers from is `self`'s, and one table serves every peer.
+    /// written; the subscription table this answers from is `self`'s, and one table serves
+    /// every peer.
     #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
     pub fn respond_to_subscriber_interest_borrowed<Q: Storage>(
         &mut self,
         peer: crate::table_view::TableViewMut<'_, SubscriberPeer<Q>>,
-        interest_id: u64,
-        pattern: Option<&str>,
-        aggregate: bool,
-        current: bool,
-        future: bool,
+        ask: SubInterestAsk<'_>,
+        answers: &dyn DeclareReplySink,
     ) -> usize {
         let (peer, keys) = peer.into_parts();
-        self.respond_to_interest(
-            keys,
-            &mut peer.interests,
-            interest_id,
-            pattern,
-            aggregate,
-            current,
-            future,
-        )
-    }
-
-    /// [`Self::respond_to_subscriber_interest_borrowed`] over the interest side
-    /// alone, so the owned entry can hold the keyexpr it resolved out of the
-    /// peer's other half while it runs.
-    #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
-    fn respond_to_interest<Q: Storage>(
-        &mut self,
-        keys: &Q::Keys,
-        interests: &mut InterestSide<Q>,
-        interest_id: u64,
-        pattern: Option<&str>,
-        aggregate: bool,
-        current: bool,
-        future: bool,
-    ) -> usize {
-        interests.answer(keys, self, interest_id, pattern, aggregate, current, future)
-    }
-
-    /// R311y530 — stage an unsolicited `DeclSubscriber` for a subscription
-    /// declared AFTER a remote publisher registered its FUTURE interest: the
-    /// pub-before-sub half of the write-filter release.
-    ///
-    /// Without it the ordering decides whether a publisher ever sees the
-    /// subscriber, which is exactly the kind of race that reads as a flaky
-    /// interop test. Called from [`SubscriberRegistry::register_sink`] so no
-    /// declare path can forget it, and for a table with many peers from
-    /// `SubscriberPeer::reconcile`, which finds the same subscriptions by their
-    /// ids instead of by being told.
-    #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
-    fn stage_future_subscriber_pushes<Q: Storage>(
-        &self,
-        keys: &Q::Keys,
-        interests: &mut InterestSide<Q>,
-        new_id: SubscriptionId,
-    ) {
-        interests.push_registered(keys, self, new_id.as_u64());
-    }
-
-    /// R2292 (open-debt item 627) — stage a retraction for every ANNOUNCED
-    /// aggregate declaration that no local subscription stands for any more.
-    ///
-    /// Called after a subscription was retired, so `any_matches`
-    /// already reads the post-removal table: the `1 -> 0` transition is the whole
-    /// trigger, exactly as upstream's `Some -> None` on the aggregated resource's
-    /// info is.
-    ///
-    /// A row that was never announced stages nothing, which is what keeps the
-    /// declare-rollback path silent — it unregisters a subscription whose
-    /// reply was staged and then dropped, so no peer was ever told an id.
-    ///
-    /// ⚠ MEASURED, R2292: the `any_matches` test here is a
-    /// PRESSURE FILTER, not the correctness guard. Deleting it leaves every
-    /// wire assertion green, because `take_aggregate_retract` re-checks the
-    /// same predicate at DRAIN time and that is the one a retraction's
-    /// truthfulness rests on. What deleting it does cost is the staging
-    /// buffer: an unregister that matches no interest would then push one item
-    /// per announced aggregate into a `BoundedVec` only for the drain to throw
-    /// them away. `an_unrelated_unregister_stages_no_aggregate_retraction` is
-    /// the red that keeps this line honest; the wire tests are not.
-    #[cfg(all(
-        feature = "declare-subscriber",
-        feature = "interest-future",
-        feature = "declare-undeclare"
-    ))]
-    fn stage_emptied_aggregate_retracts<Q: Storage>(
-        &self,
-        keys: &Q::Keys,
-        interests: &mut InterestSide<Q>,
-    ) {
-        interests.retract_emptied(keys, self);
-    }
-
-    /// R2292 (open-debt item 627) — resolve a staged
-    /// [`SubInterestReply::AggregateRetract`] to the `UndeclSubscriber.id` the
-    /// sink should emit, or `None` when it must not be emitted after all.
-    ///
-    /// The re-check mirrors the AGGREGATE declare arm's
-    /// (R2290): a subscription declared between the stage and the drain makes
-    /// the aggregate TRUE again, and a retraction announcing otherwise would
-    /// be a lie at the moment it is sent. Clearing `announced` here rather
-    /// than at stage time is what makes the pair idempotent — two staged
-    /// retractions for one interest emit once.
-    #[cfg(all(
-        feature = "declare-subscriber",
-        feature = "interest-future",
-        feature = "declare-undeclare"
-    ))]
-    pub fn take_aggregate_retract<Q: Storage>(
-        &self,
-        peer: crate::table_view::TableViewMut<'_, SubscriberPeer<Q>>,
-        interest_id: u64,
-    ) -> Option<u64> {
-        let (peer, keys) = peer.into_parts();
-        peer.take_aggregate_retract(keys, self, interest_id)
-    }
-
-    /// R311y530 — resolve one staged reply item to the `(subscriber_id,
-    /// keyexpr)` pair the sink encodes. `None` when the backing row vanished
-    /// between stage and drain (an interest cancelled, or a subscription
-    /// dropped): that reply is skipped and its chain's `Final` still
-    /// terminates the peer's solicitation.
-    ///
-    /// R2290 (open-debt item 626) — "or a subscription dropped" is a promise
-    /// EVERY announcing arm has to keep, and the AGGREGATE arm did not keep
-    /// it. It resolves through the peer's INTEREST row, which an undeclare
-    /// never touches, so a reply staged while a subscription matched was
-    /// still emitted after that subscription had been undeclared — a
-    /// `DeclSubscriber` announcing a subscription this session no longer has.
-    /// On the wire that lands AFTER the undeclare's `UndeclSubscriber` (the
-    /// staging is on the drive thread, the undeclare on the application's),
-    /// so the peer re-inserts the entry it has just been told to drop and its
-    /// matching verdict flips back to `true` and stays there until the link
-    /// dies. Measured as a 1-2% `wz-capi-pico` `matching_multiface` failure
-    /// delivering `[true, false, true, false]` where `[true, false]` is the
-    /// contract.
-    ///
-    /// The re-check is the SAME predicate the staging used
-    /// (`any_matches` over the interest's keyexpr — a code span,
-    /// not a link: it is private, and a doc link to it is a BROKEN one this
-    /// crate's Layer C1bz budget counts), for the
-    /// same reason the `Concrete` arm re-resolves through `subscribers`:
-    /// what a reply announces has to be true when it is SENT, not when it was
-    /// queued.
-    ///
-    /// TWO live routes retire a subscription inside that window, and only one
-    /// of them was the flake. `Subscriber::teardown` is now atomic with its
-    /// wire retract (wz-runtime-tokio), which closes that one at the source.
-    /// The other is the DECLARE ROLLBACK: `declare_subscriber` registers
-    /// locally FIRST — which stages a future-push reply against any standing
-    /// interest — and unregisters again when the wire announce is rejected, so
-    /// a reply can outlive a subscription that was never announced at all.
-    /// Nothing makes that path atomic, which is why this arm is a live guard
-    /// rather than a belt on a closed hazard.
-    ///
-    /// S9a — the interest row an `Aggregate` resolves through is the asking
-    /// peer's (`peer`); the subscription a `Concrete` resolves through is the
-    /// table's.
-    #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
-    pub fn sub_interest_reply<'a, Q: Storage>(
-        &'a self,
-        peer: crate::table_view::TableView<'a, SubscriberPeer<Q>>,
-        item: &SubInterestReply,
-    ) -> Option<(u64, &'a str)> {
-        let (peer, keys) = peer.parts();
-        peer.sub_interest_reply(keys, self, item)
+        peer.interests.answer(keys, self, ask, answers)
     }
 
     /// Apply the locality filter + keyexpr pattern match against every
@@ -2049,9 +1836,10 @@ impl<'v, Q: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<Q>> {
         subs: &mut L,
         cx: &mut X,
         record: &crate::driver_loop::InPlaceRecord<'_, '_>,
+        answers: &dyn DeclareReplySink,
     ) -> usize {
         let (table, keys) = self.parts();
-        table.dispatch_record(keys, subs, cx, record)
+        table.dispatch_record(keys, subs, cx, record, answers)
     }
 
     /// A Declare of the sending peer lent where its frame lies, as this registry takes it: its
@@ -2077,9 +1865,10 @@ impl<'v, Q: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<Q>> {
         &mut self,
         subs: &mut L,
         record: &crate::driver_loop::InPlaceRecord<'_, '_>,
+        answers: &dyn DeclareReplySink,
     ) {
         let (table, keys) = self.parts();
-        table.take_interest_of_record(keys, subs, record)
+        table.take_interest_of_record(keys, subs, record, answers)
     }
 
     /// Route a decoded `NetworkMessage` to matching subscriber
@@ -2107,9 +1896,10 @@ impl<'v, Q: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<Q>> {
         cx: &mut X,
         message: &NetworkMessage,
         _reliability: Reliability,
+        answers: &dyn DeclareReplySink,
     ) -> usize {
         let (table, keys) = self.parts();
-        table.dispatch(keys, subs, cx, message, _reliability)
+        table.dispatch(keys, subs, cx, message, _reliability, answers)
     }
 
     /// The subscribers' side of `message`, an owned record that is no Push, as [`Self::dispatch`]
@@ -2121,9 +1911,10 @@ impl<'v, Q: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<Q>> {
         &mut self,
         subs: &mut L,
         message: &NetworkMessage,
+        answers: &dyn DeclareReplySink,
     ) {
         let (table, keys) = self.parts();
-        table.take_control_record(keys, subs, message)
+        table.take_control_record(keys, subs, message, answers)
     }
 
     /// The subscribers' side of `message`, one owned record of a frame, for a delivery that hands
@@ -2137,9 +1928,10 @@ impl<'v, Q: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<Q>> {
         subs: &mut L,
         message: &NetworkMessage,
         _reliability: Reliability,
+        answers: &dyn DeclareReplySink,
     ) -> Option<crate::sample::Sample> {
         let (table, keys) = self.parts();
-        table.take_record(keys, subs, message, _reliability)
+        table.take_record(keys, subs, message, _reliability, answers)
     }
 }
 
@@ -2164,6 +1956,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         subs: &mut L,
         cx: &mut X,
         record: &crate::driver_loop::InPlaceRecord<'_, '_>,
+        answers: &dyn DeclareReplySink,
     ) -> usize {
         // A build that delivers no sample reads no context.
         let _ = &cx;
@@ -2175,7 +1968,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
                 0
             }
             crate::driver_loop::RecordKind::Interest => {
-                self.take_interest_of_record(keys, subs, record);
+                self.take_interest_of_record(keys, subs, record, answers);
                 0
             }
             _ => 0,
@@ -2220,16 +2013,23 @@ impl<Q: Storage> SubscriberPeer<Q> {
         keys: &Q::Keys,
         subs: &mut L,
         record: &crate::driver_loop::InPlaceRecord<'_, '_>,
+        answers: &dyn DeclareReplySink,
     ) {
         #[cfg(feature = "declare-subscriber")]
         if let Some(interest) = record.interest() {
             #[cfg(feature = "interest-answer")]
-            self.respond_to_subscriber_interest_view(keys, subs, interest, record.sender());
+            self.respond_to_subscriber_interest_view(
+                keys,
+                subs,
+                interest,
+                record.sender(),
+                answers,
+            );
             #[cfg(not(feature = "interest-answer"))]
             Self::ignore_subscriber_interest(interest.interest_id);
         }
         // A build without its own subscribers answers none.
-        let _ = (&self, keys, &subs, &record);
+        let _ = (&self, keys, &subs, &record, answers);
     }
 
     /// Route a decoded `NetworkMessage` to matching subscriber
@@ -2258,6 +2058,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         cx: &mut X,
         message: &NetworkMessage,
         _reliability: Reliability,
+        answers: &dyn DeclareReplySink,
     ) -> usize {
         #[cfg(any(feature = "pubsub-put", feature = "pubsub-delete"))]
         let reliability = _reliability;
@@ -2282,7 +2083,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         if let NetworkMessage::Push(push) = message {
             return self.dispatch_push(keys, subs, cx, push, reliability, true, 0);
         }
-        self.take_control_record(keys, subs, message);
+        self.take_control_record(keys, subs, message, answers);
         // `cx` is read by the Push's arm alone, which a build with no body op lacks.
         let _ = &cx;
         0
@@ -2298,6 +2099,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         keys: &Q::Keys,
         subs: &mut L,
         message: &NetworkMessage,
+        answers: &dyn DeclareReplySink,
     ) {
         match message {
             #[cfg(feature = "codec-declare")]
@@ -2310,7 +2112,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
             #[cfg(feature = "declare-subscriber")]
             NetworkMessage::Interest(interest) => {
                 #[cfg(feature = "interest-answer")]
-                self.respond_to_subscriber_interest(keys, subs, interest);
+                self.respond_to_subscriber_interest(keys, subs, interest, answers);
                 #[cfg(not(feature = "interest-answer"))]
                 Self::ignore_subscriber_interest(interest.interest_id);
             }
@@ -2318,7 +2120,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         }
         // `subs` is read by the arms that exist; with none compiled in it is not, and the
         // signature is the same in every subset.
-        let _ = (keys, &subs);
+        let _ = (keys, &subs, answers);
     }
 
     /// The subscribers' side of `message`, one owned record of a frame, for a delivery that hands
@@ -2333,18 +2135,19 @@ impl<Q: Storage> SubscriberPeer<Q> {
         subs: &mut L,
         message: &NetworkMessage,
         _reliability: Reliability,
+        answers: &dyn DeclareReplySink,
     ) -> Option<crate::sample::Sample> {
         #[cfg(any(feature = "pubsub-put", feature = "pubsub-delete"))]
         if let NetworkMessage::Push(push) = message {
             let reliability = _reliability;
             return self.project_push(keys, &*subs, push, reliability, true, 0);
         }
-        self.take_control_record(keys, subs, message);
+        self.take_control_record(keys, subs, message, answers);
         None
     }
 
     /// A peer's subscriber Interest, in a build that answers none (`interest-answer` off): no row
-    /// is kept for it, no reply is staged and no `Final` is owed. This is zenoh-pico's answer on a
+    /// is kept for it, nothing is answered and no `Final` is owed. This is zenoh-pico's answer on a
     /// unicast transport: the session hands every Interest that is not a `Final` to the interest
     /// plane (`vendor/zenoh-pico/src/session/rx.c` @ `case _Z_N_INTEREST: {`), which returns
     /// before reading it on a unicast one (`vendor/zenoh-pico/src/session/interest.c` @
@@ -2384,6 +2187,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         keys: &Q::Keys,
         subs: &mut L,
         interest: &InterestOwned,
+        answers: &dyn DeclareReplySink,
     ) {
         let SubscriberPeer {
             naming,
@@ -2420,20 +2224,27 @@ impl<Q: Storage> SubscriberPeer<Q> {
                 Ok(Some(p)) => Some(p),
                 Ok(None) => return,
                 Err(crate::wireexpr_resolve::KeyexprPastBound) => {
-                    interests.stage_final_only(interest_id);
+                    answers.send_declare_final_reply(interest_id);
                     return;
                 }
             },
             None => None,
         };
-        interests.answer(keys, subs, interest_id, pattern, body.ag(), current, future);
+        let ask = SubInterestAsk {
+            interest_id,
+            pattern,
+            aggregate: body.ag(),
+            current,
+            future,
+        };
+        interests.answer(keys, subs, ask, answers);
     }
 
     /// [`Self::respond_to_subscriber_interest`] for an `Interest` the in-place
     /// receive path lends: the same reading of the interest (a FINAL retires its
     /// row, only a subscriber interest is answered, a keyexpr past the buffer is
     /// answered with the terminating `Final` alone) over the interest as it is
-    /// decoded where its frame lies, then the one staging SSOT both forms funnel
+    /// decoded where its frame lies, then the one answer both forms funnel
     /// into. The keyexpr is resolved by the rule both forms share
     /// ([`crate::wireexpr_resolve::resolve_wireexpr_viewed_over`]).
     #[cfg(all(
@@ -2447,6 +2258,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         subs: &mut L,
         interest: &wz_codecs::interest::InterestView<'_>,
         sender: u64,
+        answers: &dyn DeclareReplySink,
     ) {
         let SubscriberPeer {
             naming,
@@ -2477,13 +2289,20 @@ impl<Q: Storage> SubscriberPeer<Q> {
                 Ok(Some(p)) => Some(p),
                 Ok(None) => return,
                 Err(crate::wireexpr_resolve::KeyexprPastBound) => {
-                    interests.stage_final_only(interest_id);
+                    answers.send_declare_final_reply(interest_id);
                     return;
                 }
             },
             None => None,
         };
-        interests.answer(keys, subs, interest_id, pattern, body.ag(), current, future);
+        let ask = SubInterestAsk {
+            interest_id,
+            pattern,
+            aggregate: body.ag(),
+            current,
+            future,
+        };
+        interests.answer(keys, subs, ask, answers);
     }
 }
 
@@ -3358,24 +3177,8 @@ impl SubscriberPeer<crate::bounded::Static> {
     }
 }
 
-/// The rows of a [`SubscriberPeer`] of a policy a description places, which a region lays out
-/// beside it: the staging of the answers to the peer's interests, at the build's bound. The peer's aliases and
-/// interests are inline in the side, at their bounds, as the region policy keeps a peer's rows.
-pub struct SubscriberPeerRows {
-    #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
-    staged: [core::mem::MaybeUninit<SubInterestReply>; caps::MAX_PENDING_DECLARES],
-}
-
-// SAFETY: the staging's rows are `MaybeUninit`, valid as any bytes, holding no value until placed.
-unsafe impl crate::bounded::ZeroEmpty for SubscriberPeerRows {}
-
-/// The lines a description holds for one [`SubscriberPeer`], at most: its staging's rows, the lent
-/// policy's; and its two handles to the key arena, its aliases' and its interests'.
-pub const SUBSCRIBER_PEER_LINES: usize = 2;
-
 // SAFETY: of a policy whose peer's tables are empty at zero bytes (`ZeroTables`), at all zero bytes:
-// the aliases are its ids table and the interests its pooled sequence (`ZeroEmpty`), the staging
-// its sequence of no rows, each key arena handle its key handle of none; the bounds are `Limited` (`ZeroEmpty`), bounds of nothing until the session
+// the aliases are its ids table and the interests its pooled sequence (`ZeroEmpty`), each key arena handle its key handle of none; the bounds are `Limited` (`ZeroEmpty`), bounds of nothing until the session
 // states them; the own id space and the shared key ids are `ZeroOption`s of none, the own zid is
 // one of no bytes (`OwnZid::NONE`), the class is `None` (`ClassId` is a transparent `NonZeroU16`),
 // the face's link is unnamed (`FaceLink`'s zero byte);
@@ -3384,93 +3187,14 @@ pub const SUBSCRIBER_PEER_LINES: usize = 2;
 // its room to compose in (`ZeroEmpty`). Nothing drops a value, every sequence holding none.
 unsafe impl<P: crate::bounded::ZeroTables> crate::bounded::ZeroEmpty for SubscriberPeer<P> {}
 
-impl<Q: crate::bounded::LaidOut> SubscriberPeer<Q> {
-    /// The description of a side at `at` and, in a region, its [`SubscriberPeerRows`] at `rows`:
-    /// the line of its staging's rows, which a plan lends the answers staged for a face's peer
-    /// (`RowCount::PendingDeclares`), and its handles to the key arena, those the build keeps.
-    pub const fn places(
-        at: usize,
-        rows: usize,
-    ) -> crate::bounded::RegionLines<SUBSCRIBER_PEER_LINES> {
-        let lines = crate::bounded::RegionLines::EMPTY;
-        // A side that keeps the place of its staging's rows (the region policy's) has no line.
-        #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
-        let lines = if Q::ROWS_LENT_BY_SET {
-            lines
-        } else {
-            lines.seq(
-                crate::bounded::SetVec::<
-                    SubInterestReply,
-                    { caps::MAX_PENDING_DECLARES },
-                    Q,
-                >::place(
-                    at.wrapping_add(core::mem::offset_of!(Self, interests.staged)),
-                    rows.wrapping_add(core::mem::offset_of!(SubscriberPeerRows, staged)),
-                )
-                .counted(crate::bounded::RowCount::PendingDeclares),
-            )
-        };
-        #[cfg(not(all(feature = "declare-subscriber", feature = "interest-answer")))]
-        let _ = (at, rows);
-        lines
-    }
-}
-
-impl SubscriberPeer<crate::bounded::Region> {
-    /// Lend the side's staging its rows at `rows`, the side's [`SubscriberPeerRows`], for good:
-    /// what its set does once the side is where it stays. Nothing in a build that stages no answer.
-    ///
-    /// # Safety
-    /// `rows` is derived from the pointer to the block the rows lie in, not from a reference to
-    /// the side or to anything that holds it; the rows are aligned, hold no value the staging
-    /// counts, are reached by nothing but this side, and neither move nor are given back while the
-    /// side lives.
-    pub unsafe fn lend_rows(&mut self, rows: core::ptr::NonNull<SubscriberPeerRows>) {
-        // SAFETY: the caller's contract; the staging's rows are a field of the side's rows.
-        #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
-        unsafe {
-            self.interests
-                .staged
-                .lend_rows(core::ptr::NonNull::new_unchecked(core::ptr::addr_of_mut!(
-                    (*rows.as_ptr()).staged
-                )));
-        }
-        #[cfg(not(all(feature = "declare-subscriber", feature = "interest-answer")))]
-        let _ = rows;
-    }
-}
-
 #[cfg(feature = "alloc")]
 impl SubscriberPeer<crate::bounded::OnUse> {
-    /// An empty side whose staging of the answers to the peer's interests holds at most `staged`
-    /// rows, under the build's bound, taken at its first answer. The peer's aliases and interests
-    /// are inline in the side at their bounds, as on the region policy, their keys kept where the
-    /// side's set is handed (`PeerTables::keep_keys_in`).
-    pub fn counted(staged: usize) -> Self {
-        let mut side = Self::default();
-        side.count_rows(staged);
-        side
-    }
-
     /// The rows the peer's alias table is counted to, which its first alias takes: the quota it is
     /// held to ([`Self::limit_aliases_to`]) when it was stated with no alias held, the build's
     /// `MAX_PEER_KEYEXPR_ALIASES` before.
     #[cfg(feature = "storage-profile")]
     pub fn alias_rows(&self) -> usize {
         self.naming.aliases.capacity()
-    }
-
-    /// Count an empty side's staging (`staged` rows) where it lies: what [`Self::counted`]
-    /// makes, without the side being a value of its own.
-    #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
-    pub fn count_rows(&mut self, staged: usize) {
-        self.interests.staged = crate::bounded::SetVec::counted(staged);
-    }
-
-    /// Nothing to count: a build that answers no Interest stages nothing back to the peer.
-    #[cfg(not(all(feature = "declare-subscriber", feature = "interest-answer")))]
-    pub fn count_rows(&mut self, staged: usize) {
-        let _ = staged;
     }
 }
 
@@ -3488,7 +3212,7 @@ mod on_use_alias_tests {
     /// (`PeerIds::recount` left out), whose table keeps the build's rows.
     #[test]
     fn an_on_use_alias_table_is_counted_to_its_quota() {
-        let mut side = SubscriberPeer::<OnUse>::counted(0);
+        let mut side = SubscriberPeer::<OnUse>::default();
         let build = crate::caps::MAX_PEER_KEYEXPR_ALIASES;
         assert_eq!(
             side.alias_rows(),
@@ -3519,8 +3243,7 @@ mod on_use_alias_tests {
 impl SubscriberPeer<Lent> {
     /// Lend an empty side the row it composes keys in
     /// ([`ComposeRow`](crate::wireexpr_resolve::ComposeRow)) from `arena`, where it lies: a row
-    /// the region keeps inline, so no line of the side's description ([`SubscriberPeer::places`])
-    /// and lent beside them. Its staging is lent by that description, and its aliases and
+    /// the region keeps inline, lent apart from the tables' description. Its aliases and
     /// interests keep their rows in the session's pools and their keys in the key arena its set is
     /// handed (`PeerTables::keep_keys_in`), which names both.
     #[cfg(feature = "storage-profile")]
@@ -3663,7 +3386,7 @@ impl<'v, P: Storage> crate::table_view::TableView<'v, SubscriberPeer<P>> {
 /// What its set lends of the peer's aliases and interests, to write: each operation lent the
 /// set's key handle.
 impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
-    /// Forget this peer's interests and what was staged to it, because its
+    /// Forget this peer's interests, because its
     /// session ended; see `forget_peer`. Named for the interest plane's
     /// own callers.
     #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
@@ -3717,9 +3440,8 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
 
 /// More of what its set lends of the peer's aliases and interests, to write.
 impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
-    /// Forget everything the peer said: the aliases it declared, the interests it
-    /// registered and what was staged to it. What the session itself installed
-    /// (its own id space and zid) stays, because it is the session's and not the
+    /// Forget everything the peer said: the aliases it declared and the interests
+    /// it registered. What the session itself installed (its own id space and zid) stays, because it is the session's and not the
     /// peer's. Done in place, because a session slot's side is large and a fresh
     /// value built on the stack to be moved in would cost the stack its size.
     ///
@@ -4056,9 +3778,8 @@ impl<P: Storage> SubscriberPeer<P> {
         }
     }
 
-    /// Forget everything the peer said: the aliases it declared, the interests it
-    /// registered and what was staged to it. What the session itself installed
-    /// (its own id space and zid) stays, because it is the session's and not the
+    /// Forget everything the peer said: the aliases it declared and the interests
+    /// it registered. What the session itself installed (its own id space and zid) stays, because it is the session's and not the
     /// peer's. Done in place, because a session slot's side is large and a fresh
     /// value built on the stack to be moved in would cost the stack its size.
     ///
@@ -4661,18 +4382,16 @@ impl<P: Storage> PeerNaming<P> {
 
 #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
 impl<P: Storage> Default for InterestSide<P> {
-    /// No interest registered, nothing staged.
+    /// No interest registered.
     fn default() -> Self {
         Self {
             #[cfg(feature = "interest-future")]
             rows: Default::default(),
-            staged: crate::bounded::SetVec::default(),
             refusals: SubInterestRefusals::default(),
             #[cfg(feature = "interest-future")]
             reconciled_epoch: 0,
             #[cfg(feature = "interest-future")]
             quota: crate::limit_binding::Limited::build_default(),
-            reply_quota: crate::limit_binding::Limited::build_default(),
             #[cfg(feature = "interest-future")]
             key_quota: crate::limit_binding::Limited::build_default(),
             face: FaceLink::UNNAMED,
@@ -4717,22 +4436,19 @@ pub(crate) const fn interest_pool_bytes(rows: usize) -> Option<usize> {
 
 #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
 impl InterestSide<crate::bounded::Static> {
-    /// No interest registered, nothing staged, of the static policy. `const`.
+    /// No interest registered, of the static policy. `const`.
     const fn new_static() -> Self {
         Self {
             #[cfg(feature = "interest-future")]
             rows: BoundedVec::new_static(),
-            staged: crate::bounded::SetVec::new_static(),
             refusals: SubInterestRefusals {
                 chains: 0,
                 future_interests: 0,
-                announcements: 0,
             },
             #[cfg(feature = "interest-future")]
             reconciled_epoch: 0,
             #[cfg(feature = "interest-future")]
             quota: crate::limit_binding::Limited::build_default(),
-            reply_quota: crate::limit_binding::Limited::build_default(),
             #[cfg(feature = "interest-future")]
             key_quota: crate::limit_binding::Limited::build_default(),
             face: FaceLink::UNNAMED,
@@ -4833,270 +4549,149 @@ impl<P: Storage> InterestSide<P> {
         self.refusals.future_interests = self.refusals.future_interests.saturating_add(1);
     }
 
-    /// Answer subscriber interest `interest_id` on `pattern` out of `subs`, the session's own
-    /// subscribers: remember it for its FUTURE half and stage the CURRENT dump, as
-    /// [`SubscriberTable::respond_to_subscriber_interest_borrowed`] documents, where `subs` keeps
-    /// its peers' Interests ([`LocalSubscribers::keeps_interests`]). How many declarations the
-    /// dump stages.
+    /// Answer subscriber interest `ask` out of `subs`, the session's own subscribers, writing each
+    /// declaration of the answer into `answers` as it is read: remember it for its FUTURE half and
+    /// write the CURRENT dump, as [`SubscriberTable::respond_to_subscriber_interest_borrowed`]
+    /// documents, where `subs` keeps its peers' Interests ([`LocalSubscribers::keeps_interests`]).
+    /// How many declarations the dump wrote.
     #[cfg(feature = "interest-future")]
     fn answer_kept<L: LocalSubscribers + ?Sized>(
         &mut self,
         keys: &P::Keys,
         subs: &mut L,
-        interest_id: u64,
-        pattern: Option<&str>,
-        aggregate: bool,
-        current: bool,
-        future: bool,
+        ask: SubInterestAsk<'_>,
+        answers: &dyn DeclareReplySink,
     ) -> usize {
+        let SubInterestAsk {
+            interest_id,
+            pattern,
+            aggregate,
+            current,
+            future,
+        } = ask;
         if !current && !future {
             // Interest FINAL — a cancellation, not a solicitation.
             self.retire(keys, interest_id);
             return 0;
         }
-        // Register (or refresh) the row FIRST: the CURRENT dump's aggregate
-        // reply resolves its keyexpr and its decl id THROUGH this row at drain,
-        // so a CURRENT-only interest needs it too.
-        let row_held = match self.keep(keys, subs, interest_id, pattern, aggregate) {
-            Ok(_) => true,
+        // The row is kept FIRST: the CURRENT dump's aggregate declaration is made by the id the
+        // row takes, so a CURRENT-only interest needs it too.
+        let decl_id = match self.keep(keys, subs, interest_id, pattern, aggregate) {
+            Ok(decl_id) => Some(decl_id),
             Err(Unkept::Key) => {
                 // A keyexpr past the bounded field, or with no room where the side keeps its
-                // keys, cannot be replied with anyway; terminate the chain honestly instead of
-                // half-answering it. The terminator is a chain of one, staged whole or counted.
-                self.stage_final_only(interest_id);
+                // keys, cannot be replied with anyway: the answer is its terminating `Final`
+                // alone, which ends the peer's solicitation honestly.
+                answers.send_declare_final_reply(interest_id);
                 return 0;
             }
             Err(Unkept::Full) => {
                 if future {
-                    // A full table loses the FUTURE half for this publisher: a
-                    // subscription declared later is not pushed to it.
+                    // A full table loses the FUTURE half for this publisher: a subscription
+                    // declared later is not told to it.
                     self.count_unkept_future();
                 }
-                false
+                None
             }
         };
         if !current {
             return 0;
         }
         if !aggregate {
-            return self.stage_concrete_chain(&*subs, interest_id, pattern);
+            return self.write_concrete_chain(&*subs, interest_id, pattern, answers);
         }
-        // The AGGREGATE dump is one chain too, staged whole or not at all
-        // (`Self::stage_concrete_chain` says why): one reply under the
-        // interest's own keyexpr where any subscription matches, then its `Final`.
-        let replies: usize = if !any_matches(&*subs, pattern, self.face) {
-            0
-        } else if !row_held {
-            // The aggregate reply resolves its keyexpr and decl id THROUGH
-            // the row at drain. With no row it would resolve to nothing and
-            // the chain would leave as a bare `Final`, the false "nothing
-            // matches" a chain staged whole refuses to send.
-            self.count_refused_chain();
+        // The AGGREGATE dump: one declaration under the interest's own keyexpr where any
+        // subscription matches, by the id the row took, then the `Final`.
+        if !any_matches(&*subs, pattern, self.face) {
+            answers.send_declare_final_reply(interest_id);
             return 0;
-        } else {
-            1
+        }
+        let Some(decl_id) = decl_id else {
+            // No row holds the interest, so no id declares the aggregate, and a `Final` alone
+            // would tell the peer that nothing matches: it is not answered, and counted.
+            self.refusals.chains = self.refusals.chains.saturating_add(1);
+            return 0;
         };
-        if !self.has_room(replies.saturating_add(1)) {
-            self.count_refused_chain();
-            return 0;
-        }
-        // The room was checked above; a push refused all the same takes back what this chain
-        // staged and counts the chain.
-        let start = self.staged.len();
-        let taken = {
-            let mut staged = self.staged.rows();
-            let refused = replies == 1
-                && staged
-                    .push(SubInterestReply::Aggregate { interest_id })
-                    .is_err();
-            if refused
-                || staged
-                    .push(SubInterestReply::Final { interest_id })
-                    .is_err()
-            {
-                // Take back what this chain staged; `truncate` is the byte list's alone.
-                while staged.as_slice().len() > start && staged.pop().is_some() {}
-                false
-            } else {
-                true
-            }
-        };
-        if !taken {
-            self.count_refused_chain();
-            return 0;
-        }
-        replies
+        answers.send_declare_subscriber_reply(
+            u64::from(decl_id),
+            pattern.unwrap_or("**"),
+            interest_id,
+        );
+        #[cfg(feature = "declare-undeclare")]
+        self.mark_announced(keys, interest_id);
+        answers.send_declare_final_reply(interest_id);
+        1
     }
 
-    /// Answer subscriber interest `interest_id` on `pattern` out of `subs`, the session's own
-    /// subscribers: through a kept row where `subs` keeps its peers' Interests
+    /// Answer subscriber interest `ask` out of `subs`, the session's own subscribers, into
+    /// `answers`: through a kept row where `subs` keeps its peers' Interests
     /// (`Self::answer_kept`); otherwise, under the `interest-future` policy off or in a build
     /// without it, as zenoh-pico answers one on its multicast transport (`vendor/zenoh-pico/src/session/interest.c` @
     /// `if (_Z_HAS_FLAG(flags, _Z_INTEREST_FLAG_CURRENT)) {`): a CURRENT interest is answered by
     /// one declaration for each subscription it reaches and its `Final`, and nothing of it is
-    /// kept, so its FUTURE half and its cancellation stage nothing. An AGGREGATE interest is
-    /// answered by subscription as well, as zenoh-pico's answer reads no AGGREGATE flag
-    /// (`vendor/zenoh-pico/src/session/interest.c` @
-    /// `static z_result_t _z_interest_send_decl_subscriber(`). How many declarations the chain
-    /// stages.
+    /// kept, so its FUTURE half and its cancellation are answered with nothing. An AGGREGATE
+    /// interest is answered by subscription as well, as zenoh-pico's answer reads no AGGREGATE
+    /// flag (`vendor/zenoh-pico/src/session/interest.c` @
+    /// `static z_result_t _z_interest_send_decl_subscriber(`). How many declarations it wrote.
     fn answer<L: LocalSubscribers + ?Sized>(
         &mut self,
         keys: &P::Keys,
         subs: &mut L,
-        interest_id: u64,
-        pattern: Option<&str>,
-        aggregate: bool,
-        current: bool,
-        future: bool,
+        ask: SubInterestAsk<'_>,
+        answers: &dyn DeclareReplySink,
     ) -> usize {
         #[cfg(feature = "interest-future")]
         if subs.keeps_interests() {
-            return self.answer_kept(keys, subs, interest_id, pattern, aggregate, current, future);
+            return self.answer_kept(keys, subs, ask, answers);
         }
         // The AGGREGATE form and the FUTURE half are a kept row's, which this answer keeps none of.
-        let _ = (aggregate, future);
-        if !current {
+        let _ = keys;
+        if !ask.current {
             return 0;
         }
-        self.stage_concrete_chain(&*subs, interest_id, pattern)
+        self.write_concrete_chain(&*subs, ask.interest_id, ask.pattern, answers)
     }
 
-    /// Stage the CURRENT dump of interest `interest_id` on `pattern` out of `subs`: one reply
-    /// for each subscription the interest reaches, under that subscription's own keyexpr, then
-    /// the `Final`. How many replies it staged.
-    ///
-    /// The dump is one chain, staged WHOLE or not at all. Truncating it under a `Final` would
-    /// tell the peer that the subscriptions it lacks do not exist, which for a pico publisher
-    /// keeps its write filter shut on a subscriber that is there. So the chain is sized first
-    /// and refused, counted, if the staging buffer cannot take all of it, by its storage or by
-    /// the quota the creator stated. On the growable backing with no quota stated the room is
-    /// unbounded and nothing below refuses.
-    fn stage_concrete_chain<L: LocalSubscribers + ?Sized>(
-        &mut self,
+    /// Write the CURRENT dump of interest `interest_id` on `pattern` out of `subs` into
+    /// `answers`: one declaration for each subscription the interest reaches, under that
+    /// subscription's own keyexpr and by its own id, then the `Final`, which ends the peer's
+    /// solicitation even when nothing matched. How many declarations it wrote.
+    fn write_concrete_chain<L: LocalSubscribers + ?Sized>(
+        &self,
         subs: &L,
         interest_id: u64,
         pattern: Option<&str>,
+        answers: &dyn DeclareReplySink,
     ) -> usize {
-        let face = self.face;
         let mut replies = 0usize;
-        subs.for_each_subscription(face, &mut |_, sub_pattern, _| {
+        subs.for_each_subscription(self.face, &mut |subscription_id, sub_pattern, _| {
             if subscription_matches_interest(sub_pattern, pattern) {
+                answers.send_declare_subscriber_reply(subscription_id, sub_pattern, interest_id);
                 replies = replies.saturating_add(1);
             }
         });
-        if !self.has_room(replies.saturating_add(1)) {
-            self.count_refused_chain();
-            return 0;
-        }
-        // The room was checked above; a push refused all the same takes back what this chain
-        // staged and counts the chain, so a chain is staged whole or not at all.
-        let start = self.staged.len();
-        let taken = {
-            let mut refused = false;
-            let mut staged = self.staged.rows();
-            subs.for_each_subscription(face, &mut |subscription_id, sub_pattern, _| {
-                if !refused && subscription_matches_interest(sub_pattern, pattern) {
-                    refused = staged
-                        .push(SubInterestReply::Concrete {
-                            interest_id,
-                            subscription_id,
-                        })
-                        .is_err();
-                }
-            });
-            if refused
-                || staged
-                    .push(SubInterestReply::Final { interest_id })
-                    .is_err()
-            {
-                // Take back what this chain staged; `truncate` is the byte list's alone.
-                while staged.as_slice().len() > start && staged.pop().is_some() {}
-                false
-            } else {
-                true
-            }
-        };
-        if !taken {
-            self.count_refused_chain();
-            return 0;
-        }
+        answers.send_declare_final_reply(interest_id);
         replies
     }
 
-    /// Stage the FUTURE half of every interest subscription `new_id` of `subs`, just registered,
-    /// matches: the pub-before-sub half of the write-filter release. Without it the ordering
-    /// decides whether a publisher ever sees the subscriber, which is exactly the kind of race
-    /// that reads as a flaky interop test.
-    #[cfg(feature = "interest-future")]
-    fn push_registered<L: LocalSubscribers + ?Sized>(
+    /// R2292 (open-debt item 627) — retract, through `answers`, every ANNOUNCED aggregate
+    /// declaration that no subscription of `subs` stands for any more, and hold it as untold.
+    /// Read after a subscription was retired, so the `1 -> 0` transition is the whole trigger, as
+    /// upstream's `Some -> None` on the aggregated resource's info is. A row never announced is
+    /// retracted by nothing, which keeps the declare-rollback path silent.
+    #[cfg(all(feature = "interest-future", feature = "declare-undeclare"))]
+    fn retract_emptied<L: LocalSubscribers + ?Sized>(
         &mut self,
         keys: &P::Keys,
         subs: &L,
-        new_id: u64,
+        answers: &dyn DeclareReplySink,
     ) {
-        // As many rows as the interest table can hold, in a buffer of its own: a policy whose rows
-        // are only lent makes none for itself (`Storage::Scratch`).
-        let mut hits: BoundedVec<(u64, bool), { caps::MAX_INBOUND_SUB_INTERESTS }, P::Scratch> =
-            BoundedVec::default();
-        {
-            let Some(new_pattern) = subs.pattern_of(new_id) else {
-                return;
-            };
-            for row in self.rows_ref(keys).into_rows() {
-                if subscription_matches_interest(new_pattern, Some(&*row.keyexpr))
-                    && hits.push((row.interest_id, row.aggregate)).is_err()
-                {
-                    break;
-                }
-            }
-        }
-        for (interest_id, aggregate) in hits.iter().copied() {
-            let item = if aggregate {
-                SubInterestReply::Aggregate { interest_id }
-            } else {
-                SubInterestReply::Concrete {
-                    interest_id,
-                    subscription_id: new_id,
-                }
-            };
-            // NO terminating `Final` here: this is an unsolicited FUTURE push,
-            // not a CURRENT dump, and the peer's CURRENT solicitation was
-            // already resolved when the interest arrived. A second `Final`
-            // would close an interest that is still live.
-            self.stage_announcement(item);
-        }
-    }
-
-    /// R2292 (open-debt item 627) — stage a retraction for every ANNOUNCED aggregate
-    /// declaration that no subscription of `subs` stands for any more. Called after a
-    /// subscription was retired, so the `1 -> 0` transition is the whole trigger, as
-    /// upstream's `Some -> None` on the aggregated resource's info is. A row never
-    /// announced stages nothing, which keeps the declare-rollback path silent.
-    ///
-    /// ⚠ MEASURED, R2292: the match test here is a PRESSURE FILTER, not the correctness
-    /// guard: `SubscriberPeer::take_aggregate_retract` re-checks the same predicate at DRAIN
-    /// time. What deleting it costs is the staging buffer, one item per announced aggregate
-    /// for every unregister. `an_unrelated_unregister_stages_no_aggregate_retraction` is the
-    /// red that keeps this line honest.
-    #[cfg(all(feature = "interest-future", feature = "declare-undeclare"))]
-    fn retract_emptied<L: LocalSubscribers + ?Sized>(&mut self, keys: &P::Keys, subs: &L) {
-        // A buffer of its own, as in `push_registered`.
-        let mut hits: BoundedVec<u64, { caps::MAX_INBOUND_SUB_INTERESTS }, P::Scratch> =
-            BoundedVec::default();
         let face = self.face;
-        for row in self.rows_ref(keys).into_rows() {
-            if row.aggregate
-                && row.announced
-                && !any_matches(subs, Some(&*row.keyexpr), face)
-                && hits.push(row.interest_id).is_err()
-            {
-                break;
+        for row in Self::rows_mut(&mut self.rows, keys).iter_mut() {
+            if row.aggregate && row.announced && !any_matches(subs, Some(&*row.keyexpr), face) {
+                answers.send_undeclare_subscriber_reply(u64::from(row.aggregate_decl_id));
+                row.announced = false;
             }
-        }
-        for interest_id in hits.iter().copied() {
-            // A refused retraction leaves the row `announced`, so it is still
-            // owed; what is lost is THIS staging of it, and that is counted.
-            self.stage_announcement(SubInterestReply::AggregateRetract { interest_id });
         }
     }
 
@@ -5120,72 +4715,17 @@ impl<P: Storage> InterestSide<P> {
         }
     }
 
-    /// Whether the staging takes `count` more items: its storage has the slots,
-    /// and `quota` admits the items they would leave staged. Inlined so that a
-    /// build whose quota is its storage's capacity, where `admits` compares
-    /// nothing, compiles each caller to the storage's check alone.
-    #[inline(always)]
-    fn has_room(&self, count: usize) -> bool {
-        self.staged.free_slots() >= count
-            && self
-                .reply_quota
-                .admits(self.staged.len().saturating_add(count))
-    }
-
-    /// Stage one unsolicited announcement, which has no chain to keep whole, or
-    /// count it when the staging has no room for it under `quota`. Inlined as
-    /// [`Self::has_room`] is. Only a kept interest is announced to: a future push or the
-    /// retraction of an aggregate declaration.
-    #[cfg(feature = "interest-future")]
-    #[inline(always)]
-    fn stage_announcement(&mut self, item: SubInterestReply) {
-        Self::stage_announcement_in(&mut self.staged, &mut self.refusals, self.reply_quota, item);
-    }
-
-    /// [`Self::stage_announcement`] into the side's staging and refusals alone, for a caller that
-    /// holds the side's rows meanwhile.
-    #[cfg(feature = "interest-future")]
-    #[inline(always)]
-    fn stage_announcement_in(
-        staged: &mut crate::bounded::SetVec<SubInterestReply, { caps::MAX_PENDING_DECLARES }, P>,
-        refusals: &mut SubInterestRefusals,
-        quota: crate::limits::MaxPendingDeclaresHeld,
-        item: SubInterestReply,
-    ) {
-        if !quota.admits(staged.len().saturating_add(1)) || staged.rows().push(item).is_err() {
-            refusals.announcements = refusals.announcements.saturating_add(1);
-        }
-    }
-
-    /// Stage the terminating `Final` of an interest that could not be
-    /// remembered, as a chain of one, whole or counted.
-    fn stage_final_only(&mut self, interest_id: u64) {
-        if !self.has_room(1)
-            || self
-                .staged
-                .rows()
-                .push(SubInterestReply::Final { interest_id })
-                .is_err()
-        {
-            self.count_refused_chain();
-        }
-    }
-
-    /// Count one CURRENT reply chain the staging buffer could not take whole.
-    fn count_refused_chain(&mut self) {
-        self.refusals.chains = self.refusals.chains.saturating_add(1);
-    }
-
-    /// Drop the rows and the staging, in place.
+    /// Drop the rows, in place.
     fn forget(&mut self, keys: &P::Keys) {
         #[cfg(feature = "interest-future")]
         Self::rows_mut(&mut self.rows, keys).clear();
-        self.staged.rows().clear();
+        #[cfg(not(feature = "interest-future"))]
+        let _ = keys;
     }
 
     /// The interests' rows lent the side's keys, to write: the one place the rows are paired with
-    /// the space they lie in. It takes the two fields and not the side, so the staging and the
-    /// counts stay the caller's to write while the rows are lent.
+    /// the space they lie in. It takes the two fields and not the side, so the other fields stay
+    /// the caller's to write while the rows are lent.
     #[cfg(feature = "interest-future")]
     fn rows_mut<'a>(rows: &'a mut InterestTable<P>, keys: &'a P::Keys) -> InterestsMut<'a, P> {
         // SAFETY: `keys` is the handle of the set that holds this side, which every caller reads
@@ -5229,89 +4769,44 @@ impl<P: Storage> InterestSide<P> {
     }
 }
 
-/// More of what its set lends of the peer's aliases and interests, to read.
-impl<'v, P: Storage> crate::table_view::TableView<'v, SubscriberPeer<P>> {
-    #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
-    /// Resolve one staged reply item to the `(subscriber_id, keyexpr)` pair the sink
-    /// encodes, out of this side's interest rows and `subs`, or `None` when what it
-    /// announces is not true any more (see
-    /// [`SubscriberTable::sub_interest_reply`], which is this over its table).
-    pub fn sub_interest_reply<L: LocalSubscribers + ?Sized>(
-        self,
-        subs: &'v L,
-        item: &SubInterestReply,
-    ) -> Option<(u64, &'v str)> {
-        let (table, keys) = self.parts();
-        table.sub_interest_reply(keys, subs, item)
-    }
-}
-
 /// More of what its set lends of the peer's aliases and interests, to write.
 impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
     #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
-    /// R2292 (open-debt item 627) — record that the drain actually put a
-    /// `DeclSubscriber` for this interest's AGGREGATE declaration on the wire.
+    /// Write into `answers`, for THIS peer, what the subscription table has done since it last
+    /// looked: a FUTURE declaration for every subscription registered after one of its
+    /// interests, and the retraction of every announced aggregate declaration that no
+    /// subscription stands for any more.
     ///
-    /// Separate from [`SubscriberTable::sub_interest_reply`] because that one
-    /// resolves under a shared borrow whose `&str` is still alive while the sink
-    /// encodes; this runs after that borrow has ended.
-    #[cfg(all(feature = "interest-future", feature = "declare-undeclare"))]
-    pub fn mark_aggregate_announced(&mut self, interest_id: u64) {
-        let (table, keys) = self.parts();
-        table.mark_aggregate_announced(keys, interest_id)
-    }
-
-    #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
-    /// Stage, for THIS peer, what the subscription table has done since it last
-    /// looked: a FUTURE push for every subscription registered after one of its
-    /// interests, and the retraction of every announced aggregate declaration
-    /// that no subscription stands for any more.
+    /// A table that serves many peers does not know them, and the application that registers a
+    /// subscription does not know which session's peer asked for it. So each side compares the
+    /// table's epoch with the one it last saw, and when they differ finds the subscriptions by
+    /// their ids (an interest row remembers the id counter it was taken at, and a subscription at
+    /// or after it is the FUTURE half of that interest). What it does not do is announce a
+    /// subscription that was registered and withdrawn between two looks.
     ///
-    /// This is what [`SubscriberRegistry`] does as it is told, by being the one
-    /// who registers and unregisters. A table that serves many peers cannot be: it
-    /// does not know them, and the application that registers a subscription does
-    /// not know which session's peer asked for it. So each side compares the
-    /// table's epoch with the one it last saw, and when they differ finds the same
-    /// subscriptions by their ids (an interest row remembers the id counter it was
-    /// taken at, and a subscription at or after it is the FUTURE half of that
-    /// interest). The wire result is the same: the same announcements, to the same
-    /// peers, staged here before the drain that sends them. What it does not do is
-    /// announce a subscription that was registered and withdrawn between two
-    /// looks, which the push form announces and then skips at the drain, when the
-    /// row it resolves through is gone.
-    ///
-    /// A no-op when the table did not move. Staging that does not fit is counted
-    /// and refused, as everywhere else.
+    /// A no-op when the table did not move.
     #[cfg(feature = "interest-future")]
-    pub fn reconcile<L: LocalSubscribers + ?Sized>(&mut self, subs: &L) {
+    pub fn reconcile<L: LocalSubscribers + ?Sized>(
+        &mut self,
+        subs: &L,
+        answers: &dyn DeclareReplySink,
+    ) {
         let (table, keys) = self.parts();
-        table.reconcile(keys, subs)
+        table.reconcile(keys, subs, answers)
     }
 
     #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
-    /// Answer subscriber interest `interest_id` on `pattern` (`None` for every key) out of
-    /// `subs`, the session's own subscribers, as
-    /// [`SubscriberTable::respond_to_subscriber_interest_borrowed`] does out of its table: how
-    /// many declarations the CURRENT dump staged.
+    /// Answer subscriber interest `ask` out of `subs`, the session's own subscribers, into
+    /// `answers`, as [`SubscriberTable::respond_to_subscriber_interest_borrowed`] does out of its
+    /// table: how many declarations the CURRENT dump wrote.
     pub fn answer_subscriber_interest<L: LocalSubscribers + ?Sized>(
         &mut self,
         subs: &mut L,
-        interest_id: u64,
-        pattern: Option<&str>,
-        aggregate: bool,
-        current: bool,
-        future: bool,
+        ask: SubInterestAsk<'_>,
+        answers: &dyn DeclareReplySink,
     ) -> usize {
         let (table, keys) = self.parts();
-        table.answer_subscriber_interest(
-            keys,
-            subs,
-            interest_id,
-            pattern,
-            aggregate,
-            current,
-            future,
-        )
+        table.answer_subscriber_interest(keys, subs, ask, answers)
     }
 
     #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
@@ -5346,44 +4841,6 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
         let (table, keys) = self.parts();
         table.ask_retracted(keys, subs, key, gone)
     }
-
-    #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
-    /// What subscription `id`, just registered in `subs`, owes this side: the FUTURE half of every
-    /// interest it matches, staged now, and the epoch it was staged at.
-    #[cfg(feature = "interest-future")]
-    pub fn stage_registered<L: LocalSubscribers + ?Sized>(&mut self, subs: &L, id: u64) {
-        let (table, keys) = self.parts();
-        table.stage_registered(keys, subs, id)
-    }
-
-    #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
-    /// What a subscription just retired from `subs` owes this side: the retraction of every
-    /// announced aggregate no subscription stands for any more, and the epoch it was staged at.
-    #[cfg(feature = "interest-future")]
-    pub fn stage_retired<L: LocalSubscribers + ?Sized>(&mut self, subs: &L) {
-        let (table, keys) = self.parts();
-        table.stage_retired(keys, subs)
-    }
-
-    #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
-    /// R2292 (open-debt item 627) — resolve a staged
-    /// [`SubInterestReply::AggregateRetract`] to the `UndeclSubscriber.id` the
-    /// sink should emit, or `None` when it must not be emitted after all.
-    ///
-    /// The re-check mirrors the AGGREGATE declare arm's (R2290): a subscription
-    /// declared in `subs` between the stage and the drain makes the aggregate TRUE
-    /// again, and a retraction announcing otherwise would be a lie at the moment it
-    /// is sent. Clearing `announced` here rather than at stage time is what makes
-    /// the pair idempotent — two staged retractions for one interest emit once.
-    #[cfg(all(feature = "interest-future", feature = "declare-undeclare"))]
-    pub fn take_aggregate_retract<L: LocalSubscribers + ?Sized>(
-        &mut self,
-        subs: &L,
-        interest_id: u64,
-    ) -> Option<u64> {
-        let (table, keys) = self.parts();
-        table.take_aggregate_retract(keys, subs, interest_id)
-    }
 }
 
 /// What its set lends of the peer's aliases and interests to change that reaches no row.
@@ -5392,53 +4849,22 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
     /// Hold this side to the `MAX_INBOUND_SUB_INTERESTS` the session's creator resolved: an
     /// interest that would leave it with more rows than `quota` admits is not remembered, as a
     /// full fixed table does not remember it (a FUTURE one is counted in
-    /// [`SubInterestRefusals::future_interests`], an AGGREGATE CURRENT one has its chain refused),
+    /// [`SubInterestRefusals::future_interests`], an AGGREGATE CURRENT one is not answered),
     /// and the rows already held are kept. A limit of each peer's, so it is the peer's side that
     /// holds it, whatever table its interests are answered through.
     #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
     pub fn limit_interests_to(&mut self, quota: crate::limits::MaxInboundSubInterestsHeld) {
         self.parts().0.limit_interests_to(quota)
     }
-
-    #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
-    /// Hold this side to the `MAX_PENDING_DECLARES` the session's creator resolved: what would
-    /// leave more items staged between two drains than `quota` admits is refused and counted, as
-    /// a full fixed staging buffer refuses it (a CURRENT chain whole, in
-    /// [`SubInterestRefusals::chains`]; an announcement in
-    /// [`SubInterestRefusals::announcements`]), and what is staged is kept.
-    ///
-    /// A quota under the subscriptions a match-all interest is answered with, plus its `Final`,
-    /// refuses that interest's chain every time it is asked. The build holds its own capacities
-    /// clear of that (`caps.rs`); a stage that states a lower quota states that refusal.
-    #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
-    pub fn limit_interest_replies_to(&mut self, quota: crate::limits::MaxPendingDeclaresHeld) {
-        self.parts().0.limit_interest_replies_to(quota)
-    }
-
-    #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
-    /// R311y530 — take the staged interest-response chain for the drain.
-    /// Paired with [`SubscriberTable::sub_interest_reply`], which resolves each
-    /// item to its `(DeclSubscriber.id, reply keyexpr)` against the tables that
-    /// own them.
-    ///
-    /// The items move to a buffer of their own (`Storage::Scratch`) and the staging keeps its
-    /// rows: on a policy whose rows are only lent, a staging moved out would take them with it and
-    /// leave the side none to stage the next chain in.
-    pub fn take_staged_sub_interest_replies(
-        &mut self,
-    ) -> BoundedVec<SubInterestReply, { caps::MAX_PENDING_DECLARES }, P::Scratch> {
-        self.parts().0.take_staged_sub_interest_replies()
-    }
 }
 
-/// The interest plane of one peer's side: what it registered, what is staged back
-/// to it, and what could not be.
+/// The interest plane of one peer's side: what it registered and what could not be answered.
 #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
 impl<P: Storage> SubscriberPeer<P> {
     /// Hold this side to the `MAX_INBOUND_SUB_INTERESTS` the session's creator resolved: an
     /// interest that would leave it with more rows than `quota` admits is not remembered, as a
     /// full fixed table does not remember it (a FUTURE one is counted in
-    /// [`SubInterestRefusals::future_interests`], an AGGREGATE CURRENT one has its chain refused),
+    /// [`SubInterestRefusals::future_interests`], an AGGREGATE CURRENT one is not answered),
     /// and the rows already held are kept. A limit of each peer's, so it is the peer's side that
     /// holds it, whatever table its interests are answered through.
     #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
@@ -5446,23 +4872,9 @@ impl<P: Storage> SubscriberPeer<P> {
         self.interests.quota = quota;
     }
 
-    /// Hold this side to the `MAX_PENDING_DECLARES` the session's creator resolved: what would
-    /// leave more items staged between two drains than `quota` admits is refused and counted, as
-    /// a full fixed staging buffer refuses it (a CURRENT chain whole, in
-    /// [`SubInterestRefusals::chains`]; an announcement in
-    /// [`SubInterestRefusals::announcements`]), and what is staged is kept.
-    ///
-    /// A quota under the subscriptions a match-all interest is answered with, plus its `Final`,
-    /// refuses that interest's chain every time it is asked. The build holds its own capacities
-    /// clear of that (`caps.rs`); a stage that states a lower quota states that refusal.
-    #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
-    pub fn limit_interest_replies_to(&mut self, quota: crate::limits::MaxPendingDeclaresHeld) {
-        self.interests.reply_quota = quota;
-    }
-
-    /// The counted refusals of this peer's interest staging. All zero on the
-    /// growable backing with no quota stated; see [`SubInterestRefusals`].
-    pub fn interest_staging_refusals(&self) -> SubInterestRefusals {
+    /// The counted refusals of the answers to this peer's interests. All zero on the growable
+    /// backing with no quota stated; see [`SubInterestRefusals`].
+    pub fn interest_refusals(&self) -> SubInterestRefusals {
         self.interests.refusals
     }
 
@@ -5472,135 +4884,72 @@ impl<P: Storage> SubscriberPeer<P> {
         self.interests.rows_ref(keys).len()
     }
 
-    /// R311y530 — take the staged interest-response chain for the drain.
-    /// Paired with [`SubscriberTable::sub_interest_reply`], which resolves each
-    /// item to its `(DeclSubscriber.id, reply keyexpr)` against the tables that
-    /// own them.
-    ///
-    /// The items move to a buffer of their own (`Storage::Scratch`) and the staging keeps its
-    /// rows: on a policy whose rows are only lent, a staging moved out would take them with it and
-    /// leave the side none to stage the next chain in.
-    pub fn take_staged_sub_interest_replies(
-        &mut self,
-    ) -> BoundedVec<SubInterestReply, { caps::MAX_PENDING_DECLARES }, P::Scratch> {
-        let mut taken: BoundedVec<SubInterestReply, { caps::MAX_PENDING_DECLARES }, P::Scratch> =
-            BoundedVec::default();
-        // Taken from the back and turned round, so each item moves once.
-        let mut staged = self.interests.staged.rows();
-        while let Some(item) = staged.pop() {
-            let kept = taken.push(item);
-            debug_assert!(kept.is_ok(), "a buffer of the staging's capacity");
-        }
-        taken.reverse();
-        taken
-    }
-
-    /// Whether an interest-response chain is staged for the drain
-    /// ([`Self::take_staged_sub_interest_replies`]), asked without taking it.
-    pub fn has_staged_sub_interest_replies(&self) -> bool {
-        !self.interests.staged.is_empty()
-    }
-
-    /// R2292 (open-debt item 627) — record that the drain actually put a
-    /// `DeclSubscriber` for this interest's AGGREGATE declaration on the wire.
-    ///
-    /// Separate from [`SubscriberTable::sub_interest_reply`] because that one
-    /// resolves under a shared borrow whose `&str` is still alive while the sink
-    /// encodes; this runs after that borrow has ended.
-    #[cfg(all(feature = "interest-future", feature = "declare-undeclare"))]
-    pub(crate) fn mark_aggregate_announced(&mut self, keys: &P::Keys, interest_id: u64) {
-        self.interests.mark_announced(keys, interest_id);
-    }
-
-    /// Stage, for THIS peer, what the subscription table has done since it last
-    /// looked: a FUTURE push for every subscription registered after one of its
-    /// interests, and the retraction of every announced aggregate declaration
-    /// that no subscription stands for any more.
-    ///
-    /// This is what [`SubscriberRegistry`] does as it is told, by being the one
-    /// who registers and unregisters. A table that serves many peers cannot be: it
-    /// does not know them, and the application that registers a subscription does
-    /// not know which session's peer asked for it. So each side compares the
-    /// table's epoch with the one it last saw, and when they differ finds the same
-    /// subscriptions by their ids (an interest row remembers the id counter it was
-    /// taken at, and a subscription at or after it is the FUTURE half of that
-    /// interest). The wire result is the same: the same announcements, to the same
-    /// peers, staged here before the drain that sends them. What it does not do is
-    /// announce a subscription that was registered and withdrawn between two
-    /// looks, which the push form announces and then skips at the drain, when the
-    /// row it resolves through is gone.
-    ///
-    /// A no-op when the table did not move. Staging that does not fit is counted
-    /// and refused, as everywhere else.
+    /// [`TableViewMut::reconcile`](crate::table_view::TableViewMut) over this side, its keys
+    /// `keys`: the FUTURE declarations and the retractions the subscription table's moves since
+    /// the last look owe the peer, written into `answers`.
     #[cfg(feature = "interest-future")]
-    pub(crate) fn reconcile<L: LocalSubscribers + ?Sized>(&mut self, keys: &P::Keys, subs: &L) {
+    pub(crate) fn reconcile<L: LocalSubscribers + ?Sized>(
+        &mut self,
+        keys: &P::Keys,
+        subs: &L,
+        answers: &dyn DeclareReplySink,
+    ) {
         let epoch = subs.epoch();
         if self.interests.reconciled_epoch == epoch {
             return;
         }
         self.interests.reconciled_epoch = epoch;
         let next = subs.next_subscription_id();
-        // FUTURE pushes. An aggregate interest is told ONCE that something
-        // matches, however many matching subscriptions arrived; any other is
-        // told of each, under that subscription's own keyexpr. Staged straight
-        // from the two tables: collecting the hits first would need a bound of
-        // rows times subscriptions on the stack.
-        let InterestSide {
-            rows,
-            staged,
-            refusals,
-            reply_quota,
-            face,
-            ..
-        } = &mut self.interests;
-        for row in InterestSide::<P>::rows_mut(rows, keys).iter_mut() {
+        // FUTURE declarations. An aggregate interest is told ONCE that something matches, however
+        // many matching subscriptions arrived, under its own keyexpr and by the id its row took;
+        // any other is told of each, under that subscription's own keyexpr. No terminating
+        // `Final`: an unsolicited FUTURE declaration, not a CURRENT dump.
+        let face = self.interests.face;
+        for row in InterestSide::<P>::rows_mut(&mut self.interests.rows, keys).iter_mut() {
             let (interest_id, aggregate, watermark) =
                 (row.interest_id, row.aggregate, row.watermark);
             let mut told = false;
-            subs.for_each_subscription(*face, &mut |subscription_id, pattern, _| {
+            subs.for_each_subscription(face, &mut |subscription_id, pattern, _| {
                 if subscription_id < watermark
                     || !subscription_matches_interest(pattern, Some(&*row.keyexpr))
                 {
                     return;
                 }
-                let item = if aggregate {
-                    if told {
-                        return;
-                    }
-                    told = true;
-                    SubInterestReply::Aggregate { interest_id }
-                } else {
-                    SubInterestReply::Concrete {
-                        interest_id,
-                        subscription_id,
-                    }
-                };
-                // No terminating `Final`: an unsolicited FUTURE push, not a
-                // CURRENT dump (see `InterestSide::push_registered`).
-                InterestSide::<P>::stage_announcement_in(staged, refusals, *reply_quota, item);
+                if !aggregate {
+                    answers.send_declare_subscriber_reply(subscription_id, pattern, interest_id);
+                    return;
+                }
+                if told {
+                    return;
+                }
+                told = true;
+                answers.send_declare_subscriber_reply(
+                    u64::from(row.aggregate_decl_id),
+                    &row.keyexpr,
+                    interest_id,
+                );
+                #[cfg(feature = "declare-undeclare")]
+                {
+                    row.announced = true;
+                }
             });
             row.watermark = next;
         }
         #[cfg(feature = "declare-undeclare")]
-        self.interests.retract_emptied(keys, subs);
+        self.interests.retract_emptied(keys, subs, answers);
     }
 
-    /// Answer subscriber interest `interest_id` on `pattern` (`None` for every key) out of
-    /// `subs`, the session's own subscribers, as
-    /// [`SubscriberTable::respond_to_subscriber_interest_borrowed`] does out of its table: how
-    /// many declarations the CURRENT dump staged.
+    /// Answer subscriber interest `ask` out of `subs`, the session's own subscribers, into
+    /// `answers`, as [`SubscriberTable::respond_to_subscriber_interest_borrowed`] does out of
+    /// its table: how many declarations the CURRENT dump wrote.
     pub(crate) fn answer_subscriber_interest<L: LocalSubscribers + ?Sized>(
         &mut self,
         keys: &P::Keys,
         subs: &mut L,
-        interest_id: u64,
-        pattern: Option<&str>,
-        aggregate: bool,
-        current: bool,
-        future: bool,
+        ask: SubInterestAsk<'_>,
+        answers: &dyn DeclareReplySink,
     ) -> usize {
-        self.interests
-            .answer(keys, subs, interest_id, pattern, aggregate, current, future)
+        self.interests.answer(keys, subs, ask, answers)
     }
 
     /// A linked peer's Interest `interest`, sent as `sender`, read for an answer its caller
@@ -5744,174 +5093,11 @@ impl<P: Storage> SubscriberPeer<P> {
         plain
     }
 
-    /// What subscription `id`, just registered in `subs`, owes this side: the FUTURE half of every
-    /// interest it matches, staged now, and the epoch it was staged at.
-    #[cfg(feature = "interest-future")]
-    pub(crate) fn stage_registered<L: LocalSubscribers + ?Sized>(
-        &mut self,
-        keys: &P::Keys,
-        subs: &L,
-        id: u64,
-    ) {
-        self.interests.push_registered(keys, subs, id);
-        self.interests.reconciled_epoch = subs.epoch();
-    }
-
-    /// What a subscription just retired from `subs` owes this side: the retraction of every
-    /// announced aggregate no subscription stands for any more, and the epoch it was staged at.
-    #[cfg(feature = "interest-future")]
-    pub(crate) fn stage_retired<L: LocalSubscribers + ?Sized>(&mut self, keys: &P::Keys, subs: &L) {
-        #[cfg(feature = "declare-undeclare")]
-        self.interests.retract_emptied(keys, subs);
-        #[cfg(not(feature = "declare-undeclare"))]
-        let _ = keys;
-        self.interests.reconciled_epoch = subs.epoch();
-    }
-
-    /// R2292 (open-debt item 627) — resolve a staged
-    /// [`SubInterestReply::AggregateRetract`] to the `UndeclSubscriber.id` the
-    /// sink should emit, or `None` when it must not be emitted after all.
-    ///
-    /// The re-check mirrors the AGGREGATE declare arm's (R2290): a subscription
-    /// declared in `subs` between the stage and the drain makes the aggregate TRUE
-    /// again, and a retraction announcing otherwise would be a lie at the moment it
-    /// is sent. Clearing `announced` here rather than at stage time is what makes
-    /// the pair idempotent — two staged retractions for one interest emit once.
-    #[cfg(all(feature = "interest-future", feature = "declare-undeclare"))]
-    pub(crate) fn take_aggregate_retract<L: LocalSubscribers + ?Sized>(
-        &mut self,
-        keys: &P::Keys,
-        subs: &L,
-        interest_id: u64,
-    ) -> Option<u64> {
-        let mut rows = InterestSide::<P>::rows_mut(&mut self.interests.rows, keys);
-        let row = rows
-            .iter_mut()
-            .find(|row| row.interest_id == interest_id && row.aggregate && row.announced)?;
-        if any_matches(subs, Some(&*row.keyexpr), self.interests.face) {
-            return None;
-        }
-        row.announced = false;
-        Some(u64::from(row.aggregate_decl_id))
-    }
-
-    /// Resolve one staged reply item to the `(subscriber_id, keyexpr)` pair the sink
-    /// encodes, out of this side's interest rows and `subs`, or `None` when what it
-    /// announces is not true any more (see
-    /// [`SubscriberTable::sub_interest_reply`], which is this over its table).
-    pub(crate) fn sub_interest_reply<'a, L: LocalSubscribers + ?Sized>(
-        &'a self,
-        keys: &'a P::Keys,
-        subs: &'a L,
-        item: &SubInterestReply,
-    ) -> Option<(u64, &'a str)> {
-        match item {
-            #[cfg(feature = "interest-future")]
-            SubInterestReply::Aggregate { interest_id } => self
-                .interests
-                .rows_ref(keys)
-                .into_rows()
-                .find(|row| row.interest_id == *interest_id)
-                .filter(|row| any_matches(subs, Some(&*row.keyexpr), self.interests.face))
-                .map(|row| (u64::from(row.aggregate_decl_id), &*row.keyexpr)),
-            SubInterestReply::Concrete {
-                subscription_id, ..
-            } => subs
-                .pattern_of(*subscription_id)
-                .map(|pattern| (*subscription_id, pattern)),
-            SubInterestReply::Final { .. } => None,
-            // R2292 — a retraction is not a reply: it resolves through
-            // `take_aggregate_retract`, which needs `&mut self` to clear the
-            // announced flag. Answering `None` here is the honest projection,
-            // not a skip.
-            #[cfg(all(feature = "interest-future", feature = "declare-undeclare"))]
-            SubInterestReply::AggregateRetract { .. } => None,
-        }
-    }
-
-    /// Forget this peer's interests and what was staged to it, because its
+    /// Forget this peer's interests, because its
     /// session ended; see [`Self::forget_peer`]. Named for the interest plane's
     /// own callers.
     pub(crate) fn forget_interests(&mut self, keys: &P::Keys) {
         self.interests.forget(keys);
-    }
-}
-
-/// The application-facing registry of ONE session: the table and that session's
-/// peer side. Everything that does not need the peer is the table's, reached
-/// through `Deref`; what does is here, with the signature it has always had.
-impl<C, P: Storage> SubscriberTable<C, P> {
-    /// [`Self::register_sink`], and then what the registration owes `peer`.
-    ///
-    /// R311y530 — pub-before-sub: a remote publisher that already registered
-    /// a FUTURE subscriber interest is told about THIS subscription now.
-    /// Placed here, on the single table-insert path, rather than in the
-    /// callers: every declare route funnels through this method, so none
-    /// can skip the push. A table shared by several peers stages it for the
-    /// peer of the caller; every other peer finds it by its id when it next
-    /// reconciles (`SubscriberPeer::reconcile`).
-    pub fn register_sink_for(
-        &mut self,
-        peer: crate::table_view::TableViewMut<'_, SubscriberPeer<P>>,
-        keyexpr_pattern: &str,
-        allowed_origin: crate::locality::Locality,
-        sink: C,
-    ) -> Result<SubscriptionId, RegisterError> {
-        self.register_sink_for_linked(peer, keyexpr_pattern, allowed_origin, RowLinks::ANY, sink)
-    }
-
-    /// [`Self::register_sink_for`] of a subscriber that hears, and is told to, only the faces
-    /// whose links `links` admits ([`Self::register_sink_linked`]).
-    pub fn register_sink_for_linked(
-        &mut self,
-        peer: crate::table_view::TableViewMut<'_, SubscriberPeer<P>>,
-        keyexpr_pattern: &str,
-        allowed_origin: crate::locality::Locality,
-        links: RowLinks,
-        sink: C,
-    ) -> Result<SubscriptionId, RegisterError> {
-        let (peer, keys) = peer.into_parts();
-        let id = self.register_sink_linked(keyexpr_pattern, allowed_origin, links, sink)?;
-        #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
-        {
-            self.stage_future_subscriber_pushes(keys, &mut peer.interests, id);
-            peer.interests.reconciled_epoch = self.epoch;
-        }
-        #[cfg(not(all(feature = "declare-subscriber", feature = "interest-future")))]
-        let _ = (peer, keys);
-        Ok(id)
-    }
-
-    /// [`Self::unregister`], and then what the retirement owes `peer`.
-    ///
-    /// R2292 (open-debt item 627) — an aggregate declaration this session
-    /// announced stands for "some local subscription matches your
-    /// interest", so the retirement that makes that false has to retract
-    /// it. Placed HERE, on the single removal path, for the same reason
-    /// [`Self::register_sink_for`] sits on the single insert path: no
-    /// retirement route can skip the retraction.
-    pub fn unregister_for(
-        &mut self,
-        peer: crate::table_view::TableViewMut<'_, SubscriberPeer<P>>,
-        id: SubscriptionId,
-    ) -> bool {
-        let (peer, keys) = peer.into_parts();
-        let removed = self.unregister(id);
-        #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
-        if removed {
-            #[cfg(feature = "declare-undeclare")]
-            self.stage_emptied_aggregate_retracts(keys, &mut peer.interests);
-            peer.interests.reconciled_epoch = self.epoch;
-        }
-        #[cfg(not(all(feature = "declare-subscriber", feature = "interest-future")))]
-        let _ = peer;
-        #[cfg(not(all(
-            feature = "declare-subscriber",
-            feature = "interest-future",
-            feature = "declare-undeclare"
-        )))]
-        let _ = keys;
-        removed
     }
 }
 
@@ -6234,7 +5420,7 @@ impl<C> SubscriberRegistry<C, Profile> {
     /// subscription" value for any caller-side wrapper that needs one.
     ///
     /// R311gb-2b — the generic constructor (the no-`alloc` / MCU entry
-    /// point, paired with [`register_sink`](Self::register_sink)). AP
+    /// point, paired with [`register_sink`](SubscriberTable::register_sink)). AP
     /// callers use the inferring `new`
     /// shorthand, which fixes `C = BoxedSink`; this mirrors the std
     /// `HashMap::new` (default hasher) vs `with_hasher` split, so a bare
@@ -6287,12 +5473,6 @@ impl<C, P: Storage> SubscriberRegistry<C, P> {
         self.peer.limit_interests_to(quota);
     }
 
-    /// [`SubscriberPeer::limit_interest_replies_to`] for this registry's peer.
-    #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
-    pub fn limit_interest_replies_to(&mut self, quota: crate::limits::MaxPendingDeclaresHeld) {
-        self.peer.limit_interest_replies_to(quota);
-    }
-
     /// [`SubscriberPeer::limit_aliases_to`] for this registry's peer.
     #[cfg(feature = "storage-profile")]
     pub fn limit_peer_aliases_to(&mut self, quota: crate::limits::MaxPeerKeyexprAliasesHeld) {
@@ -6305,29 +5485,15 @@ impl<C, P: Storage> SubscriberRegistry<C, P> {
         self.peer.limit_keys_to(quota);
     }
 
-    /// [`SubscriberTable::register_sink_for`] for this registry's peer: the
-    /// registration, and what it owes the peer.
-    pub fn register_sink(
-        &mut self,
-        keyexpr_pattern: &str,
-        allowed_origin: crate::locality::Locality,
-        sink: C,
-    ) -> Result<SubscriptionId, RegisterError> {
-        self.table.register_sink_for(
-            crate::table_view::TableViewMut::new(&mut self.peer, &self.keys),
-            keyexpr_pattern,
-            allowed_origin,
-            sink,
-        )
-    }
-
-    /// [`SubscriberTable::unregister`], and then what the retirement owes this
-    /// registry's peer ([`SubscriberTable::unregister_for`]).
-    pub fn unregister(&mut self, id: SubscriptionId) -> bool {
-        self.table.unregister_for(
-            crate::table_view::TableViewMut::new(&mut self.peer, &self.keys),
-            id,
-        )
+    /// Write into `answers` what the subscription table's moves since this registry's peer last
+    /// looked owe it ([`TableViewMut::reconcile`](crate::table_view::TableViewMut)): a FUTURE
+    /// declaration for each subscription registered after one of its interests, and the
+    /// retraction of each announced aggregate no subscription stands for any more. A registration
+    /// or a retirement owes the peer nothing until this is asked, which a session asks before
+    /// every dispatch, so the answer is written where the session writes to its peer.
+    #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
+    pub fn reconcile(&mut self, answers: &dyn DeclareReplySink) {
+        self.peer.reconcile(&self.keys, &self.table, answers);
     }
 
     /// [`SubscriberPeer::set_own_mapping_space`] for this registry's peer.
@@ -6386,28 +5552,59 @@ impl<C, P: Storage> SubscriberRegistry<C, P> {
         self.peer.own_zid()
     }
 
-    /// [`SubscriberTable::dispatch_record`] for this registry's peer.
+    /// [`Self::dispatch_record_answering`] of a peer answered nothing: what an Interest of its is
+    /// answered with is dropped ([`crate::declare_reply_sink::Unanswered`]).
     #[cfg(all(feature = "storage-profile", wz_lent_records))]
     pub fn dispatch_record(&mut self, record: &crate::driver_loop::InPlaceRecord<'_, '_>)
     where
         C: SampleSink,
     {
+        self.dispatch_record_answering(record, &crate::declare_reply_sink::Unanswered);
+    }
+
+    /// [`SubscriberTable::dispatch_record`] for this registry's peer, its Interests answered
+    /// into `answers` where they are read.
+    #[cfg(all(feature = "storage-profile", wz_lent_records))]
+    pub fn dispatch_record_answering(
+        &mut self,
+        record: &crate::driver_loop::InPlaceRecord<'_, '_>,
+        answers: &dyn DeclareReplySink,
+    ) where
+        C: SampleSink,
+    {
         self.table.dispatch_record(
             crate::table_view::TableViewMut::new(&mut self.peer, &self.keys),
             record,
+            answers,
         );
     }
 
-    /// [`SubscriberTable::dispatch`] for this registry's peer.
+    /// [`Self::dispatch_answering`] of a peer answered nothing: what an Interest of its is
+    /// answered with is dropped ([`crate::declare_reply_sink::Unanswered`]).
     #[cfg(feature = "alloc")]
     pub fn dispatch(&mut self, message: &NetworkMessage, reliability: Reliability)
     where
+        C: SampleSink,
+    {
+        self.dispatch_answering(message, reliability, &crate::declare_reply_sink::Unanswered);
+    }
+
+    /// [`SubscriberTable::dispatch`] for this registry's peer, its Interests answered into
+    /// `answers` where they are read.
+    #[cfg(feature = "alloc")]
+    pub fn dispatch_answering(
+        &mut self,
+        message: &NetworkMessage,
+        reliability: Reliability,
+        answers: &dyn DeclareReplySink,
+    ) where
         C: SampleSink,
     {
         self.table.dispatch(
             crate::table_view::TableViewMut::new(&mut self.peer, &self.keys),
             message,
             reliability,
+            answers,
         );
     }
 
@@ -6416,19 +5613,13 @@ impl<C, P: Storage> SubscriberRegistry<C, P> {
     #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
     pub fn respond_to_subscriber_interest_borrowed(
         &mut self,
-        interest_id: u64,
-        pattern: Option<&str>,
-        aggregate: bool,
-        current: bool,
-        future: bool,
+        ask: SubInterestAsk<'_>,
+        answers: &dyn DeclareReplySink,
     ) -> usize {
         self.table.respond_to_subscriber_interest_borrowed(
             crate::table_view::TableViewMut::new(&mut self.peer, &self.keys),
-            interest_id,
-            pattern,
-            aggregate,
-            current,
-            future,
+            ask,
+            answers,
         )
     }
 
@@ -6507,51 +5698,10 @@ impl<C, P: Storage> SubscriberRegistry<C, P> {
         self.peer.in_place_fallbacks()
     }
 
-    /// [`SubscriberPeer::take_staged_sub_interest_replies`] for this registry's
-    /// peer.
+    /// [`SubscriberPeer::interest_refusals`] for this registry's peer.
     #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
-    pub fn take_staged_sub_interest_replies(
-        &mut self,
-    ) -> BoundedVec<SubInterestReply, { caps::MAX_PENDING_DECLARES }, P::Scratch> {
-        self.peer.take_staged_sub_interest_replies()
-    }
-
-    /// [`SubscriberTable::sub_interest_reply`] for this registry's peer.
-    #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
-    pub fn sub_interest_reply(&self, item: &SubInterestReply) -> Option<(u64, &str)> {
-        self.table.sub_interest_reply(
-            crate::table_view::TableView::new(&self.peer, &self.keys),
-            item,
-        )
-    }
-
-    /// `SubscriberPeer::mark_aggregate_announced` for this registry's peer.
-    #[cfg(all(
-        feature = "declare-subscriber",
-        feature = "interest-future",
-        feature = "declare-undeclare"
-    ))]
-    pub fn mark_aggregate_announced(&mut self, interest_id: u64) {
-        self.peer.mark_aggregate_announced(&self.keys, interest_id);
-    }
-
-    /// [`SubscriberTable::take_aggregate_retract`] for this registry's peer.
-    #[cfg(all(
-        feature = "declare-subscriber",
-        feature = "interest-future",
-        feature = "declare-undeclare"
-    ))]
-    pub fn take_aggregate_retract(&mut self, interest_id: u64) -> Option<u64> {
-        self.table.take_aggregate_retract(
-            crate::table_view::TableViewMut::new(&mut self.peer, &self.keys),
-            interest_id,
-        )
-    }
-
-    /// [`SubscriberPeer::interest_staging_refusals`] for this registry's peer.
-    #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
-    pub fn interest_staging_refusals(&self) -> SubInterestRefusals {
-        self.peer.interest_staging_refusals()
+    pub fn interest_refusals(&self) -> SubInterestRefusals {
+        self.peer.interest_refusals()
     }
 }
 
@@ -6559,7 +5709,7 @@ impl<C, P: Storage> SubscriberRegistry<C, P> {
 /// closure-taking `register` / `register_with_locality` wrappers live here (on
 /// the `BoxedSink` instantiation only) because they heap-box the closure via
 /// [`BoxedSink`]; a table with many peers registers through them as the
-/// application, and stages nothing for any peer
+/// application, and writes nothing to any peer
 /// (`SubscriberPeer::reconcile` does, from the epoch they bump).
 #[cfg(feature = "alloc")]
 impl SubscriberTable<BoxedSink> {
@@ -6596,7 +5746,7 @@ impl SubscriberTable<BoxedSink> {
 /// here (on the `BoxedSink` instantiation only) because they heap-box
 /// the closure via [`BoxedSink`]; the no-`alloc` profile registers a
 /// consumer-supplied sink through the generic
-/// [`register_sink`](SubscriberRegistry::register_sink) instead.
+/// [`register_sink`](SubscriberTable::register_sink) instead.
 #[cfg(feature = "alloc")]
 impl SubscriberRegistry<BoxedSink> {
     /// New empty AP registry backed by heap-boxed closures
@@ -6624,7 +5774,7 @@ impl SubscriberRegistry<BoxedSink> {
     /// to restrict to one origin class.
     ///
     /// Admission to a bounded resource is a partial operation, so this
-    /// returns what [`register_sink`](SubscriberRegistry::register_sink)
+    /// returns what [`register_sink`](SubscriberTable::register_sink)
     /// returns on every backing. No backing makes it total: a fixed backing
     /// fills, and a growable one is held to the quota its creator stated
     /// ([`SubscriberTable::limit_to`]), which is a value the open path reads at
@@ -6837,15 +5987,27 @@ mod tests {
         ));
         {
             let SubscriberRegistry { table, peer, keys } = &mut registry;
-            let taken = peer.take_record(keys, table, &push, Reliability::Reliable);
+            let taken = peer.take_record(
+                keys,
+                table,
+                &push,
+                Reliability::Reliable,
+                &crate::declare_reply_sink::Unanswered,
+            );
             assert_eq!(
                 taken.map(|sample| sample.keyexpr),
                 Some("topic/a".to_string()),
                 "the Push's sample, its key resolved"
             );
             assert!(
-                peer.take_record(&Default::default(), table, &unknown, Reliability::Reliable)
-                    .is_none(),
+                peer.take_record(
+                    &Default::default(),
+                    table,
+                    &unknown,
+                    Reliability::Reliable,
+                    &crate::declare_reply_sink::Unanswered
+                )
+                .is_none(),
                 "a key that does not resolve projects nothing"
             );
         }
@@ -6900,6 +6062,7 @@ mod tests {
             &mut (),
             &NetworkMessage::Push(Box::new(push_with_keyexpr("topic/a"))),
             Reliability::Reliable,
+            &crate::declare_reply_sink::Unanswered,
         );
         peer.dispatch(
             &Default::default(),
@@ -6907,6 +6070,7 @@ mod tests {
             &mut (),
             &NetworkMessage::Push(Box::new(push_with_keyexpr("topic/b"))),
             Reliability::Reliable,
+            &crate::declare_reply_sink::Unanswered,
         );
         assert_eq!(counter.load(Ordering::SeqCst), 1, "the matching key, once");
     }
@@ -6938,6 +6102,7 @@ mod tests {
             &mut (),
             &push(),
             Reliability::Reliable,
+            &crate::declare_reply_sink::Unanswered,
         );
         assert_eq!(
             counter.load(Ordering::SeqCst),
@@ -6951,6 +6116,7 @@ mod tests {
             &mut (),
             &push(),
             Reliability::Reliable,
+            &crate::declare_reply_sink::Unanswered,
         );
         assert_eq!(
             counter.load(Ordering::SeqCst),
@@ -6964,6 +6130,7 @@ mod tests {
             &mut (),
             &push(),
             Reliability::Reliable,
+            &crate::declare_reply_sink::Unanswered,
         );
         assert_eq!(counter.load(Ordering::SeqCst), 1, "the link the set names");
         assert_eq!(peer.face_link(), FaceLink::of(LinkSlot::new(2)));
@@ -9876,6 +9043,7 @@ mod tests {
             crate::table_view::TableViewMut::new(&mut refused, &keys),
             &push,
             Reliability::Reliable,
+            &crate::declare_reply_sink::Unanswered,
         );
         assert_eq!(refused.shm_unnegotiated_drops(), 1);
         assert_eq!(resolved.load(Ordering::SeqCst), 0, "no segment was opened");
@@ -9884,6 +9052,7 @@ mod tests {
             crate::table_view::TableViewMut::new(&mut negotiated, &keys),
             &push,
             Reliability::Reliable,
+            &crate::declare_reply_sink::Unanswered,
         );
         assert_eq!(negotiated.shm_unnegotiated_drops(), 0);
         assert_eq!(
@@ -11077,8 +10246,8 @@ mod metadata_decode_isolation_tests {
     }
 }
 
-/// The subscriber-interest staging on the FIXED backing, where its buffer and
-/// its interest table refuse by their storage. On the growable backing none of
+/// The answers to subscriber interests on the FIXED backing, where the interest
+/// table refuses by its storage. On the growable backing none of
 /// these refusals is reachable with no quota stated, so the module is gated to
 /// the fixed one; a stated quota is the enforcement tests' (`limits.rs`). Interests use the
 /// keyexpr-less match-all form so no wildcard feature decides the outcome.
@@ -11088,8 +10257,10 @@ mod metadata_decode_isolation_tests {
     feature = "interest-future",
     any(not(feature = "alloc"), feature = "bounded-heapless")
 ))]
-mod fixed_backing_interest_staging_tests {
+mod fixed_backing_interest_tests {
     use super::*;
+    use crate::declare_reply_sink::Recorder;
+    use alloc::string::String;
 
     struct Noop;
     impl SampleSink for Noop {
@@ -11109,46 +10280,49 @@ mod fixed_backing_interest_staging_tests {
         reg
     }
 
-    /// Two CURRENT dumps of `n` replies each need 2 x (`n` + 1) slots, where the
-    /// buffer holds one dump and not two: `n` is the most subscriptions whose dump
-    /// and `Final` fit, under the build's own bounds. The code this replaced
-    /// pushed the second best-effort: part of its replies and no `Final`, so that
-    /// peer was answered half and never terminated. Now the second is refused
-    /// whole and counted, and the first is intact.
+    /// Ask `reg` the match-all interest `interest_id` of these flags, its answer written into
+    /// `answers`: how many declarations it wrote.
+    fn ask(
+        reg: &mut SubscriberRegistry<Noop>,
+        interest_id: u64,
+        (aggregate, current, future): (bool, bool, bool),
+        answers: &Recorder,
+    ) -> usize {
+        reg.respond_to_subscriber_interest_borrowed(
+            SubInterestAsk {
+                interest_id,
+                pattern: None,
+                aggregate,
+                current,
+                future,
+            },
+            answers,
+        )
+    }
+
+    /// Two CURRENT dumps of every subscription the table holds are each written whole, where the
+    /// interest is read, the second as whole as the first: nothing is held between them that
+    /// could fill and cut the second short or refuse it. Turned red by an answer held to a bound
+    /// of its own between the read and the write.
     #[test]
-    fn a_current_chain_that_does_not_fit_whole_is_refused_and_counted() {
-        let n = caps::MAX_SUBSCRIPTIONS.min(caps::MAX_PENDING_DECLARES - 1);
-        assert!(
-            2 * (n + 1) > caps::MAX_PENDING_DECLARES,
-            "the build's bounds leave room for two dumps; this case is not reachable"
-        );
+    fn every_current_chain_is_written_whole() {
+        let n = caps::MAX_SUBSCRIPTIONS;
         let mut reg = registry_with(n);
-        assert_eq!(
-            reg.respond_to_subscriber_interest_borrowed(1, None, false, true, false),
-            n
-        );
-        assert_eq!(
-            reg.respond_to_subscriber_interest_borrowed(2, None, false, true, false),
-            0
-        );
-        assert_eq!(
-            reg.interest_staging_refusals(),
-            SubInterestRefusals {
-                chains: 1,
-                ..SubInterestRefusals::default()
-            }
-        );
-        let staged = reg.take_staged_sub_interest_replies();
-        assert_eq!(staged.len(), n + 1);
-        assert!(staged.iter().all(|item| matches!(
-            item,
-            SubInterestReply::Concrete { interest_id: 1, .. }
-                | SubInterestReply::Final { interest_id: 1 }
-        )));
-        assert!(matches!(
-            staged.last(),
-            Some(SubInterestReply::Final { interest_id: 1 })
-        ));
+        let written = Recorder::default();
+        for interest in [1u64, 2] {
+            assert_eq!(ask(&mut reg, interest, (false, true, false), &written), n);
+            let chain = written.take();
+            assert_eq!(
+                chain.len(),
+                n + 1,
+                "interest {interest}: each match and the Final"
+            );
+            assert_eq!(
+                chain.last().map(String::as_str),
+                Some(alloc::format!("final {interest}").as_str())
+            );
+        }
+        assert_eq!(reg.interest_refusals(), SubInterestRefusals::default());
     }
 
     /// A FUTURE interest the full table cannot remember loses the push of a
@@ -11156,32 +10330,35 @@ mod fixed_backing_interest_staging_tests {
     #[test]
     fn a_future_interest_the_full_table_cannot_hold_is_counted() {
         let mut reg = registry_with(0);
+        let written = Recorder::default();
         for id in 0..caps::MAX_INBOUND_SUB_INTERESTS as u64 {
-            reg.respond_to_subscriber_interest_borrowed(id, None, false, false, true);
+            ask(&mut reg, id, (false, false, true), &written);
         }
-        assert_eq!(reg.interest_staging_refusals().future_interests, 0);
-        reg.respond_to_subscriber_interest_borrowed(99, None, false, false, true);
-        assert_eq!(reg.interest_staging_refusals().future_interests, 1);
+        assert_eq!(reg.interest_refusals().future_interests, 0);
+        ask(&mut reg, 99, (false, false, true), &written);
+        assert_eq!(reg.interest_refusals().future_interests, 1);
+        assert!(
+            written.take().is_empty(),
+            "a FUTURE-only interest is answered with nothing"
+        );
     }
 
-    /// An AGGREGATE CURRENT interest answers through its own row at drain. With
-    /// the table full there is no row, and the code this replaced staged the
-    /// `Final` alone: "no subscription matches" to a peer whose interest one
-    /// subscription does match. Now the chain is refused and nothing is staged.
+    /// An AGGREGATE CURRENT interest is declared by the id its row takes. With the table full
+    /// there is no row, and a `Final` alone would tell the peer that no subscription matches
+    /// while one does: the chain is left unanswered and counted. Turned red by a bare `Final`
+    /// written for it, or by an aggregate declared under an id no row holds.
     #[test]
     fn an_aggregate_current_interest_without_its_row_is_refused_not_answered_empty() {
         let mut reg = registry_with(1);
+        let written = Recorder::default();
         for id in 0..caps::MAX_INBOUND_SUB_INTERESTS as u64 {
-            reg.respond_to_subscriber_interest_borrowed(id, None, false, false, true);
+            ask(&mut reg, id, (false, false, true), &written);
         }
-        assert!(reg.take_staged_sub_interest_replies().is_empty());
-        assert_eq!(
-            reg.respond_to_subscriber_interest_borrowed(99, None, true, true, false),
-            0
-        );
-        assert_eq!(reg.interest_staging_refusals().chains, 1);
+        assert!(written.take().is_empty());
+        assert_eq!(ask(&mut reg, 99, (true, true, false), &written), 0);
+        assert_eq!(reg.interest_refusals().chains, 1);
         assert!(
-            reg.take_staged_sub_interest_replies().is_empty(),
+            written.take().is_empty(),
             "no bare Final for a chain that could not be answered"
         );
     }
@@ -11323,14 +10500,31 @@ mod entity_id_space_tests {
     #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
     #[test]
     fn an_aggregate_interest_is_refused_once_the_ids_are_spent() {
+        use crate::declare_reply_sink::Recorder;
+        let ask = SubInterestAsk {
+            interest_id: 7,
+            pattern: Some("topic/a"),
+            aggregate: true,
+            current: true,
+            future: false,
+        };
         let mut control = SubscriberRegistry::new();
-        control
+        let id = control
             .register_sink("topic/a", Locality::Any, BoxedSink::new(|_| {}))
             .expect("registers");
+        let written = Recorder::default();
         assert_eq!(
-            control.respond_to_subscriber_interest_borrowed(7, Some("topic/a"), true, true, false),
+            control.respond_to_subscriber_interest_borrowed(ask, &written),
             1,
             "a table with ids left answers the aggregate interest"
+        );
+        assert_eq!(
+            written.take(),
+            [
+                alloc::format!("decl {} topic/a 7", id.as_u64() + 1),
+                alloc::string::String::from("final 7")
+            ],
+            "the aggregate under the next id, then the Final"
         );
 
         let mut spent = SubscriberRegistry::new();
@@ -11339,12 +10533,12 @@ mod entity_id_space_tests {
             .register_sink("topic/a", Locality::Any, BoxedSink::new(|_| {}))
             .expect("the last id is free");
         assert_eq!(
-            spent.respond_to_subscriber_interest_borrowed(7, Some("topic/a"), true, true, false),
+            spent.respond_to_subscriber_interest_borrowed(ask, &written),
             0,
             "no id is left for the aggregate reply"
         );
         assert!(
-            spent.take_staged_sub_interest_replies().is_empty(),
+            written.take().is_empty(),
             "no bare Final for a chain that could not be answered"
         );
     }
@@ -11353,8 +10547,7 @@ mod entity_id_space_tests {
 /// The answer of a build that keeps no peer's interest (`interest-answer` without
 /// `interest-future`, the zenoh-pico preset's group): a CURRENT interest is answered by one
 /// declaration for each subscription it reaches and its `Final`, an AGGREGATE one too, and nothing
-/// of an interest is kept, so its FUTURE half, its cancellation and a later subscription stage
-/// nothing.
+/// of an interest is kept, so its FUTURE half and its cancellation are answered with nothing.
 #[cfg(all(
     test,
     feature = "alloc",
@@ -11364,29 +10557,37 @@ mod entity_id_space_tests {
 ))]
 mod current_answer_tests {
     use super::*;
+    use crate::declare_reply_sink::Recorder;
     use crate::locality::Locality;
 
-    /// The staged items as (interest, subscription) pairs, a `Final` naming none.
-    fn staged_of(reg: &mut SubscriberRegistry<BoxedSink>) -> std::vec::Vec<(u64, Option<u64>)> {
-        reg.take_staged_sub_interest_replies()
-            .iter()
-            .map(|item| match item {
-                SubInterestReply::Concrete {
-                    interest_id,
-                    subscription_id,
-                } => (*interest_id, Some(*subscription_id)),
-                SubInterestReply::Final { interest_id } => (*interest_id, None),
-            })
-            .collect()
+    /// Ask `reg` interest `interest_id` on `pattern` of these flags: how many declarations it
+    /// wrote, and what it wrote.
+    fn asked(
+        reg: &mut SubscriberRegistry<BoxedSink>,
+        interest_id: u64,
+        pattern: Option<&str>,
+        (aggregate, current, future): (bool, bool, bool),
+    ) -> (usize, std::vec::Vec<String>) {
+        let written = Recorder::default();
+        let count = reg.respond_to_subscriber_interest_borrowed(
+            SubInterestAsk {
+                interest_id,
+                pattern,
+                aggregate,
+                current,
+                future,
+            },
+            &written,
+        );
+        (count, written.take())
     }
 
     /// An AGGREGATE CURRENT and FUTURE interest on `topic/a` is answered by the one subscription
     /// on that key, under its own id, and the `Final`; the subscription on `topic/b` is not
-    /// named. A subscription registered after it stages nothing. Turned red by an answer staged
-    /// in the aggregate form, by a future push (`register_sink_for` staging under
-    /// `interest-answer` alone), or by a chain left without its `Final`.
+    /// named. Turned red by an answer written in the aggregate form, or by a chain left without
+    /// its `Final`.
     #[test]
-    fn a_current_interest_is_answered_by_subscription_and_keeps_nothing() {
+    fn a_current_interest_is_answered_by_subscription() {
         let mut reg = SubscriberRegistry::new();
         let a = reg
             .register_sink("topic/a", Locality::Any, BoxedSink::new(|_| {}))
@@ -11394,60 +10595,46 @@ mod current_answer_tests {
         reg.register_sink("topic/b", Locality::Any, BoxedSink::new(|_| {}))
             .expect("registers");
         assert_eq!(
-            reg.respond_to_subscriber_interest_borrowed(7, Some("topic/a"), true, true, true),
-            1,
-            "one subscription reaches the interest"
-        );
-        assert_eq!(
-            staged_of(&mut reg),
-            std::vec![(7, Some(a.as_u64())), (7, None)],
+            asked(&mut reg, 7, Some("topic/a"), (true, true, true)),
+            (
+                1,
+                std::vec![
+                    std::format!("decl {} topic/a 7", a.as_u64()),
+                    String::from("final 7")
+                ]
+            ),
             "the subscription's own declaration, then the Final"
-        );
-        reg.register_sink("topic/a", Locality::Any, BoxedSink::new(|_| {}))
-            .expect("registers");
-        assert!(
-            staged_of(&mut reg).is_empty(),
-            "no FUTURE half is kept, so a later subscription is announced to nobody"
         );
     }
 
-    /// A FUTURE-only interest and the interest's cancellation stage nothing, and a subscription
-    /// registered after them stages nothing either. The CONTROL is a CURRENT interest asked after
-    /// them, whose chain is staged. Turned red by a FUTURE-only interest answered with a
-    /// `Final`, or by a row kept for it.
+    /// A FUTURE-only interest and the interest's cancellation are answered with nothing. The
+    /// CONTROL is a CURRENT interest asked after them, whose chain is written. Turned red by a
+    /// FUTURE-only interest answered with a `Final`.
     #[test]
-    fn a_future_only_interest_and_its_cancellation_stage_nothing() {
+    fn a_future_only_interest_and_its_cancellation_write_nothing() {
         let mut reg = SubscriberRegistry::new();
         assert_eq!(
-            reg.respond_to_subscriber_interest_borrowed(8, Some("topic/a"), false, false, true),
-            0
-        );
-        assert!(
-            staged_of(&mut reg).is_empty(),
+            asked(&mut reg, 8, Some("topic/a"), (false, false, true)),
+            (0, std::vec![]),
             "a FUTURE-only interest owes nothing"
         );
         let a = reg
             .register_sink("topic/a", Locality::Any, BoxedSink::new(|_| {}))
             .expect("registers");
-        assert!(
-            staged_of(&mut reg).is_empty(),
-            "nothing kept to announce to"
-        );
         assert_eq!(
-            reg.respond_to_subscriber_interest_borrowed(8, None, false, false, false),
-            0
-        );
-        assert!(
-            staged_of(&mut reg).is_empty(),
+            asked(&mut reg, 8, None, (false, false, false)),
+            (0, std::vec![]),
             "a cancellation owes nothing"
         );
         assert_eq!(
-            reg.respond_to_subscriber_interest_borrowed(9, None, false, true, false),
-            1
-        );
-        assert_eq!(
-            staged_of(&mut reg),
-            std::vec![(9, Some(a.as_u64())), (9, None)],
+            asked(&mut reg, 9, None, (false, true, false)),
+            (
+                1,
+                std::vec![
+                    std::format!("decl {} topic/a 9", a.as_u64()),
+                    String::from("final 9")
+                ]
+            ),
             "the control: a CURRENT interest is answered"
         );
     }
@@ -11603,10 +10790,10 @@ mod match_memo_position_tests {
     }
 }
 
-/// The announcements a heap table stages: the lists the two stagers gather matching interest rows
-/// into are of the table's own storage policy, so a heap table holding more rows than
-/// `MAX_INBOUND_SUB_INTERESTS` announces to every one of them, where a list of the build's fixed
-/// policy would stop at that many without counting the rest.
+/// The announcements a heap table writes: every row of its interests is read where the table's
+/// moves are reconciled, so a heap table holding more rows than `MAX_INBOUND_SUB_INTERESTS`
+/// announces to every one of them, where a list of the build's fixed policy would stop at that
+/// many without counting the rest.
 ///
 /// Only a build whose interest tables may grow past that count has the case: a fixed build, and
 /// one whose engine lends the tables at the open (`limits-lent-at-open`), states the count as
@@ -11621,9 +10808,10 @@ mod match_memo_position_tests {
     feature = "interest-future",
     any(feature = "keyexpr-wildcard-double", feature = "declare-undeclare")
 ))]
-mod heap_table_interest_staging_tests {
+mod heap_table_interest_answer_tests {
     use super::*;
     use crate::bounded::Heap;
+    use crate::declare_reply_sink::Recorder;
     use crate::locality::Locality;
 
     struct Noop;
@@ -11634,29 +10822,60 @@ mod heap_table_interest_staging_tests {
     /// One interest more than a table of the fixed policy holds.
     const INTERESTS: u64 = caps::MAX_INBOUND_SUB_INTERESTS as u64 + 1;
 
+    /// Ask `reg` the match-all interest `interest_id` of these flags, its answer written into
+    /// `answers`.
+    fn ask(
+        reg: &mut SubscriberRegistry<Noop, Heap>,
+        interest_id: u64,
+        (aggregate, current, future): (bool, bool, bool),
+        answers: &Recorder,
+    ) {
+        reg.respond_to_subscriber_interest_borrowed(
+            SubInterestAsk {
+                interest_id,
+                pattern: None,
+                aggregate,
+                current,
+                future,
+            },
+            answers,
+        );
+    }
+
     /// A match-all FUTURE interest is stored under `**`, so a subscription matches it only
     /// where the matcher reads `**` as a wildcard.
     #[cfg(feature = "keyexpr-wildcard-double")]
     #[test]
     fn a_new_subscription_is_announced_to_every_future_interest_of_a_heap_table() {
         let mut reg: SubscriberRegistry<Noop, Heap> = SubscriberRegistry::default();
+        let written = Recorder::default();
         for interest in 0..INTERESTS {
-            reg.respond_to_subscriber_interest_borrowed(interest, None, false, false, true);
+            ask(&mut reg, interest, (false, false, true), &written);
         }
+        assert!(
+            written.take().is_empty(),
+            "a FUTURE-only interest writes nothing"
+        );
         assert_eq!(reg.peer().interest_count() as u64, INTERESTS);
-        reg.register_sink("t/0", Locality::Any, Noop)
+        let id = reg
+            .register_sink("t/0", Locality::Any, Noop)
             .expect("a heap table grows");
-        let staged = reg.take_staged_sub_interest_replies();
-        assert_eq!(staged.len() as u64, INTERESTS, "one announcement each");
-        assert!(staged
-            .iter()
-            .all(|item| matches!(item, SubInterestReply::Concrete { .. })));
+        reg.reconcile(&written);
+        let mut told = written.take();
+        told.sort();
+        let mut each: std::vec::Vec<std::string::String> = (0..INTERESTS)
+            .map(|interest| std::format!("decl {} t/0 {interest}", id.as_u64()))
+            .collect();
+        each.sort();
+        assert_eq!(told, each, "one announcement to each interest");
         assert_eq!(
-            reg.peer().interest_staging_refusals(),
+            reg.peer().interest_refusals(),
             SubInterestRefusals::default()
         );
     }
 
+    /// Every announced aggregate of a heap table is retracted when the last subscription it stood
+    /// for goes, however many rows the table holds.
     #[cfg(feature = "declare-undeclare")]
     #[test]
     fn a_retirement_retracts_every_announced_aggregate_of_a_heap_table() {
@@ -11664,20 +10883,20 @@ mod heap_table_interest_staging_tests {
         let id = reg
             .register_sink("t/0", Locality::Any, Noop)
             .expect("a heap table grows");
+        let written = Recorder::default();
         for interest in 0..INTERESTS {
-            reg.respond_to_subscriber_interest_borrowed(interest, None, true, false, true);
-            reg.mark_aggregate_announced(interest);
+            ask(&mut reg, interest, (true, true, true), &written);
         }
-        assert!(
-            reg.take_staged_sub_interest_replies().is_empty(),
-            "a FUTURE-only interest stages nothing when it arrives"
+        assert_eq!(
+            written.take().len() as u64,
+            2 * INTERESTS,
+            "each aggregate declared and its Final"
         );
         assert!(reg.unregister(id));
-        let staged = reg.take_staged_sub_interest_replies();
-        assert_eq!(staged.len() as u64, INTERESTS, "one retraction each");
-        assert!(staged
-            .iter()
-            .all(|item| matches!(item, SubInterestReply::AggregateRetract { .. })));
+        reg.reconcile(&written);
+        let retracted = written.take();
+        assert_eq!(retracted.len() as u64, INTERESTS, "one retraction each");
+        assert!(retracted.iter().all(|line| line.starts_with("undecl ")));
     }
 }
 
@@ -11704,13 +10923,18 @@ mod local_subscribers_tests {
             table.register("a/b", |_| {}).unwrap();
             let mut peer: SubscriberPeer = SubscriberPeer::default();
             let keys = <crate::bounded::Profile as crate::bounded::Storage>::Keys::default();
-            peer.answer_subscriber_interest(&keys, &mut table, 7, Some("a/*"), false, true, true);
-            let answered = peer.take_staged_sub_interest_replies();
-            assert!(
-                matches!(
-                    answered.last(),
-                    Some(SubInterestReply::Final { interest_id: 7 })
-                ),
+            let written = crate::declare_reply_sink::Recorder::default();
+            let ask = SubInterestAsk {
+                interest_id: 7,
+                pattern: Some("a/*"),
+                aggregate: false,
+                current: true,
+                future: true,
+            };
+            peer.answer_subscriber_interest(&keys, &mut table, ask, &written);
+            assert_eq!(
+                written.take().last().map(String::as_str),
+                Some("final 7"),
                 "keeps {keeps}: the CURRENT half is answered and ends with its Final"
             );
             assert_eq!(
@@ -11719,11 +10943,11 @@ mod local_subscribers_tests {
                 "keeps {keeps}"
             );
             let later = table.register("a/c", |_| {}).unwrap();
-            peer.stage_registered(&keys, &table, later.as_u64());
-            let told = peer.take_staged_sub_interest_replies();
+            peer.reconcile(&keys, &table, &written);
             assert_eq!(
-                told.iter()
-                    .any(|item| matches!(item, SubInterestReply::Concrete { interest_id: 7, .. })),
+                written
+                    .take()
+                    .contains(&std::format!("decl {} a/c 7", later.as_u64())),
                 keeps,
                 "keeps {keeps}: the later subscription is told the Interest's peer"
             );
@@ -11891,14 +11115,18 @@ mod local_subscribers_tests {
         near.set_face_link(FaceLink::of(LinkSlot::new(1)));
         let mut far: SubscriberPeer = SubscriberPeer::default();
         far.set_face_link(FaceLink::of(LinkSlot::new(2)));
+        let ask = SubInterestAsk {
+            interest_id: 1,
+            pattern: None,
+            aggregate: false,
+            current: true,
+            future: false,
+        };
         assert_eq!(
             table.respond_to_subscriber_interest_borrowed(
                 crate::table_view::TableViewMut::new(&mut near, &keys),
-                1,
-                None,
-                false,
-                true,
-                false
+                ask,
+                &crate::declare_reply_sink::Unanswered
             ),
             1,
             "the near face is not told of the subscription restricted to the far link"
@@ -11906,11 +11134,8 @@ mod local_subscribers_tests {
         assert_eq!(
             table.respond_to_subscriber_interest_borrowed(
                 crate::table_view::TableViewMut::new(&mut far, &keys),
-                1,
-                None,
-                false,
-                true,
-                false
+                ask,
+                &crate::declare_reply_sink::Unanswered
             ),
             2
         );

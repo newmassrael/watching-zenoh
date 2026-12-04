@@ -1811,6 +1811,10 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
     /// `Request` whose `Final` the table cannot hold never reaches one
     /// ([`crate::reply_stage`]). `requesters` is the session's own.
     ///
+    /// An Interest of the peer is answered into `answers` as it is read: the declarations that
+    /// answer it and its `Final`, written where they are made, so nothing of an answer waits for
+    /// a drain.
+    ///
     /// Returns how many of the event's Pushes no subscription took (`SubscriberPeer::dispatch_record`:
     /// one for a lent Push none took, none for any other event), for a node that says so.
     // Not inlined, for the stack: each plane's fan leaves its temporaries in the frame it runs
@@ -1823,6 +1827,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         peers: &mut PeerTables<T>,
         requesters: &mut Q,
         event: IterationEvent<'_, '_>,
+        answers: &dyn DeclareReplySink,
     ) -> usize
     where
         K::Delivery: SampleDelivery<K::Subscriber, K::SubscriberId>,
@@ -1834,6 +1839,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
             event,
             &NoOtherPeers,
             TakenAhead::default(),
+            answers,
         )
     }
 
@@ -1847,6 +1853,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
     // however few planes the event concerns. Out of line, the stack under this call is this frame
     // and the one plane running.
     #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
     pub fn dispatch_event_among<Q: RequesterTables, O: OtherPeers, T: Storage>(
         &mut self,
         cx: &mut K::Delivery,
@@ -1855,6 +1862,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         event: IterationEvent<'_, '_>,
         others: &O,
         taken: TakenAhead,
+        answers: &dyn DeclareReplySink,
     ) -> usize
     where
         K::Delivery: SampleDelivery<K::Subscriber, K::SubscriberId>,
@@ -1863,20 +1871,23 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         // record is no plane's, and a build that lends no record holds nothing in one.
         if let IterationEvent::InPlace(record) = event {
             #[cfg(wz_lent_records)]
-            return self.dispatch_record_among(cx, peers, requesters, &record, others, taken);
+            return self
+                .dispatch_record_among(cx, peers, requesters, &record, others, taken, answers);
             #[cfg(not(wz_lent_records))]
             let _ = record;
         }
-        let _ = (cx, peers, requesters, others, taken);
+        let _ = (cx, peers, requesters, others, taken, answers);
         0
     }
 
     /// [`Self::dispatch_event_among`] for one record lent where its frame lies: the subscribers'
     /// side of it (`SubscriberPeer::dispatch_record`), then the one plane its kind names
-    /// (`Self::planes_of_record`). Returns one when the record is a Push no subscription took,
-    /// else none.
+    /// (`Self::planes_of_record`); an Interest is answered into `answers` as one window
+    /// ([`Self::dispatch_interest_record`]). Returns one when the record is a Push no subscription
+    /// took, else none.
     #[inline(never)]
     #[cfg(wz_lent_records)]
+    #[allow(clippy::too_many_arguments)]
     pub fn dispatch_record_among<Q: RequesterTables, O: OtherPeers, T: Storage>(
         &mut self,
         cx: &mut K::Delivery,
@@ -1885,18 +1896,24 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         record: &crate::driver_loop::InPlaceRecord<'_, '_>,
         others: &O,
         taken: TakenAhead,
+        answers: &dyn DeclareReplySink,
     ) -> usize
     where
         K::Delivery: SampleDelivery<K::Subscriber, K::SubscriberId>,
     {
-        let untaken = peers
-            .subscribers
-            .dispatch_record(&peers.keys, &mut self.tables, cx, record);
+        if matches!(record.kind(), crate::driver_loop::RecordKind::Interest) {
+            self.dispatch_interest_record(peers, record, answers);
+            return 0;
+        }
+        let untaken =
+            peers
+                .subscribers
+                .dispatch_record(&peers.keys, &mut self.tables, cx, record, answers);
         let taken = Taken {
             replies: false,
             ahead: taken,
         };
-        self.planes_of_record(cx, peers, requesters, record, others, taken);
+        self.planes_of_record(cx, peers, requesters, record, others, taken, answers);
         untaken
     }
 
@@ -1938,20 +1955,25 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
     }
 
     /// An Interest lent where its frame lies, for a caller that matched the record's kind once and
-    /// hands each kind to its own entry ([`Self::dispatch_declare_record`]): answered from the
-    /// session's own subscribers (`SubscriberPeer::take_interest_of_record`), then by the planes
-    /// that read an Interest (`Self::planes_of_record`'s Interest arm).
+    /// hands each kind to its own entry ([`Self::dispatch_declare_record`]): answered into
+    /// `answers` from the session's own subscribers (`SubscriberPeer::take_interest_of_record`),
+    /// then by the planes that read an Interest (`Self::planes_of_record`'s Interest arm), each
+    /// declaration written where it is made, the whole answer in one window of the writer
+    /// ([`DeclareReplySink::begin_answer`]).
     #[inline(never)]
     #[cfg(wz_lent_records)]
     pub fn dispatch_interest_record<T: Storage>(
         &mut self,
         peers: &mut PeerTables<T>,
         record: &crate::driver_loop::InPlaceRecord<'_, '_>,
+        answers: &dyn DeclareReplySink,
     ) {
+        let opened = answers.begin_answer();
         peers
             .subscribers
-            .take_interest_of_record(&peers.keys, &mut self.tables, record);
-        self.interests_of_record(peers, record);
+            .take_interest_of_record(&peers.keys, &mut self.tables, record, answers);
+        self.interests_of_record(peers, record, answers);
+        answers.end_answer(opened);
     }
 
     /// [`Self::dispatch_event_among`] to every plane but the subscribers' and the answers to the
@@ -1962,6 +1984,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
     /// [`Self::dispatch_event_among`], and a Final ends its get after its answers. What else the
     /// caller took itself it says with `taken`, as there.
     #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
     pub fn dispatch_event_beside_subscribers<Q: RequesterTables, O: OtherPeers, T: Storage>(
         &mut self,
         cx: &mut K::Delivery,
@@ -1970,6 +1993,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         event: IterationEvent<'_, '_>,
         others: &O,
         taken: TakenAhead,
+        answers: &dyn DeclareReplySink,
     ) {
         // A record is taken by its kind, as in `Self::dispatch_event_among`; an event that carries
         // no record is no plane's.
@@ -1985,12 +2009,13 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
                     replies: true,
                     ahead: taken,
                 },
+                answers,
             );
             #[cfg(not(wz_lent_records))]
             let _ = record;
         }
         #[cfg(not(wz_lent_records))]
-        let _ = (cx, peers, requesters, others, taken);
+        let _ = (cx, peers, requesters, others, taken, answers);
     }
 
     /// A Response or a ResponseFinal of one session lent where its frame lies, handed to the
@@ -2110,11 +2135,13 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
     /// by the record's kind alone, as zenoh-pico's dispatch switches on the record's tag once
     /// (`vendor/zenoh-pico/src/session/rx.c` @ `switch (msg->_tag) {`): a Request to the
     /// queryables, a Declare to the peer's tokens, the declaration planes and the pending
-    /// snapshots, an Interest to the answers of the session's tokens, a reply to the pending gets,
+    /// snapshots, an Interest to the answers of the session's tokens and queryables, written into
+    /// `answers`, a reply to the pending gets,
     /// and what the caller took itself (`taken`) to none. A Push is the subscribers' alone.
     /// Inlined into each of its calls, so each keeps the one frame the planes' calls are made from.
     #[inline(always)]
     #[cfg(wz_lent_records)]
+    #[allow(clippy::too_many_arguments)]
     fn planes_of_record<Q: RequesterTables, O: OtherPeers, T: Storage>(
         &mut self,
         cx: &mut K::Delivery,
@@ -2123,6 +2150,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         record: &crate::driver_loop::InPlaceRecord<'_, '_>,
         others: &O,
         taken: Taken,
+        answers: &dyn DeclareReplySink,
     ) {
         use crate::driver_loop::RecordKind;
         match record.kind() {
@@ -2135,7 +2163,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
                 #[cfg(feature = "codec-declare")]
                 self.declarations_of_record(cx, peers, requesters, record, others, taken);
             }
-            RecordKind::Interest => self.interests_of_record(peers, record),
+            RecordKind::Interest => self.interests_of_record(peers, record, answers),
             RecordKind::Response | RecordKind::ResponseFinal => {
                 #[cfg(any(
                     feature = "codec-response",
@@ -2152,15 +2180,18 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
     }
 
     /// The planes of an Interest lent where its frame lies after the subscribers' side: the
-    /// answers of the session's tokens, and the queryables' answer owed at the drain. A build that
-    /// answers no peer's Interest (`interest-answer` off) stages none, as the subscriber plane does.
+    /// answers of the session's tokens and of its queryables, each written into `answers` as it is
+    /// read off its table, in one window of the writer. A build that answers no peer's Interest
+    /// (`interest-answer` off) writes none, as the subscriber plane does.
     #[inline(always)]
     #[cfg(wz_lent_records)]
     fn interests_of_record<T: Storage>(
         &self,
-        peers: &mut PeerTables<T>,
+        peers: &PeerTables<T>,
         record: &crate::driver_loop::InPlaceRecord<'_, '_>,
+        answers: &dyn DeclareReplySink,
     ) {
+        let opened = answers.begin_answer();
         #[cfg(all(feature = "liveliness-token", feature = "interest-answer"))]
         peers.token_answers.answer_record(
             self.tables.held_tokens(),
@@ -2168,9 +2199,8 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
             peers
                 .subscribers
                 .mapping_spaces_over(&peers.keys, self.tables.own_space()),
+            answers,
         );
-        // The answer to a queryables Interest is read off the queryables at the drain, so only the
-        // Interest is kept until then.
         #[cfg(all(
             feature = "alloc",
             feature = "query-queryable",
@@ -2179,16 +2209,19 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
             any(feature = "liveliness-token", feature = "declare-subscriber")
         ))]
         if let Some(interest) = record.interest() {
-            peers.queries.owe_queryables_answer(
+            peers.queries.answer_queryables_interest(
                 interest,
                 peers
                     .subscribers
                     .mapping_spaces_over(&peers.keys, self.tables.own_space())
                     .from_sender(record.sender()),
+                self.tables.queryables(),
+                answers,
             );
         }
+        answers.end_answer(opened);
         // Read by the planes the build has, which a build with neither lacks.
-        let _ = (&peers, record);
+        let _ = (peers, record);
     }
 
     /// The queryables' plane of a Request lent where its frame lies, unless the caller took it
@@ -2423,16 +2456,16 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
     }
 
     /// Drain what the last [`Self::dispatch_event`] staged for this session
-    /// through its send path: the replies, the answers to its interests, the
-    /// terminated-get prunes, and last the `Final`s, so every Reply for a request
-    /// precedes the `Final` that ends it.
+    /// through its send path: the replies, the terminated-get prunes, and last
+    /// the `Final`s, so every Reply for a request precedes the `Final` that ends
+    /// it. The answers to the peer's Interests were written as they were read.
     pub fn flush_pending<S, Q: RequesterTables, T: Storage>(
         &mut self,
         peers: &mut PeerTables<T>,
         requesters: &mut Q,
         actions: &S,
     ) where
-        S: ResponseSink + DeclareReplySink + LivelinessGetPrune,
+        S: ResponseSink + LivelinessGetPrune,
     {
         let owes_finals = <T::PeerStages as Presence>::get(&peers.finals)
             .is_some_and(|finals| !finals.is_empty());
@@ -2443,18 +2476,13 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         // would be a datagram of its own (see `ResponseSink::begin_burst`).
         let burst = actions.begin_burst();
         self.drain_query_replies(peers, actions);
-        #[cfg(all(
-            feature = "interest-answer",
-            any(feature = "declare-subscriber", feature = "liveliness-token")
-        ))]
-        self.drain_declare_replies(peers, actions);
         self.drain_get_prunes(requesters, actions);
         self.drain_query_finals(peers, actions);
         actions.end_burst(burst);
     }
 
-    /// [`Self::flush_pending`] without the `Final`s: the replies, the answers to the
-    /// session's interests and the terminated-get prunes leave through `actions`, and
+    /// [`Self::flush_pending`] without the `Final`s: the replies and the
+    /// terminated-get prunes leave through `actions`, and
     /// what is owed in `peers.finals` stays held. For a host that keeps each query's `Final`
     /// in rows of its own, behind the queries a callback may still answer, and sends each
     /// once its last hold lets go, so no `Final` overtakes a reply. The replies it drains
@@ -2465,52 +2493,20 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         requesters: &mut Q,
         actions: &S,
     ) where
-        S: ResponseSink + DeclareReplySink + LivelinessGetPrune,
+        S: ResponseSink + LivelinessGetPrune,
     {
         if !stages_replies(peers, requesters) {
             return;
         }
         let burst = actions.begin_burst();
         self.drain_query_replies(peers, actions);
-        #[cfg(all(
-            feature = "interest-answer",
-            any(feature = "declare-subscriber", feature = "liveliness-token")
-        ))]
-        self.drain_declare_replies(peers, actions);
         self.drain_get_prunes(requesters, actions);
         actions.end_burst(burst);
     }
 
-    /// The answers to the peer's Interests that the dispatches staged, and nothing else, as one
-    /// burst: for a host that writes a query's replies to the link inside the reply call and sends
-    /// each `Final` as the last holder of its query lets it go, so nothing of a query waits in
-    /// `peers.replies` or `peers.finals`, and the drains of those are not linked into it. A
-    /// build that answers no Interest stages none and sends nothing.
-    pub fn drain_interest_answers<S, T: Storage>(&mut self, peers: &mut PeerTables<T>, actions: &S)
-    where
-        S: ResponseSink + DeclareReplySink,
-    {
-        #[cfg(all(
-            feature = "interest-answer",
-            any(feature = "declare-subscriber", feature = "liveliness-token")
-        ))]
-        {
-            if !stages_interest_answers(peers) {
-                return;
-            }
-            let burst = actions.begin_burst();
-            self.drain_declare_replies(peers, actions);
-            actions.end_burst(burst);
-        }
-        #[cfg(not(all(
-            feature = "interest-answer",
-            any(feature = "declare-subscriber", feature = "liveliness-token")
-        )))]
-        let _ = (peers, actions);
-    }
-
-    /// Fan and drain in one call: [`Self::dispatch_event`] then
-    /// [`Self::flush_pending`], the shape a session's `on_event` takes.
+    /// Fan and drain in one call: [`Self::dispatch_event`], the answers to the peer's Interests
+    /// written into `actions`, then [`Self::flush_pending`], the shape a session's `on_event`
+    /// takes.
     pub fn dispatch<S, Q: RequesterTables, T: Storage>(
         &mut self,
         cx: &mut K::Delivery,
@@ -2522,7 +2518,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         S: ResponseSink + DeclareReplySink + LivelinessGetPrune,
         K::Delivery: SampleDelivery<K::Subscriber, K::SubscriberId>,
     {
-        self.dispatch_event(cx, peers, requesters, event);
+        self.dispatch_event(cx, peers, requesters, event, actions);
         self.flush_pending(peers, requesters, actions);
     }
 
@@ -2736,117 +2732,6 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         let _ = (peers, sink);
     }
 
-    /// The answers to the peer's interests: the subscriber interest chains first,
-    /// then the liveliness ones, each batch's items before its terminating `Final`. A build that
-    /// answers no Interest stages none and has no drain of them.
-    #[cfg(all(
-        feature = "interest-answer",
-        any(feature = "declare-subscriber", feature = "liveliness-token")
-    ))]
-    #[inline(never)]
-    pub(crate) fn drain_declare_replies<S: DeclareReplySink, T: Storage>(
-        &mut self,
-        peers: &mut PeerTables<T>,
-        sink: &S,
-    ) {
-        #[cfg(feature = "declare-subscriber")]
-        for item in peers.subscribers.take_staged_sub_interest_replies() {
-            match &item {
-                crate::pubsub::SubInterestReply::Final { interest_id } => {
-                    sink.send_declare_final_reply(*interest_id)
-                }
-                crate::pubsub::SubInterestReply::Concrete { interest_id, .. } => {
-                    if let Some((subscriber_id, keyexpr)) =
-                        peers
-                            .subscribers
-                            .sub_interest_reply(&peers.keys, &self.tables, &item)
-                    {
-                        sink.send_declare_subscriber_reply(subscriber_id, keyexpr, *interest_id);
-                    }
-                }
-                // The AGGREGATE form resolves through the interest's kept row (`interest-future`).
-                #[cfg(feature = "interest-future")]
-                crate::pubsub::SubInterestReply::Aggregate { interest_id } => {
-                    let interest_id = *interest_id;
-                    let announced =
-                        match peers
-                            .subscribers
-                            .sub_interest_reply(&peers.keys, &self.tables, &item)
-                        {
-                            Some((subscriber_id, keyexpr)) => {
-                                sink.send_declare_subscriber_reply(
-                                    subscriber_id,
-                                    keyexpr,
-                                    interest_id,
-                                );
-                                true
-                            }
-                            None => false,
-                        };
-                    // Recorded AFTER the emit and outside the borrow above, and
-                    // only when the reply actually left (R2292).
-                    #[cfg(feature = "declare-undeclare")]
-                    if announced {
-                        peers
-                            .subscribers
-                            .mark_aggregate_announced(&peers.keys, interest_id);
-                    }
-                    let _ = announced;
-                }
-                #[cfg(all(feature = "interest-future", feature = "declare-undeclare"))]
-                crate::pubsub::SubInterestReply::AggregateRetract { interest_id } => {
-                    if let Some(decl_id) = peers.subscribers.take_aggregate_retract(
-                        &peers.keys,
-                        &self.tables,
-                        *interest_id,
-                    ) {
-                        sink.send_undeclare_subscriber_reply(decl_id);
-                    }
-                }
-            }
-        }
-        #[cfg(feature = "liveliness-token")]
-        // Drained in place: the rows are the ones the peer's tables were made with, which a table
-        // moved out would take with it.
-        while let Some(item) = peers.token_answers.next_answer() {
-            match item {
-                crate::declare::local_token::DeclResponseItem::Token {
-                    token_id,
-                    interest_id,
-                } => {
-                    // A token unregistered between stage and drain is skipped;
-                    // its chain's Final still terminates.
-                    if let Some(keyexpr) = self.tables.held_tokens().keyexpr_for(token_id) {
-                        sink.send_declare_token_reply(token_id, keyexpr, interest_id);
-                    }
-                }
-                crate::declare::local_token::DeclResponseItem::Final { interest_id } => {
-                    sink.send_declare_final_reply(interest_id)
-                }
-            }
-        }
-        #[cfg(all(
-            feature = "alloc",
-            feature = "query-queryable",
-            feature = "declare-queryable",
-            any(feature = "liveliness-token", feature = "declare-subscriber")
-        ))]
-        if let Some(owed) = peers.queries.take_queryables_answer() {
-            if owed.final_only {
-                sink.send_declare_final_reply(owed.interest_id);
-            } else {
-                crate::query::LocalQueryables::answer_queryable_interest(
-                    self.tables.queryables(),
-                    owed.interest_id,
-                    owed.pattern,
-                    owed.aggregate,
-                    owed.to,
-                    sink,
-                );
-            }
-        }
-    }
-
     /// The liveliness gets that terminated, through `prune_liveliness_get_interest`.
     #[inline(never)]
     pub(crate) fn drain_get_prunes<S: LivelinessGetPrune, Q: RequesterTables>(
@@ -2862,8 +2747,8 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
 }
 
 /// Whether a drain of what the dispatches staged has anything to send
-/// ([`SlotObserverOf::flush_pending_replies`]): a reply a queryable staged, an answer to one of
-/// the peer's interests, a terminated get's prune. Asked first, so a drain with nothing to send
+/// ([`SlotObserverOf::flush_pending_replies`]): a reply a queryable staged or a terminated get's
+/// prune. Asked first, so a drain with nothing to send
 /// opens no burst: closing one takes the lock of every conduit to send what it gathered, which
 /// every received Push, drained after as every record is, would pay each time.
 fn stages_replies<Q: RequesterTables, T: Storage>(peers: &PeerTables<T>, requesters: &Q) -> bool {
@@ -2874,46 +2759,11 @@ fn stages_replies<Q: RequesterTables, T: Storage>(peers: &PeerTables<T>, request
         staged |= <T::PeerStages as Presence>::get(&peers.replies)
             .is_some_and(|replies| !replies.is_empty());
     }
-    #[cfg(all(
-        feature = "interest-answer",
-        any(feature = "declare-subscriber", feature = "liveliness-token")
-    ))]
-    {
-        staged |= stages_interest_answers(peers);
-    }
     #[cfg(feature = "liveliness-get")]
     {
         staged |= requesters.has_finalized();
     }
     let _ = (peers, requesters);
-    staged
-}
-
-/// Whether an answer to one of the peer's Interests is staged
-/// ([`SlotObserverOf::drain_interest_answers`]), asked first for the reason `stages_replies` is.
-#[cfg(all(
-    feature = "interest-answer",
-    any(feature = "declare-subscriber", feature = "liveliness-token")
-))]
-fn stages_interest_answers<T: Storage>(peers: &PeerTables<T>) -> bool {
-    #[allow(unused_mut)]
-    let mut staged = false;
-    #[cfg(feature = "declare-subscriber")]
-    {
-        staged |= peers.subscribers.has_staged_sub_interest_replies();
-    }
-    #[cfg(feature = "liveliness-token")]
-    {
-        staged |= !peers.token_answers.is_empty();
-    }
-    #[cfg(all(
-        feature = "alloc",
-        feature = "query-queryable",
-        feature = "declare-queryable"
-    ))]
-    {
-        staged |= peers.queries.owes_queryables_answer();
-    }
     staged
 }
 
@@ -3006,7 +2856,13 @@ mod tests {
             fx::declare_envelope_decl_kexpr(fx::decl_kexpr(7, "theirs/x")),
         ))]);
         crate::driver_loop::deliver_frame(&outcome, |event| {
-            observer.dispatch_event(&mut (), &mut peers, &mut requesters, event);
+            observer.dispatch_event(
+                &mut (),
+                &mut peers,
+                &mut requesters,
+                event,
+                &crate::declare_reply_sink::Unanswered,
+            );
         });
 
         let mut record = |literal: &str| {
@@ -3059,7 +2915,13 @@ mod tests {
             messages: Vec<NetworkMessage>,
         ) {
             crate::driver_loop::deliver_frame(&frame(messages), |event| {
-                observer.dispatch_event(&mut (), &mut *peers, &mut *requesters, event);
+                observer.dispatch_event(
+                    &mut (),
+                    &mut *peers,
+                    &mut *requesters,
+                    event,
+                    &crate::declare_reply_sink::Unanswered,
+                );
             });
         }
         let alias = |keyexpr: &str| {
@@ -3147,7 +3009,13 @@ mod tests {
             NetworkMessage::Push(Box::new(push_literal("topic/b"))),
         ]);
         crate::driver_loop::deliver_frame(&outcome, |event| {
-            observer.dispatch_event(&mut (), &mut peers, &mut requesters, event);
+            observer.dispatch_event(
+                &mut (),
+                &mut peers,
+                &mut requesters,
+                event,
+                &crate::declare_reply_sink::Unanswered,
+            );
         });
         assert_eq!(*seen.lock().unwrap(), vec!["topic/a".to_string()]);
     }
@@ -3195,13 +3063,25 @@ mod tests {
         ]);
         let mut untaken = 0;
         crate::driver_loop::deliver_frame(&outcome, |event| {
-            untaken += observer.dispatch_event(&mut (), &mut peers, &mut requesters, event);
+            untaken += observer.dispatch_event(
+                &mut (),
+                &mut peers,
+                &mut requesters,
+                event,
+                &crate::declare_reply_sink::Unanswered,
+            );
         });
         assert_eq!(*seen.lock().unwrap(), vec!["topic/a".to_string()]);
         assert_eq!(untaken, 2, "the unmatched key and the undeclared id");
         let mut untaken = 0;
         crate::driver_loop::deliver_frame(&frame(vec![]), |event| {
-            untaken += observer.dispatch_event(&mut (), &mut peers, &mut requesters, event);
+            untaken += observer.dispatch_event(
+                &mut (),
+                &mut peers,
+                &mut requesters,
+                event,
+                &crate::declare_reply_sink::Unanswered,
+            );
         });
         assert_eq!(untaken, 0, "a frame of no Push");
     }
@@ -3234,7 +3114,13 @@ mod tests {
             NetworkMessage::Push(Box::new(push_literal("topic/b"))),
         ]);
         crate::driver_loop::deliver_frame(&outcome, |event| {
-            observer.dispatch_event(&mut (), &mut peers, &mut requesters, event);
+            observer.dispatch_event(
+                &mut (),
+                &mut peers,
+                &mut requesters,
+                event,
+                &crate::declare_reply_sink::Unanswered,
+            );
         });
         assert_eq!(*seen.lock().unwrap(), vec!["topic/a".to_string()]);
         assert!(!stages_replies(&peers, &requesters));
@@ -3331,7 +3217,13 @@ mod tests {
         ]);
         let mut log = HandleLog::default();
         crate::driver_loop::deliver_frame(&outcome, |event| {
-            observer.dispatch_event(&mut log, &mut peers, &mut requesters, event);
+            observer.dispatch_event(
+                &mut log,
+                &mut peers,
+                &mut requesters,
+                event,
+                &crate::declare_reply_sink::Unanswered,
+            );
         });
         assert_eq!(log.0, vec![reached.handle]);
         assert_eq!(
@@ -3369,6 +3261,7 @@ mod tests {
             &record,
             &NoOtherPeers,
             TakenAhead::default(),
+            &crate::declare_reply_sink::Unanswered,
         );
         assert_eq!(
             *f.declared.lock().unwrap(),
@@ -3440,6 +3333,7 @@ mod tests {
             &record(true),
             &NoOtherPeers,
             TakenAhead::default(),
+            &crate::declare_reply_sink::Unanswered,
         );
         assert_eq!(
             f.peers.remote_subscribers.refusals(&f.peers.keys),
@@ -3457,6 +3351,7 @@ mod tests {
             &record(false),
             &NoOtherPeers,
             TakenAhead::default(),
+            &crate::declare_reply_sink::Unanswered,
         );
         assert_eq!(
             *f.declared.lock().unwrap(),
@@ -3544,7 +3439,13 @@ mod tests {
         .unwrap();
         let outcome = frame(vec![NetworkMessage::Push(Box::new(aliased))]);
         crate::driver_loop::deliver_frame(&outcome, |event| {
-            observer.dispatch_event(&mut log, &mut peers, &mut requesters, event);
+            observer.dispatch_event(
+                &mut log,
+                &mut peers,
+                &mut requesters,
+                event,
+                &crate::declare_reply_sink::Unanswered,
+            );
         });
         assert_eq!(
             log.0,
@@ -3743,7 +3644,13 @@ mod tests {
             .expect("a table of the build's bound has room");
         let mut log = QueryLog::default();
         crate::driver_loop::deliver_frame(&query_frame(), |event| {
-            observer.dispatch_event(&mut log, &mut peers, &mut requesters, event);
+            observer.dispatch_event(
+                &mut log,
+                &mut peers,
+                &mut requesters,
+                event,
+                &crate::declare_reply_sink::Unanswered,
+            );
         });
         assert_eq!(log.0, vec![asked.handle]);
         assert!(
@@ -3782,6 +3689,7 @@ mod tests {
                         tokens: false,
                         declares: false,
                     },
+                    &crate::declare_reply_sink::Unanswered,
                 )
             });
             if taken {
@@ -3833,6 +3741,7 @@ mod tests {
                         tokens: false,
                         declares: false,
                     },
+                    &crate::declare_reply_sink::Unanswered,
                 );
             });
             if taken {
@@ -3867,7 +3776,13 @@ mod tests {
             .expect("a table of the build's bound has room");
         let mut log = QueryLog::default();
         crate::driver_loop::deliver_frame(&query_frame(), |event| {
-            observer.dispatch_event(&mut log, &mut peers, &mut requesters, event);
+            observer.dispatch_event(
+                &mut log,
+                &mut peers,
+                &mut requesters,
+                event,
+                &crate::declare_reply_sink::Unanswered,
+            );
         });
         assert!(log.0.is_empty(), "no row of no queryable is recorded");
         assert!(
@@ -3994,7 +3909,13 @@ mod tests {
         ))]);
         let mut log = TokenLog::default();
         crate::driver_loop::deliver_frame(&outcome, |event| {
-            observer.dispatch_event(&mut log, &mut peers, &mut requesters, event);
+            observer.dispatch_event(
+                &mut log,
+                &mut peers,
+                &mut requesters,
+                event,
+                &crate::declare_reply_sink::Unanswered,
+            );
         });
         assert_eq!(log.0, vec![(told.handle, LivelinessSampleKind::Put)]);
         assert_eq!(
@@ -4038,10 +3959,22 @@ mod tests {
         };
         let mut log = TokenLog::default();
         crate::driver_loop::deliver_frame(&token(5, "t/a"), |event| {
-            observer.dispatch_event(&mut log, &mut first, &mut requesters, event);
+            observer.dispatch_event(
+                &mut log,
+                &mut first,
+                &mut requesters,
+                event,
+                &crate::declare_reply_sink::Unanswered,
+            );
         });
         crate::driver_loop::deliver_frame(&token(5, "t/b"), |event| {
-            observer.dispatch_event(&mut log, &mut second, &mut requesters, event);
+            observer.dispatch_event(
+                &mut log,
+                &mut second,
+                &mut requesters,
+                event,
+                &crate::declare_reply_sink::Unanswered,
+            );
         });
         log.0.clear();
         assert_eq!(
@@ -4091,10 +4024,22 @@ mod tests {
         };
         let mut log = TokenLog::default();
         crate::driver_loop::deliver_frame(&token(5), |event| {
-            observer.dispatch_event(&mut log, &mut first, &mut requesters, event);
+            observer.dispatch_event(
+                &mut log,
+                &mut first,
+                &mut requesters,
+                event,
+                &crate::declare_reply_sink::Unanswered,
+            );
         });
         crate::driver_loop::deliver_frame(&token(9), |event| {
-            observer.dispatch_event(&mut log, &mut second, &mut requesters, event);
+            observer.dispatch_event(
+                &mut log,
+                &mut second,
+                &mut requesters,
+                event,
+                &crate::declare_reply_sink::Unanswered,
+            );
         });
         assert_eq!(
             log.0,
@@ -4155,7 +4100,13 @@ mod tests {
         let mut log = TokenLog::default();
         let mut on = |peers: &mut PeerTables, outcome: &DriverLoopOutcome| {
             crate::driver_loop::deliver_frame(outcome, |event| {
-                observer.dispatch_event(&mut log, &mut *peers, &mut requesters, event);
+                observer.dispatch_event(
+                    &mut log,
+                    &mut *peers,
+                    &mut requesters,
+                    event,
+                    &crate::declare_reply_sink::Unanswered,
+                );
             });
         };
         on(&mut first, &declare(5));
@@ -4197,10 +4148,22 @@ mod tests {
         };
         let mut log = TokenLog::default();
         crate::driver_loop::deliver_frame(&token(5), |event| {
-            observer.dispatch_event(&mut log, &mut first, &mut requesters, event);
+            observer.dispatch_event(
+                &mut log,
+                &mut first,
+                &mut requesters,
+                event,
+                &crate::declare_reply_sink::Unanswered,
+            );
         });
         crate::driver_loop::deliver_frame(&token(9), |event| {
-            observer.dispatch_event(&mut log, &mut second, &mut requesters, event);
+            observer.dispatch_event(
+                &mut log,
+                &mut second,
+                &mut requesters,
+                event,
+                &crate::declare_reply_sink::Unanswered,
+            );
         });
         observer.flush_liveliness_on_link_loss(&mut log, &mut first);
         assert_eq!(
@@ -4356,7 +4319,13 @@ mod tests {
         for (face, id, key) in [(0, 5, "t/a"), (1, 9, "t/a"), (0, 6, "t/b"), (1, 7, "u/c")] {
             let peers = &mut faces[face];
             crate::driver_loop::deliver_frame(&token(id, key), |event| {
-                observer.dispatch_event(&mut log, &mut *peers, &mut requesters, event);
+                observer.dispatch_event(
+                    &mut log,
+                    &mut *peers,
+                    &mut requesters,
+                    event,
+                    &crate::declare_reply_sink::Unanswered,
+                );
             });
         }
         assert!(
@@ -4429,6 +4398,7 @@ mod tests {
                         tokens: taken,
                         declares: false,
                     },
+                    &crate::declare_reply_sink::Unanswered,
                 );
             });
             let ended = observer
@@ -4471,8 +4441,13 @@ mod tests {
         let mut f = fixture(true);
         let outcome = own_alias_frame();
         crate::driver_loop::deliver_frame(&outcome, |event| {
-            f.observer
-                .dispatch_event(&mut (), &mut f.peers, &mut f.requesters, event);
+            f.observer.dispatch_event(
+                &mut (),
+                &mut f.peers,
+                &mut f.requesters,
+                event,
+                &crate::declare_reply_sink::Unanswered,
+            );
         });
         assert_eq!(
             *f.ours.lock().unwrap(),
@@ -4512,6 +4487,7 @@ mod tests {
                         declares: taken,
                         ..TakenAhead::default()
                     },
+                    &crate::declare_reply_sink::Unanswered,
                 )
             });
             assert_eq!(
@@ -4588,8 +4564,13 @@ mod tests {
         let mut f = fixture(false);
         let outcome = own_alias_frame();
         crate::driver_loop::deliver_frame(&outcome, |event| {
-            f.observer
-                .dispatch_event(&mut (), &mut f.peers, &mut f.requesters, event);
+            f.observer.dispatch_event(
+                &mut (),
+                &mut f.peers,
+                &mut f.requesters,
+                event,
+                &crate::declare_reply_sink::Unanswered,
+            );
         });
         assert!(
             f.ours.lock().unwrap().is_empty() && f.theirs.lock().unwrap().is_empty(),
@@ -4599,14 +4580,17 @@ mod tests {
     }
 
     /// A sink that counts the bursts a drain opens, the `Final`s of queries and the `Final`s of
-    /// Interests it is handed, and sends nothing.
+    /// Interests it is handed, and the answer windows opened (the outermost of nested ones), and
+    /// sends nothing.
     #[cfg(feature = "interest-answer")]
     #[derive(Default)]
-    struct Bursts(
-        core::cell::Cell<usize>,
-        core::cell::Cell<usize>,
-        core::cell::Cell<usize>,
-    );
+    struct Bursts {
+        bursts: core::cell::Cell<usize>,
+        query_finals: core::cell::Cell<usize>,
+        interest_finals: core::cell::Cell<usize>,
+        windows: core::cell::Cell<usize>,
+        open: core::cell::Cell<bool>,
+    }
 
     #[cfg(feature = "interest-answer")]
     impl ResponseSink for Bursts {
@@ -4619,11 +4603,11 @@ mod tests {
             _request_id: crate::wire_id::RequestId,
             _qos: crate::sample::QosLevel,
         ) {
-            self.1.set(self.1.get() + 1);
+            self.query_finals.set(self.query_finals.get() + 1);
         }
 
         fn begin_burst(&self) -> bool {
-            self.0.set(self.0.get() + 1);
+            self.bursts.set(self.bursts.get() + 1);
             true
         }
     }
@@ -4634,7 +4618,7 @@ mod tests {
         fn send_declare_token_reply(&self, _token_id: u64, _keyexpr: &str, _interest_id: u64) {}
 
         fn send_declare_final_reply(&self, _interest_id: u64) {
-            self.2.set(self.2.get() + 1);
+            self.interest_finals.set(self.interest_finals.get() + 1);
         }
 
         fn send_declare_subscriber_reply(
@@ -4647,6 +4631,20 @@ mod tests {
 
         #[cfg(feature = "declare-undeclare")]
         fn send_undeclare_subscriber_reply(&self, _subscriber_id: u64) {}
+
+        fn begin_answer(&self) -> bool {
+            if self.open.replace(true) {
+                return false;
+            }
+            self.windows.set(self.windows.get() + 1);
+            true
+        }
+
+        fn end_answer(&self, opened: bool) {
+            if opened {
+                self.open.set(false);
+            }
+        }
     }
 
     #[cfg(feature = "interest-answer")]
@@ -4655,9 +4653,32 @@ mod tests {
         fn prune_liveliness_get_interest(&self, _interest_id: u64) {}
     }
 
+    /// The peer's CURRENT subscribers Interest `9` on `ours/x`, which the fixture's own
+    /// subscription answers, dispatched through `f` and answered into `answers`.
+    #[cfg(feature = "interest-answer")]
+    fn ask_ours(f: &mut Fixture, answers: &Bursts) {
+        let interest = crate::interest_build::build_interest_kinds_with_aggregate(
+            9,
+            crate::interest_build::InterestKinds::SUBSCRIBERS,
+            true,
+            false,
+            false,
+            0,
+            Some("ours/x"),
+        )
+        .expect("a literal key builds");
+        let outcome = frame(vec![NetworkMessage::Interest(interest)]);
+        crate::driver_loop::deliver_frame(&outcome, |event| {
+            f.observer
+                .dispatch_event(&mut (), &mut f.peers, &mut f.requesters, event, answers);
+        });
+    }
+
     /// A drain with nothing staged opens no burst, whose close takes the lock of every conduit to
-    /// send what it gathered: what follows every received Push, eight here, each burst-free. The
-    /// CONTROL is a drain with an answer to the peer's interest staged, which opens one.
+    /// send what it gathered: what follows every received Push, eight here, each burst-free. An
+    /// Interest answered as it is read leaves the drain nothing either: its chain was written in
+    /// the answer's own window. Turned red by an answer staged for a drain (a burst opened after
+    /// the Interest), or by a chain written outside a window.
     #[cfg(feature = "interest-answer")]
     #[test]
     fn a_drain_with_nothing_staged_opens_no_burst() {
@@ -4669,41 +4690,36 @@ mod tests {
             f.observer
                 .flush_pending(&mut f.peers, &mut f.requesters, &bursts);
         }
-        assert_eq!(bursts.0.get(), 0, "sixteen drains of nothing, no burst");
-        let staged = f
-            .observer
-            .tables
-            .subscribers
-            .respond_to_subscriber_interest_borrowed(
-                crate::table_view::TableViewMut::new(&mut f.peers.subscribers, &f.peers.keys),
-                9,
-                Some("ours/x"),
-                false,
-                true,
-                false,
-            );
-        assert!(staged > 0, "a subscription answers the interest");
-        f.observer
-            .flush_pending_replies(&mut f.peers, &mut f.requesters, &bursts);
         assert_eq!(
-            bursts.0.get(),
-            1,
-            "CONTROL: a staged answer opens one burst"
+            bursts.bursts.get(),
+            0,
+            "sixteen drains of nothing, no burst"
+        );
+        ask_ours(&mut f, &bursts);
+        assert_eq!(
+            (bursts.windows.get(), bursts.interest_finals.get()),
+            (1, 1),
+            "the Interest's chain, ended by its Final, written in one window as it was read"
         );
         f.observer
             .flush_pending_replies(&mut f.peers, &mut f.requesters, &bursts);
-        assert_eq!(bursts.0.get(), 1, "and the drain took it");
+        assert_eq!(
+            bursts.bursts.get(),
+            0,
+            "and nothing of it was left to drain"
+        );
     }
-    /// The drain of the Interests' answers sends what the peer's Interest staged and leaves what a
-    /// query owes where it is: a host that sends each query's `Final` itself links no drain of
-    /// them. The CONTROL is `flush_pending`, which sends the same owed `Final`.
+
+    /// An Interest is answered where it is read and leaves what a query owes where it is: a host
+    /// that sends each query's `Final` itself is handed no query's `Final` by the answer. The
+    /// CONTROL is `flush_pending`, which sends the owed `Final`.
     #[cfg(all(
         feature = "interest-answer",
         feature = "query-queryable",
         feature = "codec-response-final"
     ))]
     #[test]
-    fn the_interest_drain_sends_the_answers_and_leaves_a_querys_final_owed() {
+    fn an_interests_answer_leaves_a_querys_final_owed() {
         let mut f = fixture(false);
         let sink = Bursts::default();
         f.peers.limit_to(&crate::limits::SessionLimits::BUILD);
@@ -4713,30 +4729,18 @@ mod tests {
             4,
             crate::sample::QosLevel::DEFAULT,
         );
-        let staged = f
-            .observer
-            .tables
-            .subscribers
-            .respond_to_subscriber_interest_borrowed(
-                crate::table_view::TableViewMut::new(&mut f.peers.subscribers, &f.peers.keys),
-                9,
-                Some("ours/x"),
-                false,
-                true,
-                false,
-            );
-        assert!(staged > 0, "a subscription answers the interest");
-        f.observer.drain_interest_answers(&mut f.peers, &sink);
-        assert_eq!(sink.0.get(), 1, "one burst for the answers");
-        assert_eq!(sink.2.get(), 1, "the Interest's chain ends with its Final");
-        assert_eq!(sink.1.get(), 0, "no query's Final is sent");
+        ask_ours(&mut f, &sink);
+        assert_eq!(
+            sink.interest_finals.get(),
+            1,
+            "the Interest's chain ends with its Final"
+        );
+        assert_eq!(sink.query_finals.get(), 0, "no query's Final is sent");
         assert_eq!(f.peers.finals.len(), 1, "the query's Final stays owed");
-        f.observer.drain_interest_answers(&mut f.peers, &sink);
-        assert_eq!(sink.0.get(), 1, "a drain of nothing opens no burst");
         f.observer
             .flush_pending(&mut f.peers, &mut f.requesters, &sink);
         assert_eq!(
-            sink.1.get(),
+            sink.query_finals.get(),
             1,
             "CONTROL: the full drain sends the owed Final"
         );
@@ -5004,6 +5008,7 @@ mod placed_tests {
             &mut peers,
             &mut requesters,
             IterationEvent::AppWake,
+            &crate::declare_reply_sink::Unanswered,
         );
         assert_eq!(observer.flush_declarations_on_link_loss(&mut peers), 0);
     }
@@ -5363,40 +5368,40 @@ mod placed_tests {
     }
 
     /// A table of the build's profile answers a peer side of the static policy: a subscription
-    /// registered after the peer's FUTURE interest is staged for that peer when it reconciles.
+    /// registered after the peer's FUTURE interest is written to that peer when it reconciles.
     #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
     #[test]
-    fn a_table_stages_a_future_push_for_a_peer_of_another_policy() {
+    fn a_table_writes_a_future_push_for_a_peer_of_another_policy() {
         let keys = crate::bounded::InlineKeys::default();
         let mut observer = SlotObserverOf::<HeapSinks>::with_limits(&SessionLimits::defaults());
         let mut peer = crate::pubsub::SubscriberPeer::<crate::bounded::Static>::default();
+        let written = crate::declare_reply_sink::Recorder::default();
         let now = observer
             .tables
             .subscribers
             .respond_to_subscriber_interest_borrowed(
                 crate::table_view::TableViewMut::new(&mut peer, &keys),
-                7,
-                Some("demo/a"),
-                false,
-                true,
-                true,
+                crate::pubsub::SubInterestAsk {
+                    interest_id: 7,
+                    pattern: Some("demo/a"),
+                    aggregate: false,
+                    current: true,
+                    future: true,
+                },
+                &written,
             );
         assert_eq!(now, 0, "nothing subscribes yet");
-        let _ = peer.take_staged_sub_interest_replies();
+        assert_eq!(written.take(), ["final 7"]);
         let id = observer
             .tables
             .subscribers
             .register_sink("demo/a", Locality::Any, sink())
             .expect("a row is free");
-        peer.reconcile(&keys, &observer.tables.subscribers);
-        let staged = peer.take_staged_sub_interest_replies();
-        assert!(staged.iter().any(|item| matches!(
-            item,
-            crate::pubsub::SubInterestReply::Concrete {
-                interest_id: 7,
-                subscription_id,
-            } if *subscription_id == id.as_u64()
-        )));
+        peer.reconcile(&keys, &observer.tables.subscribers, &written);
+        assert_eq!(
+            written.take(),
+            [std::format!("decl {} demo/a 7", id.as_u64())]
+        );
     }
 
     /// Faces that say nothing of queryables answer no querier: what an engine that reads no

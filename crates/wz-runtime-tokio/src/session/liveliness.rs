@@ -406,14 +406,13 @@ impl<R: SessionRuntime, T: TimeSource> LivelinessToken<R, T> {
         // R2290 (open-debt item 626) — the token is RETIRED before its
         // retraction leaves, both under the session's declaration order, and
         // the retraction is emitted after the observer is let go.
-        // `LocalTokenRegistry` is one of exactly two tables the drive loop
-        // resolves staged interest replies against (`local_tokens.keyexpr_for`,
-        // the twin of the subscriber plane's `sub_interest_reply`), and it
-        // sends what it resolved under the same order. A retraction that left
-        // while the table still held this token let the drive loop announce it
-        // AFTER the `UndeclToken`, the subscriber plane's measured defect on the
-        // liveliness plane. Under the order, the drive loop either resolved and
-        // sent before this retirement, or resolves after it and finds nothing.
+        // The drive loop answers a peer's tokens Interest from
+        // `LocalTokenRegistry` and sends that answer under the same order. A
+        // retraction that left while the table still held this token let the
+        // drive loop announce it AFTER the `UndeclToken`, the subscriber
+        // plane's measured defect on the liveliness plane. Under the order, the
+        // drive loop either answered and sent before this retirement, or
+        // answers after it and finds nothing.
         // The emit stays outside the observer because it may wait for room on
         // a full link, and a thread that waits for an event while it holds the
         // observer stops the drive thread that needs it (see

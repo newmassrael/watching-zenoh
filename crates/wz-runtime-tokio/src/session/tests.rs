@@ -10946,10 +10946,9 @@ fn build_probing_session() -> (
 /// retraction never leaves while the registry still holds what it retracts,
 /// and never waits for room with the observer held".
 ///
-/// The drive thread drains the staged interest-response chain under the
-/// observer mutex and resolves each staged reply against
+/// The drive thread answers a peer's Interest under the observer mutex out of
 /// `observer.subscribers`, so a retraction that left while the subscription was
-/// still registered let a drain announce it afterwards (measured as a 1-2%
+/// still registered let an answer announce it afterwards (measured as a 1-2%
 /// `wz-capi-pico::matching_multiface` failure delivering
 /// `[true, false, true, false]`). The retraction is therefore emitted after the
 /// subscription is retired. It is emitted with the observer FREE, because the
@@ -10989,9 +10988,9 @@ fn a_routed_subscribers_wire_retract_leaves_after_its_retirement_with_the_observ
 
 /// R2290 (open-debt item 626) — the LIVELINESS-TOKEN plane's half of the same
 /// property, and the reason it is here at all: the population was derived from
-/// the DRAIN, not from the handle that was caught. `drain_declare_replies`
-/// resolves staged replies against exactly two tables — `subscribers` and
-/// `local_tokens` — so exactly two handles retire an entity a staged reply can
+/// the ANSWER, not from the handle that was caught. The dispatch answers a
+/// peer's Interest out of exactly two tables — `subscribers` and
+/// `local_tokens` — so exactly two handles retire an entity an answer can
 /// still announce, and both retire it before their retraction leaves.
 #[cfg(feature = "liveliness-token")]
 #[test]
@@ -11106,10 +11105,9 @@ const ROLLBACK_WINDOW_INTEREST: u64 = 7;
 /// installed.
 ///
 /// `aggregate` is the whole population axis of these tests: it is the bit
-/// `stage_future_subscriber_pushes` reads to choose which arm of
-/// `SubInterestReply` to stage, and those two arms are exactly the ANNOUNCING
-/// arms of that enum (the third, `Final`, announces nothing and terminates the
-/// chain unconditionally).
+/// the FUTURE answer (`SubscriberPeer::reconcile`) reads to choose between one
+/// declaration under the interest's own keyexpr and one for each subscription,
+/// the two ways an answer ANNOUNCES (a `Final` announces nothing).
 #[cfg(feature = "declare-subscriber")]
 fn deliver_future_subscriber_interest(session: &TokioSession, aggregate: bool) {
     let outcome = vec![wz_session_core::network_message::NetworkMessage::Interest(
@@ -11128,10 +11126,10 @@ fn deliver_future_subscriber_interest(session: &TokioSession, aggregate: bool) {
 
 /// One drive-loop iteration carrying no application message.
 ///
-/// Not a test-only door: `dispatch_iteration_event` runs
-/// `flush_pending_replies` on EVERY iteration, which is precisely why a reply
-/// staged on the application thread is emitted later, by the drive thread —
-/// the window both tests below are about.
+/// Not a test-only door: `dispatch_iteration_event` writes what the
+/// subscription table owes the peer on EVERY iteration, which is precisely why
+/// what a registration on the application thread owes is written later, by
+/// the drive thread — the window the tests below are about.
 #[cfg(feature = "declare-subscriber")]
 fn drain_one_drive_iteration(session: &TokioSession) {
     let outcome = wz_session_core::driver_loop::DriverLoopOutcome::SideEffectOnly;
@@ -11250,12 +11248,9 @@ fn dropping_the_last_subscription_retracts_the_aggregate_declaration_on_the_wire
 /// re-arm the peer's write filter against a subscriber this session still
 /// holds — the same class of harm the ghost causes, in the other direction.
 ///
-/// The sibling exists BEFORE the drop, so it is the STAGING-time filter in
-/// `stage_emptied_aggregate_retracts` that this pins. The drain-time re-check
-/// has its own window and its own test below — MEASURED, R2292: deleting
-/// either one alone leaves this green, because the other still catches this
-/// scenario, and a guard whose red comes from someone else's window is not
-/// pinned at all.
+/// The sibling exists BEFORE the drop, so it is the re-check of the
+/// retraction (`any_subscription_matches`, read where the retraction would be
+/// written) that this pins.
 #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
 #[test]
 fn an_aggregate_declaration_stands_on_the_wire_while_a_sibling_still_matches() {
@@ -11285,21 +11280,19 @@ fn an_aggregate_declaration_stands_on_the_wire_while_a_sibling_still_matches() {
     );
 }
 
-/// R2292 (open-debt item 627) — the DRAIN-TIME re-check's own window, and the
-/// only test that pins it.
+/// R2292 (open-debt item 627) — the window between a retraction's cause and its
+/// writing.
 ///
-/// The retraction is staged on the application thread when the last matching
-/// subscription goes, and emitted by the drive thread later. A subscription
-/// declared BETWEEN those two makes the aggregate true again, and a retraction
-/// emitted after that is a lie at the moment it is sent — the identical
-/// argument R2290 made for the declare direction, in reverse. On the wire it
-/// would land as `Undecl` then `Decl` for one id, and a pico publisher's write
-/// filter re-arms on the `Undecl`: the puts it drops in that gap are gone.
-///
-/// The staging-time filter cannot see this window: it ran before the new
-/// subscription existed. That is why deleting the drain-time re-check leaves
-/// every OTHER test here green and fails only this one — MEASURED, R2292,
-/// after the first attempt at a discriminator failed to redden either check.
+/// The last matching subscription goes on the application thread, and the
+/// drive thread writes what that owes the peer when it next looks. A
+/// subscription declared BETWEEN those two makes the aggregate true again, and
+/// a retraction written after that is a lie at the moment it is sent — the
+/// identical argument R2290 made for the declare direction, in reverse. On the
+/// wire it would land as `Undecl` then `Decl` for one id, and a pico
+/// publisher's write filter re-arms on the `Undecl`: the puts it drops in that
+/// gap are gone. The retraction is decided where it is written, against the
+/// table as it is then, so the subscription declared in the window keeps it
+/// unwritten.
 #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
 #[test]
 fn a_subscription_declared_inside_the_retraction_window_keeps_the_aggregate() {
@@ -11346,12 +11339,11 @@ fn a_subscription_declared_inside_the_retraction_window_keeps_the_aggregate() {
 /// `subscribers.unregister` themselves. This one lets the product open it.
 ///
 /// The population is the interest's `aggregate` BIT, driven over both of its
-/// inhabitants rather than over a list somebody typed: that bit is what
-/// `stage_future_subscriber_pushes` reads to pick between the two ANNOUNCING
-/// arms of `SubInterestReply`, and the arms resolve through DIFFERENT tables —
-/// `Aggregate` re-checks `any_subscription_matches` over the interest's
-/// keyexpr, `Concrete` re-resolves the subscription id — so covering one says
-/// nothing about the other. `covered` is asserted because a loop that ran zero
+/// inhabitants rather than over a list somebody typed: that bit is what the
+/// FUTURE answer reads to pick between its two ways of announcing, and they
+/// answer from DIFFERENT facts — the aggregate one from whether any
+/// subscription matches the interest's keyexpr, the concrete one from each
+/// subscription — so covering one says nothing about the other. `covered` is asserted because a loop that ran zero
 /// times would satisfy every assertion inside it.
 ///
 /// Each half is kept honest by its own vehicle proof below.
@@ -11392,27 +11384,22 @@ fn a_rolled_back_declare_leaves_no_reply_on_the_wire_for_either_interest_kind() 
     );
 }
 
-/// R2291 (open-debt item 628) — the AGGREGATE half's VEHICLE PROOF.
+/// R2291 (open-debt item 628) — the AGGREGATE half, with a match the peer was not told of.
 ///
 /// Same peer interest, same rejected declare as the test above; one difference
 /// — an unrelated subscription on `home/temp` is live across the whole window.
-/// The aggregate guard is `any_subscription_matches` over the INTEREST's
-/// keyexpr (an aggregate reply carries the interest's own keyexpr because pico
-/// associates the replies of an aggregate interest by `_z_keyexpr_equals`,
-/// `vendor/zenoh-pico/src/session/interest.c` 274-276), so `home/temp` keeps
-/// the staged reply TRUE and it is emitted.
+/// It was registered before the peer's FUTURE interest, so the peer is told
+/// nothing of it, and the rejected declare is registered and withdrawn before
+/// the next drive iteration looks: a subscription that came and went between
+/// two looks is announced to no interest, whatever else matches the interest's
+/// keyexpr, so no frame leaves.
 ///
-/// That emission is the proof that the ROLLED-BACK declare stages a reply at
-/// all. Were `register_subscriber_local` to stage nothing in that window, the
-/// test above would see no frame either — and would be passing on an empty
-/// population rather than on the guard.
-///
-/// It is also the DISCRIMINATOR: reverting the drain-time re-check (the
-/// `Aggregate` arm of `sub_interest_reply`, `wz-session-core/src/pubsub.rs`)
-/// fails the test above and leaves this one green. MEASURED, R2291.
+/// The CONTROL is an accepted declare under the same interest: the next drive
+/// iteration writes its aggregate declaration, one frame. Without it the first
+/// assertion would pass on a FUTURE answer that never fires.
 #[cfg(feature = "declare-subscriber")]
 #[test]
-fn a_rolled_back_declare_still_answers_an_aggregate_interest_a_live_subscription_matches() {
+fn a_rolled_back_declare_announces_nothing_to_an_aggregate_interest_a_live_subscription_matches() {
     let (session, driver) = build_session();
     let _live = session
         .declare_subscriber("home/temp", SubscribeOptions::default(), |_| {})
@@ -11426,16 +11413,24 @@ fn a_rolled_back_declare_still_answers_an_aggregate_interest_a_live_subscription
          an unrelated subscription survives the window"
     );
     let before_drain = driver.frame_count();
-
     drain_one_drive_iteration(&session);
-
     assert_eq!(
         driver.frame_count(),
-        before_drain + 1,
-        "the rollback window must stage exactly one aggregate reply, and a live \
-         matching subscription must let it through: no frame here means the \
-         product door stages nothing, and the aggregate half above is measuring \
-         an empty population"
+        before_drain,
+        "the rolled-back declare was announced to the peer's aggregate interest: \
+         a declaration for a subscription this session never had"
+    );
+
+    let _accepted = session
+        .declare_subscriber("home/humidity", SubscribeOptions::default(), |_| {})
+        .expect("remote declare against the test link succeeds");
+    let before_control = driver.frame_count();
+    drain_one_drive_iteration(&session);
+    assert_eq!(
+        driver.frame_count(),
+        before_control + 1,
+        "CONTROL: a subscription declared after the peer's aggregate FUTURE \
+         interest is announced by one aggregate declaration"
     );
 }
 
@@ -11445,14 +11440,14 @@ fn a_rolled_back_declare_still_answers_an_aggregate_interest_a_live_subscription
 /// resolves by SUBSCRIPTION ID, so once the rollback has removed that id no
 /// live sibling can make it resolve, and there is no way to show the rejected
 /// declare's own concrete item reaching the wire. What CAN be shown is that the
-/// staging branch fires at all for a concrete interest — the `else` half of
-/// `stage_future_subscriber_pushes`'s `if aggregate` — by declaring a keyexpr
-/// the gate ACCEPTS under the same standing interest and watching the future
-/// push leave on the next drive iteration.
+/// FUTURE answer fires at all for a concrete interest — the concrete half of
+/// `SubscriberPeer::reconcile` — by declaring a keyexpr the gate ACCEPTS under
+/// the same standing interest and watching the future push leave on the next
+/// drive iteration.
 ///
-/// Without this, a `stage_future_subscriber_pushes` that silently staged
-/// nothing on the concrete branch would leave the concrete half of the test
-/// above green for the wrong reason.
+/// Without this, a FUTURE answer that silently wrote nothing on the concrete
+/// branch would leave the concrete half of the test above green for the wrong
+/// reason.
 ///
 /// The frame counted here is the FUTURE push, not the declare's own announce:
 /// the baseline is taken after the declare has returned, and the drain is a
@@ -17501,7 +17496,7 @@ fn queryable_staged_before_undeclare_suppressed_but_final_still_sent() {
     {
         let mut obs = session.observer().lock().unwrap();
         crate::session_glue::deliver_frame_for_test(&outcome, |event| {
-            obs.dispatch_event(event);
+            obs.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered);
         });
     }
     assert!(q.undeclare(), "undeclare removes the registration");

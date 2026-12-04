@@ -187,13 +187,13 @@ pub trait MulticastReplyEnqueue {
     fn enqueue_reply(&self, reply: MulticastReply<'_>);
 }
 
-/// The shared observer-drain reply sink: the SSOT for the staged-reply ->
+/// The shared observer reply sink: the SSOT for the reply ->
 /// [`OwnedSend`] construction, generic over the enqueue backing `Q`. An
 /// application's observer drains its staged replies through this —
 /// `flush_query_replies` (the queryable `Response` + `ResponseFinal` chain, via
-/// [`ResponseSink`](crate::response_sink::ResponseSink)) and
-/// `flush_declare_replies` (the liveliness `Declare` reply, via
-/// [`DeclareReplySink`](crate::response_sink::DeclareReplySink)) — and `Q`
+/// [`ResponseSink`](crate::response_sink::ResponseSink)) — and writes the answers
+/// to a member's Interests into it where they are read (the `Declare` replies, via
+/// [`DeclareReplySink`](crate::response_sink::DeclareReplySink)); `Q`
 /// decides only HOW each constructed item is queued for the loop.
 ///
 /// Per the R311lq interface segregation it implements exactly those two

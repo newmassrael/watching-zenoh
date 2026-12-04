@@ -2165,6 +2165,11 @@ pub mod reply;
 #[cfg(feature = "storage-profile")]
 pub mod response_sink;
 
+// The writer an answer to a peer's Interest is written into where it is made; re-exported by
+// `response_sink`. Unconditional: an answer carries ids and keys alone, and every build that
+// answers an Interest writes one, whatever its storage profile.
+pub mod declare_reply_sink;
+
 // What an observer's drain decided to send, held so that it is sent after the observer is let go
 // (a send may wait for room on its link). Heap profile: the declarations are kept owned.
 #[cfg(feature = "alloc")]

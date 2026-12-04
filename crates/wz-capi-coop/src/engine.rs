@@ -1653,17 +1653,9 @@ fn lend_session<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
         lend.finish().map_err(ArenaRefused::Lend)?;
         members
     };
-    // A region of the dial role's face alone builds its one set over the rows the region keeps.
-    // SAFETY: the region was written and placed by `StateRegion::place` above, its sets' rows are
-    // reached by the sets alone, and `keys` is the region's key arena's.
+    // A region of the dial role's face alone builds its one set in the place the region keeps.
     #[cfg(not(any(wz_on_use, wz_face_spans)))]
-    let sets = unsafe {
-        RegistryRegion::sets(
-            StateRegion::registry_at(state.as_ptr()),
-            keys,
-            *resolve_limits(config),
-        )
-    };
+    let sets = registry::Sets::region(keys, *resolve_limits(config));
     // SAFETY: the region was written and placed by `StateRegion::place` above, its places are
     // reached by the table alone, and the block is held after the table (`Core`).
     #[cfg(not(any(wz_on_use, wz_face_spans)))]

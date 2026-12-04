@@ -160,7 +160,7 @@ async fn qos_negotiates_and_delivers_prioritized_put_over_real_tcp() {
         None,
         &opened_acc.clock,
         &timeouts,
-        |event| observer.dispatch_event(event),
+        |event| observer.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered),
     );
     let init_actions = opened_init.actions.clone();
     let drive_init = drive_session_until_terminal(

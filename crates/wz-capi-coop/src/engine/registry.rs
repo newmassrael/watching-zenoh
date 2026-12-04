@@ -54,9 +54,9 @@ use wz_session_core::driver_loop::InPlaceRecord;
 
 use crate::RowPolicy;
 use wz_session_core::driver_loop::IterationEvent;
-#[cfg(wz_face_spans)]
+#[cfg(any(wz_face_spans, not(wz_on_use)))]
 use wz_session_core::key_arena::KeySpace;
-#[cfg(wz_face_spans)]
+#[cfg(any(wz_face_spans, not(wz_on_use)))]
 use wz_session_core::limits::SessionLimits;
 #[cfg(all(test, wz_face_spans))]
 use wz_session_core::peer_tables::lend_peer_pools;
@@ -251,6 +251,13 @@ impl Sets {
         let members = wz_session_core::face_table::NoPeers;
         // SAFETY: the caller's contract.
         unsafe { FaceTable::write_in(at, places, self, members) };
+    }
+
+    /// The sets of a session's region, whose faces' places the region keeps: each set's keys in
+    /// `keys`, the region's key arena's space, held to `limits`.
+    #[cfg(not(any(wz_face_spans, wz_on_use)))]
+    pub(in crate::engine) fn region(keys: KeySpace, limits: SessionLimits) -> Self {
+        Self::of(sets::SetSource::region(keys, limits))
     }
 
     /// The sets' part that builds each face's set from `source`.
@@ -2911,7 +2918,6 @@ mod tests {
     fn test_peers(faces: usize, pools: PeerPoolRows, dial: bool) -> FacePeers {
         FacePeers {
             rows: PeerRows {
-                pending_declares: 1,
                 replies: 0,
                 reply_bytes: 0,
                 finals: 1,

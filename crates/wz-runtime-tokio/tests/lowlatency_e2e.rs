@@ -159,7 +159,7 @@ async fn lowlatency_negotiates_and_delivers_put_over_real_tcp() {
         None,
         &opened_acc.clock,
         &timeouts,
-        |event| observer.dispatch_event(event),
+        |event| observer.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered),
     );
     let drive_init = drive_session_until_terminal(
         &mut opened_init.inbound,

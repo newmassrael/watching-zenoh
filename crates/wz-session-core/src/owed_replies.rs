@@ -147,38 +147,50 @@ impl OwedReplies {
             feature = "declare-subscriber",
             feature = "declare-queryable"
         ))]
-        for owed in self.declarations.get_mut().drain(..) {
-            match owed {
-                #[cfg(feature = "liveliness-token")]
-                OwedDeclaration::Token {
-                    token_id,
-                    keyexpr,
-                    interest_id,
-                } => sink.send_declare_token_reply(token_id, &keyexpr, interest_id),
-                #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
-                OwedDeclaration::Final { interest_id } => {
-                    sink.send_declare_final_reply(interest_id)
-                }
-                #[cfg(feature = "declare-subscriber")]
-                OwedDeclaration::Subscriber {
-                    subscriber_id,
-                    keyexpr,
-                    interest_id,
-                } => sink.send_declare_subscriber_reply(subscriber_id, &keyexpr, interest_id),
-                #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
-                OwedDeclaration::UndeclareSubscriber { subscriber_id } => {
-                    sink.send_undeclare_subscriber_reply(subscriber_id)
-                }
-                #[cfg(feature = "declare-queryable")]
-                OwedDeclaration::Queryable {
-                    queryable_id,
-                    keyexpr,
-                    complete,
-                    interest_id,
-                } => {
-                    sink.send_declare_queryable_reply(queryable_id, &keyexpr, complete, interest_id)
+        {
+            let declarations = self.declarations.get_mut();
+            if declarations.is_empty() {
+                return;
+            }
+            // What one dispatch owes leaves as one frame, as an answer written at once would.
+            let opened = sink.begin_answer();
+            for owed in declarations.drain(..) {
+                match owed {
+                    #[cfg(feature = "liveliness-token")]
+                    OwedDeclaration::Token {
+                        token_id,
+                        keyexpr,
+                        interest_id,
+                    } => sink.send_declare_token_reply(token_id, &keyexpr, interest_id),
+                    #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
+                    OwedDeclaration::Final { interest_id } => {
+                        sink.send_declare_final_reply(interest_id)
+                    }
+                    #[cfg(feature = "declare-subscriber")]
+                    OwedDeclaration::Subscriber {
+                        subscriber_id,
+                        keyexpr,
+                        interest_id,
+                    } => sink.send_declare_subscriber_reply(subscriber_id, &keyexpr, interest_id),
+                    #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
+                    OwedDeclaration::UndeclareSubscriber { subscriber_id } => {
+                        sink.send_undeclare_subscriber_reply(subscriber_id)
+                    }
+                    #[cfg(feature = "declare-queryable")]
+                    OwedDeclaration::Queryable {
+                        queryable_id,
+                        keyexpr,
+                        complete,
+                        interest_id,
+                    } => sink.send_declare_queryable_reply(
+                        queryable_id,
+                        &keyexpr,
+                        complete,
+                        interest_id,
+                    ),
                 }
             }
+            sink.end_answer(opened);
         }
     }
 

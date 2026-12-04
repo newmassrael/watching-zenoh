@@ -92,7 +92,7 @@ fn main() {
     // Where the faces' sets lie: lent their rows from spans of the session's arena, and what each
     // peer writes from the session's pools, wherever the faces come and go (the region's head holds
     // their sets' headers, the arena their rows); a region of the dial role's face alone keeps its
-    // one set's rows in the region.
+    // one set's row in the region.
     let takes_faces = set("CARGO_FEATURE_LISTEN") || set("CARGO_FEATURE_GROUP");
     if matches!(policy, TablePolicy::Region) && takes_faces {
         println!("cargo:rustc-cfg=wz_face_spans");

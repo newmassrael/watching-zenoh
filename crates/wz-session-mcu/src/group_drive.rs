@@ -68,10 +68,10 @@
 //! [`MulticastReplySink<Q>`](wz_session_core::multicast_reply_sink::MulticastReplySink)
 //! (the wz-session-core SSOT, R311md — the TX-staging twin of `multicast_rx` /
 //! `multicast_tx`). The application wraps the backing in that sink
-//! (`MulticastReplySink::new(queue.clone())`) and its observer drains its staged
-//! replies through the sink — liveliness interest-responses via
-//! `flush_declare_replies` (R311ma) and queryable `Response` / `ResponseFinal`
-//! via `flush_query_replies` (R311mb) — and the loop's `next_tx` seam drains them
+//! (`MulticastReplySink::new(queue.clone())`) and its observer writes into the
+//! sink — the answers to a member's Interests where the dispatch reads them
+//! (`dispatch_event(event, &sink)`, R311ma) and its staged queryable `Response` /
+//! `ResponseFinal` via `flush_query_replies` (R311mb) — and the loop's `next_tx` seam drains them
 //! back out via [`MulticastReplyQueue::pop`]. So a held-token declarer OR a
 //! registered queryable on the MCU auto-replies to an inbound liveliness Interest
 //! / Query over the group without the application hand-building the reply items.
@@ -332,12 +332,12 @@ pub use lent_tx::{AtOnce, GroupTransmit, LentCore, LentDriver, LentRuntime};
 /// R311ma/R311mb/R311md — the no_std multicast reply backing: the MCU
 /// [`MulticastReplyEnqueue`] provider for the shared generic
 /// [`MulticastReplySink`](wz_session_core::multicast_reply_sink::MulticastReplySink).
-/// An application's observer drains its staged interest / query responses through
-/// `MulticastReplySink::new(queue.clone())` — the `on_event` closure drives
-/// `ApplicationLayerObserver::flush_declare_replies` (liveliness, where the session core's
-/// `interest-answer` is on; the group transport does not bring it) and/or
+/// An application's observer writes its interest / query responses through
+/// `MulticastReplySink::new(queue.clone())` — the `on_event` closure hands that sink to
+/// `ApplicationLayerObserver::dispatch_event` (the answers to a member's Interests, where the
+/// session core's `interest-answer` is on; the group transport does not bring it) and/or
 /// [`flush_query_replies`](wz_session_core::observer::ApplicationLayerObserver::flush_query_replies)
-/// (queryable) with that sink; the sink constructs each owned reply ([`OwnedSend`]) and
+/// (queryable); the sink constructs each owned reply ([`OwnedSend`]) and
 /// calls this backing's [`MulticastReplyEnqueue::enqueue`], and the loop's
 /// `next_tx` seam drains them back out via [`Self::pop`], sending each through
 /// the group's transmit state.

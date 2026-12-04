@@ -67,10 +67,14 @@
 //!
 //! `dispatch(event, &actions)` runs in two phases:
 //!
-//! 1. **Fan** — `dispatch_event(event)` routes `event` into every
+//! 1. **Fan** — `dispatch_event(event, answers)` routes `event` into every
 //!    registry. The subscriber registry runs FIRST so any
 //!    `Declare(DeclKexpr)` body in the same frame populates the
-//!    peer_keyexpr_table before the consumer registries read it.
+//!    peer_keyexpr_table before the consumer registries read it. The
+//!    answer to a peer's Interest, and the FUTURE declarations the
+//!    subscription table owes the peer since it last looked, are written
+//!    into `answers` where they are made: nothing of them waits for the
+//!    drain.
 //! 2. **Drain** — `flush_pending(&actions)` walks the peer tables' staged
 //!    replies and owed `Final`s (populated by the queryable side during
 //!    fan-out) and emits each through the action layer. Order is
@@ -192,12 +196,6 @@ enum AppHalf {
 impl AppHalf {
     fn own() -> Self {
         Self::Own(SlotObserver::new())
-    }
-
-    /// Whether the half is the one the faces of a node share.
-    #[cfg(all(feature = "interest-future", feature = "declare-subscriber"))]
-    fn is_shared(&self) -> bool {
-        matches!(self, Self::Shared(_))
     }
 
     /// Run `f` over the half, held for the call where it is shared.
@@ -448,7 +446,7 @@ pub struct ObserverFace<'a> {
     /// The tokens the peer declared.
     #[cfg(feature = "liveliness-subscriber")]
     pub tokens: TableViewMut<'a, crate::declare::liveliness_subscriber::PeerTokens>,
-    /// The answers staged to the peer's liveliness interests.
+    /// What answers the peer's liveliness interests.
     #[cfg(feature = "liveliness-token")]
     pub token_answers: &'a mut crate::declare::local_token::TokenAnswers,
     /// The session's gets pending on the peer.
@@ -475,7 +473,7 @@ pub struct ObserverFaceRef<'a> {
     /// The tokens the peer declared.
     #[cfg(feature = "liveliness-subscriber")]
     pub tokens: TableView<'a, crate::declare::liveliness_subscriber::PeerTokens>,
-    /// The answers staged to the peer's liveliness interests.
+    /// What answers the peer's liveliness interests.
     #[cfg(feature = "liveliness-token")]
     pub token_answers: &'a crate::declare::local_token::TokenAnswers,
     /// The session's gets pending on the peer.
@@ -733,10 +731,9 @@ impl ApplicationLayerObserver {
     }
 
     /// Register a local subscription on `keyexpr_pattern` that hears what `allowed_origin`
-    /// admits, delivered to `sink`, and stage what it owes this observer's peer (a peer that holds
-    /// a future subscriber interest is told of it): both halves in one step, as
-    /// [`SubscriberTable::register_sink_for`](crate::pubsub::SubscriberTable::register_sink_for)
-    /// does.
+    /// admits, delivered to `sink`. What it owes this observer's peer (a peer that holds a future
+    /// subscriber interest is told of it) is written by the next [`Self::dispatch_event`] or
+    /// [`Self::announce`], which reads the table's moves since the peer last looked.
     pub fn register_subscriber(
         &mut self,
         keyexpr_pattern: &str,
@@ -761,10 +758,8 @@ impl ApplicationLayerObserver {
         links: crate::link_restriction::RowLinks,
         sink: crate::sink::BoxedSink,
     ) -> Result<crate::pubsub::SubscriptionId, crate::registry_error::RegisterError> {
-        let (peers, keys) = (&mut self.peers.subscribers, &self.peers.keys);
         self.app.with(|app| {
-            app.tables.subscribers.register_sink_for_linked(
-                crate::table_view::TableViewMut::new(peers, keys),
+            app.tables.subscribers.register_sink_linked(
                 keyexpr_pattern,
                 allowed_origin,
                 links,
@@ -797,17 +792,11 @@ impl ApplicationLayerObserver {
         )
     }
 
-    /// Retire local subscription `id`, and stage what its going owes this observer's peer (the
-    /// retraction of an aggregate it alone stood for): both halves in one step, as
-    /// [`SubscriberTable::unregister_for`](crate::pubsub::SubscriberTable::unregister_for) does.
-    /// Whether it was registered.
+    /// Retire local subscription `id`: whether it was registered. What its going owes this
+    /// observer's peer (the retraction of an aggregate it alone stood for) is written as a
+    /// registration's is ([`Self::register_subscriber`]).
     pub fn unregister_subscriber(&mut self, id: crate::pubsub::SubscriptionId) -> bool {
-        let (peers, keys) = (&mut self.peers.subscribers, &self.peers.keys);
-        self.app.with(|app| {
-            app.tables
-                .subscribers
-                .unregister_for(crate::table_view::TableViewMut::new(peers, keys), id)
-        })
+        self.app.with(|app| app.tables.subscribers.unregister(id))
     }
 
     /// New observer with empty tables, held to the build's limits. Callers register through the
@@ -835,14 +824,6 @@ impl ApplicationLayerObserver {
         }
     }
 
-    /// How many inbound liveliness-token Interests had their reply chain
-    /// refused whole by the staging buffer since this observer was built.
-    /// Always zero on the growable backing, where staging never refuses.
-    #[cfg(feature = "liveliness-token")]
-    pub fn token_interest_chains_refused(&self) -> u32 {
-        self.peers.token_answers.refusals()
-    }
-
     /// State the `query-unanswerable-final` value of the session about to be dispatched, from
     /// the snapshot that session holds. An observer may serve more than one session (a unicast
     /// session and the group it also joins), so the session says it before every dispatch, into
@@ -862,11 +843,17 @@ impl ApplicationLayerObserver {
     /// Phase 1 — fan an [`IterationEvent`] into every table, through the slot observer's fan
     /// ([`SlotObserverOf::dispatch_event`](crate::slot_observer::SlotObserverOf::dispatch_event)) over this session's peer tables and requesters: the
     /// subscriber side first, so a `DeclKexpr` binds before the planes that resolve through it.
-    /// A peer's QUERYABLE Interest is then staged against the queryables this session holds.
+    /// A peer's Interest is answered into `answers` as it is read, out of the subscribers,
+    /// queryables and tokens this session holds, and so are the FUTURE declarations the
+    /// subscription table owes the peer since it last looked ([`Self::announce`]).
     ///
     /// `event` is `Copy`; the same reference fans into each table at zero cost.
-    pub fn dispatch_event(&mut self, event: IterationEvent<'_, '_>) {
-        self.fan::<NoKeeper>(event, None);
+    pub fn dispatch_event(
+        &mut self,
+        event: IterationEvent<'_, '_>,
+        answers: &dyn DeclareReplySink,
+    ) {
+        self.fan::<NoKeeper>(event, None, answers);
     }
 
     /// [`Self::dispatch_event`] for a session that keeps what each query owes of its Final itself,
@@ -878,8 +865,24 @@ impl ApplicationLayerObserver {
         &mut self,
         event: IterationEvent<'_, '_>,
         finals: &mut F,
+        answers: &dyn DeclareReplySink,
     ) {
-        self.fan(event, Some(finals));
+        self.fan(event, Some(finals), answers);
+    }
+
+    /// Write into `answers` what the subscription table has done since this face's peer last
+    /// looked: a FUTURE declaration for each subscription registered after one of the peer's
+    /// interests, and the retraction of each announced aggregate declaration no subscription
+    /// stands for any more. A no-op when the table did not move; every dispatch does it first, so
+    /// a host calls it only to tell the peer before the next event.
+    #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
+    pub fn announce(&mut self, answers: &dyn DeclareReplySink) {
+        let peers = &mut self.peers;
+        self.app.read(|app| {
+            peers
+                .subscribers
+                .reconcile(&peers.keys, &app.tables.subscribers, answers)
+        });
     }
 
     /// The fan of [`Self::dispatch_event`] in one hold of the application half. With `finals`,
@@ -889,29 +892,17 @@ impl ApplicationLayerObserver {
         &mut self,
         event: IterationEvent<'_, '_>,
         finals: Option<&mut F>,
+        answers: &dyn DeclareReplySink,
     ) {
-        #[cfg(all(
-            feature = "shared-application-half",
-            feature = "interest-future",
-            feature = "declare-subscriber"
-        ))]
-        let shared = self.app.is_shared();
         let (peers, requesters) = (&mut self.peers, &mut self.requesters);
         self.app.with(|app| {
-            // The subscriptions another face registered in a shared half since this face last
-            // looked owe its peer the FUTURE half of its interests: a registration stages them
-            // for the registering face's peer alone. A half of one face is reconciled as it is
-            // registered in.
-            #[cfg(all(
-                feature = "shared-application-half",
-                feature = "interest-future",
-                feature = "declare-subscriber"
-            ))]
-            if shared {
-                peers
-                    .subscribers
-                    .reconcile(&peers.keys, &app.tables.subscribers);
-            }
+            // The subscriptions registered since this face last looked, by this face or another
+            // of a shared half, owe its peer the FUTURE half of its interests, written before the
+            // event so that an answer the event asks reads a peer told of them.
+            #[cfg(all(feature = "interest-future", feature = "declare-subscriber"))]
+            peers
+                .subscribers
+                .reconcile(&peers.keys, &app.tables.subscribers, answers);
             let taken = crate::slot_observer::TakenAhead {
                 queries: finals.is_some(),
                 ..crate::slot_observer::TakenAhead::default()
@@ -923,6 +914,7 @@ impl ApplicationLayerObserver {
                 event,
                 &crate::slot_observer::NoOtherPeers,
                 taken,
+                answers,
             );
             #[cfg(all(wz_lent_records, feature = "query-queryable"))]
             if let (Some(finals), IterationEvent::InPlace(record)) = (finals, event) {
@@ -1032,47 +1024,33 @@ impl ApplicationLayerObserver {
     /// queryable handler's replies (emitted at the drain, outside the lock)
     /// still precede their ResponseFinal on the wire.
     ///
-    /// R311lq — the `actions` bound is the union of the three observer
-    /// drain-sink concerns ([`ResponseSink`] + [`DeclareReplySink`] +
-    /// [`LivelinessGetPrune`]) because this full drain touches all three
-    /// staged buffers. A consumer that drains only ONE concern (the
+    /// R311lq — the `actions` bound is the union of the two observer
+    /// drain-sink concerns ([`ResponseSink`] + [`LivelinessGetPrune`])
+    /// because this full drain touches both staged buffers; the answers to
+    /// the peer's Interests were written by the fan. A consumer that drains only ONE concern (the
     /// multicast reply loop, query-replies only) calls the narrower
     /// [`Self::flush_query_replies`] instead and need only implement
     /// [`ResponseSink`]. Body is a pure composition of the per-concern
     /// drains — same emit order as before the R311lq segregation
-    /// (replies, declarer interest-responses, get-prunes, then finals).
+    /// (replies, get-prunes, then finals).
     pub fn flush_pending<S>(&mut self, actions: &S)
     where
-        S: ResponseSink + DeclareReplySink + LivelinessGetPrune,
+        S: ResponseSink + LivelinessGetPrune,
     {
         self.flush_pending_replies(actions);
         self.drain_query_finals(actions);
     }
 
     /// R311li — drain every pending buffer EXCEPT the queryable
-    /// ResponseFinal rids (replies, declarer interest-responses,
-    /// terminated liveliness-get prunes). The Session-tier dispatch
-    /// SSOT pairs this with the session's own rows of its queries
-    /// ([`Self::dispatch_event_with_finals`]); raw / MCU consumers keep the
-    /// combined [`Self::flush_pending`].
-    ///
-    /// R311lq — a pure composition of the per-concern drains (the
-    /// segregated `Self::drain_query_replies` /
-    /// `Self::drain_declare_replies` / `Self::drain_get_prunes`),
-    /// in the same stage order as before. The `actions` bound is the
-    /// three-concern union because this aggregate touches all three
-    /// staged buffers; a single-concern consumer drains its concern
-    /// directly and is bounded on only that trait.
+    /// ResponseFinal rids (replies and terminated liveliness-get prunes).
+    /// The Session-tier dispatch SSOT pairs this with the session's own
+    /// rows of its queries ([`Self::dispatch_event_with_finals`]); raw / MCU
+    /// consumers keep the combined [`Self::flush_pending`].
     pub fn flush_pending_replies<S>(&mut self, actions: &S)
     where
-        S: ResponseSink + DeclareReplySink + LivelinessGetPrune,
+        S: ResponseSink + LivelinessGetPrune,
     {
         self.drain_query_replies(actions);
-        #[cfg(all(
-            feature = "interest-answer",
-            any(feature = "declare-subscriber", feature = "liveliness-token")
-        ))]
-        self.drain_declare_replies(actions);
         self.drain_get_prunes(actions);
     }
 
@@ -1097,45 +1075,16 @@ impl ApplicationLayerObserver {
         self.drain_query_finals(sink);
     }
 
-    /// R311lr — drain the staged declarer-side liveliness interest-responses
-    /// (`peers.token_answers`) through a [`DeclareReplySink`]. The
-    /// `DeclareReplySink` sibling of [`Self::flush_query_replies`]: a consumer
-    /// that replies to inbound liveliness Interests but drives neither the
-    /// query-reply nor the liveliness-get-prune planes (the multicast reply
-    /// loop, which answers a peer's liveliness Interest over the group) drains
-    /// exactly this and need only implement [`DeclareReplySink`] — not the
-    /// `LivelinessGetPrune` concern, which is genuinely absent on the
-    /// connectionless multicast transport (no reconnect cache to prune).
-    /// Stage order (each interest-response batch's `Token`s precede its
-    /// terminating `Final`) is owned by the underlying
-    /// `Self::drain_declare_replies`. Exposed demand-driven: the per-concern
-    /// drains stay private until a single-concern consumer needs one (the
-    /// get-prune concern has no such consumer yet, so it stays bundled in
-    /// [`Self::flush_pending`]). Not in a build that answers no Interest, which stages none.
-    #[cfg(all(
-        feature = "interest-answer",
-        any(feature = "declare-subscriber", feature = "liveliness-token")
-    ))]
-    pub fn flush_declare_replies<S: DeclareReplySink>(&mut self, sink: &S) {
-        self.drain_declare_replies(sink);
-    }
-
     /// [`Self::flush_pending_replies`] for a host that sends after it lets go of this observer:
-    /// the staged query replies move into `owed` whole, each declaration owed to a peer's
-    /// interest is resolved against the registries, as the drain resolves it, and kept in `owed`,
-    /// and the liveliness-get prunes, which put nothing on a link, run through `prunes` here. The
-    /// host sends `owed` ([`OwedReplies::send`]) once it has let go of the observer, and before
-    /// it takes again.
+    /// the staged query replies move into `owed` whole, and the liveliness-get prunes, which put
+    /// nothing on a link, run through `prunes` here. The host sends `owed` ([`OwedReplies::send`])
+    /// once it has let go of the observer, and before it takes again. The answers to the peer's
+    /// Interests are not here: a host that sends after it lets go dispatches into `owed` itself.
     ///
     /// A send may wait for room on its link, for as long as the link stays full, and whoever
     /// holds this observer meanwhile stops every thread that needs it, the drive thread first.
     pub fn take_owed_replies<P: LivelinessGetPrune>(&mut self, owed: &mut OwedReplies, prunes: &P) {
         self.take_owed_reply_bodies(owed);
-        #[cfg(all(
-            feature = "interest-answer",
-            any(feature = "declare-subscriber", feature = "liveliness-token")
-        ))]
-        self.take_owed_declarations(owed);
         self.drain_get_prunes(prunes);
     }
 
@@ -1143,17 +1092,6 @@ impl ApplicationLayerObserver {
     /// that sends after it lets go of this observer (see [`Self::take_owed_replies`]).
     pub fn take_owed_reply_bodies(&mut self, owed: &mut OwedReplies) {
         owed.take_replies_from(&mut self.peers.replies);
-    }
-
-    /// The declarations owed to peers' interests alone, resolved now and kept in `owed`:
-    /// [`Self::flush_declare_replies`] for a host that sends after it lets go of this observer
-    /// (see [`Self::take_owed_replies`]). Not in a build that answers no Interest.
-    #[cfg(all(
-        feature = "interest-answer",
-        any(feature = "declare-subscriber", feature = "liveliness-token")
-    ))]
-    pub fn take_owed_declarations(&mut self, owed: &mut OwedReplies) {
-        self.drain_declare_replies(&*owed);
     }
 
     /// R311lq — drain the staged queryable data replies (`peers.replies`)
@@ -1174,22 +1112,6 @@ impl ApplicationLayerObserver {
     fn drain_query_finals<S: ResponseSink>(&mut self, sink: &S) {
         let peers = &mut self.peers;
         self.app.with(|app| app.drain_query_finals(peers, sink));
-    }
-
-    /// R311lq — drain the declarer-side interest-response staging buffer
-    /// (`peers.token_answers`) through a [`DeclareReplySink`].
-    ///
-    /// R283 / R311hn — every staged `DeclResponseItem` is emitted in stage
-    /// order, so each interest-response batch's `Token`s precede its
-    /// terminating `Final`. The sink owns the encode (a `VecSink` on AP, a
-    /// `SliceSink` on MCU) — no owned `DeclareOwned` crosses the seam.
-    #[cfg(all(
-        feature = "interest-answer",
-        any(feature = "declare-subscriber", feature = "liveliness-token")
-    ))]
-    fn drain_declare_replies<S: DeclareReplySink>(&mut self, sink: &S) {
-        let peers = &mut self.peers;
-        self.app.with(|app| app.drain_declare_replies(peers, sink));
     }
 
     /// R311lq — drain the terminated-get staging (inbound DeclFinal +
@@ -1236,13 +1158,13 @@ impl ApplicationLayerObserver {
 
     /// Combined fan + drain — the production single-call form used
     /// inside the `drive_session_until_terminal` observer closure.
-    /// Equivalent to `dispatch_event(event)` followed by
+    /// Equivalent to `dispatch_event(event, actions)` followed by
     /// `flush_pending(actions)`.
     pub fn dispatch<S>(&mut self, event: IterationEvent<'_, '_>, actions: &S)
     where
         S: ResponseSink + DeclareReplySink + LivelinessGetPrune,
     {
-        self.dispatch_event(event);
+        self.dispatch_event(event, actions);
         self.flush_pending(actions);
     }
 
@@ -1334,7 +1256,7 @@ mod tests {
             .expect("no quota is stated on this table");
 
         let event = IterationEvent::Lease(crate::lease::LeaseCheckOutcome::WithinLease);
-        observer.dispatch_event(event);
+        observer.dispatch_event(event, &crate::declare_reply_sink::Unanswered);
         assert_eq!(fired.load(Ordering::SeqCst), 0);
     }
 
@@ -1571,7 +1493,9 @@ mod tests {
                 "home/temp",
                 b"21.0",
             )))]);
-            crate::driver_loop::deliver_frame(&outcome, |event| observer.dispatch_event(event));
+            crate::driver_loop::deliver_frame(&outcome, |event| {
+                observer.dispatch_event(event, &crate::declare_reply_sink::Unanswered)
+            });
             assert_eq!(fired.load(Ordering::SeqCst), 1);
         }
     }
@@ -1591,8 +1515,9 @@ mod tests {
         use super::super::{ApplicationLayerObserver, HalfLock};
         use super::fixtures::make_outcome;
         use super::push_fixtures::push_literal;
+        use crate::declare_reply_sink::Recorder;
         use crate::network_message::NetworkMessage;
-        use crate::pubsub::SubInterestReply;
+        use crate::pubsub::SubInterestAsk;
         use crate::slot_observer::SlotObserver;
         use alloc::{boxed::Box, sync::Arc, vec};
         use core::sync::atomic::{AtomicBool, Ordering};
@@ -1607,36 +1532,32 @@ mod tests {
             }
         }
 
-        /// A face whose peer holds a FUTURE subscriber interest stages its answer for a
-        /// subscription another face registered no later than the dispatch that delivers the
-        /// face's next record to that subscription. Red on a fan that does not reconcile a shared
-        /// half's peer side before it dispatches (`peers.subscribers.reconcile`), which leaves the
-        /// answer unstaged after the record was delivered.
+        /// A face whose peer holds a FUTURE subscriber interest is told of a subscription
+        /// another face registered no later than the dispatch that delivers the face's next record
+        /// to that subscription. Red on a fan that does not reconcile the face's peer side before
+        /// it dispatches (`peers.subscribers.reconcile`), which leaves the peer untold after the
+        /// record was delivered.
         #[test]
         fn a_face_catches_up_in_the_dispatch_that_delivers_its_next_record() {
             let limits = crate::limits::SessionLimits::defaults();
             let half: Arc<dyn HalfLock> = Arc::new(TestHalf(Mutex::new(SlotObserver::new())));
             let mut registrar = ApplicationLayerObserver::sharing(Arc::clone(&half), &limits);
             let mut carrier = ApplicationLayerObserver::sharing(half, &limits);
+            let written = Recorder::default();
             carrier.with_parts(|app, mut face| {
-                let (subscribers, keys) = face.subscribers.parts();
-                subscribers.answer_subscriber_interest(
-                    keys,
+                face.subscribers.answer_subscriber_interest(
                     app.subscribers,
-                    7,
-                    Some("home/temp"),
-                    false,
-                    true,
-                    true,
+                    SubInterestAsk {
+                        interest_id: 7,
+                        pattern: Some("home/temp"),
+                        aggregate: false,
+                        current: true,
+                        future: true,
+                    },
+                    &written,
                 )
             });
-            carrier.with_parts(|_app, mut face| {
-                let _ = face
-                    .subscribers
-                    .parts()
-                    .0
-                    .take_staged_sub_interest_replies();
-            });
+            assert_eq!(written.take(), ["final 7"], "nothing subscribes yet");
             let delivered = Arc::new(AtomicBool::new(false));
             let seen = Arc::clone(&delivered);
             let id = registrar
@@ -1648,30 +1569,17 @@ mod tests {
                 "home/temp",
                 b"21.0",
             )))]);
-            crate::driver_loop::deliver_frame(&outcome, |event| carrier.dispatch_event(event));
+            crate::driver_loop::deliver_frame(&outcome, |event| {
+                carrier.dispatch_event(event, &written)
+            });
             assert!(
                 delivered.load(Ordering::SeqCst),
                 "the carrier delivers its record"
             );
-            let told = carrier.with_parts(|_app, mut face| {
-                face.subscribers
-                    .parts()
-                    .0
-                    .take_staged_sub_interest_replies()
-                    .iter()
-                    .any(|item| {
-                        matches!(
-                            item,
-                            SubInterestReply::Concrete {
-                                interest_id: 7,
-                                subscription_id,
-                            } if *subscription_id == id.as_u64()
-                        )
-                    })
-            });
-            assert!(
-                told,
-                "and its peer's FUTURE answer was staged in that dispatch"
+            assert_eq!(
+                written.take(),
+                [std::format!("decl {} home/temp 7", id.as_u64())],
+                "and its peer was told of the subscription in that dispatch"
             );
         }
     }
@@ -1709,7 +1617,9 @@ mod tests {
             let outcome = make_outcome(vec![NetworkMessage::Declare(Box::new(
                 declare_decl_subscriber(id, key),
             ))]);
-            crate::driver_loop::deliver_frame(&outcome, |event| face.dispatch_event(event));
+            crate::driver_loop::deliver_frame(&outcome, |event| {
+                face.dispatch_event(event, &crate::declare_reply_sink::Unanswered)
+            });
         }
 
         /// A watch of the shared half that only the lost face's peer matched flips to `false`
@@ -1797,7 +1707,9 @@ mod tests {
             let outcome = make_outcome(vec![NetworkMessage::Declare(Box::new(
                 declare_decl_subscriber(7, "peer/sensor"),
             ))]);
-            crate::driver_loop::deliver_frame(&outcome, |event| observer.dispatch_event(event));
+            crate::driver_loop::deliver_frame(&outcome, |event| {
+                observer.dispatch_event(event, &crate::declare_reply_sink::Unanswered)
+            });
             assert_eq!(fired.load(Ordering::SeqCst), 1);
         }
     }
@@ -1929,7 +1841,9 @@ mod tests {
                     .unwrap()
                 })),
             ]);
-            crate::driver_loop::deliver_frame(&outcome, |event| observer.dispatch_event(event));
+            crate::driver_loop::deliver_frame(&outcome, |event| {
+                observer.dispatch_event(event, &crate::declare_reply_sink::Unanswered)
+            });
 
             assert_eq!(sub_fired.load(Ordering::SeqCst), put_delivered());
             assert_eq!(r_sub_fired.load(Ordering::SeqCst), 1);
@@ -1981,7 +1895,7 @@ mod tests {
                 &make_outcome(vec![NetworkMessage::Declare(Box::new(
                     declare_envelope_decl_kexpr(decl_kexpr(7, "theirs/x")),
                 ))]),
-                |event| observer.dispatch_event(event),
+                |event| observer.dispatch_event(event, &crate::declare_reply_sink::Unanswered),
             );
 
             let ours_fired = Arc::new(AtomicUsize::new(0));
@@ -2027,7 +1941,7 @@ mod tests {
                     NetworkMessage::Declare(Box::new(decl_queryable_own_alias(2, 7))),
                     NetworkMessage::Declare(Box::new(decl_token_own_alias(3, 7))),
                 ]),
-                |event| observer.dispatch_event(event),
+                |event| observer.dispatch_event(event, &crate::declare_reply_sink::Unanswered),
             );
 
             assert_eq!(
@@ -2067,7 +1981,7 @@ mod tests {
                 &make_outcome(vec![NetworkMessage::Declare(Box::new(
                     declare_envelope_decl_kexpr(decl_kexpr(7, "theirs/x")),
                 ))]),
-                |event| observer.dispatch_event(event),
+                |event| observer.dispatch_event(event, &crate::declare_reply_sink::Unanswered),
             );
 
             let fired = Arc::new(AtomicUsize::new(0));
@@ -2091,7 +2005,7 @@ mod tests {
                     NetworkMessage::Push(Box::new(push_own_alias(7))),
                     NetworkMessage::Declare(Box::new(decl_subscriber_own_alias(1, 7))),
                 ]),
-                |event| observer.dispatch_event(event),
+                |event| observer.dispatch_event(event, &crate::declare_reply_sink::Unanswered),
             );
 
             assert_eq!(
@@ -2202,7 +2116,9 @@ mod tests {
             .try_into_owned_in::<crate::wire::WireStorage>()
             .unwrap();
             let outcome = make_outcome(vec![NetworkMessage::Request(Box::new(request))]);
-            crate::driver_loop::deliver_frame(&outcome, |event| observer.dispatch_event(event));
+            crate::driver_loop::deliver_frame(&outcome, |event| {
+                observer.dispatch_event(event, &crate::declare_reply_sink::Unanswered)
+            });
 
             assert_eq!(
                 observer.pending_reply_count(),
@@ -2351,7 +2267,10 @@ mod tests {
                 &make_outcome(vec![NetworkMessage::Declare(Box::new(
                     declare_envelope_decl_token_with_interest(token(5, "k/a"), GET_INTEREST),
                 ))]),
-                |event| f.observer.dispatch_event(event),
+                |event| {
+                    f.observer
+                        .dispatch_event(event, &crate::declare_reply_sink::Unanswered)
+                },
             );
 
             assert_eq!(
@@ -2377,7 +2296,10 @@ mod tests {
                 &make_outcome(vec![NetworkMessage::Declare(Box::new(
                     declare_envelope_decl_token_with_interest(token(6, "k/b"), SUB_INTEREST),
                 ))]),
-                |event| f.observer.dispatch_event(event),
+                |event| {
+                    f.observer
+                        .dispatch_event(event, &crate::declare_reply_sink::Unanswered)
+                },
             );
 
             assert_eq!(
@@ -2427,7 +2349,10 @@ mod tests {
                     // that stopped dispatching altogether cannot pass.
                     NetworkMessage::Declare(Box::new(declare_envelope_decl_token(token(7, "k/c")))),
                 ]),
-                |event| f.observer.dispatch_event(event),
+                |event| {
+                    f.observer
+                        .dispatch_event(event, &crate::declare_reply_sink::Unanswered)
+                },
             );
 
             use alloc::string::ToString;
@@ -2457,7 +2382,10 @@ mod tests {
                 &make_outcome(vec![NetworkMessage::Declare(Box::new(
                     declare_envelope_decl_token_with_interest(token(6, "k/b"), SUB_INTEREST),
                 ))]),
-                |event| f.observer.dispatch_event(event),
+                |event| {
+                    f.observer
+                        .dispatch_event(event, &crate::declare_reply_sink::Unanswered)
+                },
             );
 
             assert_eq!(
@@ -2478,7 +2406,10 @@ mod tests {
                 &make_outcome(vec![NetworkMessage::Declare(Box::new(
                     declare_envelope_decl_token(token(7, "k/c")),
                 ))]),
-                |event| f.observer.dispatch_event(event),
+                |event| {
+                    f.observer
+                        .dispatch_event(event, &crate::declare_reply_sink::Unanswered)
+                },
             );
 
             assert_eq!(f.sub_fired.load(Ordering::SeqCst), 1);
@@ -2487,15 +2418,10 @@ mod tests {
     }
 }
 
-// R2290 (open-debt item 626) — the SUBSCRIBER interest-response chain's
-// stage/drain window, exercised through `flush_declare_replies` (the door the
-// session tier actually calls) rather than through the resolver alone.
-//
-// The staging and the drain are deliberately separated so no C callback runs
-// under the observer lock, which means the application can undeclare a
-// subscription BETWEEN them. What a reply announces therefore has to be true
-// when it is SENT, and until this round the AGGREGATE arm checked only that
-// the peer's INTEREST row still existed — a row an undeclare never touches.
+// The SUBSCRIBER answer to a peer's Interest, written where it is made, and what the
+// subscription table's later moves owe the peer, written by the next look
+// (`ApplicationLayerObserver::announce`, which every dispatch makes first). Nothing of either is
+// staged, so no undeclare can come between an answer's decision and its writing.
 #[cfg(all(
     feature = "codec-frame",
     any(feature = "session-unicast", wz_group_frames),
@@ -2506,93 +2432,67 @@ mod tests {
 ))]
 mod sub_interest_reply_tests {
     use super::*;
-    use crate::pubsub::SubInterestReply;
-    use crate::response_sink::DeclareReplySink;
-    use alloc::string::{String, ToString};
+    use crate::declare_reply_sink::Recorder;
+    use alloc::string::String;
     use alloc::vec::Vec;
-    use std::sync::Mutex;
 
     /// The peer's interest id, echoed on every reply of its chain.
     const INTEREST: u64 = 7;
 
-    /// Records what a drain actually emitted, so an assertion can name the
-    /// wire message rather than a resolver's return value.
-    #[derive(Default)]
-    struct RecordingSink {
-        subscriber_replies: Mutex<Vec<(u64, String, u64)>>,
-        finals: Mutex<Vec<u64>>,
-        /// R2292 (open-debt item 627) — the `UndeclSubscriber.id`s this drain
-        /// emitted, in order.
-        #[cfg(feature = "declare-undeclare")]
-        subscriber_retracts: Mutex<Vec<u64>>,
-    }
-
-    impl DeclareReplySink for RecordingSink {
-        #[cfg(feature = "liveliness-token")]
-        fn send_declare_token_reply(&self, _token_id: u64, _keyexpr: &str, _interest_id: u64) {}
-
-        fn send_declare_final_reply(&self, interest_id: u64) {
-            self.finals.lock().unwrap().push(interest_id);
-        }
-
-        fn send_declare_subscriber_reply(
-            &self,
-            subscriber_id: u64,
-            keyexpr: &str,
-            interest_id: u64,
-        ) {
-            self.subscriber_replies.lock().unwrap().push((
-                subscriber_id,
-                keyexpr.to_string(),
-                interest_id,
-            ));
-        }
-
-        #[cfg(feature = "declare-undeclare")]
-        fn send_undeclare_subscriber_reply(&self, subscriber_id: u64) {
-            self.subscriber_retracts.lock().unwrap().push(subscriber_id);
-        }
-    }
-
-    /// One observer holding one subscription on `reenter/**`, with the peer's
-    /// CURRENT+FUTURE interest already staged. `aggregate` picks which arm of
-    /// [`SubInterestReply`] the chain stages.
-    fn staged(aggregate: bool) -> (ApplicationLayerObserver, crate::pubsub::SubscriptionId) {
-        let mut observer = ApplicationLayerObserver::new();
-        let id = observer
-            .subscribe("reenter/**", |_| {})
-            .expect("no quota is stated on this table");
-        let count = observer
+    /// The peer's CURRENT+FUTURE interest `INTEREST` on `key`, answered into `written`: how many
+    /// declarations the answer wrote.
+    fn ask(
+        observer: &mut ApplicationLayerObserver,
+        key: &str,
+        aggregate: bool,
+        written: &Recorder,
+    ) -> usize {
+        let peers = &mut observer.peers;
+        observer
             .app
             .tables
             .subscribers
             .respond_to_subscriber_interest_borrowed(
-                crate::table_view::TableViewMut::new(
-                    &mut observer.peers.subscribers,
-                    &observer.peers.keys,
-                ),
-                INTEREST,
-                Some("reenter/**"),
-                aggregate,
-                /*current=*/ true,
-                /*future=*/ true,
-            );
+                crate::table_view::TableViewMut::new(&mut peers.subscribers, &peers.keys),
+                crate::pubsub::SubInterestAsk {
+                    interest_id: INTEREST,
+                    pattern: Some(key),
+                    aggregate,
+                    current: true,
+                    future: true,
+                },
+                written,
+            )
+    }
+
+    /// One observer holding one subscription on `reenter/**`, with the peer's CURRENT+FUTURE
+    /// interest answered into `written`.
+    #[cfg(feature = "declare-undeclare")]
+    fn answered(
+        aggregate: bool,
+        written: &Recorder,
+    ) -> (ApplicationLayerObserver, crate::pubsub::SubscriptionId) {
+        let mut observer = ApplicationLayerObserver::new();
+        let id = observer
+            .subscribe("reenter/**", |_| {})
+            .expect("no quota is stated on this table");
         assert_eq!(
-            count, 1,
-            "a matching subscription must stage exactly one reply — a fixture \
-             that stages none would make every assertion below vacuous"
+            ask(&mut observer, "reenter/**", aggregate, written),
+            1,
+            "a matching subscription is told once; a fixture that tells none would make every \
+             assertion below vacuous"
         );
         (observer, id)
     }
 
-    /// THE DEFECT: the subscription is undeclared inside the stage/drain
-    /// window, so the reply must never reach the wire.
-    ///
-    /// Without the drain-time re-check the emitted `DeclSubscriber` lands
-    /// AFTER the undeclare's `UndeclSubscriber` (the drain runs on the drive
-    /// thread, the undeclare on the application's), so the peer re-inserts the
-    /// entry it was just told to drop and its matching verdict flips back to
-    /// `true` for the rest of the link's life.
+    /// The id a `decl` line of `written` announced.
+    fn declared_id(line: &str) -> u64 {
+        line.split(' ')
+            .nth(1)
+            .and_then(|id| id.parse().ok())
+            .expect("a decl line names its id")
+    }
+
     /// Open-debt item 913 — a member's subscriber interest, keyed by an alias the member
     /// declared in the SAME batch, is answered: the subscription that matches and the final.
     /// This is a zenoh-pico write filter's interest on a group (MEASURED off the wire:
@@ -2601,7 +2501,7 @@ mod sub_interest_reply_tests {
     #[test]
     fn a_member_interest_on_its_own_alias_is_answered() {
         let mut observer = ApplicationLayerObserver::new();
-        observer
+        let id = observer
             .subscribe("demo/mc/cross", |_| {})
             .expect("no quota is stated on this table");
         let kexpr = crate::declare_build::build_declare_kexpr(1, "demo/mc/cross")
@@ -2617,192 +2517,31 @@ mod sub_interest_reply_tests {
             has_ext: false,
             extensions: crate::driver_loop::FrameExtensions::new(),
         };
+        let written = Recorder::default();
         crate::driver_loop::deliver_frame(
             &frame(crate::network_message::NetworkMessage::Declare(
                 alloc::boxed::Box::new(kexpr),
             )),
-            |event| observer.dispatch_event(event),
+            |event| observer.dispatch_event(event, &written),
         );
         crate::driver_loop::deliver_frame(
             &frame(crate::network_message::NetworkMessage::Interest(interest)),
-            |event| observer.dispatch_event(event),
-        );
-        let sink = RecordingSink::default();
-        observer.flush_declare_replies(&sink);
-        assert_eq!(
-            sink.subscriber_replies
-                .lock()
-                .unwrap()
-                .iter()
-                .map(|(_, key, interest)| (key.clone(), *interest))
-                .collect::<Vec<_>>(),
-            alloc::vec![("demo/mc/cross".to_string(), 3)],
-            "the matching subscription is the answer"
+            |event| observer.dispatch_event(event, &written),
         );
         assert_eq!(
-            *sink.finals.lock().unwrap(),
-            alloc::vec![3],
-            "and the final ends it"
+            written.take(),
+            [
+                std::format!("decl {} demo/mc/cross 3", id.as_u64()),
+                String::from("final 3")
+            ],
+            "the matching subscription is the answer, and the final ends it"
         );
     }
 
-    #[test]
-    fn an_aggregate_reply_is_not_emitted_once_its_subscription_is_undeclared() {
-        let (mut observer, id) = staged(/*aggregate=*/ true);
-        assert!(observer.unregister_subscriber(id));
-
-        let sink = RecordingSink::default();
-        observer.flush_declare_replies(&sink);
-
-        let replies = sink.subscriber_replies.lock().unwrap().clone();
-        assert!(
-            replies.is_empty(),
-            "an aggregate reply survived the undeclare of the only subscription \
-             it could have been announcing: {replies:?}"
-        );
-        assert_eq!(
-            *sink.finals.lock().unwrap(),
-            alloc::vec![INTEREST],
-            "the chain's Final must still terminate the peer's solicitation"
-        );
-    }
-
-    /// The CONTROL, and it is what stops the guard above from being satisfied
-    /// by never emitting anything: with the subscription still held, the
-    /// aggregate reply IS emitted, carrying the INTEREST's keyexpr (pico
-    /// associates an aggregate interest's replies by `_z_keyexpr_equals`).
-    #[test]
-    fn an_aggregate_reply_is_emitted_while_its_subscription_lives() {
-        let (mut observer, _id) = staged(/*aggregate=*/ true);
-
-        let sink = RecordingSink::default();
-        observer.flush_declare_replies(&sink);
-
-        let replies = sink.subscriber_replies.lock().unwrap().clone();
-        assert_eq!(
-            replies.len(),
-            1,
-            "a live subscription must still answer the peer's CURRENT interest"
-        );
-        assert_eq!(replies[0].1, "reenter/**".to_string());
-        assert_eq!(replies[0].2, INTEREST);
-    }
-
-    /// The CONCRETE arm's twin of the two above — it already re-resolved
-    /// through the subscription table, and stating it here is what makes the
-    /// contract a property of the whole enum rather than of one arm.
-    #[test]
-    fn a_concrete_reply_is_not_emitted_once_its_subscription_is_undeclared() {
-        let (mut observer, id) = staged(/*aggregate=*/ false);
-        assert!(observer.unregister_subscriber(id));
-
-        let sink = RecordingSink::default();
-        observer.flush_declare_replies(&sink);
-
-        assert!(
-            sink.subscriber_replies.lock().unwrap().is_empty(),
-            "a concrete reply survived its own subscription's undeclare"
-        );
-    }
-
-    /// The POPULATION is the enum, not a list somebody typed: every
-    /// ANNOUNCING arm of [`SubInterestReply`] must resolve to `None` once what
-    /// it announces is gone. The match is exhaustive, so a new arm cannot join
-    /// this contract without a decision being recorded here — which is a
-    /// compile-time obligation, not a claim that the new arm is exercised.
-    ///
-    /// The reached-arm count is asserted for the reason a zero population is
-    /// always the trap: a fixture that staged nothing would satisfy every
-    /// `is_none()` below by having nothing to check.
-    #[test]
-    fn every_announcing_reply_arm_drops_when_its_subject_is_gone() {
-        let mut reached_aggregate = 0usize;
-        let mut reached_concrete = 0usize;
-        // R2292 (open-debt item 627) — the enum grew a RETRACTING arm, and
-        // this is the decision the exhaustive match above demanded: it is not
-        // in this test's population, and it must not be STAGED here either.
-        // The fixture never drains, so no row is `announced`, so
-        // `unregister` has nothing to retract — which is the same rule that
-        // keeps the declare-rollback path silent.
-        //
-        // `mut` only where the arm that writes it exists: without
-        // `declare-undeclare` the enum has no such variant, and an
-        // unconditional `mut` is `-D unused-mut` in that subset.
-        #[cfg(feature = "declare-undeclare")]
-        let mut reached_retract = 0usize;
-        #[cfg(not(feature = "declare-undeclare"))]
-        let reached_retract = 0usize;
-
-        for aggregate in [true, false] {
-            let (mut observer, id) = staged(aggregate);
-            assert!(observer.unregister_subscriber(id));
-
-            let items = observer
-                .peers
-                .subscribers
-                .take_staged_sub_interest_replies();
-            for item in items.iter() {
-                let resolved = observer.peers.subscribers.sub_interest_reply(
-                    &observer.peers.keys,
-                    &observer.app.tables.subscribers,
-                    item,
-                );
-                match item {
-                    SubInterestReply::Aggregate { .. } => {
-                        reached_aggregate += 1;
-                        assert!(
-                            resolved.is_none(),
-                            "the aggregate arm announced a subscription that is gone"
-                        );
-                    }
-                    SubInterestReply::Concrete { .. } => {
-                        reached_concrete += 1;
-                        assert!(
-                            resolved.is_none(),
-                            "the concrete arm announced a subscription that is gone"
-                        );
-                    }
-                    // Not an announcing arm: it terminates the chain and
-                    // carries no declaration, so it resolves to `None` always.
-                    SubInterestReply::Final { .. } => {
-                        assert!(resolved.is_none(), "a Final carries no declaration")
-                    }
-                    #[cfg(feature = "declare-undeclare")]
-                    SubInterestReply::AggregateRetract { .. } => {
-                        reached_retract += 1;
-                        assert!(
-                            resolved.is_none(),
-                            "a retraction resolves through take_aggregate_retract, not here"
-                        );
-                    }
-                }
-            }
-        }
-
-        assert_eq!(
-            (reached_aggregate, reached_concrete),
-            (1, 1),
-            "every announcing arm must have been reached — a population of zero \
-             would report green without checking anything"
-        );
-        assert_eq!(
-            reached_retract, 0,
-            "an unannounced aggregate must stage NO retraction: nothing drained \
-             here, so no peer was told an id, and retracting one would name an \
-             id that was never sent"
-        );
-    }
-
-    // ── R2292 (open-debt item 627) — an aggregate declaration's own
-    //    retraction, and the one id space that makes it unambiguous ──
-
-    /// R2292 — THE DEFECT. An aggregate `DeclSubscriber` stands for "some
-    /// local subscription matches your interest". When the last such
-    /// subscription goes away that sentence becomes false, and until this
-    /// round nothing on wz took it back: the peer's `declared` map is keyed by
-    /// id and is only ever cleared wholesale by
-    /// `flush_declarations_on_link_loss`, so the entry survived as a GHOST
-    /// remote subscriber for the rest of the link's life.
+    /// R2292 — an aggregate `DeclSubscriber` stands for "some local subscription matches your
+    /// interest". When the last such subscription goes away that sentence becomes false, and the
+    /// peer's `declared` map, keyed by id and cleared wholesale only on link loss, would keep a
+    /// GHOST remote subscriber for the rest of the link's life.
     ///
     /// zenoh emits exactly this transition. Its aggregated resource holds
     /// `info: Option<SubscriberInfo>` where `SubscriberInfo` is a UNIT struct,
@@ -2818,41 +2557,33 @@ mod sub_interest_reply_tests {
     #[cfg(feature = "declare-undeclare")]
     #[test]
     fn an_aggregate_declaration_is_retracted_when_its_last_subscription_goes() {
-        let (mut observer, id) = staged(/*aggregate=*/ true);
-        let sink = RecordingSink::default();
-        observer.flush_declare_replies(&sink);
-        let announced = sink.subscriber_replies.lock().unwrap().clone();
+        let written = Recorder::default();
+        let (mut observer, id) = answered(/*aggregate=*/ true, &written);
+        let announced = written.take();
         assert_eq!(
-            announced.len(),
-            1,
-            "the fixture must ANNOUNCE the aggregate first — a retraction test \
-             whose declaration never reached the wire measures nothing"
+            announced[1..],
+            [std::format!("final {INTEREST}")],
+            "the aggregate is announced, and its chain ended"
         );
-        let announced_id = announced[0].0;
+        assert!(announced[0].ends_with(" reenter/** 7"), "{announced:?}");
+        let announced_id = declared_id(&announced[0]);
 
         assert!(observer.unregister_subscriber(id));
-        observer.flush_declare_replies(&sink);
+        observer.announce(&written);
 
         assert_eq!(
-            *sink.subscriber_retracts.lock().unwrap(),
-            alloc::vec![announced_id],
+            written.take(),
+            [std::format!("undecl {announced_id}")],
             "the aggregate declaration must be retracted with ITS OWN id once \
-             the last subscription it stood for is gone — anything else leaves \
-             a ghost remote subscriber on the peer until the link dies"
+             the last subscription it stood for is gone"
         );
     }
 
     /// R2292 — the DISCRIMINATOR, and the reason the rule is a TRANSITION
     /// rather than "an unregister happened": a second subscription still
     /// matches the interest, so the aggregate declaration is still TRUE and
-    /// must stay standing.
-    ///
-    /// Reverting the drain-time `any_subscription_matches` re-check in
-    /// `take_aggregate_retract` fails this while leaving the test above green.
-    /// MEASURED, R2292 — and the STAGING-time twin of that predicate is NOT
-    /// the guard: deleting it leaves this green, because the drain-time one
-    /// still catches the item. That check is a pressure filter with its own
-    /// red in `an_unrelated_unregister_stages_no_aggregate_retraction`.
+    /// must stay standing. Turned red by a retraction that does not ask whether a subscription
+    /// still matches (`any_subscription_matches`).
     #[cfg(all(feature = "declare-undeclare", feature = "keyexpr-wildcard-double"))]
     #[test]
     fn an_aggregate_declaration_survives_while_another_subscription_matches() {
@@ -2863,63 +2594,35 @@ mod sub_interest_reply_tests {
         let _second = observer
             .subscribe("reenter/b", |_| {})
             .expect("no quota is stated on this table");
-        let staged_count = observer
-            .app
-            .tables
-            .subscribers
-            .respond_to_subscriber_interest_borrowed(
-                crate::table_view::TableViewMut::new(
-                    &mut observer.peers.subscribers,
-                    &observer.peers.keys,
-                ),
-                INTEREST,
-                Some("reenter/**"),
-                /*aggregate=*/ true,
-                /*current=*/ true,
-                /*future=*/ true,
-            );
+        let written = Recorder::default();
         assert_eq!(
-            staged_count, 1,
+            ask(
+                &mut observer,
+                "reenter/**",
+                /*aggregate=*/ true,
+                &written
+            ),
+            1,
             "an aggregate interest answers ONCE however many subscriptions match"
         );
-
-        let sink = RecordingSink::default();
-        observer.flush_declare_replies(&sink);
-        assert_eq!(
-            sink.subscriber_replies.lock().unwrap().len(),
-            1,
-            "the aggregate must be announced before the retraction can be the \
-             thing under test"
-        );
+        let _ = written.take();
 
         assert!(observer.unregister_subscriber(first));
-        observer.flush_declare_replies(&sink);
+        observer.announce(&written);
 
         assert!(
-            sink.subscriber_retracts.lock().unwrap().is_empty(),
+            written.take().is_empty(),
             "`reenter/b` still matches `reenter/**`, so the aggregate \
              declaration is still true and retracting it would blind the peer's \
-             write filter to a subscriber this session still holds: {:?}",
-            sink.subscriber_retracts.lock().unwrap()
+             write filter to a subscriber this session still holds"
         );
     }
 
-    /// R2292 — the STAGING-time filter's own red, and the reason it is a
-    /// separate test from the wire ones above.
-    ///
-    /// `stage_emptied_aggregate_retracts` tests `any_subscription_matches`
-    /// before pushing, and MEASURED that test is not what makes a retraction
-    /// truthful — the drain re-checks the same predicate, so deleting the
-    /// staging one leaves every wire assertion green. What it does buy is the
-    /// staging buffer: `pending_sub_interest_replies` is a `BoundedVec`, and
-    /// an unregister that empties no interest would otherwise push one item
-    /// per announced aggregate into it for the drain to discard.
-    ///
-    /// So the claim is made where it is observable — on the staged items, not
-    /// on the wire.
+    /// R2292 — dropping a subscription that stands for no interest writes nothing: the
+    /// aggregate it does not stand for is untouched.
     #[cfg(feature = "declare-undeclare")]
     #[test]
-    fn an_unrelated_unregister_stages_no_aggregate_retraction() {
+    fn an_unrelated_unregister_writes_no_aggregate_retraction() {
         let mut observer = ApplicationLayerObserver::new();
         let unrelated = observer
             .subscribe("elsewhere/a", |_| {})
@@ -2927,149 +2630,96 @@ mod sub_interest_reply_tests {
         let _matching = observer
             .subscribe("reenter/a", |_| {})
             .expect("no quota is stated on this table");
-        observer
-            .app
-            .tables
-            .subscribers
-            .respond_to_subscriber_interest_borrowed(
-                crate::table_view::TableViewMut::new(
-                    &mut observer.peers.subscribers,
-                    &observer.peers.keys,
-                ),
-                INTEREST,
-                Some("reenter/a"),
-                /*aggregate=*/ true,
-                /*current=*/ true,
-                /*future=*/ true,
-            );
-        let sink = RecordingSink::default();
-        observer.flush_declare_replies(&sink);
+        let written = Recorder::default();
         assert_eq!(
-            sink.subscriber_replies.lock().unwrap().len(),
+            ask(
+                &mut observer,
+                "reenter/a",
+                /*aggregate=*/ true,
+                &written
+            ),
             1,
-            "the aggregate must be ANNOUNCED first — an unannounced row is \
-             filtered by a different clause, so this test would then be \
-             measuring the wrong one"
+            "the aggregate must be ANNOUNCED first: an unannounced row is filtered by a \
+             different clause"
         );
+        let _ = written.take();
 
         assert!(observer.unregister_subscriber(unrelated));
+        observer.announce(&written);
 
-        assert!(
-            observer
-                .peers
-                .subscribers
-                .take_staged_sub_interest_replies()
-                .is_empty(),
-            "dropping a subscription that stands for no interest must stage \
-             NOTHING: `reenter/a` still matches, so the aggregate is untouched, \
-             and pushing an item the drain will discard only spends the bounded \
-             staging buffer"
-        );
+        assert!(written.take().is_empty());
     }
 
     /// R2292 — a NON-aggregate interest has no aggregate declaration to
     /// retract. Its replies carry each subscription's own id, and each is
     /// retracted by that subscription's own `UndeclSubscriber` on teardown, so
-    /// staging one here would emit a second retraction for the same id.
-    ///
-    /// The population argument, not a spot check: `aggregate` is a `bool`, the
-    /// test above drives `true` and this one drives `false`.
+    /// writing one here would be a second retraction for the same id.
     #[cfg(feature = "declare-undeclare")]
     #[test]
-    fn a_concrete_interest_stages_no_aggregate_retraction() {
-        let (mut observer, id) = staged(/*aggregate=*/ false);
-        let sink = RecordingSink::default();
-        observer.flush_declare_replies(&sink);
+    fn a_concrete_interest_writes_no_aggregate_retraction() {
+        let written = Recorder::default();
+        let (mut observer, id) = answered(/*aggregate=*/ false, &written);
         assert_eq!(
-            sink.subscriber_replies.lock().unwrap().len(),
-            1,
-            "the concrete reply must have been announced, else this test's \
-             `unregister` has nothing to react to"
+            written.take(),
+            [
+                std::format!("decl {} reenter/** 7", id.as_u64()),
+                String::from("final 7")
+            ]
         );
 
         assert!(observer.unregister_subscriber(id));
-        observer.flush_declare_replies(&sink);
+        observer.announce(&written);
 
         assert!(
-            sink.subscriber_retracts.lock().unwrap().is_empty(),
+            written.take().is_empty(),
             "a concrete interest's replies are retracted by their own \
-             subscriptions' teardown; an aggregate retraction here would be a \
-             second `UndeclSubscriber` for an id already retracted"
+             subscriptions' teardown"
         );
     }
 
-    /// R2292 — item 627's HEAD SENTENCE: one session must never announce two
-    /// different things under one `DeclSubscriber.id`.
-    ///
-    /// The aggregate decl id used to come from a second counter that also
-    /// started at 1, so a session's first subscription and its first aggregate
-    /// reply were both announced as id 1. The peer's registry is keyed by that
-    /// id with same-id-replaces, so it saw ONE declaration where two were
-    /// sent — and R2292's retraction makes that ambiguity harmful rather than
-    /// merely wrong. Upstream draws both from one per-face counter
+    /// R2292 — one session must never announce two different things under one
+    /// `DeclSubscriber.id`: the aggregate declaration's id is drawn from the counter the
+    /// subscriptions' are, as upstream draws both from one per-face counter
     /// (`zenoh/src/net/routing/hat/broker/interests.rs`
     /// @ `local_subs.insert_aggregated_resource`, 1.10.0).
-    ///
-    /// The assertion is over the SET of announced ids, derived from the
-    /// declarations the drain actually emitted rather than from a literal:
-    /// pinning `decl_id == 2` would pass just as well if the counters were
-    /// still separate and merely offset.
     #[test]
     fn one_session_never_announces_two_things_under_one_id() {
         let mut observer = ApplicationLayerObserver::new();
         let sub = observer
             .subscribe("reenter/a", |_| {})
             .expect("no quota is stated on this table");
-        observer
-            .app
-            .tables
-            .subscribers
-            .respond_to_subscriber_interest_borrowed(
-                crate::table_view::TableViewMut::new(
-                    &mut observer.peers.subscribers,
-                    &observer.peers.keys,
-                ),
-                INTEREST,
-                Some("reenter/a"),
-                /*aggregate=*/ true,
-                /*current=*/ true,
-                /*future=*/ true,
-            );
-        let sink = RecordingSink::default();
-        observer.flush_declare_replies(&sink);
+        let written = Recorder::default();
+        ask(
+            &mut observer,
+            "reenter/a",
+            /*aggregate=*/ true,
+            &written,
+        );
 
-        let aggregate_ids: Vec<u64> = sink
-            .subscriber_replies
-            .lock()
-            .unwrap()
+        let aggregate_ids: Vec<u64> = written
+            .take()
             .iter()
-            .map(|(id, _, _)| *id)
+            .filter(|line| line.starts_with("decl "))
+            .map(|line| declared_id(line))
             .collect();
         assert_eq!(
             aggregate_ids.len(),
             1,
-            "exactly one aggregate declaration must have been emitted — with \
+            "exactly one aggregate declaration must have been written; with \
              none, the disjointness below holds vacuously"
         );
-
-        let mut all = aggregate_ids;
-        all.push(sub.as_u64());
-        let unique: alloc::collections::BTreeSet<u64> = all.iter().copied().collect();
-        assert_eq!(
-            unique.len(),
-            all.len(),
-            "the aggregate declaration and the subscription were announced \
-             under the same id {all:?} — one session, two id counters, and a \
-             peer keyed by id sees one declaration where two were sent"
+        assert_ne!(
+            aggregate_ids[0],
+            sub.as_u64(),
+            "the aggregate declaration and the subscription were announced under one id"
         );
     }
 }
 
 /// A build that answers no peer's Interest (`interest-answer` off), asked as one that does: the
 /// subscriber Interest reaches the subscriber plane, and what the observer owes after it, and after
-/// a subscription the Interest's FUTURE half reaches, is nothing: no declaration and no `Final`.
-/// Such a build has no drain of answers at all (`flush_declare_replies` is not in it), so what is
-/// taken is everything owed. The build that answers is held by
+/// a subscription the Interest's FUTURE half reaches, is nothing: no declaration and no `Final`
+/// is written. The build that answers is held by
 /// `a_member_interest_on_its_own_alias_is_answered`.
 #[cfg(all(
     feature = "codec-frame",
@@ -3081,14 +2731,6 @@ mod sub_interest_reply_tests {
 ))]
 mod unanswered_interest_tests {
     use super::*;
-
-    /// No liveliness get to prune: the tests here ask none.
-    struct NoPrunes;
-
-    impl LivelinessGetPrune for NoPrunes {
-        #[cfg(feature = "liveliness-get")]
-        fn prune_liveliness_get_interest(&self, _interest_id: u64) {}
-    }
 
     #[test]
     fn a_peers_subscriber_interest_is_not_answered() {
@@ -3112,19 +2754,26 @@ mod unanswered_interest_tests {
             has_ext: false,
             extensions: crate::driver_loop::FrameExtensions::new(),
         };
-        crate::driver_loop::deliver_frame(&frame, |event| observer.dispatch_event(event));
-        let mut owed = OwedReplies::new();
-        observer.take_owed_replies(&mut owed, &NoPrunes);
+        let written = crate::declare_reply_sink::Recorder::default();
+        crate::driver_loop::deliver_frame(&frame, |event| observer.dispatch_event(event, &written));
         assert!(
-            owed.is_empty(),
+            written.take().is_empty(),
             "the CURRENT half is not answered, not even by a Final"
         );
         observer
             .subscribe("demo/unasked/b", |_| {})
             .expect("no quota is stated on this table");
-        observer.take_owed_replies(&mut owed, &NoPrunes);
+        let idle = crate::driver_loop::DriverLoopOutcome::FramePayload {
+            priority: crate::qos::Priority::DEFAULT,
+            reliable: true,
+            sn: 0,
+            messages: alloc::vec::Vec::new(),
+            has_ext: false,
+            extensions: crate::driver_loop::FrameExtensions::new(),
+        };
+        observer.dispatch_event(IterationEvent::Poll(&idle), &written);
         assert!(
-            owed.is_empty(),
+            written.take().is_empty(),
             "and the FUTURE half is not told of a later subscription"
         );
     }
@@ -3264,8 +2913,8 @@ mod history_replay_is_peer_scoped {
 // query it is handed until a `DeclQueryable` stamped with ITS interest's id
 // reaches the filter, so a session that never answers the interest serves a
 // querier only when an earlier unsolicited declaration happened to be processed
-// before the filter was created. These tests drive the answer through
-// `flush_declare_replies`, the door the session tier calls.
+// before the filter was created. These tests drive the answer through the
+// dispatch, which writes it where the Interest is read.
 #[cfg(all(
     feature = "codec-frame",
     any(feature = "session-unicast", wz_group_frames),
@@ -3352,11 +3001,10 @@ mod queryable_interest_reply_tests {
     }
 
     fn answer(observer: &mut ApplicationLayerObserver, interest: NetworkMessage) -> Vec<String> {
-        crate::driver_loop::deliver_frame(&outcome(alloc::vec![interest]), |event| {
-            observer.dispatch_event(event)
-        });
         let sink = RecordingSink::default();
-        observer.flush_declare_replies(&sink);
+        crate::driver_loop::deliver_frame(&outcome(alloc::vec![interest]), |event| {
+            observer.dispatch_event(event, &sink)
+        });
         sink.wire.into_inner().unwrap()
     }
 
@@ -3408,14 +3056,16 @@ mod queryable_interest_reply_tests {
                 .encode_to_vec();
             let view = wz_codecs::interest::InterestView::decode(&mut SceCursor::new(&wire))
                 .expect("decodes");
-            observer.dispatch_event(IterationEvent::InPlace(InPlaceRecord::of_frame(
-                crate::driver_loop::RecordView::Interest(&view),
-                true,
-                0,
-                crate::qos::Priority::DEFAULT,
-            )));
             let sink = RecordingSink::default();
-            observer.flush_declare_replies(&sink);
+            observer.dispatch_event(
+                IterationEvent::InPlace(InPlaceRecord::of_frame(
+                    crate::driver_loop::RecordView::Interest(&view),
+                    true,
+                    0,
+                    crate::qos::Priority::DEFAULT,
+                )),
+                &sink,
+            );
             sink.wire.into_inner().unwrap()
         };
         let mut observer = ApplicationLayerObserver::new();
@@ -3750,8 +3400,12 @@ mod shared_half_tests {
             1,
             "the subscriber one face registered is the other's"
         );
-        crate::driver_loop::deliver_frame(&token(5), |event| first.dispatch_event(event));
-        crate::driver_loop::deliver_frame(&token(7), |event| second.dispatch_event(event));
+        crate::driver_loop::deliver_frame(&token(5), |event| {
+            first.dispatch_event(event, &crate::declare_reply_sink::Unanswered)
+        });
+        crate::driver_loop::deliver_frame(&token(7), |event| {
+            second.dispatch_event(event, &crate::declare_reply_sink::Unanswered)
+        });
         assert_eq!(*told.lock().unwrap(), vec![LivelinessSampleKind::Put]);
         assert_eq!(first.flush_liveliness_on_link_loss(), 1);
         assert_eq!(
@@ -3896,7 +3550,11 @@ mod shared_half_window_tests {
             .expect("a table of the build's bound has room");
         let mut told = Told::default();
         crate::driver_loop::deliver_frame(&query("home/temp"), |event| {
-            observer.dispatch_event_with_finals(event, &mut told);
+            observer.dispatch_event_with_finals(
+                event,
+                &mut told,
+                &crate::declare_reply_sink::Unanswered,
+            );
         });
         assert_eq!(
             told.arrived,
@@ -3910,7 +3568,7 @@ mod shared_half_window_tests {
             "none staged in the peer's"
         );
         crate::driver_loop::deliver_frame(&query("home/temp"), |event| {
-            observer.dispatch_event(event);
+            observer.dispatch_event(event, &crate::declare_reply_sink::Unanswered);
         });
         assert_eq!(
             observer.pending_final_count(),
@@ -3929,8 +3587,8 @@ mod shared_half_window_tests {
 ))]
 mod shared_half_reconcile_tests {
     use super::*;
+    use crate::declare_reply_sink::Recorder;
     use crate::driver_loop::DriverLoopOutcome;
-    use crate::pubsub::SubInterestReply;
     use alloc::sync::Arc;
     use alloc::vec::Vec;
     use std::sync::Mutex;
@@ -3944,35 +3602,31 @@ mod shared_half_reconcile_tests {
         }
     }
 
-    /// A subscription registered through one face of a shared half is staged, at the next
+    /// A subscription registered through one face of a shared half is written, at the next
     /// dispatch of another face, as the FUTURE answer to the interest that face's peer holds. Red
-    /// on a `fan` that does not reconcile a shared half's peer side before it dispatches.
+    /// on a `fan` that does not reconcile the face's peer side before it dispatches.
     #[test]
     fn a_face_tells_its_peer_of_a_subscription_another_face_registered() {
         let limits = crate::limits::SessionLimits::defaults();
         let half: Arc<dyn HalfLock> = Arc::new(TestHalf(Mutex::new(SlotObserver::new())));
         let mut registrar = ApplicationLayerObserver::sharing(Arc::clone(&half), &limits);
         let mut carrier = ApplicationLayerObserver::sharing(half, &limits);
+        let written = Recorder::default();
         let current = carrier.with_parts(|app, mut face| {
-            let (subscribers, keys) = face.subscribers.parts();
-            subscribers.answer_subscriber_interest(
-                keys,
+            face.subscribers.answer_subscriber_interest(
                 app.subscribers,
-                7,
-                Some("demo/a"),
-                false,
-                true,
-                true,
+                crate::pubsub::SubInterestAsk {
+                    interest_id: 7,
+                    pattern: Some("demo/a"),
+                    aggregate: false,
+                    current: true,
+                    future: true,
+                },
+                &written,
             )
         });
         assert_eq!(current, 0, "nothing subscribes yet");
-        carrier.with_parts(|_app, mut face| {
-            let _ = face
-                .subscribers
-                .parts()
-                .0
-                .take_staged_sub_interest_replies();
-        });
+        assert_eq!(written.take(), ["final 7"]);
         let id = registrar
             .with_app(|app| app.subscribers.register("demo/a", |_| {}))
             .expect("a table of the build's bound has room");
@@ -3984,25 +3638,10 @@ mod shared_half_reconcile_tests {
             has_ext: false,
             extensions: crate::driver_loop::FrameExtensions::new(),
         };
-        carrier.dispatch_event(IterationEvent::Poll(&idle));
-        let told = carrier.with_parts(|_app, mut face| {
-            face.subscribers
-                .parts()
-                .0
-                .take_staged_sub_interest_replies()
-                .iter()
-                .any(|item| {
-                    matches!(
-                        item,
-                        SubInterestReply::Concrete {
-                            interest_id: 7,
-                            subscription_id,
-                        } if *subscription_id == id.as_u64()
-                    )
-                })
-        });
-        assert!(
-            told,
+        carrier.dispatch_event(IterationEvent::Poll(&idle), &written);
+        assert_eq!(
+            written.take(),
+            [std::format!("decl {} demo/a 7", id.as_u64())],
             "the carrier's peer is told of the registrar's subscription"
         );
     }

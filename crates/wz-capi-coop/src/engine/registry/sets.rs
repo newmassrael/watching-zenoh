@@ -6,8 +6,8 @@
 //! its face's record; a face that takes the place after it is built a set of its own there.
 //!
 //! - In the session's region (neither `wz_face_spans` nor `wz_on_use`): the region keeps each place's
-//!   row and the rows of its tables; a face's set is written over the row's zero bytes, handed the
-//!   region's key arena and lent its place's rows, so the open builds no set and walks nothing.
+//!   row; a face's set is written over the row's zero bytes and handed the region's key arena, so
+//!   the open builds no set and walks nothing.
 //! - Lent from the session's arena (`wz_face_spans`): the open reserves one span of rows for each place
 //!   a face that has a peer may take, written by nothing until a face takes the place, so on a host
 //!   the pages of the places no face took stay unresident. A face's set is lent its rows from its
@@ -21,13 +21,9 @@
 //! and takes nothing of the pools, and the spans are the other places'.
 
 use core::mem::MaybeUninit;
-#[cfg(not(any(wz_face_spans, wz_on_use)))]
-use core::ptr::addr_of_mut;
-#[cfg(not(wz_on_use))]
+#[cfg(wz_face_spans)]
 use core::ptr::NonNull;
 
-#[cfg(not(any(wz_face_spans, wz_on_use)))]
-use super::described::FaceRowRows;
 use super::{FaceRow, RowHold};
 #[cfg(any(wz_face_spans, wz_on_use))]
 use crate::arena::FacePeers;
@@ -61,10 +57,6 @@ pub(in crate::engine) struct SetSource {
     /// How many places there are.
     #[cfg(wz_face_spans)]
     count: usize,
-    /// The rows the region keeps for its places' sets, one `FaceRowRows` for each place, in
-    /// place order.
-    #[cfg(not(any(wz_face_spans, wz_on_use)))]
-    rows: NonNull<FaceRowRows>,
     /// The session's key arena, which a set's tables keep their keys in.
     #[cfg(not(wz_on_use))]
     keys: KeySpace,
@@ -156,22 +148,12 @@ impl SetSource {
         }
     }
 
-    /// What builds the sets of the region's places, the rows of each set's tables the
-    /// `FaceRowRows` of its place at `rows`, one for each place in place order: each set's keys
-    /// kept in `keys`, held to `limits`. Takes nothing: the region keeps the rows.
-    ///
-    /// # Safety
-    /// `rows` points at the `FACE_SETS` `FaceRowRows` of the session's region, derived from the
-    /// region's pointer and not from a reference to it or to the registry, which nothing but the
-    /// sets this builds reaches and which outlive every set; `keys` is the region's key arena's
-    /// space.
+    /// What builds the sets of the region's places: each set's keys kept in `keys`, the region's
+    /// key arena's space, held to `limits`. Takes nothing: a set of the region holds no rows of
+    /// its own beside its row.
     #[cfg(not(any(wz_face_spans, wz_on_use)))]
-    pub(super) unsafe fn region(
-        rows: NonNull<FaceRowRows>,
-        keys: KeySpace,
-        limits: SessionLimits,
-    ) -> Self {
-        Self { rows, keys, limits }
+    pub(super) fn region(keys: KeySpace, limits: SessionLimits) -> Self {
+        Self { keys, limits }
     }
 
     /// How many places the session's faces take.
@@ -282,31 +264,21 @@ impl SetSource {
 
     /// Build in `place`, which is overwritten without dropping what it held, the set columns of
     /// the row of the face that takes place `at` of the region: its peer's tables written over
-    /// zero bytes, held to the session's limits and handed the region's key arena, then lent the
-    /// rows the region keeps for the place. The record that holds the row writes the face's number
-    /// and life into it.
+    /// zero bytes, held to the session's limits and handed the region's key arena. The record that
+    /// holds the row writes the face's number and life into it.
     #[cfg(not(any(wz_face_spans, wz_on_use)))]
     #[inline(never)]
-    pub(super) fn build(&mut self, at: usize, place: &mut MaybeUninit<RowHold>) {
+    pub(super) fn build(&mut self, _at: usize, place: &mut MaybeUninit<RowHold>) {
         // SAFETY: a `RowHold` is its row, so this is the place of a row of the region, reached by
         // nothing else. Its peer's tables are written zero and its other set columns by
         // `write_set_over_zero`, whose peer's tables are those bytes (`ZeroEmpty`); the row's
         // number and life are the record's to write, so only the peer's tables are referenced.
         // The key arena is the region's, which outlives the row.
-        let row = unsafe {
+        unsafe {
             let row = RowHold::row_at(place.as_mut_ptr());
             core::ptr::write_bytes(core::ptr::addr_of_mut!((*row).peer), 0, 1);
             FaceRow::write_set_over_zero(row, &self.limits);
             FaceRow::peer_at(row).keep_keys_in(LentKeys::from(self.keys));
-            row
-        };
-        // SAFETY: `at` is a place of the region, so its rows are the `at`th of the array `self.rows`
-        // points at, of the region's provenance (`Self::region`), apart from the row; no set holds a
-        // value in them (the place's last set dropped what it held where it lay), and only this
-        // set's tables reach them from now on.
-        unsafe {
-            let rows = self.rows.as_ptr().add(at);
-            FaceRow::peer_at(row).lend_rows(NonNull::new_unchecked(addr_of_mut!((*rows).peer)));
         }
     }
 }

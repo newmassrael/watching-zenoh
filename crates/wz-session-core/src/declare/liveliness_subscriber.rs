@@ -4537,9 +4537,9 @@ mod tests {
     /// liveliness registries (the wiring the isolated unit tests +
     /// [`history_complete_fires_on_responder_declare_final`] could not
     /// give): a [`LocalTokenRegistry`] holding a token receives the
-    /// history-subscriber's CurrentFuture Interest, stages the
-    /// current-token replay, and that replay — reified into the wire
-    /// `Declare(DeclToken)`+`Declare(DeclFinal)` the sink emits — drives
+    /// history-subscriber's CurrentFuture Interest, writes the
+    /// current-token replay as the wire
+    /// `Declare(DeclToken)`+`Declare(DeclFinal)` the sink emits, which drives
     /// the subscriber to (a) fire the current token as a PUT sample AND
     /// (b) flip `history_complete` on the terminating `DeclFinal`. This
     /// exercises both R311xx fixes together: the responder gates the
@@ -4548,14 +4548,15 @@ mod tests {
     #[cfg(all(feature = "storage-profile", feature = "liveliness-token"))]
     #[test]
     fn responder_replay_drives_subscriber_put_and_history_complete() {
-        use crate::declare::local_token::{DeclResponseItem, LocalTokenRegistry, TokenAnswers};
+        use crate::declare::local_token::{LocalTokenRegistry, TokenAnswers};
+        use crate::response_sink::DeclareReplySink;
         use crate::transport_profile::owned::InterestOwned;
         use wz_codecs::interest_body::InterestBodyOwned;
         use wz_codecs::wireexpr::{WireexprOwned, WireexprOwnedVariant};
         use wz_codecs::wireexpr_local::WireexprLocalOwned;
 
         // Responder: holds one token, receives the subscriber's
-        // CurrentFuture (C|F) tokens Interest, stages the replay.
+        // CurrentFuture (C|F) tokens Interest, writes the replay.
         let mut responder = LocalTokenRegistry::new();
         responder.register(9, "live/dev1").unwrap();
 
@@ -4581,37 +4582,33 @@ mod tests {
             ),
             extensions: Default::default(),
         };
-        let mut pending: TokenAnswers = TokenAnswers::default();
-        pending
-            .answer(&responder, &interest, &HashMap::new())
-            .expect("an empty buffer takes the chain");
-
-        // Reify the staged replay into the wire Declares the sink emits:
-        // one Declare(DeclToken{interest_id}) per match + the terminating
-        // Declare(DeclFinal{interest_id}) (build_token_reply /
-        // build_final_reply shape — interest_id echoed, inline keyexpr).
-        let mut wire: Vec<NetworkMessage> = Vec::new();
-        for item in pending.iter() {
-            match item {
-                DeclResponseItem::Token {
-                    token_id,
-                    interest_id,
-                } => {
-                    let ke = responder.keyexpr_for(*token_id).unwrap();
-                    wire.push(NetworkMessage::Declare(Box::new(
-                        declare_envelope_decl_token_with_interest(
-                            decl_token(*token_id, 0, Some(ke)),
-                            *interest_id,
-                        ),
-                    )));
-                }
-                DeclResponseItem::Final { interest_id } => {
-                    wire.push(NetworkMessage::Declare(Box::new(
-                        declare_envelope_decl_final_with_interest(*interest_id),
-                    )));
-                }
+        // The writer of the replay: each answer the responder writes, as the wire `Declare` the
+        // link's sink sends for it (`build_token_reply` / `build_final_reply` shape: the
+        // interest id echoed, the keyexpr inline).
+        struct Wire(core::cell::RefCell<Vec<NetworkMessage>>);
+        impl DeclareReplySink for Wire {
+            fn send_declare_token_reply(&self, token_id: u64, keyexpr: &str, interest_id: u64) {
+                self.0.borrow_mut().push(NetworkMessage::Declare(Box::new(
+                    declare_envelope_decl_token_with_interest(
+                        decl_token(token_id, 0, Some(keyexpr)),
+                        interest_id,
+                    ),
+                )));
             }
+            fn send_declare_final_reply(&self, interest_id: u64) {
+                self.0.borrow_mut().push(NetworkMessage::Declare(Box::new(
+                    declare_envelope_decl_final_with_interest(interest_id),
+                )));
+            }
+            #[cfg(feature = "declare-subscriber")]
+            fn send_declare_subscriber_reply(&self, _id: u64, _keyexpr: &str, _interest_id: u64) {}
+            #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
+            fn send_undeclare_subscriber_reply(&self, _subscriber_id: u64) {}
         }
+        let written = Wire(core::cell::RefCell::new(Vec::new()));
+        TokenAnswers::default().answer(&responder, &interest, &HashMap::new(), &written);
+        let wire = written.0.into_inner();
+        assert_eq!(wire.len(), 2, "the one token and the Final");
 
         // Subscriber: history=true on live/**, consumes the replay.
         let mut sub = LivelinessSubscriberRegistry::new();

@@ -834,24 +834,27 @@ mod enforcement {
         let refused = observer
             .face_ref()
             .subscribers
-            .interest_staging_refusals()
+            .interest_refusals()
             .future_interests;
         observer.with_parts(|app_half, mut face_half| {
             app_half
                 .subscribers
                 .respond_to_subscriber_interest_borrowed(
                     face_half.subscribers.reborrow(),
-                    index as u64,
-                    None,
-                    false,
-                    false,
-                    true,
+                    crate::pubsub::SubInterestAsk {
+                        interest_id: index as u64,
+                        pattern: None,
+                        aggregate: false,
+                        current: false,
+                        future: true,
+                    },
+                    &crate::declare_reply_sink::Unanswered,
                 )
         });
         let now = observer
             .face_ref()
             .subscribers
-            .interest_staging_refusals()
+            .interest_refusals()
             .future_interests;
         if now == refused {
             Ok(())
@@ -887,7 +890,7 @@ mod enforcement {
                 }
                 assert_eq!(observer.face_ref().subscribers.interest_count(), 2);
                 assert_eq!(
-                    observer.face_ref().subscribers.interest_staging_refusals(),
+                    observer.face_ref().subscribers.interest_refusals(),
                     crate::pubsub::SubInterestRefusals {
                         future_interests: 1,
                         ..Default::default()
@@ -906,7 +909,7 @@ mod enforcement {
                     observer
                         .face_ref()
                         .subscribers
-                        .interest_staging_refusals()
+                        .interest_refusals()
                         .future_interests,
                     1
                 );
@@ -916,8 +919,8 @@ mod enforcement {
 
     /// A subscriber interest of the session's peer, `interest_id`, asking for the subscribers that
     /// stand now (`current`) and those to come (`future`), answered by the observer: how many
-    /// declarations it staged.
-    #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
+    /// declarations it wrote.
+    #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
     fn sub_interest(
         observer: &mut ApplicationLayerObserver,
         interest_id: u64,
@@ -929,11 +932,14 @@ mod enforcement {
                 .subscribers
                 .respond_to_subscriber_interest_borrowed(
                     face_half.subscribers.reborrow(),
-                    interest_id,
-                    None,
-                    false,
-                    current,
-                    future,
+                    crate::pubsub::SubInterestAsk {
+                        interest_id,
+                        pattern: None,
+                        aggregate: false,
+                        current,
+                        future,
+                    },
+                    &crate::declare_reply_sink::Unanswered,
                 )
         })
     }
@@ -1000,7 +1006,9 @@ mod enforcement {
                 })
                 .expect("no quota is stated on the queryables")
         });
-        crate::driver_loop::deliver_frame(&queries(0..1), |event| observer.dispatch_event(event));
+        crate::driver_loop::deliver_frame(&queries(0..1), |event| {
+            observer.dispatch_event(event, &crate::declare_reply_sink::Unanswered)
+        });
         let held = refuses_past_the_build::<MaxPendingReplies>();
         assert_eq!(
             observer.pending_reply_count(),
@@ -1038,7 +1046,7 @@ mod enforcement {
                         .expect("no quota is stated on the queryables")
                 });
                 crate::driver_loop::deliver_frame(&queries(0..1), |event| {
-                    observer.dispatch_event(event)
+                    observer.dispatch_event(event, &crate::declare_reply_sink::Unanswered)
                 });
                 assert_eq!(
                     *answers.lock().expect("not poisoned"),
@@ -1056,7 +1064,7 @@ mod enforcement {
                 observer.take_owed_reply_bodies(&mut owed);
                 assert_eq!(observer.pending_reply_count(), 0);
                 crate::driver_loop::deliver_frame(&queries(1..2), |event| {
-                    observer.dispatch_event(event)
+                    observer.dispatch_event(event, &crate::declare_reply_sink::Unanswered)
                 });
                 assert_eq!(
                     observer.pending_reply_count(),
@@ -1082,152 +1090,6 @@ mod enforcement {
                     Err(ReplyError::StagingFull)
                 );
                 assert_eq!(peers.replies.refusals().staging_full, 2);
-            },
-        );
-    }
-
-    /// `MAX_PENDING_DECLARES` with nothing stated, on both tables it bounds: the answers to
-    /// the peer's subscriber interests and to its token interests. Each CURRENT interest that
-    /// nothing matches is answered by its `Final` alone, one item.
-    #[cfg(any(
-        all(feature = "declare-subscriber", feature = "interest-answer"),
-        feature = "liveliness-token"
-    ))]
-    #[test]
-    fn max_pending_declares_with_nothing_stated_admits_what_the_build_admitted() {
-        let admitted =
-            admitted_with_nothing_stated::<MaxPendingDeclares>(caps::MAX_PENDING_DECLARES);
-        #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
-        {
-            let mut observer = ApplicationLayerObserver::with_limits(&SessionLimits::defaults());
-            for interest in 0..admitted as u64 {
-                observer.with_parts(|app_half, mut face_half| {
-                    app_half
-                        .subscribers
-                        .respond_to_subscriber_interest_borrowed(
-                            face_half.subscribers.reborrow(),
-                            interest,
-                            None,
-                            false,
-                            true,
-                            false,
-                        )
-                });
-            }
-            assert_eq!(
-                observer
-                    .face_ref()
-                    .subscribers
-                    .interest_staging_refusals()
-                    .chains,
-                0
-            );
-            assert_eq!(
-                observer
-                    .face()
-                    .subscribers
-                    .take_staged_sub_interest_replies()
-                    .len(),
-                admitted
-            );
-        }
-        #[cfg(feature = "liveliness-token")]
-        {
-            let mut observer = ApplicationLayerObserver::with_limits(&SessionLimits::defaults());
-            for interest in 0..admitted as u64 {
-                observer.with_parts(|app_half, face_half| {
-                    face_half
-                        .token_answers
-                        .stage(&*app_half.local_tokens, None, interest)
-                        .expect("no quota is stated")
-                });
-            }
-            assert_eq!(observer.face_ref().token_answers.len(), admitted);
-            assert_eq!(observer.token_interest_chains_refused(), 0);
-        }
-    }
-
-    /// `MAX_PENDING_DECLARES` stated as two, on both tables it bounds: a chain of one match and
-    /// its `Final` takes both places, the next chain is refused whole and stages nothing, and
-    /// the drain frees the places for the chain after it.
-    #[cfg(any(
-        all(feature = "declare-subscriber", feature = "interest-answer"),
-        feature = "liveliness-token"
-    ))]
-    #[test]
-    fn max_pending_declares_stated_refuses_the_next_chain_whole() {
-        held_to_two(
-            SessionLimits::select_max_pending_declares,
-            MaxPendingDeclares::DOMAIN.is_singleton(),
-            |limits| {
-                #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
-                {
-                    let mut observer = ApplicationLayerObserver::with_limits(limits);
-                    observer
-                        .subscribe("bound/a", |_| {})
-                        .expect("no quota on subscriptions is stated");
-                    assert_eq!(sub_interest(&mut observer, 1, true, false), 1);
-                    assert_eq!(sub_interest(&mut observer, 2, true, false), 0);
-                    assert_eq!(
-                        observer
-                            .face_ref()
-                            .subscribers
-                            .interest_staging_refusals()
-                            .chains,
-                        1
-                    );
-                    let staged = observer
-                        .face()
-                        .subscribers
-                        .take_staged_sub_interest_replies();
-                    assert_eq!(staged.len(), 2);
-                    assert!(matches!(
-                        staged.last(),
-                        Some(crate::pubsub::SubInterestReply::Final { interest_id: 1 })
-                    ));
-                    assert_eq!(sub_interest(&mut observer, 3, true, false), 1);
-                    assert_eq!(
-                        observer
-                            .face()
-                            .subscribers
-                            .take_staged_sub_interest_replies()
-                            .len(),
-                        2
-                    );
-                }
-                #[cfg(feature = "liveliness-token")]
-                {
-                    let mut observer = ApplicationLayerObserver::with_limits(limits);
-                    observer.with_app(|app_half| {
-                        app_half
-                            .local_tokens
-                            .register(1, "bound/token")
-                            .expect("no quota on tokens is stated")
-                    });
-                    let mut stage = |interest: u64| {
-                        observer.with_parts(|app_half, face_half| {
-                            face_half
-                                .token_answers
-                                .stage(&*app_half.local_tokens, None, interest)
-                        })
-                    };
-                    assert_eq!(stage(1).expect("two places take the chain"), 1);
-                    assert!(stage(2).is_err());
-                    assert_eq!(observer.face_ref().token_answers.len(), 2);
-                    assert_eq!(observer.token_interest_chains_refused(), 1);
-                    observer.face().token_answers.clear();
-                    assert_eq!(
-                        observer
-                            .with_parts(|app_half, face_half| {
-                                face_half
-                                    .token_answers
-                                    .stage(&*app_half.local_tokens, None, 3)
-                            })
-                            .expect("the drained places take the chain"),
-                        1
-                    );
-                    assert_eq!(observer.face_ref().token_answers.len(), 2);
-                }
             },
         );
     }
@@ -1320,6 +1182,7 @@ mod enforcement {
                 face_half.subscribers.reborrow(),
                 &crate::network_message::NetworkMessage::Declare(std::boxed::Box::new(declare)),
                 crate::sample::Reliability::Reliable,
+                &crate::declare_reply_sink::Unanswered,
             )
         });
     }
@@ -1334,6 +1197,7 @@ mod enforcement {
                 face_half.subscribers.reborrow(),
                 &crate::network_message::NetworkMessage::Declare(std::boxed::Box::new(undeclare)),
                 crate::sample::Reliability::Reliable,
+                &crate::declare_reply_sink::Unanswered,
             )
         });
     }
@@ -1585,7 +1449,7 @@ mod enforcement {
         });
         let past = u32::try_from(caps::MAX_PENDING_FINALS + 1).expect("a test count");
         crate::driver_loop::deliver_frame(&queries(0..past), |event| {
-            observer.dispatch_event(event)
+            observer.dispatch_event(event, &crate::declare_reply_sink::Unanswered)
         });
         let held = refuses_past_the_build::<MaxPendingFinals>();
         assert_eq!(
@@ -1622,7 +1486,7 @@ mod enforcement {
                         .expect("no quota is stated on the queryables")
                 });
                 crate::driver_loop::deliver_frame(&queries(0..3), |event| {
-                    observer.dispatch_event(event)
+                    observer.dispatch_event(event, &crate::declare_reply_sink::Unanswered)
                 });
                 assert_eq!(
                     ran.load(Ordering::Relaxed),
@@ -1636,7 +1500,7 @@ mod enforcement {
                 assert_eq!(observer.let_go_of_owed_finals(), 2);
                 assert_eq!(observer.pending_final_count(), 0);
                 crate::driver_loop::deliver_frame(&queries(3..6), |event| {
-                    observer.dispatch_event(event)
+                    observer.dispatch_event(event, &crate::declare_reply_sink::Unanswered)
                 });
                 assert_eq!(ran.load(Ordering::Relaxed), 4);
                 assert_eq!(
@@ -1707,7 +1571,9 @@ mod enforcement {
                 })
                 .expect("no quota is stated on the queryables")
         });
-        crate::driver_loop::deliver_frame(&queries(0..1), |event| observer.dispatch_event(event));
+        crate::driver_loop::deliver_frame(&queries(0..1), |event| {
+            observer.dispatch_event(event, &crate::declare_reply_sink::Unanswered)
+        });
         let fixed = crate::bounded::ENFORCES_CAPACITY;
         let answer = if fixed {
             Err(ReplyError::PayloadTooLarge)
@@ -1751,7 +1617,7 @@ mod enforcement {
                         .expect("no quota is stated on the queryables")
                 });
                 crate::driver_loop::deliver_frame(&queries(0..1), |event| {
-                    observer.dispatch_event(event)
+                    observer.dispatch_event(event, &crate::declare_reply_sink::Unanswered)
                 });
                 assert_eq!(
                     *answers.lock().expect("not poisoned"),
@@ -1897,7 +1763,7 @@ mod enforcement {
         let (length, refused) = past_the_build(caps::QUERY_PARAMETERS_MAX_BYTES);
         let long = std::vec![b'x'; length];
         crate::driver_loop::deliver_frame(&sized_queries(&[(0, Some(&long[..]), None)]), |event| {
-            observer.dispatch_event(event)
+            observer.dispatch_event(event, &crate::declare_reply_sink::Unanswered)
         });
         assert_eq!(ran.load(Ordering::Relaxed), usize::from(!refused));
         assert_eq!(
@@ -1925,7 +1791,7 @@ mod enforcement {
                 let (mut observer, ran) = counting_queryable(limits);
                 crate::driver_loop::deliver_frame(
                     &sized_queries(&[(0, Some(&b"abc"[..]), None), (1, Some(&b"ab"[..]), None)]),
-                    |event| observer.dispatch_event(event),
+                    |event| observer.dispatch_event(event, &crate::declare_reply_sink::Unanswered),
                 );
                 assert_eq!(
                     ran.load(Ordering::Relaxed),
@@ -1954,7 +1820,7 @@ mod enforcement {
         let (length, refused) = past_the_build(caps::QUERY_ATTACHMENT_MAX_BYTES);
         let long = std::vec![b'x'; length];
         crate::driver_loop::deliver_frame(&sized_queries(&[(0, None, Some(&long[..]))]), |event| {
-            observer.dispatch_event(event)
+            observer.dispatch_event(event, &crate::declare_reply_sink::Unanswered)
         });
         assert_eq!(ran.load(Ordering::Relaxed), usize::from(!refused));
         assert_eq!(
@@ -1982,7 +1848,7 @@ mod enforcement {
                 let (mut observer, ran) = counting_queryable(limits);
                 crate::driver_loop::deliver_frame(
                     &sized_queries(&[(0, None, Some(&b"abc"[..])), (1, None, Some(&b"ab"[..]))]),
-                    |event| observer.dispatch_event(event),
+                    |event| observer.dispatch_event(event, &crate::declare_reply_sink::Unanswered),
                 );
                 assert_eq!(
                     ran.load(Ordering::Relaxed),

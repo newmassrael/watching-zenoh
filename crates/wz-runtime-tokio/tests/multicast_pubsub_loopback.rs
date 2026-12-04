@@ -187,7 +187,7 @@ async fn publisher_push_reaches_group_subscriber() {
         },
         &mut link_b,
         &clock,
-        |event| observer.dispatch_event(event),
+        |event| observer.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered),
         &producer_b,
     );
     let drive_a = drive_multicast_session(
@@ -291,7 +291,7 @@ async fn compressing_group_delivers_a_compressed_publish() {
         },
         &mut link_b,
         &clock,
-        |event| observer.dispatch_event(event),
+        |event| observer.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered),
         &producer_b,
     );
     let drive_a = drive_multicast_session(
@@ -417,7 +417,7 @@ async fn qos_group_publish_qos_reaches_subscriber() {
         },
         &mut link_b,
         clock.as_ref(),
-        |event| observer_b.dispatch_event(event),
+        |event| observer_b.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered),
         &producer_b,
     );
     let drive_a = drive_multicast_session(
@@ -549,7 +549,7 @@ async fn qos_publisher_refused_by_non_qos_subscriber() {
         },
         &mut link_b,
         clock.as_ref(),
-        |event| observer_b.dispatch_event(event),
+        |event| observer_b.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered),
         &producer_b,
     );
     let drive_a = drive_multicast_session(
@@ -657,7 +657,7 @@ async fn oversize_put_fragments_and_reassembles_across_nodes() {
         },
         &mut link_b,
         &clock,
-        |event| observer.dispatch_event(event),
+        |event| observer.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered),
         &producer_b,
     );
     let drive_a = drive_multicast_session(
@@ -787,7 +787,7 @@ async fn concurrent_peers_fragment_reassemble_in_isolation() {
         },
         &mut link_b,
         &clock,
-        |event| observer.dispatch_event(event),
+        |event| observer.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered),
         &producer_b,
     );
     let drive_a = drive_multicast_session(
@@ -926,7 +926,7 @@ async fn router_egress_helper_reaches_group_subscriber() {
         },
         &mut link_b,
         &clock,
-        |event| observer.dispatch_event(event),
+        |event| observer.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered),
         &producer_b,
     );
 

@@ -2173,80 +2173,6 @@ pub struct QueryPeer {
     /// registries'.
     #[cfg(feature = "transport-shm")]
     shm: crate::extshm::ShmReceiveState,
-    /// The peer's QUERYABLES `Interest` read on this face and not yet answered: the face's drain
-    /// answers it from the session's queryables as they stand then
-    /// (`Self::take_queryables_answer`).
-    #[cfg(all(
-        feature = "alloc",
-        feature = "query-queryable",
-        feature = "declare-queryable",
-        feature = "interest-answer",
-        any(feature = "liveliness-token", feature = "declare-subscriber")
-    ))]
-    owed_answer: OwedQueryablesAnswer,
-}
-
-/// A peer's QUERYABLES `Interest` read and not yet answered: its id, whether it asked for one
-/// aggregated declaration, and the key it named, resolved where it was read, while the peer's
-/// declarations it may name by id stand. Only the Interest is kept, not its answer, so it costs
-/// one key whatever the queryables it reaches. All zero bytes is none owed.
-#[cfg(all(
-    feature = "alloc",
-    feature = "query-queryable",
-    feature = "declare-queryable",
-    feature = "interest-answer",
-    any(feature = "liveliness-token", feature = "declare-subscriber")
-))]
-struct OwedQueryablesAnswer {
-    owed: bool,
-    aggregate: bool,
-    /// Whether the Interest named a key: one that names none asks for every key.
-    keyed: bool,
-    /// Whether the key was longer than `key` holds. No queryable's key is, so the answer is the
-    /// `Final` alone.
-    past_bound: bool,
-    interest_id: u64,
-    key: crate::wireexpr_resolve::KeyexprRow,
-}
-
-#[cfg(all(
-    feature = "alloc",
-    feature = "query-queryable",
-    feature = "declare-queryable",
-    feature = "interest-answer",
-    any(feature = "liveliness-token", feature = "declare-subscriber")
-))]
-impl OwedQueryablesAnswer {
-    const NONE: Self = Self {
-        owed: false,
-        aggregate: false,
-        keyed: false,
-        past_bound: false,
-        interest_id: 0,
-        key: crate::wireexpr_resolve::KeyexprRow::new_static(),
-    };
-}
-
-/// What a face's drain answers a peer's QUERYABLES `Interest` with
-/// (`QueryPeer::take_queryables_answer`).
-#[cfg(all(
-    feature = "alloc",
-    feature = "query-queryable",
-    feature = "declare-queryable",
-    feature = "interest-answer",
-    any(feature = "liveliness-token", feature = "declare-subscriber")
-))]
-pub(crate) struct QueryablesAnswer<'a> {
-    /// The Interest's id, which every declaration of the answer and its `Final` carry.
-    pub(crate) interest_id: u64,
-    /// The Interest's key, `None` for every key.
-    pub(crate) pattern: Option<&'a str>,
-    /// Whether the Interest asked for one declaration under its own key.
-    pub(crate) aggregate: bool,
-    /// Whether the answer is the `Final` alone: a key past the bound no queryable's reaches.
-    pub(crate) final_only: bool,
-    /// The link of the face, which a queryable's links must admit for it to be told.
-    pub(crate) to: FaceLink,
 }
 
 // SAFETY: no requester is all zero bytes; the face's link is unnamed (`FaceLink`'s zero byte); the size bounds are `Limited` (`ZeroEmpty`, a bound of
@@ -2297,14 +2223,6 @@ impl QueryPeer {
             reply_keys: crate::reply_acceptance::ReplyKeyDialect::Zenoh,
             #[cfg(feature = "transport-shm")]
             shm: crate::extshm::ShmReceiveState::new(),
-            #[cfg(all(
-                feature = "alloc",
-                feature = "query-queryable",
-                feature = "declare-queryable",
-                feature = "interest-answer",
-                any(feature = "liveliness-token", feature = "declare-subscriber")
-            ))]
-            owed_answer: OwedQueryablesAnswer::NONE,
         }
     }
 
@@ -2365,12 +2283,14 @@ impl QueryPeer {
         self.face
     }
 
-    /// Owe the face's peer the answer to `interest`, an `Interest` lent where its frame lies,
-    /// when it is a CURRENT one for the queryables (the `Q` bit): its key resolved now through
-    /// `spaces`, the peer's and our own, and the answer sent by the next drain of the face
-    /// (`Self::take_queryables_answer`). A FUTURE-only Interest asks for no dump, and the
-    /// queryables declared later reach the peer by the declaration each makes. A key naming a
-    /// mapping the peer never declared is not answered, as every sibling plane drops one.
+    /// Answer `interest`, an `Interest` lent where its frame lies, into `answers` from
+    /// `queryables`, the session's own, when it is a CURRENT one for the queryables (the `Q` bit):
+    /// its key resolved through `spaces`, the peer's and our own, and the answer written where the
+    /// Interest is read ([`answer_queryable_interest`] says what it is). A FUTURE-only Interest
+    /// asks for no dump, and the queryables declared later reach the peer by the declaration each
+    /// makes. A key past the bound reaches no queryable, whose key holds to it, so it is answered
+    /// with its `Final` alone; a key naming a mapping the peer never declared is not answered, as
+    /// every sibling plane drops one.
     #[cfg(all(
         feature = "alloc",
         feature = "query-queryable",
@@ -2378,10 +2298,12 @@ impl QueryPeer {
         feature = "interest-answer",
         any(feature = "liveliness-token", feature = "declare-subscriber")
     ))]
-    pub(crate) fn owe_queryables_answer<PS: Storage, OS: Storage>(
-        &mut self,
+    pub(crate) fn answer_queryables_interest<L: LocalQueryables, PS: Storage, OS: Storage>(
+        &self,
         interest: &wz_codecs::interest::InterestView<'_>,
         spaces: crate::wireexpr_resolve::MappingSpaces<'_, PS, OS>,
+        queryables: &L,
+        answers: &dyn DeclareReplySink,
     ) {
         if !interest.c() {
             return;
@@ -2392,69 +2314,31 @@ impl QueryPeer {
         if !body.qu() {
             return;
         }
-        let owed = &mut self.owed_answer;
-        let (keyed, past_bound) = match body.keyexpr.as_option() {
+        let mut composed = crate::wireexpr_resolve::KeyexprRow::new_static();
+        let pattern = match body.keyexpr.as_option() {
             Some(w) => {
-                let mut composed = crate::wireexpr_resolve::KeyexprRow::new_static();
                 match crate::wireexpr_resolve::resolve_wireexpr_viewed(
                     &w.body,
                     spaces,
                     &mut composed,
                 ) {
-                    Ok(Some(key)) => {
-                        owed.key.clear();
-                        (true, owed.key.push_str(key).is_err())
-                    }
+                    Ok(Some(key)) => Some(key),
                     Ok(None) => return,
-                    Err(crate::wireexpr_resolve::KeyexprPastBound) => (true, true),
+                    Err(crate::wireexpr_resolve::KeyexprPastBound) => {
+                        answers.send_declare_final_reply(interest.interest_id);
+                        return;
+                    }
                 }
             }
-            None => (false, false),
+            None => None,
         };
-        owed.owed = true;
-        owed.aggregate = body.ag();
-        owed.keyed = keyed;
-        owed.past_bound = past_bound;
-        owed.interest_id = interest.interest_id;
-    }
-
-    /// Whether a queryables `Interest` of the peer is owed its answer
-    /// (`Self::owe_queryables_answer`).
-    #[cfg(all(
-        feature = "alloc",
-        feature = "query-queryable",
-        feature = "declare-queryable",
-        feature = "interest-answer",
-        any(feature = "liveliness-token", feature = "declare-subscriber")
-    ))]
-    pub(crate) const fn owes_queryables_answer(&self) -> bool {
-        self.owed_answer.owed
-    }
-
-    /// The queryables `Interest` the peer is owed an answer to, which this hands over and owes no
-    /// more: what the face's drain sends, `None` when nothing is owed.
-    #[cfg(all(
-        feature = "alloc",
-        feature = "query-queryable",
-        feature = "declare-queryable",
-        feature = "interest-answer",
-        any(feature = "liveliness-token", feature = "declare-subscriber")
-    ))]
-    pub(crate) fn take_queryables_answer(&mut self) -> Option<QueryablesAnswer<'_>> {
-        let to = self.face;
-        let owed = &mut self.owed_answer;
-        if !owed.owed {
-            return None;
-        }
-        owed.owed = false;
-        let owed: &OwedQueryablesAnswer = owed;
-        Some(QueryablesAnswer {
-            interest_id: owed.interest_id,
-            pattern: (owed.keyed && !owed.past_bound).then(|| owed.key.as_str()),
-            aggregate: owed.aggregate,
-            final_only: owed.past_bound,
-            to,
-        })
+        queryables.answer_queryable_interest(
+            interest.interest_id,
+            pattern,
+            body.ag(),
+            self.face,
+            answers,
+        );
     }
 
     /// State the `query-unanswerable-final` value of the session about to be dispatched, from

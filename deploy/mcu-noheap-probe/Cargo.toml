@@ -93,8 +93,8 @@ wz-mcu-stack = { path = "../../crates/wz-mcu-stack" }
 wz-session-core = { path = "../../crates/wz-session-core", default-features = false, features = ["no_std", "liveliness-token", "keyexpr-wildcard-single", "keyexpr-wildcard-double"] }
 
 # R311ho — the declarer-side liveliness-token no-heap EMIT proof. The
-# registry stages borrowed `DeclResponseItem`s; this probe (acting as the
-# MCU `ResponseSink`) encodes each into a stack buffer via SCE's
+# registry writes each answer into this probe's writer (acting as the MCU
+# `DeclareReplySink`), which encodes it into a stack buffer via SCE's
 # `SliceSink`, proving the wire emit links + runs with zero global
 # allocator. Needs the borrowed codec types (`DeclToken` / `DeclFinal` /
 # `Wireexpr`) from wz-codecs and `SliceSink` from sce-forge-runtime, both

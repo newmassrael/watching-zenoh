@@ -314,7 +314,7 @@ fn the_replies_can_be_drained_with_the_final_held_back() {
     let held = Sent::default();
 
     lend(vec![ask(7, "demo/q/a")], |event| {
-        observer.dispatch_event(&mut (), &mut peers, &mut requesters, event);
+        observer.dispatch_event(&mut (), &mut peers, &mut requesters, event, &held);
     });
     observer.flush_pending_replies(&mut peers, &mut requesters, &held);
     let log = held.log();
@@ -434,7 +434,6 @@ fn lent_peers(each: usize) -> PeerTables<Lent> {
     use wz_session_core::key_arena::KeySpace;
 
     let rows = PeerRows {
-        pending_declares: each,
         replies: each,
         reply_bytes: ReplyStage::<Lent>::area_bytes(each, 64, 64).expect("a small area"),
         finals: each,
@@ -482,11 +481,11 @@ fn a_peer_whose_tables_are_lent_is_answered_in_the_rows_it_was_lent() {
     assert_eq!(log[5], "final 8");
 }
 
-/// The answers staged to a lent peer's subscriber interests are drained and the staging keeps its
-/// rows: the next interest's chain is staged in them and drained in its turn.
+/// A lent peer's subscriber interests are answered into the writer as they are asked, each its
+/// own chain, and nothing of them is left for a drain: the drain after them sends nothing.
 #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
 #[test]
-fn a_lent_peers_interest_answers_drain_and_keep_their_rows() {
+fn a_lent_peers_interests_are_answered_as_they_are_asked() {
     let (mut observer, _seen) = slot();
     let mut peers = lent_peers(2);
     let mut requesters = Req::new();
@@ -497,35 +496,16 @@ fn a_lent_peers_interest_answers_drain_and_keep_their_rows() {
             .subscribers
             .respond_to_subscriber_interest_borrowed(
                 peers.subscribers_mut(),
-                interest_id,
-                Some("demo/**"),
-                false,
-                true,
-                false,
+                wz_session_core::pubsub::SubInterestAsk {
+                    interest_id,
+                    pattern: Some("demo/**"),
+                    aggregate: false,
+                    current: true,
+                    future: false,
+                },
+                &sent,
             );
-        observer.flush_pending(&mut peers, &mut requesters, &sent);
     }
+    observer.flush_pending(&mut peers, &mut requesters, &sent);
     assert_eq!(sent.log(), vec!["declare final 5", "declare final 6"]);
-}
-
-/// The answers staged to a lent peer's liveliness interests are drained in place: the one row the
-/// staging was lent holds the next answer once the drain has sent the first.
-#[cfg(feature = "liveliness-token")]
-#[test]
-fn a_lent_peers_liveliness_answers_drain_in_place() {
-    use wz_session_core::declare::local_token::LocalTokenRegistry;
-
-    let (mut observer, _seen) = slot();
-    let mut peers = lent_peers(1);
-    let mut requesters = Req::new();
-    let sent = Sent::default();
-    let none = LocalTokenRegistry::new();
-    for interest_id in [3u64, 4] {
-        assert!(
-            peers.token_answers.stage(&none, None, interest_id).is_ok(),
-            "interest {interest_id}: the row is free"
-        );
-        observer.flush_pending(&mut peers, &mut requesters, &sent);
-    }
-    assert_eq!(sent.log(), vec!["declare final 3", "declare final 4"]);
 }

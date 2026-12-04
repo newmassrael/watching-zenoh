@@ -1222,7 +1222,11 @@ mod tests {
             7,
             crate::qos::Priority::DEFAULT,
         );
-        table.dispatch_record(crate::table_view::TableViewMut::new(side, &keys), &record);
+        table.dispatch_record(
+            crate::table_view::TableViewMut::new(side, &keys),
+            &record,
+            &crate::declare_reply_sink::Unanswered,
+        );
         let seen = seen.lock().unwrap();
         seen.iter().map(|s| s.keyexpr.clone()).collect()
     }
@@ -1502,7 +1506,13 @@ mod tests {
             7,
             crate::qos::Priority::DEFAULT,
         );
-        peer.dispatch_record(&keys, tables, &mut heard, &record);
+        peer.dispatch_record(
+            &keys,
+            tables,
+            &mut heard,
+            &record,
+            &crate::declare_reply_sink::Unanswered,
+        );
         heard.0
     }
 

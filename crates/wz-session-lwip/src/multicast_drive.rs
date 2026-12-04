@@ -1182,9 +1182,9 @@ mod tests {
                 .expect("register held token")
         });
 
-        // The reply backing shared between the sink (the observer flushes its
-        // staged declare replies through it) and next_tx (drains them back out).
-        // R311md: the observer drains the shared MulticastReplySink<Q>, which
+        // The reply backing shared between the sink (the observer writes its
+        // answers to a member's Interests into it) and next_tx (drains them back out).
+        // R311md: the observer writes into the shared MulticastReplySink<Q>, which
         // enqueues onto this backing.
         use wz_session_core::multicast_reply_sink::MulticastReplySink;
         let queue = MulticastReplyQueue::new();
@@ -1204,8 +1204,7 @@ mod tests {
             &link,
             &mut driver,
             |event| {
-                observer.dispatch_event(event);
-                observer.flush_declare_replies(&sink);
+                observer.dispatch_event(event, &sink);
             },
             || {
                 let item = drain.pop();
@@ -1338,7 +1337,7 @@ mod tests {
             &link,
             &mut driver,
             |event| {
-                observer.dispatch_event(event);
+                observer.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered);
                 observer.flush_query_replies(&sink);
             },
             || {

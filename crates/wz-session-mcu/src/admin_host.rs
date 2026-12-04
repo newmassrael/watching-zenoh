@@ -495,7 +495,7 @@ mod tests {
     fn deliver(observer: &mut ApplicationLayerObserver, message: NetworkMessage) {
         let outcome = vec![message];
         crate::lend_frame(&outcome, |event| {
-            observer.dispatch_event(event);
+            observer.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered);
         });
     }
 

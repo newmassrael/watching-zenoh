@@ -3442,6 +3442,13 @@ impl<R: SessionRuntime, T: TimeSource> ResponseSink for SessionLinkActions<R, T>
 // encodes the same borrowed value through `SliceSink`. No reply-shape
 // duplication across profiles.
 impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R, T> {
+    // An Interest's answer leaves as one frame, in the window a drain's replies take.
+    fn begin_answer(&self) -> bool {
+        ResponseSink::begin_burst(self)
+    }
+    fn end_answer(&self, opened: bool) {
+        ResponseSink::end_burst(self, opened)
+    }
     // With no allocator the reply is written into the lent slot by the one writer of the
     // declarations a link and a group send (`LentDeclaration::TokenReply`): the bytes of the
     // borrowed reply the heap form converts to its owned mirror (`build_token_reply`), on the

@@ -432,8 +432,8 @@ pub(crate) fn refusing_actions(
 /// bytes left and, when it was, whether the entity under test was still in its
 /// registry; and, per ask for room, whether the observer was lockable then.
 ///
-/// The drive thread's `drain_declare_replies` reads the subscriber and token
-/// registries under the observer mutex to answer a peer's Interest, so a
+/// The drive thread's dispatch reads the subscriber and token registries
+/// under the observer mutex to answer a peer's Interest, so a
 /// retraction must not leave while the registry still holds what it retracts:
 /// a drain in that window would announce the entity after its retraction. The
 /// teardown therefore retires the entity first, under the observer, and emits

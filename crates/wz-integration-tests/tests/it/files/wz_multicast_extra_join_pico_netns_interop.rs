@@ -140,7 +140,7 @@ async fn receive(cfg: McastSocketConfig<'_>, budget: Duration) -> (usize, usize)
         },
         &mut link,
         &clock,
-        |event| observer.dispatch_event(event),
+        |event| observer.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered),
         &producer,
     );
     let fired_probe = fired.clone();

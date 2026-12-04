@@ -3755,7 +3755,6 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
             any(feature = "liveliness-token", feature = "declare-subscriber")
         ))]
         {
-            let observer = observer.clone();
             let declaration_order = declaration_order.clone();
             let keyexprs = keyexprs.clone();
             let producer = tx.downgrade();
@@ -3774,12 +3773,10 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
                 #[cfg(not(feature = "access-acl-multicast"))]
                 let backing = crate::multicast_glue::TokioReplyBacking::new(producer);
                 let sink = wz_session_core::multicast_reply_sink::MulticastReplySink::new(backing);
-                // Decided under the observer, sent with it let go: a push onto the group waits
-                // for room on its lane ([`SessionInner::declaration_order`]).
-                R::with_mutex_mut(&*declaration_order, |owed| {
-                    R::with_mutex_mut(&observer, |obs| obs.take_owed_declarations(owed));
-                    owed.send_declarations(&sink);
-                });
+                // Written by the dispatch that read the member's Interest, sent with the observer let
+                // go: a push onto the group waits for room on its lane
+                // ([`SessionInner::declaration_order`]).
+                R::with_mutex_mut(&*declaration_order, |owed| owed.send_declarations(&sink));
             }));
         }
         Self::from_inner(SessionInner {
@@ -4336,7 +4333,9 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
         }
         // The replies the dispatch staged are taken under the observer and pushed onto the group
         // with it let go, as the unicast dispatch sends them: a push waits for room on its lane
-        // ([`SessionInner::declaration_order`]).
+        // ([`SessionInner::declaration_order`]). The answers to a member's Interests are written
+        // into `owed` by the dispatch and wait there for the JOIN it asked (the hook
+        // `Self::new_multicast` installs).
         R::with_mutex_mut(&self.declaration_order, |owed| {
             R::with_mutex_mut(&self.observer, |obs| {
                 // The group's own answer to a query it cannot resolve, as the unicast dispatch
@@ -4348,7 +4347,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
                     feature = "codec-push",
                     feature = "codec-response-final"
                 )))]
-                obs.dispatch_event(event);
+                obs.dispatch_event(event, &*owed);
                 // The finals are staged in the dispatch's hold of the application half, one
                 // window with the handler jobs before them, which a half shared by several faces
                 // needs of its one queue.
@@ -4364,7 +4363,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
                         fires: &self.fires,
                         send: move |rid, qos| route.send_final(rid, qos),
                     };
-                    obs.dispatch_event_with_finals(event, &mut arriving);
+                    obs.dispatch_event_with_finals(event, &mut arriving, &*owed);
                     obs.take_owed_reply_bodies(owed);
                 }
             });
@@ -4376,12 +4375,6 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
             owed.send_replies(&<Multicast as TransportState<R, T>>::reply_route(
                 &self.transport,
             ));
-            #[cfg(not(all(
-                feature = "query-queryable",
-                feature = "codec-push",
-                feature = "codec-response-final"
-            )))]
-            let _ = owed;
         });
         self.drain_deferred_fires();
     }
@@ -5433,10 +5426,10 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                     fires: &self.fires,
                     send: move |rid, qos| actions.send_response_final(rid, qos),
                 };
-                obs.dispatch_event_with_finals(event, &mut arriving);
+                obs.dispatch_event_with_finals(event, &mut arriving, &*owed);
             }
             #[cfg(not(feature = "query-queryable"))]
-            obs.dispatch_event(event);
+            obs.dispatch_event(event, &*owed);
             #[cfg(feature = "declarations-synced-event")]
             if !was_final
                 && obs
