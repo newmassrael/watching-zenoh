@@ -5263,8 +5263,8 @@ mod tests {
             let fired = fired.clone();
             observer
                 .subscribe("demo/mc", move |sample| {
-                    assert_eq!(sample.keyexpr(), "demo/mc");
-                    assert_eq!(sample.payload(), b"over-multicast");
+                    assert_eq!(sample.keyexpr, "demo/mc");
+                    assert_eq!(sample.payload, b"over-multicast");
                     fired.fetch_add(1, Ordering::SeqCst);
                 })
                 .expect("no quota is stated on this table");
@@ -5595,8 +5595,8 @@ mod tests {
             // The app names the RELATIVE keyexpr; the namespace is transparent.
             observer
                 .subscribe("demo/mc", move |sample| {
-                    assert_eq!(sample.keyexpr(), "demo/mc");
-                    assert_eq!(sample.payload(), b"in-ns");
+                    assert_eq!(sample.keyexpr, "demo/mc");
+                    assert_eq!(sample.payload, b"in-ns");
                     fired.fetch_add(1, Ordering::SeqCst);
                 })
                 .expect("no quota is stated on this table");
@@ -6229,7 +6229,7 @@ mod tests {
                 let fired = fired.clone();
                 observer
                     .subscribe("demo/mc", move |sample| {
-                        assert_eq!(sample.payload(), expect_payload);
+                        assert_eq!(sample.payload, expect_payload);
                         fired.fetch_add(1, Ordering::SeqCst);
                     })
                     .expect("no quota is stated on this table");
@@ -6661,7 +6661,7 @@ mod tests {
                 let expect = payload.clone();
                 observer
                     .subscribe("demo/mc", move |sample| {
-                        assert_eq!(sample.payload(), &expect[..]);
+                        assert_eq!(sample.payload, &expect[..]);
                         fired.fetch_add(1, Ordering::SeqCst);
                     })
                     .expect("no quota is stated on this table");

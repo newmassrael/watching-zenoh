@@ -155,8 +155,8 @@ async fn publisher_push_reaches_group_subscriber() {
         let fired = fired.clone();
         observer
             .subscribe(KEYEXPR, move |sample| {
-                assert_eq!(sample.keyexpr(), KEYEXPR);
-                assert_eq!(sample.payload(), PAYLOAD);
+                assert_eq!(sample.keyexpr, KEYEXPR);
+                assert_eq!(sample.payload, PAYLOAD);
                 fired.fetch_add(1, Ordering::SeqCst);
             })
             .expect("no quota is stated on this table");
@@ -629,8 +629,8 @@ async fn oversize_put_fragments_and_reassembles_across_nodes() {
         let expect = payload.clone();
         observer
             .subscribe(FRAG_KEYEXPR, move |sample| {
-                assert_eq!(sample.keyexpr(), FRAG_KEYEXPR);
-                assert_eq!(sample.payload(), &expect[..]);
+                assert_eq!(sample.keyexpr, FRAG_KEYEXPR);
+                assert_eq!(sample.payload, &expect[..]);
                 fired.fetch_add(1, Ordering::SeqCst);
             })
             .expect("no quota is stated on this table");
@@ -753,8 +753,8 @@ async fn concurrent_peers_fragment_reassemble_in_isolation() {
         let delivered = delivered.clone();
         observer
             .subscribe(CONC_KEYEXPR, move |sample| {
-                assert_eq!(sample.keyexpr(), CONC_KEYEXPR);
-                delivered.lock().unwrap().push(sample.payload().to_vec());
+                assert_eq!(sample.keyexpr, CONC_KEYEXPR);
+                delivered.lock().unwrap().push(sample.payload.to_vec());
             })
             .expect("no quota is stated on this table");
     }
@@ -904,8 +904,8 @@ async fn router_egress_helper_reaches_group_subscriber() {
         let fired = fired.clone();
         observer
             .subscribe(KEYEXPR, move |sample| {
-                assert_eq!(sample.keyexpr(), KEYEXPR);
-                assert_eq!(sample.payload(), PAYLOAD);
+                assert_eq!(sample.keyexpr, KEYEXPR);
+                assert_eq!(sample.payload, PAYLOAD);
                 fired.fetch_add(1, Ordering::SeqCst);
             })
             .expect("no quota is stated on this table");

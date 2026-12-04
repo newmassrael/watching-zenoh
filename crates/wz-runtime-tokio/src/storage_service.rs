@@ -531,7 +531,7 @@ mod tests {
     fn apply_sample_put_uses_the_carried_timestamp_not_the_fallback() {
         let mut state = fresh();
         let sample = Sample::new_put("demo/a", vec![1, 2, 3]).with_timestamp(ts(10, 1));
-        state.apply_sample(&sample, || {
+        state.apply_sample(&sample.record(), || {
             panic!("fallback must not run for a stamped sample")
         });
         let stored = state
@@ -546,7 +546,7 @@ mod tests {
     fn apply_sample_put_without_timestamp_uses_the_fallback() {
         let mut state = fresh();
         let sample = Sample::new_put("demo/a", vec![9]);
-        state.apply_sample(&sample, || ts(7, 9));
+        state.apply_sample(&sample.record(), || ts(7, 9));
         let stored = state
             .get_newest(Some("demo/a"))
             .unwrap()
@@ -562,11 +562,13 @@ mod tests {
     fn apply_sample_del_removes_through_the_gate() {
         let mut state = fresh();
         state.apply_sample(
-            &Sample::new_put("demo/a", vec![1]).with_timestamp(ts(10, 1)),
+            &Sample::new_put("demo/a", vec![1])
+                .with_timestamp(ts(10, 1))
+                .record(),
             || unreachable!(),
         );
         state.apply_sample(
-            &Sample::new_del("demo/a").with_timestamp(ts(20, 1)),
+            &Sample::new_del("demo/a").with_timestamp(ts(20, 1)).record(),
             || unreachable!(),
         );
         assert!(
@@ -581,11 +583,15 @@ mod tests {
         // driver does not bypass newer-wins.
         let mut state = fresh();
         state.apply_sample(
-            &Sample::new_put("demo/a", vec![9]).with_timestamp(ts(100, 1)),
+            &Sample::new_put("demo/a", vec![9])
+                .with_timestamp(ts(100, 1))
+                .record(),
             || unreachable!(),
         );
         state.apply_sample(
-            &Sample::new_put("demo/a", vec![1]).with_timestamp(ts(1, 1)),
+            &Sample::new_put("demo/a", vec![1])
+                .with_timestamp(ts(1, 1))
+                .record(),
             || unreachable!(),
         );
         assert_eq!(
@@ -808,15 +814,21 @@ mod tests {
             let mut state = StorageState::new(HistoryStorage::new()).unwrap();
             // Three versions of one key (an older one arrives out of order).
             state.apply_sample(
-                &Sample::new_put("demo/a", vec![3]).with_timestamp(ts(30, 1)),
+                &Sample::new_put("demo/a", vec![3])
+                    .with_timestamp(ts(30, 1))
+                    .record(),
                 || unreachable!(),
             );
             state.apply_sample(
-                &Sample::new_put("demo/a", vec![1]).with_timestamp(ts(10, 1)),
+                &Sample::new_put("demo/a", vec![1])
+                    .with_timestamp(ts(10, 1))
+                    .record(),
                 || unreachable!(),
             );
             state.apply_sample(
-                &Sample::new_put("demo/a", vec![2]).with_timestamp(ts(20, 1)),
+                &Sample::new_put("demo/a", vec![2])
+                    .with_timestamp(ts(20, 1))
+                    .record(),
                 || unreachable!(),
             );
 
@@ -843,17 +855,21 @@ mod tests {
             // versions that ARE replied; this one pins the set that is not.
             let mut state = StorageState::new(HistoryStorage::new()).unwrap();
             state.apply_sample(
-                &Sample::new_put("demo/a", vec![3]).with_timestamp(ts(30, 1)),
+                &Sample::new_put("demo/a", vec![3])
+                    .with_timestamp(ts(30, 1))
+                    .record(),
                 || unreachable!(),
             );
             state.apply_sample(
-                &Sample::new_del("demo/a").with_timestamp(ts(40, 1)),
+                &Sample::new_del("demo/a").with_timestamp(ts(40, 1)).record(),
                 || unreachable!(),
             );
             // The replay: strictly older than the delete, and accepted by the
             // gate-free `All` path — but shadowed by the tombstone.
             state.apply_sample(
-                &Sample::new_put("demo/a", vec![2]).with_timestamp(ts(20, 1)),
+                &Sample::new_put("demo/a", vec![2])
+                    .with_timestamp(ts(20, 1))
+                    .record(),
                 || unreachable!(),
             );
 
@@ -876,15 +892,19 @@ mod tests {
             // saw a delete for.
             let mut state = StorageState::new(HistoryStorage::new()).unwrap();
             state.apply_sample(
-                &Sample::new_put("demo/a", vec![3]).with_timestamp(ts(30, 1)),
+                &Sample::new_put("demo/a", vec![3])
+                    .with_timestamp(ts(30, 1))
+                    .record(),
                 || unreachable!(),
             );
             state.apply_sample(
-                &Sample::new_del("demo/a").with_timestamp(ts(40, 1)),
+                &Sample::new_del("demo/a").with_timestamp(ts(40, 1)).record(),
                 || unreachable!(),
             );
             state.apply_sample(
-                &Sample::new_put("demo/a", vec![5]).with_timestamp(ts(50, 1)),
+                &Sample::new_put("demo/a", vec![5])
+                    .with_timestamp(ts(50, 1))
+                    .record(),
                 || unreachable!(),
             );
 
@@ -910,11 +930,14 @@ mod tests {
                     .with_encoding(EncodingHint {
                         packed_id: 4,
                         schema: None,
-                    }),
+                    })
+                    .record(),
                 || unreachable!(),
             );
             state.apply_sample(
-                &Sample::new_put("demo/a", vec![2]).with_timestamp(ts(20, 1)),
+                &Sample::new_put("demo/a", vec![2])
+                    .with_timestamp(ts(20, 1))
+                    .record(),
                 || unreachable!(),
             );
 
