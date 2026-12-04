@@ -2495,7 +2495,7 @@ pub(super) mod test_faces {
         // whole, it is read out once.
         unsafe {
             sets.write_face_table(
-                NonNull::from(&mut table).cast::<FaceTable<()>>(),
+                core::ptr::NonNull::from(&mut table).cast::<FaceTable<()>>(),
                 places,
                 #[cfg(feature = "group")]
                 GROUP_PEERS,
