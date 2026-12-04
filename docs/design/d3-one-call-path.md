@@ -346,7 +346,8 @@ the cancellation token's lock is a leaf under it (landed with U6-5).
 `Refusal` is one byte (`#[repr(u8)]`, no payload), the door maps it through its preset's one table (P10).
 A refusal carries no owned value back: the closure a refused declaration was handed is dropped once by L3,
 as zenoh-pico's `_z_subscription_clear(&s)` drops it on a failed register
-(`vendor/zenoh-pico/src/net/primitives.c`, the error arms of `_z_declare_subscriber`).
+(`vendor/zenoh-pico/src/net/primitives.c` @ `_z_subscription_clear(&s);`, the failed register
+in `_z_register_subscriber`).
 
 ## 4. The layers after D3
 
