@@ -56,7 +56,7 @@ static UPSTREAM_CITATION: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"^([a-z][a-z0-9-]*):(?!:)(\S.*)$", pyre::NONE));
 
 /// Where a `git clone` URL may be written down.
-const UPSTREAM_SOURCES: [&str; 3] = [".gitmodules", "scripts/", ".github/"];
+pub const UPSTREAM_SOURCES: [&str; 3] = [".gitmodules", "scripts/", ".github/"];
 
 /// The `re` entry points whose first argument is a pattern.
 const RE_FUNCS: [&str; 9] = [

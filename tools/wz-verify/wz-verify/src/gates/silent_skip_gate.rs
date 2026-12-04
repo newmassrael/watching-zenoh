@@ -63,7 +63,7 @@ static WORKFLOW_ARMS: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"\s*([A-Z][A-Z0-9_]*_REQUIRE)\s*:\s*\S", pyre::NONE));
 
 /// The index of the closer that balances the opener at `open`; none when none does.
-fn match_close(code: &str, open: usize, opener: u8, closer: u8) -> Option<usize> {
+pub(crate) fn match_close(code: &str, open: usize, opener: u8, closer: u8) -> Option<usize> {
     let mut depth = 0i64;
     for (i, c) in code.bytes().enumerate().skip(open) {
         if c == opener {
@@ -88,10 +88,12 @@ fn boundary(text: &str, mut at: usize) -> usize {
 
 /// One fn with a body.
 #[derive(Debug, Default)]
-struct FnItem {
-    name: String,
-    body_open: usize,
-    body_close: usize,
+pub(crate) struct FnItem {
+    pub(crate) name: String,
+    /// Just after `fn <name>`, where the parameter list opens.
+    pub(crate) sig_start: usize,
+    pub(crate) body_open: usize,
+    pub(crate) body_close: usize,
     returns_option: bool,
     is_test: bool,
     ignored: bool,
@@ -101,7 +103,7 @@ struct FnItem {
 }
 
 /// Every fn of `code` that has a body.
-fn fn_table(code: &str) -> Vec<FnItem> {
+pub(crate) fn fn_table(code: &str) -> Vec<FnItem> {
     let bytes = code.as_bytes();
     let mut fns = Vec::new();
     for m in FN_HEAD.finditer(code) {
@@ -141,6 +143,7 @@ fn fn_table(code: &str) -> Vec<FnItem> {
         }
         fns.push(FnItem {
             name: m.g(1).to_string(),
+            sig_start: m.end(),
             body_open: i,
             body_close: close,
             returns_option: RETURNS_OPTION.is_match(sig),
@@ -153,7 +156,7 @@ fn fn_table(code: &str) -> Vec<FnItem> {
 }
 
 /// The fn whose body most closely holds `idx`.
-fn innermost(fns: &[FnItem], idx: usize) -> Option<usize> {
+pub(crate) fn innermost(fns: &[FnItem], idx: usize) -> Option<usize> {
     let mut best: Option<usize> = None;
     for (k, f) in fns.iter().enumerate() {
         if f.body_open < idx
