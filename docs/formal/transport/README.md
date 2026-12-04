@@ -146,3 +146,10 @@ Not judged yet: the properties, which `formal properties` translated and wrote (
 a state, each event an event of the chart) and stopped where it asks for TLC; and the bodies, whose
 seams manifest `formal seams` read with no problem in its declaration (it lists the actions of the
 chart no seam covers yet, since the chart imports neither seam) and stopped where it asks for Kani.
+
+## Upstream runs as traces
+
+[upstream-traces.md](upstream-traces.md) is the catalogue of transport behaviours the pinned zenohd
+is recorded doing, the lane that records them (`bx --command upstream-traces`), and how a capture
+maps onto the chart's inputs and seam operations. The judge that reads those captures against the
+model above waits on SCE's ADR for observed-only traces.

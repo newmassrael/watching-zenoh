@@ -19,8 +19,8 @@
 //!    (exit 1), where the script raises and Python prints its traceback before the message.
 //! 3. A test carries only what the listing modes and the selftest read: its claims, its line,
 //!    its `#[ignore]` and reason, its classes and whether it spawns. The module's other
-//!    records (a `none` declaration, a malformed claim line, a claim attached to no test, a
-//!    file's wz binaries, `helper_idents`) feed only the modules that import it, and are left
+//!    records (a `none` declaration, a malformed claim line, a claim attached to no test,
+//!    `helper_idents`) feed only the modules that import it, and are left
 //!    to their ports; the scan still reads those lines as the script does, so what it keeps is
 //!    the same.
 //! 4. Offsets are byte offsets, where the script's are character offsets: each is taken and used
@@ -79,6 +79,9 @@ const WZ_BINARY_ROOTS: &[(&str, &str)] = &[
 
 /// Linking the real zenoh-pico C library in-process.
 const PICO_FFI_CRATE: &str = "zenoh_pico_sys";
+
+/// The package a file that drives no wz binary runs in: the harness's own.
+const IN_PROCESS_PKG: &str = "wz-integration-tests";
 
 /// The proof kinds a claim may name.
 const KINDS: [&str; 11] = [
@@ -218,7 +221,7 @@ const RUST_ESCAPES: [(char, char); 7] = [
 ];
 
 /// Resolve the escapes a Rust string literal carries, line continuation included.
-fn unescape_rust_string(lit: &str) -> String {
+pub(crate) fn unescape_rust_string(lit: &str) -> String {
     let chars: Vec<char> = lit.chars().collect();
     let mut out = String::new();
     let (mut i, n) = (0, chars.len());
@@ -749,11 +752,14 @@ struct TestFn {
 
 /// One file of the corpus.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct CorpusFile {
-    path: String,
-    classes: BTreeSet<&'static str>,
+pub struct CorpusFile {
+    /// Its path, relative to the root.
+    pub path: String,
+    pub classes: BTreeSet<&'static str>,
     spawns_external: bool,
     tests: Vec<TestFn>,
+    /// The wz binaries it drives, sorted, or the harness's own package when it drives none.
+    pub binaries: Vec<&'static str>,
 }
 
 /// The reason `ignore_reason_at` reads, or `before` when it reads none or an empty one
@@ -863,11 +869,17 @@ fn scan_file(path: &str, raw: &str, by_helper: &ByHelper, pkgs_by_helper: &ByHel
         }
         pending.clear();
     }
+    let binaries = if pkgs.is_empty() {
+        vec![IN_PROCESS_PKG]
+    } else {
+        pkgs.into_iter().collect()
+    };
     CorpusFile {
         path: path.to_string(),
         classes,
         spawns_external,
         tests,
+        binaries,
     }
 }
 
@@ -1040,7 +1052,7 @@ fn scan_files(
 }
 
 /// The whole corpus: the harness helpers, then every test source of the integration tests.
-fn scan_all(corpus: &Corpus) -> Result<Vec<CorpusFile>, String> {
+pub fn scan_all(corpus: &Corpus) -> Result<Vec<CorpusFile>, String> {
     let (by_helper, pkgs_by_helper) = helper_classes(corpus)?;
     let paths = test_sources::require(corpus, TESTS_DIR, "the cross-implementation corpus")?;
     scan_files(corpus, &paths, &by_helper, &pkgs_by_helper)
