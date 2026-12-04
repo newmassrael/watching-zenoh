@@ -1732,7 +1732,12 @@ impl<C: ReplySink, P: Storage> ReplyRegistry<C, P> {
         let Some(at) = self.pending.iter().position(|entry| pick(&entry.sink)) else {
             return false;
         };
-        if self.pending.remove(at).deadline_ms == Some(self.due_ms) {
+        let Some(entry) = self.pending.take(at) else {
+            return false;
+        };
+        let held_due = entry.deadline_ms == Some(self.due_ms);
+        drop(entry);
+        if held_due {
             self.rearm_due();
         }
         true
@@ -1809,7 +1814,9 @@ impl<C: ReplySink, P: Storage> ReplyRegistry<C, P> {
             }
             None => return,
         }
-        let mut entry = self.pending.remove(at);
+        let Some(mut entry) = self.pending.take(at) else {
+            return;
+        };
         let held_due = entry.deadline_ms == Some(self.due_ms);
         entry.sink.on_final(rid);
         if held_due {

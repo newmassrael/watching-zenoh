@@ -1291,10 +1291,7 @@ impl<C, P: Storage> SubscriberTable<C, P> {
     /// it move down, so a walk by position (a replay of the session's declarations) keeps its
     /// order; the epoch moves as [`Self::unregister`]'s does.
     pub fn take_at(&mut self, at: usize) -> Option<C> {
-        if at >= self.subscribers.len() {
-            return None;
-        }
-        let removed = self.subscribers.remove(at);
+        let removed = self.subscribers.take(at)?;
         self.epoch = self.epoch.saturating_add(1);
         #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
         if removed.allowed_origin.allows_local() {

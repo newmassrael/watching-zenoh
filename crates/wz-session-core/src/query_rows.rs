@@ -517,7 +517,7 @@ impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
         if hold.holds > 0 || hold.arriving {
             return None;
         }
-        self.holds.remove(at).due
+        self.holds.take(at)?.due
     }
 
     /// How many queries hold a row.
