@@ -301,12 +301,13 @@ impl ToldState {
 
     /// The end told at the callback's drop: the end noted, or the refusal; a get taken and let go
     /// of with no end is told closed, as upstream's close lets go of the gets it still holds; one
-    /// never taken is told nothing.
-    fn told(&self) -> Option<GetOutcome> {
+    /// no engine took, and noted no end of, is refused, as the call that let it go answers an
+    /// error.
+    fn told(&self) -> GetOutcome {
         match self.read() {
-            UNACCEPTED => None,
-            ACCEPTED => Some(GetOutcome::Closed),
-            state => GetOutcome::of(state),
+            UNACCEPTED => GetOutcome::Refused,
+            ACCEPTED => GetOutcome::Closed,
+            state => GetOutcome::of(state).unwrap_or(GetOutcome::Closed),
         }
     }
 }
@@ -560,9 +561,9 @@ impl Drop for ReplyCallback {
     fn drop(&mut self) {
         match self {
             Self::Raw(raw) => {
-                if let (Some(told), Some(end)) = (raw.told, raw.state.told()) {
+                if let Some(told) = raw.told {
                     // SAFETY: `Self::raw_told`'s contract: told once, here, before the drop.
-                    unsafe { told(raw.context, end) };
+                    unsafe { told(raw.context, raw.state.told()) };
                 }
                 if let Some(drop) = raw.drop {
                     // SAFETY: `Self::raw`'s contract: this is its one drop, at the get's end.
@@ -768,8 +769,10 @@ mod tests {
 
     /// The end a told callback is handed: what the engine made of its get, one of a closed set. A
     /// refusal outlives any end noted after it; a get taken and let go of with no end is told
-    /// closed; one never taken is told nothing. Turned red by `ToldState::end` replacing a
-    /// refusal, or `ToldState::told` reading a taken get with no end as anything but closed.
+    /// closed; one never taken, and noted no end of, is told it was refused, as the call that let it
+    /// go answered an error. Turned red by `ToldState::end` replacing a refusal, or
+    /// `ToldState::told` reading a taken get with no end as anything but closed, or an untaken one
+    /// as anything but refused.
     #[test]
     fn a_told_callback_is_handed_its_refusal_or_its_end_or_closed() {
         let told_after = |make: &dyn Fn(&ReplyCallback)| {
@@ -814,8 +817,8 @@ mod tests {
         );
         assert_eq!(
             told_after(&|_| {}),
-            None,
-            "a get never taken is told nothing"
+            Some(GetOutcome::Refused),
+            "a get no engine took, let go of by a call that answers an error"
         );
     }
 

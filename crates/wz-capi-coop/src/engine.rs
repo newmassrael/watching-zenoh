@@ -15370,7 +15370,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // SAFETY: the issue has not cut the get short, so its row stands.
         self.attach_after_issue(unsafe { ask.row_fan() }, *ask.get);
         drop(unbegun);
-        get_outcome(issued, unheld, unsent)
+        let outcome = get_outcome(issued, unheld, unsent);
+        // A get that reached nobody took no row: its callback, let go of with the issue, is told
+        // it was answered, as zenoh-pico ends a get with no peer at once
+        // (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_drop_handler_execute(dropper, arg);`).
+        if let (Ok(0), Some(callback)) = (outcome, ask.callback.as_ref()) {
+            callback.note_end(wz_capi_port::GetOutcome::Answered);
+        }
+        outcome
     }
 
     /// Hold one leg of a get pending under `entry`: the get's row begun at its first leg (its gate,

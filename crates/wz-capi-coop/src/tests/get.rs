@@ -1821,12 +1821,14 @@ fn a_get_is_told_how_it_ended_before_its_callback_is_dropped() {
 }
 
 /// A get whose token was cancelled before it was asked is refused as cancelled and told it was
-/// cancelled, and a get the closed engine refused is told nothing, its refusal being the call's
-/// answer. The CONTROL is the refused get's callback, dropped in the call all the same. Turned red
-/// by the issue dropping a callback its cancelled token never let stand without noting it
-/// (`CoopEngine::hold_leg`), or by a refusal noted as an end the get never had.
+/// cancelled, a get that reached nobody is told it was answered, and a get the closed engine
+/// refused is told it was refused, its refusal being the call's answer. The CONTROLs are the get
+/// that asked nobody, answered `Ok(0)`, and the refused get's callback, dropped in the call all
+/// the same. Turned red by the issue dropping a callback its cancelled token never let stand
+/// without noting it (`CoopEngine::hold_leg`), by a get that reached nobody let go of with no
+/// end noted (`CoopEngine::ask_legs`), or by a refusal told as an end the get never had.
 #[test]
-fn a_get_cancelled_before_it_is_asked_is_told_so_and_a_refused_one_nothing() {
+fn a_get_cancelled_before_it_is_asked_is_told_so_and_a_refused_one_refused() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (_router, engine) = opened(&sim, sim.config(), Command::Silence);
@@ -1837,6 +1839,17 @@ fn a_get_cancelled_before_it_is_asked_is_told_so_and_a_refused_one_nothing() {
         assert!(told.dropped());
         assert_eq!(told.end(), Some(wz_capi_port::GetOutcome::Cancelled));
 
+        let mut alone = remote_get();
+        alone.allowed_destination = wz_session_core::locality::Locality::SessionLocal;
+        let (issued, nobody) = ask_told(&engine, "demo/g/n", &alone, None);
+        assert_eq!(
+            issued,
+            Ok(0),
+            "CONTROL: a get for the session alone asks nobody"
+        );
+        assert!(nobody.dropped(), "and ends before it returns");
+        assert_eq!(nobody.end(), Some(wz_capi_port::GetOutcome::Answered));
+
         SessionDrive::close(&*engine);
         let (issued, refused) = ask_told(&engine, "demo/g/b", &remote_get(), None);
         assert_eq!(issued, Err(Refusal::Closed));
@@ -1844,6 +1857,10 @@ fn a_get_cancelled_before_it_is_asked_is_told_so_and_a_refused_one_nothing() {
             refused.dropped(),
             "CONTROL: its callback was dropped in the call"
         );
-        assert_eq!(refused.end(), None, "a refused get is told no end");
+        assert_eq!(
+            refused.end(),
+            Some(wz_capi_port::GetOutcome::Refused),
+            "a refused get is told it was refused"
+        );
     });
 }
