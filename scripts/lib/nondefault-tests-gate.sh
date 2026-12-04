@@ -561,10 +561,12 @@ object-pool|files::ext_handles_across_threads::"
     # `wz-session-core` and `wz-app-frame`, each a leg below.
     "wz-capi-pico|hook|replay-cache|"
     # The transfer receiver driven from C (`zext_transfer_receiver_*`): the module's unit tests,
-    # the transfer closure's and the view's of it, once with the program's time base, where the
-    # silence test runs, and once without, where any time base is refused by name.
-    "wz-capi-pico|hook|transfer-receiver,time-base|transfer"
+    # once with the program's time base, where the silence test runs, and once without, where any
+    # time base is refused by name; and the view's of the transfer closure and its event
+    # (`additional_view_tests`, whose transfer half is behind the feature).
+    "wz-capi-pico|hook|transfer-receiver,time-base|transfer_receiver::"
     "wz-capi-pico|hook|transfer-receiver|transfer_receiver::"
+    "wz-capi-pico|hook|transfer-receiver|additional_view_tests::"
     # The transfer sender driven from C (`zext_transfer_sender_*`): the module's unit tests and the
     # view's of the publisher it puts on.
     "wz-capi-pico|hook|transfer-sender|transfer_sender"
