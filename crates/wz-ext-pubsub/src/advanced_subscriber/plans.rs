@@ -555,7 +555,7 @@ fn token_zid(hex: &str) -> Option<TimestampZid> {
 }
 
 /// The source an `@adv` publisher token's or a heartbeat's key names, read as `contract`'s
-/// subscriber reads it ([`parse_zenoh_adv_key`], [`parse_pico_adv_key`]): `None` for a key it
+/// subscriber reads it (`parse_zenoh_adv_key`, `parse_pico_adv_key`): `None` for a key it
 /// drops. The late publisher's and the heartbeat's arms both read through this one reader.
 #[cfg(feature = "advanced-recovery")]
 pub fn parse_heartbeat_source(
