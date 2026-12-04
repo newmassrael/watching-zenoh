@@ -2726,6 +2726,9 @@ const TRANSFER_SEGMENTS: &CStr = c"{\"name\":\"t\",\"segments\":{\"fields\":[\
 #[cfg(feature = "transfer-sender")]
 const TRANSFER_SEGMENT_BYTES: usize = 4;
 
+/// pico's `Z_CONGESTION_CONTROL_BLOCK`: a put that waits for room rather than being dropped.
+const CONGESTION_BLOCK: wz_capi_pico::z_congestion_control_t = 1;
+
 /// The storage a reply channel is placed in, aligned as the channel doors ask.
 #[cfg(all(feature = "placed-channels", feature = "query"))]
 #[repr(C, align(16))]
@@ -2786,13 +2789,18 @@ impl Doors {
         )]
         let mut pair = Pair::open(true);
         let ke = view(DATA_KEY);
+        // The segment and transfer rounds put a message's pieces back to back, and a put that
+        // may be dropped under load would leave a round waiting for pieces that never cross.
+        let mut options: wz_capi_pico::z_publisher_options_t = std::mem::zeroed();
+        wz_capi_pico::z_publisher_options_default(&mut options);
+        options.congestion_control = CONGESTION_BLOCK;
         let mut publisher: z_owned_publisher_t = std::mem::zeroed();
         assert_eq!(
             z_declare_publisher(
                 z_session_loan(pair.dialler()),
                 &mut publisher,
                 z_view_keyexpr_loan(&ke),
-                std::ptr::null(),
+                &options,
             ),
             Z_OK,
             "the publisher the doors read and put through is declared"
