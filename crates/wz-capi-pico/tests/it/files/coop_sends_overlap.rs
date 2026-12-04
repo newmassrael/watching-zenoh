@@ -351,14 +351,6 @@ unsafe fn open(endpoint_key: u8, endpoint: &str, mode: &CStr) -> z_owned_session
         Z_OK,
         "the build holds the limits {limits:?}"
     );
-    assert_eq!(
-        wz_capi_pico::config_policy::zext_config_set_policy(
-            z_config_loan_mut(&mut cfg),
-            c"tx-expiry-keeps-session".as_ptr(),
-            c"on".as_ptr()
-        ),
-        Z_OK
-    );
     let endpoint = CString::new(endpoint).unwrap();
     assert_eq!(
         zp_config_insert(z_config_loan_mut(&mut cfg), endpoint_key, endpoint.as_ptr()),
@@ -635,7 +627,6 @@ fn putter(run: &Run, node: usize, putter: usize) -> u64 {
         let block = matches!(call, Call::PutBlock | Call::PublisherBlock);
         let seq = if block { blocked } else { dropped };
         let sent = payload(node, putter, block, seq, sizes.payload_size());
-        let put_started = Instant::now();
         // SAFETY: the session and its publishers are open until every thread has ended.
         let rc = unsafe {
             match call {
@@ -645,24 +636,11 @@ fn putter(run: &Run, node: usize, putter: usize) -> u64 {
                 Call::PublisherDrop => publish(&at.publishers[putter][1], &sent),
             }
         };
-        let took = put_started.elapsed();
         if block {
-            DIAG_BLOCK_MAX_US.fetch_max(took.as_micros() as u64, Ordering::SeqCst);
-        }
-        if block && took > Duration::from_millis(500) {
-            eprintln!(
-                "DIAG slow node {node} putter {putter}: put {blocked} ({call:?}) len {} rc {rc} after {took:?} at {:?}",
-                sent.len(),
-                run.started.elapsed()
+            assert_eq!(
+                rc, Z_OK,
+                "node {node} putter {putter}: the put {blocked} that blocks ({call:?})"
             );
-        }
-        if block && rc != Z_OK {
-            DIAG_BLOCK_FAILED.fetch_add(1, Ordering::SeqCst);
-            eprintln!("DIAG len {}", sent.len());
-            eprintln!("DIAG node {node} putter {putter}: put {blocked} ({call:?}) rc {rc} after {took:?} at {:?}", run.started.elapsed());
-            diag_dump("a put that blocks failed");
-        }
-        if block {
             blocked += 1;
         } else {
             // A put that drops may be refused where its link has no room; no peer counts it.
@@ -671,34 +649,6 @@ fn putter(run: &Run, node: usize, putter: usize) -> u64 {
         beat.end();
     }
     blocked
-}
-
-static DIAG_PORT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
-static DIAG_ONCE: Once = Once::new();
-static DIAG_BLOCK_FAILED: AtomicU64 = AtomicU64::new(0);
-static DIAG_BLOCK_MAX_US: AtomicU64 = AtomicU64::new(0);
-static DIAG_GET_MAX_US: AtomicU64 = AtomicU64::new(0);
-
-fn diag_dump(why: &str) {
-    DIAG_ONCE.call_once(|| {
-        eprintln!("DIAG why {why}");
-        // SAFETY: a process-wide setting with no pointer argument.
-        unsafe {
-            libc::prctl(libc::PR_SET_PTRACER, libc::PR_SET_PTRACER_ANY, 0, 0, 0);
-        }
-        let port = format!(":{:04X}", DIAG_PORT.load(Ordering::SeqCst));
-        let tcp = || {
-            for line in std::fs::read_to_string("/proc/net/tcp")
-                .unwrap_or_default()
-                .lines()
-            {
-                if line.contains(&port) {
-                    eprintln!("DIAG tcp {line}");
-                }
-            }
-        };
-        tcp();
-    });
 }
 
 /// What `node`'s getter came to: the answers its gets were handed, how many it made, and those
@@ -729,7 +679,6 @@ fn getter(run: &Run, node: usize) -> Gets {
                 gets.made
             );
         };
-        DIAG_GET_MAX_US.fetch_max(got.took.as_micros() as u64, Ordering::SeqCst);
         gets.answers += got.answers;
         gets.made += 1;
         if got.took >= GET_TIMEOUT {
@@ -801,7 +750,6 @@ fn sends_that_overlap_on_a_sessions_faces_each_reach_their_peer() {
     let _program = crate::programs::admit();
     report_panics();
     let port = free_port();
-    DIAG_PORT.store(port, Ordering::SeqCst);
     // SAFETY: every handle is made here and let go of once at the end, after every thread ended.
     let nodes: Vec<Node> = (0..NODES).map(|at| unsafe { node(at, port) }).collect();
     // The listener hears every dialler, and every dialler hears the listener.
@@ -872,13 +820,6 @@ fn sends_that_overlap_on_a_sessions_faces_each_reach_their_peer() {
         .sum();
     eprintln!("replies made {made}, refused {refused}, handed to the gets {received}");
     eprintln!("each node's gets: {gets:?}");
-    eprintln!(
-        "DIAG block failed {} block max {:?} get max {:?}",
-        DIAG_BLOCK_FAILED.load(Ordering::SeqCst),
-        Duration::from_micros(DIAG_BLOCK_MAX_US.load(Ordering::SeqCst)),
-        Duration::from_micros(DIAG_GET_MAX_US.load(Ordering::SeqCst))
-    );
-    diag_dump("the end");
     for (node, got) in gets.iter().enumerate() {
         assert!(got.answers > 0, "node {node}: its gets are answered");
         assert_eq!(
