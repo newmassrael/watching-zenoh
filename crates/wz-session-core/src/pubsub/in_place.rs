@@ -1494,6 +1494,7 @@ mod tests {
         tables: &mut NumberTables,
         push: &PushRead<'_>,
     ) -> Vec<(u32, String)> {
+        let keys = crate::bounded::InlineKeys;
         let mut heard = KeysHeard::default();
         let record = InPlaceRecord::of_frame(
             crate::driver_loop::RecordView::Push(push),
@@ -1501,7 +1502,7 @@ mod tests {
             7,
             crate::qos::Priority::DEFAULT,
         );
-        peer.dispatch_record(tables, &mut heard, &record);
+        peer.dispatch_record(&keys, tables, &mut heard, &record);
         heard.0
     }
 
@@ -1526,7 +1527,11 @@ mod tests {
         }
         let bind = |peer: &mut SubscriberPeer, key: &str| {
             let literal = crate::id_map::key_text(key).expect("fits");
-            let _ = crate::id_map::IdMap::bind(&mut peer.naming.aliases_mut(), 5, literal);
+            let _ = crate::id_map::IdMap::bind(
+                &mut peer.naming.aliases_mut(&crate::bounded::InlineKeys),
+                5,
+                literal,
+            );
         };
         bind(&mut peer, "demo/a");
         let built = crate::push_build::build_push_aliased(5, None, b"v").expect("build");
