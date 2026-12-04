@@ -60,7 +60,7 @@ fn answering(
             .upgrade()
             .expect("the engine outlives the calls of its queryables");
         assert_eq!(
-            engine.answer_query(row, query.keyexpr(), &mut |out| answer(query, out)),
+            engine.answer_query(row, query.keyexpr, &mut |out| answer(query, out)),
             Ok(()),
             "the row of a call answers its query"
         );
