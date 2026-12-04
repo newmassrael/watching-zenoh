@@ -289,8 +289,9 @@ fn state_the_time(roots: Option<&'static Trust>) {
 /// material ([`Self::from_session`]), as zenoh-pico makes each link of its endpoint's keys merged
 /// over the session's (`vendor/zenoh-pico/src/link/unicast/tls.c` @
 /// `static _z_config_t _z_tls_merge_config(`). A dial finds it by
-/// the endpoint the stack dials (`StreamDial::dial_for`), so two endpoints of one address, or a
-/// host name and an address it resolves to, each take their own; a listen finds it by the
+/// the endpoint the stack dials (`StreamDial::dial_for`), the row of the session's that holds it
+/// and its text, so two endpoints of one address, a host name and an address it resolves to, or
+/// two locators that differ only in their config, each take their own; a listen finds it by the
 /// address it binds, which no two listeners share.
 #[derive(Clone)]
 pub struct HostTls<D, C> {
@@ -298,10 +299,9 @@ pub struct HostTls<D, C> {
     dial_roots: Option<&'static Trust>,
     listener: Option<TlsDial<D, ClockedAccept<C>>>,
     listen_roots: Option<&'static Trust>,
-    /// The dial of each endpoint that stated material of its own, by the endpoint's text as the
-    /// engine is handed it: `None` when that material has no roots, so the dial is refused as the
-    /// session's is.
-    own_dials: Vec<(String, Option<OwnDial<D>>)>,
+    /// The dial of each endpoint that stated material of its own, by the endpoint's row and its
+    /// text as the engine is handed it.
+    own_dials: Vec<EndpointDial<D>>,
     /// The listener of each endpoint that stated material of its own, by the address it names:
     /// `None` when that material has no certificate chain and key.
     own_listens: Vec<(SocketAddr, Option<OwnListen<D, C>>)>,
@@ -309,6 +309,26 @@ pub struct HostTls<D, C> {
 
 /// A dialer's half of the channel and the roots it verifies the server against.
 type OwnDial<D> = (TlsDial<D>, &'static Trust);
+
+/// The dial of one endpoint of the session's own that stated material of its own.
+#[derive(Clone)]
+struct EndpointDial<D> {
+    /// The endpoint's row among those the session dials.
+    row: usize,
+    /// The endpoint's text as the engine is handed it.
+    endpoint: String,
+    /// The dial its material makes: `None` when that material has no roots, so the dial is
+    /// refused as the session's is.
+    dial: Option<OwnDial<D>>,
+}
+
+impl<D> EndpointDial<D> {
+    /// Whether this is the dial of `peer`: the session's own endpoint in its row, by the text the
+    /// row holds. A dial no row holds is no endpoint's of these.
+    fn is_of(&self, peer: DialPeer<'_>) -> bool {
+        peer.row() == Some(self.row) && peer.endpoint() == self.endpoint
+    }
+}
 
 /// A listener's half of the channel and the roots it verifies a client against.
 type OwnListen<D, C> = (TlsDial<D, ClockedAccept<C>>, Option<&'static Trust>);
@@ -374,7 +394,11 @@ where
                         (Some(dial), Some(roots)) => Some((dial, roots)),
                         _ => None,
                     };
-                    made.own_dials.push((own.endpoint.clone(), dial));
+                    made.own_dials.push(EndpointDial {
+                        row: own.row,
+                        endpoint: own.endpoint.clone(),
+                        dial,
+                    });
                 }
                 TlsRole::Listen => {
                     let Ok(Locator::Ip(at)) = parse_listen_locator(&own.endpoint) else {
@@ -467,19 +491,14 @@ where
     }
 
     /// The dial of a link of `peer`'s endpoint and the roots it verifies against: the endpoint's
-    /// own when its locator stated material, the session's otherwise, and for a dial no endpoint
-    /// names.
+    /// own when its locator stated material, the session's otherwise, and for a dial no row of the
+    /// session's holds.
     fn material_of(
         &self,
         peer: DialPeer<'_>,
     ) -> Result<(&TlsDial<D>, Option<&'static Trust>), LinkOpenError> {
-        let endpoint = peer.endpoint();
-        if let Some((_, own)) = self
-            .own_dials
-            .iter()
-            .find(|(own, _)| !endpoint.is_empty() && own == endpoint)
-        {
-            let (dial, roots) = own.as_ref().ok_or(LinkOpenError::Unsupported)?;
+        if let Some(own) = self.own_dials.iter().find(|own| own.is_of(peer)) {
+            let (dial, roots) = own.dial.as_ref().ok_or(LinkOpenError::Unsupported)?;
             return Ok((dial, Some(*roots)));
         }
         let dialer = self.dialer.as_ref().ok_or(LinkOpenError::Unsupported)?;
@@ -490,7 +509,7 @@ where
     pub fn carries_any(&self) -> bool {
         self.dialer.is_some()
             || self.listener.is_some()
-            || self.own_dials.iter().any(|(_, own)| own.is_some())
+            || self.own_dials.iter().any(|own| own.dial.is_some())
             || self.own_listens.iter().any(|(_, own)| own.is_some())
     }
 
@@ -724,5 +743,29 @@ mod tests {
             Err(TlsError::OutOfMemory)
         );
         assert_eq!(again.get(), None);
+    }
+
+    /// An endpoint's own dial is found by the row of the session's that holds it and the text that
+    /// row holds: not by another row of the same text, which two locators that differ only in
+    /// their config are, nor by a dial no row holds. Turned red by a dial found by its text alone.
+    #[test]
+    fn an_endpoints_own_dial_is_found_by_its_row_and_its_text() {
+        const AT: &str = "tls/127.0.0.1:7447";
+        let own = EndpointDial::<()> {
+            row: 1,
+            endpoint: String::from(AT),
+            dial: None,
+        };
+        assert!(own.is_of(DialPeer::in_row(AT, 1)));
+        assert!(
+            !own.is_of(DialPeer::in_row(AT, 0)),
+            "another row of one text"
+        );
+        assert!(!own.is_of(DialPeer::of(AT)), "a dial no row holds");
+        assert!(
+            !own.is_of(DialPeer::in_row("tls/127.0.0.1:7448", 1)),
+            "another text in the row"
+        );
+        assert!(!own.is_of(DialPeer::NONE));
     }
 }

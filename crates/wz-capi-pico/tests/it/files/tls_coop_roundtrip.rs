@@ -18,7 +18,7 @@
 //! open a dial, its name-check key stands over the session's, and its mutual TLS keys present the
 //! client's certificate. A locator that names a host is resolved and dialled at its addresses,
 //! the certificate checked against the name written; and each endpoint's own keys make its
-//! dial, though two endpoints reach one address.
+//! dial, though two endpoints reach one address or differ only in their config.
 //!
 //! RED reproduction (proof it binds to the resolution and the provider): with the open's `tls`
 //! left out of `HostTls::from_config` (the links built without `with_tls`), the `tls/` endpoint is
@@ -685,6 +685,61 @@ fn two_dial_locators_of_one_address_each_take_their_own_keys() {
         let mut cfg: z_owned_config_t = std::mem::zeroed();
         assert_eq!(z_config_default(&mut cfg), Z_OK);
         for endpoint in [&by_address, &by_name] {
+            insert(
+                &mut cfg,
+                Z_CONFIG_CONNECT_KEY,
+                &CString::new(endpoint.as_str()).unwrap(),
+            );
+        }
+        let (mut client, rc) = open(cfg);
+        assert_eq!(rc, Z_OK, "the second locator's own roots open the session");
+        let (heard_by_listener, mut listener_sub) = hearing(&listener);
+        assert!(
+            put_until_seen(&client, c"demo/from/client", &heard_by_listener),
+            "a put reaches the listener over the second locator's channel"
+        );
+
+        z_undeclare_subscriber(z_subscriber_move(&mut listener_sub));
+        close_session(&mut client);
+        close_session(&mut listener);
+    }
+}
+
+/// Two dial locators of one address that differ only in their config, which the engine is handed
+/// as one text, are each dialled with their own keys, as zenoh-pico makes each link of its own
+/// endpoint's keys (`vendor/zenoh-pico/src/link/unicast/tls.c` @
+/// `static _z_config_t _z_tls_merge_config(`): the one the open dials first (the last inserted)
+/// trusts a stranger and is refused, and the second, which trusts the listener, opens the session.
+/// The CONTROL: the first locator alone does not open. Turned red by an endpoint's keys found by
+/// the text the engine is handed, where the second dial takes the first's roots.
+#[test]
+fn two_dial_locators_that_differ_only_in_their_config_each_take_their_own_keys() {
+    let _program = crate::programs::admit();
+    let scratch = Scratch::new("one-text");
+    unsafe {
+        let (cert, key) = localhost_cert_key_pem();
+        let (stranger, _) = localhost_cert_key_pem();
+        let port = free_port();
+        let mut listener = listen(port, &cert, &key);
+        let strange = scratch.file("stranger.pem", &stranger);
+        let trusted = scratch.file("listener.pem", &cert);
+        let of_roots = |roots: &CString| {
+            format!(
+                "tls/127.0.0.1:{port}#root_ca_certificate={};verify_name_on_connect=0",
+                roots.to_str().unwrap()
+            )
+        };
+        let (first, second) = (of_roots(&strange), of_roots(&trusted));
+
+        let (_session, rc) = dial_with(&first, &[]);
+        assert_ne!(
+            rc, Z_OK,
+            "the first locator's roots do not vouch for the listener"
+        );
+
+        let mut cfg: z_owned_config_t = std::mem::zeroed();
+        assert_eq!(z_config_default(&mut cfg), Z_OK);
+        for endpoint in [&second, &first] {
             insert(
                 &mut cfg,
                 Z_CONFIG_CONNECT_KEY,

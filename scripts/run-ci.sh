@@ -13716,12 +13716,12 @@ layer_c1co_pico_client_dials_a_listener() {
     # the library's host layer reads; a dial that trusts another certificate, or names an empty
     # roots file or none, does not open; the server's name is checked unless a key turns it off; a
     # locator's own keys make its dial and its listen; a locator that names a host is resolved and
-    # checked against that name; and two locators of one address each take their own keys.
-    # `tls-mbedtls` is the cooperative engine's secure channel (Mbed TLS built from the pinned
-    # submodules), so there is no tokio engine in this build; with the link left out of the stack
-    # the listener itself is refused and all eleven tests fail.
+    # checked against that name; and two locators of one address, or that differ only in their
+    # config, each take their own keys. `tls-mbedtls` is the cooperative engine's secure channel
+    # (Mbed TLS built from the pinned submodules), so there is no tokio engine in this build; with
+    # the link left out of the stack the listener itself is refused and all twelve tests fail.
     wz_test_args wz-capi-pico tls_coop_roundtrip
-    _runci_guarded_test "C1co tls os-host" 11 \
+    _runci_guarded_test "C1co tls os-host" 12 \
         cargo test -p wz-capi-pico --no-default-features \
         --features "tls-mbedtls,peer,multi-thread,link-udp,object-pool" \
         "${WZ_TEST_ARGS[@]}" || return 1

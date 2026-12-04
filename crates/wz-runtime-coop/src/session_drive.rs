@@ -1778,10 +1778,10 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         self.begin_initiator_for(to, peer)
     }
 
-    /// The dial of `endpoint` (`crate::dial`) over the stack a link stated to ride `carrier`
-    /// rides (`link-settings`). The provided form dials over these links whatever is stated: a
-    /// stack of one network carries every link of its session, and the open refused a statement
-    /// that names another (`crate::either_links::EitherLinks::Both` routes each).
+    /// The dial of `peer`'s endpoint (`crate::dial`) over the stack a link stated to ride
+    /// `carrier` rides (`link-settings`). The provided form dials over these links whatever is
+    /// stated: a stack of one network carries every link of its session, and the open refused a
+    /// statement that names another (`crate::either_links::EitherLinks::Both` routes each).
     #[cfg(all(
         feature = "link-settings",
         feature = "alloc",
@@ -1789,14 +1789,14 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
     ))]
     fn begin_dial_on(
         &self,
-        endpoint: &str,
+        peer: crate::stream_link::DialPeer<'_>,
         carrier: wz_session_core::link_settings::LinkCarrier,
     ) -> Result<crate::dial::Begun<Self::Dial>, crate::transport::Refusal>
     where
         Self: Sized,
     {
         let _ = carrier;
-        crate::dial::begin::<N, Self>(endpoint, self)
+        crate::dial::begin::<N, Self>(peer, self)
     }
 
     /// [`Self::open_listener`] over the stack a link stated to ride `carrier` rides

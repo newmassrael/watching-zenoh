@@ -50,7 +50,6 @@ use crate::session_drive::{
 };
 #[cfg(feature = "listen")]
 use crate::session_drive::{LinkListener, Locator, PortOpen};
-#[cfg(feature = "dial-in-flight")]
 use crate::stream_link::DialPeer;
 use crate::sync::{FacePlace, Lend, LockKind, PlaceHold};
 use crate::transport::Refusal;
@@ -1932,7 +1931,7 @@ impl<D> Dial<D> {
         let answer = self.pending.poll();
         #[cfg(feature = "dial-in-flight")]
         if let Some(Err(refused)) = answer {
-            let peer = DialPeer::of(endpoint_text(&self.named, row, texts));
+            let peer = dial_peer(&self.named, row, texts);
             return match self
                 .walk
                 .pass_on::<N, L>(links, &self.pending, refused, peer)
@@ -1976,6 +1975,24 @@ fn endpoint_text<'a, Q: Storage>(
     #[cfg(not(feature = "listen"))]
     let DialNamed {} = named;
     texts.dial_text(row)
+}
+
+/// The endpoint a dial that holds `named` reaches, as each address of it is begun: the one it
+/// names apart, which no row of the session's holds, or the session's own in `row`, read in
+/// `texts`.
+#[cfg(feature = "dial-in-flight")]
+fn dial_peer<'a, Q: Storage>(
+    named: &'a DialNamed,
+    row: usize,
+    texts: &'a EndpointTexts<Q>,
+) -> DialPeer<'a> {
+    #[cfg(feature = "listen")]
+    if let Some(text) = &named.text {
+        return DialPeer::of(text);
+    }
+    #[cfg(not(feature = "listen"))]
+    let DialNamed {} = named;
+    DialPeer::in_row(texts.dial_text(row), row)
 }
 
 /// The answer of a face's dial under way: the link it made, the refusal, or `None` while it is
@@ -2978,15 +2995,16 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         freed.then_some(id)
     }
 
-    /// Begin a dial of `endpoint` over these links, which the network answers later: of the
-    /// address it names, or of the first address of the host it names that the network begins,
-    /// the rest kept for the dial to pass to with `dial-in-flight` ([`crate::dial`]). Refused with
-    /// why when the endpoint does not read, names a host no dial of a name reaches over these
-    /// links, or the network refuses every address at once; the caller names the endpoint.
+    /// Begin a dial of `peer`'s endpoint over these links, which the network answers later: of
+    /// the address it names, or of the first address of the host it names that the network
+    /// begins, the rest kept for the dial to pass to with `dial-in-flight` ([`crate::dial`]).
+    /// Refused with why when the endpoint does not read, names a host no dial of a name reaches
+    /// over these links, or the network refuses every address at once; the caller names the
+    /// endpoint.
     // Always inlined: the dial's one body is `crate::dial::begin`, out of line and cold.
     #[inline(always)]
-    pub fn begin_dial(&self, endpoint: &str) -> Result<Begun<L::Dial>, Refusal> {
-        crate::dial::begin::<N, L>(endpoint, &self.links)
+    pub fn begin_dial(&self, peer: DialPeer<'_>) -> Result<Begun<L::Dial>, Refusal> {
+        crate::dial::begin::<N, L>(peer, &self.links)
     }
 
     /// [`Self::begin_dial`] over the stack a link stated to ride `carrier` rides
@@ -2995,10 +3013,10 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
     #[inline(always)]
     pub fn begin_dial_on(
         &self,
-        endpoint: &str,
+        peer: DialPeer<'_>,
         carrier: wz_session_core::link_settings::LinkCarrier,
     ) -> Result<Begun<L::Dial>, Refusal> {
-        self.links.begin_dial_on(endpoint, carrier)
+        self.links.begin_dial_on(peer, carrier)
     }
 
     /// Hold a row for each of the `rows` ports the session's configuration lists, as the open
@@ -4321,8 +4339,8 @@ mod tests {
             self.links.advance_face_id();
         }
 
-        fn begin_dial(&self, endpoint: &str) -> Result<Begun<L::Dial>, Refusal> {
-            self.links.begin_dial(endpoint)
+        fn begin_dial(&self, peer: DialPeer<'_>) -> Result<Begun<L::Dial>, Refusal> {
+            self.links.begin_dial(peer)
         }
 
         fn place_face(&mut self, at: usize, face: F) -> Result<(), F> {
@@ -4792,6 +4810,7 @@ mod tests {
         says: alloc::vec::Vec<(core::net::SocketAddr, Says)>,
         dialled: core::cell::RefCell<alloc::vec::Vec<core::net::SocketAddr>>,
         peers: core::cell::RefCell<alloc::vec::Vec<alloc::string::String>>,
+        rows: core::cell::RefCell<alloc::vec::Vec<Option<usize>>>,
     }
 
     impl Hosts {
@@ -4800,6 +4819,7 @@ mod tests {
                 says: says.to_vec(),
                 dialled: core::cell::RefCell::new(alloc::vec::Vec::new()),
                 peers: core::cell::RefCell::new(alloc::vec::Vec::new()),
+                rows: core::cell::RefCell::new(alloc::vec::Vec::new()),
             }
         }
     }
@@ -4860,6 +4880,7 @@ mod tests {
             peer: crate::stream_link::DialPeer<'_>,
         ) -> Result<Answer, LinkOpenError> {
             self.peers.borrow_mut().push(peer.endpoint().into());
+            self.rows.borrow_mut().push(peer.row());
             self.begin_initiator(to)
         }
 
@@ -4882,7 +4903,7 @@ mod tests {
     /// A named host's dial begun on `hosts` (`crate::dial::begin`): its first address the
     /// network begins, and the rest; or why none began.
     fn named_dial(hosts: &Hosts) -> Result<Dial<Answer>, Refusal> {
-        crate::dial::begin::<OneTask, Hosts>(NAMED, hosts).map(Dial::begun)
+        crate::dial::begin::<OneTask, Hosts>(DialPeer::of(NAMED), hosts).map(Dial::begun)
     }
 
     /// The loopback addresses a name stands for, IPv6 first as a resolver sorts them.
@@ -4922,28 +4943,32 @@ mod tests {
     }
 
     /// Every address of a host is begun as an address of the endpoint dialled, the one a refusal
-    /// under way passes to as the first, so a secure channel checks each by the name written:
-    /// the endpoint is read from the session's row the dial reaches. Turned red by an address begun
-    /// with no endpoint (`SessionLinks::begin_initiator` called by `crate::dial::begin`, or
-    /// `HostWalk::pass_on` handed no peer), or by a next address begun as another row's.
+    /// under way passes to as the first, so a secure channel checks each by the name written and
+    /// makes it of that endpoint's material: the endpoint is read from the session's row the dial
+    /// reaches, and named by that row, though another row holds the same text. Turned red by an
+    /// address begun with no endpoint (`SessionLinks::begin_initiator` called by
+    /// `crate::dial::begin`, or `HostWalk::pass_on` handed no peer), or by a next address begun
+    /// as another row's.
     #[cfg(feature = "dial-in-flight")]
     #[test]
     fn every_address_of_a_host_is_dialled_as_its_endpoint() {
         const TLS: &str = "tls/router.example:7447";
         let (v6, v4) = loopbacks();
         let hosts = Hosts::new(&[(v6, Says::Refused), (v4, Says::UnderWay)]);
-        let Ok(begun) = crate::dial::begin::<OneTask, Hosts>(TLS, &hosts) else {
+        let begun = crate::dial::begin::<OneTask, Hosts>(DialPeer::in_row(TLS, 1), &hosts);
+        let Ok(begun) = begun else {
             panic!("the first address is begun");
         };
         let mut dial = Dial::begun(begun);
         let mut texts = EndpointTexts::counted(2, 0);
-        assert_eq!(texts.write_dial(NAMED), Ok(0));
+        assert_eq!(texts.write_dial(TLS), Ok(0));
         assert_eq!(texts.write_dial(TLS), Ok(1));
         assert!(dial
             .answer_on::<OneTask, Hosts, OnUse>(&hosts, 1, &texts)
             .is_none());
         assert_eq!(*hosts.dialled.borrow(), vec![v6, v4]);
         assert_eq!(*hosts.peers.borrow(), [TLS, TLS]);
+        assert_eq!(*hosts.rows.borrow(), [Some(1), Some(1)], "the row dialled");
         assert_eq!(
             crate::stream_link::DialPeer::of(TLS).host_name(),
             Some("router.example"),
@@ -5003,7 +5028,9 @@ mod tests {
 
         let (_, v4) = loopbacks();
         let hosts = Hosts::new(&[(v4, Says::UnderWay)]);
-        let Ok(begun) = crate::dial::begin::<OneTask, Hosts>("tcp/127.0.0.1:7447", &hosts) else {
+        let Ok(begun) =
+            crate::dial::begin::<OneTask, Hosts>(DialPeer::of("tcp/127.0.0.1:7447"), &hosts)
+        else {
             panic!("an address is dialled");
         };
         assert!(begun.pending.0.is_none(), "under way at the address");
@@ -5019,14 +5046,17 @@ mod tests {
         assert!(nowhere.dialled.borrow().is_empty());
 
         let hosts = Hosts::new(&[(v4, Says::UnderWay)]);
-        let tls = crate::dial::begin::<OneTask, Hosts>("tls/router.example:7447", &hosts);
+        let tls =
+            crate::dial::begin::<OneTask, Hosts>(DialPeer::of("tls/router.example:7447"), &hosts);
         assert!(tls.is_ok(), "a tls/ host is dialled");
         assert_eq!(*hosts.dialled.borrow(), vec![v4]);
         assert_eq!(*hosts.peers.borrow(), ["tls/router.example:7447"]);
 
         let faces = supervisor(Link::Idle, 1);
         assert_eq!(
-            faces.begin_dial("tcp/router.example:7447").err(),
+            faces
+                .begin_dial(DialPeer::of("tcp/router.example:7447"))
+                .err(),
             Some(Refusal::Locator(DialRefused::NoResolver))
         );
     }

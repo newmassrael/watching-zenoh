@@ -913,7 +913,7 @@ where
     #[cfg(all(feature = "link-settings", target_has_atomic = "ptr"))]
     fn begin_dial_on(
         &self,
-        endpoint: &str,
+        peer: DialPeer<'_>,
         carrier: LinkCarrier,
     ) -> Result<crate::dial::Begun<Self::Dial>, crate::transport::Refusal>
     where
@@ -921,12 +921,12 @@ where
     {
         match self {
             Self::Both(both) if BothStacks::<A, B>::rides_program(carrier) => {
-                crate::dial::begin::<N, B>(endpoint, &both.program)
+                crate::dial::begin::<N, B>(peer, &both.program)
                     .map(|begun| sided(begun, EitherDial::Right))
             }
-            Self::Both(both) => crate::dial::begin::<N, A>(endpoint, &both.system)
+            Self::Both(both) => crate::dial::begin::<N, A>(peer, &both.system)
                 .map(|begun| sided(begun, EitherDial::Left)),
-            _ => crate::dial::begin::<N, Self>(endpoint, self),
+            _ => crate::dial::begin::<N, Self>(peer, self),
         }
     }
 
@@ -1358,8 +1358,10 @@ mod tests {
         assert!(Resolving::Left(Second).resolves());
         let chosen = Resolving::Right(First);
         assert!(!chosen.resolves(), "the chosen stack has no resolver");
-        let begun =
-            crate::dial::begin::<crate::link_cells::OneTask, _>("udp/10.0.0.7:7447", &chosen);
+        let begun = crate::dial::begin::<crate::link_cells::OneTask, _>(
+            DialPeer::of("udp/10.0.0.7:7447"),
+            &chosen,
+        );
         assert!(
             matches!(
                 begun,
@@ -1731,12 +1733,14 @@ mod tests {
         fn a_dial_opens_over_the_stack_its_endpoint_states() {
             let links = both();
             let endpoint = "udp/10.0.0.7:7447";
-            let Ok(begun) = links.begin_dial_on(endpoint, LinkCarrier::System) else {
+            let Ok(begun) = links.begin_dial_on(DialPeer::of(endpoint), LinkCarrier::System) else {
                 panic!("the system's stack dials udp/");
             };
             assert!(matches!(begun.pending, EitherDial::Left(_)));
             assert!(
-                links.begin_dial_on(endpoint, LinkCarrier::Program).is_err(),
+                links
+                    .begin_dial_on(DialPeer::of(endpoint), LinkCarrier::Program)
+                    .is_err(),
                 "the program's transport refuses every dial"
             );
             assert!(matches!(

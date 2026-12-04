@@ -240,23 +240,49 @@ pub trait StreamSocket: Sized {
 /// of its locator (`vendor/zenoh-pico/src/link/transport/upper/tls_stream.c` @
 /// `mbedret = mbedtls_ssl_set_hostname(&sock->_tls_ctx->_ssl, hostname);`), and finds the
 /// material of the endpoint and not of whichever endpoint shares its address.
+///
+/// The row is the endpoint's identity among the session's own: the text a row holds is what the
+/// link reads, and two endpoints the config states apart (two locators that differ only in the
+/// config a link's material was read from) can hold one text, each with material of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DialPeer<'a> {
     endpoint: &'a str,
+    row: Option<usize>,
 }
 
 impl<'a> DialPeer<'a> {
     /// A dial no endpoint of a session names: a link opened at an address alone.
-    pub const NONE: DialPeer<'static> = DialPeer { endpoint: "" };
+    pub const NONE: DialPeer<'static> = DialPeer {
+        endpoint: "",
+        row: None,
+    };
 
-    /// The dial of `endpoint`, the text the session's row holds.
+    /// The dial of `endpoint`, which no row of the session's own endpoints holds: one the
+    /// session was handed apart from its config, or found.
     pub const fn of(endpoint: &'a str) -> Self {
-        Self { endpoint }
+        Self {
+            endpoint,
+            row: None,
+        }
+    }
+
+    /// The dial of the session's own endpoint in `row` of those it dials, whose text is
+    /// `endpoint`.
+    pub const fn in_row(endpoint: &'a str, row: usize) -> Self {
+        Self {
+            endpoint,
+            row: Some(row),
+        }
     }
 
     /// The endpoint dialled; empty for [`Self::NONE`].
     pub fn endpoint(&self) -> &'a str {
         self.endpoint
+    }
+
+    /// The row of the session's own endpoints the dial is of; `None` for one no row holds.
+    pub fn row(&self) -> Option<usize> {
+        self.row
     }
 
     /// The host name the endpoint names, read as the dial reads it for the resolver

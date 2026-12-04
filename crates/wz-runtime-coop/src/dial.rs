@@ -238,16 +238,17 @@ impl<D> Begun<D> {
     }
 }
 
-/// Begin a dial of `endpoint` over `links`, which the network answers later: of the address it
-/// names, or of the first address of the host it names that the network begins, the rest kept
-/// for the dial to pass to with `dial-in-flight`. Refused with why ([`DialAsk::Refused`]): the
-/// dial is handed a text and not told which endpoint it is, so its caller, which knows, names the
+/// Begin a dial of `peer`'s endpoint over `links`, which the network answers later: of the
+/// address it names, or of the first address of the host it names that the network begins, the
+/// rest kept for the dial to pass to with `dial-in-flight`. Each address is begun as an address
+/// of `peer`, the endpoint and the row of the session's that holds it, so the stack makes the link
+/// of that endpoint's material. Refused with why ([`DialAsk::Refused`]): the caller names the
 /// endpoint in the refusal it makes of it. The shell of [`dial_step`] over the stack: it does what
 /// the dial asks and nothing else, so its body is the stack's two calls and the loop.
 #[cold]
 #[inline(never)]
 pub(crate) fn begin<N: CountKind, L: SessionLinks<N>>(
-    endpoint: &str,
+    peer: DialPeer<'_>,
     links: &L,
 ) -> Result<Begun<L::Dial>, Refusal> {
     #[cfg(feature = "dial-address-reader")]
@@ -255,8 +256,7 @@ pub(crate) fn begin<N: CountKind, L: SessionLinks<N>>(
     // A build without the reader holds the policy off alone.
     #[cfg(not(feature = "dial-address-reader"))]
     let reads_addresses = false;
-    let plan = LinkPlan::new(endpoint, links.resolves(), reads_addresses);
-    let peer = DialPeer::of(endpoint);
+    let plan = LinkPlan::new(peer.endpoint(), links.resolves(), reads_addresses);
     let mut at = DialCursor::START;
     let mut last = None;
     loop {
