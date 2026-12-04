@@ -106,6 +106,12 @@ so the twin, which leaves that capability off, links no declaration's job
 (`advanced_subscriber::host::periodic_job`, a forbid row of the twin and a require row of the
 zenoh-c default) and no walk of the state's over every source for it; the Rust host links both.
 
+`NumberOrder` (S9-1c) the same: `number-after-time` and `number-before-time`, read through
+`NumberOrder::linked` in the one put body. The pico door's `advanced` turns on the number before the
+time and its `advanced-number-after-time` the order after it; the zenoh-c door and the Rust host
+hand the order after it alone. The arm each order removes is a few instructions in the put body,
+with no body of its own for a cost row to read by name, so the size lane alone judges this step.
+
 ## 4. Steps
 
 Each step is one commit, kept only when the twin's `.text` falls and the client's does not rise.
