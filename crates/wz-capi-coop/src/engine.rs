@@ -9802,7 +9802,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         #[cfg(wz_on_use)]
         let (runtime, local) = tables
             .made(clock.clone())
-            .ok_or_else(|| heap_refused(tables.rows().reserved_bytes()))?;
+            .ok_or_else(|| heap_refused(RuntimeTables::ROWS.reserved_bytes()))?;
         // The runtime is the session's alone: it and its local set go into the `Core` made below
         // and into no other value, the opening frame owns them until the `Core` is behind its
         // `CoreLock`, and from then on every spawn, pass and handle of its tasks is reached under
