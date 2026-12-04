@@ -97,32 +97,9 @@ type Tables = SessionTables<Calls>;
 
 /// What the tests read the tables by apart from what the session asks of them.
 impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
-    /// The one table of entities itself, apart from its rows: its bound and its memory.
-    pub(crate) fn subscribers_table(&self) -> &Subscribers<F, P> {
-        &self.subscribers
-    }
-
-    /// The write filters, on tables that keep them.
-    fn write_filters(&self) -> WriteFiltersRef<'_, P> {
-        self.kept_write_filters()
-            .expect("the tables keep write filters")
-    }
-
-    /// The matching listeners, on tables that keep them.
-    fn matching_listeners(&self) -> MatchingListenersRef<'_, F> {
-        self.kept_matching()
-            .expect("the tables keep matching listeners")
-    }
-
     /// The key expressions the session declared, as the id space a peer's key is resolved in.
     fn declared_space(&self) -> crate::wireexpr_resolve::OwnSpace<'_, P> {
         crate::wireexpr_resolve::OwnSpace::of_keyexprs(self.keyexprs())
-    }
-
-    /// The pending gets, on tables that keep them.
-    fn pending_gets(&self) -> PendingGetsRef<'_, F, P> {
-        self.kept_pending_gets()
-            .expect("the tables keep pending gets")
     }
 
     /// The liveliness subscribers lent to be told, apart from any key space.

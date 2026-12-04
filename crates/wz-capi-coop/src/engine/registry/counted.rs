@@ -135,7 +135,7 @@ mod tests {
         let app = AppHold::counted(keys, rows, &limits).expect("the build's limits admit its own");
         let mut sets = super::super::Sets::counted(keys, &plan.peers(), &limits);
         let tables = &app.tables;
-        assert_eq!(tables.keyexprs().capacity(), rows.keyexprs);
+        assert_eq!(tables.keyexprs_table().capacity(), rows.keyexprs);
         // The one table of entities holds the liveliness subscribers', the tokens' and the
         // queryables' rows too.
         let liveliness = if cfg!(feature = "liveliness") {
@@ -149,11 +149,11 @@ mod tests {
             0
         };
         assert_eq!(
-            tables.subscribers().capacity(),
+            tables.subscribers_table().capacity(),
             rows.subscribers + liveliness + queryables
         );
         assert!(
-            !tables.keyexprs().holds_rows() && !tables.subscribers().holds_rows(),
+            !tables.keyexprs_table().holds_rows() && !tables.subscribers_table().holds_rows(),
             "no table of the application's took a row"
         );
         assert_eq!(sets.face_places(), 1, "the dial face's place alone");

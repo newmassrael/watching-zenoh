@@ -2362,7 +2362,11 @@ mod tests {
         unsafe { wz_session_core::key_arena::place_region(region, keys, &LINES) };
         // SAFETY: the tables field alone; the rows and the key arena are reached only through the
         // tables from here on.
-        test(unsafe { &mut *addr_of_mut!((*at).tables) });
+        let tables = unsafe { &mut *addr_of_mut!((*at).tables) };
+        // SAFETY: the rows field of the block, apart from the tables, of zero bytes; the block stays
+        // until the tables are dropped below, and the pointer is the block's, made of no reference.
+        unsafe { tables.lend_rows(NonNull::new_unchecked(addr_of_mut!((*at).rows))) };
+        test(tables);
         // SAFETY: the tables are dropped once, in place, while the key arena their keys lie in is
         // still in the block; then the block goes back with its layout.
         unsafe {

@@ -6419,6 +6419,18 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
+    /// The key expressions' table itself, apart from its rows: its bound and whether it took the
+    /// memory of its rows. Its rows are read through [`Self::keyexprs`].
+    pub fn keyexprs_table(&self) -> &Keyexprs<P> {
+        &self.keyexprs
+    }
+
+    /// The one table of entities itself, apart from its rows: its bound and whether it took the
+    /// memory of its rows. Its rows are read through [`Self::subscribers`].
+    pub fn subscribers_table(&self) -> &Subscribers<F, P> {
+        &self.subscribers
+    }
+
     /// The write filters' table itself, apart from its rows, where the tables keep one: what its
     /// room is read off.
     fn write_filters_table(&self) -> Option<&WriteFilters<P>> {
@@ -6480,6 +6492,28 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             <F::GetPresence as Presence>::get_mut::<PendingGets<F, P>>(&mut self.pending_gets)?
                 .lend(lend),
         )
+    }
+}
+
+impl<F: RowCallbacks<FilterPresence = Present>, P: Storage> SessionTables<F, P> {
+    /// The write filters, on tables whose callbacks keep them.
+    pub fn write_filters(&self) -> WriteFiltersRef<'_, P> {
+        let lend = self.write_filters_lend();
+        self.write_filters.lend_ref(lend)
+    }
+
+    /// The matching listeners, on tables whose callbacks keep write filters.
+    pub fn matching_listeners(&self) -> MatchingListenersRef<'_, F> {
+        let lend = self.matching_lend();
+        self.matching.lend_ref(lend)
+    }
+}
+
+impl<F: RowCallbacks<GetPresence = Present>, P: Storage> SessionTables<F, P> {
+    /// The pending gets, on tables whose callbacks keep them.
+    pub fn pending_gets(&self) -> PendingGetsRef<'_, F, P> {
+        let lend = self.pending_gets_lend();
+        self.pending_gets.lend_ref(lend)
     }
 }
 

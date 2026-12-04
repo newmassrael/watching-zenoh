@@ -108,10 +108,14 @@ impl<Rec> RegistryRegion<Rec> {
         tables: &TableRows,
     ) -> RegionField<AppHold> {
         // SAFETY: the caller's contract. Every field of the half holds its value already: the
-        // application's tables at zero bytes.
+        // application's tables at zero bytes. Their rows are the region's, beside the half and
+        // apart from it, reached through the region's pointer and by nothing but the tables, and
+        // stay where they are while the handle stands.
         unsafe {
             let app = addr_of_mut!((*at.as_ptr()).app).cast::<AppHold>();
+            let rows = addr_of_mut!((*at.as_ptr()).rows.tables);
             let mut app = RegionField::new(NonNull::new_unchecked(app));
+            app.tables.lend_rows(NonNull::new_unchecked(rows));
             app.limit_to(limits);
             app.tables.limit_to(tables);
             app
@@ -300,12 +304,12 @@ mod tests {
         // written.
         let app = unsafe { &*app };
         let tables = &app.tables;
-        assert_eq!(tables.keyexprs().capacity(), rows.keyexprs);
+        assert_eq!(tables.keyexprs_table().capacity(), rows.keyexprs);
         // A region lays the one table of entities out at the build's bound of every kind the
         // session core's features lay out, each kind held to its own bound when the registry is
         // bound: a region is sized as the build compiles, not as one session's limits read.
         assert_eq!(
-            tables.subscribers().capacity(),
+            tables.subscribers_table().capacity(),
             wz_session_core::session_tables::SUBSCRIBER_ROWS
         );
         assert!(tables.subscribers().is_empty());
