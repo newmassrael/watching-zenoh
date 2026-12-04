@@ -19,9 +19,9 @@
 #   bash scripts/verify-once.sh --summary    one line per lane the branch moved: lane,
 #                                            digest, verdict, executor (a round's verification)
 #   --base <ref>                             the target of the diff (default origin/main)
-#   --preflight                              first compile every cargo build shape of the lanes
-#                                            (scripts/preflight-shapes.sh), and run no lane
-#                                            while one fails
+#   --preflight                              first compile the cargo build shapes of the lanes
+#                                            to run (scripts/preflight-shapes.sh --lanes), and
+#                                            run no lane while one fails
 #
 # The lane set, each lane's class and its digest D(L, t) are scripts/lib/lane_digest.py's;
 # the author receipt store and the plans are scripts/lib/gate_ledger.py's, whose docstring
@@ -171,11 +171,17 @@ if [[ -z "$bx_bin" ]]; then
     exit 2
 fi
 
+if [[ ! -s "$work/ids" ]]; then
+    echo "verify-once: the plan named lanes to run but wrote no ids to $work/ids" >&2
+    exit 2
+fi
+ids="$(cat "$work/ids")"
+
 # The shapes compile in minutes and the lanes take hours: a compile or clippy error the shapes
-# find is the lanes' first red, given before any lane runs.
+# find is the lanes' first red, given before any lane runs. Only the lanes about to run are read.
 if [[ $preflight -eq 1 ]]; then
     preflight_rc=0
-    bash scripts/preflight-shapes.sh || preflight_rc=$?
+    bash scripts/preflight-shapes.sh --lanes "$ids" || preflight_rc=$?
     case "$preflight_rc" in
     0) ;;
     3)
@@ -191,12 +197,6 @@ if [[ $preflight -eq 1 ]]; then
         ;;
     esac
 fi
-
-if [[ ! -s "$work/ids" ]]; then
-    echo "verify-once: the plan named lanes to run but wrote no ids to $work/ids" >&2
-    exit 2
-fi
-ids="$(cat "$work/ids")"
 started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 echo "verify-once: running ${ids//,/ } in one \`bx --checks ci\` call"
 bx_rc=0
