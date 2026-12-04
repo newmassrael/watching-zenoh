@@ -803,10 +803,6 @@ fn a_queryable_that_undeclares_itself_inside_an_own_get_is_let_go_of_before_the_
         }
     });
     *own.lock().unwrap() = Some(id);
-    #[cfg(wz_round)]
-    let walks = || engine.takes.walks.load(Ordering::SeqCst);
-    #[cfg(wz_round)]
-    let before = walks();
     let (issued, leg) = ask(
         &engine,
         "demo/lq/self/a",
@@ -825,8 +821,6 @@ fn a_queryable_that_undeclares_itself_inside_an_own_get_is_let_go_of_before_the_
         1,
         "let go of once its own call returned, before the get did"
     );
-    #[cfg(wz_round)]
-    assert_eq!(walks() - before, 1, "one walk let the marked row go");
     let (_, leg) = ask(
         &engine,
         "demo/lq/self/b",
@@ -839,12 +833,6 @@ fn a_queryable_that_undeclares_itself_inside_an_own_get_is_let_go_of_before_the_
         "nothing is left to answer"
     );
     assert_eq!(dropped.load(Ordering::SeqCst), 1, "let go of once");
-    #[cfg(wz_round)]
-    assert_eq!(
-        walks() - before,
-        1,
-        "a get that leaves no row waiting walks no table"
-    );
 }
 
 /// A get for the session alone whose body the codec refuses (a source info that names no zid) asks

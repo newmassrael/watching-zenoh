@@ -1300,6 +1300,10 @@ round_fed_gates=(
     # The same rule for the Python selftests, read with ast over scripts/ and
     # docs/deterministic-tests/python-system-layer.tsv; no selftest is run, ~6s.
     "python_selftest_layer_gate.py --check"
+    # QEMU starts only through scripts/qemu-arm.sh, which gives the guest a clock that counts
+    # instructions (docs/deterministic-tests.md section 12). Fed by every tracked script, runner,
+    # hook and test; a text read with a prefilter, ~7s.
+    "qemu_guest_clock_gate.py --check"
     "expired_blocker_lint.py"
     "reason_citation_gate.py"
     # Items 221 and 255 -- a `path:LINE` citation of this tree in a source or script

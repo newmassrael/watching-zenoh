@@ -12805,6 +12805,106 @@
       "carry_forward_bullets": [
         "The four Windows size readings of the transfer doors and their budgets."
       ]
+    },
+    "Round 4905": {
+      "decision_summary": "Land the one-lock lane. The cooperative engine keeps one form: the round form is deleted and every face is held under one lock. The held-publish-drop policy is read again in that form, so a publish held behind a send on one face is kept for the other faces and sent at the end of the read pass, and under every-face the engine keeps nothing. Each capability feature of the engine passes its carries flag to the session core, so the policy-on tests run instead of skipping.",
+      "changes_bullets": [
+        "capi-coop: round form deleted, one-lock form and its tests",
+        "held publishes kept per face again under one lock",
+        "carries flags passed for fourteen engine features"
+      ],
+      "verification_bullets": [
+        "On the lane merged onto main, limit_read_gate (red before the fix) passed, wz_config --check passed after the generator, and cargo check --all-targets of wz-capi-coop, wz-capi-pico, wz-runtime-coop and wz-capi-port returned 0. The lane ran its new and changed tests by name. Every other lane runs once after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"
+      ],
+      "carry_forward_bullets": [
+        "The arena still reserves held-publish places in an every-face session because the open lays out by the default policy; the tx-held-wait form test was not run here."
+      ]
+    },
+    "Round 4906": {
+      "decision_summary": "- QEMU starts only through scripts/qemu-arm.sh, which decides the guest's clock: -icount at the largest shift at which the guest runs at least its board's rate (5 for the 25 MHz mps2 machines and the 16 MHz microbit), align=off,sleep=off for a guest with no host peer (its timeline a function of the image), align=on,sleep=on for one with a host peer (held to the host's clock, idle in real time). Without -icount the guest read the host's clock, and the Qz lease fixture showed red on most runs for five days as load decided.\n- qemu_guest_clock_gate.py (pre-push and a run-ci static leg) refuses a start of QEMU outside the wrapper in any tracked script, runner, hook or test; docs/deterministic-tests.md section 12 is the design.",
+      "changes_bullets": [
+        "scripts/qemu-arm.sh (new); run-ci.sh run_qemu_case and the Qa, Qz, Qza and Qzp boots, the five deploy cargo runners and the Zephyr passive-witness test start QEMU through it.",
+        "scripts/lib/qemu_guest_clock_gate.py (new), wired into .githooks/pre-push and run-ci.sh; docs/deterministic-tests.md section 12."
+      ],
+      "verification_bullets": [
+        "On build machines: Qz 4 of 4 images PASS, Qa 30 steps OK (Qa.tcp.39 lease seen after 10125 ms, re-dial waits 1004/1999/4003/3999 ms), Qza 8 steps and 2 of 2 tests, Qzp PASS, and every Q QEMU case PASS including the clock probe at shifts 2, 5 and 9.",
+        "A first cut gave a guest with a host peer shift 0 without align; Qa.tcp.39 then saw a silent peer still listed after 20047 ms, which the align policy repaired.",
+        "qemu_guest_clock_gate.py selftest 17 rows held, check OK over 3628 files, and it flags the 13 starts of the tree before the change."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "Layer Q on the base had reds no QEMU change touches (Q.frt2 build, Q.0s session-slot-bytes, footprint[multicast-e2e]); the peer session watching-zenoh-97 took them."
+      ]
+    },
+    "Round 4907": {
+      "decision_summary": "Land the program transport drop test. A transport handed to the library through its C doors is dropped only after every call still inside it has ended: the drop settles the counted calls of the transport table first, so a late thread never reaches a freed slot.",
+      "changes_bullets": [
+        "capi-pico: a test counts calls into a program transport until its drop"
+      ],
+      "verification_bullets": [
+        "On the lane merged onto main, the new test ran by name and passed (ran 1), and the stability, allocation fault and no-heap-after-open test targets compiled. Every other lane runs once after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 4908": {
+      "decision_summary": "- build-zenohd.sh builds from a source tree that names the pin, chosen by one rule on every machine: ZENOHD_SRC (refused if it cannot name the pin), else the first of the store's sealed clone of the pinned tag and the cargo git checkouts that names it, else a clone of the tag into the store. A machine holding a cargo git checkout used to stop with the checkout's refusal unless ZENOHD_ALLOW_CLONE=1 was set, even with the sealed clone in its store, so Layer Qa, Qza and Qzp failed or passed by the machine bx placed them on. ZENOHD_ALLOW_CLONE is removed from the script, ci.yml and every hint.",
+      "changes_bullets": [
+        "scripts/build-zenohd.sh: the source selection; ci.yml drops ZENOHD_ALLOW_CLONE from six build steps; ensure_zenohd_at_pin.py, runci_plan.py fixtures, upstream_feature_census.py, run-ci.sh and the integration-test hints follow."
+      ],
+      "verification_bullets": [
+        "On a build machine bx placed, with no flag: build-zenohd.sh took the store's sealed clone, built zenohd, the two plugins and the examples, and the binary says zenohd v1.10.2. Before the change the same command on another build machine stopped at its cargo checkout.",
+        "ensure_zenohd_at_pin.py, runci_plan.py and upstream_feature_census.py selftests pass; shellcheck reports only the existing SC1091 note."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The pass-over of a cargo checkout that cannot name the pin was not run on a machine whose store lacks the sealed clone; bx placement decides that machine, and pinning one is not permitted for this reason."
+      ]
+    },
+    "Round 4909": {
+      "decision_summary": "Keep the one test of the abandoned cut-hang branch. Its fix belonged to the round form of the group sink, which main removed; on main no sink holds a record past its call, so a put longer than the group batch crosses whole in both lock forms, and this test holds that.",
+      "changes_bullets": [
+        "capi-coop: a put longer than the group batch is heard whole"
+      ],
+      "verification_bullets": [
+        "The test ran by name in the group form and in the one-lock form and passed in both (ran 1 each). Every other lane runs once after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 4910": {
+      "decision_summary": "Repay the build red of the FreeRTOS two-session demo. Its scenarios still spoke the session API before the key gate and the held actions: the init parameters now name the canonical outbound key gate as the host baseline does, the spawn takes the six arguments it now has, and the scenarios read a session through the runtime's held key and fail by name, not by panic, when it is gone.",
+      "changes_bullets": [
+        "freertos demo: two-session scenarios follow the held-key session API"
+      ],
+      "verification_bullets": [
+        "The two-session demo binary built in release with the lane's own command (exit 0, no warnings); formatting passed. Its QEMU run and the other Q lanes run once after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {

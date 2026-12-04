@@ -1768,31 +1768,26 @@ fn a_lent_hold_back_is_refused_misaligned_or_short() {
     assert_eq!(HOLD_BACK_ALIGN, 8);
 }
 
-/// A hold-back span is laid out as its ring and, after it, the queues sized for the most records
+/// A hold-back span is laid out as its ring and, after it, the queue sized for the most records
 /// that ring holds, inside the span: the build's span holds a ring of at least the build's bytes,
 /// and a span sized for some samples a ring of the bytes a lent cache of them takes. Turned red by
-/// queues sized for another ring, laid over the ring or past the span's end.
+/// a queue sized for another ring, laid over the ring or past the span's end.
 #[cfg(feature = "engine-host")]
 #[test]
-fn a_hold_back_span_is_its_ring_then_the_queues_that_ring_needs() {
+fn a_hold_back_span_is_its_ring_then_the_queue_that_ring_needs() {
     use crate::advanced_cache::ring::most_records;
     fn laid_out(span: NonNull<[u8]>) -> Carved {
         let carved = carve(span);
         let records = most_records(carved.ring.len());
-        assert_eq!(carved.handing.1, records);
+        assert_eq!(carved.records, records);
         assert_eq!(
             carved.kept.1,
             2 * records + 4 * caps::MAX_ADVANCED_SOURCES + 4
         );
         let ring_end = carved.ring.cast::<u8>().as_ptr() as usize + carved.ring.len();
         let kept_at = carved.kept.0.as_ptr() as usize;
-        let handing_at = carved.handing.0.as_ptr() as usize;
-        assert!(kept_at >= ring_end, "the queues lie after the ring");
-        assert_eq!(
-            handing_at,
-            kept_at + carved.kept.1 * core::mem::size_of::<Option<KeptOut>>()
-        );
-        let end = handing_at + carved.handing.1 * core::mem::size_of::<Option<usize>>();
+        assert!(kept_at >= ring_end, "the queue lies after the ring");
+        let end = kept_at + carved.kept.1 * core::mem::size_of::<Option<KeptOut>>();
         assert!(end <= span.cast::<u8>().as_ptr() as usize + span.len());
         carved
     }
@@ -1814,15 +1809,13 @@ fn a_hold_back_span_is_its_ring_then_the_queues_that_ring_needs() {
     }
 }
 
-/// What one entry of the staging's queue of what the engine had no room for takes, on a 64-bit
-/// target: every hold-back span carries `kept_outs` of them, so a field added to `KeptOut` or to
+/// What one entry of the staging's queue of what the walks keep takes, on a 64-bit target: every hold-back span carries `kept_outs` of them, so a field added to `KeptOut` or to
 /// what it carries (`Ask`, `EntityGlobalId`) grows every span by that many times its bytes, and
 /// this says so before a span size does. Turned red by any such growth.
 #[cfg(all(feature = "engine-host", target_pointer_width = "64"))]
 #[test]
 fn a_staging_entry_takes_the_bytes_a_span_is_sized_by() {
     assert_eq!(core::mem::size_of::<Option<KeptOut>>(), 56);
-    assert_eq!(core::mem::size_of::<Option<usize>>(), 16);
 }
 
 /// A hole the staging keeps joins the last hole of its source while no sample of that source was
@@ -1837,7 +1830,7 @@ fn a_hole_joins_its_sources_last_hole_and_one_past_the_bound_is_counted() {
     let bytes = hold_back_bytes(1, 0).expect("a span of one record");
     let mut words = vec![0u64; bytes.div_ceil(8)];
     let carved = carve(span_of(&mut words, bytes));
-    let records = carved.handing.1;
+    let records = carved.records;
     // SAFETY: the test's words, which nothing else reaches while the staging stands.
     let mut staging = unsafe { Staging::over(&carved) };
     let source = |n: u8| EntityGlobalId::new(&[n], 7).expect("a one-byte zid");
