@@ -31,6 +31,7 @@ use wz_corpus::pyre::{self, Re};
 use wz_corpus::{Corpus, Literals, SourceFile};
 
 use crate::gate::{Context, Gate, Report};
+use crate::pylib::cargo_workspaces;
 
 const CORE: &str = "wz-session-core";
 
@@ -1223,45 +1224,18 @@ fn pico_crate(meta: &Value, tree: &Tree) -> Result<(Place, BTreeSet<String>), St
     Ok((dir.join("src"), deps))
 }
 
-/// `cargo_workspaces.metadata("crates")`: `cargo metadata --all-features` of `crates/`.
-pub fn metadata(cx: &Context) -> Result<Value, String> {
-    let corpus = cx.corpus().map_err(|e| e.to_string())?;
-    let root = std::fs::canonicalize(cx.root()).unwrap_or_else(|_| cx.root().to_path_buf());
-    let manifest = root.join("crates").join("Cargo.toml");
-    let manifest = manifest.to_string_lossy();
-    let run = corpus
-        .cargo_metadata(
-            "",
-            &[
-                "--all-features",
-                "--format-version",
-                "1",
-                "--manifest-path",
-                &manifest,
-            ],
-        )
-        .map_err(|e| e.to_string())?;
-    if run.code != Some(0) {
-        let rc = run.code.map_or("None".to_string(), |c| c.to_string());
-        return Err(format!(
-            "`cargo metadata` failed for the `crates` workspace (rc={rc}): {}",
-            head_chars(&run.stderr, 400)
-        ));
-    }
-    run.json().cloned()
-}
-
 /// The findings of every rule over the tree, and the census.
 fn graded(cx: &Context) -> Result<(Vec<String>, String), String> {
-    let meta = metadata(cx)?;
     let corpus = cx.corpus().map_err(|e| e.to_string())?;
+    let run = cargo_workspaces::metadata(corpus, "crates")?;
+    let meta = run.json()?;
     let mut roots = vec![cx.root().to_string_lossy().into_owned()];
     if let Ok(canonical) = std::fs::canonicalize(cx.root()) {
         roots.push(canonical.to_string_lossy().into_owned());
     }
     let tree = Tree { corpus, roots };
-    let (mut findings, census) = grade(&meta, &IN_CORE, &tree)?;
-    let (src, deps) = pico_crate(&meta, &tree)?;
+    let (mut findings, census) = grade(meta, &IN_CORE, &tree)?;
+    let (src, deps) = pico_crate(meta, &tree)?;
     let doors: BTreeSet<String> = EXTENSION_DOORS.iter().map(|d| d.to_string()).collect();
     let (more, more_census) = grade_extension(&tree, &src, &deps, &doors)?;
     findings.extend(more);

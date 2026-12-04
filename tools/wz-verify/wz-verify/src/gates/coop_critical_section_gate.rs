@@ -34,8 +34,8 @@ use wz_corpus::pyre::{self, Re};
 use wz_corpus::{Corpus, Literals};
 
 use crate::gate::{Context, Gate, Report};
-use crate::gates::layer_direction_gate::metadata;
 use crate::gates::subsystem_spawn_gate::{cfg_test_files, cfg_test_spans};
+use crate::pylib::cargo_workspaces;
 use crate::text::{py_str, py_str_list};
 
 /// The runtime whose door the population takes its sections through.
@@ -220,10 +220,10 @@ fn grade(
 }
 
 fn check(cx: &Context) -> Report {
-    let graded = metadata(cx).and_then(|meta| {
-        let corpus = cx.corpus().map_err(|e| e.to_string())?;
+    let graded = cx.corpus().map_err(|e| e.to_string()).and_then(|corpus| {
+        let run = cargo_workspaces::metadata(corpus, "crates")?;
         let root = std::fs::canonicalize(cx.root()).unwrap_or_else(|_| cx.root().to_path_buf());
-        grade(corpus, &root.to_string_lossy(), &meta, &ALLOWED)
+        grade(corpus, &root.to_string_lossy(), run.json()?, &ALLOWED)
     });
     let mut report = Report::default();
     let (findings, crates, found) = match graded {

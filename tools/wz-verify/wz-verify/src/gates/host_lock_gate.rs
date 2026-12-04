@@ -12,9 +12,9 @@
 //!
 //! 1. A crate's sources are the tracked `.rs` files under its `src`, where the script walks the
 //!    disk; a crate with none is "no source directory".
-//! 2. The workspace's metadata is the corpus's `cargo metadata --all-features` of `crates/`
-//!    (`crates_metadata`, the one workspace this gate asks `cargo_workspaces.metadata` for), and
-//!    the trees are the corpus's `cargo tree` runs, each answered once per process.
+//! 2. The workspace's metadata is [`cargo_workspaces::metadata`] of `crates`, as the script asks
+//!    `cargo_workspaces.metadata` for it, and the trees are the corpus's `cargo tree` runs, each
+//!    answered once per process.
 //! 3. The selftest's fixture workspace is an in-memory tree whose metadata names its manifests
 //!    relative to the root.
 
@@ -30,6 +30,7 @@ use crate::gate::{Context, Gate, Report};
 use crate::gates::doc_feature_sets::documentation_sets;
 use crate::gates::rust_comments::strip_comments;
 use crate::gates::subsystem_spawn_gate::{cfg_test_files, cfg_test_spans};
+use crate::pylib::cargo_workspaces;
 
 /// The library whose graph is the population.
 pub(crate) const LIBRARY: &str = "wz-capi-pico";
@@ -77,22 +78,6 @@ static PATTERNS: LazyLock<Vec<Re>> = LazyLock::new(|| {
     .map(|p| Re::new(p, pyre::NONE))
     .collect()
 });
-
-/// `cargo metadata --all-features` of the `crates` workspace, as `cargo_workspaces.metadata`
-/// gives it, or the error it raises.
-pub(crate) fn crates_metadata(corpus: &Corpus) -> Result<Value, String> {
-    let run = corpus
-        .cargo_metadata("crates", &["--all-features", "--format-version", "1"])
-        .map_err(|e| e.to_string())?;
-    if run.code != Some(0) {
-        let rc = run.code.map_or("None".to_string(), |c| c.to_string());
-        let head: String = run.stderr.chars().take(400).collect();
-        return Err(format!(
-            "`cargo metadata` failed for the `crates` workspace (rc={rc}): {head}"
-        ));
-    }
-    run.json().cloned()
-}
 
 fn packages(meta: &Value) -> &[Value] {
     meta.get("packages")
@@ -312,9 +297,10 @@ fn grade(
 }
 
 fn check(corpus: &Corpus) -> Report {
-    let graded = crates_metadata(corpus).and_then(|meta| {
-        let tree = cooperative_tree(corpus, &meta)?;
-        grade(corpus, &meta, &tree, ALLOWED)
+    let graded = cargo_workspaces::metadata(corpus, "crates").and_then(|run| {
+        let meta = run.json()?;
+        let tree = cooperative_tree(corpus, meta)?;
+        grade(corpus, meta, &tree, ALLOWED)
     });
     let (findings, crates, found) = match graded {
         Ok(graded) => graded,

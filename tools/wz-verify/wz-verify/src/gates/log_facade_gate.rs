@@ -26,9 +26,10 @@ use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
 use crate::gate::{Context, Gate, Report};
-use crate::gates::host_lock_gate::{cooperative_tree, crates_metadata, LIBRARY};
+use crate::gates::host_lock_gate::{cooperative_tree, LIBRARY};
 use crate::gates::rust_comments::strip_comments;
 use crate::gates::subsystem_spawn_gate::{cfg_test_files, cfg_test_spans};
+use crate::pylib::cargo_workspaces;
 
 /// The crate whose diagnostics are the door; a workspace without it measured nothing.
 const DOOR: &str = "wz-session-core";
@@ -364,9 +365,10 @@ const LISTS: Lists = Lists {
 };
 
 fn check(corpus: &Corpus) -> Report {
-    let graded = crates_metadata(corpus).and_then(|meta| {
-        let tree = cooperative_tree(corpus, &meta)?;
-        grade(corpus, &meta, &tree, &LISTS)
+    let graded = cargo_workspaces::metadata(corpus, "crates").and_then(|run| {
+        let meta = run.json()?;
+        let tree = cooperative_tree(corpus, meta)?;
+        grade(corpus, meta, &tree, &LISTS)
     });
     let (findings, crates, found) = match graded {
         Ok(graded) => graded,
