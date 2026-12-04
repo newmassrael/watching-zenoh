@@ -105,7 +105,9 @@ Bytes are whole bodies of the explain above (every owner inside each). zenoh-pic
   C library, which its column does not count; wz carries its own (`config_number`, 225 B). The
   scout also resolves the session's policy snapshot, because four wz contracts are policies of the
   scout (`scout-group-socket`, `scout-rx-verdicts`, `scouting-ext-read-past`,
-  `ext-body-rules`), each off unless asked for.
+  `ext-body-rules`), each off unless asked for. Reading them costs a build that does not carry
+  the capabilities nothing: a policy whose domain is one value is read as a constant
+  (`Bound::get`, `crates/wz-session-core/src/policy_binding.rs`), so there is no unit in them.
 - **D8. The open's lookup is counted here.** zenoh-pico's `_z_locators_by_scout` is in its
   session job; wz's lives in the scout module, so its 587 B inside `open_request` count as
   scouting. A boundary of the ledger's rules, not a design difference.
