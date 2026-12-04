@@ -15,9 +15,10 @@
 //!    only. The manifests are the corpus's `conformance/**Cargo.toml` likewise.
 //! 2. A comment is blanked in place by the language's lexer (`wz_corpus::strip`, README cases
 //!    1 to 4) where Python's `rust_comments.strip_comments` scans.
-//! 3. A key with a `/` is looked for as itself, then with `.`; Python iterates a `set` of the two,
-//!    whose order changes from process to process, so the rare line both spellings name next
-//!    to another line one of them names can be counted twice there and once here.
+//! 3. A key with a `/` is looked for as itself, then with `.`, and a site is dropped only when
+//!    it repeats the one recorded before it, as in Python. Python iterates a `set` of the two
+//!    spellings, whose order changes from process to process, so a line both name, before a
+//!    later line the slash form names, is counted twice here and once or twice by Python.
 //! 4. A file that is not UTF-8 is refused with the decoder error worded as CPython's, which the
 //!    port rebuilds from Rust's; the two can name a different byte for a sequence cut short in
 //!    the middle of the file.
@@ -1337,26 +1338,31 @@ mod tests {
 
     #[test]
     fn unhonoured_kind_evidence_counts_a_line_once_and_finds_whole_tokens_only() {
-        let a = Src::owned("a.rs", "x aa/bb aa.bb\naa/bb_c x/aa/bb aa/bb/c aa/bb.\n");
-        let found = citations_all(&["aa/bb".to_string()], &[&a]);
-        let sites: Vec<(String, usize)> = found["aa/bb"]
-            .iter()
-            .map(|(p, n, _)| (p.clone(), *n))
-            .collect();
-        assert_eq!(sites, [("a.rs".to_string(), 1), ("a.rs".to_string(), 2)]);
+        let lines_of = |text: &str| -> Vec<usize> {
+            let a = Src::owned("a.rs", text);
+            let found = citations_all(&["aa/bb".to_string()], &[&a]);
+            found["aa/bb"].iter().map(|(_, n, _)| *n).collect()
+        };
+        assert_eq!(
+            lines_of("x aa/bb aa/bb\naa/bb_c x/aa/bb aa/bb/c aa/bb.\n"),
+            [1, 2]
+        );
+        // Two spellings on one line: one site per spelling, as Python counts them when its
+        // set of spellings yields the slash form first.
+        assert_eq!(lines_of("x aa/bb aa.bb\naa/bb.\n"), [1, 1, 2]);
         assert!(disclaimer("NOT-THIS-KEY: cc/dd.", "cc/dd"));
         assert!(!disclaimer("NOT-THIS-KEY: cc/ddd", "cc/dd"));
     }
 
     #[test]
     fn unhonoured_kind_evidence_words_a_decode_error_as_cpython() {
-        let bytes = b"ab\xffcd";
+        let bytes = std::hint::black_box(b"ab\xffcd".as_slice());
         let e = std::str::from_utf8(bytes).unwrap_err();
         assert_eq!(
             decode_error(bytes, e),
             "'utf-8' codec can't decode byte 0xff in position 2: invalid start byte"
         );
-        let bytes = b"ab\xe2\x82";
+        let bytes = std::hint::black_box(b"ab\xe2\x82".as_slice());
         let e = std::str::from_utf8(bytes).unwrap_err();
         assert_eq!(
             decode_error(bytes, e),
