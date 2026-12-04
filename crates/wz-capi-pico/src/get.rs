@@ -636,7 +636,7 @@ pub(crate) type CReplyClosure = FfiClosure<z_closure_reply_callback_t>;
 // Without `local-queryable`, only the drive thread: every face of a session is
 // driven on ONE task, `on_reply` runs at a `drain_deferred_fires` site, and the
 // one drain site reachable from the C APPLICATION thread is `Session::query`'s
-// own tail, gated on `allows_local` — closed, because `get_options` gives a
+// own tail, gated on `allows_local` — closed, because `GetMoved::request` gives a
 // get `Locality::Remote` in that arm and the queryables are Remote too
 // (`faces::queryable_options`). With `local-queryable`, a get that reaches the
 // session's own queryable is answered inside the calls that make it, on the
@@ -1038,134 +1038,6 @@ fn get_timeout_ms(timeout_ms: u64) -> u32 {
     effective.min(u32::MAX as u64) as u32
 }
 
-/// The wz query options one C `z_get_options_t` maps to.
-///
-/// `allowed_destination` is the caller's ([`PicoQueryQos::destination`]):
-/// `Locality::Remote` without `local-queryable`, where pico's field does not exist
-/// (`Z_FEATURE_LOCAL_QUERYABLE` defaults to 0) and a default pico build has no
-/// local queryable for a get to reach; the caller's own value with it, where a
-/// get reaches the session's own queryables inside the call, on the calling
-/// thread, as pico's `_z_session_deliver_query_locally` does. See the
-/// argument above [`reply_callback`] for what each arm means for the
-/// reply callback.
-///
-/// The parameters are `ask`'s, followed by pico's implicit `_anyke` when `anyke`
-/// ([`appends_anyke`]). They, the value, its encoding and the attachment are lent for the call,
-/// read where the caller and the moved objects hold them, so a get copies none of them.
-fn get_options<'a>(ask: &GetAsk<'a>, anyke: bool) -> QueryOptionsOf<'a> {
-    let parameters = ask.parameters;
-    let GetAsk {
-        target,
-        consolidation,
-        timeout_ms,
-        payload,
-        attachment,
-        qos,
-        ref value_meta,
-        ..
-    } = *ask;
-    let mut opts = QueryOptionsOf::get()
-        .with_allowed_destination(qos.destination)
-        .with_timeout_ms(get_timeout_ms(timeout_ms))
-        // zenoh-pico ends a get at its deadline with no reply: the pending query is dropped and
-        // its dropper is the one call (`vendor/zenoh-pico/src/session/query.c` @
-        // `_Z_INFO("Dropping query because of timeout");`), so the C callback sees no error.
-        .with_deadline_told(wz_session_core::reply_sink::DeadlineTold::Silent)
-        // R311y551 — the request-side QoS trio. This function's own doc, and
-        // `z_get`'s, used to record these as "carried for layout and dropped —
-        // a NAMED DIVERGENCE ... wz's `QueryOptions` has no QoS arm to route
-        // them to". The arm exists as of this round, so the divergence is
-        // closed rather than re-stated: they map onto pico's `_z_n_qos_t` on
-        // the Request (`api.c:1773`), which is the same packed byte
-        // `QueryMetadata::qos` now emits.
-        .with_priority(crate::qos::priority_from_pico(qos.priority))
-        .with_congestion_control(crate::qos::congestion_from_pico(qos.congestion_control))
-        .with_express(qos.is_express);
-
-    // R311y562 — the query's own VALUE metadata. Both fields were carried and
-    // dropped: the encoding because "no exported `z_encoding_*`" (untrue since
-    // the encoding family shipped) and the source_info because the struct did
-    // not model it at all (the unstable tail this round restored).
-    //
-    // Unconditional, like the put plane's `with_source_info` call: the setters
-    // are gated on `wz-runtime-tokio`'s `pubsub-encoding` / `query-source-info`,
-    // and this crate's dependency takes that crate's DEFAULT features, which
-    // carry both. A `#[cfg]` here would name a feature `wz-capi-pico` does not
-    // declare, which the unexpected-cfg lint rejects outright.
-    if let Some(encoding) = value_meta.encoding {
-        opts.set_encoding_ref(encoding);
-    }
-    if let Some(si) = &value_meta.source_info {
-        opts.set_source_info(si.clone());
-    }
-
-    // `Z_QUERY_TARGET_BEST_MATCHING` is deliberately NOT representable in wz's
-    // `QueryTarget`: pico's encoder clears the target ext when the value is
-    // BEST_MATCHING (`protocol/definitions/network.c:27`), so "no ext" IS how
-    // BEST_MATCHING is transmitted and leaving `opts.target` unset reproduces
-    // those bytes exactly. An unknown value takes the same path as pico's own
-    // `!=` predicate would.
-    match target {
-        Z_QUERY_TARGET_ALL => opts.set_target(QueryTarget::All),
-        Z_QUERY_TARGET_ALL_COMPLETE => opts.set_target(QueryTarget::AllComplete),
-        _ => {}
-    }
-
-    // pico resolves AUTO on the CLIENT before encoding
-    // (`src/net/primitives.c:567-573`): `_time=` in the selector → NONE (a
-    // time-ranged query wants every matching sample), else LATEST. So AUTO never
-    // reaches the wire, which is why wz's `ConsolidationMode` has no `Auto`
-    // variant to map onto.
-    //
-    // R311y321 — the resolved mode is now HONOURED, not merely transmitted: the
-    // `with_consolidation` call below sets the wire ext AND selects the
-    // reception-side `ConsolidatingSink` mode, so AUTO -> LATEST here means a
-    // default `z_get` consolidates per keyexpr exactly as pico's does. The
-    // pre-y321 comment said the opposite ("it sets the wire ext and nothing
-    // else"), which was true then and is retracted now. MONOTONIC is the one
-    // mode that deliberately diverges from pico — see the module doc.
-    //
-    // The rule is `ConsolidationMode::resolve_auto_on`, the one the Rust API
-    // resolves by; what is pico's here is only the READING of the time range
-    // (`parameters_has_time_selector`, an unanchored `_z_strstr`).
-    let requested = match consolidation {
-        Z_CONSOLIDATION_MODE_AUTO => Some(None),
-        Z_CONSOLIDATION_MODE_NONE => Some(Some(ConsolidationMode::None)),
-        Z_CONSOLIDATION_MODE_MONOTONIC => Some(Some(ConsolidationMode::Monotonic)),
-        Z_CONSOLIDATION_MODE_LATEST => Some(Some(ConsolidationMode::Latest)),
-        // Out of pico's enum (a caller writing a raw int). NAMED DIVERGENCE,
-        // stated precisely because an earlier comment here got its own citation
-        // backwards: pico's encode predicate is `_consolidation !=
-        // Z_CONSOLIDATION_MODE_DEFAULT` (`codec/message.c:401`) and DEFAULT is
-        // AUTO = -1 (`constants.h:184,188`), which `primitives.c:567-573` has
-        // ALREADY resolved away by this point — so for a get the predicate can
-        // never elide, and pico emits Q_C with the raw byte (e.g. 7). wz's
-        // `ConsolidationMode` is a closed enum with no raw arm, so it emits no
-        // Q_C at all. Garbage in, so not worth an upstream raw-byte escape
-        // hatch; named rather than silently "conservative".
-        _ => None,
-    };
-    if let Some(requested) = requested {
-        opts.set_consolidation(ConsolidationMode::resolve_auto_on(
-            requested,
-            parameters_has_time_selector(parameters),
-        ));
-    }
-
-    // The setters that apply on a condition set the options where they lie, so no branch moves
-    // the whole value through a setter and back.
-    if !parameters.is_empty() || anyke {
-        opts.set_parameters_lent_anyke(parameters, anyke);
-    }
-    if let Some(payload) = payload {
-        opts.set_payload_lent(payload.as_slice());
-    }
-    if let Some(attachment) = attachment {
-        opts.set_attachment_lent(attachment.as_slice());
-    }
-    opts
-}
-
 /// pico's `Z_SELECTOR_TIME` = `"_time="` (`api/constants.h:17`) — the selector
 /// key whose presence makes an AUTO consolidation resolve to NONE.
 const SELECTOR_TIME: &[u8] = b"_time=";
@@ -1216,7 +1088,7 @@ fn appends_anyke(written: bool, accept_replies: z_reply_keyexpr_t) -> bool {
 /// the copy the get is refused once its closure is adopted ([`Self::adopt`]).
 ///
 /// The one value the get carries for the length of the call: taken where the door's frame keeps
-/// it, read there by the adoption and lent from there as the get's ask ([`Self::ask`]), so what
+/// it, read there by the adoption and lent from there as the get's request ([`Self::request`]), so what
 /// the options moved in is moved once.
 pub(crate) struct GetMoved {
     payload: Result<Option<crate::bytes::ByteBuf>, crate::bytes::NoRoom>,
@@ -1277,12 +1149,12 @@ impl GetMoved {
     /// The get's closure, adopted and nulled at its source as pico does. A null `callback` is
     /// `Z_ERR_NULL`. A payload or an attachment that had no room to be copied refuses the get with
     /// its code once the closure is adopted, so the closure's drop reports the get over. What was
-    /// taken stays where it lies, let go of with it on a refusal and lent as the ask otherwise. One
-    /// body for `z_get` and `z_querier_get`, out of line so that neither door holds a copy of it.
+    /// taken stays where it lies, let go of with it on a refusal and lent as the request otherwise.
+    /// Read by the one get body alone ([`get_family`]), which holds it.
     ///
     /// # Safety
     /// `callback` must be null or a valid moved reply closure.
-    #[inline(never)]
+    #[inline]
     pub(crate) unsafe fn adopt(
         &self,
         callback: *mut z_moved_closure_reply_t,
@@ -1297,35 +1169,143 @@ impl GetMoved {
         Ok(closure)
     }
 
-    /// The ask of a get shaped `shape` with `parameters`, lending what the get carries. A get
-    /// with no encoding of its own sends its value with `fallback`, a querier's. Asked once its
-    /// closure was adopted, which refused a payload or an attachment that had no room.
-    pub(crate) fn ask<'a>(
+    /// The options of the query a get shaped `shape` asks with `parameters`, built where they
+    /// lie: the parameters are the caller's, followed by pico's implicit `_anyke` where the get
+    /// accepts any key and the caller did not write it ([`appends_anyke`]); the value, its
+    /// encoding and the attachment are lent from what the options moved in, so a get copies none
+    /// of them. A get with no encoding of its own sends its value with `fallback`, a querier's.
+    /// Asked once its closure was adopted, which refused a payload or an attachment that had no
+    /// room.
+    ///
+    /// `allowed_destination` is the shape's ([`PicoQueryQos::destination`]):
+    /// `Locality::Remote` without `local-queryable`, where pico's field does not exist
+    /// (`Z_FEATURE_LOCAL_QUERYABLE` defaults to 0) and a default pico build has no
+    /// local queryable for a get to reach; the caller's own value with it, where a
+    /// get reaches the session's own queryables inside the call, on the calling
+    /// thread, as pico's `_z_session_deliver_query_locally` does. See the
+    /// argument above [`reply_callback`] for what each arm means for the
+    /// reply callback.
+    pub(crate) fn request<'a>(
         &'a mut self,
         parameters: &'a [u8],
         shape: GetShape,
         fallback: Option<&'a crate::encoding::OwnedEncoding>,
-    ) -> GetAsk<'a> {
+    ) -> QueryOptionsOf<'a> {
         let source_info = self.source_info.take();
         let held: &'a Self = self;
-        GetAsk {
-            parameters,
-            target: shape.target,
-            consolidation: shape.consolidation,
-            timeout_ms: shape.timeout_ms,
-            accept_replies: shape.accept_replies,
-            payload: held.payload.as_ref().ok().and_then(Option::as_ref),
-            attachment: held.attachment.as_ref().ok().and_then(Option::as_ref),
-            qos: shape.qos,
-            value_meta: PicoQueryValueMeta {
-                encoding: held
-                    .encoding
-                    .as_ref()
-                    .or(fallback)
-                    .map(crate::encoding::OwnedEncoding::view),
-                source_info,
-            },
+        let GetShape {
+            target,
+            consolidation,
+            timeout_ms,
+            accept_replies,
+            qos,
+        } = shape;
+        // pico's `pen_qry->_anyke` is the OR of the option and the selector the
+        // caller wrote by hand: `_anyke_in_parameters || _anyke_option`
+        // (`~/zenoh-pico/src/net/primitives.c:575-582`). The get's row judges each reply by the
+        // acceptance it reads off the options in the session's dialect, zenoh-pico's for this
+        // ABI, so the door judges none.
+        let anyke = appends_anyke(parameters_has_anyke(parameters), accept_replies);
+        let mut opts = QueryOptionsOf::get()
+            .with_allowed_destination(qos.destination)
+            .with_timeout_ms(get_timeout_ms(timeout_ms))
+            // zenoh-pico ends a get at its deadline with no reply: the pending query is dropped and
+            // its dropper is the one call (`vendor/zenoh-pico/src/session/query.c` @
+            // `_Z_INFO("Dropping query because of timeout");`), so the C callback sees no error.
+            .with_deadline_told(wz_session_core::reply_sink::DeadlineTold::Silent)
+            // R311y551 — the request-side QoS trio. This function's own doc, and
+            // `z_get`'s, used to record these as "carried for layout and dropped —
+            // a NAMED DIVERGENCE ... wz's `QueryOptions` has no QoS arm to route
+            // them to". The arm exists as of this round, so the divergence is
+            // closed rather than re-stated: they map onto pico's `_z_n_qos_t` on
+            // the Request (`api.c:1773`), which is the same packed byte
+            // `QueryMetadata::qos` now emits.
+            .with_priority(crate::qos::priority_from_pico(qos.priority))
+            .with_congestion_control(crate::qos::congestion_from_pico(qos.congestion_control))
+            .with_express(qos.is_express);
+
+        // R311y562 — the query's own VALUE metadata. Both fields were carried and
+        // dropped: the encoding because "no exported `z_encoding_*`" (untrue since
+        // the encoding family shipped) and the source_info because the struct did
+        // not model it at all (the unstable tail this round restored).
+        //
+        // Unconditional, like the put plane's `with_source_info` call: the setters
+        // are gated on `wz-runtime-tokio`'s `pubsub-encoding` / `query-source-info`,
+        // and this crate's dependency takes that crate's DEFAULT features, which
+        // carry both. A `#[cfg]` here would name a feature `wz-capi-pico` does not
+        // declare, which the unexpected-cfg lint rejects outright.
+        if let Some(encoding) = held.encoding.as_ref().or(fallback) {
+            opts.set_encoding_ref(encoding.view());
         }
+        if let Some(si) = source_info {
+            opts.set_source_info(si);
+        }
+
+        // `Z_QUERY_TARGET_BEST_MATCHING` is deliberately NOT representable in wz's
+        // `QueryTarget`: pico's encoder clears the target ext when the value is
+        // BEST_MATCHING (`protocol/definitions/network.c:27`), so "no ext" IS how
+        // BEST_MATCHING is transmitted and leaving `opts.target` unset reproduces
+        // those bytes exactly. An unknown value takes the same path as pico's own
+        // `!=` predicate would.
+        match target {
+            Z_QUERY_TARGET_ALL => opts.set_target(QueryTarget::All),
+            Z_QUERY_TARGET_ALL_COMPLETE => opts.set_target(QueryTarget::AllComplete),
+            _ => {}
+        }
+
+        // pico resolves AUTO on the CLIENT before encoding
+        // (`src/net/primitives.c:567-573`): `_time=` in the selector → NONE (a
+        // time-ranged query wants every matching sample), else LATEST. So AUTO never
+        // reaches the wire, which is why wz's `ConsolidationMode` has no `Auto`
+        // variant to map onto.
+        //
+        // R311y321 — the resolved mode is now HONOURED, not merely transmitted: the
+        // `with_consolidation` call below sets the wire ext AND selects the
+        // reception-side `ConsolidatingSink` mode, so AUTO -> LATEST here means a
+        // default `z_get` consolidates per keyexpr exactly as pico's does. The
+        // pre-y321 comment said the opposite ("it sets the wire ext and nothing
+        // else"), which was true then and is retracted now. MONOTONIC is the one
+        // mode that deliberately diverges from pico — see the module doc.
+        //
+        // The rule is `ConsolidationMode::resolve_auto_on`, the one the Rust API
+        // resolves by; what is pico's here is only the READING of the time range
+        // (`parameters_has_time_selector`, an unanchored `_z_strstr`).
+        let requested = match consolidation {
+            Z_CONSOLIDATION_MODE_AUTO => Some(None),
+            Z_CONSOLIDATION_MODE_NONE => Some(Some(ConsolidationMode::None)),
+            Z_CONSOLIDATION_MODE_MONOTONIC => Some(Some(ConsolidationMode::Monotonic)),
+            Z_CONSOLIDATION_MODE_LATEST => Some(Some(ConsolidationMode::Latest)),
+            // Out of pico's enum (a caller writing a raw int). NAMED DIVERGENCE,
+            // stated precisely because an earlier comment here got its own citation
+            // backwards: pico's encode predicate is `_consolidation !=
+            // Z_CONSOLIDATION_MODE_DEFAULT` (`codec/message.c:401`) and DEFAULT is
+            // AUTO = -1 (`constants.h:184,188`), which `primitives.c:567-573` has
+            // ALREADY resolved away by this point — so for a get the predicate can
+            // never elide, and pico emits Q_C with the raw byte (e.g. 7). wz's
+            // `ConsolidationMode` is a closed enum with no raw arm, so it emits no
+            // Q_C at all. Garbage in, so not worth an upstream raw-byte escape
+            // hatch; named rather than silently "conservative".
+            _ => None,
+        };
+        if let Some(requested) = requested {
+            opts.set_consolidation(ConsolidationMode::resolve_auto_on(
+                requested,
+                parameters_has_time_selector(parameters),
+            ));
+        }
+
+        // The setters that apply on a condition set the options where they lie, so no branch moves
+        // the whole value through a setter and back.
+        if !parameters.is_empty() || anyke {
+            opts.set_parameters_lent_anyke(parameters, anyke);
+        }
+        if let Ok(Some(payload)) = &held.payload {
+            opts.set_payload_lent(payload.as_slice());
+        }
+        if let Ok(Some(attachment)) = &held.attachment {
+            opts.set_attachment_lent(attachment.as_slice());
+        }
+        opts
     }
 }
 
@@ -1642,7 +1622,7 @@ pub(crate) unsafe fn get_family(
         links,
     } = asked_for;
     let token = moved.token.take().map(TokenRef::shared);
-    let request;
+    let mut request;
     let (kind, of) = match asks {
         Asks::Query { shape, fallback } => {
             // A get on a session the application drives while no link of it is up is refused and
@@ -1651,8 +1631,23 @@ pub(crate) unsafe fn get_family(
             if engine.write_unlinked() {
                 return crate::result::Z_ERR_TRANSPORT_NOT_AVAILABLE;
             }
-            let ask = moved.ask(parameters_in(parameters, parameters_len), shape, fallback);
-            request = query_request(&ask, target_peer, links);
+            request = moved.request(parameters_in(parameters, parameters_len), shape, fallback);
+            // Set where the options lie, as the target is below; an engine that cannot honour a
+            // set asks no link and the get answers `ZEXT_ERR_UNSUPPORTED`
+            // (`refusal::refusal_code`).
+            request.links = links;
+            // A target reaches here only from `zext_get`'s destination, admitted by the
+            // session's snapshot, so only a build whose domain allows the `targeted-query` policy
+            // on can be handed one. Read as a `const` item, the domain is decided when the crate
+            // is compiled, so a build that allows only off has no addressed path: off costs
+            // nothing. (A plain call of a `const fn` is not folded; measured +1,824 bytes of the
+            // get's body that way in the default pico build.) An engine that cannot address a get
+            // to one node asks no link and the get answers `ZEXT_ERR_UNSUPPORTED`, completed with
+            // no reply.
+            const TARGETED: bool = crate::get_to_peer::TARGETED_IN_DOMAIN;
+            if TARGETED {
+                request.target_peer = target_peer;
+            }
             (
                 crate::object_slot::Kind::Get,
                 wz_capi_port::GetOf::Query(&request),
@@ -1692,38 +1687,6 @@ pub(crate) unsafe fn get_family(
             }
         },
     )
-}
-
-/// The options of the query `ask` states, asked of the node `target_peer` names, where the
-/// build's domain admits one, and on the links of `links`.
-fn query_request<'a>(
-    ask: &GetAsk<'a>,
-    target_peer: Option<Vec<u8>>,
-    links: LinkRestriction,
-) -> QueryOptionsOf<'a> {
-    // pico's `pen_qry->_anyke` is the OR of the option and the selector the
-    // caller wrote by hand: `_anyke_in_parameters || _anyke_option`
-    // (`~/zenoh-pico/src/net/primitives.c:575-582`). The get's row judges each reply by the
-    // acceptance it reads off the options in the session's dialect, zenoh-pico's for this ABI, so
-    // the door judges none.
-    let written = parameters_has_anyke(ask.parameters);
-    let anyke = appends_anyke(written, ask.accept_replies);
-    let mut opts = get_options(ask, anyke);
-    // Set where the options lie, as the target is below; an engine that cannot honour a set asks
-    // no link and the get answers `ZEXT_ERR_UNSUPPORTED` (`refusal::refusal_code`).
-    opts.links = links;
-    // A target reaches here only from `zext_get`'s destination, admitted by the session's
-    // snapshot, so only a build whose domain allows the `targeted-query` policy on can be handed
-    // one. Read as a `const` item, the domain is decided when the crate is compiled, so a build
-    // that allows only off has no addressed path: off costs nothing. (A plain call of a
-    // `const fn` is not folded; measured +1,824 bytes of the get's body that way in the default
-    // pico build.) An engine that cannot address a get to one node asks no link and the get
-    // answers `ZEXT_ERR_UNSUPPORTED`, completed with no reply.
-    const TARGETED: bool = crate::get_to_peer::TARGETED_IN_DOMAIN;
-    if TARGETED {
-        opts.target_peer = target_peer;
-    }
-    opts
 }
 
 /// What a get on the session `zs` names asks under. A refused target, then a refused set of
@@ -1794,43 +1757,8 @@ pub(crate) unsafe fn adopt_reply_closure(callback: *mut z_moved_closure_reply_t)
     adopted
 }
 
-/// R311y562 — the per-query VALUE metadata, bundled for the same reason
-/// [`PicoQueryQos`] is: [`GetAsk`] already carries many fields, and
-/// two more `Option`s of different types next to each other is a transposition
-/// waiting to happen.
-///
-/// Both fields are shared by `z_get_options_t` and `z_querier_get_options_t` —
-/// the two entry points describe the same query, so a divergence between them
-/// would make `z_get` and `z_querier_get` put different bytes on the wire for
-/// the same program.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct PicoQueryValueMeta<'a> {
-    /// The query's value encoding — the Query body's encoding field. Read where the encoding the
-    /// caller moved in, or the querier's own, is held for the call.
-    pub(crate) encoding: Option<wz_session_core::sample::EncodingRef<'a>>,
-    /// The query's `(zid, eid, sn)` — the Query body's source_info ext 0x01.
-    /// Borrowed from the caller's `z_source_info_t*`, projected to an owned hint.
-    pub(crate) source_info: Option<wz_session_core::sample::SourceInfo>,
-}
-
-/// What a C get asks besides its key, its callback, its cancellation and its addressee: its
-/// parameters as the caller wrote them, the reply keys it accepts, and the rest of its options,
-/// each read where the caller or the querier holds it. Lent to [`query_request`] and [`get_options`]
-/// by reference, so neither call copies it.
-pub(crate) struct GetAsk<'a> {
-    pub(crate) parameters: &'a [u8],
-    pub(crate) target: z_query_target_t,
-    pub(crate) consolidation: z_consolidation_mode_t,
-    pub(crate) timeout_ms: u64,
-    pub(crate) accept_replies: crate::reply_keyexpr::z_reply_keyexpr_t,
-    pub(crate) payload: Option<&'a crate::bytes::ByteBuf>,
-    pub(crate) attachment: Option<&'a crate::bytes::ByteBuf>,
-    pub(crate) qos: PicoQueryQos,
-    pub(crate) value_meta: PicoQueryValueMeta<'a>,
-}
-
 /// R311y551 — the three request-QoS option fields, bundled so the shared
-/// [`GetAsk`] does not grow three more positional `c_int`s that a caller
+/// [`GetShape`] does not grow three more positional `c_int`s that a caller
 /// could transpose silently. `z_get_options_t` and `z_querier_options_t` both
 /// declare exactly these three, in this order, with the same pico enum types.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2824,11 +2752,15 @@ mod tests {
     fn a_pico_get_asks_its_deadline_told_silently() {
         use wz_session_core::reply_sink::DeadlineTold;
         assert_eq!(
-            get_options(&asking(&[]), false).deadline_told(),
+            asked(&[], GetShape::defaults(), |opts| opts.deadline_told()),
             DeadlineTold::Silent
         );
+        let any = GetShape {
+            accept_replies: crate::reply_keyexpr::Z_REPLY_KEYEXPR_ANY,
+            ..GetShape::defaults()
+        };
         assert_eq!(
-            get_options(&asking(b"_time=[..]"), true).deadline_told(),
+            asked(b"_time=[..]", any, |opts| opts.deadline_told()),
             DeadlineTold::Silent,
             "with parameters and the flag appended"
         );
@@ -2884,8 +2816,11 @@ mod tests {
             is_express: true,
             destination: Locality::Remote,
         };
-        let opts = get_options(&GetAsk { qos, ..asking(&[]) }, false);
-        let packed = opts.qos.expect("the QoS trio reaches QueryOptions");
+        let shape = GetShape {
+            qos,
+            ..GetShape::defaults()
+        };
+        let packed = asked(&[], shape, |opts| opts.qos).expect("the QoS trio reaches QueryOptions");
         assert_eq!(packed.priority(), Priority::RealTime, "priority");
         assert_eq!(packed.congestion(), CongestionControl::Drop, "congestion");
         assert!(packed.is_express(), "express");
@@ -2894,9 +2829,7 @@ mod tests {
         // request-side default is BLOCK, which is NOT the wire DEFAULT byte, so
         // a default `z_get` legitimately carries a QoS ext. Leaving it unset
         // would downgrade every default query to Drop.
-        let defaulted = get_options(&asking(&[]), false);
-        let packed = defaulted
-            .qos
+        let packed = asked(&[], GetShape::defaults(), |opts| opts.qos)
             .expect("the options-default QoS reaches QueryOptions too");
         assert_eq!(packed.congestion(), CongestionControl::Block);
         assert_eq!(packed.priority(), Priority::Data);
@@ -2908,24 +2841,23 @@ mod tests {
     /// the caller's own bytes too.
     #[test]
     fn a_gets_options_lend_what_the_caller_holds() {
-        let value = crate::bytes::ByteBuf::copy_of(b"value").expect("room for the value");
-        let attachment = crate::bytes::ByteBuf::copy_of(b"attached").expect("room");
         let schema = *b"utf8";
         let encoding = wz_session_core::sample::EncodingRef {
             packed_id: (4 << 1) | 1,
             schema: Some(&schema),
         };
         let params_in = b"a=1".as_slice();
-        let ask = GetAsk {
-            payload: Some(&value),
-            attachment: Some(&attachment),
-            value_meta: PicoQueryValueMeta {
-                encoding: Some(encoding),
-                source_info: None,
-            },
-            ..asking(params_in)
+        let mut held = GetMoved {
+            payload: Ok(Some(
+                crate::bytes::ByteBuf::copy_of(b"value").expect("room for the value"),
+            )),
+            attachment: Ok(Some(
+                crate::bytes::ByteBuf::copy_of(b"attached").expect("room"),
+            )),
+            encoding: Some(crate::encoding::hold(encoding).expect("room for the encoding")),
+            ..GetMoved::none()
         };
-        let opts = get_options(&ask, false);
+        let opts = held.request(params_in, GetShape::defaults(), None);
         let lent = |slot: Option<&alloc::borrow::Cow<'_, [u8]>>| {
             slot.is_some_and(|bytes| matches!(bytes, alloc::borrow::Cow::Borrowed(_)))
         };
@@ -2945,35 +2877,62 @@ mod tests {
         );
         // A get that accepts any key lends the same bytes: the flag is written after them where the
         // get is written, and only a reader that asks for them in one piece copies them.
-        let any = GetAsk {
+        let any = GetShape {
             accept_replies: crate::reply_keyexpr::Z_REPLY_KEYEXPR_ANY,
-            ..asking(params_in)
+            ..GetShape::defaults()
         };
-        let opts = get_options(
-            &any,
-            appends_anyke(parameters_has_anyke(params_in), any.accept_replies),
-        );
-        assert!(lent(opts.parameters.as_ref()), "the parameters are lent");
+        asked(params_in, any, |opts| {
+            assert!(lent(opts.parameters.as_ref()), "the parameters are lent");
+            assert_eq!(
+                opts.parameters.as_deref().map(<[u8]>::as_ptr),
+                Some(params_in.as_ptr())
+            );
+            assert_eq!(opts.sent_parameters().as_deref(), Some(&b"a=1;_anyke"[..]));
+        });
+    }
+
+    /// A get with no encoding of its own sends its value with the fallback, a querier's, and one
+    /// with its own sends its own. Turned red by `GetMoved::request` preferring the fallback or
+    /// reading none.
+    #[test]
+    fn a_gets_own_encoding_wins_over_its_queriers() {
+        fn encoding(schema: &[u8]) -> wz_session_core::sample::EncodingRef<'_> {
+            wz_session_core::sample::EncodingRef {
+                packed_id: (4 << 1) | 1,
+                schema: Some(schema),
+            }
+        }
+        let (own, querier): (&[u8], &[u8]) = (b"own", b"querier");
+        let fallback = crate::encoding::hold(encoding(querier)).expect("room for the encoding");
+        let sent = |held: &mut GetMoved| {
+            held.request(&[], GetShape::defaults(), Some(&fallback))
+                .encoding
+                .as_ref()
+                .map(|carried| carried.view().schema.map(<[u8]>::to_vec))
+        };
         assert_eq!(
-            opts.parameters.as_deref().map(<[u8]>::as_ptr),
-            Some(params_in.as_ptr())
+            sent(&mut GetMoved::none()),
+            Some(Some(querier.to_vec())),
+            "none of its own: the querier's"
         );
-        assert_eq!(opts.sent_parameters().as_deref(), Some(&b"a=1;_anyke"[..]));
+        let mut held = GetMoved {
+            encoding: Some(crate::encoding::hold(encoding(own)).expect("room for the encoding")),
+            ..GetMoved::none()
+        };
+        assert_eq!(sent(&mut held), Some(Some(own.to_vec())), "its own");
     }
 
     /// The parameters a get with `parameters` and `accept_replies` sends, in one piece.
     fn sent(parameters: &[u8], accept_replies: z_reply_keyexpr_t) -> Vec<u8> {
-        let ask = GetAsk {
+        let shape = GetShape {
             accept_replies,
-            ..asking(parameters)
+            ..GetShape::defaults()
         };
-        get_options(
-            &ask,
-            appends_anyke(parameters_has_anyke(parameters), accept_replies),
-        )
-        .sent_parameters()
-        .map(alloc::borrow::Cow::into_owned)
-        .unwrap_or_default()
+        asked(parameters, shape, |opts| {
+            opts.sent_parameters()
+                .map(alloc::borrow::Cow::into_owned)
+                .unwrap_or_default()
+        })
     }
 
     /// `accept_replies = ANY` is transmitted by APPENDING `_anyke` to the
@@ -3023,24 +2982,26 @@ mod tests {
     /// The get's row reads which reply keys the get accepts as zenoh-pico reads them, in the
     /// dialect the pico ABI opens its sessions in: the option's `_anyke` or a bare one the caller
     /// wrote is any key, and a plain get, a decoy and an `_anyke` with a value are the matching
-    /// ones, so the door judges no reply again. Turned red by `query_request` not ORing a written flag
+    /// ones, so the door judges no reply again. Turned red by `GetMoved::request` not ORing a written flag
     /// into the options, by the options losing the appended flag, and by the row reading zenoh's
     /// dialect, which takes `_anyke=1` as any key.
     #[test]
     fn the_gets_row_reads_its_acceptance_as_zenoh_pico_does() {
         let any = crate::reply_keyexpr::Z_REPLY_KEYEXPR_ANY;
         let matching = crate::reply_keyexpr::Z_REPLY_KEYEXPR_MATCHING_QUERY;
-        // What `query_request` asks: zenoh-pico's acceptance and the row's.
+        // What a get asks: zenoh-pico's acceptance and the row's.
         let read = |parameters: &[u8], accept_replies| {
             let written = parameters_has_anyke(parameters);
             let anyke = appends_anyke(written, accept_replies);
-            let ask = GetAsk {
+            let shape = GetShape {
                 accept_replies,
-                ..asking(parameters)
+                ..GetShape::defaults()
             };
-            let row = get_options(&ask, anyke).effective_accept_replies_in(
-                wz_session_core::reply_acceptance::ReplyKeyDialect::Pico,
-            );
+            let row = asked(parameters, shape, |opts| {
+                opts.effective_accept_replies_in(
+                    wz_session_core::reply_acceptance::ReplyKeyDialect::Pico,
+                )
+            });
             (anyke || written, row)
         };
         use wz_session_core::reply_acceptance::ReplyKeyExpr;
@@ -3089,24 +3050,22 @@ mod tests {
         assert!(!parameters_has_time_selector(b"_time"));
     }
 
-    /// A get that asks with `parameters` and every other option at pico's default.
-    fn asking(parameters: &[u8]) -> GetAsk<'_> {
-        GetAsk {
-            parameters,
-            target: Z_QUERY_TARGET_BEST_MATCHING,
-            consolidation: Z_CONSOLIDATION_MODE_AUTO,
-            timeout_ms: 0,
-            accept_replies: crate::reply_keyexpr::Z_REPLY_KEYEXPR_MATCHING_QUERY,
-            payload: None,
-            attachment: None,
-            qos: PicoQueryQos::defaults(),
-            value_meta: PicoQueryValueMeta::default(),
-        }
+    /// What `read` reads of the options of a get that asks with `parameters`, shaped `shape`, and
+    /// carries nothing the options moved in.
+    fn asked<R>(
+        parameters: &[u8],
+        shape: GetShape,
+        read: impl FnOnce(QueryOptionsOf<'_>) -> R,
+    ) -> R {
+        let mut held = GetMoved::none();
+        read(held.request(parameters, shape, None))
     }
 
     /// The consolidation an AUTO `z_get` is given, for `parameters`.
     fn auto_get_consolidation(parameters: &str) -> Option<ConsolidationMode> {
-        get_options(&asking(parameters.as_bytes()), false).consolidation
+        asked(parameters.as_bytes(), GetShape::defaults(), |opts| {
+            opts.consolidation
+        })
     }
 
     /// The C ABI and the Rust API resolve AUTO by ONE rule: on every selector
@@ -3156,11 +3115,11 @@ mod tests {
     #[test]
     fn a_named_consolidation_is_kept_and_a_raw_one_names_none() {
         let named = |mode, parameters: &str| {
-            let ask = GetAsk {
+            let shape = GetShape {
                 consolidation: mode,
-                ..asking(parameters.as_bytes())
+                ..GetShape::defaults()
             };
-            get_options(&ask, false).consolidation
+            asked(parameters.as_bytes(), shape, |opts| opts.consolidation)
         };
         assert_eq!(
             named(Z_CONSOLIDATION_MODE_MONOTONIC, "_time=[..]"),
@@ -3451,10 +3410,10 @@ mod tests {
         let cclosure = adopted.unwrap_or_else(|_| panic!("a get with room adopts"));
         assert!(owned.drop.is_none(), "the caller's closure was taken");
         assert!(held.token.is_none());
-        let ask = held.ask(b"p=1", GetShape::defaults(), None);
-        assert_eq!(ask.parameters, b"p=1");
-        assert!(ask.payload.is_none() && ask.attachment.is_none());
-        assert!(ask.value_meta.encoding.is_none() && ask.value_meta.source_info.is_none());
+        let opts = held.request(b"p=1", GetShape::defaults(), None);
+        assert_eq!(opts.parameters.as_deref(), Some(&b"p=1"[..]));
+        assert!(opts.payload.is_none() && opts.attachment.is_none());
+        assert!(opts.encoding.is_none() && opts.source_info.is_none());
         drop(cclosure);
         assert_eq!(DROPS.load(Ordering::SeqCst), before + 1);
     }
