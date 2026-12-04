@@ -19,6 +19,8 @@
 # beside it (`scripts/lib/postsubmit.py`, whose docstring says what each step decides). A tip is
 # judged once: its record says so to the next run, from any worktree of the clone.
 #
+# A lane that fails at the tip is run once more at the same digest: a pass then makes it flaky,
+# recorded with both runs' logs and printed, and the tip exits 3 (`postsubmit.py`, "Flakes").
 # A lane red at the tip is then attributed: the landings since its last pass that moved its
 # inputs are bisected, the lane alone run at each step, and the first landing that turns it red is
 # written as the files of the round that will repay it, with the `scripts/land.sh` line that
@@ -45,7 +47,7 @@
 #
 # Exit codes: 0 every lane passed at the tip; 1 a lane is red or was not measured, or (--plan)
 # lanes are still to judge; 2 usage, a checkout this cannot use, no bx, or a plan that could not
-# be made.
+# be made; 3 no lane is red and a lane is flaky.
 set -euo pipefail
 
 repo_root="$(git rev-parse --show-toplevel)"
@@ -106,7 +108,7 @@ if [[ $plan_only -eq 1 ]]; then
     python3 -I "$tool" plan --head "$tip" || plan_rc=$?
     case "$plan_rc" in
     0)
-        echo "postsubmit: nothing to judge at ${tip:0:12}; every lane has a pass at its digest"
+        echo "postsubmit: nothing to run at ${tip:0:12}; every lane has a verdict at its digest (above)"
         exit 0
         ;;
     1)
@@ -135,7 +137,7 @@ if [[ $again -eq 0 ]]; then
     show_rc=0
     python3 -I "$tool" show --head "$tip" || show_rc=$?
     case "$show_rc" in
-    0 | 1)
+    0 | 1 | 3)
         echo "postsubmit: ${tip:0:12} was judged already (above); --again judges it again"
         exit "$show_rc"
         ;;
@@ -203,6 +205,13 @@ case "$plan_rc" in
         exit 2
     fi
     run_units "$tip" "$(cat "$work/ids")" postsubmit tip || true
+    retry_rc=0
+    python3 -I "$tool" retry --head "$tip" --ids "$(cat "$work/ids")" --out "$work/again" || retry_rc=$?
+    if [[ $retry_rc -ne 0 ]]; then
+        echo "postsubmit: what failed once could not be read (exit $retry_rc); nothing is run again" >&2
+    elif [[ -s "$work/again" ]]; then
+        run_units "$tip" "$(cat "$work/again")" postsubmit again || true
+    fi
     ;;
 *)
     echo "postsubmit: no plan was made (exit $plan_rc; the lines above say why)" >&2
@@ -246,6 +255,10 @@ case "$close_rc" in
 0)
     echo "postsubmit: every lane passed at ${tip:0:12}"
     exit 0
+    ;;
+3)
+    echo "postsubmit: no lane is red at ${tip:0:12}, and a lane is flaky (above)" >&2
+    exit 3
     ;;
 1) ;;
 *)
