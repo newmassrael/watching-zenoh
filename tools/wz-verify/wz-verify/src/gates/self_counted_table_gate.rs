@@ -56,8 +56,8 @@ static FN_OPENS_AT: LazyLock<Re> = LazyLock::new(|| {
         pyre::NONE,
     )
 });
-/// A name that is not preceded by `.`: a local, not a field or a method.
-const NOT_A_FIELD: &str = r"(?<![A-Za-z0-9_.])";
+/// What follows a name that is lengthened: optional space, then a length-changing call.
+static GROWN_TAIL: LazyLock<Re> = LazyLock::new(|| Re::new(&format!(r"\s*{GROWS}"), pyre::NONE));
 static LITERAL: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"^&?\s*(?:alloc::)?(?:vec!\[|\[)", pyre::NONE));
 static ALIAS: LazyLock<Re> =
@@ -176,20 +176,31 @@ fn shadow(name: &str, pos: usize, bindings: &[Binding], text: &str) -> Option<us
     ends.into_iter().min()
 }
 
-/// Whether `name` is lengthened between `pos` and `end` (none = the end of the text).
+/// Whether `name` is lengthened between `pos` and `end` (none = the end of the text): the
+/// script's `grown.search(text, pos, endpos)`. Each occurrence of the name from `pos` is tried
+/// in place, its one character of look-behind read from the text before it, rather than by a
+/// search over the whole prefix: a look-behind makes the engine backtrack, and over a file of
+/// tens of thousands of lines that search exceeds its backtracking limit and finds nothing.
 fn grown_before(name: &str, pos: usize, end: Option<usize>, text: &str) -> bool {
-    let grown = Re::new(
-        &format!("{NOT_A_FIELD}{}\\s*{GROWS}", pyre::escape(name)),
-        pyre::NONE,
-    );
     let end = end.unwrap_or(text.len()).min(text.len());
-    if pos > end {
+    if pos > end || name.is_empty() {
         return false;
     }
-    grown
-        .finditer(&text[..end])
-        .iter()
-        .any(|m| m.start() >= pos)
+    text[pos..end].match_indices(name).any(|(at, _)| {
+        let start = pos + at;
+        let local = !text[..start]
+            .chars()
+            .next_back()
+            .is_some_and(extends_a_name);
+        local && GROWN_TAIL.match_(&text[start + name.len()..end]).is_some()
+    })
+}
+
+/// A character that, written before a name, makes it a field or part of a longer identifier:
+/// the script's `(?<![A-Za-z0-9_.])`. A local measured from a field of the same name is the
+/// mistake the class exists to prevent.
+fn extends_a_name(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_' || c == '.'
 }
 
 fn is_source_literal(name: &str, at: usize, bindings: &[Binding], text: &str, depth: u8) -> bool {
@@ -550,5 +561,20 @@ mod tests {
         let report = check(&corpus);
         assert_eq!(report.code, 1);
         assert!(report.stdout.contains("no source-written list"));
+    }
+
+    #[test]
+    fn self_counted_table_gate_sees_growth_after_a_long_prefix() {
+        // A literal that is grown, far into a large file: the search for the growth must not
+        // depend on how much text precedes the binding.
+        let filler = "x\n".repeat(1_500_000);
+        let tail = "fn f() {\n    let mut sent = vec![1];\n    sent.push(2);\n}\n";
+        let text = format!("{filler}{tail}");
+        let pos = filler.len() + "fn f() {\n".len();
+        assert!(grown_before("sent", pos, None, &text));
+        let (examined, _) = scan([("src/big.rs", text.as_str())]);
+        assert_eq!(examined, 0);
+        assert!(!grown_before("sent", pos, Some(pos + 30), &text));
+        assert!(!grown_before("ent", pos, None, &text));
     }
 }
