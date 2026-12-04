@@ -1646,7 +1646,7 @@ mod shared_memory {
                 allowed_origin: Locality::Any,
                 sink: wz_capi_port::SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     let shared = sample
-                        .payload_shared()
+                        .payload_shared
                         .and_then(|bytes| bytes.shm_chunk())
                         .is_some();
                     sink.lock().unwrap().push((sample.payload.to_vec(), shared));
@@ -1947,7 +1947,7 @@ mod shared_memory {
                     wz_capi_port::ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
                         if reply.kind == ReplyKind::Put {
                             let shared = reply
-                                .payload_shared()
+                                .payload_shared
                                 .and_then(|bytes| bytes.shm_chunk())
                                 .is_some();
                             sink.lock().unwrap().push((reply.payload.to_vec(), shared));
@@ -1981,7 +1981,7 @@ mod shared_memory {
                 wz_capi_port::ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
                     if reply.kind == ReplyKind::Put {
                         let shared = reply
-                            .payload_shared()
+                            .payload_shared
                             .and_then(|bytes| bytes.shm_chunk())
                             .is_some();
                         sink.lock().unwrap().push((reply.payload.to_vec(), shared));
