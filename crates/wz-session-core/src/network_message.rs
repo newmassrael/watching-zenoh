@@ -1351,7 +1351,7 @@ fn drop_for_routing_query(
     let Some(lawful) = query.extensions.take() else {
         return Ok(());
     };
-    let mut chain = lawful.into_parts().1.into_inner();
+    let mut chain = crate::held_list::GrowableList::into_vec(lawful.into_parts().1.into_inner());
     let value = crate::ext_view::last_index_by_eid(&chain, QUERY_VALUE);
     let marker = value
         .and_then(|at| at.checked_sub(1))

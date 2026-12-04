@@ -197,11 +197,7 @@ pub fn tail_of<'f>(record: &'f [u8], view: &PushView<'_>) -> Option<&'f [u8]> {
 
 /// The entries of a held Push's chain, none for a Push with no chain.
 fn held_chain(push: &PushOwned) -> &[crate::wire::parts::ExtEntryOwned] {
-    push.extensions
-        .as_option()
-        .map(core::ops::Deref::deref)
-        .map(alloc::vec::Vec::as_slice)
-        .unwrap_or_default()
+    crate::held_list::HeldList::entries(&push.extensions).unwrap_or_default()
 }
 
 #[cfg(test)]

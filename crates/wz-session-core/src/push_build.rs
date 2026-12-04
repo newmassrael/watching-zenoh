@@ -33,6 +33,7 @@ use crate::wire::parts::{
 };
 use crate::wire::{PushOwned, PushOwnedVariant};
 
+use crate::held_list::GrowableList;
 use crate::metadata::PushMetadata;
 
 #[cfg(feature = "pubsub-source-info")]
@@ -60,7 +61,7 @@ use wz_codecs::ext_zint::ExtZint;
 /// at least one entry. Named here rather than inferred because some builders
 /// only take the list out of it (`into_inner`), which gives the bound nothing to
 /// be inferred from.
-type ExtChain = Bounded<Vec<ExtEntryOwned>, { usize::MAX }, 1>;
+type ExtChain<L> = Bounded<L, { usize::MAX }, 1>;
 
 /// R121e — build a `Push` network-message with a literal keyexpr
 /// (id=0 + inline suffix) and a `Put` body carrying `value` as
@@ -373,11 +374,11 @@ enum PushBodyKind {
 /// instead put `crate::attachment::…` in ungated position and broke every
 /// build without the feature (`wz-capture`, `wz-session-lwip`).
 #[cfg_attr(not(feature = "pubsub-attachment"), allow(unused_variables))]
-fn build_body_extensions(
+fn build_body_extensions<L: GrowableList<ExtEntryOwned>>(
     source_info: Option<&crate::sample::SourceInfo>,
     attachment: Option<&[u8]>,
     body: PushBodyKind,
-) -> Result<Option<ExtChain>, CodecError> {
+) -> Result<Option<ExtChain<L>>, CodecError> {
     let mut exts: Vec<ExtEntryOwned> = Vec::new();
     // Push source_info ext (id 0x01) — gated on `pubsub-source-info` so a
     // codec-push subset that does not compose source identification carries
@@ -436,10 +437,10 @@ fn build_body_extensions(
 /// bit. zenoh-pico mirror: `_z_n_msg_encode_push` outer-ext switch
 /// at network.c — qos lands on the outer chain, source_info /
 /// attachment on the body chain (`_z_push_body_encode_extensions`).
-fn build_push_outer_extensions(
+fn build_push_outer_extensions<L: GrowableList<ExtEntryOwned>>(
     qos: Option<crate::sample::QosLevel>,
     #[cfg(feature = "pubsub-ts-stack")] ts_stack: Option<&crate::ts_stack::TsStack>,
-) -> Result<Option<ExtChain>, CodecError> {
+) -> Result<Option<ExtChain<L>>, CodecError> {
     // Only the QoS ext is pushed here, and it is gated: with `pubsub-qos` off the chain is empty.
     #[cfg_attr(not(feature = "pubsub-qos"), allow(unused_mut))]
     let mut exts: Vec<ExtEntryOwned> = Vec::new();
@@ -487,7 +488,9 @@ fn build_push_outer_extensions(
 
 /// The outer extension chain of a Push built from `meta`: its QoS, and with `pubsub-ts-stack` the
 /// timestamp stack it starts.
-fn outer_extensions_of(meta: &PushMetadata) -> Result<Option<ExtChain>, CodecError> {
+fn outer_extensions_of<L: GrowableList<ExtEntryOwned>>(
+    meta: &PushMetadata,
+) -> Result<Option<ExtChain<L>>, CodecError> {
     build_push_outer_extensions(
         meta.qos,
         #[cfg(feature = "pubsub-ts-stack")]
@@ -668,7 +671,8 @@ fn build_msg_put_with_meta(
     source_info: Option<&crate::sample::SourceInfo>,
     attachment: Option<&[u8]>,
 ) -> Result<MsgPutOwned, CodecError> {
-    let extensions = build_body_extensions(source_info, attachment, PushBodyKind::Put)?;
+    let extensions =
+        build_body_extensions::<Vec<ExtEntryOwned>>(source_info, attachment, PushBodyKind::Put)?;
     let mut put = MsgPutOwned {
         timestamp: gated_timestamp_field(timestamp)?.into(),
         encoding: gated_encoding_field(encoding)?.into(),
@@ -775,9 +779,10 @@ pub(crate) fn build_msg_put_shm(
     let descriptor_bytes = crate::extshm::encode_shm_descriptor(descriptor);
     // Reuse the source_info / attachment SSOT, then append the 0x2 marker and
     // re-normalise the chain-continuation Z bits over the full chain.
-    let mut exts = build_body_extensions(source_info, attachment, PushBodyKind::Put)?
-        .map(Bounded::into_inner)
-        .unwrap_or_default();
+    let mut exts =
+        build_body_extensions::<Vec<ExtEntryOwned>>(source_info, attachment, PushBodyKind::Put)?
+            .map(Bounded::into_inner)
+            .unwrap_or_default();
     exts.push(crate::extshm::encode_shm_marker_ext());
     crate::ext_nodeid::apply_chain_z_bits(&mut exts);
     // The marker in the chain is what makes the payload SLICED: the descriptor
@@ -1413,7 +1418,7 @@ mod tests {
     }
 
     /// The chain of a Push that starts no timestamp stack.
-    fn outer_chain_of(qos: Option<QosLevel>) -> Option<ExtChain> {
+    fn outer_chain_of(qos: Option<QosLevel>) -> Option<ExtChain<Vec<ExtEntryOwned>>> {
         build_push_outer_extensions(
             qos,
             #[cfg(feature = "pubsub-ts-stack")]
@@ -1467,7 +1472,7 @@ mod tests {
         let mut stack = TsStack::new(point::SEND | point::RECEIVE);
         stack.record(point::SEND, alloc::vec![1, 2], false);
         // Alone, it is the one extension of the chain, and nothing follows it.
-        let alone = build_push_outer_extensions(None, Some(&stack))
+        let alone = build_push_outer_extensions::<Vec<ExtEntryOwned>>(None, Some(&stack))
             .expect("within the bound")
             .expect("a chain");
         assert_eq!(alone.len(), 1);
@@ -1476,9 +1481,12 @@ mod tests {
         // With a non-default QoS, the QoS comes first and the chain continues to the stack.
         #[cfg(feature = "pubsub-qos")]
         {
-            let both = build_push_outer_extensions(Some(QosLevel::from_raw(0x11)), Some(&stack))
-                .expect("within the bound")
-                .expect("a chain");
+            let both = build_push_outer_extensions::<Vec<ExtEntryOwned>>(
+                Some(QosLevel::from_raw(0x11)),
+                Some(&stack),
+            )
+            .expect("within the bound")
+            .expect("a chain");
             assert_eq!(both.len(), 2);
             assert_eq!(both[0].header & 0x0f, 0x01, "the QoS first");
             assert_ne!(both[0].header & 0x80, 0, "and the chain goes on");

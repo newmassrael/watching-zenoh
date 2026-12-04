@@ -298,10 +298,10 @@ pub fn set_ext_keyexpr_literal(
 /// the PEER half is read, since this extension carries no mapping bit.
 #[cfg(feature = "alloc")]
 pub fn resolve_ext_keyexpr<'a, PS: crate::bounded::Storage, OS: crate::bounded::Storage>(
-    exts: Option<&Vec<ExtEntryOwned>>,
+    exts: Option<&[ExtEntryOwned]>,
     table: impl Into<MappingSpaces<'a, PS, OS>>,
 ) -> Option<String> {
-    let (id, suffix) = ext_keyexpr_parts(ext_keyexpr_body(exts.map(Vec::as_slice))?)?;
+    let (id, suffix) = ext_keyexpr_parts(ext_keyexpr_body(exts)?)?;
     let spaces: MappingSpaces<'a, PS, OS> = table.into();
     crate::wireexpr_resolve::resolve_ext_parts_in(id, suffix, spaces)
 }
@@ -311,15 +311,15 @@ pub fn resolve_ext_keyexpr<'a, PS: crate::bounded::Storage, OS: crate::bounded::
 /// session on the fixed backing resolves an undeclaration a peer sent without
 /// touching the heap. [`KeyexprPastBound`](crate::wireexpr_resolve::KeyexprPastBound)
 /// is the one answer a bounded buffer adds: the composed keyexpr does not fit.
-/// Heap profile only: it reads the owned chain, a `Vec`; the borrowed chain's form is
+/// Heap profile only: it reads the owned chain's entries; the borrowed chain's form is
 /// [`resolve_ext_keyexpr_in`].
 #[cfg(feature = "alloc")]
 pub fn resolve_ext_keyexpr_into<'k, PS: crate::bounded::Storage, OS: crate::bounded::Storage>(
-    exts: Option<&'k Vec<ExtEntryOwned>>,
+    exts: Option<&'k [ExtEntryOwned]>,
     table: impl Into<MappingSpaces<'k, PS, OS>>,
     out: &'k mut crate::wireexpr_resolve::KeyexprBuf,
 ) -> Result<Option<&'k str>, crate::wireexpr_resolve::KeyexprPastBound> {
-    resolve_ext_keyexpr_in(exts.map(Vec::as_slice), table, out)
+    resolve_ext_keyexpr_in(exts, table, out)
 }
 
 /// `resolve_ext_keyexpr_into` over any chain a reader can ask
