@@ -439,45 +439,6 @@ const _: () = assert!(
 /// the default mirrors [`MAX_LIVELINESS_SUBSCRIPTIONS`].
 pub const MAX_PENDING_LIVELINESS_GETS: usize = generated::MAX_PENDING_LIVELINESS_GETS;
 
-/// Maximum number of `crate::declare::local_token::DeclResponseItem`
-/// records one peer's staging holds for one drain cycle
-/// (the declarer-side liveliness interest-response buffer,
-/// `TokenAnswers`). One inbound
-/// CURRENT Interest stages up to [`MAX_LOCAL_TOKENS`] `DeclToken` items
-/// plus one `DeclFinal` — 9 items per chain. R311hn (Track 2) — replaces
-/// the prior unbounded `Vec<DeclareOwned>` staging.
-///
-/// R311y341 — this said "the buffer accumulates across the Interests in a
-/// single poll batch, so the bound is sized generously", and that sentence
-/// straddles two profiles that never meet. Read per backing
-/// ([`crate::bounded::BoundedVec`]):
-///
-/// - **AP (`alloc`)** — the backing is a `Vec` and `N` is ADVISORY; `push`
-///   cannot fail. Batching is real here (`answer_messages` threads one
-///   buffer across every Interest in a frame, and it is `alloc`-gated), so
-///   chains do accumulate — but nothing can be dropped, and this constant
-///   does not bound anything. It is a footprint declaration, not a limit.
-/// - **MCU (no-alloc)** — `N` is the HARD limit `push` enforces, but the
-///   `alloc`-gated batching does not exist: the consumer drives
-///   `TokenAnswers::stage` per Interest, so one 9-item chain meets
-///   32 with room to spare.
-///
-/// The batching and the hard bound therefore sat on OPPOSITE sides of the
-/// `alloc` cfg, which is why the swallowed `let _ = push(Final)` in the
-/// token staging was unreachable as shipped. That was a
-/// property of the cfg split, NOT a guarantee this constant provides.
-///
-/// `bounded-heapless` (a fixed backing WITH `alloc`) is exactly the
-/// consumer that sentence warned about: the batching path and the hard
-/// bound meet. So the stagers no longer push best-effort. Each reply chain
-/// is sized first and staged WHOLE -- its items and its terminating `Final`
-/// -- or refused and counted
-/// (`crate::pubsub::SubInterestRefusals`, the observer's
-/// `token_interest_chains_refused`); a chain is never truncated and never
-/// loses its `Final`. What this number still decides is how many chains
-/// one frame can be answered with before the next drain.
-pub const MAX_PENDING_DECLARES: usize = generated::MAX_PENDING_DECLARES;
-
 /// Maximum number of inbound SUBSCRIBER `Interest`s one
 /// [`crate::pubsub::SubscriberRegistry`] remembers — zenoh's per-face
 /// `remote-interests` table, session-local half.
@@ -579,31 +540,6 @@ pub const MAX_ADMIN_REPLY_BYTES: usize = generated::MAX_ADMIN_REPLY_BYTES;
 const _: () = assert!(
     MAX_ADMIN_REPLY_BYTES <= MAX_REPLY_PAYLOAD_BYTES,
     "an admin reply is staged as a reply, so its bound cannot exceed the reply payload bound"
-);
-
-// A CURRENT interest is answered by one chain, a declaration for each match and a final, staged
-// in the session's declare stage whole or refused. A match-all interest matches every row of the
-// table it asks about, so where capacity is enforced a stage shorter than the longest chain that
-// table can make refuses that interest every time it is asked.
-//
-// The assertions hold the build's capacities, and so the build's own quotas, which are those
-// capacities. A later stage may state a `MAX_PENDING_DECLARES` quota under them (or any quota on
-// a growable build, where nothing is asserted). It is neither refused nor raised: a snapshot holds
-// each limit to its own domain, and raising one would replace a value a stage stated. What the
-// stated quota does is the refusal it states: a chain longer than the quota is refused whole and
-// counted, never cut short, as a full fixed stage refuses it (`SubInterestRefusals::chains`, the
-// observers' `token_interest_chains_refused`).
-#[cfg(feature = "declare-subscriber")]
-const _: () = assert!(
-    !crate::bounded::ENFORCES_CAPACITY || MAX_PENDING_DECLARES > MAX_SUBSCRIPTIONS,
-    "MAX_PENDING_DECLARES is at least MAX_SUBSCRIPTIONS + 1 on a fixed-capacity build: a \
-     match-all subscriber interest is answered by every subscription and a final, staged whole"
-);
-#[cfg(feature = "liveliness-token")]
-const _: () = assert!(
-    !crate::bounded::ENFORCES_CAPACITY || MAX_PENDING_DECLARES > MAX_LOCAL_TOKENS,
-    "MAX_PENDING_DECLARES is at least MAX_LOCAL_TOKENS + 1 on a fixed-capacity build: a \
-     match-all token interest is answered by every local token and a final, staged whole"
 );
 
 /// Maximum number of listening locators a node with no allocator reports in its

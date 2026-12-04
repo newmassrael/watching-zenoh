@@ -1174,25 +1174,6 @@
               "x-zext-binding-fixed": "open",
               "x-zext-wire": "none"
             },
-            "MAX_PENDING_DECLARES": {
-              "description": "The declarations a session can have ready to send in answer to its peers' interests between two sends: each answer is the session's matching declarations and a final.",
-              "oneOf": [
-                {
-                  "type": "integer",
-                  "minimum": 1
-                },
-                {
-                  "const": "unbounded"
-                }
-              ],
-              "x-zext-kind": "bound",
-              "x-zext-driven": "remote",
-              "x-zext-storage": "both",
-              "x-zext-scope": "session",
-              "x-zext-binding-heap": "open",
-              "x-zext-binding-fixed": "open",
-              "x-zext-wire": "none"
-            },
             "MAX_INBOUND_SUB_INTERESTS": {
               "description": "The peers' interests in this session's subscribers that the session remembers, so that a subscriber declared later is announced to them: one per publisher a peer holds with a write filter.",
               "oneOf": [

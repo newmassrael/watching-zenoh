@@ -2307,16 +2307,6 @@ fn the_pico_presets_arena_lends_the_presets_rows() {
     );
 }
 
-/// A pico preset holds the build's relations between its limits: the staging of a peer's interest
-/// answers holds every subscriber and every local token the preset admits, and a final.
-#[test]
-fn the_pico_preset_stages_an_answer_to_every_entity_it_admits() {
-    let declares = pico_value("MAX_PENDING_DECLARES");
-    let subscribers = pico_value("MAX_SUBSCRIPTIONS");
-    let tokens = pico_value("MAX_LOCAL_TOKENS");
-    assert!(declares > subscribers && declares > tokens);
-}
-
 /// A session whose limits hold two liveliness subscribers admits the two zenoh-pico's own advanced
 /// subscriber example holds on one session: the one its history detects late publishers with and
 /// the one the program detects publishers with. Two are declared and asked for; the CONTROL is the

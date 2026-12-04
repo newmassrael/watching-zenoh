@@ -480,15 +480,6 @@ config WZ_LIMIT_MAX_PENDING_LIVELINESS_GETS
 	  for their answer at once. A get ends as soon as its answer is complete, so
 	  few are waiting together; one more is refused while the table is full.
 
-config WZ_LIMIT_MAX_PENDING_DECLARES
-	int "MAX_PENDING_DECLARES"
-	default 101
-	help
-	  The declarations a session can have ready to send in answer to its peers'
-	  interests between two sends: each answer is the session's matching
-	  declarations and a final. An answer that does not fit whole is refused and
-	  counted, never sent in part.
-
 config WZ_LIMIT_MAX_INBOUND_SUB_INTERESTS
 	int "MAX_INBOUND_SUB_INTERESTS"
 	default 16

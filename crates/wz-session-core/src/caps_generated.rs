@@ -77,8 +77,6 @@ pub(super) const CONFIG_DOCUMENT_DEPTH: usize =
 pub(super) const CONFIG_TEXT_BYTES: usize = limit(option_env!("WZ_LIMIT_CONFIG_TEXT_BYTES"), 16384);
 pub(super) const MAX_PENDING_LIVELINESS_GETS: usize =
     limit(option_env!("WZ_LIMIT_MAX_PENDING_LIVELINESS_GETS"), 8);
-pub(super) const MAX_PENDING_DECLARES: usize =
-    limit(option_env!("WZ_LIMIT_MAX_PENDING_DECLARES"), 101);
 pub(super) const MAX_INBOUND_SUB_INTERESTS: usize =
     limit(option_env!("WZ_LIMIT_MAX_INBOUND_SUB_INTERESTS"), 16);
 pub(super) const MAX_PEER_KEYEXPR_ALIASES: usize =

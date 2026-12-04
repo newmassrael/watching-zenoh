@@ -4374,33 +4374,6 @@ reason = "No key of upstream's configuration bounds it: a zenoh session holds it
 cite = ["`zenoh/src/api/session.rs` @ `pub(crate) liveliness_queries: HashMap<InterestId, LivelinessQueryState>,`"]
 
 [[limit]]
-id = "MAX_PENDING_DECLARES"
-kconfig = "WZ_LIMIT_MAX_PENDING_DECLARES"
-kind = "bound"
-open_count = true
-driven = "remote"
-on_heap = "advisory"
-default = 101
-storage = "both"
-scope = "session"
-binding_heap = "open"
-binding_fixed = "open"
-read = "snapshot"
-# `wire` is none: within the limit no byte a peer sees changes; past it, what does not fit is
-# refused.
-wire = "none"
-help = '''
-The declarations a session can have ready to send in answer to its peers'
-interests between two sends: each answer is the session's matching
-declarations and a final. An answer that does not fit whole is refused and
-counted, never sent in part.
-'''
-
-[limit.upstream]
-zenoh = "none"
-reason = "No key of upstream's configuration bounds it: wz holds the answer to an interest of a peer whole before it sends it, and zenoh-pico answers one from the heap with no count. The answer to a match-all interest is a declaration for each subscriber and a final, so the default is one more than MAX_SUBSCRIPTIONS's 100, as the build requires of this limit over MAX_SUBSCRIPTIONS and MAX_LOCAL_TOKENS."
-
-[[limit]]
 id = "MAX_INBOUND_SUB_INTERESTS"
 kconfig = "WZ_LIMIT_MAX_INBOUND_SUB_INTERESTS"
 kind = "bound"

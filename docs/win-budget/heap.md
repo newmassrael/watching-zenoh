@@ -115,7 +115,6 @@ for `WZ_LIMITS_ZENOH_PICO`; the counts are measurement cell M2):
 | `MAX_PENDING_REPLIES` | 2 | 1 | held reply rows |
 | `MAX_DECLARED_KEYEXPRS` | 306 | 4 | keyexpr rows |
 | `KEY_ARENA_BYTES` | 4,320 | 256 | key arena |
-| `MAX_PENDING_DECLARES` | 101 | 4 | shared pending-declare pool |
 | `MAX_REMOTE_DECLS`, `MAX_PEER_KEYEXPR_ALIASES`, `MAX_INBOUND_SUB_INTERESTS` | 16, 16, 16 | 4, 4, 2 | peer pools |
 | `MAX_DECL_OBSERVERS`, `MAX_DECL_WATCHES` | 8, 4 | 0 | watcher rows |
 | `REASSEMBLY_CHAINS` | 3 | 1 (D5) | large payload blocks taken for reassembly |
@@ -211,7 +210,7 @@ and the lane (section 9). "e" marks an estimate of a row size the change has not
 
 | row | current | pico | target formula | target | structure | files | lane |
 |---|---|---|---|---|---|---|---|
-| peer tables | 51,520 / 5,152; faces x (`MAX_PENDING_DECLARES` + `MAX_PENDING_FINALS`) rows | the declarations a peer sends, malloc'd per declaration | `MAX_PENDING_DECLARES`(config) x 32 e, one pool for every face | 128 / 128 | one pool of pending declarations, each row naming its face (u8) and its declaration id; a face holds a directory index, not a table | `wz-session-core` peer tables, `arena.rs` (`FacePeers`) | H4 |
+| peer tables | faces x `MAX_PENDING_FINALS` rows; the answers to a peer's interests are written where they are read, in no row | the declarations a peer sends, malloc'd per declaration | `MAX_PENDING_FINALS`(config) rows, one pool for every face | 128 / 128 | one pool of pending declarations, each row naming its face (u8) and its declaration id; a face holds a directory index, not a table | `wz-session-core` peer tables, `arena.rs` (`FacePeers`) | H4 |
 | peer alias pool | 1,040 / 384 | per alias, malloc'd | aliases x 32 e | 128 / 128 | already shared; rows at the config's count | same | H1 |
 | peer declaration pools | 4,944 / 1,792 | per declaration | remote decls x 64 e | 256 / 256 | already shared; a remote declaration holds a key handle, not text | same | H1, H4 |
 | peer interest pool | 784 / 640 | per interest | interests x 48 e | 96 / 96 | already shared | same | H1 |
