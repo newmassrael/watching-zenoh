@@ -4722,9 +4722,14 @@ impl TimeBasePair {
         let pipe = &self.pair.pipe;
         pipe.refuse_dials(true);
         self.advance_by(LEASE_PASSED_NS);
+        let ended = wait_for(WAIT_BOUND, || !pipe.paired() && self.links_up() == (0, 0));
         assert!(
-            wait_for(WAIT_BOUND, || !pipe.paired() && self.links_up() == (0, 0)),
-            "the expired link did not end within {WAIT_BOUND:?}"
+            ended,
+            "the expired link did not end within {WAIT_BOUND:?}: paired {}, links up {:?}, \
+             program time {} ns",
+            pipe.paired(),
+            self.links_up(),
+            PROGRAM_NS.load(Ordering::SeqCst)
         );
         std::thread::sleep(EXPIRY_TAIL);
         uncounted(|| {
