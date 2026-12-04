@@ -136,9 +136,9 @@ async fn compression_negotiates_and_delivers_put_over_real_tcp() {
         let expect = payload.clone();
         observer
             .subscribe(KEYEXPR, move |sample| {
-                assert_eq!(sample.keyexpr(), KEYEXPR);
+                assert_eq!(sample.keyexpr, KEYEXPR);
                 assert_eq!(
-                    sample.payload(),
+                    sample.payload,
                     &expect[..],
                     "the payload delivered through the lz4 wrap matches the Put byte-for-byte"
                 );

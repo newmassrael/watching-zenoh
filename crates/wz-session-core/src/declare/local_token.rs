@@ -636,7 +636,7 @@ impl<P: Storage> TokenAnswers<P> {
             // out of scope for the liveliness-token declarer.
             return Ok(());
         }
-        let pattern: Option<String> = match &body.keyexpr {
+        let pattern: Option<String> = match body.keyexpr.as_option() {
             Some(w) => match resolve_wireexpr_in(&w.body, peer_keyexpr_table) {
                 Some(p) => Some(p),
                 // Unresolvable mapping id — drop silently.
@@ -672,7 +672,7 @@ impl<P: Storage> TokenAnswers<P> {
             return Ok(());
         }
         let mut composed = crate::wireexpr_resolve::KeyexprBuf::new();
-        let pattern: Option<&str> = match &body.keyexpr {
+        let pattern: Option<&str> = match body.keyexpr.as_option() {
             Some(w) => match crate::wireexpr_resolve::resolve_wireexpr_viewed(
                 &w.body,
                 peer_keyexpr_table,
@@ -778,21 +778,21 @@ pub fn build_token_reply(
 ) -> Result<Declare<'_>, sce_forge_runtime::codec::CodecError> {
     Ok(Declare {
         header: wire_const::N_MID_DECLARE | wire_const::FLAG_N_DECLARE_I,
-        interest_id: Some(interest_id),
-        extensions: None,
+        interest_id: Some(interest_id).into(),
+        extensions: Default::default(),
         body: DeclareVariant::CodecZenohDeclToken(DeclToken {
             header: wire_const::D_MID_TOKEN | wire_const::FLAG_D_N,
             id: token_id,
             keyexpr: Wireexpr {
                 body: WireexprVariant::WireexprLocal(WireexprLocal {
                     id: 0,
-                    suffix_len: Some(keyexpr.len() as u64),
-                    suffix: Some(crate::codec_owned::sent_suffix(keyexpr)?),
+                    suffix_len: Some(keyexpr.len() as u64).into(),
+                    suffix: Some(crate::codec_owned::sent_suffix(keyexpr)?).into(),
                 }),
             },
             // R311y804: Z=0 — the reply's bytes are unchanged; the body's ext
             // chain exists so an INBOUND Z-flagged DeclToken is consumed.
-            extensions: None,
+            extensions: Default::default(),
         }),
     })
 }
@@ -806,12 +806,12 @@ pub fn build_token_reply(
 pub fn build_final_reply(interest_id: u64) -> Declare<'static> {
     Declare {
         header: wire_const::N_MID_DECLARE | wire_const::FLAG_N_DECLARE_I,
-        interest_id: Some(interest_id),
-        extensions: None,
+        interest_id: Some(interest_id).into(),
+        extensions: Default::default(),
         body: DeclareVariant::CodecZenohDeclFinal(DeclFinal {
             header: wire_const::D_MID_FINAL,
             // R311y804: Z=0 — the bare one-byte Final both upstreams write.
-            extensions: None,
+            extensions: Default::default(),
         }),
     }
 }
@@ -1106,7 +1106,7 @@ mod tests {
             header: 0x19, // C/F cleared → final
             interest_id: 3,
             header_c_or_f: None,
-            extensions: None,
+            extensions: Default::default(),
         };
         let mut answers = new_answers();
         answers
@@ -1133,10 +1133,10 @@ mod tests {
                 false,
                 InterestBodyOwned {
                     header: 0x00, // tokens bit clear
-                    keyexpr: None,
+                    keyexpr: Default::default(),
                 },
             ),
-            extensions: None,
+            extensions: Default::default(),
         };
         let mut answers = new_answers();
         answers
@@ -1175,15 +1175,17 @@ mod tests {
                     keyexpr: Some(WireexprOwned {
                         body: WireexprOwnedVariant::WireexprLocal(WireexprLocalOwned {
                             id: 0,
-                            suffix_len: Some(17),
+                            suffix_len: Some(17).into(),
                             suffix: Some(
                                 crate::codec_owned::owned_string("group1/zenoh-pico").unwrap(),
-                            ),
+                            )
+                            .into(),
                         }),
-                    }),
+                    })
+                    .into(),
                 },
             ),
-            extensions: None,
+            extensions: Default::default(),
         };
         let mut answers = new_answers();
         answers
@@ -1217,15 +1219,17 @@ mod tests {
                     keyexpr: Some(WireexprOwned {
                         body: WireexprOwnedVariant::WireexprLocal(WireexprLocalOwned {
                             id: 0,
-                            suffix_len: Some(17),
+                            suffix_len: Some(17).into(),
                             suffix: Some(
                                 crate::codec_owned::owned_string("group1/zenoh-pico").unwrap(),
-                            ),
+                            )
+                            .into(),
                         }),
-                    }),
+                    })
+                    .into(),
                 },
             ),
-            extensions: None,
+            extensions: Default::default(),
         };
         let mut answers = new_answers();
         answers
@@ -1272,10 +1276,10 @@ mod tests {
                 false,
                 InterestBodyOwned {
                     header: 0x08, // tokens bit; no keyexpr = match-all
-                    keyexpr: None,
+                    keyexpr: Default::default(),
                 },
             ),
-            extensions: None,
+            extensions: Default::default(),
         })];
         let peers: HashMap<u64, String> = HashMap::new();
         let mut answers = new_answers();
@@ -1328,10 +1332,10 @@ mod tests {
                     false,
                     InterestBodyOwned {
                         header: 0x08, // tokens bit; no keyexpr = match-all
-                        keyexpr: None,
+                        keyexpr: Default::default(),
                     },
                 ),
-                extensions: None,
+                extensions: Default::default(),
             })
         };
         let chain = caps::MAX_LOCAL_TOKENS + 1;
@@ -1391,13 +1395,14 @@ mod tests {
                     keyexpr: Some(WireexprOwned {
                         body: WireexprOwnedVariant::WireexprNonlocal(WireexprNonlocalOwned {
                             id: 7,
-                            suffix_len: None,
-                            suffix: None,
+                            suffix_len: Default::default(),
+                            suffix: Default::default(),
                         }),
-                    }),
+                    })
+                    .into(),
                 },
             ),
-            extensions: None,
+            extensions: Default::default(),
         };
 
         let mut answers = new_answers();
@@ -1453,13 +1458,14 @@ mod tests {
                     keyexpr: Some(WireexprOwned {
                         body: WireexprOwnedVariant::WireexprNonlocal(WireexprNonlocalOwned {
                             id: 7,
-                            suffix_len: None,
-                            suffix: None,
+                            suffix_len: Default::default(),
+                            suffix: Default::default(),
                         }),
-                    }),
+                    })
+                    .into(),
                 },
             ),
-            extensions: None,
+            extensions: Default::default(),
         };
 
         let mut answers = new_answers();

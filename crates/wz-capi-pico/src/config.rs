@@ -913,7 +913,6 @@ mod tests {
     #[test]
     fn an_open_writes_the_limits_keys_counts_over_its_statement() {
         use crate::config_limits::{state_over, Stated, ZEXT_CONFIG_LIMITS_KEY as LIMITS};
-        use wz_session_core::policy::SessionPolicy;
         let Some(fewer) = Stated::OPENING
             .limits
             .max_subscriptions()
@@ -934,7 +933,7 @@ mod tests {
         let mut stated = Stated::OPENING;
         assert_eq!(
             crate::session::resolve_open(state, &mut stated),
-            Ok(SessionPolicy::defaults())
+            Ok(crate::session::opening_policy())
         );
         assert_eq!(stated, expected);
     }
@@ -947,7 +946,6 @@ mod tests {
     #[test]
     fn a_build_without_the_limits_key_records_it_unread() {
         use crate::config_limits::{Stated, ZEXT_CONFIG_LIMITS_KEY as LIMITS};
-        use wz_session_core::policy::SessionPolicy;
         let mut config = Config::new();
         for text in [
             "NO_SUCH_LIMIT=1",
@@ -961,7 +959,7 @@ mod tests {
             let mut stated = Stated::OPENING;
             assert_eq!(
                 crate::session::resolve_open(state, &mut stated),
-                Ok(SessionPolicy::defaults()),
+                Ok(crate::session::opening_policy()),
                 "{text}"
             );
             assert_eq!(stated, Stated::OPENING, "{text}");

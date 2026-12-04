@@ -47,7 +47,7 @@ zenoh's handlers have a receive that waits until a deadline (`FifoChannelHandler
 ## 2. The doors
 
 Behind a new capability `placed-channels` (Kconfig `WZ_CAP_PLACED_CHANNELS`, header macro
-`WZ_FEATURE_PLACED_CHANNELS`): wz's own, off by default and in the zenoh-pico preset, as upstream
+`ZEXT_FEATURE_PLACED_CHANNELS`): wz's own, off by default and in the zenoh-pico preset, as upstream
 has no such doors. One family per element kind, `K` one of `sample`, `query` (with
 `Z_FEATURE_QUERYABLE`) and `reply` (with `Z_FEATURE_QUERY`):
 

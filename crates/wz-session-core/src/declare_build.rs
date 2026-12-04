@@ -84,8 +84,8 @@ pub fn build_declare_kexpr(
         // mapping-population shape that zenoh-pico emits on
         // `z_declare_keyexpr` without an Interest reply context.
         header: DECLARE_ENVELOPE_HEADER,
-        interest_id: None,
-        extensions: Some(declare_envelope_extensions()),
+        interest_id: Default::default(),
+        extensions: Some(declare_envelope_extensions()).into(),
         body: DeclareOwnedVariant::CodecZenohDeclKexpr(DeclKexprOwned {
             // Inner DeclKexpr header MUST carry `_Z_DECL_KEXPR_FLAG_N
             // (0x20)` when the keyexpr has a suffix string, per
@@ -118,13 +118,13 @@ pub fn build_declare_kexpr(
             keyexpr: WireexprOwned {
                 body: WireexprOwnedVariant::WireexprLocal(WireexprLocalOwned {
                     id: 0,
-                    suffix_len,
-                    suffix: Some(crate::codec_owned::owned_string(suffix)?),
+                    suffix_len: suffix_len.into(),
+                    suffix: Some(crate::codec_owned::owned_string(suffix)?).into(),
                 }),
             },
             // R311y804: Z=0 — neither upstream writes a body ext here, so the
             // emitted bytes are unchanged. The chain is for the INBOUND side.
-            extensions: None,
+            extensions: Default::default(),
         }),
     })
 }
@@ -189,8 +189,8 @@ pub fn build_declare_subscriber(
     };
     Ok(DeclareOwned {
         header: DECLARE_ENVELOPE_HEADER,
-        interest_id: None,
-        extensions: Some(declare_envelope_extensions()),
+        interest_id: Default::default(),
+        extensions: Some(declare_envelope_extensions()).into(),
         body: DeclareOwnedVariant::CodecZenohDeclSubscriber(DeclSubscriberOwned {
             // MID 0x02 (decl_subscriber) + N gate; M is codegen-
             // derived (see fn-level doc comment).
@@ -199,14 +199,14 @@ pub fn build_declare_subscriber(
             keyexpr: WireexprOwned {
                 body: WireexprOwnedVariant::WireexprLocal(WireexprLocalOwned {
                     id: keyexpr_mapping_id,
-                    suffix_len,
-                    suffix: suffix_string,
+                    suffix_len: suffix_len.into(),
+                    suffix: suffix_string.into(),
                 }),
             },
             // R311y804: Z=0 — pico passes `has_extensions = false` into
             // `_z_decl_commons_encode` for this body (declarations.c:81-85), so
             // the emitted bytes are unchanged. The chain is for the INBOUND side.
-            extensions: None,
+            extensions: Default::default(),
         }),
     })
 }
@@ -272,8 +272,8 @@ pub fn build_declare_queryable(
     };
     Ok(DeclareOwned {
         header: DECLARE_ENVELOPE_HEADER,
-        interest_id: None,
-        extensions: Some(declare_envelope_extensions()),
+        interest_id: Default::default(),
+        extensions: Some(declare_envelope_extensions()).into(),
         body: DeclareOwnedVariant::CodecZenohDeclQueryable(DeclQueryableOwned {
             // MID 0x04 (_Z_DECL_QUERYABLE_MID per
             // vendor/zenoh-pico/include/zenoh-pico/protocol/definitions/declarations.h:32)
@@ -283,13 +283,13 @@ pub fn build_declare_queryable(
             keyexpr: WireexprOwned {
                 body: WireexprOwnedVariant::WireexprLocal(WireexprLocalOwned {
                     id: keyexpr_mapping_id,
-                    suffix_len,
-                    suffix: suffix_string,
+                    suffix_len: suffix_len.into(),
+                    suffix: suffix_string.into(),
                 }),
             },
             // R311ui: no QueryableInfo ext by default (zenoh DEFAULT { complete:
             // false, distance: 0 }) — Z stays clear, byte-identical no-ext wire.
-            extensions: None,
+            extensions: Default::default(),
         }),
     })
 }
@@ -373,8 +373,8 @@ pub fn build_declare_token(
     };
     Ok(DeclareOwned {
         header: DECLARE_ENVELOPE_HEADER,
-        interest_id: None,
-        extensions: Some(declare_envelope_extensions()),
+        interest_id: Default::default(),
+        extensions: Some(declare_envelope_extensions()).into(),
         body: DeclareOwnedVariant::CodecZenohDeclToken(DeclTokenOwned {
             // MID 0x06 (_Z_DECL_TOKEN_MID per
             // vendor/zenoh-pico/include/zenoh-pico/protocol/definitions/declarations.h:34)
@@ -384,13 +384,13 @@ pub fn build_declare_token(
             keyexpr: WireexprOwned {
                 body: WireexprOwnedVariant::WireexprLocal(WireexprLocalOwned {
                     id: keyexpr_mapping_id,
-                    suffix_len,
-                    suffix: suffix_string,
+                    suffix_len: suffix_len.into(),
+                    suffix: suffix_string.into(),
                 }),
             },
             // R311y804: Z=0 — same `has_extensions = false` shape as the
             // subscriber twin (pico declarations.c:123-127). Inbound-only chain.
-            extensions: None,
+            extensions: Default::default(),
         }),
     })
 }
@@ -488,20 +488,20 @@ pub fn build_declare_subscriber_nonlocal(
     };
     Ok(DeclareOwned {
         header: DECLARE_ENVELOPE_HEADER,
-        interest_id: None,
-        extensions: Some(declare_envelope_extensions()),
+        interest_id: Default::default(),
+        extensions: Some(declare_envelope_extensions()).into(),
         body: DeclareOwnedVariant::CodecZenohDeclSubscriber(DeclSubscriberOwned {
             header: wire_const::D_MID_SUBSCRIBER | n_flag,
             id: subscriber_id,
             keyexpr: WireexprOwned {
                 body: WireexprOwnedVariant::WireexprNonlocal(WireexprNonlocalOwned {
                     id: keyexpr_mapping_id,
-                    suffix_len,
-                    suffix: suffix_string,
+                    suffix_len: suffix_len.into(),
+                    suffix: suffix_string.into(),
                 }),
             },
             // R311y804: Z=0, as on the Local-arm twin. Inbound-only chain.
-            extensions: None,
+            extensions: Default::default(),
         }),
     })
 }
@@ -535,20 +535,20 @@ pub fn build_declare_queryable_nonlocal(
     };
     Ok(DeclareOwned {
         header: DECLARE_ENVELOPE_HEADER,
-        interest_id: None,
-        extensions: Some(declare_envelope_extensions()),
+        interest_id: Default::default(),
+        extensions: Some(declare_envelope_extensions()).into(),
         body: DeclareOwnedVariant::CodecZenohDeclQueryable(DeclQueryableOwned {
             header: wire_const::D_MID_QUERYABLE | n_flag,
             id: queryable_id,
             keyexpr: WireexprOwned {
                 body: WireexprOwnedVariant::WireexprNonlocal(WireexprNonlocalOwned {
                     id: keyexpr_mapping_id,
-                    suffix_len,
-                    suffix: suffix_string,
+                    suffix_len: suffix_len.into(),
+                    suffix: suffix_string.into(),
                 }),
             },
             // R311ui: no QueryableInfo ext by default (backward-compat no-ext wire).
-            extensions: None,
+            extensions: Default::default(),
         }),
     })
 }
@@ -579,20 +579,20 @@ pub fn build_declare_token_nonlocal(
     };
     Ok(DeclareOwned {
         header: DECLARE_ENVELOPE_HEADER,
-        interest_id: None,
-        extensions: Some(declare_envelope_extensions()),
+        interest_id: Default::default(),
+        extensions: Some(declare_envelope_extensions()).into(),
         body: DeclareOwnedVariant::CodecZenohDeclToken(DeclTokenOwned {
             header: wire_const::D_MID_TOKEN | n_flag,
             id: token_id,
             keyexpr: WireexprOwned {
                 body: WireexprOwnedVariant::WireexprNonlocal(WireexprNonlocalOwned {
                     id: keyexpr_mapping_id,
-                    suffix_len,
-                    suffix: suffix_string,
+                    suffix_len: suffix_len.into(),
+                    suffix: suffix_string.into(),
                 }),
             },
             // R311y804: Z=0, as on the Local-arm twin. Inbound-only chain.
-            extensions: None,
+            extensions: Default::default(),
         }),
     })
 }
@@ -625,8 +625,8 @@ pub fn build_declare_token_nonlocal(
 pub fn build_undeclare_kexpr(mapping_id: crate::wire_id::ExprId) -> DeclareOwned {
     DeclareOwned {
         header: DECLARE_ENVELOPE_HEADER,
-        interest_id: None,
-        extensions: Some(declare_envelope_extensions()),
+        interest_id: Default::default(),
+        extensions: Some(declare_envelope_extensions()).into(),
         body: DeclareOwnedVariant::CodecZenohUndeclKexpr(UndeclKexprOwned {
             header: wire_const::D_MID_UNDECL_KEXPR,
             id: u64::from(mapping_id),
@@ -634,7 +634,7 @@ pub fn build_undeclare_kexpr(mapping_id: crate::wire_id::ExprId) -> DeclareOwned
             // (unlike the sourced UndeclareSubscriber / -Queryable / -Token,
             // which carry `ext_keyexpr`); the chain exists so an INBOUND one is
             // consumed rather than left to desynchronise the batch.
-            extensions: None,
+            extensions: Default::default(),
         }),
     }
 }
@@ -660,14 +660,14 @@ pub fn build_undeclare_kexpr(mapping_id: crate::wire_id::ExprId) -> DeclareOwned
 pub fn build_undeclare_subscriber(subscriber_id: u64) -> DeclareOwned {
     DeclareOwned {
         header: DECLARE_ENVELOPE_HEADER,
-        interest_id: None,
-        extensions: Some(declare_envelope_extensions()),
+        interest_id: Default::default(),
+        extensions: Some(declare_envelope_extensions()).into(),
         body: DeclareOwnedVariant::CodecZenohUndeclSubscriber(UndeclSubscriberOwned {
             header: wire_const::D_MID_UNDECL_SUBSCRIBER,
             id: subscriber_id,
             // Z=0 id-only retraction: no ext_keyexpr. The keyexpr-carrying
             // sourced form is build_undeclare_subscriber_with_keyexpr (below).
-            extensions: None,
+            extensions: Default::default(),
         }),
     }
 }
@@ -688,13 +688,13 @@ pub fn build_undeclare_subscriber_with_keyexpr(keyexpr: &str) -> Result<DeclareO
     let ext = crate::declare_ext_keyexpr::build_ext_keyexpr(keyexpr)?;
     Ok(DeclareOwned {
         header: DECLARE_ENVELOPE_HEADER,
-        interest_id: None,
-        extensions: Some(declare_envelope_extensions()),
+        interest_id: Default::default(),
+        extensions: Some(declare_envelope_extensions()).into(),
         body: DeclareOwnedVariant::CodecZenohUndeclSubscriber(UndeclSubscriberOwned {
             // Z (bit 7): the inner declaration carries an extension chain.
             header: wire_const::D_MID_UNDECL_SUBSCRIBER | 0x80,
             id: 0, // sourced subscriptions use no id; the keyexpr is the identity
-            extensions: Some(crate::held_list::one_entry(ext)),
+            extensions: Some(crate::held_list::one_entry(ext)).into(),
         }),
     })
 }
@@ -715,14 +715,14 @@ pub fn build_undeclare_subscriber_with_keyexpr(keyexpr: &str) -> Result<DeclareO
 pub fn build_undeclare_queryable(queryable_id: u64) -> DeclareOwned {
     DeclareOwned {
         header: DECLARE_ENVELOPE_HEADER,
-        interest_id: None,
-        extensions: Some(declare_envelope_extensions()),
+        interest_id: Default::default(),
+        extensions: Some(declare_envelope_extensions()).into(),
         body: DeclareOwnedVariant::CodecZenohUndeclQueryable(UndeclQueryableOwned {
             header: wire_const::D_MID_UNDECL_QUERYABLE,
             id: queryable_id,
             // Z=0 id-only retraction: no ext_keyexpr. The keyexpr-carrying
             // sourced form is build_undeclare_queryable_with_keyexpr (below).
-            extensions: None,
+            extensions: Default::default(),
         }),
     }
 }
@@ -743,13 +743,13 @@ pub fn build_undeclare_queryable_with_keyexpr(keyexpr: &str) -> Result<DeclareOw
     let ext = crate::declare_ext_keyexpr::build_ext_keyexpr(keyexpr)?;
     Ok(DeclareOwned {
         header: DECLARE_ENVELOPE_HEADER,
-        interest_id: None,
-        extensions: Some(declare_envelope_extensions()),
+        interest_id: Default::default(),
+        extensions: Some(declare_envelope_extensions()).into(),
         body: DeclareOwnedVariant::CodecZenohUndeclQueryable(UndeclQueryableOwned {
             // Z (bit 7): the inner declaration carries an extension chain.
             header: wire_const::D_MID_UNDECL_QUERYABLE | 0x80,
             id: 0, // sourced queryables use no id; the keyexpr is the identity
-            extensions: Some(crate::held_list::one_entry(ext)),
+            extensions: Some(crate::held_list::one_entry(ext)).into(),
         }),
     })
 }
@@ -774,13 +774,13 @@ pub fn build_undeclare_subscriber_on_wire(
     let ext = crate::declare_ext_keyexpr::build_ext_wireexpr(mapping_id, suffix)?;
     Ok(DeclareOwned {
         header: DECLARE_ENVELOPE_HEADER,
-        interest_id: None,
-        extensions: Some(declare_envelope_extensions()),
+        interest_id: Default::default(),
+        extensions: Some(declare_envelope_extensions()).into(),
         body: DeclareOwnedVariant::CodecZenohUndeclSubscriber(UndeclSubscriberOwned {
             // Z (bit 7): the inner declaration carries an extension chain.
             header: wire_const::D_MID_UNDECL_SUBSCRIBER | 0x80,
             id: subscriber_id,
-            extensions: Some(crate::held_list::one_entry(ext)),
+            extensions: Some(crate::held_list::one_entry(ext)).into(),
         }),
     })
 }
@@ -799,13 +799,13 @@ pub fn build_undeclare_queryable_on_wire(
     let ext = crate::declare_ext_keyexpr::build_ext_wireexpr(mapping_id, suffix)?;
     Ok(DeclareOwned {
         header: DECLARE_ENVELOPE_HEADER,
-        interest_id: None,
-        extensions: Some(declare_envelope_extensions()),
+        interest_id: Default::default(),
+        extensions: Some(declare_envelope_extensions()).into(),
         body: DeclareOwnedVariant::CodecZenohUndeclQueryable(UndeclQueryableOwned {
             // Z (bit 7): the inner declaration carries an extension chain.
             header: wire_const::D_MID_UNDECL_QUERYABLE | 0x80,
             id: queryable_id,
-            extensions: Some(crate::held_list::one_entry(ext)),
+            extensions: Some(crate::held_list::one_entry(ext)).into(),
         }),
     })
 }
@@ -826,14 +826,14 @@ pub fn build_undeclare_queryable_on_wire(
 pub fn build_undeclare_token(token_id: u64) -> DeclareOwned {
     DeclareOwned {
         header: DECLARE_ENVELOPE_HEADER,
-        interest_id: None,
-        extensions: Some(declare_envelope_extensions()),
+        interest_id: Default::default(),
+        extensions: Some(declare_envelope_extensions()).into(),
         body: DeclareOwnedVariant::CodecZenohUndeclToken(UndeclTokenOwned {
             header: wire_const::D_MID_UNDECL_TOKEN,
             id: token_id,
             // Z=0 id-only retraction: no ext_keyexpr. The keyexpr-carrying
             // sourced form is build_undeclare_token_with_keyexpr (below).
-            extensions: None,
+            extensions: Default::default(),
         }),
     }
 }
@@ -855,13 +855,13 @@ pub fn build_undeclare_token_with_keyexpr(keyexpr: &str) -> Result<DeclareOwned,
     let ext = crate::declare_ext_keyexpr::build_ext_keyexpr(keyexpr)?;
     Ok(DeclareOwned {
         header: DECLARE_ENVELOPE_HEADER,
-        interest_id: None,
-        extensions: Some(declare_envelope_extensions()),
+        interest_id: Default::default(),
+        extensions: Some(declare_envelope_extensions()).into(),
         body: DeclareOwnedVariant::CodecZenohUndeclToken(UndeclTokenOwned {
             // Z (bit 7): the inner declaration carries an extension chain.
             header: wire_const::D_MID_UNDECL_TOKEN | 0x80,
             id: 0, // sourced tokens use no id; the keyexpr is the identity
-            extensions: Some(crate::held_list::one_entry(ext)),
+            extensions: Some(crate::held_list::one_entry(ext)).into(),
         }),
     })
 }
@@ -885,13 +885,13 @@ pub fn build_undeclare_token_on_wire(
     let ext = crate::declare_ext_keyexpr::build_ext_wireexpr(mapping_id, suffix)?;
     Ok(DeclareOwned {
         header: DECLARE_ENVELOPE_HEADER,
-        interest_id: None,
-        extensions: Some(declare_envelope_extensions()),
+        interest_id: Default::default(),
+        extensions: Some(declare_envelope_extensions()).into(),
         body: DeclareOwnedVariant::CodecZenohUndeclToken(UndeclTokenOwned {
             // Z (bit 7): the inner declaration carries an extension chain.
             header: wire_const::D_MID_UNDECL_TOKEN | 0x80,
             id: token_id,
-            extensions: Some(crate::held_list::one_entry(ext)),
+            extensions: Some(crate::held_list::one_entry(ext)).into(),
         }),
     })
 }
@@ -926,14 +926,14 @@ pub fn build_undeclare_token_on_wire(
 pub fn build_declare_final() -> DeclareOwned {
     DeclareOwned {
         header: DECLARE_ENVELOPE_HEADER,
-        interest_id: None,
-        extensions: Some(declare_envelope_extensions()),
+        interest_id: Default::default(),
+        extensions: Some(declare_envelope_extensions()).into(),
         body: DeclareOwnedVariant::CodecZenohDeclFinal(DeclFinalOwned {
             header: wire_const::D_MID_FINAL,
             // R311y804: Z=0, so the emitted Final stays the bare one-byte body
             // both upstreams write (pico `_z_decl_final_encode`,
             // declarations.c:131-135).
-            extensions: None,
+            extensions: Default::default(),
         }),
     }
 }
@@ -948,7 +948,7 @@ pub fn build_declare_final() -> DeclareOwned {
 /// `build_declare_*_reply` builders below.
 fn stamp_interest_reply(declare: &mut DeclareOwned, interest_id: u64) {
     declare.header |= wire_const::FLAG_N_DECLARE_I;
-    declare.interest_id = Some(interest_id);
+    declare.interest_id = Some(interest_id).into();
 }
 
 /// R311y141 — the interest-response `Declare(DeclSubscriber)` reply: a
@@ -1267,7 +1267,7 @@ mod tests {
             "R311y801 — the envelope carries zenoh's QoSType::DECLARE",
         );
         assert_eq!(
-            declare.extensions.as_ref().map(|e| e.len()),
+            declare.extensions.as_option().map(|e| e.len()),
             Some(1),
             "ext_qos is the only envelope extension a builder emits"
         );
@@ -1285,10 +1285,12 @@ mod tests {
                             "inner Wireexpr.id is the literal-keyexpr sentinel 0"
                         );
                         assert_eq!(
-                            w.suffix.as_ref().map(|s| s.as_text().into_inner()),
+                            w.suffix
+                                .as_option()
+                                .map(|s| s.as_text().into_inner().as_str()),
                             Some("demo/test")
                         );
-                        assert_eq!(w.suffix_len, Some(9));
+                        assert_eq!(w.suffix_len, Some(9).into());
                     }
                     _ => panic!(
                         "DeclKexpr.keyexpr must use the WireexprLocal arm under \
@@ -1391,10 +1393,12 @@ mod tests {
                     WireexprOwnedVariant::WireexprLocal(w) => {
                         assert_eq!(w.id, 7);
                         assert_eq!(
-                            w.suffix.as_ref().map(|s| s.as_text().into_inner()),
+                            w.suffix
+                                .as_option()
+                                .map(|s| s.as_text().into_inner().as_str()),
                             Some("tail")
                         );
-                        assert_eq!(w.suffix_len, Some(4));
+                        assert_eq!(w.suffix_len, Some(4).into());
                     }
                     _ => panic!("composite must use WireexprLocal arm"),
                 }
@@ -1411,7 +1415,9 @@ mod tests {
                     WireexprOwnedVariant::WireexprLocal(w) => {
                         assert_eq!(w.id, 0, "literal sentinel id=0");
                         assert_eq!(
-                            w.suffix.as_ref().map(|s| s.as_text().into_inner()),
+                            w.suffix
+                                .as_option()
+                                .map(|s| s.as_text().into_inner().as_str()),
                             Some("demo/test")
                         );
                     }
@@ -1537,10 +1543,12 @@ mod tests {
                     WireexprOwnedVariant::WireexprLocal(w) => {
                         assert_eq!(w.id, 7);
                         assert_eq!(
-                            w.suffix.as_ref().map(|s| s.as_text().into_inner()),
+                            w.suffix
+                                .as_option()
+                                .map(|s| s.as_text().into_inner().as_str()),
                             Some("tail")
                         );
-                        assert_eq!(w.suffix_len, Some(4));
+                        assert_eq!(w.suffix_len, Some(4).into());
                     }
                     _ => panic!("composite must use WireexprLocal arm"),
                 }
@@ -1557,7 +1565,9 @@ mod tests {
                     WireexprOwnedVariant::WireexprLocal(w) => {
                         assert_eq!(w.id, 0, "literal sentinel id=0");
                         assert_eq!(
-                            w.suffix.as_ref().map(|s| s.as_text().into_inner()),
+                            w.suffix
+                                .as_option()
+                                .map(|s| s.as_text().into_inner().as_str()),
                             Some("demo/test")
                         );
                     }
@@ -1596,7 +1606,7 @@ mod tests {
             panic!("body must survive as a DeclQueryable");
         };
         assert_eq!(
-            read_queryable_info(d.extensions.as_deref()),
+            read_queryable_info(crate::held_list::HeldList::entries(&d.extensions)),
             info,
             "the typed QueryableInfo survived the wire round-trip (zenoh-exact packing)",
         );
@@ -1715,7 +1725,9 @@ mod tests {
                     WireexprOwnedVariant::WireexprLocal(w) => {
                         assert_eq!(w.id, 7);
                         assert_eq!(
-                            w.suffix.as_ref().map(|s| s.as_text().into_inner()),
+                            w.suffix
+                                .as_option()
+                                .map(|s| s.as_text().into_inner().as_str()),
                             Some("tail")
                         );
                     }
@@ -1734,7 +1746,9 @@ mod tests {
                     WireexprOwnedVariant::WireexprLocal(w) => {
                         assert_eq!(w.id, 0);
                         assert_eq!(
-                            w.suffix.as_ref().map(|s| s.as_text().into_inner()),
+                            w.suffix
+                                .as_option()
+                                .map(|s| s.as_text().into_inner().as_str()),
                             Some("demo/test")
                         );
                     }
@@ -2129,7 +2143,7 @@ mod tests {
             DeclareOwnedVariant::CodecZenohUndeclSubscriber(u) => {
                 assert_eq!(u.id, 0, "sourced retraction carries no id");
                 assert_eq!(
-                    read_ext_keyexpr(u.extensions.as_deref()),
+                    read_ext_keyexpr(crate::held_list::HeldList::entries(&u.extensions)),
                     Some("demo/sub"),
                     "ext_keyexpr survived the wire round-trip",
                 );
@@ -2182,7 +2196,7 @@ mod tests {
             DeclareOwnedVariant::CodecZenohUndeclToken(u) => {
                 assert_eq!(u.id, 0, "sourced retraction carries no id");
                 assert_eq!(
-                    read_ext_keyexpr(u.extensions.as_deref()),
+                    read_ext_keyexpr(crate::held_list::HeldList::entries(&u.extensions)),
                     Some("live/tok"),
                     "ext_keyexpr survived the wire round-trip",
                 );
@@ -2316,7 +2330,7 @@ mod tests {
             DeclareOwnedVariant::CodecZenohUndeclQueryable(u) => {
                 assert_eq!(u.id, 0, "sourced retraction carries no id");
                 assert_eq!(
-                    read_ext_keyexpr(u.extensions.as_deref()),
+                    read_ext_keyexpr(crate::held_list::HeldList::entries(&u.extensions)),
                     Some("demo/qbl"),
                     "ext_keyexpr survived the wire round-trip",
                 );
@@ -2409,7 +2423,7 @@ mod tests {
         );
         assert_eq!(
             declare.interest_id,
-            Some(5),
+            Some(5).into(),
             "reply must echo the received interest id"
         );
         match &declare.body {
@@ -2419,7 +2433,9 @@ mod tests {
                     WireexprOwnedVariant::WireexprLocal(w) => {
                         assert_eq!(w.id, 0, "literal-keyexpr sentinel 0");
                         assert_eq!(
-                            w.suffix.as_ref().map(|s| s.as_text().into_inner()),
+                            w.suffix
+                                .as_option()
+                                .map(|s| s.as_text().into_inner().as_str()),
                             Some("demo/key")
                         );
                     }
@@ -2451,7 +2467,7 @@ mod tests {
             declare.header,
             DECLARE_ENVELOPE_HEADER | wire_const::FLAG_N_DECLARE_I,
         );
-        assert_eq!(declare.interest_id, Some(9));
+        assert_eq!(declare.interest_id, Some(9).into());
         assert_eq!(
             declare.wire(),
             vec![0xBE, 0x09, QOS_EXT_HEADER, QOS_DECLARE.raw, 0x1A],
@@ -2475,7 +2491,7 @@ mod tests {
             declare.header,
             DECLARE_ENVELOPE_HEADER | wire_const::FLAG_N_DECLARE_I,
         );
-        assert_eq!(declare.interest_id, Some(3));
+        assert_eq!(declare.interest_id, Some(3).into());
         match &declare.body {
             DeclareOwnedVariant::CodecZenohDeclQueryable(d) => {
                 assert_eq!(d.id, 0);

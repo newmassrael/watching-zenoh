@@ -198,13 +198,13 @@ fn layer3_join_qos_sn_ext_byte_equals_pico() {
         is_qos: true,
         compression: false,
         tx_queue: wz_session_core::session_init_params::TxQueueConf::of_snapshot(
-            &wz_session_core::policy::SessionPolicy::defaults(),
+            &wz_runtime_tokio_test_support::fixture_policy(),
             &wz_session_core::limits::SessionLimits::BUILD,
         ),
         link_rx: wz_session_core::session_init_params::LinkRxConf::default(),
         join_rule: wz_session_core::multicast_params::GroupJoinRule::Pico,
         max_sessions: None,
-        policy: wz_session_core::policy::SessionPolicy::defaults(),
+        policy: wz_runtime_tokio_test_support::fixture_policy(),
         limits: wz_session_core::limits::SessionLimits::BUILD,
     };
     assert!(

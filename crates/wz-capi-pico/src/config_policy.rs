@@ -1486,21 +1486,22 @@ mod tests {
             .then_some(fixed)
     }
 
-    /// What a config that states nothing resolves: the build's policies, each from the build
-    /// defaults, over the limits every session of this ABI opens under
+    /// What a config that states nothing resolves: the policies a session of this ABI opens under
+    /// (`crate::session::opening_policy`, zenoh-pico's own where the build states none), no layer
+    /// over them, over the limits every session of this ABI opens under
     /// (`crate::session::opening_limits`), not the build's.
     fn stating_nothing() -> Resolved {
-        let mut resolved = Resolved::unchanged(SessionPolicy::defaults());
+        let mut resolved = Resolved::unchanged(crate::session::opening_policy());
         resolved.limits.session = crate::session::opening_limits();
         resolved
     }
 
-    /// What the resolution of a session of this ABI starts from: the build's policies and the
-    /// limits a session opens under, with no runtime's limits, which a pico session does not hold.
+    /// What the resolution of a session of this ABI starts from: the policies and the limits a
+    /// session opens under, with no runtime's limits, which a pico session does not hold.
     #[cfg(feature = "config-document")]
     fn opening_base() -> policy_document::Base {
         policy_document::Base {
-            policy: SessionPolicy::defaults(),
+            policy: crate::session::opening_policy(),
             session_limits: crate::session::opening_limits(),
             runtime_limits: None,
         }
@@ -1584,7 +1585,10 @@ mod tests {
     fn the_open_resolves_the_snapshots_the_record_of_origins_resolves() {
         assert_eq!(
             resolve_snapshots(&PolicyStatements::none()),
-            Ok((SessionPolicy::defaults(), crate::session::opening_limits()))
+            Ok((
+                crate::session::opening_policy(),
+                crate::session::opening_limits()
+            ))
         );
         let (entry, value) = one_allowed();
         let mut config = Config::new();
@@ -2285,7 +2289,7 @@ mod tests {
         );
         assert_eq!(
             other.value_in(&resolved.policy),
-            other.value_in(&SessionPolicy::defaults())
+            other.value_in(&crate::session::opening_policy())
         );
         let mut reversed = Config::new();
         assert_eq!(reversed.document(&replacing), Z_OK);
@@ -2701,17 +2705,28 @@ mod tests {
 #[cfg(test)]
 mod build_default_tests {
     use super::PolicyStatements;
-    use wz_session_core::policy::SessionPolicy;
+    use wz_session_core::policy::{HandshakeCookie, Original, SessionPolicy};
+    use wz_session_core::policy_binding::PolicyValue;
 
-    /// A config that states nothing opens under the build's policies and the limits a session of
-    /// this ABI opens under: through the resolver in a build with the doors, and with no resolver
-    /// in one without them, so the two builds open such a config alike.
+    /// A config that states nothing opens under the policies and the limits a session of this ABI
+    /// opens under: through the resolver in a build with the doors, and with no resolver in one
+    /// without them, so the two builds open such a config alike. Each policy is zenoh-pico's own
+    /// where the build states none and its domain holds it, the build's otherwise.
     #[test]
     fn a_config_that_states_nothing_opens_under_the_builds_policies_and_limits() {
+        let opened = SessionPolicy::of_original(Original::ZenohPico);
         assert_eq!(
             crate::session::resolve_snapshots(&PolicyStatements::none()),
-            Ok((SessionPolicy::defaults(), crate::session::opening_limits()))
+            Ok((opened, crate::session::opening_limits()))
         );
+        let mut build = SessionPolicy::defaults();
+        assert!(build
+            .select_handshake_cookie(opened.handshake_cookie())
+            .is_ok());
+        assert_eq!(opened, build, "every other policy is the build's");
+        if HandshakeCookie::DOMAIN.contains(HandshakeCookie::Fixed) && !HandshakeCookie::STATED {
+            assert_eq!(opened.handshake_cookie(), HandshakeCookie::Fixed);
+        }
     }
 
     /// Without the doors a config holds nothing of its policies.

@@ -84,15 +84,12 @@
 //! cost byte-parity, which is why the builders and not this setter are the
 //! production path.
 
-#[cfg(feature = "alloc")]
-use alloc::vec::Vec;
-
 #[cfg(all(feature = "alloc", feature = "codec-declare"))]
 use crate::transport_profile::owned::DeclareOwned;
 #[cfg(feature = "alloc")]
 use crate::transport_profile::owned::InterestOwned;
 #[cfg(feature = "alloc")]
-use sce_forge_runtime::codec::{Bounded, CodecError};
+use sce_forge_runtime::codec::{Bounded, CodecError, Maybe};
 use wz_codecs::ext_entry::{ExtEntryOwned, ExtEntryOwnedVariant, ExtEntryStorage};
 use wz_codecs::ext_zint::ExtZint;
 
@@ -173,8 +170,11 @@ pub fn qos_ext<S: ExtEntryStorage>(qos: QosLevel) -> ExtEntryOwned<S> {
 /// change reverted.
 #[cfg(feature = "alloc")]
 #[inline(never)]
-pub fn declare_envelope_extensions<const MAX: usize, const MIN: usize>(
-) -> Bounded<Vec<ExtEntryOwned>, MAX, MIN> {
+pub fn declare_envelope_extensions<
+    L: sce_forge_runtime::codec::FromEntries<ExtEntryOwned>,
+    const MAX: usize,
+    const MIN: usize,
+>() -> Bounded<L, MAX, MIN> {
     crate::held_list::one_entry(qos_ext(QOS_DECLARE))
 }
 
@@ -186,8 +186,10 @@ pub fn declare_envelope_extensions<const MAX: usize, const MIN: usize>(
 /// Carrier-agnostic because the chain is: the two public readers below differ
 /// only in which struct's field they hand over.
 #[cfg(feature = "alloc")]
-fn read_qos_chain<S: ExtEntryStorage>(exts: Option<&Vec<ExtEntryOwned<S>>>) -> QosLevel {
-    read_qos_in(exts.map(Vec::as_slice))
+fn read_qos_chain<S: ExtEntryStorage>(
+    exts: &impl crate::held_list::HeldList<ExtEntryOwned<S>>,
+) -> QosLevel {
+    read_qos_in(exts.entries())
 }
 
 /// [`read_qos_chain`] over any chain a reader can ask, the owned one or one
@@ -233,8 +235,13 @@ pub(crate) fn qos_of_raw(raw: Option<u64>) -> QosLevel {
 /// bounds a message's chain by nothing (its `MAX` is `usize::MAX`), so on a
 /// message's chain the entry always fits and this does not err.
 #[cfg(feature = "alloc")]
-fn set_qos_chain<S: ExtEntryStorage, const MAX: usize, const MIN: usize>(
-    exts: &mut Option<Bounded<Vec<ExtEntryOwned<S>>, MAX, MIN>>,
+fn set_qos_chain<
+    S: ExtEntryStorage,
+    L: crate::held_list::GrowableList<ExtEntryOwned<S>>,
+    const MAX: usize,
+    const MIN: usize,
+>(
+    exts: &mut Maybe<Bounded<L, MAX, MIN>>,
     header: &mut u8,
     qos: QosLevel,
 ) -> Result<(), CodecError> {
@@ -257,7 +264,7 @@ fn set_qos_chain<S: ExtEntryStorage, const MAX: usize, const MIN: usize>(
 /// pinned 1.10.0 reference; the earlier "five of six" was the 1.5.0-era count).
 #[cfg(feature = "alloc")]
 pub fn read_interest_qos(interest: &InterestOwned) -> QosLevel {
-    read_qos_chain(interest.extensions.as_deref())
+    read_qos_chain(&interest.extensions)
 }
 
 /// Set an `Interest`'s `ext_qos` (`QosLevel::DEFAULT` removes it).
@@ -271,7 +278,7 @@ pub fn set_interest_qos(interest: &mut InterestOwned, qos: QosLevel) -> Result<(
 /// emits at all.
 #[cfg(all(feature = "alloc", feature = "codec-declare"))]
 pub fn read_declare_qos(declare: &DeclareOwned) -> QosLevel {
-    read_qos_chain(declare.extensions.as_deref())
+    read_qos_chain(&declare.extensions)
 }
 
 /// Set a Declare's `ext_qos` (`QosLevel::DEFAULT` REMOVES it).
@@ -292,7 +299,7 @@ pub fn set_declare_qos(declare: &mut DeclareOwned, qos: QosLevel) -> Result<(), 
 /// carries the extension too.
 #[cfg(all(feature = "alloc", feature = "codec-request"))]
 pub fn read_request_qos(request: &crate::wire::RequestOwned) -> QosLevel {
-    read_qos_chain(request.extensions.as_deref())
+    read_qos_chain(&request.extensions)
 }
 
 /// R2825 — read a `Push`'s `ext_qos`. Absent means `QosLevel::DEFAULT`, as
@@ -301,7 +308,7 @@ pub fn read_request_qos(request: &crate::wire::RequestOwned) -> QosLevel {
 /// (`zenoh/src/net/routing/dispatcher/stats.rs` @ `self.ext_qos.get_priority()`).
 #[cfg(all(feature = "alloc", feature = "codec-push"))]
 pub fn read_push_qos(push: &crate::wire::PushOwned) -> QosLevel {
-    read_qos_chain(push.extensions.as_deref())
+    read_qos_chain(&push.extensions)
 }
 
 /// Set a `Push`'s `ext_qos` in place (`QosLevel::DEFAULT` REMOVES it, the omit-on-DEFAULT gate every
@@ -325,7 +332,7 @@ pub fn set_request_qos(
 /// R2825 — read an `OAM`'s `ext_qos`. Absent means `QosLevel::DEFAULT`.
 #[cfg(feature = "alloc")]
 pub fn read_oam_qos(oam: &crate::transport_profile::owned::OamOwned) -> QosLevel {
-    read_qos_chain(oam.extensions.as_deref())
+    read_qos_chain(&oam.extensions)
 }
 
 /// R2594 — read a `Response`'s `ext_qos`. Absent means `QosLevel::DEFAULT`.
@@ -344,7 +351,7 @@ pub fn read_oam_qos(oam: &crate::transport_profile::owned::OamOwned) -> QosLevel
 /// it through [`set_response_qos`].
 #[cfg(all(feature = "alloc", feature = "codec-response"))]
 pub fn read_response_qos(response: &crate::wire::ResponseOwned) -> QosLevel {
-    read_qos_chain(response.extensions.as_deref())
+    read_qos_chain(&response.extensions)
 }
 
 /// R2906 — set a `Response`'s `ext_qos` in place, keeping every other entry
@@ -370,7 +377,8 @@ pub fn set_response_qos(
             list.retain(|e| crate::ext_header::ext_eid(e.header) != QOS_EXT_HEADER);
         }
         if qos != QosLevel::DEFAULT {
-            exts.get_or_insert_with(Vec::new).insert(0, qos_ext(qos));
+            exts.get_or_insert_with(alloc::vec::Vec::new)
+                .insert(0, qos_ext(qos));
         }
         if exts.as_ref().is_some_and(|list| list.is_empty()) {
             *exts = None;
@@ -389,7 +397,7 @@ pub fn set_response_qos(
 pub fn read_response_final_qos(
     response_final: &crate::transport_profile::owned::ResponseFinalOwned,
 ) -> QosLevel {
-    read_qos_chain(response_final.extensions.as_deref())
+    read_qos_chain(&response_final.extensions)
 }
 
 /// R2595 — set a `ResponseFinal`'s `ext_qos` (`QosLevel::DEFAULT` REMOVES it,
@@ -429,7 +437,7 @@ mod interest_tests {
         let i = build_interest_liveliness_subscriber(4, true, 0, Some("live/**")).expect("build");
         assert_eq!(read_interest_qos(&i), QOS_DECLARE);
         assert_eq!(i.header & MESSAGE_FLAG_Z, MESSAGE_FLAG_Z);
-        assert_eq!(i.extensions.as_deref().map(|e| e.len()), Some(1));
+        assert_eq!(i.extensions.as_option().map(|e| e.len()), Some(1));
     }
 
     /// The discriminating half. Upstream's liveliness GET
@@ -596,7 +604,7 @@ mod tests {
     fn qos_precedes_nodeid_in_the_production_chain() {
         let mut d = build_declare_subscriber(0, 0, Some("demo/sub")).expect("build");
         set_declare_source(&mut d, 7).unwrap();
-        let exts = d.extensions.as_deref().expect("chain present");
+        let exts = d.extensions.as_option().expect("chain present");
         assert_eq!(exts.len(), 2);
         assert_eq!(exts[0].header, QOS_EXT_HEADER | EXT_FLAG_Z, "qos leads");
         assert_eq!(exts[1].header, 0x33, "nodeid terminates");

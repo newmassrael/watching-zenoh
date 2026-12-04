@@ -25,9 +25,9 @@ async fn run(ctx: Ctx) {
             .declare_subscriber(key.clone(), SubscribeOptions::default(), move |sample| {
                 say.line(&format!(
                     "sample key={} kind={:?} bytes={}",
-                    sample.keyexpr(),
-                    sample.kind(),
-                    sample.payload().len()
+                    sample.keyexpr,
+                    sample.kind,
+                    sample.payload.len()
                 ));
             });
     match declared {

@@ -328,14 +328,14 @@ impl CarriedPush {
             WireexprOwnedVariant::WireexprNonlocal(w) => (
                 u64::from(w.id),
                 w.suffix
-                    .as_ref()
-                    .map(|s| s.as_text().into_inner().to_string()),
+                    .as_option()
+                    .map(|s| s.as_text().into_inner().as_str().to_string()),
             ),
             WireexprOwnedVariant::WireexprLocal(w) => (
                 u64::from(w.id),
                 w.suffix
-                    .as_ref()
-                    .map(|s| s.as_text().into_inner().to_string()),
+                    .as_option()
+                    .map(|s| s.as_text().into_inner().as_str().to_string()),
             ),
         };
         let put_payload = match &push.body {

@@ -83,7 +83,7 @@ typedef struct zext_link_set_t {
  * count; Z_EINVAL for no slot or a slot past 63. A refused call leaves
  * out as it was.
  * Requires: switch-doors. Experimental. */
-#if defined(WZ_FEATURE_SWITCH_DOORS) && WZ_FEATURE_SWITCH_DOORS == 1
+#if defined(ZEXT_FEATURE_SWITCH_DOORS) && ZEXT_FEATURE_SWITCH_DOORS == 1
 ZEXT_API z_result_t ZEXT_CALL zext_link_set_from_slots(zext_link_set_t *out,
                                                        const uint8_t *slots,
                                                        size_t count);
@@ -136,7 +136,7 @@ typedef struct zext_matching_links_t {
  * session is closed; ZEXT_ERR_UNSUPPORTED for an engine that answers no
  * link apart. A refusal writes nothing.
  * Requires: matching-links, Z_FEATURE_QUERY. Stable. */
-#if defined(WZ_FEATURE_MATCHING_LINKS) && WZ_FEATURE_MATCHING_LINKS == 1 && \
+#if defined(ZEXT_FEATURE_MATCHING_LINKS) && ZEXT_FEATURE_MATCHING_LINKS == 1 && \
     defined(Z_FEATURE_QUERY) && Z_FEATURE_QUERY == 1
 ZEXT_API z_result_t ZEXT_CALL
 zext_publisher_get_matching_links(const z_loaned_publisher_t *publisher,
@@ -170,7 +170,7 @@ typedef struct zext_entity_links_t {
  * nothing.
  * Requires: link-set-reads, Z_FEATURE_QUERY, Z_FEATURE_QUERYABLE,
  * Z_FEATURE_LIVELINESS. Stable. */
-#if defined(WZ_FEATURE_LINK_SET_READS) && WZ_FEATURE_LINK_SET_READS == 1 && \
+#if defined(ZEXT_FEATURE_LINK_SET_READS) && ZEXT_FEATURE_LINK_SET_READS == 1 && \
     defined(Z_FEATURE_QUERY) && Z_FEATURE_QUERY == 1 && \
     defined(Z_FEATURE_QUERYABLE) && Z_FEATURE_QUERYABLE == 1 && \
     defined(Z_FEATURE_LIVELINESS) && Z_FEATURE_LIVELINESS == 1
@@ -199,7 +199,7 @@ zext_liveliness_token_get_link_set(const z_loaned_liveliness_token_t *token,
  * declaration (a view, a key made with no session, an entity's key). A
  * refusal writes nothing.
  * Requires: keyexpr-on-links. Stable. */
-#if defined(WZ_FEATURE_KEYEXPR_ON_LINKS) && WZ_FEATURE_KEYEXPR_ON_LINKS == 1
+#if defined(ZEXT_FEATURE_KEYEXPR_ON_LINKS) && ZEXT_FEATURE_KEYEXPR_ON_LINKS == 1
 ZEXT_API z_result_t ZEXT_CALL
 zext_keyexpr_get_link_set(const z_loaned_keyexpr_t *keyexpr,
                           zext_entity_links_t *out);
@@ -241,7 +241,7 @@ typedef struct zext_entity_links_row_t {
   zext_link_set_t links;
 } zext_entity_links_row_t;
 
-#if defined(WZ_FEATURE_ENTITY_LINK_TABLE) && WZ_FEATURE_ENTITY_LINK_TABLE == 1
+#if defined(ZEXT_FEATURE_ENTITY_LINK_TABLE) && ZEXT_FEATURE_ENTITY_LINK_TABLE == 1
 ZEXT_API z_result_t ZEXT_CALL
 zext_config_set_entity_links(z_loaned_config_t *config,
                              const zext_entity_links_row_t *rows, size_t count);
@@ -283,7 +283,7 @@ typedef struct zext_link_settings_t {
 /* Fill in the default statement, no further than its struct_size: the
  * session's width, the config's carrier, the derived origin.
  * Requires: link-settings. Experimental. */
-#if defined(WZ_FEATURE_LINK_SETTINGS) && WZ_FEATURE_LINK_SETTINGS == 1
+#if defined(ZEXT_FEATURE_LINK_SETTINGS) && ZEXT_FEATURE_LINK_SETTINGS == 1
 ZEXT_API void ZEXT_CALL
 zext_link_settings_default(zext_link_settings_t *settings);
 
@@ -330,7 +330,7 @@ zext_config_set_link_settings(z_loaned_config_t *config, const char *locator,
  * engine); ZEXT_ERR_NULL for a NULL message or out.
  * Requires: link-peer (a query's: Z_FEATURE_QUERYABLE too, a reply's:
  * Z_FEATURE_QUERY too). Stable. */
-#if defined(WZ_FEATURE_LINK_PEER) && WZ_FEATURE_LINK_PEER == 1
+#if defined(ZEXT_FEATURE_LINK_PEER) && ZEXT_FEATURE_LINK_PEER == 1
 ZEXT_API z_result_t ZEXT_CALL
 zext_sample_get_link_peer(const z_loaned_sample_t *sample, z_id_t *out);
 #if defined(Z_FEATURE_QUERYABLE) && Z_FEATURE_QUERYABLE == 1
@@ -381,7 +381,7 @@ typedef struct zext_moved_link_event_with_cause_t {
  * leaves listener null and drops the closure, its drop run once.
  * Requires: link-event-cause, Z_FEATURE_CONNECTIVITY. Stable. */
 #if defined(Z_FEATURE_CONNECTIVITY) && Z_FEATURE_CONNECTIVITY == 1 && \
-    defined(WZ_FEATURE_LINK_EVENT_CAUSE) && WZ_FEATURE_LINK_EVENT_CAUSE == 1
+    defined(ZEXT_FEATURE_LINK_EVENT_CAUSE) && ZEXT_FEATURE_LINK_EVENT_CAUSE == 1
 ZEXT_API z_result_t ZEXT_CALL zext_declare_link_events_listener(
     const z_loaned_session_t *session, z_owned_link_events_listener_t *listener,
     zext_moved_closure_link_event_with_cause_t *callback,
@@ -461,7 +461,7 @@ typedef struct zext_session_links_t {
 } zext_session_links_t;
 
 #if defined(Z_FEATURE_CONNECTIVITY) && Z_FEATURE_CONNECTIVITY == 1 && \
-    defined(WZ_FEATURE_LINK_FACTS) && WZ_FEATURE_LINK_FACTS == 1
+    defined(ZEXT_FEATURE_LINK_FACTS) && ZEXT_FEATURE_LINK_FACTS == 1
 /* What session says of link, a link z_info_links or a link event handed the
  * program (or a clone of one), found among the session's links by its peer
  * and its two ends, written to out no further than its struct_size. Z_OK;

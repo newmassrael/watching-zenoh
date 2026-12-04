@@ -293,7 +293,7 @@ fn under_fixed_keys_nothing_is_asked_and_a_peer_that_declares_nothing_gets_the_p
 #[test]
 fn under_link_a_queriers_get_is_asked_only_of_the_face_whose_peer_answers() {
     use wz_capi_port::ReplyCallback;
-    use wz_session_core::reply_sink::ReplyView;
+    use wz_session_core::reply_sink::ReplyRef;
 
     for (scope, legs) in [(WriteFilterScope::Link, 1), (WriteFilterScope::Session, 2)] {
         let policy = under(scope);
@@ -327,7 +327,7 @@ fn under_link_a_queriers_get_is_asked_only_of_the_face_whose_peer_answers() {
                 of: wz_capi_port::GetOf::Query(&super::get::remote_get()),
             },
             None,
-            ReplyCallback::shared(|_: &dyn ReplyView| {}),
+            ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
         );
         assert_eq!(issued, Ok(legs), "{scope:?}: the get's legs");
         until(&engine, "the first router to be asked", || {
@@ -348,7 +348,7 @@ mod groups {
     use wz_session_core::locality::Locality;
     use wz_session_core::policy::WriteFilterScope;
     use wz_session_core::publish_options::PublishOptions;
-    use wz_session_core::sink::SampleView;
+    use wz_session_core::sink::SampleRef;
 
     use super::super::group_stack::{member_config, open_member_under, Engine, Network, GROUP};
     use super::{under, KEY};
@@ -470,7 +470,7 @@ mod groups {
                 None,
                 wz_capi_port::EntityOrder::Subscriber {
                     allowed_origin: Locality::Any,
-                    sink: wz_capi_port::SubscriberSink::shared(|_: &dyn SampleView| {}),
+                    sink: wz_capi_port::SubscriberSink::shared(|_: &SampleRef<'_>| {}),
                 },
             )
             .expect("a session with ids left declares");

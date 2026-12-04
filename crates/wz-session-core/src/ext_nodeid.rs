@@ -102,10 +102,10 @@ pub fn apply_chain_z_bits<S: ExtEntryStorage>(entries: &mut [ExtEntryOwned<S>]) 
 /// Heap profile only: it reads the owned chain, a `Vec`.
 #[cfg(feature = "alloc")]
 pub fn read_z64_ext<S: ExtEntryStorage>(
-    exts: Option<&Vec<ExtEntryOwned<S>>>,
+    exts: Option<&[ExtEntryOwned<S>]>,
     header: u8,
 ) -> Option<u64> {
-    read_z64_in(exts.map(Vec::as_slice), header)
+    read_z64_in(exts, header)
 }
 
 /// `read_z64_ext` over any chain a reader can ask ([`ExtEntryView`]): the owned
@@ -222,7 +222,7 @@ pub const NODE_ID_BITS: u32 = NodeId::BITS;
 /// so the constant is held against this function's BEHAVIOUR and not only
 /// against its signature.
 #[cfg(feature = "alloc")]
-pub fn read_source<S: ExtEntryStorage>(exts: Option<&Vec<ExtEntryOwned<S>>>) -> NodeId {
+pub fn read_source<S: ExtEntryStorage>(exts: Option<&[ExtEntryOwned<S>]>) -> NodeId {
     read_z64_ext(exts, NODEID_EXT_HEADER).map_or(0, |v| v as NodeId)
 }
 
@@ -285,12 +285,12 @@ mod tests {
             }
         };
         assert_eq!(
-            read_source(Some(&vec![entry(NODEID_EXT_HEADER | EXT_FLAG_Z, 7)])),
+            read_source(Some(&[entry(NODEID_EXT_HEADER | EXT_FLAG_Z, 7)])),
             7
         );
         for header in lookalike_headers(NODEID_EXT_HEADER).filter(|h| (h >> 5) & 3 == 1) {
             assert_eq!(
-                read_source(Some(&vec![entry(header, 7)])),
+                read_source(Some(&[entry(header, 7)])),
                 0,
                 "{header:#04x} shares only the id with the node id"
             );
@@ -300,7 +300,7 @@ mod tests {
             let list = exts.as_ref().expect("present");
             assert_eq!(list.len(), 2, "{header:#04x} kept, node id appended");
             assert_eq!(list[0].header, header | EXT_FLAG_Z);
-            assert_eq!(read_source(exts.as_ref()), 9);
+            assert_eq!(read_source(exts.as_deref()), 9);
         }
     }
 
@@ -346,7 +346,7 @@ mod tests {
             read_source::<sce_forge_runtime::codec::DefaultStorage>(None),
             0
         );
-        assert_eq!(read_source(Some(&vec![other_ext()])), 0);
+        assert_eq!(read_source(Some(&[other_ext()])), 0);
     }
 
     #[test]
@@ -377,7 +377,7 @@ mod tests {
         let list = exts.as_ref().expect("ext present");
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].header, 0x33, "id | M | Z64, Z clear (terminal)");
-        assert_eq!(read_source(exts.as_ref()), 7);
+        assert_eq!(read_source(exts.as_deref()), 7);
     }
 
     #[cfg(feature = "alloc")]
@@ -386,7 +386,7 @@ mod tests {
         let mut exts = Some(vec![nodeid_ext(7)]);
         assert!(!set_source(&mut exts, 0), "chain now empty");
         assert!(exts.is_none());
-        assert_eq!(read_source(exts.as_ref()), 0);
+        assert_eq!(read_source(exts.as_deref()), 0);
     }
 
     #[cfg(feature = "alloc")]
@@ -396,7 +396,7 @@ mod tests {
         assert!(set_source(&mut exts, 9));
         let list = exts.as_ref().expect("present");
         assert_eq!(list.len(), 1, "replaced, not duplicated");
-        assert_eq!(read_source(exts.as_ref()), 9);
+        assert_eq!(read_source(exts.as_deref()), 9);
     }
 
     #[cfg(feature = "alloc")]

@@ -46,7 +46,7 @@ use wz_session_core::link::BoxedLinkDriver;
 #[cfg(feature = "alloc")]
 use wz_session_core::observer::ApplicationLayerObserver;
 #[cfg(feature = "session-slot")]
-use wz_session_core::reply_sink::{ReplySink, ReplyView};
+use wz_session_core::reply_sink::{ReplyRef, ReplySink};
 #[cfg(feature = "alloc")]
 use wz_session_core::session_actions::SessionLinkActions;
 #[cfg(feature = "session-slot")]
@@ -105,7 +105,7 @@ pub struct NoReplies;
 
 #[cfg(feature = "session-slot")]
 impl ReplySink for NoReplies {
-    fn on_reply(&mut self, _reply: &dyn ReplyView) {}
+    fn on_reply(&mut self, _reply: &ReplyRef<'_>) {}
 
     fn on_final(&mut self, _rid: wz_session_core::wire_id::RequestId) {}
 }

@@ -216,7 +216,10 @@ pub fn split_value_body_parts(value: &[u8]) -> Option<ValueParts<'_>> {
     let consumed = value.len().saturating_sub(cursor.remaining());
     Some(ValueParts {
         packed_id: encoding.packed_id,
-        schema: encoding.schema.map(|schema| schema.into_inner()),
+        schema: encoding
+            .schema
+            .into_option()
+            .map(|schema| schema.into_inner().as_slice()),
         payload: value.get(consumed..)?,
     })
 }

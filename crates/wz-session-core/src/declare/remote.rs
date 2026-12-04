@@ -913,7 +913,10 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
             (DeclKind::Queryable, DeclareOwnedVariant::CodecZenohDeclQueryable(decl)) => (
                 decl.id,
                 &decl.keyexpr.body,
-                crate::queryable_info::read_queryable_info(decl.extensions.as_deref()).complete,
+                crate::queryable_info::read_queryable_info(crate::held_list::HeldList::entries(
+                    &decl.extensions,
+                ))
+                .complete,
             ),
             (DeclKind::Subscriber, DeclareOwnedVariant::CodecZenohUndeclSubscriber(undecl)) => {
                 self.apply_undeclared(kind, peer, keys, undecl.id, local_matching);
@@ -959,7 +962,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
                 decl.id,
                 &decl.keyexpr.body,
                 crate::queryable_info::read_queryable_info_of(crate::ext_view::walked(
-                    decl.extensions.as_ref(),
+                    decl.extensions.as_option(),
                 ))
                 .complete,
             ),
@@ -1158,7 +1161,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
             if let NetworkMessage::Declare(decl) = message {
                 ended |= ends_first_declarations(
                     matches!(decl.body, DeclareOwnedVariant::CodecZenohDeclFinal(_)),
-                    decl.interest_id,
+                    decl.interest_id.as_option().copied(),
                 );
                 self.dispatch_declare_with_local(
                     kind,
@@ -1203,7 +1206,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         );
         ends_first_declarations(
             matches!(declare.body, DeclareVariant::CodecZenohDeclFinal(_)),
-            declare.interest_id,
+            declare.interest_id.as_option().copied(),
         )
     }
 }
@@ -1373,8 +1376,8 @@ mod tests {
             let keyexpr = WireexprView {
                 body: WireexprViewVariant::WireexprNonlocal(WireexprNonlocalView {
                     id: 7,
-                    suffix_len: None,
-                    suffix: None,
+                    suffix_len: Default::default(),
+                    suffix: Default::default(),
                 }),
             };
             let body = match kind {

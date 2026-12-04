@@ -312,11 +312,11 @@ mod tests {
             keyexpr: Wireexpr {
                 body: WireexprVariant::WireexprNonlocal(WireexprNonlocal {
                     id: 7,
-                    suffix_len: None,
-                    suffix: None,
+                    suffix_len: Default::default(),
+                    suffix: Default::default(),
                 }),
             },
-            extensions: None,
+            extensions: Default::default(),
             body: RequestVariant::CodecZenohQuery(Query::default()),
         }
         .try_into_owned_in::<crate::wire::WireStorage>()

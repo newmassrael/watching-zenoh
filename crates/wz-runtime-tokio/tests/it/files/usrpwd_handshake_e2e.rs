@@ -305,6 +305,7 @@ async fn the_usrpwd_challenge_rides_the_cookie_between_init_ack_and_open_syn() {
         }) => body
             .cookie
             .clone()
+            .into_option()
             .expect("the InitAck carries a cookie")
             .to_vec(),
         other => panic!("the responder's last send is an InitAck, got {other:?}"),

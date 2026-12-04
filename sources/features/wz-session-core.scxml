@@ -39,6 +39,7 @@
   <sce:feature name="carries-query-replies-with-final"/>
   <sce:feature name="carries-scout-group-socket"/>
   <sce:feature name="carries-scout-rx-verdicts"/>
+  <sce:feature name="carries-scout-wildcard-ask"/>
   <sce:feature name="carries-scouting-ext-read-past"/>
   <sce:feature name="carries-tx-fragment-credit"/>
   <sce:feature name="carries-tx-held-wait"/>

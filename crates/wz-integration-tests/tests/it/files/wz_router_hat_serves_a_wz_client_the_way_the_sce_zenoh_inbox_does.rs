@@ -107,7 +107,7 @@ use wz_runtime_tokio::session_open::{
 use wz_runtime_tokio_test_support::zenoh_interop_session_init_params;
 use wz_session_core::qos::CongestionControl;
 use wz_session_core::session_timeouts::SessionTimeouts;
-use wz_session_core::sink::SampleView;
+use wz_session_core::sink::SampleRef;
 
 /// How long to wait for something that must happen.
 const WITHIN: Duration = Duration::from_secs(30);
@@ -611,15 +611,15 @@ fn wz_router_hat_serves_a_wz_session_driven_as_a_library_the_way_the_binding_doe
             .declare_subscriber(
                 "sce-mesh/1/to/hub/*",
                 SubscribeOptions::default(),
-                move |sample: &dyn SampleView| {
+                move |sample: &SampleRef<'_>| {
                     let congestion = sample
-                        .qos()
+                        .qos
                         .map(|qos| format!("{:?}", qos.congestion()))
                         .unwrap_or_else(|| "none".to_string());
                     inbox_seen.lock().expect("the seen lock").push(format!(
                         "inbox {} bytes={} congestion={congestion}",
-                        sample.keyexpr(),
-                        sample.payload().len()
+                        sample.keyexpr,
+                        sample.payload.len()
                     ));
                 },
             )
@@ -857,15 +857,14 @@ fn wz_router_hat_forwards_a_wz_client_put_with_block_congestion_control() {
             .declare_subscriber(
                 "sce-mesh/1/to/hub/*",
                 SubscribeOptions::default(),
-                move |sample: &dyn SampleView| {
+                move |sample: &SampleRef<'_>| {
                     let congestion = sample
-                        .qos()
+                        .qos
                         .map(|qos| format!("{:?}", qos.congestion()))
                         .unwrap_or_else(|| "none".to_string());
-                    sink.lock().expect("the seen lock").push(format!(
-                        "inbox {} congestion={congestion}",
-                        sample.keyexpr()
-                    ));
+                    sink.lock()
+                        .expect("the seen lock")
+                        .push(format!("inbox {} congestion={congestion}", sample.keyexpr));
                 },
             )
             .expect("the inbox is declared");
@@ -1072,7 +1071,7 @@ fn live_pair_beside_a_stopped_subscriber(congestion: CongestionControl) -> Stall
                     .declare_subscriber(
                         "stall/live",
                         SubscribeOptions::default(),
-                        move |_s: &dyn SampleView| {
+                        move |_s: &SampleRef<'_>| {
                             arrivals.lock().expect("arrivals").push(Instant::now())
                         },
                     )

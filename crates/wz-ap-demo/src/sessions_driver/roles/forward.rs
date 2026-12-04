@@ -58,9 +58,9 @@ async fn run(ctx: Ctx) {
             .declare_subscriber(key.clone(), SubscribeOptions::default(), move |sample| {
                 // A send fails only once the role has ended, and then nobody reads it.
                 let _ = staged.send((
-                    sample.keyexpr().to_string(),
-                    sample.kind(),
-                    sample.payload().to_vec(),
+                    sample.keyexpr.to_string(),
+                    sample.kind,
+                    sample.payload.to_vec(),
                 ));
             });
     let _held = match declared {

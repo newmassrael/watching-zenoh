@@ -54,7 +54,7 @@ major. `zext_version_info` tells a running program which library it is on (`zext
 | `config/` | a message catalog sample and the schemas of the catalog and of the run-time configuration |
 | `build-statement.json` | what this build is: every capability with whether it is in, every limit and policy value |
 | `RELEASE-NOTES.md` | what this release carries, and the facts of this build |
-| `LICENSE`, `LICENSE-COMMERCIAL.md` | the licence of the library |
+| <!-- licence: files --> | the licence of the library |
 | `THIRD-PARTY-NOTICES.md`, `licenses/` | the packages the library links, and their licence texts |
 | `manifest.json` | the size and SHA-256 of every other file of the package |
 
@@ -92,14 +92,14 @@ are built from the same sources and the same profile, and a program is written t
   the session engine and every `zext_*` door.
 * Two libraries (`form` `split`, `-split` in the package's name): `wz_capi_pico.dll` is the core
   under the name of its link, with no major (zenoh-pico's API, the engine, the doors of the core and the extension interface
-  `zext_interface_*`), and `wz_capi_pico_ext.dll` holds the doors of the additional features
+  `zext_interface_*`), and `zext_pico.dll` holds the doors of the additional features
   (`zext_e2e_*`, `zext_stream_supervisor_*`, the instance keys, the replay cache, the message
   catalog and payloads, and `zext_additional_interface`). The additional library needs the core
   and reaches it only through its C API: `release\lib\` and `debug\lib\` hold both import libraries,
   and a program links both, the core's first:
 
   ```
-  cl /std:c11 /DZENOH_WINDOWS /I include my_program.c release\lib\wz_capi_pico.lib release\lib\wz_capi_pico_ext.lib
+  cl /std:c11 /DZENOH_WINDOWS /I include my_program.c release\lib\wz_capi_pico.lib release\lib\zext_pico.lib
   ```
 
   and runs with both DLLs beside it or on its `PATH`. Across the two: a handle is opaque to the
@@ -336,7 +336,7 @@ a line of its output, and the package's test holds its run to them. Every exampl
 | File | What it shows |
 |---|---|
 | `profiles.c` | publication, subscription and a query under the build's defaults, then under two profiles chosen when the sessions open (`zext_config_apply_document`), and the documents the library refuses |
-| `transports.c` | tcp, udp and a multicast group over the system's sockets; the group is joined only when `WZ_EXAMPLE_GROUP_IFACE` names an interface in `#iface=` form (on Windows, an adapter's interface GUID) |
+| `transports.c` | tcp, udp and a multicast group over the system's sockets; the group is joined only when `ZEXT_EXAMPLE_GROUP_IFACE` names an interface in `#iface=` form (on Windows, an adapter's interface GUID) |
 | `own_transport.c` | the same three over a network stack of the program's own, registered with `zext_transport_*`: the guide to plugging in a TCP/IP stack that is not the system's, with partial sends, would-blocks, an asynchronous connect and a refused one |
 | `pico_app_transport.c` | the same three over a transport the program supplies, with partial sends and would-blocks injected |
 | `batching.c` | batching on and off, and a flush |
@@ -379,6 +379,5 @@ checks that a download is the zip
 
 ## Licence
 
-The library is under the watching-zenoh Non-Commercial License 1.0 (`LICENSE`) or a
-commercial licence (`LICENSE-COMMERCIAL.md`). Read section 4 of `LICENSE` before using it in or
-for an organisation. The packages it links keep their own licences: `THIRD-PARTY-NOTICES.md`.
+<!-- licence: name --> is under `<!-- licence: spdx -->`: <!-- licence: files -->. The packages it
+links keep their own licences: `THIRD-PARTY-NOTICES.md`.

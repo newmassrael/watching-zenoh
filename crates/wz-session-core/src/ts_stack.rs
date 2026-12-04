@@ -21,7 +21,7 @@
 
 use alloc::vec::Vec;
 
-use sce_forge_runtime::codec::{Bounded, CodecError};
+use sce_forge_runtime::codec::{Bounded, Maybe};
 use wz_codecs::ext_entry::{ExtEntryFrom, ExtEntryOwned, ExtEntryOwnedVariant};
 use wz_codecs::ext_zbuf::{ExtZbufOwned, ExtZbufValueField};
 
@@ -209,8 +209,7 @@ pub fn set_ts_stack<S: for<'x> ExtEntryFrom<'x>>(
         // A profile with an allocator holds any stack; one that stores the body inline at a
         // capacity below the stack's bytes (a node with no allocator, which keeps no timestamp
         // stack) refuses it, and the chain is left without one.
-        let value = Bounded::new(bytes.as_slice())
-            .ok_or(CodecError::LengthOutOfRange)
+        let value = sce_forge_runtime::codec::Bytes::try_from(bytes.as_slice())
             .and_then(|bytes| bytes.store::<S, ExtZbufValueField>());
         if let Ok(value) = value {
             let entry = ExtEntryOwned {
@@ -288,8 +287,13 @@ pub fn record_interception_stamped<S: for<'x> ExtEntryFrom<'x>>(
 
 /// [`record_interception`] on the chain a message holds. The stack replaces the entry that held
 /// it, so the chain does not grow and stays within its bound.
-pub fn record_on_chain<S: for<'x> ExtEntryFrom<'x>, const MAX: usize, const MIN: usize>(
-    chain: &mut Option<Bounded<Vec<ExtEntryOwned<S>>, MAX, MIN>>,
+pub fn record_on_chain<
+    S: for<'x> ExtEntryFrom<'x>,
+    L: crate::held_list::GrowableList<ExtEntryOwned<S>>,
+    const MAX: usize,
+    const MIN: usize,
+>(
+    chain: &mut Maybe<Bounded<L, MAX, MIN>>,
     at: u8,
     timestamp: impl FnOnce() -> Option<Vec<u8>>,
 ) -> bool {
@@ -298,8 +302,13 @@ pub fn record_on_chain<S: for<'x> ExtEntryFrom<'x>, const MAX: usize, const MIN:
 
 /// [`record_on_chain`] for a clock that says whether its timestamp is the application's own
 /// ([`record_interception_stamped`]).
-pub fn record_on_chain_stamped<S: for<'x> ExtEntryFrom<'x>, const MAX: usize, const MIN: usize>(
-    chain: &mut Option<Bounded<Vec<ExtEntryOwned<S>>, MAX, MIN>>,
+pub fn record_on_chain_stamped<
+    S: for<'x> ExtEntryFrom<'x>,
+    L: crate::held_list::GrowableList<ExtEntryOwned<S>>,
+    const MAX: usize,
+    const MIN: usize,
+>(
+    chain: &mut Maybe<Bounded<L, MAX, MIN>>,
     at: u8,
     timestamp: impl FnOnce() -> Option<(Vec<u8>, bool)>,
 ) -> bool {

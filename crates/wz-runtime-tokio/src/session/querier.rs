@@ -467,10 +467,10 @@ impl QueryPlace {
     /// entry holds the callback, so dropping the entry returns the place.
     pub(crate) fn guard_reply(
         &self,
-        mut on_reply: impl FnMut(&dyn ReplyView) + Send + 'static,
-    ) -> impl FnMut(&dyn ReplyView) + Send + 'static {
+        mut on_reply: impl FnMut(&ReplyRef<'_>) + Send + 'static,
+    ) -> impl FnMut(&ReplyRef<'_>) + Send + 'static {
         let held = self.0.clone();
-        move |reply: &dyn ReplyView| {
+        move |reply: &ReplyRef<'_>| {
             let _held = &held;
             on_reply(reply);
         }
@@ -642,7 +642,7 @@ impl<R: SessionRuntime, T: TimeSource> Querier<R, T> {
     /// `_z_query(&sess_rc, _z_optional_id_make_some(querier->_id), ...)`).
     pub fn get(
         &self,
-        on_reply: impl FnMut(&dyn ReplyView) + Send + 'static,
+        on_reply: impl FnMut(&ReplyRef<'_>) + Send + 'static,
         on_final: impl FnMut(wz_session_core::wire_id::RequestId) + Send + 'static,
     ) -> Result<ReplyHandle, QueryAliasError> {
         // R311cw — clock fold-in: `Session::query` now reads the Session-
@@ -662,7 +662,7 @@ impl<R: SessionRuntime, T: TimeSource> Querier<R, T> {
     pub fn get_shm(
         &self,
         value: &wz_session_core::extshm::ShmSendHandle,
-        on_reply: impl FnMut(&dyn ReplyView) + Send + 'static,
+        on_reply: impl FnMut(&ReplyRef<'_>) + Send + 'static,
         on_final: impl FnMut(wz_session_core::wire_id::RequestId) + Send + 'static,
     ) -> Result<ReplyHandle, QueryAliasError> {
         let place = self.slots.take()?;
@@ -761,6 +761,7 @@ impl<R: SessionRuntime, T: TimeSource> Querier<R, T> {
                 let remote = false;
                 #[cfg(feature = "query-queryable")]
                 let local = locality.allows_local()
+                    && self.session.policy().local_queryable()
                     && obs.read_app(|app| {
                         app.queryables
                             .has_local_matching(&self.keyexpr, complete_required)
@@ -928,7 +929,8 @@ impl<R: SessionRuntime, T: TimeSource> Querier<R, T> {
         )
         .map_err(|_| MatchingListenerError::KeyexprTooLong)?
         .with_remote_inclusion(self.options.remote_inclusion())
-        .with_local_any_origin(local_any_origin);
+        .with_local_any_origin(local_any_origin)
+        .counting_own(self.session.policy().local_queryable());
         let erased: BoxedMatchingCallback = Box::new(callback);
         let cell: MatchingListenerCell<R> =
             wz_session_core::deferred_fire::DeferredListenerCell::new(erased);
@@ -1110,7 +1112,7 @@ impl<R: SessionRuntime, T: TimeSource> QuerierAliased<R, T> {
     /// [`crate::reply::ReplyRegistry`].
     pub fn get(
         &self,
-        on_reply: impl FnMut(&dyn ReplyView) + Send + 'static,
+        on_reply: impl FnMut(&ReplyRef<'_>) + Send + 'static,
         on_final: impl FnMut(wz_session_core::wire_id::RequestId) + Send + 'static,
     ) -> Result<ReplyHandle, QueryAliasError> {
         // R311cw — clock fold-in: delegate path no longer threads
@@ -1133,7 +1135,7 @@ impl<R: SessionRuntime, T: TimeSource> QuerierAliased<R, T> {
     pub fn get_shm(
         &self,
         value: &wz_session_core::extshm::ShmSendHandle,
-        on_reply: impl FnMut(&dyn ReplyView) + Send + 'static,
+        on_reply: impl FnMut(&ReplyRef<'_>) + Send + 'static,
         on_final: impl FnMut(wz_session_core::wire_id::RequestId) + Send + 'static,
     ) -> Result<ReplyHandle, QueryAliasError> {
         let place = self.slots.take()?;
@@ -1212,6 +1214,7 @@ impl<R: SessionRuntime, T: TimeSource> QuerierAliased<R, T> {
                 let remote = false;
                 #[cfg(feature = "query-queryable")]
                 let local = locality.allows_local()
+                    && self.session.policy().local_queryable()
                     && obs.read_app(|app| {
                         app.queryables
                             .has_local_matching(&_effective_keyexpr, complete_required)

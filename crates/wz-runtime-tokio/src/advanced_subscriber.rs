@@ -80,11 +80,10 @@
 //!   when the beacon is ahead of `last_delivered` (zenoh :1045-1149). The
 //!   producer beacon is the separate `ext-pubsub-sample-miss-detection` atom.
 //!
-//! A recovered reply cannot carry its original body timestamp (the
-//! [`crate::reply_sink::ReplyView`] seam surfaces source_info / encoding /
-//! attachment, not the reply timestamp), so a retransmitted sample is delivered
-//! timestamp-less — a documented fidelity gap, not silent (the recovery
-//! essential is the source identity that re-keys it).
+//! A recovered reply carries its original body timestamp in its record
+//! ([`crate::reply_sink::ReplyRef`]) beside its source_info, encoding and
+//! attachment, so a retransmitted sample keeps it (the recovery essential is
+//! still the source identity that re-keys it).
 
 use std::sync::Arc;
 
@@ -92,7 +91,7 @@ use wz_runtime_core::TimeSource;
 use wz_session_core::link::SessionRuntime;
 use wz_session_core::sample::{EntityGlobalId, Sample};
 use wz_session_core::session_zid::SessionZid;
-use wz_session_core::sink::SampleView;
+use wz_session_core::sink::SampleRef;
 
 use crate::session::{
     Session, SubscribeAliasError, SubscribeError, SubscribeOptions, Subscriber, Unicast,
@@ -101,7 +100,7 @@ use crate::session_glue::SessionLinkActions;
 
 use wz_session_core::locality::Locality;
 #[cfg(feature = "ext-pubsub-advanced-recovery")]
-use wz_session_core::reply_sink::ReplyView;
+use wz_session_core::reply_sink::ReplyRef;
 #[cfg(feature = "ext-pubsub-advanced-recovery")]
 use wz_session_core::sample_kind::SampleKind;
 #[cfg(feature = "ext-pubsub-advanced-recovery")]
@@ -316,12 +315,12 @@ fn issue_recovery_get<R, T>(
     let issued = session.query(
         keyexpr,
         opts,
-        move |reply: &dyn ReplyView| {
+        move |reply: &ReplyRef<'_>| {
             // The `_anyke` counterpart (see this fn's docs): a reply keyed outside
             // the subscription is dropped here rather than delivered as if it were
             // a sample on it. The subscription key is owned because the callback
             // is `'static`; the matcher reads both keys as text.
-            if !wz_session_core::keyexpr_match::keyexpr_intersects(&sub, reply.keyexpr()) {
+            if !wz_session_core::keyexpr_match::keyexpr_intersects(&sub, reply.keyexpr) {
                 return;
             }
             // R2554 — the SAME entry the live subscription uses, which is what
@@ -1336,7 +1335,7 @@ fn declare_subscription<R, T>(
     keyexpr: &str,
     form: &EntityForm,
     options: SubscribeOptions,
-    callback: impl FnMut(&dyn SampleView) + Send + 'static,
+    callback: impl FnMut(&SampleRef<'_>) + Send + 'static,
 ) -> Result<Held<Subscriber<R>>, AdvancedSubscribeError>
 where
     R: SessionRuntime,
@@ -1724,7 +1723,7 @@ impl<R: SessionRuntime, T: TimeSource> AdvancedSubscriber<R, T> {
             &keyexpr,
             &form,
             SubscribeOptions::default().with_allowed_origin(allowed_origin),
-            move |view: &dyn SampleView| {
+            move |view: &SampleRef<'_>| {
                 lock_state(&cb_state).handle(view, cb_clock.now_monotonic_ms());
             },
         )?;
@@ -1773,7 +1772,7 @@ impl<R: SessionRuntime, T: TimeSource> AdvancedSubscriber<R, T> {
         let subscriber = session.declare_subscriber(
             keyexpr,
             SubscribeOptions::default(),
-            move |view: &dyn SampleView| {
+            move |view: &SampleRef<'_>| {
                 // retransmission off + no history -> `handle_live` never returns a
                 // RecoveryRequest, so the callback neither captures the session nor
                 // spawns. Identical behaviour to the recovery-OFF `handle`
@@ -2013,7 +2012,7 @@ impl<R: SessionRuntime, T: TimeSource> AdvancedSubscriber<R, T> {
             // origin knob (`options.allowed_origin`), independent of the GET
             // locality (zenoh's `conf.origin`, faithful; default `Any`).
             SubscribeOptions::default().with_allowed_origin(sub_origin),
-            move |view: &dyn SampleView| {
+            move |view: &SampleRef<'_>| {
                 let request = lock_state(&cb_state).handle_live(view, cb_clock.now_monotonic_ms());
                 // Issue the recovery GET OUTSIDE the state lock: Session::query
                 // re-enters the session (the loopback fan drains the cache's
@@ -2152,8 +2151,8 @@ impl<R: SessionRuntime, T: TimeSource> AdvancedSubscriber<R, T> {
                             &hb_form,
                             // R311y96 — the heartbeat sub shares the live sub's origin knob.
                             SubscribeOptions::default().with_allowed_origin(sub_origin),
-                            move |hb_view: &dyn SampleView| {
-                                if hb_view.kind() != SampleKind::Put {
+                            move |hb_view: &SampleRef<'_>| {
+                                if hb_view.kind != SampleKind::Put {
                                     return;
                                 }
                                 // R2552 — SEQUENCED ONLY, and here that is INHERENT rather
@@ -2164,12 +2163,12 @@ impl<R: SessionRuntime, T: TimeSource> AdvancedSubscriber<R, T> {
                                 let Some(AdvPublisherSource::Sequenced { zid, eid }) =
                                     parse_heartbeat_source(
                                         AdvancedContract::Zenoh,
-                                        hb_view.keyexpr(),
+                                        hb_view.keyexpr,
                                     )
                                 else {
                                     return;
                                 };
-                                let Ok(hb_sn) = z_deserialize::<u32>(hb_view.payload()) else {
+                                let Ok(hb_sn) = z_deserialize::<u32>(hb_view.payload) else {
                                     return;
                                 };
                                 let request = lock_state(&hb_state).handle_heartbeat(
@@ -2435,8 +2434,8 @@ mod tests {
         let keyexpr = Wireexpr {
             body: WireexprVariant::WireexprLocal(WireexprLocal {
                 id: 0,
-                suffix_len: Some(ke.len() as u64),
-                suffix: Some(wz_codecs::Bounded::new(ke).unwrap()),
+                suffix_len: Some(ke.len() as u64).into(),
+                suffix: Some(wz_codecs::Text::try_from(ke).unwrap()).into(),
             }),
         };
         wz_codecs::lent::DeclareVariant::CodecZenohDeclToken(DeclToken {
@@ -3073,8 +3072,7 @@ mod tests {
     /// The assertion is on `(kind, payload)` pairs, not payloads: a Del rebuilt
     /// as an empty Put has the same payload and only the kind discriminates.
     /// The recovered TIMESTAMP is asserted separately — it is the second thing
-    /// y561 restored, after a doc comment claimed for rounds that `ReplyView`
-    /// had no timestamp accessor when R311y321 had already added one.
+    /// y561 restored: the reply's record carries the timestamp.
     #[cfg(all(
         feature = "ext-pubsub-advanced-recovery",
         feature = "ext-pubsub-advanced-cache",
@@ -3190,8 +3188,7 @@ mod tests {
             stamps.lock().unwrap()[3],
             Some(103),
             "the recovered sample carries the timestamp the cache retained \
-             (100 + sn) — ReplyView::timestamp has existed since R311y321 and \
-             the recovery path now reads it"
+             (100 + sn), which the reply's record carries"
         );
     }
 
@@ -4357,7 +4354,7 @@ mod tests {
             .unwrap()
             .face()
             .replies
-            .deliver_local_reply(&inbound);
+            .deliver_local_reply(&inbound.record());
         session.drain_deferred_fires();
     }
 

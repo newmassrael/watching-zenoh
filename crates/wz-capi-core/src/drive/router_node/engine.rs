@@ -688,7 +688,9 @@ impl SessionEngine for RouterState {
         sink: MatchingSink,
         count_local: bool,
     ) -> Result<MatchId, Refusal> {
-        let origin = if count_local {
+        // The node's own entities count only where its snapshot has its own put or get reach
+        // them, as a session's do.
+        let origin = if count_local && crate::faces::counts_own(self.session_policy(), plane) {
             Locality::Any
         } else {
             Locality::Remote
@@ -767,6 +769,7 @@ impl SessionEngine for RouterState {
         // A node holds no write back: the router forwards by what the faces declared, and asks
         // nothing, so the filter takes no entity id. It keeps the key, which its entity is lent,
         // what it counts, which its matching listeners read, and its entity's schema.
+        let count_local = count_local && crate::faces::counts_own(self.session_policy(), plane);
         Ok(self
             .engine
             .filter_declared(keyexpr, wire.mapping_id, plane, count_local, schema))
@@ -1125,15 +1128,12 @@ impl RouterState {
             let held = told.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             if let Some(callback) = held.as_ref() {
                 deliveries.within(|| {
-                    callback.call(&wz_runtime_tokio::reply_sink::BorrowedReply {
-                        rid: 0,
-                        keyexpr: key,
-                        kind: wz_runtime_tokio::reply_sink::ReplyKind::Put,
-                        payload: &[],
-                        err_encoding: None,
-                        attachment: None,
-                        put_encoding: None,
-                    });
+                    callback.call(&wz_session_core::reply_sink::ReplyRef::new(
+                        0,
+                        key,
+                        wz_runtime_tokio::reply_sink::ReplyKind::Put,
+                        &[],
+                    ));
                 });
             }
         });
@@ -1196,7 +1196,7 @@ impl RouterState {
         let host = self.forwarder.host_subscriber_from(
             keyexpr,
             allowed_origin,
-            Box::new(move |sample: &dyn wz_session_core::sink::SampleView| {
+            Box::new(move |sample: &wz_session_core::sink::SampleRef<'_>| {
                 deliveries.within(|| sink.call(sample));
             }),
         );

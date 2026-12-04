@@ -3696,7 +3696,7 @@ fn a_scout_of_another_version_names_no_node() {
         scout.set_what(0x03);
         scout.set_i(true);
         scout.set_zid_len_m1(3);
-        scout.zid = Some(wz_codecs::Bounded::new(&ZID_C as &[u8]).unwrap());
+        scout.zid = Some(wz_codecs::Bytes::try_from(&ZID_C as &[u8]).unwrap()).into();
         let mut wire = vec![wire_const::S_MID_SCOUT];
         wire.extend_from_slice(&scout.encode_to_vec());
         wire
@@ -3830,7 +3830,7 @@ fn a_scouting_datagram_reads_as_a_unit_of_one_message() {
         scout.set_what(0x03);
         scout.set_i(true);
         scout.set_zid_len_m1(3);
-        scout.zid = Some(wz_codecs::Bounded::new(&ZID_C as &[u8]).unwrap());
+        scout.zid = Some(wz_codecs::Bytes::try_from(&ZID_C as &[u8]).unwrap()).into();
         let mut wire = vec![wire_const::S_MID_SCOUT];
         wire.extend_from_slice(&scout.encode_to_vec());
         wire

@@ -16,7 +16,7 @@ use core::ptr::NonNull;
 
 #[cfg(feature = "liveliness")]
 use wz_session_core::declare::liveliness_sample::LivelinessSample;
-use wz_session_core::reply_sink::ReplyView;
+use wz_session_core::reply_sink::ReplyRef;
 use wz_session_core::sink::SampleRef;
 
 /// A side subscription of a subscriber whose samples its machine reads, apart from its own.
@@ -53,7 +53,7 @@ pub enum Entry<'a> {
         /// The get's tag ([`Ask::tag`]).
         tag: u64,
         /// The reply, lent where it lies.
-        reply: &'a dyn ReplyView,
+        reply: &'a ReplyRef<'a>,
     },
     /// The end of one of its gets, the get named by its tag.
     GetEnd {

@@ -21,7 +21,7 @@ use wz_capi_port::{Refusal, SessionDrive, SessionEngine, SubscriberSink, WireKey
 use wz_session_core::declare::liveliness_sample::LivelinessSample;
 use wz_session_core::limit_binding::Quota;
 use wz_session_core::locality::Locality;
-use wz_session_core::sink::SampleView;
+use wz_session_core::sink::SampleRef;
 
 use super::entity_tables::lowered;
 use super::{open, open_under, CatchAll, Router};
@@ -49,7 +49,7 @@ impl Counts {
     /// A subscriber's callback, which counts its drop.
     fn subscriber_sink(&self) -> SubscriberSink {
         let guard = Dropped(self.callbacks_dropped.clone());
-        SubscriberSink::shared(move |_sample: &dyn SampleView| {
+        SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
             let _held = &guard;
         })
     }
@@ -821,7 +821,7 @@ fn a_declaration_made_once_the_close_has_begun_is_refused_closed() {
         let late_sink = Mutex::new(Some(late.subscriber_sink()));
         let late_answer = Arc::clone(&late_answer);
         let entered_tx = Mutex::new(entered_tx);
-        SubscriberSink::shared(move |_sample: &dyn SampleView| {
+        SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
             let Some(engine) = held.lock().unwrap().take() else {
                 return;
             };
@@ -879,7 +879,7 @@ fn an_undeclaration_after_the_close_waits_for_the_rows_call_and_answers_closed()
         let guard = Dropped(counts.callbacks_dropped.clone());
         let closed_tx = Mutex::new(closed_tx);
         let release_rx = Mutex::new(release_rx);
-        SubscriberSink::shared(move |_sample: &dyn SampleView| {
+        SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
             let _held = &guard;
             let Some(engine) = held.lock().unwrap().take() else {
                 return;
@@ -971,7 +971,7 @@ fn an_undeclaration_inside_a_callback_returns_at_once_and_the_running_call_lets_
         let returned = Arc::clone(&returned);
         let entered_tx = Mutex::new(entered_tx);
         let release_rx = Mutex::new(release_rx);
-        SubscriberSink::shared(move |_sample: &dyn SampleView| {
+        SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
             let _held = &probe;
             let _ = entered_tx.lock().unwrap().send(());
             let _ = release_rx
@@ -990,7 +990,7 @@ fn an_undeclaration_inside_a_callback_returns_at_once_and_the_running_call_lets_
         let held = Mutex::new(Some(engine.clone()));
         let inner = Arc::clone(&inner);
         let returned = Arc::clone(&returned);
-        SubscriberSink::shared(move |_sample: &dyn SampleView| {
+        SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
             let Some(engine) = held.lock().unwrap().take() else {
                 return;
             };

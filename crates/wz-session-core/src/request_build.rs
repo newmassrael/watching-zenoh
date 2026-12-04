@@ -268,7 +268,7 @@ pub fn attach_query_value_shm(
                 )?,
                 value_len: declared,
             },
-            slice_count: Some(1),
+            slice_count: Some(1).into(),
         }),
     };
 
@@ -290,7 +290,7 @@ pub fn attach_query_value_shm(
         };
     }
     query.header |= 0x80; // Q_Z: the chain is present
-    query.extensions = Some(crate::held_list::lawful(crate::held_list::held(chain)?)?);
+    query.extensions = Some(crate::held_list::lawful(crate::held_list::held(chain)?)?).into();
     Ok(())
 }
 
@@ -409,7 +409,7 @@ pub fn relay_query_value_shm(
     let mut kept: Vec<QueryExtEntryOwned> = Vec::new();
     if has_shared_slice(&remade) {
         let mut value = value.clone();
-        value.slice_count = Some(remade.len() as u32);
+        value.slice_count = Some(remade.len() as u32).into();
         let QueryValueZbufAfterShm::AfterShm { slices, .. } = &mut value.after_shm else {
             return Err(RelayFault::Unrepresentable);
         };
@@ -422,7 +422,7 @@ pub fn relay_query_value_shm(
             kept.push(ext);
         }
         // No entry came or went, so the continuation flags are as they were.
-        query.extensions = Some(query_chain(kept)?);
+        query.extensions = Some(query_chain(kept)?).into();
         return Ok(());
     }
 
@@ -441,7 +441,7 @@ pub fn relay_query_value_shm(
                     payload: crate::wire::wire_bytes(&payload).map_err(unrepresentable)?,
                 },
             },
-            slice_count: None,
+            slice_count: Default::default(),
         }),
     };
     for (position, ext) in entries.iter().enumerate() {
@@ -462,7 +462,7 @@ pub fn relay_query_value_shm(
             ext.header | EXT_FLAG_Z
         };
     }
-    query.extensions = Some(query_chain(kept)?);
+    query.extensions = Some(query_chain(kept)?).into();
     Ok(())
 }
 
@@ -693,19 +693,19 @@ impl QueryBuilder {
         let mut query = QueryOwned {
             // MID 0x03 (_Z_MID_Z_QUERY); the flags follow from what is set.
             header: 0x03,
-            consolidation: None,
-            parameters_len: None,
-            parameters: None,
-            extensions: None,
+            consolidation: Default::default(),
+            parameters_len: Default::default(),
+            parameters: Default::default(),
+            extensions: Default::default(),
         };
         if let Some(mode) = self.consolidation {
             query.header |= 0x20;
-            query.consolidation = Some(u64::from(mode.wire_byte()));
+            query.consolidation = Some(u64::from(mode.wire_byte())).into();
         }
         if let Some(params) = self.parameters {
             query.header |= 0x40;
-            query.parameters_len = Some(params.len() as u64);
-            query.parameters = Some(owned_bytes(&params)?);
+            query.parameters_len = Some(params.len() as u64).into();
+            query.parameters = Some(owned_bytes(&params)?).into();
         }
         // Query body ext chain in zenoh-pico encode order:
         // value (0x03) → source_info (0x01) → attachment (0x05)
@@ -765,7 +765,8 @@ impl QueryBuilder {
                     .into_iter()
                     .map(crate::ext_view::query_ext_from_generic)
                     .collect::<Result<Vec<_>, _>>()?,
-            )?)?);
+            )?)?)
+            .into();
         }
         Ok(query)
     }
@@ -995,7 +996,7 @@ impl RequestQueryBuilder {
             header: 0x1C | crate::wireexpr_build::key_flags(key),
             rid: self.rid,
             keyexpr: crate::wireexpr_build::key_wireexpr(key)?,
-            extensions: None,
+            extensions: Default::default(),
             body: RequestOwnedVariant::CodecZenohQuery(self.query.build()?),
         };
 
@@ -1090,7 +1091,7 @@ impl RequestQueryBuilder {
                                     // Z chain-continuation on every entry but the last, so the decoder loop consumes the
                                     // whole chain.
             crate::ext_nodeid::apply_chain_z_bits(&mut request_exts);
-            request.extensions = Some(crate::held_list::held(request_exts)?);
+            request.extensions = Some(crate::held_list::held(request_exts)?).into();
         }
 
         Ok(request)
@@ -1506,10 +1507,12 @@ mod tests {
             WireexprOwnedVariant::WireexprLocal(w) => {
                 assert_eq!(w.id, 7);
                 assert_eq!(
-                    w.suffix.as_ref().map(|s| s.as_text().into_inner()),
+                    w.suffix
+                        .as_option()
+                        .map(|s| s.as_text().into_inner().as_str()),
                     Some("tail")
                 );
-                assert_eq!(w.suffix_len, Some(4));
+                assert_eq!(w.suffix_len, Some(4).into());
             }
             _ => panic!(),
         }
@@ -1528,7 +1531,9 @@ mod tests {
             WireexprOwnedVariant::WireexprLocal(w) => {
                 assert_eq!(w.id, 0, "literal sentinel id=0");
                 assert_eq!(
-                    w.suffix.as_ref().map(|s| s.as_text().into_inner()),
+                    w.suffix
+                        .as_option()
+                        .map(|s| s.as_text().into_inner().as_str()),
                     Some("demo/test")
                 );
             }
@@ -1691,7 +1696,7 @@ mod tests {
                     q.header, 0x23,
                     "Query.header must carry MID(0x03) | Q_C(0x20)"
                 );
-                assert_eq!(q.consolidation, Some(0x02));
+                assert_eq!(q.consolidation, Some(0x02).into());
                 assert!(
                     q.parameters_len.is_none() && q.parameters.is_none() && q.extensions.is_none(),
                     "consolidation-only layered helper must not set \
@@ -1782,9 +1787,11 @@ mod tests {
         match &small.body {
             RequestOwnedVariant::CodecZenohQuery(q) => {
                 assert_eq!(q.header, 0x43, "Query.header MID | Q_P");
-                assert_eq!(q.parameters_len, Some(3));
+                assert_eq!(q.parameters_len, Some(3).into());
                 assert_eq!(
-                    q.parameters.as_ref().map(|p| p.as_bytes().into_inner()),
+                    q.parameters
+                        .as_option()
+                        .map(|p| p.as_bytes().into_inner().as_slice()),
                     Some(b"k=v".as_slice())
                 );
                 assert!(
@@ -2131,7 +2138,7 @@ mod tests {
                 assert_eq!(q.header, 0x83, "Query.header MID(0x03) | Q_Z(0x80)");
                 let exts = q
                     .extensions
-                    .as_ref()
+                    .as_option()
                     .expect("Q_Z set → extensions vec must be Some");
                 assert_eq!(exts.len(), 1, "single attachment ext only");
                 assert_eq!(
@@ -2200,7 +2207,7 @@ mod tests {
         match &req.body {
             RequestOwnedVariant::CodecZenohQuery(q) => {
                 assert_eq!(q.header & 0x80, 0x80, "Q_Z set (ext chain present)");
-                let exts = q.extensions.as_ref().expect("ext chain present");
+                let exts = q.extensions.as_option().expect("ext chain present");
                 let att = crate::attachment::decode_attachment_ext(
                     exts,
                     crate::attachment::ATTACHMENT_EXT_ID_QUERY,
@@ -2249,7 +2256,11 @@ mod tests {
         match &req.body {
             RequestOwnedVariant::CodecZenohQuery(q) => {
                 assert_eq!(q.header & 0x80, 0x80, "Q_Z set (ext chain present)");
-                let exts = q.extensions.as_deref().expect("ext chain present");
+                let exts = q
+                    .extensions
+                    .as_option()
+                    .map(core::ops::Deref::deref)
+                    .expect("ext chain present");
                 assert_eq!(exts.len(), 3, "value + source_info + attachment");
                 // pico emit order: value(0x03) -> source_info(0x01) ->
                 // attachment(0x05), regardless of the setter call order above.
@@ -2331,7 +2342,11 @@ mod tests {
         match &req.body {
             RequestOwnedVariant::CodecZenohQuery(q) => {
                 assert_eq!(q.header & 0x80, 0x80, "Q_Z set — value ext present");
-                let exts = q.extensions.as_deref().expect("ext chain present");
+                let exts = q
+                    .extensions
+                    .as_option()
+                    .map(core::ops::Deref::deref)
+                    .expect("ext chain present");
                 assert_eq!(exts.len(), 1);
                 assert_eq!(exts[0].ext_id(), 0x03, "the encoding-only value ext");
             }
@@ -2433,7 +2448,7 @@ mod tests {
         }
         let req_exts = small
             .extensions
-            .as_ref()
+            .as_option()
             .expect("N_Z set → Request.extensions must be Some");
         assert_eq!(req_exts.len(), 1, "single Request-level ext");
         assert_eq!(
@@ -2511,7 +2526,7 @@ mod tests {
         .unwrap();
         let req_exts = r
             .extensions
-            .as_ref()
+            .as_option()
             .expect("N_Z set → Request.extensions must be Some");
         assert_eq!(req_exts.len(), 1);
         assert_eq!(
@@ -2645,7 +2660,7 @@ mod tests {
         // Inner-arm sanity.
         let req_exts = request
             .extensions
-            .as_ref()
+            .as_option()
             .expect("N_Z set → Request.extensions must be Some");
         assert_eq!(req_exts.len(), 2, "target + timeout exts");
         assert_eq!(
@@ -2676,7 +2691,7 @@ mod tests {
         .unwrap();
         let req_exts = request
             .extensions
-            .as_ref()
+            .as_option()
             .expect("N_Z set → Request.extensions must be Some");
         assert_eq!(req_exts.len(), 1, "only qos ext was set");
         assert_eq!(
@@ -2718,7 +2733,7 @@ mod tests {
         .unwrap();
         let req_exts = request
             .extensions
-            .as_ref()
+            .as_option()
             .expect("3 Request-level exts set → extensions must be Some");
         assert_eq!(req_exts.len(), 3, "qos + target + timeout");
         // qos first: ENC_ZINT | id_qos(1), Z continuation set
@@ -2762,7 +2777,7 @@ mod tests {
         .unwrap();
         let exts = alone
             .extensions
-            .as_ref()
+            .as_option()
             .expect("the stack is an extension");
         assert_eq!(exts.len(), 1);
         assert_eq!(exts[0].header & 0x7f, TS_STACK_EXT_HEADER);
@@ -2784,7 +2799,7 @@ mod tests {
         .request_ts_stack(&stack)
         .build()
         .unwrap();
-        let exts = after_all.extensions.as_ref().expect("four extensions");
+        let exts = after_all.extensions.as_option().expect("four extensions");
         assert_eq!(exts.len(), 4, "qos, target, timeout and the stack");
         assert_eq!(exts[2].header & 0x7f, 0x20 | TIMEOUT_EXT_ID);
         assert_eq!(
@@ -2809,7 +2824,7 @@ mod tests {
             &meta,
         )
         .unwrap();
-        let exts = built.extensions.as_ref().expect("the stack");
+        let exts = built.extensions.as_option().expect("the stack");
         assert_eq!(read_ts_stack(exts.iter()), Some(stack));
         let none = build_request_query_with_meta(
             42,
@@ -2838,7 +2853,7 @@ mod tests {
         .unwrap();
         let req_exts = request
             .extensions
-            .as_ref()
+            .as_option()
             .expect("budget setter must populate exts");
         assert_eq!(req_exts.len(), 1, "only budget ext was set");
         assert_eq!(
@@ -2870,7 +2885,7 @@ mod tests {
         .request_timeout_ms(1000)
         .build()
         .unwrap();
-        let req_exts = request.extensions.as_ref().expect("4 exts set");
+        let req_exts = request.extensions.as_option().expect("4 exts set");
         assert_eq!(req_exts.len(), 4, "qos + target + budget + timeout");
         assert_eq!(req_exts[0].header & 0x07, 0x01, "index 0: qos id");
         assert_eq!(req_exts[1].header & 0x07, 0x04, "index 1: target id");
@@ -2933,7 +2948,7 @@ mod tests {
         .unwrap();
         let req_exts = request
             .extensions
-            .as_ref()
+            .as_option()
             .expect("N_Z set → Request.extensions must be Some");
         assert_eq!(req_exts.len(), 1, "only tstamp ext was set");
         assert_eq!(
@@ -2981,7 +2996,7 @@ mod tests {
         .request_timeout_ms(1000)
         .build()
         .unwrap();
-        let req_exts = request.extensions.as_ref().expect("5 exts set");
+        let req_exts = request.extensions.as_option().expect("5 exts set");
         assert_eq!(
             req_exts.len(),
             5,
@@ -3069,7 +3084,7 @@ mod tests {
         .request_qos_typed(Priority::Background, CongestionControl::Drop, false)
         .build()
         .unwrap();
-        let req_exts = request.extensions.as_ref().expect("qos ext present");
+        let req_exts = request.extensions.as_option().expect("qos ext present");
         match &req_exts[0].body {
             ExtEntryOwnedVariant::CodecZenohExtZint(zint) => {
                 assert_eq!(zint.value, 0x07, "Background(7) + Drop + !express = 0x07");
@@ -3087,7 +3102,7 @@ mod tests {
         .request_qos_typed(Priority::RealTime, CongestionControl::Block, true)
         .build()
         .unwrap();
-        let req_exts = request.extensions.as_ref().expect("qos ext present");
+        let req_exts = request.extensions.as_option().expect("qos ext present");
         match &req_exts[0].body {
             ExtEntryOwnedVariant::CodecZenohExtZint(zint) => {
                 assert_eq!(
@@ -3108,7 +3123,7 @@ mod tests {
         .request_qos_typed(Priority::Data, CongestionControl::Drop, false)
         .build()
         .unwrap();
-        let req_exts = request.extensions.as_ref().expect("qos ext present");
+        let req_exts = request.extensions.as_option().expect("qos ext present");
         match &req_exts[0].body {
             ExtEntryOwnedVariant::CodecZenohExtZint(zint) => {
                 assert_eq!(zint.value, 0x05, "Data(5) + Drop + !express = 0x05");
@@ -3280,7 +3295,11 @@ mod shm_value_build_tests {
         let RequestOwnedVariant::CodecZenohQuery(query) = &parsed.body else {
             panic!("a Query body");
         };
-        let exts = query.extensions.as_deref().expect("the chain survives");
+        let exts = query
+            .extensions
+            .as_option()
+            .map(core::ops::Deref::deref)
+            .expect("the chain survives");
         assert_eq!(crate::ext_view::query_value_payload_len(exts), 1024);
         assert_eq!(
             crate::attachment::decode_attachment_ext(
@@ -3553,7 +3572,8 @@ mod shm_value_build_tests {
             .expect("a ZBuf of an identity no arm names is an entry of the Query's chain");
         query.extensions = Some(
             query_chain(alloc::vec![lookalike]).unwrap_or_else(|_| panic!("the chain builds")),
-        );
+        )
+        .into();
         attach_query_value_shm(query, &default_encoding(), &DESCRIPTOR)
             .expect("an extension that only shares the id is not a value to refuse");
         assert_eq!(query_value_shm_descriptors(query).len(), 1);

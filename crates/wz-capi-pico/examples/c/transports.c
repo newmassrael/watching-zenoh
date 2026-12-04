@@ -11,7 +11,7 @@
  *
  * The group needs an interface the host carries multicast on, which differs by host (the
  * loopback on Linux, the default adapter on Windows, where the loopback adapter does not
- * carry a group). The program takes it from WZ_EXAMPLE_GROUP_IFACE, in the form #iface=
+ * carry a group). The program takes it from ZEXT_EXAMPLE_GROUP_IFACE, in the form #iface=
  * reads on that host; without it the group is not joined and the program says so.
  *
  * The same three configs over a network stack the program supplies, with no socket of the
@@ -185,11 +185,11 @@ static void run_group(const char *iface) {
 int main(void) {
     run_pair("tcp");
     run_pair("udp");
-    const char *iface = getenv("WZ_EXAMPLE_GROUP_IFACE");
+    const char *iface = getenv("ZEXT_EXAMPLE_GROUP_IFACE");
     if (iface != NULL && iface[0] != '\0') {
         run_group(iface);
     } else {
-        printf("%s: the group was not joined: WZ_EXAMPLE_GROUP_IFACE names no interface\n", EXAMPLE_NAME);
+        printf("%s: the group was not joined: ZEXT_EXAMPLE_GROUP_IFACE names no interface\n", EXAMPLE_NAME);
     }
     return ex_finish();
 }

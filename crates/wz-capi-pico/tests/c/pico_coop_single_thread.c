@@ -6,7 +6,7 @@
  * thread there is and steps its session from its own loop (`zp_read`, `zp_send_keep_alive`,
  * `zp_spin_once`), so every callback runs on that thread, inside one of those calls. It is
  * compiled against zenoh-pico's own headers for the library's single-threaded arm
- * (`Z_FEATURE_MULTI_THREAD 0`) and linked against the wz library built on the cooperative engine
+ * (`Z_FEATURE_MULTI_THREAD 0`) and linked against the library built on the cooperative engine
  * in place of libzenohpico.
  *
  * One session per process: a session that dials waits in `z_open` for the far end's answer,
@@ -32,8 +32,8 @@
 #if Z_FEATURE_MULTI_THREAD == 0 && Z_FEATURE_PUBLICATION == 1 && Z_FEATURE_SUBSCRIPTION == 1 && \
     Z_FEATURE_QUERY == 1 && Z_FEATURE_QUERYABLE == 1
 
-#define PUT_KEY "wz/coop/single/put"
-#define GET_KEY "wz/coop/single/get"
+#define PUT_KEY "example/coop/single/put"
+#define GET_KEY "example/coop/single/get"
 #define PUT_PAYLOAD "coop-single-thread-put"
 /* How long a role may run before it gives up, and how long the listener goes on stepping after
  * its answer so that the reply and the end of the query leave before it closes. */

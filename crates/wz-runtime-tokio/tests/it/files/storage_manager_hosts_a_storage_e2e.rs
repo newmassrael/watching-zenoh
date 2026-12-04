@@ -42,7 +42,7 @@ use wz_runtime_tokio::session_open::{
 use wz_runtime_tokio::storage_manager_service::RuntimeStorageManager;
 use wz_runtime_tokio_test_support::fixture_session_init_params;
 use wz_session_core::locator::parse_any_locator;
-use wz_session_core::reply_sink::ReplyView;
+use wz_session_core::reply_sink::ReplyRef;
 use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_storage::storage_config::StorageConfig;
 use wz_storage::storage_volume::MemoryVolume;
@@ -163,8 +163,8 @@ async fn a_storage_the_manager_hosts_answers_a_peer_with_its_put_and_ends_by_nam
                 if let Ok(handle) = peer.query(
                     DATA_KEY,
                     QueryOptions::get(),
-                    move |view: &dyn ReplyView| {
-                        replies_cb.lock().unwrap().push(view.payload().to_vec());
+                    move |view: &ReplyRef<'_>| {
+                        replies_cb.lock().unwrap().push(view.payload.to_vec());
                     },
                     |_rid| {},
                 ) {

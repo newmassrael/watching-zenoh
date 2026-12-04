@@ -52,7 +52,7 @@ use wz_session_core::session_init_params::{
 };
 use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_session_core::signing_key::SigningKey;
-use wz_session_core::sink::{BoxedSink, SampleView};
+use wz_session_core::sink::{BoxedSink, SampleRef};
 use wz_session_core::WhatAmI;
 use wz_session_mcu::app_layer::dispatch_to;
 
@@ -770,12 +770,12 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 .register_subscriber(
                     "**",
                     Locality::Any,
-                    BoxedSink::new(move |sample: &dyn SampleView| {
+                    BoxedSink::new(move |sample: &SampleRef<'_>| {
                         let mut record = samples.lock().unwrap();
                         record
                             .samples
-                            .push((sample.keyexpr().to_owned(), sample.payload().to_vec()));
-                        record.reliabilities.push(sample.reliability());
+                            .push((sample.keyexpr.to_owned(), sample.payload.to_vec()));
+                        record.reliabilities.push(sample.reliability);
                     }),
                 )
                 .expect("the router's catch-all");
@@ -879,8 +879,8 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             }
                             _ => {}
                         }
-                        if declare.interest_id
-                            == Some(wz_session_core::extbound::INITIAL_INTEREST_ID)
+                        if declare.interest_id.as_option()
+                            == Some(&wz_session_core::extbound::INITIAL_INTEREST_ID)
                             && matches!(
                                 &declare.body,
                                 wz_codecs::declare::DeclareViewVariant::CodecZenohDeclFinal(_)
@@ -890,7 +890,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             seen.initial_finals.push(at);
                         }
                         #[cfg(wz_initial_final)]
-                        if let Some(interest) = declare.interest_id {
+                        if let Some(interest) = declare.interest_id.as_option().copied() {
                             match &declare.body {
                                 wz_codecs::declare::DeclareViewVariant::CodecZenohDeclSubscriber(_) => {
                                     seen.subscriber_answers.push(interest);
@@ -908,7 +908,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                                 ) => {
                                     let info = wz_session_core::queryable_info::read_queryable_info_of(
                                         wz_session_core::ext_view::walked(
-                                            queryable.extensions.as_ref(),
+                                            queryable.extensions.as_option(),
                                         ),
                                     );
                                     seen.queryable_answers.push((interest, info.complete));
@@ -927,7 +927,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                         ))]
                         if let Some(keyexpr) =
                             wz_session_core::interest_build::interest_body(&_interest.header_c_or_f)
-                                .and_then(|body| body.keyexpr.as_ref())
+                                .and_then(|body| body.keyexpr.as_option())
                         {
                             let (id, rest, _sender) =
                                 wz_session_core::wireexpr_resolve::id_suffix_and_space_viewed(
@@ -1164,8 +1164,8 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     wz_session_core::wire::parts::WireexprOwnedVariant::WireexprNonlocal(
                         wz_session_core::wire::parts::WireexprNonlocalOwned {
                             id,
-                            suffix_len: None,
-                            suffix: None,
+                            suffix_len: Default::default(),
+                            suffix: Default::default(),
                         },
                     );
                 let _ = self.actions.send_network_message(
@@ -1758,8 +1758,8 @@ fn a_stepped_client_session_declares_receives_and_publishes() {
                 allowed_origin: Locality::Any,
                 sink: {
                     let count = count.clone();
-                    SubscriberSink::shared(move |sample: &dyn SampleView| {
-                        assert_eq!(sample.payload(), b"hello");
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        assert_eq!(sample.payload, b"hello");
                         count.fetch_add(1, Ordering::SeqCst);
                     })
                 },
@@ -1850,7 +1850,7 @@ fn a_subscriber_declared_after_a_peers_interest_is_answered_by_the_declaration()
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(|_: &dyn SampleView| {}),
+                sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
             },
         )
         .expect("the session declares the subscriber");
@@ -1925,7 +1925,7 @@ fn a_link_that_answers_no_interest_leaves_a_peers_unanswered() {
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(|_: &dyn SampleView| {}),
+                sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
             },
         )
         .expect("the session declares the subscriber");
@@ -2061,7 +2061,7 @@ fn a_subscriber_is_undeclared_in_one_hold_of_the_session() {
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(|_: &dyn SampleView| {}),
+                sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
             },
         )
         .expect("the session declares the subscriber")
@@ -2229,7 +2229,7 @@ fn a_received_sample_is_handed_where_it_lies_and_an_empty_read_hands_nothing() {
                 sink: {
                     let count = count.clone();
                     let free = free.clone();
-                    SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                         if let Some(engine) = session.upgrade() {
                             free.lock().unwrap().push(engine.session_is_free());
                         }
@@ -2308,7 +2308,7 @@ fn a_received_push_is_handed_to_the_subscribers_alone_under_one_lookup() {
                 allowed_origin: Locality::Any,
                 sink: {
                     let count = count.clone();
-                    SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                         count.fetch_add(1, Ordering::SeqCst);
                     })
                 },
@@ -2366,7 +2366,7 @@ fn a_subscriber_undeclared_inside_its_callback_is_handed_nothing_more() {
                 sink: {
                     let count = count.clone();
                     let own_id = own_id.clone();
-                    SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                         if count.fetch_add(1, Ordering::SeqCst) + 1 == 3 {
                             let id = own_id.lock().unwrap().take();
                             if let (Some(id), Some(engine)) = (id, session.upgrade()) {
@@ -2446,7 +2446,7 @@ fn a_retraction_after_a_push_in_one_batch_is_applied_after_the_pushs_callback() 
                 allowed_origin: Locality::Any,
                 sink: {
                     let seen = seen.clone();
-                    SubscriberSink::shared(move |_: &dyn SampleView| {
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         if let Some(engine) = session.upgrade() {
                             seen.lock()
                                 .unwrap()
@@ -2491,8 +2491,8 @@ fn the_samples_of_one_batch_are_handed_in_the_read_that_hands_the_first() {
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |sample: &dyn SampleView| {
-                    into.lock().unwrap().push(sample.payload().to_vec());
+                sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    into.lock().unwrap().push(sample.payload.to_vec());
                 }),
             },
         )
@@ -2534,8 +2534,8 @@ fn settled_links_are_moved_only_once_a_link_ends() {
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |sample: &dyn SampleView| {
-                    into.lock().unwrap().push(sample.payload().to_vec());
+                sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    into.lock().unwrap().push(sample.payload.to_vec());
                 }),
             },
         )
@@ -2597,8 +2597,8 @@ fn the_read_that_hands_what_one_receive_took_moves_the_links_once() {
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |sample: &dyn SampleView| {
-                    into.lock().unwrap().push(sample.payload().to_vec());
+                sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    into.lock().unwrap().push(sample.payload.to_vec());
                 }),
             },
         )
@@ -2655,11 +2655,8 @@ fn a_sample_for_three_subscribers_is_handed_to_each_in_order_with_the_session_fr
                 None,
                 wz_capi_port::EntityOrder::Subscriber {
                     allowed_origin: Locality::Any,
-                    sink: SubscriberSink::shared(move |sample: &dyn SampleView| {
-                        handed
-                            .lock()
-                            .unwrap()
-                            .push((tag, sample.payload().to_vec()));
+                    sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        handed.lock().unwrap().push((tag, sample.payload.to_vec()));
                         if tag != 2 {
                             return;
                         }
@@ -2670,7 +2667,7 @@ fn a_sample_for_three_subscribers_is_handed_to_each_in_order_with_the_session_fr
                             let put = engine.publish_on_wire_all(
                                 "echo/two",
                                 &WireKey::literal(),
-                                sample.payload(),
+                                sample.payload,
                                 &PublishOptions::put().with_locality(Locality::Remote),
                             );
                             published.lock().unwrap().push(put.is_ok());
@@ -3374,7 +3371,7 @@ fn a_lost_link_is_dialled_again_and_the_session_declares_again() {
                 allowed_origin: Locality::Any,
                 sink: {
                     let count = count.clone();
-                    SubscriberSink::shared(move |_: &dyn SampleView| {
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         count.fetch_add(1, Ordering::SeqCst);
                     })
                 },
@@ -3491,7 +3488,7 @@ fn a_stepped_session_keeps_its_lease() {
                 allowed_origin: Locality::Any,
                 sink: {
                     let count = count.clone();
-                    SubscriberSink::shared(move |_: &dyn SampleView| {
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         count.fetch_add(1, Ordering::SeqCst);
                     })
                 },
@@ -3796,7 +3793,7 @@ fn a_quiet_session_waits_on_its_link_and_wakes_for_a_push() {
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |_: &dyn SampleView| {
+                sink: SubscriberSink::shared(move |_: &SampleRef<'_>| {
                     noted.lock().unwrap().get_or_insert(WATCHED.ends());
                 }),
             },
@@ -3861,7 +3858,7 @@ fn a_put_another_thread_makes_inside_a_read_tasks_callback_is_sent_and_both_retu
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |_: &dyn SampleView| {
+                sink: SubscriberSink::shared(move |_: &SampleRef<'_>| {
                     let _ = entered.send(());
                     let sent = put_seen
                         .lock()
@@ -4361,11 +4358,11 @@ fn a_sample_naming_an_id_the_session_declared_is_resolved_and_delivered() {
                 allowed_origin: Locality::Any,
                 sink: {
                     let record = record.clone();
-                    SubscriberSink::shared(move |sample: &dyn SampleView| {
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                         record
                             .lock()
                             .unwrap()
-                            .push((sample.keyexpr().to_string(), sample.payload().to_vec()));
+                            .push((sample.keyexpr.to_string(), sample.payload.to_vec()));
                     })
                 },
             },
@@ -4471,7 +4468,7 @@ fn a_subscriber_redeclared_alone_is_told_again_under_its_id() {
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(|_: &dyn SampleView| {}),
+                sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
             },
         )
         .expect("the session declares the subscriber");

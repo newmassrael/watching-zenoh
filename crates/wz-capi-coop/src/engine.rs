@@ -87,7 +87,9 @@ use wz_session_core::key_arena::{KeySpace, KeysLocked};
 use wz_session_core::key_catalogue::KeyCatalogue;
 #[cfg(feature = "key-set-closed")]
 use wz_session_core::key_gate::KeyGate;
-use wz_session_core::placed::{Placed, PlacedRef};
+#[cfg(any(not(wz_on_use), feature = "queryable", feature = "connectivity"))]
+use wz_session_core::placed::Placed;
+use wz_session_core::placed::PlacedRef;
 use wz_session_core::reassembly_dispatch::ChainPeers;
 #[cfg(feature = "group")]
 use wz_session_core::reassembly_dispatch::FacePeers;
@@ -225,8 +227,10 @@ use wz_session_core::shared_key_ids::{KeyIdsAtOpen, KeyIdsRefused, LinkKeyForms,
 use wz_session_core::sink::RowAccess;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::sn::sn_resolution_admitted;
+#[cfg(feature = "reassembly-router")]
 use wz_session_core::step_lend::LendCell;
 use wz_session_core::timestamp_visibility::exposed_by;
+#[cfg(feature = "reassembly-router")]
 use wz_session_core::unicast_rx::RouterLend;
 use wz_session_core::wire_id::{EntityId, ExprId};
 use wz_session_core::WhatAmI;
@@ -331,6 +335,7 @@ use registry::{App, AppHold, Dispatch, FaceId, FaceTable, HeldFace, Peers, DIAL_
 use state_places::OwnPlaced;
 #[cfg(feature = "queryable")]
 use state_places::PlacedTables;
+#[cfg(any(not(wz_on_use), feature = "queryable", feature = "connectivity"))]
 pub(crate) use state_places::StatePlaces;
 // The one block an on-use open asks its memory for, whose size a refused open names.
 #[cfg(wz_on_use)]
@@ -479,7 +484,7 @@ use {
     wz_session_core::query_options::QueryOptionsOf,
     wz_session_core::registry_error::RegisterError,
     wz_session_core::reply_acceptance::ReplyAcceptance,
-    wz_session_core::reply_sink::{DeadlineTold, ReplyView},
+    wz_session_core::reply_sink::{DeadlineTold, ReplyRef},
     wz_session_core::session_tables::{GetEnd, GetKind, PendingGetAsk, PendingGetHandle},
     wz_session_core::slot_map::Removal,
 };
@@ -1372,7 +1377,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Drop for OpenHold
             core::ptr::drop_in_place(addr_of_mut!((*engine).abi_value));
             #[cfg(feature = "advanced-cache")]
             core::ptr::drop_in_place(addr_of_mut!((*engine).cache));
-            core::ptr::drop_in_place(addr_of_mut!((*core)._steps));
             core::ptr::drop_in_place(addr_of_mut!((*core)._state));
             #[cfg(not(wz_on_use))]
             core::ptr::drop_in_place(addr_of_mut!((*core).arena));
@@ -1524,12 +1528,13 @@ fn lend_session<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
     // nor goes back before the registry and every key of it are let go of, being held after them
     // by what this hands back and then by the session's state.
     let keys = unsafe { StateLayout::place(state.as_ptr(), resolve_limits(config)) };
-    // The plane, the round, the step places, the queryables' plane and the plain tables' rows lie
+    // The plane, the round, the queryables' plane and the plain tables' rows lie
     // in the region where the build fixes the session's shape, each in a field of it no other owner
     // reaches; where its tables take their memory on use, the same values lie in the session's own
     // state, and the plain tables and the round's take their rows at their first row instead.
     // SAFETY: the state was placed above, and nothing reaches its places' fields but this open,
     // which writes each once; the block is held after every owner written in it (`Core`), and neither moves nor goes back before them.
+    #[cfg(any(not(wz_on_use), feature = "queryable"))]
     let region_places = unsafe { StateLayout::places_at(state.as_ptr()) };
     // SAFETY: as above, for the plain tables' fields: each table is held by the plane or the
     // state it is moved into, both dropped before the block.
@@ -1586,8 +1591,6 @@ fn lend_session<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
         feature = "reassembly-router"
     ))]
     let router = chain_router(policy, &transport.reassembly);
-    // SAFETY: as above, for the step places' fields.
-    let steps = unsafe { StatePlaces::steps(region_places) };
     // The queries the session's queryables are asked wait for their callbacks here, and the
     // Finals of them are held here, in rows the plan counts.
     #[cfg(feature = "queryable")]
@@ -1794,7 +1797,6 @@ fn lend_session<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
             NonNull::new_unchecked(addr_of_mut!((*engine_at).cache)),
             |held| held.write(cache),
         );
-        addr_of_mut!((*core)._steps).write(steps);
         addr_of_mut!((*core)._state).write(state);
         #[cfg(not(wz_on_use))]
         addr_of_mut!((*core).arena).write(arena);
@@ -4823,6 +4825,7 @@ const _: () = assert!(!<RouterPeers as ChainPeers>::LINK_KEYED);
 
 /// A reassembly Router of the session, holding the chains of the peers `RouterPeers` says, staged
 /// as the storage of the session's tables stages them (`ChainStore`).
+#[cfg(feature = "reassembly-router")]
 pub(crate) type SessionReassembly = wz_runtime_coop::reassembly_rx::SessionReassembly<
     RouterPeers,
     <crate::StatePolicy as ChainStore>::Chains,
@@ -4840,8 +4843,9 @@ fn chain_router(policy: &SessionPolicy, chains: &ChainSource) -> SessionReassemb
     session_reassembly(policy, <crate::StatePolicy as ChainStore>::chains(chains))
 }
 
-/// The handle on the place the session lends its reassembly Router in to its links' receives for
-/// the length of each pass of its tasks: a cell in the session's arena (`StepPlaces`).
+/// The handle on the cell a face's row lends its reassembly Router in to its link's receive for
+/// each step of the link's pump (`direct`).
+#[cfg(feature = "reassembly-router")]
 type RouterPlace = PlacedRef<LendCell<SessionReassembly>>;
 
 /// What the receive of a face's link stages its fragments in (`TransportFaces::LinkStage`): the
@@ -4855,17 +4859,6 @@ type LinkStage = RouterLend<SessionReassembly, RouterPlace>;
 #[cfg(not(feature = "reassembly-router"))]
 type LinkStage =
     wz_runtime_coop::reassembly_rx::SessionFaceRejoin<<crate::StatePolicy as ChainStore>::Chains>;
-
-/// The places the session lends its registry and its reassembly Router in for a pass of its
-/// tasks, each in the session's arena, or in its region where the build fixes its shape
-/// (`StatePlaces::steps`), and reached through handles that count nothing: owned by [`Core`],
-/// after every holder of a handle of them. `Rec` is the engine's record of each face, which the
-/// registry's table of faces holds.
-struct StepPlaces<Rec: 'static> {
-    router: Placed<LendCell<SessionReassembly>>,
-    /// A form that lends no link the registry keeps nothing of the record.
-    record: core::marker::PhantomData<fn() -> Rec>,
-}
 
 /// The session's state, held: what [`CoopEngine::live`] hands a caller that may act on it.
 struct LiveCore<'a, L: CoopLinks + 'static, C: ClockSource + 'static> {
@@ -5227,10 +5220,6 @@ struct Core<L: CoopLinks + 'static, C: ClockSource + 'static> {
     /// it stands while the engine does, as the arena's place does. Held for its drop alone.
     #[cfg(wz_on_use)]
     _handle: Option<OwnHandle>,
-    /// The places the session lends its registry and its Router in for a pass of its tasks: after
-    /// every holder of a handle of them (the transport, the tasks, `registry_lend`). Held for its
-    /// owner's drop alone: the session reaches the places through those handles.
-    _steps: StepPlaces<FaceRec<C, L>>,
     /// The admission the session's links ask while their handshakes run, which each link's lease
     /// and the transport reach by handles that count nothing: after the transport, the state and
     /// the tasks, which hold every lease, and before the arena it lies in. Held for its owner's
@@ -10076,12 +10065,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // SAFETY: `at` is the place of the state beside the lock, valid for writes of a `Core`
         // that stays there, and so is each of its fields, its transport's and its session's: each
         // the lend did not write (`lend_session`) is written once below, in the order its makers need (the config and the policy read before
-        // they are moved, the handles of the step places taken before the places are), and nothing
-        // reads the state before it is whole. The handles: the Router's is held by the transport
-        // and the links' tasks, the registry's by `registry_lend` and the dispatch of the links and
-        // groups, in the transport and the tasks, all dropped before the places' owner,
-        // `Core::_steps`, which hands out no `&mut` of them. The parts the lend wrote are read where
-        // they lie: the table of faces, the step places.
+        // they are moved), and nothing reads the state before it is whole. The parts the lend wrote
+        // are read where they lie: the table of faces.
         unsafe {
             addr_of_mut!((*at).engine.local).write(local);
             addr_of_mut!((*at).engine.clock).write(clock);
@@ -10133,7 +10118,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             // The Router lies beside the one link the read steps itself, apart from the session's
             // state (`direct`).
             addr_of_mut!((*transport).router).write(());
-            addr_of_mut!((*transport).lend).write(RouterLend::over((*at)._steps.router.share()));
             let session = addr_of_mut!((*at).session);
             #[cfg(feature = "connectivity")]
             addr_of_mut!((*session).watchers).write(watchers);
@@ -10244,7 +10228,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                                 #[cfg(feature = "link-settings")]
                                     link_settings: _,
                                 router: _,
-                                lend: _,
                             },
                         #[cfg(any(feature = "time-base", feature = "threads"))]
                             wake: _,
@@ -10328,7 +10311,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     },
                 #[cfg(wz_on_use)]
                     _handle: _,
-                _steps: _,
                 #[cfg(feature = "link-admission")]
                     _admission: _,
                 _state: _,
@@ -11984,7 +11966,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     .map(|call| (GetCall::new(call), self.deliveries.owe()));
                 drop(core);
                 if let Some((call, _owed)) = call {
-                    self.make_get_call(call, &room);
+                    self.make_get_call(call, &room.record());
                     handed = true;
                 }
                 continue;
@@ -14025,7 +14007,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// session inside the call hands out nothing itself; the delivery the caller is inside of, or
     /// enters after, does.
     #[cfg(feature = "query")]
-    fn make_get_call(&self, call: GetCall, reply: &dyn ReplyView) {
+    fn make_get_call(&self, call: GetCall, reply: &ReplyRef<'_>) {
         self.deliveries.within(|_| call.hand(reply));
         self.end_get_call(call);
     }
@@ -15428,6 +15410,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             // Handed as it lies: a requester that keeps the reply copies what it keeps, and keeps
             // a buffer of shared memory as its page, as it keeps the owned projection's.
             let reply = wz_session_core::reply::LocalReplyView::new(parts);
+            let reply = reply.record();
             let call = core.0.hand().admit_local_reply(&reply);
             drop(core);
             if let Some(call) = call {

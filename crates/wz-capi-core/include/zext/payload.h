@@ -76,7 +76,7 @@ typedef uint8_t zext_instance_key_last_t;
  *
  * THE SCHEMA is the FileDescriptorSet protoc compiles the program's .proto
  * files into when the program is built (protoc --include_imports -o), handed
- * over as bytes. A build with the proto-text capability (WZ_FEATURE_PROTO_TEXT
+ * over as bytes. A build with the proto-text capability (ZEXT_FEATURE_PROTO_TEXT
  * of the config.h of the library's build) also reads the files' text itself,
  * through zext_proto_file_t; a build without it links no text reader, and
  * the doors that read text are not declared.
@@ -142,7 +142,7 @@ typedef struct zext_instance_keyer_counts_t {
   uint64_t not_listed;  /* ZEXT_INSTANCE_KEY_NOT_LISTED */
 } zext_instance_keyer_counts_t;
 
-#if defined(WZ_FEATURE_INSTANCE_KEY) && WZ_FEATURE_INSTANCE_KEY == 1
+#if defined(ZEXT_FEATURE_INSTANCE_KEY) && ZEXT_FEATURE_INSTANCE_KEY == 1
 ZEXT_API void ZEXT_CALL
 zext_instance_keyer_options_default(zext_instance_keyer_options_t *this_);
 
@@ -163,7 +163,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_instance_keyer_from_descriptor_set(
     zext_owned_instance_keyer_t *this_, const uint8_t *bytes, size_t len,
     const char *description, const zext_instance_keyer_options_t *options,
     z_owned_string_t *refusal);
-#if defined(WZ_FEATURE_PROTO_TEXT) && WZ_FEATURE_PROTO_TEXT == 1
+#if defined(ZEXT_FEATURE_PROTO_TEXT) && ZEXT_FEATURE_PROTO_TEXT == 1
 /* The same keyer over the file_count .proto files (every one is read, with
  * what it imports), in a build with proto-text. ZEXT_ERR_NULL also for NULL files
  * with a count or a file with a NULL name or text; Z_EINVAL for any text that
@@ -211,7 +211,7 @@ zext_instance_keyer_set_last(zext_loaned_instance_keyer_t *this_,
  * verdict say; verdict is zeroed for a dropped frame, which moves nothing.
  * ZEXT_ERR_CONFIG_INVALID_VALUE for a receiver kept per sender or with fewer
  * streams than the keyer has instances. */
-#if defined(WZ_FEATURE_E2E_RECEIVER) && WZ_FEATURE_E2E_RECEIVER == 1
+#if defined(ZEXT_FEATURE_E2E_RECEIVER) && ZEXT_FEATURE_E2E_RECEIVER == 1
 ZEXT_API z_result_t ZEXT_CALL
 zext_instance_keyer_judge(const zext_loaned_instance_keyer_t *this_,
                           const zext_loaned_e2e_receiver_t *receiver,
@@ -224,7 +224,7 @@ zext_instance_keyer_judge(const zext_loaned_instance_keyer_t *this_,
  * built and no counter value consumed); ZEXT_ERR_OVERFLOW when capacity is
  * short; ZEXT_ERR_CONFIG_INVALID_VALUE for a sender with fewer streams than the
  * keyer has instances. */
-#if defined(WZ_FEATURE_E2E_SENDER) && WZ_FEATURE_E2E_SENDER == 1
+#if defined(ZEXT_FEATURE_E2E_SENDER) && ZEXT_FEATURE_E2E_SENDER == 1
 ZEXT_API z_result_t ZEXT_CALL
 zext_instance_keyer_protect(const zext_loaned_instance_keyer_t *this_,
                             const zext_loaned_e2e_sender_t *sender,
@@ -245,7 +245,7 @@ ZEXT_API void ZEXT_CALL
 zext_internal_instance_keyer_null(zext_owned_instance_keyer_t *this_);
 ZEXT_API bool ZEXT_CALL
 zext_internal_instance_keyer_check(const zext_owned_instance_keyer_t *this_);
-#endif /* WZ_FEATURE_INSTANCE_KEY */
+#endif /* ZEXT_FEATURE_INSTANCE_KEY */
 
 /* ================================================ the payload of a catalog message
  *
@@ -327,14 +327,14 @@ typedef struct zext_moved_message_payload_t {
  * every error; on ZEXT_ERR_CONFIG_INVALID_VALUE (-89) refusal (which may be
  * NULL) holds why the bytes are refused. ZEXT_ERR_NULL (-127) for a NULL this_,
  * or NULL bytes with a length. */
-#if defined(WZ_FEATURE_MESSAGE_PAYLOAD) && WZ_FEATURE_MESSAGE_PAYLOAD == 1
+#if defined(ZEXT_FEATURE_MESSAGE_PAYLOAD) && ZEXT_FEATURE_MESSAGE_PAYLOAD == 1
 ZEXT_API z_result_t ZEXT_CALL
 zext_payload_schema_from_descriptor_set(zext_owned_payload_schema_t *this_,
                                         const uint8_t *bytes, size_t len,
                                         z_owned_string_t *refusal);
 #endif
-#if defined(WZ_FEATURE_MESSAGE_PAYLOAD) && WZ_FEATURE_MESSAGE_PAYLOAD == 1 && \
-    defined(WZ_FEATURE_PROTO_TEXT) && WZ_FEATURE_PROTO_TEXT == 1
+#if defined(ZEXT_FEATURE_MESSAGE_PAYLOAD) && ZEXT_FEATURE_MESSAGE_PAYLOAD == 1 && \
+    defined(ZEXT_FEATURE_PROTO_TEXT) && ZEXT_FEATURE_PROTO_TEXT == 1
 /* Read every file (each with what it imports) into a schema, in a build with
  * proto-text. As above, and refusal holds the text reader's diagnostic;
  * ZEXT_ERR_NULL also for NULL files with a count, or a file with a NULL name or
@@ -344,7 +344,7 @@ zext_payload_schema_new(zext_owned_payload_schema_t *this_,
                         const zext_proto_file_t *files, size_t file_count,
                         z_owned_string_t *refusal);
 #endif
-#if defined(WZ_FEATURE_MESSAGE_PAYLOAD) && WZ_FEATURE_MESSAGE_PAYLOAD == 1
+#if defined(ZEXT_FEATURE_MESSAGE_PAYLOAD) && ZEXT_FEATURE_MESSAGE_PAYLOAD == 1
 ZEXT_API const zext_loaned_payload_schema_t *ZEXT_CALL
 zext_payload_schema_loan(const zext_owned_payload_schema_t *this_);
 ZEXT_API zext_moved_payload_schema_t *ZEXT_CALL
@@ -369,7 +369,7 @@ typedef struct zext_message_payload_options_t {
 } zext_message_payload_options_t;
 
 /* No storage, no value and no byte. */
-#if defined(WZ_FEATURE_MESSAGE_PAYLOAD) && WZ_FEATURE_MESSAGE_PAYLOAD == 1
+#if defined(ZEXT_FEATURE_MESSAGE_PAYLOAD) && ZEXT_FEATURE_MESSAGE_PAYLOAD == 1
 ZEXT_API void ZEXT_CALL
 zext_message_payload_options_default(zext_message_payload_options_t *this_);
 

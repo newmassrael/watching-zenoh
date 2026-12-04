@@ -32,7 +32,7 @@
 
 use wz_runtime_tokio::accept_bounds::AcceptBounds;
 use wz_runtime_tokio::node_clock::TimestampingEnabled;
-use wz_runtime_tokio::policy::{SessionPolicy, SnResolution};
+use wz_runtime_tokio::policy::{Original, SessionPolicy, SnResolution};
 use wz_runtime_tokio::policy_document::Resolved;
 use wz_runtime_tokio::retry_period::RetryPolicy;
 use wz_runtime_tokio::session::LocalDeliveryDrain;
@@ -1015,21 +1015,22 @@ pub struct OpenPlan {
 }
 
 /// The policies and the limits an open from `node` (the document the open read, or `None` when
-/// it read none) runs under: the one place the open of an [`OpenPlan`] decides them. The
-/// snapshots the document's `zext` member resolved to when the reader read it
-/// ([`ZenohNodeConfig::policies`]), which are the build defaults for a document with no such
-/// member; the build defaults when no document was read. A member the reader refused never
-/// reaches here: the open is refused with [`OpenRefusal::Policies`].
-pub fn resolve_snapshot(node: Option<&ZenohNodeConfig>) -> Resolved {
+/// it read none) by an ABI that stands in for `original` runs under: the one place the open of an
+/// [`OpenPlan`] decides them. The snapshots the document's `zext` member resolved to when the
+/// reader read it ([`ZenohNodeConfig::policies`]), each value no layer stated being that
+/// original's own ([`Resolved::over_original`]), so a document with no such member, or no
+/// document, opens as `original` does. A member the reader refused never reaches here: the open
+/// is refused with [`OpenRefusal::Policies`].
+pub fn resolve_snapshot(node: Option<&ZenohNodeConfig>, original: Original) -> Resolved {
     match node {
-        Some(node) => node.policies,
-        None => Resolved::unchanged(SessionPolicy::defaults()),
+        Some(node) => node.policies.over_original(original),
+        None => Resolved::unchanged(SessionPolicy::of_original(original)),
     }
 }
 
 /// The policies of [`resolve_snapshot`] alone.
-pub fn resolve_policy(node: Option<&ZenohNodeConfig>) -> SessionPolicy {
-    resolve_snapshot(node).policy
+pub fn resolve_policy(node: Option<&ZenohNodeConfig>, original: Original) -> SessionPolicy {
+    resolve_snapshot(node, original).policy
 }
 
 impl OpenPlan {
@@ -1153,14 +1154,18 @@ impl OpenPlan {
     /// the caller could not render one; a document the reader refuses is the same as none, and is
     /// reported as [`OpenRefusal::DocumentUnreadable`] after every refusal that needs no document.
     ///
-    /// The policies and the limits the plan runs under are [`resolve_snapshot`]'s; a caller that
-    /// has resolved its own snapshots opens with [`Self::resolve_under`].
+    /// The policies and the limits the plan runs under are [`resolve_snapshot`]'s for the
+    /// original the opening ABI stands in for, `original`; a caller that has resolved its own
+    /// snapshots opens with [`Self::resolve_under`].
     pub fn resolve(
         role: WhatAmI,
         stated: StatedEndpoints,
         document: Option<&str>,
+        original: Original,
     ) -> Result<Self, OpenRefusal> {
-        Self::resolve_under(role, stated, document, resolve_snapshot)
+        Self::resolve_under(role, stated, document, |node| {
+            resolve_snapshot(node, original)
+        })
     }
 
     /// [`Self::resolve`], with the policies and the session limits the plan runs under taken from
@@ -1819,6 +1824,7 @@ mod without_interceptors {
                     listen: Vec::new(),
                 },
                 Some(document),
+                Original::ZenohC,
             );
             assert_eq!(plan.err(), Some(OpenRefusal::Security), "{document}");
         }
@@ -1901,6 +1907,7 @@ mod tests {
                 listen: own(listen),
             },
             Some(document),
+            Original::ZenohC,
         )
     }
 
@@ -1945,13 +1952,29 @@ mod tests {
             .expect("a client told its router opens");
         assert_eq!(plan.session_policy.subscriber_overload().id(), value);
         let node = node_of(&stated);
-        assert_eq!(resolve_policy(Some(&node)), node.policies.policy);
-        assert_eq!(plan.session_policy, node.policies.policy);
+        assert_eq!(
+            resolve_policy(Some(&node), Original::ZenohC),
+            node.policies.over_original(Original::ZenohC).policy
+        );
+        assert_eq!(
+            plan.session_policy,
+            node.policies.over_original(Original::ZenohC).policy
+        );
 
         let plain = plan_of(WhatAmI::Client, &["tcp/127.0.0.1:7447"], &[], "{}")
             .expect("a client told its router opens");
-        assert_eq!(plain.session_policy, SessionPolicy::defaults());
-        assert_eq!(resolve_policy(None), SessionPolicy::defaults());
+        assert_eq!(
+            plain.session_policy,
+            SessionPolicy::of_original(Original::ZenohC)
+        );
+        for original in [Original::Zenoh, Original::ZenohC, Original::ZenohPico] {
+            assert_eq!(
+                resolve_policy(None, original),
+                SessionPolicy::of_original(original),
+                "{}",
+                original.id()
+            );
+        }
     }
 
     /// A refused `zext` member refuses the open, before every refusal that reads the rest of the
@@ -2009,7 +2032,9 @@ mod tests {
                     }
                     let node = node_of(&case.document());
                     assert_eq!(
-                        resolve_snapshot(Some(&node)).limits.session,
+                        resolve_snapshot(Some(&node), Original::ZenohC)
+                            .limits
+                            .session,
                         plan.session_limits,
                         "{}",
                         case.name
@@ -2023,7 +2048,7 @@ mod tests {
         }
         // No document is the build's limits.
         assert_eq!(
-            resolve_snapshot(None).limits.session,
+            resolve_snapshot(None, Original::ZenohC).limits.session,
             SessionLimits::defaults()
         );
     }
@@ -2049,14 +2074,16 @@ mod tests {
             }
             let node = node_of(&case.document());
             assert_eq!(
-                resolve_snapshot(Some(&node)).limits.runtime,
+                resolve_snapshot(Some(&node), Original::ZenohC)
+                    .limits
+                    .runtime,
                 plan.runtime_limits,
                 "{}",
                 case.name
             );
         }
         assert_eq!(
-            resolve_snapshot(None).limits.runtime,
+            resolve_snapshot(None, Original::ZenohC).limits.runtime,
             RuntimeLimits::defaults()
         );
     }
@@ -2820,11 +2847,13 @@ mod tests {
             .stance;
         assert_eq!(stance.sn_resolution, other);
         assert_eq!(stance.session_policy, handed);
-        // Control: the open that resolves its own snapshot offers the build's width.
+        // Control: the open that resolves its own snapshot runs under its original's, zenoh-c's,
+        // which `plan_of` stands in for.
+        let original = SessionPolicy::of_original(Original::ZenohC);
         let own = plan_of(WhatAmI::Client, &["tcp/127.0.0.1:7447"], &[], "{}")
             .expect("a client with an endpoint opens");
-        assert_eq!(own.sn_resolution, build.sn_resolution());
-        assert_eq!(own.session_policy, build);
+        assert_eq!(own.sn_resolution, original.sn_resolution());
+        assert_eq!(own.session_policy, original);
     }
 
     /// The role is read from the `mode` key, and the default is the build's.
@@ -3066,6 +3095,7 @@ mod tests {
                     listen: Vec::new(),
                 },
                 None,
+                Original::ZenohC,
             )
             .err(),
             Some(OpenRefusal::DocumentUnreadable)

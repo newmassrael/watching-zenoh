@@ -28,7 +28,7 @@ use std::sync::Arc;
 
 use wz::runtime_core::TimeSource;
 use wz::runtime_tokio::locality::Locality;
-use wz::runtime_tokio::reply_sink::{ReplyKind, ReplyView};
+use wz::runtime_tokio::reply_sink::{ReplyKind, ReplyRef};
 use wz::runtime_tokio::sample::SampleKind;
 use wz::runtime_tokio::session::{
     session_matching_compiled, LivelinessGetOptions, PublishAliasError, PublishOptions, Publisher,
@@ -275,12 +275,12 @@ pub(crate) async fn query_task<T>(
     let result = session.query(
         &keyexpr,
         opts,
-        move |reply: &dyn ReplyView| {
+        move |reply: &ReplyRef<'_>| {
             if replies {
                 log::info!(
                     "wz-ap-demo: REPLY RECEIVED rid={} keyexpr='{}' body={}",
-                    reply.rid(),
-                    reply.keyexpr(),
+                    reply.rid,
+                    reply.keyexpr,
                     reply_body_text(reply),
                 );
             }
@@ -305,14 +305,14 @@ pub(crate) async fn query_task<T>(
 
 /// The `body=` of a `REPLY RECEIVED` line: the kind, and the payload or the
 /// error's encoding and payload.
-fn reply_body_text(reply: &dyn ReplyView) -> String {
-    match reply.kind() {
-        ReplyKind::Put => format!("Put payload={:?}", String::from_utf8_lossy(reply.payload())),
+fn reply_body_text(reply: &ReplyRef<'_>) -> String {
+    match reply.kind {
+        ReplyKind::Put => format!("Put payload={:?}", String::from_utf8_lossy(reply.payload)),
         ReplyKind::Del => "Del".to_string(),
         ReplyKind::Err => format!(
             "Err encoding={:?} payload={:?}",
-            reply.err_encoding(),
-            String::from_utf8_lossy(reply.payload()),
+            reply.encoding,
+            String::from_utf8_lossy(reply.payload),
         ),
     }
 }
@@ -603,11 +603,11 @@ where
     let result = session.liveliness_get(
         keyexpr.clone(),
         LivelinessGetOptions::default(),
-        move |reply: &dyn ReplyView| {
+        move |reply: &ReplyRef<'_>| {
             log::info!(
                 "wz-ap-demo: LIVELINESS GET REPLY filter='{}' keyexpr='{}'",
                 key_for_reply,
-                reply.keyexpr(),
+                reply.keyexpr,
             );
         },
         move |interest_id| {

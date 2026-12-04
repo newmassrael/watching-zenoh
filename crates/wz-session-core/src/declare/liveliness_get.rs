@@ -16,7 +16,7 @@
 //!
 //! The application *surface* of a liveliness get looks like a query —
 //! it delivers a stream of replies terminated by a final, so it reuses
-//! the response-plane [`crate::reply_sink::ReplySink`] / [`crate::reply_sink::ReplyView`]
+//! the response-plane [`crate::reply_sink::ReplySink`] / [`crate::reply_sink::ReplyRef`]
 //! delivery seam (one SSOT for "get → replies → final"). But the *wire*
 //! is the **Interest / declaration** plane, not the Request / Query
 //! plane: the request leg is a CURRENT liveliness `Interest`, and the
@@ -67,7 +67,7 @@
 use crate::bounded::{BoundedVec, Profile, Storage};
 use crate::caps;
 use crate::registry_error::RegisterError;
-use crate::reply_sink::{BorrowedReply, ReplyKind, ReplySink};
+use crate::reply_sink::{ReplyKind, ReplyRef, ReplySink};
 
 #[cfg(feature = "alloc")]
 pub use crate::reply_sink::BoxedReplySink;
@@ -89,24 +89,20 @@ use crate::wireexpr_resolve::MappingSpaces;
 /// The reply a pending liveliness get is handed for an alive token at `keyexpr` answering
 /// `interest_id`: a Put whose request id is the interest id the get holds, carrying no value, a
 /// token saying only that its key is alive.
-pub fn token_reply(interest_id: u64, keyexpr: &str) -> BorrowedReply<'_> {
-    BorrowedReply {
-        rid: crate::wire_id::interest_id_as_read(interest_id),
+pub fn token_reply(interest_id: u64, keyexpr: &str) -> ReplyRef<'_> {
+    ReplyRef::new(
+        crate::wire_id::interest_id_as_read(interest_id),
         keyexpr,
-        kind: ReplyKind::Put,
-        payload: &[],
-        err_encoding: None,
-        // A liveliness reply carries no value side-bands (Put-token only).
-        attachment: None,
-        put_encoding: None,
-    }
+        ReplyKind::Put,
+        &[],
+    )
 }
 
 /// The pending snapshot `declare`, a record of a frame the copying receive decoded, ends: the
 /// interest id of a DeclFinal answering an Interest, `None` for any other declaration.
 #[cfg(feature = "alloc")]
 pub fn snapshot_final(declare: &DeclareOwned) -> Option<u64> {
-    match (declare.interest_id, &declare.body) {
+    match (declare.interest_id.as_option().copied(), &declare.body) {
         (Some(interest_id), DeclareOwnedVariant::CodecZenohDeclFinal(_)) => Some(interest_id),
         _ => None,
     }
@@ -115,7 +111,7 @@ pub fn snapshot_final(declare: &DeclareOwned) -> Option<u64> {
 /// `snapshot_final` for a `Declare` the in-place receive path lends.
 #[cfg(all(feature = "storage-profile", feature = "codec-declare"))]
 pub fn snapshot_final_view(declare: &wz_codecs::declare::DeclareView<'_>) -> Option<u64> {
-    match (declare.interest_id, &declare.body) {
+    match (declare.interest_id.as_option().copied(), &declare.body) {
         (Some(interest_id), wz_codecs::declare::DeclareViewVariant::CodecZenohDeclFinal(_)) => {
             Some(interest_id)
         }
@@ -137,7 +133,11 @@ pub fn claim_answering_token<'a, PS: Storage, OS: Storage>(
     room: &mut dyn crate::wireexpr_resolve::KeyexprOut,
     oversize: &mut u32,
 ) -> Option<u64> {
-    let interest_id = declare.interest_id.filter(|&id| pending(id))?;
+    let interest_id = declare
+        .interest_id
+        .as_option()
+        .copied()
+        .filter(|&id| pending(id))?;
     let DeclareOwnedVariant::CodecZenohDeclToken(decl) = &declare.body else {
         return None;
     };
@@ -156,7 +156,11 @@ pub fn claim_answering_token_view<'a, 'f, PS: Storage, OS: Storage>(
     oversize: &mut u32,
 ) -> Option<u64> {
     use wz_codecs::declare::DeclareViewVariant as DeclareVariant;
-    let interest_id = declare.interest_id.filter(|&id| pending(id))?;
+    let interest_id = declare
+        .interest_id
+        .as_option()
+        .copied()
+        .filter(|&id| pending(id))?;
     let DeclareVariant::CodecZenohDeclToken(decl) = &declare.body else {
         return None;
     };
@@ -530,7 +534,7 @@ impl<C: ReplySink, P: Storage> LivelinessGetRegistry<C, P> {
 
     /// no-heap fire entry: deliver one alive-token reply to the pending
     /// get whose `interest_id` matches. The reply is synthesised as a
-    /// [`ReplyKind::Put`] [`BorrowedReply`] whose `rid` is the
+    /// [`ReplyKind::Put`] [`ReplyRef`] whose `rid` is the
     /// `interest_id` (the correlation id the get caller holds) and whose
     /// keyexpr is the resolved token keyexpr — a liveliness reply is
     /// "this keyexpr is currently alive", so it carries no payload. The
@@ -727,7 +731,7 @@ impl<C: ReplySink, P: Storage> LivelinessGetRegistry<C, P> {
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
     ) {
         let peer_keyexpr_table = peer_keyexpr_table.into();
-        let interest_id = match declare.interest_id {
+        let interest_id = match declare.interest_id.as_option().copied() {
             Some(id) => id,
             // Unsolicited (proactive) declaration — not a get reply.
             None => return,
@@ -763,7 +767,11 @@ impl<C: ReplySink, P: Storage> LivelinessGetRegistry<C, P> {
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         room: &mut dyn crate::wireexpr_resolve::KeyexprOut,
     ) -> Option<u64> {
-        let pending = declare.interest_id.is_some_and(|id| self.has_pending(id));
+        let pending = declare
+            .interest_id
+            .as_option()
+            .copied()
+            .is_some_and(|id| self.has_pending(id));
         claim_answering_token(
             declare,
             |_| pending,
@@ -782,7 +790,11 @@ impl<C: ReplySink, P: Storage> LivelinessGetRegistry<C, P> {
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         room: &mut dyn crate::wireexpr_resolve::KeyexprOut,
     ) -> Option<u64> {
-        let pending = declare.interest_id.is_some_and(|id| self.has_pending(id));
+        let pending = declare
+            .interest_id
+            .as_option()
+            .copied()
+            .is_some_and(|id| self.has_pending(id));
         claim_answering_token_view(
             declare,
             |_| pending,
@@ -806,7 +818,7 @@ impl<C: ReplySink, P: Storage> LivelinessGetRegistry<C, P> {
     ) {
         use wz_codecs::declare::DeclareViewVariant as DeclareVariant;
         let peer_keyexpr_table = peer_keyexpr_table.into();
-        let Some(interest_id) = declare.interest_id else {
+        let Some(interest_id) = declare.interest_id.as_option().copied() else {
             // Unsolicited (proactive) declaration — not a get reply.
             return;
         };
@@ -900,7 +912,7 @@ impl LivelinessGetRegistry<BoxedReplySink> {
         &mut self,
         interest_id: u64,
         deadline_ms: Option<u64>,
-        on_reply: impl FnMut(&dyn crate::reply_sink::ReplyView) + Send + 'static,
+        on_reply: impl FnMut(&crate::reply_sink::ReplyRef<'_>) + Send + 'static,
         on_final: impl FnMut(crate::wire_id::RequestId) + Send + 'static,
     ) -> Result<bool, RegisterError> {
         self.register(
@@ -927,7 +939,7 @@ mod tests {
     use hashbrown::HashMap;
     use wz_session_core_test_support::*;
 
-    use crate::reply_sink::ReplyView;
+    use crate::reply_sink::ReplyRef;
 
     type Captured = Arc<Mutex<Vec<(crate::wire_id::RequestId, String)>>>;
 
@@ -938,11 +950,11 @@ mod tests {
         let replies_cb = replies;
         let finals_cb = finals;
         BoxedReplySink::new(
-            move |reply: &dyn ReplyView| {
+            move |reply: &ReplyRef<'_>| {
                 replies_cb
                     .lock()
                     .unwrap()
-                    .push((reply.rid(), reply.keyexpr().to_string()));
+                    .push((reply.rid, reply.keyexpr.to_string()));
             },
             move |id: crate::wire_id::RequestId| {
                 finals_cb.lock().unwrap().push(id);
@@ -975,7 +987,7 @@ mod tests {
     struct Tagged(u8);
 
     impl ReplySink for Tagged {
-        fn on_reply(&mut self, _reply: &dyn ReplyView) {}
+        fn on_reply(&mut self, _reply: &ReplyRef<'_>) {}
 
         fn on_final(&mut self, _rid: crate::wire_id::RequestId) {
             panic!("a get removed by its sink fires no final");
@@ -1254,7 +1266,7 @@ mod tests {
             42,
             None,
             BoxedReplySink::new(
-                move |_r: &dyn ReplyView| {
+                move |_r: &ReplyRef<'_>| {
                     fired_cb.fetch_add(1, Ordering::SeqCst);
                 },
                 |_| {},

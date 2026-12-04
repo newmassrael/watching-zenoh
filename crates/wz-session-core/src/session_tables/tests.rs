@@ -2054,16 +2054,8 @@ fn a_get_stands_until_it_ends_or_is_retired() {
 /// key admits every reply.
 #[test]
 fn a_gets_gate_admits_its_key_and_every_err() {
-    use crate::reply_sink::{BorrowedReply, ReplyKind};
-    let reply = |keyexpr, kind| BorrowedReply {
-        rid: 0,
-        keyexpr,
-        kind,
-        payload: &[],
-        err_encoding: None,
-        attachment: None,
-        put_encoding: None,
-    };
+    use crate::reply_sink::{ReplyKind, ReplyRef};
+    let reply = |keyexpr, kind| ReplyRef::new(0, keyexpr, kind, &[]);
     let mut tables = Tables::new();
     let gated = tables
         .begin_get(
@@ -2408,16 +2400,8 @@ fn a_get_is_cancelled_by_its_handle_and_a_stale_one_reaches_no_later_get() {
 #[cfg(feature = "storage-profile")]
 #[test]
 fn a_latest_get_holds_its_replies_until_they_are_taken_and_retires_with_the_rest() {
-    use crate::reply_sink::{BorrowedReply, ReplyKind, ReplyView};
-    let reply = |keyexpr, payload| BorrowedReply {
-        rid: 0,
-        keyexpr,
-        kind: ReplyKind::Put,
-        payload,
-        err_encoding: None,
-        attachment: None,
-        put_encoding: None,
-    };
+    use crate::reply_sink::{ReplyKind, ReplyRef};
+    let reply = |keyexpr, payload| ReplyRef::new(0, keyexpr, ReplyKind::Put, payload);
     let mut tables = Tables::new();
     let latest = ConsolidationMode::Latest;
     let first = tables
@@ -2466,7 +2450,10 @@ fn a_latest_get_holds_its_replies_until_they_are_taken_and_retires_with_the_rest
         tables.take_held_into(first.handle, &mut taken),
         "the first get holds a reply"
     );
-    assert_eq!((taken.keyexpr(), taken.payload()), ("a", b"two".as_slice()));
+    assert_eq!(
+        (taken.record().keyexpr, taken.record().payload),
+        ("a", b"two".as_slice())
+    );
     assert!(!tables.take_held_into(first.handle, &mut taken));
     assert!(tables.retire_get(second.handle).is_some());
     assert!(
@@ -2482,16 +2469,8 @@ fn a_latest_get_holds_its_replies_until_they_are_taken_and_retires_with_the_rest
 #[cfg(feature = "storage-profile")]
 #[test]
 fn a_reply_is_admitted_by_its_gets_gate_mode_and_standing() {
-    use crate::reply_sink::{BorrowedReply, ReplyKind};
-    let reply = |keyexpr, kind| BorrowedReply {
-        rid: 0,
-        keyexpr,
-        kind,
-        payload: &[],
-        err_encoding: None,
-        attachment: None,
-        put_encoding: None,
-    };
+    use crate::reply_sink::{ReplyKind, ReplyRef};
+    let reply = |keyexpr, kind| ReplyRef::new(0, keyexpr, kind, &[]);
     let mut tables = latched_tables();
     let plain = tables
         .begin_get(
@@ -2627,16 +2606,8 @@ fn a_responses_id_never_names_a_snapshot() {
 #[cfg(all(feature = "liveliness-get", feature = "storage-profile"))]
 #[test]
 fn a_reply_is_admitted_by_one_look_at_the_row_its_id_names() {
-    use crate::reply_sink::{BorrowedReply, ReplyKind};
-    let reply = BorrowedReply {
-        rid: 0,
-        keyexpr: "a/b",
-        kind: ReplyKind::Put,
-        payload: &[],
-        err_encoding: None,
-        attachment: None,
-        put_encoding: None,
-    };
+    use crate::reply_sink::{ReplyKind, ReplyRef};
+    let reply = ReplyRef::new(0, "a/b", ReplyKind::Put, &[]);
     let mut tables = latched_tables();
     let query = tables
         .begin_get(
@@ -4836,7 +4807,7 @@ impl RowCallback for Counted {
 }
 
 impl crate::sink::SampleSink for Counted {
-    fn deliver(&mut self, _sample: &dyn crate::sink::SampleView) {
+    fn deliver(&mut self, _sample: &crate::sink::SampleRef<'_>) {
         self.hear();
     }
 }
@@ -4938,8 +4909,8 @@ fn the_tables_are_the_own_space_a_peers_alias_is_read_from() {
             keyexpr: Wireexpr {
                 body: WireexprVariant::WireexprNonlocal(WireexprNonlocal {
                     id,
-                    suffix_len: None,
-                    suffix: None,
+                    suffix_len: Default::default(),
+                    suffix: Default::default(),
                 }),
             },
             ..Push::default()
@@ -5044,14 +5015,14 @@ fn push_naming(id: ExprId, theirs: bool) -> crate::wire::PushOwned {
     let body = if theirs {
         WireexprVariant::WireexprLocal(WireexprLocal {
             id,
-            suffix_len: None,
-            suffix: None,
+            suffix_len: Default::default(),
+            suffix: Default::default(),
         })
     } else {
         WireexprVariant::WireexprNonlocal(WireexprNonlocal {
             id,
-            suffix_len: None,
-            suffix: None,
+            suffix_len: Default::default(),
+            suffix: Default::default(),
         })
     };
     Push {
@@ -5178,7 +5149,7 @@ fn without_an_own_space_a_peers_alias_resolves_to_nothing() {
     let keys = crate::bounded::InlineKeys::default();
     use crate::pubsub::{SubscriberPeer, SubscriberTable};
     use crate::reliability::Reliability;
-    use crate::sink::{BoxedSink, SampleView};
+    use crate::sink::{BoxedSink, SampleRef};
     use core::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
 
@@ -5186,7 +5157,7 @@ fn without_an_own_space_a_peers_alias_resolves_to_nothing() {
     let mut subscribers = SubscriberTable::<BoxedSink>::default();
     let count = |seen: &Arc<AtomicUsize>| {
         let seen = Arc::clone(seen);
-        BoxedSink::new(move |_: &dyn SampleView| {
+        BoxedSink::new(move |_: &SampleRef<'_>| {
             seen.fetch_add(1, Ordering::Relaxed);
         })
     };
@@ -5274,14 +5245,14 @@ fn a_pair_reads_each_half_under_the_policy_that_keeps_it() {
         .expect("the table has room");
     let sender: WireexprOwnedVariant = WireexprOwnedVariant::WireexprLocal(WireexprLocalOwned {
         id: declared.id,
-        suffix_len: None,
-        suffix: None,
+        suffix_len: Default::default(),
+        suffix: Default::default(),
     });
     let receiver: WireexprOwnedVariant =
         WireexprOwnedVariant::WireexprNonlocal(WireexprNonlocalOwned {
             id: declared.id,
-            suffix_len: None,
-            suffix: None,
+            suffix_len: Default::default(),
+            suffix: Default::default(),
         });
     let spaces = MappingSpaces::<Static, Static>::for_aliases(&peer, None);
     let own = Some(tables.declared_space());
@@ -5485,7 +5456,7 @@ struct FrameEnds(usize);
 
 #[cfg(feature = "alloc")]
 impl crate::sink::SampleSink for FrameEnds {
-    fn deliver(&mut self, _sample: &dyn crate::sink::SampleView) {}
+    fn deliver(&mut self, _sample: &crate::sink::SampleRef<'_>) {}
 
     fn end_plain_frame(&mut self) {
         self.0 += 1;
@@ -5562,7 +5533,7 @@ impl crate::sink::SampleDelivery<Counted, SubscriberHandle> for Handed {
         &mut self,
         id: SubscriberHandle,
         row: RowAccess<'_, Counted>,
-        _sample: &dyn crate::sink::SampleView,
+        _sample: &crate::sink::SampleRef<'_>,
         _turn: crate::sink::FanOut,
     ) {
         row.row().hear();
@@ -5597,12 +5568,12 @@ fn a_delivery_names_each_row_it_reaches_by_its_handle() {
             Counted::default(),
         )
         .unwrap();
-    let sample = crate::sink::BorrowedSample {
-        keyexpr: "a/b",
-        payload: b"x",
-        kind: crate::sample_kind::SampleKind::Put,
-        reliability: crate::reliability::Reliability::Reliable,
-    };
+    let sample = crate::sink::SampleRef::new(
+        "a/b",
+        b"x",
+        crate::sample_kind::SampleKind::Put,
+        crate::reliability::Reliability::Reliable,
+    );
     let mut handed = Handed::default();
     assert_eq!(tables.local_publish(&mut handed, &sample), 2);
     assert_eq!(handed.0, std::vec![any.handle, own.handle]);

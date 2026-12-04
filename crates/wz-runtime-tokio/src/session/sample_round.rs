@@ -27,10 +27,10 @@ use wz_session_core::link::{RxBytes, SessionRuntime};
 use wz_session_core::reliability::Reliability;
 use wz_session_core::row_callback::{ArcCallback, RowCallback, Shared};
 use wz_session_core::sample::QosLevel;
-use wz_session_core::sink::{FrameSink, PlainSample, SampleView};
+use wz_session_core::sink::{FrameSink, PlainSample, SampleRef};
 
 /// A subscriber callback the session calls through a shared borrow, from any thread.
-pub(super) type SharedSampleFn = Box<dyn Fn(&dyn SampleView) + Send + Sync + 'static>;
+pub(super) type SharedSampleFn = Box<dyn Fn(&SampleRef<'_>) + Send + Sync + 'static>;
 
 /// A shared callback as its row and its subscriber's handle hold it: the closure and the latch of
 /// its calls.
@@ -49,7 +49,7 @@ impl Begun {
     /// Hand `sample` to the callback, unless its subscriber was undeclared since the call was
     /// begun: the call is made after the lock that began it, and an undeclare made meanwhile says
     /// the program wants nothing more of it.
-    fn hand(&self, sample: &dyn SampleView) {
+    fn hand(&self, sample: &SampleRef<'_>) {
         let shared: &Shared<SharedSampleFn> = &self.0;
         if !shared.retired() {
             (shared.callback())(sample);
@@ -191,12 +191,12 @@ impl Owing {
                         sample = sample.with_single_run_frame();
                     }
                     previous = Some((owed, key));
-                    call.hand(&sample);
+                    call.hand(&sample.record());
                 }
                 Step::Whole { owed } => {
                     previous = None;
                     if let Some(Owed::Sample { call, sample }) = self.owed.get(owed as usize) {
-                        call.hand(&**sample);
+                        call.hand(&sample.record());
                     }
                 }
             }
@@ -338,7 +338,7 @@ impl<R: SessionRuntime> SharedSampleSink<R> {
     }
 
     /// Tell the watch `view`, which this sink is being offered.
-    fn offered(&self, view: &dyn SampleView) {
+    fn offered(&self, view: &SampleRef<'_>) {
         if let Some(watch) = &self.watch {
             watch(view);
         }
@@ -348,12 +348,12 @@ impl<R: SessionRuntime> SharedSampleSink<R> {
     /// undeclare finds staged is not begun, and is no call the undeclare waits for. The job holds
     /// the callback weakly, so a subscriber undeclared lets its closure go with its row and its
     /// handle, and not when a drain reaches the job.
-    fn stage(&self, view: &dyn SampleView) {
+    fn stage(&self, view: &SampleRef<'_>) {
         let callback = self.callback.downgrade();
-        let sample = crate::sample::Sample::from_view(view);
+        let sample = crate::sample::Sample::from_record(view);
         self.queue.stage(Box::new(move || {
             if let Some(call) = Begun::of(callback.begin()) {
-                call.hand(&sample);
+                call.hand(&sample.record());
             }
         }));
     }
@@ -365,7 +365,7 @@ impl<R: SessionRuntime> SharedSampleSink<R> {
             return;
         }
         set_route(self.row, FrameRoute::Staged);
-        self.stage(sample);
+        self.stage(&sample.record());
     }
 }
 
@@ -439,7 +439,7 @@ fn offer_plain(row: RowKey, sample: &PlainSample<'_>) -> Offered {
 /// Owe `view` whole to `callback` in the span open on this thread, which must be `span` when
 /// one is named: `false` when it cannot be owed there. A subscriber undeclared is owed nothing,
 /// and that is `true`.
-fn owe_sample(span: Option<u64>, callback: &SharedSampleCallback, view: &dyn SampleView) -> bool {
+fn owe_sample(span: Option<u64>, callback: &SharedSampleCallback, view: &SampleRef<'_>) -> bool {
     ROUND.with(|round| {
         let mut round = round.borrow_mut();
         let Some(open) = round.open else {
@@ -455,7 +455,7 @@ fn owe_sample(span: Option<u64>, callback: &SharedSampleCallback, view: &dyn Sam
         let owed = owing.owed.len() as u32;
         owing.owed.push(Owed::Sample {
             call,
-            sample: Box::new(crate::sample::Sample::from_view(view)),
+            sample: Box::new(crate::sample::Sample::from_record(view)),
         });
         owing.steps.push(Step::Whole { owed });
         true
@@ -463,7 +463,7 @@ fn owe_sample(span: Option<u64>, callback: &SharedSampleCallback, view: &dyn Sam
 }
 
 impl<R: SessionRuntime> FrameSink for SharedSampleSink<R> {
-    fn sample(&mut self, view: &dyn SampleView) {
+    fn sample(&mut self, view: &SampleRef<'_>) {
         self.offered(view);
         let owed = match route_of(self.row) {
             Some(FrameRoute::Dropped) => return,
@@ -478,10 +478,10 @@ impl<R: SessionRuntime> FrameSink for SharedSampleSink<R> {
     }
 
     fn plain(&mut self, sample: &PlainSample<'_>) {
-        self.offered(sample);
+        self.offered(&sample.record());
         match offer_plain(self.row, sample) {
             Offered::Taken => {}
-            Offered::Stage => self.stage(sample),
+            Offered::Stage => self.stage(&sample.record()),
             Offered::Open => self.open_frame(sample),
         }
     }
@@ -508,11 +508,11 @@ mod tests {
     /// A shared callback that logs what it is handed into `log`.
     fn logging(log: &Log) -> SharedSampleCallback {
         let log = Arc::clone(log);
-        let callback: SharedSampleFn = Box::new(move |view: &dyn SampleView| {
+        let callback: SharedSampleFn = Box::new(move |view: &SampleRef<'_>| {
             log.lock().expect("the log").push((
-                view.keyexpr().to_owned(),
-                view.payload().to_vec(),
-                view.keyexpr_unchanged(),
+                view.keyexpr.to_owned(),
+                view.payload.to_vec(),
+                view.key_unchanged,
             ));
         });
         ArcCallback::new(callback)
@@ -610,23 +610,19 @@ mod tests {
         let watched: Arc<Mutex<Vec<String>>> = Arc::default();
         let watch: crate::session::OfferWatch = {
             let watched = Arc::clone(&watched);
-            Arc::new(move |view: &dyn SampleView| {
+            Arc::new(move |view: &SampleRef<'_>| {
                 watched
                     .lock()
                     .expect("the watch log")
-                    .push(view.keyexpr().to_owned());
+                    .push(view.keyexpr.to_owned());
             })
         };
         let (sink, queue) = sink(&callback);
         let mut sink = sink.watched(Some(watch));
         let frame = RxBytes::from(b"abcd".to_vec());
-        sink.sample(&PlainSample::new(
-            "k/one",
-            &frame,
-            (0, 2),
-            Reliability::default(),
-            None,
-        ));
+        sink.sample(
+            &PlainSample::new("k/one", &frame, (0, 2), Reliability::default(), None).record(),
+        );
         offer(&mut sink, &frame, &[("k/a", (2, 4), false)]);
         assert_eq!(
             *watched.lock().expect("the watch log"),
@@ -694,7 +690,7 @@ mod tests {
         let flag = Flag(Arc::clone(&dropped));
         let heard = Arc::new(AtomicUsize::new(0));
         let heard_cb = Arc::clone(&heard);
-        let callback: SharedSampleFn = Box::new(move |_view: &dyn SampleView| {
+        let callback: SharedSampleFn = Box::new(move |_view: &SampleRef<'_>| {
             assert!(!flag.0.load(Ordering::SeqCst));
             heard_cb.fetch_add(1, Ordering::SeqCst);
         });
@@ -899,12 +895,12 @@ mod tests {
             Reliability::default(),
             None,
         ));
-        sink.sample(&wz_session_core::sink::BorrowedSample {
-            keyexpr: "k/w",
-            payload: b"whole",
-            kind: wz_session_core::sample_kind::SampleKind::Put,
-            reliability: Reliability::default(),
-        });
+        sink.sample(&wz_session_core::sink::SampleRef::new(
+            "k/w",
+            b"whole",
+            wz_session_core::sample_kind::SampleKind::Put,
+            Reliability::default(),
+        ));
         sink.plain(&PlainSample::new(
             "k/a",
             &frame,

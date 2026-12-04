@@ -16,66 +16,78 @@ impl ::sce_forge_runtime::codec::HoldsBytes<super::compressed_batch::CompressedB
     type Bytes = ::sce_forge_runtime::codec::SceBytes<65535, ::sce_forge_runtime::portable::Inline>;
 }
 
+
 // `decl_final`
 #[cfg(feature = "codec-declare")]
 impl ::sce_forge_runtime::codec::HoldsList<super::decl_final::DeclFinalExtensionsField> for Node {
-    type List<T> = ::sce_forge_runtime::heapless::Vec<T, 8> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
+    type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
+
 
 // `decl_kexpr`
 #[cfg(feature = "codec-declare")]
 impl ::sce_forge_runtime::codec::HoldsList<super::decl_kexpr::DeclKexprExtensionsField> for Node {
-    type List<T> = ::sce_forge_runtime::heapless::Vec<T, 8> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
+    type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
+
 
 // `decl_queryable`
 #[cfg(feature = "codec-declare")]
 impl ::sce_forge_runtime::codec::HoldsList<super::decl_queryable::DeclQueryableExtensionsField> for Node {
-    type List<T> = ::sce_forge_runtime::heapless::Vec<T, 8> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
+    type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
+
 
 // `decl_subscriber`
 #[cfg(feature = "codec-declare")]
 impl ::sce_forge_runtime::codec::HoldsList<super::decl_subscriber::DeclSubscriberExtensionsField> for Node {
-    type List<T> = ::sce_forge_runtime::heapless::Vec<T, 8> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
+    type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
+
 
 // `decl_token`
 #[cfg(feature = "codec-declare")]
 impl ::sce_forge_runtime::codec::HoldsList<super::decl_token::DeclTokenExtensionsField> for Node {
-    type List<T> = ::sce_forge_runtime::heapless::Vec<T, 8> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
+    type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
+
 
 // `declare`
 #[cfg(feature = "codec-declare")]
 impl ::sce_forge_runtime::codec::HoldsList<super::declare::DeclareExtensionsField> for Node {
-    type List<T> = ::sce_forge_runtime::heapless::Vec<T, 8> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
+    type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
+
 
 // `encoding`
 impl ::sce_forge_runtime::codec::HoldsBytes<super::encoding::EncodingSchemaField> for Node {
     type Bytes = ::sce_forge_runtime::codec::SceBytes<128, ::sce_forge_runtime::portable::Inline>;
 }
 
+
 // `err`
 #[cfg(feature = "codec-response")]
 impl ::sce_forge_runtime::codec::HoldsList<super::err::ErrExtensionsField> for Node {
-    type List<T> = ::sce_forge_runtime::heapless::Vec<T, 8> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
+    type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
+
 #[cfg(feature = "codec-response")]
 impl ::sce_forge_runtime::codec::HoldsBytes<super::err::ErrPayloadField> for Node {
     type Bytes = ::sce_forge_runtime::codec::SceBytes<256, ::sce_forge_runtime::portable::Inline>;
 }
 
+
 // `ext_envelope`
 impl ::sce_forge_runtime::codec::HoldsList<super::ext_envelope::ExtEnvelopeExtensionsField> for Node {
-    type List<T> = ::sce_forge_runtime::heapless::Vec<T, 8> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
+    type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
+
 
 // `ext_zbuf`
 impl ::sce_forge_runtime::codec::HoldsBytes<super::ext_zbuf::ExtZbufValueField> for Node {
     type Bytes = ::sce_forge_runtime::codec::SceBytes<32, ::sce_forge_runtime::portable::Inline>;
 }
+
 
 // `fragment`
 #[cfg(feature = "codec-fragment")]
@@ -83,36 +95,43 @@ impl ::sce_forge_runtime::codec::HoldsBytes<super::fragment::FragmentPayloadFiel
     type Bytes = ::sce_forge_runtime::codec::SceBytes<65536, ::sce_forge_runtime::portable::Inline>;
 }
 
+
 // `frame`
 #[cfg(feature = "codec-frame")]
 impl ::sce_forge_runtime::codec::HoldsBytes<super::frame::FramePayloadField> for Node {
     type Bytes = ::sce_forge_runtime::codec::SceBytes<65536, ::sce_forge_runtime::portable::Inline>;
 }
 
+
 // `hello`
 #[cfg(feature = "codec-hello")]
 impl ::sce_forge_runtime::codec::HoldsBytes<super::hello::HelloZidField> for Node {
     type Bytes = ::sce_forge_runtime::codec::SceBytes<16, ::sce_forge_runtime::portable::Inline>;
 }
+
 #[cfg(feature = "codec-hello")]
 impl ::sce_forge_runtime::codec::HoldsList<super::hello::HelloLocatorsField> for Node {
-    type List<T> = ::sce_forge_runtime::heapless::Vec<T, 64> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
+    type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 64, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
+
 
 // `init_body`
 #[cfg(feature = "codec-init-body")]
 impl ::sce_forge_runtime::codec::HoldsBytes<super::init_body::InitBodyZidField> for Node {
     type Bytes = ::sce_forge_runtime::codec::SceBytes<16, ::sce_forge_runtime::portable::Inline>;
 }
+
 #[cfg(feature = "codec-init-body")]
 impl ::sce_forge_runtime::codec::HoldsBytes<super::init_body::InitBodyCookieField> for Node {
     type Bytes = ::sce_forge_runtime::codec::SceBytes<128, ::sce_forge_runtime::portable::Inline>;
 }
 
+
 // `interest`
 impl ::sce_forge_runtime::codec::HoldsList<super::interest::InterestExtensionsField> for Node {
-    type List<T> = ::sce_forge_runtime::heapless::Vec<T, 8> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
+    type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
+
 
 // `join`
 #[cfg(feature = "codec-join")]
@@ -120,55 +139,67 @@ impl ::sce_forge_runtime::codec::HoldsBytes<super::join::JoinZidField> for Node 
     type Bytes = ::sce_forge_runtime::codec::SceBytes<16, ::sce_forge_runtime::portable::Inline>;
 }
 
+
 // `linkstate`
 #[cfg(feature = "codec-linkstate")]
 impl ::sce_forge_runtime::codec::HoldsBytes<super::linkstate::LinkstateZidField> for Node {
     type Bytes = ::sce_forge_runtime::codec::SceBytes<16, ::sce_forge_runtime::portable::Inline>;
 }
+
 #[cfg(feature = "codec-linkstate")]
 impl ::sce_forge_runtime::codec::HoldsList<super::linkstate::LinkstateLocatorsField> for Node {
-    type List<T> = ::sce_forge_runtime::heapless::Vec<T, 64> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
+    type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 64, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
+
 #[cfg(feature = "codec-linkstate")]
 impl ::sce_forge_runtime::codec::HoldsList<super::linkstate::LinkstateLinksField> for Node {
-    type List<T> = ::sce_forge_runtime::heapless::Vec<T, 64> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
+    type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 64, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
+
 #[cfg(feature = "codec-linkstate")]
 impl ::sce_forge_runtime::codec::HoldsList<super::linkstate::LinkstateWeightsField> for Node {
-    type List<T> = ::sce_forge_runtime::heapless::Vec<T, 64> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
+    type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 64, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
+
 
 // `linkstate_list`
 #[cfg(feature = "codec-linkstate")]
 impl ::sce_forge_runtime::codec::HoldsList<super::linkstate_list::LinkstateListLinkStatesField> for Node {
-    type List<T> = ::sce_forge_runtime::heapless::Vec<T, 64> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
+    type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 64, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
+
 
 // `locator`
 impl ::sce_forge_runtime::codec::HoldsStr<super::locator::LocatorLocatorField> for Node {
     type Str = ::sce_forge_runtime::codec::SceString<128, ::sce_forge_runtime::portable::Inline>;
 }
 
+
 // `msg_del`
 impl ::sce_forge_runtime::codec::HoldsList<super::msg_del::MsgDelExtensionsField> for Node {
-    type List<T> = ::sce_forge_runtime::heapless::Vec<T, 8> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
+    type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
+
 
 // `msg_put`
 impl ::sce_forge_runtime::codec::HoldsList<super::msg_put::MsgPutExtensionsField> for Node {
-    type List<T> = ::sce_forge_runtime::heapless::Vec<T, 8> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
+    type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
+
 impl ::sce_forge_runtime::codec::HoldsBytes<super::msg_put::MsgPutPayloadField> for Node {
     type Bytes = ::sce_forge_runtime::codec::SceBytes<256, ::sce_forge_runtime::portable::Inline>;
 }
+
 impl ::sce_forge_runtime::codec::HoldsList<super::msg_put::MsgPutSlicesField> for Node {
-    type List<T> = ::sce_forge_runtime::heapless::Vec<T, 4> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
+    type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 4, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
+
 
 // `oam`
 impl ::sce_forge_runtime::codec::HoldsList<super::oam::OamExtensionsField> for Node {
-    type List<T> = ::sce_forge_runtime::heapless::Vec<T, 8> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
+    type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
+
 
 // `open_body`
 #[cfg(feature = "codec-open-body")]
@@ -176,21 +207,25 @@ impl ::sce_forge_runtime::codec::HoldsBytes<super::open_body::OpenBodyCookieFiel
     type Bytes = ::sce_forge_runtime::codec::SceBytes<128, ::sce_forge_runtime::portable::Inline>;
 }
 
+
 // `push`
 #[cfg(feature = "codec-push")]
 impl ::sce_forge_runtime::codec::HoldsList<super::push::PushExtensionsField> for Node {
-    type List<T> = ::sce_forge_runtime::heapless::Vec<T, 8> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
+    type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
+
 
 // `query`
 #[cfg(feature = "codec-request")]
 impl ::sce_forge_runtime::codec::HoldsBytes<super::query::QueryParametersField> for Node {
     type Bytes = ::sce_forge_runtime::codec::SceBytes<256, ::sce_forge_runtime::portable::Inline>;
 }
+
 #[cfg(feature = "codec-request")]
 impl ::sce_forge_runtime::codec::HoldsList<super::query::QueryExtensionsField> for Node {
-    type List<T> = ::sce_forge_runtime::heapless::Vec<T, 8> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
+    type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
+
 
 // `query_value`
 #[cfg(feature = "codec-request")]
@@ -198,35 +233,41 @@ impl ::sce_forge_runtime::codec::HoldsBytes<super::query_value::QueryValuePayloa
     type Bytes = ::sce_forge_runtime::codec::SceBytes<32, ::sce_forge_runtime::portable::Inline>;
 }
 
+
 // `query_value_zbuf`
 #[cfg(feature = "codec-request")]
 impl ::sce_forge_runtime::codec::HoldsList<super::query_value_zbuf::QueryValueZbufSlicesField> for Node {
-    type List<T> = ::sce_forge_runtime::heapless::Vec<T, 4> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
+    type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 4, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
+
 
 // `reply`
 #[cfg(feature = "codec-response")]
 impl ::sce_forge_runtime::codec::HoldsList<super::reply::ReplyExtensionsField> for Node {
-    type List<T> = ::sce_forge_runtime::heapless::Vec<T, 8> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
+    type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
+
 
 // `request`
 #[cfg(feature = "codec-request")]
 impl ::sce_forge_runtime::codec::HoldsList<super::request::RequestExtensionsField> for Node {
-    type List<T> = ::sce_forge_runtime::heapless::Vec<T, 8> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
+    type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
+
 
 // `response`
 #[cfg(feature = "codec-response")]
 impl ::sce_forge_runtime::codec::HoldsList<super::response::ResponseExtensionsField> for Node {
-    type List<T> = ::sce_forge_runtime::heapless::Vec<T, 8> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
+    type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
+
 
 // `response_final`
 #[cfg(feature = "codec-response-final")]
 impl ::sce_forge_runtime::codec::HoldsList<super::response_final::ResponseFinalExtensionsField> for Node {
-    type List<T> = ::sce_forge_runtime::heapless::Vec<T, 8> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
+    type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
+
 
 // `scout`
 #[cfg(feature = "codec-scout")]
@@ -234,17 +275,20 @@ impl ::sce_forge_runtime::codec::HoldsBytes<super::scout::ScoutZidField> for Nod
     type Bytes = ::sce_forge_runtime::codec::SceBytes<16, ::sce_forge_runtime::portable::Inline>;
 }
 
+
 // `scouting_hello`
 #[cfg(feature = "codec-hello")]
 impl ::sce_forge_runtime::codec::HoldsList<super::scouting_hello::ScoutingHelloExtensionsField> for Node {
-    type List<T> = ::sce_forge_runtime::heapless::Vec<T, 8> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
+    type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
+
 
 // `scouting_scout`
 #[cfg(feature = "codec-scout")]
 impl ::sce_forge_runtime::codec::HoldsList<super::scouting_scout::ScoutingScoutExtensionsField> for Node {
-    type List<T> = ::sce_forge_runtime::heapless::Vec<T, 8> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
+    type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
+
 
 // `serial_envelope`
 #[cfg(feature = "codec-serial")]
@@ -252,97 +296,115 @@ impl ::sce_forge_runtime::codec::HoldsBytes<super::serial_envelope::SerialEnvelo
     type Bytes = ::sce_forge_runtime::codec::SceBytes<1500, ::sce_forge_runtime::portable::Inline>;
 }
 
+
 // `stream_envelope`
 impl ::sce_forge_runtime::codec::HoldsBytes<super::stream_envelope::StreamEnvelopePayloadField> for Node {
     type Bytes = ::sce_forge_runtime::codec::SceBytes<65535, ::sce_forge_runtime::portable::Inline>;
 }
+
 
 // `timestamp`
 impl ::sce_forge_runtime::codec::HoldsBytes<super::timestamp::TimestampZidField> for Node {
     type Bytes = ::sce_forge_runtime::codec::SceBytes<16, ::sce_forge_runtime::portable::Inline>;
 }
 
+
 // `transport_close`
 #[cfg(feature = "codec-close")]
 impl ::sce_forge_runtime::codec::HoldsList<super::transport_close::TransportCloseExtensionsField> for Node {
-    type List<T> = ::sce_forge_runtime::heapless::Vec<T, 8> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
+    type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
+
 
 // `transport_fragment_header`
 #[cfg(feature = "codec-fragment")]
 impl ::sce_forge_runtime::codec::HoldsList<super::transport_fragment_header::TransportFragmentHeaderExtensionsField> for Node {
-    type List<T> = ::sce_forge_runtime::heapless::Vec<T, 8> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
+    type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
+
 
 // `transport_frame_header`
 impl ::sce_forge_runtime::codec::HoldsList<super::transport_frame_header::TransportFrameHeaderExtensionsField> for Node {
-    type List<T> = ::sce_forge_runtime::heapless::Vec<T, 8> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
+    type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
+
 
 // `transport_init`
 #[cfg(feature = "codec-init-body")]
 impl ::sce_forge_runtime::codec::HoldsList<super::transport_init::TransportInitExtensionsField> for Node {
-    type List<T> = ::sce_forge_runtime::heapless::Vec<T, 8> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
+    type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
+
 
 // `transport_join`
 #[cfg(feature = "codec-join")]
 impl ::sce_forge_runtime::codec::HoldsList<super::transport_join::TransportJoinExtensionsField> for Node {
-    type List<T> = ::sce_forge_runtime::heapless::Vec<T, 8> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
+    type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
+
 
 // `transport_keep_alive`
 #[cfg(feature = "codec-keep-alive")]
 impl ::sce_forge_runtime::codec::HoldsList<super::transport_keep_alive::TransportKeepAliveExtensionsField> for Node {
-    type List<T> = ::sce_forge_runtime::heapless::Vec<T, 8> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
+    type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
+
 
 // `transport_oam`
 impl ::sce_forge_runtime::codec::HoldsList<super::transport_oam::TransportOamExtensionsField> for Node {
-    type List<T> = ::sce_forge_runtime::heapless::Vec<T, 8> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
+    type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
+
 
 // `transport_open`
 #[cfg(feature = "codec-open-body")]
 impl ::sce_forge_runtime::codec::HoldsList<super::transport_open::TransportOpenExtensionsField> for Node {
-    type List<T> = ::sce_forge_runtime::heapless::Vec<T, 8> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
+    type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
+
 
 // `undecl_kexpr`
 #[cfg(feature = "codec-declare")]
 impl ::sce_forge_runtime::codec::HoldsList<super::undecl_kexpr::UndeclKexprExtensionsField> for Node {
-    type List<T> = ::sce_forge_runtime::heapless::Vec<T, 8> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
+    type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
+
 
 // `undecl_queryable`
 #[cfg(feature = "codec-declare")]
 impl ::sce_forge_runtime::codec::HoldsList<super::undecl_queryable::UndeclQueryableExtensionsField> for Node {
-    type List<T> = ::sce_forge_runtime::heapless::Vec<T, 8> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
+    type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
+
 
 // `undecl_subscriber`
 #[cfg(feature = "codec-declare")]
 impl ::sce_forge_runtime::codec::HoldsList<super::undecl_subscriber::UndeclSubscriberExtensionsField> for Node {
-    type List<T> = ::sce_forge_runtime::heapless::Vec<T, 8> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
+    type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
+
 
 // `undecl_token`
 #[cfg(feature = "codec-declare")]
 impl ::sce_forge_runtime::codec::HoldsList<super::undecl_token::UndeclTokenExtensionsField> for Node {
-    type List<T> = ::sce_forge_runtime::heapless::Vec<T, 8> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
+    type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
+
 
 // `wireexpr_local`
 impl ::sce_forge_runtime::codec::HoldsStr<super::wireexpr_local::WireexprLocalSuffixField> for Node {
     type Str = ::sce_forge_runtime::codec::SceString<128, ::sce_forge_runtime::portable::Inline>;
 }
 
+
 // `wireexpr_nonlocal`
 impl ::sce_forge_runtime::codec::HoldsStr<super::wireexpr_nonlocal::WireexprNonlocalSuffixField> for Node {
     type Str = ::sce_forge_runtime::codec::SceString<128, ::sce_forge_runtime::portable::Inline>;
 }
 
+
 // `zbuf_slice`
 impl ::sce_forge_runtime::codec::HoldsBytes<super::zbuf_slice::ZbufSliceBytesField> for Node {
     type Bytes = ::sce_forge_runtime::codec::SceBytes<256, ::sce_forge_runtime::portable::Inline>;
 }
+

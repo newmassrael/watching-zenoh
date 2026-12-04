@@ -437,8 +437,8 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "selects as its engine, with no path a C program names; its features that gate a "
         "public items, `scout`, `scout-datagram`, `listen` and `tls-mbedtls`, are the blocking "
         "scouting window, the window over one datagram socket of the stack the engine runs on "
-        "(`scout_datagram::run_scout` and `scout_first`, which the pico ABI's `scout-mcu` asks "
-        "through), the listening role's `CoopEngine::listening` and the host's `tls/` link "
+        "(`scout_datagram::scout_window`, which the pico ABI's `scout-mcu` asks through, and "
+        "`run_scout` and `scout_first` over it), the listening role's `CoopEngine::listening` and the host's `tls/` link "
         "(`tls::HostTls`), and all four are run by this crate's own tests: the second by "
         "`scout_datagram`'s unit tests, the others over loopback sockets "
         "(`tests/tls_provider.rs` for the last, and again through the pico ABI's "
@@ -483,13 +483,11 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "its open, which the pico ABI's `zext_config_set_key_set` hands it and `tests::key_set` "
         "runs; `link-peer` gates `LINK_PEER_CARRIED`, whether the engine's messages name the "
         "node at the far end of their link, which the pico ABI's link-peer doors read and "
-        "`tests::link_peer` asserts; `node-clock` gates `NodeClockAsk`, what the config asks "
-        "of the session's node clock, and `CoopEngine::node_clock`, the clock the open builds "
-        "over the session's zid and keeps in the engine's place, which the pico ABI's "
-        "`advanced` and `clock-source` builds turn on so that its advanced publisher and "
-        "`z_timestamp_new` borrow it through the engine's hold, and which the crate's own "
-        "`the_open_builds_the_node_clock_its_config_asks_for_over_the_sessions_zid` and "
-        "`an_open_whose_clock_bound_is_refused_opens_nothing` run",
+        "`tests::link_peer` asserts; `node-clock` gates `NodeClockAsk`, `CoopEngine::node_clock` and "
+        "`OpenError::ClockRefused`, the session's node clock the open builds from the config's ask "
+        "and keeps in the engine's place, which the pico ABI's stampers borrow through the engine "
+        "and the crate's own `the_open_builds_the_node_clock_its_config_asks_for_over_the_sessions_zid` "
+        "and `an_open_whose_clock_bound_is_refused_opens_nothing` run",
         frozenset(
             {
                 "advanced-cache",

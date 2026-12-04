@@ -82,7 +82,7 @@ fn a_hello_naming_a_zero_zid_is_not_a_scouted_hello() {
         hello.version = wire_const::PROTOCOL_VERSION;
         hello.set_whatami(0x01);
         hello.set_zid_len_m1((zid.len() - 1) as u8);
-        hello.zid = wz_codecs::Bounded::new(zid).unwrap();
+        hello.zid = sce_forge_runtime::codec::Bytes::try_from(zid).unwrap();
         let mut wire = vec![wire_const::S_MID_HELLO];
         wire.extend_from_slice(&hello.encode_to_vec());
         wire
@@ -99,7 +99,7 @@ fn hello_with_ext(ext: u8) -> Vec<u8> {
     hello.version = wire_const::PROTOCOL_VERSION;
     hello.set_whatami(0x01);
     hello.set_zid_len_m1(1);
-    hello.zid = wz_codecs::Bounded::new(&[0x0A_u8, 0x0B][..]).unwrap();
+    hello.zid = sce_forge_runtime::codec::Bytes::try_from(&[0x0A_u8, 0x0B][..]).unwrap();
     let mut wire = vec![wire_const::S_MID_HELLO | 0x80];
     wire.extend_from_slice(&hello.encode_to_vec());
     wire.push(ext);
@@ -231,6 +231,42 @@ fn a_windows_reads_of_a_hello_judge_its_chain_by_the_rules_asked() {
                     "a Hello taken under its rules reads back by them"
                 );
             }
+        }
+    }
+}
+
+/// A heap list reads each Hello by the build's rules until its host asks, and by the rules it is
+/// handed from then on: a Hello carrying an unknown mandatory extension is staged exactly when its
+/// rule reads past it, and one carrying an entry of the reserved encoding exactly when its rules
+/// are zenoh-pico's. Turned red by a list that stages by `ScoutingExtRule::BUILD` or
+/// `ChainRules::BUILD` after its host asked for others.
+#[test]
+fn a_heap_lists_reads_of_a_hello_follow_the_rules_asked() {
+    use self::hello_list::HelloList;
+    use self::window::HelloRecord;
+    use crate::ext_admit::ChainRules;
+
+    let mandatory = hello_with_ext(0x15);
+    let mut list = HelloList::new();
+    assert_eq!(
+        list.stage(&mandatory, false),
+        ScoutingExtRule::BUILD == ScoutingExtRule::ReadPast,
+        "the build's until asked"
+    );
+    for rule in [ScoutingExtRule::ReadPast, ScoutingExtRule::Refuse] {
+        list.read_chains_by(rule, ChainRules::Pico);
+        assert_eq!(
+            list.stage(&mandatory, false),
+            rule == ScoutingExtRule::ReadPast,
+            "{rule:?}"
+        );
+    }
+    #[cfg(feature = "ext-body-rules")]
+    {
+        let reserved = hello_with_ext(0x6F);
+        for (rules, taken) in [(ChainRules::Pico, true), (ChainRules::Body, false)] {
+            list.read_chains_by(ScoutingExtRule::Refuse, rules);
+            assert_eq!(list.stage(&reserved, false), taken, "{rules:?}");
         }
     }
 }

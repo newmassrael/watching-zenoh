@@ -1250,7 +1250,7 @@ async fn r311y817_acceptor_does_not_refuse_an_init_syn_announcing_a_future_patch
         .find_map(|(bytes, _)| match parse_inbound(bytes) {
             Ok(InboundFrame::Init {
                 is_ack: true, body, ..
-            }) => body.cookie.clone().map(|c| c.to_vec()),
+            }) => body.cookie.clone().into_option().map(|c| c.to_vec()),
             _ => None,
         })
         .expect("the acceptor answered with an InitAck carrying a cookie");

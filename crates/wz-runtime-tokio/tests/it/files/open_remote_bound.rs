@@ -94,7 +94,7 @@ async fn acceptor_opens(open_syn: impl Fn(&[u8]) -> Vec<u8>) -> Outcome {
         .find_map(|(bytes, ..)| match parse_inbound(bytes) {
             Ok(InboundFrame::Init {
                 is_ack: true, body, ..
-            }) => body.cookie.map(|c| c.to_vec()),
+            }) => body.cookie.into_option().map(|c| c.to_vec()),
             _ => None,
         })
         .expect("the acceptor answers a conforming InitSyn with a cookie");
@@ -260,7 +260,7 @@ async fn acceptor_announces(partition: SouthPartition) -> (Option<Option<Bound>>
         .find_map(|(bytes, ..)| match parse_inbound(bytes) {
             Ok(InboundFrame::Init {
                 is_ack: true, body, ..
-            }) => body.cookie.map(|c| c.to_vec()),
+            }) => body.cookie.into_option().map(|c| c.to_vec()),
             _ => None,
         })
         .expect("the acceptor answers a conforming InitSyn with a cookie");

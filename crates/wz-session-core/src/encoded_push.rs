@@ -22,11 +22,11 @@
 
 use alloc::vec::Vec;
 
-use sce_forge_runtime::codec::{Bounded, CodecError, SceCursor, SceSink, VecSink};
+use sce_forge_runtime::codec::{Bounded, Bytes, CodecError, SceCursor, SceSink, VecSink};
 use wz_codecs::ext_entry::{ExtEntryView, ExtEntryWire};
 use wz_codecs::push::PushView;
 use wz_codecs::timestamp::{TimestampParts, TimestampWire};
-use wz_codecs::wireexpr::{WireexprSource, WireexprVariantSource, WireexprWire};
+use wz_codecs::wireexpr::{WireexprForm, WireexprVariantForm, WireexprWire};
 use wz_codecs::wireexpr_local::{WireexprLocalParts, WireexprLocalWire};
 
 use crate::ext_header::{ext_eid, EXT_FLAG_Z};
@@ -173,7 +173,10 @@ impl<'a> RelayPush<'a> {
                 | if key.senders { FLAG_PUSH_M } else { 0 };
             (
                 header,
-                WireexprLocalParts { id: 0, suffix },
+                WireexprLocalParts {
+                    id: 0,
+                    suffix: suffix.into(),
+                },
                 key.suffix.unwrap_or_default(),
             )
         } else {
@@ -183,7 +186,7 @@ impl<'a> RelayPush<'a> {
                 unflagged | FLAG_PUSH_N | FLAG_PUSH_M,
                 WireexprLocalParts {
                     id: 0,
-                    suffix: Some(suffix),
+                    suffix: Some(suffix).into(),
                 },
                 keyexpr,
             )
@@ -389,7 +392,8 @@ impl<'a> RelayPush<'a> {
     fn encode_held(&self, push: &PushOwned) -> (Vec<u8>, usize) {
         let chain: &[crate::wire::parts::ExtEntryOwned] = push
             .extensions
-            .as_deref()
+            .as_option()
+            .map(core::ops::Deref::deref)
             .map_or(&[], |chain| chain.as_slice());
         let mut room = [0u8; APPENDED_ROOM];
         let (appended, appended_last) = self.appended_entries(&mut room);
@@ -464,7 +468,7 @@ impl<'a> RelayPush<'a> {
     /// Write the head into `bytes`.
     fn write_head(&self, bytes: &mut Vec<u8>) {
         bytes.push(self.header);
-        match WireexprLocalWire::encode_source(&self.key, &mut VecSink::new(bytes)) {
+        match WireexprLocalWire::encode_form(&self.key, &mut VecSink::new(bytes)) {
             Ok(()) => {}
             Err(never) => match never {},
         }
@@ -522,18 +526,18 @@ fn received_header(received: RoutedPush<'_, '_>) -> u8 {
 
 /// The head of a Push under `key`: `header` with its `N` and `M` flags following the key's form, as
 /// the Push's writer sets them, then the key expression.
-fn head_of<K: WireexprSource + ?Sized>(header: u8, key: &K) -> Vec<u8> {
+fn head_of<K: WireexprForm + ?Sized>(header: u8, key: &K) -> Vec<u8> {
     let n = WireexprWire::input_n(key);
     let m = matches!(
-        WireexprSource::body(key),
-        WireexprVariantSource::WireexprLocal(_)
+        WireexprForm::body(key),
+        WireexprVariantForm::WireexprLocal(_)
     );
     let header = (header & !(FLAG_PUSH_N | FLAG_PUSH_M))
         | if n { FLAG_PUSH_N } else { 0 }
         | if m { FLAG_PUSH_M } else { 0 };
     let mut bytes = Vec::with_capacity(WireexprWire::measure(key).len().saturating_add(1));
     bytes.push(header);
-    match WireexprWire::encode_source(key, &mut VecSink::new(&mut bytes)) {
+    match WireexprWire::encode_form(key, &mut VecSink::new(&mut bytes)) {
         Ok(()) => {}
         Err(never) => match never {},
     }
@@ -577,12 +581,12 @@ fn replace_range(bytes: &mut Vec<u8>, range: core::ops::Range<usize>, with: &[u8
 /// `stamp` as a Put carries its timestamp (`TimestampWire`), written into `room`: nothing for a
 /// stamp whose id no timestamp holds, as [`write_timestamp`] writes nothing for it.
 fn timestamp_bytes<'r>(stamp: &TimestampHint, room: &'r mut [u8; STAMP_ROOM]) -> &'r [u8] {
-    let Some(zid) = Bounded::new(stamp.zid.as_slice()) else {
+    let Ok(zid) = Bytes::<'_, 16>::try_from(stamp.zid.as_slice()) else {
         return &[];
     };
     let parts = TimestampParts {
         time: stamp.time,
-        zid,
+        zid: Bounded::lent(&zid),
     };
     let len = TimestampWire::write_window(&parts, room.as_mut_slice()).unwrap_or(0);
     room.get(..len).unwrap_or_default()
@@ -595,10 +599,10 @@ fn held_timestamp_len(push: &PushOwned) -> Result<usize, CodecError> {
     let Some(carried) = crate::push_build::read_push_timestamp(push) else {
         return Ok(0);
     };
-    let zid = Bounded::new(carried.zid.as_slice()).ok_or(CodecError::LengthOutOfRange)?;
+    let zid = Bytes::<'_, 16>::try_from(carried.zid.as_slice())?;
     Ok(TimestampWire::measure(&TimestampParts {
         time: carried.time,
-        zid,
+        zid: Bounded::lent(&zid),
     })
     .len())
 }
@@ -650,14 +654,14 @@ fn carried_timestamp_len(body: &[u8]) -> Result<usize, CodecError> {
 
 /// Write `stamp` as a Put carries its timestamp (`TimestampWire`).
 fn write_timestamp(bytes: &mut Vec<u8>, stamp: &TimestampHint) {
-    let Some(zid) = Bounded::new(stamp.zid.as_slice()) else {
+    let Ok(zid) = Bytes::<'_, 16>::try_from(stamp.zid.as_slice()) else {
         return;
     };
     let parts = TimestampParts {
         time: stamp.time,
-        zid,
+        zid: Bounded::lent(&zid),
     };
-    match TimestampWire::encode_source(&parts, &mut VecSink::new(bytes)) {
+    match TimestampWire::encode_form(&parts, &mut VecSink::new(bytes)) {
         Ok(()) => {}
         Err(never) => match never {},
     }
@@ -747,7 +751,7 @@ impl EncodedPush {
     /// The header and key expression of the same Push under `key`, another key form of the same
     /// key (an id the destination's mapping holds, with or without a suffix): the header's `N` and
     /// `M` flags follow `key`, and the rest of it is the encoded Push's.
-    pub fn head_for<K: WireexprSource + ?Sized>(&self, key: &K) -> PushHead {
+    pub fn head_for<K: WireexprForm + ?Sized>(&self, key: &K) -> PushHead {
         // An encoded Push starts with its header.
         PushHead {
             bytes: head_of(self.bytes.first().copied().unwrap_or_default(), key),
@@ -864,7 +868,12 @@ mod tests {
             QosLevel::DEFAULT.with_congestion(crate::qos::CongestionControl::Block),
         )
         .expect("a qos");
-        scratch.extensions.as_deref().expect("a chain of the qos")[0].clone()
+        scratch
+            .extensions
+            .as_option()
+            .map(core::ops::Deref::deref)
+            .expect("a chain of the qos")[0]
+            .clone()
     }
 
     /// The Push timestamp extension (id 2, a ZBuf), which a router carries as it came.
@@ -1069,8 +1078,9 @@ mod tests {
                 body: crate::wire::parts::WireexprOwnedVariant::WireexprNonlocal(
                     crate::wire::parts::WireexprNonlocalOwned {
                         id,
-                        suffix_len: Some(suffix.len() as u64),
-                        suffix: Some(crate::wire::wire_string(suffix).expect("a short suffix")),
+                        suffix_len: Some(suffix.len() as u64).into(),
+                        suffix: Some(crate::wire::wire_string(suffix).expect("a short suffix"))
+                            .into(),
                     },
                 ),
             };

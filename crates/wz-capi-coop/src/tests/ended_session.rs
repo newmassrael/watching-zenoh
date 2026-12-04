@@ -21,7 +21,7 @@ use wz_capi_port::{
     WireKey,
 };
 use wz_session_core::locality::Locality;
-use wz_session_core::sink::SampleView;
+use wz_session_core::sink::SampleRef;
 
 use super::sim::{each_seed, Sim, SimEngine, StandIn};
 use super::{CatchAll, Command};
@@ -129,7 +129,7 @@ fn a_subscriber_undeclared_after_a_step_ended_the_session_is_let_go_of_then() {
         "demo/ended/s",
         |guard| EntityOrder::Subscriber {
             allowed_origin: Locality::Any,
-            sink: SubscriberSink::shared(move |_sample: &dyn SampleView| {
+            sink: SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                 let _held = &guard;
             }),
         },
@@ -407,7 +407,7 @@ struct Owner {
 #[cfg(feature = "local-queryable")]
 unsafe fn owner_reply(
     _owner: *mut core::ffi::c_void,
-    _reply: &dyn wz_session_core::reply_sink::ReplyView,
+    _reply: &wz_session_core::reply_sink::ReplyRef<'_>,
 ) {
 }
 

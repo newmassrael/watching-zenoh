@@ -38,7 +38,7 @@ fn declare(suffix: &'static str) -> Vec<u8> {
                 | wz_session_core::wire_const::FLAG_D_N,
             id: 1,
             keyexpr: fx::sender_space(0, Some(suffix)),
-            extensions: None,
+            extensions: Default::default(),
         }),
         ..Default::default()
     }

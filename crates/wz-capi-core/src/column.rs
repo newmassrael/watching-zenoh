@@ -240,10 +240,7 @@ impl Router {
     ) -> wz_capi_port::SubscriberSink {
         match sink.column_route() {
             Some(route) => wz_capi_port::SubscriberSink::shared(move |sample| {
-                self.walk(
-                    route.row,
-                    Entry::Side(route.side, &wz_session_core::sink::SampleRef::of(sample)),
-                );
+                self.walk(route.row, Entry::Side(route.side, &*sample));
             }),
             None => sink,
         }
@@ -490,7 +487,7 @@ mod tests {
             "the nested walk is made at the time it was given"
         );
         let sample = Sample::new_put("demo/c", b"1".to_vec());
-        let lent = SampleRef::of(&sample);
+        let lent = sample.record();
         walk(engine as *const (), row, Entry::Sample(&lent), || 20);
         assert_eq!(
             machine.walked_ms.load(Ordering::Relaxed),
@@ -660,14 +657,14 @@ mod tests {
             called.fetch_add(1, Ordering::SeqCst);
         }));
         let sample = Sample::new_put("demo/side/h", b"h".to_vec());
-        side.call(&sample);
+        side.call(&sample.record());
         assert_eq!(*machine.handed.lock().unwrap(), ["heartbeat"]);
         assert_eq!(
             machine.walked_ms.load(Ordering::Relaxed),
             70,
             "walked at the engine's time"
         );
-        plain.call(&sample);
+        plain.call(&sample.record());
         assert_eq!(
             own.load(Ordering::SeqCst),
             1,
@@ -699,7 +696,7 @@ mod tests {
             1,
             "the place went with its row's last hold, the side sinks standing"
         );
-        side.call(&sample);
+        side.call(&sample.record());
         assert_eq!(
             machine.handed.lock().unwrap().len(),
             handed,
@@ -751,7 +748,7 @@ mod tests {
 
     unsafe fn reply_ignored(
         _owner: *mut c_void,
-        _reply: &dyn wz_session_core::reply_sink::ReplyView,
+        _reply: &wz_session_core::reply_sink::ReplyRef<'_>,
     ) {
     }
 

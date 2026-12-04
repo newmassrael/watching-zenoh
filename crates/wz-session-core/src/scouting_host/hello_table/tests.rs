@@ -177,16 +177,19 @@ fn a_hello_the_window_does_not_take_stages_nothing() {
     assert_eq!(zids(table.iter()), [0x33]);
 }
 
-/// A Hello whose chain carries an unknown mandatory extension is recorded exactly when the build's
-/// preset reads past it. Turned red by a stage that reads the chain under another rule.
+/// A Hello whose chain carries an unknown mandatory extension is recorded exactly when the table's
+/// rule reads past it, whatever the build's preset: refused until its host asks, as zenoh-pico's
+/// scout reads it, and taken once the host asks to read past. Turned red by a stage that reads the
+/// chain under the build's rule rather than the table's.
 #[test]
-fn a_hellos_chain_is_read_by_the_builds_rule() {
+fn a_hellos_chain_is_read_by_the_tables_rule() {
     let mut wire = hello_wire(0, &[0x0A, 0x0B], &[]);
     wire[0] |= 0x80;
     wire.push(0x15);
-    let taken = ScoutingExtRule::BUILD == ScoutingExtRule::ReadPast;
     let mut table = alloc::boxed::Box::new(HelloTable::new());
-    assert_eq!(table.stage(&wire, false), taken);
+    assert!(!table.stage(&wire, false), "zenoh-pico's until asked");
+    table.read_chains_by(ScoutingExtRule::ReadPast, ChainRules::BUILD);
+    assert!(table.stage(&wire, false), "read past once asked");
 }
 
 /// A cleared table holds nothing and refuses nothing, and a commit with nothing staged is counted.

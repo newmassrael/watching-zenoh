@@ -119,7 +119,8 @@ fn a_join_read_into_the_slot_costs_the_heap_nothing() {
     let join = wz_codecs::join::Join {
         version: 0x09,
         cbyte: (3 << 4) | 0x01,
-        zid: wz_codecs::Bounded::new(&[0xA0u8, 0xA1, 0xA2, 0xA3] as &[u8]).expect("a zid"),
+        zid: sce_forge_runtime::codec::Bytes::try_from(&[0xA0u8, 0xA1, 0xA2, 0xA3] as &[u8])
+            .expect("a zid"),
         s: Some(wz_codecs::join::JoinS {
             sn_res: 0x00,
             batch_size: 0x1000,

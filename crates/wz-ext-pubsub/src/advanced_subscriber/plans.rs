@@ -23,17 +23,15 @@ use crate::prelude::*;
 #[cfg(feature = "advanced-recovery")]
 use crate::sync::{lock_past_poison, CalledGuard, Mutex};
 #[cfg(feature = "advanced-recovery")]
-use wz_session_core::link::RxBytes;
-#[cfg(feature = "advanced-recovery")]
 use wz_session_core::reliability::Reliability;
 #[cfg(feature = "advanced-recovery")]
-use wz_session_core::reply_sink::{ReplyKind, ReplyView};
+use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
 #[cfg(feature = "advanced-recovery")]
-use wz_session_core::sample::{Sample, SourceInfo, TimestampHint, TimestampZid};
+use wz_session_core::sample::{Sample, TimestampZid};
 #[cfg(feature = "advanced-recovery")]
 use wz_session_core::sample_kind::SampleKind;
 #[cfg(feature = "advanced-recovery")]
-use wz_session_core::sink::SampleView;
+use wz_session_core::sink::SampleRef;
 
 /// R311y89 (review C3) — convert a `RecoveryConfig::query_timeout` `Duration`
 /// into the `QueryOptions::with_timeout_ms` `u32` ms value, clamped to
@@ -60,7 +58,7 @@ pub fn recovery_query_timeout_ms(query_timeout: Duration) -> u32 {
 ///
 /// R2554 — it decides NOTHING about ordering, and that is the point. It used to
 /// return `Option<((Vec<u8>, u32), u32, Sample)>` and so had to open with
-/// `reply.source_info()?`, dropping every reply without one — which is exactly
+/// the reply's `source_info?`, dropping every reply without one — which is exactly
 /// a timestamped publisher's whole cache. R2553 replaced the tuple with an enum
 /// that named both shapes; R2554 removes the fork from here altogether, because
 /// a reply is just a sample and `State::route_sample` is where a sample's
@@ -74,11 +72,8 @@ pub fn recovery_query_timeout_ms(query_timeout: Duration) -> u32 {
 /// keeping a resurrected value. This is also why the `ReplyKind` test is now an
 /// Err-exclusion rather than a Put-only admission.
 ///
-/// R311y561 also RESTORES the timestamp. The R311y95 note below said a recovered
-/// sample "arrives timestamp-less" because "the `ReplyView` exposes no
-/// reply-timestamp accessor" — that ceased to be true at R311y321, which added
-/// [`ReplyView::timestamp`], and the prose outlived the fact by rounds. The
-/// cached timestamp is re-applied here.
+/// R311y561 also RESTORES the timestamp: the reply's record carries it
+/// (`ReplyRef::timestamp`), so the cached timestamp is re-applied here.
 ///
 /// R311y562 CLOSES the last of it, and the fix was never on this side.
 /// `CachedSample` now retains the `encoding` and the
@@ -94,71 +89,31 @@ pub fn recovery_query_timeout_ms(query_timeout: Duration) -> u32 {
 /// reads the encoding only inside the `_is_put` branch
 /// (`vendor/zenoh-pico/src/protocol/codec/message.c:263,269-276`).
 #[cfg(feature = "advanced-recovery")]
-pub fn recovered_sample_from_reply(reply: &dyn ReplyView) -> Option<Sample> {
-    RecoveredView::of(reply).map(|view| Sample::from_view(&view))
+pub fn recovered_sample_from_reply(reply: &ReplyRef<'_>) -> Option<Sample> {
+    recovered_record(reply).map(|record| Sample::from_record(&record))
 }
 
 /// A recovery or history reply read as the sample it recovers, where the reply lies: what
 /// [`recovered_sample_from_reply`] copies out, lent for the length of the reply's call, so a
-/// recovered sample the subscriber hands on at once takes no memory of its own. A Del reply reads
-/// as a Del sample with no payload; a reply carries no QoS, and its reliability is the default.
+/// recovered sample the subscriber hands on at once takes no memory of its own. `None` for an
+/// error reply, which recovers nothing. A Del reply reads as a Del sample with no payload; a reply
+/// carries no QoS, and its reliability is the default.
 #[cfg(feature = "advanced-recovery")]
-pub struct RecoveredView<'a> {
-    reply: &'a dyn ReplyView,
-    kind: SampleKind,
-}
-
-#[cfg(feature = "advanced-recovery")]
-impl<'a> RecoveredView<'a> {
-    /// The sample `reply` recovers, or `None` for an error reply, which recovers nothing.
-    pub fn of(reply: &'a dyn ReplyView) -> Option<Self> {
-        let kind = match reply.kind() {
-            ReplyKind::Err => return None,
-            ReplyKind::Del => SampleKind::Del,
-            ReplyKind::Put => SampleKind::Put,
-        };
-        Some(Self { reply, kind })
-    }
-}
-
-#[cfg(feature = "advanced-recovery")]
-impl SampleView for RecoveredView<'_> {
-    fn keyexpr(&self) -> &str {
-        self.reply.keyexpr()
-    }
-    fn payload(&self) -> &[u8] {
-        match self.kind {
-            SampleKind::Put => self.reply.payload(),
-            SampleKind::Del => &[],
-        }
-    }
-    fn kind(&self) -> SampleKind {
-        self.kind
-    }
-    fn reliability(&self) -> Reliability {
-        Reliability::default()
-    }
-    fn attachment(&self) -> Option<&[u8]> {
-        self.reply.attachment()
-    }
-    fn attachment_shared(&self) -> Option<&RxBytes> {
-        self.reply.attachment_shared()
-    }
-    fn timestamp(&self) -> Option<&TimestampHint> {
-        self.reply.timestamp()
-    }
-    fn source_info(&self) -> Option<&SourceInfo> {
-        self.reply.source_info()
-    }
-    fn encoding_parts(&self) -> Option<(u32, Option<&[u8]>)> {
-        self.reply.put_encoding()
-    }
-    fn payload_shared(&self) -> Option<&RxBytes> {
-        match self.kind {
-            SampleKind::Put => self.reply.payload_shared(),
-            SampleKind::Del => None,
-        }
-    }
+pub fn recovered_record<'a>(reply: &ReplyRef<'a>) -> Option<SampleRef<'a>> {
+    let (kind, payload, payload_shared) = match reply.kind {
+        ReplyKind::Err => return None,
+        ReplyKind::Del => (SampleKind::Del, &[][..], None),
+        ReplyKind::Put => (SampleKind::Put, reply.payload, reply.payload_shared),
+    };
+    Some(SampleRef {
+        attachment: reply.attachment,
+        attachment_shared: reply.attachment_shared,
+        timestamp: reply.timestamp.map(|stamp| (stamp.time, stamp.zid)),
+        source_info: reply.source_info,
+        encoding: reply.encoding,
+        payload_shared,
+        ..SampleRef::new(reply.keyexpr, payload, kind, Reliability::default())
+    })
 }
 
 /// Build the startup history GET selector from the `_max` cap (`sample_depth`)
@@ -233,6 +188,9 @@ fn digits(n: u64) -> Digits {
 /// the age exactly; for an age of whole milliseconds it is the text `f64`'s `Display` writes for
 /// that number of seconds.
 #[cfg(feature = "advanced-history")]
+// Out of line: a contract's arm is a body of its own, which an image of the other contract alone
+// does not link (`AdvancedContract::linked`) and the cost gate reads by name.
+#[inline(never)]
 fn seconds_text(age: Duration) -> wz_session_core::text_out::FixedText<{ U64_DIGITS + 10 }> {
     use wz_session_core::text_out::TextOut as _;
     let mut text = wz_session_core::text_out::FixedText::new();
@@ -287,6 +245,7 @@ impl GetParameters {
         max_age: Option<Duration>,
     ) -> Self {
         let mut parameters = Self::none(contract);
+        let contract = contract.linked();
         let sample_depth = match contract {
             AdvancedContract::Zenoh => sample_depth,
             AdvancedContract::ZenohPico => sample_depth.filter(|&max| max > 0),
@@ -357,7 +316,7 @@ impl GetParameters {
             len: 0,
             anyke: false,
         };
-        if contract == AdvancedContract::ZenohPico {
+        if contract.linked() == AdvancedContract::ZenohPico {
             parameters.push(&[wz_session_core::selector_params::ANYKE_PARAM]);
             parameters.anyke = parameters.len != 0;
         }
@@ -603,7 +562,7 @@ pub fn parse_heartbeat_source(
     contract: crate::advanced_contract::AdvancedContract,
     keyexpr: &str,
 ) -> Option<AdvPublisherSource> {
-    match contract {
+    match contract.linked() {
         crate::advanced_contract::AdvancedContract::Zenoh => parse_zenoh_adv_key(keyexpr),
         crate::advanced_contract::AdvancedContract::ZenohPico => parse_pico_adv_key(keyexpr),
     }
@@ -618,6 +577,9 @@ pub fn parse_heartbeat_source(
 /// all zero (`_z_id_check`); then the kind, not read; then `@adv`. Any other key is dropped:
 /// zenoh-pico has no arm for a zid it cannot read.
 #[cfg(feature = "advanced-recovery")]
+// Out of line: a contract's arm is a body of its own, which an image of the other contract alone
+// does not link (`AdvancedContract::linked`) and the cost gate reads by name.
+#[inline(never)]
 fn parse_pico_adv_key(keyexpr: &str) -> Option<AdvPublisherSource> {
     let mut chunks = keyexpr.rsplit('/');
     let _meta = chunks.next()?;
@@ -695,6 +657,9 @@ fn c_strtoul_u32(text: &str) -> Option<u32> {
 /// timestamp" with "this key expression is broken"; the two want opposite
 /// responses from a caller.
 #[cfg(feature = "advanced-recovery")]
+// Out of line: a contract's arm is a body of its own, which an image of the other contract alone
+// does not link (`AdvancedContract::linked`) and the cost gate reads by name.
+#[inline(never)]
 fn parse_zenoh_adv_key(keyexpr: &str) -> Option<AdvPublisherSource> {
     // The chunks are walked, not collected: the four after the first `@adv` are all it reads.
     const CHUNK_SEPARATOR: wz_session_core::ascii_split::AsciiSep<1> =

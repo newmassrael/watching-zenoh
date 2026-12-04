@@ -47,7 +47,7 @@ use wz_codecs::lent::{
     UndeclKexpr, UndeclQueryable, UndeclSubscriber, UndeclToken, Wireexpr, WireexprLocal,
     WireexprNonlocal, WireexprVariant,
 };
-use wz_codecs::{Bounded, Heap};
+use wz_codecs::{Heap, Maybe, Text};
 
 // The fixtures are owned on the heap, the profile the registries under test
 // hold a decoded message in on every build that compiles them.
@@ -72,24 +72,24 @@ fn envelope(interest_id: Option<u64>, body: DeclareOwnedVariant<Heap>) -> Declar
     }
     DeclareOwned {
         header,
-        interest_id,
-        extensions: None,
+        interest_id: interest_id.into(),
+        extensions: Maybe::none(),
         body,
     }
 }
 
 /// `suffix` as a wire expression's suffix field, which the protocol bounds at a
 /// `u16` length. A fixture's key expression is far shorter.
-fn suffix_text<const MAX: usize>(suffix: &str) -> Bounded<&str, MAX> {
-    Bounded::new(suffix).expect("test: a fixture's key expression fits the suffix bound")
+fn suffix_text<const MAX: usize>(suffix: &str) -> Text<'_, MAX> {
+    Text::try_from(suffix).expect("test: a fixture's key expression fits the suffix bound")
 }
 
 pub fn decl_kexpr(id: u64, keyexpr: &str) -> DeclKexprOwned {
     let keyexpr_wire = Wireexpr {
         body: WireexprVariant::WireexprLocal(WireexprLocal {
             id: 0,
-            suffix_len: Some(keyexpr.len() as u64),
-            suffix: Some(suffix_text(keyexpr)),
+            suffix_len: Maybe::some(keyexpr.len() as u64),
+            suffix: Maybe::some(suffix_text(keyexpr)),
         }),
     };
     DeclKexpr {
@@ -106,8 +106,8 @@ pub fn decl_subscriber(id: u64, mapping_id: u16, suffix: Option<&str>) -> DeclSu
     let keyexpr = Wireexpr {
         body: WireexprVariant::WireexprLocal(WireexprLocal {
             id: mapping_id,
-            suffix_len,
-            suffix: suffix.map(suffix_text),
+            suffix_len: suffix_len.into(),
+            suffix: suffix.map(suffix_text).into(),
         }),
     };
     DeclSubscriber {
@@ -141,11 +141,11 @@ pub fn interest_subscriber(
     body.set_su(true);
     body.set_ke(true);
     body.set_ag(aggregate);
-    body.keyexpr = Some(Wireexpr {
+    body.keyexpr = Maybe::some(Wireexpr {
         body: WireexprVariant::WireexprLocal(WireexprLocal {
             id: 0,
-            suffix_len: Some(keyexpr.len() as u64),
-            suffix: Some(suffix_text(keyexpr)),
+            suffix_len: Maybe::some(keyexpr.len() as u64),
+            suffix: Maybe::some(suffix_text(keyexpr)),
         }),
     });
     let mut interest = Interest::new();
@@ -170,8 +170,8 @@ pub fn decl_subscriber_nonlocal(
     let keyexpr = Wireexpr {
         body: WireexprVariant::WireexprNonlocal(WireexprNonlocal {
             id: mapping_id,
-            suffix_len,
-            suffix: suffix.map(suffix_text),
+            suffix_len: suffix_len.into(),
+            suffix: suffix.map(suffix_text).into(),
         }),
     };
     DeclSubscriber {
@@ -206,8 +206,8 @@ pub fn decl_queryable(id: u64, mapping_id: u16, suffix: Option<&str>) -> DeclQue
     let keyexpr = Wireexpr {
         body: WireexprVariant::WireexprLocal(WireexprLocal {
             id: mapping_id,
-            suffix_len,
-            suffix: suffix.map(suffix_text),
+            suffix_len: suffix_len.into(),
+            suffix: suffix.map(suffix_text).into(),
         }),
     };
     DeclQueryable {
@@ -234,8 +234,8 @@ pub fn decl_queryable_nonlocal(
     let keyexpr = Wireexpr {
         body: WireexprVariant::WireexprNonlocal(WireexprNonlocal {
             id: mapping_id,
-            suffix_len,
-            suffix: suffix.map(suffix_text),
+            suffix_len: suffix_len.into(),
+            suffix: suffix.map(suffix_text).into(),
         }),
     };
     DeclQueryable {
@@ -261,8 +261,8 @@ pub fn decl_token(id: u64, mapping_id: u16, suffix: Option<&str>) -> DeclTokenOw
     let keyexpr = Wireexpr {
         body: WireexprVariant::WireexprLocal(WireexprLocal {
             id: mapping_id,
-            suffix_len,
-            suffix: suffix.map(suffix_text),
+            suffix_len: suffix_len.into(),
+            suffix: suffix.map(suffix_text).into(),
         }),
     };
     DeclToken {
@@ -283,8 +283,8 @@ pub fn decl_token_nonlocal(id: u64, mapping_id: u16, suffix: Option<&str>) -> De
     let keyexpr = Wireexpr {
         body: WireexprVariant::WireexprNonlocal(WireexprNonlocal {
             id: mapping_id,
-            suffix_len,
-            suffix: suffix.map(suffix_text),
+            suffix_len: suffix_len.into(),
+            suffix: suffix.map(suffix_text).into(),
         }),
     };
     DeclToken {

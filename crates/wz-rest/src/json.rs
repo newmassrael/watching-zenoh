@@ -44,10 +44,8 @@
 //!
 //! Rendered as zenoh's `uhlc::Timestamp` Display — `<ntp64>/<zid-hex>` — via
 //! the SSOT [`wz_session_core::zid_hex::zid_to_zenoh_hex`]. `null` when the
-//! sample carries none. Both the SSE (`SampleView`) and query (`ReplyView`,
-//! since R311y321) paths expose an inline body timestamp; the older claim in
-//! this file that the query path "genuinely carries no timestamp accessor" was
-//! true when written and is not any more.
+//! sample carries none. Both the SSE (`SampleRef`) and query (`ReplyRef`)
+//! paths expose an inline body timestamp.
 
 use wz_session_core::encoding::{encoding_to_mime, mime_for_id};
 use wz_session_core::json::escape_into;

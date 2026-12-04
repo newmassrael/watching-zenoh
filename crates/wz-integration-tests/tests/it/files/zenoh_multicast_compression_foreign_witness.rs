@@ -243,13 +243,13 @@ fn member_params(zid_byte: u8, compression: bool) -> MulticastParams {
         is_qos: false,
         compression,
         tx_queue: wz_session_core::session_init_params::TxQueueConf::of_snapshot(
-            &wz_session_core::policy::SessionPolicy::defaults(),
+            &wz_runtime_tokio_test_support::fixture_policy(),
             &wz_session_core::limits::SessionLimits::BUILD,
         ),
         link_rx: wz_session_core::session_init_params::LinkRxConf::default(),
         join_rule: wz_session_core::multicast_params::GroupJoinRule::Zenoh,
         max_sessions: None,
-        policy: wz_session_core::policy::SessionPolicy::defaults(),
+        policy: wz_runtime_tokio_test_support::fixture_policy(),
         limits: wz_session_core::limits::SessionLimits::BUILD,
     }
 }
@@ -266,7 +266,7 @@ async fn admin_text(session: &TokioSession) -> String {
             ADMIN_SELECTOR,
             QueryOptions::default(),
             move |reply| {
-                let _ = tx.send(reply.payload().to_vec());
+                let _ = tx.send(reply.payload.to_vec());
             },
             move |_rid| done.store(true, Ordering::SeqCst),
         )

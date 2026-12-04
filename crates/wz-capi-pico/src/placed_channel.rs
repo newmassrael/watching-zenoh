@@ -1389,24 +1389,12 @@ mod tests {
     /// whose copy or size is another kind's.
     #[test]
     fn a_sample_put_by_the_callback_is_received() {
-        struct Held;
-        impl wz_session_core::sink::SampleView for Held {
-            fn keyexpr(&self) -> &str {
-                "demo/placed"
-            }
-            fn payload(&self) -> &[u8] {
-                b"sample"
-            }
-            fn kind(&self) -> wz_session_core::sample::SampleKind {
-                wz_session_core::sample::SampleKind::Put
-            }
-            fn reliability(&self) -> wz_session_core::reliability::Reliability {
-                wz_session_core::reliability::Reliability::Reliable
-            }
-            fn attachment(&self) -> Option<&[u8]> {
-                None
-            }
-        }
+        let held = wz_session_core::sink::SampleRef::new(
+            "demo/placed",
+            b"sample",
+            wz_session_core::sample::SampleKind::Put,
+            wz_session_core::reliability::Reliability::Reliable,
+        );
         let mut storage = Storage::boxed();
         // SAFETY: every pointer is a live local or the boxed storage, which outlives the channel.
         unsafe {
@@ -1425,7 +1413,7 @@ mod tests {
             let mut deliver = crate::pubsub::make_subscriber_callback(std::sync::Arc::new(
                 crate::pubsub::CClosure::uncounted(callback.context, callback.call, None),
             ));
-            deliver(&Held);
+            deliver(&held);
             let mut out: crate::pubsub::z_owned_sample_t = core::mem::zeroed();
             assert_eq!(
                 zext_channel_sample_try_recv(zext_channel_sample_loan(&handle), &mut out),
@@ -1457,33 +1445,7 @@ mod tests {
             reply_callback, z_closure_reply_drop, z_closure_reply_move, z_owned_closure_reply_t,
             z_owned_reply_t, z_reply_drop, z_reply_loan, z_reply_move, z_reply_ok, CReplyClosure,
         };
-        use wz_session_core::reply_sink::{ReplyKind, ReplyView};
-
-        /// A Put reply whose payload is the test's.
-        struct Reply<'a> {
-            payload: &'a [u8],
-        }
-
-        impl ReplyView for Reply<'_> {
-            fn rid(&self) -> wz_session_core::wire_id::RequestId {
-                1
-            }
-            fn keyexpr(&self) -> &str {
-                "demo/placed"
-            }
-            fn kind(&self) -> ReplyKind {
-                ReplyKind::Put
-            }
-            fn payload(&self) -> &[u8] {
-                self.payload
-            }
-            fn err_encoding(&self) -> Option<(u32, Option<&[u8]>)> {
-                None
-            }
-            fn timestamp_parts(&self) -> Option<wz_session_core::reply_stage::TimestampParts<'_>> {
-                None
-            }
-        }
+        use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
 
         /// A reply channel placed in its own storage, with the callback the session would hold.
         struct Channel {
@@ -1584,7 +1546,12 @@ mod tests {
             payload: &[u8],
         ) {
             let closure = CReplyClosure::uncounted(context as *mut c_void, call, None);
-            reply_callback(closure, None).call(&Reply { payload });
+            reply_callback(closure, None).call(&ReplyRef::new(
+                1,
+                "demo/placed",
+                ReplyKind::Put,
+                payload,
+            ));
         }
 
         /// The payload of a received reply, which is dropped; `None` for the null one.

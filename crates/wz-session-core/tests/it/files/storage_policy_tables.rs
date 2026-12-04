@@ -22,7 +22,7 @@ use wz_session_core::registry_error::RegisterError;
 
 struct NoopSampleSink;
 impl wz_session_core::sink::SampleSink for NoopSampleSink {
-    fn deliver(&mut self, _sample: &dyn wz_session_core::sink::SampleView) {}
+    fn deliver(&mut self, _sample: &wz_session_core::sink::SampleRef<'_>) {}
 }
 
 #[cfg(any(feature = "declare-subscriber", feature = "declare-queryable"))]
@@ -102,7 +102,7 @@ fn subscriber_unregister_frees_a_slot<P: Storage>() {
 
 struct NoopReplySink;
 impl wz_session_core::reply_sink::ReplySink for NoopReplySink {
-    fn on_reply(&mut self, _reply: &dyn wz_session_core::reply_sink::ReplyView) {}
+    fn on_reply(&mut self, _reply: &wz_session_core::reply_sink::ReplyRef<'_>) {}
     fn on_final(&mut self, _rid: wz_session_core::wire_id::RequestId) {}
 }
 

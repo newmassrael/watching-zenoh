@@ -14,27 +14,23 @@
 //! bytes its chains occupy, so the walk holds no kilobyte-sized record on the
 //! stack), and every pending get on the reply's rid, or the one entry the rid names in a
 //! table whose ids each name one ([`ReplyRegistry::reply_to_one`]), is handed
-//! a [`ReplyView`] over those bytes ([`LentReply`]) through the same matcher
+//! the record of those bytes ([`LentReply`]) through the same matcher
 //! the owned path fires through (`ReplyRegistry::fire_replies_for`). A reply
-//! sink's contract was already a view borrowed for the call, so no sink
-//! changes; one that keeps the reply copies it
-//! ([`InboundReply::from_view`](super::InboundReply::from_view)).
+//! sink's contract is a record lent for the call, so no sink changes; one that
+//! keeps the reply copies it
+//! ([`InboundReply::from_record`](super::InboundReply::from_record)).
 //!
 //! What it delivers is what [`ReplyRegistry::dispatch_response`] delivers for
 //! the owned projection of the same record, field for field: the keyexpr by the
 //! same resolution rule, the kind, the payload, the two encodings, and under the
-//! same features the attachment, the source info and the timestamp. The
-//! timestamp hint owns a heap field (a zid vector), so it is built only when a
-//! sink asks for it.
+//! same features the attachment, the source info and the timestamp, the last
+//! as its parts.
 //!
 //! Two replies are not represented lent and take the owned projection instead:
 //! a Put whose payload is a list of slices (read through the shared-memory
 //! un-swap, or dropped without it, on the owned path), and a reply whose resolved
 //! keyexpr is longer than [`KeyexprBuf`], which only the fixed bounded backing
 //! refuses. Each is still delivered, as the copying path delivers it.
-
-#[cfg(feature = "alloc")]
-use core::cell::OnceCell;
 
 #[cfg(any(
     feature = "pubsub-put",
@@ -54,10 +50,8 @@ use super::{Reach, ReplyRegistry};
 use crate::bounded::Storage;
 use crate::driver_loop::OwedToProjection;
 use crate::network_message::ResponseRead;
-use crate::reply_sink::{ReplyKind, ReplySink, ReplyView};
+use crate::reply_sink::{ReplyKind, ReplyRef, ReplySink};
 use crate::sample::SourceInfo;
-#[cfg(feature = "alloc")]
-use crate::sample::TimestampHint;
 use crate::wireexpr_resolve::{
     resolve_wireexpr_viewed_held, KeyexprBuf, KeyexprPastBound, MappingSpaces,
 };
@@ -83,69 +77,34 @@ pub struct LentReply<'r, 'f> {
     // service it was sent at, both read off the Response's own chain.
     responder: Option<(&'r [u8], u32)>,
     qos: Option<crate::sample::QosLevel>,
-    // The owned hint a sink asks for by `timestamp`, built on the first ask; a build with no
-    // allocator reads the stamp as `timestamp_parts`.
-    #[cfg(feature = "alloc")]
-    timestamp_hint: OnceCell<TimestampHint>,
 }
 
-impl ReplyView for LentReply<'_, '_> {
-    fn rid(&self) -> crate::wire_id::RequestId {
-        self.rid
+impl LentReply<'_, '_> {
+    /// The reply as the record a get's sink is handed, every field a range of the frame or a value
+    /// read off it. A Response is read in place only off a link, so it was routed to this node; its
+    /// bytes are the link's, lent for the call, so the record names no storage to share and a sink
+    /// that keeps them copies them.
+    pub fn record(&self) -> ReplyRef<'_> {
+        ReplyRef {
+            held: self.held,
+            encoding: match self.kind {
+                ReplyKind::Put => self.put_encoding,
+                ReplyKind::Err => self.err_encoding,
+                ReplyKind::Del => None,
+            },
+            attachment: self.attachment,
+            source_info: self.source_info.as_ref(),
+            timestamp: self.timestamp.map(|ts| crate::reply_stage::TimestampParts {
+                time: ts.time,
+                zid: ts.zid.into_inner().as_slice(),
+            }),
+            qos: self.qos,
+            responder: self.responder,
+            #[cfg(feature = "pubsub-ts-stack")]
+            routed: true,
+            ..ReplyRef::new(self.rid, self.keyexpr, self.kind, self.payload)
+        }
     }
-    fn keyexpr(&self) -> &str {
-        self.keyexpr
-    }
-    fn keyexpr_held(&self) -> Option<&crate::key_arena::KeyRef> {
-        self.held
-    }
-    fn kind(&self) -> ReplyKind {
-        self.kind
-    }
-    fn payload(&self) -> &[u8] {
-        self.payload
-    }
-    fn err_encoding(&self) -> Option<(u32, Option<&[u8]>)> {
-        self.err_encoding
-    }
-    fn attachment(&self) -> Option<&[u8]> {
-        self.attachment
-    }
-    fn put_encoding(&self) -> Option<(u32, Option<&[u8]>)> {
-        self.put_encoding
-    }
-    fn source_info(&self) -> Option<&SourceInfo> {
-        self.source_info.as_ref()
-    }
-    #[cfg(feature = "alloc")]
-    fn timestamp(&self) -> Option<&TimestampHint> {
-        let ts = self.timestamp?;
-        // The codec holds the id within the sixteen bytes a zenoh id has, so every byte is kept.
-        crate::once_built::get_or_build(&self.timestamp_hint, || TimestampHint {
-            time: ts.time,
-            zid: crate::sample::TimestampZid::new(ts.zid.into_inner()).unwrap_or_default(),
-        })
-    }
-    fn timestamp_parts(&self) -> Option<crate::reply_stage::TimestampParts<'_>> {
-        self.timestamp.map(|ts| crate::reply_stage::TimestampParts {
-            time: ts.time,
-            zid: ts.zid.into_inner(),
-        })
-    }
-    fn responder(&self) -> Option<(&[u8], u32)> {
-        self.responder
-    }
-    fn qos(&self) -> Option<crate::sample::QosLevel> {
-        self.qos
-    }
-    // A Response is read in place only off a link, so it was routed to this node.
-    #[cfg(feature = "pubsub-ts-stack")]
-    fn routed(&self) -> bool {
-        true
-    }
-    // `payload_shared` and `attachment_shared` keep their `None` defaults: the
-    // bytes are the link's, lent for the call, and a sink that keeps them copies
-    // them.
 }
 
 /// The body-level fields of a reply read in place, before the keyexpr is known:
@@ -199,7 +158,10 @@ fn lent_timestamp<'r, 'f>(ts: Option<&'r Timestamp<'f>>) -> Option<&'r Timestamp
 fn encoding_parts<'r>(encoding: &wz_codecs::encoding::Encoding<'r>) -> (u32, Option<&'r [u8]>) {
     (
         encoding.packed_id,
-        encoding.schema.map(|schema| schema.into_inner()),
+        encoding
+            .schema
+            .as_option()
+            .map(|schema| schema.into_inner().as_slice()),
     )
 }
 
@@ -222,15 +184,15 @@ fn lent_body<'r, 'f>(response: &'r ResponseRead<'f>) -> Result<Option<LentBody<'
                 };
                 Ok(Some(LentBody {
                     kind: ReplyKind::Put,
-                    payload: payload.into_inner(),
+                    payload: payload.into_inner().as_slice(),
                     err_encoding: None,
                     #[cfg(feature = "pubsub-encoding")]
-                    put_encoding: put.encoding.as_ref().map(encoding_parts),
+                    put_encoding: put.encoding.as_option().map(encoding_parts),
                     #[cfg(not(feature = "pubsub-encoding"))]
                     put_encoding: None,
                     attachment: kept_attachment(response, false),
                     source_info: kept_source_info(response),
-                    timestamp: lent_timestamp(put.timestamp.as_ref()),
+                    timestamp: lent_timestamp(put.timestamp.as_option()),
                 }))
             }
             #[cfg(any(feature = "pubsub-delete", feature = "query-reply"))]
@@ -241,7 +203,7 @@ fn lent_body<'r, 'f>(response: &'r ResponseRead<'f>) -> Result<Option<LentBody<'
                 put_encoding: None,
                 attachment: kept_attachment(response, true),
                 source_info: kept_source_info(response),
-                timestamp: lent_timestamp(del.timestamp.as_ref()),
+                timestamp: lent_timestamp(del.timestamp.as_option()),
             })),
             // An unknown inner body tag, or a kind this build does not deliver:
             // dropped, as the owned path drops it.
@@ -249,8 +211,8 @@ fn lent_body<'r, 'f>(response: &'r ResponseRead<'f>) -> Result<Option<LentBody<'
         },
         ResponseViewVariant::CodecZenohErr(err) => Ok(Some(LentBody {
             kind: ReplyKind::Err,
-            payload: err.payload.into_inner(),
-            err_encoding: err.encoding.as_ref().map(encoding_parts),
+            payload: err.payload.into_inner().as_slice(),
+            err_encoding: err.encoding.as_option().map(encoding_parts),
             put_encoding: None,
             attachment: None,
             source_info: None,
@@ -350,7 +312,7 @@ impl<C: ReplySink, P: Storage> ReplyRegistry<C, P> {
     ) -> Result<(), Fallback> {
         let mut room = ReplyRoom::default();
         if let Some(reply) = lent_reply(response, spaces, &mut room)? {
-            self.fire_to(&reply, reach);
+            self.fire_to(&reply.record(), reach);
         }
         Ok(())
     }
@@ -367,7 +329,7 @@ impl<C: ReplySink, P: Storage> ReplyRegistry<C, P> {
         reach: Reach,
     ) {
         if let Some(inbound) = self.receive.project_response(&response.view, spaces) {
-            self.fire_to(&inbound, reach);
+            self.fire_to(&inbound.record(), reach);
         }
     }
 }
@@ -493,13 +455,11 @@ fn lent_reply<'r, 'f, PS: Storage, OS: Storage>(
         timestamp: body.timestamp,
         responder: super::response_responder(exts.responder.as_ref()),
         qos: crate::sample::extract_qos_in(exts.qos.as_ref()),
-        #[cfg(feature = "alloc")]
-        timestamp_hint: OnceCell::new(),
     }))
 }
 
 // The lent delivery against the owned one on the same wire record: every field
-// a sink can read through `ReplyView` must be the same, for every body kind, a
+// a sink can read off the record must be the same, for every body kind, a
 // keyexpr through either id space, one routing cannot place, and one past the
 // bounded buffer (the fallback). The allocation count of the path is the lwIP
 // harness's (`wz-session-lwip/tests/rx_frame_allocations.rs`). The lent record is read off
@@ -510,7 +470,7 @@ mod tests {
     use crate::driver_loop::InPlaceRecord;
     use crate::network_message::{parse_frame_payload, NetworkMessage};
     use crate::response_build::{ResponseErrBuilder, ResponseReplyBuilder};
-    use crate::sample::EncodingHint;
+    use crate::sample::{EncodingHint, TimestampHint};
     use alloc::string::String;
     use alloc::vec::Vec;
     use hashbrown::HashMap;
@@ -529,15 +489,14 @@ mod tests {
         ResponseRead { view, exts }
     }
 
-    /// Everything a sink can read through the view, as owned values.
+    /// Everything a sink can read off the record, as owned values.
     #[derive(Debug, Clone, PartialEq)]
     struct Seen {
         rid: crate::wire_id::RequestId,
         keyexpr: String,
         kind: ReplyKind,
         payload: Vec<u8>,
-        err_encoding: Option<(u32, Option<Vec<u8>>)>,
-        put_encoding: Option<(u32, Option<Vec<u8>>)>,
+        encoding: Option<(u32, Option<Vec<u8>>)>,
         attachment: Option<Vec<u8>>,
         source_info: Option<SourceInfo>,
         timestamp: Option<TimestampHint>,
@@ -549,29 +508,24 @@ mod tests {
         routed: bool,
     }
 
-    fn seen(view: &dyn ReplyView) -> Seen {
+    fn seen(reply: &ReplyRef<'_>) -> Seen {
         Seen {
-            rid: view.rid(),
-            keyexpr: String::from(view.keyexpr()),
-            kind: view.kind(),
-            payload: view.payload().to_vec(),
-            err_encoding: view
-                .err_encoding()
-                .map(|(id, s)| (id, s.map(<[u8]>::to_vec))),
-            put_encoding: view
-                .put_encoding()
-                .map(|(id, s)| (id, s.map(<[u8]>::to_vec))),
-            attachment: view.attachment().map(<[u8]>::to_vec),
-            source_info: view.source_info().cloned(),
-            timestamp: view
-                .timestamp_parts()
+            rid: reply.rid,
+            keyexpr: String::from(reply.keyexpr),
+            kind: reply.kind,
+            payload: reply.payload.to_vec(),
+            encoding: reply.encoding.map(|(id, s)| (id, s.map(<[u8]>::to_vec))),
+            attachment: reply.attachment.map(<[u8]>::to_vec),
+            source_info: reply.source_info.cloned(),
+            timestamp: reply
+                .timestamp
                 .map(|stamp| TimestampHint::new(stamp.time, stamp.zid).unwrap()),
-            responder: view.responder().map(|(zid, eid)| (zid.to_vec(), eid)),
-            qos: view.qos(),
+            responder: reply.responder.map(|(zid, eid)| (zid.to_vec(), eid)),
+            qos: reply.qos,
             #[cfg(feature = "pubsub-ts-stack")]
-            ts_stack: view.ts_stack().cloned(),
+            ts_stack: reply.ts_stack.cloned(),
             #[cfg(feature = "pubsub-ts-stack")]
-            routed: view.routed(),
+            routed: reply.routed,
         }
     }
 
@@ -664,7 +618,7 @@ mod tests {
             panic!("a reply lent where it lies");
         };
         let (mut registry, log) = recording();
-        assert_eq!(registry.dispatch_borrowed(&reply), 1);
+        assert_eq!(registry.dispatch_borrowed(&reply.record()), 1);
         assert_eq!(*log.lock().expect("not poisoned"), owned);
         let wire = unknown
             .try_as_borrowed()
@@ -933,13 +887,12 @@ mod tests {
     fn a_replys_repeated_extensions_are_delivered_lent_by_their_last_entries() {
         use crate::ext_header::network_eid::{QOS, RESPONDER};
         use crate::wire::WireStorage;
-        use sce_forge_runtime::codec::Bounded;
         use wz_codecs::ext_entry::{ExtEntryOwned, ExtEntryOwnedVariant};
         use wz_codecs::ext_zbuf::{ExtZbufOwned, ExtZbufValueField};
         use wz_codecs::ext_zint::ExtZint;
 
         let zbuf = |header: u8, bytes: &[u8]| {
-            let value = Bounded::new(bytes)
+            let value = sce_forge_runtime::codec::Bytes::try_from(bytes)
                 .expect("a test value is within the protocol's bound")
                 .store::<WireStorage, ExtZbufValueField>()
                 .expect("the heap holds a test value");
@@ -986,7 +939,8 @@ mod tests {
                 z64(QOS, 2),
             ])
             .expect("a chain of four entries is within its bound"),
-        );
+        )
+        .into();
         crate::ext_nodeid::sync_header_z(&mut response.header, true);
         match &mut response.body {
             crate::wire::ResponseOwnedVariant::CodecZenohReply(reply) => match &mut reply.body {

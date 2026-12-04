@@ -537,7 +537,7 @@ fn a_lent_alias_and_a_lent_subscriber_interest_are_kept_as_the_owned_ones_are() 
             .register_sink(
                 "i/**",
                 Locality::Any,
-                BoxedSink::new(|_sample: &dyn crate::sink::SampleView| {}),
+                BoxedSink::new(|_sample: &crate::sink::SampleRef<'_>| {}),
             )
             .expect("register a subscriber the interest can name");
     }

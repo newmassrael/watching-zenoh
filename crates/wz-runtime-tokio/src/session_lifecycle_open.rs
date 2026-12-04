@@ -246,18 +246,18 @@ mod tests {
             options: 0,
             psid,
             sn,
-            zid_len: Some(zid.len() as u64),
-            zid: Some(wz_session_core::codec_owned::owned_bytes(zid).unwrap()),
-            whatami: Some(2),
-            num_locators: None,
-            locators: None,
+            zid_len: Some(zid.len() as u64).into(),
+            zid: Some(wz_session_core::codec_owned::owned_bytes(zid).unwrap()).into(),
+            whatami: Some(2).into(),
+            num_locators: Default::default(),
+            locators: Default::default(),
             links_len: links.len() as u64,
             options_h: wz_codecs::linkstate::LinkstateOptionsH::NotH {
                 links: Bounded::new(
-                    links
-                        .iter()
-                        .map(|&psid| LinkstateLink { psid })
-                        .collect::<Vec<_>>(),
+                    sce_forge_runtime::codec::GrowVec::try_from_iter(
+                        links.iter().map(|&psid| LinkstateLink { psid }),
+                    )
+                    .expect("a fixture's links fit the list"),
                 )
                 .expect("a fixture's links are within the bound"),
             },
@@ -273,18 +273,20 @@ mod tests {
     fn flood(locs: &[&str]) -> LinkstateListOwned<Heap> {
         let mut peer = entry(2, 5, PEER_ZID, &[1]);
         if !locs.is_empty() {
-            peer.num_locators = Some(locs.len() as u64);
+            peer.num_locators = Some(locs.len() as u64).into();
             peer.locators = Some(
                 Bounded::new(
-                    locs.iter()
-                        .map(|s| LocatorOwned {
+                    sce_forge_runtime::codec::GrowVec::try_from_iter(locs.iter().map(|s| {
+                        LocatorOwned {
                             locator_len: s.len() as u64,
                             locator: wz_session_core::codec_owned::owned_string(s).unwrap(),
-                        })
-                        .collect::<Vec<_>>(),
+                        }
+                    }))
+                    .expect("a fixture's locators fit the list"),
                 )
                 .expect("a fixture's locators are within the bound"),
-            );
+            )
+            .into();
         }
         let entries = vec![
             entry(0, 1, SELF_ZID, &[]),
@@ -293,7 +295,11 @@ mod tests {
         ];
         LinkstateListOwned {
             num_link_states: entries.len() as u64,
-            link_states: Bounded::new(entries).expect("a fixture's entries are within the bound"),
+            link_states: Bounded::new(
+                sce_forge_runtime::codec::GrowVec::try_from_iter(entries)
+                    .expect("a fixture's entries fit the list"),
+            )
+            .expect("a fixture's entries are within the bound"),
         }
     }
 

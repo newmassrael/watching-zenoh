@@ -169,7 +169,7 @@ typedef struct zext_moved_replay_publisher_t {
  * ZEXT_ERR_UNSUPPORTED for a longer shape with a member this library does not
  * have; ZEXT_ERR_SYSTEM_OUT_OF_MEMORY for a size past what an object may
  * take. */
-#if defined(WZ_FEATURE_REPLAY_CACHE) && WZ_FEATURE_REPLAY_CACHE == 1
+#if defined(ZEXT_FEATURE_REPLAY_CACHE) && ZEXT_FEATURE_REPLAY_CACHE == 1
 ZEXT_API z_result_t ZEXT_CALL
 zext_replay_publisher_storage_size(const zext_replay_shape_t *shape,
                                    size_t *out);
@@ -240,7 +240,7 @@ ZEXT_API void ZEXT_CALL
 zext_internal_replay_publisher_null(zext_owned_replay_publisher_t *this_);
 ZEXT_API bool ZEXT_CALL zext_internal_replay_publisher_check(
     const zext_owned_replay_publisher_t *this_);
-#endif /* WZ_FEATURE_REPLAY_CACHE */
+#endif /* ZEXT_FEATURE_REPLAY_CACHE */
 
 /* One row of a subscriber's table of publishers. Its size is fixed with this
  * header, as zext_stream_slot_t's is. */
@@ -322,7 +322,7 @@ typedef struct zext_moved_replay_subscriber_t {
 
 /* No storage, a depth of 1, the querier's bound, stream 0, the library's
  * clock, and no deadlines. */
-#if defined(WZ_FEATURE_REPLAY_CACHE) && WZ_FEATURE_REPLAY_CACHE == 1
+#if defined(ZEXT_FEATURE_REPLAY_CACHE) && ZEXT_FEATURE_REPLAY_CACHE == 1
 ZEXT_API void ZEXT_CALL
 zext_replay_subscriber_options_default(zext_replay_subscriber_options_t *this_);
 
@@ -371,7 +371,7 @@ ZEXT_API void ZEXT_CALL
 zext_internal_replay_subscriber_null(zext_owned_replay_subscriber_t *this_);
 ZEXT_API bool ZEXT_CALL zext_internal_replay_subscriber_check(
     const zext_owned_replay_subscriber_t *this_);
-#endif /* WZ_FEATURE_REPLAY_CACHE */
+#endif /* ZEXT_FEATURE_REPLAY_CACHE */
 
 /* ================================================ pointer types of the doors (rule D1) */
 

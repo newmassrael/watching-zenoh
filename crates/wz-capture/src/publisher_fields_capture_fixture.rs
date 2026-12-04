@@ -524,7 +524,7 @@ fn the_tracked_publisher_fields_capture_reaches_the_consumer_surface() {
         seen.push((
             *priority,
             read_push_timestamp(push),
-            put.encoding.as_ref().map(EncodingHint::from_codec),
+            put.encoding.as_option().map(EncodingHint::from_codec),
         ));
     }
     assert_eq!(

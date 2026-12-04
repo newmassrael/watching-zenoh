@@ -170,7 +170,7 @@ pub fn hello_advances_window(exit_on_first: bool, locator_count: usize) -> bool 
 pub fn classify_ignored_scout_rx(zid: &[u8], datagram: &[u8]) -> ScoutRxIgnored {
     match parse_scouting(datagram) {
         Err(_) => ScoutRxIgnored::Undecodable,
-        Ok(ScoutingFrame::Scout { body, .. }) => match body.zid.as_ref() {
+        Ok(ScoutingFrame::Scout { body, .. }) => match body.zid.as_option() {
             Some(seen) if seen.as_ref() == zid => ScoutRxIgnored::SelfEcho,
             _ => ScoutRxIgnored::ForeignScout,
         },
@@ -179,7 +179,7 @@ pub fn classify_ignored_scout_rx(zid: &[u8], datagram: &[u8]) -> ScoutRxIgnored 
         // precondition above. The L flag clear and an empty list are the same
         // statement, so the decoded list is what is counted.
         Ok(ScoutingFrame::Hello { ref body, .. })
-            if body.locators.as_ref().map_or(0, |locs| locs.len()) == 0 =>
+            if body.locators.as_option().map_or(0, |locs| locs.len()) == 0 =>
         {
             ScoutRxIgnored::LocatorlessHello
         }
@@ -214,7 +214,7 @@ mod tests {
         scout.set_what(0x03);
         scout.set_i(true);
         scout.set_zid_len_m1((zid.len() - 1) as u8);
-        scout.zid = Some(wz_codecs::Bounded::new(zid).unwrap());
+        scout.zid = Some(sce_forge_runtime::codec::Bytes::try_from(zid).unwrap()).into();
         let mut wire = vec![crate::wire_const::S_MID_SCOUT];
         wire.extend_from_slice(&scout.encode_to_vec());
         wire
@@ -227,7 +227,7 @@ mod tests {
     fn the_fixture_really_carries_a_zid() {
         match parse_scouting(&scout_datagram(OUR_ZID)) {
             Ok(ScoutingFrame::Scout { body, .. }) => assert_eq!(
-                body.zid.as_ref().map(|z| z.as_ref().to_vec()),
+                body.zid.as_option().map(|z| z.as_ref().to_vec()),
                 Some(OUR_ZID.to_vec()),
             ),
             other => panic!("fixture must decode as a Scout, got {other:?}"),
@@ -303,19 +303,23 @@ mod tests {
             // reads back.
             cbyte: 0x01 | (((ZID.len() as u8) - 1) << 4),
             zid: crate::codec_owned::owned_bytes(ZID).unwrap(),
-            num_locators: (!locators.is_empty()).then_some(locators.len() as u64),
-            locators: (!locators.is_empty()).then(|| {
-                crate::held_list::held(
-                    locators
-                        .iter()
-                        .map(|l| LocatorOwned {
-                            locator_len: l.len() as u64,
-                            locator: crate::codec_owned::owned_string(l).unwrap(),
-                        })
-                        .collect(),
-                )
-                .expect("within the bound")
-            }),
+            num_locators: (!locators.is_empty())
+                .then_some(locators.len() as u64)
+                .into(),
+            locators: (!locators.is_empty())
+                .then(|| {
+                    crate::held_list::held(
+                        locators
+                            .iter()
+                            .map(|l| LocatorOwned {
+                                locator_len: l.len() as u64,
+                                locator: crate::codec_owned::owned_string(l).unwrap(),
+                            })
+                            .collect(),
+                    )
+                    .expect("within the bound")
+                })
+                .into(),
         };
         let body = owned
             .try_as_borrowed()

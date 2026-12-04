@@ -1216,14 +1216,14 @@ fn wire<S: wz_codecs::wireexpr::WireexprStorage>(
         WireexprOwnedVariant::WireexprNonlocal(w) => (
             w.id,
             w.suffix
-                .as_ref()
-                .map(|s| s.as_text().into_inner().to_string()),
+                .as_option()
+                .map(|s| s.as_text().into_inner().as_str().to_string()),
         ),
         WireexprOwnedVariant::WireexprLocal(w) => (
             w.id,
             w.suffix
-                .as_ref()
-                .map(|s| s.as_text().into_inner().to_string()),
+                .as_option()
+                .map(|s| s.as_text().into_inner().as_str().to_string()),
         ),
     };
     let scope = if id == 0 {
@@ -1290,7 +1290,7 @@ fn body_extensions<S: wz_codecs::ext_entry::ExtEntryStorage>(
             ExtEntryOwnedVariant::CodecZenohExtZbuf(z) => format!(
                 "{:#04x}:{:?}",
                 e.header,
-                String::from_utf8_lossy(z.value.as_bytes().into_inner())
+                String::from_utf8_lossy(z.value.as_bytes().into_inner().as_slice())
             ),
             _ => format!("{:#04x}", e.header),
         })
@@ -1343,14 +1343,15 @@ fn push_whole(p: &wz_session_core::wire::PushOwned, valued: bool) -> String {
         PushOwnedVariant::CodecZenohMsgPut(put) => format!(
             " put ts={} enc={} body{} payload={:?}",
             put.timestamp.is_some(),
-            put.encoding.as_ref().map_or_else(
+            put.encoding.as_option().map_or_else(
                 || String::from("none"),
                 |e| format!(
                     "{}+{:?}",
                     e.packed_id,
-                    e.schema
-                        .as_ref()
-                        .map(|s| String::from_utf8_lossy(s.as_bytes().into_inner()).into_owned())
+                    e.schema.as_option().map(|s| String::from_utf8_lossy(
+                        s.as_bytes().into_inner().as_slice()
+                    )
+                    .into_owned())
                 )
             ),
             // The chain other than the shared-memory marker, which the layout
@@ -1506,7 +1507,7 @@ fn render(
                                 // A Final has no body and, in both libraries, no
                                 // extension chain, so only the others are pinned.
                                 interest_headers.push((i.header, body.header));
-                                let key = match body.keyexpr.as_ref() {
+                                let key = match body.keyexpr.as_option() {
                                     Some(k) => wire(&mut names, k),
                                     None => String::from("(no key)"),
                                 };

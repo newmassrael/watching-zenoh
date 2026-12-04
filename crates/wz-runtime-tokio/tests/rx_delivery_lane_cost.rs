@@ -208,7 +208,7 @@ async fn measure(delivery: Delivery, n: u32, us: u64, payload: usize) -> Measure
         Delivery::Inline => {
             let sub = session
                 .declare_subscriber("demo/**", SubscribeOptions::default(), move |sample| {
-                    record(sample.payload())
+                    record(sample.payload)
                 })
                 .expect("declares");
             keep.push(Box::new(sub));
@@ -219,7 +219,7 @@ async fn measure(delivery: Delivery, n: u32, us: u64, payload: usize) -> Measure
                     "demo/**",
                     SubscribeOptions::default(),
                     wz_session_core::caps::DELIVERY_LANE_EVENTS,
-                    |sample| sample.payload().to_vec(),
+                    |sample| sample.payload.to_vec(),
                 )
                 .expect("declares");
             keep.push(Box::new(sub));
@@ -236,7 +236,7 @@ async fn measure(delivery: Delivery, n: u32, us: u64, payload: usize) -> Measure
                 .declare_subscriber_offloaded(
                     "demo/**",
                     SubscribeOptions::default().with_overload(overload),
-                    move |sample| record(sample.payload()),
+                    move |sample| record(sample.payload),
                 )
                 .expect("declares");
             offloaded = Some(sub);

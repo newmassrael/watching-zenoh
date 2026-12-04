@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use wz_capi_port::{SessionDrive, SessionEngine, SubscriberSink, WireKey};
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
-use wz_session_core::sink::SampleView;
+use wz_session_core::sink::SampleRef;
 
 use super::{open, until, CatchAll, Command, Engine, Router};
 use crate::{EngineHandle, EngineHold};
@@ -45,7 +45,7 @@ fn a_links_step_in_the_one_lock_form_waits_for_the_session() {
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |_: &dyn SampleView| {
+                sink: SubscriberSink::shared(move |_: &SampleRef<'_>| {
                     into.fetch_add(1, Ordering::SeqCst);
                 }),
             },
@@ -92,7 +92,7 @@ fn a_callback_in_the_one_lock_form_finds_the_session_free() {
     let sent = Arc::new(Mutex::new(Vec::new()));
     let sink = {
         let (watched, sent) = (watched.clone(), sent.clone());
-        SubscriberSink::shared(move |_: &dyn SampleView| {
+        SubscriberSink::shared(move |_: &SampleRef<'_>| {
             let Some(engine) = watched.get().and_then(EngineHandle::upgrade) else {
                 return;
             };
@@ -131,4 +131,217 @@ fn a_callback_in_the_one_lock_form_finds_the_session_free() {
     });
     router.send(Command::Close);
     SessionDrive::close(&*engine);
+}
+
+/// A subscriber's row handed a record as the one-lock read hands it out: every part as it was
+/// offered, read where it lies.
+mod rows {
+    use std::sync::{Arc, Mutex};
+
+    use wz_capi_port::{SubscriberSink, WireKey};
+    use wz_session_core::key_arena::{KeyArena, KeyRef, KeySpace};
+    use wz_session_core::limits::SessionLimits;
+    use wz_session_core::reliability::Reliability;
+    use wz_session_core::row_callback::RowCallback;
+    use wz_session_core::sample::{QosLevel, SampleKind, SourceInfo};
+    use wz_session_core::sink::SampleRef;
+
+    use crate::engine::{CallEnd, SubscriberCall, SubscriberRow};
+
+    /// A subscriber's row handing what it hears to `sink`, the timestamp shown when `expose`,
+    /// boxed so it lies where it is while a call of it runs.
+    fn row(sink: SubscriberSink, expose: bool) -> Box<SubscriberRow> {
+        Box::new(SubscriberRow::new(
+            WireKey::literal().into_anchor(),
+            sink,
+            expose,
+        ))
+    }
+
+    /// Hand `sample` to `row` by a call begun as the session's dispatch begins one, and end it.
+    fn hand(row: &SubscriberRow, sample: &SampleRef<'_>) {
+        let call = SubscriberCall::new(row.begin().expect("a live row begins a call"));
+        call.hand_pinned(sample);
+        assert!(
+            matches!(call.end(), CallEnd::Running),
+            "the row is not undeclared"
+        );
+    }
+
+    /// A put whose payload, attachment, encoding schema and timestamp id lie in `datagram` (its
+    /// first 7, 3, 4 and 3 bytes), at the data priority, with `source` beside it.
+    fn whole<'d>(datagram: &'d [u8], source: &'d SourceInfo) -> SampleRef<'d> {
+        SampleRef {
+            qos: Some(QosLevel::from_raw(5)),
+            attachment: Some(&datagram[7..10]),
+            source_info: Some(source),
+            timestamp: Some((42, &datagram[14..17])),
+            encoding: Some((7, Some(&datagram[10..14]))),
+            ..SampleRef::new(
+                "demo/a",
+                &datagram[..7],
+                SampleKind::Put,
+                Reliability::BestEffort,
+            )
+        }
+    }
+
+    /// A sample with every part, each lying in the datagram a link lends, is handed to its
+    /// subscriber with every part as it was offered, its payload read where it lies. Turned red by
+    /// a part the row drops, or a payload it reads anywhere but where it lies.
+    #[test]
+    fn a_lent_sample_is_handed_with_every_part_where_it_lies() {
+        type Seen = (
+            String,
+            Vec<u8>,
+            Option<Vec<u8>>,
+            Option<(u32, Option<Vec<u8>>)>,
+            usize,
+        );
+        let source = SourceInfo::new(&[9, 9], 3, 4);
+        let datagram = *b"payloadatttext\x01\x02\x03";
+        let seen: Arc<Mutex<Vec<Seen>>> = Arc::default();
+        let rest: Arc<Mutex<Vec<String>>> = Arc::default();
+        let row = {
+            let (seen, rest, source) = (seen.clone(), rest.clone(), source.clone());
+            row(
+                SubscriberSink::shared(move |view: &SampleRef<'_>| {
+                    seen.lock().unwrap().push((
+                        view.keyexpr.to_owned(),
+                        view.payload.to_vec(),
+                        view.attachment.map(<[u8]>::to_vec),
+                        view.encoding
+                            .map(|(id, schema)| (id, schema.map(<[u8]>::to_vec))),
+                        view.payload.as_ptr() as usize,
+                    ));
+                    let mut rest = rest.lock().unwrap();
+                    if view.kind != SampleKind::Put {
+                        rest.push("kind".to_owned());
+                    }
+                    if view.reliability != Reliability::BestEffort {
+                        rest.push("reliability".to_owned());
+                    }
+                    if view.qos != Some(QosLevel::from_raw(5)) {
+                        rest.push("qos".to_owned());
+                    }
+                    if view.timestamp != Some((42, &[1u8, 2, 3][..])) {
+                        rest.push("timestamp".to_owned());
+                    }
+                    if view.source_info != Some(&source) {
+                        rest.push("source info".to_owned());
+                    }
+                }),
+                true,
+            )
+        };
+        hand(&row, &whole(&datagram, &source));
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [(
+                "demo/a".to_owned(),
+                b"payload".to_vec(),
+                Some(b"att".to_vec()),
+                Some((7, Some(b"text".to_vec()))),
+                datagram.as_ptr() as usize
+            )]
+        );
+        assert_eq!(
+            *rest.lock().unwrap(),
+            Vec::<String>::new(),
+            "every part as offered"
+        );
+    }
+
+    /// A subscriber that does not see timestamps is handed the sample with no timestamp, and every
+    /// other part as it was offered; one that sees them, handed the same record, is handed the
+    /// timestamp. Turned red by a row that shows a timestamp it was declared not to see, or hides
+    /// another part with it.
+    #[test]
+    fn a_row_that_sees_no_timestamp_is_handed_every_other_part() {
+        type Seen = (bool, Option<Vec<u8>>, Option<(u32, Option<Vec<u8>>)>, bool);
+        let source = SourceInfo::new(&[9, 9], 3, 4);
+        let datagram = *b"payloadatttext\x01\x02\x03";
+        let sample = whole(&datagram, &source);
+        let seen: Arc<Mutex<Vec<Seen>>> = Arc::default();
+        let noting = |expose| {
+            let seen = seen.clone();
+            row(
+                SubscriberSink::shared(move |view: &SampleRef<'_>| {
+                    seen.lock().unwrap().push((
+                        view.timestamp.is_some(),
+                        view.attachment.map(<[u8]>::to_vec),
+                        view.encoding
+                            .map(|(id, schema)| (id, schema.map(<[u8]>::to_vec))),
+                        view.source_info.is_some(),
+                    ));
+                }),
+                expose,
+            )
+        };
+        let (shown, hidden) = (noting(true), noting(false));
+        hand(&shown, &sample);
+        hand(&hidden, &sample);
+        let (attachment, encoding) = (Some(b"att".to_vec()), Some((7u32, Some(b"text".to_vec()))));
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [
+                (true, attachment.clone(), encoding.clone(), true),
+                (false, attachment, encoding, true)
+            ]
+        );
+    }
+
+    /// A key arena of 256 bytes the test leaks, so it outlives every key of the test.
+    fn key_space() -> KeySpace {
+        let layout = std::alloc::Layout::new::<KeyArena<256>>();
+        // SAFETY: the layout is of a type of some bytes.
+        let block = unsafe { std::alloc::alloc_zeroed(layout) }.cast::<KeyArena<256>>();
+        // SAFETY: the zeroed block is a key arena not yet opened (`ZeroEmpty`), and it is never
+        // given back, so it lives as long as the test.
+        let arena = unsafe { block.as_mut() }.expect("the test allocator answers");
+        // SAFETY: the arena is leaked, so it neither moves nor is given back, and nothing but the
+        // space reaches it; it gave no space before.
+        unsafe { arena.space(SessionLimits::defaults().max_keyexpr_bytes_held()) }
+    }
+
+    /// A put of no payload whose keyexpr is the whole text of `key`, as a peer's alias read where
+    /// its row keeps it is.
+    fn held_sample(key: &KeyRef) -> SampleRef<'_> {
+        SampleRef {
+            held: Some(key),
+            ..SampleRef::new(key.as_str(), &[], SampleKind::Put, Reliability::BestEffort)
+        }
+    }
+
+    /// A key a sample names by a row of the session's key arena is read where the row's block lies,
+    /// by every subscriber handed it, with no copy of it made. Turned red by a row that copies the
+    /// key it hands on.
+    #[test]
+    fn a_held_key_is_read_where_its_block_lies() {
+        let keys = key_space();
+        let seen: Arc<Mutex<Vec<(String, usize)>>> = Arc::default();
+        let noting = || {
+            let seen = seen.clone();
+            row(
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    let key = sample.keyexpr;
+                    seen.lock()
+                        .unwrap()
+                        .push((key.to_owned(), key.as_ptr() as usize));
+                }),
+                true,
+            )
+        };
+        let (first, second) = (noting(), noting());
+        let key = keys.key("demo/alias").expect("room");
+        let at = key.as_str().as_ptr() as usize;
+        let sample = held_sample(&key);
+        hand(&first, &sample);
+        hand(&second, &sample);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [("demo/alias".to_owned(), at), ("demo/alias".to_owned(), at)],
+            "each subscriber reads the key where the block lies"
+        );
+    }
 }

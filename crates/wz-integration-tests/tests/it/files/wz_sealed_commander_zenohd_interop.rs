@@ -361,8 +361,8 @@ async fn ask_through(port: u16, key: &str, attachment: Option<&[u8]>) -> Vec<Vec
             .query(
                 key,
                 options,
-                move |reply: &dyn wz_session_core::reply_sink::ReplyView| {
-                    let _ = replied.send(reply.payload().to_vec());
+                move |reply: &wz_session_core::reply_sink::ReplyRef<'_>| {
+                    let _ = replied.send(reply.payload.to_vec());
                 },
                 move |_| {
                     let _ = ended.send(());

@@ -293,7 +293,9 @@ impl<S: ExtEntryStorage> ExtEntryView for ExtEntryOwned<S> {
 
     fn plain_zbuf(&self) -> Option<&[u8]> {
         match &self.body {
-            ExtEntryOwnedVariant::CodecZenohExtZbuf(z) => Some(z.value.as_bytes().into_inner()),
+            ExtEntryOwnedVariant::CodecZenohExtZbuf(z) => {
+                Some(z.value.as_bytes().into_inner().as_slice())
+            }
             _ => None,
         }
     }
@@ -325,7 +327,7 @@ impl ExtEntryView for wz_codecs::ext_entry::ExtEntryView<'_> {
     fn plain_zbuf(&self) -> Option<&[u8]> {
         use wz_codecs::ext_entry::ExtEntryViewVariant;
         match &self.body {
-            ExtEntryViewVariant::CodecZenohExtZbuf(z) => Some(z.value.into_inner()),
+            ExtEntryViewVariant::CodecZenohExtZbuf(z) => Some(z.value.into_inner().as_slice()),
             _ => None,
         }
     }
@@ -343,7 +345,7 @@ impl<'a> ExtEntryBytes<'a> for wz_codecs::ext_entry::ExtEntryView<'a> {
     fn plain_zbuf_in(&self) -> Option<&'a [u8]> {
         use wz_codecs::ext_entry::ExtEntryViewVariant;
         match &self.body {
-            ExtEntryViewVariant::CodecZenohExtZbuf(z) => Some(z.value.into_inner()),
+            ExtEntryViewVariant::CodecZenohExtZbuf(z) => Some(z.value.into_inner().as_slice()),
             _ => None,
         }
     }
@@ -388,7 +390,7 @@ mod query {
             match &self.body {
                 QueryExtEntryOwnedVariant::Default(arm) => match &arm.body().body {
                     QueryExtBodyVariantIn::CodecZenohExtZbuf(z) => {
-                        Some(z.value.as_bytes().into_inner())
+                        Some(z.value.as_bytes().into_inner().as_slice())
                     }
                     _ => None,
                 },
@@ -417,9 +419,9 @@ mod query {
                             schema: value
                                 .encoding
                                 .schema
-                                .as_ref()
-                                .map(|schema| schema.as_bytes().into_inner()),
-                            payload: value.payload.as_bytes().into_inner(),
+                                .as_option()
+                                .map(|schema| schema.as_bytes().into_inner().as_slice()),
+                            payload: value.payload.as_bytes().into_inner().as_slice(),
                         })
                     }
                     QueryValueZbufAfterShm::AfterShm { .. } => None,
@@ -434,7 +436,9 @@ mod query {
     fn view_plain_zbuf<'a>(body: &QueryExtEntryViewVariant<'a>) -> Option<&'a [u8]> {
         match body {
             QueryExtEntryViewVariant::Default(arm) => match &arm.body().body {
-                QueryExtBodyViewVariant::CodecZenohExtZbuf(z) => Some(z.value.into_inner()),
+                QueryExtBodyViewVariant::CodecZenohExtZbuf(z) => {
+                    Some(z.value.into_inner().as_slice())
+                }
                 _ => None,
             },
             QueryExtEntryViewVariant::CodecZenohQueryValueZbuf(_) => None,
@@ -451,8 +455,12 @@ mod query {
                 QueryValueZbufAfterShm::NotAfterShm { value } => {
                     Some(crate::encoding::ValueParts {
                         packed_id: value.encoding.packed_id,
-                        schema: value.encoding.schema.map(|schema| schema.into_inner()),
-                        payload: value.payload.into_inner(),
+                        schema: value
+                            .encoding
+                            .schema
+                            .as_option()
+                            .map(|schema| schema.into_inner().as_slice()),
+                        payload: value.payload.into_inner().as_slice(),
                     })
                 }
                 QueryValueZbufAfterShm::AfterShm { .. } => None,
@@ -525,7 +533,7 @@ mod query {
             match &ext.body {
                 QueryExtEntryOwnedVariant::CodecZenohQueryValueZbuf(z) => match &z.after_shm {
                     QueryValueZbufAfterShm::NotAfterShm { value } => {
-                        value.payload.as_bytes().into_inner().len()
+                        value.payload.as_bytes().into_inner().as_slice().len()
                     }
                     QueryValueZbufAfterShm::AfterShm { slices, .. } => {
                         crate::put_payload::slices_len(SceList::as_slice(slices.inner()))
@@ -541,7 +549,7 @@ mod query {
     #[cfg(feature = "alloc")]
     pub fn query_view_value_len(query: &wz_codecs::query::QueryView<'_>) -> usize {
         super::last_by_eid_in(
-            super::walked(query.extensions.as_deref()),
+            super::walked(query.extensions.as_option().map(core::ops::Deref::deref)),
             crate::ext_header::body_eid::QUERY_VALUE,
         )
         .map_or(0, |ext| match &ext.body {
@@ -577,12 +585,13 @@ mod query {
             ExtEntryOwnedVariant::CodecZenohExtZbuf(z)
                 if tag == crate::ext_header::body_eid::QUERY_VALUE =>
             {
-                let mut bytes =
-                    sce_forge_runtime::codec::SceCursor::new(z.value.as_bytes().into_inner());
+                let mut bytes = sce_forge_runtime::codec::SceCursor::new(
+                    z.value.as_bytes().into_inner().as_slice(),
+                );
                 let value = wz_codecs::query_value::QueryValueOwned::<S>::decode(&mut bytes)?;
                 QueryExtEntryOwnedVariant::CodecZenohQueryValueZbuf(QueryValueZbufOwned {
                     after_shm: QueryValueZbufAfterShm::NotAfterShm { value },
-                    slice_count: None,
+                    slice_count: Default::default(),
                 })
             }
             other => {

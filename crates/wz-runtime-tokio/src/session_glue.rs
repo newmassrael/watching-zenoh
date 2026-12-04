@@ -8005,8 +8005,8 @@ mod reconnect_tx_tests {
         // tagged with the get's interest_id, inside a Frame payload.
         let declare = wz_codecs::declare::DeclareOwned {
             header: wz_codecs::wire_const::N_MID_DECLARE,
-            interest_id: Some(14),
-            extensions: None,
+            interest_id: Some(14).into(),
+            extensions: Default::default(),
             body: wz_codecs::declare::DeclareOwnedVariant::CodecZenohDeclFinal(
                 wz_codecs::lent::DeclFinal::default()
                     .try_into_owned_in::<sce_forge_runtime::codec::Heap>()
@@ -8150,9 +8150,9 @@ mod reconnect_tx_tests {
                 .first()
             {
                 Some(NetworkMessage::Declare(d)) => match &d.body {
-                    DeclareOwnedVariant::CodecZenohDeclQueryable(q) => {
-                        read_queryable_info(q.extensions.as_deref())
-                    }
+                    DeclareOwnedVariant::CodecZenohDeclQueryable(q) => read_queryable_info(
+                        wz_session_core::held_list::HeldList::entries(&q.extensions),
+                    ),
                     _ => panic!("not a DeclareQueryable"),
                 },
                 other => panic!("expected a Declare, got {other:?}"),
@@ -8328,8 +8328,8 @@ mod reconnect_tx_tests {
         use wz_session_core::network_message::NetworkMessage;
         let declare = wz_codecs::declare::DeclareOwned {
             header: wz_codecs::wire_const::N_MID_DECLARE,
-            interest_id,
-            extensions: None,
+            interest_id: interest_id.into(),
+            extensions: Default::default(),
             body: wz_codecs::declare::DeclareOwnedVariant::CodecZenohDeclFinal(
                 wz_codecs::lent::DeclFinal::default()
                     .try_into_owned_in::<sce_forge_runtime::codec::Heap>()

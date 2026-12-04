@@ -141,10 +141,10 @@ fn layer3_init_body_s0_a0() {
     let wz = InitBody {
         version: input.version,
         cbyte,
-        zid: wz_codecs::Bounded::new(input.zid).unwrap(),
+        zid: wz_codecs::Bytes::try_from(input.zid).unwrap(),
         s: None,
-        cookie_len: None,
-        cookie: None,
+        cookie_len: Default::default(),
+        cookie: Default::default(),
     }
     .encode_to_vec();
     let pico = zenoh_pico_encode_init(&input);
@@ -170,13 +170,13 @@ fn layer3_init_body_s1_a0() {
     let wz = InitBody {
         version: input.version,
         cbyte,
-        zid: wz_codecs::Bounded::new(input.zid).unwrap(),
+        zid: wz_codecs::Bytes::try_from(input.zid).unwrap(),
         s: Some(InitBodyS {
             sn_res,
             batch_size: input.batch_size,
         }),
-        cookie_len: None,
-        cookie: None,
+        cookie_len: Default::default(),
+        cookie: Default::default(),
     }
     .encode_to_vec();
     let pico = zenoh_pico_encode_init(&input);
@@ -202,10 +202,10 @@ fn layer3_init_body_s0_a1() {
     let wz = InitBody {
         version: input.version,
         cbyte,
-        zid: wz_codecs::Bounded::new(input.zid).unwrap(),
+        zid: wz_codecs::Bytes::try_from(input.zid).unwrap(),
         s: None,
-        cookie_len: Some(cookie.len() as u64),
-        cookie: Some(wz_codecs::Bounded::new(cookie.as_slice()).unwrap()),
+        cookie_len: Some(cookie.len() as u64).into(),
+        cookie: Some(wz_codecs::Bytes::try_from(cookie.as_slice()).unwrap()).into(),
     }
     .encode_to_vec();
     let pico = zenoh_pico_encode_init(&input);
@@ -232,13 +232,13 @@ fn layer3_init_body_s1_a1() {
     let wz = InitBody {
         version: input.version,
         cbyte,
-        zid: wz_codecs::Bounded::new(input.zid).unwrap(),
+        zid: wz_codecs::Bytes::try_from(input.zid).unwrap(),
         s: Some(InitBodyS {
             sn_res,
             batch_size: input.batch_size,
         }),
-        cookie_len: Some(cookie.len() as u64),
-        cookie: Some(wz_codecs::Bounded::new(cookie.as_slice()).unwrap()),
+        cookie_len: Some(cookie.len() as u64).into(),
+        cookie: Some(wz_codecs::Bytes::try_from(cookie.as_slice()).unwrap()).into(),
     }
     .encode_to_vec();
     let pico = zenoh_pico_encode_init(&input);

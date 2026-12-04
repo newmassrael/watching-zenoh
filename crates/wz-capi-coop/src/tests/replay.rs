@@ -15,7 +15,7 @@ use wz_capi_port::{EntityRow, PeerLists, SessionDrive, SessionEngine, Subscriber
 use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
 use wz_session_core::replay_pacing::ReplayPacing;
-use wz_session_core::sink::SampleView;
+use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
 use super::{config, open_with, router_port, until, CatchAll, Command, Engine, Router, ROUTER_ZID};
@@ -33,7 +33,7 @@ fn subscribe<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(|_: &dyn SampleView| {}),
+                sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
             },
         )
         .expect("a session with ids left declares")
@@ -386,7 +386,7 @@ fn the_replay_tells_a_key_expression_before_the_subscriber_that_names_it() {
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(|_: &dyn SampleView| {}),
+                sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
             },
         )
         .expect("a session with ids left declares")

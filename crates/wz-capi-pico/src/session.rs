@@ -73,7 +73,7 @@ use wz_capi_port::ReadTaskStartRefused;
 #[cfg(any(feature = "engine-tokio", feature = "tls-mbedtls"))]
 use wz_platform::tls_material::SessionTls;
 use wz_session_core::limits::SessionLimits;
-use wz_session_core::policy::{SessionPolicy, SnResolution};
+use wz_session_core::policy::{Original, SessionPolicy, SnResolution};
 use wz_session_core::session_init_params::{KeepAliveConf, LinkRxConf, TxQueueConf};
 use wz_session_core::WhatAmI;
 
@@ -246,6 +246,47 @@ fn pico_link_rx(policy: &SessionPolicy, limits: &SessionLimits) -> LinkRxConf {
     }
 }
 
+/// The most gets a session of this ABI on the tokio engine holds pending, as the door's places
+/// bounded them before the engine held them: a library whose objects lie in the pools
+/// (`object-pool`) holds the session's limits within the build's values, the number its pool of
+/// gets was laid out by, and refuses a get past it as zenoh-pico refuses one it has no room to
+/// register; a library whose objects are the heap's holds as many as the heap does.
+#[cfg(feature = "engine-tokio")]
+fn pico_pending_gets(limits: &SessionLimits) -> wz_capi_core::pending_gets::PendingGetBounds {
+    if cfg!(feature = "object-pool") {
+        wz_capi_core::pending_gets::PendingGetBounds::of_limits(limits)
+    } else {
+        wz_capi_core::pending_gets::PendingGetBounds::UNBOUNDED
+    }
+}
+
+#[cfg(all(test, feature = "engine-tokio"))]
+mod pending_gets_tests {
+    use super::*;
+
+    /// A library whose objects are the heap's bounds no pending get, so a session asks more gets
+    /// at once than the pool of gets of a library of the pools held; one of the pools holds the
+    /// session's limits within the build's values. Turned red by a heap library given a bound, or a
+    /// library of the pools given none.
+    #[test]
+    fn the_heap_library_bounds_no_pending_get_and_the_pools_library_its_limits() {
+        let limits = SessionLimits::defaults();
+        let bounds = pico_pending_gets(&limits);
+        if cfg!(feature = "object-pool") {
+            assert_eq!(
+                bounds,
+                wz_capi_core::pending_gets::PendingGetBounds::of_limits(&limits)
+            );
+            assert!(bounds.queries.is_some(), "the pools hold a bound");
+        } else {
+            assert_eq!(
+                bounds,
+                wz_capi_core::pending_gets::PendingGetBounds::UNBOUNDED
+            );
+        }
+    }
+}
+
 /// How long a listening session of this ABI gives an inbound link, pico's
 /// `Z_TRANSPORT_ACCEPT_TIMEOUT` as the open's snapshot `limits` holds it
 /// (`PICO_ACCEPT_TIMEOUT_MS`). pico bounds no count of pending accepts (it accepts one link at a
@@ -400,13 +441,18 @@ pub(crate) fn resolve_snapshots(
     Ok((policy, limits))
 }
 
-/// The policies a session of this ABI opens under before its config states any: the build's, as
-/// no document reaches a build. The base a config's doors compose over ([`compose_snapshots`]) and
-/// the policy every region the build lays out when it is compiled is laid out under
-/// (`preset_shapes`), read in this one place so that a session whose config states no policy is
-/// of its region's shape.
-const fn opening_policy() -> SessionPolicy {
-    SessionPolicy::defaults()
+/// The upstream implementation this ABI stands in for: a session it opens starts from that
+/// implementation's own behaviour where the build and the config state nothing
+/// ([`SessionPolicy::of_original`]), so a plain build runs as zenoh-pico does.
+pub(crate) const STANDS_IN_FOR: Original = Original::ZenohPico;
+
+/// The policies a session of this ABI opens under before its config states any: zenoh-pico's own
+/// where the build states none, as no document reaches a build. The base a config's doors compose
+/// over ([`compose_snapshots`]) and the policy every region the build lays out when it is compiled
+/// is laid out under (`preset_shapes`), read in this one place so that a session whose config
+/// states no policy is of its region's shape.
+pub(crate) const fn opening_policy() -> SessionPolicy {
+    SessionPolicy::of_original(STANDS_IN_FOR)
 }
 
 /// The policies a session opens under ([`opening_policy`]) with `policies` written over them,
@@ -488,7 +534,7 @@ mod opening_limits_tests {
 pub(crate) fn resolve_policy(
     policies: &PolicyStatements,
 ) -> Result<wz_session_core::policy_document::Resolved, ZResult> {
-    policies.compose(SessionPolicy::defaults())
+    policies.compose(opening_policy())
 }
 
 /// pico's transmit model and the width of the sequence numbers its handshake advertises, under
@@ -3109,10 +3155,7 @@ unsafe fn open_on_tokio(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRe
             // zenoh-pico reads which reply keys a query accepts by its bare `_anyke` alone, and
             // judges each token of a liveliness get against its key.
             reply_keys: wz_session_core::reply_acceptance::ReplyKeyDialect::Pico,
-            // zenoh-pico refuses a pending get it has no room for, and the engine holds the
-            // number the cooperative engine's tables are laid out by: the gets a door asks keep
-            // no place of the door's to bound them.
-            pending_gets: wz_capi_core::pending_gets::PendingGetBounds::of_limits(&limits),
+            pending_gets: pico_pending_gets(&limits),
             // zenoh-pico has no gossip: its peers are introduced by scouting alone.
             gossip: None,
             // Its one listener's bind failing has always failed the open, at the first attempt.

@@ -84,8 +84,8 @@
 // `reply_sink`). The test module imports `Box` itself.
 // R311gb (Track 2) — `String` / `Vec` / `ToString` back the `alloc`-gated
 // owned retention form (`InboundReply` / `InboundReplyBody` +
-// `from_view`); the no-alloc control plane stores only `Pending` rows in a
-// `BoundedVec` and fires through the borrowed `ReplyView` seam, so the
+// `from_record`); the no-alloc control plane stores only `Pending` rows in a
+// `BoundedVec` and fires through the borrowed `ReplyRef` record, so the
 // owned-collection imports are `alloc`-gated.
 // Not every build reads a held chain here: the arms that do are gated on the body codecs.
 #[cfg(feature = "storage-profile")]
@@ -175,15 +175,15 @@ use crate::network_message::NetworkMessage;
 #[cfg(all(feature = "query-queryable", feature = "alloc"))]
 use crate::query::{QueryReply, ReplyBody};
 // R311gb (Track 2) — the model-B reply seam. `ReplySink` (the bound on
-// the generic `ReplyRegistry<C>` pending store) + `ReplyView` (the
-// accessor contract the no-heap `dispatch_borrowed` / `fire_replies_for`
-// pass as `&dyn ReplyView`) are unconditional (no_std-safe in
+// the generic `ReplyRegistry<C>` pending store) + `ReplyRef` (the
+// record the no-heap `dispatch_borrowed` / `fire_replies_for`
+// pass) are unconditional (no_std-safe in
 // `reply_sink`). `ReplyKind` is read only by the `alloc` owned-retention
 // `InboundReply` impl, and `BoxedReplySink` is the AP closure adapter, so
 // those two carry the `alloc` gate.
 #[cfg(feature = "alloc")]
 use crate::reply_sink::{BoxedReplySink, ConsolidatingSink, ReplyKind};
-use crate::reply_sink::{ReplySink, ReplyView};
+use crate::reply_sink::{ReplyRef, ReplySink};
 
 /// Body arm of an inbound reply record. Mirrors the producer-side
 /// `QueryReply` enum but inverted for
@@ -291,7 +291,7 @@ pub enum InboundReplyBody {
 /// [`SubscriberRegistry`](crate::pubsub::SubscriberRegistry) does
 /// for Push, or peer-aliased prefix + suffix concatenation).
 // R311gb (Track 2) — owned reply record (the AP retention form);
-// `alloc`-gated. The no-alloc fire path delivers `&dyn ReplyView`.
+// `alloc`-gated. The no-alloc fire path delivers `&ReplyRef<'_>`.
 #[cfg(feature = "alloc")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InboundReply {
@@ -343,7 +343,7 @@ pub struct ReplyStamp {
 #[cfg(feature = "alloc")]
 impl ReplyStamp {
     /// What the record of a reply holds, to be kept past its borrow.
-    fn of(record: &crate::value_records::ReplyRef<'_>) -> Self {
+    fn of(record: &ReplyRef<'_>) -> Self {
         #[cfg(feature = "pubsub-ts-stack")]
         {
             Self {
@@ -376,145 +376,91 @@ impl ReplyStamp {
     }
 }
 
-/// R311gb-3c — connect the owned [`InboundReply`] (the AP retention form)
-/// to the [`ReplyView`] accessor contract so the reply registry
-/// dispatches through the `&dyn ReplyView` seam (model B). The owned
-/// `InboundReplyBody` enum is projected to the flat accessor surface:
-/// `kind` reads the discriminant, `payload` borrows the body bytes (empty
-/// for Del), `err_encoding` borrows the Err encoding hint (None for
-/// Put / Del).
+/// The owned [`InboundReply`] (the AP retention form) hands the record a get's sink reads, every
+/// field borrowed from it: the body's arm is the record's kind, its bytes the payload (empty for a
+/// Del), and its encoding the record's for a Put and an Err.
 #[cfg(feature = "alloc")]
-impl ReplyView for InboundReply {
-    fn rid(&self) -> crate::wire_id::RequestId {
-        self.rid
-    }
-    fn keyexpr(&self) -> &str {
-        &self.keyexpr_literal
-    }
-    fn kind(&self) -> ReplyKind {
-        match &self.body {
-            InboundReplyBody::Put { .. } => ReplyKind::Put,
-            InboundReplyBody::Del { .. } => ReplyKind::Del,
-            InboundReplyBody::Err { .. } => ReplyKind::Err,
-        }
-    }
-    fn payload(&self) -> &[u8] {
-        match &self.body {
-            InboundReplyBody::Put { payload, .. } => payload,
-            InboundReplyBody::Del { .. } => &[],
-            InboundReplyBody::Err { payload, .. } => payload,
-        }
-    }
-    fn err_encoding(&self) -> Option<(u32, Option<&[u8]>)> {
-        match &self.body {
-            InboundReplyBody::Err { encoding, .. } => encoding
+impl InboundReply {
+    /// The reply as the record a get's sink is handed.
+    pub fn record(&self) -> ReplyRef<'_> {
+        let (kind, payload, encoding, attachment, source_info, timestamp, payload_shared) =
+            match &self.body {
+                InboundReplyBody::Put {
+                    payload,
+                    attachment,
+                    encoding,
+                    source_info,
+                    timestamp,
+                } => (
+                    ReplyKind::Put,
+                    payload.as_slice(),
+                    encoding.as_ref(),
+                    attachment.as_ref(),
+                    source_info.as_ref(),
+                    timestamp.as_ref(),
+                    Some(payload),
+                ),
+                // R311y769 — BOTH data arms carry an attachment; only `Err` has no slot for
+                // one (zenoh's `_z_err_encode` emits none).
+                InboundReplyBody::Del {
+                    attachment,
+                    source_info,
+                    timestamp,
+                } => (
+                    ReplyKind::Del,
+                    &[][..],
+                    None,
+                    attachment.as_ref(),
+                    source_info.as_ref(),
+                    timestamp.as_ref(),
+                    None,
+                ),
+                // An Err reply has no inline push body, so no slot for a stamp or a source.
+                InboundReplyBody::Err { encoding, payload } => (
+                    ReplyKind::Err,
+                    payload.as_slice(),
+                    encoding.as_ref(),
+                    None,
+                    None,
+                    None,
+                    None,
+                ),
+            };
+        ReplyRef {
+            encoding: encoding.map(|(id, schema)| (*id, schema.as_deref())),
+            attachment: attachment.map(crate::link::RxBytes::as_slice),
+            source_info,
+            timestamp: timestamp.map(crate::reply_stage::TimestampParts::of),
+            qos: self.qos,
+            responder: self
+                .responder
                 .as_ref()
-                .map(|(id, schema)| (*id, schema.as_deref())),
-            _ => None,
+                .map(|(zid, eid)| (zid.as_slice(), *eid)),
+            payload_shared,
+            attachment_shared: attachment,
+            #[cfg(feature = "pubsub-ts-stack")]
+            ts_stack: self.stamp.ts_stack.as_ref(),
+            #[cfg(feature = "pubsub-ts-stack")]
+            routed: self.stamp.routed,
+            ..ReplyRef::new(self.rid, &self.keyexpr_literal, kind, payload)
         }
-    }
-    fn attachment(&self) -> Option<&[u8]> {
-        match &self.body {
-            // R311y769 — BOTH data arms. The `_ => None` this replaces was the
-            // reason a Del reply's attachment was unreachable even once the
-            // decode existed; only `Err` genuinely has no attachment slot
-            // (zenoh's `_z_err_encode` emits none).
-            InboundReplyBody::Put { attachment, .. } | InboundReplyBody::Del { attachment, .. } => {
-                attachment.as_deref()
-            }
-            InboundReplyBody::Err { .. } => None,
-        }
-    }
-    fn put_encoding(&self) -> Option<(u32, Option<&[u8]>)> {
-        match &self.body {
-            InboundReplyBody::Put { encoding, .. } => encoding
-                .as_ref()
-                .map(|(id, schema)| (*id, schema.as_deref())),
-            _ => None,
-        }
-    }
-    fn source_info(&self) -> Option<&crate::sample::SourceInfo> {
-        match &self.body {
-            InboundReplyBody::Put { source_info, .. }
-            | InboundReplyBody::Del { source_info, .. } => source_info.as_ref(),
-            InboundReplyBody::Err { .. } => None,
-        }
-    }
-    fn timestamp(&self) -> Option<&crate::sample::TimestampHint> {
-        match &self.body {
-            InboundReplyBody::Put { timestamp, .. } | InboundReplyBody::Del { timestamp, .. } => {
-                timestamp.as_ref()
-            }
-            // An Err reply has no inline push body, so no T-flag slot exists to
-            // carry a stamp — the Err arm mirrors `source_info`'s.
-            InboundReplyBody::Err { .. } => None,
-        }
-    }
-    fn timestamp_parts(&self) -> Option<crate::reply_stage::TimestampParts<'_>> {
-        ReplyView::timestamp(self).map(crate::reply_stage::TimestampParts::of)
-    }
-    fn payload_shared(&self) -> Option<&crate::link::RxBytes> {
-        match &self.body {
-            InboundReplyBody::Put { payload, .. } => Some(payload),
-            InboundReplyBody::Del { .. } | InboundReplyBody::Err { .. } => None,
-        }
-    }
-    fn attachment_shared(&self) -> Option<&crate::link::RxBytes> {
-        match &self.body {
-            InboundReplyBody::Put { attachment, .. } | InboundReplyBody::Del { attachment, .. } => {
-                attachment.as_ref()
-            }
-            InboundReplyBody::Err { .. } => None,
-        }
-    }
-    fn responder(&self) -> Option<(&[u8], u32)> {
-        self.responder
-            .as_ref()
-            .map(|(zid, eid)| (zid.as_slice(), *eid))
-    }
-    fn qos(&self) -> Option<crate::sample::QosLevel> {
-        self.qos
-    }
-    #[cfg(feature = "pubsub-ts-stack")]
-    fn ts_stack(&self) -> Option<&crate::ts_stack::TsStack> {
-        self.stamp.ts_stack.as_ref()
-    }
-    #[cfg(feature = "pubsub-ts-stack")]
-    fn routed(&self) -> bool {
-        self.stamp.routed
     }
 }
 
 #[cfg(feature = "alloc")]
 impl InboundReply {
-    /// R311gb-3c — materialise an owned `InboundReply` from any
-    /// [`ReplyView`] (the retention form of the borrowed delivery
-    /// currency). The `Sample::from_view` analogue on the reply plane:
-    /// the seam delivers `&dyn ReplyView`, so a consumer (or a test) that
-    /// needs to keep a reply past the `on_reply` call copies it out
-    /// through this constructor. AP-only (it allocates the owned payload /
-    /// keyexpr); an MCU sink retains nothing or uses a pool slot instead.
-    ///
-    /// A Put reply's payload is copied unless the view holds it as shareable
-    /// bytes ([`ReplyView::payload_shared`]), as the view of a received reply
-    /// does: then the retained reply is a second reference to the storage the
-    /// frame arrived in.
-    pub fn from_view(view: &dyn ReplyView) -> Self {
-        Self::from_record(&crate::value_records::ReplyRef::of(view))
-    }
-
-    /// Keep the reply `record` is: every part copied, or a second reference taken to the storage
-    /// a part lies in where the record names it (`payload_shared`, `attachment_shared`). The
-    /// owned timestamp hint is made from the record's parts.
-    pub fn from_record(record: &crate::value_records::ReplyRef<'_>) -> Self {
+    /// Keep the reply `record` is past the call it was lent for: every part copied, or a second
+    /// reference taken to the storage a part lies in where the record names it (`payload_shared`,
+    /// `attachment_shared`), as a received reply's record does. The owned timestamp hint is made
+    /// from the record's parts. AP-only (it allocates the owned keyexpr and what it copies); an
+    /// MCU sink retains nothing or uses a pool slot instead.
+    pub fn from_record(record: &ReplyRef<'_>) -> Self {
         let attachment = record.attachment_shared.cloned().or_else(|| {
             record
                 .attachment
                 .map(|bytes| crate::link::RxBytes::from(bytes.to_vec()))
         });
-        let timestamp = record
-            .timestamp
-            .and_then(|stamp| crate::sample::TimestampHint::new(stamp.time, stamp.zid));
+        let timestamp = record.timestamp_hint();
         let encoding = record
             .encoding
             .map(|(id, schema)| (id, schema.map(<[u8]>::to_vec)));
@@ -708,7 +654,7 @@ fn put_reply_attachment(put: &crate::wire::parts::MsgPutOwned) -> Option<crate::
 fn del_reply_attachment(del: &crate::wire::parts::MsgDelOwned) -> Option<crate::link::RxBytes> {
     #[cfg(feature = "pubsub-attachment")]
     {
-        del.extensions.as_ref().and_then(|exts| {
+        del.extensions.as_option().and_then(|exts| {
             crate::attachment::decode_attachment_ext_shared(
                 exts,
                 crate::attachment::ATTACHMENT_EXT_ID_DEL,
@@ -805,12 +751,12 @@ fn reply_body_timestamp(
 fn put_reply_encoding(put: &crate::wire::parts::MsgPutOwned) -> Option<(u32, Option<Vec<u8>>)> {
     #[cfg(feature = "pubsub-encoding")]
     {
-        put.encoding.as_ref().map(|e| {
+        put.encoding.as_option().map(|e| {
             (
                 e.packed_id,
                 e.schema
-                    .as_ref()
-                    .map(|s| s.as_bytes().into_inner().to_vec()),
+                    .as_option()
+                    .map(|s| s.as_bytes().into_inner().as_slice().to_vec()),
             )
         })
     }
@@ -859,7 +805,7 @@ impl From<QueryReply> for InboundReply {
                 // loopback path unable to represent what the wire path emits.
                 timestamp,
                 // The responder is the envelope's identity, and a requester of this
-                // session is shown it as one of another session is, by `ReplyView`.
+                // session is shown it as one of another session is, in its record.
                 responder,
                 attachment,
                 // R311y78 — surface the recovery source_info (id 0x01) onto the
@@ -996,9 +942,9 @@ fn local_stamp(
 /// same features, with no copy of the keyexpr, the payload or a side-band made to hand it.
 ///
 /// A buffer of shared memory is held as the page it lends a receiver of this session, as the
-/// projection holds it, so a requester that keeps the reply ([`InboundReply::from_view`]) takes a
+/// projection holds it, so a requester that keeps the reply ([`InboundReply::from_record`]) takes a
 /// second reference to the page. Any other payload and attachment are lent and not shareable
-/// ([`ReplyView::payload_shared`] answers `None`), so a requester that keeps the reply copies
+/// (the record's `payload_shared` is `None`), so a requester that keeps the reply copies
 /// them, as the projection copied them before handing them over: either way what is kept is the
 /// requester's own and outlives the responder's buffer.
 #[cfg(all(feature = "query-queryable", feature = "alloc"))]
@@ -1043,107 +989,79 @@ impl<'a> LocalReplyView<'a> {
     }
 }
 
-// A side-band a build does not carry is left to the trait's own answer, `None`, as the projection
-// leaves it out under the same feature.
+// A side-band a build does not carry is left out, as the projection leaves it out under the same
+// feature.
 #[cfg(all(feature = "query-queryable", feature = "alloc"))]
-impl ReplyView for LocalReplyView<'_> {
-    fn rid(&self) -> crate::wire_id::RequestId {
-        self.parts.rid
-    }
-    fn keyexpr(&self) -> &str {
-        self.parts.keyexpr
-    }
-    fn kind(&self) -> ReplyKind {
+impl LocalReplyView<'_> {
+    /// The reply as the record a get's sink is handed, every field borrowed from the parts.
+    pub fn record(&self) -> ReplyRef<'_> {
         use crate::reply_stage::{PartsBody, PartsKind};
-        match &self.parts.kind {
-            PartsKind::Reply {
-                body: PartsBody::Del,
-                ..
-            } => ReplyKind::Del,
-            PartsKind::Reply { .. } => ReplyKind::Put,
-            #[cfg(feature = "query-reply-err")]
-            PartsKind::Err { .. } => ReplyKind::Err,
-        }
-    }
-    fn payload(&self) -> &[u8] {
-        use crate::reply_stage::{PartsBody, PartsKind};
-        match &self.parts.kind {
+        let (kind, payload): (ReplyKind, &[u8]) = match &self.parts.kind {
             PartsKind::Reply { body, .. } => match body {
-                PartsBody::Put(payload) => payload,
-                PartsBody::Del => &[],
+                PartsBody::Put(payload) => (ReplyKind::Put, payload),
+                PartsBody::Del => (ReplyKind::Del, &[]),
                 #[cfg(feature = "transport-shm")]
-                PartsBody::Shared(handle) => match &self.shared {
-                    Some(page) => page.as_slice(),
-                    None => handle.bytes(),
-                },
+                PartsBody::Shared(handle) => (
+                    ReplyKind::Put,
+                    match &self.shared {
+                        Some(page) => page.as_slice(),
+                        None => handle.bytes(),
+                    },
+                ),
             },
             #[cfg(feature = "query-reply-err")]
-            PartsKind::Err { payload, .. } => payload,
-        }
-    }
-    fn err_encoding(&self) -> Option<(u32, Option<&[u8]>)> {
-        // The responder names the id and the schema apart; a reply read off the wire says them as
-        // the codec does, the id shifted over the bit that tells whether a schema follows.
-        #[cfg(feature = "query-reply-err")]
-        if let crate::reply_stage::PartsKind::Err { encoding, .. } = &self.parts.kind {
-            return encoding.map(|(id, schema)| ((id << 1) | u32::from(schema.is_some()), schema));
-        }
-        None
-    }
-    #[cfg(feature = "pubsub-attachment")]
-    fn attachment(&self) -> Option<&[u8]> {
-        match &self.parts.kind {
-            crate::reply_stage::PartsKind::Reply { attachment, .. } => *attachment,
+            PartsKind::Err { payload, .. } => (ReplyKind::Err, payload),
+        };
+        let encoding = match &self.parts.kind {
+            // The responder names the id and the schema apart; a reply read off the wire says
+            // them as the codec does, the id shifted over the bit that tells whether a schema
+            // follows.
             #[cfg(feature = "query-reply-err")]
-            crate::reply_stage::PartsKind::Err { .. } => None,
-        }
-    }
-    #[cfg(feature = "pubsub-encoding")]
-    fn put_encoding(&self) -> Option<(u32, Option<&[u8]>)> {
-        use crate::reply_stage::{PartsBody, PartsKind};
-        match &self.parts.kind {
-            PartsKind::Reply {
-                body: PartsBody::Del,
-                ..
-            } => None,
-            PartsKind::Reply { encoding, .. } => {
+            PartsKind::Err { encoding, .. } => {
+                encoding.map(|(id, schema)| ((id << 1) | u32::from(schema.is_some()), schema))
+            }
+            #[cfg(feature = "pubsub-encoding")]
+            PartsKind::Reply { encoding, .. } if kind == ReplyKind::Put => {
                 encoding.map(|encoding| (encoding.packed_id, encoding.schema))
             }
+            PartsKind::Reply { .. } => None,
+        };
+        #[cfg(feature = "pubsub-attachment")]
+        let attachment = match &self.parts.kind {
+            PartsKind::Reply { attachment, .. } => *attachment,
             #[cfg(feature = "query-reply-err")]
             PartsKind::Err { .. } => None,
-        }
-    }
-    #[cfg(feature = "reply-source-info")]
-    fn source_info(&self) -> Option<&crate::sample::SourceInfo> {
-        match &self.parts.kind {
-            crate::reply_stage::PartsKind::Reply { source_info, .. } => *source_info,
+        };
+        #[cfg(not(feature = "pubsub-attachment"))]
+        let attachment = None;
+        #[cfg(feature = "reply-source-info")]
+        let source_info = match &self.parts.kind {
+            PartsKind::Reply { source_info, .. } => *source_info,
             #[cfg(feature = "query-reply-err")]
-            crate::reply_stage::PartsKind::Err { .. } => None,
-        }
-    }
-    #[cfg(feature = "pubsub-timestamp")]
-    fn timestamp(&self) -> Option<&crate::sample::TimestampHint> {
-        self.timestamp.as_ref()
-    }
-    #[cfg(feature = "pubsub-timestamp")]
-    fn timestamp_parts(&self) -> Option<crate::reply_stage::TimestampParts<'_>> {
-        self.timestamp
+            PartsKind::Err { .. } => None,
+        };
+        #[cfg(not(feature = "reply-source-info"))]
+        let source_info = None;
+        #[cfg(feature = "pubsub-timestamp")]
+        let timestamp = self
+            .timestamp
             .as_ref()
-            .map(crate::reply_stage::TimestampParts::of)
-    }
-    #[cfg(feature = "transport-shm")]
-    fn payload_shared(&self) -> Option<&crate::link::RxBytes> {
-        self.shared.as_ref()
-    }
-    fn responder(&self) -> Option<(&[u8], u32)> {
-        self.parts.responder
-    }
-    fn qos(&self) -> Option<crate::sample::QosLevel> {
-        Some(self.parts.qos)
-    }
-    #[cfg(feature = "pubsub-ts-stack")]
-    fn ts_stack(&self) -> Option<&crate::ts_stack::TsStack> {
-        self.parts.ts_stack
+            .map(crate::reply_stage::TimestampParts::of);
+        #[cfg(not(feature = "pubsub-timestamp"))]
+        let timestamp = None;
+        ReplyRef {
+            encoding,
+            attachment,
+            source_info,
+            timestamp,
+            qos: Some(self.parts.qos),
+            responder: self.parts.responder,
+            #[cfg(feature = "transport-shm")]
+            payload_shared: self.shared.as_ref(),
+            #[cfg(feature = "pubsub-ts-stack")]
+            ts_stack: self.parts.ts_stack,
+            ..ReplyRef::new(self.parts.rid, self.parts.keyexpr, kind, payload)
+        }
     }
 }
 
@@ -1306,9 +1224,9 @@ impl Default for ReplyReceive {
 impl ReplyReceive {
     /// Whether a reply from a peer is on a key the gate takes, the refusal counted: an Err names
     /// no key and is always taken.
-    pub fn admits_key(&mut self, reply: &dyn ReplyView) -> bool {
-        reply.kind() == crate::reply_sink::ReplyKind::Err
-            || self.key_gate.admit_key(reply.keyexpr()).is_ok()
+    pub fn admits_key(&mut self, reply: &ReplyRef<'_>) -> bool {
+        reply.kind == crate::reply_sink::ReplyKind::Err
+            || self.key_gate.admit_key(reply.keyexpr).is_ok()
     }
 
     /// Replace the gate that decides which keys a reply from a peer may be on; it starts as what the
@@ -1453,15 +1371,15 @@ impl ReplyReceive {
                     // The codec already decodes `MsgPutOwned.timestamp`; this
                     // arm simply never read it, so every inbound reply stamp
                     // was dropped on the floor.
-                    timestamp: reply_body_timestamp(put.timestamp.as_ref()),
+                    timestamp: reply_body_timestamp(put.timestamp.as_option()),
                 },
                 #[cfg(any(feature = "pubsub-delete", feature = "query-reply"))]
                 ReplyOwnedVariant::CodecZenohMsgDel(del) => InboundReplyBody::Del {
                     attachment: del_reply_attachment(del),
                     source_info: reply_body_source_info(
-                        del.extensions.as_ref().map(|chain| chain.as_slice()),
+                        del.extensions.as_option().map(|chain| chain.as_slice()),
                     ),
-                    timestamp: reply_body_timestamp(del.timestamp.as_ref()),
+                    timestamp: reply_body_timestamp(del.timestamp.as_option()),
                 },
                 // Default arm carries a runtime tag whose MID falls
                 // outside {MsgPut, MsgDel}. zenoh-pico's inner-body
@@ -1471,12 +1389,12 @@ impl ReplyReceive {
                 _ => return None,
             },
             ResponseOwnedVariant::CodecZenohErr(err) => {
-                let encoding = err.encoding.as_ref().map(|e| {
+                let encoding = err.encoding.as_option().map(|e| {
                     (
                         e.packed_id,
                         e.schema
-                            .as_ref()
-                            .map(|s| s.as_bytes().into_inner().to_vec()),
+                            .as_option()
+                            .map(|s| s.as_bytes().into_inner().as_slice().to_vec()),
                     )
                 });
                 InboundReplyBody::Err {
@@ -1854,11 +1772,11 @@ impl<C: ReplySink, P: Storage> ReplyRegistry<C, P> {
     /// gate and the entry's accepted keys as `Self::fire_replies_for` hands it: whether the
     /// entry was handed it. For a table whose ids each name one entry; a table whose ids its
     /// callers chose, two of which may share one, hands a reply to each ([`Self::dispatch_borrowed`]).
-    pub fn reply_to_one(&mut self, reply: &dyn ReplyView) -> bool {
+    pub fn reply_to_one(&mut self, reply: &ReplyRef<'_>) -> bool {
         if !self.receive.admits_key(reply) {
             return false;
         }
-        let Some(at) = self.row_of(reply.rid()) else {
+        let Some(at) = self.row_of(reply.rid) else {
             return false;
         };
         let Some(entry) = self.pending.get_mut(at) else {
@@ -1963,7 +1881,7 @@ impl<C: ReplySink, P: Storage> ReplyRegistry<C, P> {
             .receive
             .inbound_reply(response, peer_keyexpr_table, read)
         {
-            self.fire_replies_for(&inbound, true);
+            self.fire_replies_for(&inbound.record(), true);
         }
     }
 
@@ -1992,22 +1910,22 @@ impl<C: ReplySink, P: Storage> ReplyRegistry<C, P> {
     /// (multiple registrations on the same rid, entry retained until
     /// Final) is identical across origins.
     #[cfg(feature = "alloc")]
-    pub fn deliver_local_reply(&mut self, reply: &dyn ReplyView) {
+    pub fn deliver_local_reply(&mut self, reply: &ReplyRef<'_>) {
         self.fire_replies_for(reply, false);
     }
 
     /// R311gb (Track 2) — no-heap fire entry for the reply plane: deliver
-    /// a borrowed [`ReplyView`] to every pending entry whose `rid`
+    /// a borrowed [`ReplyRef`] to every pending entry whose `rid`
     /// matches, firing each sink's `on_reply` once. Borrow-driven (no
     /// owned `InboundReply` materialization), so it is the MCU no-heap
     /// reply path; the `alloc` loopback (`deliver_local_reply`)
     /// and the wire path (`dispatch_response`)
-    /// funnel their replies, each a `ReplyView`, through
+    /// funnel their replies, each a `ReplyRef`, through
     /// the same `fire_replies_for` matcher (one
     /// SSOT). The terminal `on_final` no-heap entry is
     /// [`deliver_local_final`](Self::deliver_local_final) (a `Copy` rid
     /// scalar). Returns the count of sinks fired.
-    pub fn dispatch_borrowed(&mut self, reply: &dyn ReplyView) -> usize {
+    pub fn dispatch_borrowed(&mut self, reply: &ReplyRef<'_>) -> usize {
         self.fire_replies_for(reply, true)
     }
 
@@ -2188,9 +2106,9 @@ impl<C: ReplySink, P: Storage> ReplyRegistry<C, P> {
     /// callback once; the entry stays in the table (only `Final`
     /// removes it). Mirrors the R238 `fire_matching_queryables` split
     /// on the queryable side.
-    /// R311gb (Track 2) — takes the borrowed [`ReplyView`] (the no-heap
+    /// R311gb (Track 2) — takes the borrowed [`ReplyRef`] (the no-heap
     /// delivery currency) so both the owned-`InboundReply` callers (wire +
-    /// `alloc` loopback, which coerce `&InboundReply` to `&dyn ReplyView`)
+    /// `alloc` loopback, which lend its `record()`)
     /// and the no-heap [`dispatch_borrowed`](Self::dispatch_borrowed)
     /// share one matcher. Returns the count of sinks fired.
     /// R311y833 — the reply-keyexpr acceptance gate runs HERE, at the shared
@@ -2210,11 +2128,11 @@ impl<C: ReplySink, P: Storage> ReplyRegistry<C, P> {
     /// A closed key set also drops a reply a PEER sent on a key outside the set, at the same seam,
     /// so no path skips it: an error reply names no key and a reply of the application's own
     /// (loopback) is not a peer's, so neither is gated.
-    fn fire_replies_for(&mut self, reply: &dyn ReplyView, from_peer: bool) -> usize {
+    fn fire_replies_for(&mut self, reply: &ReplyRef<'_>, from_peer: bool) -> usize {
         if from_peer && !self.receive.admits_key(reply) {
             return 0;
         }
-        let rid = reply.rid();
+        let rid = reply.rid;
         let mut fired: usize = 0;
         for pending in self.pending.iter_mut() {
             if pending.rid == rid && pending.accept.admits(reply) {
@@ -2407,7 +2325,7 @@ enum Reach {
 #[cfg(all(feature = "storage-profile", feature = "codec-response"))]
 impl<C: ReplySink, P: Storage> ReplyRegistry<C, P> {
     /// Hand `reply`, from a peer, to the entries `reach` names: how many were handed it.
-    fn fire_to(&mut self, reply: &dyn ReplyView, reach: Reach) -> usize {
+    fn fire_to(&mut self, reply: &ReplyRef<'_>, reach: Reach) -> usize {
         match reach {
             Reach::Every => self.fire_replies_for(reply, true),
             Reach::One => usize::from(self.reply_to_one(reply)),
@@ -2452,7 +2370,7 @@ impl ReplyRegistry<ConsolidatingSink<BoxedReplySink>> {
     }
 
     /// Register a pending z_get with `on_reply` + `on_final` closures.
-    /// The `on_reply` closure receives `&dyn ReplyView` (resolved
+    /// The `on_reply` closure receives `&ReplyRef<'_>` (resolved
     /// keyexpr / kind / payload / err-encoding) — the R311gb-3c seam
     /// contract replaces the prior owned `&InboundReply`; this is the
     /// `feedback_signature_stability` wire-data principled exemption,
@@ -2482,7 +2400,7 @@ impl ReplyRegistry<ConsolidatingSink<BoxedReplySink>> {
         expected_finals: u32,
         deadline_ms: Option<u64>,
         accept: ReplyAcceptance<'_>,
-        on_reply: impl FnMut(&dyn ReplyView) + Send + 'static,
+        on_reply: impl FnMut(&ReplyRef<'_>) + Send + 'static,
         on_final: impl FnMut(crate::wire_id::RequestId) + Send + 'static,
     ) -> Result<ReplyHandle, RegisterError> {
         // R311y321 — every caller of THIS method (liveliness_get, the aligner's
@@ -2589,20 +2507,27 @@ mod tests {
         ResponseVariant, Wireexpr, WireexprLocal, WireexprNonlocal, WireexprVariant,
     };
 
-    /// A fixture's borrowed field at the bounds of the field it fills.
-    fn bounded<L: sce_forge_runtime::codec::Entries, const MAX: usize, const MIN: usize>(
-        value: L,
-    ) -> sce_forge_runtime::codec::Bounded<L, MAX, MIN> {
-        sce_forge_runtime::codec::Bounded::new(value).expect("a fixture is within its bound")
+    /// A fixture's borrowed bytes at the bounds of the field they fill.
+    fn bytes<const MAX: usize, const MIN: usize>(
+        value: &[u8],
+    ) -> sce_forge_runtime::codec::Bytes<'_, MAX, MIN> {
+        sce_forge_runtime::codec::Bytes::try_from(value).expect("a fixture is within its bound")
+    }
+
+    /// A fixture's borrowed text at the bounds of the field it fills.
+    fn text<const MAX: usize, const MIN: usize>(
+        value: &str,
+    ) -> sce_forge_runtime::codec::Text<'_, MAX, MIN> {
+        sce_forge_runtime::codec::Text::try_from(value).expect("a fixture is within its bound")
     }
 
     /// The inline-layout Put that carries `payload`.
     fn inline_put(payload: &[u8]) -> MsgPut<'_> {
         MsgPut {
-            payload_len: Some(payload.len() as u64),
+            payload_len: Some(payload.len() as u64).into(),
             extensions_has_0x12: wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 {
                 extensions: None,
-                payload: bounded(payload),
+                payload: bytes(payload),
             },
             ..MsgPut::default()
         }
@@ -2618,8 +2543,8 @@ mod tests {
         let keyexpr = Wireexpr {
             body: WireexprVariant::WireexprLocal(WireexprLocal {
                 id: mapping_id,
-                suffix_len,
-                suffix: suffix.map(bounded),
+                suffix_len: suffix_len.into(),
+                suffix: suffix.map(text).into(),
             }),
         };
         let reply = Reply {
@@ -2640,8 +2565,8 @@ mod tests {
         let keyexpr = Wireexpr {
             body: WireexprVariant::WireexprNonlocal(WireexprNonlocal {
                 id: 0,
-                suffix_len: Some(suffix.len() as u64),
-                suffix: Some(bounded(suffix)),
+                suffix_len: Some(suffix.len() as u64).into(),
+                suffix: Some(text(suffix)).into(),
             }),
         };
         let reply = Reply {
@@ -2668,20 +2593,20 @@ mod tests {
         let keyexpr = Wireexpr {
             body: WireexprVariant::WireexprLocal(WireexprLocal {
                 id: 0,
-                suffix_len: Some(suffix.len() as u64),
-                suffix: Some(bounded(suffix)),
+                suffix_len: Some(suffix.len() as u64).into(),
+                suffix: Some(text(suffix)).into(),
             }),
         };
         let schema_len = schema.map(|s| s.len() as u64);
         let encoding = Encoding {
             packed_id,
-            schema_len,
-            schema: schema.map(bounded),
+            schema_len: schema_len.into(),
+            schema: schema.map(bytes).into(),
         };
         let err_body = ErrBody {
-            encoding: Some(encoding),
+            encoding: Some(encoding).into(),
             payload_len: payload.len() as u64,
-            payload: bounded(payload),
+            payload: bytes(payload),
             ..ErrBody::default()
         };
         Response {
@@ -2715,8 +2640,8 @@ mod tests {
         let keyexpr = Wireexpr {
             body: WireexprVariant::WireexprNonlocal(WireexprNonlocal {
                 id: mapping_id,
-                suffix_len,
-                suffix: suffix.map(bounded),
+                suffix_len: suffix_len.into(),
+                suffix: suffix.map(text).into(),
             }),
         };
         let reply = Reply {
@@ -2756,7 +2681,7 @@ mod tests {
                 captured_cb
                     .lock()
                     .unwrap()
-                    .push(InboundReply::from_view(reply))
+                    .push(InboundReply::from_record(reply))
             },
             |_| {},
         )
@@ -2885,7 +2810,7 @@ mod tests {
     struct Tagged(u8);
 
     impl ReplySink for Tagged {
-        fn on_reply(&mut self, _reply: &dyn crate::reply_sink::ReplyView) {}
+        fn on_reply(&mut self, _reply: &crate::reply_sink::ReplyRef<'_>) {}
 
         fn on_final(&mut self, _rid: crate::wire_id::RequestId) {
             panic!("an entry dropped by its sink fires no final");
@@ -2925,7 +2850,7 @@ mod tests {
     }
 
     /// The reply plane's twin of the unicast sample witness: a querier that KEEPS a
-    /// Put reply (`InboundReply::from_view`, which is what the session does for
+    /// Put reply (`InboundReply::from_record`, which is what the session does for
     /// every `on_reply` callback) holds a second reference to the storage the
     /// response arrived in, not a copy of its bytes.
     ///
@@ -2969,7 +2894,7 @@ mod tests {
                 1,
                 None,
                 crate::reply_acceptance::ReplyAcceptance::Any,
-                move |view| *sink.lock().unwrap() = Some(InboundReply::from_view(view)),
+                move |view| *sink.lock().unwrap() = Some(InboundReply::from_record(view)),
                 |_| {},
             )
             .expect("no quota is stated on this table");
@@ -3052,7 +2977,7 @@ mod tests {
             1,
             None,
             crate::reply_acceptance::ReplyAcceptance::Any,
-            move |reply| sink.lock().unwrap().push(InboundReply::from_view(reply)),
+            move |reply| sink.lock().unwrap().push(InboundReply::from_record(reply)),
             |_| {},
         )
         .expect("no quota is stated on this table");
@@ -3098,7 +3023,8 @@ mod tests {
                 });
             response.extensions = Some(crate::held_list::one_entry(
                 ext.try_into_owned_in::<crate::wire::WireStorage>().unwrap(),
-            ));
+            ))
+            .into();
             response.header |= 0x80;
         }
         response
@@ -3290,7 +3216,8 @@ mod tests {
         };
         err.extensions = Some(crate::held_list::one_entry(
             crate::extshm::encode_shm_marker_ext(),
-        ));
+        ))
+        .into();
         err.header |= 0x80; // the Z chain bit, as the generated chain requires
         let wire = response.wire();
 
@@ -3336,7 +3263,7 @@ mod tests {
             1,
             None,
             crate::reply_acceptance::ReplyAcceptance::Any,
-            move |reply| sink.lock().unwrap().push(InboundReply::from_view(reply)),
+            move |reply| sink.lock().unwrap().push(InboundReply::from_record(reply)),
             |_| {},
         )
         .expect("no quota is stated on this table");
@@ -3367,7 +3294,7 @@ mod tests {
                 captured_cb
                     .lock()
                     .unwrap()
-                    .push(InboundReply::from_view(reply))
+                    .push(InboundReply::from_record(reply))
             },
             |_| {},
         )
@@ -3408,7 +3335,6 @@ mod tests {
     ))]
     #[test]
     fn dispatch_response_surfaces_put_timestamp() {
-        use crate::reply_sink::ReplyView;
         use crate::response_build::ResponseReplyBuilder;
         use crate::sample::TimestampHint;
 
@@ -3424,7 +3350,7 @@ mod tests {
                 captured_cb
                     .lock()
                     .unwrap()
-                    .push(InboundReply::from_view(reply))
+                    .push(InboundReply::from_record(reply))
             },
             |_| {},
         )
@@ -3444,8 +3370,8 @@ mod tests {
         let snapshot = captured.lock().unwrap();
         assert_eq!(snapshot.len(), 1);
         assert_eq!(
-            snapshot[0].timestamp(),
-            Some(&ts),
+            snapshot[0].record().timestamp_hint(),
+            Some(ts),
             "the peer's reply stamp must survive the wire decode"
         );
     }
@@ -3458,7 +3384,6 @@ mod tests {
     ))]
     #[test]
     fn dispatch_response_surfaces_put_attachment_and_encoding() {
-        use crate::reply_sink::ReplyView;
         use crate::response_build::ResponseReplyBuilder;
         use crate::sample::EncodingHint;
 
@@ -3474,7 +3399,7 @@ mod tests {
                 captured_cb
                     .lock()
                     .unwrap()
-                    .push(InboundReply::from_view(reply))
+                    .push(InboundReply::from_record(reply))
             },
             |_| {},
         )
@@ -3512,15 +3437,15 @@ mod tests {
             }
             other => panic!("expected Put, got {other:?}"),
         }
-        // The same metadata via the ReplyView seam accessors (A8b contract).
-        assert_eq!(reply.attachment(), Some(&b"align-reply"[..]));
-        assert_eq!(reply.put_encoding(), Some((13, None)));
+        // The same metadata in the reply's record (A8b contract).
+        assert_eq!(reply.record().attachment, Some(&b"align-reply"[..]));
+        assert_eq!(reply.record().encoding, Some((13, None)));
     }
 
     /// R311y769 — the DEL arm's emit -> receive closure, the twin of the Put
     /// test above. A `.reply_del()` reply built with `.attachment()` decodes
     /// back through `dispatch_response` and surfaces on both the
-    /// `InboundReplyBody::Del` slot and the `ReplyView::attachment()` accessor.
+    /// `InboundReplyBody::Del` slot and the record's `attachment`.
     ///
     /// It closes a LOOP, which is what makes it more than a mirror of the emit
     /// test: emit writes ext id `0x02` and decode reads ext id `0x02`, so a
@@ -3534,7 +3459,6 @@ mod tests {
     ))]
     #[test]
     fn dispatch_response_surfaces_a_del_reply_attachment() {
-        use crate::reply_sink::ReplyView;
         use crate::response_build::ResponseReplyBuilder;
 
         let mut reg = ReplyRegistry::new();
@@ -3549,7 +3473,7 @@ mod tests {
                 captured_cb
                     .lock()
                     .unwrap()
-                    .push(InboundReply::from_view(reply))
+                    .push(InboundReply::from_record(reply))
             },
             |_| {},
         )
@@ -3584,9 +3508,9 @@ mod tests {
             other => panic!("expected Del, got {other:?}"),
         }
         assert_eq!(
-            reply.attachment(),
+            reply.record().attachment,
             Some(&b"tombstone-meta"[..]),
-            "and it is reachable through the ReplyView seam, not only the enum",
+            "and it is reachable through the reply record, not only the enum",
         );
     }
 
@@ -3600,7 +3524,6 @@ mod tests {
     ))]
     #[test]
     fn a_del_reply_without_an_attachment_surfaces_none() {
-        use crate::reply_sink::ReplyView;
         use crate::response_build::ResponseReplyBuilder;
 
         let mut reg = ReplyRegistry::new();
@@ -3615,7 +3538,7 @@ mod tests {
                 captured_cb
                     .lock()
                     .unwrap()
-                    .push(InboundReply::from_view(reply))
+                    .push(InboundReply::from_record(reply))
             },
             |_| {},
         )
@@ -3633,13 +3556,13 @@ mod tests {
 
         let snapshot = captured.lock().unwrap();
         assert_eq!(snapshot.len(), 1);
-        assert_eq!(snapshot[0].attachment(), None);
+        assert_eq!(snapshot[0].record().attachment, None);
     }
 
     /// R311y78 — the source_info emit->receive closure: a reply built with the
     /// producer `ResponseReplyBuilder.source_info()` (R311y74) decodes back
     /// through `dispatch_response`, so the `InboundReply` surfaces the
-    /// `(zid, eid, sn)` via the `ReplyView::source_info()` accessor — what an
+    /// `(zid, eid, sn)` in its record's `source_info` — what an
     /// advanced-recovery subscriber re-keys / reorders a recovered sample by.
     #[cfg(all(
         feature = "codec-response",
@@ -3648,7 +3571,6 @@ mod tests {
     ))]
     #[test]
     fn dispatch_response_surfaces_put_source_info() {
-        use crate::reply_sink::ReplyView;
         use crate::response_build::ResponseReplyBuilder;
         use crate::sample::SourceInfo;
 
@@ -3660,7 +3582,7 @@ mod tests {
             1,
             None,
             crate::reply_acceptance::ReplyAcceptance::Any,
-            move |r| cb.lock().unwrap().push(InboundReply::from_view(r)),
+            move |r| cb.lock().unwrap().push(InboundReply::from_record(r)),
             |_| {},
         )
         .expect("no quota is stated on this table");
@@ -3679,8 +3601,9 @@ mod tests {
         let snap = captured.lock().unwrap();
         assert_eq!(snap.len(), 1);
         let got = snap[0]
-            .source_info()
-            .expect("recovered reply surfaces source_info via ReplyView");
+            .record()
+            .source_info
+            .expect("recovered reply surfaces source_info in its record");
         assert_eq!(got.zid_prefix(), &[0xAA; 4]);
         assert_eq!(got.eid, 11);
         assert_eq!(got.sn, 17);
@@ -3695,7 +3618,6 @@ mod tests {
     #[test]
     fn from_query_reply_put_surfaces_source_info() {
         use crate::query::{QueryReply, ReplyBody};
-        use crate::reply_sink::ReplyView;
         use crate::sample::SourceInfo;
 
         let si = SourceInfo::new(&[0x09; 1], 3, 5);
@@ -3714,7 +3636,8 @@ mod tests {
         };
         let inbound: InboundReply = qr.into();
         let got = inbound
-            .source_info()
+            .record()
+            .source_info
             .expect("loopback reply surfaces source_info");
         assert_eq!(got.zid_prefix(), &[0x09][..]);
         assert_eq!((got.eid, got.sn), (3, 5));
@@ -3723,7 +3646,7 @@ mod tests {
     /// R311y81 — the Del-arm mirror of `dispatch_response_surfaces_put_source_info`:
     /// a Del recovery reply built with source_info (`.reply_del().source_info()`)
     /// decodes back so the `InboundReply` (Del) surfaces the `(zid, eid, sn)` via
-    /// `ReplyView::source_info()` — closing the emit/decode asymmetry (source_info
+    /// its record's `source_info` — closing the emit/decode asymmetry (source_info
     /// lives in the shared push-body `_commons`, present on Put AND Del bodies).
     #[cfg(all(
         feature = "codec-response",
@@ -3732,7 +3655,6 @@ mod tests {
     ))]
     #[test]
     fn dispatch_response_surfaces_del_source_info() {
-        use crate::reply_sink::ReplyView;
         use crate::response_build::ResponseReplyBuilder;
         use crate::sample::SourceInfo;
 
@@ -3744,7 +3666,7 @@ mod tests {
             1,
             None,
             crate::reply_acceptance::ReplyAcceptance::Any,
-            move |r| cb.lock().unwrap().push(InboundReply::from_view(r)),
+            move |r| cb.lock().unwrap().push(InboundReply::from_record(r)),
             |_| {},
         )
         .expect("no quota is stated on this table");
@@ -3763,9 +3685,10 @@ mod tests {
 
         let snap = captured.lock().unwrap();
         assert_eq!(snap.len(), 1);
-        assert_eq!(snap[0].kind(), ReplyKind::Del);
+        assert_eq!(snap[0].record().kind, ReplyKind::Del);
         let got = snap[0]
-            .source_info()
+            .record()
+            .source_info
             .expect("Del recovery reply surfaces source_info");
         assert_eq!(got.zid_prefix(), &[0xBB; 2]);
         assert_eq!((got.eid, got.sn), (7, 9));
@@ -3778,7 +3701,6 @@ mod tests {
     #[test]
     fn from_query_reply_del_surfaces_source_info() {
         use crate::query::{QueryReply, ReplyBody};
-        use crate::reply_sink::ReplyView;
         use crate::sample::SourceInfo;
 
         let si = SourceInfo::new(&[0x0C; 1], 2, 4);
@@ -3796,9 +3718,10 @@ mod tests {
             ts_stack: None,
         };
         let inbound: InboundReply = qr.into();
-        assert_eq!(inbound.kind(), ReplyKind::Del);
+        assert_eq!(inbound.record().kind, ReplyKind::Del);
         let got = inbound
-            .source_info()
+            .record()
+            .source_info
             .expect("loopback Del reply surfaces source_info");
         assert_eq!(got.zid_prefix(), &[0x0C][..]);
         assert_eq!((got.eid, got.sn), (2, 4));
@@ -3813,7 +3736,6 @@ mod tests {
     #[cfg(feature = "pubsub-attachment")]
     #[test]
     fn dispatch_response_surfaces_empty_payload_metadata_reply() {
-        use crate::reply_sink::ReplyView;
         use crate::response_build::ResponseReplyBuilder;
 
         let big: Vec<u8> = (0..200u32).map(|i| (i % 251) as u8).collect();
@@ -3827,7 +3749,7 @@ mod tests {
             1,
             None,
             crate::reply_acceptance::ReplyAcceptance::Any,
-            move |r| cb.lock().unwrap().push(InboundReply::from_view(r)),
+            move |r| cb.lock().unwrap().push(InboundReply::from_record(r)),
             |_| {},
         )
         .expect("no quota is stated on this table");
@@ -3847,7 +3769,7 @@ mod tests {
         let snap = captured.lock().unwrap();
         assert_eq!(snap.len(), 1);
         let reply = &snap[0];
-        assert_eq!(reply.kind(), ReplyKind::Put);
+        assert_eq!(reply.record().kind, ReplyKind::Put);
         match &reply.body {
             InboundReplyBody::Put {
                 payload,
@@ -3866,31 +3788,26 @@ mod tests {
             }
             other => panic!("expected Put, got {other:?}"),
         }
-        assert_eq!(reply.attachment(), Some(big.as_slice()));
+        assert_eq!(reply.record().attachment, Some(big.as_slice()));
     }
 
-    /// A8c session-review — `InboundReply::from_view` is lossless for a
-    /// `BorrowedReply` source too, not only the wire `InboundReply`: a
-    /// synthesised `BorrowedReply` carrying an attachment + put_encoding
-    /// projects through `from_view` with both preserved (closes the latent gap
-    /// where `BorrowedReply` could not represent the side-bands, so the
-    /// elevated-to-SSOT `from_view` silently dropped them for that source).
+    /// A8c session-review — `InboundReply::from_record` is lossless for a
+    /// record a program builds, not only the wire `InboundReply`'s: a record
+    /// carrying an attachment and an encoding keeps both. Turned red by a
+    /// `from_record` that drops a side-band of a record it did not read off a
+    /// wire reply.
     #[cfg(feature = "storage-profile")]
     #[test]
-    fn from_view_is_lossless_for_a_borrowed_reply_attachment() {
-        use crate::reply_sink::{BorrowedReply, ReplyView};
-        let view = BorrowedReply {
-            rid: 5,
-            keyexpr: "a/b",
-            kind: ReplyKind::Put,
-            payload: b"v",
-            err_encoding: None,
+    fn from_record_is_lossless_for_a_built_reply_attachment() {
+        use crate::reply_sink::ReplyRef;
+        let view = ReplyRef {
+            encoding: Some((9, Some(&b"text/plain"[..]))),
             attachment: Some(b"align"),
-            put_encoding: Some((9, Some(&b"text/plain"[..]))),
+            ..ReplyRef::new(5, "a/b", ReplyKind::Put, b"v")
         };
-        let owned = InboundReply::from_view(&view);
-        assert_eq!(owned.attachment(), Some(&b"align"[..]));
-        assert_eq!(owned.put_encoding(), Some((9, Some(&b"text/plain"[..]))));
+        let owned = InboundReply::from_record(&view);
+        assert_eq!(owned.record().attachment, Some(&b"align"[..]));
+        assert_eq!(owned.record().encoding, Some((9, Some(&b"text/plain"[..]))));
         match owned.body {
             InboundReplyBody::Put {
                 attachment,
@@ -3936,7 +3853,7 @@ mod tests {
                 stamp: Default::default(),
             };
 
-            let kept = InboundReply::from_view(&live);
+            let kept = InboundReply::from_record(&live.record());
 
             let (InboundReplyBody::Put {
                 attachment: got, ..
@@ -3987,7 +3904,7 @@ mod tests {
             move |reply| {
                 log.lock()
                     .unwrap()
-                    .push((reply.ts_stack().cloned(), reply.routed()));
+                    .push((reply.ts_stack.cloned(), reply.routed));
             },
             |_| {},
         )
@@ -4039,9 +3956,9 @@ mod tests {
             ts_stack: Some(stack.clone()),
         };
         let local: InboundReply = staged.into();
-        reg.deliver_local_reply(&local);
+        reg.deliver_local_reply(&local.record());
         // What a consolidating sink retains is a copy of the view, with both.
-        let kept = InboundReply::from_view(&local);
+        let kept = InboundReply::from_record(&local.record());
         assert_eq!(kept.stamp, local.stamp);
 
         assert_eq!(*seen.lock().unwrap(), vec![(Some(stack), false)]);
@@ -4059,7 +3976,7 @@ mod tests {
             crate::reply_acceptance::ReplyAcceptance::Any,
             move |reply| {
                 count_cb.fetch_add(1, Ordering::SeqCst);
-                assert_eq!(reply.kind(), ReplyKind::Del, "expected Del kind");
+                assert_eq!(reply.kind, ReplyKind::Del, "expected Del kind");
             },
             |_| {},
         )
@@ -4080,7 +3997,7 @@ mod tests {
             1,
             None,
             crate::reply_acceptance::ReplyAcceptance::Any,
-            move |reply| *captured_cb.lock().unwrap() = Some(InboundReply::from_view(reply)),
+            move |reply| *captured_cb.lock().unwrap() = Some(InboundReply::from_record(reply)),
             |_| {},
         )
         .expect("no quota is stated on this table");
@@ -4194,7 +4111,7 @@ mod tests {
             1,
             None,
             crate::reply_acceptance::ReplyAcceptance::Any,
-            move |reply| *captured_cb.lock().unwrap() = Some(reply.keyexpr().to_string()),
+            move |reply| *captured_cb.lock().unwrap() = Some(reply.keyexpr.to_string()),
             |_| {},
         )
         .expect("no quota is stated on this table");
@@ -4399,7 +4316,11 @@ mod tests {
                     .receive_mut()
                     .take_response(response, &HashMap::new())
                     .expect("a reply the dispatch delivers");
-                assert_eq!(reg.dispatch_borrowed(&reply), 1, "one get is pending");
+                assert_eq!(
+                    reg.dispatch_borrowed(&reply.record()),
+                    1,
+                    "one get is pending"
+                );
             }
         }
         assert_eq!(reply_count.load(Ordering::SeqCst), 2);
@@ -4476,7 +4397,7 @@ mod tests {
                 captured_cb
                     .lock()
                     .unwrap()
-                    .push(InboundReply::from_view(reply))
+                    .push(InboundReply::from_record(reply))
             },
             |_| {},
         )
@@ -4496,7 +4417,7 @@ mod tests {
             qos: None,
             stamp: Default::default(),
         };
-        reg.deliver_local_reply(&inbound);
+        reg.deliver_local_reply(&inbound.record());
 
         let snapshot = captured.lock().unwrap();
         assert_eq!(snapshot.len(), 1);
@@ -4533,7 +4454,7 @@ mod tests {
             qos: None,
             stamp: Default::default(),
         };
-        reg.deliver_local_reply(&inbound);
+        reg.deliver_local_reply(&inbound.record());
         assert_eq!(count.load(Ordering::SeqCst), 0);
     }
 
@@ -4561,7 +4482,7 @@ mod tests {
             1,
             None,
             ReplyAcceptance::Matching("demo/inside"),
-            move |reply| seen_cb.lock().unwrap().push(reply.keyexpr().to_string()),
+            move |reply| seen_cb.lock().unwrap().push(reply.keyexpr.to_string()),
             |_| {},
         )
         .expect("no quota is stated on this table");
@@ -4599,13 +4520,13 @@ mod tests {
             1,
             None,
             ReplyAcceptance::Matching("demo/a"),
-            move |reply| seen_cb.lock().unwrap().push(reply.keyexpr().to_string()),
+            move |reply| seen_cb.lock().unwrap().push(reply.keyexpr.to_string()),
             |_| {},
         )
         .expect("no quota is stated on this table");
 
         for keyexpr in ["demo/a", "other/outside"] {
-            reg.deliver_local_reply(&InboundReply {
+            let reply = InboundReply {
                 rid: 7,
                 keyexpr_literal: keyexpr.to_string(),
                 body: InboundReplyBody::Put {
@@ -4618,7 +4539,8 @@ mod tests {
                 responder: None,
                 qos: None,
                 stamp: Default::default(),
-            });
+            };
+            reg.deliver_local_reply(&reply.record());
         }
 
         assert_eq!(*seen.lock().unwrap(), vec!["demo/a".to_string()]);
@@ -4664,8 +4586,8 @@ mod tests {
             qos: None,
             stamp: Default::default(),
         };
-        assert_eq!(reg.dispatch_borrowed(&admitted), 1);
-        assert_eq!(reg.dispatch_borrowed(&refused), 0);
+        assert_eq!(reg.dispatch_borrowed(&admitted.record()), 1);
+        assert_eq!(reg.dispatch_borrowed(&refused.record()), 0);
     }
 
     #[test]
@@ -4682,7 +4604,7 @@ mod tests {
             1,
             None,
             ReplyAcceptance::Matching("demo/a"),
-            move |reply| seen_cb.lock().unwrap().push(reply.keyexpr().to_string()),
+            move |reply| seen_cb.lock().unwrap().push(reply.keyexpr.to_string()),
             |_| {},
         )
         .expect("no quota is stated on this table");
@@ -4712,7 +4634,7 @@ mod tests {
             1,
             None,
             ReplyAcceptance::Any,
-            move |reply| seen_cb.lock().unwrap().push(reply.keyexpr().to_string()),
+            move |reply| seen_cb.lock().unwrap().push(reply.keyexpr.to_string()),
             |_| {},
         )
         .expect("no quota is stated on this table");
@@ -4747,8 +4669,8 @@ mod tests {
             ConsolidatingSink::new(
                 crate::query_mode::ConsolidationMode::Latest,
                 BoxedReplySink::new(
-                    move |reply: &dyn ReplyView| {
-                        seen_cb.lock().unwrap().push(reply.keyexpr().to_string())
+                    move |reply: &ReplyRef<'_>| {
+                        seen_cb.lock().unwrap().push(reply.keyexpr.to_string())
                     },
                     move |_| {
                         finals_cb.fetch_add(1, Ordering::SeqCst);
@@ -4974,16 +4896,16 @@ mod tests {
     /// engine hands a reply of the session's own queryable (`deliver_local_reply`): the retained
     /// form a requester makes of the view it is handed.
     #[cfg(feature = "query-queryable")]
-    fn kept_through_the_registry(reply: &dyn ReplyView) -> InboundReply {
+    fn kept_through_the_registry(reply: &ReplyRef<'_>) -> InboundReply {
         let mut reg = ReplyRegistry::new();
         let kept: Arc<Mutex<Vec<InboundReply>>> = Arc::new(Mutex::new(Vec::new()));
         let keep = kept.clone();
         reg.register(
-            reply.rid(),
+            reply.rid,
             1,
             None,
             crate::reply_acceptance::ReplyAcceptance::Any,
-            move |view| keep.lock().unwrap().push(InboundReply::from_view(view)),
+            move |view| keep.lock().unwrap().push(InboundReply::from_record(view)),
             |_| {},
         )
         .expect("no quota is stated on this table");
@@ -4997,7 +4919,7 @@ mod tests {
     /// engine hands a reply of the session's own queryable to the registry.
     #[cfg(feature = "query-queryable")]
     fn kept_local(parts: &crate::reply_stage::ReplyParts<'_>) -> InboundReply {
-        kept_through_the_registry(&LocalReplyView::new(*parts))
+        kept_through_the_registry(&LocalReplyView::new(*parts).record())
     }
 
     /// The owned projection of the reply `parts` describes: what an engine handed the registry
@@ -5089,19 +5011,21 @@ mod tests {
             };
             let view = LocalReplyView::new(parts);
             let owned = owned_local(&parts);
-            assert_eq!(view.rid(), owned.rid());
-            assert_eq!(view.keyexpr(), owned.keyexpr());
-            assert_eq!(view.kind(), owned.kind());
-            assert_eq!(view.payload(), owned.payload());
-            assert_eq!(view.err_encoding(), owned.err_encoding());
-            assert_eq!(view.attachment(), owned.attachment());
-            assert_eq!(view.put_encoding(), owned.put_encoding());
-            assert_eq!(view.source_info(), owned.source_info());
-            assert_eq!(ReplyView::timestamp(&view), ReplyView::timestamp(&owned));
-            assert_eq!(view.timestamp_parts(), owned.timestamp_parts());
-            assert_eq!(view.responder(), owned.responder());
-            assert_eq!(view.qos(), owned.qos());
-            assert_eq!(kept_local(&parts), kept_through_the_registry(&owned));
+            let (lent, kept) = (view.record(), owned.record());
+            assert_eq!(
+                (lent.rid, lent.keyexpr, lent.kind, lent.payload),
+                (kept.rid, kept.keyexpr, kept.kind, kept.payload)
+            );
+            assert_eq!(lent.encoding, kept.encoding);
+            assert_eq!(lent.attachment, kept.attachment);
+            assert_eq!(lent.source_info, kept.source_info);
+            assert_eq!(lent.timestamp, kept.timestamp);
+            assert_eq!(lent.responder, kept.responder);
+            assert_eq!(lent.qos, kept.qos);
+            assert_eq!(
+                kept_local(&parts),
+                kept_through_the_registry(&owned.record())
+            );
             compared += 1;
         }
         assert_eq!(compared, kinds.len());
@@ -5629,7 +5553,7 @@ mod tests {
                 seen_cb
                     .lock()
                     .unwrap()
-                    .push((reply.keyexpr().to_string(), reply.payload().to_vec()));
+                    .push((reply.keyexpr.to_string(), reply.payload.to_vec()));
             },
             move |_| order_final.lock().unwrap().push("final"),
         )
@@ -5871,13 +5795,13 @@ mod tests {
     }
 
     /// R311gb (Track 2) — direct exercise of the no-heap fire entry
-    /// `dispatch_borrowed`: delivers a borrowed `ReplyView` to the
+    /// `dispatch_borrowed`: delivers a borrowed `ReplyRef` to the
     /// pending entry whose rid matches (and filters non-matching rids),
     /// the MCU on_reply path that does not materialize an owned
     /// `InboundReply`.
     #[test]
     fn dispatch_borrowed_delivers_borrowed_reply_to_matching_pending() {
-        use crate::reply_sink::BorrowedReply;
+        use crate::reply_sink::ReplyRef;
         let mut reg = ReplyRegistry::new();
         let hits = Arc::new(AtomicUsize::new(0));
         let h = hits.clone();
@@ -5886,48 +5810,24 @@ mod tests {
             1,
             None,
             crate::reply_acceptance::ReplyAcceptance::Any,
-            move |v: &dyn ReplyView| {
-                assert_eq!(v.rid(), 42);
-                assert_eq!(v.payload(), b"v");
+            move |v: &ReplyRef<'_>| {
+                assert_eq!(v.rid, 42);
+                assert_eq!(v.payload, b"v");
                 h.fetch_add(1, Ordering::SeqCst);
             },
             |_rid| {},
         )
         .expect("no quota is stated on this table");
-        let fired = reg.dispatch_borrowed(&BorrowedReply {
-            rid: 42,
-            keyexpr: "q/k",
-            kind: ReplyKind::Put,
-            payload: b"v",
-            err_encoding: None,
-            attachment: None,
-            put_encoding: None,
-        });
+        let fired = reg.dispatch_borrowed(&ReplyRef::new(42, "q/k", ReplyKind::Put, b"v"));
         assert_eq!(fired, 1);
         assert_eq!(hits.load(Ordering::SeqCst), 1);
-        let none = reg.dispatch_borrowed(&BorrowedReply {
-            rid: 99,
-            keyexpr: "q/k",
-            kind: ReplyKind::Put,
-            payload: b"",
-            err_encoding: None,
-            attachment: None,
-            put_encoding: None,
-        });
+        let none = reg.dispatch_borrowed(&ReplyRef::new(99, "q/k", ReplyKind::Put, b""));
         assert_eq!(none, 0, "non-matching rid does not fire");
     }
 
     /// A reply from a peer of the given id, for the tests of a table whose ids each name one entry.
-    fn put_reply(rid: crate::wire_id::RequestId) -> crate::reply_sink::BorrowedReply<'static> {
-        crate::reply_sink::BorrowedReply {
-            rid,
-            keyexpr: "q/k",
-            kind: ReplyKind::Put,
-            payload: b"v",
-            err_encoding: None,
-            attachment: None,
-            put_encoding: None,
-        }
+    fn put_reply(rid: crate::wire_id::RequestId) -> crate::reply_sink::ReplyRef<'static> {
+        crate::reply_sink::ReplyRef::new(rid, "q/k", ReplyKind::Put, b"v")
     }
 
     /// An id names its entry by the row it carries and the serial above it: once the row is held
@@ -6046,18 +5946,10 @@ mod tests {
     #[test]
     fn a_receive_alone_gates_a_peers_reply_by_its_key() {
         use crate::key_catalogue::tests::TABLE;
-        use crate::reply_sink::BorrowedReply;
+        use crate::reply_sink::ReplyRef;
         let mut receive = ReplyReceive::default();
         receive.set_key_gate(crate::key_gate::KeyGate::closed(&TABLE));
-        let reply = |keyexpr, kind| BorrowedReply {
-            rid: 5,
-            keyexpr,
-            kind,
-            payload: b"v",
-            err_encoding: None,
-            attachment: None,
-            put_encoding: None,
-        };
+        let reply = |keyexpr, kind| ReplyRef::new(5, keyexpr, kind, b"v");
         assert!(receive.admits_key(&reply("a/b", ReplyKind::Put)));
         assert!(!receive.admits_key(&reply("a/c", ReplyKind::Put)));
         assert!(receive.admits_key(&reply("", ReplyKind::Err)));
@@ -6072,7 +5964,7 @@ mod tests {
     fn a_closed_key_set_drops_a_peers_reply_outside_it() {
         use crate::key_catalogue::tests::TABLE;
         use crate::key_gate::KeyGate;
-        use crate::reply_sink::BorrowedReply;
+        use crate::reply_sink::ReplyRef;
         let mut reg = ReplyRegistry::new();
         let hits = Arc::new(AtomicUsize::new(0));
         let h = hits.clone();
@@ -6081,22 +5973,14 @@ mod tests {
             1,
             None,
             crate::reply_acceptance::ReplyAcceptance::Any,
-            move |_: &dyn ReplyView| {
+            move |_: &ReplyRef<'_>| {
                 h.fetch_add(1, Ordering::SeqCst);
             },
             |_rid| {},
         )
         .expect("no quota is stated on this table");
         reg.set_key_gate(KeyGate::closed(&TABLE));
-        let reply = |keyexpr, kind| BorrowedReply {
-            rid: 5,
-            keyexpr,
-            kind,
-            payload: b"v",
-            err_encoding: None,
-            attachment: None,
-            put_encoding: None,
-        };
+        let reply = |keyexpr, kind| ReplyRef::new(5, keyexpr, kind, b"v");
         // `a/b` is a key of the set; `a/c` is not.
         assert_eq!(reg.dispatch_borrowed(&reply("a/b", ReplyKind::Put)), 1);
         assert_eq!(reg.dispatch_borrowed(&reply("a/c", ReplyKind::Put)), 0);
@@ -6416,7 +6300,7 @@ mod reply_timestamp_decode_isolation_tests {
             1,
             None,
             crate::reply_acceptance::ReplyAcceptance::Any,
-            move |reply| seen_cb.lock().unwrap().push(reply.timestamp().is_some()),
+            move |reply| seen_cb.lock().unwrap().push(reply.timestamp.is_some()),
             |_| {},
         )
         .expect("no quota is stated on this table");

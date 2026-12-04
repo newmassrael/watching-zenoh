@@ -417,7 +417,7 @@ async fn a_rel_one_locator_opens_a_session_over_reliable_udp_from_the_strings_al
         let expect = payload.clone();
         observer
             .subscribe(KEYEXPR, move |sample| {
-                assert_eq!(sample.payload(), &expect[..]);
+                assert_eq!(sample.payload, &expect[..]);
                 fired.fetch_add(1, Ordering::SeqCst);
             })
             .expect("no quota is stated on this table");

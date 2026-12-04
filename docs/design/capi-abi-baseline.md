@@ -33,7 +33,7 @@ text for one target. So each fact is read from what a compiler or a linker produ
 | exported names | the built library: `nm -D --defined-only` (ELF), the export table (PE) |
 | the functions declared | the compiler's AST of the shipped headers (its own frontend command, `zig cc -###`, with the action changed to a JSON dump), kept to the declarations whose names are expanded in the shipped include trees |
 | prototypes, layouts, enumerators | DWARF of a probe object: the shipped headers compiled with `-g`, one translation unit holding a variable of each function's pointer type (clang leaves an unused declaration out of DWARF) |
-| integer macros | the same compiler's `-E -dD`, kept to the public macros the shipped headers define (`Z_`, `ZP_`, `ZEXT_`, and the arm's capability macros `WZ_FEATURE_*`), each evaluated as an enumerator by the probe |
+| integer macros | the same compiler's `-E -dD`, kept to the public macros the shipped headers define (`Z_`, `ZP_`, `ZEXT_`, and the arm's capability macros `ZEXT_FEATURE_*`), each evaluated as an enumerator by the probe |
 | the linkage a C++ program asks for | the undefined symbols (`readelf --syms`) of a C++ object of the same headers (section 7) |
 
 A declaration belongs to the header its name is expanded in. Neither the start of its source range
@@ -141,10 +141,10 @@ numbers, and the gate checks that it did:
 - **Additions** require the stamp's revision to move (`WZ_CAPI_PICO_ABI_REVISION` in
   `crates/wz-capi-pico/src/revision.rs`, which `abi_stamp_gate.py` reads out of the
   `wz-abi-stamp` note). The baseline records the revision it was written at. A program can then ask whether a door is there.
-- **Breaks** require the ABI major to move (`WZ_CAPI_PICO_ABI_MAJOR`, beside the revision in
-  `revision.rs`), which is a new library name, the revision to move with it, and a reason line in
-  the baseline's `changes` list (section 10). Within a major a break is refused, but for the
-  erratum of section 5.
+- **Breaks** require the revision to move and a reason line in the baseline's `changes` list,
+  and, within a major a release has shipped (`WZ_CAPI_PICO_RELEASED_MAJORS`), the ABI major to
+  move (`WZ_CAPI_PICO_ABI_MAJOR`, beside the revision in `revision.rs`), which is a new library
+  name (section 10). Within a shipped major a break is refused, but for the erratum of section 5.
 
 ## 5. The freeze, and its end
 
@@ -163,7 +163,7 @@ and `--check` (on a committed baseline's change) prove them:
 1. every break is a function's removal: no type, prototype, member, enumerator or macro changed;
 2. the extension headers (`zext.h` and the `zext/` headers it includes) still declare each
    removed function, only under `#if` blocks of the file that declares it that name capability
-   macros (`WZ_FEATURE_*`, `Z_FEATURE_*`) and nothing else, and the arm's own `config.h` turns
+   macros (`ZEXT_FEATURE_*`, `Z_FEATURE_*`) and nothing else, and the arm's own `config.h` turns
    them off. The gate proves the second half with the preprocessor: it puts a marker line before
    each declaration in a copy of the file that declares it, places the copies of every extension
    header ahead of the shipped ones, preprocesses them as the probe reads that arm and target, and
@@ -197,8 +197,8 @@ the host's compiler:
   one a macro of a header outside the shipped tree declares in a shipped header are read; one that
   outside header declares itself is not;
 - an array member is spelled with its length in each dimension;
-- the arm's capability macros (`WZ_FEATURE_*`) and `ZEXT_HAS_*` are in the population, another
-  `WZ_` macro is not. A program compiles by them (`#if WZ_FEATURE_X == 1`), so a capability that
+- the arm's capability macros (`ZEXT_FEATURE_*`) and `ZEXT_HAS_*` are in the population, another
+  `WZ_` macro is not. A program compiles by them (`#if ZEXT_FEATURE_X == 1`), so a capability that
   goes or changes its value is a break of the arm, as any macro is;
 - a function declared under a capability guard the arm turns off is dropped within its major as
   an erratum; the same removal is refused when the arm's `config.h` turns the guard on, when a
@@ -292,13 +292,13 @@ probe's line markers name them), and a finding names the header and line it stan
    means nothing yet. Read from DWARF: each member's bits (a bit-field's own offset and width, the
    members of an anonymous struct or union in its place, a union's arms over one another), and
    every bit of the size no member holds is a finding, with the member it precedes or "at its end".
-3. **A `WZ_FEATURE_*` guard in zext's headers encloses functions only.** A type or a constant
+3. **A `ZEXT_FEATURE_*` guard in zext's headers encloses functions only.** A type or a constant
    costs the library nothing, and one that comes and goes with a capability makes two arms'
    programs compile by different layouts and values; a door, which the library carries, is what an
    arm leaves out. Read from the AST (each declaration's kind and the line its name is expanded
    at, section 2) and from the headers' `#if` lines, as the erratum reads guards (section 5). An
    object-like macro under such a guard is a finding too, except one that states the capability
-   itself (`WZ_FEATURE_*`, `ZEXT_HAS_*`); a function-like macro is not. A declaration is seen
+   itself (`ZEXT_FEATURE_*`, `ZEXT_HAS_*`); a function-like macro is not. A declaration is seen
    on the arms that turn its guard on, so a guard no arm turns on is not read.
 4. **A documented error code has a name a program can compare with.** Every error name a comment
    of zext's headers names (`Z_EINVAL` and zenoh-pico's other `Z_E*`, `Z_ERR_*`, `_Z_ERR_*`,
@@ -315,7 +315,7 @@ gate's one rule is:
 - **A break moves the major.** The major is one constant, `WZ_CAPI_PICO_ABI_MAJOR` in
   `crates/wz-capi-pico/src/revision.rs`, beside the revision. The Windows package names the DLL
   with it (`<library>-<major>.dll`, `pico_windows_package.abi_major`, the manifest's
-  `wz.abi_major`), the gate reads it with that same reader, `zext_version_info` answers it at run
+  `core.abi_major`), the gate reads it with that same reader, `zext_version_info` answers it at run
   time (`abi_major`), and `zext/version.h` states it as `ZEXT_ABI_MAJOR` for a program's
   compile-time check, held equal to the constant by a unit test of the ABI crate. A library of a new
   major is a new file, so no program built against the old major loads it, and both install side by
@@ -323,8 +323,14 @@ gate's one rule is:
 - **Each baseline records the major it belongs to** (`major`). A baseline written before baselines
   recorded it belongs to the `ZEXT_ABI_MAJOR` its own macros state. A break is recorded in its
   `changes` as `{"major": M, "revision": N, "reason": R, "breaks": [...]}`.
-- `--write` refuses a break whose major did not move (unless it is the erratum of section 5) and an
-  addition whose revision did not; `--check` refuses a baseline whose major or revision is not the
+- **A major binds once it ships.** The majors a release has shipped are one record,
+  `WZ_CAPI_PICO_RELEASED_MAJORS` beside the major in `revision.rs`, read by the package script's
+  `released_majors`, whose `--release` refuses a package of a major the commit does not record. A
+  break of a major not recorded there moves the revision alone, with its reason, since no program
+  can have been built against it; from the commit that records the major, its breaks move it.
+- `--write` refuses a break of a shipped major whose major did not move (unless it is the erratum of
+  section 5), any break without a reason or a revision move, and an addition whose revision did not
+  move; `--check` refuses a baseline whose major or revision is not the
   source's, one that holds a key `--write` does not write, and a committed baseline change that
   `--write` would have refused, judged at the major and revision that baseline records.
 

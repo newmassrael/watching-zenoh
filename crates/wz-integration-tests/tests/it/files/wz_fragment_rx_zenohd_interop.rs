@@ -235,7 +235,7 @@ async fn subscribe_through_zenohd_with_batch(batch_size: Option<u16>) -> ArmOutc
         let expected = value.clone().into_bytes();
         session
             .declare_subscriber(SUB_KEYEXPR, SubscribeOptions::default(), move |sample| {
-                let payload = sample.payload();
+                let payload = sample.payload;
                 let whole_value_in_order = payload.ends_with(&expected[..]);
                 let nothing_extra = payload.len() == PICO_ZPUB_PREFIX_LEN + expected.len();
                 // The prefix bytes are checked too, or the leading
@@ -247,7 +247,7 @@ async fn subscribe_through_zenohd_with_batch(batch_size: Option<u16>) -> ArmOutc
                 // The wildcard the subscriber declared has to resolve to the
                 // key pico published on; a Sample routed under some other
                 // keyexpr is not this leg's evidence.
-                let keyexpr_ok = sample.keyexpr() == PUBLISH_KEYEXPR;
+                let keyexpr_ok = sample.keyexpr == PUBLISH_KEYEXPR;
                 if !(whole_value_in_order && nothing_extra && prefix_intact && keyexpr_ok) {
                     byte_exact.store(false, Ordering::SeqCst);
                 }

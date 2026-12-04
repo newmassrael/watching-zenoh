@@ -498,7 +498,7 @@ pub enum IterationEvent<'a, 'f> {
     ///
     /// The record is valid for the call only; its bytes go when the link takes
     /// its buffer back. A consumer that keeps something copies it, which is what
-    /// `Sample::from_view` does for a
+    /// `Sample::from_record` does for a
     /// subscriber. Every other record of the same frame still arrives as a
     /// `Poll(FramePayload)` of one owned message, in wire order with these.
     ///

@@ -72,8 +72,9 @@ pub use import_library::{
     SystemLibrary,
 };
 pub use pico::{
-    emit_pico_library, pico_library_version, PICO_LINK_SCRIPTS, PICO_NAMED_SYSTEM_LIBRARIES,
-    PICO_REVISION_SOURCE,
+    emit_pico_ext_library, emit_pico_library, pico_core_imports, pico_library_version,
+    PICO_CORE_NAME_ENV, PICO_DEFAULT_CORE, PICO_EXT_NAME_ENV, PICO_LINK_SCRIPTS,
+    PICO_NAMED_SYSTEM_LIBRARIES, PICO_REVISION_SOURCE,
 };
 pub use version_resource::{
     emit_version_resource, stated_u32, takes_version_resource, version_info, version_resource,

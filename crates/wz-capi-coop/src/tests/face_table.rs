@@ -19,7 +19,7 @@ use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::query_mode::ConsolidationMode;
 use wz_session_core::reply_sink::ReplyKind;
-use wz_session_core::sink::SampleView;
+use wz_session_core::sink::SampleRef;
 
 use super::get::{ask, remote_get, settle};
 use super::sim::{each_seed, Sim};
@@ -66,7 +66,7 @@ fn a_declaration_and_a_put_reach_every_face() {
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(|_: &dyn SampleView| {}),
+                sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
             },
         )
     };

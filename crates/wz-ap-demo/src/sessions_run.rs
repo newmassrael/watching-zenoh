@@ -940,10 +940,12 @@ mod group_rejoin_tests {
 
     use super::{group_params, serve_group, SessionEnd, SessionZid};
 
-    /// The snapshot of a node of the build defaults: these cases are about re-joining a group,
-    /// which no policy changes.
+    /// The snapshot of a zenoh node, as every session of this runtime opens: these cases are
+    /// about re-joining a group, which no policy changes.
     const DEFAULTS: wz::runtime_tokio::policy::SessionPolicy =
-        wz::runtime_tokio::policy::SessionPolicy::defaults();
+        wz::runtime_tokio::policy::SessionPolicy::of_original(
+            wz::runtime_tokio::policy::Original::Zenoh,
+        );
 
     const ENDPOINT: &str = "udp/224.0.0.224:7446";
 
@@ -1309,7 +1311,7 @@ mod group_access_tests {
             SessionZid::from([0xAA, 0xBB, 0xCC, 0xDD]),
             100,
             1_000,
-            &wz::runtime_tokio::policy::SessionPolicy::defaults(),
+            &wz_runtime_tokio_test_support::fixture_policy(),
         );
         let (producer, tap) = MulticastTxTap::attach(&params);
         let session = TokioMulticastSession::new_multicast(

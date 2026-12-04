@@ -170,10 +170,10 @@ async fn wz_sub_decodes_pico_pub_attachment_metadata() {
         session
             .declare_subscriber(KEYEXPR, SubscribeOptions::default(), move |sample| {
                 let mut c = captured.lock().unwrap();
-                c.keyexpr_ok = sample.keyexpr() == KEYEXPR;
-                c.attachment_pairs = sample.attachment().and_then(deserialize_kv_attachment);
-                c.encoding = sample.encoding().cloned();
-                c.timestamp_present = sample.timestamp().is_some();
+                c.keyexpr_ok = sample.keyexpr == KEYEXPR;
+                c.attachment_pairs = sample.attachment.and_then(deserialize_kv_attachment);
+                c.encoding = sample.encoding_hint();
+                c.timestamp_present = sample.timestamp_hint().is_some();
                 c.fired += 1;
             })
             .expect("wz declares the demo/att subscriber (emits Declare(DeclSubscriber))")

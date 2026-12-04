@@ -143,13 +143,13 @@ fn group_member(zid_byte: u8) -> (impl std::future::Future<Output = ()>, Multica
             is_qos: false,
             compression: false,
             tx_queue: wz_session_core::session_init_params::TxQueueConf::of_snapshot(
-                &wz_session_core::policy::SessionPolicy::defaults(),
+                &wz_runtime_tokio_test_support::fixture_policy(),
                 &wz_session_core::limits::SessionLimits::BUILD,
             ),
             link_rx: wz_session_core::session_init_params::LinkRxConf::default(),
             join_rule: wz_session_core::multicast_params::GroupJoinRule::Pico,
             max_sessions: None,
-            policy: wz_session_core::policy::SessionPolicy::defaults(),
+            policy: wz_runtime_tokio_test_support::fixture_policy(),
             limits: wz_session_core::limits::SessionLimits::BUILD,
         };
         let clock = TokioTime::new();
@@ -270,7 +270,7 @@ async fn a_sessions_file_runs_a_zenohd_client_and_a_group_peer_in_one_demo() {
         let control_seen = control_seen.clone();
         let group_seen = group_seen.clone();
         x_session.declare_subscriber(SUBSCRIBED, SubscribeOptions::default(), move |sample| {
-            match sample.keyexpr() {
+            match sample.keyexpr {
                 CONTROL_KEY => control_seen.fetch_add(1, Ordering::SeqCst),
                 GROUP_KEY => group_seen.fetch_add(1, Ordering::SeqCst),
                 other => panic!("an unexpected key on zenohd's side: {other}"),
