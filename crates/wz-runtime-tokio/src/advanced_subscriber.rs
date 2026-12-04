@@ -91,7 +91,7 @@ use wz_runtime_core::TimeSource;
 use wz_session_core::link::SessionRuntime;
 use wz_session_core::sample::{EntityGlobalId, Sample};
 use wz_session_core::session_zid::SessionZid;
-use wz_session_core::sink::SampleView;
+use wz_session_core::sink::SampleRef;
 
 use crate::session::{
     Session, SubscribeAliasError, SubscribeError, SubscribeOptions, Subscriber, Unicast,
@@ -1335,7 +1335,7 @@ fn declare_subscription<R, T>(
     keyexpr: &str,
     form: &EntityForm,
     options: SubscribeOptions,
-    callback: impl FnMut(&dyn SampleView) + Send + 'static,
+    callback: impl FnMut(&SampleRef<'_>) + Send + 'static,
 ) -> Result<Held<Subscriber<R>>, AdvancedSubscribeError>
 where
     R: SessionRuntime,
@@ -1723,7 +1723,7 @@ impl<R: SessionRuntime, T: TimeSource> AdvancedSubscriber<R, T> {
             &keyexpr,
             &form,
             SubscribeOptions::default().with_allowed_origin(allowed_origin),
-            move |view: &dyn SampleView| {
+            move |view: &SampleRef<'_>| {
                 lock_state(&cb_state).handle(view, cb_clock.now_monotonic_ms());
             },
         )?;
@@ -1772,7 +1772,7 @@ impl<R: SessionRuntime, T: TimeSource> AdvancedSubscriber<R, T> {
         let subscriber = session.declare_subscriber(
             keyexpr,
             SubscribeOptions::default(),
-            move |view: &dyn SampleView| {
+            move |view: &SampleRef<'_>| {
                 // retransmission off + no history -> `handle_live` never returns a
                 // RecoveryRequest, so the callback neither captures the session nor
                 // spawns. Identical behaviour to the recovery-OFF `handle`
@@ -2012,7 +2012,7 @@ impl<R: SessionRuntime, T: TimeSource> AdvancedSubscriber<R, T> {
             // origin knob (`options.allowed_origin`), independent of the GET
             // locality (zenoh's `conf.origin`, faithful; default `Any`).
             SubscribeOptions::default().with_allowed_origin(sub_origin),
-            move |view: &dyn SampleView| {
+            move |view: &SampleRef<'_>| {
                 let request = lock_state(&cb_state).handle_live(view, cb_clock.now_monotonic_ms());
                 // Issue the recovery GET OUTSIDE the state lock: Session::query
                 // re-enters the session (the loopback fan drains the cache's
@@ -2151,8 +2151,8 @@ impl<R: SessionRuntime, T: TimeSource> AdvancedSubscriber<R, T> {
                             &hb_form,
                             // R311y96 — the heartbeat sub shares the live sub's origin knob.
                             SubscribeOptions::default().with_allowed_origin(sub_origin),
-                            move |hb_view: &dyn SampleView| {
-                                if hb_view.kind() != SampleKind::Put {
+                            move |hb_view: &SampleRef<'_>| {
+                                if hb_view.kind != SampleKind::Put {
                                     return;
                                 }
                                 // R2552 — SEQUENCED ONLY, and here that is INHERENT rather
@@ -2163,12 +2163,12 @@ impl<R: SessionRuntime, T: TimeSource> AdvancedSubscriber<R, T> {
                                 let Some(AdvPublisherSource::Sequenced { zid, eid }) =
                                     parse_heartbeat_source(
                                         AdvancedContract::Zenoh,
-                                        hb_view.keyexpr(),
+                                        hb_view.keyexpr,
                                     )
                                 else {
                                     return;
                                 };
-                                let Ok(hb_sn) = z_deserialize::<u32>(hb_view.payload()) else {
+                                let Ok(hb_sn) = z_deserialize::<u32>(hb_view.payload) else {
                                     return;
                                 };
                                 let request = lock_state(&hb_state).handle_heartbeat(

@@ -1695,10 +1695,7 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
     /// Hand `sample`, which the session itself published, to each of its subscribers that hears
     /// the session's own messages: how many.
     #[cfg(all(feature = "local-subscriber", wz_round))]
-    pub(super) fn local_publish(
-        &mut self,
-        sample: &dyn wz_session_core::sink::SampleView,
-    ) -> usize {
+    pub(super) fn local_publish(&mut self, sample: &wz_session_core::sink::SampleRef<'_>) -> usize {
         wz_session_core::pubsub::LocalSubscribers::local_publish(
             &mut self.state.app.tables,
             &mut self.state.delivery,

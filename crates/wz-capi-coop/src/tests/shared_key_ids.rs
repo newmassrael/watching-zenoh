@@ -23,7 +23,7 @@ use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::query_sink::{QueryRef, ReplyOut};
 use wz_session_core::reply_sink::ReplyRef;
 use wz_session_core::shared_key_ids::{KeyIds, KeyIdsAtOpen, SharedKeyIds};
-use wz_session_core::sink::SampleView;
+use wz_session_core::sink::SampleRef;
 use wz_session_core::wire_id::ExprId;
 use wz_session_core::WhatAmI;
 
@@ -153,8 +153,8 @@ fn hear(engine: &IpEngine, pattern: &str, wire: WireKey) -> Arc<Mutex<Vec<String
                 allowed_origin: Locality::Any,
                 sink: {
                     let into = into.clone();
-                    SubscriberSink::shared(move |sample: &dyn SampleView| {
-                        into.lock().unwrap().push(sample.keyexpr().to_owned());
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        into.lock().unwrap().push(sample.keyexpr.to_owned());
                     })
                 },
             },

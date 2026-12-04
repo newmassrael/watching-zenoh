@@ -34,7 +34,7 @@ use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::session_init_params::{KeepAliveConf, LinkRxConf, SessionZid, TxQueueConf};
 use wz_session_core::session_timeouts::SessionTimeouts;
-use wz_session_core::sink::SampleView;
+use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 use wz_tls_mbedtls::channel::{Identity, Trust};
 use wz_tls_mbedtls::stream::{AcceptBudget, ChainTrust, TlsDial};
@@ -227,8 +227,8 @@ fn hearing(session: &Engine) -> Arc<Mutex<Vec<Vec<u8>>>> {
                 allowed_origin: Locality::Any,
                 sink: {
                     let into = into.clone();
-                    SubscriberSink::shared(move |sample: &dyn SampleView| {
-                        into.lock().unwrap().push(sample.payload().to_vec());
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        into.lock().unwrap().push(sample.payload.to_vec());
                     })
                 },
             },

@@ -171,7 +171,7 @@ use wz_session_core::keyexpr_match::keyexpr_intersects;
 use wz_session_core::query_sink::{QueryRef, ReplyOut};
 use wz_session_core::sample::{EncodingHint, TimestampHint};
 use wz_session_core::sample_kind::SampleKind;
-use wz_session_core::sink::{SampleRef, SampleView};
+use wz_session_core::sink::SampleRef;
 
 // R311y73 — the uhlc timestamp-order SSOT (`timestamp_order_key` /
 // `timestamp_strictly_newer`) moved to its natural home
@@ -652,7 +652,7 @@ impl<B: StorageBackend> StorageState<B> {
     /// An un-timestamped sample is stamped via `fallback` (called at most
     /// once, only when the sample carries no timestamp — the §5.18 seam; a
     /// runtime driver passes a wall-clock / HLC closure). Runtime-agnostic:
-    /// reads the sample through the [`SampleView`] seam, no async / no
+    /// reads the sample's record ([`SampleRef`]), no async / no
     /// Session, so any storage driver (tokio, a future MCU one) reuses this
     /// exact capture mapping. zenoh `process_sample`
     /// (`storages_mgt/service.rs:213-369`, the `select!` sample arm).
@@ -669,18 +669,14 @@ impl<B: StorageBackend> StorageState<B> {
     /// A caller that needs the outcome of ONE key calls `process_put` /
     /// `process_delete` directly; `apply_sample` is the driver-loop entry, and
     /// a driver loop has nothing to do with the error but print it.
-    pub fn apply_sample(
-        &mut self,
-        view: &dyn SampleView,
-        fallback: impl FnOnce() -> TimestampHint,
-    ) {
+    pub fn apply_sample(&mut self, view: &SampleRef<'_>, fallback: impl FnOnce() -> TimestampHint) {
         let outcome = self.apply_sample_inner(view, fallback);
         if outcome.is_err() {
             self.refused_writes = self.refused_writes.saturating_add(1);
             log::error!(
                 "wz storage: the backend refused the captured sample for keyexpr {:?}; it is \
                  NOT stored and NOT recorded, so a replicating peer still sees it as missing",
-                view.keyexpr()
+                view.keyexpr
             );
         }
     }
@@ -704,7 +700,7 @@ impl<B: StorageBackend> StorageState<B> {
     /// log lives at exactly one place.
     fn apply_sample_inner(
         &mut self,
-        view: &dyn SampleView,
+        view: &SampleRef<'_>,
         fallback: impl FnOnce() -> TimestampHint,
     ) -> Result<(), StorageWriteError> {
         // R311wt slice 2: with `storage-mgr-wildcard-updates` ON, route through
@@ -723,7 +719,7 @@ impl<B: StorageBackend> StorageState<B> {
             // exactly under the `None` mount-root slot). A key not under the
             // configured prefix is DROPPED (zenoh logs + returns). Without the
             // strip feature every key is stored verbatim.
-            let sample = SampleRef::of(view);
+            let sample = *view;
             let Some(stored_key) = self.stored_key_for(sample.keyexpr) else {
                 return Ok(());
             };
@@ -758,10 +754,10 @@ impl<B: StorageBackend> StorageState<B> {
     #[cfg(feature = "storage-mgr-wildcard-updates")]
     fn apply_sample_wildcard_aware(
         &mut self,
-        view: &dyn SampleView,
+        view: &SampleRef<'_>,
         fallback: impl FnOnce() -> TimestampHint,
     ) -> Result<(), StorageWriteError> {
-        let sample = SampleRef::of(view);
+        let sample = *view;
         let full_key = sample.keyexpr;
         let kind = sample.kind;
         let timestamp = timestamp_or(&sample, fallback);
@@ -2725,14 +2721,18 @@ mod tests {
 
             let (mut s, refuse) = refusing();
             s.apply_sample(
-                &Sample::new_put("demo/a", vec![1]).with_timestamp(ts(10, 1)),
+                &Sample::new_put("demo/a", vec![1])
+                    .with_timestamp(ts(10, 1))
+                    .record(),
                 || unreachable!(),
             );
             assert_eq!(s.refused_writes(), 0, "an accepted sample is no refusal");
 
             refuse.set(true);
             s.apply_sample(
-                &Sample::new_put("demo/b", vec![2]).with_timestamp(ts(11, 1)),
+                &Sample::new_put("demo/b", vec![2])
+                    .with_timestamp(ts(11, 1))
+                    .record(),
                 || unreachable!(),
             );
             assert_eq!(s.refused_writes(), 1, "the refused capture is counted");
@@ -2955,7 +2955,9 @@ mod tests {
         use wz_session_core::sample::Sample;
         let mut s = state();
         s.apply_sample(
-            &Sample::new_put("demo/**", vec![42]).with_timestamp(ts(10, 1)),
+            &Sample::new_put("demo/**", vec![42])
+                .with_timestamp(ts(10, 1))
+                .record(),
             || unreachable!(),
         );
         assert_eq!(

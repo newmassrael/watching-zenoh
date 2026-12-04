@@ -481,16 +481,15 @@ fn a_recovered_sample_holds_the_storage_its_reply_holds() {
     );
 }
 
-/// A recovered reply read as a view hands on the reply's own bytes and its encoding, and a sample
-/// copied out of that view keeps the encoding, which the view gives only as its parts.
+/// A recovered reply read as a record hands on the reply's own bytes and its encoding, and a sample
+/// copied out of that record keeps the encoding, which the record gives only as its parts.
 #[cfg(feature = "advanced-recovery")]
 #[test]
-fn a_recovered_view_reads_the_reply_where_it_lies() {
+fn a_recovered_record_reads_the_reply_where_it_lies() {
     use wz_session_core::link::RxBytes;
     use wz_session_core::reply::{InboundReply, InboundReplyBody};
     use wz_session_core::sample::EncodingHint;
     use wz_session_core::sample_kind::SampleKind;
-    use wz_session_core::sink::SampleView;
 
     let reply = InboundReply {
         rid: 1,
@@ -508,15 +507,15 @@ fn a_recovered_view_reads_the_reply_where_it_lies() {
     };
 
     let record = reply.record();
-    let view = RecoveredView::of(&record).expect("a Put reply recovers");
-    assert_eq!(view.kind(), SampleKind::Put);
-    assert_eq!(view.keyexpr(), "demo/recovered");
+    let sample = recovered_record(&record).expect("a Put reply recovers");
+    assert_eq!(sample.kind, SampleKind::Put);
+    assert_eq!(sample.keyexpr, "demo/recovered");
     assert_eq!(
-        view.payload().as_ptr(),
+        sample.payload.as_ptr(),
         record.payload.as_ptr(),
-        "the view reads the reply's bytes where they lie"
+        "the record reads the reply's bytes where they lie"
     );
-    assert_eq!(view.encoding_parts(), Some((0x0B, Some(&b"text"[..]))));
+    assert_eq!(sample.encoding, Some((0x0B, Some(&b"text"[..]))));
 
     let sample = recovered_sample_from_reply(&reply.record()).expect("a Put reply recovers");
     assert_eq!(
@@ -525,7 +524,7 @@ fn a_recovered_view_reads_the_reply_where_it_lies() {
             packed_id: 0x0B,
             schema: Some(b"text".to_vec()),
         }),
-        "a sample copied out of the view keeps the encoding the view gives as parts"
+        "a sample copied out of the record keeps the encoding the record gives as parts"
     );
 }
 

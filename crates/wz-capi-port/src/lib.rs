@@ -79,7 +79,7 @@ use core::ops::Deref;
 
 use wz_session_core::declare::liveliness_sample::LivelinessSample;
 use wz_session_core::link_restriction::LinkRestriction;
-use wz_session_core::sink::{SampleRef, SampleView};
+use wz_session_core::sink::SampleRef;
 
 pub mod cancellation;
 pub mod decl_watch;
@@ -222,7 +222,7 @@ pub struct ColumnRoute {
 /// A Rust program's subscriber callback, as [`SubscriberSink::Shared`] shares it: upstream zenoh's
 /// `Callback<Sample>` shape.
 #[cfg(feature = "shared-sinks")]
-pub type SharedSampleFn = dyn Fn(&dyn SampleView) + Send + Sync;
+pub type SharedSampleFn = dyn Fn(&SampleRef<'_>) + Send + Sync;
 
 /// A C program's callback function as a port holds it, its first argument erased to a pointer:
 /// the ABI's marshal calls it with the ABI's own loaned argument, which an `extern "C"` function
@@ -449,25 +449,14 @@ impl SubscriberSink {
 
     /// A Rust program's closure, shared.
     #[cfg(feature = "shared-sinks")]
-    pub fn shared(call: impl Fn(&dyn SampleView) + Send + Sync + 'static) -> Self {
+    pub fn shared(call: impl Fn(&SampleRef<'_>) + Send + Sync + 'static) -> Self {
         Self::Shared(Arc::new(call))
     }
 
-    /// Hand `sample` to the callback: a plain one is handed the session's sample read once off
-    /// the view ([`SampleRef::of`]), for an engine that holds its sample as a view. The view shows
-    /// the timestamp the callback is to see: one that hides it is a view that answers none.
-    pub fn call(&self, sample: &dyn SampleView) {
-        match self {
-            // SAFETY: the constructor's contract: the call may be made from here, now.
-            Self::Plain(plain) => unsafe {
-                (plain.marshal)(plain.call, plain.context, &SampleRef::of(sample), true)
-            },
-            #[cfg(feature = "shared-sinks")]
-            Self::Shared(call) => call(sample),
-            // An engine walks a column's side row before any call; one without columns walks none.
-            #[cfg(feature = "column-sides")]
-            Self::Column(_) => {}
-        }
+    /// Hand `sample` to the callback as it is: the record already shows the timestamp the
+    /// callback is to see, one that hides it carrying none ([`SampleRef::without_timestamp`]).
+    pub fn call(&self, sample: &SampleRef<'_>) {
+        self.call_ref(sample, true);
     }
 
     /// Hand the session's own `sample` to the callback as it lies, for an engine that holds its
@@ -2396,11 +2385,8 @@ mod shared_sink_tests {
     fn a_shared_sink_sees_the_timestamp_only_when_it_is_shown() {
         let seen = Arc::new(AtomicUsize::new(2));
         let into = Arc::clone(&seen);
-        let sink = SubscriberSink::shared(move |sample: &dyn SampleView| {
-            into.store(
-                usize::from(sample.timestamp_parts().is_some()),
-                Ordering::SeqCst,
-            );
+        let sink = SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+            into.store(usize::from(sample.timestamp.is_some()), Ordering::SeqCst);
         });
         let mut sample = SampleRef::new("demo/stamp", b"p", SampleKind::Put, Reliability::Reliable);
         sample.timestamp = Some((7, &[1u8, 2][..]));
@@ -2427,8 +2413,8 @@ mod shared_sink_tests {
     fn a_shared_sink_calls_its_closure_and_lets_go_of_its_hold() {
         let heard = Arc::new(AtomicUsize::new(0));
         let into = Arc::clone(&heard);
-        let sink = SubscriberSink::shared(move |sample: &dyn SampleView| {
-            into.fetch_add(sample.payload().len(), Ordering::SeqCst);
+        let sink = SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+            into.fetch_add(sample.payload.len(), Ordering::SeqCst);
         });
         let sample = SampleRef::new(
             "demo/shared",

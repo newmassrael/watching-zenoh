@@ -16,7 +16,7 @@
 //! - **subscriber** (`z_closure_sample` + `z_declare_subscriber` /
 //!   `z_undeclare_subscriber`): the C closure `{ context, call, drop }` is
 //!   recorded in the session's subscription SSOT and wrapped — once per face —
-//!   in a `FnMut(&dyn SampleView)` handed to that face's
+//!   in a `FnMut(&SampleRef<'_>)` handed to that face's
 //!   `Session::declare_subscriber`, so one C subscriber sees samples from every
 //!   peer. On each delivery it marshals the view into a borrowed
 //!   `z_loaned_sample_t` and invokes `call`. The C `drop(context)` runs once,
@@ -860,7 +860,7 @@ pub(crate) fn liveliness_sink(
 
 /// Build the wz-side subscriber callback for ONE face from a shared C closure.
 ///
-/// On each delivery it marshals the wz `SampleView` into a borrowed
+/// On each delivery it marshals the wz `SampleRef` into a borrowed
 /// `z_loaned_sample_t` and invokes the C `call`. The marshal (and so the
 /// borrowed keyexpr / payload) is valid only for the duration of that call —
 /// pico's contract, which is why the C side must copy anything it keeps. Only the tests make one: a
@@ -869,8 +869,8 @@ pub(crate) fn liveliness_sink(
 #[cfg(test)]
 pub(crate) fn make_subscriber_callback(
     closure: Arc<CClosure>,
-) -> impl FnMut(&dyn wz_session_core::sink::SampleView) + Send + 'static {
-    move |view: &dyn wz_session_core::sink::SampleView| hand_sample(&closure, &SampleRef::of(view))
+) -> impl FnMut(&wz_session_core::sink::SampleRef<'_>) + Send + 'static {
+    move |view: &wz_session_core::sink::SampleRef<'_>| hand_sample(&closure, &*view)
 }
 
 /// Hand `sample` to the C callback of `closure`, marshalled into the borrowed `z_loaned_sample_t`
@@ -4971,7 +4971,6 @@ pub unsafe extern "C" fn z_sample_clone(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wz_session_core::sink::SampleView;
 
     /// pico's `_z_declared_keyexpr_t` field for field, as its header declares it: the
     /// declaration's rc (`_z_keyexpr_wire_declaration_rc_t`, a value pointer and a count
@@ -5009,21 +5008,18 @@ mod tests {
         attachment: &'a [u8],
     }
 
-    impl SampleView for HeldView<'_> {
-        fn keyexpr(&self) -> &str {
-            self.key
-        }
-        fn payload(&self) -> &[u8] {
-            self.payload
-        }
-        fn kind(&self) -> SampleKind {
-            SampleKind::Put
-        }
-        fn reliability(&self) -> Reliability {
-            Reliability::Reliable
-        }
-        fn attachment(&self) -> Option<&[u8]> {
-            Some(self.attachment)
+    impl HeldView<'_> {
+        /// The put the view holds, as the record a subscriber is handed.
+        fn record(&self) -> SampleRef<'_> {
+            SampleRef {
+                attachment: Some(self.attachment),
+                ..SampleRef::new(
+                    self.key,
+                    self.payload,
+                    SampleKind::Put,
+                    Reliability::Reliable,
+                )
+            }
         }
     }
 
@@ -5061,7 +5057,7 @@ mod tests {
             Some(note_where),
             None,
         )));
-        callback(&view);
+        callback(&view.record());
         drop(callback);
         assert_eq!(found.key, view.key.as_ptr() as usize);
         assert_eq!(found.payload, view.payload.as_ptr() as usize);
@@ -5096,8 +5092,8 @@ mod tests {
             payload: b"x",
             attachment: b"",
         };
-        sink.call(&view);
-        sink.call(&view);
+        sink.call(&view.record());
+        sink.call(&view.record());
         assert_eq!(ROW_CALLS.load(Ordering::SeqCst), 2, "each sample handed");
         assert_eq!(ROW_DROPS.load(Ordering::SeqCst), 0);
         drop(sink);
@@ -5802,7 +5798,7 @@ mod tests {
             payload: b"payload",
             attachment: b"attachment",
         };
-        let sample = SampleRef::of(&view);
+        let sample = view.record();
         // SAFETY: the marshal is let go before `sample` and `view`.
         let marshal = unsafe { SampleMarshal::lent(&sample, true) };
         let kept = SampleParts::kept(&marshal).expect("room for the copy");
@@ -6127,7 +6123,7 @@ mod tests {
     #[test]
     fn a_clone_of_a_kept_sample_is_its_own_and_reads_the_same() {
         let view = EncodedView { schema: b"utf8" };
-        let sample = SampleRef::of(&view);
+        let sample = view.record();
         // SAFETY: the marshal is let go before `sample` and `view`.
         let marshal = unsafe { SampleMarshal::lent(&sample, true) };
         // SAFETY: a marshal this crate made.
@@ -6275,8 +6271,10 @@ mod tests {
         } else {
             ((ZEXT_ERR_UNSUPPORTED, [0; 16]), ZEXT_ERR_UNSUPPORTED)
         };
-        let sample = SampleRef::new("demo/peer", b"p", SampleKind::Put, Reliability::Reliable)
-            .with_link_peer(Some(node));
+        let sample = SampleRef {
+            link_peer: Some(node),
+            ..SampleRef::new("demo/peer", b"p", SampleKind::Put, Reliability::Reliable)
+        };
         // SAFETY: the marshal is let go before `sample`.
         let marshal = unsafe { SampleMarshal::lent(&sample, true) };
         assert_eq!(read(marshal.as_loaned()), named);
@@ -6340,7 +6338,7 @@ mod tests {
             payload: b"payload",
             attachment: b"attachment",
         };
-        let sample = SampleRef::of(&view);
+        let sample = view.record();
         // SAFETY: the marshal is let go before `sample` and `view`.
         let marshal = unsafe { SampleMarshal::lent(&sample, true) };
         // SAFETY: a marshal this crate made.
@@ -6405,7 +6403,7 @@ mod tests {
             payload: b"payload",
             attachment: b"attachment",
         };
-        let sample = SampleRef::of(&view);
+        let sample = view.record();
         // SAFETY: the marshal is let go before `sample` and `view`.
         let marshal = unsafe { SampleMarshal::lent(&sample, true) };
         let loaned = marshal.as_loaned();
@@ -6423,7 +6421,7 @@ mod tests {
         }
 
         let encoded = EncodedView { schema: b"utf8" };
-        let sample = SampleRef::of(&encoded);
+        let sample = encoded.record();
         // SAFETY: the marshal is let go before `sample` and `encoded`.
         let marshal = unsafe { SampleMarshal::lent(&sample, true) };
         // SAFETY: the encoding view of the live marshal.
@@ -6446,7 +6444,7 @@ mod tests {
             payload: b"payload",
             attachment: b"attachment",
         };
-        let sample = SampleRef::of(&view);
+        let sample = view.record();
         // SAFETY: the marshal is let go before `sample` and `view`.
         let marshal = unsafe { SampleMarshal::lent(&sample, true) };
         // SAFETY: a marshal this crate made.
@@ -6481,21 +6479,13 @@ mod tests {
         schema: &'a [u8],
     }
 
-    impl SampleView for EncodedView<'_> {
-        fn keyexpr(&self) -> &str {
-            "demo/encoded"
-        }
-        fn payload(&self) -> &[u8] {
-            b"x"
-        }
-        fn kind(&self) -> SampleKind {
-            SampleKind::Put
-        }
-        fn reliability(&self) -> Reliability {
-            Reliability::Reliable
-        }
-        fn encoding_parts(&self) -> Option<(u32, Option<&[u8]>)> {
-            Some((7, Some(self.schema)))
+    impl EncodedView<'_> {
+        /// The put the view holds, as the record a subscriber is handed.
+        fn record(&self) -> SampleRef<'_> {
+            SampleRef {
+                encoding: Some((7, Some(self.schema))),
+                ..SampleRef::new("demo/encoded", b"x", SampleKind::Put, Reliability::Reliable)
+            }
         }
     }
 
@@ -6507,7 +6497,7 @@ mod tests {
     #[test]
     fn a_samples_encoding_is_held_in_its_marshal() {
         let view = EncodedView { schema: b"utf8" };
-        let sample = SampleRef::of(&view);
+        let sample = view.record();
         // SAFETY: the marshal is let go before `sample` and `view`.
         let marshal = unsafe { SampleMarshal::lent(&sample, true) };
         // SAFETY: a sample this crate marshalled.

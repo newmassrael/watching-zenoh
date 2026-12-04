@@ -44,7 +44,7 @@
 //!
 //! Rendered as zenoh's `uhlc::Timestamp` Display — `<ntp64>/<zid-hex>` — via
 //! the SSOT [`wz_session_core::zid_hex::zid_to_zenoh_hex`]. `null` when the
-//! sample carries none. Both the SSE (`SampleView`) and query (`ReplyRef`)
+//! sample carries none. Both the SSE (`SampleRef`) and query (`ReplyRef`)
 //! paths expose an inline body timestamp.
 
 use wz_session_core::encoding::{encoding_to_mime, mime_for_id};

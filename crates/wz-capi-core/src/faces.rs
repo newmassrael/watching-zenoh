@@ -129,7 +129,7 @@ use wz_runtime_tokio::session_glue::{
     new_session_actions, BoxedLinkDriver, IterationEvent, LinkSendOutcome, SessionLinkActions,
     SessionZid,
 };
-use wz_runtime_tokio::sink::SampleView;
+use wz_runtime_tokio::sink::SampleRef;
 use wz_runtime_tokio::sync::PlainMutex as WzMutex;
 use wz_runtime_tokio::Reliability;
 use wz_session_core::admission_retry::{AdmissionRetry, Offered, RetryPasses};
@@ -233,7 +233,7 @@ pub(crate) fn face_liveliness_sink(
 /// C closure of this ABI is: a face's session calls it from the dispatch that matched it, with no
 /// deferred cell between its row and the call.
 pub type SubscriberSink =
-    Arc<dyn Fn() -> Box<dyn Fn(&dyn SampleView) + Send + Sync + 'static> + Send + Sync>;
+    Arc<dyn Fn() -> Box<dyn Fn(&SampleRef<'_>) + Send + Sync + 'static> + Send + Sync>;
 
 /// The port's callback `sink` as a per-face factory: each face's callback calls the one sink
 /// through a shared borrow, as a delivery of the session of `deliveries`, and the sink is let go
@@ -247,7 +247,7 @@ pub(crate) fn face_sink(
     let sink = Arc::new(sink);
     let factory: SubscriberSink = Arc::new(move || {
         let sink = Arc::clone(&sink);
-        Box::new(move |sample: &dyn SampleView| {
+        Box::new(move |sample: &SampleRef<'_>| {
             deliveries.within(|| sink.call(sample));
         })
     });
@@ -1409,7 +1409,7 @@ impl Drop for ReceivingFrom {
 /// face's dispatch offers is the session's own, from `local`. A run that does not log
 /// `wz::routing` at debug pays a level check a sample.
 fn reception_watch(node: [u8; 16]) -> OfferWatch {
-    Arc::new(move |sample: &dyn SampleView| {
+    Arc::new(move |sample: &SampleRef<'_>| {
         if !wz_runtime_tokio::route_tracing() {
             return;
         }
@@ -1417,8 +1417,8 @@ fn reception_watch(node: [u8; 16]) -> OfferWatch {
             wz_runtime_tokio::route_trace(format_args!(
                 "peer {} receives from {from}: key={} ts={}",
                 zid_text(&node),
-                sample.keyexpr(),
-                wz_runtime_tokio::TimestampText(sample.timestamp()),
+                sample.keyexpr,
+                wz_runtime_tokio::TimestampText(sample.timestamp_hint().as_ref()),
             ));
         });
     })
@@ -2269,7 +2269,7 @@ mod no_liveliness_tables {
                 SessionPolicy::defaults(),
             )
             .expect("test host entropy");
-            let no_op: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
+            let no_op: SubscriberSink = Arc::new(|| Box::new(|_sample: &SampleRef<'_>| {}));
             let id = shared
                 .port_subscriber("wz/no-live/sub".to_owned(), Locality::Any, no_op)
                 .expect("an id is free");
@@ -9223,7 +9223,7 @@ impl SharedSession {
             retraction,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin,
-                sink: wz_capi_port::SubscriberSink::shared(move |sample: &dyn SampleView| {
+                sink: wz_capi_port::SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     callback(sample)
                 }),
             },
@@ -9534,7 +9534,7 @@ mod matching_aggregate_tests {
                 None,
                 wz_capi_port::EntityOrder::Subscriber {
                     allowed_origin: wz_session_core::locality::Locality::Any,
-                    sink: wz_capi_port::SubscriberSink::shared(|_sample: &dyn SampleView| {}),
+                    sink: wz_capi_port::SubscriberSink::shared(|_sample: &SampleRef<'_>| {}),
                 },
             )
         };
@@ -9702,14 +9702,14 @@ mod matching_aggregate_tests {
                 None,
                 wz_capi_port::EntityOrder::Subscriber {
                     allowed_origin: Locality::Any,
-                    sink: wz_capi_port::SubscriberSink::shared(|_sample: &dyn SampleView| {}),
+                    sink: wz_capi_port::SubscriberSink::shared(|_sample: &SampleRef<'_>| {}),
                 },
             )
         };
         let next = shared.lock().node_ids.next();
         assert_eq!(declare(&shared), Err(Refusal::KeyHoldsFull));
         // The registry's door, the declaration named by the retraction alone.
-        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
+        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &SampleRef<'_>| {}));
         assert_eq!(
             shared.port_subscriber_on_links(
                 "wz/full/x".to_owned(),
@@ -9818,7 +9818,7 @@ mod matching_aggregate_tests {
         let shared = SharedSession::new(TokioTime::new(), test_zid(), SessionPolicy::defaults())
             .expect("test host entropy");
         shared.lock().node_ids.hand_out_from(Some(u32::MAX));
-        let no_op: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
+        let no_op: SubscriberSink = Arc::new(|| Box::new(|_sample: &SampleRef<'_>| {}));
 
         let last = shared
             .port_subscriber("wz/ids/last".to_owned(), Locality::Any, no_op.clone())
@@ -9922,7 +9922,7 @@ mod matching_aggregate_tests {
             sink,
             true,
         );
-        let no_op: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
+        let no_op: SubscriberSink = Arc::new(|| Box::new(|_sample: &SampleRef<'_>| {}));
 
         // A remote-only subscriber is no session-local match.
         let remote_sub = shared
@@ -10011,10 +10011,10 @@ mod matching_aggregate_tests {
         let sink_log = seen.clone();
         let sink: SubscriberSink = Arc::new(move || {
             let log = sink_log.clone();
-            Box::new(move |sample: &dyn SampleView| {
+            Box::new(move |sample: &SampleRef<'_>| {
                 log.lock()
                     .expect("test mutex")
-                    .push(sample.payload().to_vec());
+                    .push(sample.payload.to_vec());
             })
         });
         shared.port_subscriber("wz/no/face".to_owned(), Locality::Any, sink);
@@ -10083,7 +10083,7 @@ mod matching_aggregate_tests {
         let sink_hits = hits.clone();
         let sink: SubscriberSink = Arc::new(move || {
             let hits = sink_hits.clone();
-            Box::new(move |_sample: &dyn SampleView| {
+            Box::new(move |_sample: &SampleRef<'_>| {
                 *hits.lock().expect("test mutex") += 1;
             })
         });
@@ -10120,10 +10120,10 @@ mod matching_aggregate_tests {
         let sink_log = seen.clone();
         let sink: SubscriberSink = Arc::new(move || {
             let log = sink_log.clone();
-            Box::new(move |sample: &dyn SampleView| {
+            Box::new(move |sample: &SampleRef<'_>| {
                 log.lock()
                     .expect("test mutex")
-                    .push(sample.payload().to_vec());
+                    .push(sample.payload.to_vec());
             })
         });
         shared.port_subscriber("wz/alias/target".to_owned(), Locality::Any, sink);
@@ -10197,10 +10197,10 @@ mod matching_aggregate_tests {
         let sink_log = seen.clone();
         let sink: SubscriberSink = Arc::new(move || {
             let log = sink_log.clone();
-            Box::new(move |sample: &dyn SampleView| {
+            Box::new(move |sample: &SampleRef<'_>| {
                 log.lock()
                     .expect("test mutex")
-                    .push(sample.payload().to_vec());
+                    .push(sample.payload.to_vec());
             })
         });
         shared.port_subscriber("wz/plain/target".to_owned(), Locality::Any, sink);
@@ -10443,7 +10443,7 @@ mod matching_aggregate_tests {
 
         // A put this node's own subscriber wants steps aside, sending nothing: its filter counts
         // the session's own entities, so the subscriber is a match.
-        let sink: SubscriberSink = Arc::new(|| Box::new(move |_sample: &dyn SampleView| {}));
+        let sink: SubscriberSink = Arc::new(|| Box::new(move |_sample: &SampleRef<'_>| {}));
         shared.port_subscriber("wz/plain/filtered".to_owned(), Locality::Any, sink);
         let local_filter = shared
             .declare_write_filter(
@@ -10482,7 +10482,7 @@ mod matching_aggregate_tests {
         let sink_hits = hits.clone();
         let sink: SubscriberSink = Arc::new(move || {
             let hits = sink_hits.clone();
-            Box::new(move |_sample: &dyn SampleView| {
+            Box::new(move |_sample: &SampleRef<'_>| {
                 *hits.lock().expect("test mutex") += 1;
             })
         });
@@ -10522,7 +10522,7 @@ mod matching_aggregate_tests {
         let sink_hits = hits.clone();
         let sink: SubscriberSink = Arc::new(move || {
             let hits = sink_hits.clone();
-            Box::new(move |_sample: &dyn SampleView| {
+            Box::new(move |_sample: &SampleRef<'_>| {
                 *hits.lock().expect("test mutex") += 1;
             })
         });
@@ -10584,7 +10584,7 @@ mod matching_aggregate_tests {
     fn an_entrys_going_spares_a_declaration_that_took_a_retracted_id_again() {
         let shared = SharedSession::new(TokioTime::new(), test_zid(), SessionPolicy::defaults())
             .expect("test host entropy");
-        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
+        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &SampleRef<'_>| {}));
         let old = shared
             .acquire_keyexpr("wz/held/old".to_owned())
             .expect("the first id is not exhausted")
@@ -10659,11 +10659,11 @@ mod matching_aggregate_tests {
         let sink_kinds = kinds.clone();
         let sink: SubscriberSink = Arc::new(move || {
             let kinds = sink_kinds.clone();
-            Box::new(move |sample: &dyn SampleView| {
+            Box::new(move |sample: &SampleRef<'_>| {
                 kinds
                     .lock()
                     .expect("test mutex")
-                    .push(sample.kind() == wz_runtime_tokio::sample::SampleKind::Del);
+                    .push(sample.kind == wz_runtime_tokio::sample::SampleKind::Del);
             })
         });
         shared.port_subscriber("wz/del/local".to_owned(), Locality::Any, sink);
@@ -10705,7 +10705,7 @@ mod matching_aggregate_tests {
 
     /// A subscriber sink that keeps nothing.
     fn quiet_subscriber() -> SubscriberSink {
-        Arc::new(|| Box::new(|_sample: &dyn SampleView| {}))
+        Arc::new(|| Box::new(|_sample: &SampleRef<'_>| {}))
     }
 
     /// A listener of the session's own subscribers on `keyexpr`, telling `observed` each verdict.
@@ -11361,7 +11361,7 @@ mod face_up_order_tests {
         )
         .expect("test host entropy");
         // Declared BEFORE the face exists, so the face is owed it when it comes up.
-        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
+        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &SampleRef<'_>| {}));
         shared.port_subscriber("wz/order/test".to_owned(), Locality::Any, sink);
 
         let before = pair.resp_driver.snapshot().sends.len();
@@ -11454,7 +11454,7 @@ mod face_up_order_tests {
             },
         )
         .expect("test host entropy");
-        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
+        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &SampleRef<'_>| {}));
         shared.port_subscriber("wz/order/test".to_owned(), Locality::Any, sink);
 
         // The first link has nobody to tell, so it is up at once.
@@ -12761,7 +12761,7 @@ mod face_up_order_tests {
             SessionPolicy::defaults(),
         )
         .expect("test host entropy");
-        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
+        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &SampleRef<'_>| {}));
 
         assert!(shared.face_up(1, &near.resp_actions, false), "slot 1");
         assert!(
@@ -13146,7 +13146,7 @@ mod face_up_order_tests {
             "no set: every link is asked"
         );
 
-        let sink = wz_capi_port::SubscriberSink::shared(|_sample: &dyn SampleView| {});
+        let sink = wz_capi_port::SubscriberSink::shared(|_sample: &SampleRef<'_>| {});
         let limited = SessionEngine::declare_entity_on_link_set(
             engine,
             "wz/link/sub",
@@ -13276,7 +13276,7 @@ mod aggregation_tests {
     }
 
     fn no_op() -> SubscriberSink {
-        Arc::new(|| Box::new(|_sample: &dyn SampleView| {}))
+        Arc::new(|| Box::new(|_sample: &SampleRef<'_>| {}))
     }
 
     /// Two subscribers under one aggregate are ONE declaration of the aggregate on each face,
@@ -13393,7 +13393,7 @@ mod batch_window_tests {
         )
         .expect("test host entropy");
         // Declared before any face exists, so each face is owed its declaration as it comes up.
-        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
+        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &SampleRef<'_>| {}));
         shared
             .port_subscriber("wz/window/owed".to_owned(), Locality::Any, sink)
             .expect("a session with ids left declares");
@@ -13468,7 +13468,7 @@ mod sink_release_tests {
     /// A port callback that does nothing and sets `flag` when it is let go of.
     fn sink_dropping(flag: &Arc<AtomicBool>) -> wz_capi_port::SubscriberSink {
         let dropped = Dropped(Arc::clone(flag));
-        wz_capi_port::SubscriberSink::shared(move |_sample: &dyn SampleView| {
+        wz_capi_port::SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
             let _ = &dropped;
         })
     }
@@ -13507,7 +13507,7 @@ mod sink_release_tests {
             let slot = Arc::clone(&slot);
             let returned = Arc::clone(&returned);
             face_sink(
-                wz_capi_port::SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                wz_capi_port::SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     let _ = &dropped;
                     let taken = slot.lock().unwrap_or_else(|held| held.into_inner()).take();
                     if let Some(release) = taken {
@@ -13728,7 +13728,7 @@ mod sink_release_tests {
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: wz_capi_port::SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                sink: wz_capi_port::SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     let _ = &held;
                     entered.store(true, Ordering::SeqCst);
                     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -13872,7 +13872,7 @@ mod sink_release_tests {
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: wz_capi_port::SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                sink: wz_capi_port::SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     if let Some(engine) = weak.upgrade() {
                         SessionEngine::undeclare_entity(&*engine, id);
                         let at_return = (
@@ -14083,7 +14083,7 @@ mod send_deferral_tests {
             let runtime = tokio::runtime::Handle::current();
             std::thread::spawn(move || {
                 let _runtime = runtime.enter();
-                let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
+                let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &SampleRef<'_>| {}));
                 shared.port_subscriber("wz/full/sub".to_owned(), Locality::Any, sink)
             })
         };
@@ -14228,7 +14228,7 @@ mod send_deferral_tests {
             let runtime = tokio::runtime::Handle::current();
             std::thread::spawn(move || {
                 let _runtime = runtime.enter();
-                let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
+                let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &SampleRef<'_>| {}));
                 shared.port_subscriber("wz/group/sub".to_owned(), Locality::Any, sink)
             })
         };
@@ -14600,7 +14600,7 @@ mod token_id_tests {
             SessionPolicy::defaults(),
         )
         .expect("test host entropy");
-        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
+        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &SampleRef<'_>| {}));
         shared
             .port_subscriber("wz/token/first".to_owned(), Locality::Any, sink)
             .expect("the id space has room");
@@ -14769,7 +14769,7 @@ mod plane_half_tests {
                 .read_app(|app_half| app_half.subscribers.len())
         };
         let before = rows();
-        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
+        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &SampleRef<'_>| {}));
         let id = shared
             .port_subscriber("wz/plane/row".to_owned(), Locality::Any, sink)
             .expect("the id space has room");
@@ -14806,7 +14806,7 @@ mod plane_half_tests {
                 .read_app(|app_half| app_half.subscribers.len())
         };
         let before = rows(shared.local_session());
-        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
+        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &SampleRef<'_>| {}));
         shared
             .port_subscriber(
                 "wz/flip/replayed".to_owned(),
@@ -15857,8 +15857,8 @@ mod face_reception_tests {
         let counted = Arc::clone(&heard);
         let sink: SubscriberSink = Arc::new(move || {
             let counted = Arc::clone(&counted);
-            Box::new(move |sample: &dyn SampleView| {
-                if sample.keyexpr() == KEY {
+            Box::new(move |sample: &SampleRef<'_>| {
+                if sample.keyexpr == KEY {
                     counted.fetch_add(1, Ordering::SeqCst);
                 }
             })
@@ -16127,7 +16127,7 @@ mod face_reception_tests {
             with_two_keys(policy),
         )
         .expect("test host entropy");
-        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
+        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &SampleRef<'_>| {}));
         for key in [KEY, PROBE] {
             shared
                 .port_subscriber(key.to_owned(), Locality::Any, Arc::clone(&sink))
@@ -16180,7 +16180,7 @@ mod face_reception_tests {
         let shared =
             SharedSession::new_with_resources(TokioTime::new(), [0x11; 16].into(), resources)
                 .expect("test host entropy");
-        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
+        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &SampleRef<'_>| {}));
         let declare = |key: &str| {
             shared.port_subscriber_on_links(
                 key.to_owned(),
@@ -16262,7 +16262,7 @@ mod link_set_read_tests {
             SessionPolicy::defaults(),
         )
         .expect("test host entropy");
-        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
+        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &SampleRef<'_>| {}));
         let two = LinkRestriction::only([2]).expect("one slot");
         let subscriber = |links| {
             shared

@@ -231,9 +231,9 @@ use crate::keyexpr_canon::OutboundKeyexprError;
 use crate::locality::Locality;
 use crate::observer::ApplicationLayerObserver;
 use crate::pubsub::SubscriptionId;
-// R311gb-2b — the subscriber registry now delivers `&dyn SampleView`
+// R311gb-2b — the subscriber registry now delivers `&SampleRef<'_>`
 // (the sink seam accessor contract) rather than the owned `&Sample`.
-use crate::sink::SampleView;
+use crate::sink::SampleRef;
 // R311mn (B2) — `QueryableId` names a queryable-plane id used only by the
 // `transport-unicast`-gated `queryable` submodule (via `use super::*`) and
 // the gated query loopback; gate it so the multicast-only build does not see
@@ -308,8 +308,8 @@ use crate::sample::TimestampHint;
 // itself: their gates are not this one, and a test build without `query-queryable` lost them here.
 #[cfg(all(feature = "transport-unicast", feature = "query-queryable"))]
 use crate::sample::{EncodingHint, SourceInfo};
-// R311gb-2b / R311nb — `declare_subscriber` takes `impl FnMut(&dyn
-// SampleView)` and the `pubsub-allow-loop` loopback assembly
+// R311gb-2b / R311nb — `declare_subscriber` takes `impl FnMut(&SampleRef<'_>)`
+// and the `pubsub-allow-loop` loopback assembly
 // (`build_loopback_sample`) moved to `publish_common` (importing `Sample`
 // itself), so the only remaining mod.rs consumer of the owned `Sample` type
 // is the `cfg(test)` module (via `super::*`); `subscriber.rs` names it by the
@@ -593,7 +593,7 @@ mod subscriber;
 /// sample as it is offered, in the dispatch that offers it and before its callback is handed the
 /// sample: called under the observer's lock, so it does no more than note the sample.
 #[cfg(feature = "transport-unicast")]
-pub type OfferWatch = Arc<dyn Fn(&dyn wz_session_core::sink::SampleView) + Send + Sync>;
+pub type OfferWatch = Arc<dyn Fn(&wz_session_core::sink::SampleRef<'_>) + Send + Sync>;
 // R311nf — the per-session transport TYPESTATE (was the R311mm `SessionTransport`
 // runtime sum). Internal module; the public surface is re-exported below.
 mod transport;
@@ -2320,7 +2320,7 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
                             wz_session_core::pubsub::LocalSubscribers::local_publish(
                                 &mut *app.subscribers,
                                 &mut (),
-                                &sample,
+                                &sample.record(),
                             )
                         })
                     });
@@ -4359,7 +4359,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
         &self,
         keyexpr: impl Into<String>,
         options: SubscribeOptions,
-        callback: impl FnMut(&dyn SampleView) + Send + 'static,
+        callback: impl FnMut(&SampleRef<'_>) + Send + 'static,
     ) -> Result<Subscriber<R>, RegisterError> {
         let keyexpr_string = keyexpr.into();
         let (id, callback) =
@@ -5091,7 +5091,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                 wz_session_core::pubsub::LocalSubscribers::local_publish(
                     &mut *app.subscribers,
                     &mut (),
-                    &sample,
+                    &sample.record(),
                 )
             })
         });
@@ -5720,7 +5720,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                         wz_session_core::pubsub::LocalSubscribers::local_publish(
                             &mut *app.subscribers,
                             &mut (),
-                            &sample,
+                            &sample.record(),
                         )
                     })
                 });
@@ -7596,7 +7596,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         mapping_id: wz_session_core::wire_id::ExprId,
         inline_suffix: Option<&str>,
         options: SubscribeOptions,
-        callback: impl FnMut(&dyn SampleView) + Send + 'static,
+        callback: impl FnMut(&SampleRef<'_>) + Send + 'static,
     ) -> Result<Subscriber<R>, SubscribeAliasError>
     where
         // R311ou — same honest bound as the literal `declare_subscriber` it
@@ -7631,7 +7631,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         mapping_id: wz_session_core::wire_id::ExprId,
         inline_suffix: Option<&str>,
         options: SubscribeOptions,
-        callback: impl Fn(&dyn SampleView) + Send + Sync + 'static,
+        callback: impl Fn(&SampleRef<'_>) + Send + Sync + 'static,
     ) -> Result<Subscriber<R>, SubscribeAliasError>
     where
         wz_session_core::session_actions::SessionLinkActions<R, T>: Send + Sync,
@@ -8661,7 +8661,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
     /// same reason.
     ///
     /// `project` runs ON the drive loop and must stay cheap: it exists because
-    /// [`SampleView`] is a borrowed view and wz has no owned `Sample`, so the
+    /// [`SampleRef`] borrows the frame, so the
     /// caller says what to keep rather than this seam inventing a type for it.
     ///
     /// ⚠ The waiting happens in [`Self::drain_buffered`], which a drive loop
@@ -8689,7 +8689,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
     >
     where
         I: Send + 'static,
-        P: FnMut(&dyn SampleView) -> I + Send + 'static,
+        P: FnMut(&SampleRef<'_>) -> I + Send + 'static,
         wz_session_core::session_actions::SessionLinkActions<R, T>: Send + Sync,
         T: 'static,
         // R2708 (item 785) — the profile must offer the two SYNCHRONOUS things
@@ -8779,7 +8779,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         &self,
         keyexpr: impl Into<String>,
         options: SubscribeOptions,
-        callback: impl FnMut(&dyn SampleView) + Send + 'static,
+        callback: impl FnMut(&SampleRef<'_>) + Send + 'static,
     ) -> Result<Subscriber<R>, SubscribeError>
     where
         // R311ou — honest bound: a ROUTED subscriber's RAII `Drop` emits the
@@ -8814,7 +8814,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         &self,
         keyexpr: impl Into<String>,
         options: SubscribeOptions,
-        callback: impl Fn(&dyn SampleView) + Send + Sync + 'static,
+        callback: impl Fn(&SampleRef<'_>) + Send + Sync + 'static,
     ) -> Result<Subscriber<R>, SubscribeError>
     where
         wz_session_core::session_actions::SessionLinkActions<R, T>: Send + Sync,
@@ -8832,7 +8832,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         &self,
         keyexpr: impl Into<String>,
         options: SubscribeOptions,
-        callback: impl Fn(&dyn SampleView) + Send + Sync + 'static,
+        callback: impl Fn(&SampleRef<'_>) + Send + Sync + 'static,
     ) -> Result<SubscriberRow<R>, RegisterError> {
         let keyexpr = keyexpr.into();
         let (id, callback) =
@@ -8854,7 +8854,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         &self,
         keyexpr: impl Into<String>,
         options: SubscribeOptions,
-        callback: impl Fn(&dyn SampleView) + Send + Sync + 'static,
+        callback: impl Fn(&SampleRef<'_>) + Send + Sync + 'static,
         watch: OfferWatch,
     ) -> Result<SubscriberRow<R>, RegisterError> {
         let keyexpr = keyexpr.into();

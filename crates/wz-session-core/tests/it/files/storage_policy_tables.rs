@@ -22,7 +22,7 @@ use wz_session_core::registry_error::RegisterError;
 
 struct NoopSampleSink;
 impl wz_session_core::sink::SampleSink for NoopSampleSink {
-    fn deliver(&mut self, _sample: &dyn wz_session_core::sink::SampleView) {}
+    fn deliver(&mut self, _sample: &wz_session_core::sink::SampleRef<'_>) {}
 }
 
 #[cfg(any(feature = "declare-subscriber", feature = "declare-queryable"))]

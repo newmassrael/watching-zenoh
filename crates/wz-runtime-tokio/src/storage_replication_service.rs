@@ -61,7 +61,7 @@ use std::sync::{Arc, Mutex};
 use wz_runtime_core::TimeSource;
 use wz_session_core::link::SessionRuntime;
 use wz_session_core::locality::Locality;
-use wz_session_core::sink::SampleView;
+use wz_session_core::sink::SampleRef;
 use wz_storage::storage_backend::StorageBackend;
 use wz_storage::storage_replication::{
     wire, zid_to_zenoh_hex, DigestDiff, JitterSequence, ReplicationConfig,
@@ -432,16 +432,16 @@ impl<R: SessionRuntime> DigestSubscriber<R> {
         let subscriber = session.declare_subscriber(
             digest_subscribe_keyexpr(&config),
             SubscribeOptions::default().with_allowed_origin(Locality::Remote),
-            move |view: &dyn SampleView| {
+            move |view: &SampleRef<'_>| {
                 // The peer zid is the digest keyexpr's <zid-hex> component (the
                 // Digest payload carries no zid); skip a sample whose keyexpr
                 // does not parse as a digest keyexpr.
-                if let Some(peer_zid_hex) = digest_keyexpr_zid_hex(view.keyexpr()) {
+                if let Some(peer_zid_hex) = digest_keyexpr_zid_hex(view.keyexpr) {
                     handle_peer_digest(
                         &state,
                         &config,
                         peer_zid_hex,
-                        view.payload(),
+                        view.payload,
                         wall_clock_ntp64(),
                         &mut on_diff,
                     );
@@ -729,13 +729,9 @@ mod tests {
         let rx = Arc::clone(&received);
         let ke = digest_keyexpr(&config, &zid);
         let _sub = session
-            .declare_subscriber(
-                ke,
-                SubscribeOptions::default(),
-                move |v: &dyn SampleView| {
-                    rx.lock().unwrap().push(v.payload().to_vec());
-                },
-            )
+            .declare_subscriber(ke, SubscribeOptions::default(), move |v: &SampleRef<'_>| {
+                rx.lock().unwrap().push(v.payload.to_vec());
+            })
             .expect("digest keyexpr subscriber declares");
 
         // A CLONE, and `state` stays alive in this scope: the publisher holds
@@ -847,7 +843,7 @@ mod tests {
             .declare_subscriber(
                 digest_keyexpr(config, &zid),
                 SubscribeOptions::default(),
-                move |_v: &dyn SampleView| {
+                move |_v: &SampleRef<'_>| {
                     let dt = tokio::time::Instant::now().duration_since(spawned_at);
                     rx.lock().unwrap().push(dt.as_millis() as u64);
                     // `notify_one` stores a permit, so a digest that lands

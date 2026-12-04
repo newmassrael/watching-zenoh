@@ -348,7 +348,7 @@ mod groups {
     use wz_session_core::locality::Locality;
     use wz_session_core::policy::WriteFilterScope;
     use wz_session_core::publish_options::PublishOptions;
-    use wz_session_core::sink::SampleView;
+    use wz_session_core::sink::SampleRef;
 
     use super::super::group_stack::{member_config, open_member_under, Engine, Network, GROUP};
     use super::{under, KEY};
@@ -470,7 +470,7 @@ mod groups {
                 None,
                 wz_capi_port::EntityOrder::Subscriber {
                     allowed_origin: Locality::Any,
-                    sink: wz_capi_port::SubscriberSink::shared(|_: &dyn SampleView| {}),
+                    sink: wz_capi_port::SubscriberSink::shared(|_: &SampleRef<'_>| {}),
                 },
             )
             .expect("a session with ids left declares");

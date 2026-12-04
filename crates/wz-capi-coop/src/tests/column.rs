@@ -15,7 +15,7 @@ use std::sync::Mutex;
 use wz_capi_port::column::{Column, ColumnOut, Entry, Handed, Side, Staged};
 use wz_capi_port::{EntityRow, SessionEngine, SubscriberSink, WireKey};
 use wz_session_core::locality::Locality;
-use wz_session_core::sink::SampleView;
+use wz_session_core::sink::SampleRef;
 
 use super::sim::{Sim, SimEngine};
 use super::{CatchAll, Command};
@@ -80,7 +80,7 @@ fn declared(engine: &Engine, keyexpr: &str) -> EntityRow {
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(|_: &dyn SampleView| {}),
+                sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
             },
         )
         .expect("the session declares the subscriber")
@@ -188,7 +188,7 @@ unsafe fn hand(at: *mut core::ffi::c_void, handed: Handed<'_>) {
     let machine = unsafe { &*at.cast::<Machine>() };
     let first = match handed {
         Handed::Entry(sample) => {
-            let payload = String::from_utf8(sample.payload().to_vec()).expect("text");
+            let payload = String::from_utf8(sample.payload.to_vec()).expect("text");
             let first = payload == "1";
             machine.handed.lock().unwrap().push(payload);
             first
@@ -228,7 +228,7 @@ fn a_gets_hand_out_reaches_the_program_by_the_next_round_in_order() {
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |_: &dyn SampleView| {
+                sink: SubscriberSink::shared(move |_: &SampleRef<'_>| {
                     called.fetch_add(1, Ordering::SeqCst);
                 }),
             },

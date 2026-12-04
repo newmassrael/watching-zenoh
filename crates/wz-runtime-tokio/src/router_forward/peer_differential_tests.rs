@@ -790,13 +790,8 @@ fn admin_rows(
 }
 
 /// A sample as a hosted subscriber was given it.
-fn heard(sample: &dyn wz_session_core::sink::SampleView) -> String {
-    format!(
-        "{:?} {} {:?}",
-        sample.kind(),
-        sample.keyexpr(),
-        sample.payload()
-    )
+fn heard(sample: &wz_session_core::sink::SampleRef<'_>) -> String {
+    format!("{:?} {} {:?}", sample.kind, sample.keyexpr, sample.payload)
 }
 
 /// What a node under test does as the owner of its own session: publish, host

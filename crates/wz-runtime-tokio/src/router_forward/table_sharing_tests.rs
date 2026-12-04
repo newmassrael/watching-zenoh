@@ -1371,7 +1371,7 @@ fn a_put_owed_to_the_nodes_own_subscriber_ends_the_read() {
     let kept = Arc::clone(&heard);
     fwd.host_subscriber(
         "demo/own",
-        Box::new(move |_view: &dyn SampleView| {
+        Box::new(move |_view: &SampleRef<'_>| {
             kept.fetch_add(1, Ordering::AcqRel);
         }),
     );

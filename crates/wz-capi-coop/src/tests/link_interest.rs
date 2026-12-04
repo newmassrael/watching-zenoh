@@ -20,7 +20,7 @@ use wz_capi_port::{SessionEngine, SubscriberSink, WireKey};
 use wz_session_core::interest_build::InterestKinds;
 use wz_session_core::locality::Locality;
 use wz_session_core::policy::SessionPolicy;
-use wz_session_core::sink::SampleView;
+use wz_session_core::sink::SampleRef;
 use wz_session_core::wire_id::ExprId;
 use wz_session_core::WhatAmI;
 
@@ -88,8 +88,8 @@ fn a_client_dials_the_listener(
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |sample: &dyn SampleView| {
-                    if sample.keyexpr() == FILTER_KEY {
+                sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    if sample.keyexpr == FILTER_KEY {
                         count.fetch_add(1, Ordering::SeqCst);
                     }
                 }),

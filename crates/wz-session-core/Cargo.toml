@@ -251,9 +251,9 @@ shared-application-half = ["alloc", "link-sets"]
 link-sets = []
 
 # `link-peer`: the node at the far end of the link each message came over, as the link's handshake
-# named it, carried by the sample's view and the query and reply records (`SampleView::link_peer`,
+# named it, carried by the sample, query and reply records (`SampleRef::link_peer`,
 # `QueryRef::link_peer`, `ReplyRef::link_peer`) for an engine that knows the face a message came
-# over to state it (`SampleRef::with_link_peer`, the records' field), and kept by a reply a
+# over to state it in the record's field, and kept by a reply a
 # consolidating get holds. Without it no message carries one and neither a sample nor a held reply keeps room for it,
 # as zenoh-pico's carry none. Off by default; named by the cooperative engine's `link-peer`, which
 # the pico ABI's capability of the same name selects.

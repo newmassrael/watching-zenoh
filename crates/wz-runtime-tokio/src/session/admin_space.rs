@@ -34,7 +34,7 @@ use crate::runtime_impl::{TokioRuntime, TokioTime};
 #[cfg(feature = "adminspace-write")]
 use super::Subscriber;
 #[cfg(feature = "adminspace-write")]
-use crate::sink::SampleView;
+use crate::sink::SampleRef;
 #[cfg(feature = "adminspace-write")]
 use wz_admin::adminspace::{AdminConfigWrite, AdminConfigWriteSpace};
 
@@ -194,17 +194,17 @@ fn key_is_the_hosts(key: &str) -> bool {
 pub fn apply_admin_config_write(
     space: &AdminConfigWriteSpace,
     config: &Mutex<WzConfig>,
-    sample: &dyn SampleView,
+    sample: &SampleRef<'_>,
     on_intent: &mut dyn FnMut(AdminConfigWrite),
 ) {
     use wz_admin::adminspace::{
         parse_admin_config_write, AdminConfigWriteBody, AdminConfigWriteOutcome,
     };
 
-    let permitted = crate::admin_write_permitted(sample.keyexpr(), &admin_permissions_of(config));
+    let permitted = crate::admin_write_permitted(sample.keyexpr, &admin_permissions_of(config));
     match parse_admin_config_write(
         space,
-        sample.keyexpr(),
+        sample.keyexpr,
         AdminConfigWriteBody::of_sample(sample),
         permitted,
         &crate::admin_write_knows_config_key,
@@ -258,11 +258,11 @@ pub fn apply_admin_config_write(
         // Upstream logs a denied write at error, naming the permission.
         AdminConfigWriteOutcome::Denied => log::error!(
             "Received PUT on '{}' but adminspace.permissions.write=false in configuration",
-            sample.keyexpr()
+            sample.keyexpr
         ),
         AdminConfigWriteOutcome::Malformed => log::warn!(
             "adminspace config-write: malformed payload on {}; ignored",
-            sample.keyexpr()
+            sample.keyexpr
         ),
         AdminConfigWriteOutcome::UnknownKey(key) => log::warn!(
             "adminspace config-write: unknown key '{key}' (neither a config key this build \
@@ -275,12 +275,12 @@ pub fn apply_admin_config_write(
         // Upstream refuses a non-utf8 value at error.
         AdminConfigWriteOutcome::NotUtf8 => log::error!(
             "Received non utf8 conf value on {}; ignored",
-            sample.keyexpr()
+            sample.keyexpr
         ),
         AdminConfigWriteOutcome::AmbiguousSpaceAddress => log::error!(
             "adminspace config-write: key addresses a SET of config spaces (`**` in the zid or \
              whatami chunk), so its config sub-key is not determined; ignored {}",
-            sample.keyexpr()
+            sample.keyexpr
         ),
         // The bare `.../config` key the `/**` subscription also matches.
         AdminConfigWriteOutcome::NotAWrite => {}

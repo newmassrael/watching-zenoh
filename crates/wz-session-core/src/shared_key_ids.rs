@@ -2122,7 +2122,7 @@ mod registry_tests {
     use crate::pubsub::SubscriberRegistry;
     use crate::push_build::build_push_aliased;
     use crate::sample::Reliability;
-    use crate::sink::SampleView;
+    use crate::sink::SampleRef;
     use alloc::boxed::Box;
     use alloc::string::ToString;
     use std::sync::{Arc, Mutex};
@@ -2140,8 +2140,8 @@ mod registry_tests {
         let heard = Arc::new(Mutex::new(alloc::vec::Vec::new()));
         let into = heard.clone();
         registry
-            .register("lab/rig/**", move |sample: &dyn SampleView| {
-                into.lock().unwrap().push(sample.keyexpr().to_string());
+            .register("lab/rig/**", move |sample: &SampleRef<'_>| {
+                into.lock().unwrap().push(sample.keyexpr.to_string());
             })
             .expect("no quota is stated on this table");
         (registry, heard)

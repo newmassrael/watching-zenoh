@@ -887,7 +887,7 @@ fn an_undeclare_inside_a_queryable_callback_of_the_session_returns_at_once() {
     use std::sync::mpsc::channel;
     use wz_capi_port::SubscriberSink;
     use wz_session_core::publish_options::PublishOptions;
-    use wz_session_core::sink::SampleView;
+    use wz_session_core::sink::SampleRef;
 
     /// Sets its flag when dropped: what the subscriber's callback holds.
     struct Dropped(Arc<AtomicBool>);
@@ -913,7 +913,7 @@ fn an_undeclare_inside_a_queryable_callback_of_the_session_returns_at_once() {
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |_: &dyn SampleView| {
+                sink: SubscriberSink::shared(move |_: &SampleRef<'_>| {
                     let _held = &guard;
                     let _ = entered.lock().unwrap().send(());
                     let _ = released

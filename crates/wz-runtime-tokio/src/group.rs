@@ -74,7 +74,7 @@ use wz_session_core::locality::Locality;
 use wz_session_core::qos::Priority;
 use wz_session_core::query_sink::{QueryRef, ReplyOut};
 use wz_session_core::reply_sink::ReplyRef;
-use wz_session_core::sink::SampleView;
+use wz_session_core::sink::SampleRef;
 
 use crate::session::{
     PublishError, PublishOptions, QueryOptions, Queryable, QueryableError, QueryableOptions,
@@ -427,8 +427,8 @@ where
             .declare_subscriber(
                 &event_keyexpr,
                 SubscribeOptions::default(),
-                move |v: &dyn SampleView| {
-                    if let Ok(evt) = decode_net_event(v.payload()) {
+                move |v: &SampleRef<'_>| {
+                    if let Ok(evt) = decode_net_event(v.payload) {
                         handle_net_event(&sub_state, &sub_session, &sub_clock, evt);
                     }
                 },

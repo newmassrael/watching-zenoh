@@ -34,7 +34,7 @@
 //! declaration carries is `(id, resolved-keyexpr)` — so a single
 //! [`DeclView`] models "a peer declared an entity"; the entity *kind* is
 //! carried by which registry the sink is installed on, exactly as
-//! [`crate::sink::SampleView`] is topic-agnostic. The matching
+//! [`crate::sink::SampleRef`] is topic-agnostic. The matching
 //! undeclaration carries only `id`, so [`UndeclSink`] takes a bare `u64`
 //! scalar (the control-plane analogue of the reply seam's
 //! `on_final(rid)`), no view needed.
@@ -71,7 +71,7 @@ pub trait DeclView {
 
     /// The key of the session's key arena [`Self::keyexpr`] is the whole text of, when the
     /// declaration's row keeps it there: what a holder that reads the key past the call holds a
-    /// count of, as [`SampleView::keyexpr_held`](crate::sink::SampleView::keyexpr_held). `None`,
+    /// count of, as [`SampleRef::held`](crate::sink::SampleRef::held). `None`,
     /// the provided answer, for a key kept nowhere else.
     fn keyexpr_held(&self) -> Option<&crate::key_arena::KeyRef> {
         None

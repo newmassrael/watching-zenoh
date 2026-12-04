@@ -82,7 +82,7 @@ use wz_session_core::reply::ReplyRegistry;
 use wz_session_core::reply_acceptance::ReplyAcceptance;
 use wz_session_core::reply_sink::{ReplyKind, ReplyRef, ReplySink};
 use wz_session_core::sample_kind::SampleKind;
-use wz_session_core::sink::{BorrowedSample, SampleSink, SampleView};
+use wz_session_core::sink::{SampleRef, SampleSink};
 
 // R311ho — declarer-side liveliness-token no-heap EMIT proof. The
 // registry stages borrowed `DeclResponseItem`s; this probe encodes each
@@ -180,7 +180,7 @@ static INJECT_HITS: AtomicU32 = AtomicU32::new(0);
 
 struct SampleCounter(&'static AtomicU32);
 impl SampleSink for SampleCounter {
-    fn deliver(&mut self, _sample: &dyn SampleView) {
+    fn deliver(&mut self, _sample: &SampleRef<'_>) {
         self.0.fetch_add(1, Ordering::SeqCst);
     }
 }
@@ -278,12 +278,7 @@ fn main() -> ! {
                 .is_ok(),
         );
         let sample_fired = subs.dispatch_borrowed(
-            &BorrowedSample {
-                keyexpr: "home/temp",
-                payload: b"21.5",
-                kind: SampleKind::Put,
-                reliability: Reliability::BestEffort,
-            },
+            &SampleRef::new("home/temp", b"21.5", SampleKind::Put, Reliability::BestEffort),
             /* is_remote = */ true,
         );
         require(

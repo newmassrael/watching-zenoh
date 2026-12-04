@@ -1335,24 +1335,12 @@ mod tests {
     /// whose copy or size is another kind's.
     #[test]
     fn a_sample_put_by_the_callback_is_received() {
-        struct Held;
-        impl wz_session_core::sink::SampleView for Held {
-            fn keyexpr(&self) -> &str {
-                "demo/placed"
-            }
-            fn payload(&self) -> &[u8] {
-                b"sample"
-            }
-            fn kind(&self) -> wz_session_core::sample::SampleKind {
-                wz_session_core::sample::SampleKind::Put
-            }
-            fn reliability(&self) -> wz_session_core::reliability::Reliability {
-                wz_session_core::reliability::Reliability::Reliable
-            }
-            fn attachment(&self) -> Option<&[u8]> {
-                None
-            }
-        }
+        let held = wz_session_core::sink::SampleRef::new(
+            "demo/placed",
+            b"sample",
+            wz_session_core::sample::SampleKind::Put,
+            wz_session_core::reliability::Reliability::Reliable,
+        );
         let mut storage = Storage::boxed();
         // SAFETY: every pointer is a live local or the boxed storage, which outlives the channel.
         unsafe {
@@ -1371,7 +1359,7 @@ mod tests {
             let mut deliver = crate::pubsub::make_subscriber_callback(std::sync::Arc::new(
                 crate::pubsub::CClosure::uncounted(callback.context, callback.call, None),
             ));
-            deliver(&Held);
+            deliver(&held);
             let mut out: crate::pubsub::z_owned_sample_t = core::mem::zeroed();
             assert_eq!(
                 zext_channel_sample_try_recv(zext_channel_sample_loan(&handle), &mut out),

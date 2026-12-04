@@ -292,7 +292,7 @@ fn publish_loopback_sample_carries_options_reliability_and_kind() {
         .lock()
         .unwrap()
         .subscribe("home/temp", move |sample| {
-            *captured_clone.lock().unwrap() = Some(Sample::from_view(sample));
+            *captured_clone.lock().unwrap() = Some(Sample::from_record(sample));
         })
         .expect("no quota is stated on this table");
 
@@ -323,7 +323,7 @@ fn publish_del_kind_routes_to_del_loopback_with_empty_payload() {
         .lock()
         .unwrap()
         .subscribe("home/temp", move |sample| {
-            *captured_clone.lock().unwrap() = Some((sample.kind(), sample.payload().to_vec()));
+            *captured_clone.lock().unwrap() = Some((sample.kind, sample.payload.to_vec()));
         })
         .expect("no quota is stated on this table");
 
@@ -589,9 +589,9 @@ fn publish_aliased_del_kind_routes_to_del_aliased_with_empty_payload() {
         .unwrap()
         .subscribe("home/temp", move |sample| {
             *captured_clone.lock().unwrap() = Some((
-                sample.kind(),
-                sample.payload().to_vec(),
-                sample.keyexpr().to_string(),
+                sample.kind,
+                sample.payload.to_vec(),
+                sample.keyexpr.to_string(),
             ));
         })
         .expect("no quota is stated on this table");
@@ -619,7 +619,7 @@ fn publish_aliased_reliability_propagates_to_wire_and_sample() {
         .lock()
         .unwrap()
         .subscribe("home/temp", move |sample| {
-            *captured_clone.lock().unwrap() = Some(sample.reliability());
+            *captured_clone.lock().unwrap() = Some(sample.reliability);
         })
         .expect("no quota is stated on this table");
 
@@ -657,7 +657,7 @@ fn publish_aliased_inline_suffix_passes_through_to_wire() {
         .lock()
         .unwrap()
         .subscribe("home/temp/kitchen", move |sample| {
-            *captured_clone.lock().unwrap() = Some(sample.keyexpr().to_string());
+            *captured_clone.lock().unwrap() = Some(sample.keyexpr.to_string());
         })
         .expect("no quota is stated on this table");
 
@@ -1625,9 +1625,9 @@ fn a_frame_of_plain_puts_calls_the_callback_once_per_put_in_order() {
     let _sub = session
         .declare_subscriber("home/**", SubscribeOptions::default(), move |sample| {
             seen_cb.lock().unwrap().push((
-                sample.keyexpr().to_string(),
-                sample.payload().to_vec(),
-                sample.reliability() == wz_session_core::reliability::Reliability::Reliable,
+                sample.keyexpr.to_string(),
+                sample.payload.to_vec(),
+                sample.reliability == wz_session_core::reliability::Reliability::Reliable,
             ));
         })
         .expect("declared");
@@ -1703,7 +1703,7 @@ fn a_shared_callback_hears_a_frame_of_plain_puts_from_the_dispatch_that_matched_
             seen_cb
                 .lock()
                 .unwrap()
-                .push((sample.keyexpr().to_string(), sample.payload().to_vec()));
+                .push((sample.keyexpr.to_string(), sample.payload.to_vec()));
         })
         .expect("declared");
 
@@ -1785,7 +1785,7 @@ fn a_shared_callback_hears_a_loopback_publish_before_the_publish_returns() {
     let heard_cb = heard.clone();
     let _sub = session
         .declare_subscriber_shared("home/loop", SubscribeOptions::default(), move |sample| {
-            assert_eq!(sample.payload(), b"x");
+            assert_eq!(sample.payload, b"x");
             heard_cb.fetch_add(1, Ordering::SeqCst);
         })
         .expect("declared");
@@ -1993,7 +1993,7 @@ fn record_loopback_samples(session: &TokioSession, pattern: &str) -> Arc<Mutex<V
         .lock()
         .unwrap()
         .subscribe(pattern, move |s| {
-            captured_clone.lock().unwrap().push(Sample::from_view(s));
+            captured_clone.lock().unwrap().push(Sample::from_record(s));
         })
         .expect("no quota is stated on this table");
     captured
@@ -2288,7 +2288,7 @@ fn timestamp_seen_on(
     let seen = Arc::new(std::sync::Mutex::new((None, Vec::new())));
     let writer = seen.clone();
     let _subscriber = session.declare_subscriber("home/temp", options, move |s| {
-        *writer.lock().unwrap() = (s.timestamp().map(|t| t.time), s.payload().to_vec());
+        *writer.lock().unwrap() = (s.timestamp_hint().map(|t| t.time), s.payload.to_vec());
     });
     let opts = PublishOptions::put()
         .with_locality(Locality::SessionLocal)
@@ -8889,7 +8889,7 @@ fn publisher_delete_routes_to_del_kind_and_drops_payload() {
         .lock()
         .unwrap()
         .subscribe("clear/me", move |sample| {
-            *kind_cb.lock().unwrap() = Some(sample.kind());
+            *kind_cb.lock().unwrap() = Some(sample.kind);
         })
         .expect("no quota is stated on this table");
 
@@ -9023,7 +9023,7 @@ fn publisher_aliased_delete_routes_to_del_kind() {
         .lock()
         .unwrap()
         .subscribe("clear/me", move |sample| {
-            *kind_cb.lock().unwrap() = Some(sample.kind());
+            *kind_cb.lock().unwrap() = Some(sample.kind);
         })
         .expect("no quota is stated on this table");
 
@@ -16951,15 +16951,15 @@ fn subscriber_sample_callback_runs_deferred_and_may_publish_back() {
         .declare_subscriber(
             "home/**",
             SubscribeOptions::default(),
-            move |sample: &dyn SampleView| {
+            move |sample: &SampleRef<'_>| {
                 log_cb.lock().unwrap().push((
-                    sample.kind(),
-                    sample.keyexpr().to_string(),
-                    sample.payload().to_vec(),
+                    sample.kind,
+                    sample.keyexpr.to_string(),
+                    sample.payload.to_vec(),
                 ));
                 // Echo exactly once: re-enter publish (locks the observer
                 // for the loopback fan) from inside the callback.
-                if sample.keyexpr() == "home/temp" {
+                if sample.keyexpr == "home/temp" {
                     let delivered = session_cb
                         .publish(
                             "home/echo",
@@ -17004,7 +17004,7 @@ fn subscriber_sample_staged_before_undeclare_is_suppressed() {
         .declare_subscriber(
             "home/**",
             SubscribeOptions::default(),
-            move |_sample: &dyn SampleView| {
+            move |_sample: &SampleRef<'_>| {
                 fired_cb.fetch_add(1, Ordering::SeqCst);
             },
         )
@@ -17018,7 +17018,7 @@ fn subscriber_sample_staged_before_undeclare_is_suppressed() {
             wz_session_core::pubsub::LocalSubscribers::local_publish(
                 &mut *app_half.subscribers,
                 &mut (),
-                &sample,
+                &sample.record(),
             )
         });
     }
@@ -17343,7 +17343,7 @@ fn remote_only_query_does_not_drain_another_planes_staged_fire() {
         .declare_subscriber(
             "demo/**",
             SubscribeOptions::default(),
-            move |_v: &dyn wz_session_core::sink::SampleView| {
+            move |_v: &wz_session_core::sink::SampleRef<'_>| {
                 fired_cb.fetch_add(1, Ordering::SeqCst);
             },
         )
@@ -17357,7 +17357,7 @@ fn remote_only_query_does_not_drain_another_planes_staged_fire() {
         wz_session_core::pubsub::LocalSubscribers::local_publish(
             &mut *app_half.subscribers,
             &mut (),
-            &sample,
+            &sample.record(),
         )
     });
     assert_eq!(
@@ -18926,7 +18926,7 @@ async fn a_buffered_subscription_waits_rather_than_dropping_the_newest_sample() 
             "demo/**",
             SubscribeOptions::default(),
             CAPACITY,
-            |sample: &dyn wz_session_core::sink::SampleView| sample.payload().to_vec(),
+            |sample: &wz_session_core::sink::SampleRef<'_>| sample.payload.to_vec(),
         )
         .expect("buffered subscriber declares");
 
@@ -19482,7 +19482,7 @@ async fn an_offloaded_callback_runs_off_the_loop_and_does_not_hold_it_up() {
             log_cb
                 .lock()
                 .unwrap()
-                .push((std::thread::current().id(), sample.payload().to_vec()));
+                .push((std::thread::current().id(), sample.payload.to_vec()));
         })
         .expect("offloaded subscriber declares");
     for i in 0..3u8 {
@@ -19537,7 +19537,7 @@ async fn a_full_lane_refuses_counts_by_reason_and_by_how_the_sample_was_sent() {
                 .with_overload(wz_session_core::policy::SubscriberOverload::Reject),
             move |sample| {
                 gate_cb.wait();
-                delivered_cb.lock().unwrap().push(sample.payload().to_vec());
+                delivered_cb.lock().unwrap().push(sample.payload.to_vec());
             },
         )
         .expect("offloaded subscriber declares");
@@ -19610,7 +19610,7 @@ async fn under_keep_latest_a_full_lane_loses_the_newest_queued_and_delivers_the_
                 .with_overload(wz_session_core::policy::SubscriberOverload::KeepLatest),
             move |sample| {
                 gate_cb.wait();
-                delivered_cb.lock().unwrap().push(sample.payload().to_vec());
+                delivered_cb.lock().unwrap().push(sample.payload.to_vec());
             },
         )
         .expect("offloaded subscriber declares");
@@ -19723,7 +19723,7 @@ async fn under_block_a_full_lane_holds_and_the_drain_admits_in_order_when_room_c
             SubscribeOptions::default().with_overload(SubscriberOverload::Block),
             move |sample| {
                 gate_cb.wait();
-                delivered_cb.lock().unwrap().push(sample.payload().to_vec());
+                delivered_cb.lock().unwrap().push(sample.payload.to_vec());
             },
         )
         .expect("offloaded subscriber declares");
@@ -19866,17 +19866,17 @@ async fn the_offloaded_callback_sees_what_the_inline_one_sees() {
         Option<SourceInfo>,
         Option<QosLevel>,
     );
-    let see = |sample: &dyn wz_session_core::sink::SampleView| -> Seen {
+    let see = |sample: &wz_session_core::sink::SampleRef<'_>| -> Seen {
         (
-            sample.keyexpr().to_string(),
-            sample.payload().to_vec(),
-            sample.attachment().map(<[u8]>::to_vec),
-            sample.timestamp_parts().map(|(t, z)| (t, z.to_vec())),
+            sample.keyexpr.to_string(),
+            sample.payload.to_vec(),
+            sample.attachment.map(<[u8]>::to_vec),
+            sample.timestamp.map(|(t, z)| (t, z.to_vec())),
             sample
-                .encoding_parts()
+                .encoding
                 .map(|(id, schema)| (id, schema.map(<[u8]>::to_vec))),
-            sample.source_info().cloned(),
-            sample.qos(),
+            sample.source_info.cloned(),
+            sample.qos,
         )
     };
     let (session, _driver) = build_session();

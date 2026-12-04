@@ -31,7 +31,7 @@ use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::CongestionControl;
 use wz_session_core::query_sink::{QueryRef, ReplyOut};
-use wz_session_core::sink::SampleView;
+use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
 use super::get::{ask, remote_get};
@@ -242,7 +242,7 @@ fn a_quiet_read_of_two_faces_turns_them_once_a_deadline_not_once_a_batch() {
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
                 sink: {
-                    SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                         count.fetch_add(1, Ordering::SeqCst);
                     })
                 },
@@ -296,7 +296,7 @@ fn a_quiet_read_turns_its_face_once_a_deadline_not_once_a_batch() {
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
                 sink: {
-                    SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                         count.fetch_add(1, Ordering::SeqCst);
                     })
                 },
@@ -350,7 +350,7 @@ fn a_quiet_faces_batches_are_waited_for_on_the_kept_set() {
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
                 sink: {
-                    SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                         count.fetch_add(1, Ordering::SeqCst);
                     })
                 },
@@ -405,7 +405,7 @@ fn a_pass_on_the_kept_set_reads_no_due_of_the_faces() {
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
                 sink: {
-                    SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                         count.fetch_add(1, Ordering::SeqCst);
                     })
                 },
@@ -469,7 +469,7 @@ fn a_connection_arriving_during_a_quiet_read_is_taken_at_once() {
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
                 sink: {
-                    SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                         count.fetch_add(1, Ordering::SeqCst);
                     })
                 },
@@ -657,7 +657,7 @@ fn a_client_putting_back_to_back_keeps_its_link_and_every_put_is_heard() {
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
                 sink: {
-                    SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                         count.fetch_add(1, Ordering::SeqCst);
                     })
                 },
@@ -998,12 +998,12 @@ fn a_round_trip_costs_each_side_one_wait_one_read_and_one_write() {
         wz_capi_port::EntityOrder::Subscriber {
             allowed_origin: Locality::Any,
             sink: {
-                SubscriberSink::shared(move |sample: &dyn SampleView| {
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     let Some(engine) = session.upgrade() else {
                         return;
                     };
                     if engine
-                        .publish_on_wire_all(PONG, &WireKey::literal(), sample.payload(), &remote())
+                        .publish_on_wire_all(PONG, &WireKey::literal(), sample.payload, &remote())
                         .is_err()
                     {
                         refused.fetch_add(1, Ordering::SeqCst);
@@ -1024,7 +1024,7 @@ fn a_round_trip_costs_each_side_one_wait_one_read_and_one_write() {
         wz_capi_port::EntityOrder::Subscriber {
             allowed_origin: Locality::Any,
             sink: {
-                SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     if let Some(engine) = session.upgrade() {
                         after.store(engine.takes.core.load(Ordering::SeqCst), Ordering::SeqCst);
                     }
@@ -1222,8 +1222,8 @@ fn two_program_threads_read_a_two_link_session_one_reader_at_a_time() {
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
                 sink: {
-                    SubscriberSink::shared(move |sample: &dyn SampleView| {
-                        if let [from, high, low] = *sample.payload() {
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        if let [from, high, low] = *sample.payload {
                             into.lock()
                                 .unwrap()
                                 .push((from, u16::from_be_bytes([high, low])));
@@ -1323,7 +1323,7 @@ fn subscribe(session: &Engine, key: &str) {
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(|_sample: &dyn SampleView| {}),
+                sink: SubscriberSink::shared(|_sample: &SampleRef<'_>| {}),
             },
         )
         .expect("the listener declares the subscriber");

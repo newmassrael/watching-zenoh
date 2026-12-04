@@ -20,7 +20,7 @@ use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
 use wz_session_core::locality::Locality;
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::publish_options::PublishOptions;
-use wz_session_core::sink::SampleView;
+use wz_session_core::sink::SampleRef;
 
 use super::listen::{host, world_listener_under};
 use super::sim::{each_seed, HandedSession, IpEngine, Sim, SESSION_HOST};
@@ -67,8 +67,8 @@ fn hearing(session: &IpEngine) -> Arc<Mutex<Vec<Vec<u8>>>> {
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |sample: &dyn SampleView| {
-                    into.lock().unwrap().push(sample.payload().to_vec());
+                sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    into.lock().unwrap().push(sample.payload.to_vec());
                 }),
             },
         )

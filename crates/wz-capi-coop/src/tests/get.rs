@@ -21,7 +21,7 @@ use wz_session_core::limit_binding::Quota;
 use wz_session_core::locality::Locality;
 use wz_session_core::query_options::QueryOptions;
 use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
-use wz_session_core::sink::SampleView;
+use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
 use super::sim::{each_seed, SetClock, Sim, SimEngine, StandIn, STAND_IN_AT};
@@ -315,7 +315,7 @@ fn a_reply_is_handed_to_the_gets_alone_by_its_kind() {
                 None,
                 wz_capi_port::EntityOrder::Subscriber {
                     allowed_origin: Locality::Any,
-                    sink: SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                    sink: SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                         count.fetch_add(1, Ordering::SeqCst);
                     }),
                 },

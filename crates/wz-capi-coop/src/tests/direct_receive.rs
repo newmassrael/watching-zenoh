@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 use wz_capi_port::{SessionDrive, SessionEngine, SubscriberSink, WireKey};
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
-use wz_session_core::sink::SampleView;
+use wz_session_core::sink::SampleRef;
 
 use super::sim::{each_seed, Sim};
 use super::{CatchAll, Command};
@@ -352,7 +352,7 @@ fn every_lent_kind_is_read_under_one_take_of_the_session() {
                 None,
                 wz_capi_port::EntityOrder::Subscriber {
                     allowed_origin: Locality::Any,
-                    sink: SubscriberSink::shared(move |_: &dyn SampleView| {
+                    sink: SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         heard.fetch_add(1, Ordering::Relaxed);
                     }),
                 },
@@ -475,7 +475,7 @@ fn a_frames_records_are_handed_in_its_order_whatever_their_kinds() {
                 None,
                 wz_capi_port::EntityOrder::Subscriber {
                     allowed_origin: Locality::Any,
-                    sink: SubscriberSink::shared(move |_: &dyn SampleView| {
+                    sink: SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         let free = session
                             .upgrade()
                             .is_some_and(|engine| engine.session_is_free());
@@ -549,7 +549,7 @@ fn a_callback_runs_with_the_session_free() {
                     allowed_origin: Locality::Any,
                     sink: {
                         let free = free.clone();
-                        SubscriberSink::shared(move |_: &dyn SampleView| {
+                        SubscriberSink::shared(move |_: &SampleRef<'_>| {
                             if let Some(engine) = session.upgrade() {
                                 free.lock().unwrap().push(engine.session_is_free());
                             }
@@ -597,7 +597,7 @@ fn the_second_record_of_a_frame_sees_what_the_first_callback_did() {
                     sink: {
                         let received = received.clone();
                         let own = own.clone();
-                        SubscriberSink::shared(move |_: &dyn SampleView| {
+                        SubscriberSink::shared(move |_: &SampleRef<'_>| {
                             received.fetch_add(1, Ordering::SeqCst);
                             let id = own.lock().unwrap().take();
                             if let (Some(id), Some(engine)) = (id, session.upgrade()) {
@@ -651,9 +651,9 @@ fn a_put_from_a_callback_leaves_while_the_frame_is_lent() {
                     sink: {
                         let got = got.clone();
                         let put = put.clone();
-                        SubscriberSink::shared(move |sample: &dyn SampleView| {
-                            got.lock().unwrap().push(sample.payload().to_vec());
-                            if sample.payload() == [0] {
+                        SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                            got.lock().unwrap().push(sample.payload.to_vec());
+                            if sample.payload == [0] {
                                 if let Some(engine) = session.upgrade() {
                                     let sent = engine
                                         .publish_on_wire_all(
@@ -719,14 +719,14 @@ fn the_answer_to_a_sample_leaves_within_the_read_that_handed_it() {
                     sink: {
                         let heard = heard.clone();
                         let answered = answered.clone();
-                        SubscriberSink::shared(move |sample: &dyn SampleView| {
+                        SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                             heard.fetch_add(1, Ordering::SeqCst);
                             if let Some(engine) = session.upgrade() {
                                 let sent = engine
                                     .publish_on_wire_all(
                                         "demo/pong",
                                         &WireKey::literal(),
-                                        sample.payload(),
+                                        sample.payload,
                                         &PublishOptions::put(),
                                     )
                                     .is_ok();
@@ -784,7 +784,7 @@ fn a_run_of_pushes_that_owes_nothing_settles_no_face() {
                     allowed_origin: Locality::Any,
                     sink: {
                         let heard = heard.clone();
-                        SubscriberSink::shared(move |_: &dyn SampleView| {
+                        SubscriberSink::shared(move |_: &SampleRef<'_>| {
                             heard.fetch_add(1, Ordering::SeqCst);
                         })
                     },
@@ -842,7 +842,7 @@ fn a_declaration_owes_the_next_run_of_pushes_one_settle() {
                     allowed_origin: Locality::Any,
                     sink: {
                         let heard = heard.clone();
-                        SubscriberSink::shared(move |_: &dyn SampleView| {
+                        SubscriberSink::shared(move |_: &SampleRef<'_>| {
                             heard.fetch_add(1, Ordering::SeqCst);
                         })
                     },
@@ -865,7 +865,7 @@ fn a_declaration_owes_the_next_run_of_pushes_one_settle() {
                 None,
                 wz_capi_port::EntityOrder::Subscriber {
                     allowed_origin: Locality::Any,
-                    sink: SubscriberSink::shared(|_: &dyn SampleView| {}),
+                    sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
                 },
             )
             .expect("the session declares the second subscriber");
@@ -926,10 +926,10 @@ fn a_read_from_a_callback_reads_nothing() {
                         let answers = answers.clone();
                         let depth = depth.clone();
                         let deepest = deepest.clone();
-                        SubscriberSink::shared(move |sample: &dyn SampleView| {
+                        SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                             let now = depth.fetch_add(1, Ordering::SeqCst) + 1;
                             deepest.fetch_max(now, Ordering::SeqCst);
-                            got.lock().unwrap().push(sample.payload().to_vec());
+                            got.lock().unwrap().push(sample.payload.to_vec());
                             if let Some(engine) = session.upgrade() {
                                 let open = SessionDrive::read(&*engine, false).is_ok();
                                 answers.lock().unwrap().push(open);
@@ -990,7 +990,7 @@ fn a_close_from_a_callback_ends_the_read_and_lets_the_link_go_once() {
                     allowed_origin: Locality::Any,
                     sink: {
                         let calls = calls.clone();
-                        SubscriberSink::shared(move |_: &dyn SampleView| {
+                        SubscriberSink::shared(move |_: &SampleRef<'_>| {
                             calls.fetch_add(1, Ordering::SeqCst);
                             if let Some(engine) = session.upgrade() {
                                 SessionDrive::close(&*engine);
@@ -1056,11 +1056,11 @@ fn a_callback_that_closes_its_session_reads_its_key_until_it_returns() {
                     allowed_origin: Locality::Any,
                     sink: {
                         let keys = keys.clone();
-                        SubscriberSink::shared(move |sample: &dyn SampleView| {
+                        SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                             if let Some(engine) = session.upgrade() {
                                 SessionDrive::close(&*engine);
                             }
-                            keys.lock().unwrap().push(sample.keyexpr().to_string());
+                            keys.lock().unwrap().push(sample.keyexpr.to_string());
                         })
                     },
                 },
@@ -1109,7 +1109,7 @@ fn a_read_from_a_callback_of_the_sessions_own_put_reads_nothing() {
                     allowed_origin: Locality::Any,
                     sink: {
                         let reads = reads.clone();
-                        SubscriberSink::shared(move |_: &dyn SampleView| {
+                        SubscriberSink::shared(move |_: &SampleRef<'_>| {
                             if let Some(engine) = session.upgrade() {
                                 let before = engine.takes.core.load(Ordering::SeqCst);
                                 let open = SessionDrive::read(&*engine, false).is_ok();
@@ -1163,7 +1163,7 @@ fn a_put_of_the_sessions_own_hands_every_row_its_hold_found() {
                     allowed_origin: Locality::Any,
                     sink: {
                         let (seen, later) = (seen.clone(), later.clone());
-                        SubscriberSink::shared(move |_: &dyn SampleView| {
+                        SubscriberSink::shared(move |_: &SampleRef<'_>| {
                             if let Some(engine) = session.upgrade() {
                                 seen.lock().unwrap().push((1, engine.session_is_free()));
                                 let id = later.lock().unwrap().take();
@@ -1185,7 +1185,7 @@ fn a_put_of_the_sessions_own_hands_every_row_its_hold_found() {
                     allowed_origin: Locality::Any,
                     sink: {
                         let seen = seen.clone();
-                        SubscriberSink::shared(move |_: &dyn SampleView| {
+                        SubscriberSink::shared(move |_: &SampleRef<'_>| {
                             let free = second
                                 .upgrade()
                                 .is_some_and(|engine| engine.session_is_free());
@@ -1238,7 +1238,7 @@ fn a_stream_of_batches_still_sends_the_keep_alive_on_time() {
                     allowed_origin: Locality::Any,
                     sink: {
                         let received = received.clone();
-                        SubscriberSink::shared(move |_: &dyn SampleView| {
+                        SubscriberSink::shared(move |_: &SampleRef<'_>| {
                             received.fetch_add(1, Ordering::SeqCst);
                         })
                     },
@@ -1304,7 +1304,7 @@ fn reads_on_held_input_still_serve_what_falls_due() {
                     allowed_origin: Locality::Any,
                     sink: {
                         let received = received.clone();
-                        SubscriberSink::shared(move |_: &dyn SampleView| {
+                        SubscriberSink::shared(move |_: &SampleRef<'_>| {
                             received.fetch_add(1, Ordering::SeqCst);
                         })
                     },
@@ -1401,8 +1401,8 @@ fn mixed_batch_is_dispatched_as_before() {
                     allowed_origin: Locality::Any,
                     sink: {
                         let got = got.clone();
-                        SubscriberSink::shared(move |sample: &dyn SampleView| {
-                            got.lock().unwrap().push(sample.payload().to_vec());
+                        SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                            got.lock().unwrap().push(sample.payload.to_vec());
                         })
                     },
                 },
@@ -1449,7 +1449,7 @@ fn a_steady_stream_runs_no_bookkeeping_per_batch() {
                     allowed_origin: Locality::Any,
                     sink: {
                         let received = received.clone();
-                        SubscriberSink::shared(move |_: &dyn SampleView| {
+                        SubscriberSink::shared(move |_: &SampleRef<'_>| {
                             received.fetch_add(1, Ordering::SeqCst);
                         })
                     },
@@ -1513,8 +1513,8 @@ fn a_stream_of_fragmented_messages_runs_no_bookkeeping() {
                     sink: {
                         let whole = whole.clone();
                         let torn = torn.clone();
-                        SubscriberSink::shared(move |sample: &dyn SampleView| {
-                            if sample.payload() == LONG.as_slice() {
+                        SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                            if sample.payload == LONG.as_slice() {
                                 whole.fetch_add(1, Ordering::SeqCst);
                             } else {
                                 torn.fetch_add(1, Ordering::SeqCst);
@@ -1648,8 +1648,8 @@ fn a_frame_of_n_records_is_read_in_one_take() {
                     allowed_origin: Locality::Any,
                     sink: {
                         let got = got.clone();
-                        SubscriberSink::shared(move |sample: &dyn SampleView| {
-                            got.lock().unwrap().push(sample.payload().to_vec());
+                        SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                            got.lock().unwrap().push(sample.payload.to_vec());
                         })
                     },
                 },
@@ -1709,7 +1709,7 @@ fn an_undeclaration_inside_the_reads_step_is_told_once() {
                     allowed_origin: Locality::Any,
                     sink: {
                         let own = own.clone();
-                        SubscriberSink::shared(move |_: &dyn SampleView| {
+                        SubscriberSink::shared(move |_: &SampleRef<'_>| {
                             let id = own.lock().unwrap().take();
                             if let (Some(id), Some(engine)) = (id, session.upgrade()) {
                                 engine.undeclare_entity(id);
@@ -1766,7 +1766,7 @@ fn a_redeclare_inside_the_reads_step_is_told() {
                     allowed_origin: Locality::Any,
                     sink: {
                         let (handed, told) = (handed.clone(), told.clone());
-                        SubscriberSink::shared(move |_: &dyn SampleView| {
+                        SubscriberSink::shared(move |_: &SampleRef<'_>| {
                             let first = handed.fetch_add(1, Ordering::SeqCst) == 0;
                             if let (true, Some(engine)) = (first, session.upgrade()) {
                                 *told.lock().unwrap() = Some(SessionEngine::redeclare(&*engine));
@@ -1956,7 +1956,7 @@ fn a_callback_inside_the_reads_step_finds_the_send_place_free() {
                     allowed_origin: Locality::Any,
                     sink: {
                         let found = found.clone();
-                        SubscriberSink::shared(move |_: &dyn SampleView| {
+                        SubscriberSink::shared(move |_: &SampleRef<'_>| {
                             if let Some(engine) = session.upgrade() {
                                 found.lock().unwrap().push(engine.send_place_is_free());
                             }
@@ -2160,7 +2160,7 @@ fn a_read_enters_the_deliveries_once() {
                     allowed_origin: Locality::Any,
                     sink: {
                         let received = received.clone();
-                        SubscriberSink::shared(move |_: &dyn SampleView| {
+                        SubscriberSink::shared(move |_: &SampleRef<'_>| {
                             received.fetch_add(1, Ordering::SeqCst);
                         })
                     },
@@ -2219,7 +2219,7 @@ fn a_read_that_handed_its_records_in_its_walk_enters_no_delivery() {
                     allowed_origin: Locality::Any,
                     sink: {
                         let received = received.clone();
-                        SubscriberSink::shared(move |_: &dyn SampleView| {
+                        SubscriberSink::shared(move |_: &SampleRef<'_>| {
                             received.fetch_add(1, Ordering::SeqCst);
                         })
                     },

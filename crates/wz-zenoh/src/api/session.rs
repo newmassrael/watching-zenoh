@@ -1214,7 +1214,7 @@ impl Engine {
                 let id = router.node.forwarder().host_subscriber_from(
                     key,
                     tokio_engine::engine_locality(origin),
-                    Box::new(move |view: &dyn tokio_engine::SampleView| sink.call(view)),
+                    Box::new(move |view: &tokio_engine::SampleRef<'_>| sink.call(view)),
                 );
                 Id::try_from(id).map_err(|_| {
                     zerror!("the router numbered a subscriber {id}, which is more than an id holds")
@@ -2036,7 +2036,7 @@ mod tokio_engine {
     // A build with shared memory gives every session a reader.
     #[cfg(not(feature = "shared-memory"))]
     pub(super) use wz_capi_core::faces::no_shm_clients;
-    pub(super) use wz_capi_core::runtime::sink::SampleView;
+    pub(super) use wz_capi_core::runtime::sink::SampleRef;
     use wz_capi_core::{
         faces::{FanoutError, WireKey},
         runtime::{
@@ -2054,7 +2054,6 @@ mod tokio_engine {
         EntityRow, HeldQueryId, MatchingSink, QueryHolder, QueryableSink, Refusal, ReplyCallback,
         SessionEngine, SharedLivelinessFn, SubscriberSink,
     };
-    use wz_session_core::sink::SampleRef;
     use zenoh_config::{wrappers::ZenohId, ExpandedConfig, ModeDependent};
     use zenoh_protocol::{
         core::{CongestionControl, EndPoints, ExprId, Parameters, WhatAmI},
@@ -2830,7 +2829,7 @@ mod tokio_engine {
         #[cfg(feature = "unstable")] timestamps: Arc<TimestampSource>,
     ) -> SubscriberSink {
         let ordered = Ordered::new(callback, notifier);
-        SubscriberSink::shared(move |view: &dyn SampleView| {
+        SubscriberSink::shared(move |view: &SampleRef<'_>| {
             match sample_of(
                 view,
                 #[cfg(feature = "unstable")]
@@ -2982,10 +2981,9 @@ mod tokio_engine {
     }
 
     fn sample_of(
-        view: &dyn SampleView,
+        sample: &SampleRef<'_>,
         #[cfg(feature = "unstable")] receive: Option<&TimestampSource>,
     ) -> ZResult<Sample> {
-        let sample = SampleRef::of(view);
         let key_expr = KeyExpr::try_from(sample.keyexpr.to_owned())?;
         let kind = match sample.kind {
             EngineSampleKind::Put => SampleKind::Put,
@@ -2998,7 +2996,7 @@ mod tokio_engine {
         let qos = sample.qos.map_or_else(QoS::default, qos_from);
         Ok(Sample {
             key_expr,
-            payload: payload_of_sample(&sample),
+            payload: payload_of_sample(sample),
             kind,
             encoding,
             timestamp,

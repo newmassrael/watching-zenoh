@@ -1106,7 +1106,7 @@ impl RouterState {
         let host = self.forwarder.host_subscriber_from(
             keyexpr,
             allowed_origin,
-            Box::new(move |sample: &dyn wz_session_core::sink::SampleView| {
+            Box::new(move |sample: &wz_session_core::sink::SampleRef<'_>| {
                 deliveries.within(|| sink.call(sample));
             }),
         );

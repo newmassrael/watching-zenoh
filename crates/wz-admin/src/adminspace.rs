@@ -3939,9 +3939,9 @@ impl<'a> AdminConfigWriteBody<'a> {
     /// to pass `sample.payload()` under a Del — which is not a hypothetical:
     /// until R2646 every one of them passed exactly that, because the payload
     /// was all the gate accepted.
-    pub fn of_sample(sample: &'a dyn wz_session_core::sink::SampleView) -> Self {
-        match sample.kind() {
-            wz_session_core::sample_kind::SampleKind::Put => Self::Put(sample.payload()),
+    pub fn of_sample(sample: &wz_session_core::sink::SampleRef<'a>) -> Self {
+        match sample.kind {
+            wz_session_core::sample_kind::SampleKind::Put => Self::Put(sample.payload),
             wz_session_core::sample_kind::SampleKind::Del => Self::Del,
         }
     }
@@ -5574,15 +5574,15 @@ mod tests {
     /// on whichever half it defaulted to.
     #[test]
     fn a_samples_kind_reaches_the_gate_through_of_sample() {
-        use wz_session_core::sink::BorrowedSample;
+        use wz_session_core::sink::SampleRef;
 
         let key = "@/a1b2/peer/config/adminspace/permissions/read";
-        let put = BorrowedSample {
-            keyexpr: key,
-            payload: b"false",
-            kind: wz_session_core::sample_kind::SampleKind::Put,
-            reliability: wz_session_core::reliability::Reliability::Reliable,
-        };
+        let put = SampleRef::new(
+            key,
+            b"false",
+            wz_session_core::sample_kind::SampleKind::Put,
+            wz_session_core::reliability::Reliability::Reliable,
+        );
         assert_eq!(
             parse_admin_config_write(
                 &write_space(),
@@ -5598,12 +5598,12 @@ mod tests {
             "a Put sample reaches the gate as a Put, carrying its payload"
         );
 
-        let del = BorrowedSample {
-            keyexpr: key,
-            payload: b"",
-            kind: wz_session_core::sample_kind::SampleKind::Del,
-            reliability: wz_session_core::reliability::Reliability::Reliable,
-        };
+        let del = SampleRef::new(
+            key,
+            b"",
+            wz_session_core::sample_kind::SampleKind::Del,
+            wz_session_core::reliability::Reliability::Reliable,
+        );
         assert_eq!(
             parse_admin_config_write(
                 &write_space(),

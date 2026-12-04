@@ -679,11 +679,10 @@ pub use wz_session_core::ts_stack;
 #[cfg(feature = "attachment-bytes")]
 pub use wz_session_core::attachment;
 
-/// R311gb-2b — sample-delivery seam (`SampleView` accessor contract +
-/// `SampleSink` DIP trait + the `alloc` `BoxedSink` closure adapter).
-/// Re-exported so AP consumers name `crate::sink::SampleView` in the
-/// `declare_subscriber` closure (the registry now delivers
-/// `&dyn SampleView` rather than the owned `&Sample`).
+/// The sample-delivery seam: the `SampleRef` record, the `SampleSink` DIP trait and the
+/// `alloc` `BoxedSink` closure adapter. Re-exported so AP consumers name
+/// `crate::sink::SampleRef` in the `declare_subscriber` closure, which is handed a
+/// `&SampleRef<'_>`.
 pub use wz_session_core::sink;
 
 /// The query-dispatch seam: the `QueryRef` record a handler reads the query

@@ -23,17 +23,15 @@ use crate::prelude::*;
 #[cfg(feature = "advanced-recovery")]
 use crate::sync::{lock_past_poison, CalledGuard, Mutex};
 #[cfg(feature = "advanced-recovery")]
-use wz_session_core::link::RxBytes;
-#[cfg(feature = "advanced-recovery")]
 use wz_session_core::reliability::Reliability;
 #[cfg(feature = "advanced-recovery")]
 use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
 #[cfg(feature = "advanced-recovery")]
-use wz_session_core::sample::{Sample, SourceInfo, TimestampHint, TimestampZid};
+use wz_session_core::sample::{Sample, TimestampZid};
 #[cfg(feature = "advanced-recovery")]
 use wz_session_core::sample_kind::SampleKind;
 #[cfg(feature = "advanced-recovery")]
-use wz_session_core::sink::SampleView;
+use wz_session_core::sink::SampleRef;
 
 /// R311y89 (review C3) — convert a `RecoveryConfig::query_timeout` `Duration`
 /// into the `QueryOptions::with_timeout_ms` `u32` ms value, clamped to
@@ -92,79 +90,30 @@ pub fn recovery_query_timeout_ms(query_timeout: Duration) -> u32 {
 /// (`vendor/zenoh-pico/src/protocol/codec/message.c:263,269-276`).
 #[cfg(feature = "advanced-recovery")]
 pub fn recovered_sample_from_reply(reply: &ReplyRef<'_>) -> Option<Sample> {
-    RecoveredView::of(reply).map(|view| Sample::from_view(&view))
+    recovered_record(reply).map(|record| Sample::from_record(&record))
 }
 
 /// A recovery or history reply read as the sample it recovers, where the reply lies: what
 /// [`recovered_sample_from_reply`] copies out, lent for the length of the reply's call, so a
-/// recovered sample the subscriber hands on at once takes no memory of its own. A Del reply reads
-/// as a Del sample with no payload; a reply carries no QoS, and its reliability is the default.
+/// recovered sample the subscriber hands on at once takes no memory of its own. `None` for an
+/// error reply, which recovers nothing. A Del reply reads as a Del sample with no payload; a reply
+/// carries no QoS, and its reliability is the default.
 #[cfg(feature = "advanced-recovery")]
-pub struct RecoveredView<'a> {
-    reply: &'a ReplyRef<'a>,
-    kind: SampleKind,
-    /// The owned form of the reply's stamp, which the sample's accessor lends.
-    stamp: Option<TimestampHint>,
-}
-
-#[cfg(feature = "advanced-recovery")]
-impl<'a> RecoveredView<'a> {
-    /// The sample `reply` recovers, or `None` for an error reply, which recovers nothing.
-    pub fn of(reply: &'a ReplyRef<'a>) -> Option<Self> {
-        let kind = match reply.kind {
-            ReplyKind::Err => return None,
-            ReplyKind::Del => SampleKind::Del,
-            ReplyKind::Put => SampleKind::Put,
-        };
-        Some(Self {
-            reply,
-            kind,
-            stamp: reply.timestamp_hint(),
-        })
-    }
-}
-
-#[cfg(feature = "advanced-recovery")]
-impl SampleView for RecoveredView<'_> {
-    fn keyexpr(&self) -> &str {
-        self.reply.keyexpr
-    }
-    fn payload(&self) -> &[u8] {
-        match self.kind {
-            SampleKind::Put => self.reply.payload,
-            SampleKind::Del => &[],
-        }
-    }
-    fn kind(&self) -> SampleKind {
-        self.kind
-    }
-    fn reliability(&self) -> Reliability {
-        Reliability::default()
-    }
-    fn attachment(&self) -> Option<&[u8]> {
-        self.reply.attachment
-    }
-    fn attachment_shared(&self) -> Option<&RxBytes> {
-        self.reply.attachment_shared
-    }
-    fn timestamp(&self) -> Option<&TimestampHint> {
-        self.stamp.as_ref()
-    }
-    fn timestamp_parts(&self) -> Option<(u64, &[u8])> {
-        self.reply.timestamp.map(|stamp| (stamp.time, stamp.zid))
-    }
-    fn source_info(&self) -> Option<&SourceInfo> {
-        self.reply.source_info
-    }
-    fn encoding_parts(&self) -> Option<(u32, Option<&[u8]>)> {
-        self.reply.encoding
-    }
-    fn payload_shared(&self) -> Option<&RxBytes> {
-        match self.kind {
-            SampleKind::Put => self.reply.payload_shared,
-            SampleKind::Del => None,
-        }
-    }
+pub fn recovered_record<'a>(reply: &ReplyRef<'a>) -> Option<SampleRef<'a>> {
+    let (kind, payload, payload_shared) = match reply.kind {
+        ReplyKind::Err => return None,
+        ReplyKind::Del => (SampleKind::Del, &[][..], None),
+        ReplyKind::Put => (SampleKind::Put, reply.payload, reply.payload_shared),
+    };
+    Some(SampleRef {
+        attachment: reply.attachment,
+        attachment_shared: reply.attachment_shared,
+        timestamp: reply.timestamp.map(|stamp| (stamp.time, stamp.zid)),
+        source_info: reply.source_info,
+        encoding: reply.encoding,
+        payload_shared,
+        ..SampleRef::new(reply.keyexpr, payload, kind, Reliability::default())
+    })
 }
 
 /// Build the startup history GET selector from the `_max` cap (`sample_depth`)

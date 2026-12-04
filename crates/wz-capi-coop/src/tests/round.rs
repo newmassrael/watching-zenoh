@@ -22,7 +22,7 @@ use wz_session_core::placed::{Placed, PlacedRef};
 use wz_session_core::reliability::Reliability;
 use wz_session_core::row_callback::RowCallback;
 use wz_session_core::sample::{QosLevel, Sample, SampleKind, SourceInfo};
-use wz_session_core::sink::{BorrowedSample, SampleView};
+use wz_session_core::sink::SampleRef;
 
 #[cfg(feature = "query")]
 use crate::engine::{GetCall, GetShown, ReplyRow};
@@ -87,17 +87,12 @@ fn filled(len: usize, byte: u8) -> Sample {
 
 /// A best-effort put of `payload` on `keyexpr`, borrowed where it lies, as a sample read in place
 /// is.
-fn put<'a>(keyexpr: &'a str, payload: &'a [u8]) -> BorrowedSample<'a> {
-    BorrowedSample {
-        keyexpr,
-        payload,
-        kind: SampleKind::Put,
-        reliability: Reliability::BestEffort,
-    }
+fn put<'a>(keyexpr: &'a str, payload: &'a [u8]) -> SampleRef<'a> {
+    SampleRef::new(keyexpr, payload, SampleKind::Put, Reliability::BestEffort)
 }
 
 /// A best-effort put on `demo/round` whose payload is borrowed where it lies.
-fn borrowed(payload: &[u8]) -> BorrowedSample<'_> {
+fn borrowed(payload: &[u8]) -> SampleRef<'_> {
     put("demo/round", payload)
 }
 
@@ -171,8 +166,8 @@ type Noted = Arc<Mutex<Vec<(u8, u8, usize)>>>;
 /// and where its payload lies.
 fn noting(tag: u8, seen: &Noted) -> Row {
     let seen = seen.clone();
-    Row::new(SubscriberSink::shared(move |sample: &dyn SampleView| {
-        let payload = sample.payload();
+    Row::new(SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+        let payload = sample.payload;
         seen.lock().unwrap().push((
             tag,
             payload.first().copied().unwrap_or(0),
@@ -183,53 +178,25 @@ fn noting(tag: u8, seen: &Noted) -> Row {
 
 /// A put whose payload, attachment, encoding schema and timestamp id lie in `datagram` (its
 /// first 7, 3, 4 and 3 bytes), at the data priority, with `source` beside it.
-struct Whole<'d> {
-    datagram: &'d [u8],
-    source: &'d SourceInfo,
-}
-
-impl SampleView for Whole<'_> {
-    fn keyexpr(&self) -> &str {
-        "demo/a"
-    }
-
-    fn payload(&self) -> &[u8] {
-        &self.datagram[..7]
-    }
-
-    fn kind(&self) -> SampleKind {
-        SampleKind::Put
-    }
-
-    fn reliability(&self) -> Reliability {
-        Reliability::BestEffort
-    }
-
-    fn qos(&self) -> Option<QosLevel> {
-        Some(QosLevel::from_raw(5))
-    }
-
-    fn attachment(&self) -> Option<&[u8]> {
-        Some(&self.datagram[7..10])
-    }
-
-    fn source_info(&self) -> Option<&SourceInfo> {
-        Some(self.source)
-    }
-
-    fn timestamp_parts(&self) -> Option<(u64, &[u8])> {
-        Some((42, &self.datagram[14..17]))
-    }
-
-    fn encoding_parts(&self) -> Option<(u32, Option<&[u8]>)> {
-        Some((7, Some(&self.datagram[10..14])))
+fn whole<'d>(datagram: &'d [u8], source: &'d SourceInfo) -> SampleRef<'d> {
+    SampleRef {
+        qos: Some(QosLevel::from_raw(5)),
+        attachment: Some(&datagram[7..10]),
+        source_info: Some(source),
+        timestamp: Some((42, &datagram[14..17])),
+        encoding: Some((7, Some(&datagram[10..14]))),
+        ..SampleRef::new(
+            "demo/a",
+            &datagram[..7],
+            SampleKind::Put,
+            Reliability::BestEffort,
+        )
     }
 }
 
 /// A sample with every part, each lying in the datagram a link lends, is handed to its subscriber
 /// with every part as it was offered, its payload read where it lies; the round is empty once it
-/// is handed, answering no owned hint. Turned red by a part the round drops or reads anywhere but
-/// where it lies, or by a hint it answers.
+/// is handed. Turned red by a part the round drops or reads anywhere but where it lies.
 #[test]
 fn a_lent_sample_is_handed_with_every_part_where_it_lies() {
     type Seen = (
@@ -242,42 +209,35 @@ fn a_lent_sample_is_handed_with_every_part_where_it_lies() {
     let round = round(4);
     let source = SourceInfo::new(&[9, 9], 3, 4);
     let datagram = *b"payloadatttext\x01\x02\x03";
-    let sample = Whole {
-        datagram: &datagram,
-        source: &source,
-    };
+    let sample = whole(&datagram, &source);
     let seen: Arc<Mutex<Vec<Seen>>> = Arc::default();
     let rest: Arc<Mutex<Vec<String>>> = Arc::default();
     let callback = {
         let (seen, rest, source) = (seen.clone(), rest.clone(), source.clone());
-        Row::new(SubscriberSink::shared(move |view: &dyn SampleView| {
+        Row::new(SubscriberSink::shared(move |view: &SampleRef<'_>| {
             seen.lock().unwrap().push((
-                view.keyexpr().to_owned(),
-                view.payload().to_vec(),
-                view.attachment().map(<[u8]>::to_vec),
-                view.encoding_parts()
+                view.keyexpr.to_owned(),
+                view.payload.to_vec(),
+                view.attachment.map(<[u8]>::to_vec),
+                view.encoding
                     .map(|(id, schema)| (id, schema.map(<[u8]>::to_vec))),
-                view.payload().as_ptr() as usize,
+                view.payload.as_ptr() as usize,
             ));
             let mut rest = rest.lock().unwrap();
-            if view.kind() != SampleKind::Put {
+            if view.kind != SampleKind::Put {
                 rest.push("kind".to_owned());
             }
-            if view.reliability() != Reliability::BestEffort {
+            if view.reliability != Reliability::BestEffort {
                 rest.push("reliability".to_owned());
             }
-            if view.qos() != Some(QosLevel::from_raw(5)) {
+            if view.qos != Some(QosLevel::from_raw(5)) {
                 rest.push("qos".to_owned());
             }
-            if view.timestamp_parts() != Some((42, &[1u8, 2, 3][..])) {
+            if view.timestamp != Some((42, &[1u8, 2, 3][..])) {
                 rest.push("timestamp".to_owned());
             }
-            if view.source_info() != Some(&source) {
+            if view.source_info != Some(&source) {
                 rest.push("source info".to_owned());
-            }
-            // Nothing is built on the heap for a record of the round: it answers no owned hint.
-            if view.timestamp().is_some() || view.encoding().is_some() {
-                rest.push("a hint".to_owned());
             }
         }))
     };
@@ -308,8 +268,8 @@ fn a_lent_sample_is_handed_with_every_part_where_it_lies() {
     assert_eq!(round.tally().lent(), 1, "read where it lies");
 }
 
-/// A subscriber that does not see timestamps is handed the round's sample with no timestamp, as
-/// parts or as a hint, and every other part as it was offered; one that sees them, offered the same
+/// A subscriber that does not see timestamps is handed the round's sample with no timestamp,
+/// and every other part as it was offered; one that sees them, offered the same
 /// record, is handed the timestamp. Turned red by a row that shows a timestamp it was declared not
 /// to see, or hides another part with it.
 #[test]
@@ -318,21 +278,18 @@ fn a_row_that_sees_no_timestamp_is_handed_every_other_part() {
     let round = round(4);
     let source = SourceInfo::new(&[9, 9], 3, 4);
     let datagram = *b"payloadatttext\x01\x02\x03";
-    let sample = Whole {
-        datagram: &datagram,
-        source: &source,
-    };
+    let sample = whole(&datagram, &source);
     let seen: Arc<Mutex<Vec<Seen>>> = Arc::default();
     let row = |expose| {
         let seen = seen.clone();
         Row::exposing(
-            SubscriberSink::shared(move |view: &dyn SampleView| {
+            SubscriberSink::shared(move |view: &SampleRef<'_>| {
                 seen.lock().unwrap().push((
-                    view.timestamp_parts().is_some() || view.timestamp().is_some(),
-                    view.attachment().map(<[u8]>::to_vec),
-                    view.encoding_parts()
+                    view.timestamp.is_some(),
+                    view.attachment.map(<[u8]>::to_vec),
+                    view.encoding
                         .map(|(id, schema)| (id, schema.map(<[u8]>::to_vec))),
-                    view.source_info().is_some(),
+                    view.source_info.is_some(),
                 ));
             }),
             expose,
@@ -635,29 +592,10 @@ fn round_reading(keys: KeySpace) -> &'static mut Placed<Round> {
 
 /// A put of no payload whose keyexpr is the whole text of `key`, as a peer's alias read where its
 /// row keeps it is.
-struct HeldSample<'k> {
-    key: &'k KeyRef,
-}
-
-impl SampleView for HeldSample<'_> {
-    fn keyexpr(&self) -> &str {
-        self.key.as_str()
-    }
-
-    fn payload(&self) -> &[u8] {
-        &[]
-    }
-
-    fn kind(&self) -> SampleKind {
-        SampleKind::Put
-    }
-
-    fn reliability(&self) -> Reliability {
-        Reliability::BestEffort
-    }
-
-    fn keyexpr_held(&self) -> Option<&KeyRef> {
-        Some(self.key)
+fn held_sample(key: &KeyRef) -> SampleRef<'_> {
+    SampleRef {
+        held: Some(key),
+        ..SampleRef::new(key.as_str(), &[], SampleKind::Put, Reliability::BestEffort)
     }
 }
 
@@ -667,8 +605,8 @@ type Keyed = Arc<Mutex<Vec<(String, usize)>>>;
 /// A callback that notes the keyexpr of each sample it is handed and where it lies.
 fn keyed(seen: &Keyed) -> Row {
     let seen = seen.clone();
-    Row::new(SubscriberSink::shared(move |sample: &dyn SampleView| {
-        let key = sample.keyexpr();
+    Row::new(SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+        let key = sample.keyexpr;
         seen.lock()
             .unwrap()
             .push((key.to_owned(), key.as_ptr() as usize));
@@ -689,8 +627,8 @@ fn a_held_key_is_read_where_its_block_lies_after_its_row_lets_go() {
     let row = keys.key("demo/alias").expect("room");
     let at = row.as_str().as_ptr() as usize;
     // SAFETY (each call): this thread is the round's one writer, as a session's step is.
-    unsafe { round.offer_sample(first.call(), &HeldSample { key: &row }, true) };
-    unsafe { round.offer_sample(first.call(), &HeldSample { key: &row }, true) };
+    unsafe { round.offer_sample(first.call(), &held_sample(&row), true) };
+    unsafe { round.offer_sample(first.call(), &held_sample(&row), true) };
     drop(row);
     assert!(
         keys.counts().used > 0,
@@ -727,11 +665,11 @@ fn a_row_given_a_new_key_does_not_move_a_held_one() {
     let mut row = keys.key("demo/a").expect("room");
     let at_a = row.as_str().as_ptr() as usize;
     // SAFETY (each call): this thread is the round's one writer.
-    unsafe { round.offer_sample(first.call(), &HeldSample { key: &row }, true) };
+    unsafe { round.offer_sample(first.call(), &held_sample(&row), true) };
     row = keys.key("demo/b").expect("room");
     let at_b = row.as_str().as_ptr() as usize;
     assert_ne!(at_a, at_b, "the held block is not given to the new key");
-    unsafe { round.offer_sample(first.call(), &HeldSample { key: &row }, true) };
+    unsafe { round.offer_sample(first.call(), &held_sample(&row), true) };
     drop(row);
     unsafe { round.seal() };
     assert!(round.deliver());
@@ -754,7 +692,7 @@ fn a_round_that_reads_no_key_arena_copies_the_key() {
     let row = keys.key("demo/alias").expect("room");
     let at = row.as_str().as_ptr() as usize;
     // SAFETY (each call): this thread is the round's one writer.
-    unsafe { round.offer_sample(first.call(), &HeldSample { key: &row }, true) };
+    unsafe { round.offer_sample(first.call(), &held_sample(&row), true) };
     drop(row);
     assert_eq!(
         keys.counts().used,
@@ -808,7 +746,7 @@ fn a_round_is_handed_to_one_delivery_at_a_time() {
     let inner: Arc<Mutex<Vec<bool>>> = Arc::default();
     let again = round;
     let noted = inner.clone();
-    let callback = Row::new(SubscriberSink::shared(move |_: &dyn SampleView| {
+    let callback = Row::new(SubscriberSink::shared(move |_: &SampleRef<'_>| {
         let handed = again.deliver();
         noted.lock().unwrap().push(handed);
     }));
@@ -1178,7 +1116,7 @@ fn a_captured_offer_hands_out_the_call_and_holds_nothing() {
     unsafe { round.offer_sample(third.call(), &sample, true) };
     unsafe { round.offer_sample(first.call(), &sample, false) };
     let mut captured = unsafe { round.captured() };
-    let handed = wz_session_core::sink::SampleRef::of(&sample);
+    let handed = sample.record();
     for call in captured.iter() {
         call.hand(&handed);
     }

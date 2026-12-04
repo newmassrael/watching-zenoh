@@ -4596,7 +4596,7 @@ impl RowCallback for Counted {
 }
 
 impl crate::sink::SampleSink for Counted {
-    fn deliver(&mut self, _sample: &dyn crate::sink::SampleView) {
+    fn deliver(&mut self, _sample: &crate::sink::SampleRef<'_>) {
         self.hear();
     }
 }
@@ -4929,7 +4929,7 @@ fn an_own_space_resolves_a_peers_alias_to_our_literal_on_a_colliding_id() {
 fn without_an_own_space_a_peers_alias_resolves_to_nothing() {
     use crate::pubsub::{SubscriberPeer, SubscriberTable};
     use crate::reliability::Reliability;
-    use crate::sink::{BoxedSink, SampleView};
+    use crate::sink::{BoxedSink, SampleRef};
     use core::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
 
@@ -4937,7 +4937,7 @@ fn without_an_own_space_a_peers_alias_resolves_to_nothing() {
     let mut subscribers = SubscriberTable::<BoxedSink>::default();
     let count = |seen: &Arc<AtomicUsize>| {
         let seen = Arc::clone(seen);
-        BoxedSink::new(move |_: &dyn SampleView| {
+        BoxedSink::new(move |_: &SampleRef<'_>| {
             seen.fetch_add(1, Ordering::Relaxed);
         })
     };
@@ -5233,7 +5233,7 @@ struct FrameEnds(usize);
 
 #[cfg(feature = "alloc")]
 impl crate::sink::SampleSink for FrameEnds {
-    fn deliver(&mut self, _sample: &dyn crate::sink::SampleView) {}
+    fn deliver(&mut self, _sample: &crate::sink::SampleRef<'_>) {}
 
     fn end_plain_frame(&mut self) {
         self.0 += 1;
@@ -5310,7 +5310,7 @@ impl crate::sink::SampleDelivery<Counted, SubscriberHandle> for Handed {
         &mut self,
         id: SubscriberHandle,
         row: RowAccess<'_, Counted>,
-        _sample: &dyn crate::sink::SampleView,
+        _sample: &crate::sink::SampleRef<'_>,
         _turn: crate::sink::FanOut,
     ) {
         row.row().hear();
@@ -5345,12 +5345,12 @@ fn a_delivery_names_each_row_it_reaches_by_its_handle() {
             Counted::default(),
         )
         .unwrap();
-    let sample = crate::sink::BorrowedSample {
-        keyexpr: "a/b",
-        payload: b"x",
-        kind: crate::sample_kind::SampleKind::Put,
-        reliability: crate::reliability::Reliability::Reliable,
-    };
+    let sample = crate::sink::SampleRef::new(
+        "a/b",
+        b"x",
+        crate::sample_kind::SampleKind::Put,
+        crate::reliability::Reliability::Reliable,
+    );
     let mut handed = Handed::default();
     assert_eq!(tables.local_publish(&mut handed, &sample), 2);
     assert_eq!(handed.0, std::vec![any.handle, own.handle]);

@@ -16,7 +16,7 @@ use wz_capi_port::{
 use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
-use wz_session_core::sink::SampleView;
+use wz_session_core::sink::SampleRef;
 
 use super::{open, open_delivering, until, CatchAll, Engine, Router};
 use crate::EngineHold;
@@ -40,7 +40,7 @@ fn subscribe(engine: &Engine, key: &str, origin: Locality) -> (EntityRow, Arc<At
                 allowed_origin: origin,
                 sink: {
                     let into = into.clone();
-                    SubscriberSink::shared(move |_: &dyn SampleView| {
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         into.fetch_add(1, Ordering::SeqCst);
                     })
                 },
@@ -346,9 +346,9 @@ fn a_put_made_inside_a_callback_reaches_it_again_to_depth_three() {
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::SessionLocal,
-                sink: SubscriberSink::shared(move |sample: &dyn SampleView| {
-                    let depth = sample.payload().first().copied().unwrap_or(0);
-                    into.lock().unwrap().push((0, sample.payload().to_vec()));
+                sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    let depth = sample.payload.first().copied().unwrap_or(0);
+                    into.lock().unwrap().push((0, sample.payload.to_vec()));
                     if depth < 3 {
                         if let Some(engine) = session.upgrade() {
                             let sent = put_own(&engine, "demo/l/deep", &[depth + 1]);
@@ -367,8 +367,8 @@ fn a_put_made_inside_a_callback_reaches_it_again_to_depth_three() {
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::SessionLocal,
-                sink: SubscriberSink::shared(move |sample: &dyn SampleView| {
-                    into.lock().unwrap().push((1, sample.payload().to_vec()));
+                sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    into.lock().unwrap().push((1, sample.payload.to_vec()));
                 }),
             },
         )
@@ -448,12 +448,12 @@ fn subscribe_putting(
                 None,
                 wz_capi_port::EntityOrder::Subscriber {
                     allowed_origin: Locality::SessionLocal,
-                    sink: SubscriberSink::shared(move |sample: &dyn SampleView| {
+                    sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                         handed
                             .lock()
                             .unwrap()
-                            .push((subscriber, sample.payload().to_vec()));
-                        if subscriber == 0 && sample.payload() == b"outer" {
+                            .push((subscriber, sample.payload.to_vec()));
+                        if subscriber == 0 && sample.payload == b"outer" {
                             if let Some(engine) = session.upgrade() {
                                 let sent = put_own(&engine, inner_key, b"inner");
                                 *inner.lock().unwrap() = Some(sent);
@@ -507,7 +507,7 @@ fn an_undeclare_on_another_thread_waits_for_the_running_call() {
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |_: &dyn SampleView| {
+                sink: SubscriberSink::shared(move |_: &SampleRef<'_>| {
                     let _held = &guard;
                     let _ = entered.lock().unwrap().send(());
                     let _ = released.lock().unwrap().recv();
@@ -582,7 +582,7 @@ fn an_undeclare_waiting_for_a_running_call_is_woken_by_its_let_go() {
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |_: &dyn SampleView| {
+                sink: SubscriberSink::shared(move |_: &SampleRef<'_>| {
                     let _ = entered.lock().unwrap().send(());
                     let _ = released.lock().unwrap().recv();
                 }),
@@ -646,7 +646,7 @@ fn a_callback_that_undeclares_its_own_subscriber_does_not_wait_for_itself() {
                 allowed_origin: Locality::Any,
                 sink: {
                     let (calls, own) = (Arc::clone(&calls), Arc::clone(&own));
-                    SubscriberSink::shared(move |_: &dyn SampleView| {
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         let _held = &guard;
                         calls.fetch_add(1, Ordering::SeqCst);
                         let id = own.lock().unwrap().take();
@@ -718,7 +718,7 @@ fn an_undeclare_inside_another_sessions_callback_waits_for_the_call() {
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |_: &dyn SampleView| {
+                sink: SubscriberSink::shared(move |_: &SampleRef<'_>| {
                     let _held = &guard;
                     let _ = entered.lock().unwrap().send(());
                     let _ = released
@@ -748,7 +748,7 @@ fn an_undeclare_inside_another_sessions_callback_waits_for_the_call() {
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |_: &dyn SampleView| {
+                sink: SubscriberSink::shared(move |_: &SampleRef<'_>| {
                     if let Some(engine) = session.upgrade() {
                         engine.undeclare_entity(id);
                         let at_return = (
@@ -819,7 +819,7 @@ fn a_subscriber_declared_inside_a_callback_is_handed_the_next_sample_and_not_tha
                 allowed_origin: Locality::Any,
                 sink: {
                     let (first, late, declared) = (first.clone(), late.clone(), declared.clone());
-                    SubscriberSink::shared(move |_: &dyn SampleView| {
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         first.fetch_add(1, Ordering::SeqCst);
                         let mut declared = declared.lock().unwrap();
                         if declared.is_some() {
@@ -834,7 +834,7 @@ fn a_subscriber_declared_inside_a_callback_is_handed_the_next_sample_and_not_tha
                                     None,
                                     wz_capi_port::EntityOrder::Subscriber {
                                         allowed_origin: Locality::Any,
-                                        sink: SubscriberSink::shared(move |_: &dyn SampleView| {
+                                        sink: SubscriberSink::shared(move |_: &SampleRef<'_>| {
                                             late.fetch_add(1, Ordering::SeqCst);
                                         }),
                                     },
@@ -901,7 +901,7 @@ fn a_subscriber_undeclared_inside_a_callback_is_handed_that_sample_and_keeps_its
                 sink: {
                     let (first, late, undeclared) =
                         (first.clone(), late.clone(), undeclared.clone());
-                    SubscriberSink::shared(move |_: &dyn SampleView| {
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         first.fetch_add(1, Ordering::SeqCst);
                         let Some(id) = undeclared.lock().unwrap().take() else {
                             return;
@@ -916,7 +916,7 @@ fn a_subscriber_undeclared_inside_a_callback_is_handed_that_sample_and_keeps_its
                                     None,
                                     wz_capi_port::EntityOrder::Subscriber {
                                         allowed_origin: Locality::Any,
-                                        sink: SubscriberSink::shared(move |_: &dyn SampleView| {
+                                        sink: SubscriberSink::shared(move |_: &SampleRef<'_>| {
                                             late.fetch_add(1, Ordering::SeqCst);
                                         }),
                                     },
@@ -938,7 +938,7 @@ fn a_subscriber_undeclared_inside_a_callback_is_handed_that_sample_and_keeps_its
                 allowed_origin: Locality::Any,
                 sink: {
                     let gone = gone.clone();
-                    SubscriberSink::shared(move |_: &dyn SampleView| {
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         let _held = &guard;
                         gone.fetch_add(1, Ordering::SeqCst);
                     })
@@ -1040,7 +1040,7 @@ fn a_callback_that_closes_its_session_leaves_the_subscribers_after_it_unhanded()
                 allowed_origin: Locality::Any,
                 sink: {
                     let closing = closing.clone();
-                    SubscriberSink::shared(move |_: &dyn SampleView| {
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         closing.fetch_add(1, Ordering::SeqCst);
                         if let Some(engine) = session.upgrade() {
                             SessionDrive::close(&*engine);

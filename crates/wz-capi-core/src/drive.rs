@@ -7160,7 +7160,7 @@ mod multicast_face_tests {
     use wz_runtime_tokio::session::PublishOptions;
     #[cfg(feature = "queryable")]
     use wz_runtime_tokio::session::QueryOptions;
-    use wz_runtime_tokio::sink::SampleView;
+    use wz_runtime_tokio::sink::SampleRef;
     use wz_runtime_tokio_test_support::multicast_bus::GroupBus;
 
     use super::{
@@ -7446,8 +7446,8 @@ mod multicast_face_tests {
         let heard = heard.clone();
         Arc::new(move || {
             let heard = heard.clone();
-            Box::new(move |sample: &dyn SampleView| {
-                assert_eq!(sample.keyexpr(), "demo/mc/put");
+            Box::new(move |sample: &SampleRef<'_>| {
+                assert_eq!(sample.keyexpr, "demo/mc/put");
                 heard.fetch_add(1, Ordering::SeqCst);
             })
         })

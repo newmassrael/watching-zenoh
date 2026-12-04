@@ -21,7 +21,7 @@ use wz_capi_port::{Refusal, SessionDrive, SessionEngine, SubscriberSink, WireKey
 use wz_session_core::declare::liveliness_sample::LivelinessSample;
 use wz_session_core::limit_binding::Quota;
 use wz_session_core::locality::Locality;
-use wz_session_core::sink::SampleView;
+use wz_session_core::sink::SampleRef;
 
 use super::entity_tables::lowered;
 use super::{open, open_under, CatchAll, Router};
@@ -49,7 +49,7 @@ impl Counts {
     /// A subscriber's callback, which counts its drop.
     fn subscriber_sink(&self) -> SubscriberSink {
         let guard = Dropped(self.callbacks_dropped.clone());
-        SubscriberSink::shared(move |_sample: &dyn SampleView| {
+        SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
             let _held = &guard;
         })
     }

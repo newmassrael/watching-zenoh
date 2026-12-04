@@ -50,7 +50,7 @@ use wz_session_core::reply_sink::BoxedReplySink;
 use wz_session_core::reply_stage::ReplyStage;
 use wz_session_core::request_build::build_request_query;
 use wz_session_core::response_sink::{DeclareReplySink, LivelinessGetPrune, ResponseSink};
-use wz_session_core::sink::{BoxedSink, SampleView};
+use wz_session_core::sink::{BoxedSink, SampleRef};
 use wz_session_core::slot_observer::{Requesters, SlotObserver};
 use wz_session_core_test_support as fx;
 
@@ -190,10 +190,10 @@ fn slot() -> (SlotObserver, Arc<Mutex<Vec<String>>>) {
         .register_sink(
             "**",
             Locality::Any,
-            BoxedSink::new(move |sample: &dyn SampleView| {
+            BoxedSink::new(move |sample: &SampleRef<'_>| {
                 into.lock()
                     .expect("not poisoned")
-                    .push(sample.keyexpr().to_string());
+                    .push(sample.keyexpr.to_string());
             }),
         )
         .expect("register the subscriber");
@@ -383,10 +383,10 @@ fn for_one_session_the_slot_observer_does_what_the_application_observer_does() {
     ap.register_subscriber(
         "**",
         Locality::Any,
-        BoxedSink::new(move |sample: &dyn SampleView| {
+        BoxedSink::new(move |sample: &SampleRef<'_>| {
             into.lock()
                 .expect("not poisoned")
-                .push(sample.keyexpr().to_string());
+                .push(sample.keyexpr.to_string());
         }),
     )
     .expect("register the subscriber");

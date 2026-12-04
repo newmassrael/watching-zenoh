@@ -209,7 +209,7 @@ mod tests {
     use wz_session_core::locality::Locality;
     use wz_session_core::observer::ApplicationLayerObserver;
     use wz_session_core::session_timeouts::SessionTimeouts;
-    use wz_session_core::sink::{BoxedSink, SampleView};
+    use wz_session_core::sink::{BoxedSink, SampleRef};
     use wz_session_core::WhatAmI;
     use wz_session_mcu::app_layer::dispatch_to;
     use wz_session_mcu::memory::{MemoryEnd, MemoryLinks, MemoryNetwork};
@@ -282,8 +282,8 @@ mod tests {
             .register_subscriber(
                 "demo/**",
                 Locality::Any,
-                BoxedSink::new(move |sample: &dyn SampleView| {
-                    into.lock().unwrap().push(sample.payload().to_vec());
+                BoxedSink::new(move |sample: &SampleRef<'_>| {
+                    into.lock().unwrap().push(sample.payload.to_vec());
                 }),
             )
             .expect("the acceptor's subscriber");

@@ -14,7 +14,7 @@
 use std::time::Duration;
 
 use wz::runtime_tokio::session::SubscribeOptions;
-use wz::runtime_tokio::sink::SampleView;
+use wz::runtime_tokio::sink::SampleRef;
 
 use crate::sessions_driver::{Args, Ctx, KeyDef, KeyKind, Play, RoleDef};
 
@@ -64,11 +64,11 @@ async fn run(ctx: Ctx) {
         SubscribeOptions::default(),
         capacity,
         // Runs on the drive loop, so it keeps only what a line prints.
-        |sample: &dyn SampleView| {
+        |sample: &SampleRef<'_>| {
             (
-                sample.keyexpr().to_string(),
-                sample.kind(),
-                sample.payload().len(),
+                sample.keyexpr.to_string(),
+                sample.kind,
+                sample.payload.len(),
             )
         },
     );

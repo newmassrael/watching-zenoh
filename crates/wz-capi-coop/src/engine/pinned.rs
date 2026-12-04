@@ -74,16 +74,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 // The payload lies in the buffer the link lent it from: a subscriber that keeps it
                 // takes a share of that buffer.
                 #[cfg(not(wz_on_use))]
-                let sample = {
-                    let cell = held.0.payload_cell(sample.payload);
-                    sample.with_payload_cell(cell)
+                let sample = SampleRef {
+                    payload_cell: held.0.payload_cell(sample.payload),
+                    ..sample
                 };
                 Some(sample)
             }
             Ok(None) => None,
             Err(OwedToProjection) => {
                 owned = held.0.hand().project_push(face, record);
-                owned.as_ref().map(|projected| SampleRef::of(projected))
+                owned.as_ref().map(|projected| projected.record())
             }
         };
         #[cfg(all(test, feature = "std"))]
@@ -92,7 +92,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             return;
         };
         #[cfg(feature = "link-peer")]
-        let sample = sample.with_link_peer(link_peer_of(&held.0.session.faces, face));
+        let sample = SampleRef {
+            link_peer: link_peer_of(&held.0.session.faces, face),
+            ..sample
+        };
         let class = super::registry::peer_class(&held.0.session.faces, face);
         let link = super::registry::peer_link(&held.0.session.faces, face);
         let mut fan = PinnedFanOut::new(sample.keyexpr, class).through(link);
@@ -129,7 +132,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         };
         let sample = opts.loopback_sample(keyexpr, payload);
         let mut fan = PinnedFanOut::local(keyexpr);
-        Ok(self.hand_row_by_row(held, &SampleRef::of(&sample), &mut fan))
+        Ok(self.hand_row_by_row(held, &sample.record(), &mut fan))
     }
 
     /// Hand the tokens a lost link's peer declared to the liveliness subscribers, a token at a

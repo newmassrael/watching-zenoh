@@ -1606,7 +1606,7 @@ mod tests {
     use wz_session_core::caps::{MAX_QUERYABLES, MAX_SUBSCRIPTIONS};
     use wz_session_core::reliability::Reliability;
     use wz_session_core::sample_kind::SampleKind;
-    use wz_session_core::sink::BorrowedSample;
+    use wz_session_core::sink::SampleRef;
 
     /// A watch over counters that are one number, with a report every 5 s.
     fn watch() -> RoundWatch<u32> {
@@ -2062,11 +2062,8 @@ mod tests {
             declared::<1>(),
         )
         .unwrap();
-        let view = |key: &'static str, payload: &'static [u8]| BorrowedSample {
-            keyexpr: key,
-            payload,
-            kind: SampleKind::Put,
-            reliability: Reliability::Reliable,
+        let view = |key: &'static str, payload: &'static [u8]| {
+            SampleRef::new(key, payload, SampleKind::Put, Reliability::Reliable)
         };
         let reached = observer
             .try_borrow_mut()

@@ -1773,7 +1773,7 @@ fn install_session_handles(
             filter.clone(),
             SubscribeOptions::default(),
             move |sample| {
-                // R311gb-2b — the registry delivers `&dyn SampleView` (the
+                // R311gb-2b — the registry delivers `&SampleRef<'_>` (the
                 // sink seam accessor contract); read keyexpr / kind /
                 // payload through the accessor methods. R222 had already
                 // collapsed the prior `match push.keyexpr.body` tagged-union
@@ -1781,9 +1781,9 @@ fn install_session_handles(
                 log::info!(
                     "wz-ap-demo: SUBSCRIBER FIRED filter='{}' keyexpr='{}' kind={:?} payload_len={}",
                     key_for_callback,
-                    sample.keyexpr(),
-                    sample.kind(),
-                    sample.payload().len(),
+                    sample.keyexpr,
+                    sample.kind,
+                    sample.payload.len(),
                 );
             },
         );
@@ -5135,7 +5135,7 @@ async fn run_peer_until(
     // at the composition root (run_peer), which owns BOTH the shared WzConfig and
     // `&forwarder`. This keeps the forwarder decoupled from WzConfig — the whole
     // point of the R311y43 `InterceptorSink` seam — and the subscriber handler
-    // signature unchanged (`FnMut(&dyn SampleView)`, no interceptor-sink param a
+    // signature unchanged (`FnMut(&SampleRef<'_>)`, no interceptor-sink param a
     // plain data subscriber would never use).
     let pending_acl_deny: Arc<PlainMutex<Option<String>>> = Arc::new(PlainMutex::new(None));
 
@@ -5429,7 +5429,7 @@ async fn run_peer_until(
             parse_admin_config_write, AdminConfigWrite, AdminConfigWriteBody,
             AdminConfigWriteOutcome, AdminConfigWriteSpace,
         };
-        use wz::runtime_tokio::sink::SampleView;
+        use wz::runtime_tokio::sink::SampleRef;
         use wz::runtime_tokio::zid_hex::zid_to_zenoh_hex;
         let zid_hex = zid_to_zenoh_hex(&params.zid);
         let whatami_str = params.whatami.to_str();
@@ -5459,19 +5459,19 @@ async fn run_peer_until(
             admin_write_permit(&write_cfg.guard().admin_permissions())
         );
         let pending = pending_acl_deny.clone();
-        let handler = move |sample: &dyn SampleView| {
+        let handler = move |sample: &SampleRef<'_>| {
             // Gate (permissions.write) + decode via the wz-session-core SSOT, the
             // write-side counterpart of answer_admin_query.
             let write_permitted = wz::runtime_tokio::admin_write_permitted(
-                sample.keyexpr(),
+                sample.keyexpr,
                 &write_cfg.guard().admin_permissions(),
             );
             match parse_admin_config_write(
                 &write_space,
-                sample.keyexpr(),
+                sample.keyexpr,
                 // R2646 — the sample's OWN kind, not an assumed Put. The
                 // forwarder began delivering Del samples this round; passing
-                // `sample.payload()` alone would have decoded every delete as a
+                // `sample.payload` alone would have decoded every delete as a
                 // write of the empty value.
                 AdminConfigWriteBody::of_sample(sample),
                 write_permitted,
@@ -7631,7 +7631,7 @@ async fn run_router_hat_until(
             parse_admin_config_write, AdminConfigWrite, AdminConfigWriteBody,
             AdminConfigWriteOutcome, AdminConfigWriteSpace,
         };
-        use wz::runtime_tokio::sink::SampleView;
+        use wz::runtime_tokio::sink::SampleRef;
         // Re-derived here rather than borrowed from the queryable block, which
         // is the whole point of the unnesting: both come from `params`, and the
         // config is the SAME `RefCell` through an `Rc` clone, so the read and
@@ -7660,18 +7660,18 @@ async fn run_router_hat_until(
         // the sinks and drains it.
         #[cfg(feature = "router-config-mutate")]
         let write_pending_config = Arc::clone(&pending_config_writes);
-        let write_handler = move |sample: &dyn SampleView| {
+        let write_handler = move |sample: &SampleRef<'_>| {
             // Re-read per PUT off the SAME live config the GET gate reads —
             // a permit captured at setup could not answer a permission changed
             // since, which is the frozen-permit divergence this tree has already
             // paid for twice.
             let write_permitted = wz::runtime_tokio::admin_write_permitted(
-                sample.keyexpr(),
+                sample.keyexpr,
                 &write_cfg.guard().admin_permissions(),
             );
             match parse_admin_config_write(
                 &write_space,
-                sample.keyexpr(),
+                sample.keyexpr,
                 AdminConfigWriteBody::of_sample(sample),
                 write_permitted,
                 &wz::runtime_tokio::admin_write_knows_config_key,

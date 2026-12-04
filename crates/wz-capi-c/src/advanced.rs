@@ -1553,9 +1553,9 @@ unsafe fn declare_subscriber_state(
             &engine,
             ke.clone(),
             opts,
-            // A delivery reads as `&dyn SampleView`, lent or held, so the two planes share one
+            // A delivery reads as `&SampleRef<'_>`, lent or held, so the two planes share one
             // marshal.
-            move |sample: Delivery<'_>| inner(sample.view()),
+            move |sample: Delivery<'_>| inner(&sample.view()),
             move |m: Miss| fire_miss(&miss, &m),
         )
     }

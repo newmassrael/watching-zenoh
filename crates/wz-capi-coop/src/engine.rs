@@ -271,7 +271,7 @@ use wz_session_core::shared_key_ids::{KeyIdsAtOpen, KeyIdsRefused, LinkKeyForms,
 use wz_session_core::sink::RowAccess;
 use wz_session_core::sink::SampleRef;
 #[cfg(wz_round)]
-use wz_session_core::sink::{FanOut, SampleDelivery, SampleView};
+use wz_session_core::sink::{FanOut, SampleDelivery, SampleRef};
 use wz_session_core::sn::sn_resolution_admitted;
 use wz_session_core::step_lend::LendCell;
 #[cfg(wz_round)]
@@ -6773,16 +6773,6 @@ impl RoundDelivery {
 impl SampleDelivery<SubscriberRow, SubscriberHandle> for RoundDelivery {
     fn deliver(
         &mut self,
-        id: SubscriberHandle,
-        row: RowAccess<'_, SubscriberRow>,
-        sample: &dyn SampleView,
-        turn: FanOut,
-    ) {
-        self.deliver_ref(id, row, &SampleRef::of(sample), turn);
-    }
-
-    fn deliver_ref(
-        &mut self,
         _id: SubscriberHandle,
         row: RowAccess<'_, SubscriberRow>,
         sample: &SampleRef<'_>,
@@ -6823,7 +6813,7 @@ impl SampleDelivery<SubscriberRow, SubscriberHandle> for RoundDelivery {
         // holds, as the round's writer must.
         unsafe {
             self.round
-                .offer_sample_ref(SubscriberCall::new(call), sample, turn.is_first())
+                .offer_sample(SubscriberCall::new(call), sample, turn.is_first())
         };
     }
 }
@@ -17294,7 +17284,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let mut reached = unsafe { self.samples.captured() };
         drop(core);
         let count = reached.len();
-        let sample = SampleRef::of(&sample);
+        let sample = sample.record();
         // A callback that steps the session from inside the put hands out nothing itself, as one
         // inside a delivery does; nor does an undeclare inside it wait for this call.
         // Every call was begun in the one hold above, so a row an earlier callback undeclared is

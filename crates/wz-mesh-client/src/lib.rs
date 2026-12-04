@@ -65,7 +65,7 @@ use wz_session_core::qos::CongestionControl;
 use wz_session_core::session_init_params::{TxQueueConf, WAIT_BEFORE_CLOSE_US};
 use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_session_core::signing_key::SigningKey;
-use wz_session_core::sink::SampleView;
+use wz_session_core::sink::SampleRef;
 
 /// What every call after the session ended says.
 const SESSION_ENDED: &str = "the session to the router has ended";
@@ -471,10 +471,10 @@ fn handle(
             let declared = session.declare_subscriber(
                 filter,
                 SubscribeOptions::default(),
-                move |sample: &dyn SampleView| {
+                move |sample: &SampleRef<'_>| {
                     // The binding's inbox carries puts: a delete under it is not an envelope.
-                    if sample.kind() == SampleKind::Put {
-                        on_sample(sample.keyexpr(), sample.payload());
+                    if sample.kind == SampleKind::Put {
+                        on_sample(sample.keyexpr, sample.payload);
                     }
                 },
             );

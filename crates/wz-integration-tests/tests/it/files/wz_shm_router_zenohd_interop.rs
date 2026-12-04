@@ -370,9 +370,7 @@ async fn zenoh_publishes_through_router_to_wz(offer_shm: bool) -> Option<Subscri
         "demo/example/**",
         SubscribeOptions::default(),
         move |sample| {
-            sink.lock()
-                .expect("received")
-                .push(sample.payload().to_vec());
+            sink.lock().expect("received").push(sample.payload.to_vec());
         },
     );
     let timeouts = SessionTimeouts::spec_defaults();

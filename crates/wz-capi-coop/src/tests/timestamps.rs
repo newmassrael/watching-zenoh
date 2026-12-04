@@ -14,7 +14,7 @@ use wz_runtime_posix::stream::PosixTcpDial;
 use wz_runtime_posix::{PosixClock, PosixEntropy};
 use wz_session_core::locality::Locality;
 use wz_session_core::policy::{EntityTimestampOptIn, SessionPolicy};
-use wz_session_core::sink::SampleView;
+use wz_session_core::sink::SampleRef;
 
 use super::{config, until, CatchAll, Command, Engine, Router, LOOPBACK};
 use crate::EngineHold;
@@ -63,12 +63,12 @@ fn a_subscriber_sees_the_timestamp_as_the_sessions_policy_says() {
                     allowed_origin: Locality::Any,
                     sink: {
                         let into = into.clone();
-                        SubscriberSink::shared(move |sample: &dyn SampleView| {
+                        SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                             // Read as the pico ABI reads it (`wz-capi-pico`'s `with_metadata`): where the
                             // view holds it first, since a sample of the delivery lane carries its
                             // timestamp as parts and no hint.
                             let stamped =
-                                sample.timestamp_parts().is_some() || sample.timestamp().is_some();
+                                sample.timestamp.is_some() || sample.timestamp_hint().is_some();
                             into.lock().unwrap().push(stamped);
                         })
                     },

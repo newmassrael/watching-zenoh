@@ -15,7 +15,7 @@ use wz_session_core::query_options::QueryOptions;
 use wz_session_core::query_sink::{AnswerParts, QueryRef, ReplyOut};
 use wz_session_core::reply_sink::ReplyRef;
 use wz_session_core::session_zid::SessionZid;
-use wz_session_core::sink::SampleView;
+use wz_session_core::sink::SampleRef;
 
 use super::listen::{world_client, world_listening};
 use super::sim::{each_seed, Sim};
@@ -42,8 +42,8 @@ fn subscribing(session: &dyn SessionEngine) -> Seen {
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |sample: &dyn SampleView| {
-                    into.lock().unwrap().push(sample.link_peer());
+                sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    into.lock().unwrap().push(sample.link_peer);
                 }),
             },
         )

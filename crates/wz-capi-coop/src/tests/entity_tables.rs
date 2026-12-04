@@ -20,7 +20,7 @@ use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::limit_binding::{OutsideLimitDomain, Quota};
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::locality::Locality;
-use wz_session_core::sink::SampleView;
+use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
 use super::client_config;
@@ -65,7 +65,7 @@ impl Drop for Dropped {
 /// into, let go of with one refused.
 fn subscriber_sink(dropped: &Arc<AtomicUsize>) -> SubscriberSink {
     let guard = Dropped(dropped.clone());
-    SubscriberSink::shared(move |_sample: &dyn SampleView| {
+    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
         let _held = &guard;
     })
 }
@@ -1906,7 +1906,7 @@ fn an_entitys_key_loan_lies_in_its_row_while_it_stands() {
                 None,
                 wz_capi_port::EntityOrder::Subscriber {
                     allowed_origin: Locality::Any,
-                    sink: SubscriberSink::shared(|_sample: &dyn SampleView| {}),
+                    sink: SubscriberSink::shared(|_sample: &SampleRef<'_>| {}),
                 },
             )
             .expect("the session declares the subscriber")

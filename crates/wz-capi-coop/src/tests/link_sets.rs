@@ -16,7 +16,7 @@ use wz_session_core::admission_retry::AdmissionRetry;
 use wz_session_core::link_restriction::LinkRestriction;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
-use wz_session_core::sink::SampleView;
+use wz_session_core::sink::SampleRef;
 
 use super::{open, until, CatchAll, Router};
 #[cfg(feature = "link-sets")]
@@ -59,7 +59,7 @@ fn subscriber_on(
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(|_: &dyn SampleView| {}),
+                sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
             },
         )
         .expect("the session declares the subscriber on its set");
@@ -241,7 +241,7 @@ fn a_declaration_request_carries_its_set_to_the_engine() {
         links,
         order: wz_capi_port::EntityOrder::Subscriber {
             allowed_origin: Locality::Any,
-            sink: SubscriberSink::shared(|_: &dyn SampleView| {}),
+            sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
         },
     };
     let router = Router::start(CatchAll::None);
@@ -676,7 +676,7 @@ fn a_session_whose_policy_admits_a_set_carries_it_and_refuses_the_rest() {
                 None,
                 wz_capi_port::EntityOrder::Subscriber {
                     allowed_origin: Locality::Any,
-                    sink: SubscriberSink::shared(|_: &dyn SampleView| {}),
+                    sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
                 },
             )
             .is_ok(),
@@ -720,7 +720,7 @@ mod world {
     use wz_session_core::publish_options::PublishOptions;
     use wz_session_core::query_sink::{QueryRef, ReplyOut};
     use wz_session_core::reply_sink::ReplyRef;
-    use wz_session_core::sink::SampleView;
+    use wz_session_core::sink::SampleRef;
     use wz_session_core::WhatAmI;
 
     use super::super::get::remote_get;
@@ -745,8 +745,8 @@ mod world {
                 None,
                 wz_capi_port::EntityOrder::Subscriber {
                     allowed_origin: Locality::Any,
-                    sink: SubscriberSink::shared(move |sample: &dyn SampleView| {
-                        into.lock().unwrap().push(sample.payload().to_vec());
+                    sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        into.lock().unwrap().push(sample.payload.to_vec());
                     }),
                 },
             )
@@ -989,7 +989,7 @@ fn a_stated_publish_is_refused_by_name_and_sends_nothing() {
 fn a_limited_subscriber_is_refused_by_name_and_declares_nothing() {
     let router = Router::start(CatchAll::Held);
     let engine = open(&router);
-    let sink = || SubscriberSink::shared(|_: &dyn SampleView| {});
+    let sink = || SubscriberSink::shared(|_: &SampleRef<'_>| {});
 
     let declares_before = router.seen(|s| s.declares);
     assert_eq!(

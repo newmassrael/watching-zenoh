@@ -222,8 +222,7 @@ async fn run_pico_put_against_wz_acceptor(payload: &str, expect_match: bool) -> 
         let expect = payload.as_bytes().to_vec();
         observer
             .subscribe(KEYEXPR, move |sample| {
-                if expect_match && (sample.keyexpr() != KEYEXPR || sample.payload() != &expect[..])
-                {
+                if expect_match && (sample.keyexpr != KEYEXPR || sample.payload != &expect[..]) {
                     byte_exact.store(false, Ordering::SeqCst);
                 }
                 deliveries.fetch_add(1, Ordering::SeqCst);

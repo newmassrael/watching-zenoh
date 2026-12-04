@@ -530,7 +530,7 @@ fn put_with_metadata_reaches_a_live_subscriber() {
     use crate::runtime_impl::TokioTime;
     use crate::session::{SubscribeOptions, TokioSession};
     use wz_session_core::sample::EncodingHint;
-    use wz_session_core::sink::SampleView;
+    use wz_session_core::sink::SampleRef;
 
     let (actions, _driver) = crate::test_fixtures::recording_actions();
     let observer = Arc::new(crate::sync::PlainMutex::new(ApplicationLayerObserver::new()));
@@ -546,11 +546,11 @@ fn put_with_metadata_reaches_a_live_subscriber() {
         .declare_subscriber(
             "demo/data",
             SubscribeOptions::default(),
-            move |v: &dyn SampleView| {
+            move |v: &SampleRef<'_>| {
                 s.lock().expect("live recorder poisoned").push((
-                    v.payload().to_vec(),
-                    v.encoding().map(|e| e.packed_id),
-                    v.attachment().map(<[u8]>::to_vec),
+                    v.payload.to_vec(),
+                    v.encoding_hint().map(|e| e.packed_id),
+                    v.attachment.map(<[u8]>::to_vec),
                 ));
             },
         )
@@ -604,7 +604,7 @@ fn heartbeat_beacon_emits_last_sn_on_adv_ke() {
     use crate::runtime_impl::TokioTime;
     use crate::session::{SubscribeOptions, TokioSession};
     use wz_session_core::serde_codec::z_deserialize;
-    use wz_session_core::sink::SampleView;
+    use wz_session_core::sink::SampleRef;
 
     let (actions, _driver) = crate::test_fixtures::recording_actions();
     let observer = Arc::new(crate::sync::PlainMutex::new(ApplicationLayerObserver::new()));
@@ -617,10 +617,10 @@ fn heartbeat_beacon_emits_last_sn_on_adv_ke() {
         .declare_subscriber(
             "demo/data/@adv/pub/**",
             SubscribeOptions::default(),
-            move |v: &dyn SampleView| {
+            move |v: &SampleRef<'_>| {
                 b.lock()
                     .unwrap()
-                    .push((v.keyexpr().to_string(), v.payload().to_vec()))
+                    .push((v.keyexpr.to_string(), v.payload.to_vec()))
             },
         )
         .expect("beacon recorder subscribes");

@@ -24,7 +24,7 @@ use wz_session_core::app_link_table::{
 use wz_session_core::app_transport::{AppPort, AppTransport, SessionTransport};
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
-use wz_session_core::sink::SampleView;
+use wz_session_core::sink::SampleRef;
 
 use super::group_stack::{
     member_config, open_member, profile, source, Engine, MemberStack, Network, Table, GROUP,
@@ -556,8 +556,8 @@ fn subscribe(engine: &Engine, keyexpr: &str) -> Arc<Mutex<Vec<Vec<u8>>>> {
                 allowed_origin: Locality::Any,
                 sink: {
                     let into = Arc::clone(&into);
-                    SubscriberSink::shared(move |sample: &dyn SampleView| {
-                        into.lock().unwrap().push(sample.payload().to_vec());
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        into.lock().unwrap().push(sample.payload.to_vec());
                     })
                 },
             },
@@ -1277,7 +1277,7 @@ fn a_members_subscriber_is_announced_on_the_group_and_retracted_from_it() {
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(|_: &dyn SampleView| {}),
+                sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
             },
         )
         .expect("a session with ids left declares")
@@ -1321,7 +1321,7 @@ fn a_subscriber_of_the_session_alone_is_announced_on_no_group() {
                 None,
                 wz_capi_port::EntityOrder::Subscriber {
                     allowed_origin,
-                    sink: SubscriberSink::shared(|_: &dyn SampleView| {}),
+                    sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
                 },
             )
             .expect("a session with ids left declares")
@@ -1373,7 +1373,7 @@ fn an_entity_is_retracted_from_the_group_from_its_row_as_it_goes() {
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(|_: &dyn SampleView| {}),
+                sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
             },
         )
         .expect("a session with ids left declares")
@@ -1427,7 +1427,7 @@ fn a_group_told_zenohs_declarations_is_told_no_retraction() {
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(|_: &dyn SampleView| {}),
+                sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
             },
         )
         .expect("a session with ids left declares")
@@ -1509,9 +1509,9 @@ mod asked {
         let ends = Ends(into);
         let callback = ReplyCallback::shared(move |view: &ReplyRef<'_>| {
             ends.0.lock().unwrap().replies.push((
-                view.kind(),
-                view.keyexpr().to_owned(),
-                view.payload().to_vec(),
+                view.kind,
+                view.keyexpr.to_owned(),
+                view.payload.to_vec(),
             ));
         });
         let issued = engine.get(
@@ -2207,7 +2207,7 @@ mod mapped {
     fn an_entity_named_by_a_declaration_is_retracted_by_it_after_the_declaration_went() {
         use wz_capi_port::SubscriberSink;
         use wz_session_core::locality::Locality;
-        use wz_session_core::sink::SampleView;
+        use wz_session_core::sink::SampleRef;
 
         let network = Arc::new(Network::default());
         let member = open_mapped(&network, 1).expect("the member joins");
@@ -2234,7 +2234,7 @@ mod mapped {
                 None,
                 wz_capi_port::EntityOrder::Subscriber {
                     allowed_origin: Locality::Any,
-                    sink: SubscriberSink::shared(|_: &dyn SampleView| {}),
+                    sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
                 },
             )
             .expect("a session with ids left declares")
@@ -2282,7 +2282,7 @@ mod mapped {
     fn a_retraction_reaches_the_group_under_the_key_a_links_retraction_names() {
         use wz_session_core::declare_form::RetractionKey;
         use wz_session_core::locality::Locality;
-        use wz_session_core::sink::SampleView;
+        use wz_session_core::sink::SampleRef;
 
         let network = Arc::new(Network::default());
         let member = open_mapped(&network, 1).expect("the member joins");
@@ -2312,7 +2312,7 @@ mod mapped {
                 Some(RetractionKey::literal()),
                 wz_capi_port::EntityOrder::Subscriber {
                     allowed_origin: Locality::Any,
-                    sink: wz_capi_port::SubscriberSink::shared(|_: &dyn SampleView| {}),
+                    sink: wz_capi_port::SubscriberSink::shared(|_: &SampleRef<'_>| {}),
                 },
             )
             .expect("a session with ids left declares")
@@ -4238,7 +4238,7 @@ mod in_place {
 
         use wz_capi_port::SubscriberSink;
         use wz_session_core::locality::Locality;
-        use wz_session_core::sink::SampleView;
+        use wz_session_core::sink::SampleRef;
 
         const KEYS: [&str; 3] = ["demo/inner/a", "demo/inner/b", "demo/inner/c"];
         let network = Arc::new(Network::default());
@@ -4260,10 +4260,10 @@ mod in_place {
                         let inner = Arc::clone(&inner);
                         let depth = Arc::clone(&depth);
                         let deepest = Arc::clone(&deepest);
-                        SubscriberSink::shared(move |sample: &dyn SampleView| {
+                        SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                             let now = depth.fetch_add(1, SeqCst) + 1;
                             deepest.fetch_max(now, SeqCst);
-                            got.lock().unwrap().push(sample.keyexpr().to_owned());
+                            got.lock().unwrap().push(sample.keyexpr.to_owned());
                             if let Some(engine) = hold.upgrade() {
                                 let turns = engine.takes.face_turns.load(SeqCst);
                                 let open = SessionDrive::read(&*engine, false).is_ok();
@@ -4730,7 +4730,7 @@ mod link_slots {
     use wz_session_core::link_restriction::LinkRestriction;
     use wz_session_core::locality::Locality;
     use wz_session_core::publish_options::PublishOptions;
-    use wz_session_core::sink::SampleView;
+    use wz_session_core::sink::SampleRef;
 
     use super::super::link_sets::{sets_policy, slots};
     use super::{eventually, member_config, Engine, Table, GROUP};
@@ -4872,7 +4872,7 @@ mod link_slots {
                     None,
                     wz_capi_port::EntityOrder::Subscriber {
                         allowed_origin: Locality::Any,
-                        sink: SubscriberSink::shared(|_: &dyn SampleView| {}),
+                        sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
                     },
                 )
                 .expect("the session declares the subscriber on its set");

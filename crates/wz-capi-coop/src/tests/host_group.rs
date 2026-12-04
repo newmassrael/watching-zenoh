@@ -31,7 +31,7 @@ use wz_session_core::locality::Locality;
 use wz_session_core::multicast_params::GroupJoinRule;
 use wz_session_core::policy::{MulticastLoopback, SessionPolicy};
 use wz_session_core::publish_options::PublishOptions;
-use wz_session_core::sink::SampleView;
+use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
 #[cfg(not(feature = "threads"))]
@@ -187,8 +187,8 @@ fn two_members_on_the_hosts_sockets_learn_each_other_and_a_put_crosses_the_group
                 allowed_origin: Locality::Any,
                 sink: {
                     let into = Arc::clone(&into);
-                    SubscriberSink::shared(move |sample: &dyn SampleView| {
-                        into.lock().unwrap().push(sample.payload().to_vec());
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        into.lock().unwrap().push(sample.payload.to_vec());
                     })
                 },
             },
@@ -257,8 +257,8 @@ fn two_members_of_one_thread_on_the_hosts_sockets_learn_each_other() {
                 None,
                 wz_capi_port::EntityOrder::Subscriber {
                     allowed_origin: Locality::Any,
-                    sink: SubscriberSink::shared(move |sample: &dyn SampleView| {
-                        into.lock().unwrap().push(sample.payload().to_vec());
+                    sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        into.lock().unwrap().push(sample.payload.to_vec());
                     }),
                 },
             )
@@ -366,7 +366,7 @@ fn a_quiet_read_reads_a_face_and_a_group_in_one_run() {
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
                 sink: {
-                    SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                         count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     })
                 },

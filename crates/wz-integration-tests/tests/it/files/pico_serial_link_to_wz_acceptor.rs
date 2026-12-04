@@ -353,8 +353,8 @@ async fn serial_interop_over_metadata_span(metadata: &str) {
         session
             .declare_subscriber(KEYEXPR, SubscribeOptions::default(), move |sample| {
                 let mut c = captured.lock().unwrap();
-                c.keyexpr_ok = sample.keyexpr() == KEYEXPR;
-                c.payload = sample.payload().to_vec();
+                c.keyexpr_ok = sample.keyexpr == KEYEXPR;
+                c.payload = sample.payload.to_vec();
                 c.fired += 1;
             })
             .expect("wz declares the subscriber over the serial link")

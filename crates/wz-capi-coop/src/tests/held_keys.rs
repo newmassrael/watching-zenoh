@@ -21,7 +21,7 @@ use wz_session_core::key_arena::block_bytes;
 use wz_session_core::limit_binding::Quota;
 use wz_session_core::locality::Locality;
 use wz_session_core::session_tables::KeyexprRef;
-use wz_session_core::sink::SampleView;
+use wz_session_core::sink::SampleRef;
 use wz_session_core::wire_id::ExprId;
 
 use super::entity_tables::{lowered, open_under};
@@ -68,7 +68,7 @@ impl Drop for Dropped {
 /// A subscriber's callback that counts its drop in `dropped`.
 fn sink(dropped: &Arc<AtomicUsize>) -> SubscriberSink {
     let guard = Dropped(dropped.clone());
-    SubscriberSink::shared(move |_sample: &dyn SampleView| {
+    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
         let _held = &guard;
     })
 }

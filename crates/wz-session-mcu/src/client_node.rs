@@ -452,7 +452,7 @@ mod tests {
         // A second registration is sent alone: the first is not sent again.
         node.subscriber(
             "@/test/config/**",
-            BoxedSink::new(|_sample: &dyn wz_session_core::sink::SampleView| {}),
+            BoxedSink::new(|_sample: &wz_session_core::sink::SampleRef<'_>| {}),
         )
         .expect("a fresh observer takes the subscriber");
         settle(&mut node);
@@ -500,7 +500,7 @@ mod tests {
         let net = MemoryNetwork::new();
         let runtime = CoopRuntime::try_new(FrozenClock).expect("the heap has room");
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
-        let sink = || BoxedSink::new(|_sample: &dyn wz_session_core::sink::SampleView| {});
+        let sink = || BoxedSink::new(|_sample: &wz_session_core::sink::SampleRef<'_>| {});
 
         let mut node = ClientNode::new(
             &local,

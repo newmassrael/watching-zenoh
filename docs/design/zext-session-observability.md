@@ -366,9 +366,9 @@ session itself or that the program made, `out` left as it was; `Z_ERR_NULL`. A c
 **Engines.** The session's tables read a message off a face's records and do not know the zid the
 face's link was given at its handshake; the engine that holds the face does, and states it on the
 message it hands on, in a build with the session core's `link-peer`, which this capability selects.
-A sample carries it as a field (`SampleRef::with_link_peer`), and so do a query's and a reply's
-records (`QueryRef::link_peer`, `ReplyRef::link_peer`), which the engine fills over the record the
-tables built. A reply a consolidating get holds keeps it in its row (`HeldReply`), and a record
+A sample's, a query's and a reply's records carry it as a field (`SampleRef::link_peer`,
+`QueryRef::link_peer`, `ReplyRef::link_peer`), which the engine fills over the record the tables
+built. A reply a consolidating get holds keeps it in its row (`HeldReply`), and a record
 with its timestamp hidden keeps it. The cooperative engine reads the
 face's peer as it hands each record out (`hand_lent_push_held`, `hand_query`, `hand_reply`,
 `hand_token`); a group's face names no node, so its messages answer `Z_ERR_INVALID`. The form that

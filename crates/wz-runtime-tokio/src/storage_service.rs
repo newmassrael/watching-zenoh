@@ -78,7 +78,7 @@ use wz_session_core::query_sink::{QueryRef, ReplyOut};
 #[cfg(test)]
 use wz_session_core::sample::TimestampHint;
 use wz_session_core::session_zid::SessionZid;
-use wz_session_core::sink::SampleView;
+use wz_session_core::sink::SampleRef;
 use wz_storage::storage_backend::{MemoryStorage, StorageBackend, StorageReadError};
 use wz_storage::storage_config::StorageConfig;
 use wz_storage::storage_state::StorageState;
@@ -313,7 +313,7 @@ where
         let subscriber = session.declare_subscriber(
             keyexpr.clone(),
             SubscribeOptions::default(),
-            move |view: &dyn SampleView| {
+            move |view: &SampleRef<'_>| {
                 let mut guard = sub_state.lock().expect("storage state mutex poisoned");
                 guard.apply_sample(view, || stamper.stamp());
             },

@@ -1796,7 +1796,7 @@ mod stalled_link {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::Arc;
         use wz_capi_port::{EntityOrder, SubscriberSink};
-        use wz_session_core::sink::SampleView;
+        use wz_session_core::sink::SampleRef;
 
         each_owing_seed(|seed| {
             let heard = Arc::new(AtomicUsize::new(0));
@@ -1819,7 +1819,7 @@ mod stalled_link {
                             None,
                             EntityOrder::Subscriber {
                                 allowed_origin: Locality::Any,
-                                sink: SubscriberSink::shared(move |_: &dyn SampleView| {
+                                sink: SubscriberSink::shared(move |_: &SampleRef<'_>| {
                                     into.fetch_add(1, Ordering::SeqCst);
                                 }),
                             },

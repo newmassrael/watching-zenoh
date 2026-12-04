@@ -370,9 +370,9 @@ pub mod replay_pacing;
 
 // Who sees a sample's timestamp: the `entity-timestamp-opt-in` policy's shared half, what an
 // entity that states nothing gets from its session ([`timestamp_visibility::exposed_by`]), the
-// entity's own option ([`timestamp_visibility::ExposeTimestamp`]), the view that hides a
-// timestamp ([`timestamp_visibility::HiddenTimestamp`]), and the conversion of a time in
-// milliseconds to the NTP64 word a publisher is given. Unconditional, no_std and no_alloc.
+// entity's own option ([`timestamp_visibility::ExposeTimestamp`]), and the conversion of a
+// time in milliseconds to the NTP64 word a publisher is given. Unconditional, no_std and
+// no_alloc.
 pub mod timestamp_visibility;
 
 // Fixed-memory step S9b — where hand-written text goes: the [`text_out::TextOut`]
@@ -426,7 +426,7 @@ pub mod transport_profile;
 // enums the R311hd..hg fan-out minted.
 pub mod registry_error;
 
-// R311gb — sample-delivery seam (`SampleView` accessor contract +
+// R311gb — sample-delivery seam (the `SampleRef` record +
 // `SampleSink` DIP trait + the `alloc`-only `BoxedSink` closure
 // adapter). Unconditional — the traits exist in every profile so
 // the subscriber registry dispatches through one backing-agnostic seam
@@ -441,9 +441,6 @@ pub mod sink;
 // The subscribers a peer's key reached, kept while the subscriptions stand: the receive path's
 // answer for a key it has matched before, read with no pattern matched.
 pub mod match_set;
-
-#[cfg(feature = "alloc")]
-mod once_built;
 
 // R311gh — the switchboard: a zenoh-keyexpr -> SCXML-domain-event inbound
 // adapter (`EventInjector` DIP port over the SCE engine's
@@ -615,8 +612,8 @@ pub mod interval_meter;
 pub mod sn;
 
 // R311gb-2 — `SampleKind` discriminant (Put/Del), hoisted out of the
-// `alloc`-gated `sample` module so the no-alloc `sink::SampleView`
-// accessor contract can name it on every profile. Pure `Copy` enum;
+// `alloc`-gated `sample` module so the no-alloc `sink::SampleRef`
+// record can name it on every profile. Pure `Copy` enum;
 // unconditional. `sample` re-exports it for path compatibility.
 pub mod sample_kind;
 
@@ -1693,7 +1690,7 @@ pub mod declare;
 // `PushOwned` / `NetworkMessage` / `Sample`, plus the
 // `peer_keyexpr_table` / `own_zid` wire-state fields) stays
 // `alloc`-gated per the Track 2 borrow boundary — the no-heap fire
-// path (borrowed `SampleView` dispatch) lands in a later sub-round.
+// path (borrowed `SampleRef` dispatch) lands in a later sub-round.
 pub mod pubsub;
 
 // R311ek — shared `source_info` extension-body encoder
