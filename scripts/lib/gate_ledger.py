@@ -130,6 +130,8 @@ import quarantine_gate  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 STORE_DIR = "wz-receipts"
+#: Where the store keeps the log of a run, by its SHA-256 (`keep_log`).
+LOGS_DIR = "logs"
 CLONE_ID = "clone-id"
 SCHEMA = 1
 MODES = ("changed", "only-red", "all")
@@ -304,6 +306,18 @@ def publish(path: Path, data: bytes) -> bool:
 
 def encode(record: dict) -> bytes:
     return (json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n").encode()
+
+
+def keep_log(root: Path, log: Path) -> dict | None:
+    """The log of a bx call, kept in the store by its SHA-256 as {"sha256", "ref"} (`ref` a
+    path under the store), which every receipt of the run names; None when there is no log."""
+    if not log.is_file():
+        return None
+    data = log.read_bytes()
+    sha = hashlib.sha256(data).hexdigest()
+    ref = f"{LOGS_DIR}/{sha}.log"
+    publish(store_root(root) / ref, data)
+    return {"sha256": sha, "ref": ref}
 
 
 def write_receipt(root: Path, record: dict) -> Path:
@@ -1000,6 +1014,22 @@ def selftest() -> int:
         rc = quiet(lambda: record(root, lanes, "changed", held, path, ["C1:p"], None, now(), today=after))
         expect("past its expiry the lane's failure blocks again", rc == 1, str(rc))
 
+        # Red when a log that is not there is kept, a kept log is not its bytes by their hash, or
+        # the receipt drops the log the run kept.
+        expect("no file, no log", keep_log(root, Path(scratch) / "none.log") is None)
+        run_log = Path(scratch) / "run.log"
+        run_log.write_bytes(b"the lane's output\n")
+        kept = keep_log(root, run_log)
+        log_sha = hashlib.sha256(b"the lane's output\n").hexdigest()
+        expect("a log is kept by its hash", kept == {"sha256": log_sha, "ref": f"{LOGS_DIR}/{log_sha}.log"}
+               and (store_root(root) / LOGS_DIR / f"{log_sha}.log").read_bytes() == b"the lane's output\n",
+               str(kept))
+        path.write_text(json.dumps({"name": "A", "exit": 0}) + "\n", encoding="utf-8")
+        quiet(lambda: record(root, lanes, "changed", held, path, ["A"], None, now(), log=kept, today=on))
+        rec = latest_verdict(root, "A", lanes.digest(held, "A")) or {}
+        expect("a receipt names the log its run kept",
+               (rec.get("log_sha256"), rec.get("log_ref")) == (log_sha, f"{LOGS_DIR}/{log_sha}.log"), str(rec))
+
         # Red when the adapter lets the module's error through: the plan command would
         # die with a traceback instead of exit 2 and the module's sentence.
         try:
@@ -1055,6 +1085,7 @@ def main() -> int:
     p.add_argument("--ids", required=True)
     p.add_argument("--reason")
     p.add_argument("--started", default="")
+    p.add_argument("--log", type=Path, help="the run's log: kept in the store, named by every receipt")
     p = sub.add_parser("summary")
     p.add_argument("--base", default="origin/main")
     p.add_argument("--head", default="HEAD")
@@ -1086,8 +1117,11 @@ def main() -> int:
             return 0
         if args.cmd == "record":
             ids = [i for i in args.ids.split(",") if i]
+            kept = keep_log(REPO_ROOT, args.log) if args.log is not None else None
+            if args.log is not None and kept is None:
+                print(f"gate-ledger: no log at {args.log}; the receipts name none", file=sys.stderr)
             return record(REPO_ROOT, provider, args.mode, args.head, Path(args.results), ids,
-                          args.reason, args.started or now())
+                          args.reason, args.started or now(), log=kept)
         lines = summary_lines(REPO_ROOT, provider, args.base, args.head)
         for line in lines:
             print(line)

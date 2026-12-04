@@ -1030,7 +1030,6 @@ fn argv_list(unit: &J) -> Result<J, Error> {
 /// `record`: a receipt per lane the results name; a unit with no exit status is written
 /// unmeasured, which is no verdict. Returns the exit status.
 #[allow(clippy::too_many_arguments)]
-#[allow(clippy::too_many_arguments)]
 pub fn record(
     root: &Path,
     provider: &mut dyn Provider,
@@ -1044,13 +1043,33 @@ pub fn record(
     err: &mut dyn FnMut(&str),
 ) -> Result<i32, Error> {
     record_on(
-        root, provider, mode, head, results, ids, reason, started, None, out, err,
+        root, provider, mode, head, results, ids, reason, started, None, None, out, err,
     )
 }
 
-/// `record` with its `today` (none: `today_utc`). A lane the judged tree's quarantine list
-/// holds at its digest is recorded as any other and blocks nothing: its failure, its flake and
-/// its unmeasured run are printed with the entry.
+/// `LOGS_DIR`: where the store keeps the log of a run, by its SHA-256.
+pub const LOGS_DIR: &str = "logs";
+
+/// `keep_log`: the log of a bx call, kept in the store by its SHA-256 as `{"sha256", "ref"}`
+/// (`ref` a path under the store); none when there is no file at `log`.
+pub fn keep_log(root: &Path, log: &Path) -> Result<Option<J>, Error> {
+    if !log.is_file() {
+        return Ok(None);
+    }
+    let data = std::fs::read(log).map_err(|e| uncaught("OSError", e))?;
+    let digest = sha(&data);
+    let reference = format!("{LOGS_DIR}/{digest}.log");
+    publish(&store_root(root)?.join(&reference), &data)?;
+    Ok(Some(J::Dict(vec![
+        ("sha256".into(), J::s(digest)),
+        ("ref".into(), J::s(reference)),
+    ])))
+}
+
+/// `record` with its `today` (none: `today_utc`) and the run's kept `log` (`keep_log`),
+/// which every receipt names. A lane the judged tree's quarantine list holds at its digest is
+/// recorded as any other and blocks nothing: its failure, its flake and its unmeasured run are
+/// printed with the entry.
 #[allow(clippy::too_many_arguments)]
 pub fn record_on(
     root: &Path,
@@ -1062,6 +1081,7 @@ pub fn record_on(
     reason: Option<&str>,
     started: &str,
     today: Option<&str>,
+    log: Option<&J>,
     out: &mut dyn FnMut(&str),
     err: &mut dyn FnMut(&str),
 ) -> Result<i32, Error> {
@@ -1139,8 +1159,16 @@ pub fn record_on(
             ("exit".into(), exit_status.cloned().unwrap_or(J::Null)),
             ("unmeasured_why".into(), why.clone().map_or(J::Null, J::s)),
             ("ran".into(), J::Null),
-            ("log_sha256".into(), J::Null),
-            ("log_ref".into(), J::Null),
+            (
+                "log_sha256".into(),
+                log.and_then(|l| l.get("sha256"))
+                    .cloned()
+                    .unwrap_or(J::Null),
+            ),
+            (
+                "log_ref".into(),
+                log.and_then(|l| l.get("ref")).cloned().unwrap_or(J::Null),
+            ),
             // The machine bx ran it on, and how many machines returned no verdict of it first
             // (`retried`, bx RFC 0004): a second run on the same machine classifies nothing.
             (
