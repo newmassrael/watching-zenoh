@@ -68,7 +68,7 @@ use crate::arena::OwnHandle;
 #[cfg(not(wz_on_use))]
 use crate::arena::{ClaimedPlaces, PlaceTables};
 use crate::form::{CoopForm, Latch};
-use crate::form::{LinkCount, LockForm, SessionLock, SharedCount, StateGuard, StateLock};
+use crate::form::{LinkCount, LockForm, SessionLock, SharedCount, StateLock};
 use crate::RowPolicy;
 use wz_runtime_coop::kept::Shared;
 use wz_runtime_coop::kept::SharedClaim;
@@ -2818,152 +2818,24 @@ impl Takes {
 /// The session state no other thread may touch while one does; see the module doc.
 struct Confined<T>(T);
 
-/// The order in which takes of the session's lock that had to wait take it, where other threads
-/// take it too (`threads`). The lock itself lets a released hold go to whichever thread takes it
-/// first (`wz_host_sync::RawLock`), and the thread that let it go is running while the one its
-/// release woke is not: a thread that takes the lock again at once (a loop of puts, each a hold of
-/// the session) took it back every time, and a read that waited behind it waited for as long as
-/// the loop ran, its peer's keep-alives unread until its lease ran out. So a take that finds the
-/// lock held is counted here and waits for its turn, in the order the takes came; while any take
-/// waits, no take goes to the lock past it, the try of the thread that let it go included, and
-/// the take whose turn it is waits for the lock alone. A take that finds it free with nobody
-/// waiting takes it at once, as before. The lock is left as every other of the library is: only
-/// the session's takes keep turns, so no lock's release is reserved for a thread that has not taken
-/// it yet.
+/// The session's lock where other threads take it: the monitor's (`os::monitor`), whose release,
+/// with a take asleep waiting for it, hands the lock to that take. A thread that lets the session go
+/// and takes it again at once (a loop of puts, each a hold of the session, or the read task between
+/// its steps) so waits behind the take its hold kept waiting: under a lock whose release lets it go
+/// to the first thread to take it, the releaser, still running, took it back every time, and a read
+/// waited for as long as the loop ran, its peer's keep-alives unread until its lease ran out.
 #[cfg(feature = "threads")]
-struct SessionTurns {
-    /// The takes that wait for the session's lock now, their turn come or not.
-    waiting: core::sync::atomic::AtomicU32,
-    /// The turn the next take that waits is given.
-    next: core::sync::atomic::AtomicU32,
-    /// The turn that may wait for the lock now.
-    serving: Mutex<u32>,
-    turned: os::Condvar,
-}
+type SessionMutex<T> = os::monitor::Mutex<T>;
+/// The session's lock where every call runs on one thread: the form's flag.
+#[cfg(not(feature = "threads"))]
+type SessionMutex<T> = StateLock<T>;
 
-/// How long a take waits for its turn before it looks again: a guard against a missed wake, never
-/// what orders the turns.
+/// A hold of a [`SessionMutex`].
 #[cfg(feature = "threads")]
-const TURN_LOOK_MS: u64 = 10;
-
-#[cfg(feature = "threads")]
-impl SessionTurns {
-    /// Turns no take waits in, made in `at` with its lock and condition variable made where they
-    /// stay, as the reader's seat makes its own (`seat::ReaderSeat::init_at`).
-    ///
-    /// # Safety
-    /// `at` is valid for writes of a `Self` and aligned for it, and what it held is overwritten
-    /// without being dropped. The turns are not moved from `at` until they are dropped there.
-    unsafe fn init_at(at: NonNull<Self>) {
-        let at = at.as_ptr();
-        // SAFETY: `at` is valid for writes of a `Self` that stays there (the caller's contract),
-        // so each field is too, and each is written once.
-        unsafe {
-            addr_of_mut!((*at).waiting).write(core::sync::atomic::AtomicU32::new(0));
-            addr_of_mut!((*at).next).write(core::sync::atomic::AtomicU32::new(0));
-            os::mutex_in(
-                NonNull::new_unchecked(addr_of_mut!((*at).serving)),
-                |serving| serving.write(0),
-            );
-            os::condvar_in(NonNull::new_unchecked(addr_of_mut!((*at).turned)));
-        }
-    }
-}
-
-/// A take's turn, passed on as it drops: the next turn served, the takes waiting for theirs woken,
-/// and this take no longer counted as waiting. Passed on as well where the take unwinds, so no
-/// turn is left unserved.
-#[cfg(feature = "threads")]
-struct Turn<'a>(&'a SessionTurns);
-
-#[cfg(feature = "threads")]
-impl Drop for Turn<'_> {
-    fn drop(&mut self) {
-        let turns = self.0;
-        {
-            let mut serving = lock(&turns.serving);
-            *serving = serving.wrapping_add(1);
-        }
-        turns.turned.notify_all();
-        turns.waiting.fetch_sub(1, Ordering::SeqCst);
-    }
-}
-
-/// The session's lock with the turns its waiting takes keep ([`SessionTurns`]), where other
-/// threads take it.
-struct InTurns<S> {
-    lock: S,
-    #[cfg(feature = "threads")]
-    turns: SessionTurns,
-    /// The condition paired with the session's lock: a reader that must read waits on it for the
-    /// reader's seat (`seat::SeatMonitor`), and the hold that frees the seat, or ends what the
-    /// reader waits for, tells it before the lock is let go.
-    #[cfg(feature = "threads")]
-    changed: os::Condvar,
-}
-
-#[cfg(feature = "threads")]
-impl<T> InTurns<Mutex<T>> {
-    /// A hold of the lock: taken in line while no take waits and the lock is free, and otherwise,
-    /// or where it finds the lock held, in this take's turn ([`Self::take_in_turn`]). The guard
-    /// that call hands back is made again where the lock lies ([`os::Mutex::lock_by`]): the site
-    /// this is in line at reaches the state at a place it knows, and carries the wait as one call,
-    /// as a take of the lock alone carries the lock's own wait.
-    #[inline]
-    fn take(&self) -> MutexGuard<'_, T> {
-        match self.try_take() {
-            Some(held) => held,
-            // SAFETY: `take_in_turn` hands back the guard of its take of `self.lock`.
-            None => unsafe { self.lock.lock_by(|| self.take_in_turn()) },
-        }
-    }
-
-    /// [`Self::take`] as one call at the site: the try, its branch and the wait in one body, the
-    /// guard it hands back made again where the lock lies as [`Self::take`] makes it.
-    #[inline]
-    fn take_called(&self) -> MutexGuard<'_, T> {
-        // SAFETY: `take_in_one_body` hands back the guard of its take of `self.lock`.
-        unsafe { self.lock.lock_by(|| self.take_in_one_body()) }
-    }
-
-    /// [`Self::take`], whole, in one body.
-    #[inline(never)]
-    fn take_in_one_body(&self) -> MutexGuard<'_, T> {
-        self.take()
-    }
-
-    /// A hold of the lock taken now, without waiting: none while a take waits for its turn, as a
-    /// try past it would be the take it waits behind.
-    #[inline]
-    fn try_take(&self) -> Option<MutexGuard<'_, T>> {
-        if self.turns.waiting.load(Ordering::SeqCst) != 0 {
-            return None;
-        }
-        self.lock.try_lock()
-    }
-
-    /// The lock taken once this take's turn came: counted as waiting once its turn is given, so a
-    /// take that sees it waiting is given a later turn, and the turn passed on once the lock is
-    /// held. Out of line, and the turn with it ([`Turn`]), as a take waits only where another
-    /// thread holds the session.
-    #[cold]
-    #[inline(never)]
-    fn take_in_turn(&self) -> MutexGuard<'_, T> {
-        let turns = &self.turns;
-        // The turn is given first: a take that sees this one waiting goes behind it.
-        let ticket = turns.next.fetch_add(1, Ordering::SeqCst);
-        turns.waiting.fetch_add(1, Ordering::SeqCst);
-        let turn = Turn(turns);
-        let mut serving = lock(&turns.serving);
-        while *serving != ticket {
-            serving = turns.turned.wait_timeout_ms(serving, TURN_LOOK_MS).0;
-        }
-        drop(serving);
-        let held = lock(&self.lock);
-        drop(turn);
-        held
-    }
-}
+type SessionGuard<'a, T> = os::monitor::MutexGuard<'a, T>;
+/// A hold of a [`SessionMutex`].
+#[cfg(not(feature = "threads"))]
+type SessionGuard<'a, T> = crate::form::StateGuard<'a, T>;
 
 /// The session's state behind its one lock. Every hold of it goes through here, and tells the
 /// session's key arena, or its key budget, that the lock is held for as long as it is
@@ -2979,7 +2851,12 @@ impl<T> InTurns<Mutex<T>> {
 /// face row's due is, which every hold writes as it lets go and the read task reads with nothing
 /// of the session held.
 struct CoreLock<L: CoopLinks + 'static, C: ClockSource + 'static> {
-    lock: InTurns<StateLock<Confined<Core<L, C>>>>,
+    lock: SessionMutex<Confined<Core<L, C>>>,
+    /// The condition paired with the session's lock: a reader that must read waits on it for the
+    /// reader's seat (`seat::SeatMonitor`), and the hold that frees the seat, or ends what the
+    /// reader waits for, tells it before the lock is let go.
+    #[cfg(feature = "threads")]
+    changed: os::monitor::Condvar,
     verdicts: FilterVerdicts,
     #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
     ways: FilterWays,
@@ -3009,15 +2886,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> CoreLock<L, C> {
             #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
             core::ptr::addr_of_mut!((*at.as_ptr()).ways).write(FilterWays::new());
             #[cfg(feature = "threads")]
-            SessionTurns::init_at(NonNull::new_unchecked(core::ptr::addr_of_mut!(
-                (*at.as_ptr()).lock.turns
+            os::monitor::condvar_in(NonNull::new_unchecked(core::ptr::addr_of_mut!(
+                (*at.as_ptr()).changed
             )));
-            #[cfg(feature = "threads")]
-            os::condvar_in(NonNull::new_unchecked(core::ptr::addr_of_mut!(
-                (*at.as_ptr()).lock.changed
-            )));
-            let cell = <CoopForm as LockForm>::init_lock_at(NonNull::new_unchecked(
-                core::ptr::addr_of_mut!((*at.as_ptr()).lock.lock),
+            let cell = <SessionMutex<Confined<Core<L, C>>>>::init_lock_at(NonNull::new_unchecked(
+                core::ptr::addr_of_mut!((*at.as_ptr()).lock),
             ));
             NonNull::new_unchecked(core::ptr::addr_of_mut!((*cell.as_ptr()).0))
         }
@@ -3031,41 +2904,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> CoreLock<L, C> {
             .guard_by_owner_lock(at.as_ptr().cast_const().cast(), session_held_here);
     }
 
-    /// The session's lock, taken in line: a take of a free lock nobody waits for is the lock's
-    /// own try at the site, and a take that waits is one call. For the paths a message takes (a
-    /// program's call through [`CoopEngine::live`], a read's steps and its deliveries).
+    /// The session's lock, its hold made in line: for the paths a message takes (a program's call
+    /// through [`CoopEngine::live`], a read's steps and its deliveries). Where threads take the
+    /// lock its take is a call of the lock's one body; on one thread it is the flag's, in line.
     fn lock(&self) -> CoreGuard<'_, L, C> {
-        self.hold(|lock| {
-            #[cfg(feature = "threads")]
-            {
-                lock.take()
-            }
-            #[cfg(not(feature = "threads"))]
-            {
-                <CoopForm as LockForm>::lock(&lock.lock)
-            }
-        })
+        self.hold(|lock| lock.lock())
     }
 
-    /// [`Self::lock`] as one call at the site, the try and its branch in the call's body, for a
-    /// site off the paths a message takes (an open, a close, an undeclaration's wait), as the
-    /// host's lock takes a lock of many such sites (`Mutex::lock_called`). Where every call runs
-    /// on one thread the take is the flag's, in line as [`Self::lock`]'s is.
+    /// [`Self::lock`] as one call at the site, for a site off the paths a message takes (an open,
+    /// a close, an undeclaration's wait).
     ///
     /// Out of line where threads take the lock: inlined, each site held the hold's mark, rank and
     /// guard as well as the take. On one thread the flag's take is smaller than a call.
     #[cfg_attr(feature = "threads", inline(never))]
     fn lock_called(&self) -> CoreGuard<'_, L, C> {
-        self.hold(|lock| {
-            #[cfg(feature = "threads")]
-            {
-                lock.take_called()
-            }
-            #[cfg(not(feature = "threads"))]
-            {
-                <CoopForm as LockForm>::lock(&lock.lock)
-            }
-        })
+        self.hold(|lock| lock.lock())
     }
 
     /// The hold of the lock `take` takes, the thread marked as taking it before the take, so a
@@ -3075,8 +2928,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> CoreLock<L, C> {
     fn hold<'a>(
         &'a self,
         take: impl FnOnce(
-            &'a InTurns<StateLock<Confined<Core<L, C>>>>,
-        ) -> StateGuard<'a, Confined<Core<L, C>>>,
+            &'a SessionMutex<Confined<Core<L, C>>>,
+        ) -> SessionGuard<'a, Confined<Core<L, C>>>,
     ) -> CoreGuard<'a, L, C> {
         let held = wz_platform::sync::SessionHeld::enter(core::ptr::from_ref(self).cast());
         let rank = crate::form::rank_waited(HoldRank::Session).naming(self);
@@ -3091,10 +2944,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> CoreLock<L, C> {
     }
 
     fn try_lock(&self) -> Option<CoreGuard<'_, L, C>> {
-        #[cfg(feature = "threads")]
-        let guard = self.lock.try_take()?;
-        #[cfg(not(feature = "threads"))]
-        let guard = <CoopForm as LockForm>::try_lock(&self.lock.lock)?;
+        // A word handed to a take that waits is refused as a held one: the try never passes it.
+        let guard = self.lock.try_lock()?;
         let held = wz_platform::sync::SessionHeld::enter(core::ptr::from_ref(self).cast());
         Some(CoreGuard::taken(
             guard,
@@ -3122,7 +2973,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> CoreLock<L, C> {
     /// to the lockset check of the values taken through it.
     fn dropping(&mut self) -> Dropping<'_, L, C> {
         let rank = crate::form::rank_tried(HoldRank::Session).naming(&*self);
-        let core = &mut <CoopForm as LockForm>::get_mut(&mut self.lock.lock).0;
+        let core = &mut self.lock.get_mut().0;
         core.session.keys.owner_alone();
         Dropping { core, _rank: rank }
     }
@@ -3180,12 +3031,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> seat::SeatMonitor for Cor
 
     #[cfg(feature = "threads")]
     fn wait<'a>(&'a self, held: SeatHeld<'a, L, C>) -> SeatHeld<'a, L, C> {
-        SeatHeld(held.0.wait(&self.lock.changed))
+        SeatHeld(held.0.wait(&self.changed))
     }
 
     #[cfg(feature = "threads")]
     fn tell(&self, _held: &SeatHeld<'_, L, C>) {
-        self.lock.changed.notify_all();
+        self.changed.notify_all();
     }
 }
 
@@ -3209,7 +3060,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> DerefMut for SeatHeld<'_,
 /// A hold of [`CoreLock`]: the key arena is marked held from its taking to its drop.
 struct CoreGuard<'a, L: CoopLinks + 'static, C: ClockSource + 'static> {
     /// Let go of in the hold's own drop, so the release of the lock is in that one body.
-    guard: core::mem::ManuallyDrop<StateGuard<'a, Confined<Core<L, C>>>>,
+    guard: core::mem::ManuallyDrop<SessionGuard<'a, Confined<Core<L, C>>>>,
     // The thread's mark of the hold, which a debug build reads: a second take of this lock on
     // this thread, or a C ABI's place given back under it, fails there instead of waiting.
     _held: wz_platform::sync::SessionHeld,
@@ -3243,7 +3094,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + 'static> CoreGuard<'a, L, C> {
     /// Let the lock go, wait on `changed` until told, and hold the lock again: the hold made
     /// again as a take makes it, its thread's marks kept across the wait.
     #[cfg(feature = "threads")]
-    fn wait(self, changed: &os::Condvar) -> Self {
+    fn wait(self, changed: &os::monitor::Condvar) -> Self {
         let mut this = core::mem::ManuallyDrop::new(self);
         this.letting_go();
         // SAFETY: `this` is never dropped, so each field is read out of it once and owned here
@@ -3279,7 +3130,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + 'static> CoreGuard<'a, L, C> {
     }
 
     fn taken(
-        guard: StateGuard<'a, Confined<Core<L, C>>>,
+        guard: SessionGuard<'a, Confined<Core<L, C>>>,
         held: wz_platform::sync::SessionHeld,
         rank: RankHeld,
         published: Published<'a>,
@@ -18928,103 +18779,127 @@ mod asked_tests {
 }
 
 #[cfg(all(test, feature = "std", feature = "threads"))]
-mod session_turns_tests {
+mod session_monitor_tests {
     use super::*;
     use core::mem::MaybeUninit;
     use std::boxed::Box;
     use std::time::{Duration, Instant};
     use std::vec::Vec;
 
-    /// A lock of the test's own with the turns its waiting takes keep, as the session's lock keeps
-    /// them, its value the order the takes came in.
-    type Turned = InTurns<Mutex<Vec<&'static str>>>;
+    /// The session's lock of the test's own, its value the order the holds came in, and the
+    /// condition paired with it.
+    struct Monitor {
+        lock: SessionMutex<Vec<&'static str>>,
+        changed: os::monitor::Condvar,
+    }
 
-    /// Turns no take waits in, over a lock nobody holds, made where they stay for the test.
-    fn turned() -> &'static Turned {
-        let place: &'static mut MaybeUninit<Turned> = Box::leak(Box::new(MaybeUninit::uninit()));
+    /// A monitor nobody holds or waits on, made where it stays as the session's is
+    /// (`CoreLock::init_lock_at`).
+    fn monitor() -> &'static Monitor {
+        let place: &'static mut MaybeUninit<Monitor> = Box::leak(Box::new(MaybeUninit::uninit()));
         let at = place.as_mut_ptr();
-        // SAFETY: `at` is a leaked place of a `Turned`, written field by field once here and
-        // never moved.
+        // SAFETY: `at` is a leaked place of a `Monitor`, never moved; each field is made there
+        // once, the lock's value written before the lock is reached.
         unsafe {
-            SessionTurns::init_at(NonNull::new_unchecked(addr_of_mut!((*at).turns)));
-            addr_of_mut!((*at).lock).write(Mutex::new(Vec::new()));
+            os::monitor::condvar_in(NonNull::new_unchecked(addr_of_mut!((*at).changed)));
+            <SessionMutex<Vec<&'static str>>>::init_lock_at(NonNull::new_unchecked(addr_of_mut!(
+                (*at).lock
+            )))
+            .as_ptr()
+            .write(Vec::new());
             place.assume_init_ref()
         }
     }
 
-    /// A hold of `turned`'s lock, taken as the session's lock is (`CoreLock::lock`).
-    fn take(turned: &'static Turned) -> MutexGuard<'static, Vec<&'static str>> {
-        turned.take()
+    /// A flag of the test's own that outlives the threads that read it.
+    fn flag() -> &'static AtomicBool {
+        Box::leak(Box::new(AtomicBool::new(false)))
     }
 
-    /// A take that found the lock held and waits for it is not passed by a take after it: the
-    /// thread that held the lock and takes it again at once, as a loop of puts takes the session,
-    /// takes it after the waiter, every time. The CONTROL is the waiter counted as waiting before
-    /// the holder lets go. Turned red by takes that keep no turns, where the holder's next take,
-    /// made while the thread its release woke is not yet running, takes the lock first and a read
-    /// waits for as long as the loop of puts runs.
-    #[test]
-    fn a_take_that_waits_is_not_passed_by_the_holders_next_take() {
-        for _ in 0..100 {
-            let turned = turned();
-            let held = take(turned);
-            let waiter = std::thread::spawn(move || take(turned).push("waiter"));
-            let started = Instant::now();
-            while turned.turns.waiting.load(Ordering::SeqCst) == 0 {
-                assert!(
-                    started.elapsed() < Duration::from_secs(5),
-                    "CONTROL: the waiter is counted as waiting"
-                );
-                std::thread::yield_now();
-            }
-            drop(held);
-            take(turned).push("holder");
-            waiter.join().expect("the waiter ran");
-            assert_eq!(*take(turned), ["waiter", "holder"]);
-            assert_eq!(
-                turned.turns.waiting.load(Ordering::SeqCst),
-                0,
-                "every turn was passed on"
-            );
-        }
-    }
-
-    /// A take made as one call ([`InTurns::take_called`], the take of a site off a message's path)
-    /// keeps the turns a take in line keeps: a waiter that takes the lock that way is not passed by
-    /// the holder's next take made that way. The CONTROL is the waiter counted as waiting before the
-    /// holder lets go. Turned red by a take as one call that tries the lock past a waiting take.
+    /// A take that waits while the holder lets the session go and takes it again at once, in a
+    /// loop as the read task's steps or a program's puts do, is handed the lock at a release made
+    /// once it sleeps, and does not wait for the loop to end. The take as one call
+    /// (`CoreLock::lock_called`) and the take in line (`CoreLock::lock`) are the one take of the
+    /// lock. The CONTROL is the waiter started before the loop. Turned red by a release that frees
+    /// the word with a take asleep on it: the holder, still running, takes the lock back every
+    /// round, and the waiter holds it only once the loop has ended.
     #[test]
     fn a_take_as_one_call_waits_its_turn_as_a_take_in_line_does() {
-        for _ in 0..20 {
-            let turned = turned();
-            let held = turned.take_called();
-            let waiter = std::thread::spawn(move || turned.take_called().push("waiter"));
-            let started = Instant::now();
-            while turned.turns.waiting.load(Ordering::SeqCst) == 0 {
-                assert!(
-                    started.elapsed() < Duration::from_secs(5),
-                    "CONTROL: the waiter is counted as waiting"
-                );
-                std::thread::yield_now();
-            }
-            drop(held);
-            turned.take_called().push("holder");
-            waiter.join().expect("the waiter ran");
-            assert_eq!(*take(turned), ["waiter", "holder"]);
+        const ROUNDS: usize = 400;
+        let monitor = monitor();
+        let started = flag();
+        let mut held = monitor.lock.lock();
+        let waiter = std::thread::spawn(move || {
+            started.store(true, Ordering::SeqCst);
+            monitor.lock.lock().push("waiter");
+        });
+        let since = Instant::now();
+        while !started.load(Ordering::SeqCst) {
+            assert!(
+                since.elapsed() < Duration::from_secs(5),
+                "CONTROL: the waiter started"
+            );
+            std::thread::yield_now();
         }
+        for _ in 0..ROUNDS {
+            held.push("holder");
+            std::thread::sleep(Duration::from_millis(1));
+            drop(held);
+            held = monitor.lock.lock();
+        }
+        drop(held);
+        waiter.join().expect("the waiter ran");
+        let order = monitor.lock.lock();
+        let at = order
+            .iter()
+            .position(|by| *by == "waiter")
+            .expect("the waiter held the lock");
+        assert!(
+            at < ROUNDS,
+            "the waiter held the lock only once the loop had ended"
+        );
     }
 
-    /// A try while a take waits for its turn takes nothing, though the lock is free: the try would
-    /// be the take that passes it. Turned red by a try that takes a free lock past a waiting take.
+    /// A hold that waits on the condition paired with the session's lock lets the lock go while it
+    /// waits: a second thread takes the lock meanwhile, changes what the waiter waits for and tells
+    /// it, and the waiter holds the lock again with the change. The CONTROL is the waiter holding
+    /// the lock on its way to the wait before the second thread tries it. Turned red by a wait that
+    /// keeps the lock: the second thread's try never takes it, which its bound reads.
     #[test]
-    fn a_try_does_not_pass_a_waiting_take() {
-        let turned = turned();
-        assert!(
-            turned.try_take().is_some(),
-            "CONTROL: a free lock nobody waits for is taken by a try"
-        );
-        turned.turns.waiting.store(1, Ordering::SeqCst);
-        assert!(turned.try_take().is_none());
-        turned.turns.waiting.store(0, Ordering::SeqCst);
+    fn a_wait_on_the_session_lets_the_lock_go() {
+        let monitor = monitor();
+        let waiting = flag();
+        let waiter = std::thread::spawn(move || {
+            let mut held = monitor.lock.lock();
+            waiting.store(true, Ordering::SeqCst);
+            while held.is_empty() {
+                held = monitor.changed.wait(held);
+            }
+            held.push("waiter");
+        });
+        let since = Instant::now();
+        while !waiting.load(Ordering::SeqCst) {
+            assert!(
+                since.elapsed() < Duration::from_secs(5),
+                "CONTROL: the waiter holds the lock on its way to the wait"
+            );
+            std::thread::yield_now();
+        }
+        let since = Instant::now();
+        let mut held = loop {
+            if let Some(held) = monitor.lock.try_lock() {
+                break held;
+            }
+            assert!(
+                since.elapsed() < Duration::from_secs(5),
+                "the waiter's wait let the lock go"
+            );
+            std::thread::yield_now();
+        };
+        held.push("teller");
+        monitor.changed.notify_all();
+        drop(held);
+        waiter.join().expect("the waiter ran");
+        assert_eq!(*monitor.lock.lock(), ["teller", "waiter"]);
     }
 }

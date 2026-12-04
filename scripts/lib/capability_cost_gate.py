@@ -4152,11 +4152,11 @@ def cmd_selftest() -> int:
                (HELD_OPERATION, "wz_capi_coop::engine::direct::FacesHeld::parts"),
                (HAND_OUT_ENTERED, "wz_capi_coop::engine::<impl wz_capi_coop::engine::"
                                   "CoopEngine<L,C>>::hand_out_ended_gets"))))
-    expect("the one reader's read and the session's turns are not the reads that lead others",
+    expect("the one reader's read and the session's wait are not the reads that lead others",
            not any(re.search(CONCURRENT_READS, s) for s in (
                "wz_capi_coop::engine::direct::<impl wz_capi_coop::engine::CoopEngine<L,C>>::"
                "read_direct",
-               "wz_capi_coop::engine::SessionTurns::wait",
+               "wz_capi_coop::engine::CoreGuard<L,C>::wait",
                "wz_capi_coop::engine::HandBack::wait")))
     expect("a link's and a group member's own buffers are not the reassembly Router",
            not any(re.search(REASSEMBLY_ROUTER, s) for s in (
