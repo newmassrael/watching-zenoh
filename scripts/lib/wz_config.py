@@ -59,7 +59,7 @@ itself (their Kconfig symbol, default and help). This tool is everything that de
                                   build carries it, every value switch a limit maps to at the
                                   WZ_LIMIT_<ID> the environment states, pico's defaults for the
                                   rest, and every capability of wz's own that no switch states
-                                  as `#define WZ_FEATURE_<ID> 0|1`. A C program compiled against
+                                  as `#define ZEXT_FEATURE_<ID> 0|1`. A C program compiled against
                                   it allocates the structs that build's library writes and sees
                                   the declarations of the doors that build has
     --build-cargo-args ENGINE [FEATURES]
@@ -223,7 +223,7 @@ Usage:
     wz_config.py --build-cargo-args tokio|coop [FEATURES]
     wz_config.py --features pico|c|core CONFIG
         CONFIG is a Kconfig `.config` (CONFIG_WZ_CAP_X=y) or a pico header of
-        `#define Z_FEATURE_X 0|1` and `#define WZ_FEATURE_X 0|1` lines; a capability the
+        `#define Z_FEATURE_X 0|1` and `#define ZEXT_FEATURE_X 0|1` lines; a capability the
         file does not mention is OFF.
 """
 
@@ -1605,7 +1605,7 @@ def unstated_findings(where: str, row: dict) -> list[str]:
     """What is wrong with a switch row's `header_unstated`: true where no header of wz states the
     switch, on any platform, because the switch declares zenoh-pico's own implementation of a
     plane wz carries as its own (its types and the headers they include), so a wz header has it 0
-    and states the capability by its `WZ_FEATURE_*` macro (`header_off_switches`).
+    and states the capability by its `ZEXT_FEATURE_*` macro (`header_off_switches`).
     `unstated_reason` cites where zenoh-pico's source says what the switch declares, in the
     anchored form the upstream citation gate resolves at the pin. The size reference is not this
     axis: zenoh-pico has the plane where its port does, and is measured with it
@@ -2671,10 +2671,10 @@ DEFINE_RE = re.compile(r"^\s*#\s*define\s+(Z_FEATURE_[A-Z0-9_]+)\s+([01])\b")
 BARE_DEFINE_RE = re.compile(r"^\s*#\s*define\s+(Z_FEATURE_[A-Z0-9_]+)\s*(?://.*|/\*.*)?$")
 UNDEF_RE = re.compile(r"^\s*/\*\s*#\s*undef\s+(Z_FEATURE_[A-Z0-9_]+)\s*\*/")
 # The macro a rendered pico header states a capability of wz's own with, as pico states its own
-# switches: `#define WZ_FEATURE_<ID> 0|1` (`wz_feature_macro`).
-WZ_FEATURE_PREFIX = "WZ_FEATURE_"
-WZ_DEFINE_RE = re.compile(r"^\s*#\s*define\s+(WZ_FEATURE_[A-Z0-9_]+)\s+([01])\b")
-WZ_FEATURE_TOKEN_RE = re.compile(r"\bWZ_FEATURE_[A-Z0-9_]+\b")
+# switches: `#define ZEXT_FEATURE_<ID> 0|1` (`wz_feature_macro`).
+ZEXT_FEATURE_PREFIX = "ZEXT_FEATURE_"
+ZEXT_DEFINE_RE = re.compile(r"^\s*#\s*define\s+(ZEXT_FEATURE_[A-Z0-9_]+)\s+([01])\b")
+ZEXT_FEATURE_TOKEN_RE = re.compile(r"\bZEXT_FEATURE_[A-Z0-9_]+\b")
 
 #: wz's test hooks, the doors of `crates/wz-capi-core/include/zext_testing.h` (rule H4 of
 #: docs/design/zext-conventions.md): every capability of a test door implies it, and no release has it.
@@ -2804,7 +2804,7 @@ def read_config(decl: dict, text: str) -> set[str]:
     it says so (the multicast transport, which pico has only with its group link). One no row
     reaches is on when every switch of its `pico_flags_all` is (the liveliness get exists where
     pico has both the liveliness and the query plane). A capability the header states by its
-    `WZ_FEATURE_*` macro is as the macro says, whatever its switches: one of wz's own, which no
+    `ZEXT_FEATURE_*` macro is as the macro says, whatever its switches: one of wz's own, which no
     switch states, and one whose switch the port of the header's platform has not, which the
     header states at 0 (`wz_own_header_features`).
     """
@@ -3333,7 +3333,7 @@ def pico_config_header(decl: dict, enabled: set[str], env: dict[str, str],
     is 0, as zenoh-pico's own header there states it: at 1 the program would compile the port's
     absent plane. A switch that declares zenoh-pico's own implementation of a plane wz carries as
     its own is 0 on every platform (`header_unstated`: the tls/ link's, whose stream wz has not).
-    The capability such a switch names is stated by its own `WZ_FEATURE_*` macro
+    The capability such a switch names is stated by its own `ZEXT_FEATURE_*` macro
     (`wz_own_header_features`), so the header still reads back as the build (`read_config`).
     With no platform the switches are the declaration's, less those no wz header states."""
     import upstream_switch_map as usm
@@ -3348,7 +3348,7 @@ def pico_header_features(decl: dict, platform: str | None = None) -> set[str]:
     """The wz-capi-pico capabilities a pico header rendered for `platform` states by a zenoh-pico
     `Z_FEATURE_*` switch: those a `maps` row reaches, less those with a switch the header states
     at 0 whatever the build has (`header_off_switches`). A capability no switch states is stated
-    by its own `WZ_FEATURE_*` macro instead (`wz_own_header_features`)."""
+    by its own `ZEXT_FEATURE_*` macro instead (`wz_own_header_features`)."""
     absent = header_off_switches(decl, platform)
     reached = {row["anchor"].removeprefix(PICO_DROP_IN) for row in decl["switches"]
                if row.get("original") == "zenoh-pico" and row.get("class") == "maps"
@@ -3358,9 +3358,9 @@ def pico_header_features(decl: dict, platform: str | None = None) -> set[str]:
 
 
 def wz_feature_macro(cid: str) -> str:
-    """The macro a pico header states capability `cid` with: `WZ_FEATURE_` and the id in capitals,
-    each `-` a `_` (`message-payload`: `WZ_FEATURE_MESSAGE_PAYLOAD`)."""
-    return WZ_FEATURE_PREFIX + cid.upper().replace("-", "_")
+    """The macro a pico header states capability `cid` with: `ZEXT_FEATURE_` and the id in capitals,
+    each `-` a `_` (`message-payload`: `ZEXT_FEATURE_MESSAGE_PAYLOAD`)."""
+    return ZEXT_FEATURE_PREFIX + cid.upper().replace("-", "_")
 
 
 def wz_own_header_features(decl: dict, platform: str | None = None) -> list[str]:
@@ -3368,7 +3368,7 @@ def wz_own_header_features(decl: dict, platform: str | None = None) -> list[str]
     `platform`, in the declaration's order: no `maps` row reaches them and they name no
     `pico_flags_all`, or a switch of theirs is one the header states at 0 whatever the build has
     (`header_off_switches`). A C program compiled against a build's header learns whether the
-    build has one from its `WZ_FEATURE_*` macro, as it learns the others from pico's
+    build has one from its `ZEXT_FEATURE_*` macro, as it learns the others from pico's
     `Z_FEATURE_*` switches."""
     stated = pico_header_features(decl, platform)
     absent = header_off_switches(decl, platform)
@@ -3381,14 +3381,14 @@ def wz_own_header_features(decl: dict, platform: str | None = None) -> list[str]
 
 
 def wz_feature_states(text: str) -> dict[str, int]:
-    """Each `WZ_FEATURE_*` macro a header defines to 0 or 1, and that value."""
-    return {m.group(1): int(m.group(2)) for line in text.splitlines() if (m := WZ_DEFINE_RE.match(line))}
+    """Each `ZEXT_FEATURE_*` macro a header defines to 0 or 1, and that value."""
+    return {m.group(1): int(m.group(2)) for line in text.splitlines() if (m := ZEXT_DEFINE_RE.match(line))}
 
 
 def with_wz_features(decl: dict, enabled: set[str], rendered: str, platform: str | None = None) -> str:
     """`rendered` (a pico `config.h`, for `platform`) with every capability of
     `wz_own_header_features` there stated as the build of the features `enabled` carries it,
-    `#define WZ_FEATURE_<ID> 0|1` as pico states its own switches, inside the include guard: before
+    `#define ZEXT_FEATURE_<ID> 0|1` as pico states its own switches, inside the include guard: before
     the header's last `#endif`. A header with no `#endif` is a `ValueError`: the template changed
     shape, and a block after its guard would be read again on every include."""
     lines = rendered.splitlines(keepends=True)
@@ -3412,7 +3412,7 @@ def with_wz_features(decl: dict, enabled: set[str], rendered: str, platform: str
 
 
 def check_wz_feature_uses(decl: dict, headers: dict[str, str]) -> list[str]:
-    """Each `WZ_FEATURE_*` name a header of the C ABIs (`headers`, its path to its text) tests
+    """Each `ZEXT_FEATURE_*` name a header of the C ABIs (`headers`, its path to its text) tests
     that no rendered pico header defines: a test of a macro nobody defines hides its declarations
     in every build, which a program reads as a door the library has not."""
     known = {wz_feature_macro(cid)
@@ -3420,7 +3420,7 @@ def check_wz_feature_uses(decl: dict, headers: dict[str, str]) -> list[str]:
              for cid in wz_own_header_features(decl, platform)}
     out: list[str] = []
     for path, text in sorted(headers.items()):
-        for name in sorted(set(WZ_FEATURE_TOKEN_RE.findall(text)) - known):
+        for name in sorted(set(ZEXT_FEATURE_TOKEN_RE.findall(text)) - known):
             out.append(f"{path} tests {name}, which no rendered pico header defines")
     return out
 
@@ -6816,15 +6816,15 @@ def cmd_selftest() -> int:
     # read back, held against the capabilities it implies, and the only ones a header may test.
     own = wz_own_header_features(decl)
     expect("a capability's macro is its id in capitals",
-           wz_feature_macro("message-payload") == "WZ_FEATURE_MESSAGE_PAYLOAD")
+           wz_feature_macro("message-payload") == "ZEXT_FEATURE_MESSAGE_PAYLOAD")
     expect("a capability of wz's own is one no pico switch states",
            "message-payload" in own and "query" not in own and "liveliness-get" not in own
            and not set(own) & pico_header_features(decl)
            and all("pico" in caps[cid]["abis"] for cid in own))
     guarded = with_wz_features(decl, {"message-catalog"}, "#ifndef G\n#define G\n#endif /* G */\n")
     expect("the capabilities of wz's own are stated inside the guard, each as the build has it",
-           "#define WZ_FEATURE_MESSAGE_CATALOG 1\n" in guarded
-           and "#define WZ_FEATURE_MESSAGE_PAYLOAD 0\n" in guarded
+           "#define ZEXT_FEATURE_MESSAGE_CATALOG 1\n" in guarded
+           and "#define ZEXT_FEATURE_MESSAGE_PAYLOAD 0\n" in guarded
            and guarded.endswith("#endif /* G */\n")
            and len(wz_feature_states(guarded)) == len(own))
     try:
@@ -6833,16 +6833,16 @@ def cmd_selftest() -> int:
     except ValueError:
         pass
     expect("a header reads a wz capability at 1 and not at 0",
-           read_config(decl, "#define WZ_FEATURE_MESSAGE_CATALOG 1\n#define WZ_FEATURE_MESSAGE_PAYLOAD 0\n")
+           read_config(decl, "#define ZEXT_FEATURE_MESSAGE_CATALOG 1\n#define ZEXT_FEATURE_MESSAGE_PAYLOAD 0\n")
            == {"message-catalog"})
     expect("a header that states a wz capability off under one it implies it from is refused",
-           pico_header_conflicts(decl, "pico", "#define WZ_FEATURE_MESSAGE_PAYLOAD 1\n"
-                                               "#define WZ_FEATURE_MESSAGE_CATALOG 0\n") != []
-           and pico_header_conflicts(decl, "pico", "#define WZ_FEATURE_MESSAGE_PAYLOAD 1\n"
-                                                   "#define WZ_FEATURE_MESSAGE_CATALOG 1\n") == [])
+           pico_header_conflicts(decl, "pico", "#define ZEXT_FEATURE_MESSAGE_PAYLOAD 1\n"
+                                               "#define ZEXT_FEATURE_MESSAGE_CATALOG 0\n") != []
+           and pico_header_conflicts(decl, "pico", "#define ZEXT_FEATURE_MESSAGE_PAYLOAD 1\n"
+                                                   "#define ZEXT_FEATURE_MESSAGE_CATALOG 1\n") == [])
     expect("a header of the C ABIs tests only a macro a rendered header defines",
-           check_wz_feature_uses(decl, {"a.h": "#if WZ_FEATURE_MESSAGE_PAYLOAD == 1\n"}) == []
-           and len(check_wz_feature_uses(decl, {"a.h": "#if defined(WZ_FEATURE_NO_SUCH_THING)\n"})) == 1)
+           check_wz_feature_uses(decl, {"a.h": "#if ZEXT_FEATURE_MESSAGE_PAYLOAD == 1\n"}) == []
+           and len(check_wz_feature_uses(decl, {"a.h": "#if defined(ZEXT_FEATURE_NO_SUCH_THING)\n"})) == 1)
     # The test doors stay out of every release: a release profile that turns on the test capability,
     # or one that reaches it, is refused, as is a reaching capability on by default or in an
     # original's build, and a declaration without the test capability.
@@ -6928,8 +6928,8 @@ def cmd_selftest() -> int:
     except ValueError:
         pass
     expect("a capability's macro states it whatever its switch says",
-           "query" not in read_config(decl, "#define Z_FEATURE_QUERY 1\n#define WZ_FEATURE_QUERY 0\n")
-           and "query" in read_config(decl, "#define Z_FEATURE_QUERY 0\n#define WZ_FEATURE_QUERY 1\n"))
+           "query" not in read_config(decl, "#define Z_FEATURE_QUERY 1\n#define ZEXT_FEATURE_QUERY 0\n")
+           and "query" in read_config(decl, "#define Z_FEATURE_QUERY 0\n#define ZEXT_FEATURE_QUERY 1\n"))
     stated_limits = limit_rows(decl)
     if stated_limits:
         switch0, lid0 = stated_limits[0]
@@ -9091,7 +9091,7 @@ Close early.
 
     expect("a provided capability asked with no provider (a pico header's switch alone) is refused "
            "by name with the provider's macro, and with its provider it is built",
-           "nothing provides it" in provider_refusal({"b"}) and "WZ_FEATURE_A 1" in provider_refusal({"b"})
+           "nothing provides it" in provider_refusal({"b"}) and "ZEXT_FEATURE_A 1" in provider_refusal({"b"})
            and provider_refusal({"a"}) == "" and features_for(provided_decl, "pico", {"a"})[-2:] == ["a", "b"])
     # A capability that rides on another: its code is built only beside it, which it never turns on.
     riding = SAMPLE.replace("[[platform]]", '[[capability]]\nid = "b"\nkconfig = "WZ_CAP_B"\n'
@@ -9126,7 +9126,7 @@ Close early.
 
     expect("a capability asked with none of the capabilities it rides on is refused by name with "
            "their macros, and beside one it is built",
-           "rides on" in rider_refusal({"b"}) and "WZ_FEATURE_A 1" in rider_refusal({"b"})
+           "rides on" in rider_refusal({"b"}) and "ZEXT_FEATURE_A 1" in rider_refusal({"b"})
            and rider_refusal({"a", "b"}) == ""
            and {"a", "b"} <= set(features_for(riding_decl, "pico", {"a", "b"})))
     expect("a macro on a zenoh-pico row, or a sense with no macro, is refused",

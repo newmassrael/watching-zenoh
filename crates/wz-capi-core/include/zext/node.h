@@ -219,13 +219,13 @@ typedef z_result_t ZEXT_CALL zext_snapshot_source_fn(zext_resource_reading_t *ou
  * then, and nothing is sent. z_timestamp_new, a program reading the clock, is
  * given its time whatever its standing. Z_OK; Z_EINVAL for another value.
  * Reporting what is already so is not an error. */
-#if defined(WZ_FEATURE_CLOCK_SOURCE) && WZ_FEATURE_CLOCK_SOURCE == 1
+#if defined(ZEXT_FEATURE_CLOCK_SOURCE) && ZEXT_FEATURE_CLOCK_SOURCE == 1
 ZEXT_API z_result_t ZEXT_CALL
 zext_clock_source_register(uint32_t *out_handle, zext_clock_read_fn *read,
                            void *context);
 ZEXT_API z_result_t ZEXT_CALL zext_clock_source_unregister(uint32_t handle);
 ZEXT_API z_result_t ZEXT_CALL zext_clock_report(zext_clock_event_t event);
-#endif /* WZ_FEATURE_CLOCK_SOURCE */
+#endif /* ZEXT_FEATURE_CLOCK_SOURCE */
 
 /* ================================================ the event log
  *
@@ -238,7 +238,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_clock_report(zext_clock_event_t event);
  * The log is one ring for the process. When it is full, the build's
  * event-ring-full policy says which event is given up: the oldest
  * (overwrite-oldest) or the new one (drop-newest). */
-#if defined(WZ_FEATURE_EVENT_RING) && WZ_FEATURE_EVENT_RING == 1
+#if defined(ZEXT_FEATURE_EVENT_RING) && ZEXT_FEATURE_EVENT_RING == 1
 /* Write an event. args is arg_count integers (NULL when 0); the log keeps as
  * many as the build allows. The time is the clock's now: the clocks the
  * program registered, or the system clock.
@@ -268,7 +268,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_event_advance(uint64_t upto);
 
 /* How many events a full log refused under drop-newest. Since revision 11. */
 ZEXT_API uint32_t ZEXT_CALL zext_event_get_dropped(void);
-#endif /* WZ_FEATURE_EVENT_RING */
+#endif /* ZEXT_FEATURE_EVENT_RING */
 
 /* ================================================ the supervisor
  *
@@ -290,7 +290,7 @@ ZEXT_API uint32_t ZEXT_CALL zext_event_get_dropped(void);
  * thread that called zext_supervision_check, as one of the program's
  * callbacks, with no lock of the library held, so it may call any of these
  * functions. */
-#if defined(WZ_FEATURE_SUPERVISION) && WZ_FEATURE_SUPERVISION == 1
+#if defined(ZEXT_FEATURE_SUPERVISION) && ZEXT_FEATURE_SUPERVISION == 1
 /* Set the hook from a moved closure, or clear it with NULL. The library takes
  * the closure on every path. With none set, an expired checkpoint is still
  * marked expired and makes the supervisor unhealthy.
@@ -334,7 +334,7 @@ ZEXT_API bool ZEXT_CALL zext_supervision_get_healthy(void);
 /* The state of a checkpoint, a ZEXT_SUPERVISION_*. Since revision 11. */
 ZEXT_API zext_supervision_state_t ZEXT_CALL
 zext_supervision_get_state(uint8_t checkpoint);
-#endif /* WZ_FEATURE_SUPERVISION */
+#endif /* ZEXT_FEATURE_SUPERVISION */
 
 /* ================================================ the resource snapshot
  *
@@ -348,7 +348,7 @@ zext_supervision_get_state(uint8_t checkpoint);
  * zext_snapshot_poll on its own cadence, which takes a snapshot when the
  * build's period (SNAPSHOT_PERIOD_MS) has passed since the last, and
  * zext_snapshot_read copies the latest out as bytes. */
-#if defined(WZ_FEATURE_RESOURCE_SNAPSHOT) && WZ_FEATURE_RESOURCE_SNAPSHOT == 1
+#if defined(ZEXT_FEATURE_RESOURCE_SNAPSHOT) && ZEXT_FEATURE_RESOURCE_SNAPSHOT == 1
 /* Set the source, or clear it with a NULL read. With none set, a snapshot is
  * still taken, with the message counts and no part of the platform's. The
  * source must be safe to call from the thread that calls zext_snapshot_poll,
@@ -376,7 +376,7 @@ ZEXT_API size_t ZEXT_CALL zext_snapshot_get_size(void);
  * out or length. */
 ZEXT_API z_result_t ZEXT_CALL zext_snapshot_read(uint8_t *out, size_t capacity,
                                                  size_t *length);
-#endif /* WZ_FEATURE_RESOURCE_SNAPSHOT */
+#endif /* ZEXT_FEATURE_RESOURCE_SNAPSHOT */
 
 /* ================================================ a time base the program supplies
  *
@@ -409,7 +409,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_snapshot_read(uint8_t *out, size_t capacity,
  * when it is not NULL, runs once, after the last read, when the last
  * reference goes.
  */
-#if defined(WZ_FEATURE_TIME_BASE) && WZ_FEATURE_TIME_BASE == 1
+#if defined(ZEXT_FEATURE_TIME_BASE) && ZEXT_FEATURE_TIME_BASE == 1
 /* A time base over the calls in time_base, which are copied. this_ holds the
  * null state on every error. Z_OK; ZEXT_ERR_NULL for a NULL this_ or
  * time_base, or a NULL now_ns; Z_EINVAL for a struct_size short of the end of
@@ -442,7 +442,7 @@ ZEXT_API void ZEXT_CALL
 zext_internal_time_base_null(zext_owned_time_base_t *this_);
 ZEXT_API bool ZEXT_CALL
 zext_internal_time_base_check(const zext_owned_time_base_t *this_);
-#endif /* WZ_FEATURE_TIME_BASE */
+#endif /* ZEXT_FEATURE_TIME_BASE */
 
 /* ================================================ door types
  *

@@ -19,7 +19,7 @@
 extern "C" {
 #endif
 
-#if defined(WZ_FEATURE_TESTING_DOORS) && WZ_FEATURE_TESTING_DOORS == 1
+#if defined(ZEXT_FEATURE_TESTING_DOORS) && ZEXT_FEATURE_TESTING_DOORS == 1
 
 /* For a test: with hold true, take the transmit admission of every link of
  * the session up now (the place each send on the link holds), on the calling
@@ -41,7 +41,7 @@ ZEXT_API z_result_t ZEXT_CALL
 zext_session_hold_transmit(const z_loaned_session_t *session, bool hold,
                            uint32_t timeout_ms);
 
-#endif /* WZ_FEATURE_TESTING_DOORS */
+#endif /* ZEXT_FEATURE_TESTING_DOORS */
 
 typedef z_result_t (ZEXT_CALL *zext_pfn_session_hold_transmit_t)(
     const z_loaned_session_t *session, bool hold, uint32_t timeout_ms);

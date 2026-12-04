@@ -33,7 +33,7 @@ text for one target. So each fact is read from what a compiler or a linker produ
 | exported names | the built library: `nm -D --defined-only` (ELF), the export table (PE) |
 | the functions declared | the compiler's AST of the shipped headers (its own frontend command, `zig cc -###`, with the action changed to a JSON dump), kept to the declarations whose names are expanded in the shipped include trees |
 | prototypes, layouts, enumerators | DWARF of a probe object: the shipped headers compiled with `-g`, one translation unit holding a variable of each function's pointer type (clang leaves an unused declaration out of DWARF) |
-| integer macros | the same compiler's `-E -dD`, kept to the public macros the shipped headers define (`Z_`, `ZP_`, `ZEXT_`, and the arm's capability macros `WZ_FEATURE_*`), each evaluated as an enumerator by the probe |
+| integer macros | the same compiler's `-E -dD`, kept to the public macros the shipped headers define (`Z_`, `ZP_`, `ZEXT_`, and the arm's capability macros `ZEXT_FEATURE_*`), each evaluated as an enumerator by the probe |
 | the linkage a C++ program asks for | the undefined symbols (`readelf --syms`) of a C++ object of the same headers (section 7) |
 
 A declaration belongs to the header its name is expanded in. Neither the start of its source range
@@ -163,7 +163,7 @@ and `--check` (on a committed baseline's change) prove them:
 1. every break is a function's removal: no type, prototype, member, enumerator or macro changed;
 2. the extension headers (`zext.h` and the `zext/` headers it includes) still declare each
    removed function, only under `#if` blocks of the file that declares it that name capability
-   macros (`WZ_FEATURE_*`, `Z_FEATURE_*`) and nothing else, and the arm's own `config.h` turns
+   macros (`ZEXT_FEATURE_*`, `Z_FEATURE_*`) and nothing else, and the arm's own `config.h` turns
    them off. The gate proves the second half with the preprocessor: it puts a marker line before
    each declaration in a copy of the file that declares it, places the copies of every extension
    header ahead of the shipped ones, preprocesses them as the probe reads that arm and target, and
@@ -197,8 +197,8 @@ the host's compiler:
   one a macro of a header outside the shipped tree declares in a shipped header are read; one that
   outside header declares itself is not;
 - an array member is spelled with its length in each dimension;
-- the arm's capability macros (`WZ_FEATURE_*`) and `ZEXT_HAS_*` are in the population, another
-  `WZ_` macro is not. A program compiles by them (`#if WZ_FEATURE_X == 1`), so a capability that
+- the arm's capability macros (`ZEXT_FEATURE_*`) and `ZEXT_HAS_*` are in the population, another
+  `WZ_` macro is not. A program compiles by them (`#if ZEXT_FEATURE_X == 1`), so a capability that
   goes or changes its value is a break of the arm, as any macro is;
 - a function declared under a capability guard the arm turns off is dropped within its major as
   an erratum; the same removal is refused when the arm's `config.h` turns the guard on, when a
@@ -292,13 +292,13 @@ probe's line markers name them), and a finding names the header and line it stan
    means nothing yet. Read from DWARF: each member's bits (a bit-field's own offset and width, the
    members of an anonymous struct or union in its place, a union's arms over one another), and
    every bit of the size no member holds is a finding, with the member it precedes or "at its end".
-3. **A `WZ_FEATURE_*` guard in zext's headers encloses functions only.** A type or a constant
+3. **A `ZEXT_FEATURE_*` guard in zext's headers encloses functions only.** A type or a constant
    costs the library nothing, and one that comes and goes with a capability makes two arms'
    programs compile by different layouts and values; a door, which the library carries, is what an
    arm leaves out. Read from the AST (each declaration's kind and the line its name is expanded
    at, section 2) and from the headers' `#if` lines, as the erratum reads guards (section 5). An
    object-like macro under such a guard is a finding too, except one that states the capability
-   itself (`WZ_FEATURE_*`, `ZEXT_HAS_*`); a function-like macro is not. A declaration is seen
+   itself (`ZEXT_FEATURE_*`, `ZEXT_HAS_*`); a function-like macro is not. A declaration is seen
    on the arms that turn its guard on, so a guard no arm turns on is not read.
 4. **A documented error code has a name a program can compare with.** Every error name a comment
    of zext's headers names (`Z_EINVAL` and zenoh-pico's other `Z_E*`, `Z_ERR_*`, `_Z_ERR_*`,

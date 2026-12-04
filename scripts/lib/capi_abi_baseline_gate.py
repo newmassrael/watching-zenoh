@@ -23,10 +23,11 @@ reading of the text for one data model.
 ## The population
 
 Public names: functions and types whose name starts with z_, zp_ or zext_, and macros starting
-with Z_, ZP_ or ZEXT_, declared in the shipped include trees; and the capability macros
-(WZ_FEATURE_*) the arm's config.h states, which a program's #if reads as it reads ZEXT_HAS_*. Every type a public type or a
-public prototype holds by value is held with it, whatever its name, because a program that
-allocates the public type allocates it too. A pointer holds only its pointee's name.
+with Z_, ZP_ or ZEXT_, declared in the shipped include trees, among them the capability macros
+(ZEXT_FEATURE_*) the arm's config.h states, which a program's #if reads as it reads ZEXT_HAS_*.
+Every type a public type or a public prototype holds by value is held with it, whatever its name,
+because a program that allocates the public type allocates it too. A pointer holds only its
+pointee's name.
 
 ## What may change (design section 4)
 
@@ -72,7 +73,7 @@ hold, which --write checks and --check checks again in a committed baseline:
      goes, or any type whose definition changes, is still a break;
   2. the extension headers (zext.h, the zext/ headers it includes, zext_spi.h) still declare each
      removed function, only under #if blocks of the file that declares it that name capability macros
-     (WZ_FEATURE_*, Z_FEATURE_*) and nothing else, and the arm's own config.h turns them off: the
+     (ZEXT_FEATURE_*, Z_FEATURE_*) and nothing else, and the arm's own config.h turns them off: the
      declaration is not in those headers preprocessed with that config.h for that target;
   3. --reason names why.
 The change is recorded in the baseline's changes as {"erratum": ERRATUM, "functions": [...]} with its
@@ -106,8 +107,8 @@ line markers name it:
   1. a struct with a struct_size member has it first, at offset 0, as a size_t;
   2. a zext_ struct or union has no implicit padding, between members, between bit-fields, inside
      an anonymous member or at its end: every bit is a member;
-  3. a WZ_FEATURE_* guard in zext's headers encloses functions only: a type or an object-like
-     macro under one is a finding, except a macro that states a capability (WZ_FEATURE_*,
+  3. a ZEXT_FEATURE_* guard in zext's headers encloses functions only: a type or an object-like
+     macro under one is a finding, except a macro that states a capability (ZEXT_FEATURE_*,
      ZEXT_HAS_*);
   4. every error name a comment of zext's headers names (Z_EINVAL, Z_ERR_*, _Z_ERR_*, ZEXT_ERR_*)
      is an integer constant a shipped header defines, as the compiler reads them for that arm.
@@ -208,8 +209,8 @@ OPEN_ENUMS = frozenset({
 DEBUG_FLAGS = ["-g", "-Xclang", "-dwarf-version=4", "-fno-eliminate-unused-debug-types"]
 
 FN_PREFIXES = ("z_", "zp_", "zext_")
-# WZ_FEATURE_* states a capability of the arm, which a program's #if reads.
-MACRO_PREFIXES = ("Z_", "ZP_", "ZEXT_", "WZ_FEATURE_")
+# ZEXT_ holds ZEXT_FEATURE_*, which states a capability of the arm a program's #if reads.
+MACRO_PREFIXES = ("Z_", "ZP_", "ZEXT_")
 STRUCT_SIZE = "struct_size"
 KINDS = ("functions", "types", "macros")
 # The keys of a baseline, in the order --write writes them; a baseline holding another is a finding.
@@ -234,14 +235,14 @@ RAISED_ONLY = {INTERFACE_MINOR, ABI_REVISION_MACRO}
 ABI_MAJOR_MACRO = "ZEXT_ABI_MAJOR"
 INT_MACRO_RE = re.compile(r"= (\d+)")
 ERRATUM_MARK = "wz_abi_erratum_"
-CAPABILITY_MACRO_RE = re.compile(r"(?:WZ|Z)_FEATURE_\w+")
+CAPABILITY_MACRO_RE = re.compile(r"(?:ZEXT|Z)_FEATURE_\w+")
 # The header rules (section Header rules): the key of a probe's findings, the capability guard a
 # type or a constant may not stand under, the macros such a guard may define since they state the
 # capability itself, and the names of error codes, zenoh-pico's (Z_EINVAL, Z_ERR_*, _Z_ERR_*) and
 # zext's (ZEXT_ERR_*).
 RULES = "rules"
-FEATURE_GUARD_RE = re.compile(r"\bWZ_FEATURE_\w+")
-CAPABILITY_STATEMENTS = ("WZ_FEATURE_", "ZEXT_HAS_")
+FEATURE_GUARD_RE = re.compile(r"\bZEXT_FEATURE_\w+")
+CAPABILITY_STATEMENTS = ("ZEXT_FEATURE_", "ZEXT_HAS_")
 ERROR_NAME_RE = re.compile(
     r"\b(?:_?Z_ERR(?:_[A-Z0-9]+)+|ZEXT_ERR(?:_[A-Z0-9]+)+|Z_E[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*)\b")
 DEFINE_RE = re.compile(r"\s*#\s*define\s+([A-Za-z_]\w*)(\()?")
@@ -1071,7 +1072,7 @@ def feature_guard(conditions: list[str]) -> str | None:
 def guard_findings(decls: list[tuple[str, str, str, int]], code: dict[str, list[str]]) -> list[str]:
     """Each declaration but a function's, and each object-like macro but one that states a
     capability, that a header of 'code' (path: its lines without comments) writes under a
-    WZ_FEATURE_* guard. A type or a constant costs the library nothing, and one that comes and goes
+    ZEXT_FEATURE_* guard. A type or a constant costs the library nothing, and one that comes and goes
     with a capability makes two arms' programs compile by different layouts and values; a door,
     which the library carries, is what an arm leaves out."""
     conditions = {path: line_conditions(lines) for path, lines in code.items()}
@@ -1716,20 +1717,20 @@ bool z_outside(void);
 # it, since its headers move a declaration under a guard and leave the arm as it was, and
 # unguarded() gives the headers before the move.
 SELFTEST_GUARDED = SELFTEST_INCLUDES + """int z_kept(int32_t a);
-#if defined(WZ_FEATURE_GATED) && WZ_FEATURE_GATED == 1
+#if defined(ZEXT_FEATURE_GATED) && ZEXT_FEATURE_GATED == 1
 int z_gated(int32_t a);
 #endif
 #if defined(Z_OTHER_SWITCH)
 int z_other(int32_t a);
 #endif
 """
-GATED_ON = "#define WZ_FEATURE_GATED 1\n"
-GATED_OFF = "#define WZ_FEATURE_GATED 0\n"
-GATED_GUARD = "#if defined(WZ_FEATURE_GATED) && WZ_FEATURE_GATED == 1\n"
+GATED_ON = "#define ZEXT_FEATURE_GATED 1\n"
+GATED_OFF = "#define ZEXT_FEATURE_GATED 0\n"
+GATED_GUARD = "#if defined(ZEXT_FEATURE_GATED) && ZEXT_FEATURE_GATED == 1\n"
 
 
 def unguarded(header: str) -> str:
-    """'header' before its first WZ_FEATURE_GATED block was written: that block's #if and #endif
+    """'header' before its first ZEXT_FEATURE_GATED block was written: that block's #if and #endif
     taken away, its declarations kept."""
     head, rest = header.split(GATED_GUARD, 1)
     body, tail = rest.split("#endif\n", 1)
@@ -1741,12 +1742,12 @@ def unguarded(header: str) -> str:
 # struct declared under the same guard, which leaves with it as a public type's removal.
 SELFTEST_HELD = SELFTEST_INCLUDES + """int z_kept(int32_t a);
 typedef struct _wz_held_t { int32_t a; } _wz_held_t;
-#if defined(WZ_FEATURE_GATED) && WZ_FEATURE_GATED == 1
+#if defined(ZEXT_FEATURE_GATED) && ZEXT_FEATURE_GATED == 1
 int z_gated(_wz_held_t a, double b);
 #endif
 """
 SELFTEST_HELD_PUBLIC = SELFTEST_INCLUDES + """int z_kept(int32_t a);
-#if defined(WZ_FEATURE_GATED) && WZ_FEATURE_GATED == 1
+#if defined(ZEXT_FEATURE_GATED) && ZEXT_FEATURE_GATED == 1
 typedef struct z_held_t { int32_t a; } z_held_t;
 int z_gated(z_held_t a);
 #endif
@@ -1759,7 +1760,7 @@ int z_gated(z_held_t a);
 # prefix; a type and a constant under the capability's guard, beside a function, a capability
 # statement and a function-like macro there; and error names a comment names, defined by a macro
 # or an enumerator, or by nothing.
-SELFTEST_RULES = SELFTEST_INCLUDES + """#define WZ_FEATURE_RULED 1
+SELFTEST_RULES = SELFTEST_INCLUDES + """#define ZEXT_FEATURE_RULED 1
 typedef struct zext_sized_t { size_t struct_size; uint32_t a; uint32_t b; } zext_sized_t;
 typedef struct zext_narrow_t { uint32_t struct_size; uint32_t a; } zext_narrow_t;
 typedef struct zext_late_t { uint64_t a; size_t struct_size; } zext_late_t;
@@ -1774,7 +1775,7 @@ typedef struct z_hole_t { uint8_t a; uint32_t b; } z_hole_t;
 typedef enum { Z_ERULED = -3 } z_ruled_result_t;
 #define ZEXT_ERR_RULED (-90)
 /* zext_ruled returns Z_ERULED, ZEXT_ERR_RULED or ZEXT_ERR_RULED_ABSENT, never Z_ERR_*. */
-#if defined(WZ_FEATURE_RULED) && WZ_FEATURE_RULED == 1
+#if defined(ZEXT_FEATURE_RULED) && ZEXT_FEATURE_RULED == 1
 typedef struct zext_guarded_t { uint32_t a; } zext_guarded_t;
 #define ZEXT_GUARDED_LIMIT 4
 #define ZEXT_HAS_RULED 1
@@ -1870,7 +1871,7 @@ def cmd_selftest() -> int:
     expect("the guard proof reads zext_spi.h beside zext.h and the zext/ headers",
            {"zext.h", "zext/version.h", "zext_spi.h"} <= set(ext_headers()))
     expect("a guard of capability macros alone is a capability guard, any other name is not",
-           capability_condition("defined(WZ_FEATURE_X) && WZ_FEATURE_X == 1 && Z_FEATURE_Q == 1")
+           capability_condition("defined(ZEXT_FEATURE_X) && ZEXT_FEATURE_X == 1 && Z_FEATURE_Q == 1")
            and not capability_condition("!(defined(A) && A == 1)")
            and not capability_condition("defined(__cplusplus)"))
     recorded = {"format": FORMAT, "version": FORMAT_VERSION, "major": 2, "revision": 3,
@@ -1973,12 +1974,12 @@ def cmd_selftest() -> int:
                            "capability macros"),
                "z_none": "the headers declare no such function"}
            and selftest_prover(GATED_ON + umbrella, split)(["z_gated"])["z_gated"]
-           == "the arm's config.h turns its guard on: defined(WZ_FEATURE_GATED) && WZ_FEATURE_GATED == 1")
+           == "the arm's config.h turns its guard on: defined(ZEXT_FEATURE_GATED) && ZEXT_FEATURE_GATED == 1")
     turned = selftest_facts(GATED_ON + "#define ZEXT_HAS_GATED 1\n#define WZ_OTHER_GATED 1\n"
                             + SELFTEST_GUARDED)["macros"]
     expect("the capability macros a program's #if reads are in the population, another WZ_ is not",
-           gated["macros"].get("WZ_FEATURE_GATED") == "= 0"
-           and turned.get("WZ_FEATURE_GATED") == "= 1" and turned.get("ZEXT_HAS_GATED") == "= 1"
+           gated["macros"].get("ZEXT_FEATURE_GATED") == "= 0"
+           and turned.get("ZEXT_FEATURE_GATED") == "= 1" and turned.get("ZEXT_HAS_GATED") == "= 1"
            and "WZ_OTHER_GATED" not in turned)
     held_before, why = judge_write(None, selftest_facts(GATED_OFF + unguarded(SELFTEST_HELD)), 1, 1,
                                    None)
@@ -2000,7 +2001,7 @@ def cmd_selftest() -> int:
     rules = selftest_facts(SELFTEST_RULES)[RULES]
     line_of = {key: n for n, text in enumerate(SELFTEST_RULES.splitlines(), 1)
                for key in ("zext_guarded_t {", "ZEXT_GUARDED_LIMIT", "/* zext_ruled") if key in text}
-    guard = "#if defined(WZ_FEATURE_RULED) && WZ_FEATURE_RULED == 1; only a function may"
+    guard = "#if defined(ZEXT_FEATURE_RULED) && ZEXT_FEATURE_RULED == 1; only a function may"
     expected = {
         "a struct_size narrower than size_t":
             "sized struct: struct <zext_narrow_t>: struct_size is uint32_t, not size_t",
@@ -2050,11 +2051,11 @@ def cmd_selftest() -> int:
     sub_name = "sub.h"
     sub = {f"zext/{sub_name}": "#ifndef SUB_H\n#define SUB_H\n#include <stdint.h>\n"
                          "/* zext_sub returns ZEXT_ERR_SUB_ABSENT. */\n"
-                         "#if defined(WZ_FEATURE_SUB) && WZ_FEATURE_SUB == 1\n"
+                         "#if defined(ZEXT_FEATURE_SUB) && ZEXT_FEATURE_SUB == 1\n"
                          "typedef struct zext_sub_t { uint8_t a; uint32_t b; } zext_sub_t;\n"
                          "#endif\n#endif\n"}
-    sub_rules = selftest_facts('#define WZ_FEATURE_SUB 1\n#include "zext/sub.h"\n', included=sub)[RULES]
-    sub_guard = "#if defined(WZ_FEATURE_SUB) && WZ_FEATURE_SUB == 1; only a function may"
+    sub_rules = selftest_facts('#define ZEXT_FEATURE_SUB 1\n#include "zext/sub.h"\n', included=sub)[RULES]
+    sub_guard = "#if defined(ZEXT_FEATURE_SUB) && ZEXT_FEATURE_SUB == 1; only a function may"
     expect("the header rules read a header the umbrella includes, by its own lines",
            set(sub_rules) == {
                "padding: struct <zext_sub_t>: 3 byte(s) at offset 1 before b",

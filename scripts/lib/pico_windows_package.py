@@ -3513,7 +3513,7 @@ def selftest() -> int:
         stage = pathlib.Path(tmp) / "stage"
         (stage / "include" / "zext").mkdir(parents=True)
         (stage / "config").mkdir()
-        (stage / "include" / "pinned_ext.h").write_text("/* under WZ_FEATURE_* */\n", encoding="utf-8")
+        (stage / "include" / "pinned_ext.h").write_text("/* under ZEXT_FEATURE_* */\n", encoding="utf-8")
         (stage / "include" / "zext" / "a.h").write_text("/* Part of pinned_ext.h. */\n", encoding="utf-8")
         (stage / "config" / "s.json").write_text(
             '{"$comment": "The keywords prefixed `x-zext-` are rules.", "x-zext-range": [0, 1]}\n', encoding="utf-8")
@@ -4532,7 +4532,7 @@ def selftest() -> int:
                    "not, the tls/ link's among them, and the release's tls/ link by its own macro",
                    "Z_FEATURE_LINK_TLS" in off
                    and all(f"#define {switch} 0\n" in shipped_header for switch in off)
-                   and wz_config.wz_feature_states(shipped_header).get("WZ_FEATURE_LINK_TLS") == 1
+                   and wz_config.wz_feature_states(shipped_header).get("ZEXT_FEATURE_LINK_TLS") == 1
                    and "link-tls" in wz_config.read_config(twin_decl, shipped_header))
         expect("the twin's profile carries none of the features held apart, and the release "
                "profile is the twin and exactly them",

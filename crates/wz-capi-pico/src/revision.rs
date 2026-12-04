@@ -31,8 +31,8 @@
 //!
 //! # The ABI major
 //!
-//! The library's file carries the ABI major (rule V5: `<name>-1.dll`, the SONAME
-//! `lib<name>.so.1`). It moves only with a change a program built against the previous major
+//! The library's file carries the ABI major (rule V5: `<name>-<major>.dll`, the SONAME
+//! `lib<name>.so.<major>`). It moves only with a change a program built against the previous major
 //! cannot survive, and a library of a new major is a new file beside the old one. Within a major
 //! the doors a build of a capability exports never shrink.
 //!
@@ -144,7 +144,7 @@ pub const WZ_CAPI_PICO_ABI_MAJOR: u32 = 1;
 ///
 /// It moved to 13 when the doors of `zext_testing.h` went behind their own capability
 /// (`testing-doors`, off by default and refused in a release profile): the stamp names
-/// `WZ_FEATURE_TESTING_DOORS` and `zext/version.h` names `ZEXT_CAP_TESTING_DOORS` (104), both
+/// `ZEXT_FEATURE_TESTING_DOORS` and `zext/version.h` names `ZEXT_CAP_TESTING_DOORS` (104), both
 /// additions, so a program built against 12 keeps working and one built against 13 may ask
 /// whether the library carries the test doors. No release arm carries them.
 ///
@@ -152,7 +152,14 @@ pub const WZ_CAPI_PICO_ABI_MAJOR: u32 = 1;
 /// segments and joined again whole, behind `transfer-sender` (`ZEXT_CAP_TRANSFER_SENDER`, 105)
 /// and `transfer-receiver` (`ZEXT_CAP_TRANSFER_RECEIVER`, 106), both off by default. Every door,
 /// handle and constant is an addition, so a program built against 13 keeps working.
-pub const WZ_CAPI_PICO_ABI_REVISION: u32 = 14;
+///
+/// It moved to 15 when the capability macros a library's `zenoh-pico/config.h` states and the
+/// `zext/` headers test took the namespace of the C API they guard: `ZEXT_FEATURE_<ID>` in place
+/// of the core's own prefix, one name with no alias. A shipped header is the consumer's, and a
+/// feature macro of another prefix than the API's was the one name of the core a program had to
+/// spell. The old names are gone, which is a break: a program whose `#if` tests one sees every
+/// door it guards as absent, so it is rebuilt against the new names.
+pub const WZ_CAPI_PICO_ABI_REVISION: u32 = 15;
 
 /// The layout switches of the stamp, by its key for each and whether this build has it: the
 /// switches that change the size of a struct a pico program allocates. The bit of the switch at

@@ -35,7 +35,7 @@ checked file by file.
   package ships under another name (wz's extension header renamed by the package). A vendor keyword
   of a shipped schema is in the extension's public namespace (`x-zext-`), so the core's name in one
   is a finding. The core's name is no finding as a part of an upper-case identifier of the interface
-  (`WZ_FEATURE_<ID>`, its family `WZ_FEATURE_*`), in the library's own names, and in the licence
+  (`ZEXT_FEATURE_<ID>`, its family `ZEXT_FEATURE_*`), in the library's own names, and in the licence
   tag a file is under.
 * The compiler's message for a value of a type that has none (`attempted to instantiate uninhabited
   type`): an unoptimised build keeps it wherever its code declares such a value made, naming the
@@ -487,7 +487,7 @@ def selftest() -> int:
         return [f.split(": ")[1] for f in found if not f.endswith(" more")]
 
     licensed = (b"/*\n * SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0\n"
-                b" * under WZ_FEATURE_E2E_SENDER, or the WZ_FEATURE_* family, `x-zext-range` names\n"
+                b" * under ZEXT_FEATURE_E2E_SENDER, or the ZEXT_FEATURE_* family, `x-zext-range` names\n"
                 b" * wz_capi_pico.dll, the library's own\n */\n")
     expect("a header's interface identifiers, a keyword in the extension's namespace, the library's own "
            "name and the licence tag are no finding of a shipped text",
