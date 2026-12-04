@@ -961,6 +961,13 @@ config WZ_CAP_CONCURRENT_READS
 	  Reads of one session from several threads at once, each leading in turn: the read that leads waits on every face no other read is reading, claims the faces with input, and reads them after the next read has taken the lead, so faces are read in parallel, each by one thread at a time (wz-own). Off, as zenoh-pico runs one read task a session, the session has one reader, the read task for its whole run or one program read at a time, and a read beside it reads nothing and answers at once.
 	  Exported by: pico.
 
+config WZ_CAP_REASSEMBLY_ROUTER
+	bool "reassembly-router"
+	default y
+	help
+	  A link's fragmented messages rejoin in its face's reassembly Router: the session's pool of chain buffers shared by its faces, a quota of chains a face, a deadline a chain, and a reliable first fragment that finds no buffer free left unread on its link until one is given back (wz-own). Off, as zenoh-pico, a link rejoins its messages in one buffer for each reliability, claimed of the session's chain buffers at a message's first fragment, with no quota and no deadline, and a first fragment that finds none free closes the session.
+	  Exported by: pico.
+
 config WZ_CAP_HANDSHAKE_REGIONS
 	bool "handshake-regions"
 	default y

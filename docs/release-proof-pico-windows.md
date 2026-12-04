@@ -548,6 +548,7 @@ one that is on.
 | `multicast-send-hold` | 2315 | off | a group send returns with the datagram held, where zenoh-pico's waits on the socket |
 | `outbound-key-canon` | 2423 | off | a key zenoh-pico sends as the program holds it is refused |
 | `query-replies-with-final` | 2295 | off | replies leave with the query's Final in one send, where zenoh-pico's leave one by one |
+| `reassembly-router` | 2615 | off | a link's fragmented messages rejoin in a Router with a quota a face, a deadline a chain and a reliable first fragment left unread while no buffer is free, where zenoh-pico rejoins them in a buffer for each reliability and drops the peer whose buffer it cannot allocate |
 | `scout-group-socket` | 1113 | off | a scouting window hears a Hello sent to the group, which zenoh-pico's does not |
 | `scout-rx-verdicts` | 1127 | off | each datagram a scouting window does not take is counted and logged by its verdict, where zenoh-pico counts one error |
 | `scouting-ext-read-past` | 2441 | off | a Scout or a Hello zenoh-pico refuses is taken |

@@ -295,6 +295,17 @@ const _: () =
 pub type SessionReassembly<P, S = SessionChains> =
     ReassemblyDispatcher<SESSION_REASSEMBLY_SLOTS, { caps::PICO_FRAG_MAX_BYTES }, S, P>;
 
+/// A link's own buffers of a session, one for each reliability, claimed of the session's chain
+/// buffers `S` (the session's chain table, or each chain's own buffer, as its [`ChainStore`]
+/// says): what a link's receive rejoins its messages in where its engine names no Router, as
+/// zenoh-pico rejoins a peer's messages in a buffer for each reliability.
+#[cfg(any(feature = "alloc", feature = "session-slot"))]
+pub type SessionFaceRejoin<S = SessionChains> = wz_session_core::face_rejoin::FaceRejoin<
+    SESSION_REASSEMBLY_SLOTS,
+    { caps::PICO_FRAG_MAX_BYTES },
+    S,
+>;
+
 /// The Router of a session whose snapshot is `policy`, staging into `chains`, holding the chains
 /// of the peers `P` says. Its owner lends it to the receives of the links it serves for the length
 /// of each step (`wz_session_core::unicast_rx::RouterLend`).

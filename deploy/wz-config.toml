@@ -2612,6 +2612,24 @@ implies = ["multi-thread"]
 help = "Reads of one session from several threads at once, each leading in turn: the read that leads waits on every face no other read is reading, claims the faces with input, and reads them after the next read has taken the lead, so faces are read in parallel, each by one thread at a time (wz-own). Off, as zenoh-pico runs one read task a session, the session has one reader, the read task for its whole run or one program read at a time, and a read beside it reads nothing and answers at once."
 
 [[capability]]
+id = "reassembly-router"
+kconfig = "WZ_CAP_REASSEMBLY_ROUTER"
+# On in a build that names nothing and off in the zenoh-pico preset: zenoh-pico rejoins a peer's
+# fragmented messages in one buffer for each reliability, allocated at a message's first fragment
+# (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
+# `static z_result_t _z_unicast_handle_fragment_inner(`), with no quota, no deadline and no wait
+# for a buffer, and drops the peer whose buffer it cannot allocate. The Router is a stronger
+# guarantee than that and is off in that preset, the preset's contract being zenoh-pico's
+# (docs/design/d1-10-pico-face-reassembly.md). A behaviour of the cooperative engine
+# (wz-capi-coop's feature of the same name). The tokio engine's runtime keeps its Router whatever
+# is named.
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = []
+help = "A link's fragmented messages rejoin in its face's reassembly Router: the session's pool of chain buffers shared by its faces, a quota of chains a face, a deadline a chain, and a reliable first fragment that finds no buffer free left unread on its link until one is given back (wz-own). Off, as zenoh-pico, a link rejoins its messages in one buffer for each reliability, claimed of the session's chain buffers at a message's first fragment, with no quota and no deadline, and a first fragment that finds none free closes the session."
+
+[[capability]]
 id = "handshake-regions"
 kconfig = "WZ_CAP_HANDSHAKE_REGIONS"
 # On in a build that names nothing and off in the zenoh-pico preset: zenoh-pico's transport has no
@@ -5254,11 +5272,13 @@ How many buffers, each as long as PICO_FRAG_MAX_BYTES, the links of a session
 share to rejoin fragmented messages in when its engine lends them from the
 session's memory at open: one pool for the session, whatever its faces. A
 chain holds one from its first fragment until it ends, and the message it
-rejoined keeps it until its records are handed out. A reliable first
-fragment that finds none free is left unread on its link until a buffer is
-given back; a best-effort one is refused and counted, and its message is
-dropped. The link stays up either way, where zenoh-pico, which cannot
-allocate such a buffer, ends the link. The default holds a chain of each
+rejoined keeps it until its records are handed out. With the reassembly
+Router (capability reassembly-router), a reliable first fragment that
+finds none free is left unread on its link until a buffer is given back; a
+best-effort one is refused and counted, and its message is dropped; the
+link stays up either way. Without it, as zenoh-pico, which ends the link
+whose buffer it cannot allocate, a first fragment of either reliability
+that finds none free closes the session. The default holds a chain of each
 reliability and the message the last of them rejoined; 0 rejoins no
 fragmented message.
 '''

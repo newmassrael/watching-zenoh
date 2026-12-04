@@ -1,0 +1,560 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! A face's fragmented messages rejoined in zenoh-pico's shape: one buffer for each reliability of
+//! the face's peer, claimed from the session's chain buffers at a message's first fragment and
+//! given back once the message is handed or dropped, as zenoh-pico keeps `_dbuf_reliable` and
+//! `_dbuf_best_effort` for each peer (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
+//! `static z_result_t _z_unicast_handle_fragment_inner(`). What an engine stages a link's
+//! fragments in where it names no reassembly Router (`docs/design/d1-10-pico-face-reassembly.md`):
+//! no slot machine, no quota of chains, no deadline. A partial message waits for its next
+//! fragment, or for a fragment or a drop of its channel's gate that clears it.
+//!
+//! The checks are zenoh-pico's, in its order, on a fragment its channel's gate admitted: one that
+//! does not follow the last fragment read into a buffer holding bytes clears it; with the chain
+//! markers negotiated, a start marker restarts the buffer, a fragment with none on an empty buffer
+//! is dropped and a drop marker clears it; a first fragment claims the buffer, and one that finds
+//! none free asks for the link to end, as zenoh-pico drops a peer whose buffer it cannot allocate;
+//! a message past the bound is dropped at its last fragment, the link kept; the last fragment
+//! hands the message where the buffer holds it.
+
+use crate::chain_staging::ChainStaging;
+use crate::driver_loop::ReassemblyDropReason;
+use crate::extfragment::FragmentMarkers;
+use crate::qos::Priority;
+use crate::reassembly_dispatch::ChainBytes;
+
+/// One fragment as its face's buffers read it, its head admitted by its channel's gates.
+#[derive(Clone, Copy, Debug)]
+pub struct FaceFragment<'a> {
+    /// The fragment's channel: reliable or best-effort.
+    pub reliable: bool,
+    /// Its sequence number, as the wire carried it.
+    pub sn: u64,
+    /// Whether more fragments of its message follow (the `M` bit).
+    pub more: bool,
+    /// Its priority: a fragment of another priority than the message under way does not follow it.
+    pub priority: Priority,
+    /// Its chain markers where the handshake settled the peer marks its chains, `None` where it
+    /// does not, so none is read.
+    pub markers: Option<FragmentMarkers>,
+    /// The bytes it carries of its message.
+    pub payload: &'a [u8],
+}
+
+/// What a fragment did to its channel's buffer ([`FaceRejoin::fragment`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rejoin {
+    /// Read into the buffer: its message waits for its next fragment, or, past the bound, for its
+    /// last to drop it.
+    Staged,
+    /// The last fragment of its message: the message was handed whole.
+    Handed,
+    /// Not read into the buffer.
+    Dropped,
+    /// A first fragment that found no buffer free: the link is to end, as zenoh-pico drops the
+    /// peer whose buffer it cannot allocate (`vendor/zenoh-pico/src/transport/unicast/read.c` @
+    /// `_Z_ERROR("Dropping peer due to processing error");`).
+    NoBuffer,
+}
+
+/// The answer of [`FaceRejoin::fragment`]: what the fragment did, and the drop it is reported as,
+/// of the fragment itself or of the partial message it cleared.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rejoined {
+    /// What the fragment did.
+    pub rejoin: Rejoin,
+    /// The drop to report, where one was made.
+    pub dropped: Option<ReassemblyDropReason>,
+}
+
+impl Rejoined {
+    const fn of(rejoin: Rejoin, dropped: Option<ReassemblyDropReason>) -> Self {
+        Self { rejoin, dropped }
+    }
+
+    const fn dropped(why: ReassemblyDropReason) -> Self {
+        Self::of(Rejoin::Dropped, Some(why))
+    }
+}
+
+/// One channel's buffer: zenoh-pico's `_Z_DBUF_STATE_NULL` while it holds no chain, `INIT` while
+/// it does, `OVERFLOW` once its message passed the bound.
+struct RejoinBuf<C> {
+    /// The chain buffer held while a message is rejoined.
+    chain: Option<C>,
+    /// The message passed the bound: its last fragment drops it.
+    overflow: bool,
+    /// The sequence number of the last fragment read into the buffer, which the next must follow.
+    last: u64,
+    /// The priority of the message under way.
+    priority: Priority,
+}
+
+impl<C> RejoinBuf<C> {
+    const fn empty() -> Self {
+        Self {
+            chain: None,
+            overflow: false,
+            last: 0,
+            priority: Priority::DEFAULT,
+        }
+    }
+
+    /// Give the buffer back, with what it held.
+    fn clear<const SLOTS: usize, const CAP: usize, S>(&mut self, staging: &mut S)
+    where
+        S: ChainStaging<SLOTS, CAP, Chain = C>,
+    {
+        if let Some(chain) = self.chain.take() {
+            staging.release(chain);
+        }
+        self.overflow = false;
+    }
+}
+
+/// The two buffers of a face's peer, one for each reliability, and the session's chain buffers
+/// they claim from (`S`, at most two chains open at once). The face's own: a column of the face's
+/// receive, so nothing is lent to the receive and nothing asks whether it is.
+pub struct FaceRejoin<const SLOTS: usize, const CAP: usize, S: ChainStaging<SLOTS, CAP>> {
+    staging: S,
+    reliable: RejoinBuf<S::Chain>,
+    best_effort: RejoinBuf<S::Chain>,
+}
+
+impl<const SLOTS: usize, const CAP: usize, S: ChainStaging<SLOTS, CAP>> FaceRejoin<SLOTS, CAP, S> {
+    /// The buffers of a face whose chains claim their buffers of `staging`, none claimed yet.
+    pub const fn new(staging: S) -> Self {
+        Self {
+            staging,
+            reliable: RejoinBuf::empty(),
+            best_effort: RejoinBuf::empty(),
+        }
+    }
+
+    /// The chain buffers the face claims from.
+    pub fn staging(&self) -> &S {
+        &self.staging
+    }
+
+    /// Whether the channel's buffer holds a chain buffer now: a message is under way on it.
+    pub fn holds(&self, reliable: bool) -> bool {
+        let buf = if reliable {
+            &self.reliable
+        } else {
+            &self.best_effort
+        };
+        buf.chain.is_some()
+    }
+
+    /// The channel's gate dropped a `Frame` or a `Fragment` of `priority`: its partial message, where
+    /// one of that priority is under way, is dropped and its buffer given back, as zenoh-pico
+    /// clears its buffer on a message out of order.
+    pub fn clear_channel(&mut self, reliable: bool, priority: Priority) {
+        let Self {
+            staging,
+            reliable: on_reliable,
+            best_effort,
+        } = self;
+        let buf = if reliable { on_reliable } else { best_effort };
+        if buf.priority == priority {
+            buf.clear(staging);
+        }
+    }
+
+    /// Read `frag` into its channel's buffer, its sequence numbers on the ring of `ring` (the
+    /// mask at the wire's width) and its message at most `max_bytes` long, and hand the message it
+    /// completes to `deliver`: kept, where the staging can give its buffer away
+    /// ([`ChainStaging::keep`]), so a delivery that reads its records after the call holds the
+    /// buffer with them; else borrowed for the call, and the buffer given back after.
+    pub fn fragment(
+        &mut self,
+        frag: FaceFragment<'_>,
+        ring: u64,
+        max_bytes: usize,
+        deliver: impl FnOnce(ChainBytes<'_>),
+    ) -> Rejoined {
+        let Self {
+            staging,
+            reliable,
+            best_effort,
+        } = self;
+        let buf = if frag.reliable { reliable } else { best_effort };
+        let holds = buf
+            .chain
+            .as_ref()
+            .is_some_and(|chain| staging.staged_len(chain) > 0);
+        if holds
+            && (frag.priority != buf.priority
+                || !crate::sn::wire::consecutive(ring, buf.last, frag.sn))
+        {
+            buf.clear(staging);
+            return Rejoined::dropped(ReassemblyDropReason::OutOfOrder);
+        }
+        let mut superseded = None;
+        if let Some(markers) = frag.markers {
+            if markers.first {
+                if holds {
+                    superseded = Some(ReassemblyDropReason::Superseded);
+                }
+                buf.clear(staging);
+            } else if !holds {
+                return Rejoined::dropped(ReassemblyDropReason::MissingStartMarker);
+            }
+            if markers.dropped {
+                buf.clear(staging);
+                return Rejoined::dropped(ReassemblyDropReason::SenderDropped);
+            }
+        }
+        buf.last = frag.sn;
+        buf.priority = frag.priority;
+        let chain = match &mut buf.chain {
+            Some(chain) => chain,
+            None => match staging.acquire() {
+                Some(chain) => buf.chain.insert(chain),
+                None => return Rejoined::of(Rejoin::NoBuffer, superseded),
+            },
+        };
+        if !buf.overflow {
+            let len = frag.payload.len();
+            let within = staging.staged_len(chain).saturating_add(len) <= max_bytes
+                && staging.fits(chain, len);
+            buf.overflow = !within || staging.append_fitted(chain, frag.payload).is_err();
+        }
+        if frag.more {
+            return Rejoined::of(Rejoin::Staged, superseded);
+        }
+        let overflow = buf.overflow;
+        buf.overflow = false;
+        let Some(chain) = buf.chain.take() else {
+            return Rejoined::of(Rejoin::Dropped, superseded);
+        };
+        if overflow {
+            staging.release(chain);
+            return Rejoined::dropped(ReassemblyDropReason::CapacityOverflow);
+        }
+        match staging.keep(chain) {
+            Ok(kept) => deliver(ChainBytes::Kept(kept)),
+            Err(chain) => {
+                deliver(ChainBytes::Borrowed(staging.bytes(&chain)));
+                staging.release(chain);
+            }
+        }
+        Rejoined::of(Rejoin::Handed, superseded)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::byte_cells::LentByteCells;
+    use crate::chain_staging::LentStaging;
+    use core::cell::Cell;
+    use core::ptr::NonNull;
+    use std::vec::Vec;
+
+    /// The longest message a test's buffers take.
+    const CAP: usize = 16;
+
+    /// A face's buffers, two chains open at most, each in a buffer of [`CAP`] bytes.
+    type Face = FaceRejoin<2, CAP, LentStaging<2, CAP>>;
+
+    /// A session's table of `N` chain buffers: its flags and its bytes, in the test's frame.
+    struct Table<const N: usize> {
+        flags: [Cell<bool>; N],
+        bytes: [[u8; CAP]; N],
+    }
+
+    impl<const N: usize> Table<N> {
+        fn new() -> Self {
+            Self {
+                flags: core::array::from_fn(|_| Cell::new(false)),
+                bytes: [[0; CAP]; N],
+            }
+        }
+
+        fn cells(&mut self) -> LentByteCells {
+            // SAFETY: N flags, each false, and N cells of CAP bytes, all in the test's frame,
+            // which outlives the table's handle and every buffer it lends.
+            unsafe {
+                LentByteCells::over(
+                    NonNull::from(&self.flags).cast::<Cell<bool>>(),
+                    NonNull::from(&mut self.bytes).cast::<u8>(),
+                    CAP,
+                    N,
+                )
+            }
+        }
+    }
+
+    /// The mask of a 28-bit sequence number's ring.
+    const RING: u64 = (1 << 28) - 1;
+
+    fn frag(reliable: bool, sn: u64, more: bool, payload: &[u8]) -> FaceFragment<'_> {
+        FaceFragment {
+            reliable,
+            sn,
+            more,
+            priority: Priority::DEFAULT,
+            markers: None,
+            payload,
+        }
+    }
+
+    /// Read `f` into `face`: its answer and the message it handed, if any.
+    fn read(face: &mut Face, f: FaceFragment<'_>) -> (Rejoined, Option<Vec<u8>>) {
+        let mut handed = None;
+        let rejoined = face.fragment(f, RING, CAP, |bytes| {
+            handed = Some(bytes.as_slice().to_vec());
+        });
+        (rejoined, handed)
+    }
+
+    const STAGED: Rejoined = Rejoined::of(Rejoin::Staged, None);
+    const HANDED: Rejoined = Rejoined::of(Rejoin::Handed, None);
+
+    /// A message in three fragments is handed once, whole, at its last, kept in the buffer it was
+    /// read into until the delivery drops it, and the buffer goes back then. Turned red by a
+    /// message handed before its last fragment or twice, or by a buffer the face keeps after it.
+    #[test]
+    fn a_message_in_fragments_is_rejoined_in_its_faces_buffer_and_walked_once() {
+        let mut table = Table::<3>::new();
+        let cells = table.cells();
+        let mut face = Face::new(LentStaging::over(&cells, 2));
+        assert_eq!(read(&mut face, frag(true, 7, true, b"ab")), (STAGED, None));
+        assert_eq!(cells.in_use(), 1, "the first fragment claims the buffer");
+        assert_eq!(read(&mut face, frag(true, 8, true, b"cd")), (STAGED, None));
+        let mut kept = None;
+        let mut handings = 0;
+        let rejoined = face.fragment(frag(true, 9, false, b"e"), RING, CAP, |bytes| {
+            handings += 1;
+            if let ChainBytes::Kept(bytes) = bytes {
+                kept = Some(bytes);
+            }
+        });
+        assert_eq!((rejoined, handings), (HANDED, 1), "handed once");
+        let kept = kept.expect("a lent table's buffer is kept by the delivery");
+        assert_eq!(kept.as_slice(), b"abcde");
+        assert!(
+            !face.holds(true),
+            "the face holds no buffer past its message"
+        );
+        assert_eq!(cells.in_use(), 1, "the delivery holds the buffer");
+        drop(kept);
+        assert_eq!(cells.in_use(), 0, "and gives it back when it drops it");
+    }
+
+    /// A fragment that does not follow the last one read into a buffer holding bytes drops the
+    /// partial message and gives the buffer back, as zenoh-pico's consecutive check does; the next
+    /// fragment then starts a message of its own. Turned red by the consecutive check left out.
+    #[test]
+    fn a_fragment_that_is_not_the_next_drops_the_partial_message() {
+        let mut table = Table::<3>::new();
+        let cells = table.cells();
+        let mut face = Face::new(LentStaging::over(&cells, 2));
+        assert_eq!(read(&mut face, frag(true, 1, true, b"ab")), (STAGED, None));
+        assert_eq!(
+            read(&mut face, frag(true, 3, true, b"cd")),
+            (Rejoined::dropped(ReassemblyDropReason::OutOfOrder), None)
+        );
+        assert_eq!(
+            cells.in_use(),
+            0,
+            "the dropped message's buffer is given back"
+        );
+        assert_eq!(read(&mut face, frag(true, 4, true, b"x")), (STAGED, None));
+        assert_eq!(
+            read(&mut face, frag(true, 5, false, b"y")),
+            (HANDED, Some(b"xy".to_vec()))
+        );
+    }
+
+    /// A step across the ring's seam follows, and a fragment of another priority than the
+    /// message under way does not. Turned red by a plain increment for the step, or by a priority
+    /// left unread.
+    #[test]
+    fn the_next_fragment_is_one_step_on_the_ring_and_of_the_messages_priority() {
+        let mut table = Table::<3>::new();
+        let cells = table.cells();
+        let mut face = Face::new(LentStaging::over(&cells, 2));
+        assert_eq!(
+            read(&mut face, frag(false, RING, true, b"a")),
+            (STAGED, None)
+        );
+        assert_eq!(
+            read(&mut face, frag(false, 0, false, b"b")),
+            (HANDED, Some(b"ab".to_vec()))
+        );
+        assert_eq!(read(&mut face, frag(false, 1, true, b"a")), (STAGED, None));
+        let other = FaceFragment {
+            priority: Priority::DataHigh,
+            ..frag(false, 2, false, b"b")
+        };
+        assert_eq!(
+            read(&mut face, other),
+            (Rejoined::dropped(ReassemblyDropReason::OutOfOrder), None)
+        );
+    }
+
+    /// A message past the bound is read on to its last fragment and dropped there, its buffer
+    /// given back and nothing handed; the face goes on. Turned red by a message handed past the
+    /// bound, or by an overflow that drops the message before its last fragment.
+    #[test]
+    fn a_message_past_the_bound_is_dropped_at_its_last_fragment_and_the_link_stays() {
+        let mut table = Table::<3>::new();
+        let cells = table.cells();
+        let mut face = Face::new(LentStaging::over(&cells, 2));
+        let mut bounded = |f: FaceFragment<'_>| {
+            let mut handed = false;
+            let rejoined = face.fragment(f, RING, 4, |_| handed = true);
+            (rejoined, handed)
+        };
+        assert_eq!(bounded(frag(true, 1, true, b"abc")), (STAGED, false));
+        assert_eq!(bounded(frag(true, 2, true, b"de")), (STAGED, false));
+        assert_eq!(
+            cells.in_use(),
+            1,
+            "the overflowed message holds its buffer to its end"
+        );
+        assert_eq!(
+            bounded(frag(true, 3, false, b"f")),
+            (
+                Rejoined::dropped(ReassemblyDropReason::CapacityOverflow),
+                false
+            )
+        );
+        assert_eq!(cells.in_use(), 0);
+        assert_eq!(
+            bounded(frag(true, 4, false, b"ok")),
+            (HANDED, true),
+            "the next message is rejoined"
+        );
+    }
+
+    /// With the markers negotiated, a fragment with no start marker on an empty buffer is dropped
+    /// and claims nothing, a start marker restarts a buffer that holds bytes, and a drop marker
+    /// gives the buffer back; with none negotiated a fragment's markers are not read. Turned red
+    /// by markers read where none were negotiated, or left unread where they were.
+    #[test]
+    fn the_start_marker_resets_the_buffer_and_the_drop_marker_drops_it() {
+        let mut table = Table::<3>::new();
+        let cells = table.cells();
+        let mut face = Face::new(LentStaging::over(&cells, 2));
+        let marked = |sn: u64, more: bool, first: bool, dropped: bool, payload: &'static [u8]| {
+            FaceFragment {
+                markers: Some(FragmentMarkers { first, dropped }),
+                ..frag(true, sn, more, payload)
+            }
+        };
+        assert_eq!(
+            read(&mut face, marked(1, true, false, false, b"a")),
+            (
+                Rejoined::dropped(ReassemblyDropReason::MissingStartMarker),
+                None
+            )
+        );
+        assert_eq!(
+            cells.in_use(),
+            0,
+            "a fragment with no start claims no buffer"
+        );
+        assert_eq!(
+            read(&mut face, marked(2, true, true, false, b"old")),
+            (STAGED, None)
+        );
+        assert_eq!(
+            read(&mut face, marked(3, true, true, false, b"new")),
+            (
+                Rejoined::of(Rejoin::Staged, Some(ReassemblyDropReason::Superseded)),
+                None
+            )
+        );
+        assert_eq!(
+            read(&mut face, marked(4, false, false, false, b"!")),
+            (HANDED, Some(b"new!".to_vec()))
+        );
+        assert_eq!(
+            read(&mut face, marked(5, true, true, false, b"x")),
+            (STAGED, None)
+        );
+        assert_eq!(
+            read(&mut face, marked(6, true, false, true, b"")),
+            (Rejoined::dropped(ReassemblyDropReason::SenderDropped), None)
+        );
+        assert_eq!(cells.in_use(), 0, "the drop marker gives the buffer back");
+        // CONTROL: a start marker on a face whose peer marks nothing is not read, so a fragment
+        // with none on an empty buffer starts its message.
+        let unread = FaceFragment {
+            markers: None,
+            ..marked(7, false, false, false, b"plain")
+        };
+        assert_eq!(read(&mut face, unread), (HANDED, Some(b"plain".to_vec())));
+    }
+
+    /// A drop of the channel's gate gives back the buffer of a message of its priority under way,
+    /// and leaves the other channel's and another priority's. Turned red by a gate's drop that
+    /// leaves the partial message, or clears a channel it did not name.
+    #[test]
+    fn a_frame_the_gate_drops_clears_its_channels_buffer() {
+        let mut table = Table::<3>::new();
+        let cells = table.cells();
+        let mut face = Face::new(LentStaging::over(&cells, 2));
+        assert_eq!(read(&mut face, frag(true, 1, true, b"r")), (STAGED, None));
+        assert_eq!(read(&mut face, frag(false, 1, true, b"b")), (STAGED, None));
+        assert_eq!(cells.in_use(), 2, "CONTROL: one buffer for each channel");
+        face.clear_channel(true, Priority::DataHigh);
+        assert!(
+            face.holds(true),
+            "another priority's drop leaves the message"
+        );
+        face.clear_channel(true, Priority::DEFAULT);
+        assert!(!face.holds(true));
+        assert!(face.holds(false), "the best-effort message stands");
+        assert_eq!(cells.in_use(), 1);
+    }
+
+    /// A first fragment that finds no buffer free asks for the link to end, on either channel,
+    /// and holds nothing. Turned red by such a fragment dropped as if the link could go on.
+    #[test]
+    fn a_first_fragment_that_finds_no_buffer_ends_the_link() {
+        let mut table = Table::<1>::new();
+        let cells = table.cells();
+        let held = cells.claim().expect("the table's one buffer");
+        let mut face = Face::new(LentStaging::over(&cells, 2));
+        for reliable in [true, false] {
+            assert_eq!(
+                read(&mut face, frag(reliable, 1, true, b"a")),
+                (Rejoined::of(Rejoin::NoBuffer, None), None)
+            );
+            assert!(!face.holds(reliable));
+        }
+        drop(held);
+        assert_eq!(
+            read(&mut face, frag(true, 2, false, b"a")),
+            (HANDED, Some(b"a".to_vec())),
+            "CONTROL: a free buffer is claimed"
+        );
+    }
+
+    /// The two channels rejoin apart, interleaved, each in its own buffer. Turned red by one
+    /// buffer for both.
+    #[test]
+    fn each_channel_rejoins_its_messages_in_its_own_buffer() {
+        let mut table = Table::<3>::new();
+        let cells = table.cells();
+        let mut face = Face::new(LentStaging::over(&cells, 2));
+        assert_eq!(read(&mut face, frag(true, 10, true, b"re")), (STAGED, None));
+        assert_eq!(
+            read(&mut face, frag(false, 20, true, b"be")),
+            (STAGED, None)
+        );
+        assert_eq!(
+            read(&mut face, frag(true, 11, false, b"l")),
+            (HANDED, Some(b"rel".to_vec()))
+        );
+        assert_eq!(
+            read(&mut face, frag(false, 21, false, b"st")),
+            (HANDED, Some(b"best".to_vec()))
+        );
+    }
+}

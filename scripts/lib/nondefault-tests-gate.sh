@@ -1010,7 +1010,13 @@ files::decl_watch_doors::"
     # (`tests::direct_receive::an_operation_holds_no_face_place_where_the_faces_share_the_sessions_lock`)
     # and a put is one leg that reaches every face
     # (`tests::one_thread::listen::a_put_of_a_listener_of_one_thread_reaches_every_face_it_took`).
+    # It rejoins each link's fragmented messages in the link's own buffers, without
+    # `reassembly-router`, as the zenoh-pico preset does (`tests::face_rejoin::`).
     "wz-capi-coop|hook|-default,std,key-matching-listener,connectivity,listen,liveliness,liveliness-get,local-queryable,local-subscriber,query,queryable,scout,ticker,transport-stats|"
+    # The same form with each face's reassembly Router (`reassembly-router`), which the row above
+    # leaves out: its quota, its deadline and a reliable start left unread while the pool is empty
+    # (`tests::face_routers::`).
+    "wz-capi-coop|hook|-default,std,key-matching-listener,connectivity,listen,liveliness,liveliness-get,local-queryable,local-subscriber,query,queryable,reassembly-router,scout,ticker,transport-stats|tests::face_routers::"
     # A scout window's two capabilities zenoh-pico's scout does not have (`scout::tests::`): the
     # group socket asking where no other member can (`scout-group-socket`), and each datagram the
     # window does not take counted under its own verdict (`scout-rx-verdicts`). The two rows
@@ -1130,8 +1136,8 @@ engine-rows,app-transport,group,transport-stats|tests::group_congested::"
     "wz-capi-coop|hook|-default,std,key-matching-listener,threads,tx-probe,tx-expiry-run,\
 tx-fragment-credit,tx-held-wait,tx-stream-owed,dial-in-flight,dial-address-reader,\
 handshake-regions,ext-body-rules,scouting-ext-read-past,outbound-key-canon,multicast-locator-keys,\
-query-replies-with-final,multicast-send-hold,accept-cookie,face-send-places,engine-rows,listen,query,\
-queryable|tests::listen_host::"
+query-replies-with-final,multicast-send-hold,accept-cookie,face-send-places,reassembly-router,engine-rows,\
+listen,query,queryable|tests::listen_host::"
     # And with the lent-only receive the C library's final build selects (the session core's
     # `rx-lent-only`): a member's datagram is read where it lies and its records lent, its
     # declarations scoped by the member and its departure's retractions lent, and no table is handed
