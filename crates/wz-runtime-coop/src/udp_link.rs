@@ -958,9 +958,9 @@ impl<C: CellFlag> BoxedLinkDriver for DatagramFlow<C> {
     // with every slot out is refused, which the lend-only profile counts rather than answering
     // from the heap.
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
-    fn tx_slot_acquire(&self, _want: usize, _priority: Priority) -> Option<TxSlotGrant> {
+    fn tx_slot_acquire(&self, _want: usize, priority: Priority) -> Option<TxSlotGrant> {
         // The socket writes the datagram's own headers, so the frame starts at the slot's front.
-        self.tx.acquire(0)
+        self.tx.acquire_for(0, priority)
     }
 
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
@@ -998,12 +998,16 @@ impl<C: CellFlag> BoxedLinkDriver for DatagramFlow<C> {
         self.tx.claimable()
     }
 
+    fn tx_reserve(&self, on: bool) -> bool {
+        self.tx.set_reserve(on)
+    }
+
     // The socket takes a datagram whole and at once, so the link's room is its slots': a link of
     // a pool whose every slot another link holds is congested now, and does not wait under the
     // session's lock for the step that frees one.
     #[cfg(feature = "session-unicast-accept")]
-    fn wait_for_room(&self, _priority: Priority, _wait: RoomWait) -> RoomAnswer {
-        if self.tx.claimable() {
+    fn wait_for_room(&self, priority: Priority, _wait: RoomWait) -> RoomAnswer {
+        if self.tx.claimable_for(priority) {
             RoomAnswer::at_once(LinkRoom::Free)
         } else {
             RoomAnswer::at_once(LinkRoom::Congested)

@@ -373,6 +373,10 @@ where
         on_added!(self, link => link.tx_slot_claimable())
     }
 
+    fn tx_reserve(&self, on: bool) -> bool {
+        on_added!(self, link => link.tx_reserve(on))
+    }
+
     fn open_blocking(&self) {
         on_added!(self, link => link.open_blocking())
     }

@@ -278,6 +278,10 @@ impl<C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static> BoxedLinkD
         on_flow!(self, flow => flow.tx_slot_claimable())
     }
 
+    fn tx_reserve(&self, on: bool) -> bool {
+        on_flow!(self, flow => flow.tx_reserve(on))
+    }
+
     fn open_blocking(&self) {
         on_flow!(self, flow => flow.open_blocking())
     }

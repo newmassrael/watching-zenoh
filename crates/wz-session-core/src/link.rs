@@ -1428,6 +1428,16 @@ pub trait BoxedLinkDriver {
     fn tx_slot_claimable(&self) -> bool {
         true
     }
+
+    /// Let the frames handed over from now on take the slot the link keeps for the frames its
+    /// peer waits on, or stop letting them, and answer whether they were let before: what the
+    /// session's owner sets around such a frame (a query's `Final`) and restores after it. A
+    /// link whose slots are its own keeps none, and the default answers `false` and keeps
+    /// nothing; a frame of the control priority may take it whatever this says.
+    fn tx_reserve(&self, on: bool) -> bool {
+        let _ = on;
+        false
+    }
 }
 
 /// The name of one outbound slot a link lent: the `slot_id` of ARCHITECTURE

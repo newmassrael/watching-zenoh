@@ -401,9 +401,9 @@ impl<D: SerialDevice + 'static, B: RxStore + 'static, T: TxStore + 'static, M: C
 
     // A link that owes the line nothing has room: the frame is tried, and what the line does not
     // take is owed, which makes the next frame wait here for the line to take it.
-    fn wait_for_room(&self, _priority: Priority, wait: RoomWait) -> RoomAnswer {
+    fn wait_for_room(&self, priority: Priority, wait: RoomWait) -> RoomAnswer {
         if self.write_owed() {
-            return if self.tx.claimable() {
+            return if self.tx.claimable_for(priority) {
                 RoomAnswer::at_once(LinkRoom::Free)
             } else {
                 RoomAnswer::at_once(LinkRoom::Congested)
@@ -419,11 +419,11 @@ impl<D: SerialDevice + 'static, B: RxStore + 'static, T: TxStore + 'static, M: C
     }
 
     // A slot is lent only while the wire buffer is free for the frame the session encodes into it.
-    fn tx_slot_acquire(&self, _want: usize, _priority: Priority) -> Option<TxSlotGrant> {
+    fn tx_slot_acquire(&self, _want: usize, priority: Priority) -> Option<TxSlotGrant> {
         if !self.write_owed() {
             return None;
         }
-        self.tx.acquire(0)
+        self.tx.acquire_for(0, priority)
     }
 
     fn tx_slot_storage(&self, slot: TxSlot) -> (*mut u8, usize) {
@@ -458,6 +458,10 @@ impl<D: SerialDevice + 'static, B: RxStore + 'static, T: TxStore + 'static, M: C
     #[cfg(feature = "session-unicast-accept")]
     fn tx_slot_claimable(&self) -> bool {
         self.tx.claimable()
+    }
+
+    fn tx_reserve(&self, on: bool) -> bool {
+        self.tx.set_reserve(on)
     }
 
     fn open_blocking(&self) {}

@@ -965,9 +965,9 @@ mod tx_half {
             self.lender.slot_len()
         }
 
-        /// How many slots the link lends.
-        pub(super) fn slots(&self) -> usize {
-            self.lender.slots()
+        /// How many slots the link lends a send that may not take its reserved slot.
+        pub(super) fn shared_slots(&self) -> usize {
+            self.lender.shared_slots()
         }
 
         // The three below read what a slot of a pool the link holds, which a service of the link
@@ -1497,7 +1497,7 @@ impl<C: CellFlag> StreamFlow<C> {
         debug_assert!(
             sent != LinkSendOutcome::Dropped(LinkDropCause::NoTxSlot)
                 || self.owes()
-                || self.tx.slots() < SESSION_TX_SLOTS,
+                || self.tx.shared_slots() < SESSION_TX_SLOTS,
             "a stream link that lends its session's slots and owes nothing had none for a frame"
         );
         sent
@@ -1688,13 +1688,15 @@ impl<C: CellFlag> BoxedLinkDriver for StreamFlow<C> {
     // that finds its transmit lock held
     // (`vendor/zenoh-pico/include/zenoh-pico/transport/transport.h` @
     // `return _z_mutex_try_lock(&ztc->_mutex_tx);`), and one that may not be dropped has room
-    // while the link lends a slot to owe it in. A message that finds no room is the sender's to
-    // wait for, with none of the session's holds. A link that has ended answers room, so the send
+    // while the link lends a slot to owe it in. The slots counted are those the message may be
+    // lent: its reserved slot too for a message that may take it (`TxLender::slots_for`). A
+    // message that finds no room is the sender's to wait for, with none of the session's holds.
+    // A link that has ended answers room, so the send
     // that follows reports the end. Out of line where the link is reached through its table, which
     // the session asks through the entry the trait derives from this one (`wait_for_room_for`):
     // two entries, one body.
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
-    fn wait_for_room(&self, _priority: Priority, wait: RoomWait) -> RoomAnswer {
+    fn wait_for_room(&self, priority: Priority, wait: RoomWait) -> RoomAnswer {
         let tx = if wait.is_droppable() {
             self.tx.try_hold()
         } else {
@@ -1714,9 +1716,9 @@ impl<C: CellFlag> BoxedLinkDriver for StreamFlow<C> {
                 && tx
                     .owed()
                     .try_borrow()
-                    .is_ok_and(|owed| owed.len() < tx.lender().slots())
+                    .is_ok_and(|owed| owed.len() < tx.lender().slots_for(priority))
         };
-        let room = (owed_written || behind()) && tx.lender().claimable();
+        let room = (owed_written || behind()) && tx.lender().claimable_for(priority);
         RoomAnswer::at_once(if room {
             LinkRoom::Free
         } else {
@@ -1734,13 +1736,14 @@ impl<C: CellFlag> BoxedLinkDriver for StreamFlow<C> {
     // slot free writes what it owes first, as far as the stream takes it without waiting, and lends
     // the slot that frees. One the stream frees none for is refused, as before.
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
-    fn tx_slot_acquire(&self, _want: usize, _priority: Priority) -> Option<TxSlotGrant> {
+    fn tx_slot_acquire(&self, _want: usize, priority: Priority) -> Option<TxSlotGrant> {
         let tx = self.tx.hold();
-        if let Some(grant) = tx.lender().acquire(self.framing.headroom()) {
+        let headroom = self.framing.headroom();
+        if let Some(grant) = tx.lender().acquire_for(headroom, priority) {
             return Some(grant);
         }
         if self.owes_held(&tx) && self.write_owed(&tx) {
-            return tx.lender().acquire(self.framing.headroom());
+            return tx.lender().acquire_for(headroom, priority);
         }
         None
     }
@@ -1787,6 +1790,10 @@ impl<C: CellFlag> BoxedLinkDriver for StreamFlow<C> {
     #[cfg(feature = "session-unicast-accept")]
     fn tx_slot_claimable(&self) -> bool {
         self.tx.claimable()
+    }
+
+    fn tx_reserve(&self, on: bool) -> bool {
+        self.tx.hold().lender().set_reserve(on)
     }
 
     fn open_blocking(&self) {}

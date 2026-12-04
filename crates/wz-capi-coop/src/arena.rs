@@ -261,6 +261,7 @@ pub enum ArenaPart {
     LinkTransmitFlags,
     LinkTransmitSlots,
     LinkPlaces,
+    LinkReserveSlots,
     LinkGroupReceiveFlags,
     LinkGroupReceiveBuffers,
     LinkPortDatagramFlags,
@@ -340,6 +341,7 @@ impl ArenaPart {
             Self::LinkTransmitFlags => ("link transmit flags", TX_BASIS),
             Self::LinkTransmitSlots => ("link transmit slots", TX_BASIS),
             Self::LinkPlaces => ("link places", LINK_BASIS),
+            Self::LinkReserveSlots => ("link reserve slots", LINK_BASIS),
             Self::LinkGroupReceiveFlags => {
                 ("link group receive flags", "PICO_MULTICAST_BATCH_BYTES")
             }
@@ -1772,7 +1774,7 @@ impl TransportRows {
         let tx = lend.byte_cells_of::<LinkCellFlag>(self.link_bytes, self.tx_slots);
         #[cfg(feature = "listen")]
         {
-            LinkTables::pooled(rx, tx, lend.byte_cells_of(0, self.links))
+            LinkTables::pooled(rx, tx, lend.byte_cells_of(self.link_bytes, self.links))
         }
         #[cfg(not(feature = "listen"))]
         {
@@ -2371,9 +2373,16 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
                 link_bytes,
             );
             // A place for each link, which bounds the links that open where the slots are a
-            // pool: the flags of a table of buffers of no bytes.
+            // pool, and is the link's reserved slot: a slot of its own beside the one it holds of
+            // the pool, which only the frames its peer waits on take (`TxStore::reserved`), so a
+            // handshake's answer or a query's `Final` is never left waiting on the slots the
+            // session's other links hold.
             #[cfg(feature = "listen")]
-            self.put(ArenaPart::LinkPlaces, links, LentByteCells::FLAG_BYTES);
+            self.put_table(
+                [ArenaPart::LinkPlaces, ArenaPart::LinkReserveSlots],
+                links,
+                link_bytes,
+            );
         }
         // A receive buffer for each group the session may join, lent after the links' tables
         // (`TransportRows::group_rx_from`): as many as the plan counts groups, each of the largest
