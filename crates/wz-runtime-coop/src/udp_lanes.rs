@@ -32,6 +32,7 @@ use core::net::SocketAddr;
 
 use wz_session_core::link::LostCause;
 
+use crate::datagram_loss::DatagramLoss;
 use crate::session_drive::PostedRead;
 use crate::udp_link::{DatagramSocket, Received};
 
@@ -290,7 +291,7 @@ impl<S: DatagramSocket + 'static> DatagramSocket for LaneSocket<S> {
         S::lost_cause_of(error)
     }
 
-    fn lost_datagram(error: &S::Error) -> bool {
+    fn lost_datagram(error: &S::Error) -> Option<DatagramLoss> {
         S::lost_datagram(error)
     }
 

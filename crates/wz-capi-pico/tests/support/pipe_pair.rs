@@ -42,16 +42,17 @@ use wz_capi_pico::result::ZEXT_ERR_LINK_FULL;
 use wz_capi_pico::{
     z_bytes_copy_from_buf, z_bytes_copy_from_str, z_bytes_move, z_close, z_closure_query,
     z_closure_query_move, z_closure_reply, z_closure_reply_move, z_closure_sample,
-    z_closure_sample_move, z_config_default, z_config_loan_mut, z_config_move, z_declare_queryable,
-    z_declare_subscriber, z_get, z_get_options_default, z_get_options_t, z_loaned_query_t,
-    z_loaned_reply_t, z_loaned_sample_t, z_open, z_owned_bytes_t, z_owned_closure_query_t,
-    z_owned_closure_reply_t, z_owned_closure_sample_t, z_owned_config_t, z_owned_queryable_t,
-    z_owned_session_t, z_owned_subscriber_t, z_put, z_query_keyexpr, z_query_reply,
-    z_queryable_move, z_queryable_options_default, z_queryable_options_t, z_reply_is_ok,
-    z_session_drop, z_session_loan, z_session_loan_mut, z_session_move, z_subscriber_move,
-    z_undeclare_queryable, z_undeclare_subscriber, z_view_keyexpr_from_str, z_view_keyexpr_loan,
-    z_view_keyexpr_t, zp_config_insert, ZResult, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY,
-    Z_CONFIG_MODE_KEY, Z_EINVAL, Z_OK,
+    z_closure_sample_move, z_config_default, z_config_loan_mut, z_config_move,
+    z_congestion_control_t, z_declare_queryable, z_declare_subscriber, z_get,
+    z_get_options_default, z_get_options_t, z_loaned_query_t, z_loaned_reply_t, z_loaned_sample_t,
+    z_open, z_owned_bytes_t, z_owned_closure_query_t, z_owned_closure_reply_t,
+    z_owned_closure_sample_t, z_owned_config_t, z_owned_queryable_t, z_owned_session_t,
+    z_owned_subscriber_t, z_put, z_put_options_default, z_put_options_t, z_query_keyexpr,
+    z_query_reply, z_queryable_move, z_queryable_options_default, z_queryable_options_t,
+    z_reply_is_ok, z_session_drop, z_session_loan, z_session_loan_mut, z_session_move,
+    z_subscriber_move, z_undeclare_queryable, z_undeclare_subscriber, z_view_keyexpr_from_str,
+    z_view_keyexpr_loan, z_view_keyexpr_t, zp_config_insert, ZResult, Z_CONFIG_CONNECT_KEY,
+    Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY, Z_EINVAL, Z_OK,
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -716,6 +717,32 @@ pub(crate) unsafe fn put(session: &z_owned_session_t, payload: &mut z_owned_byte
         z_view_keyexpr_loan(&ke),
         z_bytes_move(payload),
         std::ptr::null(),
+    )
+}
+
+/// pico's `Z_CONGESTION_CONTROL_BLOCK`: a publication that waits for room on its link rather
+/// than being dropped. Pico's default, DROP, makes no promise that the sample reaches anyone: the
+/// session drops it when it finds its transmit lock held by another send (answering
+/// `Z_ERR_TRANSPORT_TX_FAILED`) or when its link has no room within `wait_before_drop`
+/// (answering `Z_OK`), which a loaded host makes likelier and a quiet one rare.
+pub(crate) const CONGESTION_BLOCK: z_congestion_control_t = 1;
+
+/// Put `payload` on `DATA_KEY` from `session` as a publication the session is bound to deliver
+/// (`CONGESTION_BLOCK`): the put a caller that waits to see it heard makes, since a dropped one
+/// would read the host's load as a lost sample.
+pub(crate) unsafe fn put_delivered(
+    session: &z_owned_session_t,
+    payload: &mut z_owned_bytes_t,
+) -> ZResult {
+    let ke = view(DATA_KEY);
+    let mut options: z_put_options_t = std::mem::zeroed();
+    z_put_options_default(&mut options);
+    options.congestion_control = CONGESTION_BLOCK;
+    z_put(
+        z_session_loan(session),
+        z_view_keyexpr_loan(&ke),
+        z_bytes_move(payload),
+        &options,
     )
 }
 

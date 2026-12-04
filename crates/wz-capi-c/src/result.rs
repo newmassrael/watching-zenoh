@@ -39,6 +39,9 @@ pub fn publish_refusal(why: wz_capi_core::faces::FanoutError) -> ZResult {
         // `tx-expiry-keeps-session`: a put that failed, which zenoh-c answers with its generic
         // error.
         wz_capi_core::faces::FanoutError::Expired => Z_EGENERIC,
+        // A blocking message refused for want of room by a sender that may not wait for it (a
+        // callback's): a put that failed, the session kept, as an expiry that kept it is answered.
+        wz_capi_core::faces::FanoutError::NoRoom => Z_EGENERIC,
     }
 }
 
@@ -188,6 +191,11 @@ mod tests {
             publish_refusal(FanoutError::RetriedChain),
             Z_EUNAVAILABLE,
             "a retry refused on a link is a statement not carried there"
+        );
+        assert_eq!(
+            publish_refusal(FanoutError::NoRoom),
+            Z_EGENERIC,
+            "a blocking message refused for want of room is a failed put, never a success"
         );
     }
 

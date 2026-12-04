@@ -34,6 +34,7 @@ use core::mem::size_of;
 
 use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 
+use wz_runtime_coop::datagram_loss::{socket_rows, DatagramLoss, LossRows};
 use wz_runtime_coop::group_transport::{GroupInterface, GroupTransport};
 pub use wz_runtime_coop::link_storage::{RxRegion, TxRegion};
 use wz_runtime_coop::udp_link::Received;
@@ -77,6 +78,10 @@ extern "C" {
     /// (`subsys/net/ip/net_context.c`, "IPv6 disabled"), and `EAFNOSUPPORT` for a family it does
     /// not know. `errno` is a macro Rust cannot read, so the board answers it from C.
     fn wz_net_socket_family_refused() -> c_int;
+
+    /// The calling thread's `errno`, read right after the call that set it, in the numbers of
+    /// `zephyr_sys::errno`. `errno` is a macro Rust cannot read, so the board answers it from C.
+    fn wz_net_errno() -> c_int;
 }
 
 #[cfg(wz_net_ipv4)]
@@ -228,8 +233,11 @@ pub enum ZephyrNetError {
     /// A bind on port 0 succeeded and the stack reported port 0 all the same,
     /// so there is no port for the link's locator to name.
     NoPortChosen,
-    /// `sendto` took this many bytes (negative: refused) of a datagram.
+    /// `sendto` took this many bytes of a datagram, short of all of it, or a stream's `send`
+    /// returned this (not above 0: refused).
     Send(isize),
+    /// `sendto` refused a datagram with this `errno`.
+    SendRefused(c_int),
     /// `poll` returned this.
     Poll(c_int),
     /// `recvfrom` returned this, and `errno` did not say the socket had nothing queued.
@@ -671,6 +679,9 @@ impl ZephyrUdpSocket {
         };
         if sent == bytes.len() as isize {
             Ok(())
+        } else if sent < 0 {
+            // SAFETY: reads the calling thread's `errno`, set by the `sendto` above.
+            Err(ZephyrNetError::SendRefused(unsafe { wz_net_errno() }))
         } else {
             Err(ZephyrNetError::Send(sent))
         }
@@ -776,6 +787,13 @@ fn received(got: isize, src: &RawAddr) -> Result<Received, ZephyrNetError> {
     Ok((got as usize, from))
 }
 
+/// Zephyr's numbers for the rows of the one table of refused datagram sends.
+const LOSS_ROWS: LossRows<c_int, 3> = socket_rows(
+    zephyr_sys::errno::EMSGSIZE,
+    zephyr_sys::errno::EAGAIN,
+    zephyr_sys::errno::ENOBUFS,
+);
+
 /// The session's link driver reaches this socket through the shared seam. Each method is the
 /// inherent one of the same name (an inherent method wins over a trait method of the same name,
 /// so none of these calls itself).
@@ -824,6 +842,13 @@ impl DatagramSocket for ZephyrUdpSocket {
 
     fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, ZephyrNetError> {
         ZephyrUdpSocket::try_recv(self, buf)
+    }
+
+    fn lost_datagram(error: &ZephyrNetError) -> Option<DatagramLoss> {
+        match *error {
+            ZephyrNetError::SendRefused(code) => LOSS_ROWS.lost(code),
+            _ => None,
+        }
     }
 
     /// A family the image's stack was built without, read off `errno` by the board when `socket`
@@ -1092,6 +1117,25 @@ mod tests {
     #[test]
     fn the_socket_opens_ipv6_only_on_an_image_whose_stack_has_it() {
         assert_eq!(opens_ipv6::<ZephyrUdpSocket>(), cfg!(wz_net_ipv6));
+    }
+
+    /// A datagram `sendto` refused for its length is lost alone, and so is one the stack had no
+    /// buffer for, each read in Zephyr's own `errno` numbers; any other `errno`, Linux's number
+    /// for a datagram too long, and a short send end the writer (the CONTROL). Turned red by rows
+    /// in a host's numbers, or a refusal not read through them.
+    #[test]
+    fn a_refused_send_loses_the_datagram_alone_only_for_zephyrs_codes_that_say_so() {
+        let lost = |code| ZephyrUdpSocket::lost_datagram(&ZephyrNetError::SendRefused(code));
+        assert_eq!(lost(122), Some(DatagramLoss::Oversize));
+        assert_eq!(lost(11), Some(DatagramLoss::NoRoom));
+        assert_eq!(lost(105), Some(DatagramLoss::NoRoom));
+        assert_eq!(lost(9), None, "CONTROL: EBADF, the socket is gone");
+        assert_eq!(lost(90), None, "CONTROL: Linux's EMSGSIZE is not Zephyr's");
+        assert_eq!(
+            ZephyrUdpSocket::lost_datagram(&ZephyrNetError::Send(3)),
+            None,
+            "CONTROL: a short send"
+        );
     }
 
     /// An address goes into Zephyr's form and comes back as it was, on either family: Zephyr's

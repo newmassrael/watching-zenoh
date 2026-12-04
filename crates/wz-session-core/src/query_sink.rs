@@ -275,6 +275,11 @@ pub enum ReplyError {
     /// the fixed backing's capacity ([`crate::caps::MAX_PENDING_REPLIES`]). Counted.
     /// Never answered on the growable backing with no quota stated.
     StagingFull,
+    /// The query's link had no room for the reply, asked by a send that may not wait for it: a
+    /// reply made by the thread that reads the session's links, which a wait would keep from
+    /// reading the very peer whose reads make room. Nothing was sent, the link is kept, and the
+    /// query's Final still leaves.
+    NoRoom,
     /// The query the reply names has no route to answer on: no callback of it runs on the calling
     /// thread and no program keeps it, or its row was let go of already.
     NoQuery,
@@ -293,6 +298,7 @@ impl core::fmt::Display for ReplyError {
             Self::StagingFull => {
                 f.write_str("the session's table of staged replies is full until the next drain")
             }
+            Self::NoRoom => f.write_str("the query's link had no room for the reply"),
             Self::NoQuery => f.write_str("no callback answers the query and no program keeps it"),
         }
     }

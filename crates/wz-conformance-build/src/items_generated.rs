@@ -122,11 +122,9 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("capability-query", &["core", "pico"]),
     ("config-document", &["core", "pico"]),
     ("device-requires", &["core", "pico"]),
-    ("tx-probe", &["core", "pico"]),
     ("tx-expiry-run", &["core", "pico"]),
     ("tx-fragment-credit", &["core", "pico"]),
     ("tx-held-wait", &["core", "pico"]),
-    ("tx-stream-owed", &["core", "pico"]),
     ("dial-in-flight", &["core", "pico"]),
     ("dial-address-reader", &["core", "pico"]),
     ("config-limits", &["core", "pico"]),
@@ -794,7 +792,6 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         &["off", "on"],
         "off",
     ),
-    ("tx-probe", "WZ_POLICY_TX_PROBE", &["off", "on"], "off"),
     (
         "tx-fragment-credit",
         "WZ_POLICY_TX_FRAGMENT_CREDIT",
@@ -804,12 +801,6 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
     (
         "tx-held-wait",
         "WZ_POLICY_TX_HELD_WAIT",
-        &["off", "on"],
-        "off",
-    ),
-    (
-        "tx-stream-owed",
-        "WZ_POLICY_TX_STREAM_OWED",
         &["off", "on"],
         "off",
     ),
@@ -895,10 +886,8 @@ pub const CARRIED: &[(&str, &str)] = &[
     ("WZ_POLICY_SCOUT_WILDCARD_ASK", "scout-wildcard-ask"),
     ("WZ_POLICY_SCOUT_RX_VERDICTS", "scout-rx-verdicts"),
     ("WZ_POLICY_SCOUTING_EXT_READ_PAST", "scouting-ext-read-past"),
-    ("WZ_POLICY_TX_PROBE", "tx-probe"),
     ("WZ_POLICY_TX_FRAGMENT_CREDIT", "tx-fragment-credit"),
     ("WZ_POLICY_TX_HELD_WAIT", "tx-held-wait"),
-    ("WZ_POLICY_TX_STREAM_OWED", "tx-stream-owed"),
     ("WZ_POLICY_DIAL_IN_FLIGHT", "dial-in-flight"),
     ("WZ_POLICY_DIAL_ADDRESS_READER", "dial-address-reader"),
     ("WZ_POLICY_INTEREST_FUTURE", "interest-future"),
@@ -918,8 +907,6 @@ pub const CARRIED: &[(&str, &str)] = &[
 /// the engine, and that value. A build of that ABI on that engine states the value, and
 /// refuses another.
 pub const ENGINE_FIXED: &[(&str, &str, &str, &str)] = &[
-    ("WZ_POLICY_TX_PROBE", "pico", "tokio", "on"),
-    ("WZ_POLICY_TX_STREAM_OWED", "pico", "tokio", "on"),
     ("WZ_POLICY_DIAL_IN_FLIGHT", "pico", "tokio", "on"),
     ("WZ_POLICY_DIAL_ADDRESS_READER", "pico", "tokio", "on"),
     ("WZ_POLICY_QUERY_REPLIES_WITH_FINAL", "pico", "tokio", "off"),
@@ -933,6 +920,7 @@ pub const ORIGINALS: &[(&str, &str)] =
 /// Each policy whose value in an original's own build is not its declared default: its
 /// environment name, the original and that value.
 pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
+    ("WZ_POLICY_TX_EXPIRY_KEEPS_SESSION", "zenoh-pico", "on"),
     ("WZ_POLICY_HANDSHAKE_COOKIE", "zenoh-pico", "fixed"),
     ("WZ_POLICY_LOCAL_SUBSCRIBER", "zenoh-c", "on"),
     ("WZ_POLICY_LOCAL_SUBSCRIBER", "zenoh", "on"),

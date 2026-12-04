@@ -110,6 +110,28 @@ impl SerialFraming {
         self.kept.set(None);
     }
 
+    /// How many bytes `part`, the front of a frame the receive holds part of, lacks as far as the
+    /// part tells: through the byte after the COBS block it holds part of, which is the next
+    /// block's code byte, saying where that block ends, or the end marker, which ends the frame;
+    /// so a read for them never passes the frame's end. `None` once the end marker is held, and
+    /// for an empty part.
+    #[cfg(feature = "session-unicast-accept")]
+    pub(crate) fn rest(part: &[u8]) -> Option<usize> {
+        let mut at = 0usize;
+        loop {
+            let code = *part.get(at)?;
+            if code == SERIAL_EOP {
+                return None;
+            }
+            // A code byte of `n` is followed by `n - 1` bytes of its block.
+            let next = at.saturating_add(usize::from(code));
+            if next >= part.len() {
+                return Some(next.saturating_add(1).saturating_sub(part.len()));
+            }
+            at = next;
+        }
+    }
+
     /// The frame of `slot[start..end]` written over the slot from its first byte: where it lies,
     /// `None` when the batch is past the MTU or the slot has no room for its frame.
     pub(crate) fn seal(&self, slot: &mut [u8], start: usize, end: usize) -> Option<(usize, usize)> {

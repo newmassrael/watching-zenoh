@@ -215,6 +215,78 @@ fn a_row_of_the_queries_answered_is_sixteen_bytes() {
     assert_eq!(core::mem::size_of::<FinalHold>(), 16);
 }
 
+/// Within `keeping_finals` the Final that leaves keeps its row, leaving, which the query's own id
+/// no longer finds: a link that took it lets the row go, and one that had no room leaves it to be
+/// sent again, taken once and held against the table's rows until it leaves. The CONTROL is the
+/// same release outside `keeping_finals`, which takes the row with it. Turned red by a kept row
+/// that the query's id finds again, by a Final left unsent that is lost or taken twice, or by a
+/// row left unsent that frees its place for another Request.
+#[test]
+fn a_final_kept_leaving_stays_until_its_link_takes_it() {
+    let mut holds = holds(1);
+    assert!(holds.arrive(1, 7, 3));
+    assert!(holds.admit(1, 7));
+    holds.owe(1, 7, QosLevel::DEFAULT);
+    assert_eq!(holds.end_arrival(1, 7), None, "the call holds the Final");
+    let due = holds.keeping_finals(|holds| holds.release(1, 7));
+    assert_eq!(due, Some(QosLevel::DEFAULT), "the Final leaves");
+    assert_eq!(holds.len(), 1, "its row stays, leaving");
+    assert_eq!(
+        holds.release(1, 7),
+        None,
+        "the query's id finds the row no more"
+    );
+    assert_eq!(holds.place_of(1, 7), None);
+    assert!(!holds.has_unsent(), "nothing unsent yet");
+    assert!(holds.final_left(1, 7, false), "the link had no room");
+    assert!(holds.has_unsent());
+    assert!(
+        !holds.arrive(1, 8, 0),
+        "the row left unsent still holds its place"
+    );
+    let unsent = holds.take_unsent().expect("the Final left unsent");
+    assert_eq!(
+        (unsent.rid(), unsent.qos(), unsent.place()),
+        (7, QosLevel::DEFAULT, 3)
+    );
+    assert!(unsent.is_of(1) && !unsent.is_of(2));
+    assert_eq!(holds.take_unsent(), None, "taken once");
+    holds.unsent_left(&unsent, false);
+    let again = holds.take_unsent().expect("left unsent once more");
+    holds.unsent_left(&again, true);
+    assert!(
+        holds.is_empty(),
+        "the row goes once the link took the Final"
+    );
+    assert!(!holds.final_left(1, 7, true), "no row is leaving");
+    assert!(holds.arrive(1, 9, 0));
+    holds.owe(1, 9, QosLevel::DEFAULT);
+    assert_eq!(holds.end_arrival(1, 9), Some(QosLevel::DEFAULT));
+    assert!(
+        holds.is_empty(),
+        "CONTROL: outside keeping_finals the row goes with its Final"
+    );
+}
+
+/// A Request by the id of a query whose Final is leaving takes a row of its own, and the leaving
+/// row goes on its own word. Turned red by an arrival that takes the leaving row back, whose Final
+/// would then never be told of.
+#[test]
+fn a_request_by_the_id_of_a_leaving_final_takes_a_row_of_its_own() {
+    let mut holds = holds(2);
+    assert!(holds.arrive(1, 7, 0));
+    holds.owe(1, 7, QosLevel::DEFAULT);
+    assert_eq!(
+        holds.keeping_finals(|holds| holds.end_arrival(1, 7)),
+        Some(QosLevel::DEFAULT)
+    );
+    assert!(holds.arrive(1, 7, 0), "a row of its own");
+    assert_eq!(holds.len(), 2);
+    assert!(holds.final_left(1, 7, true), "the leaving row goes");
+    assert_eq!(holds.len(), 1);
+    assert_eq!(holds.place_of(1, 7), Some(0), "the new arrival stands");
+}
+
 /// A query its dispatch closes owes no Final: the call that still holds it lets go with nothing to
 /// send, and the row goes with it. Turned red by a close that leaves a Final owed.
 #[test]

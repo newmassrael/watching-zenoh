@@ -67,7 +67,8 @@ use crate::abi::{
 use crate::ffi::{guarded, CClosure as FfiClosure};
 use crate::keyexpr::keyexpr_str;
 use crate::result::{
-    ZResult, Z_EINVAL, Z_ERR_KEYEXPR_NOT_MATCH, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_OK,
+    ZResult, Z_EINVAL, Z_ERR_KEYEXPR_NOT_MATCH, Z_ERR_NULL, Z_ERR_SESSION_CLOSED,
+    Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
 };
 use crate::session::{z_loaned_session_t, EngineHandle};
 
@@ -256,6 +257,9 @@ fn reply_code(staged: Result<(), wz_session_core::query_sink::ReplyError>) -> ZR
     match staged {
         Ok(()) => Z_OK,
         Err(wz_session_core::query_sink::ReplyError::KeyExprNotMatch) => Z_ERR_KEYEXPR_NOT_MATCH,
+        // A reply the thread that reads the links made with no room on the query's link, which it
+        // may not wait for: told as pico's put tells a send its held transmit lock dropped.
+        Err(wz_session_core::query_sink::ReplyError::NoRoom) => Z_ERR_TRANSPORT_TX_FAILED,
         Err(refused) => {
             debug_assert!(false, "the session's responder refused a reply: {refused}");
             Z_OK
@@ -2122,6 +2126,23 @@ mod tests {
     use super::*;
     use crate::prelude::*;
     use core::sync::atomic::{AtomicUsize, Ordering};
+
+    /// A reply the thread that reads the links made with no room on the query's link answers
+    /// pico's transmit failure, and one keyed outside the query its key refusal. Turned red by a
+    /// reply with no room answered `Z_OK`, which tells the program of a reply nobody receives.
+    #[test]
+    fn a_reply_with_no_room_answers_the_transmit_failure() {
+        use wz_session_core::query_sink::ReplyError;
+        assert_eq!(
+            reply_code(Err(ReplyError::NoRoom)),
+            Z_ERR_TRANSPORT_TX_FAILED
+        );
+        assert_eq!(
+            reply_code(Err(ReplyError::KeyExprNotMatch)),
+            Z_ERR_KEYEXPR_NOT_MATCH
+        );
+        assert_eq!(reply_code(Ok(())), Z_OK);
+    }
 
     /// A call that writes each reply into the responder it lends, as the engine writes a reply
     /// by a call's row into the dispatch's, and keeps nothing.

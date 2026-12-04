@@ -82,6 +82,8 @@ pub mod control;
 pub mod file;
 #[cfg(unix)]
 pub mod glue;
+// Which refused datagram send loses that datagram alone, over either host's error codes.
+mod datagram_loss;
 // A multicast group's two sockets as the group transport, over either host's sockets.
 pub mod group;
 // A group link's one plan, which every POSIX build opens its groups by, and the host's interfaces it

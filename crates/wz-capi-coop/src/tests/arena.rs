@@ -909,13 +909,14 @@ fn a_group_session_lays_one_group_and_no_link_rows() {
         assert_eq!(row(&opened, "group rows").count, 1);
         assert_eq!(row(&opened, "link group receive buffers").count, 1);
     }
-    const LINK_PARTS: [&str; 6] = [
+    const LINK_PARTS: [&str; 7] = [
         "link receive flags",
         "link receive buffers",
         "link receive heads",
         "link transmit flags",
         "link transmit slots",
         "link places",
+        "link reserve slots",
     ];
     assert!(
         plan.rows()
@@ -2405,9 +2406,10 @@ const POOL_PARTS: [&str; 3] = [
     "peer interest pool",
 ];
 
-/// The parts of an arena held once for each link: its place among the session's links.
+/// The parts of an arena held once for each link: its place among the session's links, and its
+/// reserved slot.
 #[cfg(feature = "listen")]
-const LINK_PARTS: [&str; 1] = ["link places"];
+const LINK_PARTS: [&str; 2] = ["link places", "link reserve slots"];
 
 /// The parts of the pool of receive buffers the links share (`RX_POOL_BUFFERS`, at most one for
 /// each link).

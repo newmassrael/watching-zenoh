@@ -22475,10 +22475,11 @@ layer_p_throughput_differential() {
 # `WZ_STABILITY_CYCLES` pairs in sequence. With none of them set it is bounded at a few minutes.
 # What it covers and how to read a red: docs/pico-stability-lane.md.
 #
-# Two legs over the stress executable of wz-capi-pico (`tests/stability.rs`, whose three tests are
+# Two legs over the stress executable of wz-capi-pico (`tests/stability.rs`, whose four tests are
 # `#[ignore]`d so that no default sweep runs them), the memory legs and the link legs:
 #
-#   1. The three tests in a debug build. Worker threads put, get and declare while a chaos thread
+#   1. The four tests in a debug build: the three storms, and the reading of a storm's refusals
+#      by their cause, which is held with the storms it judges. Worker threads put, get and declare while a chaos thread
 #      closes and reopens the sessions under them, over a transport the program supplies that
 #      blocks, splits, loses and cuts what it is handed (seeded). A watchdog aborts the run with
 #      every thread's state when one stops; the runtime's lock-order checker stops a thread that
@@ -22509,7 +22510,7 @@ layer_s_pico_stability() {
     local -x WZ_LOCK_ORDER=panic
     echo "Layer S: seed ${WZ_STABILITY_SEED} (WZ_STABILITY_SEED=${WZ_STABILITY_SEED} runs this mix again)"
     wz_test_args wz-capi-pico stability
-    _runci_guarded_test S 3 cargo test -p wz-capi-pico --features "$features" \
+    _runci_guarded_test S 4 cargo test -p wz-capi-pico --features "$features" \
         "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1 || return 1
 
     # The memory legs (`tests/allocation_faults.rs`, an executable of its own for its allocator),

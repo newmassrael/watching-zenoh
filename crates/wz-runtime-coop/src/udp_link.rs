@@ -47,13 +47,14 @@ use wz_session_core::datagram_peer::is_init_syn;
 use wz_session_core::datagram_peer::{ForeignCounts, PeerBinding};
 use wz_session_core::link::{
     LinkDropCause, LinkEnds, LinkSendOutcome, LostCause, TxSlot, TxSlotGrant, DEFAULT_LINK_MTU,
-    SESSION_TX_SLOTS,
+    SESSION_TX_SLOTS, UDP_LINK_MTU,
 };
 #[cfg(feature = "session-unicast-accept")]
 use wz_session_core::link::{LinkRoom, RoomAnswer, RoomWait};
 use wz_session_core::qos::Priority;
 use wz_session_core::reliability::Reliability;
 
+use crate::datagram_loss::DatagramLoss;
 use crate::erased_socket::{ErasedSocket, HoldsSocket, SocketFault};
 use crate::link_storage::{RxRegion, TxRegion};
 #[cfg(test)]
@@ -158,13 +159,14 @@ pub trait DatagramSocket: Sized {
         None
     }
 
-    /// Whether `error`, from a send, lost that datagram alone: the socket had no room for it now
-    /// and takes the next once it has ([`LinkDropCause::NoRoom`]). Any other refused send ends
-    /// the link's writer ([`LinkDropCause::WriterGone`]). The provided answer is no, as a socket
-    /// that cannot tell a full buffer from a failed send answers.
-    fn lost_datagram(error: &Self::Error) -> bool {
+    /// Whether `error`, from a send, lost that datagram alone, and why: the socket had no room
+    /// for it now and takes the next once it has ([`LinkDropCause::NoRoom`]), or it was longer
+    /// than the socket sends in one ([`LinkDropCause::Oversize`]). `None` is a send after which
+    /// the socket sends no more, which ends the link's writer ([`LinkDropCause::WriterGone`]). The
+    /// provided answer is `None`, as a socket that cannot tell the two apart answers.
+    fn lost_datagram(error: &Self::Error) -> Option<DatagramLoss> {
         let _ = error;
-        false
+        None
     }
 
     /// Wait up to the socket's receive timeout for a datagram and take it into `buf` in the same
@@ -984,8 +986,11 @@ impl<P, C: CellFlag> DatagramFlow<P, C> {
         };
         match self.socket.send_to(peer, bytes) {
             Ok(()) => LinkSendOutcome::Sent,
-            Err(fault) if fault.no_room => LinkSendOutcome::Dropped(LinkDropCause::NoRoom),
-            Err(_) => LinkSendOutcome::Dropped(LinkDropCause::WriterGone),
+            Err(fault) => LinkSendOutcome::Dropped(
+                fault
+                    .lost_datagram
+                    .map_or(LinkDropCause::WriterGone, DatagramLoss::drop_cause),
+            ),
         }
     }
 
@@ -1032,9 +1037,9 @@ impl<P, C: CellFlag> DatagramFlow<P, C> {
     // with every slot out is refused, which the lend-only profile counts rather than answering
     // from the heap.
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
-    pub(crate) fn tx_slot_acquire(&self, _want: usize, _priority: Priority) -> Option<TxSlotGrant> {
+    pub(crate) fn tx_slot_acquire(&self, _want: usize, priority: Priority) -> Option<TxSlotGrant> {
         // The socket writes the datagram's own headers, so the frame starts at the slot's front.
-        self.tx.acquire(0)
+        self.tx.acquire_for(0, priority)
     }
 
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
@@ -1072,15 +1077,34 @@ impl<P, C: CellFlag> DatagramFlow<P, C> {
         self.tx.claimable()
     }
 
+    pub(crate) fn tx_reserve(&self, on: bool) -> bool {
+        self.tx.set_reserve(on)
+    }
+
     // The socket takes a datagram whole and at once, so the link's room is its slots': a link of
     // a pool whose every slot another link holds is congested now, and does not wait under the
     // session's lock for the step that frees one.
     #[cfg(feature = "session-unicast-accept")]
-    pub(crate) fn wait_for_room(&self, _priority: Priority, _wait: RoomWait) -> RoomAnswer {
-        if self.tx.claimable() {
+    pub(crate) fn wait_for_room(&self, priority: Priority, _wait: RoomWait) -> RoomAnswer {
+        if self.tx.claimable_for(priority) {
             RoomAnswer::at_once(LinkRoom::Free)
         } else {
             RoomAnswer::at_once(LinkRoom::Congested)
+        }
+    }
+
+    // The room is the slot itself, taken where it is found free, so no other link of the pool
+    // takes it before the frame is written in it.
+    #[cfg(feature = "session-unicast-accept")]
+    pub(crate) fn wait_for_room_lent(
+        &self,
+        _class: Reliability,
+        priority: Priority,
+        _wait: RoomWait,
+    ) -> (RoomAnswer, Option<TxSlotGrant>) {
+        match self.tx.acquire_for(0, priority) {
+            Some(grant) => (RoomAnswer::at_once(LinkRoom::Free), Some(grant)),
+            None => (RoomAnswer::at_once(LinkRoom::Congested), None),
         }
     }
 
@@ -1106,13 +1130,18 @@ impl<P, C: CellFlag> DatagramFlow<P, C> {
     // storage it lends, and the batch it advertises is at most the datagram it receives whole, as
     // lwIP's session socket declares its slot (`link_mtu` bounds the session's send budget, so a
     // message past it fragments instead of being encoded into a slot too short for it).
+    //
+    // Whatever its storage, a frame is one datagram, so it is held to UDP's link MTU as
+    // zenoh-pico's is: storage sized to the batch (65,535 bytes at zenoh-pico's host value) would
+    // let a full batch past what the socket sends, and a refused send ends the link's writer.
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     pub(crate) fn link_mtu(&self) -> usize {
-        if self.tx.lends() {
+        let storage = if self.tx.lends() {
             self.tx.slot_len()
         } else {
             DEFAULT_LINK_MTU
-        }
+        };
+        storage.min(UDP_LINK_MTU)
     }
 
     // The batch it advertises is bounded by its receive buffer whether or not it lends frame
@@ -2039,10 +2068,10 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> DatagramSocket for
         }
     }
 
-    fn lost_datagram(error: &Self::Error) -> bool {
+    fn lost_datagram(error: &Self::Error) -> Option<DatagramLoss> {
         match error {
             PortPeerError::Socket(error) => S::lost_datagram(error),
-            PortPeerError::Unbound => false,
+            PortPeerError::Unbound => None,
         }
     }
 
@@ -3073,11 +3102,12 @@ mod tests {
     }
 
     /// Why the test socket refused a call: a send it had no room for at that moment
-    /// (`Full`), or any other.
+    /// (`Full`), a datagram longer than it sends (`TooLong`), or any other.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum Refused {
         Failed,
         Full,
+        TooLong,
     }
 
     impl<P> super::DatagramFlow<P> {
@@ -3125,8 +3155,12 @@ mod tests {
             Ok(())
         }
 
-        fn lost_datagram(error: &Refused) -> bool {
-            *error == Refused::Full
+        fn lost_datagram(error: &Refused) -> Option<DatagramLoss> {
+            match error {
+                Refused::Full => Some(DatagramLoss::NoRoom),
+                Refused::TooLong => Some(DatagramLoss::Oversize),
+                Refused::Failed => None,
+            }
         }
 
         fn wait_readable(&self, _timeout_ms: c_int) {
@@ -3570,11 +3604,12 @@ mod tests {
         );
     }
 
-    /// A send the socket had no room for loses that datagram alone: the driver answers it as
-    /// `LinkDropCause::NoRoom`, which leaves the session's send gate open, and the next datagram
-    /// goes once the socket takes it; any other refused send is the writer's end. The CONTROL is
-    /// the send before the refusal. Turned red by a `send_datagram` that answers every refused
-    /// send as `WriterGone`, and by one that reads a failed send as a full buffer.
+    /// A send the socket had no room for, or refused as longer than it sends, loses that datagram
+    /// alone: the driver answers it as `LinkDropCause::NoRoom` or `LinkDropCause::Oversize`,
+    /// neither of which closes the session's send gate, and the next datagram goes; any other
+    /// refused send is the writer's end. The CONTROL is the send before the refusal. Turned red by
+    /// a `send_datagram` that answers every refused send as `WriterGone`, by one that reads a
+    /// failed send as a lost datagram, and by one that reads a datagram too long as a full buffer.
     #[test]
     fn a_datagram_the_socket_has_no_room_for_is_lost_and_the_link_goes_on() {
         let link = driver(Loop::default());
@@ -3594,6 +3629,17 @@ mod tests {
             LinkSendOutcome::Sent,
             "the link goes on once the socket has room"
         );
+        link.looped().refusing.set(Some(Refused::TooLong));
+        assert_eq!(
+            link.send_blocking(b"too long", Reliability::Reliable),
+            LinkSendOutcome::Dropped(LinkDropCause::Oversize)
+        );
+        link.looped().refusing.set(None);
+        assert_eq!(
+            link.send_blocking(b"shorter", Reliability::Reliable),
+            LinkSendOutcome::Sent,
+            "the link goes on after a datagram too long"
+        );
         link.looped().refusing.set(Some(Refused::Failed));
         assert_eq!(
             link.send_blocking(b"failed", Reliability::Reliable),
@@ -3606,7 +3652,10 @@ mod tests {
             .iter()
             .map(|(_, bytes)| bytes.clone())
             .collect();
-        assert_eq!(sent, [b"first".to_vec(), b"after".to_vec()]);
+        assert_eq!(
+            sent,
+            [b"first".to_vec(), b"after".to_vec(), b"shorter".to_vec()]
+        );
     }
 
     #[test]
@@ -3884,6 +3933,41 @@ mod tests {
             link.link_rx_capacity(),
             64,
             "the advertised batch is held to the receive buffer, lent storage or not"
+        );
+    }
+
+    /// A link whose storage is longer than UDP's link MTU sends frames of that MTU at most and
+    /// still receives, and advertises, the whole datagram: a link of the largest datagram, one
+    /// lent slots of a 65,535-byte batch, and one with no slots of its own. A slot shorter than
+    /// the MTU stays the bound (the control). Turned red by a `link_mtu` without its
+    /// `min(UDP_LINK_MTU)`, which answers 65,535 for the first three.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[test]
+    fn a_link_with_storage_past_the_udp_mtu_sends_frames_of_that_mtu() {
+        let whole = DatagramFlow::initiator(Loop::default(), PEER);
+        assert_eq!(whole.link_mtu(), UDP_LINK_MTU);
+        assert_eq!(
+            whole.link_rx_capacity(),
+            UDP_RX_CAPACITY,
+            "it receives the largest datagram"
+        );
+        let accepting = DatagramFlow::acceptor(Loop::default());
+        assert_eq!(accepting.link_mtu(), UDP_LINK_MTU);
+        let batch = usize::from(u16::MAX);
+        let lent = DatagramFlow::initiator_with_buffers(
+            Loop::default(),
+            PEER,
+            batch,
+            TxRegion::heap(SESSION_TX_SLOTS, batch),
+        );
+        assert_eq!(lent.link_mtu(), UDP_LINK_MTU);
+        assert_eq!(lent.link_rx_capacity(), batch);
+        let short =
+            DatagramFlow::initiator_with_buffers(Loop::default(), PEER, 64, TxRegion::heap(2, 32));
+        assert_eq!(
+            short.link_mtu(),
+            32,
+            "CONTROL: a shorter slot stays the bound"
         );
     }
 

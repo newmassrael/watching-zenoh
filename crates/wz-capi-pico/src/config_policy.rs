@@ -2705,7 +2705,7 @@ mod tests {
 #[cfg(test)]
 mod build_default_tests {
     use super::PolicyStatements;
-    use wz_session_core::policy::{HandshakeCookie, Original, SessionPolicy};
+    use wz_session_core::policy::{HandshakeCookie, Original, SessionPolicy, TxExpiryKeepsSession};
     use wz_session_core::policy_binding::PolicyValue;
 
     /// A config that states nothing opens under the policies and the limits a session of this ABI
@@ -2723,9 +2723,20 @@ mod build_default_tests {
         assert!(build
             .select_handshake_cookie(opened.handshake_cookie())
             .is_ok());
+        assert!(build
+            .select_tx_expiry_keeps_session(opened.tx_expiry_keeps_session().into())
+            .is_ok());
         assert_eq!(opened, build, "every other policy is the build's");
         if HandshakeCookie::DOMAIN.contains(HandshakeCookie::Fixed) && !HandshakeCookie::STATED {
             assert_eq!(opened.handshake_cookie(), HandshakeCookie::Fixed);
+        }
+        if TxExpiryKeepsSession::DOMAIN.contains(TxExpiryKeepsSession::On)
+            && !TxExpiryKeepsSession::STATED
+        {
+            assert!(
+                opened.tx_expiry_keeps_session(),
+                "zenoh-pico keeps its session through an expiry"
+            );
         }
     }
 
@@ -2753,28 +2764,6 @@ mod engine_fixed_tests {
         let mut statements = PolicyStatements::none();
         statements.state_policy(policy, value)?;
         crate::session::resolve_snapshots(&statements).map(|(policy, _)| policy)
-    }
-
-    /// Red on a tokio library whose `tx-probe` domain is the policy's, not the engine's `on`.
-    #[test]
-    fn the_tokio_engine_refuses_tx_probe_off() {
-        assert_eq!(
-            opened("tx-probe", "off").err(),
-            Some(Z_ERR_CONFIG_INVALID_VALUE)
-        );
-        assert!(opened("tx-probe", "on").is_ok_and(|policy| policy.tx_probe()));
-        assert!(SessionPolicy::defaults().tx_probe());
-    }
-
-    /// Red on a tokio library whose `tx-stream-owed` domain is the policy's, not the engine's `on`.
-    #[test]
-    fn the_tokio_engine_refuses_tx_stream_owed_off() {
-        assert_eq!(
-            opened("tx-stream-owed", "off").err(),
-            Some(Z_ERR_CONFIG_INVALID_VALUE)
-        );
-        assert!(opened("tx-stream-owed", "on").is_ok_and(|policy| policy.tx_stream_owed()));
-        assert!(SessionPolicy::defaults().tx_stream_owed());
     }
 
     /// Red on a tokio library whose `dial-in-flight` domain is the policy's, not the engine's `on`.
