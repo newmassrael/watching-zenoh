@@ -91,13 +91,13 @@ pub type LinkFields<T, P> =
     PumpFields<<T as TransportFaces>::Clock, P, SinkOf<T>, <T as TransportFaces>::Lock>;
 
 /// The session of a link over the transport of `T` whose pump its owner holds and steps itself
-/// ([`TransportState::place_link`]): it stages its fragments in the Router of the face it serves,
-/// lent through the place the link holds.
+/// ([`TransportState::place_link`]): it stages its fragments in what the engine names
+/// ([`TransportFaces::LinkStage`]).
 pub type LinkPump<T, P> = SessionPump<
     <T as TransportFaces>::Clock,
     P,
     SinkOf<T>,
-    RouterLend<RouterOf<T>, <T as TransportFaces>::RouterPlace>,
+    <T as TransportFaces>::LinkStage,
     <T as TransportFaces>::Lock,
 >;
 
@@ -227,6 +227,14 @@ pub trait TransportFaces {
     /// pump of the one link it steps itself, so that a receive that lends the Router does so with
     /// nothing of the session's state held.
     type Router: TransportRouter;
+    /// What the receive of a link its owner steps itself stages its fragments in, made with its
+    /// pump ([`PumpPlace::stage`]): the Router of the face the link serves, lent through a place
+    /// of the face's (a [`RouterLend`] over [`Self::RouterPlace`]), or the link's own buffers, one
+    /// for each reliability, in zenoh-pico's shape
+    /// (`wz_session_core::face_rejoin::FaceRejoin`), which the receive holds as its own.
+    type LinkStage: wz_session_core::unicast_rx::RxReassembly
+        + crate::session_drive::MakeRouter<Self::LinkStage>
+        + 'static;
     /// The storage of the transport's own rows, the texts of the session's endpoints and the
     /// buffers its reassembly chains stage into: the rows and the table its open lent, or, where
     /// the session's tables take their memory on use, rows of the allocator counted to the
@@ -327,8 +335,8 @@ pub struct TransportState<T: TransportFaces> {
     pub router: T::Router,
     /// Where the session lends its Router to its links' receives, each link's task holding the
     /// place: lent for the length of a pass of the tasks and at no other time. A link whose owner
-    /// steps it itself looks for its Router in a place of its own face's instead
-    /// ([`PumpPlace::lend`]).
+    /// steps it itself stages its fragments in what its pump was written with instead
+    /// ([`PumpPlace::stage`]).
     pub lend: RouterLend<RouterOf<T>, T::RouterPlace>,
 }
 
@@ -378,10 +386,11 @@ pub struct PumpPlace<'p, T: TransportFaces, E> {
     pub place: &'p mut MaybeUninit<LinkPump<T, LinkOf<T>>>,
     /// How the owner tells the link's session ended, and ends it.
     pub end: E,
-    /// Where the pump's receive looks for the Router its owner lends it for each step: a place of
-    /// the face the link serves, which no other face's pump looks in, so a pump reaches its own
-    /// face's Router alone while another thread steps another face's.
-    pub lend: RouterLend<RouterOf<T>, T::RouterPlace>,
+    /// What the pump's receive stages its fragments in ([`TransportFaces::LinkStage`]): where it
+    /// looks for the Router its owner lends it for each step, a place of the face the link serves,
+    /// which no other face's pump looks in, so a pump reaches its own face's Router alone while
+    /// another thread steps another face's; or the link's own buffers, written in the pump.
+    pub stage: T::LinkStage,
     /// The word of the owner's row the link keeps its due in, where the owner reads its links'
     /// dues from its rows for its one wait (`wz_session_core::due_word`); `None`, the link's own.
     pub due: Option<DueLend<DueWordOf<T>>>,
@@ -695,9 +704,8 @@ impl<T: TransportFaces> TransportState<T> {
 
     /// The session of a link built in `place`, which its owner
     /// holds, steps itself and drops once no step of it is under way
-    /// ([`place_session_with_router`]). Its receive looks for its Router in `lend`, the place of
-    /// its owner's face, for the steps its owner lends the Router around. `None` when the Router
-    /// could not be built in its place.
+    /// ([`place_session_with_router`]). Its receive stages its fragments in `stage`, written in
+    /// the pump's field. `None` when it could not be written in its place.
     // Always inlined: its one caller holds these values in its own frame.
     #[inline(always)]
     pub fn place_link<'p, P>(
@@ -705,12 +713,12 @@ impl<T: TransportFaces> TransportState<T> {
         place: &'p mut MaybeUninit<LinkPump<T, P>>,
         runtime: CoopRuntime<T::Clock, SinkOf<T>, T::Lock>,
         fields: LinkFields<T, P>,
-        lend: RouterLend<RouterOf<T>, T::RouterPlace>,
+        stage: T::LinkStage,
     ) -> Option<&'p mut LinkPump<T, P>>
     where
         P: SessionDatagramLink + 'static,
     {
-        place_session_with_router(place, runtime, fields, lend)
+        place_session_with_router(place, runtime, fields, stage)
     }
 
     /// Open the link of the group `endpoint` names (`group`), read here once for every stack
@@ -913,7 +921,7 @@ impl<T: TransportFaces> TransportState<T> {
         let PumpPlace {
             place,
             end,
-            lend,
+            stage,
             due,
             actions,
             gate,
@@ -922,7 +930,7 @@ impl<T: TransportFaces> TransportState<T> {
         let mut written = RowWritten(None);
         let built = self.build_wire(calls, opened, opened_as, making, row, &mut written)?;
         let pump = self
-            .place_link(place, runtime, built.fields, lend)
+            .place_link(place, runtime, built.fields, stage)
             .ok_or(TransportRefusal::NoTask(SpawnRefusal::NoTaskCell))?;
         written.keep();
         Ok(PlacedWire {

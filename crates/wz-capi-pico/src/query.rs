@@ -942,13 +942,12 @@ fn hand_query(
     let query_ptr = &marshal as *const QueryMarshal as *const z_loaned_query_t;
     // A panic unwinding OUT of the C callback across this `extern "C"` boundary
     // is UB and would tear down the thread dispatching it, so it is caught here.
-    let Some(_in_callback) = crate::ffi::InCallback::enter() else {
-        return;
-    };
-    // SAFETY: `call` is the C callback; `marshal` outlives the call and the
-    // borrowed query is valid only for its duration (pico contract).
-    let _ = crate::ffi::catch(|| unsafe {
-        call(query_ptr, context);
+    crate::ffi::InCallback::run(&mut || {
+        // SAFETY: `call` is the C callback; `marshal` outlives the call and the
+        // borrowed query is valid only for its duration (pico contract).
+        let _ = crate::ffi::catch(|| unsafe {
+            call(query_ptr, context);
+        });
     });
 }
 

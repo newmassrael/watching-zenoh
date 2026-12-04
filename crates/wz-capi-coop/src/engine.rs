@@ -2053,7 +2053,7 @@ pub struct CoopEngine<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> 
     reassembly_drops: AtomicU64,
     /// The rows taken out of their tables whose drop has not ended: each walk ends its own calls
     /// and lets their rows go itself, so no row is marked and only the drops under way are
-    /// counted, for an undeclaration after the close (`Self::wait_for_closed_row`).
+    /// counted, for an undeclaration after the close (`Self::undeclare_row`).
     releases: RowReleases,
     /// The queries waiting for their callbacks and the Finals held for them (`query`).
     #[cfg(feature = "queryable")]
@@ -4907,6 +4907,18 @@ fn chain_router(policy: &SessionPolicy, chains: &ChainSource) -> SessionReassemb
 /// the length of each pass of its tasks: a cell in the session's arena (`StepPlaces`).
 type RouterPlace = PlacedRef<LendCell<SessionReassembly>>;
 
+/// What the receive of a face's link stages its fragments in (`TransportFaces::LinkStage`): the
+/// face's Router, lent through the face's own cell for each step of the link's pump.
+#[cfg(feature = "reassembly-router")]
+type LinkStage = RouterLend<SessionReassembly, RouterPlace>;
+
+/// What the receive of a face's link stages its fragments in (`TransportFaces::LinkStage`): the
+/// link's own buffers, one for each reliability, claimed of the session's chain buffers, as
+/// zenoh-pico rejoins a peer's messages in a buffer for each reliability.
+#[cfg(not(feature = "reassembly-router"))]
+type LinkStage =
+    wz_runtime_coop::reassembly_rx::SessionFaceRejoin<<crate::StatePolicy as ChainStore>::Chains>;
+
 /// The places the session lends its registry and its reassembly Router in for a pass of its
 /// tasks, each in the session's arena, or in its region where the build fixes its shape
 /// (`StatePlaces::steps`), and reached through handles that count nothing: owned by [`Core`],
@@ -5252,8 +5264,13 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static> {
     places: EntityPlaces,
     /// What the Routers of the faces past the dial role's stage their chains as: a face's read slot
     /// is made at its place's first face or its group's join (`direct`'s `make_face_row`), its
-    /// Router over this, as the open made the dial role's.
-    #[cfg(any(feature = "listen", feature = "group"))]
+    /// Router over this, as the open made the dial role's. Where a link's fragments rejoin in the
+    /// link's own buffers (`reassembly-router` off), what every link's receive claims them of.
+    #[cfg(any(
+        feature = "listen",
+        feature = "group",
+        not(feature = "reassembly-router")
+    ))]
     face_chains: ChainSource,
 }
 
@@ -9911,12 +9928,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             lent.arena.arena_mut(),
             crate::arena::group_rows(config.groups.len()),
             reply_shape,
+            #[cfg(not(feature = "reassembly-router"))]
+            &lent.transport.reassembly,
         )
         .map_err(ArenaRefused::Lend)?;
         #[cfg(all(feature = "group", wz_on_use))]
         let group_rows = group::GroupTable::<SinkOf<L>, C, GroupOf<L>>::counted(
             crate::arena::group_rows(config.groups.len()),
             reply_shape,
+            #[cfg(not(feature = "reassembly-router"))]
+            &lent.transport.reassembly,
         )?;
         let wait_room = read_wait_room(&config);
         // The session's waits, taken once for its life (`SessionLinks::waits`): its wake is made of
@@ -10248,7 +10269,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             addr_of_mut!((*at)._steps).write(core::ptr::read(&lent.steps));
             #[cfg(feature = "link-admission")]
             addr_of_mut!((*at)._admission).write(admission);
-            #[cfg(any(feature = "listen", feature = "group"))]
+            #[cfg(any(
+                feature = "listen",
+                feature = "group",
+                not(feature = "reassembly-router")
+            ))]
             addr_of_mut!((*at).engine.face_chains)
                 .write(core::ptr::read(&lent.transport.reassembly));
             addr_of_mut!((*at)._state).write(core::ptr::read(&lent.state));
@@ -10337,7 +10362,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                         #[cfg(feature = "ticker")]
                             tickers: _,
                         places: _,
-                        #[cfg(any(feature = "listen", feature = "group"))]
+                        #[cfg(any(
+                            feature = "listen",
+                            feature = "group",
+                            not(feature = "reassembly-router")
+                        ))]
                             face_chains: _,
                     },
                 session:
@@ -10386,7 +10415,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // The handle of the reassembly table no part of the engine keeps, each Router holding one
         // of its own, is let go of where it lies.
         // SAFETY: the field is let go of once, here, and nothing reads it after.
-        #[cfg(not(any(feature = "listen", feature = "group")))]
+        #[cfg(not(any(
+            feature = "listen",
+            feature = "group",
+            not(feature = "reassembly-router")
+        )))]
         unsafe {
             core::ptr::drop_in_place(&mut lent.transport.reassembly)
         };
@@ -11928,18 +11961,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// take, and a job that ran is put back and the next taken under one more.
     #[cfg(feature = "ticker")]
     fn run_due_tickers(&self, started_ms: u64) {
-        let word = ticker::runner_word();
         let mut next = match self.live() {
-            Some(mut core) => core.0.engine.tickers.take_next_due(started_ms, word),
+            Some(mut core) => core.0.engine.tickers.take_next_due(started_ms),
             None => return,
         };
         while let Some((id, tick)) = next {
-            let goes_on = tick.call();
+            // A delivery of the session: a stop made inside the run, of this job or another,
+            // returns at once (`Self::join`), as the run it would wait for may be its own.
+            let goes_on = self.deliveries.within(|_| tick.call());
             let (done, after) = match self.live() {
                 Some(mut core) => {
                     let now_ms = core.0.engine.clock.now_us() / 1000;
                     let done = core.0.engine.tickers.rearm(id, tick, goes_on, now_ms);
-                    (done, core.0.engine.tickers.take_next_due(started_ms, word))
+                    (done, core.0.engine.tickers.take_next_due(started_ms))
                 }
                 // The session closed during the run: the job is its runner's to let go of.
                 None => (Some(tick), None),
@@ -12275,21 +12309,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// row kept retired for a call of it that runs is let go of as that call returns, which this
     /// waits for, as an entity's undeclaration does.
     fn undeclare_listener(&self, handle: MatchingListenerHandle) {
-        let kept_for_a_call = self.unwatch(WatchedRow::Listener(handle));
-        // Its callback is out of the row for the call, so no latch counts it: the row is read
-        // under the session's lock until the call that returns lets it go. With one thread the
-        // call is below on this stack.
-        #[cfg(feature = "threads")]
-        if kept_for_a_call && self.joins() {
-            self.deliveries.wait_let_go(|| {
+        // A listener's calls never run two at once, and its callback is out of the row for the one
+        // that runs: that is its pin, so the join reads the row it keeps retired for the call
+        // under the session's lock until the call that returns lets it go.
+        if self.unwatch(WatchedRow::Listener(handle)) {
+            self.join(&mut || {
                 let guard = self.core.lock_called();
                 tables(&guard.0.session.app)
                     .matching_listeners()
                     .holds_slot(handle)
             });
         }
-        #[cfg(not(feature = "threads"))]
-        let _ = kept_for_a_call;
     }
 
     /// Run the callback `call` was begun for on `query`, which arrived on the link of
@@ -14126,7 +14156,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             CallEnd::Running => {}
             CallEnd::LetGo(at) => {
                 // Counted as under way until it is dropped, for an undeclaration after the close
-                // that waits for the row (`Self::wait_for_closed_row`).
+                // that waits for the row (`Self::undeclare_row`).
                 let row = {
                     let mut guard = self.core.lock();
                     take(tables_mut(&mut guard.0.session.app), at)
@@ -14549,9 +14579,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             }
             Some(None) => wz_capi_port::Retraction::Unknown,
             // The close took the session's rows: this one is out of its table once the close's walk
-            // reached it, and let go of once its last call ended.
+            // reached it, and let go of once its last call ended. Out of its table, the row is
+            // dropped by whoever took it, after the lock: settled, no drop is under way.
             None => {
-                self.wait_for_closed_row(row);
+                self.join(&mut || {
+                    let still_held = {
+                        let guard = self.core.lock_called();
+                        tables(&guard.0.session.app).holds_row(row)
+                    };
+                    still_held || !self.releases().settled()
+                });
                 wz_capi_port::Retraction::Closed
             }
         };
@@ -14561,29 +14598,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         retraction
     }
 
-    /// Return once the close let go of `row`, one of the session's own rows it took or takes: out
-    /// of its table, and no drop of a row taken out of its table under way ([`Self::releases`]).
-    /// At once on a thread that delivers now, where a call of the row may be below on this stack,
-    /// and where every call runs on the caller's thread, where none runs beside this one.
-    fn wait_for_closed_row(&self, row: DeclaredRow) {
-        #[cfg(feature = "threads")]
-        if !self.deliveries.delivers_here() {
-            self.deliveries.wait_let_go(|| {
-                let still_held = {
-                    let guard = self.core.lock_called();
-                    tables(&guard.0.session.app).holds_row(row)
-                };
-                // Out of its table, the row is dropped by whoever took it, after the lock:
-                // settled, no drop is under way.
-                still_held || !self.releases().settled()
-            });
-        }
-        #[cfg(not(feature = "threads"))]
-        let _ = row;
-    }
-
     /// The drops under way of the rows taken out of their tables, which an undeclaration after the
-    /// close waits for ([`Self::wait_for_closed_row`]).
+    /// close waits for ([`Self::undeclare_row`]).
     fn releases(&self) -> &RowReleases {
         &self.releases
     }
@@ -14625,12 +14641,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         }
     }
 
-    /// Return once the row an undeclaration joined has no call running, then let it go with `take`
-    /// under the session's lock and drop it after: the undeclaration returns after its row's calls
-    /// and its callback's drop (P11), as zenoh-pico's undeclare waits on its row's sync group
-    /// until no notifier is alive. Woken after the call that ends last ([`CallEnd::Joined`]); the
-    /// row keeps its slot until `take` gives it back. Nothing where no join was said: the call that
-    /// ends last lets the row go itself.
+    /// The one join of every wait on a call in flight (D1.6): return once `held` answers `false`,
+    /// asked with no lock of the session held, and again each time something a wait waits on is
+    /// let go of (`Deliveries::tell_let_go`): a row's last call, a periodic job's run, a row the
+    /// close took. At once on a thread that delivers for the session now, as the call waited for
+    /// may be below on its own stack (C3a), and where every call runs on the caller's thread.
+    // Out of line: every wait of the session's calls is this one body.
+    #[inline(never)]
+    fn join(&self, held: &mut dyn FnMut() -> bool) {
+        #[cfg(feature = "threads")]
+        if self.joins() {
+            self.deliveries.wait_let_go(held);
+        }
+        #[cfg(not(feature = "threads"))]
+        let _ = held;
+    }
+
+    /// Return once the row an undeclaration joined has no call running ([`Self::join`]), then let
+    /// it go with `take` under the session's lock and drop it after: the undeclaration returns
+    /// after its row's calls and its callback's drop (P11), as zenoh-pico's undeclare waits on its
+    /// row's sync group until no notifier is alive. Woken after the call that ends last
+    /// ([`CallEnd::Joined`]); the row keeps its slot until `take` gives it back. Nothing where no
+    /// join was said: the call that ends last lets the row go itself.
     #[cfg(feature = "threads")]
     fn let_go_when_joined<R>(
         &self,
@@ -14640,7 +14672,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let Some(joined) = joined else {
             return;
         };
-        self.deliveries.wait_let_go(|| joined.running());
+        self.join(&mut || joined.running());
         let row = {
             let mut guard = self.core.lock_called();
             take(tables_mut(&mut guard.0.session.app))
@@ -16449,24 +16481,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> wz_capi_port::Tic
     #[cfg(feature = "ticker")]
     #[inline(never)]
     fn stop_ticker(&self, id: TickerId) {
-        let word = ticker::runner_word();
         // Read whether or not the session closed: a job a close found running keeps its row
         // until its runner lets it go (`Tickers::take_all`).
-        let stopped = self.core.lock_called().0.engine.tickers.stop(id, word);
+        let stopped = self.core.lock_called().0.engine.tickers.stop(id);
         match stopped {
             // Let go of with no lock held, as a run's end lets a job go: the job, then its row's
             // hold of the column that owns it.
             ticker::Stopped::Taken(tick, _hold) => drop(tick),
-            // A run on another thread: waited for until its runner has let the job go and told so,
-            // unless this thread delivers for the session, whose call the run may be waiting for.
-            // Where every call runs on one thread, a job runs only below this call on its stack.
-            #[cfg(feature = "threads")]
-            ticker::Stopped::Running if !self.deliveries.delivers_here() => {
-                self.deliveries
-                    .wait_let_go(|| self.core.lock_called().0.engine.tickers.holds(id));
+            // A run in flight: joined until its runner has let the job go and told so, at once
+            // inside its own run or another delivery of the session, where the run's end lets it
+            // go.
+            ticker::Stopped::Running => {
+                self.join(&mut || self.core.lock_called().0.engine.tickers.holds(id));
             }
-            // Inside its own run, or not held: the run's end lets it go.
-            _ => {}
+            ticker::Stopped::Not => {}
         }
     }
 }

@@ -1085,7 +1085,10 @@ pub enum DatagramPath {
     FragmentHeld,
     /// The unit was a reliable `Fragment` that would open a chain the session's pool has no
     /// buffer for, on a link that keeps no datagram to read on from: the session was closed before
-    /// the fragment's SN gate took it, rather than the message lost while the link went on.
+    /// the fragment's SN gate took it, rather than the message lost while the link went on. Where
+    /// the face rejoins its messages in its own buffers (`crate::face_rejoin`), a first
+    /// `Fragment` of either reliability that found no buffer free, past its gates: the session was
+    /// closed, as zenoh-pico drops a peer whose buffer it cannot allocate.
     FragmentClosed,
     /// The unit was not read at all: the Router its session's links share was not lent to this
     /// receive (`crate::unicast_rx::RouterLend`), outside the session's step or inside another
@@ -1740,6 +1743,56 @@ where
     S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
     P: crate::reassembly_dispatch::ChainPeers,
 {
+    dispatch_datagram_staged_in(datagram, actions, engine, reader, reasm, now_ms, on_event)
+}
+
+/// [`dispatch_datagram_reassembling_in`] for a receive whose fragments rejoin in its face's own
+/// buffers (`rejoin`, one for each reliability, `crate::face_rejoin`) rather than in a Router:
+/// every unit takes the same path, and a `Fragment` that passed its gates is read into its
+/// channel's buffer where its unit lies, the message it completes walked where the buffer holds it.
+#[cfg(feature = "reassembly")]
+pub fn dispatch_datagram_rejoining_in<
+    R,
+    T,
+    const SLOTS: usize,
+    const CAP: usize,
+    S,
+    F: crate::driver_loop::EventSink + ?Sized,
+>(
+    datagram: LentDatagram<'_>,
+    actions: &SessionLinkActions<R, T>,
+    engine: &mut SessionEngine<R, T>,
+    reader: &mut DatagramReader,
+    rejoin: &mut crate::face_rejoin::FaceRejoin<SLOTS, CAP, S>,
+    now_ms: u64,
+    on_event: &mut F,
+) -> DatagramPath
+where
+    R: SessionRuntime,
+    T: TimeSource,
+    S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
+{
+    dispatch_datagram_staged_in(datagram, actions, engine, reader, rejoin, now_ms, on_event)
+}
+
+/// The dispatch of a datagram whose fragments `stage` takes ([`UnitStage`]): its bytes counted,
+/// a compressed batch inflated, then each unit dispatched where it lies.
+#[cfg(feature = "reassembly")]
+#[inline(always)]
+fn dispatch_datagram_staged_in<
+    R: SessionRuntime,
+    T: TimeSource,
+    G: UnitStage<R, T>,
+    F: crate::driver_loop::EventSink + ?Sized,
+>(
+    datagram: LentDatagram<'_>,
+    actions: &SessionLinkActions<R, T>,
+    engine: &mut SessionEngine<R, T>,
+    reader: &mut DatagramReader,
+    stage: &mut G,
+    now_ms: u64,
+    on_event: &mut F,
+) -> DatagramPath {
     let (unit, frame) = datagram.parts();
     // A link that keeps its datagram, as [`dispatch_datagram`] reads it.
     #[cfg(feature = "alloc")]
@@ -1766,7 +1819,7 @@ where
             may_stop: kept,
             received_ms: now_ms,
         };
-        dispatch_unit(unit, frame, step, actions, engine, &mut *reasm, on_event)
+        dispatch_unit(unit, frame, step, actions, engine, &mut *stage, on_event)
     });
     #[cfg(all(feature = "alloc", feature = "transport-compression"))]
     if inflated.is_some() {
@@ -1810,6 +1863,159 @@ where
     ) {
         abort_rejected_channel(self, actions, priority, reliable);
     }
+}
+
+/// The stage of a receive whose fragments rejoin in its face's own buffers
+/// ([`dispatch_datagram_rejoining_in`]): a fragment read into its channel's buffer where its unit
+/// lies, and the partial message of a channel whose `Frame` the SN gate dropped given back.
+#[cfg(feature = "reassembly")]
+impl<R, T, const SLOTS: usize, const CAP: usize, S> UnitStage<R, T>
+    for crate::face_rejoin::FaceRejoin<SLOTS, CAP, S>
+where
+    R: SessionRuntime,
+    T: TimeSource,
+    S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
+{
+    fn fragment<F: crate::driver_loop::EventSink + ?Sized>(
+        &mut self,
+        unit: &[u8],
+        head: (
+            crate::inbound::FragmentHead<crate::inbound::InPlaceExtChain>,
+            usize,
+        ),
+        step: UnitStep,
+        actions: &SessionLinkActions<R, T>,
+        engine: &mut SessionEngine<R, T>,
+        on_event: &mut F,
+    ) -> (DatagramPath, usize, bool) {
+        fragment_in_face(unit, head, step, actions, engine, self, on_event)
+    }
+
+    fn frame_dropped(
+        &mut self,
+        _actions: &SessionLinkActions<R, T>,
+        priority: crate::qos::Priority,
+        reliable: bool,
+    ) {
+        self.clear_channel(reliable, priority);
+    }
+}
+
+/// The admissible `Fragment` at the front of a unit, read into its face's buffer for its
+/// reliability from where it lies ([`dispatch_datagram_rejoining_in`]), in zenoh-pico's order: the
+/// channel's gates first, a fragment they drop clearing the channel's buffer; then the buffer's own
+/// checks (`FaceRejoin::fragment`), and the message a last fragment completes walked where the
+/// buffer holds it. A first fragment that finds no buffer free closes the session, as zenoh-pico
+/// drops a peer whose buffer it cannot allocate, rather than reading on past a lost message.
+// Cold and out of line, as `fragment_in_place` is: a datagram's unit is a Frame on the traffic's
+// path.
+#[cfg(feature = "reassembly")]
+#[cold]
+#[inline(never)]
+fn fragment_in_face<
+    R,
+    T,
+    const SLOTS: usize,
+    const CAP: usize,
+    S,
+    F: crate::driver_loop::EventSink + ?Sized,
+>(
+    unit: &[u8],
+    (head, payload_at): (
+        crate::inbound::FragmentHead<crate::inbound::InPlaceExtChain>,
+        usize,
+    ),
+    step: UnitStep,
+    actions: &SessionLinkActions<R, T>,
+    engine: &mut SessionEngine<R, T>,
+    rejoin: &mut crate::face_rejoin::FaceRejoin<SLOTS, CAP, S>,
+    on_event: &mut F,
+) -> (DatagramPath, usize, bool)
+where
+    R: SessionRuntime,
+    T: TimeSource,
+    S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
+{
+    use crate::face_rejoin::{FaceFragment, Rejoin};
+    let priority = head.priority();
+    let markers = head.markers();
+    let crate::inbound::FragmentHead {
+        reliable, sn, more, ..
+    } = head;
+    let gates = HeadGates {
+        head: crate::peer_rx::RxHead {
+            priority,
+            reliable,
+            sn,
+        },
+        received_ms: step.received_ms,
+    };
+    match admit_head_in_place(actions, engine, gates, on_event) {
+        HeadAdmission::Admitted => {}
+        HeadAdmission::Dropped => {
+            rejoin.clear_channel(reliable, priority);
+            return (DatagramPath::FragmentInPlace, unit.len(), false);
+        }
+        HeadAdmission::Ended => return (DatagramPath::FragmentInPlace, unit.len(), false),
+    }
+    on_event.fragment(crate::driver_loop::InPlaceFragment::of_head(
+        unit, payload_at, &head,
+    ));
+    // What the handshake settled, read off the receive state the admitted Open wrote it in: the
+    // markers rule and the SN ring; and the session's configured message bound.
+    let fragment = FaceFragment {
+        reliable,
+        sn,
+        more,
+        priority,
+        markers: actions.rx_fragment_markers().then_some(markers),
+        payload: unit.get(payload_at..).unwrap_or_default(),
+    };
+    let ring = crate::sn::to_wire(actions.rx_ring());
+    let max_bytes = actions.params.link_rx.max_message_size;
+    // A rejoined message's records count nothing: its fragments were counted as they came.
+    #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+    let mut count_none = |_: &crate::network_message::RecordClass<'_>| {};
+    // The session's namespace strips each rejoined record's key, as a `Frame`'s.
+    #[cfg(feature = "routing-namespace")]
+    let mut admit = crate::session_actions::NamespaceAdmit(actions);
+    let face = crate::driver_loop::ChainFace::new(
+        actions.chain_rules(),
+        None,
+        // A rejoined message that does not decode is reported and dropped; the session goes on.
+        true,
+        #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+        &mut count_none,
+    );
+    #[cfg(feature = "routing-namespace")]
+    let face = face.with_admission(&mut admit);
+    let mut dropped_by_decode = None;
+    let rejoined = rejoin.fragment(fragment, ring, max_bytes, |chain| {
+        dropped_by_decode = crate::driver_loop::walk_rejoined(
+            chain,
+            (reliable, sn, priority),
+            face,
+            &mut *on_event,
+        );
+    });
+    if rejoined.rejoin == Rejoin::NoBuffer {
+        step_session(
+            engine,
+            crate::session_fsm_unicast::SessionFsmUnicastEvent::SessionClose,
+        );
+        return (DatagramPath::FragmentClosed, unit.len(), false);
+    }
+    if let Some(parse_err) = dropped_by_decode {
+        on_event.event(crate::driver_loop::IterationEvent::Poll(
+            &DriverLoopOutcome::ParseError(parse_err),
+        ));
+    }
+    if let Some(reason) = rejoined.dropped {
+        on_event.event(crate::driver_loop::IterationEvent::ReassemblyDropped(
+            reason,
+        ));
+    }
+    (DatagramPath::FragmentInPlace, unit.len(), false)
 }
 
 /// The chain key's peer half of the fragments the link of `actions` carries: where the link's

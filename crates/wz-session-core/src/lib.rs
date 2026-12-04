@@ -2276,6 +2276,11 @@ pub mod chain_loss;
 #[cfg(feature = "reassembly")]
 pub mod reassembly_dispatch;
 
+// A face's fragments rejoined in zenoh-pico's shape, one buffer for each reliability, where an
+// engine names no reassembly Router. Gated with the drop reasons it reports, the driver loop's.
+#[cfg(all(feature = "reassembly", feature = "storage-profile"))]
+pub mod face_rejoin;
+
 /// SCE-generated active scouting state machine (R311ik). The emit comes
 /// from `sources/session/scouting.scxml`; R311y22b: COMMITTED at
 /// `out/wz-session-core/scouting_sm.rs`, `include!`-ed from there (regenerated

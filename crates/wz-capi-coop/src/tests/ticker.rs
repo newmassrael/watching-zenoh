@@ -363,3 +363,72 @@ fn a_job_that_stops_itself_inside_its_run_is_let_go_of_after_it() {
     SessionDrive::read(&*engine, false).expect("the session is open");
     assert_eq!(runs.load(Ordering::SeqCst), 1, "a stopped job runs no more");
 }
+
+/// A job stopped on a thread that no call of the session runs on, while a step runs it on another,
+/// is joined: the stop returns after the run has ended and the job was let go of. The CONTROL is
+/// the stop while the run is held inside: not returned, the job standing. Turned red by a stop that
+/// returns while its job still runs, or before its runner let the job go.
+#[cfg(feature = "threads")]
+#[test]
+fn a_stop_on_another_thread_returns_after_the_run_and_the_jobs_drop() {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::mpsc::{channel, RecvTimeoutError};
+    use std::time::Duration;
+
+    let router = super::Router::start(CatchAll::None);
+    let engine = super::open(&router);
+    let held = Arc::new(());
+    let entered = Arc::new(AtomicBool::new(false));
+    let (release, released) = channel::<()>();
+    let released = Mutex::new(released);
+    let (kept, ran) = (held.clone(), entered.clone());
+    let id = engine
+        .start_ticker(
+            1,
+            Tick::shared(move || {
+                let _ = &kept;
+                ran.store(true, Ordering::SeqCst);
+                let _ = released
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(5));
+                true
+            }),
+        )
+        .expect("the engine runs periodic jobs");
+    let stepping = {
+        let (engine, entered) = (engine.clone(), entered.clone());
+        std::thread::spawn(move || {
+            while !entered.load(Ordering::SeqCst) {
+                let _ = SessionDrive::read(&*engine, false);
+            }
+        })
+    };
+    while !entered.load(Ordering::SeqCst) {
+        std::thread::yield_now();
+    }
+    let (returned, stopped) = channel::<usize>();
+    let stopping = {
+        let (engine, job) = (engine.clone(), Arc::downgrade(&held));
+        std::thread::spawn(move || {
+            engine.stop_ticker(id);
+            let _ = returned.send(job.strong_count());
+        })
+    };
+    assert_eq!(
+        stopped.recv_timeout(Duration::from_millis(200)),
+        Err(RecvTimeoutError::Timeout),
+        "CONTROL: the stop waits while the job runs"
+    );
+    assert_eq!(Arc::strong_count(&held), 2, "CONTROL: the job stands");
+    release.send(()).expect("the job waits for its release");
+    assert_eq!(
+        stopped
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the run's end woke the stop"),
+        1,
+        "the job was let go of before the stop returned"
+    );
+    stopping.join().expect("the stop returns");
+    stepping.join().expect("the step returns");
+}

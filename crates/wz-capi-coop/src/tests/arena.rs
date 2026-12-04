@@ -24,7 +24,9 @@ use wz_session_core::limit_binding::{LimitValue, Quota, UnlentRows};
 use wz_session_core::limits::{SessionLimits, CAPACITY_LIMITS, SESSION_LIMITS};
 use wz_session_core::policy::SessionPolicy;
 
-use super::entity_tables::{lowered, open_under};
+use super::entity_tables::lowered;
+#[cfg(any(feature = "liveliness", feature = "reassembly-router"))]
+use super::entity_tables::open_under;
 use super::sim::{each_seed, SetClock, Sim, SimEngine, SimLinks, STAND_IN_AT};
 use super::{client_config, CatchAll, Command};
 #[cfg(not(wz_on_use))]
@@ -1623,6 +1625,7 @@ fn the_arenas_reassembly_bytes_are_the_pool_times_a_buffer_whatever_the_faces() 
 /// buffer back the next chain begins, uncounted. The CONTROL is a session at the build's count,
 /// where the same second chain begins. Turned red by an open that lends the table at the build's
 /// count whatever the config states, or a refusal the staging does not count.
+#[cfg(feature = "reassembly-router")]
 #[test]
 fn a_session_rejoins_as_many_chains_at_once_as_its_config_states() {
     use wz_session_core::extfragment::FragmentMarkers;

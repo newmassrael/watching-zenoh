@@ -2210,6 +2210,7 @@ fn a_read_step_reads_the_clock_once_and_takes_the_session_for_its_wait_and_its_s
 /// deadline, though no link's receive sweeps it, and not before: a step at once leaves a chain
 /// staged now on the Router's epoch open, as one measured on another epoch would not be. The
 /// CONTROL is the chain, open when it is begun.
+#[cfg(feature = "reassembly-router")]
 #[test]
 fn the_sessions_step_ends_a_chain_past_its_deadline() {
     use wz_session_core::extfragment::FragmentMarkers;
@@ -5462,9 +5463,12 @@ mod entity_tables;
 #[cfg(all(feature = "std", debug_assertions))]
 mod face_order;
 // Each face's Router, where the read steps each face's pump itself and takes faces beside the dial
-// role's.
-#[cfg(feature = "listen")]
+// role's, and a link's fragments rejoin in it.
+#[cfg(all(feature = "listen", feature = "reassembly-router"))]
 mod face_routers;
+// Each link's fragments rejoined in buffers of its own, where no Router rejoins them.
+#[cfg(all(feature = "listen", not(feature = "reassembly-router")))]
+mod face_rejoin;
 #[cfg(all(
     feature = "listen",
     feature = "query",

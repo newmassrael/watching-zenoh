@@ -2321,7 +2321,7 @@ impl Sim {
     /// Have the world's links keep no datagram from now on (`SessionDatagramLink::keeps_input`):
     /// a read that stops part-way cannot read on from where it stopped, as on a link that receives
     /// into no buffer of its own.
-    #[cfg(feature = "listen")]
+    #[cfg(all(feature = "listen", feature = "reassembly-router"))]
     pub(super) fn links_keep_nothing(&self) {
         WORLD.with(|world| world.keeps_nothing.set(true));
     }
