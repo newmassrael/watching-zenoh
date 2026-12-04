@@ -4,15 +4,22 @@
 //! `literal-wire-flag`: a wire flag composed into a header in `crates/wz-capture` is a named
 //! `wire_const`, not a hex literal.
 //!
-//! The port of `scripts/lib/literal_wire_flag_lint.py`, whose docstring states the defect, why
-//! a static scan, and the scope (the sites elsewhere are counted and printed, not gated). Its
-//! output is that script's, byte for byte, on a tree where the two readers agree.
+//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! literal_wire_flag_lint`. It is the port of the script of the same name, whose output it gave
+//! byte for byte; that script is deleted, and the rule is this file's.
+//!
+//! # The rule
+//!
+//! A wire flag composed into a header in `crates/wz-capture` is a named `wire_const`, not a hex
+//! literal, since a literal hides which bit it sets and lets a constant and a literal stand for one
+//! bit side by side. The scope is the capture crate; the sites elsewhere in the workspace are
+//! counted and printed on every run, not gated, so the scope is never mistaken for the whole.
 //!
 //! The script reads no argument and has no `--selftest`: whatever its argv, it runs the check.
 //! So this gate's `main` runs the check for any argv, and its `selftest` is the check too; the
 //! rules are driven over fixtures by the cargo tests below.
 //!
-//! Deliberate differences:
+//! # Differences from the script
 //!
 //! 1. The files are the corpus's `.rs` files under each tree: tracked, and untracked but not
 //!    ignored. The script walks the disk (`rglob`), so it also reads ignored files there.
@@ -131,6 +138,10 @@ impl Gate for LiteralWireFlagLint {
         "scripts/lib/literal_wire_flag_lint.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &[]
     }
@@ -153,6 +164,12 @@ impl Gate for LiteralWireFlagLint {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "literal_wire_flag_lint");
+    }
 
     fn tree(extra: &[(&str, &str)]) -> Corpus {
         let mut files: Vec<(String, String)> = (0..MIN_FILES)

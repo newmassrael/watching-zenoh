@@ -4,10 +4,20 @@
 //! `platform-trigger-paths`: the platform workflow's `on.push.paths` covers every workspace
 //! package its lane crates build.
 //!
-//! The port of `scripts/lib/platform_trigger_paths_gate.py`, whose docstring states the defect,
-//! what is derived and what is not claimed.
+//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! platform_trigger_paths_gate`. It is the port of the script of the same name, whose output it
+//! gave byte for byte; that script is deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! The platform lane runs when a crate it builds changes. The lane's own crates are the
+//! `crates/<dir>/**` entries of `.github/workflows/platform.yml`'s `on.push.paths`; every workspace
+//! package in their normal, build and dev dependency trees (`cargo tree -e normal,build,dev`) must
+//! be covered by a listed path, and a submodule carrying a crate is covered by its root. A required
+//! directory with no covering path is a finding naming the line to add; no lane crate, or a tree
+//! walk that fails, is a failure.
+//!
+//! # Differences from the script
 //!
 //! 1. The workflow is the corpus's file, and `cargo metadata` and `cargo tree` are the corpus's
 //!    runs ([`Corpus::cargo_metadata`], [`Corpus::cargo_tree`]), each run once per process; the
@@ -576,6 +586,10 @@ impl Gate for PlatformTriggerPaths {
         "scripts/lib/platform_trigger_paths_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn cli(&self) -> Cli {
         CLI
     }
@@ -600,6 +614,12 @@ impl Gate for PlatformTriggerPaths {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "platform_trigger_paths_gate");
+    }
 
     #[test]
     fn platform_trigger_paths_selftest_holds() {

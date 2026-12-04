@@ -4,11 +4,20 @@
 //! `transport-stats-surface`: the `transport-stats` counter surface is upstream's, read from
 //! upstream's own `stats_default!` declarations at the pin and from wz's `DirectionReport`.
 //!
-//! The port of `scripts/lib/transport_stats_surface_gate.py`, whose docstring ([`DOC`]) states
-//! why both sides are derived and why an empty population fails. The pinned checkout is the one
-//! [`upstream_citation_anchor_gate`] resolves, and the pin is the tree's `UPSTREAM_VERSION`.
+//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! transport_stats_surface_gate`. It is the port of the script of the same name, whose output it
+//! gave byte for byte; that script is deleted, and the rule is this file's. The pinned checkout is
+//! the one [`upstream_citation_anchor_gate`] resolves, and the pin is the tree's
+//! `UPSTREAM_VERSION`.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! The `transport-stats` counter surface is upstream's, and stays so after upstream moves. Both
+//! sides are derived: upstream's from its own `stats_default!` declarations inside `init_stats` at
+//! the pin, wz's from its `DirectionReport`. A counter or a label split on one side and not the
+//! other is a finding, and an empty population on either side fails.
+//!
+//! # Differences from the script
 //!
 //! 1. The selftest's two checkout arms hand the fixture root to the resolver as an argument; the
 //!    script sets `WZ_ZENOH_SRC` around the call and restores it.
@@ -556,6 +565,10 @@ impl Gate for TransportStatsSurface {
         "scripts/lib/transport_stats_surface_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check(&self, cx: &Context) -> Report {
         cmd_check(cx, false)
     }
@@ -584,6 +597,12 @@ impl Gate for TransportStatsSurface {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "transport_stats_surface_gate");
+    }
 
     #[test]
     fn transport_stats_surface_gate_cases_hold() {

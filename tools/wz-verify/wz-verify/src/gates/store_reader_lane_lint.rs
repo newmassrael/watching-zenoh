@@ -4,16 +4,24 @@
 //! `store-reader-lane`: every script that reads the atomic store runs in a lane whose hosted job
 //! provisions `mnemosyne-cli` and arms the lane's `WZ_*_REQUIRE`.
 //!
-//! The port of `scripts/lib/store_reader_lane_lint.py`, whose docstring states the class, what
-//! is asserted, why the lane map's edges are invocations and the two ways to read the store
-//! outside a lane. Its output is that script's, byte for byte, on a tree where the two readers
-//! agree.
+//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! store_reader_lane_lint`. It is the port of the script of the same name, whose output it gave
+//! byte for byte; that script is deleted, and the rule is this file's.
+//!
+//! # The rule
+//!
+//! A gate that reads the atomic store runs on a hosted job that installs `mnemosyne-cli`. Store
+//! readers are found by content (a script that names `mnemosyne-cli`, the sidecar path or the
+//! shared `inventory_kinds` predicate); the lane that runs each is resolved through
+//! `scripts/run-ci.sh`, and that lane must appear in `.github/workflows/ci.yml` in a job that runs
+//! `install-mnemosyne-cli.sh`, with its step setting a `WZ_*_REQUIRE`, so that a missing tool fails
+//! rather than skips.
 //!
 //! The script reads no argument: whatever its argv, it runs the check, and it has no
 //! `--selftest`. So this gate's `main` runs the check for any argv, and its `selftest` is the
 //! check too; the rules are driven over fixtures by the cargo tests below.
 //!
-//! Deliberate differences:
+//! # Differences from the script
 //!
 //! 1. The scripts (`scripts/*.sh`, `scripts/*.py`, `scripts/lib/*`) and the hooks
 //!    (`.githooks/*`) are the corpus's: tracked, and untracked but not ignored. The script globs
@@ -33,8 +41,6 @@ use crate::gate::{Context, Gate, Report, HOSTED_WORKFLOWS};
 
 /// What makes a script a store reader.
 const STORE_MARKERS: [&str; 3] = ["mnemosyne-cli", "workspace.atomic.json", "inventory_kinds"];
-/// This file, which names its own vocabulary.
-const SELF: &str = "store_reader_lane_lint.py";
 /// `mnemosyne-cli` inside these is the installer naming what it installs.
 const NOT_A_READ: [&str; 2] = ["install-mnemosyne-cli", "verify-mnemosyne"];
 /// The drivers, which name every gate by construction.
@@ -272,7 +278,6 @@ fn check(corpus: &Corpus) -> Result<Report, String> {
     let mut readers = Vec::new();
     for name in tree.known.keys() {
         if DRIVERS.contains(&name.as_str())
-            || name == SELF
             || INSTALLER_PREFIXES.iter().any(|p| name.starts_with(p))
         {
             continue;
@@ -447,6 +452,10 @@ impl Gate for StoreReaderLaneLint {
         "scripts/lib/store_reader_lane_lint.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &[]
     }
@@ -469,6 +478,12 @@ impl Gate for StoreReaderLaneLint {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "store_reader_lane_lint");
+    }
 
     const RUNCI_TEXT: &str = "#!/usr/bin/env bash\n\
         layer_a5() {\n    python3 scripts/lib/store_gate.py --check\n    # python3 scripts/lib/noted.py\n}\n\

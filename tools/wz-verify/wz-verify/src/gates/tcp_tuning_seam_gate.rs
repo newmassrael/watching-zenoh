@@ -4,11 +4,19 @@
 //! `tcp-tuning-seam`: a function that produces a TCP socket for a wz link reaches the per-link
 //! TCP tuning.
 //!
-//! The port of `scripts/lib/tcp_tuning_seam_gate.py`, whose docstring (the `--help` text, held
-//! here byte for byte as `DOC`) states the producer and consumer discriminator, the
-//! reachability walk rooted at `set_nodelay(` and the per-item opt-out.
+//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! tcp_tuning_seam_gate`. It is the port of the script of the same name, whose output it gave byte
+//! for byte; that script is deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! A function that produces a TCP socket for a wz link reaches the per-link TCP tuning, as upstream
+//! sets `TCP_NODELAY` in each link family's shared constructor
+//! (`io/zenoh-links/zenoh-link-tcp/src/unicast.rs` @ `socket.set_nodelay(true)`). A producer, told
+//! from a consumer by the discriminator the gate holds, must reach the tuning through a walk rooted
+//! at `set_nodelay(`, or carry the per-item opt-out with its reason.
+//!
+//! # Differences from the script
 //!
 //! 1. The sources are the tracked files of the crate's `src`, where the script globs the disk:
 //!    an untracked file is not read. A `--root` other than the context's is read as a work tree
@@ -669,6 +677,10 @@ impl Gate for TcpTuningSeam {
         "scripts/lib/tcp_tuning_seam_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &[]
     }
@@ -708,6 +720,12 @@ impl Gate for TcpTuningSeam {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "tcp_tuning_seam_gate");
+    }
 
     fn tree(files: &[(&str, &str)]) -> Vec<(String, String)> {
         files

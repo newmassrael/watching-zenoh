@@ -4,12 +4,19 @@
 //! `unsequenced_probe_lint`: no C probe passes one object as a bare `&x` out-parameter and
 //! reads it through a loan accessor in the same full expression.
 //!
-//! The port of `scripts/lib/unsequenced_probe_lint.py`, whose docstring says why C's
-//! unspecified argument order let two arms print the same stack junk, what is in scope (the
-//! `r#"..."#` literals of `crates/**/*.rs` that hold `#include`, and `crates/**/*.c`), and how
-//! statements are cut.
+//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! unsequenced_probe_lint`. It is the port of the script of the same name, whose output it gave
+//! byte for byte; that script is deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! A C probe must not construct and read one object in one full expression: C leaves the order of a
+//! call's arguments unspecified, so a read through `*_loan(&x)` or `*_loan_mut(&x)` beside a bare
+//! `&x` out-parameter of the same `x` may see the object before the constructor writes it. Each
+//! such pair in a C probe embedded in the tests is a finding; the constructor goes on its own
+//! statement.
+//!
+//! # Differences from the script
 //!
 //! 1. The sources are the corpus's files under `crates/` (tracked, and untracked ones git does
 //!    not ignore), the `.rs` ones then the `.c` ones, each in path-component order as the
@@ -258,6 +265,10 @@ impl Gate for UnsequencedProbeLint {
         "scripts/lib/unsequenced_probe_lint.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &[]
     }
@@ -301,6 +312,12 @@ impl Gate for UnsequencedProbeLint {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "unsequenced_probe_lint");
+    }
 
     #[test]
     fn unsequenced_probe_lint_controls_hold() {

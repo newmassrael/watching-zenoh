@@ -4,13 +4,24 @@
 //! `script-exercise-census`: every script under `scripts/` is exercised by a lane, or a row says why
 //! no lane runs it.
 //!
-//! The port of `scripts/lib/script_exercise_census.py`, whose docstring states the population, the
-//! four classes and what the reader does not see. A python script's imports are read with
-//! `wz_corpus::pyparse` (the script's `ast.parse`), its subprocess calls with
-//! `round_fed_gate_reach::module_invocations` (the module the script imports for them), and every
+//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! script_exercise_census`. It is the port of the script of the same name, whose output it gave
+//! byte for byte; that script is deleted, and the rule is this file's. A python script's imports
+//! are read with `wz_corpus::pyparse` (the script's `ast.parse`), its subprocess calls with
+//! `round_fed_gate_reach::module_invocations` (the reader the script imported for them), and every
 //! pattern with `pyre`.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! Every script under `scripts/` is exercised by a lane, or a row says why no lane runs it. The
+//! population is every tracked file under `scripts/` that is a `.py` or `.sh` script, or an
+//! executable with a shebang, but a vendored path or a generated file. Each is in exactly one
+//! class: run (by a non-comment line of `scripts/run-ci.sh`, a workflow's run step or a composite
+//! action's), selftested by such a line, imported or called by an exercised script, or declared
+//! with a reason; a script in none is a finding, and so is a declaration for a script that is
+//! exercised or gone.
+//!
+//! # Differences from the script
 //!
 //! 1. The tracked paths and their texts are the corpus's (`Corpus::entries`, the content of each
 //!    blob), where the script runs `git ls-files` and reads each file from the disk: a tracked file
@@ -786,7 +797,7 @@ fn findings(classes: &Classes, declared: &Declared, roots: &[String]) -> Vec<Str
                  RUN or SELFTESTED python script imports it) and not DECLARED. Enter one: run \
                  it from a lane, add a Layer C0 leg that runs its --selftest, import it from a \
                  script a lane exercises, or add a DECLARED row in \
-                 scripts/lib/script_exercise_census.py with the reason no lane runs it and the \
+                 tools/wz-verify/wz-verify/src/gates/script_exercise_census.rs with the reason no lane runs it and the \
                  owner action that does."
             ));
         }
@@ -1158,6 +1169,10 @@ impl Gate for ScriptExerciseCensus {
         "scripts/lib/script_exercise_census.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn cli(&self) -> Cli {
         CLI
     }
@@ -1198,6 +1213,12 @@ impl Gate for ScriptExerciseCensus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "script_exercise_census");
+    }
 
     fn known(paths: &[&str]) -> BTreeSet<String> {
         paths.iter().map(|p| p.to_string()).collect()

@@ -7,8 +7,7 @@
 //!
 //! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
 //! round_fed_gate_reach`. It is the port of the script of the same name, whose output it gave byte
-//! for byte; the script now keeps only `module_invocations`, the reader of a Python gate's
-//! subprocess calls that the script exercise census imports, and the rule is this file's.
+//! for byte; that script is deleted, and the rule is this file's.
 //! `DEFERRED` is the table of deferrals the hook does not run, each with its measured reason.
 //!
 //! # The rule

@@ -3,11 +3,20 @@
 
 //! `multicast-address-collision`: no two tests join the same multicast `(group, port)`.
 //!
-//! The port of `scripts/lib/multicast_address_collision_gate.py`, whose docstring states the
-//! defect, the predicate and what is deferred. The population is every integration-test source
-//! of the workspace (`pylib::test_sources::workspace_files`), read through the corpus.
+//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! multicast_address_collision_gate`. It is the port of the script of the same name, whose output
+//! it gave byte for byte; that script is deleted, and the rule is this file's. The population is
+//! every integration-test source of the workspace (`pylib::test_sources::workspace_files`), read
+//! through the corpus.
 //!
-//! Differences:
+//! # The rule
+//!
+//! No two tests join the same multicast `(group, port)`: a datagram sent to a group reaches every
+//! socket on the host that joined it, and cargo runs tests and test binaries concurrently. The
+//! population is every integration-test source of the workspace; an address two tests join is a
+//! finding.
+//!
+//! # Differences from the script
 //! 1. The test sources are the corpus's (`pylib::test_sources`, difference 1).
 
 use std::collections::BTreeMap;
@@ -325,6 +334,10 @@ impl Gate for MulticastAddressCollision {
         "scripts/lib/multicast_address_collision_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &[]
     }
@@ -378,6 +391,12 @@ impl Gate for MulticastAddressCollision {
 mod tests {
     use super::{binds_text, run, selftest_failures, SELFTEST_SRC};
     use wz_corpus::Corpus;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "multicast_address_collision_gate");
+    }
 
     #[test]
     fn multicast_address_collision_resolves_each_scope() {

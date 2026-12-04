@@ -3,14 +3,22 @@
 
 //! `mcast-egress-callers`: who can attach a multicast egress group, and under which feature.
 //!
-//! The port of `scripts/lib/mcast_egress_callers_gate.py`. The population is every call of
-//! `attach_mcast_group` in a `.rs` file of the tree and its definition, read in the code alone
-//! (a call spelled in a literal, as this port's own fixtures spell them, is data); a production call must be
-//! under `router-multicast-faces` or a feature of its own crate that turns it on (read from
-//! `cargo metadata`, by closure), and the definition must be declared behind the atom. The
-//! script's docstring states why the entry point and not the whole plane.
+//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! mcast_egress_callers_gate`. It is the port of the script of the same name, whose output it gave
+//! byte for byte; that script is deleted, and the rule is this file's.
 //!
-//! Differences:
+//! # The rule
+//!
+//! Who can attach a multicast egress group, and under which feature, is graded, because a residual
+//! of the `router-multicast-faces` atom was withdrawn on that partition. The population is every
+//! call of `attach_mcast_group` in a `.rs` file of the tree, and its definition, read in the code
+//! alone (a call spelled in a literal, as this port's own fixtures spell them, is data): a
+//! production call must be under `router-multicast-faces` or under a feature of its own crate that turns it on
+//! (read from `cargo metadata`, by closure), and the definition must be declared behind the atom.
+//! The entry point is watched rather than the whole plane, which unit tests exercise under
+//! `transport-multicast` alone.
+//!
+//! # Differences from the script
 //! 1. The population is the corpus's `.rs` files, where the script lists `git ls-files '*.rs'`:
 //!    a corpus that holds untracked files reads them too. Files are visited in byte order of
 //!    their paths, as git lists them.
@@ -746,6 +754,10 @@ impl Gate for McastEgressCallersGate {
         "scripts/lib/mcast_egress_callers_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &[]
     }
@@ -793,6 +805,12 @@ impl Gate for McastEgressCallersGate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "mcast_egress_callers_gate");
+    }
 
     #[test]
     fn mcast_egress_callers_gate_selftest_has_no_failure() {

@@ -4,10 +4,19 @@
 //! `windows-longpaths`: every hosted job that may run on Windows lets git write long paths
 //! before it checks out.
 //!
-//! The port of `scripts/lib/windows_longpaths_gate.py`, whose docstring ([`DOC`]) states the rule
-//! and how a job is told to run on Windows.
+//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! windows_longpaths_gate`. It is the port of the script of the same name, whose output it gave
+//! byte for byte; that script is deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! Every hosted job that may run on Windows lets git write long paths before it checks out. A job
+//! may run on Windows when its `runs-on` names windows, or when `runs-on` is an expression and the
+//! job's own text names a Windows runner image; such a job that checks out (`actions/checkout`)
+//! must run `git config --system core.longpaths true` before its first checkout. The workflows are
+//! read as text: the job blocks are the two-space keys under `jobs:`.
+//!
+//! # Differences from the script
 //!
 //! 1. The workflows are the corpus's `.yml` files directly under `.github/workflows`: a work
 //!    tree's untracked files git does not ignore are among them, as they are among the script's
@@ -295,6 +304,10 @@ impl Gate for WindowsLongpaths {
         "scripts/lib/windows_longpaths_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &["--check"]
     }
@@ -344,6 +357,12 @@ mod tests {
     use crate::gate::{Context, Gate};
     use std::path::PathBuf;
     use wz_corpus::Corpus;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "windows_longpaths_gate");
+    }
 
     #[test]
     fn windows_longpaths_gate_selftest_holds() {

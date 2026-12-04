@@ -4,13 +4,21 @@
 //! `replication-fingerprint-recipe`: the storage-replication configuration fingerprint recipe,
 //! derived from the pinned zenoh source and from wz's own, compared input by input.
 //!
-//! The port of `scripts/lib/replication_fingerprint_recipe_gate.py`, whose docstring (the
-//! description below, copied byte for byte with its citations) states the defect, why the pin
-//! side is the subject, and the four ways it refuses instead of passing. The pinned checkout is
-//! found by [`crate::gates::upstream_citation_anchor_gate::pinned`], the one resolver, as the
-//! script delegates to that gate's `upstream_root`.
+//! The gate the pre-push hook and Layers C0 and Z of `scripts/run-ci.sh` run, as
+//! `scripts/wz-verify.sh replication_fingerprint_recipe_gate`. It is the port of the script of the
+//! same name, whose output it gave byte for byte; that script is deleted, and the rule is this
+//! file's. The pinned checkout is found by [`crate::gates::upstream_citation_anchor_gate::pinned`],
+//! the one resolver.
 //!
-//! Differences:
+//! # The rule
+//!
+//! The storage-replication configuration fingerprint recipe is derived from the pinned zenoh source
+//! and from wz's own, and the two are compared input by input, rather than trusted to a literal
+//! captured once; the literal the cross-implementation test pins is held to the recipe too. An
+//! input one side hashes and the other does not, an order that differs, a literal that no longer
+//! matches, or a side the reader cannot find is a finding, never a pass.
+//!
+//! # Differences from the script
 //! 1. The wz source is the corpus's file, where the script reads the disk.
 //! 2. A pinned file that is not UTF-8 is read with its invalid bytes replaced, where the script
 //!    dies with a traceback.
@@ -746,6 +754,10 @@ impl Gate for ReplicationFingerprintRecipeGate {
         "scripts/lib/replication_fingerprint_recipe_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &[]
     }
@@ -776,6 +788,12 @@ impl Gate for ReplicationFingerprintRecipeGate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "replication_fingerprint_recipe_gate");
+    }
 
     /// A wz side shaped as `ReplicationConfig::new` is: its own parameters, `u64` throughout.
     const WZ_SAMPLE: &str = "pub struct ReplicationConfig {\n    pub fingerprint: u64,\n}\nimpl ReplicationConfig {\n    pub fn other() -> Self { todo!() }\n    pub fn new(\n        storage_key_expr: &str,\n        prefix: Option<&str>,\n        interval_ms: u64,\n        sub_intervals: u64,\n        hot: u64,\n        warm: u64,\n        propagation_delay_ms: u64,\n    ) -> Self {\n        let mut hasher = Xxh3::default();\n        hasher.update(storage_key_expr.as_bytes());\n        if let Some(prefix) = prefix {\n            hasher.update(prefix.as_bytes());\n        }\n        hasher.update(&(interval_ms as u128).to_le_bytes());\n        hasher.update(&sub_intervals.to_le_bytes());\n        hasher.update(&hot.to_le_bytes());\n        hasher.update(&warm.to_le_bytes());\n        hasher.update(&(propagation_delay_ms as u128).to_le_bytes());\n        todo!()\n    }\n}\n";

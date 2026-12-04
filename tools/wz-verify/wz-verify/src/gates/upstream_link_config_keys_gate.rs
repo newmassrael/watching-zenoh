@@ -5,11 +5,21 @@
 //! consumes is read by wz or named in its atom's reason, and every socket wz makes reaches the
 //! options seam.
 //!
-//! The port of `scripts/lib/upstream_link_config_keys_gate.py`, whose docstring states both
-//! halves. The key half reads the pinned upstream checkout ([`cite::pinned`], the anchor gate's
-//! resolver) as `Corpus::external`; the path half reads wz's own sources.
+//! The gate the pre-push hook and Layers C0 and Z of `scripts/run-ci.sh` run, as
+//! `scripts/wz-verify.sh upstream_link_config_keys_gate`. It is the port of the script of the same
+//! name, whose output it gave byte for byte; that script is deleted, and the rule is this file's.
+//! The key half reads the pinned upstream checkout ([`cite::pinned`], the anchor gate's resolver)
+//! as `Corpus::external`; the path half reads wz's own sources.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! Every locator config key an upstream link crate declares or consumes is read by wz or named in
+//! its atom's reason, and every socket wz makes reaches the options seam. The key half reads the
+//! `pub mod config` blocks and the consumers of the zenoh link crates at the pin, and with
+//! `--require` an absent pin fails; the path half reads wz's own sources for sockets made past the
+//! seam.
+//!
+//! # Differences from the script
 //!
 //! 1. The wz files are the tracked `crates/**/*.rs` (README, case 12); Python walks the disk.
 //! 2. The upstream checkout is its tracked files when it is a checkout's top level
@@ -2280,6 +2290,10 @@ impl Gate for UpstreamLinkConfigKeysGate {
         "scripts/lib/upstream_link_config_keys_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn cli(&self) -> Cli {
         CLI
     }
@@ -2314,6 +2328,12 @@ impl Gate for UpstreamLinkConfigKeysGate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "upstream_link_config_keys_gate");
+    }
 
     #[test]
     fn upstream_link_config_keys_gate_grades_the_seam_paths_of_the_fixture_crate() {

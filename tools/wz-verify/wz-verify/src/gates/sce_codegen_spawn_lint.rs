@@ -5,10 +5,21 @@
 //! and nowhere else; the two doors look for the same warning text, and that text is still the
 //! generator's where its source is checked out.
 //!
-//! The port of `scripts/lib/sce_codegen_spawn_lint.py`, whose docstring states what a direct
-//! spawn is in each language and why the doors name all three locations.
+//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! sce_codegen_spawn_lint`. It is the port of the script of the same name, whose output it gave
+//! byte for byte; that script is deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! `sce-codegen` is spawned through its door and nowhere else, so each spawn names its workspace,
+//! its templates and its schemas. The doors are `SceCodegen` in
+//! `crates/wz-codegen-build/src/spawn.rs` and `sce_codegen_spawn()` in
+//! `scripts/lib/sce-codegen-oracle.sh`; both refuse a run whose XSD validation did not happen, and
+//! the text they look for is held to be the same in both and, where the SCE checkout is present, to
+//! be what the generator prints. A spawn of `sce-codegen` in a tracked file outside the doors,
+//! comments left out, is a finding.
+//!
+//! # Differences from the script
 //!
 //! 1. The population is the corpus's files under the script's six roots (tracked, and
 //!    untracked but not ignored), where the script lists them with `git ls-files`; each is read
@@ -47,11 +58,7 @@ const SCE_SUBMODULE: &str = "vendor/sce";
 /// `(file, line substring or none for the whole file, reason)`.
 pub type Exemption = (&'static str, Option<&'static str>, &'static str);
 
-pub const EXEMPT: &[Exemption] = &[(
-    "scripts/lib/sce_codegen_spawn_lint.py",
-    None,
-    "this lint's own patterns and selftest fixtures spell what it catches",
-)];
+pub const EXEMPT: &[Exemption] = &[];
 
 /// The fewest files the population may hold before the lint refuses to grade.
 pub const POPULATION_FLOOR: usize = 1000;
@@ -773,6 +780,10 @@ impl Gate for SceCodegenSpawnLint {
         "scripts/lib/sce_codegen_spawn_lint.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &[]
     }
@@ -802,6 +813,12 @@ impl Gate for SceCodegenSpawnLint {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "sce_codegen_spawn_lint");
+    }
 
     const NOTICE: &str = "the warning text was not compared with the generator's";
 

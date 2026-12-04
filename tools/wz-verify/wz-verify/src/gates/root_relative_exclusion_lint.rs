@@ -4,11 +4,19 @@
 //! `root-relative-exclusion`: a walk's exclusion is tested on a path relative to the walked root,
 //! never on the absolute one.
 //!
-//! The port of `scripts/lib/root_relative_exclusion_lint.py`, whose docstring states the defect,
-//! the population (every `<str> in <expr>.parts` test in a tracked python file) and the floor. Its
-//! output is that script's, byte for byte, on a tree where the two readers agree.
+//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! root_relative_exclusion_lint`. It is the port of the script of the same name, whose output it
+//! gave byte for byte; that script is deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! A walk's exclusion is tested on a path relative to the walked root, never on the absolute one:
+//! an ancestor of the root named like an excluded directory (`target`) otherwise matches every file
+//! and the walk yields nothing. The population is every `<str> in <expr>.parts` test in a tracked
+//! Python file; one made on an absolute path is a finding, and a population under its floor is a
+//! failure.
+//!
+//! # Differences from the script
 //!
 //! 1. The population is the corpus's `.py` files: the tracked ones and the untracked ones git
 //!    does not ignore, where the Python asks `git ls-files '*.py'` (tracked only).
@@ -456,6 +464,10 @@ impl Gate for RootRelativeExclusion {
         "scripts/lib/root_relative_exclusion_lint.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &[]
     }
@@ -505,6 +517,12 @@ impl Gate for RootRelativeExclusion {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "root_relative_exclusion_lint");
+    }
 
     #[test]
     fn root_relative_exclusion_lint_every_selftest_case_holds() {

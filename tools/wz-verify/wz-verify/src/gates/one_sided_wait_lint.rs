@@ -3,11 +3,20 @@
 
 //! `one-sided-wait`: a multi-process test asserts only on a process it has waited on.
 //!
-//! The port of `scripts/lib/one_sided_wait_lint.py`, whose docstring states the defect, the
-//! shape read from source, the exemptions and the population. `scripts/run-ci.sh` runs it with
-//! `--check`.
+//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! one_sided_wait_lint`. It is the port of the script of the same name, whose output it gave byte
+//! for byte; that script is deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! A multi-process test asserts only on a process it has waited on. In each test function that both
+//! waits on a capture (`wait_for_substring`, `wait_for_capture_alive`) and reads one
+//! (`read_captured`), every capture an assertion's condition reads positively must come from a
+//! reader the same function waits on. A negated read is an absence claim and out of scope, as is a
+//! `contains` in a panic message or an `if`; an asserted process that is complete without a log
+//! wait (it was waited on to exit) is exempt by a listed row with its reason.
+//!
+//! # Differences from the script
 //!
 //! 1. The files read are the corpus's matching `crates/**/tests/**/*.rs` (README, case 12),
 //!    ordered component by component as Python sorts its `Path`s; Python globs the working
@@ -529,6 +538,10 @@ impl Gate for OneSidedWait {
         "scripts/lib/one_sided_wait_lint.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check(&self, cx: &Context) -> Report {
         check(cx)
     }
@@ -558,6 +571,12 @@ impl Gate for OneSidedWait {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "one_sided_wait_lint");
+    }
 
     #[test]
     fn one_sided_wait_selftest_cases_behave_as_claimed() {

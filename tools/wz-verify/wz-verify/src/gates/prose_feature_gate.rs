@@ -80,7 +80,7 @@ const UNRESOLVED_DECLARED: &[((&str, &str), &str)] = &[
     (("scripts/lib/preflight_shapes.py", "y"), "the same fixture, the second feature of that set"),
     (("scripts/lib/preflight_shapes.py", "q"), "the same fixture, a build of `wz-a` with a test file stating another feature"),
     (("scripts/lib/preflight_shapes.py", "both"), "the same fixture's build that its lane refuses to see succeed, of an invented package `wz-refused`, which the selftest asserts is no shape"),
-    (("scripts/lib/sce_codegen_spawn_lint.py", "cli"), "a FIXTURE shell file in that lint's `--selftest`: the build of SCE's own `sce-codegen` it must not mistake for a spawn, the command `scripts/build-sce.sh` runs inside the vendored SCE workspace (the row of that script above), which this workspace's metadata cannot adjudicate"),
+    (("tools/wz-verify/wz-verify/src/gates/sce_codegen_spawn_lint.rs", "cli"), "a FIXTURE shell file in that lint's selftest: the build of SCE's own `sce-codegen` it must not mistake for a spawn, the command `scripts/build-sce.sh` runs inside the vendored SCE workspace (the row of that script above), which this workspace's metadata cannot adjudicate"),
     (("scripts/run-ci.sh", "scouting-static"), concat!("a layer BANNER (`Layer C1k — car", "go test ... --features scouting-static`), which names the lane rather than issuing it")),
     (("scripts/run-ci.sh", "transport-multilink"), "prose quoting the demo-cfg-site clippy step, again without a `-p`"),
 ];

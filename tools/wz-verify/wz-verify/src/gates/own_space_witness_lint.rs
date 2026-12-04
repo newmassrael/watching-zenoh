@@ -3,14 +3,19 @@
 
 //! `own-space-witness`: every keyexpr-resolution plane carries an own-space witness pair.
 //!
-//! The port of `scripts/lib/own_space_witness_lint.py`, whose docstring states why the pair and
-//! why the population is derived. A plane is every `.rs` file under
-//! `crates/wz-session-core/src` that takes `impl Into<MappingSpaces<...>>` or calls
-//! `.mapping_spaces()` (the resolver's own file aside); each must hold a test named
-//! `an_own_space*` and one named `without_an*own_space*`. `--executed <log>` also requires every
-//! witness to appear as run in a cargo test log.
+//! The gate the pre-push hook and Layers C0 and C1own of `scripts/run-ci.sh` run, as
+//! `scripts/wz-verify.sh own_space_witness_lint`. It is the port of the script of the same name,
+//! whose output it gave byte for byte; that script is deleted, and the rule is this file's.
 //!
-//! Differences:
+//! # The rule
+//!
+//! Every keyexpr-resolution plane carries an own-space witness pair. A plane is every `.rs` file
+//! under `crates/wz-session-core/src` that takes `impl Into<MappingSpaces<...>>` or calls
+//! `.mapping_spaces()`, the resolver's own file aside; each must hold a test named `an_own_space*`
+//! and one named `without_an*own_space*`. With `--executed <log>`, every witness must also appear
+//! as run in a cargo test log.
+//!
+//! # Differences from the script
 //! 1. The planes are the corpus's files, where the script globs the disk: an untracked file
 //!    there is read by the script only.
 //! 2. A source or log that is not UTF-8 is read with replacement, where the script dies with a
@@ -197,6 +202,10 @@ impl Gate for OwnSpaceWitnessLint {
         "scripts/lib/own_space_witness_lint.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &[]
     }
@@ -222,6 +231,12 @@ impl Gate for OwnSpaceWitnessLint {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "own_space_witness_lint");
+    }
 
     const PLANE: &str = "fn f(s: impl Into<MappingSpaces<'a>>) {}\n#[test]\nfn an_own_space_reads_ours() {}\n#[test]\nfn without_an_own_space_reads_nothing() {}\n";
 
