@@ -2143,8 +2143,8 @@ impl<T> IntoIterator for NoRows<T> {
 /// The rows of a table of the [`Lent`] policy: a span of an [`Arena`], its values at the start.
 /// It owns its values and not its memory: dropped, it drops what it holds and gives no memory
 /// back, the memory being the arena's owner's to release whole.
-// `repr(C)`: the same three words for every `T`, so a region's layout places the rows of any
-// table through one body (`place_seqs`).
+// `repr(C)`: the same three words for every `T`, so a description lends the rows of any table
+// through one body (`write_seq`).
 #[repr(C)]
 pub struct LentSeq<T> {
     /// The first row, or `None` for a table made by `Default` or of all zero bytes, which was
@@ -2732,9 +2732,8 @@ impl RowCounts {
 /// One table's sequence in a description: where its [`LentSeq`] lies, the bytes and the bound of
 /// its rows and the count of a plan that sets how many it is lent, and where a block the build
 /// lays out keeps them. Offsets are bytes from the start of what the description describes, so a
-/// description is a constant of that type (`core::mem::offset_of!`). A block places each table
-/// over its rows by [`place_seqs`]; a plan lends each its rows from an arena by [`lend_seqs`] and
-/// counts them by [`seq_bytes`], reading the same lines.
+/// description is a constant of that type (`core::mem::offset_of!`). A plan lends each table its
+/// rows from an arena by [`lend_seqs`] and counts them by [`seq_bytes`], reading the same lines.
 // Offsets and sizes in 32 bits: a description is a static the image carries, one line for each
 // sequence of a session, and no type a session lays out is 4 GiB.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2800,32 +2799,10 @@ impl SeqPlace {
     }
 }
 
-/// Tell each table `places` names where its rows lie in the region at `region`, and how many: the
-/// one body that joins a region's tables to their rows, a walk of the region's description and not
-/// of a plan. Each table is left holding no value, as one an arena lent.
-///
-/// # Safety
-/// For each place: a [`LentSeq`] of a table of rows of some `T` lies at `seq` in the region and
-/// holds no value; the `room` rows of `T` from `rows` lie in the region, are aligned for `T`, and
-/// are reached by nothing but that table for as long as it lives; no two places name the same rows.
-/// No reference into the region is held across the call: the tables are written through
-/// `region`, so a reference made before it is not one to use after it.
-pub unsafe fn place_seqs(region: NonNull<u8>, places: &[SeqPlace]) {
-    for place in places {
-        // SAFETY: the caller's contract: a sequence lies at `seq` in the region and its `room`
-        // rows at `rows`, inside the region, which is not null.
-        unsafe {
-            let rows = NonNull::new_unchecked(region.as_ptr().add(place.rows as usize));
-            write_seq(region, place.seq as usize, rows, place.room);
-        }
-    }
-}
-
 /// Lend each table `lines` names its rows by `lend`, as many as `counts` states for its line and at
-/// most its room, and tell it where they lie: the plan's walk of the description a region's
-/// [`place_seqs`] walks, each table's rows the arena's next span in the lines' order. Once a table
-/// is refused it and every table after it are lent no rows, and `lend` keeps the refusal
-/// ([`TableLender::finish`]). The arena takes [`seq_bytes`] of the lines under `counts`.
+/// most its room, and tell it where they lie: the one walk of a description, each table's rows the
+/// arena's next span in the lines' order. Once a table is refused it and every table after it are
+/// lent no rows, and `lend` keeps the refusal ([`TableLender::finish`]). The arena takes [`seq_bytes`] of the lines under `counts`.
 ///
 /// # Safety
 /// For each line: a [`LentSeq`] of a table of rows of some `T` lies at `seq` from `base` and holds
@@ -2890,7 +2867,7 @@ pub unsafe fn seq_rows(base: NonNull<u8>, line: &SeqPlace) -> (Option<NonNull<u8
 }
 
 /// Tell the [`LentSeq`] at `seq` from `base` that its `room` rows lie at `rows` and none holds a
-/// value: the write both walks of a description end in, one body for every row type.
+/// value: the write the walk of a description ends in, one body for every row type.
 ///
 /// # Safety
 /// A [`LentSeq`] of rows of some `T` lies at `seq` from `base`, aligned, and holds no value; the
@@ -3199,7 +3176,7 @@ impl<T> Drop for LentSeq<T> {
 /// A region's description: the lines that place its tables' rows ([`SeqPlace`]) and the offsets of
 /// the tables' handles to the region's key arena, at most `MAX` of each. A constant of the
 /// region's type, joined from its tables' own descriptions (`SlotMap::places` and the like) by
-/// const fns, so one walk of it ([`place_region`](crate::key_arena::place_region)) joins every table
+/// const fns, so one walk of it ([`lend_region`](crate::key_arena::lend_region)) joins every table
 /// of a session to its rows and its keys, whichever kinds the build keeps.
 ///
 /// [`SlotMap::places`]: crate::slot_map::SlotMap::places
@@ -5891,8 +5868,8 @@ mod tests {
         assert_eq!(ZeroOption::from(Some(3u8)).as_ref(), Some(&3));
     }
 
-    /// A block of two tables of the lent policy and one of the static policy, with the rows of the
-    /// first two beside them, as a description places them.
+    /// A block of two tables of the lent policy and one of the static policy, with room beside
+    /// them for the rows of the first two, which their description names.
     #[repr(C)]
     struct TwoTables {
         names: BoundedVec<u32, 4, Lent>,
@@ -5905,7 +5882,7 @@ mod tests {
     // SAFETY: every field is `ZeroEmpty`.
     unsafe impl ZeroEmpty for TwoTables {}
 
-    /// The region's description: each table of the lent shape, where its rows lie, how many.
+    /// The block's description: each table of the lent shape, where its rows lie, how many.
     const TWO_TABLES: [SeqPlace; 2] = [
         SeqPlace::of::<u32>(
             core::mem::offset_of!(TwoTables, names),
@@ -5932,27 +5909,29 @@ mod tests {
         );
     }
 
-    /// A region zeroed by the allocator in one block is every table empty; placed by its
-    /// description, each table of the lent shape takes as many values as it has rows and refuses
-    /// the next, and the static table beside them is untouched. Turned red by `place_seqs` writing
-    /// a room other than the description's, or a row place other than its own.
+    /// A block of zero bytes is every table empty; its description lent at the build's bounds (no
+    /// count named), each table of the lent shape takes as many values as its bound and refuses
+    /// the next, the first table's rows are the arena's first span, and the static table beside
+    /// them is untouched. Turned red by `lend_seqs` lending a line of the build's bound a room other
+    /// than its own, or rows other than the arena's.
     #[test]
-    fn a_region_placed_by_its_description_holds_each_tables_rows() {
-        let layout = std::alloc::Layout::new::<TwoTables>();
-        // SAFETY: the layout is of a type of some bytes.
+    fn a_description_lent_at_its_bounds_holds_each_tables_rows() {
+        let counts = RowCounts::NONE;
+        let bytes = seq_bytes(&TWO_TABLES, &counts).expect("within the address space");
+        let layout = std::alloc::Layout::from_size_align(bytes, ARENA_ALIGN).expect("a layout");
+        // SAFETY: the layout is of some bytes.
         let block = unsafe { std::alloc::alloc_zeroed(layout) };
-        let region = NonNull::new(block.cast::<TwoTables>()).expect("the test allocator answers");
-        // SAFETY: the block is the region's, zeroed, which `ZeroEmpty` makes every table empty;
-        // nothing writes it while this reference is read.
-        let zeroed = unsafe { region.as_ref() };
-        assert!(zeroed.names.is_empty() && zeroed.words.is_empty() && zeroed.inline.is_empty());
-        // SAFETY: the description names the region's two tables and their own rows, aligned
-        // (`SeqPlace::of`), which nothing else reaches while the tables live.
-        unsafe { place_seqs(region.cast::<u8>(), &TWO_TABLES) };
-        // The tables are reached only once placed: the placing writes through the region's
-        // pointer, which ends every reference made from that pointer before it.
-        // SAFETY: the region is placed, and nothing but these tables reaches it while they live.
-        let tables = unsafe { &mut *region.as_ptr() };
+        let base = NonNull::new(block).expect("the test allocator answers");
+        // SAFETY: the block is aligned to `ARENA_ALIGN` and used by this arena alone until it
+        // goes back below, after every table lent from it.
+        let mut arena = unsafe { Arena::over(base, bytes) };
+        let mut tables = zeroed::<TwoTables>();
+        assert!(tables.names.is_empty() && tables.words.is_empty() && tables.inline.is_empty());
+        let at = NonNull::from(&mut tables).cast::<u8>();
+        let mut lend = TableLender::new(&mut arena);
+        // SAFETY: the lines name the two sequences of `tables`, rows of `u32` and `u64`, empty.
+        unsafe { lend_seqs(at, &TWO_TABLES, &counts, &mut lend) };
+        assert_eq!(lend.finish(), Ok(()));
         for name in 0..4 {
             assert!(tables.names.push(name).is_ok());
         }
@@ -5965,15 +5944,14 @@ mod tests {
         assert_eq!(tables.words.as_ref(), &[7, 8, 9]);
         assert_eq!(
             tables.names.as_ptr().cast::<u8>(),
-            block
-                .wrapping_add(core::mem::offset_of!(TwoTables, name_rows))
-                .cast_const(),
-            "the rows lie where the description says"
+            block.cast_const(),
+            "the first table's rows are the arena's first span"
         );
         assert!(tables.inline.is_empty());
         tables.names.clear();
         assert_eq!(tables.names.free_slots(), 4);
-        // SAFETY: the tables hold nothing that drops; the block goes back with its layout.
+        drop(tables);
+        // SAFETY: the tables lent from the block are gone; it goes back with its layout.
         unsafe { std::alloc::dealloc(block, layout) };
     }
 
@@ -6009,7 +5987,7 @@ mod tests {
     /// other than the line's, or past its room, by `seq_bytes` counting a span the lend does not
     /// take, or by a refusal that leaves a later table rows.
     #[test]
-    fn a_plan_lends_the_description_a_region_places() {
+    fn a_plan_lends_each_line_the_rows_its_count_states() {
         const LINES: [SeqPlace; 2] = [
             TWO_TABLES[0].counted(RowCount::Keyexprs),
             TWO_TABLES[1].counted(RowCount::Subscribers),

@@ -4747,12 +4747,12 @@ mod tests {
 
 #[cfg(all(test, feature = "alloc"))]
 mod placed_tests {
-    //! An observer whose application tables, and a face's requesters, a region places by their
-    //! description, and an observer over the registries of the build's profile held to the
+    //! An observer whose application tables a region places, and a face's requesters lent their
+    //! rows by their description, and an observer over the registries of the build's profile held to the
     //! session's limits: what bounds each table, where their keys lie, and that the tables answer
     //! a peer side of another policy.
     use super::*;
-    use crate::bounded::{Lent, Region};
+    use crate::bounded::{seq_bytes, Arena, Lent, Region, TableLender, ARENA_ALIGN};
     use crate::key_arena::{KeyArena, KeySpace};
     use crate::limit_binding::LimitSpec;
     use crate::limits::SessionLimits;
@@ -5132,27 +5132,27 @@ mod placed_tests {
     }
 
     /// The requesters of one face, with the heap profile's reply sinks, of the lent policy: a
-    /// region's own requesters hold no rows, so a description places a lent table's.
+    /// region's own requesters hold no rows, so their description lends a lent table's.
     type Placing = Requesters<BoxedReplySink, BoxedReplySink, Lent>;
 
-    /// A face's requesters, their rows and their key arena, in a block of their own.
+    /// A face's requesters and their key arena, in a block of their own.
     struct PlacedRequesters {
         requesters: Placing,
-        rows: RequesterRegionRows<BoxedReplySink, BoxedReplySink, Lent>,
         keys: KeyArena<PLACED_KEY_BYTES>,
     }
 
-    /// Requesters of the lent policy placed by their description in a zeroed block the test
-    /// process leaks, held to `limits`, the keys their gets are gated on kept in at most
-    /// `key_bytes` of the block's key arena, with that arena's space.
+    /// Requesters of the lent policy in a zeroed block the test process leaks, lent their rows at
+    /// the build's bounds by their description from an arena it leaks too, held to `limits`, the
+    /// keys their gets are gated on kept in at most `key_bytes` of the block's key arena, with
+    /// that arena's space.
     fn requesters_in(limits: &SessionLimits, key_bytes: usize) -> (Placing, KeySpace) {
         let layout = std::alloc::Layout::new::<PlacedRequesters>();
         // SAFETY: the layout is of a type of some bytes.
         let block = unsafe { std::alloc::alloc_zeroed(layout) };
         let region = NonNull::new(block).expect("the test allocator answers");
         let at = block.cast::<PlacedRequesters>();
-        // SAFETY: the block is a `PlacedRequesters` whose rows and key arena are `ZeroEmpty`; the
-        // requesters are written as `Default` makes them before they are placed, as their
+        // SAFETY: the block is a `PlacedRequesters` whose key arena is `ZeroEmpty`; the
+        // requesters are written as `Default` makes them before they are lent, as their
         // description asks. The block is leaked, so the key arena neither moves nor is given back,
         // and it is reached by this one reference, made before any key exists and not used after
         // `space`.
@@ -5161,17 +5161,29 @@ mod placed_tests {
             (*core::ptr::addr_of_mut!((*at).keys))
                 .space_of(key_bytes, limits.max_keyexpr_bytes_held())
         };
-        let lines = Placing::places(
-            core::mem::offset_of!(PlacedRequesters, requesters),
-            core::mem::offset_of!(PlacedRequesters, rows),
-        );
+        let lines = Placing::places(core::mem::offset_of!(PlacedRequesters, requesters), 0);
+        let counts = RequesterRows {
+            queries: caps::MAX_PENDING_QUERIES,
+            liveliness_gets: caps::MAX_PENDING_LIVELINESS_GETS,
+        }
+        .counts();
+        let bytes = seq_bytes(lines.seq_lines(), &counts).expect("within the address space");
+        let memory_layout =
+            std::alloc::Layout::from_size_align(bytes.max(1), ARENA_ALIGN).expect("a layout");
+        // SAFETY: the layout is of some bytes.
+        let memory = NonNull::new(unsafe { std::alloc::alloc_zeroed(memory_layout) })
+            .expect("the test allocator answers");
+        // SAFETY: the memory is aligned to `ARENA_ALIGN`, holds `bytes`, and is leaked, so it
+        // outlives every table the arena lends.
+        let mut arena = unsafe { Arena::over(memory, bytes) };
+        let mut lend = TableLender::new(&mut arena);
         // SAFETY: the description is the block's own, its lines naming the registries' columns
-        // and handle in it and the rows beside them, which nothing else reaches; the key arena
-        // stays in the leaked block.
-        unsafe { crate::key_arena::place_region(region, space, &lines) };
-        // SAFETY: the requesters' rows and keys lie beside them in the block, not in them, so the
-        // requesters moved out reach them where they were placed; the block's copy is never read
-        // or dropped again.
+        // and handle in it, which nothing else reaches; the key arena stays in the leaked block.
+        unsafe { crate::key_arena::lend_region(region, space, &lines, &counts, &mut lend) };
+        lend.finish().expect("the arena holds every table's rows");
+        // SAFETY: the requesters' rows and keys lie outside them, in the arena's memory and the
+        // block's key arena, so the requesters moved out reach them where they were lent; the
+        // block's copy is never read or dropped again.
         let mut requesters = unsafe { core::ptr::read(core::ptr::addr_of!((*at).requesters)) };
         requesters.limit_to(limits);
         (requesters, space)
