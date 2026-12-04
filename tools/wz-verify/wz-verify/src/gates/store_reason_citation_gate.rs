@@ -4,11 +4,18 @@
 //! `store-reason-citations`: the upstream claims in the atomic store's live atom reasons are
 //! held to the pin the way the tree's own claims are.
 //!
-//! The port of `scripts/lib/store_reason_citation_gate.py`, whose docstring states the rule.
-//! Its output is that script's, byte for byte. The reasons are classified by the upstream citation
+//! The gate the pre-push extended sweep and Layer Z of `scripts/run-ci.sh` run, as
+//! `scripts/wz-verify.sh store_reason_citation_gate`. It is the port of the script of the same
+//! name, whose output it gave byte for byte; that script is deleted, and the rule and the budgets
+//! are this file's. The reasons are classified by the upstream citation
 //! anchor gate's own scanner ([`scan`]) and their root-less residue by its residue functions, so
 //! the two gates read one grammar: a second classifier would measure itself. The budgets are this
 //! gate's own, over the store alone.
+//!
+//! The resolving arm always runs, against the checkout that declares the pinned version
+//! ([`pinned`]); none found is a failure, not a skip, since the form arm alone would pass a claim
+//! that names nothing. No upstream path literal appears in this file: it is tracked, so a literal
+//! here would be a citation the anchor gate grades, and the fixtures build their paths by joining.
 //!
 //! The store's ledger quotes citations verbatim and stays out of the anchor gate's population; the
 //! live reasons are reached through `inventory_entries`, so the ledger stays out by construction.
