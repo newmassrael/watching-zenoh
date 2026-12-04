@@ -240,8 +240,8 @@ mod tests {
         assert_eq!(kept(key), None);
     }
 
-    /// The ends the owners' gets of [`cancel_owned_ends_only_that_owners_gets`] ran, by owner and
-    /// tag.
+    /// The ends the owners' gets of the tests below ran, by owner and tag: an owner is an address
+    /// on a test's stack, which a later test may reuse, so each test reads its own tags alone.
     static ENDED: Mutex<Vec<(usize, u64)>> = Mutex::new(Vec::new());
 
     fn ended(owner: usize, tag: u64) -> bool {
@@ -285,7 +285,14 @@ mod tests {
         assert!(!ended(second as usize, 9), "another owner's get stands");
         cancel_owned(second, true);
         assert!(ended(second as usize, 9), "it ends with its own owner's");
-        let ends = ENDED.lock().unwrap().len();
+        // The table is every test's: only this test's owners and tags are its own ends.
+        let own = [(first as usize, 7), (second as usize, 9)];
+        let ends = ENDED
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|end| own.contains(end))
+            .count();
         assert_eq!(ends, 2, "each get ended once");
     }
 
@@ -329,7 +336,7 @@ mod tests {
             .lock()
             .unwrap()
             .iter()
-            .filter(|(of, _)| *of == owner as usize)
+            .filter(|(of, tag)| *of == owner as usize && [21, 22].contains(tag))
             .count();
         assert_eq!(ends, 2, "each once");
     }
