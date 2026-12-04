@@ -7,13 +7,6 @@
 //! taken off a port and admitted, two links to one node that cross, and a link past the rows take
 //! no memory of the heap. The allocations counted are the calling thread's.
 
-// What a test of the session's link tasks holds: a session whose read steps each face where it
-// lies runs none.
-#[cfg(wz_round)]
-use std::sync::atomic::{AtomicBool, Ordering};
-#[cfg(wz_round)]
-use std::sync::Arc;
-
 // The admission's place is read in the arena alone, which a session whose tables take their memory
 // on use reserves none of.
 #[cfg(not(wz_on_use))]
@@ -25,8 +18,6 @@ use wz_session_core::WhatAmI;
 use super::redial_heap::counted;
 use super::{client_config, config_zid, open_with};
 use crate::CoopConfig;
-#[cfg(wz_round)]
-use crate::EngineHold;
 
 /// A node whose zid is lower than the session's (`0xa1` four times) in either `link-tie-order`.
 const LOWER: [u8; 1] = [0x01];
@@ -122,67 +113,4 @@ fn a_listening_sessions_admission_lies_in_its_own_arena() {
     let admission = engine.link_admission();
     let at = core::ptr::from_ref::<dyn LinkAdmission>(&*admission).cast::<u8>();
     assert!(engine.arena_holds(at), "the admission lies in the arena");
-}
-
-/// Marks its drop in the flag it names.
-#[cfg(wz_round)]
-struct Dropped(Arc<AtomicBool>);
-
-#[cfg(wz_round)]
-impl Drop for Dropped {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::Relaxed);
-    }
-}
-
-/// No task of a session outlives its engine, though a handle of the session's set is kept past
-/// it: a task that holds the set, a lease of the session's admission and a flag is dropped by the
-/// engine's drop, its lease giving its token back to the admission the engine still holds. Turned
-/// red by an engine whose drop leaves its tasks to the set's last handle, which a handle kept by
-/// a task, or by the program, never is. A session whose read steps each face where it lies runs
-/// no link as a task, and its runtime reserves no cell for one.
-#[cfg(wz_round)]
-#[test]
-#[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
-fn a_sessions_tasks_go_with_its_engine_though_a_handle_of_its_set_is_kept() {
-    let engine = open_with(listening());
-    let dropped = Arc::new(AtomicBool::new(false));
-    let guard = Dropped(Arc::clone(&dropped));
-    let lease = LinkLease::placed(engine.link_admission(), false);
-    // The session's runtime is confined to its lock, so the set is used under it while the engine
-    // stands; the handles taken out are read once it has gone.
-    let (set, task) = engine.with_local_set(|set| {
-        let kept = set.clone();
-        let task = set.spawn_local(async move {
-            let _kept = kept;
-            let _lease = lease;
-            let _guard = guard;
-            core::future::pending::<()>().await;
-        });
-        assert!(
-            !task.is_finished(),
-            "CONTROL: a cell of the session's table took the task"
-        );
-        (set.clone(), task)
-    });
-    assert!(
-        !dropped.load(Ordering::Relaxed),
-        "CONTROL: the task stays while the session stands"
-    );
-    assert_eq!(
-        EngineHold::holders(&engine),
-        1,
-        "CONTROL: the test holds the engine's last handle"
-    );
-    drop(engine);
-    assert!(
-        dropped.load(Ordering::Relaxed),
-        "the engine's drop dropped the task"
-    );
-    assert!(task.is_finished(), "its handle reads the drop");
-    assert_eq!(
-        set.live_local_task_count(),
-        0,
-        "no task of the session is left"
-    );
 }

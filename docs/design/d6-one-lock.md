@@ -449,7 +449,7 @@ its site and by the ranks its thread held (a report device of the measurement, n
 | the engine's runtime, a session of tasks (the round form) | executor passes and claims, gates, held gates, timers | every take holds the session's lock, or is made by the opening frame before the `Core` is behind its lock or by the engine's drop after it |
 | the engine's runtime, a session whose read steps its faces (the threads form) | none past the open | that runtime holds no task and no timer: its read thread reaches no cell of it |
 | a test's stand-in peers | their own runtimes | each on one thread (`Rc`), or on the router thread that owns it |
-| the session's entropy source | `place_link_session`, `begin_handshake`; the open's `session_zid` | every draw holds the session's lock, but the open's, made before the session is behind it |
+| the session's entropy source | `place_link_session`, `begin_handshake`; the open's `session_zid`; an acceptor's InitAck cookie nonce, drawn inside the link's step (`session_actions.rs` @ `a.draw_cookie_nonce(&mut self.entropy)`) | every draw but two holds the session's lock: the open's, made before the session is behind it, and the cookie nonce, which the threads form draws under the face's read slot alone, kept from any other draw only by the one reader's seat |
 
 So the contract the executor's run-time flag stated for its task table (the removed
 `CoopRuntime::confine_tasks`) holds for every cell of the runtime, and a host library states it at
@@ -462,7 +462,12 @@ until a6.
 The entropy source is held as the lock kind holds the values it lends (`LockKind::hold_entropy`):
 one task's `RefCell` (the round, the one-thread and the direct forms, unchanged), and in the
 threads form an `OwnerHeld` under the session's lock, whose draws the lockset check reads, in
-place of a `HostMutex` of its own.
+place of a `HostMutex` of its own. That holds while one reader steps the faces: the cookie
+nonce's draw in a link's step holds the read slot and the seat, not the session's lock. Where
+reads lead and follow each other (`wz_leaders`, the receive lane's `concurrent-reads`), two
+threads step two faces at once, and the source takes a lock of its own
+(`SessionEntropy::try_locked`, an `in_place::Mutex`); the one-lock form makes every draw, the
+link step's among them, under the session's lock, so its source stays the session lock kind's.
 
 #### 4.3.4 D6.5b: the round's deletion and the one-lock form of threads
 
@@ -514,7 +519,9 @@ What goes:
   U1's S2, which is built once, over the direct form alone.
 - Each `not(wz_round)` that reads "the direct form" is dropped; each that reads "the face locks" (the
   threads form's `LinkCount`, `UnderFaceLocks`, the build script's `wz_face_places` and `wz_plans`)
-  becomes `not(wz_one_lock)`.
+  becomes `not(wz_one_lock)`. The receive lane's `wz_leaders` (`concurrent-reads`, set where the
+  build keeps no round) is such a cfg: it is set where the build is not of the one-lock form, whose
+  steps of the faces each hold the session's lock and so wait for one another as one reader's do.
 
 `WZ_COOP_VALUE_LOCKS=off` stays, with its meaning narrowed to the one-lock form on a host: it is the
 one host build of the form an image ships, and its suites run there under the lockset check (a2),

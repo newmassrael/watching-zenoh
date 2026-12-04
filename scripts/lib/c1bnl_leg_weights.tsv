@@ -93,7 +93,6 @@ wz-capi-coop:tests::one_thread::group:::a6c77e72 5  # wz-capi-coop --features <4
 wz-capi-coop:tests::one_thread::listen:::74c98ed0 4  # wz-capi-coop --features <7> tests::one_thread::listen::
 wz-capi-coop:tests::one_thread::listen:::e4671599 1  # wz-capi-coop --features <6> tests::one_thread::listen::
 wz-capi-coop:tests::one_thread::shared_key_ids:::fe268dde 0  # wz-capi-coop --features <8> tests::one_thread::shared_key_ids::
-wz-capi-coop:tests::round:::d4d9e385 0  # WZ_COOP_VALUE_LOCKS=off wz-capi-coop --features <8> tests::round::
 wz-capi-coop:tests::shared_key_ids:::da050f60 2  # wz-capi-coop --features <6> tests::shared_key_ids::
 wz-capi-core:*:1119f98e 3  # wz-capi-core --features <2> <whole crate>
 wz-capi-core:caller_span:::9834b8ee 0  # wz-capi-core --features <2> caller_span::
