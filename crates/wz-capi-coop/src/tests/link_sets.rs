@@ -132,7 +132,6 @@ fn a_subscriber_on_a_set_is_declared_replayed_and_retracted_on_the_faces_of_its_
         "the replay to the face that came up again tells the rows of its slot alone"
     );
 
-    #[cfg(not(wz_round))]
     {
         engine.undeclare_entity(away);
         engine.undeclare_entity(every_row);
@@ -147,8 +146,6 @@ fn a_subscriber_on_a_set_is_declared_replayed_and_retracted_on_the_faces_of_its_
             "the subscriber the face was never told of is not retracted on it"
         );
     }
-    #[cfg(wz_round)]
-    let _ = (away, every_row);
 }
 
 /// A key expression declared on a set is told to the dial role's face only when the set names slot
@@ -188,7 +185,6 @@ fn a_key_on_a_set_is_declared_and_retracted_on_the_faces_of_its_set() {
         vec![here_id, every_id],
         "the key on slot 1 is not declared to the dial role's face"
     );
-    #[cfg(not(wz_round))]
     {
         let away_id = u64::from(away.mapping_id());
         away.release(&*engine);
@@ -204,11 +200,6 @@ fn a_key_on_a_set_is_declared_and_retracted_on_the_faces_of_its_set() {
             "the key the face was never told of is not retracted on it"
         );
         assert!(!router.seen(|s| s.keyexprs.contains(&away_id)));
-    }
-    #[cfg(wz_round)]
-    {
-        away.release(&*engine);
-        every.release(&*engine);
     }
     here.release(&*engine);
 
@@ -423,7 +414,6 @@ fn a_publisher_on_a_set_names_its_key_and_asks_its_interest_on_its_set_alone() {
         "CONTROL: and its Interest is asked of it"
     );
 
-    #[cfg(not(wz_round))]
     {
         engine.undeclare_write_filter(away.filter);
         engine.undeclare_write_filter(here.filter);
@@ -478,7 +468,6 @@ fn an_entitys_set_is_read_back_off_its_row() {
         .expect("declared on its set")
         .filter;
     assert_eq!(engine.write_filter_link_set(publisher), Some(slots([0, 1])));
-    #[cfg(not(wz_round))]
     {
         engine.undeclare_entity(limited);
         assert_eq!(
@@ -563,7 +552,6 @@ fn a_write_filter_is_answered_link_by_link() {
         }),
         "the face declared a match, and a write of slot 1 does not go to it"
     );
-    #[cfg(not(wz_round))]
     {
         engine.undeclare_write_filter(here);
         assert_eq!(

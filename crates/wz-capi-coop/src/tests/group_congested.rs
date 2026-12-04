@@ -73,13 +73,16 @@ impl AppPort for FillingPort {
 }
 
 /// A member over a filling stack, with the two waits above, whose group holds what its full
-/// socket refuses as `holds` says (`multicast-send-hold`). `None` where the build's domain
-/// has no such value.
+/// socket refuses as `holds` says (`multicast-send-hold`). `None` where the build has no hold,
+/// whose policy admits off alone; a build with the hold that refuses on fails here.
 fn open_filling(holds: bool) -> Option<(EngineHold<Engine>, Arc<Filling>, Arc<AppTransport>)> {
     let mut policy = wz_session_core::policy::SessionPolicy::defaults();
-    policy
-        .select_multicast_send_hold(wz_session_core::policy::MulticastSendHold::from(holds))
-        .ok()?;
+    let selected =
+        policy.select_multicast_send_hold(wz_session_core::policy::MulticastSendHold::from(holds));
+    if !cfg!(feature = "multicast-send-hold") && selected.is_err() {
+        return None;
+    }
+    selected.expect("a build carrying multicast-send-hold admits it on");
     let stack = Arc::new(Filling::default());
     let transport = Arc::new(AppTransport::new(
         Box::new(Table(Mutex::new(AppLinkTable::new()))),
@@ -162,9 +165,8 @@ fn writable(stack: &Filling, transport: &AppTransport) {
 #[cfg(feature = "multicast-send-hold")]
 #[test]
 fn a_droppable_put_behind_a_held_frame_is_dropped_within_its_wait_and_counted() {
-    let Some((member, stack, transport)) = open_filling(true) else {
-        return;
-    };
+    let (member, stack, transport) =
+        open_filling(true).expect("a build carrying multicast-send-hold admits it on");
     stack.full.store(true, Ordering::SeqCst);
 
     let took = put_with(&member, CongestionControl::Drop);
@@ -312,9 +314,8 @@ fn replies_on_a_full_socket(holds: bool, member: EngineHold<Engine>, stack: &Fil
 #[test]
 fn a_held_session_asks_the_group_socket_for_room() {
     use crate::engine::Room;
-    let Some((member, stack, transport)) = open_filling(true) else {
-        return;
-    };
+    let (member, stack, transport) =
+        open_filling(true).expect("a build carrying multicast-send-hold admits it on");
     assert_eq!(
         member.rooms().within(1_000),
         Room::Free,
@@ -341,9 +342,8 @@ fn a_held_session_asks_the_group_socket_for_room() {
 #[cfg(all(feature = "threads", feature = "multicast-send-hold"))]
 #[test]
 fn under_the_pico_profile_a_put_behind_a_held_group_session_is_told() {
-    let Some((member, stack, _transport)) = open_filling(true) else {
-        return;
-    };
+    let (member, stack, _transport) =
+        open_filling(true).expect("a build carrying multicast-send-hold admits it on");
     stack.full.store(true, Ordering::SeqCst);
     // The driver holds this put's frame, which the blocking put below waits behind.
     put_with(&member, CongestionControl::Drop);
@@ -389,9 +389,8 @@ fn under_the_pico_profile_a_put_behind_a_held_group_session_is_told() {
 #[cfg(feature = "multicast-send-hold")]
 #[test]
 fn a_blocking_put_on_a_full_group_waits_its_close_wait_and_closes_nothing() {
-    let Some((member, stack, transport)) = open_filling(true) else {
-        return;
-    };
+    let (member, stack, transport) =
+        open_filling(true).expect("a build carrying multicast-send-hold admits it on");
     stack.full.store(true, Ordering::SeqCst);
     put_with(&member, CongestionControl::Drop);
     assert_eq!(

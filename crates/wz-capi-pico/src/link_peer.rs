@@ -13,10 +13,9 @@
 //!
 //! Off by default (capability `link-peer`): each message's view then keeps no room for it, so a
 //! build that does not name it keeps zenoh-pico's object sizes. The cooperative engine names the
-//! peer in the form that reads each record off its face; the form that hands messages out of the
-//! session's round (`wz_capi_coop::LINK_PEER_CARRIED`) and the tokio engine, whose path of the C
-//! library is to be removed (`docs/c-abi-engine-and-memory.md`, P5), answer the doors
-//! `ZEXT_ERR_UNSUPPORTED`.
+//! peer, reading each record off its face (`wz_capi_coop::LINK_PEER_CARRIED`); the tokio engine,
+//! whose path of the C library is to be removed (`docs/c-abi-engine-and-memory.md`, P5), answers
+//! the doors `ZEXT_ERR_UNSUPPORTED`.
 
 use wz_session_core::session_zid::SessionZid;
 

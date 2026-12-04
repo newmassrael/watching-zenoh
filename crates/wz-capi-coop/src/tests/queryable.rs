@@ -136,12 +136,9 @@ fn two_replies_and_the_holds(sim: &Sim, config: crate::CoopConfig) -> (Vec<&'sta
 #[test]
 fn an_answers_replies_are_held_to_leave_with_its_final_under_the_policy() {
     let mut policy = wz_session_core::policy::SessionPolicy::defaults();
-    if policy
+    policy
         .select_query_replies_with_final(wz_session_core::policy::QueryRepliesWithFinal::On)
-        .is_err()
-    {
-        return;
-    }
+        .expect("a build carrying query-replies-with-final admits it on");
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (answers, held) = two_replies_and_the_holds(&sim, under(&sim, &policy));
@@ -169,12 +166,9 @@ fn an_answers_replies_are_held_to_leave_with_its_final_under_the_policy() {
 #[test]
 fn an_answers_replies_are_not_held_under_the_policy_off() {
     let mut policy = wz_session_core::policy::SessionPolicy::defaults();
-    if policy
+    policy
         .select_query_replies_with_final(wz_session_core::policy::QueryRepliesWithFinal::Off)
-        .is_err()
-    {
-        return;
-    }
+        .expect("every build admits query-replies-with-final off");
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (answers, held) = two_replies_and_the_holds(&sim, under(&sim, &policy));

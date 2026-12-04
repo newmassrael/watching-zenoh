@@ -11,4 +11,4 @@
 target = "thumbv7m-none-eabi"
 
 [target.thumbv7m-none-eabi]
-runner = "qemu-system-arm -cpu cortex-m3 -machine mps2-an385 -nographic -semihosting-config enable=on,target=native -kernel"
+runner = "../../scripts/qemu-arm.sh -cpu cortex-m3 -machine mps2-an385 -nographic -semihosting-config enable=on,target=native -kernel"
