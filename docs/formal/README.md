@@ -358,7 +358,7 @@ at `2ce0c67a4d`. None is verified by a test or a run; each is a lead for the cod
   inside a callback is `delivers_here`'s.
 
 Of these four (D-a to D-d, in this order), three are paid in code by the landing filed as ledger
-Round 4924 (merge `20bc4b4e2d`, ledger commit `50cc2d814f`), and one is not:
+Round 4924 (merge `20bc4b4e2d`, ledger commit `50cc2d814f`), and the fourth by a later one:
 
 - D-a: the C door answers an undeclaration with what it found, UNKNOWN for a gravestone and
   CLOSED for what a close ended (`1904ee5517`, `ce479d0c08`; an entity declared on a closed
@@ -368,9 +368,13 @@ Round 4924 (merge `20bc4b4e2d`, ledger commit `50cc2d814f`), and one is not:
 - D-c: section 8.5 of `docs/c-abi-architecture.md` now states the form `InsideWaits = FALSE` that
   the code keeps (`43970545ba`, decision 1), with a test that ends another row from inside a
   callback (`7f02beaf1c`).
-- D-d is open: `wait_at_most` in `crates/wz-capi-pico/src/ffi.rs` still returns on
-  `InCallback::here()`, a callback of any session, and that landing touched neither `ffi.rs` nor
-  `session.rs`; section 8.5 as amended speaks of a callback of the session closed.
+- D-d is paid by `a6179606e3`, which removes the door's `wait_at_most` from
+  `crates/wz-capi-pico/src/ffi.rs`: the engine's undeclare and close join wait, and skip only
+  inside a callback of the same session (`EngineDeliveries::delivers_here`,
+  `crates/wz-capi-port/src/deliveries.rs`), held by the coop test
+  `an_undeclare_inside_another_sessions_callback_waits_for_the_call`. The two other waits that
+  asked a thread-wide mark (a miss listener's retraction, a column's join) ask their own engine
+  since `ad239935cb` and `eff9aaee44`.
 
 Not modelled: a query a queryable keeps, a background declaration, matching and connectivity
 listeners and the advanced entities (whose rows keep the same promise), a get's cancellation, two
