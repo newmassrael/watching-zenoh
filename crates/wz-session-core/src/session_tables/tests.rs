@@ -3821,7 +3821,8 @@ impl RowCallbacks for NoneKept {
 fn tables_that_keep_no_optional_kind_place_none_and_refuse_each() {
     let rows = small_rows();
     // Two lines of each table's columns on the lent policy, and one of the held replies where the
-    // build holds any; the region policy's tables are lent their rows by their set, so take none.
+    // build holds any; the region policy's tables and held replies are lent their rows by their
+    // set, so take none.
     let held = usize::from(cfg!(feature = "storage-profile"));
     assert_eq!(
         SessionTables::<NoneKept, crate::bounded::Lent>::places(0, 0)
@@ -3841,8 +3842,8 @@ fn tables_that_keep_no_optional_kind_place_none_and_refuse_each() {
         SessionTables::<Calls, Region>::places(0, 0)
             .seq_lines()
             .len(),
-        held,
-        "a set that lends its tables their rows gives them no line"
+        0,
+        "a set that lends its tables their rows gives them no line, the held replies' among them"
     );
     let (mut tables, _) = placed::<NoneKept>(&rows, 256);
     assert_eq!(

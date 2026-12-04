@@ -5532,7 +5532,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         const {
             assert!(row_may_lie_in::<F::Reply, P>(), "a callback whose calls read its row in place, on another thread, needs its row out of every &mut of the tables: in the arena, on the lent policy");
         }
-        let lend = self.pending_gets_lend();
+        let (lend, held) = (self.pending_gets_lend(), self.held_lend());
         let Some(row) = <F::GetPresence as Presence>::get::<PendingGets<F, P>>(&self.pending_gets)
             .and_then(|gets| gets.lend_ref(lend).get(handle))
         else {
@@ -5541,8 +5541,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         if !row.is_of(answers) || row.end != GetEnd::Standing || !row.admits(reply) {
             return ReplyAdmitted::Dropped;
         }
-        let consolidated =
-            crate::reply_hold::consolidate(row.mode, &mut self.held.of(handle), reply, &mut |_| {});
+        let consolidated = crate::reply_hold::consolidate(
+            row.mode,
+            &mut self.held.lend(held).of(handle),
+            reply,
+            &mut |_| {},
+        );
         match consolidated {
             crate::reply_hold::Consolidated::Forwarded
             | crate::reply_hold::Consolidated::Refused(_) => {
@@ -5862,7 +5866,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// pin when the one a running call needs is taken here, and that pin is never refused.
     pub fn retire_get(&mut self, handle: PendingGetHandle) -> Option<Removal<PendingGet<F, P>>> {
         #[cfg(feature = "storage-profile")]
-        self.held.forget(handle);
+        {
+            let held = self.held_lend();
+            self.held.lend(held).forget(handle);
+        }
         let mut entry = self.kept_pending_gets_mut()?.into_entry(handle)?;
         let row = entry.get()?;
         let stood = (row.end == GetEnd::Standing).then_some(row.deadline);
@@ -5887,7 +5894,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         handle: PendingGetHandle,
         room: &mut crate::reply_hold::HeldReply<PendingGetHandle, P>,
     ) -> bool {
-        self.held.take_into(handle, room)
+        let held = self.held_lend();
+        self.held.lend(held).take_into(handle, room)
     }
 
     /// How many replies the consolidating gets could not hold back, for want of room.
@@ -6353,6 +6361,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// What the tables' set lends the pending gets' table ([`Self::keyexprs_lend`]).
+    /// What the set lends its held replies their rows by.
+    #[cfg(feature = "storage-profile")]
+    fn held_lend(&self) -> crate::reply_hold::HeldLend<PendingGetHandle, P> {
+        P::lend_field(self.rows, core::mem::offset_of!(SessionRows<F, P>, held))
+    }
+
     fn pending_gets_lend(&self) -> SlotsLend<PendingGet<F, P>, PENDING_GET_ROWS, P> {
         P::lend_field::<SessionRows<F, P>, SlotRows<PendingGet<F, P>, PENDING_GET_ROWS>>(
             self.rows,
@@ -6620,6 +6634,12 @@ impl<F: RowCallbacks, P: Storage> Drop for SessionTables<F, P> {
                 table.drop_lent_rows(gets);
             }
         }
+        #[cfg(feature = "storage-profile")]
+        {
+            let held = self.held_lend();
+            // SAFETY: as above, for the held replies' rows.
+            unsafe { self.held.drop_lent_rows(held) };
+        }
     }
 }
 
@@ -6765,11 +6785,12 @@ impl TableRows {
 }
 
 impl<F: RowCallbacks, P: LaidOut> SessionTables<F, P> {
-    /// The description of tables at `at` and, in a region, their rows, a [`SessionRows`], at
-    /// `rows`: a line for each column of each table the build keeps and one for the held replies,
-    /// each lent the count of [`TableRows`] that holds it, and the tables' handle to the region's
-    /// key arena. What [`place_region`](crate::key_arena::place_region) reads to make a region's
-    /// zeroed tables a session's.
+    /// The description of tables at `at` and their rows, a [`SessionRows`], standing at `rows`: a
+    /// line for each column of each table the build keeps and one for the held replies, each lent
+    /// the count of [`TableRows`] that holds it, the lent policy's, and the tables' handle to the
+    /// region's key arena. On the region policy the handle alone: the set lends its tables their
+    /// rows ([`SessionTables::lend_rows`]). What [`place_region`](crate::key_arena::place_region)
+    /// reads to make a region's zeroed tables a session's.
     pub const fn places(at: usize, rows: usize) -> RegionLines<SESSION_TABLE_LINES> {
         // The one table of entities is lent the rows of every kind the tables keep, and a
         // subscriber's alone where they keep no other kind.
@@ -6826,16 +6847,16 @@ impl<F: RowCallbacks, P: LaidOut> SessionTables<F, P> {
                     RowCount::PendingGets,
                 ));
             }
-        }
-        #[cfg(feature = "storage-profile")]
-        {
-            lines = lines.seq(
-                crate::reply_hold::HeldReplies::<PendingGetHandle, P>::place(
-                    at.wrapping_add(core::mem::offset_of!(Self, held)),
-                    rows.wrapping_add(core::mem::offset_of!(SessionRows<F, P>, held)),
-                )
-                .counted(RowCount::HeldReplies),
-            );
+            #[cfg(feature = "storage-profile")]
+            {
+                lines = lines.seq(
+                    crate::reply_hold::HeldReplies::<PendingGetHandle, P>::place(
+                        at.wrapping_add(core::mem::offset_of!(Self, held)),
+                        rows.wrapping_add(core::mem::offset_of!(SessionRows<F, P>, held)),
+                    )
+                    .counted(RowCount::HeldReplies),
+                );
+            }
         }
         lines
     }
