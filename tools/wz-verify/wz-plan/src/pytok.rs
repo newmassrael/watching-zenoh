@@ -80,15 +80,12 @@ struct Lexer {
 }
 
 /// The tokens of a module's text, as `ast.parse` of that `str` reads it: CR LF and CR end a line
-/// as LF does, a BOM at the start is skipped, a NUL refuses the text.
+/// as LF does, a NUL refuses the text, and a BOM is the invalid character CPython says it is.
 pub fn tokenize(text: &str) -> R<Vec<Token>> {
     if text.contains('\0') {
         return Err("source code string cannot contain null bytes".into());
     }
     let mut norm = text.replace("\r\n", "\n").replace('\r', "\n");
-    if let Some(rest) = norm.strip_prefix('\u{feff}') {
-        norm = rest.to_string();
-    }
     if !norm.ends_with('\n') {
         norm.push('\n');
     }

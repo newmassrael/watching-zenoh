@@ -773,10 +773,10 @@ fn digest_of_hashes_each_part_after_its_length() {
         ("env".into(), J::Dict(vec![])),
         ("inputs".into(), J::List(vec![])),
     ]);
-    // "wz-lane-digest/2" is 16 bytes; the canonical spec is {"a":"\u{e9}","b":1}, 18 bytes in UTF-8.
+    // "wz-lane-digest/2" is 16 bytes; the canonical spec is {"a":"\u{e9}","b":1}, 16 bytes in UTF-8.
     let mut h = Sha256::new();
     h.update("16:wz-lane-digest/2".as_bytes());
-    h.update("18:{\"a\":\"\u{e9}\",\"b\":1}".as_bytes());
+    h.update("16:{\"a\":\"\u{e9}\",\"b\":1}".as_bytes());
     h.update("2:{}".as_bytes());
     h.update("2:[]".as_bytes());
     assert_eq!(digest_of(&rec), hex(&h.finalize()));
