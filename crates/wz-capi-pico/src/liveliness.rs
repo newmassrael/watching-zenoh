@@ -429,22 +429,25 @@ pub struct z_liveliness_get_options_t {
     pub cancellation_token: *mut crate::cancellation::z_moved_cancellation_token_t,
 }
 
+/// What `z_liveliness_get_options_t` moves into a get ([`crate::get::GetMoved::of`]): its
+/// cancellation token alone. R311y575 -- taken before the null-callback refusal, which is a path
+/// it must also be freed on: upstream drops it unconditionally once the call is made
+/// (`src/api/liveliness.c:146`), so taking it later would leak one token per
+/// `z_liveliness_get(zs, ke, NULL, &opts)`.
 #[cfg(feature = "liveliness-get")]
-impl z_liveliness_get_options_t {
-    /// The token the caller handed over, taken, as [`crate::get::z_get_options_t`]'s.
-    ///
-    /// # Safety
-    /// The field must be null or a moved token this crate produced.
+pub(crate) static LIVELINESS_GET_MOVED: crate::get::GetFacts = crate::get::GetFacts {
+    payload: None,
+    encoding: None,
+    attachment: None,
+    source_info: None,
     #[cfg(feature = "unstable-api")]
-    unsafe fn take_cancellation_token(&self) -> Option<Strong<CancellationToken>> {
-        crate::cancellation::take_moved_cancellation_token(self.cancellation_token)
-    }
-
+    token: Some(crate::option_fields::field_at!(
+        z_liveliness_get_options_t,
+        cancellation_token: *mut crate::cancellation::z_moved_cancellation_token_t
+    )),
     #[cfg(not(feature = "unstable-api"))]
-    unsafe fn take_cancellation_token(&self) -> Option<Strong<CancellationToken>> {
-        None
-    }
-}
+    token: None,
+};
 
 /// The upstream layout this struct must match, measured against the reference
 /// build's header. Pinned by OFFSET as well as size for the R311y562 reason: a
@@ -545,24 +548,6 @@ pub unsafe extern "C" fn z_liveliness_get(
             callback,
         )
     })
-}
-
-/// The cancellation token a liveliness get's options move in, taken off them: none for NULL
-/// options. R311y575 — taken before the null-callback refusal, which is a path it must also be
-/// freed on: upstream drops it unconditionally once the call is made (`src/api/liveliness.c:146`),
-/// so taking it later would leak one token per `z_liveliness_get(zs, ke, NULL, &opts)`.
-///
-/// # Safety
-/// `options` is null or valid, its token null or a moved token this crate produced.
-#[cfg(feature = "liveliness-get")]
-pub(crate) unsafe fn snapshot_token(
-    options: *mut z_liveliness_get_options_t,
-) -> Option<Strong<CancellationToken>> {
-    if options.is_null() {
-        None
-    } else {
-        (*options).take_cancellation_token()
-    }
 }
 
 /// The rest of a liveliness get once [`crate::get::get_door`] has adopted its closure: the session

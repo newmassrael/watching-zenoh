@@ -48,7 +48,7 @@ use wz_capi_port::FilterPlane;
 
 use crate::abi::{handle_at, impl_handle_ownership7, z_loaned_keyexpr_t, z_moved_bytes_t};
 use crate::ffi::guarded;
-use crate::get::{z_moved_closure_reply_t, GetFrom, GetMoved, GetShape, GetSource};
+use crate::get::{z_moved_closure_reply_t, GetFacts, GetFrom, GetShape, GetSource, ShapeFacts};
 use crate::get::{
     z_query_consolidation_t, z_query_target_t, Z_CONSOLIDATION_MODE_AUTO,
     Z_QUERY_TARGET_BEST_MATCHING,
@@ -60,6 +60,7 @@ use crate::matching::{
 };
 // A build of one engine calls the engine through its own type, so the port's trait is in scope.
 use crate::object_slot::{entity_engine, Answering};
+use crate::option_fields::field_at;
 #[cfg(not(feature = "engine-tokio"))]
 use crate::prelude::*;
 use crate::qos::{Z_CONGESTION_CONTROL_BLOCK, Z_PRIORITY_DEFAULT};
@@ -98,12 +99,6 @@ pub struct z_querier_options_t {
     pub accept_replies: z_reply_keyexpr_t,
 }
 
-crate::locality::locality_option_field!(
-    z_querier_options_t,
-    allowed_destination,
-    "local-queryable"
-);
-
 /// pico `z_querier_get_options_t` (`api/types.h:290-297`), 40 B measured.
 ///
 /// The `cancellation_token` / `source_info` tail exists when the build has
@@ -129,25 +124,26 @@ pub struct z_querier_get_options_t {
     pub source_info: *mut crate::pubsub::z_source_info_t,
 }
 
-crate::option_fields::unstable_option_fields!(z_querier_get_options_t {
-    source_info: *mut crate::pubsub::z_source_info_t = core::ptr::null_mut(),
-});
-
-impl z_querier_get_options_t {
-    /// The token the caller handed over, taken, as [`crate::get::z_get_options_t`]'s.
-    ///
-    /// # Safety
-    /// The field must be null or a moved token this crate produced.
+/// What `z_querier_get_options_t` moves into a get ([`crate::get::GetMoved::of`]).
+pub(crate) static QUERIER_GET_MOVED: GetFacts = GetFacts {
+    payload: Some(field_at!(z_querier_get_options_t, payload: *mut z_moved_bytes_t)),
+    encoding: Some(field_at!(z_querier_get_options_t, encoding: *mut c_void)),
+    attachment: Some(field_at!(z_querier_get_options_t, attachment: *mut z_moved_bytes_t)),
     #[cfg(feature = "unstable-api")]
-    unsafe fn take_cancellation_token(&self) -> Option<Strong<CancellationToken>> {
-        crate::cancellation::take_moved_cancellation_token(self.cancellation_token)
-    }
-
+    source_info: Some(field_at!(
+        z_querier_get_options_t,
+        source_info: *mut crate::pubsub::z_source_info_t
+    )),
     #[cfg(not(feature = "unstable-api"))]
-    unsafe fn take_cancellation_token(&self) -> Option<Strong<CancellationToken>> {
-        None
-    }
-}
+    source_info: None,
+    #[cfg(feature = "unstable-api")]
+    token: Some(field_at!(
+        z_querier_get_options_t,
+        cancellation_token: *mut crate::cancellation::z_moved_cancellation_token_t
+    )),
+    #[cfg(not(feature = "unstable-api"))]
+    token: None,
+};
 
 /// One pointer of the host: every field of this struct is one, so its layout is a count of them on
 /// any host (24 and 40 B are the 64-bit host's).
@@ -217,30 +213,29 @@ pub unsafe extern "C" fn z_querier_get_options_default(options: *mut z_querier_g
     };
 }
 
-impl GetShape {
-    /// The shape a querier's `options` state, or [`GetShape::defaults`] for NULL, which
-    /// [`z_querier_options_default`] writes too.
-    ///
-    /// # Safety
-    /// `options` must be null or valid.
-    unsafe fn of_querier(options: *const z_querier_options_t) -> Self {
-        let Some(options) = options.as_ref() else {
-            return Self::defaults();
-        };
-        Self {
-            target: options.target,
-            consolidation: options.consolidation.mode,
-            timeout_ms: options.timeout_ms,
-            accept_replies: options.accept_replies,
-            qos: crate::get::PicoQueryQos {
-                congestion_control: options.congestion_control,
-                priority: options.priority,
-                is_express: options.is_express,
-                destination: options.allowed_destination(),
-            },
-        }
-    }
-}
+/// Where `z_querier_options_t` holds the shape every get of the querier is asked with, which
+/// [`GetShape::of`] reads as it reads a get's own (`crate::get::GET_SHAPE`); NULL options are
+/// the shape [`z_querier_options_default`] writes.
+pub(crate) static QUERIER_SHAPE: ShapeFacts = ShapeFacts {
+    target: field_at!(z_querier_options_t, target: z_query_target_t),
+    consolidation: field_at!(
+        z_querier_options_t,
+        consolidation.mode: crate::get::z_consolidation_mode_t
+    ),
+    timeout_ms: field_at!(z_querier_options_t, timeout_ms: u64),
+    accept_replies: field_at!(z_querier_options_t, accept_replies: z_reply_keyexpr_t),
+    congestion_control: field_at!(
+        z_querier_options_t,
+        congestion_control: crate::qos::z_congestion_control_t
+    ),
+    priority: field_at!(z_querier_options_t, priority: crate::qos::z_priority_t),
+    is_express: field_at!(z_querier_options_t, is_express: bool),
+    #[cfg(feature = "local-queryable")]
+    destination: field_at!(
+        z_querier_options_t,
+        allowed_destination: crate::locality::z_locality_t
+    ),
+};
 
 // --- handle ----------------------------------------------------------------
 
@@ -488,7 +483,7 @@ unsafe fn declare_querier_at(
     // pico dereferences `options` only when non-null and otherwise takes the
     // defaults, so a null `options` is a valid default querier — which is
     // exactly what `z_get_lat.c` passes.
-    let shape = GetShape::of_querier(options);
+    let shape = GetShape::of(options.cast(), &QUERIER_SHAPE);
     let Some(slot) =
         crate::object_slot::Slot::take_entity(session.engine, crate::object_slot::Kind::Querier)
     else {
@@ -594,24 +589,6 @@ pub unsafe extern "C" fn z_querier_get_with_parameters_substr(
         parameters,
         parameters_len,
         callback,
-    )
-}
-
-/// What the options of a get through a querier move in, as `z_get` takes its own: nothing for
-/// NULL options.
-///
-/// # Safety
-/// `options` is null or valid, its moved fields null or moved values this crate produced.
-pub(crate) unsafe fn moved_of(options: *mut z_querier_get_options_t) -> GetMoved {
-    if options.is_null() {
-        return GetMoved::none();
-    }
-    GetMoved::take(
-        (*options).payload,
-        (*options).encoding,
-        (*options).attachment,
-        (*options).source_info(),
-        (*options).take_cancellation_token(),
     )
 }
 
@@ -880,8 +857,8 @@ mod tests {
         let (defaulted, null) = unsafe {
             z_querier_options_default(&mut options);
             (
-                GetShape::of_querier(&options),
-                GetShape::of_querier(core::ptr::null()),
+                GetShape::of(core::ptr::from_ref(&options).cast(), &QUERIER_SHAPE),
+                GetShape::of(core::ptr::null(), &QUERIER_SHAPE),
             )
         };
         assert_eq!(defaulted, GetShape::defaults());
@@ -890,7 +867,7 @@ mod tests {
         options.target = crate::get::Z_QUERY_TARGET_ALL_COMPLETE;
         options.is_express = true;
         // SAFETY: `options` is a live struct.
-        let set = unsafe { GetShape::of_querier(&options) };
+        let set = unsafe { GetShape::of(core::ptr::from_ref(&options).cast(), &QUERIER_SHAPE) };
         assert_eq!(set.timeout_ms, 77);
         assert_eq!(set.target, crate::get::Z_QUERY_TARGET_ALL_COMPLETE);
         assert!(set.qos.is_express);

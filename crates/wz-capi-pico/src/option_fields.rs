@@ -12,6 +12,11 @@
 //! default reliability, no source info, no token), so each struct gets one method per
 //! field, named as the field, that answers the field where it exists and that value
 //! where it does not. A caller then reads `options.source_info()` in either arm.
+//!
+//! A family of doors whose options structs differ in layout but not in what one body reads of them
+//! reads them through a facts table instead: a `static` of the field offsets each struct holds
+//! (`field_at!`), read where they lie ([`field`]), so the family's one body reads every struct
+//! the same way and no door holds a reader of its own.
 
 /// Give `$ty` a method per unstable-API field: the field itself with `unstable-api`,
 /// `$absent` without it.
@@ -36,3 +41,25 @@ macro_rules! unstable_option_fields {
 }
 
 pub(crate) use unstable_option_fields;
+
+/// The offset of a field of an options struct, held to the field's type when it is compiled: a
+/// facts table names a field by it, and [`field`] reads the field as that type.
+macro_rules! field_at {
+    ($options:ty, $($field:ident).+ : $t:ty) => {{
+        const _: fn(&$options) -> $t = |options| options.$($field).+;
+        core::mem::offset_of!($options, $($field).+)
+    }};
+}
+
+pub(crate) use field_at;
+
+/// The field at `offset` of the options `options` points at.
+///
+/// # Safety
+/// `options` points at a live options struct whose field at `offset` is a `T`, as a facts
+/// table's [`field_at`] states it.
+#[inline]
+pub(crate) unsafe fn field<T: Copy>(options: *const core::ffi::c_void, offset: usize) -> T {
+    // SAFETY: the caller's: the offset is a field of type `T` in the struct `options` points at.
+    unsafe { options.cast::<u8>().add(offset).cast::<T>().read() }
+}

@@ -145,6 +145,7 @@ use crate::door_links::DoorLinks;
 use crate::ffi::{guard_val, guarded, CClosure as FfiClosure};
 use crate::get_row::GetRecord;
 use crate::keyexpr::wire_key_of;
+use crate::option_fields::{field, field_at};
 use crate::prelude::*;
 use crate::pubsub::{z_closure_drop_callback_t, z_loaned_sample_t, SampleMarshal, SampleParts};
 use crate::refusal::{refusal_code, Door};
@@ -833,29 +834,6 @@ pub struct z_get_options_t {
     pub accept_replies: z_reply_keyexpr_t,
 }
 
-crate::option_fields::unstable_option_fields!(z_get_options_t {
-    source_info: *mut crate::pubsub::z_source_info_t = core::ptr::null_mut(),
-});
-
-crate::locality::locality_option_field!(z_get_options_t, allowed_destination, "local-queryable");
-
-impl z_get_options_t {
-    /// The token the caller handed over, taken: pico drops it whatever the call
-    /// does. A build without the unstable API has no such field and no token.
-    ///
-    /// # Safety
-    /// The field must be null or a moved token this crate produced.
-    #[cfg(feature = "unstable-api")]
-    unsafe fn take_cancellation_token(&self) -> Option<Strong<CancellationToken>> {
-        crate::cancellation::take_moved_cancellation_token(self.cancellation_token)
-    }
-
-    #[cfg(not(feature = "unstable-api"))]
-    unsafe fn take_cancellation_token(&self) -> Option<Strong<CancellationToken>> {
-        None
-    }
-}
-
 /// The upstream layout this struct must match, in each arm of
 /// `Z_FEATURE_UNSTABLE_API`: measured against the reference build's header
 /// (`-DZENOH_LINUX -DZ_FEATURE_UNSTABLE_API`), 80 B with `accept_replies` at 72;
@@ -1261,49 +1239,38 @@ impl GetMoved {
         }
     }
 
-    /// What options that move a cancellation token alone move in: `token`, taken off them.
-    #[cfg(feature = "liveliness-get")]
-    pub(crate) fn of_token(token: Option<Strong<CancellationToken>>) -> Self {
-        Self {
-            token,
-            ..Self::none()
-        }
-    }
-
-    /// What the options of a session's get move in: nothing for NULL options.
+    /// What the options at `options` move in, taken where `facts` says each lies: nothing for
+    /// NULL options, and nothing of a field the struct has none of. One body for every get door's
+    /// options, out of line so that no door holds a copy of it.
     ///
     /// # Safety
-    /// `options` is null or valid, its moved fields null or moved values this crate produced.
-    unsafe fn of_get(options: *mut z_get_options_t) -> Self {
+    /// `options` is null or points at a live struct of the type `facts` was written for, its
+    /// moved fields null or moved values this crate produced.
+    #[inline(never)]
+    pub(crate) unsafe fn of(options: *mut c_void, facts: &GetFacts) -> Self {
         if options.is_null() {
             return Self::none();
         }
-        Self::take(
-            (*options).payload,
-            (*options).encoding as *mut c_void,
-            (*options).attachment,
-            (*options).source_info(),
-            (*options).take_cancellation_token(),
-        )
-    }
-
-    /// Take what the options' fields move in; `token` is the one taken off the options already.
-    ///
-    /// # Safety
-    /// Each pointer must be null or valid as the options struct it was read from requires.
-    pub(crate) unsafe fn take(
-        payload: *mut z_moved_bytes_t,
-        encoding: *mut c_void,
-        attachment: *mut z_moved_bytes_t,
-        source_info: *const crate::pubsub::z_source_info_t,
-        token: Option<Strong<CancellationToken>>,
-    ) -> Self {
-        Self {
-            payload: crate::pubsub::take_moved_bytes(payload),
-            attachment: crate::pubsub::take_moved_bytes(attachment),
-            encoding: crate::encoding::take_moved_encoding(encoding),
-            source_info: crate::pubsub::source_info_hint_of(source_info),
-            token,
+        let at = options.cast_const();
+        let pointer = |offset: Option<usize>| -> *mut c_void {
+            offset.map_or(core::ptr::null_mut(), |offset| {
+                // SAFETY: the caller's: each offset is a pointer field of the struct at `at`.
+                unsafe { field(at, offset) }
+            })
+        };
+        // SAFETY: each pointer is null or a moved value of its kind, as the caller says.
+        unsafe {
+            Self {
+                payload: crate::pubsub::take_moved_bytes(pointer(facts.payload).cast()),
+                attachment: crate::pubsub::take_moved_bytes(pointer(facts.attachment).cast()),
+                encoding: crate::encoding::take_moved_encoding(pointer(facts.encoding)),
+                source_info: crate::pubsub::source_info_hint_of(
+                    pointer(facts.source_info).cast_const().cast(),
+                ),
+                token: crate::cancellation::take_moved_cancellation_token(
+                    pointer(facts.token).cast(),
+                ),
+            }
         }
     }
 
@@ -1388,28 +1355,109 @@ impl GetShape {
         }
     }
 
-    /// The shape `options` state, or [`Self::defaults`] for NULL.
+    /// The shape the options at `options` state, read where `facts` says each field lies, or
+    /// [`Self::defaults`] for NULL. One reader for `z_get_options_t` and `z_querier_options_t`,
+    /// so a get of the session and one of a querier cannot read a field apart.
     ///
     /// # Safety
-    /// `options` must be null or valid.
-    pub(crate) unsafe fn of_get(options: *const z_get_options_t) -> Self {
-        let Some(options) = options.as_ref() else {
+    /// `options` must be null or point at a live struct of the type `facts` was written for.
+    #[inline(never)]
+    pub(crate) unsafe fn of(options: *const c_void, facts: &ShapeFacts) -> Self {
+        if options.is_null() {
             return Self::defaults();
-        };
-        Self {
-            target: options.target,
-            consolidation: options.consolidation.mode,
-            timeout_ms: options.timeout_ms,
-            accept_replies: options.accept_replies,
-            qos: PicoQueryQos {
-                congestion_control: options.congestion_control,
-                priority: options.priority,
-                is_express: options.is_express,
-                destination: options.allowed_destination(),
-            },
+        }
+        // SAFETY: the caller's: `options` is a live struct of the type `facts` names.
+        unsafe {
+            Self {
+                target: field(options, facts.target),
+                consolidation: field(options, facts.consolidation),
+                timeout_ms: field(options, facts.timeout_ms),
+                accept_replies: field(options, facts.accept_replies),
+                qos: PicoQueryQos {
+                    congestion_control: field(options, facts.congestion_control),
+                    priority: field(options, facts.priority),
+                    is_express: field(options, facts.is_express),
+                    #[cfg(feature = "local-queryable")]
+                    destination: crate::locality::locality_from_pico(field(
+                        options,
+                        facts.destination,
+                    )),
+                    // Without the field a get reaches remote queryables only, as pico's does
+                    // without `Z_FEATURE_LOCAL_QUERYABLE`.
+                    #[cfg(not(feature = "local-queryable"))]
+                    destination: Locality::Remote,
+                },
+            }
         }
     }
 }
+
+/// Where an options struct that states a get's shape holds each field of it
+/// ([`crate::option_fields::field_at`]): `z_get_options_t` for a get of the session
+/// ([`GET_SHAPE`]), `z_querier_options_t` for every get of a querier
+/// (`crate::querier::QUERIER_SHAPE`), both read by [`GetShape::of`].
+pub(crate) struct ShapeFacts {
+    pub(crate) target: usize,
+    /// The consolidation's mode.
+    pub(crate) consolidation: usize,
+    pub(crate) timeout_ms: usize,
+    pub(crate) accept_replies: usize,
+    pub(crate) congestion_control: usize,
+    pub(crate) priority: usize,
+    pub(crate) is_express: usize,
+    /// Only with `local-queryable`: without it the structs have no such field.
+    #[cfg(feature = "local-queryable")]
+    pub(crate) destination: usize,
+}
+
+/// Where `z_get_options_t` holds a get's shape.
+pub(crate) static GET_SHAPE: ShapeFacts = ShapeFacts {
+    target: field_at!(z_get_options_t, target: z_query_target_t),
+    consolidation: field_at!(z_get_options_t, consolidation.mode: z_consolidation_mode_t),
+    timeout_ms: field_at!(z_get_options_t, timeout_ms: u64),
+    accept_replies: field_at!(z_get_options_t, accept_replies: z_reply_keyexpr_t),
+    congestion_control: field_at!(z_get_options_t, congestion_control: crate::qos::z_congestion_control_t),
+    priority: field_at!(z_get_options_t, priority: crate::qos::z_priority_t),
+    is_express: field_at!(z_get_options_t, is_express: bool),
+    #[cfg(feature = "local-queryable")]
+    destination: field_at!(z_get_options_t, allowed_destination: crate::locality::z_locality_t),
+};
+
+/// Where an options struct of a get door holds what the get moves in
+/// ([`crate::option_fields::field_at`]), each field's offset or `None` where the struct has
+/// none: `z_get_options_t` ([`GET_MOVED`]), `z_querier_get_options_t`
+/// (`crate::querier::QUERIER_GET_MOVED`) and `z_liveliness_get_options_t`
+/// (`crate::liveliness::LIVELINESS_GET_MOVED`), all taken by [`GetMoved::of`].
+pub(crate) struct GetFacts {
+    /// A `*mut z_moved_bytes_t`.
+    pub(crate) payload: Option<usize>,
+    /// A moved encoding's pointer.
+    pub(crate) encoding: Option<usize>,
+    /// A `*mut z_moved_bytes_t`.
+    pub(crate) attachment: Option<usize>,
+    /// A `*mut z_source_info_t`, only with `unstable-api`.
+    pub(crate) source_info: Option<usize>,
+    /// A `*mut z_moved_cancellation_token_t`, only with `unstable-api`.
+    pub(crate) token: Option<usize>,
+}
+
+/// What `z_get_options_t` moves into a get.
+pub(crate) static GET_MOVED: GetFacts = GetFacts {
+    payload: Some(field_at!(z_get_options_t, payload: *mut z_moved_bytes_t)),
+    encoding: Some(field_at!(z_get_options_t, encoding: *mut crate::encoding::z_moved_encoding_t)),
+    attachment: Some(field_at!(z_get_options_t, attachment: *mut z_moved_bytes_t)),
+    #[cfg(feature = "unstable-api")]
+    source_info: Some(field_at!(z_get_options_t, source_info: *mut crate::pubsub::z_source_info_t)),
+    #[cfg(not(feature = "unstable-api"))]
+    source_info: None,
+    #[cfg(feature = "unstable-api")]
+    token: Some(field_at!(
+        z_get_options_t,
+        cancellation_token: *mut crate::cancellation::z_moved_cancellation_token_t
+    )),
+    #[cfg(not(feature = "unstable-api"))]
+    token: None,
+};
 
 /// The selector parameters `parameters` points at, `len` bytes; none for a null pointer.
 ///
@@ -1530,11 +1578,13 @@ pub(crate) unsafe fn get_door_told(
     ext: crate::get_end::GetExt,
 ) -> ZResult {
     let mut moved = match &from {
-        GetFrom::Session { options, .. } => GetMoved::of_get(*options),
-        GetFrom::Querier { options, .. } => crate::querier::moved_of(*options),
+        GetFrom::Session { options, .. } => GetMoved::of(options.cast(), &GET_MOVED),
+        GetFrom::Querier { options, .. } => {
+            GetMoved::of(options.cast(), &crate::querier::QUERIER_GET_MOVED)
+        }
         #[cfg(feature = "liveliness-get")]
         GetFrom::Liveliness { options, .. } => {
-            GetMoved::of_token(crate::liveliness::snapshot_token(*options))
+            GetMoved::of(options.cast(), &crate::liveliness::LIVELINESS_GET_MOVED)
         }
     };
     let closure = match moved.adopt(callback) {
@@ -1670,7 +1720,7 @@ unsafe fn session_source<'a>(
         engine,
         keyexpr: ke,
         wire: wire_key_of(keyexpr, crate::session::EngineHold::as_ref(engine)),
-        shape: GetShape::of_get(options),
+        shape: GetShape::of(options.cast(), &GET_SHAPE),
         fallback: None,
         token: token.take().map(TokenRef::shared),
         asked_for: GetFor {
@@ -3347,8 +3397,8 @@ mod tests {
         let (defaulted, null) = unsafe {
             z_get_options_default(&mut options);
             (
-                GetShape::of_get(&options),
-                GetShape::of_get(core::ptr::null()),
+                GetShape::of(core::ptr::from_ref(&options).cast(), &GET_SHAPE),
+                GetShape::of(core::ptr::null(), &GET_SHAPE),
             )
         };
         assert_eq!(defaulted, GetShape::defaults());
@@ -3371,7 +3421,7 @@ mod tests {
         options.priority = 2;
         options.is_express = true;
         // SAFETY: `options` is a live struct.
-        let shape = unsafe { GetShape::of_get(&options) };
+        let shape = unsafe { GetShape::of(core::ptr::from_ref(&options).cast(), &GET_SHAPE) };
         assert_eq!(shape.target, Z_QUERY_TARGET_ALL);
         assert_eq!(shape.consolidation, Z_CONSOLIDATION_MODE_NONE);
         assert_eq!(shape.timeout_ms, 1234);
@@ -3450,6 +3500,136 @@ mod tests {
         assert!(ask.value_meta.encoding.is_none() && ask.value_meta.source_info.is_none());
         drop(cclosure);
         assert_eq!(DROPS.load(Ordering::SeqCst), before + 1);
+    }
+
+    /// Each get door's options move their parts into the get through that door's facts table, at
+    /// the field it names, and once: a second take off the same options finds each moved value
+    /// gone. NULL options move nothing. Turned red by a table that names another field than the
+    /// struct holds the part in (`GET_MOVED`, `QUERIER_GET_MOVED`, `LIVELINESS_GET_MOVED`), or
+    /// a take that leaves the caller's value in place (`GetMoved::of`).
+    #[test]
+    fn a_get_doors_options_move_their_parts_in_through_its_table_once() {
+        use crate::abi::z_owned_bytes_t;
+        use crate::encoding::{z_encoding_from_str, z_encoding_move, z_owned_encoding_t};
+        use crate::{z_bytes_copy_from_str, z_bytes_move};
+
+        // SAFETY: NULL options are read as moving nothing.
+        let none = unsafe { GetMoved::of(core::ptr::null_mut(), &GET_MOVED) };
+        assert!(matches!(none.payload, Ok(None)) && none.encoding.is_none());
+
+        let bytes = |text: &core::ffi::CStr| {
+            let mut owned = z_owned_bytes_t::null_value();
+            // SAFETY: `owned` is a live, writable struct and `text` NUL-terminated.
+            assert_eq!(
+                unsafe { z_bytes_copy_from_str(&mut owned, text.as_ptr()) },
+                Z_OK
+            );
+            owned
+        };
+        let encoding = || {
+            let mut owned = z_owned_encoding_t::null_value();
+            // SAFETY: as above.
+            assert_eq!(
+                unsafe { z_encoding_from_str(&mut owned, c"text/plain".as_ptr()) },
+                Z_OK
+            );
+            owned
+        };
+        let read = |moved: &GetMoved| {
+            (
+                moved
+                    .payload
+                    .as_ref()
+                    .ok()
+                    .and_then(Option::as_ref)
+                    .map(|b| b.to_vec()),
+                moved
+                    .attachment
+                    .as_ref()
+                    .ok()
+                    .and_then(Option::as_ref)
+                    .map(|b| b.to_vec()),
+                moved.encoding.is_some(),
+            )
+        };
+        let taken = (Some(b"v".to_vec()), Some(b"a".to_vec()), true);
+        let gone = (None, None, false);
+
+        let (mut value, mut attachment, mut coding) = (bytes(c"v"), bytes(c"a"), encoding());
+        let mut options: z_get_options_t = unsafe { core::mem::zeroed() };
+        // SAFETY: `options` is a live, writable struct; the moved values live in this frame.
+        unsafe {
+            z_get_options_default(&mut options);
+            options.payload = z_bytes_move(&mut value);
+            options.attachment = z_bytes_move(&mut attachment);
+            options.encoding = z_encoding_move(&mut coding);
+            let at = core::ptr::from_mut(&mut options).cast();
+            assert_eq!(read(&GetMoved::of(at, &GET_MOVED)), taken, "a get's own");
+            assert_eq!(read(&GetMoved::of(at, &GET_MOVED)), gone, "taken once");
+        }
+
+        let (mut value, mut attachment, mut coding) = (bytes(c"v"), bytes(c"a"), encoding());
+        let mut options: crate::querier::z_querier_get_options_t = unsafe { core::mem::zeroed() };
+        // SAFETY: as above.
+        unsafe {
+            crate::querier::z_querier_get_options_default(&mut options);
+            options.payload = z_bytes_move(&mut value);
+            options.attachment = z_bytes_move(&mut attachment);
+            options.encoding = z_encoding_move(&mut coding).cast();
+            let at = core::ptr::from_mut(&mut options).cast();
+            let facts = &crate::querier::QUERIER_GET_MOVED;
+            assert_eq!(read(&GetMoved::of(at, facts)), taken, "a querier's get's");
+            assert_eq!(read(&GetMoved::of(at, facts)), gone, "taken once");
+        }
+    }
+
+    /// The token a get door's options move in is taken through its table, once, for a get of the
+    /// session, of a querier and of the liveliness tokens alike. Turned red by a table whose
+    /// token names another field (`GetFacts::token`).
+    #[cfg(feature = "unstable-api")]
+    #[test]
+    fn a_get_doors_token_is_taken_through_its_table_once() {
+        use crate::cancellation::{
+            z_cancellation_token_move, z_cancellation_token_new, z_owned_cancellation_token_t,
+        };
+        let token = || {
+            let mut owned: z_owned_cancellation_token_t = unsafe { core::mem::zeroed() };
+            // SAFETY: `owned` is a live, writable struct.
+            assert_eq!(unsafe { z_cancellation_token_new(&mut owned) }, Z_OK);
+            owned
+        };
+        // SAFETY: each options struct is a live local whose token is moved in from this frame.
+        unsafe {
+            let mut held = token();
+            let mut options: z_get_options_t = core::mem::zeroed();
+            options.cancellation_token = z_cancellation_token_move(&mut held);
+            let at = core::ptr::from_mut(&mut options).cast();
+            assert!(GetMoved::of(at, &GET_MOVED).token.is_some(), "a get's own");
+            assert!(GetMoved::of(at, &GET_MOVED).token.is_none(), "taken once");
+
+            let mut held = token();
+            let mut options: crate::querier::z_querier_get_options_t = core::mem::zeroed();
+            options.cancellation_token = z_cancellation_token_move(&mut held);
+            let at = core::ptr::from_mut(&mut options).cast();
+            let facts = &crate::querier::QUERIER_GET_MOVED;
+            assert!(GetMoved::of(at, facts).token.is_some(), "a querier's get's");
+            assert!(GetMoved::of(at, facts).token.is_none(), "taken once");
+
+            #[cfg(feature = "liveliness-get")]
+            {
+                let mut held = token();
+                let mut options: crate::liveliness::z_liveliness_get_options_t =
+                    core::mem::zeroed();
+                options.cancellation_token = z_cancellation_token_move(&mut held);
+                let at = core::ptr::from_mut(&mut options).cast();
+                let facts = &crate::liveliness::LIVELINESS_GET_MOVED;
+                assert!(
+                    GetMoved::of(at, facts).token.is_some(),
+                    "a liveliness get's"
+                );
+                assert!(GetMoved::of(at, facts).token.is_none(), "taken once");
+            }
+        }
     }
 
     /// The parameters a get reads: none for a null pointer or a zero length, the bytes otherwise.
