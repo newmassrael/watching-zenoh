@@ -1,6 +1,8 @@
 # D9: the session's declared entities as one relation keyed by (kind, id)
 
-Status: design, 2026-12-02, base `origin/main` `3af2362244`. Nothing here was built by this lane.
+Status: refused by measurement and folded back to its base, 2026-12-03 (section 9); the lane's
+state against main and the verdict of every remaining step are section 10. Designed 2026-12-02,
+base `origin/main` `3af2362244`. Sections 1 to 8 are the design as written then.
 Every byte figure is read from the readings lane D8 took at `a770e5724a` (on main): `nm -S` of the
 api twin `pico-api-coop-nostd` and of the client `pico-client-coop-nostd`, and the size ledger's
 explain of the same two builds under the 12-02 ruler. `nm` gives the size of an outlined body; the
@@ -563,3 +565,63 @@ The rest of D9's tests are the relation's own (the kinds' and columns' contracts
 policy, the erased reads, `a_kind_the_tables_keep_none_of_reaches_no_column`) and go with it. Expected
 after the fold: the base, client -4,619 and api -4,469 against the tip, plus whatever the restated
 tests need, read when they are written.
+
+## 10. After the fold, against main
+
+Read 2026-12-04, after the lane took main at `2ce0c67a4d` (`e15afda459`). Nothing in this section was
+built by the lane; the image figures are section 9's, on the ruler named there.
+
+### 10.1 What the lane carries against main
+
+| path | what | in an image |
+|---|---|---|
+| `crates/wz-session-core/src/session_tables/tests.rs` | the three tests of the declaration's contract of 9.4, on main's declaration path | no, `#[cfg(test)]` |
+| this note, `docs/design/d8-rust-residue.md` | design notes | no |
+| `scripts/lib/rust_residue_census.py`, its selftest leg in `scripts/run-ci.sh` | lane D8's census of a library's Rust-only residue | no |
+
+The crates' code is main's: the client and api images are main's, a difference of 0 B in each, which
+the main session reads once on the merged lane. The facts of an entity retracted by its id (9.4) reached
+main by their own path, with the form its key was named by on the wire; the merge took main's.
+
+### 10.2 Every step, by its bytes
+
+Client and api bytes against the base of section 9; a step's "deletes" is its ceiling from 9.2, "adds"
+what its build added, or, for a step not built, what D9.2's build added for the same kind of code.
+
+| step | built | deletes client / api | adds client / api | net client / api | verdict |
+|---|---|---:|---:|---:|---|
+| D9.1 the kind byte, `insert`, `undo` | ee8ddb224d to e6ccdbf87e | 6,739 / 9,587 (the bodies 9.1 names) | 9,981 / 13,837 (the bodies 9.1 names) | +4,619 / +4,469 at the tip | refused: both images rise; folded |
+| D9.2 a column a kind, kinds 1 to 4 | a23b7e7374 | - | - | +6,399 client over D9.1 | refused: the code rose though the rows' memory fell (M1, api -4,160 B); client back to +5,314 at c8ee3ad9a7 |
+| D9.2 filters and listeners | 0deef08c7f | 948 / 1,091 | 1,008 / 2,202 | +60 / +1,111 | refused; reverted by d8b95485ce |
+| D9.3 gets | no | 0 / 1,019 | (1,008 / 2,202) | 0 at best / +1,183 | refused on D9.2's reading |
+| D9.4 key expressions | no | 1,074 / 1,141 | (1,008 / 2,202) | -66 / +1,061 | refused on D9.2's reading |
+| D9.5 one word, one fan | no; needs D1.2, not on main | 900 / 4,409 | not read | at best -900 / -4,409 | stands on D9.1, which is refused |
+| D9 complete, every ceiling reached | - | - | - | +2,645 / -2,100 (9.3) | refused: the client rises at every reading |
+
+The D9.1 row's deletes and adds sum the bodies 9.1 names; the rest of its net is in bodies 9.1 does not
+name, and the net is the reading, which is what binds. D9.3 and D9.4 were not built because their
+tables are `SlotMap`s over `RawSlots` as the filters' were (9.2): their
+take, find and removal are already one body each, so a step removes the typed shell at the callers and
+adds the relation's walk of a kind, its room check of a kind and its views, which D9.2's build read at
+1,008 B client and 2,202 B api, more than either ceiling.
+
+### 10.3 Why the relation does not pay here
+
+The relation trades per-kind tables for a kind read per row. The tables it replaces already share their
+untyped core (`slot_map::Core`, `RawSlots`, one take, find and removal for every table) and one
+declaration and one undeclaration body (`declare_entity`, `undeclare_row`). What a step can remove is
+therefore the typed shell inlined at each caller, 948 B client and 1,091 B api for the filters and
+listeners (9.2), and what it must add, a walk of a kind, a room check of a kind and the views over the
+relation, read more than that at D9.2. 6.1's estimates (-3,900 to -6,800 B client) were averages over
+the tables of 1.2; the readings of 9.1 and 9.2 replace them, and they do not come below the base.
+
+### 10.4 What stays open, and whose it is
+
+- The per-kind `begin_*` and `release_*` pairs, `pin_subscribers` and `pin_queryables` (D9.5's
+  deletes; the two pins alone are client 784 and api 2,201 B) can become one fan over main's one table of
+  entities without the relation, its kind the variant it holds today. That is lane D1's dispatch
+  (D1.2), which rewrites every caller of them once; it is not taken here.
+- The rows' memory: a payload column a kind read api -4,160 B and client equal (2.2). It stands on the
+  kind byte and the kind directory of D9.1, and is not taken without them.
+- A step of this note comes back only with a reading of its build in which neither image rises against
+  the base it is built on.
