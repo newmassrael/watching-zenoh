@@ -4,12 +4,23 @@
 //! `mutation-ratchet`: how much of a change to the code its tests notice, held so that it can
 //! only grow.
 //!
-//! The port of `scripts/lib/mutation_ratchet_gate.py`, whose docstring states what is measured,
-//! what is held and each mode. `scripts/run-ci.sh` runs `--declared` (Layer C0); Layer Cmut runs
-//! cargo-mutants itself and hands its outcomes to `--check` and `--rows`, which read them and run
-//! nothing, so every mode is ported.
+//! The gate the pre-push hook and Layers C0 and Cmut of `scripts/run-ci.sh` run, as
+//! `scripts/wz-verify.sh mutation_ratchet_gate`. It is the port of the script of the same name,
+//! whose output it gave byte for byte; that script is deleted, and the rule is this file's. Layer
+//! Cmut runs cargo-mutants itself and hands its outcomes to `--check` and `--rows`, which read them
+//! and run nothing; the mutation workflow reads its scopes with `--parts-json`.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! How much of a change to the code its tests notice is held so that it can only grow. A scope of
+//! `deploy/mutation_ratchet.json` names a crate and files of it; Layer Cmut hands each to
+//! cargo-mutants and the outcomes to `--check` and `--rows`. A scope's kill rate (caught /
+//! (caught + missed)) falling below its row, or its missed count rising above it, fails, and a null
+//! row fails with the commands that fill it; a run that cannot be read as a measurement is refused
+//! rather than read as clean. `--declared` holds the table's scopes to the tree, and `--parts`,
+//! `--parts-json`, `--argv` and `--tool-version` give the lane its cut and its commands.
+//!
+//! # Differences from the script
 //!
 //! 1. The committed table and the package manifests are read from the corpus (README, case 12);
 //!    Python reads the working tree. A table named by `--table` and the outcomes files are read
@@ -673,7 +684,7 @@ fn null_row(name: &str, row: &Row) -> String {
         "scope {name} has no row in {TABLE}: it was never measured. Measure it with \
          `WZ_DECLINED_EXPECT= WZ_CMUT_PART={name} bash scripts/run-ci.sh --layer Cmut` (the \
          nightly job arms WZ_DECLINED_EXPECT empty the same way), print its row with \
-         `python3 scripts/lib/mutation_ratchet_gate.py --rows <its outcomes.json>` and commit \
+         `bash scripts/wz-verify.sh mutation_ratchet_gate --rows <its outcomes.json>` and commit \
          that object as scopes.{name}.row. The row this run measured: {}",
         pyjson::dumps(&row.as_json())
     )
@@ -1505,6 +1516,10 @@ impl Gate for MutationRatchet {
         "scripts/lib/mutation_ratchet_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &["--declared"]
     }
@@ -1538,6 +1553,12 @@ impl Gate for MutationRatchet {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "mutation_ratchet_gate");
+    }
 
     #[test]
     fn mutation_ratchet_reads_the_package_name_from_its_section() {

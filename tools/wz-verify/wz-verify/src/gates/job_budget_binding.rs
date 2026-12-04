@@ -5,12 +5,19 @@
 //! `timeout-minutes`, hands the margin script exactly `timeout-minutes * 60` seconds, and writes
 //! the start stamp the margin step reads; a population of zero gated jobs fails.
 //!
-//! The port of `scripts/lib/job_budget_binding.py`, whose docstring states why the budget is one
-//! fact in two places and what it does not check. The script reads no argument and has no
-//! selftest, so every argv, `--selftest` included, is the check; it prints what the script
-//! prints, on the same streams, with the same exit codes.
+//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! job_budget_binding`. It is the port of the script of the same name, whose output it gave byte
+//! for byte; that script is deleted, and the rule is this file's. It reads no argument and has no
+//! selftest, so every argv, `--selftest` included, is the check.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! A job time budget is one fact in two places. Every `ci.yml` job that runs `job-budget-margin.sh`
+//! declares an integer `timeout-minutes`, hands the margin script exactly `timeout-minutes * 60`
+//! seconds, and carries the stamp step the margin step reads; a population of zero gated jobs
+//! fails. Which jobs have a budget gate is reported, not required.
+//!
+//! # Differences from the script
 //!
 //! 1. The hosted workflows are read from the corpus, not the disk; a tree the corpus cannot
 //!    read is `  job-budget-binding FAIL: cannot read <path>: <error>`, on stderr, exit 1.
@@ -239,6 +246,10 @@ impl Gate for JobBudgetBinding {
         "scripts/lib/job_budget_binding.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &[]
     }
@@ -270,6 +281,12 @@ mod tests {
     /// The gate over one workflow, ci.yml.
     fn check_text(text: &str) -> Report {
         check_texts(&[("ci.yml", text.to_string())])
+    }
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "job_budget_binding");
     }
 
     const CLEAN: &str = r#"name: CI

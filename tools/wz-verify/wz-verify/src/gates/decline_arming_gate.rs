@@ -4,12 +4,21 @@
 //! `decline-arming`: every hosted caller of `run-ci.sh` arms the decline assertion, and every
 //! local one does not.
 //!
-//! The port of `scripts/lib/decline_arming_gate.py`, whose docstring states the three
-//! populations (hosted workflow steps, hook lines, other executable callers) and the consumer
-//! arm. The gate reads a [`Files`] view: the corpus's files for the real tree, built files for
-//! the selftest's fixtures and for its mirror of this repository's callers.
+//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! decline_arming_gate`. It is the port of the script of the same name, whose output it gave byte
+//! for byte; that script is deleted, and the rule is this file's. The gate reads a [`Files`] view:
+//! the corpus's files for the real tree, built files for the selftest's fixtures and for its mirror
+//! of this repository's callers.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! Every hosted caller of `run-ci.sh` arms the decline assertion (`WZ_DECLINED_EXPECT`), and every
+//! local one does not. The callers are derived: every workflow `run:` step whose script executes
+//! `run-ci.sh` must set it, and the hook's lines and the other executable callers must not, since a
+//! local machine provisions no oracles and the set would be a false claim there. The gate judges
+//! whether a caller armed the assertion, not the value, which the run asserts both ways itself.
+//!
+//! # Differences from the script
 //!
 //! 1. The executable population is the corpus's files (tracked, and untracked ones git does
 //!    not ignore) where the script lists `git ls-files`; a file is executable when git lists it
@@ -753,6 +762,10 @@ impl Gate for DeclineArming {
         "scripts/lib/decline_arming_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check(&self, cx: &Context) -> Report {
         check_over(files_at(cx, cx.root()))
     }
@@ -796,6 +809,12 @@ mod tests {
     };
     use crate::gate::{Context, Gate};
     use std::path::PathBuf;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "decline_arming_gate");
+    }
 
     fn case(label: &str) {
         let (_, kw, needle) = cases().into_iter().find(|c| c.0 == label).unwrap();

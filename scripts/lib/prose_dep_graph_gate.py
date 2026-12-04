@@ -196,15 +196,6 @@ UNRESOLVED_DECLARED: dict[tuple[str, str, str], str] = {
         "sce-rust-runtime->no_std",
     ): "the object is a Rust compilation mode, not a package",
     (
-        "clause",
-        "scripts/lib/analysis_surface_parity.py",
-        "wz-analyze->wz-tls-record",
-    ): (
-        "a relative clause: the ticked name is the OBJECT of the denial and "
-        "the subject is an unticked noun phrase, so both roles this gate needs "
-        "belong to something it did not read"
-    ),
-    (
         "arrow",
         "crates/wz-integration-tests/src/lib.rs",
         "zenoh_ext_example_binary->zenoh-ext",

@@ -5,11 +5,21 @@
 //! ordinary step, every step that reaches the build configuration reader has the pinned Kconfig
 //! interpreter prepared before it, and a run in flight on main is never cancelled.
 //!
-//! The port of `scripts/lib/workflow_cache_save_gate.py`, whose docstring states the four rules.
-//! It is run with no argument (`run-ci.sh` does) or with `--selftest` alone, as the script reads
-//! its argv.
+//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! workflow_cache_save_gate`. It is the port of the script of the same name, whose output it gave
+//! byte for byte; that script is deleted, and the rule is this file's. It is run with no argument
+//! or with `--selftest` alone.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! Every cache saves as an ordinary step, every step that reaches the build configuration reader
+//! has the pinned Kconfig interpreter prepared before it, and a run in flight on main is never
+//! cancelled. No step uses the combined `actions/cache`; every `actions/cache/restore` has, in the
+//! same job, an `actions/cache/save` whose key references the restore or repeats its key, read per
+//! matrix cell; a step that reaches the configuration reader runs after the interpreter's preparing
+//! step; and a workflow's concurrency never cancels a run on main.
+//!
+//! # Differences from the script
 //!
 //! 1. The workflows and actions are the corpus's `.github/workflows/*.yml` and
 //!    `.github/actions/**/action.yml`, and the scripts rule 3 derives its callers from are the
@@ -903,6 +913,10 @@ impl Gate for WorkflowCacheSave {
         "scripts/lib/workflow_cache_save_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &[]
     }
@@ -1520,6 +1534,12 @@ pub fn selftest_lines(live: Option<&Corpus>) -> Result<(Vec<String>, usize), Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "workflow_cache_save_gate");
+    }
 
     #[test]
     fn workflow_cache_save_fixture_arms_behave_as_claimed() {

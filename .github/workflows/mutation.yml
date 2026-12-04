@@ -36,7 +36,8 @@ jobs:
   scopes:
     name: the scopes of the mutation table
     runs-on: ubuntu-22.04
-    timeout-minutes: 10
+    # The table is read by the gate's binary, which this job builds cold before it reads.
+    timeout-minutes: 30
     outputs:
       scopes: ${{ steps.read.outputs.scopes }}
     steps:
@@ -46,7 +47,7 @@ jobs:
       - name: Read the scopes
         id: read
         run: |
-          scopes="$(python3 scripts/lib/mutation_ratchet_gate.py --parts-json)"
+          scopes="$(bash scripts/wz-verify.sh mutation_ratchet_gate --parts-json)"
           echo "scopes=$scopes" >> "$GITHUB_OUTPUT"
 
   mutants:

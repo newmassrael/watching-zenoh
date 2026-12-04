@@ -4,12 +4,22 @@
 //! `analysis-surface-config-free`: the two analysis surfaces (the command line and the C ABI)
 //! do not reach configuration, derived by four arms (binding, closure, copy, vocabulary).
 //!
-//! The port of `scripts/lib/analysis_surface_config_free.py`, whose docstring states the item,
-//! the arms and why each population must be non-empty. The surfaces' sources, their flags and
-//! symbols and the `NO_REACH_PATH` table are the parity gate's port
-//! ([`crate::gates::analysis_surface_parity`]), as the script imports them from its module.
+//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! analysis_surface_config_free`. It is the port of the script of the same name, whose output it
+//! gave byte for byte; that script is deleted, and the rule is this file's. The surfaces' sources,
+//! their flags and symbols and the `NO_REACH_PATH` table are the parity gate's port
+//! ([`crate::gates::analysis_surface_parity`]).
 //!
-//! Differences:
+//! # The rule
+//!
+//! The two analysis surfaces, the command line (`wz-analyze`) and the C ABI (`wz-capi-dissect`), do
+//! not reach configuration, and that is derived rather than written. Four arms each read a
+//! population that must be non-empty: the bindings each surface's source names, the closure of
+//! crates it depends on, the copies of configuration it could hold, and the configuration
+//! vocabulary in its flags and symbols. A surface that reaches configuration by any of them
+//! contradicts the `NO_REACH_PATH` entry of the parity gate and is a finding.
+//!
+//! # Differences from the script
 //! 1. The tracked population (`git ls-files`) is the corpus's: a work tree's untracked files git
 //!    does not ignore are in it too.
 //! 2. A surface source that cannot be read, and a `cargo metadata` whose output is no JSON, are
@@ -787,6 +797,10 @@ impl Gate for AnalysisSurfaceConfigFree {
         "scripts/lib/analysis_surface_config_free.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &[]
     }
@@ -819,6 +833,12 @@ impl Gate for AnalysisSurfaceConfigFree {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "analysis_surface_config_free");
+    }
 
     #[test]
     fn analysis_surface_config_free_selftest_reds_every_mutation() {

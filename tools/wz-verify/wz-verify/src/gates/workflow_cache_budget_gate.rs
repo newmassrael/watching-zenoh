@@ -3,11 +3,21 @@
 
 //! `workflow-cache-budget`: every hosted cache key class is declared, owned and budgeted.
 //!
-//! The port of `scripts/lib/workflow_cache_budget_gate.py`, whose docstring states the eight
-//! rules it holds the workflows and `.github/cache-classes.json` to. It is run with no argument
-//! (`run-ci.sh` does) or with `--selftest` alone, as the script reads its argv.
+//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! workflow_cache_budget_gate`. It is the port of the script of the same name, whose output it gave
+//! byte for byte; that script is deleted, and the rule is this file's. It is run with no argument
+//! or with `--selftest` alone.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! Every hosted cache key class is declared, owned and budgeted in `.github/cache-classes.json`.
+//! Over every cache use in the workflows and the composite actions they call: each use falls in
+//! exactly one declared class and each class has a use; the jobs that save a class are its declared
+//! owners and the jobs that only read a shared key are its declared readers; a key that names a
+//! commit or a run is refused unless its class allows it; and the declared sizes stay under the
+//! repository's cache cap.
+//!
+//! # Differences from the script
 //!
 //! 1. The workflows and actions are the corpus's `.github/workflows/*.yml` and
 //!    `.github/actions/**/action.yml`, not a glob of the disk: a file git ignores is not read.
@@ -1999,6 +2009,10 @@ impl Gate for WorkflowCacheBudget {
         "scripts/lib/workflow_cache_budget_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &[]
     }
@@ -2037,6 +2051,12 @@ impl Gate for WorkflowCacheBudget {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "workflow_cache_budget_gate");
+    }
 
     #[test]
     fn every_selftest_arm_behaves_as_claimed() {

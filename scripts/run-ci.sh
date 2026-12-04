@@ -3001,8 +3001,8 @@ layer_c0_test_discipline() {
     _runci_leg lane_input_closure.selftest --after lane_digest.selftest -- python3 scripts/lib/lane_input_closure.py --selftest
     # Layer Cmut's table (docs/mutation-testing.md): the gate's own fixtures, then its scopes and
     # rows. The mutants themselves run nightly; this is what a push can afford of them.
-    _runci_leg mutation_ratchet_gate.selftest -- python3 scripts/lib/mutation_ratchet_gate.py --selftest
-    _runci_leg mutation_ratchet_gate --after mutation_ratchet_gate.selftest -- python3 scripts/lib/mutation_ratchet_gate.py --declared
+    _runci_leg mutation_ratchet_gate.selftest -- bash scripts/wz-verify.sh mutation_ratchet_gate --selftest
+    _runci_leg mutation_ratchet_gate --after mutation_ratchet_gate.selftest -- bash scripts/wz-verify.sh mutation_ratchet_gate --declared
     # Layer C1nh's table (docs/upstream-parity.md D12): the gate's own fixtures, then the table's
     # rows against the families the no-heap test declares. The reading itself is the lane's.
     _runci_leg no_heap_ratchet_gate.selftest -- python3 scripts/lib/no_heap_ratchet_gate.py --selftest
@@ -3173,8 +3173,8 @@ layer_c0_test_discipline() {
     # design, and arming there turns "this machine has no shellcheck" into a
     # refused push. A call site under neither directory is unclassified, which
     # is also red.
-    _runci_leg decline_arming_gate.selftest -- python3 scripts/lib/decline_arming_gate.py --selftest
-    _runci_leg decline_arming_gate --after decline_arming_gate.selftest -- python3 scripts/lib/decline_arming_gate.py --check
+    _runci_leg decline_arming_gate.selftest -- bash scripts/wz-verify.sh decline_arming_gate --selftest
+    _runci_leg decline_arming_gate --after decline_arming_gate.selftest -- bash scripts/wz-verify.sh decline_arming_gate --check
     # R2199 (open-debt item 557) — EVERY HANDSHAKE-NEGOTIATED AXIS IS ASSERTED.
     #
     # The consuming surface reported that no test measured `sn_resolution` or
@@ -3409,8 +3409,8 @@ layer_c0_test_discipline() {
     # bound to the router pin here, because the source that decides it is
     # machine-local and a gate requiring it would SKIP green on a clone that
     # has none. `--derive` re-reads it from upstream where that exists.
-    _runci_leg sn_resolution_words.selftest -- python3 scripts/lib/sn_resolution_words.py --selftest
-    _runci_leg sn_resolution_words --after sn_resolution_words.selftest -- python3 scripts/lib/sn_resolution_words.py --check
+    _runci_leg sn_resolution_words.selftest -- bash scripts/wz-verify.sh sn_resolution_words --selftest
+    _runci_leg sn_resolution_words --after sn_resolution_words.selftest -- bash scripts/wz-verify.sh sn_resolution_words --check
     # R2371 (the `transport-stats` atom) — the counter SURFACE is upstream's, and
     # nothing in the tree could say so: R2332 found four flat counters against a
     # multi-axis registry, and every wz test passed the whole time because every
@@ -3727,7 +3727,7 @@ layer_c0_test_discipline() {
     # and was answered in prose, which was measured wrong in two places on the
     # day the item was filed. Numbers only, by design: nothing else of the
     # delivery document is carried, and the axis works without it.
-    _runci_leg analysis_surface_parity -- python3 scripts/lib/analysis_surface_parity.py
+    _runci_leg analysis_surface_parity -- bash scripts/wz-verify.sh analysis_surface_parity
     # R2210 (open-debt item 564) — and the half of that table nothing could
     # ask a machine about.
     #
@@ -3749,8 +3749,8 @@ layer_c0_test_discipline() {
     # all four red in the TREE -- a copied key, a dev edge to the config
     # crate, a door renamed to carry the word, and the declaration pointed at
     # another file.
-    _runci_leg analysis_surface_config_free.selftest -- python3 scripts/lib/analysis_surface_config_free.py --selftest >/dev/null
-    _runci_leg analysis_surface_config_free --after analysis_surface_config_free.selftest -- python3 scripts/lib/analysis_surface_config_free.py
+    _runci_leg analysis_surface_config_free.selftest -- bash scripts/wz-verify.sh analysis_surface_config_free --selftest >/dev/null
+    _runci_leg analysis_surface_config_free --after analysis_surface_config_free.selftest -- bash scripts/wz-verify.sh analysis_surface_config_free
     # R2300 (open-debt item 631) — THE OTHER SIDE OF THE SAME RULING, and it
     # runs here because the two are one decision read in two directions.
     #
@@ -3814,7 +3814,7 @@ layer_c0_test_discipline() {
     # R2213 (open-debt item 566) — and the same question asked of EVERY gate,
     # not only of the one that learned to ask it.
     #
-    # R2212 taught `analysis_surface_parity.py` to resolve the backticked
+    # R2212 taught `analysis_surface_parity` to resolve the backticked
     # tokens in all four of its reason tables and left the number that made
     # the class visible: fifteen scripts here carry 182 such tokens inside
     # module-level tables, and exactly one of them checked its own. A citation
@@ -3869,7 +3869,7 @@ layer_c0_test_discipline() {
     # R311y887 (open-debt item 361) — and what a bounded read's OUTPUT must
     # contain, which is the gate above one layer in.
     #
-    # `analysis_surface_parity.py` asks whether a consumer can REACH a
+    # `analysis_surface_parity` asks whether a consumer can REACH a
     # capability. This asks whether a capability that can throw data away SAYS
     # SO. Three doors and a flag hold that property today because three tests
     # written in three different rounds say so one at a time, and R311y885
@@ -4194,8 +4194,8 @@ layer_c0_test_discipline() {
     # script comment resolves; append-round.sh runs the --prose half on a
     # round's ledger prose, and round_prose_shape.py refuses a hard-wrapped
     # bullet file there (item 182).
-    _runci_leg tree_citation_gate.selftest -- python3 scripts/lib/tree_citation_gate.py --selftest
-    _runci_leg tree_citation_gate --after tree_citation_gate.selftest -- python3 scripts/lib/tree_citation_gate.py --check
+    _runci_leg tree_citation_gate.selftest -- bash scripts/wz-verify.sh tree_citation_gate --selftest
+    _runci_leg tree_citation_gate --after tree_citation_gate.selftest -- bash scripts/wz-verify.sh tree_citation_gate --check
     _runci_leg round_prose_shape.selftest -- python3 scripts/lib/round_prose_shape.py --selftest
     # R3182 (open-debt item 756) -- the citation gate above says a cited file
     # still resolves, not that the sentence citing it is still true. This pins
@@ -4435,8 +4435,8 @@ layer_c0_test_discipline() {
     # names no upper crate and the list of server modules not yet moved out of it only shrinks.
     # The pico ABI's extension doors sit above its core the same way: they reach it through the
     # C ABI and the versioned extension interface only, and the core names none of them.
-    _runci_leg layer_direction_gate.selftest -- python3 scripts/lib/layer_direction_gate.py --selftest
-    _runci_leg layer_direction_gate --after layer_direction_gate.selftest -- python3 scripts/lib/layer_direction_gate.py --check
+    _runci_leg layer_direction_gate.selftest -- bash scripts/wz-verify.sh layer_direction_gate --selftest
+    _runci_leg layer_direction_gate --after layer_direction_gate.selftest -- bash scripts/wz-verify.sh layer_direction_gate --check
     # Every fact the dissection has published to a selector stays published: the registry
     # crates/wz-session-core/src/published_selector_paths.txt only grows, and a line
     # origin/main holds that this tree lost or changed is refused (a moved field is renamed in
@@ -4477,7 +4477,7 @@ layer_c0_test_discipline() {
     # moving one number of the pair, dropping the stamp step, quoting
     # `timeout-minutes` into a string, and renaming the script out from under
     # the lint's own regex (which must FAIL as population-zero, not pass).
-    _runci_leg job_budget_binding -- python3 scripts/lib/job_budget_binding.py
+    _runci_leg job_budget_binding -- bash scripts/wz-verify.sh job_budget_binding
     # Layer C1cn's two halves (the census shards and the builds job) are one fact
     # in two places: a builds job dropped from the workflow leaves every job green
     # and the crates uncompiled with their features.
@@ -4584,8 +4584,8 @@ layer_c0_test_discipline() {
     # red after the cached work discarded it; register item 350 fixed the apt
     # members and left seven oracle caches, one of which cost run 36207477909
     # every Layer E/Z leg. The gate derives the members from the workflows.
-    _runci_leg workflow_cache_save_gate.selftest -- python3 scripts/lib/workflow_cache_save_gate.py --selftest
-    _runci_leg workflow_cache_save_gate --after workflow_cache_save_gate.selftest -- python3 scripts/lib/workflow_cache_save_gate.py
+    _runci_leg workflow_cache_save_gate.selftest -- bash scripts/wz-verify.sh workflow_cache_save_gate --selftest
+    _runci_leg workflow_cache_save_gate --after workflow_cache_save_gate.selftest -- bash scripts/wz-verify.sh workflow_cache_save_gate
     # R3160 (open-debt item 899) — the hosted cache is capped at 10 GB and
     # evicts LRU, which lost the 5 MB RocksDB engine (293 s to rebuild) to 600 MB
     # target directories. Every cache key class is declared in
@@ -4593,8 +4593,8 @@ layer_c0_test_discipline() {
     # commit-scoped key stands outside its allow-list, every save is limited to
     # the default branch, the budgets fit under the target, and the pruner's
     # token is scoped. The pruner's selftest drives its four passes on fixtures.
-    _runci_leg workflow_cache_budget_gate.selftest -- python3 scripts/lib/workflow_cache_budget_gate.py --selftest
-    _runci_leg workflow_cache_budget_gate --after workflow_cache_budget_gate.selftest -- python3 scripts/lib/workflow_cache_budget_gate.py
+    _runci_leg workflow_cache_budget_gate.selftest -- bash scripts/wz-verify.sh workflow_cache_budget_gate --selftest
+    _runci_leg workflow_cache_budget_gate --after workflow_cache_budget_gate.selftest -- bash scripts/wz-verify.sh workflow_cache_budget_gate
     _runci_leg cache_prune.selftest -- python3 scripts/lib/cache_prune.py --selftest
     # R3013 — every JSON cell that takes the integer door is named in the
     # header's integer paragraph and in its document's revision row. R2672
@@ -5121,7 +5121,7 @@ layer_c0mut_verdict_legs() {
 # Layer C0mut mutates the analyzer's verdict legs; this lane mutates general code. Each scope of
 # deploy/mutation_ratchet.json (a crate and files of it) is handed to cargo-mutants, which changes
 # the files one mutant at a time in a copy of the cargo workspace and runs the crate's own tests
-# against each change. scripts/lib/mutation_ratchet_gate.py then holds the scope's counts to its
+# against each change. tools/wz-verify/wz-verify/src/gates/mutation_ratchet_gate.rs then holds the scope's counts to its
 # committed row: a kill rate that falls or a missed count that rises fails, a better one prints the
 # row to commit, and every missed mutant is printed as the test it asks for
 # (docs/mutation-testing.md).
@@ -5158,16 +5158,16 @@ layer_cmut_code_mutation() {
         echo "  Cmut FAIL: WZ_CMUT_JOBS=$jobs is not a count of at least 1" >&2
         return 1
     fi
-    python3 scripts/lib/mutation_ratchet_gate.py --selftest || return 1
-    python3 scripts/lib/mutation_ratchet_gate.py --declared || return 1
-    pin="$(python3 scripts/lib/mutation_ratchet_gate.py --tool-version)" || return 1
+    bash scripts/wz-verify.sh mutation_ratchet_gate --selftest || return 1
+    bash scripts/wz-verify.sh mutation_ratchet_gate --declared || return 1
+    pin="$(bash scripts/wz-verify.sh mutation_ratchet_gate --tool-version)" || return 1
     have="$(cargo-mutants mutants --version 2>/dev/null)" || have=""
     if [[ "$have" != "cargo-mutants $pin" ]]; then
         echo "  Cmut FAIL: the table pins cargo-mutants $pin and this machine runs '${have:-none}';" \
             "bash scripts/install-cargo-mutants.sh installs the pin" >&2
         return 1
     fi
-    parts="$(python3 scripts/lib/mutation_ratchet_gate.py --parts)" || return 1
+    parts="$(bash scripts/wz-verify.sh mutation_ratchet_gate --parts)" || return 1
     if [[ -n "$want" ]] && ! awk -v want="$want" '$1 == want { found = 1 } END { exit !found }' <<< "$parts"; then
         echo "  Cmut FAIL — WZ_CMUT_PART=$want is none of the table's scopes:" >&2
         awk '{ print "    " $1 }' <<< "$parts" >&2
@@ -5185,7 +5185,7 @@ layer_cmut_code_mutation() {
             fail=1
             continue
         fi
-        python3 scripts/lib/mutation_ratchet_gate.py --argv "$part" --output "$work/out" \
+        bash scripts/wz-verify.sh mutation_ratchet_gate --argv "$part" --output "$work/out" \
             --jobs "$jobs" >"$work/argv" || { fail=1; continue; }
         mapfile -d '' -t argv <"$work/argv"
         echo "  Cmut $part: cargo-mutants ${argv[*]}"
@@ -5211,7 +5211,7 @@ layer_cmut_code_mutation() {
         return 1
     fi
     if (( ${#scopes_run[@]} > 0 )); then
-        python3 scripts/lib/mutation_ratchet_gate.py --check "${outcomes[@]}" \
+        bash scripts/wz-verify.sh mutation_ratchet_gate --check "${outcomes[@]}" \
             --expect "$(IFS=,; printf '%s' "${ran[*]}")" || fail=1
     fi
     (( fail == 0 )) || return 1
@@ -16788,7 +16788,7 @@ layer_c1bw_analyze_cli() {
     [[ $missing -eq 0 ]] || return 1
 
     # R2128 (unregistered open-debt item 479) — and which of the dissection's
-    # ACCESSORS no shipped surface asks. `analysis_surface_parity.py` one layer
+    # ACCESSORS no shipped surface asks. `analysis_surface_parity` one layer
     # down asks `capability x surface`; this asks it one level lower, of the
     # `&self` methods a consumer is handed, where the answer had never been
     # counted at all. R2041 and R2042 each tripped over a member of the class
@@ -31035,7 +31035,7 @@ layer_fz_fuzz_regress() {
 # each lane proves and what it does not: docs/verification.md.
 #
 #   Vcov   line, branch and function coverage of each crate, held to deploy/coverage_floor.json
-#          (scripts/lib/coverage_floor_gate.py): a fall fails, a rise prints the tighter row, a row
+#          (tools/wz-verify/wz-verify/src/gates/coverage_floor_gate.rs): a fall fails, a rise prints the tighter row, a row
 #          not filled yet is NOT-MEASURED; the functions no test reached are written beside it.
 #   Vtsan  the units' tests and the C programs of the library under ThreadSanitizer; any report
 #          fails.
@@ -31054,10 +31054,10 @@ layer_vcov_coverage() {
     fi
     _runci_legs_open Vcov || return 1
     _runci_leg verify_plan.selftest -- python3 scripts/lib/verify_plan.py --selftest
-    _runci_leg coverage_floor_gate.selftest -- python3 scripts/lib/coverage_floor_gate.py --selftest
-    _runci_leg declared --after verify_plan.selftest,coverage_floor_gate.selftest -- python3 scripts/lib/coverage_floor_gate.py --declared
+    _runci_leg coverage_floor_gate.selftest -- bash scripts/wz-verify.sh coverage_floor_gate --selftest
+    _runci_leg declared --after verify_plan.selftest,coverage_floor_gate.selftest -- bash scripts/wz-verify.sh coverage_floor_gate --declared
     _runci_leg measure --after verify_plan.selftest -- bash scripts/verify.sh coverage
-    _runci_leg coverage_floor_gate --after coverage_floor_gate.selftest,declared,measure -- python3 scripts/lib/coverage_floor_gate.py --check "$out/export.json" --summary-out "$out/summary.json" --uncovered-out "$out/uncovered.txt"
+    _runci_leg coverage_floor_gate --after coverage_floor_gate.selftest,declared,measure -- bash scripts/wz-verify.sh coverage_floor_gate --check "$out/export.json" --summary-out "$out/summary.json" --uncovered-out "$out/uncovered.txt"
     _runci_legs_close
 }
 

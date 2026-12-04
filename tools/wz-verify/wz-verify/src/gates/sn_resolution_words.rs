@@ -4,12 +4,20 @@
 //! `sn-res-words`: the four SN-resolution words are upstream's, and every site that spells one
 //! is held to the same mapping.
 //!
-//! The port of `scripts/lib/sn_resolution_words.py`, whose docstring states the case: the words
-//! of `dissect.rs::sn_res_word` and the interop lane's `(word, code)` constant pairs are held
-//! to [`WORDS`], which is bound to the router pin of `scripts/build-zenohd.sh` (`--check`), and
-//! re-derived from upstream's `Bits` wherever this machine keeps that source (`--derive`).
+//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! sn_resolution_words`. It is the port of the script of the same name, whose output it gave byte
+//! for byte; that script is deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! The four SN-resolution words are upstream's (`Bits::S8..S64`, paired with their codes by
+//! `Bits::to_str`), and every site that spells one is held to the same mapping. `--check` binds
+//! [`WORDS`] to the router pin of `scripts/build-zenohd.sh` and holds both in-tree populations to
+//! it: the words of `dissect.rs::sn_res_word` and the interop lane's `(word, code)` constant pairs.
+//! `--derive` re-derives the mapping from upstream's own source wherever this machine keeps it, and
+//! skips when it does not unless `--require` is given.
+//!
+//! # Differences from the script
 //!
 //! 1. A file of the tree that `--check` or the selftest needs and the corpus does not hold is
 //!    refused with one line, where the script dies on the exception; a file that is not UTF-8
@@ -933,6 +941,10 @@ impl Gate for SnResolutionWords {
         "scripts/lib/sn_resolution_words.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check(&self, cx: &Context) -> Report {
         let mut report = Report::default();
         report.code = cmd_check(cx, &mut report);
@@ -985,6 +997,12 @@ impl Gate for SnResolutionWords {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "sn_resolution_words");
+    }
 
     /// The pin line of `build-zenohd.sh` at [`PIN`].
     fn pin_line() -> String {

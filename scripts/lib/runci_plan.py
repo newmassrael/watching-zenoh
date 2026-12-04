@@ -150,7 +150,7 @@ before it builds, and run with no part it runs every part in turn, so the units
 together judge what the hosted job judges.
 
 Layer Cmut is the second. Its parts are the scopes of `deploy/mutation_ratchet.json`
-(`mutation_ratchet_gate.py --parts`), each a crate's files mutated one change at a time
+(`mutation_ratchet_gate --parts`), each a crate's files mutated one change at a time
 and the crate's tests run against each, which takes hours a scope. A part is a whole
 scope and not a shard of one (cargo-mutants' `--shard k/n`): a shard takes the mutants
 at its positions in the list of all of them, so one mutant added anywhere moves every
@@ -359,7 +359,10 @@ LANE_PACKAGES: dict[str, list[str]] = {
 # the command, run from the repository root, that prints the parts one per line, the name first.
 PARTED_LANES: dict[str, tuple[str, list[str]]] = {
     "Qzk": ("WZ_QZK_PART", ["bash", "scripts/kit-lane.sh", "parts"]),
-    "Cmut": ("WZ_CMUT_PART", ["python3", "scripts/lib/mutation_ratchet_gate.py", "--parts"]),
+    "Cmut": (
+        "WZ_CMUT_PART",
+        ["bash", "scripts/wz-verify.sh", "mutation_ratchet_gate", "--parts"],
+    ),
     "C1cs": ("WZ_C1CS_PART", ["python3", "scripts/lib/capability_cost_gate.py", "--parts"]),
     "C0": ("WZ_C0_PART", ["python3", "scripts/lib/runci_plan.py", "--leg-parts", "C0"]),
     "Z8": ("WZ_Z8_PART", ["python3", "scripts/lib/z8_upstream_suite.py", "parts"]),

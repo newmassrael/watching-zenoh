@@ -22,7 +22,6 @@ scripts/lib/capi_unknown_value_policy.py	pending	process	census 2026-11-28: reac
 scripts/lib/cargo_workspaces.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/changed_crate_packages.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/debt_plane_census.py	pending	process	census 2026-11-28: reached before the gate
-scripts/lib/decline_arming_gate.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/drop_in_header_gate.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/ensure_zenohd_at_pin.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/facility_trace.py	pending	clock,process	census 2026-11-28: reached before the gate

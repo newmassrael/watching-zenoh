@@ -18,8 +18,7 @@ The file stays only until its importers are ported, and holds only what they use
 
     upstream_root, checkout_at_pin   the one resolver of the pinned checkout:
                                      ap_matrix, family_notice_gate,
-                                     rust_api_surface, sn_resolution_words,
-                                     token_plane_parity_gate,
+                                     rust_api_surface, token_plane_parity_gate,
                                      upstream_link_axis_gate,
                                      upstream_reads_the_surface
     UPSTREAM_ROOTS, resolved_spans   depth_axis_census, gate_reason_claims

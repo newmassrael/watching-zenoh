@@ -5,13 +5,24 @@
 //! wz's analysis capabilities, held in both directions, with the reasons' citations and the
 //! delivery scope against the two surfaces.
 //!
-//! The port of `scripts/lib/analysis_surface_parity.py`, whose docstring and comments state the
-//! rule and each row's history. The tables below are that script's, row for row and word for
-//! word; the reasons' backticked tokens are claims the gate resolves, so a reason is data here.
+//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! analysis_surface_parity`. It is the port of the script of the same name, whose output it gave
+//! byte for byte; that script is deleted, and the rule is this file's. The reasons' backticked
+//! tokens are claims the gate resolves, so a reason is data here.
+//!
+//! # The rule
+//!
+//! Which surface, the command line (`wz-analyze`) or the C ABI (`wz-capi-dissect`), reaches each of
+//! wz's analysis capabilities is held in both directions. Every capability's declared flag is in
+//! the command line's `USAGE` and its declared symbol is exported by the C ABI's source; every flag
+//! and every `wz_dissect_*` symbol is named by some capability; every self-report section of
+//! `USAGE` is declared; every requirement of the gated delivery tranche is reached by a live row or
+//! declared unreached with its reason; and every backticked token of a reason resolves against the
+//! tree.
 //!
 //! The script reads no argument: any argv runs the check, `--selftest` included.
 //!
-//! Differences:
+//! # Differences from the script
 //! 1. The tracked population (`git ls-files`) is the corpus's: a work tree's untracked files
 //!    git does not ignore are in it too, so such a file under `crates/` can resolve a claim the
 //!    script would leave unresolved.
@@ -1250,7 +1261,7 @@ pub const NO_REACH_PATH: &[(u32, &str)] = &[
             "own instrument is `scripts/lib/deepenable_audit.py`, and answering for it here ",
             "would put one fact under two labels. R2210 (item 564) made the clause after the ",
             "dash a DERIVATION rather than this sentence: ",
-            "`scripts/lib/analysis_surface_config_free.py` finds this entry by the file it ",
+            "`tools/wz-verify/wz-verify/src/gates/analysis_surface_config_free.rs` finds this entry by the file it ",
             "names and goes red when either surface reaches configuration by dependency, by ",
             "a copied key, or by a door or flag that carries the word -- none of which the ",
             "contradiction check below can see, because it fires only when a capability ROW ",
@@ -1876,7 +1887,7 @@ fn analyse(corpus: &Corpus) -> Report {
         let mut lines = vec![format!("{NAME}: FAIL")];
         lines.extend(findings.iter().map(|f| format!("  - {f}")));
         lines.push(String::new());
-        lines.push("  Edit analysis_surface_parity.py in the same commit as the change.".into());
+        lines.push("  Edit analysis_surface_parity.rs in the same commit as the change.".into());
         return stop(&lines);
     }
 
@@ -2007,6 +2018,10 @@ impl Gate for AnalysisSurfaceParity {
         "scripts/lib/analysis_surface_parity.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &[]
     }
@@ -2031,6 +2046,12 @@ impl Gate for AnalysisSurfaceParity {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "analysis_surface_parity");
+    }
 
     const CLI_SRC: &str = "pub const USAGE: &str = \"\\\nUSAGE:\n    wz-analyze [OPTIONS] <FILE>\n\nOPTIONS:\n    -h, --help\n    --json      print JSON\n      --not-a-flag\n\nLINK TYPES READ:\n  ethernet\n\";\n";
 
