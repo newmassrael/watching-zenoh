@@ -22,10 +22,10 @@
 //!    workspace lacks the `KeyError` line, a cycle the `ValueError` line. A cargo that cannot be
 //!    started, output that is not JSON, or JSON not shaped as cargo's is reported with the
 //!    corpus's or the reader's own words, where Python names its exception class.
-//! 3. The selftest's well-formedness arm reads the model with a reader of the XML a model can hold
-//!    (the declaration, comments, processing instructions, elements, attributes, references,
-//!    CDATA, bound namespace prefixes) where the script asks expat; a document type declaration
-//!    is refused as not well-formed, and no model has one.
+//! 3. The selftest's well-formedness arm reads the model through `wz_corpus::xml`, which models
+//!    expat under ElementTree; a document that reader refuses as outside its model fails the arm,
+//!    where the script asks expat itself. The generated model is ASCII and has no DTD, so no model
+//!    is such a document.
 //! 4. `--write` is refused with exit 2 and one line naming the script, which stays the writer of
 //!    the models: a gate never writes the tree.
 
@@ -34,7 +34,7 @@ use std::sync::LazyLock;
 
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
-use wz_corpus::Corpus;
+use wz_corpus::{xml, Corpus};
 
 use crate::gate::{Context, Gate, Report};
 use crate::text::{py_str, py_str_list};
@@ -292,256 +292,10 @@ fn check_models(corpus: &Corpus, workspace: &Workspace) -> Report {
     report
 }
 
-// ── the well-formedness of a model ──────────────────────────────────────────
-
-/// A reader of the XML a model can hold, judging only whether it is well-formed with its
-/// namespace prefixes bound.
-struct Xml<'d> {
-    doc: &'d str,
-    at: usize,
-    scopes: Vec<BTreeSet<String>>,
-}
-
-impl Xml<'_> {
-    fn rest(&self) -> &str {
-        &self.doc[self.at..]
-    }
-
-    fn eat(&mut self, s: &str) -> bool {
-        if self.rest().starts_with(s) {
-            self.at += s.len();
-            true
-        } else {
-            false
-        }
-    }
-
-    fn space(&mut self) -> bool {
-        let n = self.rest().len()
-            - self
-                .rest()
-                .trim_start_matches([' ', '\t', '\r', '\n'])
-                .len();
-        self.at += n;
-        n > 0
-    }
-
-    fn name(&mut self) -> Option<String> {
-        let start_ok = |c: char| c.is_alphabetic() || c == '_' || c == ':' || !c.is_ascii();
-        let rest_ok = |c: char| start_ok(c) || c.is_alphanumeric() || c == '-' || c == '.';
-        let mut chars = self.rest().char_indices();
-        match chars.next() {
-            Some((_, c)) if start_ok(c) => {}
-            _ => return None,
-        }
-        let len = chars
-            .find(|(_, c)| !rest_ok(*c))
-            .map_or(self.rest().len(), |(i, _)| i);
-        let name = self.rest()[..len].to_string();
-        self.at += len;
-        Some(name)
-    }
-
-    /// Text up to `end`, consumed with it.
-    fn until(&mut self, end: &str) -> Option<&str> {
-        let i = self.rest().find(end)?;
-        let doc = self.doc;
-        let text = &doc[self.at..self.at + i];
-        self.at += i + end.len();
-        Some(text)
-    }
-
-    fn references_ok(text: &str) -> bool {
-        let mut rest = text;
-        while let Some(i) = rest.find('&') {
-            let Some(end) = rest[i..].find(';') else {
-                return false;
-            };
-            let body = &rest[i + 1..i + end];
-            let ok = match body {
-                "lt" | "gt" | "amp" | "quot" | "apos" => true,
-                _ => {
-                    if let Some(hex) = body.strip_prefix("#x") {
-                        !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit())
-                    } else if let Some(dec) = body.strip_prefix('#') {
-                        !dec.is_empty() && dec.chars().all(|c| c.is_ascii_digit())
-                    } else {
-                        false
-                    }
-                }
-            };
-            if !ok {
-                return false;
-            }
-            rest = &rest[i + end + 1..];
-        }
-        true
-    }
-
-    fn bound(&self, prefix: &str) -> bool {
-        prefix == "xml" || self.scopes.iter().any(|scope| scope.contains(prefix))
-    }
-
-    /// Whether a qualified name is well-formed and its prefix bound.
-    fn qualified(&self, name: &str, attribute: bool) -> bool {
-        match name.split_once(':') {
-            None => true,
-            Some((prefix, local)) => {
-                !prefix.is_empty()
-                    && !local.is_empty()
-                    && !local.contains(':')
-                    && (self.bound(prefix) || (attribute && prefix == "xmlns"))
-            }
-        }
-    }
-
-    fn comment(&mut self) -> bool {
-        match self.until("-->") {
-            Some(body) => !body.contains("--") && !body.ends_with('-'),
-            None => false,
-        }
-    }
-
-    fn pi(&mut self) -> bool {
-        match self.name() {
-            Some(target) if !target.eq_ignore_ascii_case("xml") => self.until("?>").is_some(),
-            _ => false,
-        }
-    }
-
-    /// Comments, processing instructions and white space between the parts of a document.
-    fn misc(&mut self) -> bool {
-        loop {
-            self.space();
-            if self.eat("<!--") {
-                if !self.comment() {
-                    return false;
-                }
-            } else if self.eat("<?") {
-                if !self.pi() {
-                    return false;
-                }
-            } else {
-                return true;
-            }
-        }
-    }
-
-    /// One element, its `<` already eaten.
-    fn element(&mut self) -> bool {
-        let Some(name) = self.name() else {
-            return false;
-        };
-        let mut attributes: Vec<(String, String)> = Vec::new();
-        let empty = loop {
-            let spaced = self.space();
-            if self.eat("/>") {
-                break true;
-            }
-            if self.eat(">") {
-                break false;
-            }
-            let Some(attr) = (if spaced { self.name() } else { None }) else {
-                return false;
-            };
-            self.space();
-            if !self.eat("=") {
-                return false;
-            }
-            self.space();
-            let quote = if self.eat("\"") {
-                "\""
-            } else if self.eat("'") {
-                "'"
-            } else {
-                return false;
-            };
-            let Some(value) = self.until(quote).map(str::to_string) else {
-                return false;
-            };
-            if value.contains('<') || !Self::references_ok(&value) {
-                return false;
-            }
-            if attributes.iter().any(|(a, _)| *a == attr) {
-                return false;
-            }
-            attributes.push((attr, value));
-        };
-        let mut scope = BTreeSet::new();
-        for (attr, value) in &attributes {
-            if let Some(prefix) = attr.strip_prefix("xmlns:") {
-                if value.is_empty() {
-                    return false;
-                }
-                scope.insert(prefix.to_string());
-            }
-        }
-        self.scopes.push(scope);
-        let names_ok = self.qualified(&name, false)
-            && attributes
-                .iter()
-                .all(|(attr, _)| self.qualified(attr, true));
-        if !names_ok {
-            return false;
-        }
-        if !empty && !self.content(&name) {
-            return false;
-        }
-        self.scopes.pop();
-        true
-    }
-
-    /// An element's content and its end tag.
-    fn content(&mut self, name: &str) -> bool {
-        loop {
-            let text_len = self.rest().find('<').unwrap_or(self.rest().len());
-            let text = &self.rest()[..text_len];
-            if text.contains("]]>") || !Self::references_ok(text) {
-                return false;
-            }
-            self.at += text_len;
-            if self.rest().is_empty() {
-                return false;
-            }
-            if self.eat("</") {
-                let closed = self.name();
-                self.space();
-                return closed.as_deref() == Some(name) && self.eat(">");
-            }
-            let ok = if self.eat("<!--") {
-                self.comment()
-            } else if self.eat("<![CDATA[") {
-                self.until("]]>").is_some()
-            } else if self.eat("<?") {
-                self.pi()
-            } else {
-                self.eat("<") && self.element()
-            };
-            if !ok {
-                return false;
-            }
-        }
-    }
-}
-
-/// Whether `doc` is a well-formed XML document.
+/// Whether `doc` is a well-formed XML document: whether ElementTree reads it. A document the
+/// reader does not model is not shown to be one.
 fn well_formed(doc: &str) -> bool {
-    let forbidden = |c: char| (c as u32) < 0x20 && !matches!(c, '\t' | '\n' | '\r');
-    if doc.chars().any(forbidden) {
-        return false;
-    }
-    let mut xml = Xml {
-        doc,
-        at: 0,
-        scopes: Vec::new(),
-    };
-    if xml.eat("<?xml") && (!xml.space() || xml.until("?>").is_none()) {
-        return false;
-    }
-    if !xml.misc() || !xml.eat("<") || !xml.element() {
-        return false;
-    }
-    xml.misc() && xml.rest().is_empty()
+    xml::fromstring(doc).is_ok()
 }
 
 // ── the selftest ────────────────────────────────────────────────────────────
