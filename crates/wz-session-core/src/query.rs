@@ -8038,6 +8038,7 @@ mod request_decode_isolation_tests {
     use crate::reply_stage::ReplyStage;
     use core::sync::atomic::{AtomicUsize, Ordering};
     use hashbrown::HashMap;
+    use sce_forge_runtime::codec::{Bounded, FrameSlice, FrameText, Maybe};
     use std::sync::Arc;
     use std::sync::Mutex;
     use wz_codecs::lent::{
@@ -8049,8 +8050,8 @@ mod request_decode_isolation_tests {
         Wireexpr {
             body: WireexprVariant::WireexprLocal(WireexprLocal {
                 id: 0,
-                suffix_len: Some(suffix.len() as u64),
-                suffix: Some(wz_codecs::Bounded::new(suffix).unwrap()),
+                suffix_len: Maybe::some(suffix.len() as u64),
+                suffix: Maybe::some(Bounded::new(FrameText::new(suffix)).unwrap()),
             }),
         }
     }
@@ -8069,13 +8070,13 @@ mod request_decode_isolation_tests {
         ext.set_enc(2); // ENC_ZBUF
         ext.body = ExtEntryVariant::CodecZenohExtZbuf(ExtZbuf {
             value_len: attachment.len() as u64,
-            value: wz_codecs::Bounded::new(attachment).unwrap(),
+            value: Bounded::new(FrameSlice::new(attachment)).unwrap(),
         });
         let mut query = Query::default()
             .try_into_owned_in::<crate::wire::WireStorage>()
             .unwrap();
         query.header |= 0x80;
-        query.extensions = Some(
+        query.extensions = Maybe::some(
             crate::held_list::lawful(crate::held_list::one_entry(
                 crate::ext_view::query_ext_from_generic(
                     ext.try_into_owned_in::<crate::wire::WireStorage>().unwrap(),
@@ -8088,7 +8089,7 @@ mod request_decode_isolation_tests {
             header: 0x1c,
             rid,
             keyexpr: literal_keyexpr(suffix),
-            extensions: None,
+            extensions: Maybe::none(),
             body: RequestVariant::CodecZenohQuery(Query::default()),
         }
         .try_into_owned_in::<crate::wire::WireStorage>()
@@ -8108,8 +8109,8 @@ mod request_decode_isolation_tests {
     ) -> RequestOwned {
         let query = Query {
             header: 0x40,
-            parameters_len: Some(params.len() as u64),
-            parameters: Some(wz_codecs::Bounded::new(params).unwrap()),
+            parameters_len: Maybe::some(params.len() as u64),
+            parameters: Maybe::some(Bounded::new(FrameSlice::new(params)).unwrap()),
             ..Query::default()
         }
         .try_into_owned_in::<crate::wire::WireStorage>()
@@ -8118,7 +8119,7 @@ mod request_decode_isolation_tests {
             header: 0x1c,
             rid,
             keyexpr: literal_keyexpr(suffix),
-            extensions: None,
+            extensions: Maybe::none(),
             body: RequestVariant::CodecZenohQuery(Query::default()),
         }
         .try_into_owned_in::<crate::wire::WireStorage>()
@@ -8201,13 +8202,13 @@ mod request_decode_isolation_tests {
         ext.set_enc(2); // ENC_ZBUF
         ext.body = ExtEntryVariant::CodecZenohExtZbuf(ExtZbuf {
             value_len: payload.len() as u64,
-            value: wz_codecs::Bounded::new(&payload[..]).unwrap(),
+            value: Bounded::new(FrameSlice::new(&payload[..])).unwrap(),
         });
         let mut query = Query::default()
             .try_into_owned_in::<crate::wire::WireStorage>()
             .unwrap();
         query.header |= 0x80;
-        query.extensions = Some(
+        query.extensions = Maybe::some(
             crate::held_list::lawful(crate::held_list::one_entry(
                 crate::ext_view::query_ext_from_generic(
                     ext.try_into_owned_in::<crate::wire::WireStorage>().unwrap(),
@@ -8220,7 +8221,7 @@ mod request_decode_isolation_tests {
             header: 0x1c,
             rid,
             keyexpr: literal_keyexpr(suffix),
-            extensions: None,
+            extensions: Maybe::none(),
             body: RequestVariant::CodecZenohQuery(Query::default()),
         }
         .try_into_owned_in::<crate::wire::WireStorage>()
