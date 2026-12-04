@@ -107,11 +107,15 @@ impl<Rec: 'static> StateRegion<Rec> {
     /// and which neither moves nor is given back while a table or a key of it lives.
     pub(crate) unsafe fn place(region: NonNull<Self>, limits: &SessionLimits) -> KeySpace {
         let at = region.as_ptr();
-        // SAFETY: the key arena field alone, reached by this one reference before any key exists
-        // and not after `space`; it stays in the region for as long as the tables do.
+        // SAFETY: the key arena field, projected from the region's pointer, aligned and of zero
+        // bytes, before any key exists; no reference to it is made, so the space keeps the block's
+        // provenance, and it stays in the region for as long as the tables do.
         let keys = unsafe {
-            (*addr_of_mut!((*at).keys))
-                .space_of(limits.key_arena_bytes(), limits.max_keyexpr_bytes_held())
+            KeyArena::space_at(
+                NonNull::new_unchecked(addr_of_mut!((*at).keys)),
+                limits.key_arena_bytes(),
+                limits.max_keyexpr_bytes_held(),
+            )
         };
         // SAFETY: the registry of the caller's region, zeroed, which nothing else reaches; the key
         // arena stays in the region for as long as the tables do.
