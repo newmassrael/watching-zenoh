@@ -3359,6 +3359,7 @@ fn a_refused_declaration_spends_no_id_and_keeps_no_key() {
         EntityAsk::Queryable {
             origin: Locality::Any,
             complete: false,
+            history: false,
             callback: 2,
         },
         EntityAsk::Token,
