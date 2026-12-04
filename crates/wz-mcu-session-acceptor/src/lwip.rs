@@ -17,8 +17,7 @@ use wz::link_lwip::{ipv4_addr_loopback, LwipLink, LwipUdpSocket};
 use wz::runtime_coop::ip_link::OwnedLink;
 use wz::runtime_coop::link_cells::OneTask;
 use wz::runtime_coop::session_drive::{OpenedLink, SessionLinks};
-use wz::session_lwip::owned_links::{LwipOwnedLink, OwnedLwipLinks};
-use wz::session_lwip::LwipLinks;
+use wz::session_lwip::{lwip_ip_links, LwipIpLink, LwipIpLinks, LwipLinks};
 
 use crate::{
     run_acceptor_e2e_on, run_acceptor_e2e_on_with_progress, AcceptorE2eReport, AcceptorTopology,
@@ -35,8 +34,10 @@ const PEER_RX_SLOTS: usize = 4;
 
 /// The acceptor and the crafted peer as two sockets on one lwIP loopback.
 pub struct LwipTopology {
+    /// The lwIP stack both endpoints are on, pumped for the peer's replies.
+    link: Rc<LwipLink>,
     /// The links the acceptor's is opened from, each owned by its session.
-    links: OwnedLwipLinks,
+    links: LwipIpLinks,
     peer: LwipUdpSocket<SESSION_RX_SLOT_SIZE, PEER_RX_SLOTS>,
 }
 
@@ -57,7 +58,8 @@ impl LwipTopology {
         let peer = LwipUdpSocket::bind(&link, PEER_PORT).expect("bind peer socket");
 
         Self {
-            links: LwipLinks::new(link).owned(),
+            links: lwip_ip_links(LwipLinks::new(link.clone())),
+            link,
             peer,
         }
     }
@@ -70,11 +72,11 @@ impl Default for LwipTopology {
 }
 
 impl AcceptorTopology for LwipTopology {
-    type Link = LwipOwnedLink<Rc<LwipLink>>;
+    type Link = LwipIpLink<Rc<LwipLink>>;
 
     fn acceptor_link(&mut self) -> Option<OpenedLink<OwnedLink<Self::Link, OneTask>>> {
         // The acceptor's session socket with no peer until the crafted peer's InitSyn binds it
-        // (the acceptor-reply path), made in the link's cell with the driver around it.
+        // (the acceptor-reply path).
         //
         // R2915 — it once named PEER_PORT up front, so the reply path was never exercised: with
         // the retarget removed from the drive loop's lwIP link, this whole e2e still reached
@@ -90,7 +92,7 @@ impl AcceptorTopology for LwipTopology {
     fn peer_try_recv(&mut self) -> Option<Vec<u8>> {
         // Pull what the acceptor enqueued this iteration through the loopback
         // netif; `poll_loopback` is idempotent (the drive loop pumps it too).
-        self.links.links().link().poll_loopback();
+        self.link.poll_loopback();
         self.peer.try_recv().map(|dg| dg.data.as_slice().to_vec())
     }
 }

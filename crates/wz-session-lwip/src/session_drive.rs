@@ -8,9 +8,10 @@
 //! [`LwipSessionLink`] implements `SessionDatagramLink` (pump lwIP's input
 //! path; take the peer's next datagram from the [`LwipUdpDriver`](crate::driver::LwipUdpDriver)),
 //! and `run_session` keeps the lwIP-typed signature its callers write, handing the link to the
-//! shared loop. A session spawned as a task runs over a link of [`crate::LwipLinks`], which its
-//! sink owns: `session_actions` builds its actions over the link and `spawn_session` hosts its
-//! pump (`wz_runtime_coop::owned_session`); neither is on the `session-slot` profile.
+//! shared loop. A session spawned as a task runs over a link its sink owns (one of
+//! `crate::datagram::LwipIpLinks`): `session_actions` builds its actions over the link and
+//! `spawn_session` hosts its pump (`wz_runtime_coop::owned_session`); neither is on the
+//! `session-slot` profile.
 
 use core::ops::Deref;
 
@@ -19,6 +20,10 @@ use wz_runtime_coop::session_drive::{self as coop_drive, SessionDatagramLink};
 pub use wz_runtime_coop::session_drive::{SessionDriveConfig, SessionRole};
 // What the drive functions below name. `run_session` is absent under
 // `session-slot` with `reassembly`, and with it every one of these.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+use wz_runtime_coop::ip_link::{opened_behind_tables, OwnedLink};
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+use wz_runtime_coop::link_cells::OneTask;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use wz_runtime_coop::owned_session::{owned_actions, spawn_owned_session, HeldKey, HeldRefused};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -127,29 +132,35 @@ where
     coop_drive::run_session(runtime, link, actions, entropy, clock, config, on_event)
 }
 
-/// A session over a link of [`crate::LwipLinks`] as [`session_actions`] makes it on the clock `C`:
+/// A session over a link its sink owns as [`session_actions`] makes it on the clock `C`:
 /// the key the program reads it through, and what the session's task keeps of the link and the
 /// actions.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 pub type LwipSession<C> = (HeldKey<C, dyn BoxedLinkDriver, Shared>, LwipLinkParts<C>);
 
-/// A session over `opened`, a link of [`crate::LwipLinks`] its sink owns, opened with `params`
-/// on `clock`: the key the program reads the session through (`CoopRuntime::held`), and what the
-/// session's task keeps of the link and the actions ([`LwipLinkParts`]):
-/// `wz_runtime_coop::owned_session::owned_actions` over lwIP's open set. The actions send through
-/// a gate kept beside them and go with the parts, so a key read after the session's task let them
-/// go reads nothing. [`HeldRefused`] when the heap has no room for them or the runtime holds as
-/// many sessions as it may, the link let go of.
+/// A session over `opened`, a link its sink owns as its own type `E` (one of
+/// `crate::datagram::LwipIpLinks`), opened with `params` on `clock`: the key the program reads the
+/// session through (`CoopRuntime::held`), and what the session's task keeps of the link and the
+/// actions ([`LwipLinkParts`]): `wz_runtime_coop::owned_session::owned_actions` over the link read
+/// and sent through behind its tables, so every session of the program is one type whatever its
+/// link is. The actions send through a gate kept beside them and go with the parts, so a key read
+/// after the session's task let them go reads nothing. [`HeldRefused`] when the heap has no room
+/// for them or the runtime holds as many sessions as it may, the link let go of.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-pub fn session_actions<C>(
-    opened: OpenedLink<LwipPump>,
+pub fn session_actions<C, E>(
+    opened: OpenedLink<OwnedLink<E, OneTask>>,
     params: SessionInitParams,
     clock: CoopTime<C>,
 ) -> Result<LwipSession<C>, HeldRefused>
 where
     C: ClockSource + 'static,
+    E: SessionDatagramLink + BoxedLinkDriver + 'static,
 {
-    owned_actions::<C, dyn BoxedLinkDriver, Shared, LwipPump>(opened, params, clock)
+    owned_actions::<C, dyn BoxedLinkDriver, Shared, LwipPump>(
+        opened_behind_tables(opened),
+        params,
+        clock,
+    )
 }
 
 /// Spawn one MCU session over lwIP onto `local` and return its join handle: the session over
@@ -756,11 +767,10 @@ mod tests {
         }
     }
 
-    /// A push a session sends over a link of lwIP's open set, which its sink owns and the session
-    /// sends through behind the driver's table, is written into the slot the link's driver lends
-    /// and leaves as that slot: the owned link passes the lend on to the driver. CONTROL: the
-    /// peer reads the payload. Turned red by an owned link that answers the lend with the trait's
-    /// default (no slot) instead of the driver's, which a lend-only session refuses and any other
+    /// A push a session sends over a link of lwIP's heap links, which its sink owns and the session
+    /// sends through behind the link's table, is written into the slot the link lends and leaves
+    /// as that slot. CONTROL: the peer reads the payload. Turned red by a link that answers the
+    /// lend with the trait's default (no slot), which a lend-only session refuses and any other
     /// builds on the heap.
     #[cfg(feature = "codec-push")]
     #[test]
