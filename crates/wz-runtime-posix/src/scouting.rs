@@ -572,7 +572,7 @@ mod tests {
         assert_eq!(seen, [b"two".to_vec(), b"four".to_vec()]);
         assert_eq!(
             places(&members),
-            ((1..=6).collect(), vec![0, 2, 0, 4, 0, 6]),
+            ((1..=6).collect(), alloc::vec![0, 2, 0, 4, 0, 6]),
             "each lost member's entry out of the waits, every member in its place"
         );
         assert!(!members.is_empty());
@@ -631,7 +631,10 @@ mod tests {
         let mut seen = Vec::new();
         assert!(members.drain(&mut buffer, |datagram| seen.push(datagram.to_vec())));
         assert_eq!(seen, [b"one".to_vec(), b"three".to_vec()]);
-        assert_eq!(places(&members), (vec![1, 2, 3], vec![1, 0, 3]));
+        assert_eq!(
+            places(&members),
+            (alloc::vec![1, 2, 3], alloc::vec![1, 0, 3])
+        );
         assert!(!members.drain(&mut buffer, |_| panic!(
             "the member that overstated is not read"
         )));
