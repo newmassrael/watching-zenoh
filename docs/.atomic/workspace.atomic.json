@@ -13726,6 +13726,67 @@
       "carry_forward_bullets": [
         "The ported gates still run as Python in the lanes until each is wired through scripts/wz-verify.sh (in progress on its own branch); until then main's changes to a ported script must be carried to its port."
       ]
+    },
+    "Round 4956": {
+      "decision_summary": "- Layer C1bnl failed in every shard because the transfer receiver's time-base leg filtered on the bare name transfer, a name prefix that the gate refuses. The leg now runs the module path transfer_receiver::, and the view's test of the transfer closure runs as its own leg under additional_view_tests::.",
+      "changes_bullets": [
+        "scripts/lib/nondefault-tests-gate.sh: the transfer receiver's time-base leg runs transfer_receiver::, and a new leg runs additional_view_tests:: with transfer-receiver."
+      ],
+      "verification_bullets": [
+        "bash scripts/lib/nondefault-tests-gate.sh --plan: rc 1 before the change with the name-prefix refusal, rc 0 after.",
+        "cargo test -p wz-capi-pico --features transfer-receiver,time-base transfer_receiver:: through bx: 10 passed, the silence test among them.",
+        "cargo test -p wz-capi-pico --features transfer-receiver additional_view_tests:: through bx: 5 passed, the transfer closure's view test among them."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The two legs have no row in c1bnl_leg_weights.tsv yet; the plan places them at the median until a hosted run measures them."
+      ]
+    },
+    "Round 4957": {
+      "decision_summary": "- Layer C1j has been red since 2026-12-01 on r83_observer_reads_framepayload_messages_through_reference in the handshake-only subset. Before that, compile errors in the same lane hid it. That build carries no codec-declare, so the record walk has no reader for a Declare and steps over it; the test asserted a lent Declare in every build. It is now gated on codec-declare, the feature that makes a Declare a record the walk lends.",
+      "changes_bullets": [
+        "crates/wz-runtime-tokio/tests/it/files/session_fsm_drive_session.rs: r83_observer_reads_framepayload_messages_through_reference is cfg(feature = \"codec-declare\"), and its RecordKind import moves into the test."
+      ],
+      "verification_bullets": [
+        "The handshake-only build (cargo test -p wz-runtime-tokio --no-default-features --test it r83_observer...) failed with \"observer must read the frame's one Declare once; got []\" before the change.",
+        "bash scripts/run-ci.sh --layer C1j through bx: Layer C1j pass over all ten subsets.",
+        "The default build runs the test: 1 passed.",
+        "cargo clippy -p wz-runtime-tokio --all-targets -D warnings: clean. cargo fmt --check: passes."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "Hosted run 47300885672 (ebab13ef90) reds were re-measured on main. Already repaid on main: the QueryRef keyexpr build error, the one-byte Refusal assertion (bd027a3eea), the ObserverApp queryables field (0fccf8b419). The C0 silent-skip and barrier-needle gates pass on main. Still to be read on a run of the current head: Qz stack chains, C1cs, C1am, C1g, the session_tables test, Layer E, F, C1cc and C1bzr."
+      ]
+    },
+    "Round 4958": {
+      "decision_summary": "C1nh: the program link's queue bound is derived, not stated. APP_LINK_QUEUE_BYTES is at least the wider of the unicast and multicast batch plus two, declared once in deploy/wz-config.toml ([limit.derived]) and computed by the one resolver (wz_config.py) for every consumer: --resolve-build, the Kconfig default, the generated Rust domain, which holds the bound with at_least, and a compile-time assertion for builds that bypass the resolver. A profile, a defconfig or a session config stating less is refused. The release profiles had stated 2050 under a 65535-byte batch, so a whole frame could not cross the program link. The no-heap bench's pipe now honours the transport contract (a frame longer than the room is written in part), and the liveliness door states the answering policy it needs. Layers S and C1nh run past a red sibling step in their hosted job, so their verdicts are read again. The leg census reads a gate run through its wz-verify port as that gate, and the prose gate unpins a name main's census port now spells.",
+      "changes_bullets": [
+        "deploy/wz-config.toml [limit.derived] for APP_LINK_QUEUE_BYTES; wz_config.py derive_limits, validation, Kconfig help, generated LEAST constant, at_least domain and compile assertion",
+        "wz-session-core limit_binding widest_plus, limits domain floor; wz-capi-pico config_limits refuses a bound under the floor",
+        "wz-capi-pico tests: pipe_pair partial writes, no-heap coop calls at zero allocation, allocation_faults engine split, liveliness door answering policy from the build's policy",
+        "wz-runtime-coop app_link test: a whole batch of either kind crosses the build's bound",
+        "run-ci.sh: C1nh bound legs in the release form, C1p32 it leg with the profile's limits and the living test; ci.yml Layers S and C1nh run unless cancelled",
+        "runci_leg_ledger_gate reads wz-verify ports as their gates; prose gate unpins Z_CONGESTION_CONTROL_DEFAULT"
+      ],
+      "verification_bullets": [
+        "Gates rc 0: abi baseline, shipped names, pico package selftest, wz_config check/presets/selftest, prose-name, feature census, nondefault legs, drop-in header, feature-gate diagnostic, run-ci leg ledger (check and selftest), release proof, upstream/reason/tree citation, no-heap ratchet selftest, fmt, bash -n",
+        "clippy -D warnings --all-targets rc 0: wz-session-core (default and all features), wz-capi-pico (default, object-pool+app-transport), wz-runtime-coop",
+        "Layer C1nh: 5 of 6 legs pass, measure and both bound legs among them; the ratchet leg reads 44 release capabilities as not measured (rc 3), as main does once its measure leg stops hiding it",
+        "Layer S: 3 of 4 stability tests red with an unexplained listening get refusal, the same on main ca810107c5; Layer C1p32: three reds outside this change, the same on main 8005021a01"
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "W06: 44 release capabilities have neither a no-heap family nor a no-path reason; the ratchet leg stays rc 3 until each is read",
+        "Layer S: a listening get refused with -103 that the stability run cannot explain, three tests red on main",
+        "Layer C1p32: wz-runtime-tokio lib tests no longer compile on i686 (QueryView, QueryRef::keyexpr), transfer_doors.rs:203 opens without a program permit, drive_mode dial refusal test reads 0"
+      ]
     }
   },
   "inventory_entries": {
