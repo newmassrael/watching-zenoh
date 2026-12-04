@@ -285,10 +285,11 @@ impl SourceFile {
     }
 }
 
-/// What one `cargo metadata` printed, as a Python gate's `subprocess.run(..., text=True)` hands
-/// it back: both streams decoded with universal newlines, and the exit code.
+/// What one cargo run (`cargo metadata`, `cargo tree`) printed, as a Python gate's
+/// `subprocess.run(..., text=True)` hands it back: both streams decoded with universal newlines,
+/// and the exit code.
 #[derive(Debug)]
-pub struct CargoMetadata {
+pub struct CargoRun {
     /// The exit code; none when a signal ended cargo.
     pub code: Option<i32>,
     pub stdout: String,
@@ -296,8 +297,11 @@ pub struct CargoMetadata {
     json: OnceLock<std::result::Result<serde_json::Value, String>>,
 }
 
-impl CargoMetadata {
-    /// `json.loads(stdout)`, keys in cargo's order; parsed once.
+/// The run of `cargo metadata`, by the name its ports know.
+pub type CargoMetadata = CargoRun;
+
+impl CargoRun {
+    /// `json.loads(stdout)` of a run that prints JSON, keys in cargo's order; parsed once.
     pub fn json(&self) -> std::result::Result<&serde_json::Value, String> {
         self.json
             .get_or_init(|| serde_json::from_str(&self.stdout).map_err(|e| e.to_string()))
@@ -306,11 +310,11 @@ impl CargoMetadata {
     }
 }
 
-/// A run of `cargo metadata` a corpus holds: the directory it runs in and its arguments.
-type CargoKey = (String, Vec<String>);
+/// A cargo run a corpus holds: its subcommand, the directory it runs in and its arguments.
+type CargoKey = (&'static str, String, Vec<String>);
 
 /// Each run asked of a corpus, answered once.
-type CargoRuns = HashMap<CargoKey, Arc<OnceLock<Result<Arc<CargoMetadata>>>>>;
+type CargoRuns = HashMap<CargoKey, Arc<OnceLock<Result<Arc<CargoRun>>>>>;
 
 /// Each tree outside the repository asked of a process, read once.
 type Externals = HashMap<PathBuf, Arc<OnceLock<Result<Arc<Corpus>>>>>;
@@ -755,7 +759,18 @@ impl Corpus {
     /// (its `code` and `stderr`); the error is a corpus that has no work tree to run in, or a
     /// cargo that could not be started.
     pub fn cargo_metadata(&self, dir: &str, args: &[&str]) -> Result<Arc<CargoMetadata>> {
+        self.cargo("metadata", dir, args)
+    }
+
+    /// `cargo tree <args>` run in `dir`, held as [`Corpus::cargo_metadata`] holds its runs:
+    /// once per corpus for one directory and one argument list, a refusal being an answer too.
+    pub fn cargo_tree(&self, dir: &str, args: &[&str]) -> Result<Arc<CargoRun>> {
+        self.cargo("tree", dir, args)
+    }
+
+    fn cargo(&self, subcommand: &'static str, dir: &str, args: &[&str]) -> Result<Arc<CargoRun>> {
         let key: CargoKey = (
+            subcommand,
             dir.to_string(),
             args.iter().map(|arg| arg.to_string()).collect(),
         );
@@ -766,17 +781,17 @@ impl Corpus {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             Arc::clone(runs.entry(key).or_default())
         };
-        cell.get_or_init(|| self.run_cargo_metadata(dir, args).map(Arc::new))
+        cell.get_or_init(|| self.run_cargo(subcommand, dir, args).map(Arc::new))
             .clone()
     }
 
-    fn run_cargo_metadata(&self, dir: &str, args: &[&str]) -> Result<CargoMetadata> {
+    fn run_cargo(&self, subcommand: &str, dir: &str, args: &[&str]) -> Result<CargoRun> {
         let root = match (&self.root, &self.revision) {
             (Some(root), None) => root,
             _ => {
-                return Err(Error::new(
-                    "cargo metadata reads a work tree, and this corpus has none",
-                ))
+                return Err(Error::new(format!(
+                    "cargo {subcommand} reads a work tree, and this corpus has none"
+                )))
             }
         };
         let cwd = if dir.is_empty() {
@@ -785,14 +800,14 @@ impl Corpus {
             root.join(dir)
         };
         let done = std::process::Command::new("cargo")
-            .arg("metadata")
+            .arg(subcommand)
             .args(args)
             .current_dir(&cwd)
             .stdin(std::process::Stdio::null())
             .output()
-            .map_err(|e| Error::new(format!("cargo metadata in {}: {e}", cwd.display())))?;
+            .map_err(|e| Error::new(format!("cargo {subcommand} in {}: {e}", cwd.display())))?;
         let text = |bytes: &[u8]| py::universal_newlines(&py::decode_replace(bytes));
-        Ok(CargoMetadata {
+        Ok(CargoRun {
             code: done.status.code(),
             stdout: text(&done.stdout),
             stderr: text(&done.stderr),
@@ -1434,5 +1449,44 @@ mod tests {
         assert!(Corpus::in_memory([("a", "")])
             .cargo_metadata("", &args)
             .is_err());
+    }
+
+    #[test]
+    fn cargo_tree_runs_once_per_directory_and_arguments_apart_from_metadata() {
+        let fx = Fixture::new();
+        fx.commit(
+            &[
+                (
+                    "w/Cargo.toml",
+                    Some("[package]\nname = \"probe\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n"),
+                ),
+                ("w/src/lib.rs", Some("")),
+            ],
+            &[],
+        );
+        let corpus = Corpus::work_tree(fx.root()).unwrap();
+        let args = ["--offline", "--prefix", "none"];
+        let first = corpus.cargo_tree("w", &args).unwrap();
+        assert_eq!(first.code, Some(0), "{}", first.stderr);
+        assert!(
+            first.stdout.starts_with("probe v0.1.0 ("),
+            "{}",
+            first.stdout
+        );
+        assert!(std::sync::Arc::ptr_eq(
+            &first,
+            &corpus.cargo_tree("w", &args).unwrap()
+        ));
+        let metadata = corpus.cargo_metadata("w", &args).unwrap();
+        assert!(!std::sync::Arc::ptr_eq(&first, &metadata));
+        assert_ne!(metadata.code, Some(0));
+        let refused = corpus.cargo_tree("absent", &args).unwrap_err();
+        assert!(refused.to_string().contains("cargo tree in"), "{refused}");
+        let commit = Corpus::commit(fx.root(), "HEAD").unwrap();
+        let none = commit.cargo_tree("w", &args).unwrap_err();
+        assert!(
+            none.to_string().starts_with("cargo tree reads a work tree"),
+            "{none}"
+        );
     }
 }

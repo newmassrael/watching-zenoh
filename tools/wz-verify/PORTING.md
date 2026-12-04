@@ -64,6 +64,8 @@ port gates side by side and merge without a conflict.
    - `cargo metadata`: `Corpus::cargo_metadata(dir, args)`, with the directory the script ran
      cargo in and its exact arguments; it runs once per directory and argument list per process
      and hands back the exit code, both streams and the parsed JSON.
+   - `cargo tree`: `Corpus::cargo_tree(dir, args)`, held the same way (once per directory and
+     argument list per process, exit code and both streams).
    - Any other file: `Corpus::text(path)` / `read(path)`; git's listing: `Corpus::entries`.
    - A submodule's files (`vendor/zenoh-pico`, `vendor/sce`): `Corpus::submodule(path)`, a
      corpus of the submodule's own HEAD, or none when it is not checked out, where the script

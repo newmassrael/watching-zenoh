@@ -47,7 +47,8 @@ for a work tree, the tracked files, a staged addition included, with their worki
 commit, the blobs of its tree (`git ls-tree -r`, contents through one `git cat-file --batch`). Its `entries` are git's listing (a submodule's
 gitlink too) in git's order, the path table the planner reads; its `files` are the blobs in path
 order. `toml` and `json` read a file once, keys in the file's order as `tomllib` and `json` keep
-them; `cargo_metadata(dir, args)` runs one `cargo metadata` per directory and argument list.
+them; `cargo_metadata(dir, args)` and `cargo_tree(dir, args)` run one cargo per subcommand,
+directory and argument list.
 The git blob id is each file's content digest (`SourceFile::blob_id`). Each view of a file is computed on first use and at most once per
 process (`OnceLock`): its text, the text stripped with literals kept or blanked, its line index,
 its syntax; `Corpus::test_only_files` once per directory. `Corpus::par_map` spreads a gate's
