@@ -20,11 +20,15 @@
 #
 # ## Where it runs
 #
-# In a checkout of its own, with a detached HEAD: it checks out the commit it judges, because a
+# In a worktree of its own, with a detached HEAD: it checks out the commit it judges, because a
 # receipt binds to the committed bytes bx was sent. A checkout on a branch is refused, so a
 # session's working branch is never moved under it. Make one once:
 #
 #   bx-wt new postsubmit --base origin/main && git -C <it> switch --detach
+#
+# The submodules follow each commit through `bx-wt submodules --owned`, the way bx's landing
+# queue moves its candidates: from the main checkout's repositories, with the files linked to the
+# machine's store. A plain `git submodule update` would write over those links.
 #
 # ## What starts it
 #
@@ -139,6 +143,14 @@ if [[ -z "$bx_bin" ]]; then
     echo "postsubmit: no bx on PATH or at ~/.local/bin/bx; the lanes run in the fleet through it" >&2
     exit 2
 fi
+bxwt_bin="$(command -v bx-wt || true)"
+if [[ -z "$bxwt_bin" && -x "$HOME/.local/bin/bx-wt" ]]; then
+    bxwt_bin="$HOME/.local/bin/bx-wt"
+fi
+if [[ -z "$bxwt_bin" ]]; then
+    echo "postsubmit: no bx-wt on PATH or at ~/.local/bin/bx-wt; it moves the submodules with each commit" >&2
+    exit 2
+fi
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -146,7 +158,7 @@ trap 'rm -rf "$work"' EXIT
 # The checkout at <commit>, its submodules at the commits it records: bx sends both.
 checkout() {
     git checkout -q --detach "$1"
-    git submodule update -q --init
+    "$bxwt_bin" submodules --owned "$repo_root" >/dev/null
 }
 
 # run_units <commit> <ids> <mode> <label>: the lanes <ids> at <commit> (checked out) in one
