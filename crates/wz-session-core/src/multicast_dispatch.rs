@@ -1609,17 +1609,18 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         if let Some(member) =
             departing.filter(crate::multicast_member_scope::MemberDeclarations::owes_retractions)
         {
-            let held = self.hold_departed(member);
+            let refused = self.hold_departed(member);
             debug_assert!(
-                held.is_ok(),
+                refused.is_none(),
                 "a member that left found every departed row taken"
             );
         }
     }
 
     /// Hold the declarations of a member that left in the first free row of the departed, or in
-    /// a row added past them where the table grows; `Err` hands them back when every row is
-    /// taken.
+    /// a row added past them where the table grows; the declarations are handed back, whole, when
+    /// every row is taken. Handed back as an `Option`, not as an `Err`: they are a member's rows
+    /// inline, as large as the argument, and the caller decides what a refused member becomes.
     #[cfg(all(
         feature = "alloc",
         feature = "codec-declare",
@@ -1628,13 +1629,14 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         feature = "codec-close",
         feature = "storage-profile"
     ))]
+    #[must_use = "a member no row holds is handed back"]
     fn hold_departed(
         &mut self,
         member: crate::multicast_member_scope::MemberDeclarations,
-    ) -> Result<(), crate::multicast_member_scope::MemberDeclarations> {
+    ) -> Option<crate::multicast_member_scope::MemberDeclarations> {
         if let Some(row) = self.departed.iter_mut().find(|row| row.is_none()) {
             *row = Some(member);
-            return Ok(());
+            return None;
         }
         let mut member = Some(member);
         // SAFETY: the closure writes a whole row.
@@ -1643,7 +1645,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
                 row.write(member.take());
             })
         };
-        member.map_or(Ok(()), Err)
+        member
     }
 
     /// The declarations of the member at `src`, by which a lent Declare it sent is scoped (the
@@ -6380,7 +6382,7 @@ mod tests {
             "the subscriber is scoped under the member"
         );
         let tag = member.tag();
-        assert!(d.hold_departed(member).is_ok(), "a free row holds it");
+        assert!(d.hold_departed(member).is_none(), "a free row holds it");
         assert_eq!(
             lend(&mut d),
             [(RecordKind::Declare, tag)],
@@ -6404,14 +6406,15 @@ mod tests {
     fn a_fixed_table_holds_a_departure_per_row_and_refuses_one_past_them() {
         let mut d = MulticastDispatcher::<2>::new(MulticastConfig::new(5_000).scoping_members());
         let mut tags = crate::multicast_member_scope::MemberTags::new();
-        assert!(d.hold_departed(tags.admit()).is_ok());
-        assert!(d.hold_departed(tags.admit()).is_ok());
-        let past = d
-            .hold_departed(tags.admit())
-            .expect_err("both rows are held");
+        assert!(d.hold_departed(tags.admit()).is_none());
+        assert!(d.hold_departed(tags.admit()).is_none());
+        let past = d.hold_departed(tags.admit()).expect("both rows are held");
         assert_eq!(past.tag(), 3, "the refused member is handed back whole");
         assert_eq!(d.take_departed().map(|member| member.tag()), Some(1));
-        assert!(d.hold_departed(past).is_ok(), "the row taken is free again");
+        assert!(
+            d.hold_departed(past).is_none(),
+            "the row taken is free again"
+        );
         assert_eq!(d.take_departed().map(|member| member.tag()), Some(3));
         assert_eq!(d.take_departed().map(|member| member.tag()), Some(2));
         assert!(d.take_departed().is_none(), "each is taken once");
@@ -6432,7 +6435,7 @@ mod tests {
         let mut d = running_growing::<1>(MulticastConfig::new(5_000).scoping_members());
         let mut tags = crate::multicast_member_scope::MemberTags::new();
         for _ in 0..3 {
-            assert!(d.hold_departed(tags.admit()).is_ok(), "a row is added");
+            assert!(d.hold_departed(tags.admit()).is_none(), "a row is added");
         }
         assert_eq!(d.take_departed().map(|member| member.tag()), Some(1));
         d.renew(MulticastConfig::new(5_000).scoping_members());
@@ -6457,7 +6460,7 @@ mod tests {
     fn a_departed_member_keeps_its_place_until_its_undeclarations_are_handed() {
         let mut d = running_with::<1>(MulticastConfig::new(5_000).scoping_members());
         let member = crate::multicast_member_scope::MemberTags::new().admit();
-        assert!(d.hold_departed(member).is_ok());
+        assert!(d.hold_departed(member).is_none());
         assert_eq!(
             d.ingest_join(ZID_A, SRC_A, sn0(), 0),
             JoinOutcome::Refused(JoinRefuse::PeerTableFull),

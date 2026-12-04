@@ -95,6 +95,24 @@ impl RowCallbacks for Calls {
 
 type Tables = SessionTables<Calls>;
 
+/// What the tests read the tables by apart from what the session asks of them.
+impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
+    /// The key expressions the session declared, as the id space a peer's key is resolved in.
+    fn declared_space(&self) -> crate::wireexpr_resolve::OwnSpace<'_, P> {
+        crate::wireexpr_resolve::OwnSpace::of_keyexprs(self.keyexprs())
+    }
+
+    /// The liveliness subscribers lent to be told, apart from any key space.
+    fn liveliness_lent(&mut self) -> LivelinessSubscribersMut<'_, F, P> {
+        LivelinessSubscribersMut(self.subscribers_mut())
+    }
+
+    /// The queryables lent to be asked, apart from any key space.
+    fn queryables_lent(&mut self) -> OwnQueriesMut<'_, F, P> {
+        OwnQueriesMut(self.subscribers_mut())
+    }
+}
+
 /// How many write filters of `tables` hold an Interest open.
 fn held_interests<F: RowCallbacks, P: Storage>(tables: &SessionTables<F, P>) -> usize {
     tables.kept_write_filters().map_or(0, |filters| {
@@ -2729,9 +2747,9 @@ struct Placed<F: RowCallbacks> {
 // SAFETY: every field is `ZeroEmpty`.
 unsafe impl<F: RowCallbacks> ZeroEmpty for Placed<F> {}
 
-/// Tables of the region policy placed by their description in a zeroed block the test process
-/// leaks, held to `rows` and keeping at most `key_bytes` of keys, with their key arena's space:
-/// what a region of the build's shape opens, the tables moved out of the block.
+/// Tables of the region policy in a zeroed block the test process leaks, lent their rows and the
+/// key arena by their set, held to `rows` and keeping at most `key_bytes` of keys, with their key
+/// arena's space: what a region of the build's shape opens, the tables moved out of the block.
 pub(crate) fn placed<F: RowCallbacks>(
     rows: &TableRows,
     key_bytes: usize,
@@ -2739,7 +2757,7 @@ pub(crate) fn placed<F: RowCallbacks>(
     let layout = std::alloc::Layout::new::<Placed<F>>();
     // SAFETY: the layout is of a type of some bytes.
     let block = unsafe { std::alloc::alloc_zeroed(layout) };
-    let region = NonNull::new(block).expect("the test allocator answers");
+    assert!(!block.is_null(), "the test allocator answers");
     let session = block.cast::<Placed<F>>();
     // SAFETY: the zeroed block is a `Placed`, every field of which is `ZeroEmpty`; the block is
     // leaked, so the key arena neither moves nor is given back, and it is reached by this one
@@ -2750,17 +2768,17 @@ pub(crate) fn placed<F: RowCallbacks>(
             SessionLimits::defaults().max_keyexpr_bytes_held(),
         )
     };
-    let lines = SessionTables::<F, Region>::places(
-        core::mem::offset_of!(Placed<F>, tables),
-        core::mem::offset_of!(Placed<F>, rows),
-    );
-    // SAFETY: the description is the block's own, its lines naming the tables' columns and handle
-    // in it and the rows beside them, which nothing else reaches; the key arena stays in the
-    // leaked block.
-    unsafe { crate::key_arena::place_region(region, space, &lines) };
     // SAFETY: the tables' rows and keys lie beside them in the block, not in them, so the tables
-    // moved out reach them where they were placed; the block's copy is never read or dropped again.
+    // moved out reach them where they lie; the block's copy is never read or dropped again.
     let mut tables = unsafe { core::ptr::read(core::ptr::addr_of!((*session).tables)) };
+    // SAFETY: the rows are the block's, of zero bytes, apart from the tables moved out; the block is
+    // leaked, so they never move, and the pointer is the block's, made of no reference.
+    unsafe {
+        tables.lend_rows(NonNull::new_unchecked(core::ptr::addr_of_mut!(
+            (*session).rows
+        )));
+    }
+    tables.keep_keys_in(crate::key_arena::LentKeys::from(space));
     tables.limit_to(rows);
     (tables, space)
 }
@@ -2821,7 +2839,7 @@ fn both_kinds_of_subscriber_share_one_table_each_held_to_its_own_bound() {
     let rows = small_rows();
     let (mut tables, _) = placed::<Calls>(&rows, 256);
     assert_eq!(
-        tables.subscribers().capacity(),
+        tables.subscribers_table().capacity(),
         rows.entity_rows(),
         "one table holds every kind's rows"
     );
@@ -2838,7 +2856,7 @@ fn both_kinds_of_subscriber_share_one_table_each_held_to_its_own_bound() {
         (RegisterError::TableFull, 3)
     );
     assert!(
-        tables.subscribers().len() < tables.subscribers().capacity(),
+        tables.subscribers().len() < tables.subscribers_table().capacity(),
         "refused by its kind's bound, a row standing free"
     );
     let live = tables
@@ -2895,7 +2913,7 @@ fn the_sessions_tokens_are_rows_of_the_one_table_of_entities() {
         Err(RegisterError::TableFull),
         "past the tokens' bound, a row of the table standing free"
     );
-    assert!(tables.subscribers().len() < tables.subscribers().capacity());
+    assert!(tables.subscribers().len() < tables.subscribers_table().capacity());
     assert_eq!(
         DeclaredRow::of(token.handle).row,
         tables
@@ -2915,7 +2933,8 @@ fn the_sessions_tokens_are_rows_of_the_one_table_of_entities() {
     );
     {
         use crate::declare::liveliness_subscriber::LocalLivelinessSubscribers;
-        let told = LivelinessSubscribers::<Calls, Region>::of_mut(&mut tables.subscribers)
+        let told = tables
+            .liveliness_lent()
             .fire_matching("t/a", false, |_| true, |_, _| {});
         assert_eq!(told, 0, "a peer's token reaches no token of the session's");
     }
@@ -3197,7 +3216,7 @@ fn the_sessions_queryables_are_rows_of_the_one_table_of_entities() {
         (RegisterError::TableFull, 3),
         "past the queryables' bound, a row of the table standing free"
     );
-    assert!(tables.subscribers().len() < tables.subscribers().capacity());
+    assert!(tables.subscribers().len() < tables.subscribers_table().capacity());
     assert_eq!(
         DeclaredRow::of(qbl.handle).row,
         tables
@@ -3217,26 +3236,26 @@ fn the_sessions_queryables_are_rows_of_the_one_table_of_entities() {
     );
     {
         use crate::declare::liveliness_subscriber::LocalLivelinessSubscribers;
-        let told = LivelinessSubscribers::<Calls, Region>::of_mut(&mut tables.subscribers)
+        let told = tables
+            .liveliness_lent()
             .fire_matching("q/a", false, |_| true, |_, _| {});
         assert_eq!(told, 0, "a peer's token reaches no queryable");
     }
     {
         use crate::query::LocalQueryables;
         let mut asked = Vec::new();
-        let fired = OwnQueryables::<Calls, Region>::of_mut(&mut tables.subscribers)
-            .fire_matching_queryables(
-                "q/a",
-                KeyFacts::of("q/a"),
-                crate::pubsub::HeardFrom::remote_through(
-                    false,
-                    crate::link_restriction::FaceLink::UNNAMED,
-                ),
-                None,
-                |handle, row| {
-                    asked.push((handle, *row.row()));
-                },
-            );
+        let fired = tables.queryables_lent().fire_matching_queryables(
+            "q/a",
+            KeyFacts::of("q/a"),
+            crate::pubsub::HeardFrom::remote_through(
+                false,
+                crate::link_restriction::FaceLink::UNNAMED,
+            ),
+            None,
+            |handle, row| {
+                asked.push((handle, *row.row()));
+            },
+        );
         assert_eq!(fired, 1);
         assert_eq!(
             asked,
@@ -3469,7 +3488,7 @@ fn a_kind_at_its_bound_is_refused_while_another_kind_admits() {
         .declare_queryable("q/2", Locality::Any, false, KeyForm::default(), 2)
         .unwrap_err();
     assert_eq!(refused.why, RegisterError::TableFull);
-    assert!(tables.subscribers().len() < tables.subscribers().capacity());
+    assert!(tables.subscribers().len() < tables.subscribers_table().capacity());
     tables
         .declare_token("t/1", KeyForm::default())
         .expect("another kind admits");
@@ -3577,7 +3596,7 @@ fn the_gets_table_holds_a_row_for_each_query_and_snapshot_pending() {
     let gets = |rows: &TableRows| {
         placed::<Calls>(rows, 64)
             .0
-            .kept_pending_gets()
+            .pending_gets_table()
             .map(|gets| gets.capacity())
     };
     assert_eq!(gets(&within), Some(PENDING_GET_ROWS));
@@ -3742,7 +3761,7 @@ fn tables_that_keep_no_queryable_hold_none_and_refuse_one() {
     let rows = small_rows();
     let (mut tables, _) = placed::<NoQueryables>(&rows, 256);
     assert_eq!(
-        tables.subscribers().capacity(),
+        tables.subscribers_table().capacity(),
         rows.entity_rows() - rows.queryables,
         "the one table of entities holds no queryable's rows"
     );
@@ -3761,7 +3780,7 @@ fn tables_that_keep_no_queryable_hold_none_and_refuse_one() {
         "q"
     ));
     let (mut control, _) = placed::<Calls>(&rows, 256);
-    assert_eq!(control.subscribers().capacity(), rows.entity_rows());
+    assert_eq!(control.subscribers_table().capacity(), rows.entity_rows());
     assert!(
         control
             .declare_queryable("q", Locality::Any, false, KeyForm::default(), 7)
@@ -3787,28 +3806,37 @@ impl RowCallbacks for NoneKept {
 }
 
 /// Tables that keep none of the kinds a build may leave out are described by the key
-/// expressions', the subscribers' and the reply hold's lines alone, and refuse a token, a
+/// expressions', the subscribers' and the reply hold's lines alone on the lent policy, and refuse a token, a
 /// liveliness subscriber, a write filter and a get, finding none of them. The CONTROL is the same
 /// rows on tables that keep every kind, which take each declaration. Turned red by a line of a
 /// kind the tables keep none of, or a declaration of one admitted.
 #[test]
 fn tables_that_keep_no_optional_kind_place_none_and_refuse_each() {
     let rows = small_rows();
-    // Two lines of each table's columns, and one of the held replies where the build holds any.
+    // Two lines of each table's columns on the lent policy, and one of the held replies where the
+    // build holds any; the region policy's tables and held replies are lent their rows by their
+    // set, so take none.
     let held = usize::from(cfg!(feature = "storage-profile"));
     assert_eq!(
-        SessionTables::<NoneKept, Region>::places(0, 0)
+        SessionTables::<NoneKept, crate::bounded::Lent>::places(0, 0)
             .seq_lines()
             .len(),
         2 + 2 + held,
         "the optional kinds take no line"
     );
     assert_eq!(
-        SessionTables::<Calls, Region>::places(0, 0)
+        SessionTables::<Calls, crate::bounded::Lent>::places(0, 0)
             .seq_lines()
             .len(),
         5 * 2 + held,
         "CONTROL: every kind kept takes its lines"
+    );
+    assert_eq!(
+        SessionTables::<Calls, Region>::places(0, 0)
+            .seq_lines()
+            .len(),
+        0,
+        "a set that lends its tables their rows gives them no line, the held replies' among them"
     );
     let (mut tables, _) = placed::<NoneKept>(&rows, 256);
     assert_eq!(
@@ -5244,7 +5272,7 @@ fn a_pair_reads_each_half_under_the_policy_that_keeps_it() {
             suffix: None,
         });
     let spaces = MappingSpaces::<Static, Static>::for_aliases(&peer, None);
-    let own = Some(OwnSpace::of_keyexprs(&tables.keyexprs));
+    let own = Some(tables.declared_space());
     let mut out = KeyexprBuf::new();
     assert_eq!(
         resolve_wireexpr_into_over(&sender, spaces, own, &mut out),
@@ -5962,17 +5990,16 @@ fn a_query_reaches_the_table_sets_queryables_by_the_registrys_rule() {
     }
     let fire = |tables: &mut Tables, remote: bool, target: Option<QueryTarget>| {
         let mut asked = Vec::new();
-        let fired = OwnQueryables::<Calls, Profile>::of_mut(&mut tables.subscribers)
-            .fire_matching_queryables(
-                "q/a",
-                KeyFacts::of("q/a"),
-                crate::pubsub::HeardFrom::remote_through(
-                    remote,
-                    crate::link_restriction::FaceLink::UNNAMED,
-                ),
-                target,
-                |_, callback: RowAccess<'_, u32>| asked.push(*callback.row()),
-            );
+        let fired = tables.queryables_lent().fire_matching_queryables(
+            "q/a",
+            KeyFacts::of("q/a"),
+            crate::pubsub::HeardFrom::remote_through(
+                remote,
+                crate::link_restriction::FaceLink::UNNAMED,
+            ),
+            target,
+            |_, callback: RowAccess<'_, u32>| asked.push(*callback.row()),
+        );
         assert_eq!(fired, asked.len());
         asked
     };
@@ -6008,10 +6035,7 @@ fn a_token_reaches_the_table_sets_liveliness_subscribers_by_the_registrys_rule()
         .unwrap();
     let tell = |tables: &mut Tables, historical: bool| {
         let mut told = Vec::new();
-        let fired = LivelinessSubscribers::<Calls, crate::bounded::Profile>::of_mut(
-            &mut tables.subscribers,
-        )
-        .fire_matching(
+        let fired = tables.liveliness_lent().fire_matching(
             "l/a",
             historical,
             |_| true,
@@ -6031,7 +6055,8 @@ fn a_token_reaches_the_table_sets_liveliness_subscribers_by_the_registrys_rule()
     );
     assert_eq!(tables.liveliness_subscribers().pattern_of(id), Some("l/a"));
     assert_eq!(
-        LivelinessSubscribers::<Calls, crate::bounded::Profile>::of_mut(&mut tables.subscribers)
+        tables
+            .liveliness_lent()
             .row_of(id)
             .map(|(handle, _)| handle),
         Some(history.handle)
@@ -6044,8 +6069,7 @@ fn a_token_reaches_the_table_sets_liveliness_subscribers_by_the_registrys_rule()
             .history_complete()
     };
     assert!(!complete(&tables));
-    LivelinessSubscribers::<Calls, crate::bounded::Profile>::of_mut(&mut tables.subscribers)
-        .mark_history_complete(id);
+    tables.liveliness_lent().mark_history_complete(id);
     assert!(complete(&tables));
 }
 
@@ -7148,23 +7172,17 @@ struct OneSession {
 // SAFETY: every field is `ZeroEmpty`.
 unsafe impl ZeroEmpty for OneSession {}
 
-/// The description of a `OneSession`.
-const ONE_SESSION: RegionLines<SESSION_TABLE_LINES> = SessionTables::<Calls, Region>::places(
-    core::mem::offset_of!(OneSession, tables),
-    core::mem::offset_of!(OneSession, rows),
-);
-
 /// Tables of the region policy of all zero bytes are empty and refuse nothing they are asked to
-/// read; placed by their description, each holds its build's bound of rows and keeps its keys in
-/// the region's key arena. Turned red by a table left out of `SessionTables::places`, by the key
-/// handle's line left out, by a zero field that is not an empty one, or, under AddressSanitizer,
-/// by a key the tables handed out still held when the block goes back.
+/// read; lent their rows and the key arena by their set, each holds its build's bound of rows and
+/// keeps its keys in the region's key arena. Turned red by a table that reads rows it was not lent,
+/// by tables that keep no key arena, by a zero field that is not an empty one, or, under
+/// AddressSanitizer, by a key the tables handed out still held when the block goes back.
 #[test]
-fn region_tables_of_zero_bytes_placed_by_their_description_declare_and_undeclare() {
+fn region_tables_of_zero_bytes_lent_their_rows_and_keys_declare_and_undeclare() {
     let layout = std::alloc::Layout::new::<OneSession>();
     // SAFETY: the layout is of a type of some bytes.
     let block = unsafe { std::alloc::alloc_zeroed(layout) };
-    let region = NonNull::new(block).expect("the test allocator answers");
+    assert!(!block.is_null(), "the test allocator answers");
     let session = block.cast::<OneSession>();
     // SAFETY: the zeroed block is a `OneSession`, every field of which is `ZeroEmpty`; the key arena
     // is reached by this one reference, made before any key exists and not used after `space`.
@@ -7172,18 +7190,23 @@ fn region_tables_of_zero_bytes_placed_by_their_description_declare_and_undeclare
         (*core::ptr::addr_of_mut!((*session).keys))
             .space(SessionLimits::defaults().max_keyexpr_bytes_held())
     };
-    // SAFETY: the description is the region's own, its lines naming the tables' columns and handle
-    // in it and the rows beside them, which nothing else reaches; the key arena stays in the block
-    // until it is given back below.
-    unsafe { crate::key_arena::place_region(region, space, &ONE_SESSION) };
     // SAFETY: the tables field alone, projected from the block; the rows and the key arena are
-    // reached only through the tables from here on.
+    // reached only through the tables from here on, the key arena staying in the block until it is
+    // given back below.
     let tables = unsafe { &mut *core::ptr::addr_of_mut!((*session).tables) };
     assert!(tables.subscribers().is_empty());
+    // SAFETY: the rows field of the block, apart from the tables, of zero bytes; the block stays
+    // until the tables are dropped below, and the pointer is the block's, made of no reference.
+    unsafe {
+        tables.lend_rows(NonNull::new_unchecked(core::ptr::addr_of_mut!(
+            (*session).rows
+        )));
+    }
+    tables.keep_keys_in(crate::key_arena::LentKeys::from(space));
     assert_eq!(tables.next_entity_id(), Some(1));
     // The one table of entities is laid out at the bound of every kind it holds; a subscriber's
     // rows are held to their own bound in it, which the declaration past them meets.
-    assert_eq!(tables.subscribers().capacity(), SUBSCRIBER_ROWS);
+    assert_eq!(tables.subscribers_table().capacity(), SUBSCRIBER_ROWS);
     let first = tables
         .declare_subscriber("a/b", Locality::Any, KeyForm::default(), 1)
         .unwrap();
@@ -7221,6 +7244,79 @@ fn region_tables_of_zero_bytes_placed_by_their_description_declare_and_undeclare
     // SAFETY: no key the tables handed out is held any more; the tables are dropped once, in place,
     // while the key arena their keys lie in is still in the block; then the block goes back with
     // its layout.
+    unsafe {
+        core::ptr::drop_in_place(core::ptr::addr_of_mut!((*session).tables));
+        std::alloc::dealloc(block, layout);
+    }
+}
+
+/// A row a call reads where it lies stays valid, and where it was, while its region tables are
+/// changed through a fresh exclusive reference to them: their set lends them their rows, which lie
+/// apart from the tables (invariant R, a), are reached through the block's pointer and never through
+/// a reference to the tables (b), and never move as rows are taken and let go around them (c). Run
+/// by the interpreter under each borrow model. Turned red by rows that lie in the tables' own bytes,
+/// by a lend whose pointer is made of a reference to the tables, or by a row a later declaration or
+/// undeclaration moves.
+#[test]
+fn a_region_row_read_in_place_stands_while_its_tables_change() {
+    let layout = std::alloc::Layout::new::<OneSession>();
+    // SAFETY: the layout is of a type of some bytes.
+    let block = unsafe { std::alloc::alloc_zeroed(layout) };
+    assert!(!block.is_null(), "the test allocator answers");
+    let session = block.cast::<OneSession>();
+    // SAFETY: the zeroed block is a `OneSession`, every field of which is `ZeroEmpty`; the key arena
+    // is reached by this one reference, made before any key exists and not used after `space`.
+    let space = unsafe {
+        (*core::ptr::addr_of_mut!((*session).keys))
+            .space(SessionLimits::defaults().max_keyexpr_bytes_held())
+    };
+    // SAFETY: the tables field alone, projected from the block.
+    let tables = unsafe { &mut *core::ptr::addr_of_mut!((*session).tables) };
+    // SAFETY: the rows field of the block, apart from the tables, of zero bytes; the block stays
+    // until the tables are dropped below, and the pointer is the block's, made of no reference.
+    unsafe {
+        tables.lend_rows(NonNull::new_unchecked(core::ptr::addr_of_mut!(
+            (*session).rows
+        )));
+    }
+    tables.keep_keys_in(crate::key_arena::LentKeys::from(space));
+    let first = tables
+        .declare_subscriber("a/b", Locality::Any, KeyForm::default(), 1)
+        .unwrap();
+    let row: *const Subscriber<Calls, Region> = tables.subscribers().get(first.handle).unwrap();
+    // A fresh exclusive reference to the tables, as the next call the session makes takes one: it
+    // reaches none of the rows.
+    // SAFETY: the tables field alone, projected from the block; the one before is not used again.
+    let tables = unsafe { &mut *core::ptr::addr_of_mut!((*session).tables) };
+    let second = tables
+        .declare_subscriber("a/c", Locality::Any, KeyForm::default(), 2)
+        .unwrap();
+    tables
+        .declare_subscriber("a/d", Locality::Any, KeyForm::default(), 3)
+        .unwrap();
+    drop(tables.undeclare_subscriber(second.handle).unwrap());
+    let fourth = tables
+        .declare_subscriber("a/e", Locality::Any, KeyForm::default(), 4)
+        .unwrap();
+    // SAFETY: the row of `first`, which stands, written by no call since it was read.
+    let read = unsafe { &*row };
+    assert_eq!(read.key().as_str(), "a/b", "the row read in place stands");
+    assert!(
+        core::ptr::eq(tables.subscribers().get(first.handle).unwrap(), row),
+        "the row never moved"
+    );
+    assert_eq!(
+        tables
+            .subscribers()
+            .get(fourth.handle)
+            .unwrap()
+            .key()
+            .as_str(),
+        "a/e"
+    );
+    // SAFETY: no key the tables handed out is held any more; the tables are dropped once, in place,
+    // their rows with them, while the key arena their keys lie in is still in the block; then the
+    // block goes back with its layout.
     unsafe {
         core::ptr::drop_in_place(core::ptr::addr_of_mut!((*session).tables));
         std::alloc::dealloc(block, layout);
@@ -8154,11 +8250,11 @@ fn on_use_tables<F: RowCallbacks>(
 fn on_use_tables_hold_the_rows_their_counts_give_them() {
     let rows = small_rows();
     let (mut tables, budget) = on_use_tables::<Calls>(256, &rows);
-    assert!(!tables.subscribers().holds_rows());
+    assert!(!tables.subscribers_table().holds_rows());
     let sub = tables
         .declare_subscriber("a/b", Locality::Any, KeyForm::default(), 1)
         .unwrap();
-    assert!(tables.subscribers().holds_rows());
+    assert!(tables.subscribers_table().holds_rows());
     tables
         .declare_subscriber("a/c", Locality::Any, KeyForm::default(), 2)
         .unwrap();

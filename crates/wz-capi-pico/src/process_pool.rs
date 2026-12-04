@@ -863,8 +863,9 @@ impl Origin {
     /// `base` is the memory this origin describes, and nothing uses it after.
     unsafe fn free(self, base: NonNull<u8>) {
         match self {
+            // SAFETY: the caller's: the doors' entry took `base` for `layout` (`heap_memory`).
             #[cfg(any(test, feature = "object-pool", feature = "engine-tokio"))]
-            Origin::Heap(layout) => alloc::alloc::dealloc(base.as_ptr(), layout),
+            Origin::Heap(layout) => unsafe { crate::object::give(base, layout) },
             #[cfg(not(feature = "engine-tokio"))]
             Origin::Memory(memory, layout) => memory.release(base, layout),
             #[cfg(any(test, feature = "object-pool-region"))]
@@ -1537,13 +1538,13 @@ fn region_layout(bytes: usize) -> Option<Layout> {
         .filter(|layout| layout.size() != 0)
 }
 
-/// The memory of pools of `bytes` bytes from the heap, in one allocation, and its layout; `None`
-/// when the heap has not the memory, or no layout admits the bytes or they are none.
+/// The memory of pools of `bytes` bytes from the heap, in one allocation taken through the doors'
+/// one entry (`crate::object::take`), and its layout; `None` when the heap has not the memory, or
+/// no layout admits the bytes or they are none.
 #[cfg(any(test, feature = "object-pool", feature = "engine-tokio"))]
 fn heap_memory(bytes: usize) -> Option<(NonNull<u8>, Layout)> {
     let layout = region_layout(bytes)?;
-    // SAFETY: the layout is not of zero bytes.
-    let base = NonNull::new(unsafe { alloc::alloc::alloc(layout) })?;
+    let base = crate::object::take(layout)?;
     Some((base, layout))
 }
 

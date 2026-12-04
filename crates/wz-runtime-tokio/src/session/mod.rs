@@ -687,7 +687,8 @@ pub enum LocalDeliveryDrain {
 /// other declarations and the final (`vendor/zenoh-pico/src/session/interest.c` @
 /// `ret = _z_interest_send_decl_resource(zn, id, NULL, restr_key_opt);`); the session sends it
 /// from the hook that runs after the JOIN the interest asked for, ahead of the observer's. The
-/// rule is the session core's (`GroupKeyexprAnswers`); this is its lock.
+/// rule is the session core's (`GroupKeyexprAnswers`), and this engine is its one user: the
+/// cooperative engine's group answers from its session table (`CoopTables`). This is its lock.
 #[cfg(all(
     feature = "transport-multicast",
     feature = "codec-push",

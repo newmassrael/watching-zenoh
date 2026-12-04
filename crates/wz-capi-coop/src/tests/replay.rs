@@ -12,16 +12,20 @@ use crate::EngineHold;
 use std::time::{Duration, Instant};
 
 use wz_capi_port::{EntityRow, PeerLists, SessionDrive, SessionEngine, SubscriberSink, WireKey};
+use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
 use wz_session_core::replay_pacing::ReplayPacing;
 use wz_session_core::sink::SampleView;
 use wz_session_core::WhatAmI;
 
 use super::{config, open_with, router_port, until, CatchAll, Command, Engine, Router, ROUTER_ZID};
-use crate::CoopConfig;
+use crate::{CoopConfig, CoopEngine, CoopLinks};
 
 /// Declare a subscriber on `key` that hears nothing, for the declaration it makes.
-fn subscribe(engine: &Engine, key: &str) -> EntityRow {
+fn subscribe<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
+    engine: &CoopEngine<L, C>,
+    key: &str,
+) -> EntityRow {
     engine
         .declare_entity_on_wire(
             key,
@@ -720,62 +724,71 @@ fn a_build_that_answers_no_interest_sends_no_initial_final() {
 /// the Final of the initial interest once, after the declaration its replay owed it, and a
 /// declaration it makes later is followed by no second Final: what a zenoh peer that dials a
 /// listener waits for before its open returns. A client that dials it is told the declarations
-/// and no Final. The CONTROL is the peer. Turned red by an accepted face whose replay is not
-/// ended with the Final (`owe_link_initial_final` not reached from `bring_up_with` for a link
-/// taken off a port, or its peer's role not read off that link), or ended with it twice.
+/// and no Final. The CONTROL is the peer. The dialler is a stand-in that dials the listener over a
+/// stream of the simulated world, and the listener is handed to the world, so each wait is for
+/// the turn that brings what it waits for and each absence is read once the world rests, under
+/// each seed. Turned red by an accepted face whose replay is not ended with the Final
+/// (`owe_link_initial_final` not reached from `bring_up_with` for a link taken off a port, or its
+/// peer's role not read off that link), or ended with it twice.
 #[cfg(feature = "listen")]
 #[test]
 fn a_face_taken_off_a_port_is_sent_the_initial_final_once_after_its_replay() {
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+    use super::sim::{each_seed, Sim, SESSION_HOST};
     use super::{client_config, config_zid};
+
+    /// Where the listener takes its peers.
+    const LISTENER_AT: SocketAddr = SocketAddr::new(SESSION_HOST, 7447);
+    /// The host the stand-in dials from.
+    const DIALLER_HOST: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
 
     let cases = [
         ("a client that dials the listener", WhatAmI::Client),
         ("CONTROL: a peer that dials the listener", WhatAmI::Peer),
     ];
-    for (what, remote) in cases {
-        let engine = open_with(CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: config_zid(0xa4),
-            listen: vec!["tcp/127.0.0.1:0".to_owned()],
-            initial_interest: true,
-            reply_keys: Default::default(),
-            ..client_config()
-        });
-        subscribe(&engine, "j/1");
-        let endpoint = engine.listening().pop().expect("one port is bound");
-        let at: std::net::SocketAddr = endpoint
-            .strip_prefix("tcp/")
-            .and_then(|at| at.parse().ok())
-            .expect("a tcp/ endpoint of an address and a port");
-        let dialler = Router::dial_announcing(at, remote);
-        until(&engine, "the taken face to be told the subscriber", || {
-            told(&dialler) >= 1
-        });
-        step_for(&engine, Duration::from_millis(100));
-        let owed = remote == WhatAmI::Peer;
-        let finals = if owed { vec![2] } else { Vec::new() };
-        assert_eq!(
-            initial_finals(&dialler),
-            finals,
-            "{what}: the Final follows the subscriber where the two meet as peers, and only there"
-        );
-        subscribe(&engine, "j/2");
-        until(&engine, "the later subscriber", || {
-            told(&dialler) == 2 + usize::from(owed)
-        });
-        step_for(&engine, Duration::from_millis(100));
-        assert_eq!(
-            initial_finals(&dialler),
-            finals,
-            "{what}: a later declaration is followed by no second Final"
-        );
-        assert_eq!(
-            told(&dialler),
-            2 + usize::from(owed),
-            "{what}: both subscribers, and the Final where it is owed"
-        );
-        SessionDrive::close(&*engine);
-    }
+    each_seed(|seed| {
+        for (what, remote) in cases {
+            let sim = Sim::new(seed);
+            let listener = sim.open_handed(
+                SESSION_HOST,
+                CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    zid: config_zid(0xa4),
+                    listen: vec![format!("tcp/{LISTENER_AT}")],
+                    initial_interest: true,
+                    reply_keys: Default::default(),
+                    ..client_config()
+                },
+            );
+            subscribe(&*listener, "j/1");
+            let dialler = sim.tcp_stand_in_dialling(DIALLER_HOST, LISTENER_AT, ROUTER_ZID, remote);
+            let told = || dialler.seen(|seen| seen.declares);
+            let finals = || dialler.seen(|seen| seen.initial_finals.clone());
+            sim.turns_until("the taken face to be told the subscriber", || told() >= 1);
+            sim.turns_to_rest();
+            let owed = remote == WhatAmI::Peer;
+            let owed_finals = if owed { vec![2] } else { Vec::new() };
+            assert_eq!(
+                finals(),
+                owed_finals,
+                "{what}: the Final follows the subscriber where the two meet as peers, and only there"
+            );
+            subscribe(&*listener, "j/2");
+            sim.turns_until("the later subscriber", || told() == 2 + usize::from(owed));
+            sim.turns_to_rest();
+            assert_eq!(
+                finals(),
+                owed_finals,
+                "{what}: a later declaration is followed by no second Final"
+            );
+            assert_eq!(
+                told(),
+                2 + usize::from(owed),
+                "{what}: both subscribers, and the Final where it is owed"
+            );
+        }
+    });
 }
 
 /// A declaration made after the look that brought a new link up and before the replay's first

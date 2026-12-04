@@ -41,6 +41,7 @@ use wz_session_core::query_sink::QueryRef;
 use wz_session_core::query_sink::ReplyOut;
 use wz_session_core::reliability::Reliability;
 use wz_session_core::sample::{EncodingRef, SampleKind, SourceInfo, TimestampHint};
+use wz_session_core::session_init_params::OutboundKeyGate;
 
 use crate::advanced::AdvPubState;
 use crate::history_storage::{GiveBack, HistoryStorage};
@@ -122,6 +123,9 @@ pub(crate) struct BlockOptions<'a> {
     /// session's `advanced-time-grammar` policy says ([`reads_time_grammar`]), or as
     /// zenoh-pico's cache reads it.
     pub(crate) time_grammar: bool,
+    /// The gate the session holds the keys a door declares by ([`crate::keyexpr::pico_safe_key`]):
+    /// the publisher's `@adv` key is judged by it as the publisher's own key is.
+    pub(crate) key_gate: OutboundKeyGate,
 }
 
 /// Whether the advanced caches of a session under `policy` read a query's `_time` range with
@@ -831,10 +835,12 @@ unsafe fn let_go_cache_answer(context: *mut c_void) {
 
 impl Block {
     /// Begin an advanced publisher on `keyexpr`: what can be refused without a declaration is
-    /// refused first (an `@adv` key no peer could take, `Z_EINVAL`; a ring with no room for a
-    /// cache, `Z_ERR_SYSTEM_OUT_OF_MEMORY`; lent bytes that hold no record, `Z_EINVAL`), then its
-    /// plain publisher is declared with `declared` (`Z_ERR_GENERIC` refused). The bytes `storage`
-    /// lends the cache are given back on every refusal, after the cache let them go. Answers the publisher, the block with nothing declared beside it,
+    /// refused first (an `@adv` key no peer could take, `Z_EINVAL` where the session's outbound key
+    /// gate judges keys, as it judges the publisher's own key; a ring with no room for a cache,
+    /// `Z_ERR_SYSTEM_OUT_OF_MEMORY`; lent bytes that hold no record, `Z_EINVAL`), then its plain
+    /// publisher is declared with `declared` (`Z_ERR_GENERIC` refused). The bytes `storage` lends
+    /// the cache are given back on every refusal, after the cache let them go. Answers the
+    /// publisher, the block with nothing declared beside it,
     /// and the cache [`Self::declare_rest`] declares the queryable of, with the `@adv` key the rest
     /// is declared on written in `adv_keyexpr`: the rest needs the publisher's place, which its
     /// queryable and its heartbeat's job hold.
@@ -867,8 +873,7 @@ impl Block {
         write_adv_keyexpr(&mut *adv_keyexpr, u32::MAX);
         // A key longer than a session stores is one no session would declare.
         let widest = adv_keyexpr.finish().map_err(|_| Z_ERR_GENERIC)?;
-        wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(widest)
-            .map_err(|_| Z_EINVAL)?;
+        crate::keyexpr::pico_safe_key(widest, options.key_gate)?;
         let cache = match options.cache {
             Some(config) => Some(cache_of(session.engine, config, storage)?),
             // Lent bytes and no cache to lend them to: the declaration's own refusal.
@@ -1421,6 +1426,7 @@ mod tests {
                 metadata: None,
                 links: LinkRestriction::Any,
                 time_grammar: false,
+                key_gate: OutboundKeyGate::Canon,
             };
             // SAFETY: the slot is a place of the session's, which this frame holds.
             unsafe {
@@ -1698,6 +1704,7 @@ mod engine_tests {
             metadata: None,
             links: LinkRestriction::Any,
             time_grammar: false,
+            key_gate: OutboundKeyGate::Canon,
         }
     }
 

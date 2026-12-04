@@ -27,12 +27,12 @@ pub fn try_box<T>(value: T) -> Result<Box<T>, T> {
     if layout.size() == 0 {
         return Ok(Box::new(value));
     }
-    // SAFETY: the layout's size is not zero.
-    let Some(at) = NonNull::new(unsafe { alloc::alloc::alloc(layout) }.cast::<T>()) else {
+    let Some(at) = wz_heap::take_block(layout, false) else {
         return Err(value);
     };
-    // SAFETY: `at` was allocated for a `T` by the global allocator, as a `Box<T>`'s memory is,
-    // and is written once here before the box owns it.
+    let at = at.cast::<T>();
+    // SAFETY: `at` was taken for a `T` from the global allocator, as a `Box<T>`'s memory is, and
+    // is written once here before the box owns it.
     unsafe {
         at.as_ptr().write(value);
         Ok(Box::from_raw(at.as_ptr()))
@@ -152,9 +152,8 @@ fn box_head(layout: Layout, last: unsafe fn(NonNull<Kept>)) -> Option<NonNull<He
     if layout.size() == 0 {
         return None;
     }
-    // SAFETY: the layout's size is not zero.
-    let at = NonNull::new(unsafe { alloc::alloc::alloc(layout) })?.cast::<Head>();
-    // SAFETY: the memory was allocated for the layout, which starts with a head and is at least
+    let at = wz_heap::take_block(layout, false)?.cast::<Head>();
+    // SAFETY: the memory was taken for the layout, which starts with a head and is at least
     // as aligned.
     unsafe {
         at.as_ptr().write(Head {
@@ -212,8 +211,8 @@ unsafe fn end_boxed(kept: NonNull<Kept>, value_at: usize, drop_value: DropValue,
 /// `at` is what [`box_head`] answered for `layout`, given back once.
 #[inline(never)]
 unsafe fn free_boxed(at: NonNull<Head>, layout: Layout) {
-    // SAFETY: the caller's.
-    unsafe { alloc::alloc::dealloc(at.as_ptr().cast(), layout) };
+    // SAFETY: the caller's: `box_head` took the block for this layout.
+    unsafe { wz_heap::give_block(at.cast(), layout) };
 }
 
 /// A value shared by a count of its holders: one of them. Cloning takes a count, dropping gives it
@@ -411,6 +410,14 @@ pub struct SharedClaim<T> {
     at: NonNull<Held<T>>,
 }
 
+/// The memory of one held `T` as a field of a value that lays it out beside others
+/// ([`SharedClaim::in_place`]): a value placed in counted memory then lies where its owner's type
+/// puts it, its offset and its size the compiler's, with no span of its own laid out apart. Any
+/// bytes are one, so an owner taken zeroed holds it vacant, and its owner's drop drops nothing of
+/// it: the value's last holder does.
+#[repr(transparent)]
+pub struct SharedPlace<T>(core::mem::MaybeUninit<Held<T>>);
+
 impl<T> SharedClaim<T> {
     /// The memory of one held `T`, or `None` when the heap refuses it.
     pub fn try_new() -> Option<Self> {
@@ -427,6 +434,19 @@ impl<T> SharedClaim<T> {
         // SAFETY: the caller's: the count is live, and `at` is free for the head of a `Held<T>`.
         unsafe { place_head(at.cast(), memory, Shared::<T>::last_placed) };
         Self { at: at.cast() }
+    }
+
+    /// The place `place` in memory `memory` keeps, a count of which it takes, for one held `T`
+    /// not yet written: [`Self::placed`] at a place whose type is the value's own, so its
+    /// alignment and its size are the held value's by construction.
+    ///
+    /// # Safety
+    /// `place` is valid for writes of a `SharedPlace<T>`, and nothing else uses it while a count
+    /// of `memory` is held; `memory` is live and its memory holds `place`.
+    pub unsafe fn in_place(place: NonNull<SharedPlace<T>>, memory: NonNull<Kept>) -> Self {
+        // SAFETY: the caller's; a `SharedPlace<T>` is a `Held<T>`'s bytes (`repr(transparent)`
+        // over a `MaybeUninit` of one), so it is aligned and large enough for one.
+        unsafe { Self::placed(place.cast(), memory) }
     }
 
     /// Where the value is written: inside the claimed memory, after its head. Nothing is read
@@ -850,6 +870,51 @@ mod tests {
         assert_eq!(count(), 2, "CONTROL: a written value keeps its count");
         drop(held);
         assert_eq!(drops.get(), 1, "CONTROL: dropped once, by its last holder");
+        assert_eq!(count(), 1, "its last holder gives the count back");
+        // SAFETY: the memory's own holder lets go, its last.
+        unsafe { Kept::release(memory) };
+        // SAFETY: the count gave its place up; the box is taken back once, here.
+        drop(unsafe { Box::from_raw(memory.as_ptr()) });
+    }
+
+    /// A value claimed in a place laid out as a field of its owner lies in that field, holds a count
+    /// of the owner's memory while it lives, and gives it back when its last holder lets go, the
+    /// value dropped once. Turned red by a claim in place that writes its head anywhere but the
+    /// field (`in_place` not casting the field's own pointer), or that takes no count of the memory.
+    #[test]
+    fn a_value_claimed_in_a_field_lies_there_and_keeps_its_memory() {
+        /// An owner that lays a held value out after a field of its own.
+        #[repr(C)]
+        struct Owner<'a> {
+            before: [u8; 3],
+            place: SharedPlace<Counted<'a>>,
+        }
+        let drops = Cell::new(0);
+        let mut owner = MaybeUninit::<Owner<'_>>::zeroed();
+        let memory = NonNull::from(Box::leak(Box::new(Kept::new(given_back_unseen))));
+        let count = || {
+            // SAFETY: the memory is live until the end of the test.
+            unsafe { memory.as_ref() }.count.load(Ordering::Relaxed)
+        };
+        // SAFETY: a field of the owner, projected with no reference made, so not null.
+        let place =
+            unsafe { NonNull::new_unchecked(ptr::addr_of_mut!((*owner.as_mut_ptr()).place)) };
+        // SAFETY: the field is the owner's, used by nothing else while the value lives, and the
+        // memory's count is live until the end of the test.
+        let claim = unsafe { SharedClaim::<Counted<'_>>::in_place(place, memory) };
+        assert_eq!(count(), 2, "the claim holds a count of the memory");
+        let at = claim.value().as_ptr() as usize;
+        let field = place.as_ptr() as usize;
+        assert!(
+            (field..field + core::mem::size_of::<SharedPlace<Counted<'_>>>()).contains(&at),
+            "the value lies in the owner's field"
+        );
+        // SAFETY: the place the claim handed out, written whole once.
+        unsafe { claim.value().as_ptr().write(Counted(&drops)) };
+        // SAFETY: written whole just above.
+        let held = unsafe { claim.written() };
+        drop(held);
+        assert_eq!(drops.get(), 1, "dropped once, by its last holder");
         assert_eq!(count(), 1, "its last holder gives the count back");
         // SAFETY: the memory's own holder lets go, its last.
         unsafe { Kept::release(memory) };

@@ -312,8 +312,7 @@ impl Ring {
             Box::default()
         } else {
             let layout = core::alloc::Layout::array::<usize>(capacity).map_err(|_| NoRoom)?;
-            // SAFETY: the layout has bytes.
-            let at = core::ptr::NonNull::new(unsafe { alloc::alloc::alloc_zeroed(layout) })
+            let at = crate::object::take_zeroed(layout)
                 .ok_or(NoRoom)?
                 .cast::<usize>();
             // SAFETY: a block of `capacity` words from the global allocator, zeroed (every word

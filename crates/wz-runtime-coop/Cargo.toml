@@ -122,6 +122,8 @@ alloc = [
     "wz-runtime-core/alloc",
     "dep:portable-atomic-util",
     "portable-atomic-util/alloc",
+    # The heap's one body, every block of the runtime's own taken and given back through it.
+    "dep:wz-heap",
     # The session core's own heap forms, when the session core is in the build: a
     # heap build that names `session-unicast` or `reassembly` beside `alloc` gets
     # the owned frame forms that code reads, as it did when `session-unicast`
@@ -479,6 +481,7 @@ portable-atomic-util = { version = "0.2", default-features = false, optional = t
 # alloc gate governs the whole error enum and aligns with the AP
 # profile (wz-runtime-tokio also pulls `wz-runtime-core/alloc`).
 wz-runtime-core = { path = "../wz-runtime-core", default-features = false, optional = true }
+wz-heap = { path = "../wz-heap", optional = true }
 # R311ih — the runtime-agnostic core, the MCU mirror of the
 # wz-runtime-tokio -> wz-session-core edge. Optional + default-features =
 # false: only the `scouting-static` feature pulls it today (the

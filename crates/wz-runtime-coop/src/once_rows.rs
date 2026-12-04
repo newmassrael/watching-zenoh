@@ -79,7 +79,7 @@ unsafe fn let_go<T>(at: NonNull<T>) {
     // SAFETY: the caller's contract.
     unsafe {
         core::ptr::drop_in_place(at.as_ptr());
-        alloc::alloc::dealloc(at.as_ptr().cast::<u8>(), Layout::new::<T>());
+        wz_heap::give_block(at.cast::<u8>(), Layout::new::<T>());
     }
 }
 
@@ -156,9 +156,8 @@ impl<T, const N: usize> OnceRows<T, N> {
         let slot = self.rows.get_mut(row)?;
         if slot.at.get_mut().is_null() {
             let value = make();
-            let layout = Layout::new::<T>();
-            // SAFETY: the layout's size is not zero (`Self::counted`).
-            let at = NonNull::new(unsafe { alloc::alloc::alloc(layout) }.cast::<T>())?;
+            // The layout's size is not zero (`Self::counted`).
+            let at = wz_heap::take_block(Layout::new::<T>(), false)?.cast::<T>();
             // SAFETY: the allocation is of `T`'s layout, aligned and valid for a write of one;
             // the row, held alone, owns the value from here and drops it only in its own drop.
             unsafe { at.as_ptr().write(value) };
@@ -180,9 +179,8 @@ impl<T, const N: usize> OnceRows<T, N> {
         if let Some(made) = slot.get() {
             return Some(made);
         }
-        let layout = Layout::new::<T>();
-        // SAFETY: the layout's size is not zero (`Self::counted`).
-        let at = NonNull::new(unsafe { alloc::alloc::alloc(layout) }.cast::<T>())?;
+        // The layout's size is not zero (`Self::counted`).
+        let at = wz_heap::take_block(Layout::new::<T>(), false)?.cast::<T>();
         write(at);
         match slot.at.compare_exchange(
             core::ptr::null_mut(),

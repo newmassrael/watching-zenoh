@@ -621,7 +621,8 @@ pub(super) type FacePlace<Rec> = wz_session_core::face_table::FacePlace<RowHold,
 
 /// See the lent form: an allocation of its own for each place, made at its first face.
 #[cfg(wz_on_use)]
-pub(super) type FacePlaceStore<Rec> = wz_session_core::face_table::Allocated<FacePlace<Rec>>;
+pub(super) type FacePlaceStore<Rec> =
+    wz_session_core::face_table::Allocated<FacePlace<Rec>, { crate::arena::MAX_FACE_SETS }>;
 /// See the lent form: the array of places the build's region lays out (`placed`).
 #[cfg(not(wz_on_use))]
 pub(super) type FacePlaceStore<Rec> = wz_session_core::face_table::Strided<FacePlace<Rec>>;
@@ -923,16 +924,16 @@ fn others_of(_others: &dyn OtherSets) -> OtherFaces<'_> {
 
 // What builds each face's set where its record lies, in each form of the session's tables.
 mod sets;
-// The registry's and each set's descriptions, read by the forms that lay their tables out at the
-// open: the region's and the plan's.
+// What lays out a face's set at the open: its description, which a plan walks where faces come and
+// go, and the rows a region keeps for its one face's set.
 #[cfg(not(wz_on_use))]
 mod described;
 // What the arena's plan counts of the registry and of a set, by the part of its report: the lines
 // of the same descriptions the open walks.
 #[cfg(wz_face_spans)]
 pub(crate) use described::set_peer_bytes;
-// The registry made by value, its tables counted at the open, where they take their memory at
-// their first row.
+// The registry's application half counted where the image holds it and what builds the faces'
+// sets, their tables counted at the open, where they take their memory at their first row.
 #[cfg(wz_on_use)]
 mod counted;
 #[cfg(not(wz_on_use))]
@@ -1058,16 +1059,6 @@ pub(super) type App = SlotObserverOf<CoopSinks, RowPolicy, NoWatch>;
 /// follow it in the dropping crate, so the tables are held in `ManuallyDrop`.
 pub(super) struct AppHold {
     app: ManuallyDrop<App>,
-}
-
-impl AppHold {
-    /// The hold of `app`, made by value.
-    #[cfg(wz_on_use)]
-    pub(super) fn new(app: App) -> Self {
-        Self {
-            app: ManuallyDrop::new(app),
-        }
-    }
 }
 
 impl core::ops::Deref for AppHold {
@@ -2357,9 +2348,19 @@ pub(super) mod test_faces {
     /// an on-use face that went keeping its place builds its state over (`counted`).
     #[cfg(all(wz_on_use, feature = "std", feature = "liveliness", feature = "listen"))]
     pub(in crate::engine) fn faces_of(sets: Sets) -> FaceTable<()> {
-        let store = wz_session_core::face_table::Allocated::counted(sets.face_places())
-            .expect("the host has the memory");
-        FaceTable::made_by(store, sets)
+        let places = sets.face_places();
+        let mut table = MaybeUninit::<FaceTable<()>>::uninit();
+        // SAFETY: the place is this frame's alone, a whole table's and aligned for one; written
+        // whole, it is read out once.
+        unsafe {
+            sets.write_face_table(
+                core::ptr::NonNull::from(&mut table).cast::<FaceTable<()>>(),
+                places,
+                #[cfg(feature = "group")]
+                GROUP_PEERS,
+            );
+            table.assume_init()
+        }
     }
 
     /// Face `id` at the free place `at` of `state`'s table of faces, its row made by `state`'s sets

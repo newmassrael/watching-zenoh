@@ -97,6 +97,8 @@ use alloc::string::String;
 // a subset no lane built until Layer C1bj. Fully qualifying removes the
 // coupling rather than restating it in a longer cfg.
 
+#[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
+use crate::bounded::SeqBacking;
 use crate::bounded::{
     Arena, BoundedString, BoundedVec, KeyMaker, KeyUnkept, LendRefused, Lent, Profile, Storage,
 };
@@ -597,7 +599,7 @@ struct InterestSide<P: Storage = Profile> {
     /// [`Self::take_staged_sub_interest_replies`] through a
     /// [`crate::response_sink::DeclareReplySink`].
     #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
-    staged: BoundedVec<SubInterestReply, { caps::MAX_PENDING_DECLARES }, P>,
+    staged: crate::bounded::SetVec<SubInterestReply, { caps::MAX_PENDING_DECLARES }, P>,
     /// What the two tables above could not take, counted rather than dropped
     /// in silence. Every field stays zero on the growable backing with no
     /// quota stated, where nothing is refused; see [`SubInterestRefusals`].
@@ -2490,12 +2492,21 @@ unsafe impl<P: crate::bounded::ZeroSeqs> crate::bounded::ZeroEmpty for MatchMemo
 impl<P: Storage> MatchMemo<P> {
     /// A memory of `memo_slots::<P>(stated)` empty slots.
     pub(crate) fn new(stated: usize) -> Self {
-        let mut slots = BoundedVec::default();
-        for _ in 0..memo_slots::<P>(stated) {
+        let mut memo = Self {
+            slots: BoundedVec::default(),
+            last_at: 0,
+        };
+        memo.make_slots(stated);
+        memo
+    }
+
+    /// Give a memory of no slots its `memo_slots::<P>(stated)` empty ones, as [`Self::new`] makes
+    /// it: what a memory of all zero bytes is made by where it lies.
+    pub(crate) fn make_slots(&mut self, stated: usize) {
+        for _ in self.slots.len()..memo_slots::<P>(stated) {
             // A fixed table's capacity is its slot count, so this never refuses.
-            let _ = slots.push(None);
+            let _ = self.slots.push(None);
         }
-        Self { slots, last_at: 0 }
     }
 
     /// The slot the last delivery was answered from or written to.
@@ -2576,7 +2587,7 @@ pub(crate) struct PeerOf {
 /// positions, and the session-local half of a matching verdict (`any_local_match`). The
 /// subscriber table's list and the table set's slot map both implement it, so both deliver
 /// through the same functions, each compiled for its own rows (`docs/c-abi-l3-tables.md`).
-pub(crate) trait SubscriberRows {
+pub(crate) trait SubscriberRows: SubscriberRowsView {
     /// What a matched row is delivered through, with a context ([`SampleDelivery`]).
     type Sink;
     /// The id the table gives a row, which a delivery names it by.
@@ -2589,12 +2600,17 @@ pub(crate) trait SubscriberRows {
         f: F,
     );
 
-    /// Whether `f` holds for any row, asked in the table's order until it does.
-    fn any_row<F: FnMut(RowRef<'_>) -> bool>(&self, f: F) -> bool;
-
     /// The id and the sink of the row at `position`, `None` where no row is: what a remembered
     /// match, which keeps positions, is delivered through.
     fn sink_at(&mut self, position: usize) -> Option<(Self::RowId, RowAccess<'_, Self::Sink>)>;
+}
+
+/// The rows of a table of the session's subscribers, to read: what the session-local half of a
+/// matching verdict asks (`any_local_match`), which a reader that holds the table shared reaches
+/// as one that holds it to deliver does ([`SubscriberRows`]).
+pub(crate) trait SubscriberRowsView {
+    /// Whether `f` holds for any row, asked in the table's order until it does.
+    fn any_row<F: FnMut(RowRef<'_>) -> bool>(&self, f: F) -> bool;
 }
 
 impl<C, P: Storage> Subscriber<C, P> {
@@ -2606,6 +2622,14 @@ impl<C, P: Storage> Subscriber<C, P> {
             origin: self.allowed_origin,
             links: self.links,
         }
+    }
+}
+
+impl<C, P: Storage> SubscriberRowsView
+    for BoundedVec<Subscriber<C, P>, { caps::MAX_SUBSCRIPTIONS }, P>
+{
+    fn any_row<F: FnMut(RowRef<'_>) -> bool>(&self, mut f: F) -> bool {
+        self.iter().any(|subscriber| f(subscriber.row_ref()))
     }
 }
 
@@ -2635,10 +2659,6 @@ impl<C, P: Storage> SubscriberRows
         }
     }
 
-    fn any_row<F: FnMut(RowRef<'_>) -> bool>(&self, mut f: F) -> bool {
-        self.iter().any(|subscriber| f(subscriber.row_ref()))
-    }
-
     fn sink_at(&mut self, position: usize) -> Option<(SubscriptionId, RowAccess<'_, C>)> {
         self.get_mut(position)
             .map(|subscriber| (subscriber.id, RowAccess::Held(&mut subscriber.sink)))
@@ -2649,7 +2669,7 @@ impl<C, P: Storage> SubscriberRows
 /// session-local half of a publisher's matching verdict. The key is read only once a row that
 /// hears the session is found, so a publisher with no subscriber in its own process, which asks
 /// this once per message, is answered without taking the key apart.
-pub(crate) fn any_local_match<R: SubscriberRows>(rows: &R, key: &str) -> bool {
+pub(crate) fn any_local_match<R: SubscriberRowsView>(rows: &R, key: &str) -> bool {
     let mut key_facts = None;
     rows.any_row(|row| {
         if !row.origin.allows_local() {
@@ -2664,7 +2684,7 @@ pub(crate) fn any_local_match<R: SubscriberRows>(rows: &R, key: &str) -> bool {
 
 /// [`any_local_match`] over every row, whatever origin it accepts.
 #[cfg(feature = "shared-application-half")]
-pub(crate) fn any_local_match_any_origin<R: SubscriberRows>(rows: &R, key: &str) -> bool {
+pub(crate) fn any_local_match_any_origin<R: SubscriberRowsView>(rows: &R, key: &str) -> bool {
     let facts = KeyFacts::of(key);
     rows.any_row(|row| keyexpr_intersects_text_with(row.pattern, row.facts, key, facts))
 }
@@ -3202,8 +3222,8 @@ pub struct SubscriberPeerRows {
 // SAFETY: the staging's rows are `MaybeUninit`, valid as any bytes, holding no value until placed.
 unsafe impl crate::bounded::ZeroEmpty for SubscriberPeerRows {}
 
-/// The lines a description holds for one [`SubscriberPeer`], at most: its staging's rows; and its
-/// two handles to the key arena, its aliases' and its interests'.
+/// The lines a description holds for one [`SubscriberPeer`], at most: its staging's rows, the lent
+/// policy's; and its two handles to the key arena, its aliases' and its interests'.
 pub const SUBSCRIBER_PEER_LINES: usize = 2;
 
 // SAFETY: of a policy whose peer's tables are empty at zero bytes (`ZeroTables`), at all zero bytes:
@@ -3230,19 +3250,52 @@ impl<Q: crate::bounded::LaidOut> SubscriberPeer<Q> {
         let lines = lines.keys_at(at.wrapping_add(core::mem::offset_of!(Self, naming.keys)));
         #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
         let lines = lines.keys_at(at.wrapping_add(core::mem::offset_of!(Self, interests.keys)));
+        // A side that keeps the place of its staging's rows (the region policy's) has no line.
         #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
-        let lines = lines.seq(
-            crate::bounded::SeqPlace::of_room::<SubInterestReply, { caps::MAX_PENDING_DECLARES }>(
-                at.wrapping_add(core::mem::offset_of!(Self, interests.staged)),
-                rows.wrapping_add(core::mem::offset_of!(SubscriberPeerRows, staged)),
+        let lines = if Q::ROWS_LENT_BY_SET {
+            lines
+        } else {
+            lines.seq(
+                crate::bounded::SetVec::<
+                    SubInterestReply,
+                    { caps::MAX_PENDING_DECLARES },
+                    Q,
+                >::place(
+                    at.wrapping_add(core::mem::offset_of!(Self, interests.staged)),
+                    rows.wrapping_add(core::mem::offset_of!(SubscriberPeerRows, staged)),
+                )
+                .counted(crate::bounded::RowCount::PendingDeclares),
             )
-            .counted(crate::bounded::RowCount::PendingDeclares),
-        );
+        };
         #[cfg(not(feature = "storage-profile"))]
         let _ = at;
         #[cfg(not(all(feature = "declare-subscriber", feature = "interest-answer")))]
         let _ = rows;
         lines
+    }
+}
+
+impl SubscriberPeer<crate::bounded::Region> {
+    /// Lend the side's staging its rows at `rows`, the side's [`SubscriberPeerRows`], for good:
+    /// what its set does once the side is where it stays. Nothing in a build that stages no answer.
+    ///
+    /// # Safety
+    /// `rows` is derived from the pointer to the block the rows lie in, not from a reference to
+    /// the side or to anything that holds it; the rows are aligned, hold no value the staging
+    /// counts, are reached by nothing but this side, and neither move nor are given back while the
+    /// side lives.
+    pub unsafe fn lend_rows(&mut self, rows: core::ptr::NonNull<SubscriberPeerRows>) {
+        // SAFETY: the caller's contract; the staging's rows are a field of the side's rows.
+        #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
+        unsafe {
+            self.interests
+                .staged
+                .lend_rows(core::ptr::NonNull::new_unchecked(core::ptr::addr_of_mut!(
+                    (*rows.as_ptr()).staged
+                )));
+        }
+        #[cfg(not(all(feature = "declare-subscriber", feature = "interest-answer")))]
+        let _ = rows;
     }
 }
 
@@ -3270,7 +3323,7 @@ impl SubscriberPeer<crate::bounded::OnUse> {
     /// makes, without the side being a value of its own.
     #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
     pub fn count_rows(&mut self, staged: usize) {
-        self.interests.staged = BoundedVec::counted(staged);
+        self.interests.staged = crate::bounded::SetVec::counted(staged);
     }
 
     /// Nothing to count: a build that answers no Interest stages nothing back to the peer.
@@ -4125,7 +4178,7 @@ impl<P: Storage> Default for InterestSide<P> {
         Self {
             #[cfg(feature = "interest-future")]
             rows: Default::default(),
-            staged: BoundedVec::default(),
+            staged: crate::bounded::SetVec::default(),
             refusals: SubInterestRefusals::default(),
             #[cfg(feature = "interest-future")]
             reconciled_epoch: 0,
@@ -4183,7 +4236,7 @@ impl InterestSide<crate::bounded::Static> {
         Self {
             #[cfg(feature = "interest-future")]
             rows: BoundedVec::new_static(),
-            staged: BoundedVec::new_static(),
+            staged: crate::bounded::SetVec::new_static(),
             refusals: SubInterestRefusals {
                 chains: 0,
                 future_interests: 0,
@@ -4364,19 +4417,25 @@ impl<P: Storage> InterestSide<P> {
         // The room was checked above; a push refused all the same takes back what this chain
         // staged and counts the chain.
         let start = self.staged.len();
-        let refused = replies == 1
-            && self
-                .staged
-                .push(SubInterestReply::Aggregate { interest_id })
-                .is_err();
-        if refused
-            || self
-                .staged
-                .push(SubInterestReply::Final { interest_id })
-                .is_err()
-        {
-            // Take back what this chain staged; `truncate` is the byte list's alone.
-            while self.staged.len() > start && self.staged.pop().is_some() {}
+        let taken = {
+            let mut staged = self.staged.rows();
+            let refused = replies == 1
+                && staged
+                    .push(SubInterestReply::Aggregate { interest_id })
+                    .is_err();
+            if refused
+                || staged
+                    .push(SubInterestReply::Final { interest_id })
+                    .is_err()
+            {
+                // Take back what this chain staged; `truncate` is the byte list's alone.
+                while staged.as_slice().len() > start && staged.pop().is_some() {}
+                false
+            } else {
+                true
+            }
+        };
+        if !taken {
             self.count_refused_chain();
             return 0;
         }
@@ -4445,26 +4504,32 @@ impl<P: Storage> InterestSide<P> {
         // The room was checked above; a push refused all the same takes back what this chain
         // staged and counts the chain, so a chain is staged whole or not at all.
         let start = self.staged.len();
-        let mut refused = false;
-        let staged = &mut self.staged;
-        subs.for_each_subscription(face, &mut |subscription_id, sub_pattern, _| {
-            if !refused && subscription_matches_interest(sub_pattern, pattern) {
-                refused = staged
-                    .push(SubInterestReply::Concrete {
-                        interest_id,
-                        subscription_id,
-                    })
-                    .is_err();
+        let taken = {
+            let mut refused = false;
+            let mut staged = self.staged.rows();
+            subs.for_each_subscription(face, &mut |subscription_id, sub_pattern, _| {
+                if !refused && subscription_matches_interest(sub_pattern, pattern) {
+                    refused = staged
+                        .push(SubInterestReply::Concrete {
+                            interest_id,
+                            subscription_id,
+                        })
+                        .is_err();
+                }
+            });
+            if refused
+                || staged
+                    .push(SubInterestReply::Final { interest_id })
+                    .is_err()
+            {
+                // Take back what this chain staged; `truncate` is the byte list's alone.
+                while staged.as_slice().len() > start && staged.pop().is_some() {}
+                false
+            } else {
+                true
             }
-        });
-        if refused
-            || self
-                .staged
-                .push(SubInterestReply::Final { interest_id })
-                .is_err()
-        {
-            // Take back what this chain staged; `truncate` is the byte list's alone.
-            while self.staged.len() > start && self.staged.pop().is_some() {}
+        };
+        if !taken {
             self.count_refused_chain();
             return 0;
         }
@@ -4590,12 +4655,12 @@ impl<P: Storage> InterestSide<P> {
     #[cfg(feature = "interest-future")]
     #[inline(always)]
     fn stage_announcement_in(
-        staged: &mut BoundedVec<SubInterestReply, { caps::MAX_PENDING_DECLARES }, P>,
+        staged: &mut crate::bounded::SetVec<SubInterestReply, { caps::MAX_PENDING_DECLARES }, P>,
         refusals: &mut SubInterestRefusals,
         quota: crate::limits::MaxPendingDeclaresHeld,
         item: SubInterestReply,
     ) {
-        if !quota.admits(staged.len().saturating_add(1)) || staged.push(item).is_err() {
+        if !quota.admits(staged.len().saturating_add(1)) || staged.rows().push(item).is_err() {
             refusals.announcements = refusals.announcements.saturating_add(1);
         }
     }
@@ -4606,6 +4671,7 @@ impl<P: Storage> InterestSide<P> {
         if !self.has_room(1)
             || self
                 .staged
+                .rows()
                 .push(SubInterestReply::Final { interest_id })
                 .is_err()
         {
@@ -4622,7 +4688,7 @@ impl<P: Storage> InterestSide<P> {
     fn forget(&mut self) {
         #[cfg(feature = "interest-future")]
         Self::rows_mut(&mut self.rows, &self.keys).clear();
-        self.staged.clear();
+        self.staged.rows().clear();
     }
 
     /// The interests' rows lent the side's keys, to write: the one place the rows are paired with
@@ -4734,7 +4800,8 @@ impl<P: Storage> SubscriberPeer<P> {
         let mut taken: BoundedVec<SubInterestReply, { caps::MAX_PENDING_DECLARES }, P::Scratch> =
             BoundedVec::default();
         // Taken from the back and turned round, so each item moves once.
-        while let Some(item) = self.interests.staged.pop() {
+        let mut staged = self.interests.staged.rows();
+        while let Some(item) = staged.pop() {
             let kept = taken.push(item);
             debug_assert!(kept.is_ok(), "a buffer of the staging's capacity");
         }

@@ -1292,8 +1292,10 @@ unsafe fn give_back<T>(place: NonNull<MaybeUninit<T>>) {
 }
 
 /// Give back the place at `place`, laid out by `layout`: to its pool when it lies in one, else
-/// to the heap it was allocated from with `layout`. Inlined into each release: few types are
-/// released through it, and a body of its own cost more than the copies it replaced.
+/// to the heap it was allocated from with `layout`, through the doors' one entry
+/// (`crate::object::give`), which takes back a place of no bytes as nothing. Inlined into each
+/// release: few types are released through it, and a body of its own cost more than the copies it
+/// replaced.
 ///
 /// # Safety
 /// `place` holds no live value, is given back once, and lies in a pool or was allocated from the
@@ -1304,11 +1306,9 @@ unsafe fn give_back_laid(place: NonNull<u8>, layout: core::alloc::Layout) {
     if crate::process_pool::give_back(place) {
         return;
     }
-    // A `Box` of nothing allocated nothing, so there is nothing to give back.
-    if layout.size() != 0 {
-        // SAFETY: the caller's: the heap allocated `place` with `layout`.
-        unsafe { alloc::alloc::dealloc(place.as_ptr(), layout) };
-    }
+    // SAFETY: the caller's: the heap allocated `place` with `layout`, or a `Box` of no bytes
+    // allocated nothing, which the entry gives back as nothing.
+    unsafe { crate::object::give(place, layout) };
 }
 
 #[cfg(test)]

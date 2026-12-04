@@ -11,8 +11,9 @@
 //!
 //! Where the tables take their memory at their first row (`tables-on-use`), the same places lie
 //! in a state of the session's own (`OwnState`), beside the budget its keys are counted against:
-//! the one block the open reserves from the memory it is handed, which reserves no arena, held by
-//! `OwnBlock`, which gives it back after every owner written in it. The rows of the plain tables
+//! the state of the session's image, the one block the open takes from the memory it is handed,
+//! which reserves no arena, held by `crate::image::ImageState`, which drops it after every owner
+//! written in it. The rows of the plain tables
 //! and of the round are not among those places: each of those tables takes its own at its first row
 //! (`PlacedTables::counted`, `RoundRows::counted`).
 
@@ -60,7 +61,7 @@ use wz_session_core::limits::SessionLimits;
 use wz_session_core::on_use::{BudgetKeys, KeyBudget};
 
 #[cfg(wz_on_use)]
-use crate::arena::{ArenaMemory, ArenaRefused};
+use crate::arena::ArenaRefused;
 
 /// The plain tables of the session's state, what an arena lends a session whose shape the open
 /// plans: over the rows of its region (`StatePlaces::tables`), or each counted and taking its rows
@@ -230,7 +231,7 @@ impl<Rec: 'static> StatePlaces<Rec> {
 
 /// The state of a session whose tables take their memory at their first row (`tables-on-use`),
 /// held apart from its arena: the places of the state's own values and the budget the session's
-/// keys are counted against. The allocator gives it zeroed at the open ([`OwnBlock::take`]),
+/// keys are counted against. The open takes it zeroed, in the session's image (`crate::image::take`),
 /// every place holding no value until its owner writes it, and it is reached through a pointer,
 /// each field projected from it, as a region is.
 #[cfg(wz_on_use)]
@@ -333,12 +334,12 @@ impl<T> OwnPlaced<T> {
             )
         };
         let layout = Layout::new::<T>();
-        // SAFETY: the layout's size is not zero (above).
-        let at = NonNull::new(unsafe { alloc::alloc::alloc(layout) }.cast::<T>()).ok_or(
-            ArenaRefused::NoMemory {
+        // The layout is of some bytes (above), so the on-use policy's entry takes a block of it.
+        let at = wz_session_core::on_use::take_block(layout, false)
+            .ok_or(ArenaRefused::NoMemory {
                 bytes: layout.size(),
-            },
-        )?;
+            })?
+            .cast::<T>();
         Ok(OwnVacant { at })
     }
 
@@ -370,7 +371,7 @@ impl<T> Drop for OwnPlaced<T> {
         // this layout and `OwnVacant::fill` handed on, given back once, after it.
         unsafe {
             ManuallyDrop::drop(&mut self.value);
-            alloc::alloc::dealloc(at.as_ptr(), Layout::new::<T>());
+            wz_session_core::on_use::give_block(at, Layout::new::<T>());
         }
     }
 }
@@ -410,74 +411,7 @@ impl<T> Drop for OwnVacant<T> {
     fn drop(&mut self) {
         // SAFETY: the allocation is the one `OwnPlaced::vacant` took with this layout, holding no
         // value (a filled one never reaches this drop), given back once, here.
-        unsafe { alloc::alloc::dealloc(self.at.as_ptr().cast::<u8>(), Layout::new::<T>()) }
-    }
-}
-
-/// The zeroed `T` in a block of its own the open's memory gave ([`ArenaMemory`]), every field of it
-/// empty (`ZeroEmpty`) until its owner writes it, dropped in place and given back to that memory
-/// when this is. It holds the pointer and never a reference to the whole `T`: what lies in it is
-/// reached by fields projected from [`Self::as_ptr`], as a region's block is reached.
-#[cfg(wz_on_use)]
-pub(crate) struct OwnBlock<T: ZeroEmpty> {
-    at: NonNull<T>,
-    /// The memory the block was reserved from, which it goes back to.
-    memory: &'static dyn ArenaMemory,
-}
-
-#[cfg(wz_on_use)]
-impl<T: ZeroEmpty> OwnBlock<T> {
-    /// A `T` of all zero bytes in a block of its own reserved from `memory`: as the block lies
-    /// where the memory gives its blocks zero (`ArenaMemory::reserves_zeroed`), so a page of it
-    /// the session never writes is never written, and written zero where it does not. Refused,
-    /// having taken nothing, when the memory has no room for it.
-    pub(crate) fn take(memory: &'static dyn ArenaMemory) -> Result<Self, ArenaRefused> {
-        const {
-            assert!(
-                core::mem::size_of::<T>() != 0,
-                "a block of its own holds some bytes"
-            )
-        };
-        let layout = Layout::new::<T>();
-        // The layout's size is not zero (above), which the memory's contract asks.
-        let base = memory.reserve(layout).ok_or(ArenaRefused::NoMemory {
-            bytes: layout.size(),
-        })?;
-        if !memory.reserves_zeroed() {
-            // SAFETY: the memory gave `layout.size()` bytes at `base` to this call alone.
-            unsafe { base.as_ptr().write_bytes(0, layout.size()) };
-        }
-        Ok(Self {
-            at: base.cast::<T>(),
-            memory,
-        })
-    }
-
-    /// Where the `T` lies, aligned and of all zero bytes until its owner writes it.
-    pub(crate) fn as_ptr(&self) -> NonNull<T> {
-        self.at
-    }
-}
-
-// SAFETY: the block owns the `T` at its pointer, which nothing else reaches, as a `Box` owns its
-// value; the memory it goes back to is `Sync` (`ArenaMemory`).
-#[cfg(wz_on_use)]
-unsafe impl<T: ZeroEmpty + Send> Send for OwnBlock<T> {}
-// SAFETY: a shared block hands out nothing but its pointer, as above.
-#[cfg(wz_on_use)]
-unsafe impl<T: ZeroEmpty + Sync> Sync for OwnBlock<T> {}
-
-#[cfg(wz_on_use)]
-impl<T: ZeroEmpty> Drop for OwnBlock<T> {
-    fn drop(&mut self) {
-        // SAFETY: the block holds a `T` (zero bytes are one, and every write since kept one),
-        // dropped once, here, in place; the block is given back after it to the memory that
-        // reserved it, with the layout it was reserved for, and nothing reaches it after.
-        unsafe {
-            core::ptr::drop_in_place(self.at.as_ptr());
-            self.memory
-                .release(self.at.cast::<u8>(), Layout::new::<T>());
-        }
+        unsafe { wz_session_core::on_use::give_block(self.at.cast::<u8>(), Layout::new::<T>()) }
     }
 }
 
@@ -608,6 +542,45 @@ mod tests {
         drop(tables);
     }
 
+    /// The plain tables on use, each counted to the build's bound, are all zero bytes, and tables of
+    /// all zero bytes hold the bound's rows free and none taken: a zeroed state holds them as the
+    /// open would count them at the bound. Turned red by a table that keeps its count as itself
+    /// (zero bytes a table of no rows) or a lowered count read the wrong way round.
+    #[cfg(all(feature = "queryable", wz_on_use))]
+    #[test]
+    fn the_plain_tables_on_use_at_the_bound_are_zero_bytes() {
+        fn zero_empty<T: ZeroEmpty>() {}
+        zero_empty::<query::HeldFinals<StatePolicy>>();
+        zero_empty::<query::KeptRows<StatePolicy>>();
+        const BOUND: usize = wz_session_core::caps::MAX_PENDING_FINALS;
+        let at_bound = PlacedTables {
+            held_finals: BoundedVec::counted(BOUND),
+            kept_answers: BoundedVec::counted(BOUND),
+        };
+        // SAFETY: the tables are read as plain bytes: each a column's pointer, length and lowered
+        // count, with no padding between.
+        let bytes = unsafe {
+            core::slice::from_raw_parts(
+                (&at_bound as *const PlacedTables).cast::<u8>(),
+                core::mem::size_of::<PlacedTables>(),
+            )
+        };
+        assert!(
+            bytes.iter().all(|byte| *byte == 0),
+            "the bound is zero bytes"
+        );
+        // SAFETY: each field is an on-use `BoundedVec`, `ZeroEmpty` (checked above).
+        let zeroed: PlacedTables = unsafe { core::mem::zeroed() };
+        assert_eq!(zeroed.held_finals.free_slots(), BOUND);
+        assert_eq!(zeroed.kept_answers.free_slots(), BOUND);
+        assert!(!zeroed.held_finals.holds_rows() && !zeroed.kept_answers.holds_rows());
+        let lowered = PlacedTables {
+            held_finals: BoundedVec::counted(BOUND.saturating_sub(1)),
+            kept_answers: BoundedVec::counted(BOUND),
+        };
+        assert_eq!(lowered.held_finals.free_slots(), BOUND.saturating_sub(1));
+    }
+
     /// The state a session whose tables take their memory on use holds apart from its arena is an
     /// allocation of its own: it holds the session's key budget, which the open writes at the
     /// session's `KEY_ARENA_BYTES`, a key made through the handle it hands back counted there as
@@ -624,8 +597,9 @@ mod tests {
         use wz_session_core::bounded::KeyMaker;
         use wz_session_core::key_arena::block_bytes;
         use wz_session_core::row_pool::PeerSlot;
-        let state = OwnBlock::<OwnState<()>>::take(&crate::arena::AllocatorMemory)
-            .expect("the test allocator answers");
+        let crate::image::Taken { state, engine } =
+            crate::image::take::<OwnState<()>, ()>(&crate::arena::AllocatorMemory)
+                .expect("the test allocator answers");
         let limits = SessionLimits::BUILD;
         // SAFETY: the state is zeroed, aligned and this test's alone, and is given back after the
         // last key counted against its budget.
@@ -659,82 +633,6 @@ mod tests {
             (start..start + core::mem::size_of::<OwnState<()>>()).contains(&places),
             "the places lie in the state"
         );
-        drop(state);
-    }
-
-    /// A state's block is reserved from the memory the open is handed and given back to it: as
-    /// the block lies where the memory gives its blocks zero, so the take writes none of it, and
-    /// written zero where it does not. The CONTROL is the memory not said zero, whose block reads
-    /// zero though the memory marked it. Turned red by a block taken of the allocator and not of the
-    /// memory (its counts stay at none), by a take that writes the block of a memory said zero, or
-    /// by one that leaves the block of any other as it lay.
-    #[cfg(wz_on_use)]
-    #[test]
-    fn an_on_use_state_block_is_reserved_from_the_opens_memory_and_given_back_to_it() {
-        use core::sync::atomic::{AtomicUsize, Ordering};
-
-        /// The byte [`Marking`] writes over what it reserves.
-        const MARK: u8 = 0x5a;
-
-        /// The allocator, its blocks written over with [`MARK`] and counted as they come and go.
-        struct Marking {
-            zeroed: bool,
-            reserves: AtomicUsize,
-            releases: AtomicUsize,
-        }
-
-        impl ArenaMemory for Marking {
-            fn reserve(&self, layout: Layout) -> Option<NonNull<u8>> {
-                self.reserves.fetch_add(1, Ordering::SeqCst);
-                let base = crate::arena::AllocatorMemory.reserve(layout)?;
-                // SAFETY: the allocator gave `layout.size()` bytes at `base` to this call alone.
-                unsafe { base.as_ptr().write_bytes(MARK, layout.size()) };
-                Some(base)
-            }
-
-            fn reserves_zeroed(&self) -> bool {
-                self.zeroed
-            }
-
-            unsafe fn release(&self, base: NonNull<u8>, layout: Layout) {
-                self.releases.fetch_add(1, Ordering::SeqCst);
-                // SAFETY: the caller's contract, handed on to the allocator that reserved it.
-                unsafe { crate::arena::AllocatorMemory.release(base, layout) }
-            }
-        }
-
-        static SAID_ZERO: Marking = Marking {
-            zeroed: true,
-            reserves: AtomicUsize::new(0),
-            releases: AtomicUsize::new(0),
-        };
-        static PLAIN: Marking = Marking {
-            zeroed: false,
-            reserves: AtomicUsize::new(0),
-            releases: AtomicUsize::new(0),
-        };
-        // SAFETY: the block holds 64 bytes, any of which is a byte, read while the block stands.
-        let bytes = |block: &OwnBlock<[u8; 64]>| unsafe { *block.as_ptr().as_ptr() };
-        let said_zero = OwnBlock::<[u8; 64]>::take(&SAID_ZERO).expect("the memory answers");
-        assert!(
-            bytes(&said_zero).iter().all(|byte| *byte == MARK),
-            "a block of a memory said zero is written by none of the take"
-        );
-        let plain = OwnBlock::<[u8; 64]>::take(&PLAIN).expect("the memory answers");
-        assert!(
-            bytes(&plain).iter().all(|byte| *byte == 0),
-            "CONTROL: a block of any other memory is written zero"
-        );
-        drop((said_zero, plain));
-        for memory in [&SAID_ZERO, &PLAIN] {
-            assert_eq!(
-                (
-                    memory.reserves.load(Ordering::SeqCst),
-                    memory.releases.load(Ordering::SeqCst)
-                ),
-                (1, 1),
-                "one block of the memory, given back to it"
-            );
-        }
+        drop((state, engine));
     }
 }
