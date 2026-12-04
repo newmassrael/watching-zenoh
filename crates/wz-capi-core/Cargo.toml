@@ -135,6 +135,13 @@ default = [
     "scout-group-socket",
     # A scouting window's verdicts on what it does not take (`scout-rx-verdicts`).
     "scout-rx-verdicts",
+    # A scouting window's wildcard ask socket on a host that lists no interface
+    # (`scout-wildcard-ask`).
+    "scout-wildcard-ask",
+    # A session's own put and get delivered to its own subscribers and queryables
+    # (`local-subscriber`, `local-queryable`).
+    "local-subscriber",
+    "local-queryable",
     # wz's own doors of the pico ABI that were in every build before each had a feature of its own
     # (`deploy/wz-config.toml`): on here as they are declared.
     "session-step",
@@ -149,10 +156,12 @@ default = [
     "interest-answer",
     "interest-future",
     # One link to a remote node when both dial (`link-admission`), the stateless acceptor
-    # (`accept-cookie`) and each face's own send place (`face-send-places`).
+    # (`accept-cookie`), each face's own send place (`face-send-places`) and reads from several
+    # threads at once (`concurrent-reads`).
     "link-admission",
     "accept-cookie",
     "face-send-places",
+    "concurrent-reads",
     "config-verdict",
     "transport_compression",
     "auth_usrpwd",
@@ -297,6 +306,13 @@ e2e-sender = []
 # the judge of `wz-app-frame`, so these features only carry the capabilities' names.
 e2e-receiver = []
 e2e-sender-demux = ["e2e-receiver"]
+# The joining of a message larger than one frame. The model has nothing behind it: the doors are
+# the pico ABI's own (`wz-capi-pico/transfer-receiver`) over the reassembly of `wz-app-frame`, so
+# this feature only carries the capability's name, as `e2e-receiver`'s does.
+transfer-receiver = ["e2e-receiver"]
+# The sending side of the same transfer, made over the protecting sender, as the receiving side is
+# over the judge: only the capability's name, the doors being the pico ABI's own.
+transfer-sender = ["e2e-sender"]
 # The report of the most memory a session holds. The model has nothing behind it: the rows of the
 # tables are `wz-session-core`'s (`session_memory`) and the doors are the pico ABI's own
 # (`wz-capi-pico/session-memory`), so this feature only carries the capability's name, as
@@ -418,12 +434,14 @@ dial-address-reader = []
 # the session core with its defaults, which read and decide them, so the feature only carries the
 handshake-regions = []
 # The extension rules zenoh-pico's reader does not have (`wz-capi-pico/ext-body-rules`): this
-# engine's runtime takes the session core with its defaults, which apply them, so the feature only
+# engine's runtime takes the session core with its defaults, which have them, and a session and a
+# scouting window judge by them under the session's policy of that name, so the feature only
 # carries the capability's name.
 ext-body-rules = []
 # A scouting message's mandatory extension read past (`wz-capi-pico/scouting-ext-read-past`): this
-# engine's runtime takes the session core with its defaults, which read past it, so the feature
-# only carries the capability's name.
+# engine's runtime takes the session core with its defaults, which can read past it, and a scouting
+# window reads past under the session's policy of that name, so the feature only carries the
+# capability's name.
 scouting-ext-read-past = []
 # The outbound key gate (`wz-capi-pico/outbound-key-canon`): this engine's runtime takes the
 # session core with its defaults, which hold the gate, so the feature only carries the
@@ -482,24 +500,30 @@ advanced-number-after-time = []
 # ABI's door hands the choice to the subscriber, so the feature only carries the capability's name.
 advanced-periodic-at-declare = []
 # A scouting window's socket joined to the scouting group (`wz-capi-pico/scout-group-socket`):
-# this engine's runtime scouts on the group whatever is named, so the feature only carries the
-# capability's name.
+# this engine's window joins the group under the session's policy of that name (`scouting`), on
+# its runtime's sockets, so the feature only carries the capability's name.
 scout-group-socket = []
 # A scouting window's verdicts on the datagrams it does not take
-# (`wz-capi-pico/scout-rx-verdicts`): this engine's runtime classifies them with its window
-# whatever is named, so the feature only carries the capability's name.
+# (`wz-capi-pico/scout-rx-verdicts`): this engine's runtime has the verdicts, and its window
+# classifies under the session's policy of that name, so the feature only carries the capability's
+# name.
 scout-rx-verdicts = []
+# A scouting window's ask socket bound to the family wildcard where the host lists no multicast
+# interface (`wz-capi-c/scout-wildcard-ask`, deploy/wz-config.toml): this engine's window binds it
+# under the session's policy of that name (`scouting`), which the carrier lets a session turn on.
+scout-wildcard-ask = ["wz-session-core/carries-scout-wildcard-ask"]
 # A unicast `udp/` endpoint a peer listens on (`wz-capi-pico/udp-listen`): this engine's runtime
 # listens on `udp/` whatever is named, so the feature only carries the capability's name.
 udp-listen = []
-# The answer to a peer's Interest on a unicast face (`wz-capi-pico/interest-answer`): this engine's
-# runtime takes the session core with the answer named, so the feature only carries the
-# capability's name.
-interest-answer = []
-# What the answer to a peer's subscriber Interest keeps (`wz-capi-pico/interest-future`): this
-# engine's runtime takes the session core with it named, so the feature only carries the
-# capability's name.
-interest-future = []
+# The answer to a peer's Interest on a unicast face (`wz-capi-pico/interest-answer`,
+# `wz-capi-c/interest-answer`): this engine's runtime takes the session core with the answer named
+# and answers where the session's policy of the same name is on, which the carrier lets a stage
+# after the build select.
+interest-answer = ["wz-session-core/carries-interest-answer"]
+# What the answer to a peer's subscriber Interest keeps (`wz-capi-pico/interest-future`,
+# `wz-capi-c/interest-future`): this engine's runtime takes the session core with it named and
+# keeps a row where the session's policy of the same name or its `interest-answer` policy is on.
+interest-future = ["wz-session-core/carries-interest-future"]
 # One link to a remote node when both dial (`wz-capi-pico/link-admission`): this engine's runtime
 # admits its links through its own registry whatever is named, so the feature only carries the
 # capability's name.
@@ -512,6 +536,10 @@ accept-cookie = []
 # each link through a writer of its own whatever is named, so the feature only carries the
 # capability's name.
 face-send-places = []
+# Reads of one session from several threads at once (`wz-capi-pico/concurrent-reads`): this
+# engine's runtime reads its links on tasks of its own whatever is named, so the feature only
+# carries the capability's name.
+concurrent-reads = []
 # The batch compression a session offers and accepts, and the capability that names it in the
 # declaration (zenoh-c's own feature name). The runtime's feature is the mechanism.
 transport_compression = ["wz-runtime-tokio/session-extcompression"]
@@ -755,8 +783,12 @@ declarations-synced-event = ["wz-session-core/declarations-synced-event", "wz-ru
 # A declaration event names the peer it came from (`deploy/wz-config.toml`, off by default). The
 # event and the session that stages it are the runtime's.
 remote-declaration-watch = ["wz-runtime-tokio/remote-declaration-watch"]
-local-subscriber = []
-local-queryable = []
+# A session's own put delivered to its own subscribers, and its own get to its own queryables
+# (`deploy/wz-config.toml`, `local-subscriber`, `local-queryable`): this engine's sessions have the
+# code in every build and run it where the session's policy of the same name is on, which the
+# carrier lets a stage after the build select.
+local-subscriber = ["wz-session-core/carries-local-subscriber"]
+local-queryable = ["wz-session-core/carries-local-queryable"]
 # The tracing span current where a session is opened rides onto every task and thread the drive
 # runs it on (`caller_span`), and the runtime's own spawns carry it on from there, as upstream's
 # `tracing-instrument` makes its runtime's spawns carry it. No door of an ABI: the facade crate

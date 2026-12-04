@@ -37,11 +37,13 @@ pub fn established_session_actions(
     actions
 }
 
-/// The snapshot every fixture's session is handed: the build defaults. A test that is about
-/// another value selects it in the params a fixture returns, whose queue it then rebuilds with
-/// `TxQueueConf::of_snapshot` when the value is one the queue carries.
+/// The snapshot every fixture's session is handed: zenoh's own values, the API a session of this
+/// runtime is opened through, so a fixture's session behaves as zenoh's does where a policy's
+/// default is zenoh-pico's. A test that is about another value selects it in the params a fixture
+/// returns, whose queue it then rebuilds with `TxQueueConf::of_snapshot` when the value is one the
+/// queue carries.
 pub fn fixture_policy() -> wz_runtime_tokio::policy::SessionPolicy {
-    wz_runtime_tokio::policy::SessionPolicy::defaults()
+    wz_runtime_tokio::policy::SessionPolicy::of_original(wz_runtime_tokio::policy::Original::Zenoh)
 }
 
 /// Deterministic `SessionInitParams` matching the Layer 3 wire-interop

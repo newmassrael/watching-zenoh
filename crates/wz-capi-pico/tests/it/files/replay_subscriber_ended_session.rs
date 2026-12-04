@@ -29,7 +29,8 @@ use wz_capi_pico::app_transport::{
     zext_transport_new, zext_transport_t, ZEXT_LINK_OK,
 };
 use wz_capi_pico::closures::{
-    zext_closure_replay_sample, zext_closure_replay_sample_move, zext_owned_closure_replay_sample_t,
+    zext_closure_replay_sample, zext_closure_replay_sample_move,
+    zext_owned_closure_replay_sample_t, zext_replay_sample_t as SampleEvent,
 };
 use wz_capi_pico::config_policy::zext_config_set_policy;
 use wz_capi_pico::drive_mode::{zext_config_set_drive, ZEXT_DRIVE_APPLICATION};
@@ -115,7 +116,7 @@ unsafe extern "C" fn closed(_context: *mut c_void, _link: zext_link_t) {}
 fn a_subscriber_dropped_after_a_step_ended_its_session_returns() {
     let _program = crate::programs::admit();
     static DROPS: AtomicUsize = AtomicUsize::new(0);
-    unsafe extern "C" fn on_sample(_: *const zext_replay_sample_t, _: *mut c_void) {}
+    unsafe extern "C" fn on_sample(_: *const SampleEvent, _: *mut c_void) {}
     unsafe extern "C" fn on_drop(_: *mut c_void) {
         DROPS.fetch_add(1, Ordering::SeqCst);
     }

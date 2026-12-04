@@ -32,7 +32,7 @@ use wz::runtime_zephyr::glue::{log, log_parts, stack_usage, yield_us};
 use wz::runtime_zephyr::net::{await_board_ip, ZephyrNetError, ZephyrUdpSocket};
 use wz::runtime_zephyr::stream::{ZephyrTcpDial, ZephyrTcpListener, ZephyrTcpSocket};
 use wz::runtime_zephyr::{ZephyrClock, ZephyrEntropy};
-use wz_runtime_coop::ip_stack::{IpDriver, IpStack, IpTlsAcceptor};
+use wz_runtime_coop::ip_stack::{IpStack, IpTlsAcceptor};
 use wz_runtime_coop::session_drive::{pump_task_cell_bytes, LinkOpenError, SlotStack};
 use wz_runtime_coop::stream_link::{StreamDial, StreamSocket};
 use wz_runtime_coop::{ClockSource, CoopLocalSet};
@@ -995,6 +995,5 @@ pub extern "C" fn wz_app_main() -> i32 {
 const _: fn() = || {
     let _ = stack_usage;
     let _ = Cell::new(0u8);
-    let _: Option<IpDriver> = None;
     let _ = (Str(""), U64(0));
 };

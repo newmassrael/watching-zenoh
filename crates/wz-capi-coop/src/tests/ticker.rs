@@ -73,15 +73,33 @@ fn a_job_runs_from_the_step_after_its_time_and_not_before() {
     engine.stop_ticker(id);
 }
 
-/// A read with no job due takes the session's lock for its wait and its step alone: the step
-/// looks for a due job under its own take, by its own reading of the clock, where the jobs took a
-/// take of their own. The CONTROL is a read that runs a due job: two takes more, one to take the
-/// job and one to put it back and look for the next; and where the read task keeps its wait's
-/// buffer across its passes (`threads` with `listen` or `group`, the read stepping each face
-/// itself), one more, as a pass that runs a job ends there and gives the buffer back under a take
-/// of its own (`CoopEngine::pump`). A read that keeps the round keeps no such buffer.
+/// A read with no job due takes the session's lock only as its form's pass takes it, the jobs
+/// taking none of their own: the step looks for a due job under the take that serves the session's
+/// own entry, by its own reading of the clock. Where the read keeps its wait's set across reads
+/// (`threads` with `listen` or `group`, outside the round: `KeptWaits`), a read on a quiet world
+/// waits on that set and takes nothing; where one thread makes every call (no `threads`, with
+/// `listen` or `group`), its wait takes one, the face's look one and the session's own entry
+/// (`CoopEngine::end_pass`) one more; elsewhere its wait takes one and its step one. The CONTROL
+/// is a read that runs a due job: two takes more than the pass that found it due, one to take the
+/// job and one to put it back and look for the next. On the kept set that pass is one gathered
+/// whole, the session's due having come: its wait under one take and its entry under one more.
 #[test]
 fn a_read_with_no_job_due_takes_the_session_for_its_wait_and_its_step_alone() {
+    let keeps_set = cfg!(all(
+        feature = "threads",
+        any(feature = "listen", feature = "group")
+    ));
+    let one_thread_turns_faces = cfg!(all(
+        not(feature = "threads"),
+        any(feature = "listen", feature = "group")
+    ));
+    let (quiet, found_due) = if keeps_set {
+        (0, 2)
+    } else if one_thread_turns_faces {
+        (3, 3)
+    } else {
+        (2, 2)
+    };
     let sim = Sim::new(SEED);
     let _router = sim.stand_in(CatchAll::None);
     let engine = sim.open(sim.config());
@@ -89,7 +107,7 @@ fn a_read_with_no_job_due_takes_the_session_for_its_wait_and_its_step_alone() {
     let takes = || engine.takes.core.load(Ordering::SeqCst);
     let before = takes();
     SessionDrive::read(&*engine, false).expect("the session is open");
-    assert_eq!(takes() - before, 2, "the wait and the step");
+    assert_eq!(takes() - before, quiet, "the wait and the step");
 
     let runs = Arc::new(AtomicUsize::new(0));
     let id = engine
@@ -99,14 +117,9 @@ fn a_read_with_no_job_due_takes_the_session_for_its_wait_and_its_step_alone() {
     let before = takes();
     SessionDrive::read(&*engine, false).expect("the session is open");
     assert_eq!(runs.load(Ordering::SeqCst), 1, "the job was due and ran");
-    let hand_back = usize::from(cfg!(all(
-        not(wz_round),
-        feature = "threads",
-        any(feature = "listen", feature = "group")
-    )));
     assert_eq!(
         takes() - before,
-        4 + hand_back,
+        found_due + 2,
         "CONTROL: the run takes the job in one take, puts it back and looks for the next in one more"
     );
     engine.stop_ticker(id);
@@ -349,4 +362,73 @@ fn a_job_that_stops_itself_inside_its_run_is_let_go_of_after_it() {
     sim.advance_ms(50);
     SessionDrive::read(&*engine, false).expect("the session is open");
     assert_eq!(runs.load(Ordering::SeqCst), 1, "a stopped job runs no more");
+}
+
+/// A job stopped on a thread that no call of the session runs on, while a step runs it on another,
+/// is joined: the stop returns after the run has ended and the job was let go of. The CONTROL is
+/// the stop while the run is held inside: not returned, the job standing. Turned red by a stop that
+/// returns while its job still runs, or before its runner let the job go.
+#[cfg(feature = "threads")]
+#[test]
+fn a_stop_on_another_thread_returns_after_the_run_and_the_jobs_drop() {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::mpsc::{channel, RecvTimeoutError};
+    use std::time::Duration;
+
+    let router = super::Router::start(CatchAll::None);
+    let engine = super::open(&router);
+    let held = Arc::new(());
+    let entered = Arc::new(AtomicBool::new(false));
+    let (release, released) = channel::<()>();
+    let released = Mutex::new(released);
+    let (kept, ran) = (held.clone(), entered.clone());
+    let id = engine
+        .start_ticker(
+            1,
+            Tick::shared(move || {
+                let _ = &kept;
+                ran.store(true, Ordering::SeqCst);
+                let _ = released
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(5));
+                true
+            }),
+        )
+        .expect("the engine runs periodic jobs");
+    let stepping = {
+        let (engine, entered) = (engine.clone(), entered.clone());
+        std::thread::spawn(move || {
+            while !entered.load(Ordering::SeqCst) {
+                let _ = SessionDrive::read(&*engine, false);
+            }
+        })
+    };
+    while !entered.load(Ordering::SeqCst) {
+        std::thread::yield_now();
+    }
+    let (returned, stopped) = channel::<usize>();
+    let stopping = {
+        let (engine, job) = (engine.clone(), Arc::downgrade(&held));
+        std::thread::spawn(move || {
+            engine.stop_ticker(id);
+            let _ = returned.send(job.strong_count());
+        })
+    };
+    assert_eq!(
+        stopped.recv_timeout(Duration::from_millis(200)),
+        Err(RecvTimeoutError::Timeout),
+        "CONTROL: the stop waits while the job runs"
+    );
+    assert_eq!(Arc::strong_count(&held), 2, "CONTROL: the job stands");
+    release.send(()).expect("the job waits for its release");
+    assert_eq!(
+        stopped
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the run's end woke the stop"),
+        1,
+        "the job was let go of before the stop returned"
+    );
+    stopping.join().expect("the stop returns");
+    stepping.join().expect("the step returns");
 }

@@ -40,11 +40,15 @@ publish = false
 # (SubscriberRegistry::dispatch_push) the B5a wire-RX test exercises. All
 # features here are already on in a `transport-multicast,codec-push` build, so
 # the multicast-only isolation (no transport-unicast) is unchanged.
+# `local-subscriber` puts `on` in that policy's domain, so a session opened as
+# zenoh's delivers to its own subscriber as zenoh does (the loopback test);
+# it forwards only the session core's carrier and pulls in no unicast code.
 wz-runtime-tokio = { path = "../wz-runtime-tokio", default-features = false, features = [
     "transport-multicast",
     "codec-push",
     "pubsub-allow-loop",
     "pubsub-put",
+    "local-subscriber",
 ] }
 # R311mq (B5a) — wz-session-core directly so the B5a wire-RX test can synthesize
 # the `IterationEvent` a Push Frame produces (DriverLoopOutcome::FramePayload +

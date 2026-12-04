@@ -24,6 +24,7 @@
 //! enforces by not linking `alloc`.
 
 use core::cell::RefCell;
+use core::net::Ipv4Addr;
 
 use wz::link_lwip::rx_sockets::{SessionRxPool, SESSION_RX_SLOT_SIZE};
 use wz::link_lwip::{ipv4_addr_loopback, LwipLink, LwipUdpSocket, UdpSocketPool};
@@ -31,10 +32,11 @@ use wz::runtime_coop::session_drive::{
     pump_task_cell_bytes, PumpSlots, SessionDriveConfig, SessionRole,
 };
 use wz::runtime_coop::{CoopLocalSet, CoopRuntime, CoopTime, RuntimeCell};
-use wz::session_lwip::driver::LwipUdpDriver;
+use wz::session_lwip::datagram::{lwip_ip_stack, LwipBody, LwipPump};
 use wz::session_lwip::listener::SessionListener;
-use wz::session_lwip::session_host::{OpenRefused, OpenedSession, SessionHost};
-use wz::session_lwip::{LwipLinks, LwipSessionLink};
+use wz::session_lwip::session_host::{DialRefused, OpenRefused, OpenedSession, SessionHost};
+use wz::session_lwip::LwipLinks;
+use wz_session_core::byte_cells::ByteCells;
 use wz_session_core::driver_loop::{EventSink, IterationEvent};
 use wz_session_core::entropy::EntropySource;
 use wz_session_core::session_slot::SessionSlots;
@@ -73,8 +75,10 @@ impl EventSink for AcceptorSink {
 /// the run and the fragment hook), and not a figure written beside it. An image declares its
 /// statics with it: `AcceptorStatics<C, E, { acceptor_task_cell_bytes::<C>() }>`.
 pub const fn acceptor_task_cell_bytes<C: ClockSource + 'static>() -> usize {
-    pump_task_cell_bytes::<C, LwipSessionLink<&'static LwipLink>, LwipUdpDriver, AcceptorSink>()
+    pump_task_cell_bytes::<C, LwipPump<&'static LwipLink>, LwipBody<&'static LwipLink>, AcceptorSink>(
+    )
 }
+
 /// Timers the runtime holds: the handshake and the lease deadlines of one session.
 const TIMERS: usize = 4;
 
@@ -123,11 +127,19 @@ pub struct AcceptorStatics<
     const TASK_BYTES: usize,
 > {
     runtime: RuntimeCell<C, TASKS, TASK_BYTES, TIMERS>,
-    sessions: SessionSlots<CoopRuntime<C, LwipUdpDriver>, CoopTime<C>, LwipUdpDriver, E, 1>,
-    pumps: PumpSlots<C, LwipSessionLink<&'static LwipLink>, 1, LwipUdpDriver>,
+    sessions: SessionSlots<
+        CoopRuntime<C, LwipBody<&'static LwipLink>>,
+        CoopTime<C>,
+        LwipBody<&'static LwipLink>,
+        E,
+        1,
+    >,
+    pumps: PumpSlots<C, LwipPump<&'static LwipLink>, 1, LwipBody<&'static LwipLink>>,
     listener: SessionListener<1>,
     /// The listener's socket.
     sockets: SessionRxPool<1>,
+    /// The frame buffer the session's link sends from.
+    frames: ByteCells<SESSION_RX_SLOT_SIZE, 1>,
     /// The reactive peer's socket.
     peer_sockets: UdpSocketPool<SESSION_RX_SLOT_SIZE, PEER_RX_SLOTS, 1>,
     /// The run the session's `on_event` and the peer's reactions write into.
@@ -153,6 +165,7 @@ impl<C: ClockSource + 'static, E: EntropySource + Send + 'static, const TASK_BYT
             pumps: PumpSlots::new(),
             listener: SessionListener::new(),
             sockets: SessionRxPool::new(),
+            frames: ByteCells::new(),
             peer_sockets: UdpSocketPool::new(),
             run: RefCell::new(Run::new(DataMode::WholeFrame)),
         }
@@ -207,7 +220,10 @@ where
 
     // ── The stack, the runtime and the host the session is opened by.
     let link = LwipLink::init_static();
-    let Some(runtime) = statics.runtime.start::<LwipUdpDriver>(clock_source) else {
+    let Some(runtime) = statics
+        .runtime
+        .start::<LwipBody<&'static LwipLink>>(clock_source)
+    else {
         return never_established(statics);
     };
     let local = CoopLocalSet::new(&runtime);
@@ -215,13 +231,16 @@ where
         CoopLocalSet::new(&runtime),
         &statics.sessions,
         &statics.pumps,
-        link,
+        lwip_ip_stack(
+            LwipLinks::new(link, &statics.sockets),
+            Ipv4Addr::LOCALHOST,
+            &statics.frames,
+        ),
     );
 
     // ── The acceptor: one socket, listened on. The session is built when the peer's
     //    InitSyn asks for it.
-    let links = LwipLinks::new(link, &statics.sockets);
-    let Ok(socket) = links.bind_socket(SESSION_PORT) else {
+    let Ok(socket) = host.stack().net().bind_socket(SESSION_PORT) else {
         return never_established(statics);
     };
     if statics.listener.listen(socket).is_err() {
@@ -247,7 +266,7 @@ where
     ));
     let mut entropy = Some(entropy);
     let mut on_fragment = Some(on_fragment);
-    let mut session: Option<OpenedSession<C, LwipUdpDriver>> = None;
+    let mut session: Option<OpenedSession<C, LwipBody<&'static LwipLink>>> = None;
 
     // Open the handshake: the initiator's first move. The reactive peer drives OpenSyn
     // and the application data off the acceptor's real replies.
@@ -258,14 +277,14 @@ where
         local.run_until_idle();
         statics
             .listener
-            .accept_pass(link, &mut |admission| -> Result<(), OpenRefused> {
+            .accept_pass(link, &mut |admission| -> Result<(), DialRefused> {
                 // One session is admitted: the entropy source, the parameters and the
                 // hook go into it, and a second InitSyn finds them gone and is refused
                 // as the session table having no slot for it.
                 let (Some(entropy), Some(params), Some(hook)) =
                     (entropy.take(), params.take(), on_fragment.take())
                 else {
-                    return Err(OpenRefused::SessionSlot);
+                    return Err(DialRefused::Open(OpenRefused::SessionSlot));
                 };
                 let run = &statics.run;
                 let opened = host.admit(

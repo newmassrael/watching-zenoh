@@ -934,52 +934,79 @@ impl wz_runtime_coop::session_drive::LinkWaits for WindowsWaits {
     }
 
     // A manual-reset event a waker sets: a wait names it beside the links' events. Made once for
-    // a session, and closed when the last waker of it goes.
-    #[cfg(feature = "alloc")]
-    fn wake(&self) -> Option<wz_runtime_coop::session_drive::StackWake> {
+    // a session, and closed when the session lets go of it, after every holder of its waker.
+    type Wake = EventWake;
+
+    fn wake(&self) -> Option<EventWake> {
         EventWake::made()
     }
 }
 
 /// A session's wake: an event of its own, set by a waker from any thread and reset by the wait
-/// that finds it set.
-#[cfg(feature = "alloc")]
-struct EventWake(ws::WSAEVENT);
+/// that finds it set. It owns the event and closes it when dropped; its waker is the event's handle
+/// and counts nothing ([`EVENT_WAKER`]), so it takes no memory.
+pub struct EventWake(ws::WSAEVENT);
 
-#[cfg(feature = "alloc")]
 impl EventWake {
-    /// A wake not set, with its waker; `None` when the system made no event.
-    fn made() -> Option<wz_runtime_coop::session_drive::StackWake> {
+    /// A wake not set; `None` when the system made no event.
+    fn made() -> Option<Self> {
         startup().ok()?;
         // SAFETY: no argument; a manual-reset event, not set.
         let event = unsafe { ws::WSACreateEvent() };
         if event == ws::WSA_INVALID_EVENT {
             return None;
         }
-        Some(wz_runtime_coop::session_drive::StackWake {
-            on: wz_runtime_coop::session_drive::WaitOn::Wake(event as usize),
-            waker: core::task::Waker::from(alloc::sync::Arc::new(EventWake(event))),
-        })
+        Some(Self(event))
     }
 }
 
-#[cfg(feature = "alloc")]
-impl alloc::task::Wake for EventWake {
-    fn wake(self: alloc::sync::Arc<Self>) {
-        self.wake_by_ref();
+/// Set the wake whose event is `event`.
+fn set_wake(event: ws::WSAEVENT) {
+    // SAFETY: a wake's event, which its owner closes only after every waker of it is let go of
+    // (`SessionWake::waker`).
+    unsafe { ws::WSASetEvent(event) };
+}
+
+/// The waker of an [`EventWake`]: its word is the event's handle, carried as the address of no
+/// allocation. A clone copies the word and a drop does nothing, so there is no count to keep.
+static EVENT_WAKER: core::task::RawWakerVTable = core::task::RawWakerVTable::new(
+    event_waker_clone,
+    event_waker_wake,
+    event_waker_wake,
+    event_waker_drop,
+);
+
+unsafe fn event_waker_clone(data: *const ()) -> core::task::RawWaker {
+    core::task::RawWaker::new(data, &EVENT_WAKER)
+}
+
+unsafe fn event_waker_wake(data: *const ()) {
+    set_wake(data as usize as ws::WSAEVENT);
+}
+
+unsafe fn event_waker_drop(_data: *const ()) {}
+
+impl wz_runtime_coop::session_drive::SessionWake for EventWake {
+    fn on(&self) -> wz_runtime_coop::session_drive::WaitOn {
+        wz_runtime_coop::session_drive::WaitOn::Wake(self.0 as usize)
     }
 
-    fn wake_by_ref(self: &alloc::sync::Arc<Self>) {
-        // SAFETY: the event is this wake's own, closed only by its drop.
-        unsafe { ws::WSASetEvent(self.0) };
+    fn wake(&self) {
+        set_wake(self.0);
+    }
+
+    unsafe fn waker(&self) -> core::task::Waker {
+        let word = core::ptr::null::<()>().wrapping_byte_add(self.0 as usize);
+        // SAFETY: the vtable's functions take the word as the event's handle and touch no memory
+        // through it; the caller lets go of every clone before this wake closes the event.
+        unsafe { core::task::Waker::from_raw(core::task::RawWaker::new(word, &EVENT_WAKER)) }
     }
 }
 
-#[cfg(feature = "alloc")]
 impl Drop for EventWake {
     fn drop(&mut self) {
-        // SAFETY: the last waker of the event goes, and the session that named it to its waits
-        // held one until its waits ended.
+        // SAFETY: the event is this wake's own, closed once, after the session that named it to
+        // its waits let go of every waker of it.
         unsafe { ws::WSACloseEvent(self.0) };
     }
 }
@@ -1074,7 +1101,7 @@ mod tests {
     wz_runtime_coop::with_heap_link_seams! {
         use std::io::Write as _;
         use std::time::{Duration, Instant};
-        use wz_runtime_coop::session_drive::{LinkWait, LinkWaits};
+        use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, SessionWake};
         use wz_runtime_coop::stream_link::{StreamListen, StreamSocket};
 
         /// A port on the loopback the system picked, named to a wait before any connection comes,
@@ -1124,7 +1151,7 @@ mod tests {
             let (listener, port, port_on) = named_port();
             let (_face, _far, face_on) = quiet_face(&listener, port);
             let wake = waits.wake().expect("the system makes a wake");
-            let mut set = [face_on, port_on, LinkWait::input(wake.on)];
+            let mut set = [face_on, port_on, LinkWait::input(wake.on())];
             assert!(set
                 .iter()
                 .all(|wait| matches!(wait.on, WaitOn::Event(_) | WaitOn::Wake(_))));
@@ -1147,9 +1174,10 @@ mod tests {
             let (listener, port, port_on) = named_port();
             let (_face, _far, face_on) = quiet_face(&listener, port);
             let wake = waits.wake().expect("the system makes a wake");
-            let wake_on = LinkWait::input(wake.on);
+            let wake_on = LinkWait::input(wake.on());
             let mut set = [face_on, port_on, wake_on];
-            let waker = wake.waker.clone();
+            // SAFETY: the thread that takes the waker is joined before the wake is dropped.
+            let waker = unsafe { wake.waker() };
             let waking = std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(100));
                 waker.wake();

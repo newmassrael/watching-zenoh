@@ -253,6 +253,10 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             # public site is COMPOUND -- which the census re-derives, so the
             # marker cannot rot into a permission slip.
             "codec-keep-alive",
+            # `link-dial-walk` gates the link machine's Dialing, Handshaking and Held states and
+            # their transitions (`sources/session/unicast_link.scxml`): variants and match arms
+            # of the generated module, none an item with a path of its own.
+            "link-dial-walk",
             # R2386 — `declare-final` LEFT this list. The claim was true when it
             # was written and the round that made it false is the one that
             # removed it: the feature now gates `declare_build::
@@ -403,6 +407,7 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "carries-advanced-miss-self-retract",
             "carries-scout-group-socket",
             "carries-scout-rx-verdicts",
+            "carries-scout-wildcard-ask",
             "carries-scouting-ext-read-past",
             "carries-tx-fragment-credit",
             "carries-tx-held-wait",

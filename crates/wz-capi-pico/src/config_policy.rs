@@ -73,9 +73,7 @@ use wz_session_core::policy_document::{self, PolicySet, Profile, Stated, Stateme
 #[cfg(feature = "config-document")]
 use wz_session_core::policy_document::{DocumentLayers, LimitSet, LimitStatement, StatedLimits};
 #[cfg(feature = "config-document")]
-use wz_session_core::policy_document::{
-    DocumentTransport, DOCUMENT_VERSION, EXT_MEMBER, RETIRED_MEMBER,
-};
+use wz_session_core::policy_document::{DocumentTransport, DOCUMENT_VERSION, EXT_MEMBER};
 
 #[cfg(feature = "config-policy")]
 use crate::abi::z_loaned_config_t;
@@ -330,12 +328,11 @@ impl PolicyStatements {
         use wz_session_core::policy_binding::Binding;
         let refused = POLICIES.iter().find_map(|entry| {
             let value = if entry.binding() == Binding::Build {
-                entry.values().first().copied()
+                entry.values().get(0)
             } else {
                 entry
                     .values()
                     .iter()
-                    .copied()
                     .find(|value| !entry.domain().contains(value))
             }?;
             Some((entry.id(), value))
@@ -776,10 +773,6 @@ impl DocumentRows {
             let is = |member: &str| name.as_ref().is_some_and(|name| name.is(member));
             if is(EXT_MEMBER) {
                 self.read_ext_member(lex, &mut seen_member, runtime.as_deref_mut())?;
-            } else if is(RETIRED_MEMBER) {
-                // Refused rather than stepped over as a member of zenoh's, which would drop what
-                // it states unread; the other ABIs' reader refuses it by the same name.
-                return Err(Refused);
             } else {
                 lex.skip_value(Self::MEMBER_DEPTH)?;
             }
@@ -983,7 +976,6 @@ impl DocumentRows {
             let value = entry
                 .values()
                 .iter()
-                .copied()
                 .find(|known| value.is(known))
                 .ok_or(Refused)?;
             if self.statements.holds(entry.id()) {
@@ -1494,21 +1486,22 @@ mod tests {
             .then_some(fixed)
     }
 
-    /// What a config that states nothing resolves: the build's policies, each from the build
-    /// defaults, over the limits every session of this ABI opens under
+    /// What a config that states nothing resolves: the policies a session of this ABI opens under
+    /// (`crate::session::opening_policy`, zenoh-pico's own where the build states none), no layer
+    /// over them, over the limits every session of this ABI opens under
     /// (`crate::session::opening_limits`), not the build's.
     fn stating_nothing() -> Resolved {
-        let mut resolved = Resolved::unchanged(SessionPolicy::defaults());
+        let mut resolved = Resolved::unchanged(crate::session::opening_policy());
         resolved.limits.session = crate::session::opening_limits();
         resolved
     }
 
-    /// What the resolution of a session of this ABI starts from: the build's policies and the
-    /// limits a session opens under, with no runtime's limits, which a pico session does not hold.
+    /// What the resolution of a session of this ABI starts from: the policies and the limits a
+    /// session opens under, with no runtime's limits, which a pico session does not hold.
     #[cfg(feature = "config-document")]
     fn opening_base() -> policy_document::Base {
         policy_document::Base {
-            policy: SessionPolicy::defaults(),
+            policy: crate::session::opening_policy(),
             session_limits: crate::session::opening_limits(),
             runtime_limits: None,
         }
@@ -1516,8 +1509,7 @@ mod tests {
 
     /// The `zext` members of the zenoh document `text`, gathered in their order as the members of a
     /// document of their own, or `Z_ERR_CONFIG_INVALID_VALUE` for text that is no JSON5 object. A
-    /// `zext: null` states nothing, as the zenoh-c ABI's reader of the same document takes it; a
-    /// member under the retired name is gathered whatever it holds, for the reader to refuse.
+    /// `zext: null` states nothing, as the zenoh-c ABI's reader of the same document takes it.
     #[cfg(feature = "config-document")]
     fn ext_members(text: &str) -> Result<Json5Value, ZResult> {
         let Ok(Json5Value::Object(members)) = json5::parse(text) else {
@@ -1526,10 +1518,7 @@ mod tests {
         Ok(Json5Value::Object(
             members
                 .into_iter()
-                .filter(|(key, value)| {
-                    key == RETIRED_MEMBER
-                        || (key == EXT_MEMBER && !matches!(value, Json5Value::Null))
-                })
+                .filter(|(key, value)| key == EXT_MEMBER && !matches!(value, Json5Value::Null))
                 .collect(),
         ))
     }
@@ -1596,7 +1585,10 @@ mod tests {
     fn the_open_resolves_the_snapshots_the_record_of_origins_resolves() {
         assert_eq!(
             resolve_snapshots(&PolicyStatements::none()),
-            Ok((SessionPolicy::defaults(), crate::session::opening_limits()))
+            Ok((
+                crate::session::opening_policy(),
+                crate::session::opening_limits()
+            ))
         );
         let (entry, value) = one_allowed();
         let mut config = Config::new();
@@ -1645,7 +1637,6 @@ mod tests {
             let left_out = entry
                 .values()
                 .iter()
-                .copied()
                 .find(|value| !entry.domain().contains(value))?;
             Some((entry, left_out))
         }) {
@@ -1660,7 +1651,10 @@ mod tests {
             .find(|entry| entry.binding() == Binding::Build)
         {
             assert_eq!(
-                config.policy(bound.id(), bound.values()[0]),
+                config.policy(
+                    bound.id(),
+                    bound.values().get(0).expect("a policy has a value")
+                ),
                 Z_ERR_CONFIG_INVALID_VALUE
             );
         }
@@ -1741,7 +1735,7 @@ mod tests {
         assert!(entry
             .values()
             .iter()
-            .any(|known| core::ptr::eq(*known, held)));
+            .any(|known| core::ptr::eq(known, held)));
         if standard_allowed().is_some() {
             assert_eq!(config.profile("standard"), Z_OK);
             let kept = config.state().policies.profile.expect("a profile kept");
@@ -1796,8 +1790,6 @@ mod tests {
             String::from("{ zext: { colour: \"blue\" } }"),
             String::from("{ zext: { profile: \"no-such-profile\" } }"),
             String::from("{ zext: {}, zext: {} }"),
-            String::from("{ wz: {} }"),
-            String::from("{ wz: null }"),
             policies_document(&[("no-such-policy", value)]),
             policies_document(&[(entry.id(), "no-such-value")]),
             policies_document(&[(entry.id(), value), (entry.id(), value)]),
@@ -1811,27 +1803,6 @@ mod tests {
             resolved.provenance.origin(entry.id()),
             Some(Origin::Document)
         );
-    }
-
-    /// The member is read under `zext`, and the same statements under the retired name `wz` are
-    /// refused, a `null` too, leaving the config as it was. Turned red by a door that steps over
-    /// the retired name as a member of zenoh's, or reads it as the member.
-    #[cfg(feature = "config-document")]
-    #[test]
-    fn the_document_door_reads_zext_and_refuses_the_retired_member() {
-        let (entry, value) = one_allowed();
-        let mut config = Config::new();
-        let taken = policies_document(&[(entry.id(), value)]);
-        assert!(taken.contains("zext:"), "{taken}");
-        assert_eq!(config.document(&taken), Z_OK);
-        let retired = taken.replace("zext:", "wz:");
-        assert_eq!(
-            config.document(&retired),
-            Z_ERR_CONFIG_INVALID_VALUE,
-            "{retired}"
-        );
-        assert_eq!(config.document("{ wz: null }"), Z_ERR_CONFIG_INVALID_VALUE);
-        assert_eq!(entry.value_in(&config.resolved().policy), value);
     }
 
     /// The document door takes the version this build reads and refuses any other, and takes
@@ -2131,7 +2102,7 @@ mod tests {
         assert!(entry
             .values()
             .iter()
-            .any(|known| core::ptr::eq(*known, statement)));
+            .any(|known| core::ptr::eq(known, statement)));
         assert_eq!(
             document.limits.value_of("MAX_SUBSCRIPTIONS"),
             Some(LimitValue::Integer(1))
@@ -2163,12 +2134,11 @@ mod tests {
             "key-ids",
             "owned-address",
             EXT_MEMBER,
-            RETIRED_MEMBER,
             UNBOUNDED,
         ];
         let policies = POLICIES
             .iter()
-            .flat_map(|entry| core::iter::once(entry.id()).chain(entry.values().iter().copied()));
+            .flat_map(|entry| core::iter::once(entry.id()).chain(entry.values()));
         let known = members
             .into_iter()
             .chain(DocumentTransport::IDS)
@@ -2319,7 +2289,7 @@ mod tests {
         );
         assert_eq!(
             other.value_in(&resolved.policy),
-            other.value_in(&SessionPolicy::defaults())
+            other.value_in(&crate::session::opening_policy())
         );
         let mut reversed = Config::new();
         assert_eq!(reversed.document(&replacing), Z_OK);
@@ -2518,9 +2488,6 @@ mod tests {
             "{ zext: { policies: {}, policies: {} } }",
             "{ zext: { other: 1 } }",
             "{ zext: {} } {}",
-            "{ wz: {} }",
-            "{ wz: null }",
-            "{ zext: {}, wz: { limits: {} } }",
             "{ zext: { transport: \"system\" } }",
             "{ zext: { version: 2 } }",
             "{ zext: { \"key-ids\": { dictionary: [ { id: 1, key: \"lab/a\" } ] } } }",
@@ -2738,17 +2705,28 @@ mod tests {
 #[cfg(test)]
 mod build_default_tests {
     use super::PolicyStatements;
-    use wz_session_core::policy::SessionPolicy;
+    use wz_session_core::policy::{HandshakeCookie, Original, SessionPolicy};
+    use wz_session_core::policy_binding::PolicyValue;
 
-    /// A config that states nothing opens under the build's policies and the limits a session of
-    /// this ABI opens under: through the resolver in a build with the doors, and with no resolver
-    /// in one without them, so the two builds open such a config alike.
+    /// A config that states nothing opens under the policies and the limits a session of this ABI
+    /// opens under: through the resolver in a build with the doors, and with no resolver in one
+    /// without them, so the two builds open such a config alike. Each policy is zenoh-pico's own
+    /// where the build states none and its domain holds it, the build's otherwise.
     #[test]
     fn a_config_that_states_nothing_opens_under_the_builds_policies_and_limits() {
+        let opened = SessionPolicy::of_original(Original::ZenohPico);
         assert_eq!(
             crate::session::resolve_snapshots(&PolicyStatements::none()),
-            Ok((SessionPolicy::defaults(), crate::session::opening_limits()))
+            Ok((opened, crate::session::opening_limits()))
         );
+        let mut build = SessionPolicy::defaults();
+        assert!(build
+            .select_handshake_cookie(opened.handshake_cookie())
+            .is_ok());
+        assert_eq!(opened, build, "every other policy is the build's");
+        if HandshakeCookie::DOMAIN.contains(HandshakeCookie::Fixed) && !HandshakeCookie::STATED {
+            assert_eq!(opened.handshake_cookie(), HandshakeCookie::Fixed);
+        }
     }
 
     /// Without the doors a config holds nothing of its policies.

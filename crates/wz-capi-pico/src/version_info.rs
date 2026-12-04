@@ -267,7 +267,7 @@ mod tests {
             info,
             zext_version_info_t {
                 struct_size: size_of::<zext_version_info_t>(),
-                abi_major: 1,
+                abi_major: WZ_CAPI_PICO_ABI_MAJOR,
                 revision: WZ_CAPI_PICO_ABI_REVISION,
                 layout: LAYOUT,
                 engine: ENGINE,

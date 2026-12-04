@@ -28,9 +28,11 @@ use wz_session_core::link_settings::LinkCarrier;
 
 use crate::group_transport::EitherGroup;
 use crate::link_cells::{CellRef, CountKind};
+#[cfg(feature = "link-settings")]
+use crate::session_drive::StackWake;
 use crate::session_drive::{
     Dialled, DynLink, DynSink, LinkListener, LinkOpenError, LinkWait, LinkWaits, Locator,
-    OpenedLink, PendingDial, PortOpen, SessionDatagramLink, SessionLinks, SharedPump, StackWake,
+    OpenedLink, PendingDial, PortOpen, SessionDatagramLink, SessionLinks, SessionWake, SharedPump,
     WaitOn,
 };
 
@@ -122,8 +124,36 @@ pub enum EitherWaits<V, W> {
     Both(BothWaits<V, W>),
 }
 
-/// A wake a stack made, kept to be handed out again ([`StackWake`]), and whether the program's
-/// links wake it as well (`LinkWaits::wake_beside`).
+/// A wake a stack made, under a count of its own: the program's links keep a waker of it for as
+/// long as the program holds them (`LinkWaits::wake_beside`), past the session that waits on it,
+/// so it is let go of, and the handles it owns closed, with the last waker of it, as `Arc`'s waker
+/// keeps what it wakes. A stack's own waker of it may count nothing (`SessionWake::waker`), which
+/// no holder past the wake may keep.
+#[cfg(feature = "link-settings")]
+struct Counted<V>(V);
+
+#[cfg(feature = "link-settings")]
+impl<V: SessionWake + 'static> alloc::task::Wake for Counted<V> {
+    fn wake(self: alloc::sync::Arc<Self>) {
+        self.0.wake();
+    }
+
+    fn wake_by_ref(self: &alloc::sync::Arc<Self>) {
+        self.0.wake();
+    }
+}
+
+/// `wake` under a count of its own ([`Counted`]), as a wake whose waker owns what it wakes.
+#[cfg(feature = "link-settings")]
+fn counted<V: SessionWake + 'static>(wake: V) -> StackWake {
+    StackWake {
+        on: wake.on(),
+        waker: Waker::from(alloc::sync::Arc::new(Counted(wake))),
+    }
+}
+
+/// A wake a stack made, counted and kept to be handed out again ([`StackWake`]), and whether the
+/// program's links wake it as well (`LinkWaits::wake_beside`).
 #[cfg(feature = "link-settings")]
 #[derive(Clone)]
 struct SharedWake {
@@ -181,6 +211,7 @@ impl<V: LinkWaits, W: LinkWaits> BothWaits<V, W> {
     /// the links of both is a look bounded at a millisecond.
     pub fn new(system: V, program: W) -> Self {
         let wake = system.wake().map(|wake| {
+            let wake = counted(wake);
             let chained = program.wake_beside(&wake.waker);
             SharedWake {
                 on: wake.on,
@@ -294,15 +325,18 @@ impl<V: LinkWaits, W: LinkWaits> LinkWaits for BothWaits<V, W> {
         }
     }
 
+    type Wake = StackWake;
+
     // The one wake made for both stacks, which the program's links wake as well: the session's
-    // wake, so a wait that names it parks on nothing more.
+    // wake, so a wait that names it parks on nothing more. Counted, as the one the program's links
+    // keep is, so it outlives the session while they hold it.
     fn wake(&self) -> Option<StackWake> {
         match &self.wake {
             Some(wake) => Some(StackWake {
                 on: wake.on,
                 waker: wake.waker.clone(),
             }),
-            None => self.system.wake(),
+            None => self.system.wake().map(counted),
         }
     }
 }
@@ -500,16 +534,61 @@ impl<V: LinkWaits, W: LinkWaits> LinkWaits for EitherWaits<V, W> {
         on_waits!(self, waits => waits.wait_room(on, timeout_us))
     }
 
-    fn wake(&self) -> Option<StackWake> {
-        on_waits!(self, waits => waits.wake())
-    }
-
     fn wake_beside(&self, waker: &core::task::Waker) -> bool {
         on_waits!(self, waits => waits.wake_beside(waker))
     }
 
     fn any_ready(&self, on: &[LinkWait]) -> bool {
         on_waits!(self, waits => waits.any_ready(on))
+    }
+
+    type Wake = EitherWake<V::Wake, W::Wake>;
+
+    fn wake(&self) -> Option<Self::Wake> {
+        match self {
+            EitherWaits::Left(waits) => waits.wake().map(EitherWake::Left),
+            EitherWaits::Right(waits) => waits.wake().map(EitherWake::Right),
+            #[cfg(feature = "link-settings")]
+            EitherWaits::Both(waits) => waits.wake().map(EitherWake::Both),
+        }
+    }
+}
+
+/// The wake of [`EitherWaits`]: the chosen stack's, or the one wake of both.
+pub enum EitherWake<V, W> {
+    /// The first stack's wake.
+    Left(V),
+    /// The second stack's wake.
+    Right(W),
+    /// The system's wake both stacks' links wake (`BothWaits`), held by a count of its own.
+    #[cfg(feature = "link-settings")]
+    Both(StackWake),
+}
+
+/// `$body` on whichever wake `$value` of [`EitherWake`] holds, bound to `$wake`.
+macro_rules! on_wake {
+    ($value:expr, $wake:ident => $body:expr) => {
+        match $value {
+            EitherWake::Left($wake) => $body,
+            EitherWake::Right($wake) => $body,
+            #[cfg(feature = "link-settings")]
+            EitherWake::Both($wake) => $body,
+        }
+    };
+}
+
+impl<V: SessionWake, W: SessionWake> SessionWake for EitherWake<V, W> {
+    fn on(&self) -> WaitOn {
+        on_wake!(self, wake => wake.on())
+    }
+
+    fn wake(&self) {
+        on_wake!(self, wake => wake.wake())
+    }
+
+    unsafe fn waker(&self) -> core::task::Waker {
+        // SAFETY: the caller's contract, which is the held wake's.
+        on_wake!(self, wake => unsafe { wake.waker() })
     }
 }
 
@@ -914,6 +993,8 @@ mod tests {
     #[derive(Default)]
     struct Registers(core::sync::atomic::AtomicUsize);
     impl LinkWaits for Registers {
+        type Wake = crate::session_drive::StackWake;
+
         fn wait(&self, _on: &[LinkWait], _timeout_ms: u32) {}
         fn wait_room(&self, _on: WaitOn, _timeout_us: u64) -> bool {
             true
@@ -981,6 +1062,8 @@ mod tests {
     #[derive(Clone, Copy)]
     struct Room<const ROOM: bool>;
     impl<const ROOM: bool> LinkWaits for Room<ROOM> {
+        type Wake = crate::session_drive::StackWake;
+
         fn wait(&self, _on: &[LinkWait], _timeout_ms: u32) {}
         fn wait_room(&self, _on: WaitOn, _timeout_us: u64) -> bool {
             ROOM
@@ -1348,12 +1431,28 @@ mod tests {
         /// Every wait asked of a stack's waits, with its time.
         type Told = Vec<(Vec<LinkWait>, u32)>;
 
+        /// How many times a wake of [`Kept`]'s was woken.
+        #[derive(Default)]
+        struct Woken(core::sync::atomic::AtomicUsize);
+
+        impl std::task::Wake for Woken {
+            fn wake(self: Arc<Self>) {
+                self.wake_by_ref();
+            }
+
+            fn wake_by_ref(self: &Arc<Self>) {
+                self.0.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
+            }
+        }
+
         /// Waits that keep every wait asked of them and wait for nothing: whether they make a
-        /// wake, take one beside their links, and find their links ready or with room.
+        /// wake, take one beside their links, and find their links ready or with room. Each wake
+        /// they make counts its wakes in `woken`, and its waker holds `woken`.
         #[derive(Clone, Default)]
         struct Kept {
             told: Arc<Mutex<Told>>,
             beside: Arc<Mutex<Option<Waker>>>,
+            woken: Arc<Woken>,
             makes_wake: bool,
             chains: bool,
             ready: bool,
@@ -1366,6 +1465,8 @@ mod tests {
         }
 
         impl LinkWaits for Kept {
+            type Wake = StackWake;
+
             fn wait(&self, on: &[LinkWait], timeout_ms: u32) {
                 self.told.lock().unwrap().push((on.to_vec(), timeout_ms));
             }
@@ -1375,7 +1476,7 @@ mod tests {
             fn wake(&self) -> Option<StackWake> {
                 self.makes_wake.then(|| StackWake {
                     on: WAKE,
-                    waker: Waker::noop().clone(),
+                    waker: Waker::from(Arc::clone(&self.woken)),
                 })
             }
             fn wake_beside(&self, waker: &Waker) -> bool {
@@ -1411,13 +1512,13 @@ mod tests {
         fn a_wait_over_both_parks_on_the_systems_wake_in_a_lent_place() {
             let (system, program) = (system(), program());
             let waits = BothWaits::new(system.clone(), program.clone());
-            assert!(
-                program
-                    .beside
-                    .lock()
-                    .unwrap()
-                    .as_ref()
-                    .is_some_and(|waker| waker.will_wake(Waker::noop())),
+            let beside = program.beside.lock().unwrap().clone();
+            beside
+                .expect("the program's links keep a waker beside theirs")
+                .wake();
+            assert_eq!(
+                system.woken.0.load(core::sync::atomic::Ordering::SeqCst),
+                1,
                 "the program's links wake the system's wake"
             );
             let mut on = [LinkWait::input(SOCKET), LinkWait::input(PROGRAM)];
@@ -1439,6 +1540,42 @@ mod tests {
                 "the program's are asked, not waited on"
             );
             assert_eq!(waits.wake().map(|wake| wake.on), Some(WAKE));
+        }
+
+        /// The system's wake the program's links keep a waker of stands while they keep it, past
+        /// the waits and the session's wake, and goes with the last of them. Turned red by waits
+        /// that hold the system's wake themselves and hand the program a waker of it that counts
+        /// nothing (`SessionWake::waker`): the wake would go with the waits.
+        #[test]
+        fn the_wake_the_programs_links_keep_goes_with_the_last_holder() {
+            let (system, program) = (system(), program());
+            let waits = BothWaits::new(system.clone(), program.clone());
+            let wake = waits.wake().expect("the system makes a wake");
+            drop(waits);
+            drop(wake);
+            assert_eq!(
+                Arc::strong_count(&system.woken),
+                2,
+                "the test's waits and the wake the program's links keep"
+            );
+            let beside = program
+                .beside
+                .lock()
+                .unwrap()
+                .take()
+                .expect("the program's links keep a waker beside theirs");
+            beside.wake_by_ref();
+            assert_eq!(
+                system.woken.0.load(core::sync::atomic::Ordering::SeqCst),
+                1,
+                "it still wakes the system's wake"
+            );
+            drop(beside);
+            assert_eq!(
+                Arc::strong_count(&system.woken),
+                1,
+                "the last holder let the wake go"
+            );
         }
 
         /// A link of the program's with what it waits for ends the wait before it parks; the

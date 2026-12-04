@@ -25,7 +25,7 @@ use crate::policy_binding::{
     default_is_allowed, Binding, Bound, Domain, Mutability, OutsideDomain, PolicyEntry,
     PolicyField, PolicyValue, Scope, Wire,
 };
-use crate::policy_document::{Profile, Statement};
+use crate::policy_document::{PolicySet, Profile, Statement};
 
 /// What `WZ_POLICY_DOMAINS` states: whether an allowance the build does not state keeps
 /// only the build default, else whether the target has no operating system or nothing in
@@ -1109,6 +1109,54 @@ impl Default for WriteFilterScope {
     }
 }
 
+/// An upstream implementation an ABI stands in for: the sessions that ABI opens start from
+/// that implementation's own behaviour ([`SessionPolicy::of_original`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Original {
+    /// `zenoh-pico`.
+    ZenohPico,
+    /// `zenoh-c`.
+    ZenohC,
+    /// `zenoh`.
+    Zenoh,
+}
+
+impl Original {
+    /// The original as the declaration names it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::ZenohPico => "zenoh-pico",
+            Self::ZenohC => "zenoh-c",
+            Self::Zenoh => "zenoh",
+        }
+    }
+}
+
+/// Each policy whose value in an original's own build is not its declared default: the
+/// policy, the original and that value.
+pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
+    ("handshake-cookie", Original::ZenohPico, "fixed"),
+    ("local-subscriber", Original::ZenohC, "on"),
+    ("local-subscriber", Original::Zenoh, "on"),
+    ("local-queryable", Original::ZenohC, "on"),
+    ("local-queryable", Original::Zenoh, "on"),
+    ("scout-wildcard-ask", Original::ZenohC, "on"),
+    ("scout-wildcard-ask", Original::Zenoh, "on"),
+    ("interest-future", Original::ZenohC, "on"),
+    ("interest-future", Original::Zenoh, "on"),
+    ("interest-answer", Original::ZenohC, "on"),
+    ("interest-answer", Original::Zenoh, "on"),
+];
+
+/// The value `original`'s own build gives the policy named `policy` where it is not the
+/// policy's declared default; `None` where it is, or where no policy is so named.
+pub fn original_default(policy: &str, original: Original) -> Option<&'static str> {
+    ORIGINAL_DEFAULTS
+        .iter()
+        .find(|(id, of, _)| *id == policy && *of == original)
+        .map(|(_, _, value)| *value)
+}
+
 /// The value of every policy, as one snapshot: what a creator resolved and handed the machines of
 /// its scope. A machine reads a policy only through the accessor of its field, never from the
 /// build. Each value lies inside the build's domain of its policy ([`PolicyValue::DOMAIN`]), and a
@@ -1295,6 +1343,10 @@ pub struct SessionPolicy {
     /// on those alone and fails with none (`vendor/zenoh-pico/src/session/scout.c` @
     /// `return _z_scout_links_size(&scout->_links) > 0 ? _Z_RES_OK : _Z_ERR_TRANSPORT_OPEN_FAILED;`).
     scout_group_socket: ScoutGroupSocketBound,
+    /// `scout-wildcard-ask`. Upstream: zenoh-pico's scout opens a link per interface and
+    /// fails with none (`vendor/zenoh-pico/src/session/scout.c` @
+    /// `return _z_scout_links_size(&scout->_links) > 0 ? _Z_RES_OK : _Z_ERR_TRANSPORT_OPEN_FAILED;`).
+    scout_wildcard_ask: ScoutWildcardAskBound,
     /// `scout-rx-verdicts`. Upstream: zenoh-pico's scout answers one error code for a
     /// datagram it does not take as a Hello and logs one line
     /// (`vendor/zenoh-pico/src/session/scout.c` @ `ret = _Z_ERR_MESSAGE_UNEXPECTED;`).
@@ -1407,6 +1459,7 @@ impl SessionPolicy {
             advanced_time_grammar: Bound::build_default(),
             advanced_miss_self_retract: Bound::build_default(),
             scout_group_socket: Bound::build_default(),
+            scout_wildcard_ask: Bound::build_default(),
             scout_rx_verdicts: Bound::build_default(),
             scouting_ext_read_past: Bound::build_default(),
             tx_fragment_credit: Bound::build_default(),
@@ -1428,6 +1481,21 @@ impl SessionPolicy {
     /// does not call it; it reads the snapshot its creator handed it.
     pub const fn defaults() -> Self {
         Self::from_build()
+    }
+
+    /// The snapshot an ABI that stands in for `original` opens its sessions from: each policy
+    /// at that original's own value where it has one the build's domain holds and the build's
+    /// environment states none (the policy's `of_original`), else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        Self {
+            handshake_cookie: Bound::inside(HandshakeCookie::of_original(original)),
+            local_subscriber: Bound::inside(LocalSubscriber::of_original(original)),
+            local_queryable: Bound::inside(LocalQueryable::of_original(original)),
+            scout_wildcard_ask: Bound::inside(ScoutWildcardAsk::of_original(original)),
+            interest_future: Bound::inside(InterestFuture::of_original(original)),
+            interest_answer: Bound::inside(InterestAnswer::of_original(original)),
+            ..Self::from_build()
+        }
     }
 
     /// `multicast-loopback` as this snapshot holds it.
@@ -2029,6 +2097,20 @@ impl SessionPolicy {
         Ok(())
     }
 
+    /// `scout-wildcard-ask` as this snapshot holds it: `true` for `on`.
+    pub const fn scout_wildcard_ask(&self) -> bool {
+        self.scout_wildcard_ask.get().is_on()
+    }
+
+    /// Selects `scout-wildcard-ask`, when the build's domain holds `value`.
+    pub fn select_scout_wildcard_ask(
+        &mut self,
+        value: ScoutWildcardAsk,
+    ) -> Result<(), OutsideDomain<ScoutWildcardAsk>> {
+        self.scout_wildcard_ask = Bound::select(value)?;
+        Ok(())
+    }
+
     /// `scout-rx-verdicts` as this snapshot holds it: `true` for `on`.
     pub const fn scout_rx_verdicts(&self) -> bool {
         self.scout_rx_verdicts.get().is_on()
@@ -2239,6 +2321,7 @@ impl PolicyValue for MulticastLoopback {
     const POLICY: &'static str = "multicast-loopback";
     const ALL: &'static [Self] = &[Self::OsDefault, Self::On, Self::Off];
     const IDS: &'static [&'static str] = &["os-default", "on", "off"];
+    const NAMES: &'static str = "multicast-loopback\0os-default\0on\0off";
     const DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_MULTICAST_LOOPBACK_ALLOWS_OS_DEFAULT"),
@@ -2346,6 +2429,7 @@ impl PolicyValue for TxNoProgressDeadline {
     const POLICY: &'static str = "tx-no-progress-deadline";
     const ALL: &'static [Self] = &[Self::Off, Self::On];
     const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "tx-no-progress-deadline\0off\0on";
     const DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_TX_NO_PROGRESS_DEADLINE_ALLOWS_OFF"),
@@ -2452,6 +2536,7 @@ impl PolicyValue for TxExpiryKeepsSession {
     const POLICY: &'static str = "tx-expiry-keeps-session";
     const ALL: &'static [Self] = &[Self::Off, Self::On];
     const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "tx-expiry-keeps-session\0off\0on";
     const DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_TX_EXPIRY_KEEPS_SESSION_ALLOWS_OFF"),
@@ -2558,6 +2643,7 @@ impl PolicyValue for DeclarationSyncPacing {
     const POLICY: &'static str = "declaration-sync-pacing";
     const ALL: &'static [Self] = &[Self::Off, Self::On];
     const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "declaration-sync-pacing\0off\0on";
     const DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_DECLARATION_SYNC_PACING_ALLOWS_OFF"),
@@ -2664,6 +2750,7 @@ impl PolicyValue for DatagramFragmentPacing {
     const POLICY: &'static str = "datagram-fragment-pacing";
     const ALL: &'static [Self] = &[Self::Off, Self::On];
     const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "datagram-fragment-pacing\0off\0on";
     const DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_DATAGRAM_FRAGMENT_PACING_ALLOWS_OFF"),
@@ -2771,6 +2858,7 @@ impl PolicyValue for MulticastLinkRequiresIface {
     const POLICY: &'static str = "multicast-link-requires-iface";
     const ALL: &'static [Self] = &[Self::Off, Self::On];
     const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "multicast-link-requires-iface\0off\0on";
     const DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_MULTICAST_LINK_REQUIRES_IFACE_ALLOWS_OFF"),
@@ -2831,6 +2919,8 @@ impl PolicyValue for ReliableGapReconnect {
         "always",
         "until-declarations-synced-when-begun",
     ];
+    const NAMES: &'static str =
+        "reliable-gap-reconnect\0off\0until-declarations-synced\0always\0until-declarations-synced-when-begun";
     const DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_RELIABLE_GAP_RECONNECT_ALLOWS_OFF"),
@@ -2941,6 +3031,7 @@ impl PolicyValue for EntityLinkRestriction {
     const POLICY: &'static str = "entity-link-restriction";
     const ALL: &'static [Self] = &[Self::Off, Self::On];
     const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "entity-link-restriction\0off\0on";
     const DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_ENTITY_LINK_RESTRICTION_ALLOWS_OFF"),
@@ -3047,6 +3138,7 @@ impl PolicyValue for TargetedQuery {
     const POLICY: &'static str = "targeted-query";
     const ALL: &'static [Self] = &[Self::Off, Self::On];
     const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "targeted-query\0off\0on";
     const DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_TARGETED_QUERY_ALLOWS_OFF"),
@@ -3153,6 +3245,7 @@ impl PolicyValue for TargetedPublication {
     const POLICY: &'static str = "targeted-publication";
     const ALL: &'static [Self] = &[Self::Off, Self::On];
     const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "targeted-publication\0off\0on";
     const DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_TARGETED_PUBLICATION_ALLOWS_OFF"),
@@ -3260,6 +3353,7 @@ impl PolicyValue for PublisherAdmissionRetry {
     const POLICY: &'static str = "publisher-admission-retry";
     const ALL: &'static [Self] = &[Self::Off, Self::On];
     const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "publisher-admission-retry\0off\0on";
     const DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_PUBLISHER_ADMISSION_RETRY_ALLOWS_OFF"),
@@ -3366,6 +3460,7 @@ impl PolicyValue for MultiRouteAtomicTx {
     const POLICY: &'static str = "multi-route-atomic-tx";
     const ALL: &'static [Self] = &[Self::Off, Self::On];
     const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "multi-route-atomic-tx\0off\0on";
     const DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_MULTI_ROUTE_ATOMIC_TX_ALLOWS_OFF"),
@@ -3472,6 +3567,7 @@ impl PolicyValue for EntityTimestampOptIn {
     const POLICY: &'static str = "entity-timestamp-opt-in";
     const ALL: &'static [Self] = &[Self::Off, Self::On];
     const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "entity-timestamp-opt-in\0off\0on";
     const DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_ENTITY_TIMESTAMP_OPT_IN_ALLOWS_OFF"),
@@ -3578,6 +3674,7 @@ impl PolicyValue for ReplyAutoTimestamp {
     const POLICY: &'static str = "reply-auto-timestamp";
     const ALL: &'static [Self] = &[Self::Off, Self::On];
     const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "reply-auto-timestamp\0off\0on";
     const DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_REPLY_AUTO_TIMESTAMP_ALLOWS_OFF"),
@@ -3628,6 +3725,7 @@ impl PolicyValue for SubscriberOverload {
     const POLICY: &'static str = "subscriber-overload";
     const ALL: &'static [Self] = &[Self::Block, Self::Reject, Self::KeepLatest];
     const IDS: &'static [&'static str] = &["block", "reject", "keep-latest"];
+    const NAMES: &'static str = "subscriber-overload\0block\0reject\0keep-latest";
     const DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_SUBSCRIBER_OVERLOAD_ALLOWS_BLOCK"),
@@ -3679,6 +3777,7 @@ impl PolicyValue for KeySet {
     const POLICY: &'static str = "key-set";
     const ALL: &'static [Self] = &[Self::Open, Self::Closed];
     const IDS: &'static [&'static str] = &["open", "closed"];
+    const NAMES: &'static str = "key-set\0open\0closed";
     const DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_KEY_SET_ALLOWS_OPEN"),
@@ -3729,6 +3828,7 @@ impl PolicyValue for SnResolution {
     const POLICY: &'static str = "sn-resolution";
     const ALL: &'static [Self] = &[Self::Bits32, Self::Bits8, Self::Bits16, Self::Bits64];
     const IDS: &'static [&'static str] = &["bits-32", "bits-8", "bits-16", "bits-64"];
+    const NAMES: &'static str = "sn-resolution\0bits-32\0bits-8\0bits-16\0bits-64";
     const DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_SN_RESOLUTION_ALLOWS_BITS_32"),
@@ -3781,6 +3881,7 @@ impl PolicyValue for SupervisionAfterExpiry {
     const POLICY: &'static str = "supervision-after-expiry";
     const ALL: &'static [Self] = &[Self::Latch, Self::Rearm];
     const IDS: &'static [&'static str] = &["latch", "rearm"];
+    const NAMES: &'static str = "supervision-after-expiry\0latch\0rearm";
     const DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_SUPERVISION_AFTER_EXPIRY_ALLOWS_LATCH"),
@@ -3831,6 +3932,7 @@ impl PolicyValue for E2eSupervisionNotify {
     const POLICY: &'static str = "e2e-supervision-notify";
     const ALL: &'static [Self] = &[Self::StatusOnly, Self::LastValue];
     const IDS: &'static [&'static str] = &["status-only", "last-value"];
+    const NAMES: &'static str = "e2e-supervision-notify\0status-only\0last-value";
     const DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_E2E_SUPERVISION_NOTIFY_ALLOWS_STATUS_ONLY"),
@@ -3881,6 +3983,7 @@ impl PolicyValue for ReplayReplyShape {
     const POLICY: &'static str = "replay-reply-shape";
     const ALL: &'static [Self] = &[Self::FramePerSample, Self::Segmented];
     const IDS: &'static [&'static str] = &["frame-per-sample", "segmented"];
+    const NAMES: &'static str = "replay-reply-shape\0frame-per-sample\0segmented";
     const DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_REPLAY_REPLY_SHAPE_ALLOWS_FRAME_PER_SAMPLE"),
@@ -3987,6 +4090,7 @@ impl PolicyValue for ReplayServeHoldsSends {
     const POLICY: &'static str = "replay-serve-holds-sends";
     const ALL: &'static [Self] = &[Self::Off, Self::On];
     const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "replay-serve-holds-sends\0off\0on";
     const DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_REPLAY_SERVE_HOLDS_SENDS_ALLOWS_OFF"),
@@ -4037,6 +4141,7 @@ impl PolicyValue for ReplayLiveBeforeAnswer {
     const POLICY: &'static str = "replay-live-before-answer";
     const ALL: &'static [Self] = &[Self::Deliver, Self::HoldBack];
     const IDS: &'static [&'static str] = &["deliver", "hold-back"];
+    const NAMES: &'static str = "replay-live-before-answer\0deliver\0hold-back";
     const DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_REPLAY_LIVE_BEFORE_ANSWER_ALLOWS_DELIVER"),
@@ -4087,6 +4192,7 @@ impl PolicyValue for EventRingFull {
     const POLICY: &'static str = "event-ring-full";
     const ALL: &'static [Self] = &[Self::OverwriteOldest, Self::DropNewest];
     const IDS: &'static [&'static str] = &["overwrite-oldest", "drop-newest"];
+    const NAMES: &'static str = "event-ring-full\0overwrite-oldest\0drop-newest";
     const DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_EVENT_RING_FULL_ALLOWS_OVERWRITE_OLDEST"),
@@ -4137,6 +4243,7 @@ impl PolicyValue for ClockQualityStamping {
     const POLICY: &'static str = "clock-quality-stamping";
     const ALL: &'static [Self] = &[Self::Always, Self::TrustedOnly];
     const IDS: &'static [&'static str] = &["always", "trusted-only"];
+    const NAMES: &'static str = "clock-quality-stamping\0always\0trusted-only";
     const DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_CLOCK_QUALITY_STAMPING_ALLOWS_ALWAYS"),
@@ -4187,6 +4294,7 @@ impl PolicyValue for RoutingFaceDrive {
     const POLICY: &'static str = "routing-face-drive";
     const ALL: &'static [Self] = &[Self::TaskPerFace, Self::OneTask];
     const IDS: &'static [&'static str] = &["task-per-face", "one-task"];
+    const NAMES: &'static str = "routing-face-drive\0task-per-face\0one-task";
     const DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_ROUTING_FACE_DRIVE_ALLOWS_TASK_PER_FACE"),
@@ -4237,6 +4345,7 @@ impl PolicyValue for RoutingTableSharing {
     const POLICY: &'static str = "routing-table-sharing";
     const ALL: &'static [Self] = &[Self::Rwlock, Self::Snapshot];
     const IDS: &'static [&'static str] = &["rwlock", "snapshot"];
+    const NAMES: &'static str = "routing-table-sharing\0rwlock\0snapshot";
     const DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_ROUTING_TABLE_SHARING_ALLOWS_RWLOCK"),
@@ -4287,6 +4396,7 @@ impl PolicyValue for ReassemblyPoolOverflow {
     const POLICY: &'static str = "reassembly-pool-overflow";
     const ALL: &'static [Self] = &[Self::Reject, Self::DiagnosticEvent, Self::OldestWins];
     const IDS: &'static [&'static str] = &["reject", "diagnostic-event", "oldest-wins"];
+    const NAMES: &'static str = "reassembly-pool-overflow\0reject\0diagnostic-event\0oldest-wins";
     const DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_REASSEMBLY_POOL_OVERFLOW_ALLOWS_REJECT"),
@@ -4338,6 +4448,7 @@ impl PolicyValue for LinkTieOrder {
     const POLICY: &'static str = "link-tie-order";
     const ALL: &'static [Self] = &[Self::ZidNumber, Self::ZidBytes];
     const IDS: &'static [&'static str] = &["zid-number", "zid-bytes"];
+    const NAMES: &'static str = "link-tie-order\0zid-number\0zid-bytes";
     const DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_LINK_TIE_ORDER_ALLOWS_ZID_NUMBER"),
@@ -4388,6 +4499,7 @@ impl PolicyValue for QueryUnanswerableFinal {
     const POLICY: &'static str = "query-unanswerable-final";
     const ALL: &'static [Self] = &[Self::None, Self::EmptyFinal];
     const IDS: &'static [&'static str] = &["none", "empty-final"];
+    const NAMES: &'static str = "query-unanswerable-final\0none\0empty-final";
     const DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_QUERY_UNANSWERABLE_FINAL_ALLOWS_NONE"),
@@ -4438,6 +4550,7 @@ impl PolicyValue for ZidDerivation {
     const POLICY: &'static str = "zid-derivation";
     const ALL: &'static [Self] = &[Self::Random, Self::AddressPorts];
     const IDS: &'static [&'static str] = &["random", "address-ports"];
+    const NAMES: &'static str = "zid-derivation\0random\0address-ports";
     const DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_ZID_DERIVATION_ALLOWS_RANDOM"),
@@ -4488,6 +4601,7 @@ impl PolicyValue for HandshakeStrayMessage {
     const POLICY: &'static str = "handshake-stray-message";
     const ALL: &'static [Self] = &[Self::Fail, Self::Ignore, Self::IgnoreAndReplay];
     const IDS: &'static [&'static str] = &["fail", "ignore", "ignore-and-replay"];
+    const NAMES: &'static str = "handshake-stray-message\0fail\0ignore\0ignore-and-replay";
     const DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_HANDSHAKE_STRAY_MESSAGE_ALLOWS_FAIL"),
@@ -4539,6 +4653,7 @@ impl PolicyValue for HandshakeCookie {
     const POLICY: &'static str = "handshake-cookie";
     const ALL: &'static [Self] = &[Self::Stateless, Self::Fixed];
     const IDS: &'static [&'static str] = &["stateless", "fixed"];
+    const NAMES: &'static str = "handshake-cookie\0stateless\0fixed";
     const DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_HANDSHAKE_COOKIE_ALLOWS_STATELESS"),
@@ -4559,6 +4674,27 @@ impl PolicyValue for HandshakeCookie {
 
     fn index(self) -> usize {
         self as usize
+    }
+}
+
+impl HandshakeCookie {
+    /// Whether the build's environment states `handshake-cookie` (`WZ_POLICY_HANDSHAKE_COOKIE`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_HANDSHAKE_COOKIE").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohPico => Self::Fixed,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
     }
 }
 
@@ -4589,6 +4725,7 @@ impl PolicyValue for KeyWireForm {
     const POLICY: &'static str = "key-wire-form";
     const ALL: &'static [Self] = &[Self::Declared, Self::Shared, Self::Literal];
     const IDS: &'static [&'static str] = &["declared", "shared", "literal"];
+    const NAMES: &'static str = "key-wire-form\0declared\0shared\0literal";
     const DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_KEY_WIRE_FORM_ALLOWS_DECLARED"),
@@ -4640,6 +4777,7 @@ impl PolicyValue for HeldPublishDrop {
     const POLICY: &'static str = "held-publish-drop";
     const ALL: &'static [Self] = &[Self::HeldFaces, Self::EveryFace];
     const IDS: &'static [&'static str] = &["held-faces", "every-face"];
+    const NAMES: &'static str = "held-publish-drop\0held-faces\0every-face";
     const DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_HELD_PUBLISH_DROP_ALLOWS_HELD_FACES"),
@@ -4690,6 +4828,7 @@ impl PolicyValue for WriteFilterScope {
     const POLICY: &'static str = "write-filter-scope";
     const ALL: &'static [Self] = &[Self::Session, Self::Link, Self::Off];
     const IDS: &'static [&'static str] = &["session", "link", "off"];
+    const NAMES: &'static str = "write-filter-scope\0session\0link\0off";
     const DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_WRITE_FILTER_SCOPE_ALLOWS_SESSION"),
@@ -4797,6 +4936,7 @@ impl PolicyValue for MulticastDeclarations {
     const POLICY: &'static str = "multicast-declarations";
     const ALL: &'static [Self] = &[Self::Off, Self::On];
     const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "multicast-declarations\0off\0on";
     const DOMAIN: Domain<Self> = Domain::from_stated_carried(
         &[
             option_env!("WZ_POLICY_MULTICAST_DECLARATIONS_ALLOWS_OFF"),
@@ -4918,6 +5058,7 @@ impl PolicyValue for LocalSubscriber {
     const POLICY: &'static str = "local-subscriber";
     const ALL: &'static [Self] = &[Self::Off, Self::On];
     const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "local-subscriber\0off\0on";
     const DOMAIN: Domain<Self> = Domain::from_stated_carried(
         &[
             option_env!("WZ_POLICY_LOCAL_SUBSCRIBER_ALLOWS_OFF"),
@@ -4954,6 +5095,28 @@ impl LocalSubscriber {
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
     );
+}
+
+impl LocalSubscriber {
+    /// Whether the build's environment states `local-subscriber` (`WZ_POLICY_LOCAL_SUBSCRIBER`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_LOCAL_SUBSCRIBER").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohC => Self::On,
+            Original::Zenoh => Self::On,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
 }
 
 const _: () = assert!(
@@ -5039,6 +5202,7 @@ impl PolicyValue for LocalQueryable {
     const POLICY: &'static str = "local-queryable";
     const ALL: &'static [Self] = &[Self::Off, Self::On];
     const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "local-queryable\0off\0on";
     const DOMAIN: Domain<Self> = Domain::from_stated_carried(
         &[
             option_env!("WZ_POLICY_LOCAL_QUERYABLE_ALLOWS_OFF"),
@@ -5075,6 +5239,28 @@ impl LocalQueryable {
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
     );
+}
+
+impl LocalQueryable {
+    /// Whether the build's environment states `local-queryable` (`WZ_POLICY_LOCAL_QUERYABLE`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_LOCAL_QUERYABLE").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohC => Self::On,
+            Original::Zenoh => Self::On,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
 }
 
 const _: () = assert!(
@@ -5161,6 +5347,7 @@ impl PolicyValue for AdvancedSourceRetention {
     const POLICY: &'static str = "advanced-source-retention";
     const ALL: &'static [Self] = &[Self::Off, Self::On];
     const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "advanced-source-retention\0off\0on";
     const DOMAIN: Domain<Self> = Domain::from_stated_carried(
         &[
             option_env!("WZ_POLICY_ADVANCED_SOURCE_RETENTION_ALLOWS_OFF"),
@@ -5282,6 +5469,7 @@ impl PolicyValue for AdvancedNodeClock {
     const POLICY: &'static str = "advanced-node-clock";
     const ALL: &'static [Self] = &[Self::Off, Self::On];
     const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "advanced-node-clock\0off\0on";
     const DOMAIN: Domain<Self> = Domain::from_stated_carried(
         &[
             option_env!("WZ_POLICY_ADVANCED_NODE_CLOCK_ALLOWS_OFF"),
@@ -5403,6 +5591,7 @@ impl PolicyValue for AdvancedTimeGrammar {
     const POLICY: &'static str = "advanced-time-grammar";
     const ALL: &'static [Self] = &[Self::Off, Self::On];
     const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "advanced-time-grammar\0off\0on";
     const DOMAIN: Domain<Self> = Domain::from_stated_carried(
         &[
             option_env!("WZ_POLICY_ADVANCED_TIME_GRAMMAR_ALLOWS_OFF"),
@@ -5525,6 +5714,7 @@ impl PolicyValue for AdvancedMissSelfRetract {
     const POLICY: &'static str = "advanced-miss-self-retract";
     const ALL: &'static [Self] = &[Self::Off, Self::On];
     const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "advanced-miss-self-retract\0off\0on";
     const DOMAIN: Domain<Self> = Domain::from_stated_carried(
         &[
             option_env!("WZ_POLICY_ADVANCED_MISS_SELF_RETRACT_ALLOWS_OFF"),
@@ -5646,6 +5836,7 @@ impl PolicyValue for ScoutGroupSocket {
     const POLICY: &'static str = "scout-group-socket";
     const ALL: &'static [Self] = &[Self::Off, Self::On];
     const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "scout-group-socket\0off\0on";
     const DOMAIN: Domain<Self> = Domain::from_stated_carried(
         &[
             option_env!("WZ_POLICY_SCOUT_GROUP_SOCKET_ALLOWS_OFF"),
@@ -5701,6 +5892,150 @@ impl PolicyField for ScoutGroupSocket {
 
     fn held_in(policy: &SessionPolicy) -> Self {
         policy.scout_group_socket.get()
+    }
+}
+
+/// `scout-wildcard-ask` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScoutWildcardAsk {
+    /// `off`, upstream's behaviour.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl ScoutWildcardAsk {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_SCOUT_WILDCARD_ASK");
+        policy_bool(stated)
+    }
+}
+
+impl From<bool> for ScoutWildcardAsk {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<ScoutWildcardAsk> for bool {
+    fn from(value: ScoutWildcardAsk) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for ScoutWildcardAsk {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `scout-wildcard-ask` is held: in no byte when its domain is one value.
+type ScoutWildcardAskBound = Bound<ScoutWildcardAsk, { ScoutWildcardAsk::HELD }>;
+
+impl PolicyValue for ScoutWildcardAsk {
+    const POLICY: &'static str = "scout-wildcard-ask";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "scout-wildcard-ask\0off\0on";
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_SCOUT_WILDCARD_ASK_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_SCOUT_WILDCARD_ASK_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-scout-wildcard-ask"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::Off,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl ScoutWildcardAsk {
+    /// The domain the build states of `scout-wildcard-ask`, read as though it carried
+    /// `carries-scout-wildcard-ask`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_SCOUT_WILDCARD_ASK_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_SCOUT_WILDCARD_ASK_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+impl ScoutWildcardAsk {
+    /// Whether the build's environment states `scout-wildcard-ask` (`WZ_POLICY_SCOUT_WILDCARD_ASK`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_SCOUT_WILDCARD_ASK").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohC => Self::On,
+            Original::Zenoh => Self::On,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+}
+
+const _: () = assert!(
+    ScoutWildcardAsk::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<ScoutWildcardAsk>(ScoutWildcardAsk::DEFAULT as usize),
+    "the default of scout-wildcard-ask is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for ScoutWildcardAsk {
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_scout_wildcard_ask(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.scout_wildcard_ask.get()
     }
 }
 
@@ -5767,6 +6102,7 @@ impl PolicyValue for ScoutRxVerdicts {
     const POLICY: &'static str = "scout-rx-verdicts";
     const ALL: &'static [Self] = &[Self::Off, Self::On];
     const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "scout-rx-verdicts\0off\0on";
     const DOMAIN: Domain<Self> = Domain::from_stated_carried(
         &[
             option_env!("WZ_POLICY_SCOUT_RX_VERDICTS_ALLOWS_OFF"),
@@ -5888,6 +6224,7 @@ impl PolicyValue for ScoutingExtReadPast {
     const POLICY: &'static str = "scouting-ext-read-past";
     const ALL: &'static [Self] = &[Self::Off, Self::On];
     const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "scouting-ext-read-past\0off\0on";
     const DOMAIN: Domain<Self> = Domain::from_stated_carried(
         &[
             option_env!("WZ_POLICY_SCOUTING_EXT_READ_PAST_ALLOWS_OFF"),
@@ -6009,6 +6346,7 @@ impl PolicyValue for TxFragmentCredit {
     const POLICY: &'static str = "tx-fragment-credit";
     const ALL: &'static [Self] = &[Self::Off, Self::On];
     const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "tx-fragment-credit\0off\0on";
     const DOMAIN: Domain<Self> = Domain::from_stated_carried(
         &[
             option_env!("WZ_POLICY_TX_FRAGMENT_CREDIT_ALLOWS_OFF"),
@@ -6130,6 +6468,7 @@ impl PolicyValue for TxHeldWait {
     const POLICY: &'static str = "tx-held-wait";
     const ALL: &'static [Self] = &[Self::Off, Self::On];
     const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "tx-held-wait\0off\0on";
     const DOMAIN: Domain<Self> = Domain::from_stated_carried(
         &[
             option_env!("WZ_POLICY_TX_HELD_WAIT_ALLOWS_OFF"),
@@ -6251,6 +6590,7 @@ impl PolicyValue for DialInFlight {
     const POLICY: &'static str = "dial-in-flight";
     const ALL: &'static [Self] = &[Self::Off, Self::On];
     const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "dial-in-flight\0off\0on";
     const DOMAIN: Domain<Self> = Domain::from_stated_carried(
         &[
             option_env!("WZ_POLICY_DIAL_IN_FLIGHT_ALLOWS_OFF"),
@@ -6381,6 +6721,7 @@ impl PolicyValue for DialAddressReader {
     const POLICY: &'static str = "dial-address-reader";
     const ALL: &'static [Self] = &[Self::Off, Self::On];
     const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "dial-address-reader\0off\0on";
     const DOMAIN: Domain<Self> = Domain::from_stated_carried(
         &[
             option_env!("WZ_POLICY_DIAL_ADDRESS_READER_ALLOWS_OFF"),
@@ -6511,6 +6852,7 @@ impl PolicyValue for InterestFuture {
     const POLICY: &'static str = "interest-future";
     const ALL: &'static [Self] = &[Self::Off, Self::On];
     const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "interest-future\0off\0on";
     const DOMAIN: Domain<Self> = Domain::from_stated_carried(
         &[
             option_env!("WZ_POLICY_INTEREST_FUTURE_ALLOWS_OFF"),
@@ -6547,6 +6889,28 @@ impl InterestFuture {
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
     );
+}
+
+impl InterestFuture {
+    /// Whether the build's environment states `interest-future` (`WZ_POLICY_INTEREST_FUTURE`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_INTEREST_FUTURE").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohC => Self::On,
+            Original::Zenoh => Self::On,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
 }
 
 const _: () = assert!(
@@ -6632,6 +6996,7 @@ impl PolicyValue for InterestAnswer {
     const POLICY: &'static str = "interest-answer";
     const ALL: &'static [Self] = &[Self::Off, Self::On];
     const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "interest-answer\0off\0on";
     const DOMAIN: Domain<Self> = Domain::from_stated_carried(
         &[
             option_env!("WZ_POLICY_INTEREST_ANSWER_ALLOWS_OFF"),
@@ -6668,6 +7033,28 @@ impl InterestAnswer {
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
     );
+}
+
+impl InterestAnswer {
+    /// Whether the build's environment states `interest-answer` (`WZ_POLICY_INTEREST_ANSWER`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_INTEREST_ANSWER").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohC => Self::On,
+            Original::Zenoh => Self::On,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
 }
 
 const _: () = assert!(
@@ -6753,6 +7140,7 @@ impl PolicyValue for QueryRepliesWithFinal {
     const POLICY: &'static str = "query-replies-with-final";
     const ALL: &'static [Self] = &[Self::Off, Self::On];
     const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "query-replies-with-final\0off\0on";
     const DOMAIN: Domain<Self> = Domain::from_stated_carried(
         &[
             option_env!("WZ_POLICY_QUERY_REPLIES_WITH_FINAL_ALLOWS_OFF"),
@@ -6883,6 +7271,7 @@ impl PolicyValue for MulticastSendHold {
     const POLICY: &'static str = "multicast-send-hold";
     const ALL: &'static [Self] = &[Self::Off, Self::On];
     const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "multicast-send-hold\0off\0on";
     const DOMAIN: Domain<Self> = Domain::from_stated_carried(
         &[
             option_env!("WZ_POLICY_MULTICAST_SEND_HOLD_ALLOWS_OFF"),
@@ -7004,6 +7393,7 @@ impl PolicyValue for LinkAdmission {
     const POLICY: &'static str = "link-admission";
     const ALL: &'static [Self] = &[Self::Off, Self::On];
     const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "link-admission\0off\0on";
     const DOMAIN: Domain<Self> = Domain::from_stated_carried(
         &[
             option_env!("WZ_POLICY_LINK_ADMISSION_ALLOWS_OFF"),
@@ -7125,6 +7515,7 @@ impl PolicyValue for HandshakeRegions {
     const POLICY: &'static str = "handshake-regions";
     const ALL: &'static [Self] = &[Self::Off, Self::On];
     const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "handshake-regions\0off\0on";
     const DOMAIN: Domain<Self> = Domain::from_stated_carried(
         &[
             option_env!("WZ_POLICY_HANDSHAKE_REGIONS_ALLOWS_OFF"),
@@ -7246,6 +7637,7 @@ impl PolicyValue for ExtBodyRules {
     const POLICY: &'static str = "ext-body-rules";
     const ALL: &'static [Self] = &[Self::Off, Self::On];
     const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "ext-body-rules\0off\0on";
     const DOMAIN: Domain<Self> = Domain::from_stated_carried(
         &[
             option_env!("WZ_POLICY_EXT_BODY_RULES_ALLOWS_OFF"),
@@ -7367,6 +7759,7 @@ impl PolicyValue for OutboundKeyCanon {
     const POLICY: &'static str = "outbound-key-canon";
     const ALL: &'static [Self] = &[Self::Off, Self::On];
     const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "outbound-key-canon\0off\0on";
     const DOMAIN: Domain<Self> = Domain::from_stated_carried(
         &[
             option_env!("WZ_POLICY_OUTBOUND_KEY_CANON_ALLOWS_OFF"),
@@ -7427,7 +7820,7 @@ impl PolicyField for OutboundKeyCanon {
 
 /// How many policies the declaration states: the length of [`POLICIES`] and of every table kept
 /// per policy.
-pub const POLICY_COUNT: usize = 57;
+pub const POLICY_COUNT: usize = 58;
 
 /// Every policy as a reader that names it by its id sees it, in the order of the fields of
 /// [`SessionPolicy`].
@@ -7475,6 +7868,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<AdvancedTimeGrammar>(),
     PolicyEntry::of::<AdvancedMissSelfRetract>(),
     PolicyEntry::of::<ScoutGroupSocket>(),
+    PolicyEntry::of::<ScoutWildcardAsk>(),
     PolicyEntry::of::<ScoutRxVerdicts>(),
     PolicyEntry::of::<ScoutingExtReadPast>(),
     PolicyEntry::of::<TxFragmentCredit>(),
@@ -7497,7 +7891,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
 /// policy existed.
 const PROFILE_STANDARD: Profile = Profile {
     id: "standard",
-    statements: &[
+    statements: PolicySet::declared(&[
         Statement::new("multicast-loopback", "os-default"),
         Statement::new("tx-no-progress-deadline", "off"),
         Statement::new("tx-expiry-keeps-session", "off"),
@@ -7541,6 +7935,7 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("advanced-time-grammar", "off"),
         Statement::new("advanced-miss-self-retract", "off"),
         Statement::new("scout-group-socket", "off"),
+        Statement::new("scout-wildcard-ask", "off"),
         Statement::new("scout-rx-verdicts", "off"),
         Statement::new("scouting-ext-read-past", "off"),
         Statement::new("tx-fragment-credit", "off"),
@@ -7555,8 +7950,11 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("handshake-regions", "off"),
         Statement::new("ext-body-rules", "off"),
         Statement::new("outbound-key-canon", "off"),
-    ],
+    ]),
 };
+
+// The set holds a statement only when the build has its policy and value, once.
+const _: () = assert!(PROFILE_STANDARD.statements.len() == 58);
 
 /// The profile `fixed-keys`: For a deployment whose nodes share one dictionary of key ids
 /// and send no declarations: keys go on the wire by their id, a peer that echoes no
@@ -7567,7 +7965,7 @@ const PROFILE_STANDARD: Profile = Profile {
 /// ids and the node's own address.
 const PROFILE_FIXED_KEYS: Profile = Profile {
     id: "fixed-keys",
-    statements: &[
+    statements: PolicySet::declared(&[
         Statement::new("multicast-loopback", "os-default"),
         Statement::new("tx-no-progress-deadline", "off"),
         Statement::new("tx-expiry-keeps-session", "off"),
@@ -7611,6 +8009,7 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         Statement::new("advanced-time-grammar", "off"),
         Statement::new("advanced-miss-self-retract", "off"),
         Statement::new("scout-group-socket", "off"),
+        Statement::new("scout-wildcard-ask", "off"),
         Statement::new("scout-rx-verdicts", "off"),
         Statement::new("scouting-ext-read-past", "off"),
         Statement::new("tx-fragment-credit", "off"),
@@ -7625,15 +8024,18 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         Statement::new("handshake-regions", "off"),
         Statement::new("ext-body-rules", "off"),
         Statement::new("outbound-key-canon", "off"),
-    ],
+    ]),
 };
+
+// The set holds a statement only when the build has its policy and value, once.
+const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 58);
 
 /// The profile `extended`: Every behaviour of wz's own that a capability carries turned on,
 /// each as its policy's help says, and every other policy at upstream's behaviour, as in
 /// standard. A build without one of those capabilities refuses the profile.
 const PROFILE_EXTENDED: Profile = Profile {
     id: "extended",
-    statements: &[
+    statements: PolicySet::declared(&[
         Statement::new("multicast-loopback", "os-default"),
         Statement::new("tx-no-progress-deadline", "off"),
         Statement::new("tx-expiry-keeps-session", "off"),
@@ -7677,6 +8079,7 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("advanced-time-grammar", "on"),
         Statement::new("advanced-miss-self-retract", "on"),
         Statement::new("scout-group-socket", "on"),
+        Statement::new("scout-wildcard-ask", "on"),
         Statement::new("scout-rx-verdicts", "on"),
         Statement::new("scouting-ext-read-past", "on"),
         Statement::new("tx-fragment-credit", "on"),
@@ -7691,8 +8094,11 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("handshake-regions", "on"),
         Statement::new("ext-body-rules", "on"),
         Statement::new("outbound-key-canon", "on"),
-    ],
+    ]),
 };
+
+// The set holds a statement only when the build has its policy and value, once.
+const _: () = assert!(PROFILE_EXTENDED.statements.len() == 58);
 
 /// Every profile the declaration states, which a document names by its id (`zext/profile`).
 pub static PROFILES: [Profile; 3] = [PROFILE_STANDARD, PROFILE_FIXED_KEYS, PROFILE_EXTENDED];

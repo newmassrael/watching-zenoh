@@ -104,6 +104,9 @@ deploy/zephyr-admin-loopback/rust/target/
 # build). Same target/ policy. Its Cargo.lock IS committed (reproducible
 # regen), same as the deploy bins.
 xtask/target/
+# And without the slash, as crates/target above: a build cache may be a
+# SYMLINK (xtask/target -> ~/.buildcache/...), which xtask/target/ misses.
+xtask/target
 **/*.rs.bk
 
 # Cargo.lock policy: COMMITTED for the wz Rust workspace

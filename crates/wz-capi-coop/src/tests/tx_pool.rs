@@ -85,15 +85,16 @@ impl StreamDial for SlowReader {
 }
 
 /// The slow peer's links: the host's, their streams dialled by [`SlowReader`], held as the engine's
-/// form holds a link and waited for by their owner.
-type SlowLinks = IpLinks<PosixUdpSocket, SlowReader, NoDial, NoGroups, crate::LinkCount>;
+/// form holds a link, read as the one type it composes of them and waited for by their owner.
+type SlowLinks = <IpLinks<PosixUdpSocket, SlowReader, NoDial, NoGroups, crate::LinkCount> as crate::ComposedLinks>::Closed;
 
 /// The slow peer: a client session of [`SlowLinks`] that dials `endpoint`.
 fn open_slow(endpoint: String) -> EngineHold<CoopEngine<SlowLinks, PosixClock>> {
     CoopEngine::open(
         IpLinks::<PosixUdpSocket, SlowReader>::new(LOOPBACK, SlowReader)
             .counted_by::<crate::LinkCount>()
-            .waited_by_owner(),
+            .waited_by_owner()
+            .closed(),
         PosixClock,
         PosixEntropy,
         CoopConfig {

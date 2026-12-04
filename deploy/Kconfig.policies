@@ -1559,8 +1559,8 @@ config WZ_POLICY_LOCAL_SUBSCRIBER
 	  filter and matching status count no subscriber of the session's own. On, they
 	  also reach the session's own subscribers whose origin admits them, inside the
 	  call and on the caller's thread, and the write filter and matching status count
-	  those subscribers. A build without the local-subscriber capability has only
-	  off.
+	  those subscribers, as zenoh's and zenoh-c's sessions do. A build without the
+	  local-subscriber capability has only off.
 	  Upstream: zenoh-pico's default build delivers a session's own put and delete
 	  to no subscriber of that session
 	  (`vendor/zenoh-pico/cmake/feature_config.cmake` @
@@ -1593,8 +1593,8 @@ config WZ_POLICY_LOCAL_QUERYABLE
 	  write filter and matching status count no queryable of the session's own. On, a
 	  get is also answered by the session's own queryables whose origin admits it,
 	  inside the call and on the caller's thread, and the write filter and matching
-	  status count those queryables. A build without the local-queryable capability
-	  has only off.
+	  status count those queryables, as zenoh's and zenoh-c's sessions do. A build
+	  without the local-queryable capability has only off.
 	  Upstream: zenoh-pico's default build asks a session's own get of no queryable
 	  of that session (`vendor/zenoh-pico/cmake/feature_config.cmake` @
 	  `set(Z_FEATURE_LOCAL_QUERYABLE 0`).
@@ -1773,6 +1773,40 @@ config WZ_POLICY_SCOUT_GROUP_SOCKET_ALLOWS_ON
 	bool "scout-group-socket allows on" if !WZ_POLICY_SCOUT_GROUP_SOCKET
 	default y
 	depends on WZ_CAP_SCOUT_GROUP_SOCKET
+	help
+	  Whether `on` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_SCOUT_WILDCARD_ASK
+	bool "scout-wildcard-ask"
+	default y if !WZ_POLICY_RUN_TIME_SELECTION
+	depends on WZ_CAP_SCOUT_WILDCARD_ASK
+	help
+	  Whether a scouting window of a host that lists no multicast interface asks on
+	  one socket bound to the family wildcard on an ephemeral port, its egress left
+	  to the kernel. Off, as zenoh-pico's scout, such a window has no socket to ask
+	  on: it finds nobody unless it reads the scouting group's own socket
+	  (scout-group-socket). On, as zenoh's and zenoh-c's scout, it asks on the
+	  wildcard socket and reads the Hellos that answer it there. A host that lists an
+	  interface asks on that interface's socket either way. A build without the
+	  scout-wildcard-ask capability has only off.
+	  Upstream: zenoh-pico's scout opens a link per interface and fails with none
+	  (`vendor/zenoh-pico/src/session/scout.c` @
+	  `return _z_scout_links_size(&scout->_links) > 0 ? _Z_RES_OK : _Z_ERR_TRANSPORT_OPEN_FAILED;`).
+
+config WZ_POLICY_SCOUT_WILDCARD_ASK_ALLOWS_OFF
+	bool "scout-wildcard-ask allows off" if WZ_POLICY_SCOUT_WILDCARD_ASK
+	default y
+	help
+	  Whether `off` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_SCOUT_WILDCARD_ASK_ALLOWS_ON
+	bool "scout-wildcard-ask allows on" if !WZ_POLICY_SCOUT_WILDCARD_ASK
+	default y
+	depends on WZ_CAP_SCOUT_WILDCARD_ASK
 	help
 	  Whether `on` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,
@@ -1982,8 +2016,9 @@ config WZ_POLICY_INTEREST_FUTURE
 	  Interest is kept, so a later declaration reaches the group as every declaration
 	  does. On, a subscription declared later is announced to that peer as its
 	  answer, an aggregate Interest is answered under its own key, and that
-	  declaration is retracted when the last subscription it stood for goes. A build
-	  without the interest-future capability has only off.
+	  declaration is retracted when the last subscription it stood for goes, as
+	  zenoh's and zenoh-c's sessions keep it. A build without the interest-future
+	  capability has only off.
 	  Upstream: zenoh-pico's answer to an Interest on its multicast transport reads
 	  neither the FUTURE nor the AGGREGATE flag and keeps nothing of it
 	  (`vendor/zenoh-pico/src/session/interest.c` @
@@ -2017,7 +2052,8 @@ config WZ_POLICY_INTEREST_ANSWER
 	  On, the peer is answered the session's declarations its Interest reaches and
 	  its DeclareFinal, and for a future Interest the ones declared later, kept
 	  current through interest-future, which a session that turns this on turns on
-	  too. A build without the interest-answer capability has only off.
+	  too, as zenoh's and zenoh-c's sessions answer. A build without the
+	  interest-answer capability has only off.
 	  Upstream: zenoh-pico's unicast session answers no Interest a peer sends
 	  (`vendor/zenoh-pico/src/session/interest.c` @ `// Nothing to do on unicast`)
 	  and tells a new peer its declarations once, ended by the DeclareFinal of

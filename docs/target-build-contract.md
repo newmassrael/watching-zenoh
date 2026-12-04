@@ -179,7 +179,7 @@ library a row bundles from the SDK, whether or not an artifact needs it today, s
 row is checked against its SDK before the build that first needs it.
 
 **T6. Every artifact carries an ABI stamp, readable without running it.** An ELF note
-(section `.note.wz.abi`, owner `wz`, type 1, written by `crates/wz-abi-stamp`) holds
+(section `.note.zext.abi`, owner `zext`, type 1, written by `crates/wz-abi-stamp`) holds
 one JSON object with `schema`, `family`, `revision` and, for the C ABI libraries, the
 layout arm. A note and not a symbol, as measured: the note is present in the debug
 and the release (thin LTO) build of the three artifacts, survives `strip`, and is read
@@ -680,7 +680,7 @@ the owner approves each use; steps 5 and 6 begin there.
    `-Z build-std` for a row whose `std` is `build-std`; four crates.io packages are carried
    as copies under `third-party/` (socket2 and tokio for the io-sock constants, ring for
    an entropy source it lacks on QNX, quinn-udp for `IP_RECVTOS`), each with a
-   `WZ-PATCH.md` that says what changes and when to delete it; `wz-capi-pico` has a QNX
+   `PATCH-NOTE.md` that says what changes and when to delete it; `wz-capi-pico` has a QNX
    row for the pthread sizes, measured with the SDP's compiler (`pthread_t` 4 B,
    `pthread_attr_t` 104 B, mutex and condvar 8 B each, the same on both stacks), declares
    `strftime` itself and reads `/dev/urandom`, since the SDP has no `getrandom`, and

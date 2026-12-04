@@ -2370,7 +2370,7 @@ fn a_multicast_session_holds_the_snapshot_it_is_given() {
         SubscriberOverload::Reject,
         SubscriberOverload::KeepLatest,
     ] {
-        let mut policy = SessionPolicy::defaults();
+        let mut policy = wz_runtime_tokio_test_support::fixture_policy();
         if policy.select_subscriber_overload(value).is_err() {
             continue;
         }
@@ -5121,7 +5121,7 @@ fn declare_adminspace_metrics_get_returns_openmetrics_text() {
 #[test]
 fn declare_adminspace_wildcard_get_fires_local_data_and_metrics() {
     // A @/<zid>/<whatami>/** wildcard GET intersects the root key, the `/config`
-    // key (R311y40), the metrics key AND `wz/surface` (R2413) -> four replies, the
+    // key (R311y40), the metrics key AND `zext/surface` (R2413) -> four replies, the
     // faithful zenoh multi-handler fan-out (adminspace.rs:499-503 fires every
     // handler whose key intersects).
     use wz_session_core::zid_hex::zid_to_zenoh_hex;
@@ -5133,7 +5133,10 @@ fn declare_adminspace_wildcard_get_fires_local_data_and_metrics() {
     let root = format!("@/{zid_hex}/{whatami}");
     let config = format!("@/{zid_hex}/{whatami}/config");
     let metrics = format!("@/{zid_hex}/{whatami}/metrics");
-    let surface = format!("@/{zid_hex}/{whatami}/wz/surface");
+    let surface = format!(
+        "@/{zid_hex}/{whatami}/{}",
+        wz_session_core::wz_root::ADMIN_SURFACE_LEG
+    );
 
     let _admin = session
         .declare_adminspace("0.9.9", Vec::new())
@@ -5163,7 +5166,7 @@ fn declare_adminspace_wildcard_get_fires_local_data_and_metrics() {
     // least visible.
     assert!(
         keys.contains(&surface),
-        "wz/surface reply present: {keys:?}"
+        "zext/surface reply present: {keys:?}"
     );
 
     // R311y630 — the FAN-OUT is stated as a shape rather than as the literal
@@ -5226,7 +5229,10 @@ fn declare_adminspace_surface_document_arrives_over_the_query_path() {
     let (session, _driver) = build_session();
     let zid_hex = zid_to_zenoh_hex(&session.actions().params.zid);
     let whatami = session.actions().params.whatami.to_str();
-    let surface = format!("@/{zid_hex}/{whatami}/wz/surface");
+    let surface = format!(
+        "@/{zid_hex}/{whatami}/{}",
+        wz_session_core::wz_root::ADMIN_SURFACE_LEG
+    );
 
     let _admin = session
         .declare_adminspace("0.9.9", Vec::new())
@@ -9344,6 +9350,118 @@ fn publisher_get_matching_status_true_for_a_session_local_subscriber() {
     );
 }
 
+/// The session opened with `policy`, over the recording driver, as [`build_session`] opens one with
+/// the fixture's.
+#[cfg(any(
+    feature = "declare-subscriber",
+    all(feature = "query-get", feature = "query-queryable"),
+    all(
+        feature = "codec-declare",
+        feature = "declare-queryable",
+        feature = "declare-final",
+        feature = "query-queryable",
+        feature = "liveliness-token"
+    )
+))]
+fn build_session_under(
+    policy: wz_session_core::policy::SessionPolicy,
+) -> (TokioSession, Arc<RecordingLinkDriver>) {
+    let mut params = fixture_session_init_params();
+    params.policy = policy;
+    session_over(recording_actions_with_params(params))
+}
+
+/// A session reads its own `local-subscriber` policy: under zenoh's value (on) its put reaches its
+/// own subscriber and its publisher counts that subscriber, and under zenoh-pico's (off) neither,
+/// the put still sent to the peer. Red on `has_local_subscriber` or the publisher's poll not
+/// reading the session's policy.
+#[cfg(all(
+    feature = "codec-push",
+    feature = "declare-subscriber",
+    feature = "pubsub-allow-loop"
+))]
+#[test]
+fn a_session_delivers_to_its_own_subscriber_only_under_its_local_subscriber_policy() {
+    use crate::session::subscriber::SubscribeOptions;
+    use wz_session_core::policy::{Original, SessionPolicy};
+    for (original, own) in [(Original::Zenoh, true), (Original::ZenohPico, false)] {
+        let policy = SessionPolicy::of_original(original);
+        if policy.local_subscriber() != own {
+            // The build's domain leaves zenoh's value out, so zenoh's snapshot is the other one.
+            continue;
+        }
+        let (session, driver) = build_session_under(policy);
+        let heard = Arc::new(AtomicUsize::new(0));
+        let counter = heard.clone();
+        let _sub =
+            session.declare_subscriber("home/temp", SubscribeOptions::default(), move |_| {
+                counter.fetch_add(1, Ordering::SeqCst);
+            });
+        let publisher = session.declare_publisher("home/temp", PublishOptions::put());
+        assert_eq!(
+            publisher.get_matching_status(),
+            MatchingStatus { matching: own },
+            "{original:?}: the publisher counts the session's own subscriber"
+        );
+        let sent = driver.frame_count();
+        let fired = session
+            .publish("home/temp", b"22.5", PublishOptions::put())
+            .unwrap();
+        assert_eq!(fired, usize::from(own), "{original:?}");
+        assert_eq!(
+            heard.load(Ordering::SeqCst),
+            usize::from(own),
+            "{original:?}"
+        );
+        assert_eq!(
+            driver.frame_count(),
+            sent + 1,
+            "{original:?}: the put reaches the peer"
+        );
+    }
+}
+
+/// A session reads its own `local-queryable` policy: under zenoh's value (on) its get asks its own
+/// queryable, and under zenoh-pico's (off) it does not, the get still sent to the peer. Red on
+/// `query_via` not reading the session's policy.
+#[cfg(all(feature = "query-get", feature = "query-queryable"))]
+#[test]
+fn a_session_asks_its_own_queryable_only_under_its_local_queryable_policy() {
+    use wz_session_core::policy::{Original, SessionPolicy};
+    for (original, own) in [(Original::Zenoh, true), (Original::ZenohPico, false)] {
+        let policy = SessionPolicy::of_original(original);
+        if policy.local_queryable() != own {
+            // The build's domain leaves zenoh's value out, so zenoh's snapshot is the other one.
+            continue;
+        }
+        let (session, driver) = build_session_under(policy);
+        let asked = Arc::new(AtomicUsize::new(0));
+        let asked_cb = asked.clone();
+        session.observer().lock().unwrap().with_app(|app_half| {
+            app_half
+                .queryables
+                .register("home/temp", move |_q, responder| {
+                    asked_cb.fetch_add(1, Ordering::SeqCst);
+                    let _ = responder.send(AnswerParts::put(b"22.5"));
+                })
+                .expect("no quota is stated on this table")
+        });
+        session
+            .query("home/temp", QueryOptions::get(), |_| {}, |_| {})
+            .expect("query-get feature is ON in this test build");
+        assert_eq!(
+            asked.load(Ordering::SeqCst),
+            usize::from(own),
+            "{original:?}"
+        );
+        assert_eq!(
+            driver.frame_count(),
+            1,
+            "{original:?}: the get reaches the peer"
+        );
+    }
+}
+
 #[cfg(all(feature = "declare-subscriber", feature = "pubsub-allow-loop"))]
 #[test]
 fn publisher_get_matching_status_ignores_local_when_destination_is_remote() {
@@ -11697,6 +11815,94 @@ fn a_peers_queryable_interest_is_answered_with_the_queryable_and_a_final_on_the_
         (Some(7), "final".to_string()),
         "the interest ends with the final carrying its id: {answers:?}"
     );
+}
+
+/// A unicast session answers its peer's Interest only under its `interest-answer` policy: under
+/// zenoh's value (on) the queryable the Interest reaches and its Final go on the wire, and under
+/// zenoh-pico's (off) nothing does, as zenoh-pico's unicast session answers none. Red on
+/// `dispatch_iteration_event_with` not dropping the Interest unread where the policy is off, or
+/// dropping it where it is on.
+#[cfg(all(
+    feature = "codec-declare",
+    feature = "declare-queryable",
+    feature = "declare-final",
+    feature = "query-queryable",
+    any(feature = "liveliness-token", feature = "declare-subscriber")
+))]
+#[test]
+fn a_unicast_session_answers_a_peers_interest_only_under_its_interest_answer_policy() {
+    use wz_session_core::interest_build::{build_interest_kinds_with_aggregate, InterestKinds};
+    use wz_session_core::policy::{Original, SessionPolicy};
+
+    for (original, answers) in [(Original::Zenoh, true), (Original::ZenohPico, false)] {
+        let policy = SessionPolicy::of_original(original);
+        if policy.interest_answer() != answers {
+            // The build's domain leaves zenoh's value out, so zenoh's snapshot is the other one.
+            continue;
+        }
+        let (session, driver) = build_session_under(policy);
+        mark_session_established(&session);
+        let _queryable = session
+            .declare_queryable("lat", QueryableOptions::default(), |_, _| {})
+            .expect("a literal key declares");
+        let baseline = driver.frame_count();
+        let interest = build_interest_kinds_with_aggregate(
+            /*interest_id=*/ 7,
+            InterestKinds::QUERYABLES,
+            /*current=*/ true,
+            /*future=*/ false,
+            /*aggregate=*/ false,
+            /*keyexpr_mapping_id=*/ 0,
+            Some("lat"),
+        )
+        .expect("a literal key builds");
+        let outcome = vec![wz_session_core::network_message::NetworkMessage::Interest(
+            interest,
+        )];
+        crate::session_glue::deliver_frame_for_test(&outcome, |event| {
+            session.dispatch_iteration_event(event)
+        });
+        let idle = wz_session_core::driver_loop::DriverLoopOutcome::SideEffectOnly;
+        session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&idle));
+
+        let answered = wire_declares_since(&driver, baseline);
+        if answers {
+            assert_eq!(
+                answered.last(),
+                Some(&(Some(7), "final".to_string())),
+                "{original:?}: the Interest is answered and ends with its final: {answered:?}"
+            );
+        } else {
+            assert!(
+                answered.is_empty(),
+                "{original:?}: a session that answers no Interest sends nothing: {answered:?}"
+            );
+        }
+    }
+}
+
+/// A session keeps a row of its peer's subscriber Interest where it answers its peer or its
+/// `interest-future` policy is on, zenoh's values, and keeps none under zenoh-pico's, as the
+/// cooperative engine's sessions are told. Red on `Session::new` not telling the tables.
+#[cfg(feature = "declare-subscriber")]
+#[test]
+fn a_session_keeps_its_peers_interests_only_under_its_policies() {
+    use wz_session_core::policy::{Original, SessionPolicy};
+    use wz_session_core::pubsub::LocalSubscribers;
+    for (original, keeps) in [(Original::Zenoh, true), (Original::ZenohPico, false)] {
+        let policy = SessionPolicy::of_original(original);
+        if (policy.interest_future() || policy.interest_answer()) != keeps {
+            // The build's domain leaves zenoh's values out, so zenoh's snapshot keeps none.
+            continue;
+        }
+        let (session, _driver) = build_session_under(policy);
+        let kept = session
+            .observer()
+            .lock()
+            .unwrap()
+            .read_app(|app| LocalSubscribers::keeps_interests(app.subscribers));
+        assert_eq!(kept, keeps, "{original:?}");
+    }
 }
 
 /// R2959 — a token's retraction names its key only when asked, and then in the
@@ -15743,7 +15949,9 @@ fn tapped_qos_group_session() -> (
     TokioMulticastSession,
     crate::multicast_pipeline::MulticastTxTap,
 ) {
-    tapped_qos_group_session_under(wz_session_core::policy::SessionPolicy::defaults())
+    tapped_qos_group_session_under(wz_session_core::policy::SessionPolicy::of_original(
+        wz_session_core::policy::Original::Zenoh,
+    ))
 }
 
 /// [`tapped_qos_group_session`] whose parameters carry `policy`, the snapshot the group's
@@ -19817,7 +20025,7 @@ async fn under_block_a_full_lane_holds_and_the_drain_admits_in_order_when_room_c
 #[cfg(feature = "transport-unicast")]
 #[test]
 fn a_subscription_takes_the_overload_answer_of_the_session_unless_it_says_its_own() {
-    use wz_session_core::policy::{SessionPolicy, SubscriberOverload};
+    use wz_session_core::policy::SubscriberOverload;
     const ALL: [SubscriberOverload; 3] = [
         SubscriberOverload::Block,
         SubscriberOverload::Reject,
@@ -19825,7 +20033,7 @@ fn a_subscription_takes_the_overload_answer_of_the_session_unless_it_says_its_ow
     ];
     assert_eq!(SubscribeOptions::default().overload(), None);
     for value in ALL {
-        let mut policy = SessionPolicy::defaults();
+        let mut policy = wz_runtime_tokio_test_support::fixture_policy();
         if policy.select_subscriber_overload(value).is_err() {
             continue;
         }

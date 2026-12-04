@@ -59,7 +59,13 @@
 //! every payload on it as a piece.
 //!
 //! The chunk size is the sender's choice, not the profile's: a reader places a
-//! piece by its `total` and `offset` alone.
+//! piece by its `total` and `offset` alone. A profile whose offset counts
+//! segments states their size, and a chunk size that is not it is refused: the
+//! sender writes each piece's index, which a reader scales by that size. A
+//! profile's `last` field holds 1 on the last piece and 0 on the others.
+//!
+//! [`SegmentSender::split_into`] writes each piece into an area the caller
+//! holds and allocates nothing; [`SegmentSender::split`] makes that area.
 
 use alloc::format;
 use alloc::string::String;
@@ -68,7 +74,7 @@ use alloc::vec::Vec;
 use core::fmt;
 
 use crate::e2e_profile::{read_json, DocError, Pointer};
-use crate::segment_profile::{crc_over, SegmentProfile};
+use crate::segment_profile::{crc_over, OffsetUnit, SegmentProfile};
 
 /// What a sender does after the message that carried the largest transfer
 /// number its field holds.
@@ -99,6 +105,20 @@ pub enum Refusal {
     },
     /// The chunk size is zero.
     ZeroChunk,
+    /// The profile's offset counts segments of another size than the chunk.
+    ChunkNotSegment {
+        /// The chunk size asked for.
+        chunk: usize,
+        /// The segment size the profile states.
+        segment: u64,
+    },
+    /// The area a piece is written into is shorter than the largest piece.
+    AreaShort {
+        /// The bytes the largest piece takes.
+        need: usize,
+        /// The bytes of the area.
+        have: usize,
+    },
     /// A value the mechanism or the sender writes does not fit its field.
     DoesNotFit {
         /// The field's name.
@@ -129,6 +149,15 @@ impl fmt::Display for Refusal {
                 "the message is {len} bytes, past the profile's total_max of {max}"
             ),
             Self::ZeroChunk => f.write_str("the chunk size is zero"),
+            Self::ChunkNotSegment { chunk, segment } => write!(
+                f,
+                "the chunk size is {chunk} bytes, and the profile's offsets count segments of \
+                 {segment}"
+            ),
+            Self::AreaShort { need, have } => write!(
+                f,
+                "the area is {have} bytes, short of the {need} the largest piece takes"
+            ),
             Self::DoesNotFit { field, value, max } => write!(
                 f,
                 "the field `{field}` would hold {value}, past the largest value it holds, {max}"
@@ -253,11 +282,42 @@ impl SegmentSender {
         &mut self,
         message: &[u8],
         chunk_bytes: usize,
+        emit: impl FnMut(&[u8]) -> Result<(), E>,
+    ) -> Result<Split, SplitError<E>> {
+        let mut area = vec![0u8; self.piece_bytes(chunk_bytes.min(message.len()))];
+        self.split_into(message, chunk_bytes, &mut area, emit)
+    }
+
+    /// The bytes of a piece that carries `chunk_bytes`: the header and the chunk.
+    pub fn piece_bytes(&self, chunk_bytes: usize) -> usize {
+        self.profile.header_bytes().saturating_add(chunk_bytes)
+    }
+
+    /// [`Self::split`], each piece written into `area` and handed to `emit`
+    /// from there: nothing is allocated. An area shorter than the largest piece
+    /// ([`Self::piece_bytes`] of the chunk, or of the message when it is
+    /// shorter) is refused before any piece, consuming nothing.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::split`], and [`Refusal::AreaShort`].
+    pub fn split_into<E>(
+        &mut self,
+        message: &[u8],
+        chunk_bytes: usize,
+        area: &mut [u8],
         mut emit: impl FnMut(&[u8]) -> Result<(), E>,
     ) -> Result<Split, SplitError<E>> {
         let transfer = self
             .admit(message, chunk_bytes)
             .map_err(SplitError::Refused)?;
+        let need = self.piece_bytes(chunk_bytes.min(message.len()));
+        if area.len() < need {
+            return Err(SplitError::Refused(Refusal::AreaShort {
+                need,
+                have: area.len(),
+            }));
+        }
         self.next = self.after(transfer);
 
         let pieces = message.len().div_ceil(chunk_bytes);
@@ -266,6 +326,7 @@ impl SegmentSender {
             message,
             chunk_bytes,
             transfer,
+            area,
             &mut |piece| match emit(piece) {
                 Ok(()) => true,
                 Err(error) => {
@@ -285,44 +346,67 @@ impl SegmentSender {
         }
     }
 
-    /// Write the pieces of `message` and hand each to `emit` in order, until
-    /// `emit` answers `false`: how many it accepted. Not generic, so the
-    /// emitters of every caller share one body; [`Self::split`] is the shell
-    /// that keeps the caller's error.
+    /// Write the pieces of `message` into `area` and hand each to `emit` in
+    /// order, until `emit` answers `false`: how many it accepted. Not generic,
+    /// so the emitters of every caller share one body; [`Self::split_into`] is
+    /// the shell that keeps the caller's error. `area` holds the largest piece.
     fn write_pieces(
         &self,
         message: &[u8],
         chunk_bytes: usize,
         transfer: u64,
+        area: &mut [u8],
         emit: &mut dyn FnMut(&[u8]) -> bool,
     ) -> usize {
-        let header_bytes = self.profile.header_bytes();
-        let fields = self.profile.fields();
-        let mut piece = Vec::with_capacity(header_bytes + chunk_bytes.min(message.len()));
+        let p = &self.profile;
+        let header_bytes = p.header_bytes();
+        let fields = p.fields();
+        let pieces = message.len().div_ceil(chunk_bytes);
         for (sent, chunk) in message.chunks(chunk_bytes).enumerate() {
-            piece.clear();
-            piece.extend_from_slice(&self.template);
-            fields[self.profile.transfer()].write(&mut piece, transfer);
-            fields[self.profile.total()].write(&mut piece, message.len() as u64);
-            fields[self.profile.offset()].write(&mut piece, (sent * chunk_bytes) as u64);
-            piece.extend_from_slice(chunk);
-            if let Some(spec) = self.profile.crc() {
-                let (header, body) = piece.split_at(header_bytes);
-                let crc = crc_over(&self.profile, spec, header, body);
-                fields[spec.field].write(&mut piece, crc);
+            let piece = &mut area[..header_bytes + chunk.len()];
+            piece[..header_bytes].copy_from_slice(&self.template);
+            fields[p.transfer()].write(piece, transfer);
+            fields[p.total()].write(piece, message.len() as u64);
+            let offset = match p.offset_unit() {
+                OffsetUnit::Bytes => sent * chunk_bytes,
+                OffsetUnit::Segments => sent,
+            };
+            fields[p.offset()].write(piece, offset as u64);
+            if let Some(last) = p.last() {
+                fields[last].write(piece, u64::from(sent + 1 == pieces));
             }
-            if !emit(&piece) {
+            piece[header_bytes..].copy_from_slice(chunk);
+            if let Some(spec) = p.crc() {
+                let (header, body) = piece.split_at(header_bytes);
+                let crc = crc_over(p, spec, header, body);
+                fields[spec.field].write(piece, crc);
+            }
+            if !emit(piece) {
                 return sent;
             }
         }
-        message.len().div_ceil(chunk_bytes)
+        pieces
     }
 
-    /// The number `message` would carry, once every value it needs is known
-    /// to fit; nothing is consumed.
-    fn admit(&self, message: &[u8], chunk_bytes: usize) -> Result<u64, Refusal> {
+    /// The number `message` would carry when cut into chunks of
+    /// `chunk_bytes`, once every value it needs is known to fit; nothing is
+    /// consumed. What [`Self::split`] refuses, asked ahead of it.
+    ///
+    /// # Errors
+    ///
+    /// The [`Refusal`] a split of the same message would answer, but for
+    /// [`Refusal::AreaShort`].
+    pub fn admit(&self, message: &[u8], chunk_bytes: usize) -> Result<u64, Refusal> {
         if chunk_bytes == 0 {
             return Err(Refusal::ZeroChunk);
+        }
+        if let Some(segment) = self.profile.segment_bytes() {
+            if chunk_bytes as u64 != segment {
+                return Err(Refusal::ChunkNotSegment {
+                    chunk: chunk_bytes,
+                    segment,
+                });
+            }
         }
         if message.is_empty() {
             return Err(Refusal::EmptyMessage);
@@ -340,7 +424,11 @@ impl SegmentSender {
                 max: self.transfer_max(),
             });
         };
-        let last_offset = (message.len() - 1) / chunk_bytes * chunk_bytes;
+        let last_index = (message.len() - 1) / chunk_bytes;
+        let last_offset = match self.profile.offset_unit() {
+            OffsetUnit::Bytes => last_index * chunk_bytes,
+            OffsetUnit::Segments => last_index,
+        };
         let p = &self.profile;
         self.fits(p.transfer(), transfer)?;
         self.fits(p.total(), message.len() as u64)?;
@@ -402,6 +490,8 @@ fn template(profile: &SegmentProfile, values_text: &str) -> Result<Vec<u8>, DocE
             Some("is the total field, which holds the message's length")
         } else if index == profile.offset() {
             Some("is the offset field, which holds where each chunk starts")
+        } else if profile.last() == Some(index) {
+            Some("is the last field, which flags the last piece")
         } else if profile.crc().is_some_and(|c| c.field == index) {
             Some("is the crc field, which holds the computed CRC")
         } else {
@@ -437,4 +527,150 @@ fn template(profile: &SegmentProfile, values_text: &str) -> Result<Vec<u8>, DocE
         )));
     }
     Ok(header)
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::string::String;
+    use alloc::vec::Vec;
+
+    use super::{Refusal, Rollover, SegmentSender, Split, SplitError};
+    use crate::segment_profile::{place, recognise, roles, SegmentProfile};
+
+    /// A mark, a one-byte number, two-byte size and offset and a one-byte last
+    /// flag, no CRC, and `extra` after `total_max`.
+    fn profile(extra: &str) -> String {
+        alloc::format!(
+            concat!(
+                r#"{{"name":"t","segments":{{"fields":["#,
+                r#"{{"name":"mark","bytes":1,"equals":"0x5A"}},"#,
+                r#"{{"name":"number","bytes":1}},"#,
+                r#"{{"name":"size","bytes":2}},"#,
+                r#"{{"name":"at","bytes":2}},"#,
+                r#"{{"name":"end","bytes":1}}],"#,
+                r#""transfer":"number","total":"size","offset":"at","last":"end","#,
+                r#""total_max":4096{}}}}}"#
+            ),
+            extra
+        )
+    }
+
+    const INDEXED: &str = r#","offset_unit":"segments","segment_bytes":4"#;
+
+    fn sender(extra: &str) -> SegmentSender {
+        SegmentSender::new(&profile(extra), "{}", 7, Rollover::Refuse).expect("a sender")
+    }
+
+    fn pieces(sender: &mut SegmentSender, message: &[u8], chunk: usize) -> Vec<Vec<u8>> {
+        let mut out = Vec::new();
+        sender
+            .split(message, chunk, |piece| {
+                out.push(piece.to_vec());
+                Ok::<(), ()>(())
+            })
+            .expect("split");
+        out
+    }
+
+    /// Turned red by a byte offset written where the profile counts segments,
+    /// a last flag on the wrong piece, or a chunk of another size admitted.
+    #[test]
+    fn an_offset_in_segments_carries_the_index_and_the_last_piece_is_flagged() {
+        let mut tx = sender(INDEXED);
+        let text = profile(INDEXED);
+        let reader = SegmentProfile::parse(&text).expect("a profile");
+        let message = *b"abcdefghij";
+        let written = pieces(&mut tx, &message, 4);
+        assert_eq!(written.len(), 3);
+        for (index, piece) in written.iter().enumerate() {
+            let r = roles(&reader, piece).expect("a piece");
+            assert_eq!((r.transfer, r.total, r.offset), (7, 10, index as u64));
+            assert_eq!(r.last, Some(index == 2));
+            let read = recognise(&reader, piece).expect("a piece");
+            assert_eq!(place(&reader, &read), Ok((10, 4 * index as u64)));
+        }
+        assert_eq!(
+            tx.split(&message, 5, |_| Ok::<(), ()>(())),
+            Err(SplitError::Refused(Refusal::ChunkNotSegment {
+                chunk: 5,
+                segment: 4
+            }))
+        );
+        assert_eq!(tx.next(), Some(8));
+
+        let mut plain = sender("");
+        let reader = SegmentProfile::parse(&profile("")).expect("a profile");
+        let written = pieces(&mut plain, &message, 4);
+        let offsets: Vec<u64> = written
+            .iter()
+            .map(|p| roles(&reader, p).expect("a piece").offset)
+            .collect();
+        assert_eq!(offsets, [0, 4, 8]);
+        let ends: Vec<Option<bool>> = written
+            .iter()
+            .map(|p| roles(&reader, p).expect("a piece").last)
+            .collect();
+        assert_eq!(ends, [Some(false), Some(false), Some(true)]);
+        assert_eq!(
+            place(&reader, &recognise(&reader, &written[2]).expect("a piece")),
+            Ok((10, 8))
+        );
+    }
+
+    /// Turned red by a split that writes past the area, admits an area short
+    /// of the largest piece, or writes other pieces than `split` does.
+    #[test]
+    fn split_into_writes_the_pieces_split_writes_and_refuses_a_short_area_first() {
+        let message = *b"abcdefghij";
+        let mut tx = sender("");
+        let expected = pieces(&mut tx, &message, 4);
+        tx.set(7);
+        let mut area = [0xEEu8; 12];
+        let mut seen = Vec::new();
+        let split = tx
+            .split_into(&message, 4, &mut area[..11], |piece| {
+                seen.push(piece.to_vec());
+                Ok::<(), ()>(())
+            })
+            .expect("split");
+        assert_eq!(
+            split,
+            Split {
+                transfer: 7,
+                pieces: 3
+            }
+        );
+        assert_eq!(seen, expected);
+        assert_eq!(area[11], 0xEE);
+        assert_eq!(tx.piece_bytes(4), 11);
+
+        let mut short = [0u8; 10];
+        assert_eq!(
+            tx.split_into(&message, 4, &mut short, |_| Ok::<(), ()>(())),
+            Err(SplitError::Refused(Refusal::AreaShort {
+                need: 11,
+                have: 10
+            }))
+        );
+        assert_eq!(tx.next(), Some(8));
+        let mut exact = [0u8; 9];
+        assert!(tx
+            .split_into(b"ab", 4, &mut exact, |_| Ok::<(), ()>(()))
+            .is_ok());
+        assert_eq!(tx.admit(b"ab", 0), Err(Refusal::ZeroChunk));
+        assert_eq!(tx.admit(b"ab", 4), Ok(9));
+    }
+
+    /// Turned red by a values text allowed to state the last field.
+    #[test]
+    fn the_last_field_is_the_mechanisms_and_a_values_text_may_not_state_it() {
+        let refused = SegmentSender::new(&profile(""), r#"{"end":1}"#, 0, Rollover::Refuse);
+        match refused {
+            Err(Refusal::Values(e)) => {
+                let text = alloc::format!("{e}");
+                assert!(text.contains("the last field"), "{text}");
+            }
+            other => panic!("expected the values refused, got {other:?}"),
+        }
+    }
 }

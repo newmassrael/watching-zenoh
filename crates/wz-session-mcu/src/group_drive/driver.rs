@@ -458,7 +458,10 @@ impl<L: GroupPort, P: GroupTxPace, S: TxStore> GroupLinkDriver<L, P, S> {
     #[cfg(feature = "multicast-send-hold")]
     fn send_holding(&self, slot: TxSlot, start: usize, len: usize) -> LinkSendOutcome {
         let behind = self.offer_again();
-        let Some((start, end)) = self.tx.seal(slot, start, len, |_, start| Some(start)) else {
+        let Some((start, end)) = self
+            .tx
+            .seal(slot, start, len, |_, start, end| Some((start, end)))
+        else {
             self.tx.release(slot);
             return LinkSendOutcome::Dropped(LinkDropCause::Oversize);
         };

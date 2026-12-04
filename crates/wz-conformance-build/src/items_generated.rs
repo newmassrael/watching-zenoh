@@ -9,9 +9,9 @@
 //! build script finds each answer.
 
 /// `format` of the statement.
-pub const FORMAT: &str = "wz-conformance-statement";
+pub const FORMAT: &str = "conformance-statement";
 /// `format_version` of the statement.
-pub const FORMAT_VERSION: u32 = 3;
+pub const FORMAT_VERSION: u32 = 4;
 /// The declaration's `catalog_version`.
 pub const CATALOG_VERSION: u32 = 2;
 
@@ -43,6 +43,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("advanced-periodic-at-declare", &["core", "pico", "c"]),
     ("scout-group-socket", &["core", "pico"]),
     ("scout-rx-verdicts", &["core", "pico"]),
+    ("scout-wildcard-ask", &["core", "c"]),
     ("clock-source", &["core", "pico", "c"]),
     ("event-ring", &["core", "pico", "c"]),
     ("supervision", &["core", "pico", "c"]),
@@ -59,8 +60,8 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("link-event-cause", &["core", "pico"]),
     ("link-facts", &["core", "pico"]),
     ("admin-space", &["core", "pico"]),
-    ("local-subscriber", &["core", "pico"]),
-    ("local-queryable", &["core", "pico"]),
+    ("local-subscriber", &["core", "pico", "c"]),
+    ("local-queryable", &["core", "pico", "c"]),
     ("multi-thread", &["core", "pico"]),
     ("session-step", &["core", "pico"]),
     ("config-drive", &["core", "pico"]),
@@ -93,6 +94,8 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("identity-make", &["core", "c"]),
     ("lifecycle-doors", &["core", "c"]),
     ("segment-sender", &["core", "pico", "c"]),
+    ("transfer-receiver", &["core", "pico"]),
+    ("transfer-sender", &["core", "pico"]),
     ("e2e-supervision", &["core", "pico"]),
     ("replay-cache", &["core", "pico"]),
     ("message-catalog", &["core", "pico"]),
@@ -125,8 +128,8 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("dial-in-flight", &["core", "pico"]),
     ("dial-address-reader", &["core", "pico"]),
     ("config-limits", &["core", "pico"]),
-    ("interest-future", &["core", "pico"]),
-    ("interest-answer", &["core", "pico"]),
+    ("interest-future", &["core", "pico", "c"]),
+    ("interest-answer", &["core", "pico", "c"]),
     ("transport_compression", &["core", "c"]),
     ("auth_usrpwd", &["core", "c"]),
     ("interceptors", &["core", "c"]),
@@ -138,6 +141,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("link-admission", &["core", "pico"]),
     ("accept-cookie", &["core", "pico"]),
     ("face-send-places", &["core", "pico"]),
+    ("concurrent-reads", &["core", "pico"]),
     ("handshake-regions", &["core", "pico"]),
     ("ext-body-rules", &["core", "pico"]),
     ("outbound-key-canon", &["core", "pico"]),
@@ -769,6 +773,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "off",
     ),
     (
+        "scout-wildcard-ask",
+        "WZ_POLICY_SCOUT_WILDCARD_ASK",
+        &["off", "on"],
+        "off",
+    ),
+    (
         "scout-rx-verdicts",
         "WZ_POLICY_SCOUT_RX_VERDICTS",
         &["off", "on"],
@@ -871,6 +881,7 @@ pub const CARRIED: &[(&str, &str)] = &[
         "advanced-miss-self-retract",
     ),
     ("WZ_POLICY_SCOUT_GROUP_SOCKET", "scout-group-socket"),
+    ("WZ_POLICY_SCOUT_WILDCARD_ASK", "scout-wildcard-ask"),
     ("WZ_POLICY_SCOUT_RX_VERDICTS", "scout-rx-verdicts"),
     ("WZ_POLICY_SCOUTING_EXT_READ_PAST", "scouting-ext-read-past"),
     ("WZ_POLICY_TX_FRAGMENT_CREDIT", "tx-fragment-credit"),
@@ -898,3 +909,30 @@ pub const ENGINE_FIXED: &[(&str, &str, &str, &str)] = &[
     ("WZ_POLICY_DIAL_ADDRESS_READER", "pico", "tokio", "on"),
     ("WZ_POLICY_QUERY_REPLIES_WITH_FINAL", "pico", "tokio", "off"),
 ];
+
+/// Each ABI and the original it stands in for, whose own value of a policy its sessions
+/// open at where the build states none and its domain holds it.
+pub const ORIGINALS: &[(&str, &str)] =
+    &[("pico", "zenoh-pico"), ("c", "zenoh-c"), ("core", "zenoh")];
+
+/// Each policy whose value in an original's own build is not its declared default: its
+/// environment name, the original and that value.
+pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
+    ("WZ_POLICY_HANDSHAKE_COOKIE", "zenoh-pico", "fixed"),
+    ("WZ_POLICY_LOCAL_SUBSCRIBER", "zenoh-c", "on"),
+    ("WZ_POLICY_LOCAL_SUBSCRIBER", "zenoh", "on"),
+    ("WZ_POLICY_LOCAL_QUERYABLE", "zenoh-c", "on"),
+    ("WZ_POLICY_LOCAL_QUERYABLE", "zenoh", "on"),
+    ("WZ_POLICY_SCOUT_WILDCARD_ASK", "zenoh-c", "on"),
+    ("WZ_POLICY_SCOUT_WILDCARD_ASK", "zenoh", "on"),
+    ("WZ_POLICY_INTEREST_FUTURE", "zenoh-c", "on"),
+    ("WZ_POLICY_INTEREST_FUTURE", "zenoh", "on"),
+    ("WZ_POLICY_INTEREST_ANSWER", "zenoh-c", "on"),
+    ("WZ_POLICY_INTEREST_ANSWER", "zenoh", "on"),
+];
+
+/// The features through which a build on the cooperative engine selects a policy after
+/// it; a build on the tokio engine always does.
+pub const POLICY_SELECTION_FEATURES: &[&str] = &["config-policy"];
+/// The variable that forces the rule an allowance the build does not state follows.
+pub const POLICY_DOMAINS_ENV: &str = "WZ_POLICY_DOMAINS";

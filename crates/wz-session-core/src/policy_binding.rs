@@ -453,6 +453,10 @@ pub trait PolicyValue: Copy + Eq + 'static {
     const ALL: &'static [Self];
     /// Each value of [`Self::ALL`] as the declaration, the Kconfig and the environment spell it.
     const IDS: &'static [&'static str];
+    /// [`Self::POLICY`] and then each of [`Self::IDS`] after a NUL: the one text a row of the
+    /// table keeps the policy's names in ([`PolicyEntry::of`], which refuses a build where it
+    /// is not those), so the row holds one pointer where it would hold one for each value.
+    const NAMES: &'static str;
     /// The values the build allows a later stage to select.
     const DOMAIN: Domain<Self>;
     /// The build's value (`WZ_POLICY_<NAME>`), or upstream's behaviour when it states none;
@@ -522,6 +526,15 @@ impl<P: PolicyValue, const HELD: usize> Bound<P, HELD> {
         }
     }
 
+    /// `value`, which the caller has found inside the build's domain: what the generated
+    /// `SessionPolicy::of_original` holds an original's own value in, where `select`, which
+    /// reads the domain through a trait method, is not a `const fn`.
+    pub(crate) const fn inside(value: P) -> Self {
+        Self {
+            value: [value; HELD],
+        }
+    }
+
     /// The build's default, which the domain always holds. Read by the generated
     /// `SessionPolicy::from_build`, the one place a snapshot starts from the build.
     pub(crate) const fn build_default() -> Self {
@@ -571,22 +584,206 @@ pub trait PolicyField: PolicyValue {
     fn held_in(policy: &SessionPolicy) -> Self;
 }
 
+/// The ids of the values of one policy, in the declaration's order, read from the text its row
+/// of the table keeps its names in ([`PolicyValue::NAMES`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ValueNames {
+    /// The policy's names: its id, then each value's after a NUL.
+    names: &'static str,
+    /// Where the NUL before the first value lies in `names`: the length of the policy's id.
+    from: u8,
+    /// How many values the policy has.
+    len: u8,
+}
+
+impl ValueNames {
+    /// How many values the policy has.
+    pub const fn len(&self) -> usize {
+        self.len as usize
+    }
+
+    /// Whether the policy has no value.
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// The ids, in the declaration's order.
+    pub fn iter(&self) -> ValueNameIter {
+        ValueNameIter {
+            rest: self.names.get(usize::from(self.from)..).unwrap_or_default(),
+            left: self.len,
+        }
+    }
+
+    /// The id of the value at `place` in the declaration's order.
+    // One body for every reader of a value by its place, rather than the walk copied into each.
+    #[inline(never)]
+    pub fn get(&self, place: usize) -> Option<&'static str> {
+        let mut rest = self.names.as_bytes().get(usize::from(self.from)..)?;
+        let mut skip = place;
+        while let [0, after @ ..] = rest {
+            let len = after
+                .iter()
+                .position(|byte| *byte == 0)
+                .unwrap_or(after.len());
+            if skip == 0 {
+                // The cut is between NULs, each a byte of its own: at a character's boundary.
+                let start = self.names.len().checked_sub(after.len())?;
+                return self.names.get(start..start.checked_add(len)?);
+            }
+            skip = skip.saturating_sub(1);
+            rest = after.get(len..)?;
+        }
+        None
+    }
+
+    /// The place in the declaration's order of the value whose id is `id`.
+    #[inline(never)]
+    pub fn position(&self, id: &str) -> Option<usize> {
+        let mut rest = self.names.as_bytes().get(usize::from(self.from)..)?;
+        let mut place = 0usize;
+        while let [0, after @ ..] = rest {
+            let len = after
+                .iter()
+                .position(|byte| *byte == 0)
+                .unwrap_or(after.len());
+            let (name, tail) = after.split_at_checked(len)?;
+            if name == id.as_bytes() {
+                return Some(place);
+            }
+            place = place.saturating_add(1);
+            rest = tail;
+        }
+        None
+    }
+
+    /// Whether the policy has a value whose id is `id`.
+    pub fn contains(&self, id: &str) -> bool {
+        self.position(id).is_some()
+    }
+
+    /// [`Self::position`] where the language allows it in a constant.
+    pub const fn place_of(&self, id: &str) -> Option<usize> {
+        let Some((_, mut rest)) = self.names.as_bytes().split_at_checked(self.from as usize) else {
+            return None;
+        };
+        let mut place = 0usize;
+        while let [0, after @ ..] = rest {
+            if let Some([] | [0, ..]) = strip_name(after, id.as_bytes()) {
+                return Some(place);
+            }
+            rest = past_name(after);
+            place = place.saturating_add(1);
+        }
+        None
+    }
+}
+
+impl IntoIterator for ValueNames {
+    type Item = &'static str;
+    type IntoIter = ValueNameIter;
+
+    fn into_iter(self) -> ValueNameIter {
+        self.iter()
+    }
+}
+
+impl fmt::Debug for ValueNames {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list().entries(self.iter()).finish()
+    }
+}
+
+/// The ids of [`ValueNames`], in the declaration's order.
+#[derive(Clone, Debug)]
+pub struct ValueNameIter {
+    /// The text from the NUL before the next id.
+    rest: &'static str,
+    /// How many ids are left.
+    left: u8,
+}
+
+impl Iterator for ValueNameIter {
+    type Item = &'static str;
+
+    fn next(&mut self) -> Option<&'static str> {
+        self.left = self.left.checked_sub(1)?;
+        let after = self.rest.get(1..)?;
+        let end = after
+            .as_bytes()
+            .iter()
+            .position(|byte| *byte == 0)
+            .unwrap_or(after.len());
+        // A NUL is one byte of its own, so each cut is at a character's boundary.
+        let (id, rest) = (after.get(..end)?, after.get(end..)?);
+        self.rest = rest;
+        Some(id)
+    }
+}
+
+/// `text` past `name` where it starts with it; `None` where it does not or `name` holds a NUL.
+const fn strip_name<'t>(text: &'t [u8], name: &[u8]) -> Option<&'t [u8]> {
+    let (mut text, mut name) = (text, name);
+    loop {
+        match (text, name) {
+            (_, []) => return Some(text),
+            ([byte, text_rest @ ..], [want, name_rest @ ..]) if *byte == *want && *want != 0 => {
+                text = text_rest;
+                name = name_rest;
+            }
+            _ => return None,
+        }
+    }
+}
+
+/// `text` from its first NUL, or empty where it holds none.
+const fn past_name(text: &[u8]) -> &[u8] {
+    let mut rest = text;
+    while let [byte, tail @ ..] = rest {
+        if *byte == 0 {
+            break;
+        }
+        rest = tail;
+    }
+    rest
+}
+
+/// Whether `names` is `policy` and then each of `ids` after a NUL ([`PolicyValue::NAMES`]).
+const fn names_are(names: &str, policy: &str, ids: &[&str]) -> bool {
+    let Some(mut rest) = strip_name(names.as_bytes(), policy.as_bytes()) else {
+        return false;
+    };
+    let mut ids = ids;
+    while let [id, tail @ ..] = ids {
+        let [0, after @ ..] = rest else {
+            return false;
+        };
+        rest = match strip_name(after, id.as_bytes()) {
+            Some(rest) => rest,
+            None => return false,
+        };
+        ids = tail;
+    }
+    rest.is_empty()
+}
+
 /// Some of the values of one policy, by their ids: the build's domain of the policy, or any other
 /// set over the positions of its values.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ValueSet {
-    ids: &'static [&'static str],
+    ids: ValueNames,
     bits: u32,
 }
 
 impl ValueSet {
     /// The ids of the values in the set, in the declaration's order.
     pub fn iter(&self) -> impl Iterator<Item = &'static str> {
-        let (ids, bits) = (self.ids, self.bits);
-        ids.iter()
+        let bits = self.bits;
+        self.ids
+            .iter()
             .enumerate()
             .filter(move |(index, _)| *index < MAX_VALUES && bits & (1u32 << *index) != 0)
-            .map(|(_, id)| *id)
+            .map(|(_, id)| id)
     }
 
     /// Whether the value whose id is `id` is in the set.
@@ -624,35 +821,65 @@ pub enum SelectError {
 /// `POLICIES` holds one for every policy, in the order of the snapshot's fields.
 #[derive(Clone, Copy, Debug)]
 pub struct PolicyEntry {
-    id: &'static str,
-    values: &'static [&'static str],
-    binding: Binding,
-    domain: u32,
+    /// The policy's id and each value's after a NUL ([`PolicyValue::NAMES`]).
+    names: &'static str,
     select: fn(&mut SessionPolicy, usize) -> bool,
     held: fn(&SessionPolicy) -> usize,
+    domain: u32,
+    binding: Binding,
+    /// How long the policy's id is: where the NUL before its first value lies in `names`.
+    id_len: u8,
+    /// How many values the policy has.
+    values: u8,
 }
 
 impl PolicyEntry {
     /// The entry of the policy whose value type is `P`.
     pub const fn of<P: PolicyField>() -> Self {
+        assert!(
+            names_are(P::NAMES, P::POLICY, P::IDS),
+            "a policy's names are not its id and its values"
+        );
+        assert!(
+            P::POLICY.len() <= u8::MAX as usize && P::IDS.len() <= u8::MAX as usize,
+            "a policy's id or its values are past what a row counts"
+        );
         Self {
-            id: P::POLICY,
-            values: P::IDS,
-            binding: P::BINDING,
-            domain: P::DOMAIN.bits,
+            names: P::NAMES,
             select: select_at::<P>,
             held: held_at::<P>,
+            domain: P::DOMAIN.bits,
+            binding: P::BINDING,
+            id_len: P::POLICY.len() as u8,
+            values: P::IDS.len() as u8,
         }
     }
 
     /// The policy's id, as the declaration spells it ([`PolicyValue::POLICY`]).
-    pub const fn id(&self) -> &'static str {
-        self.id
+    // One body for every reader of an id, rather than its cut copied into each.
+    #[inline(never)]
+    pub fn id(&self) -> &'static str {
+        self.names
+            .get(..usize::from(self.id_len))
+            .unwrap_or_default()
+    }
+
+    /// Whether the policy's id is `id`: the one comparison of a policy with an id, which reads no
+    /// cut of the names, and which a constant can make.
+    pub const fn is_named(&self, id: &str) -> bool {
+        matches!(
+            strip_name(self.names.as_bytes(), id.as_bytes()),
+            Some([] | [0, ..])
+        )
     }
 
     /// The ids of the policy's values, in the declaration's order ([`PolicyValue::IDS`]).
-    pub const fn values(&self) -> &'static [&'static str] {
-        self.values
+    pub const fn values(&self) -> ValueNames {
+        ValueNames {
+            names: self.names,
+            from: self.id_len,
+            len: self.values,
+        }
     }
 
     /// The latest stage the policy's value may be decided at ([`PolicyValue::BINDING`]).
@@ -663,7 +890,7 @@ impl PolicyEntry {
     /// The values the build allows a later stage to select ([`PolicyValue::DOMAIN`]).
     pub const fn domain(&self) -> ValueSet {
         ValueSet {
-            ids: self.values,
+            ids: self.values(),
             bits: self.domain,
         }
     }
@@ -671,7 +898,7 @@ impl PolicyEntry {
     /// Selects the value whose id is `value` in `policy`, through the field's `select_*`. A
     /// refusal leaves `policy` as it was.
     pub fn select(&self, policy: &mut SessionPolicy, value: &str) -> Result<(), SelectError> {
-        let Some(index) = self.values.iter().position(|id| *id == value) else {
+        let Some(index) = self.values().position(value) else {
             return Err(SelectError::NoSuchValue);
         };
         if (self.select)(policy, index) {
@@ -684,10 +911,7 @@ impl PolicyEntry {
     /// The id of the value `policy` holds.
     pub fn value_in(&self, policy: &SessionPolicy) -> &'static str {
         // The place of the held value among the policy's values, which the entry was made from.
-        self.values
-            .get((self.held)(policy))
-            .copied()
-            .unwrap_or_default()
+        self.values().get((self.held)(policy)).unwrap_or_default()
     }
 }
 
@@ -722,6 +946,7 @@ mod tests {
         const POLICY: &'static str = "test-mode";
         const ALL: &'static [Self] = &[Self::Low, Self::Mid, Self::High];
         const IDS: &'static [&'static str] = &["low", "mid", "high"];
+        const NAMES: &'static str = "test-mode\0low\0mid\0high";
         const DOMAIN: Domain<Self> = Domain::from_allowed(&[true, false, true]);
         const DEFAULT: Self = Self::Low;
         const SCOPE: Scope = Scope::Session;
@@ -746,6 +971,7 @@ mod tests {
         const POLICY: &'static str = "test-pinned";
         const ALL: &'static [Self] = &[Self::Off, Self::On];
         const IDS: &'static [&'static str] = &["off", "on"];
+        const NAMES: &'static str = "test-pinned\0off\0on";
         const DOMAIN: Domain<Self> = Domain::from_allowed(&[false, true]);
         const DEFAULT: Self = Self::On;
         const SCOPE: Scope = Scope::Link;
@@ -994,5 +1220,65 @@ mod tests {
         assert_eq!(Driven::Remote.id(), "remote");
         assert_eq!(Pinned::BOUNDARY, Some("the next time the link opens"));
         assert_eq!(Mode::BOUNDARY, None);
+    }
+
+    /// The names a value type states are its id and then its values, each after a NUL, and
+    /// nothing else: a value missing, one more, another id, or an id that holds a NUL is refused.
+    #[test]
+    fn a_policys_names_are_its_id_and_then_its_values() {
+        assert!(names_are(Mode::NAMES, Mode::POLICY, Mode::IDS));
+        assert!(names_are(Pinned::NAMES, Pinned::POLICY, Pinned::IDS));
+        assert!(names_are("p\0a\0b", "p", &["a", "b"]));
+        assert!(!names_are("p\0a", "p", &["a", "b"]));
+        assert!(!names_are("p\0a\0b\0c", "p", &["a", "b"]));
+        assert!(!names_are("q\0a\0b", "p", &["a", "b"]));
+        assert!(!names_are("p\0a\0b", "p", &["a\0b"]));
+        assert!(!names_are("pa\0b", "p", &["b"]));
+    }
+
+    /// Every row of the build's table reads back each value at its place, finds each by its id,
+    /// in a constant too, and is named by its id alone: not by a part of it nor by more.
+    #[test]
+    fn every_row_reads_its_names_back_by_place_and_by_id() {
+        for entry in crate::policy::POLICIES.iter() {
+            let (id, values) = (entry.id(), entry.values());
+            assert!(!id.is_empty() && !values.is_empty(), "{id}");
+            assert!(entry.is_named(id));
+            assert!(!entry.is_named(&id[..id.len() - 1]), "{id}");
+            assert!(!entry.is_named(&std::format!("{id}x")), "{id}");
+            assert!(!entry.is_named(&std::format!("{id}\0")), "{id}");
+            assert_eq!(values.iter().count(), values.len(), "{id}");
+            for (place, value) in values.iter().enumerate() {
+                assert!(!value.is_empty() && !value.contains('\0'), "{id}");
+                assert_eq!(values.get(place), Some(value), "{id}");
+                assert_eq!(values.position(value), Some(place), "{id}");
+                assert_eq!(values.place_of(value), Some(place), "{id}");
+                assert!(values.contains(value), "{id}");
+            }
+            assert_eq!(values.get(values.len()), None, "{id}");
+            assert_eq!(values.position(id), None, "{id}");
+            assert_eq!(values.place_of("no-such-value"), None, "{id}");
+            assert_eq!(entry.value_in(&SessionPolicy::defaults()), {
+                let held = (entry.held)(&SessionPolicy::defaults());
+                values.get(held).unwrap()
+            });
+        }
+    }
+
+    /// The names a row was made from are its value type's, value for value.
+    #[test]
+    fn a_rows_values_are_its_types_ids() {
+        let entry = PolicyEntry::of::<crate::policy::SubscriberOverload>();
+        assert_eq!(entry.id(), "subscriber-overload");
+        assert!(entry
+            .values()
+            .iter()
+            .eq(<crate::policy::SubscriberOverload as PolicyValue>::IDS
+                .iter()
+                .copied()));
+        assert_eq!(
+            std::format!("{:?}", entry.values()),
+            r#"["block", "reject", "keep-latest"]"#
+        );
     }
 }

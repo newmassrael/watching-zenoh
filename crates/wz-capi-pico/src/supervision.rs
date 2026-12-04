@@ -116,12 +116,11 @@ unsafe extern "C" fn run_hook(_context: *mut c_void, checkpoint: u8) {
     };
     if let Some(call) = call {
         let expiry = zext_supervision_expiry_t::of(checkpoint);
-        // A thread the table of callbacks has no room for does not call the program.
-        if let Some(_inside) = InCallback::enter() {
-            let event = (&expiry as *const zext_supervision_expiry_t).cast();
+        let event = (&expiry as *const zext_supervision_expiry_t).cast();
+        InCallback::run(&mut || {
             // SAFETY: the program's closure, called with its context while it is held here.
             let _ = crate::ffi::catch(|| unsafe { call(event, context) });
-        }
+        });
     }
     let spent = {
         let mut hooks = HOOKS.get().lock();

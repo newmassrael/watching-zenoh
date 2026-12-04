@@ -96,7 +96,7 @@ impl Config {
 
     /// Inserts configuration value `value` at `key`.
     pub fn insert_json5(&mut self, key: &str, value: &str) -> ZResult<()> {
-        if let Some(path) = ext_path(key)? {
+        if let Some(path) = ext_path(key) {
             return self.1.insert(path, value);
         }
         self.0
@@ -113,7 +113,7 @@ impl Config {
 
     /// Returns a JSON string containing the configuration at `key`.
     pub fn get_json(&self, key: &str) -> ZResult<String> {
-        if let Some(path) = ext_path(key)? {
+        if let Some(path) = ext_path(key) {
             return self.1.get_json(path);
         }
         self.0.get_json(key).map_err(|err| zerror!("{err}").into())
@@ -206,6 +206,13 @@ impl Config {
     }
 }
 
+/// The upstream implementation this API stands in for: a session it opens starts from that
+/// implementation's own behaviour where the build and the configuration state nothing
+/// (`SessionPolicy::of_original`), so a plain build runs as zenoh does.
+#[cfg(feature = "engine-tokio")]
+pub(crate) const STANDS_IN_FOR: wz_session_core::policy::Original =
+    wz_session_core::policy::Original::Zenoh;
+
 /// `overrides` resolved over the build defaults with no document: what the build refuses of them
 /// whatever document they are stated beside.
 #[cfg(feature = "open-policies")]
@@ -258,15 +265,6 @@ impl<'de> Deserialize<'de> for Config {
 /// which a test holds this one to; that crate is not in every build of this one).
 const EXT_MEMBER: &str = "zext";
 
-/// The name the member had before [`EXT_MEMBER`]. A document, an insert or a read that names it
-/// is refused by the name of the member that is read ([`RETIRED_REFUSAL`]), rather than handed to
-/// zenoh's reader as a key it does not have.
-const RETIRED_MEMBER: &str = "wz";
-
-/// Why a statement under [`RETIRED_MEMBER`] is refused, in the words of the other ABIs' reader.
-const RETIRED_REFUSAL: &str = "the document states the member `wz`, which is not read: the \
-                               statements it holds belong in the member `zext`";
-
 /// The path under the member that `key` names under `member` (`""` for the member itself), or
 /// `None` for a key of zenoh's. Leading separators are dropped, as zenoh's own keys drop them.
 fn path_under<'k>(member: &str, key: &'k str) -> Option<&'k str> {
@@ -276,13 +274,9 @@ fn path_under<'k>(member: &str, key: &'k str) -> Option<&'k str> {
     }
 }
 
-/// The path under [`EXT_MEMBER`] that `key` names, or `None` for a key of zenoh's; a key under
-/// [`RETIRED_MEMBER`] is refused.
-fn ext_path(key: &str) -> ZResult<Option<&str>> {
-    if path_under(RETIRED_MEMBER, key).is_some() {
-        bail!("{RETIRED_REFUSAL}");
-    }
-    Ok(path_under(EXT_MEMBER, key))
+/// The path under [`EXT_MEMBER`] that `key` names, or `None` for a key of zenoh's.
+fn ext_path(key: &str) -> Option<&str> {
+    path_under(EXT_MEMBER, key)
 }
 
 /// wz's own statements in a configuration: the `zext` member of the document it was read from and
@@ -378,6 +372,8 @@ impl ExtStatements {
             .map_err(|refusals| zerror!("the `{EXT_MEMBER}` member is refused: {refusals}").into())
     }
 
+    /// The member over the snapshot a session of this API opens from, zenoh's own behaviour
+    /// where the build states none ([`STANDS_IN_FOR`]), then the open's own layer.
     #[cfg(feature = "engine-tokio")]
     fn resolve(&self) -> ZResult<wz_session_core::policy_document::Resolved> {
         use wz_session_core::{
@@ -391,7 +387,7 @@ impl ExtStatements {
             statements: LayerStated::Set(&self.policies),
             ..Overrides::default()
         };
-        resolve_document_under(SessionPolicy::defaults(), &tree, overrides)
+        resolve_document_under(SessionPolicy::of_original(STANDS_IN_FOR), &tree, overrides)
             .map_err(|refusals| zerror!("the `{EXT_MEMBER}` member is refused: {refusals}").into())
     }
 }
@@ -719,9 +715,6 @@ impl<'de, K: de::DeserializeSeed<'de>> de::Visitor<'de> for KeyVisitor<K> {
         if value == EXT_MEMBER {
             return Ok(Key::Ext(self.0));
         }
-        if value == RETIRED_MEMBER {
-            return Err(E::custom(RETIRED_REFUSAL));
-        }
         self.0
             .deserialize(de::value::StrDeserializer::<E>::new(value))
             .map(Key::Other)
@@ -730,9 +723,6 @@ impl<'de, K: de::DeserializeSeed<'de>> de::Visitor<'de> for KeyVisitor<K> {
     fn visit_bytes<E: de::Error>(self, value: &[u8]) -> Result<Self::Value, E> {
         if value == EXT_MEMBER.as_bytes() {
             return Ok(Key::Ext(self.0));
-        }
-        if value == RETIRED_MEMBER.as_bytes() {
-            return Err(E::custom(RETIRED_REFUSAL));
         }
         self.0
             .deserialize(de::value::BytesDeserializer::<E>::new(value))
@@ -1096,44 +1086,6 @@ mod tests {
         assert_eq!(config.1, ExtStatements::default());
     }
 
-    /// The member's retired name is refused by the name of the member that is read: in a
-    /// document, through serde, and by an insert or a read of a path under it, which changes
-    /// nothing. Turned red by a reader that hands the retired name to zenoh's, which would
-    /// refuse it as a key it does not have and name no member.
-    #[test]
-    fn the_retired_member_is_refused_naming_the_member_read() {
-        for document in [
-            r#"{ wz: { policies: { "key-set": "open" } } }"#,
-            r#"{ mode: "peer", wz: null }"#,
-        ] {
-            let error = Config::from_json5(document).unwrap_err().to_string();
-            assert!(
-                error.contains("belong in the member `zext`"),
-                "{document}: {error}"
-            );
-        }
-        let error = serde_json::from_str::<Config>(r#"{ "wz": {} }"#)
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("belong in the member `zext`"), "{error}");
-        let mut config = Config::default();
-        for key in ["wz", "wz/policies/key-set", "/wz/profile"] {
-            let error = config
-                .insert_json5(key, r#""open""#)
-                .unwrap_err()
-                .to_string();
-            assert!(
-                error.contains("belong in the member `zext`"),
-                "{key}: {error}"
-            );
-            assert!(config.get_json(key).is_err(), "{key}");
-        }
-        assert_eq!(config.1, ExtStatements::default());
-        // A key that only begins with the retired name is zenoh's, which has no such key.
-        let error = config.insert_json5("wzx", "1").unwrap_err().to_string();
-        assert!(!error.contains("`zext`"), "{error}");
-    }
-
     /// The member's `version` and `transport` resolve as on every ABI: the version this build
     /// reads and the system's sockets open, and a transport of the program's, which this API is
     /// never handed, is refused by the resolution. Turned red by a resolution that drops either.
@@ -1151,19 +1103,13 @@ mod tests {
         );
     }
 
-    /// The names and the refusal are those of the reader every ABI shares.
+    /// The member's name is the one the reader every ABI shares reads.
     #[cfg(feature = "engine-tokio")]
     #[test]
-    fn the_member_names_are_those_of_the_shared_reader() {
-        use wz_session_core::policy_document::{self, Origin, Reason, Refusal};
+    fn the_member_name_is_the_shared_readers() {
+        use wz_session_core::policy_document;
 
         assert_eq!(super::EXT_MEMBER, policy_document::EXT_MEMBER);
-        assert_eq!(super::RETIRED_MEMBER, policy_document::RETIRED_MEMBER);
-        let refusal = Refusal {
-            layer: Origin::Document,
-            reason: Reason::RetiredMember,
-        };
-        assert_eq!(super::RETIRED_REFUSAL, refusal.to_string());
     }
 
     /// The member is written after zenoh's own members, by the text and by serde, and read back.
@@ -1200,15 +1146,14 @@ mod tests {
             r#"{ zext: { policies: { "subscriber-overload": "block", "key-set": "open" } } }"#;
         let config = Config::from_json5(document).unwrap();
         let tree = parse(document).unwrap();
+        let opened = SessionPolicy::of_original(super::STANDS_IN_FOR);
         assert_eq!(
             config.resolve_policies().ok(),
-            policy_document::resolve_document(SessionPolicy::defaults(), &tree).ok()
+            policy_document::resolve_document(opened, &tree).ok()
         );
         assert_eq!(
             Config::default().resolve_policies().ok(),
-            Some(policy_document::Resolved::unchanged(
-                SessionPolicy::defaults()
-            ))
+            Some(policy_document::Resolved::unchanged(opened))
         );
         let refused =
             Config::from_json5(r#"{ zext: { profile: "no-such-profile", colour: "blue" } }"#)

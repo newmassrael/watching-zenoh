@@ -298,8 +298,8 @@ answers for its link kind what that kind's link answers.
 **The stream seam, its datagram half built.** `tests::listen` and `tests::one_face` were planned on a stream
 listener, a second engine and a raw end beside the simulated datagram ends. Their subjects, read in the code, are the
 stream link's and the listener's own behaviour: the puts of one stream batch handed where they lie
-and input held across reads (`StreamDriver`), a connection past `max_faces` or past the
-accept-pending bound closed unread and one that never speaks let go (`IpLinks::open_listener`
+and input held across reads (`StreamDriver`), a connection past `max_faces` closed unread, one
+past the accept-pending bound left on its port and one that never speaks let go (`IpLinks::open_listener`
 over `StreamListen`), and a port waited on with the links. A listener and stream ends at the
 level of the simulated datagram ends (`SessionLinks::open_listener` handing `SimEnd`s) would
 stand in for that very code, and the tests would pass over a fake of their subject, the failure
@@ -701,7 +701,7 @@ size and instruction lanes read the same as on its base.
 | `tests::arena_links` | Puts leave from the one slot the arena lent the link, none on the heap; a redial takes the buffers the lost link held | host stand-in thread over the host's links; loops of 5 s; the stand-in started again on its port | the engine's own links over the world's sockets (`Sim::open_ip`), under each seed of `SEEDS`; the world's stand-in, made again at its address; the dial again stepped on the session's clock, 10 ms a step | a frame built on the heap; a lost link that keeps its buffers, so the redial finds none |
 | `tests::app_listen` | A listener at the build's limits opens over the program's transport | the host's clock and entropy | the world's clock and the seed's entropy, under each seed of `SEEDS` | an open at the build's own limits refused |
 | `tests::listen` | A listener hears what each of two clients publishes, asks both with one get, and goes on over the other when one is lost; CONTROL: no face before a client | three sessions over loopback, each stepped by its read task; loops of 5 s | three sessions of the world on three hosts, each handed to the world (`Sim::hand`), under each seed of `SEEDS`; waits by turns (`Sim::turns_until`) | a client's face not taken, a leg missing from the get, a lost face that takes the other with it |
-| `tests::listen` | A connection past `max_faces` or past `accept_pending` is closed unread, and what the listener holds goes on; CONTROL: with room the connection is kept | a raw `TcpStream` read with a timeout of 300 ms to 3 s | a stream the test holds (`SimTcpDial::dial`), read for its end once the listener let it go, and found open once the world rests (`Sim::turns_to_rest`) | a full listener that takes the connection, or closes one inside its bound |
+| `tests::listen` | A connection past `max_faces` is closed unread and one past `accept_pending` waits on its port until a handshake ends, and what the listener holds goes on; CONTROL: with room the connection is kept | a raw `TcpStream` read with a timeout of 300 ms to 3 s | a stream the test holds (`SimTcpDial::dial`), read for its end once the listener let it go, and found open once the world rests (`Sim::turns_to_rest`) | a full listener that takes the connection, or closes one inside its bound |
 | `tests::listen` | A full listener counts a silent face until its lease ends, then takes a new face in its place, and every sample of both links arrives whole; CONTROL: both faces heard before the silence | the silent client's read task stopped; lease 600 ms on the wall clock | the silent client taken back from the world (its `Sim::beside` hold let go of); the lease ended on the clock the turns move, 10 ms a turn | a lost face not counted, or a link that reads into buffers another holds |
 | `tests::listen` | A connection that never speaks is let go when the handshake's bound passes, not before, and the port takes the next; CONTROL: kept inside the bound | a raw `TcpStream`; 3 s of the wall clock | a stream the test holds; let go of at 300 ms or later of the session's clock, 10 ms a turn | a bound not kept, or kept too short |
 | `tests::listen` | A `udp/` listener takes each client as a face of its own, and a stray datagram takes none (`udp-listen`) | host datagram sockets; a 200 ms sleep before the absence | the world's datagram sockets (`SimUdpSocket`), the absence read once the world rests | a stray that opens a face; two clients folded onto one |
@@ -913,3 +913,51 @@ Kept, with what would retire each:
 - `it::pico_link_qos_on_wz_capi`'s C probe judges the link full by a blocking put that stays in
   `z_put` for 300 ms (`FULL_US`), and `SLOW_US`: zenoh-pico reports nothing of a put waiting for
   its link, so the probe has only the wall clock on that arm.
+
+## 12. The emulator's clock
+
+The Zephyr and bare-metal lanes boot their images under QEMU, and an image measures time: its
+leases, its retransmissions, its handshake deadlines. Without `-icount` the guest's clock is the
+host's, so the time an image's own work takes in guest time grows with the load on the host, and a
+deadline the image sets over that work fires on one run and not on the next. Layer Qz was red on
+most hosted runs for five days through this: the session fixture the acceptor image answered with
+gave a lease of 0 ms, which the host tests' frozen clocks never let expire and which the board
+clock under QEMU expired whenever a tick fell between two reads. The image was wrong; the clock
+decided on which run it showed.
+
+`scripts/qemu-arm.sh` is the one way the tree starts `qemu-system-arm`: the run-ci lanes, the
+cargo runners of the deploy crates and the integration test that boots the Zephyr admin image.
+The caller states what to boot; the wrapper adds the clock.
+
+Each instruction advances the guest's clock by 2^S ns. S is the largest shift at which the guest
+runs at least as fast as its board at one instruction a cycle (5 for the 25 MHz mps2 machines and
+the 16 MHz microbit), so a deadline the board meets is met here and the image's interrupts arrive
+about as often per instruction as on the board. A machine the wrapper has no clock for is refused.
+
+- A CLOSED guest (no network, or `-net none` / `-nic none`) runs with
+  `-icount shift=S,align=off,sleep=off -rtc clock=vm`. An idle guest jumps to its next deadline,
+  so the guest's whole timeline is a function of the image and its arguments: a deadline that
+  holds, holds on every run, and one that does not fails on every run. The host's load changes how
+  long the run takes and nothing the guest sees.
+- An OPEN guest (any other network) has a peer on the host that keeps real time. It runs with
+  `-icount shift=S,align=on,sleep=on -rtc clock=vm`: QEMU holds the guest's clock to the host's
+  (it waits when the guest runs ahead) and an idle guest waits in real time. The guest is then its
+  board talking to a real peer: its work takes the instructions it takes at the board's rate, and a
+  lease it holds a silent peer to expires in the peer's real time. A host too loaded to emulate
+  the board's rate leaves the guest's clock behind the host's, so the guest's deadlines fire late,
+  never early; the peer's deadline on a guest the host starves is the direction that stays open.
+
+The first cut gave an open guest shift 0 without align, a clock that could never run ahead of the
+host's. It ran far behind instead: the bare-metal lwIP node polls without sleeping, so its clock
+advanced one nanosecond an instruction, a fifth of real time, and Qa.tcp.39 saw a silent peer
+still listed 20 s after it went quiet. Holding the clock to the host's, at the board's rate, is
+what a board does.
+
+QEMU 8.2's manual describes `sleep=` the wrong way round; what QEMU does is what the wrapper
+relies on: `align=on,sleep=off` is refused as incompatible, and sleep=off is the jump.
+
+`scripts/lib/qemu_guest_clock_gate.py` refuses a start of QEMU anywhere else: a
+`qemu-system-<arch>` followed by an option in any tracked script, runner, hook or test, comments
+removed. `scripts/host-bench/mcu_speed.py` builds its argv from a name it is given and states its
+own clock (shift 0, sleep=on: a figure there is a count of instructions, read on the platform its
+table pins), which its selftest holds.

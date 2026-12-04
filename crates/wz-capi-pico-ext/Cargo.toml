@@ -23,7 +23,9 @@ readme.workspace = true
 description = "The additional-feature doors of the pico C ABI as a library of their own, over the core library's C ABI."
 
 [lib]
-name = "wz_capi_pico_ext"
+# The library's file name when the package that ships it names it nothing else: a neutral word, in
+# the extension's namespace, since a consumer's package ships it under that name.
+name = "zext_pico"
 path = "src/lib.rs"
 crate-type = ["cdylib"]
 # The doors' tests are the core crate's: they run there, over the same sources, and the core's
@@ -34,7 +36,8 @@ doctest = false
 # The doors' documentation is the core crate's, of the same files.
 doc = false
 
-# build.rs gives the library its SONAME and links it to the core library the build names.
+# build.rs gives the library its SONAME, writes the macro its imports from the core are written in,
+# and links it to the core library the build names.
 [build-dependencies]
 wz-cdylib-build = { path = "../wz-cdylib-build" }
 
@@ -70,6 +73,8 @@ message-payload = ["message-catalog", "dep:wz-app-frame", "wz-app-frame/message-
 # The doors of `message-payload` and `instance-key` that read a schema from `.proto` text, over the
 # text reader of `wz-app-frame`; it turns neither of them on.
 proto-text = ["wz-app-frame?/proto-text"]
+transfer-receiver = ["e2e-receiver"]
+transfer-sender = ["e2e-sender"]
 replay-cache = [
     "std",
     "unstable-api",

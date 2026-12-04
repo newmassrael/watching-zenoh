@@ -66,8 +66,10 @@ pub(crate) fn refusal_code(refusal: Refusal, door: Door) -> ZResult {
         return ZEXT_ERR_UNSUPPORTED;
     }
     // zenoh-pico has no closed key set, so neither refusal of it has a pico code at any door.
-    if let Refusal::KeyNotDeclared(reason) = refusal {
-        return key_refusal_code(reason.key_is_of_set());
+    match refusal {
+        Refusal::KeyOutsideSet => return ZEXT_ERR_KEY_OUTSIDE_SET,
+        Refusal::KeyRoleUndeclared => return ZEXT_ERR_KEY_ROLE_UNDECLARED,
+        _ => {}
     }
     // An entity copies its key, which takes one more holder of the key's declaration, and pico
     // refuses that copy at every door with its code for a count past its bound
@@ -98,11 +100,8 @@ pub(crate) fn refusal_code(refusal: Refusal, door: Door) -> ZResult {
         // pico registers a key's declaration, and a token, under the session's lock taken only
         // while it is open (`vendor/zenoh-pico/src/session/resource.c` @
         // `_Z_RETURN_IF_ERR(_z_session_mutex_lock_if_open(zn));`), so a closed session refuses them
-        // with `_Z_ERR_SESSION_CLOSED`; a subscriber's or a queryable's
-        // registration on a closed session comes back empty, which its declaration answers with
-        // `_Z_ERR_SYSTEM_OUT_OF_MEMORY` as it answers one it has no room for
-        // (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_subscription_rc_t sp_s = _z_register_subscription(_Z_RC_IN_VAL(zn), _Z_SUBSCRIBER_KIND_SUBSCRIBER, &s);`).
-        // A declaration no link could carry is the failed send pico answers it with.
+        // with `_Z_ERR_SESSION_CLOSED`. A declaration no link could carry is the failed send pico
+        // answers it with.
         Door::Keyexpr => match refusal {
             Refusal::Closed => Z_ERR_SESSION_CLOSED,
             Refusal::ExceedsCapacity => Z_ERR_TRANSPORT_TX_FAILED,
@@ -132,7 +131,14 @@ pub(crate) fn refusal_code(refusal: Refusal, door: Door) -> ZResult {
             Refusal::Closed => Z_ERR_SESSION_CLOSED,
             _ => Z_ERR_GENERIC,
         },
+        // A subscriber's or a queryable's registration on a closed session comes back empty in
+        // pico, which its declaration answers with `_Z_ERR_SYSTEM_OUT_OF_MEMORY` as it answers one
+        // it has no room for (`vendor/zenoh-pico/src/net/primitives.c` @
+        // `_z_subscription_rc_t sp_s = _z_register_subscription(_Z_RC_IN_VAL(zn), _Z_SUBSCRIBER_KIND_SUBSCRIBER, &s);`).
+        // wz names the cause instead, as every other door does: an entity declared once the close
+        // has begun answers `_Z_ERR_SESSION_CLOSED`, its closure let go of before it returns.
         Door::Entity => match refusal {
+            Refusal::Closed => Z_ERR_SESSION_CLOSED,
             Refusal::ExceedsCapacity => Z_ERR_TRANSPORT_TX_FAILED,
             _ => Z_ERR_SYSTEM_OUT_OF_MEMORY,
         },
@@ -156,16 +162,6 @@ pub(crate) fn refusal_code(refusal: Refusal, door: Door) -> ZResult {
     }
 }
 
-/// The code of a declaration a closed key set refused: the key is outside the set, or
-/// (`of_set`) the image declares no entity of the kind on it.
-const fn key_refusal_code(of_set: bool) -> ZResult {
-    if of_set {
-        ZEXT_ERR_KEY_ROLE_UNDECLARED
-    } else {
-        ZEXT_ERR_KEY_OUTSIDE_SET
-    }
-}
-
 /// The code of an entity's declaration the engine refused
 /// ([`wz_capi_port::SessionEngine::declare_entity`], `declare_filtered`), by the step that
 /// refused it: the declaration of the entity's own key at the key's door, as zenoh-pico's declaring
@@ -185,9 +181,10 @@ mod tests {
     use super::*;
 
     /// A refused declaration of an entity's own key answers the key's door's code whatever door
-    /// declared the entity, and a refused entity its own door's: a closed session is pico's closed
-    /// code at the key and out of memory at a subscriber's registration. Turned red by a
-    /// `declare_refusal_code` that reads both steps at the entity's door.
+    /// declared the entity, and a refused entity its own door's: a closed session is the closed
+    /// code at the key and at the entity, a filter's closed session the generic error. Turned red
+    /// by a `declare_refusal_code` that reads both steps at the entity's door, or an entity on a
+    /// closed session answered as one with no room.
     #[test]
     fn a_refused_request_answers_the_code_of_the_step_that_refused_it() {
         assert_eq!(
@@ -196,7 +193,8 @@ mod tests {
         );
         assert_eq!(
             declare_refusal_code(DeclareRefusal::Entity(Refusal::Closed), Door::Entity),
-            Z_ERR_SYSTEM_OUT_OF_MEMORY
+            Z_ERR_SESSION_CLOSED,
+            "an entity declared once the close has begun"
         );
         assert_eq!(
             declare_refusal_code(DeclareRefusal::Key(Refusal::KeyTooLong), Door::Entity),
@@ -222,11 +220,25 @@ mod tests {
     }
 
     /// A key outside a closed set and a role the image does not declare on a key of it answer
-    /// wz's two codes. Turned red by the two swapped.
+    /// wz's two codes at every door. Turned red by the two swapped, or by a door's own row read
+    /// before them.
     #[test]
     fn a_closed_key_sets_refusals_answer_wzs_codes() {
-        assert_eq!(key_refusal_code(false), ZEXT_ERR_KEY_OUTSIDE_SET);
-        assert_eq!(key_refusal_code(true), ZEXT_ERR_KEY_ROLE_UNDECLARED);
+        for door in [
+            Door::Entity,
+            Door::Keyexpr,
+            Door::WriteFilter,
+            Door::MatchingListener,
+        ] {
+            assert_eq!(
+                refusal_code(Refusal::KeyOutsideSet, door),
+                ZEXT_ERR_KEY_OUTSIDE_SET
+            );
+            assert_eq!(
+                refusal_code(Refusal::KeyRoleUndeclared, door),
+                ZEXT_ERR_KEY_ROLE_UNDECLARED
+            );
+        }
     }
 
     /// Each refusal at a write filter's door answers the code pico's door answers, and every code
@@ -302,9 +314,9 @@ mod tests {
         );
     }
 
-    /// A key's declaration and a token on a closed session are `Z_ERR_SESSION_CLOSED`, where an
-    /// entity's registration there is out of memory, as pico answers each; a full table is out of
-    /// memory at every one of them.
+    /// A key's declaration, a token and an entity on a closed session are `Z_ERR_SESSION_CLOSED`
+    /// (pico answers an entity's there as out of memory; wz names the cause, `refusal_code`); a
+    /// full table is out of memory at every one of them.
     #[test]
     fn each_refusal_of_a_declaration_answers_picos_code() {
         for door in [Door::Keyexpr, Door::Entity] {
@@ -333,7 +345,7 @@ mod tests {
         );
         assert_eq!(
             refusal_code(Refusal::Closed, Door::Entity),
-            Z_ERR_SYSTEM_OUT_OF_MEMORY
+            Z_ERR_SESSION_CLOSED
         );
     }
 

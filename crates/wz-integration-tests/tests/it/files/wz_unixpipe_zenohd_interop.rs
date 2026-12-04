@@ -21,7 +21,7 @@
 //!
 //! `#[ignore]` (binary-dep e2e): needs a UNIXPIPE-ENABLED zenohd at
 //! `target/zenohd-unixpipe/zenohd` (stock zenohd omits `transport_unixpipe`; build
-//! with `ZENOHD_UNIXPIPE=1 ZENOHD_ALLOW_CLONE=1 scripts/build-zenohd.sh`) AND a
+//! with `ZENOHD_UNIXPIPE=1 scripts/build-zenohd.sh`) AND a
 //! `wz-ap-demo` compiled with `transport-link-unixpipe`. Both must run as the SAME
 //! uid (wz `mkfifo`s the request node 0o600; run-ci Layer Z provisions both).
 //! Linux-only (the unixpipe backend's `read_write` open-rendezvous).

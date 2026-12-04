@@ -298,7 +298,7 @@ pub(crate) use libc::{TCP_KEEPCNT, TCP_KEEPINTVL};
 // See this type in the Windows file.
 pub(crate) type Bool = c_int;
 
-// WZ PATCH (see WZ-PATCH.md): `libc` defines `TCP_KEEPALIVE` for QNX only on the io-pkt network
+// WZ PATCH (see PATCH-NOTE.md): `libc` defines `TCP_KEEPALIVE` for QNX only on the io-pkt network
 // stack (`target_env` `nto70` and `nto71`); on io-sock (`nto71_iosock`, `nto80`) it defines neither
 // that nor `TCP_KEEPIDLE`. So the QNX arm is io-pkt only, here and where the constant is used below.
 #[cfg(any(

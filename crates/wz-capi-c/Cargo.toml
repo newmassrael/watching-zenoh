@@ -115,6 +115,17 @@ default = [
     # wz's periodic gets of an advanced subscriber, one job from its declaration; off in the
     # zenoh-c preset (`deploy/wz-config.toml`, `advanced-periodic-at-declare`).
     "advanced-periodic-at-declare",
+    # The scout's ask socket on the family wildcard where the host lists no multicast interface,
+    # as zenoh-c's `z_scout` asks (`deploy/wz-config.toml`, `scout-wildcard-ask`).
+    "scout-wildcard-ask",
+    # A session's own put and get delivered to its own subscribers and queryables, as zenoh-c's
+    # session delivers them (`deploy/wz-config.toml`, `local-subscriber`, `local-queryable`).
+    "local-subscriber",
+    "local-queryable",
+    # The answer to a peer's Interest on a unicast face and the row it keeps, as zenoh-c's session
+    # answers and keeps them (`deploy/wz-config.toml`, `interest-answer`, `interest-future`).
+    "interest-answer",
+    "interest-future",
 ]
 # The roles beyond the client: a listener, a router or a peer, and the gossip that introduces
 # the nodes of a mesh. A build without them opens a client session to the endpoints it dials.
@@ -127,6 +138,40 @@ link-udp = ["wz-capi-core/link-udp"]
 timestamping = ["wz-capi-core/timestamping"]
 # `z_scout`, the hello family, and a client finding its router by scouting.
 scout = ["link-udp", "wz-capi-core/scout"]
+# A scouting window's ask socket bound to the family wildcard where the host lists no multicast
+# interface, as zenoh-c's `z_scout` asks on `[::]`: the session's `scout-wildcard-ask` policy turns
+# it on, and the zenoh-c original's own value is on (`deploy/wz-config.toml`).
+scout-wildcard-ask = [
+    "wz-capi-core/scout-wildcard-ask",
+    "wz-session-core/carries-scout-wildcard-ask",
+]
+# A session's own put delivered to its own subscribers, and its own get to its own queryables, as
+# zenoh-c's session delivers them: the session's `local-subscriber` and `local-queryable` policies
+# turn each on, and the zenoh-c original's own values are on (`deploy/wz-config.toml`).
+local-subscriber = [
+    "wz-capi-core/local-subscriber",
+    "wz-session-core/carries-local-subscriber",
+]
+local-queryable = [
+    "wz-capi-core/local-queryable",
+    "wz-session-core/carries-local-queryable",
+]
+# The answering end of a peer's Interest on a unicast face, the session's declarations it reaches
+# and its `DeclareFinal`, and the row a peer's subscriber Interest keeps, through which a later
+# subscription is announced to it, as zenoh-c's session answers and keeps them: the session's
+# `interest-answer` and `interest-future` policies turn each on, and the zenoh-c original's own
+# values are on (`deploy/wz-config.toml`).
+interest-answer = [
+    "peer",
+    "interest-future",
+    "wz-capi-core/interest-answer",
+    "wz-session-core/carries-interest-answer",
+]
+interest-future = [
+    "peer",
+    "wz-capi-core/interest-future",
+    "wz-session-core/carries-interest-future",
+]
 # `z_get` and the querier, the requesting end of a query.
 query = ["wz-capi-core/query"]
 # `z_declare_queryable` and the replies, the answering end of a query.

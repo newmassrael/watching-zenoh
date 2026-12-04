@@ -758,29 +758,29 @@ impl<T: TxStore> TxLender<T> {
         self.take_prefixed(slot, start, len, &[])
     }
 
-    /// Seal the frame `start .. start + len` of `slot` for the wire where it lies: `seal` is
-    /// handed the slot from its first byte to the frame's last and the frame's start, writes
-    /// what goes in front of the frame into the headroom, may change the frame's bytes, and
-    /// answers where the bytes to write start ([`crate::stream_link::StreamFraming::seal`]).
-    /// The answer is where the bytes to write are, head included, as a range of the slot; the
-    /// slot stays out of the pool, held by the link until it has written them ([`Self::held`]
-    /// reads them, [`Self::release`] ends the hold). `None` when the frame is not inside the
-    /// slot or `seal` refuses it, the slot still out.
+    /// Seal the frame `start .. start + len` of `slot` for the wire in the slot: `seal` is
+    /// handed the whole slot, the frame's start and its end, writes what goes in front of the
+    /// frame into the headroom or the unit that carries it over the slot, may change the frame's
+    /// bytes, and answers where the bytes to write lie
+    /// ([`crate::stream_link::StreamFraming::seal`]). The answer is where the bytes to write
+    /// are, head included, as a range of the slot; the slot stays out of the pool, held by the
+    /// link until it has written them ([`Self::held`] reads them, [`Self::release`] ends the
+    /// hold). `None` when the frame is not inside the slot or `seal` refuses it, the slot still
+    /// out.
     pub fn seal(
         &self,
         slot: TxSlot,
         start: usize,
         len: usize,
-        seal: impl FnOnce(&mut [u8], usize) -> Option<usize>,
+        seal: impl FnOnce(&mut [u8], usize, usize) -> Option<(usize, usize)>,
     ) -> Option<(usize, usize)> {
         let (base, capacity) = self.storage(slot);
         let end = start.checked_add(len).filter(|&end| end <= capacity)?;
-        // SAFETY: `base` is the first byte of a slot of the store, `capacity` bytes long, and
-        // `..end` is within it. The session handed the slot over, so nothing else reads or writes
-        // it while it is sealed, and the borrow ends with `seal`.
-        let bytes = unsafe { core::slice::from_raw_parts_mut(base, end) };
-        let from = seal(bytes, start)?;
-        Some((from, end))
+        // SAFETY: `base` is the first byte of a slot of the store, `capacity` bytes long. The
+        // session handed the slot over, so nothing else reads or writes it while it is sealed,
+        // and the borrow ends with `seal`.
+        let bytes = unsafe { core::slice::from_raw_parts_mut(base, capacity) };
+        seal(bytes, start, end).filter(|&(from, to)| from <= to && to <= capacity)
     }
 
     /// The bytes `from .. end` of `slot`, cut to the slot.

@@ -29,8 +29,15 @@ The Windows package of the library is wz's packager with this crate named:
 
 ```sh
 python "$wz/scripts/lib/pico_windows_package.py" --build OUT --profile host-peer-ext-admin \
-    --library pinned_pico --crate wz-example-pinned-library --manifest-path Cargo.toml --form single
+    --library pinned_pico --crate wz-example-pinned-library --manifest-path Cargo.toml --form single \
+    --license-file LICENSE --notice-name "Pinned Pico" --spdx-id LicenseRef-pinned-pico \
+    --copyright "Copyright (c) 2026 the maker of Pinned Pico"
 ```
+
+The licence is the maker's to give: the packager ships the files `--license-file` names (one or
+more) and no licence of its own, writes the SPDX expression and the copyright line into the
+licence tags of every text it ships, and names the library in the notices as `--notice-name` says.
+It makes no package without them.
 
 ## What it may not hold
 

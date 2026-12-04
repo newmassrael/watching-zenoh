@@ -63,7 +63,7 @@ use wz_session_core::qos::Priority;
 use wz_session_core::reliability::Reliability;
 
 use crate::atomic::{AtomicU8, Ordering};
-use crate::erased_socket::{ErasedSocket, HoldsSocket, SocketFault, SOCKET_WORDS};
+use crate::erased_socket::{ErasedSocket, HoldsSocket, SocketFault};
 use crate::link_storage::{RxRegion, RxStore, TxRegion};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::session_drive::WaitOn;
@@ -443,9 +443,9 @@ impl<'a> StreamEnds<'a> {
     }
 }
 
-/// The link a stack holds over the connected `socket`, receiving into `rx` and building its
-/// frames in `tx`.
-pub fn link_over<S, C>(socket: S, rx: RxRegion<C>, tx: TxRegion<C>) -> StreamFlow<C>
+/// The link a stack holds over the connected `socket` in the place `P`, receiving into `rx` and
+/// building its frames in `tx`.
+pub fn link_over<S, P, C>(socket: S, rx: RxRegion<C>, tx: TxRegion<C>) -> StreamFlow<P, C>
 where
     S: StreamSocket + 'static,
     C: CellFlag + HoldsSocket<S>,
@@ -455,12 +455,12 @@ where
 
 /// [`link_over`] written in `place`, where the link stays, and lent
 /// ([`StreamFlow::framed_in`]).
-pub fn link_over_in<S, C>(
-    place: &mut MaybeUninit<StreamFlow<C>>,
+pub fn link_over_in<S, P, C>(
+    place: &mut MaybeUninit<StreamFlow<P, C>>,
     socket: S,
     rx: RxRegion<C>,
     tx: TxRegion<C>,
-) -> &mut StreamFlow<C>
+) -> &mut StreamFlow<P, C>
 where
     S: StreamSocket + 'static,
     C: CellFlag + HoldsSocket<S>,
@@ -536,7 +536,8 @@ pub enum Front {
 
 /// How batches lie on a stream: what a receive finds at the front of the bytes it read, and what
 /// a send writes in front of a batch. zenoh's own framing is [`Self::LengthPrefix`]; a protocol
-/// that frames its messages itself (a WebSocket) has a variant of its own, and the link over it is
+/// that frames its messages itself (a WebSocket, zenoh's serial line) has a variant of its own,
+/// and the link over it is
 /// the same driver, its writes, its waits and its owed frames, with the framing alone changed. A
 /// value of the link's, asked by a match: no body of the driver is made again for a framing.
 // The link is placed whole where its session keeps it, so a framing that keeps state of its own
@@ -549,6 +550,10 @@ pub enum StreamFraming {
     /// RFC 6455's framing, for one end of one link ([`crate::ws_link::WsFraming`]).
     #[cfg(feature = "ws")]
     Ws(crate::ws_link::WsFraming),
+    /// zenoh's framing of a serial line, for one link over one line
+    /// ([`crate::serial_link::SerialFraming`]).
+    #[cfg(feature = "serial")]
+    Serial(crate::serial_link::SerialFraming),
 }
 
 impl StreamFraming {
@@ -558,6 +563,8 @@ impl StreamFraming {
             Self::LengthPrefix => STREAM_BATCH_LENGTH_BYTES,
             #[cfg(feature = "ws")]
             Self::Ws(_) => crate::ws_link::WsFraming::HEADROOM,
+            #[cfg(feature = "serial")]
+            Self::Serial(_) => crate::serial_link::SerialFraming::HEADROOM,
         }
     }
 
@@ -583,6 +590,8 @@ impl StreamFraming {
             }
             #[cfg(feature = "ws")]
             Self::Ws(ws) => ws.front(held, capacity, consume),
+            #[cfg(feature = "serial")]
+            Self::Serial(serial) => serial.front(held, capacity, consume),
         }
     }
 
@@ -593,41 +602,53 @@ impl StreamFraming {
             Self::LengthPrefix => {}
             #[cfg(feature = "ws")]
             Self::Ws(ws) => ws.passed(),
+            #[cfg(feature = "serial")]
+            Self::Serial(serial) => serial.passed(),
         }
     }
 
-    /// Seal a batch for the stream where it lies. `bytes` is the slot from its first byte to the
-    /// batch's last: the batch is `bytes[start..]` and the headroom in front of it is the
-    /// framing's room. What goes in front of the batch is written into that room, the batch's
-    /// bytes are changed as the framing changes them (a client's WebSocket masks them), and the
-    /// answer is where the bytes to write start. `None` when no unit carries a batch that long or
-    /// the room in front of it is too short; the caller gives the slot back.
-    pub fn seal(&self, bytes: &mut [u8], start: usize) -> Option<usize> {
+    /// Seal a batch for the stream in its slot. `slot` is the whole slot: the batch is
+    /// `slot[start..end]` and the headroom in front of it is the framing's room. What goes in
+    /// front of the batch is written into that room and the batch's bytes are changed as the
+    /// framing changes them (a client's WebSocket masks them), or, for a framing whose unit is
+    /// not the batch behind a head (a serial line's stuffed frame), the unit is written over the
+    /// slot. The answer is where the bytes to write lie in the slot. `None` when no unit carries
+    /// a batch that long or the slot has no room for its unit; the caller gives the slot back.
+    pub fn seal(&self, slot: &mut [u8], start: usize, end: usize) -> Option<(usize, usize)> {
         match self {
-            Self::LengthPrefix => seal_length(bytes, start),
+            Self::LengthPrefix => seal_length(slot.get_mut(..end)?, start).map(|from| (from, end)),
             #[cfg(feature = "ws")]
-            Self::Ws(ws) => ws.seal(bytes, start),
+            Self::Ws(ws) => ws.seal(slot.get_mut(..end)?, start).map(|from| (from, end)),
+            #[cfg(feature = "serial")]
+            Self::Serial(serial) => serial.seal(slot, start, end),
         }
     }
 
     /// The ends a link over a stream with `ends` reports, which name the kind of link it is: the
     /// stream's own ([`StreamEnds::link_ends`]), unless the framing makes the link a kind of its
-    /// own over them.
-    fn link_ends<'a>(&self, ends: StreamEnds<'a>) -> LinkEnds<'a> {
+    /// own over them, or names them itself (a serial line's, which has no ends of its own).
+    fn link_ends<'a>(&'a self, ends: Option<StreamEnds<'a>>) -> Option<LinkEnds<'a>> {
         match self {
-            Self::LengthPrefix => ends.link_ends(),
+            Self::LengthPrefix => ends.map(StreamEnds::link_ends),
             #[cfg(feature = "ws")]
-            Self::Ws(_) => crate::ws_link::WsFraming::link_ends(ends),
+            Self::Ws(_) => ends.map(crate::ws_link::WsFraming::link_ends),
+            #[cfg(feature = "serial")]
+            Self::Serial(serial) => serial.link_ends(),
         }
     }
 
     /// What such a link reports of itself ([`StreamEnds::subject`]).
     #[cfg(feature = "alloc")]
-    fn subject(&self, ends: StreamEnds<'_>) -> &'static wz_session_core::link::LinkSubject {
+    fn subject(
+        &self,
+        ends: Option<StreamEnds<'_>>,
+    ) -> Option<&'static wz_session_core::link::LinkSubject> {
         match self {
-            Self::LengthPrefix => ends.subject(),
+            Self::LengthPrefix => ends.map(StreamEnds::subject),
             #[cfg(feature = "ws")]
-            Self::Ws(_) => crate::ws_link::WsFraming::subject(),
+            Self::Ws(_) => ends.map(|_| crate::ws_link::WsFraming::subject()),
+            #[cfg(feature = "serial")]
+            Self::Serial(_) => Some(crate::serial_link::SerialFraming::subject()),
         }
     }
 
@@ -637,6 +658,8 @@ impl StreamFraming {
             Self::LengthPrefix => slot_len,
             #[cfg(feature = "ws")]
             Self::Ws(_) => crate::ws_link::WsFraming::mtu(slot_len),
+            #[cfg(feature = "serial")]
+            Self::Serial(_) => crate::serial_link::SerialFraming::mtu(slot_len),
         }
     }
 
@@ -646,6 +669,8 @@ impl StreamFraming {
             Self::LengthPrefix => rx_len,
             #[cfg(feature = "ws")]
             Self::Ws(_) => crate::ws_link::WsFraming::rx_capacity(rx_len),
+            #[cfg(feature = "serial")]
+            Self::Serial(_) => crate::serial_link::SerialFraming::rx_capacity(rx_len),
         }
     }
 
@@ -655,6 +680,8 @@ impl StreamFraming {
             Self::LengthPrefix => false,
             #[cfg(feature = "ws")]
             Self::Ws(ws) => ws.owes_control(),
+            #[cfg(feature = "serial")]
+            Self::Serial(_) => false,
         }
     }
 
@@ -671,6 +698,12 @@ impl StreamFraming {
             }
             #[cfg(feature = "ws")]
             Self::Ws(ws) => ws.write_control(write),
+            // A serial line has no unit of its own between frames.
+            #[cfg(feature = "serial")]
+            Self::Serial(_) => {
+                let _ = write;
+                Ok(true)
+            }
         }
     }
 
@@ -680,6 +713,8 @@ impl StreamFraming {
             Self::LengthPrefix => {}
             #[cfg(feature = "ws")]
             Self::Ws(ws) => ws.closing(),
+            #[cfg(feature = "serial")]
+            Self::Serial(_) => {}
         }
     }
 }
@@ -817,10 +852,13 @@ fn front(held: &[u8], capacity: usize) -> Front {
 /// Who waits for the link's input is a fact of the link, set where the stack made it
 /// ([`Self::wait_by_owner`]): a link its owner waits for has no wait of its own, and its service
 /// writes what it owes and nothing else.
-pub struct StreamFlow<C: CellFlag = Cell<bool>> {
+///
+/// The socket is held in the place `P` its composer states ([`crate::erased_socket`]): every
+/// stream of the links that compose it, so one body of the link serves them all.
+pub struct StreamFlow<P, C: CellFlag = Cell<bool>> {
     /// Dropped before the receive buffer (`rx`): a read the stream posted into the buffer
     /// ([`StreamSocket::read_posted`]) ends in the stream's drop, before its bytes go.
-    socket: ErasedSocket<SOCKET_WORDS, C>,
+    socket: ErasedSocket<P, C>,
     /// How batches lie on the stream.
     framing: StreamFraming,
     /// What the link's receive keeps ([`RxHalf`]).
@@ -1094,7 +1132,7 @@ impl<E: Copy> FirstError<E> {
 }
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-impl StreamFlow {
+impl<P> StreamFlow<P> {
     /// The link over `socket`, receiving a batch of up to `rx_capacity` bytes with its length (the
     /// largest zenoh negotiates is [`STREAM_RX_CAPACITY`]) and encoding into the slots of `tx`.
     pub fn with_buffers<S: StreamSocket + 'static>(
@@ -1106,7 +1144,7 @@ impl StreamFlow {
     }
 }
 
-impl<C: CellFlag> StreamFlow<C> {
+impl<P, C: CellFlag> StreamFlow<P, C> {
     /// The link over the connected `socket`, receiving into `rx_buf` and building its frames in
     /// `tx`.
     pub fn over<S: StreamSocket + 'static>(socket: S, rx_buf: RxRegion<C>, tx: TxRegion<C>) -> Self
@@ -1177,7 +1215,7 @@ impl<C: CellFlag> StreamFlow<C> {
     /// type of the stream's, so a stack's open over several stream types is one body.
     pub(crate) fn erased_in(
         place: &mut MaybeUninit<Self>,
-        socket: ErasedSocket<SOCKET_WORDS, C>,
+        socket: ErasedSocket<P, C>,
         mut rx_buf: RxRegion<C>,
         held: usize,
         tx: TxRegion<C>,
@@ -1726,7 +1764,7 @@ impl<C: CellFlag> StreamFlow<C> {
 // entries directly while this driver's table holds them too (the copying send reads four of them,
 // `crate::link_storage::copied_send`): each entry with more than a field to read is out of line
 // there, so the test calls the body the table holds and copies none of it in.
-impl<C: CellFlag> BoxedLinkDriver for StreamFlow<C> {
+impl<P, C: CellFlag> BoxedLinkDriver for StreamFlow<P, C> {
     // The bytes are copied into a slot the link lends and sent as one, so a frame handed over as
     // bytes takes the steps of a lent one, and the stream's answer to it is a lent frame's.
     fn send_blocking(&self, bytes: &[u8], reliability: Reliability) -> LinkSendOutcome {
@@ -1797,10 +1835,9 @@ impl<C: CellFlag> BoxedLinkDriver for StreamFlow<C> {
         // The framing seals the batch in the slot: its head written into the headroom and, for a
         // framing that masks, the batch masked where it lies.
         let tx = self.tx.hold();
-        match tx
-            .lender()
-            .seal(slot, start, len, |bytes, at| self.framing.seal(bytes, at))
-        {
+        match tx.lender().seal(slot, start, len, |bytes, at, end| {
+            self.framing.seal(bytes, at, end)
+        }) {
             Some((from, end)) => self.send(&tx, slot, from, end),
             None => {
                 tx.lender().release(slot);
@@ -1846,12 +1883,12 @@ impl<C: CellFlag> BoxedLinkDriver for StreamFlow<C> {
 
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn link_ends(&self) -> Option<LinkEnds<'_>> {
-        self.socket.ends().map(|ends| self.framing.link_ends(ends))
+        self.framing.link_ends(self.socket.ends())
     }
 
     #[cfg(feature = "alloc")]
     fn link_subject(&self) -> Option<&wz_session_core::link::LinkSubject> {
-        self.socket.ends().map(|ends| self.framing.subject(ends))
+        self.framing.subject(self.socket.ends())
     }
 
     fn peer_credential_zid(&self) -> Option<[u8; CREDENTIAL_ZID_BYTES]> {
@@ -1883,7 +1920,7 @@ impl<C: CellFlag> BoxedLinkDriver for StreamFlow<C> {
     }
 }
 
-impl<C: CellFlag> SessionDatagramLink for StreamFlow<C> {
+impl<P, C: CellFlag> SessionDatagramLink for StreamFlow<P, C> {
     fn service(&self) {
         // What the link owes the stream is written as far as the stream takes it, every step, unless
         // a send holds the send half now: that send writes it, and the read does not wait for it.
@@ -2001,6 +2038,12 @@ mod tests {
     use std::collections::VecDeque;
     use std::vec::Vec;
     use wz_session_core::link::LinkEndsText;
+
+    /// The place of the tests' links: each stream they hold one in, as a composer states it.
+    type Tested = crate::erased_socket::OneOf<Pipe, Posting>;
+
+    /// The link the tests make, over the streams of [`Tested`].
+    type StreamFlow = super::StreamFlow<Tested>;
 
     /// A secure channel reports the connection's two addresses under its own protocol, which a
     /// row names as it names any IP end. Turned red by ends that keep the connection's protocol,
@@ -2406,7 +2449,7 @@ mod tests {
         slotted(2, 32)
     }
 
-    impl StreamFlow<Cell<bool>> {
+    impl<P> super::StreamFlow<P> {
         /// The test's socket the link holds, read as the type it was placed as.
         fn held<S: 'static>(&self) -> &S {
             self.socket.peek::<S>()
@@ -3588,15 +3631,18 @@ mod tests {
     fn the_length_framing_seals_a_batch_with_its_length_in_the_room_in_front() {
         let mut slot = [0xAAu8; 8];
         slot[2..5].copy_from_slice(b"xyz");
-        assert_eq!(StreamFraming::LengthPrefix.seal(&mut slot[..5], 2), Some(0));
+        assert_eq!(
+            StreamFraming::LengthPrefix.seal(&mut slot, 2, 5),
+            Some((0, 5))
+        );
         assert_eq!(&slot[..5], &[3, 0, b'x', b'y', b'z']);
         assert_eq!(&slot[5..], &[0xAA; 3], "nothing past the batch is touched");
 
         let mut short = [0u8, b'a', b'b'];
-        assert_eq!(StreamFraming::LengthPrefix.seal(&mut short, 1), None);
+        assert_eq!(StreamFraming::LengthPrefix.seal(&mut short, 1, 3), None);
         assert_eq!(short, [0, b'a', b'b']);
         assert_eq!(
-            StreamFraming::LengthPrefix.seal(&mut [0u8; 4], 5),
+            StreamFraming::LengthPrefix.seal(&mut [0u8; 4], 5, 4),
             None,
             "a start past the bytes"
         );
@@ -3604,13 +3650,13 @@ mod tests {
         let longest = STREAM_BATCH_LENGTH_BYTES + u16::MAX as usize;
         let mut bytes = std::vec![0u8; longest];
         assert_eq!(
-            StreamFraming::LengthPrefix.seal(&mut bytes, STREAM_BATCH_LENGTH_BYTES),
-            Some(0)
+            StreamFraming::LengthPrefix.seal(&mut bytes, STREAM_BATCH_LENGTH_BYTES, longest),
+            Some((0, longest))
         );
         assert_eq!(&bytes[..2], &[0xFF, 0xFF]);
         let mut past = std::vec![0u8; longest + 1];
         assert_eq!(
-            StreamFraming::LengthPrefix.seal(&mut past, STREAM_BATCH_LENGTH_BYTES),
+            StreamFraming::LengthPrefix.seal(&mut past, STREAM_BATCH_LENGTH_BYTES, longest + 1),
             None
         );
         assert_eq!(&past[..2], &[0, 0]);
@@ -4593,7 +4639,7 @@ mod tests {
             }
         }
 
-        type Heap = StreamFlow;
+        type Heap = StreamFlow<Pipe>;
 
         /// A session whose frames each leave at once (no batch window), with the waits above.
         fn params() -> SessionInitParams {
@@ -4629,7 +4675,7 @@ mod tests {
 
         /// A link over a stream that cannot write without waiting.
         fn link() -> crate::link_cells::CellRc<Heap> {
-            crate::link_cells::CellRc::try_boxed(StreamFlow::with_buffers(
+            crate::link_cells::CellRc::try_boxed(Heap::with_buffers(
                 Pipe::<false>::default(),
                 STREAM_RX_CAPACITY,
                 TxRegion::heap(4, 2048),
@@ -4783,7 +4829,7 @@ mod tests {
             use wz_session_core::link::STREAM_BATCH_LENGTH_BYTES;
             let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
             let (actions, held) = owned(
-                crate::link_cells::CellRc::try_boxed(StreamFlow::with_buffers(
+                crate::link_cells::CellRc::try_boxed(Heap::with_buffers(
                     Pipe::<false>::default(),
                     STREAM_RX_CAPACITY,
                     TxRegion::for_link(0, 0, 1024 + STREAM_BATCH_LENGTH_BYTES),

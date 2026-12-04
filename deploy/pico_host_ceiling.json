@@ -457,7 +457,8 @@
       }
     },
     "pico-api-windows-x64-with-config-limits": {
-      "target": "ratchet",
+      "target": "budget",
+      "budget": null,
       "ratio_at_most": 1.8169,
       "reading": {
         "date": "2026-12-03",
@@ -468,7 +469,8 @@
       }
     },
     "pico-api-windows-x64-with-multicast-locator-keys": {
-      "target": "ratchet",
+      "target": "budget",
+      "budget": null,
       "ratio_at_most": 1.7769,
       "reading": {
         "date": "2026-12-03",
@@ -479,7 +481,8 @@
       }
     },
     "pico-api-windows-x64-with-tx-expiry-run": {
-      "target": "ratchet",
+      "target": "budget",
+      "budget": null,
       "ratio_at_most": 1.7698,
       "reading": {
         "date": "2026-12-03",
@@ -490,7 +493,8 @@
       }
     },
     "pico-api-windows-x64-with-udp-listen": {
-      "target": "ratchet",
+      "target": "budget",
+      "budget": null,
       "ratio_at_most": 1.7937,
       "reading": {
         "date": "2026-12-03",
@@ -727,7 +731,8 @@
       }
     },
     "pico-api-windows-x86-with-config-limits": {
-      "target": "ratchet",
+      "target": "budget",
+      "budget": null,
       "ratio_at_most": 2.2572,
       "reading": {
         "date": "2026-12-03",
@@ -738,7 +743,8 @@
       }
     },
     "pico-api-windows-x86-with-multicast-locator-keys": {
-      "target": "ratchet",
+      "target": "budget",
+      "budget": null,
       "ratio_at_most": 2.2154,
       "reading": {
         "date": "2026-12-03",
@@ -749,7 +755,8 @@
       }
     },
     "pico-api-windows-x86-with-tx-expiry-run": {
-      "target": "ratchet",
+      "target": "budget",
+      "budget": null,
       "ratio_at_most": 2.2082,
       "reading": {
         "date": "2026-12-03",
@@ -760,7 +767,8 @@
       }
     },
     "pico-api-windows-x86-with-udp-listen": {
-      "target": "ratchet",
+      "target": "budget",
+      "budget": null,
       "ratio_at_most": 2.2376,
       "reading": {
         "date": "2026-12-03",
@@ -1589,6 +1597,16 @@
         "door_bytes": 10228
       }
     },
+    "pico-api-windows-x64-with-transfer-sender": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x64-with-transfer-receiver": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
     "pico-api-windows-x86-with-entity-link-table": {
       "target": "budget",
       "verdict": "budget",
@@ -1653,6 +1671,16 @@
         "toolchain": "Microsoft (R) C/C++ Optimizing Compiler Version 19.44.35216 for x86; cmake version 4.2.1; generator Visual Studio 17 2022 Win32; linker LLD 22.1.6 (https://github.com/rust-lang/llvm-project.git 08c84e69a84d95936296dfcab0e38b34100725d5)",
         "door_bytes": 10892
       }
+    },
+    "pico-api-windows-x86-with-transfer-sender": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-transfer-receiver": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
     }
   }
 }

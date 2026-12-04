@@ -46,10 +46,10 @@ use crate::{CoopConfig, CoopEngine};
 type Links =
     IpLinks<PosixUdpSocket, PosixTcpDial, NoDial, HostGroups<PosixUdpSocket>, crate::LinkCount>;
 
-type Engine = CoopEngine<Links, PosixClock>;
-
-/// [`Links`] as a release build reads them: one closed type, the group's driver its added kind.
+/// [`Links`] as the engine reads them: one closed type, the group's driver its added kind.
 type ClosedLinks = <Links as crate::ComposedLinks>::Closed;
+
+type Engine = CoopEngine<ClosedLinks, PosixClock>;
 
 /// The group a session joins over the host's sockets is the host's own transport, held by value:
 /// the links name it as their group (`SessionLinks::Group`), and so do the links closed over the
@@ -116,7 +116,8 @@ fn open_member_with(
     tune(&mut config);
     let links = host_links([0, 0, 0, 0], PosixTcpDial)
         .waited_by_owner()
-        .with_groups(HostGroups::<PosixUdpSocket>::of_policy(&policy));
+        .with_groups(HostGroups::<PosixUdpSocket>::of_policy(&policy))
+        .closed();
     Engine::open_with_policy(links, PosixClock, PosixEntropy, config, policy)
         .expect("the member joins the group on the host's sockets")
 }
@@ -298,15 +299,14 @@ fn two_members_of_one_thread_on_the_hosts_sockets_learn_each_other() {
 /// own batch, are each heard, and cost the face a few turns between them, not one a batch. The
 /// CONTROL is the face found quiet beside the group, which a look refused while any group was
 /// joined. Turned red by a look that refuses a face for a joined group
-/// (`CoopEngine::quiet_until`), or a wait that leaves the group's input out
+/// (`CoopEngine::face_pass`), or a wait that leaves the group's input out
 /// (`LinkSupervisor::idle_wait`), whose datagrams would then wait for the face's deadline.
 #[cfg(all(
     feature = "threads",
     feature = "listen",
     feature = "query",
     feature = "queryable",
-    feature = "multicast-beside-unicast",
-    not(wz_round)
+    feature = "multicast-beside-unicast"
 ))]
 #[test]
 #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
@@ -340,7 +340,8 @@ fn a_quiet_read_reads_a_face_and_a_group_in_one_run() {
     let client = Engine::open_with_policy(
         host_links([0, 0, 0, 0], PosixTcpDial)
             .waited_by_owner()
-            .with_groups(HostGroups::<PosixUdpSocket>::of_policy(&policy)),
+            .with_groups(HostGroups::<PosixUdpSocket>::of_policy(&policy))
+            .closed(),
         PosixClock,
         PosixEntropy,
         CoopConfig {

@@ -39,7 +39,7 @@ mod tests {
     use std::net::TcpListener;
 
     use wz_runtime_coop::session_drive::{Locator, SessionDatagramLink, SessionLinks};
-    use wz_session_core::link::LinkEndsText;
+    use wz_session_core::link::{BoxedLinkDriver, LinkEndsText};
 
     const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 

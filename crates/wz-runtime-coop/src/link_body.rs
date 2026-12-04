@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The session's link over one platform socket, whatever its protocol: [`LinkBody`], the one type
-//! a session names for a link, on the slot profile (`crate::ip_stack::IpDriver`) and in a closed
-//! set's cell (`crate::ip_link::IpLink`). A datagram socket's link ([`DatagramFlow`]) and a
+//! a session names for a link, in a session slot on the slot profile (`crate::ip_stack::IpStack`)
+//! and in a closed set's cell (`crate::ip_link::IpLink`). A datagram socket's link ([`DatagramFlow`]) and a
 //! stream's ([`StreamFlow`], under its framing: zenoh's length or a WebSocket's frame) are its
 //! two flows, beside the one kind of link a closed set adds that its stack does not open
 //! ([`LinkBody::Added`], a group's driver), and every call of the session's traits is answered by
@@ -42,6 +42,10 @@ pub(crate) const ADDED: u8 = 2;
 /// set it is read through adds beside the stack's ([`Self::Added`]), [`NoLink`] where it adds
 /// none, which no link can be, so every match of the variant drops its arm.
 ///
+/// The socket of either flow is held in the place `P` its composer states
+/// ([`crate::erased_socket`]): every socket of the links that compose it, so one body of each flow
+/// serves them all.
+///
 /// Laid out by its primitive representation (`repr(u8)`): each variant is a C struct of the tag
 /// and the variant's flow, so a link is written where the cell or the slot that keeps it lies
 /// ([`Self::datagram_in`], [`Self::stream_in`]) rather than built in a frame and moved there.
@@ -49,25 +53,24 @@ pub(crate) const ADDED: u8 = 2;
 // link on a heap the slot profile does not have.
 #[allow(clippy::large_enum_variant)]
 #[repr(u8)]
-pub enum LinkBody<C: CellFlag = Cell<bool>, X = NoLink> {
+pub enum LinkBody<P, C: CellFlag = Cell<bool>, X = NoLink> {
     /// A link over a datagram socket, bound to one peer.
-    Datagram(DatagramFlow<C>) = DATAGRAM,
+    Datagram(DatagramFlow<P, C>) = DATAGRAM,
     /// A link over a connected stream, under its framing.
-    Stream(StreamFlow<C>) = STREAM,
-    /// A link the stack does not open, of the kind the set it is read through adds: made and
-    /// placed by the set's composer (`crate::session_drive::HoldsLink`), never one where the set
-    /// adds [`NoLink`].
+    Stream(StreamFlow<P, C>) = STREAM,
+    /// A link the stack does not open, of the one kind its composer holds: made and placed by the
+    /// composer (`crate::session_drive::HoldsLink`), never one where it holds [`NoLink`].
     Added(X) = ADDED,
 }
 
-impl<C: CellFlag, X> From<DatagramFlow<C>> for LinkBody<C, X> {
-    fn from(flow: DatagramFlow<C>) -> Self {
+impl<P, C: CellFlag, X> From<DatagramFlow<P, C>> for LinkBody<P, C, X> {
+    fn from(flow: DatagramFlow<P, C>) -> Self {
         Self::Datagram(flow)
     }
 }
 
-impl<C: CellFlag, X> From<StreamFlow<C>> for LinkBody<C, X> {
-    fn from(flow: StreamFlow<C>) -> Self {
+impl<P, C: CellFlag, X> From<StreamFlow<P, C>> for LinkBody<P, C, X> {
+    fn from(flow: StreamFlow<P, C>) -> Self {
         Self::Stream(flow)
     }
 }
@@ -122,25 +125,25 @@ impl BoxedLinkDriver for NoLink {
     }
 }
 
-impl<C: CellFlag, X> LinkBody<C, X> {
+impl<P, C: CellFlag, X> LinkBody<P, C, X> {
     /// The datagram link `make` writes in `place`, where the link stays, and lent: a stack that
     /// opens the link in a cell or a slot writes it there. `place` is overwritten without dropping
     /// what it held.
     pub fn datagram_in(
         place: &mut MaybeUninit<Self>,
-        make: impl FnOnce(&mut MaybeUninit<DatagramFlow<C>>) -> &mut DatagramFlow<C>,
+        make: impl FnOnce(&mut MaybeUninit<DatagramFlow<P, C>>) -> &mut DatagramFlow<P, C>,
     ) -> &mut Self {
         // SAFETY: `DATAGRAM` is the discriminant of the variant whose field is a
-        // `DatagramFlow<C>`, and `make` leaves a whole one at the place it is handed (its type).
+        // `DatagramFlow<P, C>`, and `make` leaves a whole one at the place it is handed (its type).
         unsafe { write_tagged(place, DATAGRAM, make) }
     }
 
     /// [`Self::datagram_in`] for the stream link `make` writes.
     pub fn stream_in(
         place: &mut MaybeUninit<Self>,
-        make: impl FnOnce(&mut MaybeUninit<StreamFlow<C>>) -> &mut StreamFlow<C>,
+        make: impl FnOnce(&mut MaybeUninit<StreamFlow<P, C>>) -> &mut StreamFlow<P, C>,
     ) -> &mut Self {
-        // SAFETY: `STREAM` is the discriminant of the variant whose field is a `StreamFlow<C>`,
+        // SAFETY: `STREAM` is the discriminant of the variant whose field is a `StreamFlow<P, C>`,
         // and `make` leaves a whole one at the place it is handed (its type).
         unsafe { write_tagged(place, STREAM, make) }
     }
@@ -207,8 +210,8 @@ pub(crate) unsafe fn write_tagged<E, V>(
 // where it sets it up or ends it, none of them on the walk of its input, and each carries a call
 // instead of the test and every variant. Left inline are the entries whose answer is one
 // variant's alone.
-impl<C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static> BoxedLinkDriver
-    for LinkBody<C, X>
+impl<P, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static> BoxedLinkDriver
+    for LinkBody<P, C, X>
 {
     // The copying send over the link's own type (`crate::link_storage::send_copied`), not the
     // flow's: the slot entries are reached as this type's, and no table of a flow is built for the
@@ -336,8 +339,8 @@ impl<C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static> BoxedLinkD
 // Inline, every entry but the two marked: the session's walk of a link's input (its turn, the
 // read, the take of what was read) reaches these at each message received, where a call would be
 // paid per message.
-impl<C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static> SessionDatagramLink
-    for LinkBody<C, X>
+impl<P, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static> SessionDatagramLink
+    for LinkBody<P, C, X>
 {
     fn service(&self) {
         on_flow!(self, flow => flow.service())

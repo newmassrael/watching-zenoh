@@ -19,12 +19,13 @@
 //! points into the door's own memory, which the core then reads as its value: the extension arm of
 //! `scripts/lib/layer_direction_gate.py` refuses a door that holds one by value.
 //!
-//! Each block of imports names the core library it imports from on Windows, where a DLL resolves
-//! its imports when it is linked: `raw-dylib`, so the import is made from the DLL's name and needs
-//! no import library, and by the undecorated name on 32-bit Windows, which is how the core exports
-//! its C functions there. Elsewhere the build script names the core (`build.rs`). In the core's
-//! tests (`cfg(test)`) no block names a library: the imports resolve to the core's own exports in
-//! the test executable.
+//! Each block of imports is written in `core_imports!`, which the crate that compiles this file
+//! defines. This library's build script writes it (`wz_cdylib_build::pico_core_imports`) to name, on
+//! Windows, where a DLL resolves its imports when it is linked, the core library the build names:
+//! `raw-dylib`, so the import is made from the DLL's name and needs no import library, and by the
+//! undecorated name on 32-bit Windows, which is how the core exports its C functions there.
+//! Elsewhere the build script names the core (`build.rs`). The core's tests define it to name no
+//! library: the imports resolve to the core's own exports in the test executable.
 //!
 //! The core's own tests compile this file against the core
 //! (`crates/wz-capi-pico/src/additional_view_tests.rs`) and hold each declaration to the core's:
@@ -107,83 +108,63 @@ pub mod session {
 
 /// The payloads and strings the doors make and read (`crate::bytes`).
 pub mod bytes {
-    #[cfg_attr(
-        all(not(test), windows, target_arch = "x86"),
-        link(
-            name = "wz_capi_pico",
-            kind = "raw-dylib",
-            import_name_type = "undecorated"
-        )
-    )]
-    #[cfg_attr(
-        all(not(test), windows, not(target_arch = "x86")),
-        link(name = "wz_capi_pico", kind = "raw-dylib")
-    )]
-    extern "C" {
-        pub fn z_bytes_copy_from_buf(
-            bytes: *mut super::abi::z_owned_bytes_t,
-            data: *const u8,
-            len: usize,
-        ) -> crate::result::ZResult;
-        pub fn z_bytes_move(
-            bytes: *mut super::abi::z_owned_bytes_t,
-        ) -> *mut super::abi::z_moved_bytes_t;
-        pub fn z_internal_string_null(string: *mut super::abi::z_owned_string_t);
-        pub fn z_internal_string_check(string: *const super::abi::z_owned_string_t) -> bool;
-        pub fn z_string_loan(
-            string: *const super::abi::z_owned_string_t,
-        ) -> *const super::abi::z_loaned_string_t;
-        pub fn z_string_move(
-            string: *mut super::abi::z_owned_string_t,
-        ) -> *mut super::abi::z_moved_string_t;
-        pub fn z_string_drop(string: *mut super::abi::z_moved_string_t);
-        pub fn z_string_copy_from_substr(
-            string: *mut super::abi::z_owned_string_t,
-            value: *const core::ffi::c_char,
-            len: usize,
-        ) -> crate::result::ZResult;
-        pub fn z_string_data(
-            string: *const super::abi::z_loaned_string_t,
-        ) -> *const core::ffi::c_char;
-        pub fn z_string_len(string: *const super::abi::z_loaned_string_t) -> usize;
+    core_imports! {
+        extern "C" {
+            pub fn z_bytes_copy_from_buf(
+                bytes: *mut super::abi::z_owned_bytes_t,
+                data: *const u8,
+                len: usize,
+            ) -> crate::result::ZResult;
+            pub fn z_bytes_move(
+                bytes: *mut super::abi::z_owned_bytes_t,
+            ) -> *mut super::abi::z_moved_bytes_t;
+            pub fn z_internal_string_null(string: *mut super::abi::z_owned_string_t);
+            pub fn z_internal_string_check(string: *const super::abi::z_owned_string_t) -> bool;
+            pub fn z_string_loan(
+                string: *const super::abi::z_owned_string_t,
+            ) -> *const super::abi::z_loaned_string_t;
+            pub fn z_string_move(
+                string: *mut super::abi::z_owned_string_t,
+            ) -> *mut super::abi::z_moved_string_t;
+            pub fn z_string_drop(string: *mut super::abi::z_moved_string_t);
+            pub fn z_string_copy_from_substr(
+                string: *mut super::abi::z_owned_string_t,
+                value: *const core::ffi::c_char,
+                len: usize,
+            ) -> crate::result::ZResult;
+            pub fn z_string_data(
+                string: *const super::abi::z_loaned_string_t,
+            ) -> *const core::ffi::c_char;
+            pub fn z_string_len(string: *const super::abi::z_loaned_string_t) -> usize;
+        }
     }
 }
 
 /// The key expressions the doors make and read (`crate::keyexpr`).
 pub mod keyexpr {
-    #[cfg_attr(
-        all(not(test), windows, target_arch = "x86"),
-        link(
-            name = "wz_capi_pico",
-            kind = "raw-dylib",
-            import_name_type = "undecorated"
-        )
-    )]
-    #[cfg_attr(
-        all(not(test), windows, not(target_arch = "x86")),
-        link(name = "wz_capi_pico", kind = "raw-dylib")
-    )]
-    extern "C" {
-        pub fn z_keyexpr_as_view_string(
-            keyexpr: *const super::abi::z_loaned_keyexpr_t,
-            string: *mut super::abi::z_view_string_t,
-        ) -> crate::result::ZResult;
-        pub fn z_view_keyexpr_empty(keyexpr: *mut super::abi::z_view_keyexpr_t);
-        pub fn z_view_keyexpr_from_str(
-            keyexpr: *mut super::abi::z_view_keyexpr_t,
-            name: *const core::ffi::c_char,
-        ) -> crate::result::ZResult;
-        pub fn z_view_keyexpr_from_substr(
-            keyexpr: *mut super::abi::z_view_keyexpr_t,
-            name: *const core::ffi::c_char,
-            len: usize,
-        ) -> crate::result::ZResult;
-        pub fn z_view_keyexpr_loan(
-            keyexpr: *const super::abi::z_view_keyexpr_t,
-        ) -> *const super::abi::z_loaned_keyexpr_t;
-        pub fn z_view_string_loan(
-            string: *const super::abi::z_view_string_t,
-        ) -> *const super::abi::z_loaned_string_t;
+    core_imports! {
+        extern "C" {
+            pub fn z_keyexpr_as_view_string(
+                keyexpr: *const super::abi::z_loaned_keyexpr_t,
+                string: *mut super::abi::z_view_string_t,
+            ) -> crate::result::ZResult;
+            pub fn z_view_keyexpr_empty(keyexpr: *mut super::abi::z_view_keyexpr_t);
+            pub fn z_view_keyexpr_from_str(
+                keyexpr: *mut super::abi::z_view_keyexpr_t,
+                name: *const core::ffi::c_char,
+            ) -> crate::result::ZResult;
+            pub fn z_view_keyexpr_from_substr(
+                keyexpr: *mut super::abi::z_view_keyexpr_t,
+                name: *const core::ffi::c_char,
+                len: usize,
+            ) -> crate::result::ZResult;
+            pub fn z_view_keyexpr_loan(
+                keyexpr: *const super::abi::z_view_keyexpr_t,
+            ) -> *const super::abi::z_loaned_keyexpr_t;
+            pub fn z_view_string_loan(
+                string: *const super::abi::z_view_string_t,
+            ) -> *const super::abi::z_loaned_string_t;
+        }
     }
 }
 
@@ -243,57 +224,47 @@ pub mod ext_interface {
         pub e2e_supervised_streams: usize,
     }
 
-    #[cfg_attr(
-        all(not(test), windows, target_arch = "x86"),
-        link(
-            name = "wz_capi_pico",
-            kind = "raw-dylib",
-            import_name_type = "undecorated"
-        )
-    )]
-    #[cfg_attr(
-        all(not(test), windows, not(target_arch = "x86")),
-        link(name = "wz_capi_pico", kind = "raw-dylib")
-    )]
-    extern "C" {
-        pub fn zext_interface_version(out: *mut zext_interface_version_t)
-            -> crate::result::ZResult;
-        pub fn zext_interface_major_1() -> u16;
-        #[cfg(feature = "query")]
-        pub fn zext_interface_session_facts(
-            session: *const super::session::z_loaned_session_t,
-            out: *mut zext_session_facts_t,
-        ) -> crate::result::ZResult;
-        pub fn zext_interface_runtime_facts(
-            out: *mut zext_runtime_facts_t,
-        ) -> crate::result::ZResult;
-        pub fn zext_interface_bytes_view(
-            bytes: *const super::abi::z_loaned_bytes_t,
-            data: *mut *const u8,
-            len: *mut usize,
-        ) -> crate::result::ZResult;
-        pub fn zext_interface_run_in_callback(
-            body: Option<unsafe extern "C" fn(context: *mut core::ffi::c_void)>,
-            context: *mut core::ffi::c_void,
-        ) -> crate::result::ZResult;
-        #[cfg(feature = "time-base")]
-        pub fn zext_interface_time_base_hold(
-            time_base: *const super::time_base::zext_loaned_time_base_t,
-            out: *mut super::time_base::zext_owned_time_base_t,
-        ) -> crate::result::ZResult;
-        #[cfg(feature = "time-base")]
-        pub fn zext_interface_time_base_now_ms32(
-            time_base: *const super::time_base::zext_loaned_time_base_t,
-            out: *mut u32,
-        ) -> crate::result::ZResult;
-        #[cfg(feature = "replay-cache")]
-        pub fn zext_interface_declare_history_queryable(
-            session: *const super::session::z_loaned_session_t,
-            queryable: *mut super::query::z_owned_queryable_t,
-            keyexpr: *const super::abi::z_loaned_keyexpr_t,
-            callback: *mut super::query::z_moved_closure_query_t,
-            options: *const super::query::z_queryable_options_t,
-        ) -> crate::result::ZResult;
+    core_imports! {
+        extern "C" {
+            pub fn zext_interface_version(out: *mut zext_interface_version_t)
+                -> crate::result::ZResult;
+            pub fn zext_interface_major_1() -> u16;
+            #[cfg(feature = "query")]
+            pub fn zext_interface_session_facts(
+                session: *const super::session::z_loaned_session_t,
+                out: *mut zext_session_facts_t,
+            ) -> crate::result::ZResult;
+            pub fn zext_interface_runtime_facts(
+                out: *mut zext_runtime_facts_t,
+            ) -> crate::result::ZResult;
+            pub fn zext_interface_bytes_view(
+                bytes: *const super::abi::z_loaned_bytes_t,
+                data: *mut *const u8,
+                len: *mut usize,
+            ) -> crate::result::ZResult;
+            pub fn zext_interface_run_in_callback(
+                body: Option<unsafe extern "C" fn(context: *mut core::ffi::c_void)>,
+                context: *mut core::ffi::c_void,
+            ) -> crate::result::ZResult;
+            #[cfg(feature = "time-base")]
+            pub fn zext_interface_time_base_hold(
+                time_base: *const super::time_base::zext_loaned_time_base_t,
+                out: *mut super::time_base::zext_owned_time_base_t,
+            ) -> crate::result::ZResult;
+            #[cfg(feature = "time-base")]
+            pub fn zext_interface_time_base_now_ms32(
+                time_base: *const super::time_base::zext_loaned_time_base_t,
+                out: *mut u32,
+            ) -> crate::result::ZResult;
+            #[cfg(feature = "replay-cache")]
+            pub fn zext_interface_declare_history_queryable(
+                session: *const super::session::z_loaned_session_t,
+                queryable: *mut super::query::z_owned_queryable_t,
+                keyexpr: *const super::abi::z_loaned_keyexpr_t,
+                callback: *mut super::query::z_moved_closure_query_t,
+                options: *const super::query::z_queryable_options_t,
+            ) -> crate::result::ZResult;
+        }
     }
 }
 
@@ -311,25 +282,15 @@ pub mod event_log {
     /// The first argument of that event: the key is not one the program listed.
     pub const ZEXT_EVENT_INSTANCE_KEY_NOT_LISTED: u64 = 2;
 
-    #[cfg_attr(
-        all(not(test), windows, target_arch = "x86"),
-        link(
-            name = "wz_capi_pico",
-            kind = "raw-dylib",
-            import_name_type = "undecorated"
-        )
-    )]
-    #[cfg_attr(
-        all(not(test), windows, not(target_arch = "x86")),
-        link(name = "wz_capi_pico", kind = "raw-dylib")
-    )]
-    extern "C" {
-        pub fn zext_event_emit(
-            level: u8,
-            source: u16,
-            args: *const u64,
-            arg_count: usize,
-        ) -> crate::result::ZResult;
+    core_imports! {
+        extern "C" {
+            pub fn zext_event_emit(
+                level: u8,
+                source: u16,
+                args: *const u64,
+                arg_count: usize,
+            ) -> crate::result::ZResult;
+        }
     }
 }
 
@@ -347,8 +308,9 @@ pub mod zid {
     }
 }
 
-/// The publisher and the subscriber the replay doors drive (`crate::pubsub`).
-#[cfg(feature = "replay-cache")]
+/// The publisher and the subscriber the replay doors drive, and the publisher the transfer sender
+/// puts on (`crate::pubsub`).
+#[cfg(any(feature = "replay-cache", feature = "transfer-sender"))]
 pub mod pubsub {
     /// A loaned publisher (pico `z_loaned_publisher_t`), four words of the core's: the replay
     /// publisher keeps a copy of the loan it is handed.
@@ -393,54 +355,44 @@ pub mod pubsub {
         _opaque: [u8; 0],
     }
 
-    #[cfg_attr(
-        all(not(test), windows, target_arch = "x86"),
-        link(
-            name = "wz_capi_pico",
-            kind = "raw-dylib",
-            import_name_type = "undecorated"
-        )
-    )]
-    #[cfg_attr(
-        all(not(test), windows, not(target_arch = "x86")),
-        link(name = "wz_capi_pico", kind = "raw-dylib")
-    )]
-    extern "C" {
-        pub fn z_closure_sample(
-            closure: *mut z_owned_closure_sample_t,
-            call: Option<
-                unsafe extern "C" fn(
-                    sample: *const z_loaned_sample_t,
-                    context: *mut core::ffi::c_void,
-                ),
-            >,
-            drop: Option<unsafe extern "C" fn(context: *mut core::ffi::c_void)>,
-            context: *mut core::ffi::c_void,
-        ) -> crate::result::ZResult;
-        pub fn z_closure_sample_move(
-            closure: *mut z_owned_closure_sample_t,
-        ) -> *mut z_moved_closure_sample_t;
-        pub fn z_declare_subscriber(
-            session: *const super::session::z_loaned_session_t,
-            subscriber: *mut z_owned_subscriber_t,
-            keyexpr: *const super::abi::z_loaned_keyexpr_t,
-            callback: *mut z_moved_closure_sample_t,
-            options: *const super::session::z_subscriber_options_t,
-        ) -> crate::result::ZResult;
-        pub fn z_publisher_put(
-            publisher: *const z_loaned_publisher_t,
-            payload: *mut super::abi::z_moved_bytes_t,
-            options: *const z_publisher_put_options_t,
-        ) -> crate::result::ZResult;
-        pub fn z_sample_payload(
-            sample: *const z_loaned_sample_t,
-        ) -> *const super::abi::z_loaned_bytes_t;
-        pub fn z_subscriber_move(
-            subscriber: *mut z_owned_subscriber_t,
-        ) -> *mut z_moved_subscriber_t;
-        pub fn z_undeclare_subscriber(
-            subscriber: *mut z_moved_subscriber_t,
-        ) -> crate::result::ZResult;
+    core_imports! {
+        extern "C" {
+            pub fn z_closure_sample(
+                closure: *mut z_owned_closure_sample_t,
+                call: Option<
+                    unsafe extern "C" fn(
+                        sample: *const z_loaned_sample_t,
+                        context: *mut core::ffi::c_void,
+                    ),
+                >,
+                drop: Option<unsafe extern "C" fn(context: *mut core::ffi::c_void)>,
+                context: *mut core::ffi::c_void,
+            ) -> crate::result::ZResult;
+            pub fn z_closure_sample_move(
+                closure: *mut z_owned_closure_sample_t,
+            ) -> *mut z_moved_closure_sample_t;
+            pub fn z_declare_subscriber(
+                session: *const super::session::z_loaned_session_t,
+                subscriber: *mut z_owned_subscriber_t,
+                keyexpr: *const super::abi::z_loaned_keyexpr_t,
+                callback: *mut z_moved_closure_sample_t,
+                options: *const super::session::z_subscriber_options_t,
+            ) -> crate::result::ZResult;
+            pub fn z_publisher_put(
+                publisher: *const z_loaned_publisher_t,
+                payload: *mut super::abi::z_moved_bytes_t,
+                options: *const z_publisher_put_options_t,
+            ) -> crate::result::ZResult;
+            pub fn z_sample_payload(
+                sample: *const z_loaned_sample_t,
+            ) -> *const super::abi::z_loaned_bytes_t;
+            pub fn z_subscriber_move(
+                subscriber: *mut z_owned_subscriber_t,
+            ) -> *mut z_moved_subscriber_t;
+            pub fn z_undeclare_subscriber(
+                subscriber: *mut z_moved_subscriber_t,
+            ) -> crate::result::ZResult;
+        }
     }
 }
 
@@ -489,52 +441,42 @@ pub mod query {
         _opaque: [u8; 0],
     }
 
-    #[cfg_attr(
-        all(not(test), windows, target_arch = "x86"),
-        link(
-            name = "wz_capi_pico",
-            kind = "raw-dylib",
-            import_name_type = "undecorated"
-        )
-    )]
-    #[cfg_attr(
-        all(not(test), windows, not(target_arch = "x86")),
-        link(name = "wz_capi_pico", kind = "raw-dylib")
-    )]
-    extern "C" {
-        pub fn z_closure_query(
-            closure: *mut z_owned_closure_query_t,
-            call: Option<
-                unsafe extern "C" fn(
-                    query: *const z_loaned_query_t,
-                    context: *mut core::ffi::c_void,
-                ),
-            >,
-            drop: Option<unsafe extern "C" fn(context: *mut core::ffi::c_void)>,
-            context: *mut core::ffi::c_void,
-        ) -> crate::result::ZResult;
-        pub fn z_closure_query_move(
-            closure: *mut z_owned_closure_query_t,
-        ) -> *mut z_moved_closure_query_t;
-        pub fn z_declare_queryable(
-            session: *const super::session::z_loaned_session_t,
-            queryable: *mut z_owned_queryable_t,
-            keyexpr: *const super::abi::z_loaned_keyexpr_t,
-            callback: *mut z_moved_closure_query_t,
-            options: *const z_queryable_options_t,
-        ) -> crate::result::ZResult;
-        pub fn z_query_keyexpr(
-            query: *const z_loaned_query_t,
-        ) -> *const super::abi::z_loaned_keyexpr_t;
-        pub fn z_query_reply(
-            query: *const z_loaned_query_t,
-            keyexpr: *const super::abi::z_loaned_keyexpr_t,
-            payload: *mut super::abi::z_moved_bytes_t,
-            options: *const z_query_reply_options_t,
-        ) -> crate::result::ZResult;
-        pub fn z_queryable_move(queryable: *mut z_owned_queryable_t) -> *mut z_moved_queryable_t;
-        pub fn z_undeclare_queryable(queryable: *mut z_moved_queryable_t)
-            -> crate::result::ZResult;
+    core_imports! {
+        extern "C" {
+            pub fn z_closure_query(
+                closure: *mut z_owned_closure_query_t,
+                call: Option<
+                    unsafe extern "C" fn(
+                        query: *const z_loaned_query_t,
+                        context: *mut core::ffi::c_void,
+                    ),
+                >,
+                drop: Option<unsafe extern "C" fn(context: *mut core::ffi::c_void)>,
+                context: *mut core::ffi::c_void,
+            ) -> crate::result::ZResult;
+            pub fn z_closure_query_move(
+                closure: *mut z_owned_closure_query_t,
+            ) -> *mut z_moved_closure_query_t;
+            pub fn z_declare_queryable(
+                session: *const super::session::z_loaned_session_t,
+                queryable: *mut z_owned_queryable_t,
+                keyexpr: *const super::abi::z_loaned_keyexpr_t,
+                callback: *mut z_moved_closure_query_t,
+                options: *const z_queryable_options_t,
+            ) -> crate::result::ZResult;
+            pub fn z_query_keyexpr(
+                query: *const z_loaned_query_t,
+            ) -> *const super::abi::z_loaned_keyexpr_t;
+            pub fn z_query_reply(
+                query: *const z_loaned_query_t,
+                keyexpr: *const super::abi::z_loaned_keyexpr_t,
+                payload: *mut super::abi::z_moved_bytes_t,
+                options: *const z_query_reply_options_t,
+            ) -> crate::result::ZResult;
+            pub fn z_queryable_move(queryable: *mut z_owned_queryable_t) -> *mut z_moved_queryable_t;
+            pub fn z_undeclare_queryable(queryable: *mut z_moved_queryable_t)
+                -> crate::result::ZResult;
+        }
     }
 }
 
@@ -614,42 +556,32 @@ pub mod get {
         pub accept_replies: core::ffi::c_int,
     }
 
-    #[cfg_attr(
-        all(not(test), windows, target_arch = "x86"),
-        link(
-            name = "wz_capi_pico",
-            kind = "raw-dylib",
-            import_name_type = "undecorated"
-        )
-    )]
-    #[cfg_attr(
-        all(not(test), windows, not(target_arch = "x86")),
-        link(name = "wz_capi_pico", kind = "raw-dylib")
-    )]
-    extern "C" {
-        pub fn z_closure_reply(
-            closure: *mut z_owned_closure_reply_t,
-            call: Option<
-                unsafe extern "C" fn(reply: *mut z_loaned_reply_t, context: *mut core::ffi::c_void),
-            >,
-            drop: Option<unsafe extern "C" fn(context: *mut core::ffi::c_void)>,
-            context: *mut core::ffi::c_void,
-        ) -> crate::result::ZResult;
-        pub fn z_closure_reply_move(
-            closure: *mut z_owned_closure_reply_t,
-        ) -> *mut z_moved_closure_reply_t;
-        pub fn z_get(
-            session: *const super::session::z_loaned_session_t,
-            keyexpr: *const super::abi::z_loaned_keyexpr_t,
-            parameters: *const core::ffi::c_char,
-            callback: *mut z_moved_closure_reply_t,
-            options: *mut z_get_options_t,
-        ) -> crate::result::ZResult;
-        pub fn z_get_options_default(options: *mut z_get_options_t);
-        pub fn z_reply_is_ok(reply: *const z_loaned_reply_t) -> bool;
-        pub fn z_reply_ok(
-            reply: *const z_loaned_reply_t,
-        ) -> *const super::pubsub::z_loaned_sample_t;
+    core_imports! {
+        extern "C" {
+            pub fn z_closure_reply(
+                closure: *mut z_owned_closure_reply_t,
+                call: Option<
+                    unsafe extern "C" fn(reply: *mut z_loaned_reply_t, context: *mut core::ffi::c_void),
+                >,
+                drop: Option<unsafe extern "C" fn(context: *mut core::ffi::c_void)>,
+                context: *mut core::ffi::c_void,
+            ) -> crate::result::ZResult;
+            pub fn z_closure_reply_move(
+                closure: *mut z_owned_closure_reply_t,
+            ) -> *mut z_moved_closure_reply_t;
+            pub fn z_get(
+                session: *const super::session::z_loaned_session_t,
+                keyexpr: *const super::abi::z_loaned_keyexpr_t,
+                parameters: *const core::ffi::c_char,
+                callback: *mut z_moved_closure_reply_t,
+                options: *mut z_get_options_t,
+            ) -> crate::result::ZResult;
+            pub fn z_get_options_default(options: *mut z_get_options_t);
+            pub fn z_reply_is_ok(reply: *const z_loaned_reply_t) -> bool;
+            pub fn z_reply_ok(
+                reply: *const z_loaned_reply_t,
+            ) -> *const super::pubsub::z_loaned_sample_t;
+        }
     }
 }
 
@@ -676,28 +608,18 @@ pub mod get_end {
         pub reserved: [u8; 7],
     }
 
-    #[cfg_attr(
-        all(not(test), windows, target_arch = "x86"),
-        link(
-            name = "wz_capi_pico",
-            kind = "raw-dylib",
-            import_name_type = "undecorated"
-        )
-    )]
-    #[cfg_attr(
-        all(not(test), windows, not(target_arch = "x86")),
-        link(name = "wz_capi_pico", kind = "raw-dylib")
-    )]
-    extern "C" {
-        pub fn zext_get(
-            session: *const super::session::z_loaned_session_t,
-            keyexpr: *const super::abi::z_loaned_keyexpr_t,
-            parameters: *const core::ffi::c_char,
-            callback: *mut super::get::z_moved_closure_reply_t,
-            options: *mut super::get::z_get_options_t,
-            ext: *const zext_get_options_t,
-        ) -> crate::result::ZResult;
-        pub fn zext_get_options_default(options: *mut zext_get_options_t);
+    core_imports! {
+        extern "C" {
+            pub fn zext_get(
+                session: *const super::session::z_loaned_session_t,
+                keyexpr: *const super::abi::z_loaned_keyexpr_t,
+                parameters: *const core::ffi::c_char,
+                callback: *mut super::get::z_moved_closure_reply_t,
+                options: *mut super::get::z_get_options_t,
+                ext: *const zext_get_options_t,
+            ) -> crate::result::ZResult;
+            pub fn zext_get_options_default(options: *mut zext_get_options_t);
+        }
     }
 }
 
@@ -773,45 +695,39 @@ pub mod decl_watch {
         pub _this: zext_owned_declaration_listener_t,
     }
 
-    #[cfg_attr(
-        all(not(test), windows, target_arch = "x86"),
-        link(
-            name = "wz_capi_pico",
-            kind = "raw-dylib",
-            import_name_type = "undecorated"
-        )
-    )]
-    #[cfg_attr(
-        all(not(test), windows, not(target_arch = "x86")),
-        link(name = "wz_capi_pico", kind = "raw-dylib")
-    )]
-    extern "C" {
-        pub fn zext_declare_declaration_listener(
-            session: *const super::session::z_loaned_session_t,
-            listener: *mut zext_owned_declaration_listener_t,
-            entity: u8,
-            callback: *mut zext_moved_closure_declaration_event_t,
-            options: *const zext_declaration_listener_options_t,
-        ) -> crate::result::ZResult;
-        pub fn zext_undeclare_declaration_listener(
-            listener: *mut zext_moved_declaration_listener_t,
-        );
-        pub fn zext_closure_declaration_event(
-            closure: *mut zext_owned_closure_declaration_event_t,
-            call: zext_closure_declaration_event_callback_t,
-            drop: Option<unsafe extern "C" fn(context: *mut core::ffi::c_void)>,
-            context: *mut core::ffi::c_void,
-        ) -> crate::result::ZResult;
-        pub fn zext_closure_declaration_event_move(
-            closure: *mut zext_owned_closure_declaration_event_t,
-        ) -> *mut zext_moved_closure_declaration_event_t;
+    core_imports! {
+        extern "C" {
+            pub fn zext_declare_declaration_listener(
+                session: *const super::session::z_loaned_session_t,
+                listener: *mut zext_owned_declaration_listener_t,
+                entity: u8,
+                callback: *mut zext_moved_closure_declaration_event_t,
+                options: *const zext_declaration_listener_options_t,
+            ) -> crate::result::ZResult;
+            pub fn zext_undeclare_declaration_listener(
+                listener: *mut zext_moved_declaration_listener_t,
+            );
+            pub fn zext_closure_declaration_event(
+                closure: *mut zext_owned_closure_declaration_event_t,
+                call: zext_closure_declaration_event_callback_t,
+                drop: Option<unsafe extern "C" fn(context: *mut core::ffi::c_void)>,
+                context: *mut core::ffi::c_void,
+            ) -> crate::result::ZResult;
+            pub fn zext_closure_declaration_event_move(
+                closure: *mut zext_owned_closure_declaration_event_t,
+            ) -> *mut zext_moved_closure_declaration_event_t;
+        }
     }
 }
 
 /// The closures the doors take from the program (`crate::closures`, `zext/handles.h`): each
 /// event of no size here, the closure's three words, and the core's doors around it, through which
 /// a door calls the program and ends the closure.
-#[cfg(any(feature = "e2e-supervision", feature = "replay-cache"))]
+#[cfg(any(
+    feature = "e2e-supervision",
+    feature = "replay-cache",
+    feature = "transfer-receiver"
+))]
 pub mod closures {
     use core::ffi::c_void;
 
@@ -919,79 +835,148 @@ pub mod closures {
         pub _this: zext_owned_closure_replay_sample_t,
     }
 
-    #[cfg_attr(
-        all(not(test), windows, target_arch = "x86"),
-        link(
-            name = "wz_capi_pico",
-            kind = "raw-dylib",
-            import_name_type = "undecorated"
-        )
-    )]
-    #[cfg_attr(
-        all(not(test), windows, not(target_arch = "x86")),
-        link(name = "wz_capi_pico", kind = "raw-dylib")
-    )]
-    extern "C" {
-        #[cfg(feature = "e2e-supervision")]
-        pub fn zext_closure_stream_loss(
-            closure: *mut zext_owned_closure_stream_loss_t,
-            call: zext_closure_stream_loss_callback_t,
-            drop: DropCallback,
-            context: *mut c_void,
-        ) -> crate::result::ZResult;
-        #[cfg(feature = "e2e-supervision")]
-        pub fn zext_closure_stream_loss_call(
-            closure: *const zext_loaned_closure_stream_loss_t,
-            event: *const zext_stream_loss_t,
-        );
-        #[cfg(feature = "e2e-supervision")]
-        pub fn zext_closure_stream_loss_loan(
-            closure: *const zext_owned_closure_stream_loss_t,
-        ) -> *const zext_loaned_closure_stream_loss_t;
-        #[cfg(feature = "e2e-supervision")]
-        pub fn zext_closure_stream_loss_move(
-            closure: *mut zext_owned_closure_stream_loss_t,
-        ) -> *mut zext_moved_closure_stream_loss_t;
-        #[cfg(feature = "e2e-supervision")]
-        pub fn zext_closure_stream_loss_drop(closure: *mut zext_moved_closure_stream_loss_t);
-        #[cfg(feature = "e2e-supervision")]
-        pub fn zext_internal_closure_stream_loss_null(
-            closure: *mut zext_owned_closure_stream_loss_t,
-        );
-        #[cfg(feature = "e2e-supervision")]
-        pub fn zext_internal_closure_stream_loss_check(
-            closure: *const zext_owned_closure_stream_loss_t,
-        ) -> bool;
-        #[cfg(feature = "replay-cache")]
-        pub fn zext_closure_replay_sample(
-            closure: *mut zext_owned_closure_replay_sample_t,
-            call: zext_closure_replay_sample_callback_t,
-            drop: DropCallback,
-            context: *mut c_void,
-        ) -> crate::result::ZResult;
-        #[cfg(feature = "replay-cache")]
-        pub fn zext_closure_replay_sample_call(
-            closure: *const zext_loaned_closure_replay_sample_t,
-            event: *const zext_replay_sample_t,
-        );
-        #[cfg(feature = "replay-cache")]
-        pub fn zext_closure_replay_sample_loan(
-            closure: *const zext_owned_closure_replay_sample_t,
-        ) -> *const zext_loaned_closure_replay_sample_t;
-        #[cfg(feature = "replay-cache")]
-        pub fn zext_closure_replay_sample_move(
-            closure: *mut zext_owned_closure_replay_sample_t,
-        ) -> *mut zext_moved_closure_replay_sample_t;
-        #[cfg(feature = "replay-cache")]
-        pub fn zext_closure_replay_sample_drop(closure: *mut zext_moved_closure_replay_sample_t);
-        #[cfg(feature = "replay-cache")]
-        pub fn zext_internal_closure_replay_sample_null(
-            closure: *mut zext_owned_closure_replay_sample_t,
-        );
-        #[cfg(feature = "replay-cache")]
-        pub fn zext_internal_closure_replay_sample_check(
-            closure: *const zext_owned_closure_replay_sample_t,
-        ) -> bool;
+    /// The bytes of a transfer the core states (`TRANSFER_EVENT_BYTES`).
+    #[cfg(feature = "transfer-receiver")]
+    pub const TRANSFER_EVENT_BYTES: usize = 4 * core::mem::size_of::<usize>() + 24;
+    /// The alignment of a transfer the core states (`TRANSFER_EVENT_ALIGN`).
+    #[cfg(feature = "transfer-receiver")]
+    pub const TRANSFER_EVENT_ALIGN: usize = core::mem::align_of::<u64>();
+
+    /// A transfer a transfer receiver tells (`zext_transfer_event_t`), storage of the core's size:
+    /// the door builds the event whole and hands the program a pointer to it. Words of 64 bits,
+    /// the alignment of its numbers on every target.
+    #[cfg(feature = "transfer-receiver")]
+    #[repr(C)]
+    pub struct zext_transfer_event_t {
+        _opaque: [u64; TRANSFER_EVENT_BYTES / 8],
+    }
+
+    #[cfg(feature = "transfer-receiver")]
+    const _: () = assert!(
+        core::mem::size_of::<zext_transfer_event_t>() == TRANSFER_EVENT_BYTES
+            && core::mem::align_of::<zext_transfer_event_t>() == TRANSFER_EVENT_ALIGN
+    );
+
+    /// The program's call: the event, then its context.
+    #[cfg(feature = "transfer-receiver")]
+    pub type zext_closure_transfer_callback_t =
+        Option<unsafe extern "C" fn(event: *const zext_transfer_event_t, context: *mut c_void)>;
+
+    /// An owned closure, the three words of every closure: as the program's storage, and as the
+    /// doors' tests build one.
+    #[cfg(feature = "transfer-receiver")]
+    #[repr(C)]
+    pub struct zext_owned_closure_transfer_t {
+        pub context: *mut c_void,
+        pub call: zext_closure_transfer_callback_t,
+        pub drop: DropCallback,
+    }
+
+    /// A loaned closure, only pointed at.
+    #[cfg(feature = "transfer-receiver")]
+    #[repr(C)]
+    pub struct zext_loaned_closure_transfer_t {
+        _opaque: [u8; 0],
+    }
+
+    /// A moved closure: the owned one it was moved from, which a door takes.
+    #[cfg(feature = "transfer-receiver")]
+    #[repr(C)]
+    pub struct zext_moved_closure_transfer_t {
+        pub _this: zext_owned_closure_transfer_t,
+    }
+
+    core_imports! {
+        extern "C" {
+            #[cfg(feature = "e2e-supervision")]
+            pub fn zext_closure_stream_loss(
+                closure: *mut zext_owned_closure_stream_loss_t,
+                call: zext_closure_stream_loss_callback_t,
+                drop: DropCallback,
+                context: *mut c_void,
+            ) -> crate::result::ZResult;
+            #[cfg(feature = "e2e-supervision")]
+            pub fn zext_closure_stream_loss_call(
+                closure: *const zext_loaned_closure_stream_loss_t,
+                event: *const zext_stream_loss_t,
+            );
+            #[cfg(feature = "e2e-supervision")]
+            pub fn zext_closure_stream_loss_loan(
+                closure: *const zext_owned_closure_stream_loss_t,
+            ) -> *const zext_loaned_closure_stream_loss_t;
+            #[cfg(feature = "e2e-supervision")]
+            pub fn zext_closure_stream_loss_move(
+                closure: *mut zext_owned_closure_stream_loss_t,
+            ) -> *mut zext_moved_closure_stream_loss_t;
+            #[cfg(feature = "e2e-supervision")]
+            pub fn zext_closure_stream_loss_drop(closure: *mut zext_moved_closure_stream_loss_t);
+            #[cfg(feature = "e2e-supervision")]
+            pub fn zext_internal_closure_stream_loss_null(
+                closure: *mut zext_owned_closure_stream_loss_t,
+            );
+            #[cfg(feature = "e2e-supervision")]
+            pub fn zext_internal_closure_stream_loss_check(
+                closure: *const zext_owned_closure_stream_loss_t,
+            ) -> bool;
+            #[cfg(feature = "replay-cache")]
+            pub fn zext_closure_replay_sample(
+                closure: *mut zext_owned_closure_replay_sample_t,
+                call: zext_closure_replay_sample_callback_t,
+                drop: DropCallback,
+                context: *mut c_void,
+            ) -> crate::result::ZResult;
+            #[cfg(feature = "replay-cache")]
+            pub fn zext_closure_replay_sample_call(
+                closure: *const zext_loaned_closure_replay_sample_t,
+                event: *const zext_replay_sample_t,
+            );
+            #[cfg(feature = "replay-cache")]
+            pub fn zext_closure_replay_sample_loan(
+                closure: *const zext_owned_closure_replay_sample_t,
+            ) -> *const zext_loaned_closure_replay_sample_t;
+            #[cfg(feature = "replay-cache")]
+            pub fn zext_closure_replay_sample_move(
+                closure: *mut zext_owned_closure_replay_sample_t,
+            ) -> *mut zext_moved_closure_replay_sample_t;
+            #[cfg(feature = "replay-cache")]
+            pub fn zext_closure_replay_sample_drop(closure: *mut zext_moved_closure_replay_sample_t);
+            #[cfg(feature = "replay-cache")]
+            pub fn zext_internal_closure_replay_sample_null(
+                closure: *mut zext_owned_closure_replay_sample_t,
+            );
+            #[cfg(feature = "replay-cache")]
+            pub fn zext_internal_closure_replay_sample_check(
+                closure: *const zext_owned_closure_replay_sample_t,
+            ) -> bool;
+            #[cfg(feature = "transfer-receiver")]
+            pub fn zext_closure_transfer(
+                closure: *mut zext_owned_closure_transfer_t,
+                call: zext_closure_transfer_callback_t,
+                drop: DropCallback,
+                context: *mut c_void,
+            ) -> crate::result::ZResult;
+            #[cfg(feature = "transfer-receiver")]
+            pub fn zext_closure_transfer_call(
+                closure: *const zext_loaned_closure_transfer_t,
+                event: *const zext_transfer_event_t,
+            );
+            #[cfg(feature = "transfer-receiver")]
+            pub fn zext_closure_transfer_loan(
+                closure: *const zext_owned_closure_transfer_t,
+            ) -> *const zext_loaned_closure_transfer_t;
+            #[cfg(feature = "transfer-receiver")]
+            pub fn zext_closure_transfer_move(
+                closure: *mut zext_owned_closure_transfer_t,
+            ) -> *mut zext_moved_closure_transfer_t;
+            #[cfg(feature = "transfer-receiver")]
+            pub fn zext_closure_transfer_drop(closure: *mut zext_moved_closure_transfer_t);
+            #[cfg(feature = "transfer-receiver")]
+            pub fn zext_internal_closure_transfer_null(closure: *mut zext_owned_closure_transfer_t);
+            #[cfg(feature = "transfer-receiver")]
+            pub fn zext_internal_closure_transfer_check(
+                closure: *const zext_owned_closure_transfer_t,
+            ) -> bool;
+        }
     }
 }
 
@@ -1028,29 +1013,19 @@ pub mod time_base {
         _opaque: [u8; 0],
     }
 
-    #[cfg_attr(
-        all(not(test), windows, target_arch = "x86"),
-        link(
-            name = "wz_capi_pico",
-            kind = "raw-dylib",
-            import_name_type = "undecorated"
-        )
-    )]
-    #[cfg_attr(
-        all(not(test), windows, not(target_arch = "x86")),
-        link(name = "wz_capi_pico", kind = "raw-dylib")
-    )]
-    extern "C" {
-        pub fn zext_time_base_new(
-            this_: *mut zext_owned_time_base_t,
-            time_base: *const zext_time_base_t,
-        ) -> crate::result::ZResult;
-        pub fn zext_time_base_loan(
-            this_: *const zext_owned_time_base_t,
-        ) -> *const zext_loaned_time_base_t;
-        pub fn zext_time_base_move(
-            this_: *mut zext_owned_time_base_t,
-        ) -> *mut zext_moved_time_base_t;
-        pub fn zext_time_base_drop(this_: *mut zext_moved_time_base_t);
+    core_imports! {
+        extern "C" {
+            pub fn zext_time_base_new(
+                this_: *mut zext_owned_time_base_t,
+                time_base: *const zext_time_base_t,
+            ) -> crate::result::ZResult;
+            pub fn zext_time_base_loan(
+                this_: *const zext_owned_time_base_t,
+            ) -> *const zext_loaned_time_base_t;
+            pub fn zext_time_base_move(
+                this_: *mut zext_owned_time_base_t,
+            ) -> *mut zext_moved_time_base_t;
+            pub fn zext_time_base_drop(this_: *mut zext_moved_time_base_t);
+        }
     }
 }

@@ -25,7 +25,7 @@ Each capability is wz's own and off by default (`default = "off"` in `deploy/wz-
 build that names nothing, the zenoh-pico preset among them, has none of these doors, and a build or a
 profile that wants one names it. Each implies `unstable-api`, as the other zext doors do. A build
 without one exports none of its doors and links none of its code; `zext.h` declares each door under
-its `WZ_FEATURE_*` macro.
+its `ZEXT_FEATURE_*` macro.
 
 ## 1. What one write states beside upstream's options
 
@@ -446,7 +446,7 @@ grows names more ids through the same member.
   gain.
 - **The generated configuration.** The capabilities `publication-options` and `publisher-settings`
   and the policy `targeted-publication` are in `deploy/wz-config.toml`; the files its generator
-  writes from it (the Kconfig, the schema, the `WZ_FEATURE_*` header defines, the statement
+  writes from it (the Kconfig, the schema, the `ZEXT_FEATURE_*` header defines, the statement
   vectors) are written once by the integration. `wz-session-core`'s `policy_generated.rs` carries
   the policy as the generator writes a boolean policy, so the integration's run rewrites it to the
   same text.

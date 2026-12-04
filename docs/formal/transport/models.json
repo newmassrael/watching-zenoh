@@ -1,0 +1,239 @@
+{
+  "v": 1,
+  "models": [
+    {
+      "module": "TransportChart",
+      "decision": "sources/session/proposed/transport.scxml",
+      "parts": {
+        "ExitOrder": "TRUE",
+        "EntryOrder": "TRUE"
+      },
+      "promise": "Refines",
+      "refines": "AppendixD",
+      "no_progress": "the untimed model holds no deadline: a delayed send is due at any moment after it is made, so no progress of the transport is stated here, and its timed run follows the per-document timed module of SCE",
+      "symbolic": [
+        {
+          "run": "TransportChart.cfg",
+          "module": "TransportChartFlat",
+          "config": "TransportChartFlat.cfg"
+        }
+      ],
+      "runs": [
+        {
+          "config": "TransportChart.cfg",
+          "expect": "holds",
+          "outside": [
+            "departure.told",
+            "dial.ended",
+            "dial.exhausted",
+            "dial.gone",
+            "dial.made",
+            "dial.next",
+            "establishment.ext_rejected",
+            "framing.error",
+            "group.create",
+            "handshake.held",
+            "held.over",
+            "init_ack.received",
+            "init_syn.received",
+            "link.close",
+            "link.gone",
+            "link.lost",
+            "link.open",
+            "link.ready",
+            "link.taken",
+            "member.discovered",
+            "member.lost",
+            "member.recycle",
+            "member.rejoined",
+            "multicast.stop",
+            "open_ack.received",
+            "open_syn.received",
+            "peer.close",
+            "session.close",
+            "tx.congestion.exhaust"
+          ]
+        },
+        {
+          "config": "TransportChart_without_exit_order.cfg",
+          "expect": "violates",
+          "invariant": "ChildrenExitFirst",
+          "without": "ExitOrder",
+          "promise": "broken",
+          "outside": [
+            "departure.told",
+            "dial.ended",
+            "dial.exhausted",
+            "dial.gone",
+            "dial.made",
+            "dial.next",
+            "establishment.ext_rejected",
+            "framing.error",
+            "group.create",
+            "handshake.held",
+            "held.over",
+            "init_ack.received",
+            "init_syn.received",
+            "link.close",
+            "link.gone",
+            "link.lost",
+            "link.open",
+            "link.ready",
+            "link.taken",
+            "member.discovered",
+            "member.lost",
+            "member.recycle",
+            "member.rejoined",
+            "multicast.stop",
+            "open_ack.received",
+            "open_syn.received",
+            "peer.close",
+            "session.close",
+            "tx.congestion.exhaust"
+          ]
+        },
+        {
+          "config": "TransportChart_without_entry_order.cfg",
+          "expect": "violates",
+          "invariant": "ParentsEnterFirst",
+          "without": "EntryOrder",
+          "promise": "broken",
+          "outside": [
+            "departure.told",
+            "dial.ended",
+            "dial.exhausted",
+            "dial.gone",
+            "dial.made",
+            "dial.next",
+            "establishment.ext_rejected",
+            "framing.error",
+            "group.create",
+            "handshake.held",
+            "held.over",
+            "init_ack.received",
+            "init_syn.received",
+            "link.close",
+            "link.gone",
+            "link.lost",
+            "link.open",
+            "link.ready",
+            "link.taken",
+            "member.discovered",
+            "member.lost",
+            "member.recycle",
+            "member.rejoined",
+            "multicast.stop",
+            "open_ack.received",
+            "open_syn.received",
+            "peer.close",
+            "session.close",
+            "tx.congestion.exhaust"
+          ]
+        },
+        {
+          "config": "TransportChart_below_queue_cutoff.cfg",
+          "expect": "violates",
+          "invariant": "NoOverflow",
+          "against": "a capacity of events of 0, one below the cutoff of 1 its queues are held at",
+          "promise": "broken",
+          "outside": [
+            "departure.told",
+            "dial.ended",
+            "dial.exhausted",
+            "dial.gone",
+            "dial.made",
+            "dial.next",
+            "establishment.ext_rejected",
+            "framing.error",
+            "group.create",
+            "handshake.held",
+            "held.over",
+            "init_ack.received",
+            "init_syn.received",
+            "link.close",
+            "link.gone",
+            "link.lost",
+            "link.open",
+            "link.ready",
+            "link.taken",
+            "member.discovered",
+            "member.lost",
+            "member.recycle",
+            "member.rejoined",
+            "multicast.stop",
+            "open_ack.received",
+            "open_syn.received",
+            "peer.close",
+            "session.close",
+            "tx.congestion.exhaust"
+          ]
+        },
+        {
+          "config": "TransportChart_below_delayed_cutoff.cfg",
+          "expect": "violates",
+          "invariant": "NoOverflow",
+          "against": "a capacity of delayed sends of 1, one below the 2 an opening handshake keeps pending at once",
+          "promise": "broken",
+          "outside": [
+            "departure.told",
+            "dial.ended",
+            "dial.exhausted",
+            "dial.gone",
+            "dial.made",
+            "dial.next",
+            "establishment.ext_rejected",
+            "framing.error",
+            "group.create",
+            "handshake.held",
+            "held.over",
+            "init_ack.received",
+            "init_syn.received",
+            "link.close",
+            "link.gone",
+            "link.lost",
+            "link.open",
+            "link.ready",
+            "link.taken",
+            "member.discovered",
+            "member.lost",
+            "member.recycle",
+            "member.rejoined",
+            "multicast.stop",
+            "open_ack.received",
+            "open_syn.received",
+            "peer.close",
+            "session.close",
+            "tx.congestion.exhaust"
+          ]
+        }
+      ]
+    },
+    {
+      "module": "AppendixD",
+      "abstract": true,
+      "runs": []
+    },
+    {
+      "module": "TransportSeam",
+      "decision": "sources/session/proposed/transport_seam.scxml",
+      "no_progress": "it is the contract of the seam transport_seam, explored for the table of its reachable states a harness reads: it states no property, and no step of it is owed",
+      "runs": [
+        {
+          "config": "TransportSeam.cfg",
+          "expect": "holds"
+        }
+      ]
+    },
+    {
+      "module": "SessionSeam",
+      "decision": "sources/session/proposed/session_seam.scxml",
+      "no_progress": "it is the contract of the seam session_seam, explored for the table of its reachable states a harness reads: it states no property, and no step of it is owed",
+      "runs": [
+        {
+          "config": "SessionSeam.cfg",
+          "expect": "holds"
+        }
+      ]
+    }
+  ]
+}

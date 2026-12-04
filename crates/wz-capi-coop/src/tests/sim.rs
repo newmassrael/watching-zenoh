@@ -990,6 +990,8 @@ fn run_beside_withheld_room() {
 }
 
 impl LinkWaits for SimWaits {
+    type Wake = StackWake;
+
     // A wait's work is the world's, the copy of the entries it sorts among it: what it allocates
     // is not the session's.
     fn wait(&self, on: &[LinkWait], timeout_ms: u32) {
@@ -1323,11 +1325,10 @@ pub(super) struct SimUdpSocket {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct AddressHeld;
 
-impl DatagramSocket for SimUdpSocket {
-    type Error = AddressHeld;
-
-    // Port 0 is given a port of the dynamic range nobody holds, as a host's stack gives one.
-    fn bind(at: SocketAddr) -> Result<Self, AddressHeld> {
+impl SimUdpSocket {
+    /// A socket of the world's network bound to `at`. Port 0 is given a port of the dynamic range
+    /// nobody holds, as a host's stack gives one.
+    pub(super) fn bind(at: SocketAddr) -> Result<Self, AddressHeld> {
         let net = WORLD.with(World::net);
         let claim = if at.port() == 0 {
             Claim::Ephemeral(at.ip())
@@ -1336,6 +1337,17 @@ impl DatagramSocket for SimUdpSocket {
         };
         let (id, local) = net.state().claim(claim).ok_or(AddressHeld)?;
         Ok(Self { net, local, id })
+    }
+}
+
+impl DatagramSocket for SimUdpSocket {
+    type Error = AddressHeld;
+
+    // The world a socket is made in is the thread's, so a stack holds no value of it.
+    type Net = ();
+
+    fn bind(_net: &(), at: SocketAddr) -> Result<Self, AddressHeld> {
+        Self::bind(at)
     }
 
     fn local(&self) -> SocketAddr {
@@ -1543,18 +1555,13 @@ impl Drop for SimStream {
 }
 
 /// The engine's own IP links over the world's datagram sockets and streams, each held by its
-/// session's sink as the engine's form holds a link, waited on by their owner as the host's links
-/// the engine opens are (`Sim::open_ip`).
-pub(super) type SimIpLinks = IpLinks<SimUdpSocket, SimTcpDial, NoDial, NoGroups, crate::LinkCount>;
+/// session's sink as the engine's form holds a link, read as the one type the engine composes of
+/// them (`ComposedLinks::Closed`) and waited on by their owner as the host's links the engine
+/// opens are (`Sim::open_ip`).
+pub(super) type SimIpLinks = <IpLinks<SimUdpSocket, SimTcpDial, NoDial, NoGroups, crate::LinkCount> as crate::ComposedLinks>::Closed;
 
 /// The engine a test opens over `SimIpLinks`.
 pub(super) type IpEngine = CoopEngine<SimIpLinks, SetClock>;
-
-/// The engine a test opens over the closed set the engine composes of `SimIpLinks`
-/// (`ComposedLinks::Closed`): each link held by its sink alone where the read steps each link in
-/// its face's row.
-#[cfg(not(wz_round))]
-pub(super) type ClosedIpEngine = CoopEngine<<SimIpLinks as crate::ComposedLinks>::Closed, SetClock>;
 
 /// What the simulation of this thread holds: its stand-ins, the bounds of the waits the session
 /// asked, and how many waits in a row found the world still. A thread no simulation runs on (a
@@ -1591,6 +1598,20 @@ struct World {
     /// What the test runs inside the first such wait once its moment holds
     /// (`Sim::beside_idle_wait`).
     beside_idle: RefCell<Option<IdleHook>>,
+}
+
+/// [`Sim::beside_idle_wait`] with no hold of the simulation, for the world of this thread: what a
+/// hook running inside a wait at rest sets for a later one, the hook it ran as taken already.
+pub(super) fn beside_a_later_idle_wait(
+    when: impl Fn() -> bool + 'static,
+    run: impl FnOnce() + 'static,
+) {
+    WORLD.with(|world| {
+        *world.beside_idle.borrow_mut() = Some(IdleHook {
+            when: Box::new(when),
+            run: Box::new(run),
+        });
+    });
 }
 
 /// What a test runs inside a wait at rest (`SimWaits::at_rest`, `Sim::beside_idle_wait`):
@@ -1941,7 +1962,8 @@ impl Sim {
         CoopEngine::open_with_key_ids(
             IpLinks::new(host, SimTcpDial::on(host))
                 .counted_by::<crate::LinkCount>()
-                .waited_by_owner(),
+                .waited_by_owner()
+                .closed(),
             self.clock(),
             self.entropy_on(host),
             config,
@@ -1949,24 +1971,6 @@ impl Sim {
             key_ids,
         )
         .inspect(|engine| opened_on(engine, host))
-    }
-
-    /// [`Self::open_ip`] over the closed set the engine composes of the same links
-    /// ([`ClosedIpEngine`]).
-    #[cfg(not(wz_round))]
-    pub(super) fn open_ip_closed(&self, config: CoopConfig) -> EngineHold<ClosedIpEngine> {
-        let engine = CoopEngine::open(
-            IpLinks::new(SESSION_HOST, SimTcpDial::on(SESSION_HOST))
-                .counted_by::<crate::LinkCount>()
-                .waited_by_owner()
-                .closed(),
-            self.clock(),
-            self.entropy_on(SESSION_HOST),
-            config,
-        )
-        .expect("the session opens");
-        opened_on(&engine, SESSION_HOST);
-        engine
     }
 
     /// The links of a session on the simulated network.
@@ -2190,7 +2194,7 @@ impl Sim {
         // SAFETY: the copy is read while the link's sink, kept beside it here, lives.
         let link = unsafe { opened.pump().reference() };
         let session = StandInSession::start(
-            opened,
+            wz_runtime_coop::ip_link::opened_behind_tables(opened),
             StandInNode {
                 zid,
                 whatami,
@@ -2293,7 +2297,7 @@ impl Sim {
     /// Have the world's links keep no datagram from now on (`SessionDatagramLink::keeps_input`):
     /// a read that stops part-way cannot read on from where it stopped, as on a link that receives
     /// into no buffer of its own.
-    #[cfg(all(not(wz_round), feature = "listen"))]
+    #[cfg(feature = "listen")]
     pub(super) fn links_keep_nothing(&self) {
         WORLD.with(|world| world.keeps_nothing.set(true));
     }
@@ -2308,12 +2312,7 @@ impl Sim {
         when: impl Fn() -> bool + 'static,
         run: impl FnOnce() + 'static,
     ) {
-        WORLD.with(|world| {
-            *world.beside_idle.borrow_mut() = Some(IdleHook {
-                when: Box::new(when),
-                run: Box::new(run),
-            });
-        });
+        beside_a_later_idle_wait(when, run);
     }
 
     /// The simulation's clock: the one every session and stand-in of the world runs on, handed out
@@ -2556,6 +2555,20 @@ pub(super) struct HandedSession {
     _turned: Beside,
 }
 
+impl HandedSession {
+    /// The holder of the engine handed over, which what reaches the session without holding it
+    /// is taken from: the queryables of the world's sessions answer through it.
+    #[cfg(all(
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    ))]
+    pub(super) fn holder(&self) -> &EngineHold<IpEngine> {
+        &self.engine
+    }
+}
+
 impl core::ops::Deref for HandedSession {
     type Target = IpEngine;
 
@@ -2685,7 +2698,13 @@ impl StandInListening {
         // SAFETY: the copy is read while the link's sink, kept beside it here, lives.
         let link = unsafe { opened.pump().reference() };
         RunningStandIn::over(
-            StandInSession::start(opened, self.node, seen, self.entropy, self.clock),
+            StandInSession::start(
+                wz_runtime_coop::ip_link::opened_behind_tables(opened),
+                self.node,
+                seen,
+                self.entropy,
+                self.clock,
+            ),
             link,
         )
     }
@@ -3834,20 +3853,13 @@ fn a_session_over_the_engines_own_links_meets_the_stand_in_through_the_worlds_so
     });
 }
 
-/// A session over the closed set the engine composes of its own IP links, where the read steps
-/// each link in its face's row and each link is held by its sink alone, meets
-/// the stand-in, loses its link when the stand-in closes it, and meets the next stand-in on a new
-/// one, as a session over the same links counted does. Every read of a link through a reference
-/// that counts nothing is asserted, in a debug build, to fall inside its owner's life
-/// (`CellRef`), so a face that let a link go before its pump, its wire's facts or a send that
-/// held its place fails here.
-///
-/// # Control
-///
-/// The same walk over the links counted (`Sim::open_ip`) passes first: a failure of the owned
-/// walk alone is the ownership's. Turned red by a drop order that lets a link go early. Run under
-/// each seed of `SEEDS`.
-#[cfg(not(wz_round))]
+/// A session over the one type the engine composes of its own IP links, where the read steps each
+/// link in its face's row and each link is held by its sink alone, meets the stand-in, loses its
+/// link when the stand-in closes it, and meets the next stand-in on a new one. Every read of a link
+/// through a reference that counts nothing is asserted, in a debug build, to fall inside its
+/// owner's life (`CellRef`), so a face that let a link go before its pump, its wire's facts or a
+/// send that held its place fails here. Turned red by a drop order that lets a link go early. Run
+/// under each seed of `SEEDS`.
 #[test]
 fn a_session_over_owned_closed_links_meets_the_stand_in_again_after_a_loss() {
     // A session that dials again once its link is lost: without a redial wait it ends there. Its
@@ -3862,12 +3874,6 @@ fn a_session_over_owned_closed_links_meets_the_stand_in_again_after_a_loss() {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
         let engine = sim.open_ip(config(&sim));
-        meets_loses_and_meets_again(&sim, &engine, router, "CONTROL: counted");
-    });
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open_ip_closed(config(&sim));
         meets_loses_and_meets_again(&sim, &engine, router, "owned");
     });
 }
@@ -3875,7 +3881,6 @@ fn a_session_over_owned_closed_links_meets_the_stand_in_again_after_a_loss() {
 /// The walk of [`a_session_over_owned_closed_links_meets_the_stand_in_again_after_a_loss`] on
 /// `engine`, up on `router`: a push heard, the link lost when `router` closes it, and the
 /// link up again on a new stand-in. `what` names the run in each failure.
-#[cfg(not(wz_round))]
 fn meets_loses_and_meets_again<L: CoopLinks + 'static>(
     sim: &Sim,
     engine: &CoopEngine<L, SetClock>,
@@ -3965,7 +3970,7 @@ fn a_stand_in_asks_a_query_and_hears_its_reply_and_final() {
                 history: false,
                 complete: false,
                 allowed_origin: Locality::Remote,
-                sink: wz_capi_port::QueryableSink::shared(move |query, out, _| {
+                sink: crate::tests::answering(&engine, move |query, out| {
                     out.send(wz_session_core::query_sink::AnswerParts::keyed(
                         query.keyexpr,
                         b"one",

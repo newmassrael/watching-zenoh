@@ -198,20 +198,6 @@ impl<T> ReaderSeat<T> {
         })
     }
 
-    /// Wait as long as a reader sits in the seat and `keep` holds, without sitting: what a reader
-    /// whose read sits by itself (`wz_round`'s read task) waits for before each read, so a read
-    /// that finds the seat taken is not made again at once.
-    #[cfg(all(feature = "threads", wz_round))]
-    pub(crate) fn wait_free<M: SeatMonitor>(&self, monitor: &M, mut keep: impl FnMut() -> bool) {
-        let _rank = crate::form::rank_waited(HoldRank::Seat);
-        let mut mark = monitor.hold();
-        while mark.seated && keep() {
-            mark.waiting = mark.waiting.saturating_add(1);
-            mark = monitor.wait(mark);
-            mark.waiting = mark.waiting.saturating_sub(1);
-        }
-    }
-
     /// Sit in the seat as the session's first reader: what the open takes, which no other read
     /// can come before. A build of threads waits for a reader that sits in it. One of one thread has
     /// no other reader: a seat taken there is a read from inside the open's own call, which the

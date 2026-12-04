@@ -28,9 +28,7 @@ use core::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 // The heap profile's readiness seam is compiled where the runtime declares it, whatever this crate's
 // own features are (`wz_runtime_coop::with_heap_link_seams!`), as is every implementation of it here.
 wz_runtime_coop::with_heap_link_seams! {
-    use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, WaitOn};
-    #[cfg(feature = "alloc")]
-    use wz_runtime_coop::session_drive::StackWake;
+    use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, SessionWake, WaitOn};
 }
 use wz_runtime_coop::locator_text::NamedHost;
 use wz_runtime_coop::udp_link::{DatagramSocket, Received, SERVICE_WAIT_MS};
@@ -259,15 +257,11 @@ impl LinkWaits for PosixWaits {
     }
 
     // An eventfd where the host has one, else a pipe: made once for a session, and closed when
-    // the last waker of it goes.
-    #[cfg(feature = "alloc")]
-    fn wake(&self) -> Option<StackWake> {
-        let wake = FdWake::open()?;
-        let on = WaitOn::Wake(usize::try_from(wake.read).ok()?);
-        Some(StackWake {
-            on,
-            waker: core::task::Waker::from(alloc::sync::Arc::new(wake)),
-        })
+    // the session lets go of it, after every holder of its waker.
+    type Wake = FdWake;
+
+    fn wake(&self) -> Option<FdWake> {
+        FdWake::open()
     }
 }
 
@@ -283,14 +277,14 @@ fn drain(fd: c_int) {
     }
 }
 
-/// A wake of [`PosixWaits`]: a descriptor a wait polls, ready once a waker writes to it.
-#[cfg(feature = "alloc")]
-struct FdWake {
+/// A wake of [`PosixWaits`]: a descriptor a wait polls, ready once a waker writes to it. It owns
+/// its descriptors and closes them when dropped; its waker is the write end's number and counts
+/// nothing ([`FD_WAKER`]), so it takes no memory.
+pub struct FdWake {
     read: c_int,
     write: c_int,
 }
 
-#[cfg(feature = "alloc")]
 impl FdWake {
     /// An eventfd (Linux, Android): one descriptor both read and written, which never blocks.
     #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -319,21 +313,52 @@ impl FdWake {
     }
 }
 
-#[cfg(feature = "alloc")]
-impl alloc::task::Wake for FdWake {
-    fn wake(self: alloc::sync::Arc<Self>) {
-        self.wake_by_ref();
+/// Write to the wake whose write end is `fd`. A wake that finds the descriptor full is ready
+/// already, which is all a waker is for.
+fn write_wake(fd: c_int) {
+    let one = 1u64.to_ne_bytes();
+    // SAFETY: a live buffer of its length, on a wake's non-blocking descriptor, which its owner
+    // closes only after every waker of it is let go of (`SessionWake::waker`).
+    unsafe { libc::write(fd, one.as_ptr().cast(), one.len()) };
+}
+
+/// The waker of an [`FdWake`]: its word is the write end's number, carried as the address of no
+/// allocation. A clone copies the word and a drop does nothing, so there is no count to keep.
+static FD_WAKER: core::task::RawWakerVTable =
+    core::task::RawWakerVTable::new(fd_waker_clone, fd_waker_wake, fd_waker_wake, fd_waker_drop);
+
+/// The word an [`FdWake`]'s waker carries for `fd`, a descriptor's number, which is not negative.
+fn fd_word(fd: c_int) -> *const () {
+    core::ptr::null::<()>().wrapping_byte_add(usize::try_from(fd).unwrap_or(usize::MAX))
+}
+
+unsafe fn fd_waker_clone(data: *const ()) -> core::task::RawWaker {
+    core::task::RawWaker::new(data, &FD_WAKER)
+}
+
+unsafe fn fd_waker_wake(data: *const ()) {
+    // The word is a descriptor's number (`fd_word`), so it fits a `c_int`.
+    write_wake(c_int::try_from(data as usize).unwrap_or(-1));
+}
+
+unsafe fn fd_waker_drop(_data: *const ()) {}
+
+impl SessionWake for FdWake {
+    fn on(&self) -> WaitOn {
+        WaitOn::Wake(usize::try_from(self.read).unwrap_or(usize::MAX))
     }
 
-    fn wake_by_ref(self: &alloc::sync::Arc<Self>) {
-        let one = 1u64.to_ne_bytes();
-        // SAFETY: a live buffer of its length, on this wake's non-blocking descriptor. A wake
-        // that finds the descriptor full is ready already, which is all a waker is for.
-        unsafe { libc::write(self.write, one.as_ptr().cast(), one.len()) };
+    fn wake(&self) {
+        write_wake(self.write);
+    }
+
+    unsafe fn waker(&self) -> core::task::Waker {
+        // SAFETY: the vtable's functions take the word as `fd_word` makes it and touch no
+        // memory through it; the caller lets go of every clone before this wake closes `write`.
+        unsafe { core::task::Waker::from_raw(core::task::RawWaker::new(fd_word(self.write), &FD_WAKER)) }
     }
 }
 
-#[cfg(feature = "alloc")]
 impl Drop for FdWake {
     fn drop(&mut self) {
         // SAFETY: this wake's own descriptors, each closed exactly once.
@@ -791,6 +816,12 @@ pub struct PosixUdpSocket {
 }
 
 impl PosixUdpSocket {
+    /// A socket of `at`'s family bound to `at`, opened by the host's own calls: what every stack
+    /// of these sockets binds through ([`DatagramSocket::bind`]), whose network is the host's.
+    pub fn bind(at: SocketAddr) -> Result<Self, PosixNetError> {
+        Self::open(at, false)
+    }
+
     /// A socket bound to `at`; `shared` sets `SO_REUSEADDR` and `SO_REUSEPORT` first, which is
     /// what lets a group's receiver bind the port another member on this host already holds.
     fn open(at: SocketAddr, shared: bool) -> Result<Self, PosixNetError> {
@@ -873,8 +904,10 @@ impl DatagramSocket for PosixUdpSocket {
         resolve(name, found)
     }
 
-    fn bind(at: SocketAddr) -> Result<Self, PosixNetError> {
-        Self::open(at, false)
+    type Net = ();
+
+    fn bind(_net: &(), at: SocketAddr) -> Result<Self, PosixNetError> {
+        Self::bind(at)
     }
 
     fn local(&self) -> SocketAddr {
@@ -1722,7 +1755,7 @@ mod tests {
             let wake = PosixWaits.wake().expect("the host makes a wake");
             let set = [
                 LinkWait::input(quiet.input_wait().expect("a descriptor")),
-                LinkWait::input(wake.on),
+                LinkWait::input(wake.on()),
             ];
             let started = Instant::now();
             PosixWaits.wait(&set, 50);
@@ -1730,7 +1763,8 @@ mod tests {
                 started.elapsed() >= Duration::from_millis(40),
                 "CONTROL: nothing woke it"
             );
-            let waker = wake.waker.clone();
+            // SAFETY: the thread that takes the waker is joined before the wake is dropped.
+            let waker = unsafe { wake.waker() };
             let waking = std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(100));
                 waker.wake();
@@ -1766,8 +1800,8 @@ mod tests {
             let mut set: Vec<LinkWait> = (0..crate::WAIT_SET_SOCKETS)
                 .map(|_| LinkWait::input(quiet.input_wait().expect("a descriptor")))
                 .collect();
-            set.push(LinkWait::input(wake.on));
-            wake.waker.wake_by_ref();
+            set.push(LinkWait::input(wake.on()));
+            wake.wake();
             let started = Instant::now();
             PosixWaits.wait(&set, 5_000);
             assert!(
@@ -1775,7 +1809,7 @@ mod tests {
                 "CONTROL: a wait past the set is the bounded look"
             );
             let started = Instant::now();
-            PosixWaits.wait(&[LinkWait::input(wake.on)], 5_000);
+            PosixWaits.wait(&[LinkWait::input(wake.on())], 5_000);
             assert!(
                 started.elapsed() < Duration::from_millis(1_000),
                 "the wake the first wait did not look at was left ready, took {:?}",
@@ -1805,19 +1839,50 @@ mod tests {
                 1,
                 "CONTROL: the datagram waits on its socket"
             );
-            wake.waker.wake_by_ref();
+            wake.wake();
             let elsewhere = LinkWait::input(WaitOn::AppLink(7));
-            PosixWaits.wait(&[elsewhere, on(&ready), LinkWait::input(wake.on)], 5_000);
+            PosixWaits.wait(&[elsewhere, on(&ready), LinkWait::input(wake.on())], 5_000);
             assert_eq!(
                 PosixWaits.wait_ready(&mut [on(&ready)], 0),
                 1,
                 "the socket keeps its datagram"
             );
             assert_eq!(
-                PosixWaits.wait_ready(&mut [LinkWait::input(wake.on)], 0),
+                PosixWaits.wait_ready(&mut [LinkWait::input(wake.on())], 0),
                 0,
                 "the wake the wait found ready was read"
             );
+        }
+
+        /// A wake's waker counts nothing: a clone of it let go of leaves the wake's descriptors
+        /// open, and a clone woken makes the wake ready; the wake's own drop closes them.
+        /// CONTROL: the descriptor is open while the wake stands. Turned red by a waker whose drop
+        /// closes what it wakes, or a wake whose drop leaves its descriptors open.
+        #[test]
+        fn a_wakes_clones_count_nothing_and_its_drop_closes_its_descriptors() {
+            let wake = PosixWaits.wake().expect("the host makes a wake");
+            let WaitOn::Wake(read) = wake.on() else {
+                panic!("a wake is named as a wake");
+            };
+            let read = c_int::try_from(read).expect("a descriptor's number");
+            let open = |fd: c_int| {
+                // SAFETY: a query of a descriptor's flags, which touches no memory.
+                unsafe { libc::fcntl(fd, libc::F_GETFD) >= 0 }
+            };
+            assert!(open(read), "CONTROL: the wake's descriptor is open");
+            // SAFETY: every clone is let go of before the wake is dropped below.
+            let waker = unsafe { wake.waker() };
+            let clone = waker.clone();
+            drop(waker);
+            assert!(open(read), "a clone let go of closed nothing");
+            clone.wake();
+            assert_eq!(
+                PosixWaits.wait_ready(&mut [LinkWait::input(wake.on())], 0),
+                1,
+                "the clone made the wake ready"
+            );
+            drop(wake);
+            assert!(!open(read), "the wake's drop closed its descriptor");
         }
     }
 }

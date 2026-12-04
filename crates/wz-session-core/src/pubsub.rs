@@ -346,6 +346,11 @@ pub struct SubscriberTable<C, P: Storage = Profile> {
     /// the image's key set and drops the rest, counted by reason. Starts as the build's
     /// `key-set` policy ([`KeyGate::of_build`]); see [`Self::set_key_gate`].
     key_gate: KeyGate<'static>,
+    /// Whether a peer's subscriber Interest is answered by subscription and nothing of it kept,
+    /// as the session's creator said ([`Self::keep_interests`]): `false`, keeping them, for a
+    /// table told nothing.
+    #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
+    drops_interests: bool,
     /// Where the subscriptions keep their patterns ([`Storage::Keys`]): the session's key arena
     /// on the lent policy ([`Self::lent`]). A pattern with no room there is refused as a full
     /// table refuses the subscription ([`RegisterError::TableFull`]).
@@ -740,6 +745,52 @@ pub struct SubInterestRefusals {
     pub announcements: u32,
 }
 
+/// A linked peer's CURRENT Interest as an answer written from the session's own tables reads it
+/// ([`SubscriberPeer::take_link_interest`]): its id, the kinds of declaration it asks for, whether
+/// it asks them aggregated, its key and the id the row the peer's side keeps of it took.
+#[cfg(all(
+    feature = "storage-profile",
+    feature = "declare-subscriber",
+    feature = "interest-future",
+    feature = "declare-undeclare"
+))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LinkInterest<'k> {
+    /// The Interest's id, which every declaration of the answer and its `DeclareFinal` carry.
+    pub id: u64,
+    /// Whether it asks for the subscribers.
+    pub subscribers: bool,
+    /// Whether it asks for the queryables.
+    pub queryables: bool,
+    /// Whether it asks for the liveliness tokens.
+    pub tokens: bool,
+    /// Whether each kind it asks for is answered by one declaration under its own key.
+    pub aggregate: bool,
+    /// The key it restricts the declarations to.
+    pub key: LinkKey<'k>,
+    /// The id the row kept of its FUTURE half took, which its aggregated subscribers are declared
+    /// by; `None` where no row keeps it.
+    pub kept: Option<u32>,
+}
+
+/// The key an Interest restricts what it asks for to ([`LinkInterest::key`]).
+#[cfg(all(
+    feature = "storage-profile",
+    feature = "declare-subscriber",
+    feature = "interest-future",
+    feature = "declare-undeclare"
+))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkKey<'k> {
+    /// It names no key: every key.
+    Every,
+    /// This key, resolved.
+    Key(&'k str),
+    /// A key past the bound the session composes keys in: no declaration's key is longer, so none
+    /// meets it.
+    PastBound,
+}
+
 // ARCHITECTURE section 9.2 -- the delivery of a Push the in-place receive path
 // lends ([`IterationEvent::InPlace`]).
 #[cfg(all(
@@ -793,6 +844,16 @@ fn any_matches<L: LocalSubscribers + ?Sized>(
     subs.any_subscription(face, &mut |_, sub_pattern, _| {
         subscription_matches_interest(sub_pattern, pattern)
     })
+}
+
+/// Why an interest side keeps no row of an interest (`InterestSide::keep`).
+#[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
+enum Unkept {
+    /// Its key is past the bound the side keeps keys to, or finds no room where it keeps them.
+    Key,
+    /// The side holds as many rows as its quota or its storage admits, or the session has no
+    /// entity id left to declare it by.
+    Full,
 }
 
 /// R311y530 — one remembered inbound SUBSCRIBER `Interest`.
@@ -962,6 +1023,8 @@ impl<C, P: Storage> Default for SubscriberTable<C, P> {
                 <crate::limits::MatchMemoSlots as crate::limit_binding::LimitSpec>::DEFAULT,
             ),
             key_gate: KeyGate::of_build(),
+            #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
+            drops_interests: false,
             keys: Default::default(),
         }
     }
@@ -971,6 +1034,16 @@ impl<C, P: Storage> SubscriberTable<C, P> {
     /// The bytes one subscription takes in the table's storage: its pattern's text with it where
     /// the storage policy keeps the text in the row, and its sink as the table holds it.
     pub const ROW_BYTES: usize = core::mem::size_of::<Subscriber<C, P>>();
+
+    /// Keep a row of each subscriber Interest a peer asks, for its FUTURE half and its AGGREGATE
+    /// form, or answer it by subscription and keep nothing of it, as zenoh-pico's multicast answer
+    /// does, as `keeps` says: whether the session answers its peers' Interests or its
+    /// `interest-future` policy is on, told by the session's creator before a peer asks one, as
+    /// the cooperative engine's tables are told.
+    #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
+    pub fn keep_interests(&mut self, keeps: bool) {
+        self.drops_interests = !keeps;
+    }
 
     /// Hold the table to the `MAX_SUBSCRIPTIONS` its creator resolved: a registration that would
     /// leave more subscriptions than `quota` admits is refused ([`RegisterError::TableFull`]),
@@ -1950,7 +2023,8 @@ impl<Q: Storage> SubscriberPeer<Q> {
     /// One record of the sending peer lent where its frame lies, taken by its kind alone, as
     /// zenoh-pico's dispatch switches on the record's tag once
     /// (`vendor/zenoh-pico/src/session/rx.c` @ `switch (msg->_tag) {`): a Push delivered to `subs`
-    /// through `cx`, a Declare or an Interest taken as [`Self::take_control_of_record`] takes it,
+    /// through `cx`, a Declare or an Interest taken as [`Self::take_declare_of_record`] and
+    /// [`Self::take_interest_of_record`] take each,
     /// and a record of any other kind left to its own plane. Returns one when the record is a Push
     /// no subscription took (one that matched none, one the key gate refused, or one dropped
     /// before any match: a key that does not resolve, a body this build does not deliver, the
@@ -1971,24 +2045,24 @@ impl<Q: Storage> SubscriberPeer<Q> {
         match record.kind() {
             #[cfg(any(feature = "pubsub-put", feature = "pubsub-delete"))]
             crate::driver_loop::RecordKind::Push => self.dispatch_in_place(subs, cx, record),
-            crate::driver_loop::RecordKind::Declare | crate::driver_loop::RecordKind::Interest => {
-                self.take_control_of_record(subs, record);
+            crate::driver_loop::RecordKind::Declare => {
+                self.take_declare_of_record(subs, record);
+                0
+            }
+            crate::driver_loop::RecordKind::Interest => {
+                self.take_interest_of_record(subs, record);
                 0
             }
             _ => 0,
         }
     }
 
-    /// The control records this registry owns, lent where
-    /// their frame lies: a `Declare`'s `DeclKexpr` / `UndeclKexpr` bind and unbind
-    /// the peer's keyexpr aliases, and a subscriber `Interest` is answered from this
-    /// session's own subscriptions. Both are the owned forms' rules over the
-    /// borrowed views (`SubscriberPeer::absorb_declare_view`,
-    /// `respond_to_subscriber_interest_view`); a record of any other kind is another
-    /// registry's. What a caller that hands each Push's sample out itself takes of a record
-    /// that is no Push.
+    /// A Declare of the sending peer lent where its frame lies, as this registry takes it: its
+    /// `DeclKexpr` / `UndeclKexpr` bind and unbind the peer's keyexpr aliases, the owned form's
+    /// rule over the borrowed view (`SubscriberPeer::absorb_declare_view`), which the planes after
+    /// it resolve through. A record of another kind binds nothing.
     #[cfg(feature = "storage-profile")]
-    pub fn take_control_of_record<L: LocalSubscribers>(
+    pub fn take_declare_of_record<L: LocalSubscribers>(
         &mut self,
         subs: &mut L,
         record: &crate::driver_loop::InPlaceRecord<'_, '_>,
@@ -2006,6 +2080,20 @@ impl<Q: Storage> SubscriberPeer<Q> {
             }
             self.absorb_declare_view(&declare.body, subs.own_space(), record.sender());
         }
+        // A build without declarations reads none.
+        let _ = (&self, &subs, &record);
+    }
+
+    /// An Interest of the sending peer lent where its frame lies, as this registry takes it: a
+    /// subscriber `Interest` answered from this session's own subscriptions, the owned form's rule
+    /// over the borrowed view (`SubscriberPeer::respond_to_subscriber_interest_view`). A record of
+    /// another kind is answered nothing.
+    #[cfg(feature = "storage-profile")]
+    pub fn take_interest_of_record<L: LocalSubscribers>(
+        &mut self,
+        subs: &mut L,
+        record: &crate::driver_loop::InPlaceRecord<'_, '_>,
+    ) {
         #[cfg(feature = "declare-subscriber")]
         if let Some(interest) = record.interest() {
             #[cfg(feature = "interest-answer")]
@@ -2013,7 +2101,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
             #[cfg(not(feature = "interest-answer"))]
             Self::ignore_subscriber_interest(interest.interest_id);
         }
-        // Nothing of either kind is compiled in: the arguments are unread.
+        // A build without its own subscribers answers none.
         let _ = (&self, &subs, &record);
     }
 
@@ -2129,7 +2217,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
     /// plane (`vendor/zenoh-pico/src/session/rx.c` @ `case _Z_N_INTEREST: {`), which returns
     /// before reading it on a unicast one (`vendor/zenoh-pico/src/session/interest.c` @
     /// `// Nothing to do on unicast`). A node that takes sessions or joins a group answers.
-    /// Called by the two record entries, `take_control_of_record` (`storage-profile`) and
+    /// Called by the two record entries, `take_interest_of_record` (`storage-profile`) and
     /// `take_control_record` (`alloc`), so a build with neither has no caller.
     #[cfg(all(
         feature = "declare-subscriber",
@@ -4134,6 +4222,96 @@ impl InterestSide<crate::bounded::Static> {
 
 #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
 impl<P: Storage> InterestSide<P> {
+    /// Keep a row of interest `interest_id` on `pattern` (`None` for every key), aggregated as
+    /// `aggregate` says, drawing its declaration's id from `subs`, the session's own subscribers:
+    /// the id of the row held, the one already held under that id where the peer asks it again
+    /// (refreshed rather than stacked, which keeps pico's `(peer, decl_id)` target dedup
+    /// meaningful), or why no row holds it.
+    #[cfg(feature = "interest-future")]
+    fn keep<L: LocalSubscribers + ?Sized>(
+        &mut self,
+        subs: &mut L,
+        interest_id: u64,
+        pattern: Option<&str>,
+        aggregate: bool,
+    ) -> Result<u32, Unkept> {
+        if let Some(row) = self
+            .rows_ref()
+            .into_rows()
+            .find(|row| row.interest_id == interest_id)
+        {
+            return Ok(row.aggregate_decl_id);
+        }
+        // Of the interest side's own policy: the row it is kept in is that side's, and so is
+        // where the row keeps its key.
+        let text = pattern.unwrap_or("**");
+        let keyexpr = if self.key_quota.admits(text.len()) {
+            self.keys.key(text).ok()
+        } else {
+            None
+        };
+        let Some(keyexpr) = keyexpr else {
+            return Err(Unkept::Key);
+        };
+        // R2292 (open-debt item 627) — ONE id space per session, drawn
+        // from the SAME counter `register_sink` uses for a
+        // `SubscriptionId`. It used to be a second counter that also
+        // started at 1, so a session announced an aggregate reply and
+        // a routed subscriber under the SAME `DeclSubscriber.id`; the
+        // peer's registry is keyed by that id with same-id-replaces,
+        // so it saw one declaration where two were sent. Harmless
+        // while nothing retracted an aggregate id and NOT harmless
+        // once something does — an `UndeclSubscriber(1)` would be
+        // ambiguous. Upstream has no such second counter: zenoh draws
+        // the simple AND the aggregated resource id from one
+        // per-face `next_id`
+        // (`zenoh/src/net/routing/hat/broker/interests.rs`
+        // @ `local_subs.insert_aggregated_resource`, 1.10.0).
+        //
+        // The id is consumed only when the row is stored, the same rule
+        // `register_sink` keeps, so a refused row leaves no gap. A table
+        // that has handed out every id stores no row, as a full one does,
+        // and so does a side at the quota the creator stated.
+        //
+        // A subscription registered from here on is the FUTURE half of this
+        // interest: its id is at least the counter AFTER the id the row
+        // took. `watermark` is that boundary, for a table that learns of
+        // registrations by reading its epoch ([`SubscriberPeer::reconcile`]).
+        // The count is read in a statement of its own: the lent view it is read through would
+        // otherwise be held to the end of the one below, across the push.
+        let held = self.rows_ref().len();
+        let Some(decl_id) = subs
+            .next_entity_id()
+            .filter(|_| self.quota.admits(held.saturating_add(1)))
+        else {
+            return Err(Unkept::Full);
+        };
+        let stored = Self::rows_mut(&mut self.rows, &self.keys)
+            .push(InboundSubInterest {
+                interest_id,
+                keyexpr,
+                aggregate,
+                aggregate_decl_id: decl_id,
+                // A u32 id one up in a u64, which holds it.
+                watermark: u64::from(decl_id).saturating_add(1),
+                #[cfg(feature = "declare-undeclare")]
+                announced: false,
+            })
+            .is_ok();
+        if !stored {
+            return Err(Unkept::Full);
+        }
+        subs.consume_entity_id();
+        Ok(decl_id)
+    }
+
+    /// Count one FUTURE interest no row could hold: a subscription declared later is not told to
+    /// its peer.
+    #[cfg(feature = "interest-future")]
+    fn count_unkept_future(&mut self) {
+        self.refusals.future_interests = self.refusals.future_interests.saturating_add(1);
+    }
+
     /// Answer subscriber interest `interest_id` on `pattern` out of `subs`, the session's own
     /// subscribers: remember it for its FUTURE half and stage the CURRENT dump, as
     /// [`SubscriberTable::respond_to_subscriber_interest_borrowed`] documents, where `subs` keeps
@@ -4156,80 +4334,24 @@ impl<P: Storage> InterestSide<P> {
         }
         // Register (or refresh) the row FIRST: the CURRENT dump's aggregate
         // reply resolves its keyexpr and its decl id THROUGH this row at drain,
-        // so a CURRENT-only interest needs it too. Refreshing rather than
-        // stacking keeps pico's `(peer, decl_id)` target dedup meaningful.
-        let row_held = if self
-            .rows_ref()
-            .into_rows()
-            .any(|row| row.interest_id == interest_id)
-        {
-            true
-        } else {
-            // Of the interest side's own policy: the row it is kept in is that side's, and so is
-            // where the row keeps its key.
-            let text = pattern.unwrap_or("**");
-            let keyexpr = if self.key_quota.admits(text.len()) {
-                self.keys.key(text).ok()
-            } else {
-                None
-            };
-            let Some(keyexpr) = keyexpr else {
+        // so a CURRENT-only interest needs it too.
+        let row_held = match self.keep(subs, interest_id, pattern, aggregate) {
+            Ok(_) => true,
+            Err(Unkept::Key) => {
                 // A keyexpr past the bounded field, or with no room where the side keeps its
                 // keys, cannot be replied with anyway; terminate the chain honestly instead of
                 // half-answering it. The terminator is a chain of one, staged whole or counted.
                 self.stage_final_only(interest_id);
                 return 0;
-            };
-            // R2292 (open-debt item 627) — ONE id space per session, drawn
-            // from the SAME counter `register_sink` uses for a
-            // `SubscriptionId`. It used to be a second counter that also
-            // started at 1, so a session announced an aggregate reply and
-            // a routed subscriber under the SAME `DeclSubscriber.id`; the
-            // peer's registry is keyed by that id with same-id-replaces,
-            // so it saw one declaration where two were sent. Harmless
-            // while nothing retracted an aggregate id and NOT harmless
-            // once something does — an `UndeclSubscriber(1)` would be
-            // ambiguous. Upstream has no such second counter: zenoh draws
-            // the simple AND the aggregated resource id from one
-            // per-face `next_id`
-            // (`zenoh/src/net/routing/hat/broker/interests.rs`
-            // @ `local_subs.insert_aggregated_resource`, 1.10.0).
-            //
-            // The id is consumed only when the row is stored, the same rule
-            // `register_sink` keeps, so a refused row leaves no gap. A table
-            // that has handed out every id stores no row, as a full one does,
-            // and so does a side at the quota the creator stated.
-            //
-            // A subscription registered from here on is the FUTURE half of this
-            // interest: its id is at least the counter AFTER the id the row
-            // took. `watermark` is that boundary, for a table that learns of
-            // registrations by reading its epoch ([`SubscriberPeer::reconcile`]).
-            // The count is read in a statement of its own: the lent view it is read through would
-            // otherwise be held to the end of the one below, across the push.
-            let held = self.rows_ref().len();
-            let stored = self.quota.admits(held.saturating_add(1))
-                && subs.next_entity_id().is_some_and(|decl_id| {
-                    Self::rows_mut(&mut self.rows, &self.keys)
-                        .push(InboundSubInterest {
-                            interest_id,
-                            keyexpr,
-                            aggregate,
-                            aggregate_decl_id: decl_id,
-                            // A u32 id one up in a u64, which holds it.
-                            watermark: u64::from(decl_id).saturating_add(1),
-                            #[cfg(feature = "declare-undeclare")]
-                            announced: false,
-                        })
-                        .is_ok()
-                });
-            if stored {
-                subs.consume_entity_id();
-            } else if future {
-                // A full table loses the FUTURE half for this publisher: a
-                // subscription declared later is not pushed to it.
-                self.refusals.future_interests = self.refusals.future_interests.saturating_add(1);
             }
-            stored
+            Err(Unkept::Full) => {
+                if future {
+                    // A full table loses the FUTURE half for this publisher: a
+                    // subscription declared later is not pushed to it.
+                    self.count_unkept_future();
+                }
+                false
+            }
         };
         if !current {
             return 0;
@@ -4445,6 +4567,19 @@ impl<P: Storage> InterestSide<P> {
         Self::rows_mut(&mut self.rows, &self.keys).retain(|row| row.interest_id != interest_id);
     }
 
+    /// Hold the AGGREGATE declaration of the row of `interest_id` as told to the peer, so the
+    /// retirement of the last subscription it stood for retracts it.
+    #[cfg(all(feature = "interest-future", feature = "declare-undeclare"))]
+    fn mark_announced(&mut self, interest_id: u64) {
+        let mut rows = Self::rows_mut(&mut self.rows, &self.keys);
+        let aggregate = rows
+            .iter_mut()
+            .find(|row| row.interest_id == interest_id && row.aggregate);
+        if let Some(row) = aggregate {
+            row.announced = true;
+        }
+    }
+
     /// Whether the staging takes `count` more items: its storage has the slots,
     /// and `quota` admits the items they would leave staged. Inlined so that a
     /// build whose quota is its storage's capacity, where `admits` compares
@@ -4638,13 +4773,7 @@ impl<P: Storage> SubscriberPeer<P> {
     /// encodes; this runs after that borrow has ended.
     #[cfg(all(feature = "interest-future", feature = "declare-undeclare"))]
     pub fn mark_aggregate_announced(&mut self, interest_id: u64) {
-        let mut rows = InterestSide::<P>::rows_mut(&mut self.interests.rows, &self.interests.keys);
-        let aggregate = rows
-            .iter_mut()
-            .find(|row| row.interest_id == interest_id && row.aggregate);
-        if let Some(row) = aggregate {
-            row.announced = true;
-        }
+        self.interests.mark_announced(interest_id);
     }
 
     /// Stage, for THIS peer, what the subscription table has done since it last
@@ -4736,6 +4865,144 @@ impl<P: Storage> SubscriberPeer<P> {
     ) -> usize {
         self.interests
             .answer(subs, interest_id, pattern, aggregate, current, future)
+    }
+
+    /// A linked peer's Interest `interest`, sent as `sender`, read for an answer its caller
+    /// writes from its own tables where the Interest is read, with nothing staged: its end retires
+    /// the row this side keeps of it; a FUTURE one that asks for subscribers is kept where `keeps`
+    /// says its peer is told a subscriber only as the Interests it keeps ask (counted as not kept
+    /// where no row holds it); a CURRENT one is handed to `answer` with `subs`, its key
+    /// resolved through this peer's names and the session's own, and the id its kept row took. An
+    /// Interest whose key names a declaration the peer never made is answered with nothing, as
+    /// every sibling plane drops one. `answer` says whether it told the peer the declaration of
+    /// the aggregated subscribers by the kept row's id, which the row then holds as told, so the
+    /// last subscriber it stood for retracts it ([`Self::ask_retracted`]).
+    #[cfg(all(
+        feature = "storage-profile",
+        feature = "interest-future",
+        feature = "declare-undeclare"
+    ))]
+    pub fn take_link_interest<L: LocalSubscribers + ?Sized>(
+        &mut self,
+        subs: &mut L,
+        interest: &wz_codecs::interest::InterestView<'_>,
+        sender: u64,
+        keeps: bool,
+        answer: &mut dyn FnMut(&L, &LinkInterest<'_>) -> bool,
+    ) {
+        let SubscriberPeer {
+            naming,
+            interests,
+            compose,
+            ..
+        } = self;
+        let id = interest.interest_id;
+        let Some(body) = crate::interest_build::interest_body(&interest.header_c_or_f) else {
+            interests.retire(id);
+            return;
+        };
+        let mut frame = Default::default();
+        let key = match &body.keyexpr {
+            Some(w) => match crate::wireexpr_resolve::resolve_wireexpr_viewed_over(
+                &w.body,
+                naming.spaces().from_sender(sender),
+                subs.own_space(),
+                crate::wireexpr_resolve::ComposeRoom::buffer(compose, &mut frame),
+            ) {
+                Ok(Some(key)) => LinkKey::Key(key),
+                Ok(None) => return,
+                Err(crate::wireexpr_resolve::KeyexprPastBound) => LinkKey::PastBound,
+            },
+            None => LinkKey::Every,
+        };
+        let pattern = match key {
+            LinkKey::Every => Some(None),
+            LinkKey::Key(key) => Some(Some(key)),
+            LinkKey::PastBound => None,
+        };
+        // A key past the bound is held by no row, and reaches no subscription.
+        let kept = match pattern.filter(|_| keeps && interest.f() && body.su()) {
+            Some(pattern) => match interests.keep(subs, id, pattern, body.ag()) {
+                Ok(decl_id) => Some(decl_id),
+                Err(_) => {
+                    interests.count_unkept_future();
+                    None
+                }
+            },
+            None => None,
+        };
+        if !interest.c() {
+            return;
+        }
+        let read = LinkInterest {
+            id,
+            subscribers: body.su(),
+            queryables: body.qu(),
+            tokens: body.to(),
+            aggregate: body.ag(),
+            key,
+            kept,
+        };
+        if answer(&*subs, &read) {
+            interests.mark_announced(id);
+        }
+    }
+
+    /// How the FUTURE Interests this side keeps ask for a subscriber on `key`, just declared:
+    /// whether a plain one asks for it, so its peer is told the declaration itself; and each
+    /// AGGREGATE one it meets whose declaration the peer was not told yet, handed to `aggregate`
+    /// with the id and the key it is declared by, and held as told when `aggregate` says it told
+    /// the peer (a frame with no room leaves it untold, for the next declaration to tell).
+    #[cfg(all(feature = "interest-future", feature = "declare-undeclare"))]
+    pub fn ask_declared(
+        &mut self,
+        key: &str,
+        aggregate: &mut dyn FnMut(u32, &str) -> bool,
+    ) -> bool {
+        let mut plain = false;
+        let InterestSide { rows, keys, .. } = &mut self.interests;
+        for row in InterestSide::<P>::rows_mut(rows, keys).iter_mut() {
+            if !subscription_matches_interest(key, Some(&*row.keyexpr)) {
+                continue;
+            }
+            if !row.aggregate {
+                plain = true;
+            } else if !row.announced && aggregate(row.aggregate_decl_id, &row.keyexpr) {
+                row.announced = true;
+            }
+        }
+        plain
+    }
+
+    /// How the FUTURE Interests this side keeps asked for a subscriber on `key`, just gone from
+    /// `subs`: whether a plain one asked for it, so its peer is told the retraction itself; and
+    /// each AGGREGATE one it met whose declaration the peer was told and that no subscription of
+    /// `subs` its peer may be told of meets any more, handed to `gone` with the id it was
+    /// declared by, and held as untold when `gone` says it told the peer.
+    #[cfg(all(feature = "interest-future", feature = "declare-undeclare"))]
+    pub fn ask_retracted<L: LocalSubscribers + ?Sized>(
+        &mut self,
+        subs: &L,
+        key: &str,
+        gone: &mut dyn FnMut(u32) -> bool,
+    ) -> bool {
+        let face = self.interests.face;
+        let mut plain = false;
+        let InterestSide { rows, keys, .. } = &mut self.interests;
+        for row in InterestSide::<P>::rows_mut(rows, keys).iter_mut() {
+            if !subscription_matches_interest(key, Some(&*row.keyexpr)) {
+                continue;
+            }
+            if !row.aggregate {
+                plain = true;
+            } else if row.announced
+                && !any_matches(subs, Some(&*row.keyexpr), face)
+                && gone(row.aggregate_decl_id)
+            {
+                row.announced = false;
+            }
+        }
+        plain
     }
 
     /// What subscription `id`, just registered in `subs`, owes this side: the FUTURE half of every
@@ -5127,6 +5394,11 @@ impl<C, P: Storage> LocalSubscribers for SubscriberTable<C, P> {
 
     fn has_local_matching(&self, key: &str) -> bool {
         any_local_match(&self.subscribers, key)
+    }
+
+    #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
+    fn keeps_interests(&self) -> bool {
+        !self.drops_interests
     }
 
     #[cfg(feature = "shared-application-half")]
@@ -7907,6 +8179,30 @@ mod tests {
         );
     }
 
+    /// A criterion of a session that counts none of its own subscribers (its `local-subscriber`
+    /// policy off) sees none of them, whatever the publisher's destination admits, and one that
+    /// counts them, as a criterion does unless told otherwise, sees the subscriber that hears the
+    /// session. Red on `PublisherCriterion::matches_local` not reading `counts_own`.
+    #[cfg(feature = "storage-profile")]
+    #[test]
+    fn a_criterion_that_counts_no_own_subscriber_sees_none() {
+        use crate::declare::subscriber::PublisherCriterion;
+        use crate::locality::Locality;
+        let mut table = SubscriberTable::<crate::sink::BoxedSink>::new();
+        table
+            .register_with_locality("home/temp", Locality::Any, |_s| {})
+            .expect("no quota is stated on this table");
+        for destination in [Locality::Any, Locality::SessionLocal] {
+            let criterion = PublisherCriterion::new("home/*", destination).expect("a short key");
+            assert!(criterion.counts_own, "{destination:?}");
+            assert!(criterion.matches_local(&table), "{destination:?}");
+            assert!(
+                !criterion.counting_own(false).matches_local(&table),
+                "{destination:?}: a session that counts none of its own sees none"
+            );
+        }
+    }
+
     #[test]
     fn has_local_matching_ignores_a_remote_only_subscriber() {
         // The DISCRIMINATOR against reading the table alone: the entry is
@@ -10588,6 +10884,43 @@ mod local_subscribers_tests {
 
     /// The subscriber table reads as the session's local subscribers: its ids, patterns and
     /// origins, the count that moves with them, and the sinks a key reaches from each origin.
+    /// A table told to keep no peer's Interest answers a FUTURE subscriber Interest by
+    /// subscription and keeps no row of it, so a subscription declared later is told nothing; the
+    /// CONTROL is the same Interest on a table told nothing, which keeps the row and tells the later
+    /// subscription. Red on `SubscriberTable::keeps_interests` not reading what `keep_interests`
+    /// was told.
+    #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
+    #[test]
+    fn a_table_told_to_keep_no_interest_keeps_no_row_of_one() {
+        for keeps in [false, true] {
+            let mut table = SubscriberTable::<BoxedSink>::new();
+            if !keeps {
+                table.keep_interests(false);
+            }
+            table.register("a/b", |_| {}).unwrap();
+            let mut peer: SubscriberPeer = SubscriberPeer::default();
+            peer.answer_subscriber_interest(&mut table, 7, Some("a/*"), false, true, true);
+            let answered = peer.take_staged_sub_interest_replies();
+            assert!(
+                matches!(
+                    answered.last(),
+                    Some(SubInterestReply::Final { interest_id: 7 })
+                ),
+                "keeps {keeps}: the CURRENT half is answered and ends with its Final"
+            );
+            assert_eq!(peer.interest_count(), usize::from(keeps), "keeps {keeps}");
+            let later = table.register("a/c", |_| {}).unwrap();
+            peer.stage_registered(&table, later.as_u64());
+            let told = peer.take_staged_sub_interest_replies();
+            assert_eq!(
+                told.iter()
+                    .any(|item| matches!(item, SubInterestReply::Concrete { interest_id: 7, .. })),
+                keeps,
+                "keeps {keeps}: the later subscription is told the Interest's peer"
+            );
+        }
+    }
+
     #[test]
     fn the_table_reads_as_the_sessions_local_subscribers() {
         let mut table = SubscriberTable::<BoxedSink>::new();

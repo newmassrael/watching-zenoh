@@ -483,7 +483,11 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "its open, which the pico ABI's `zext_config_set_key_set` hands it and `tests::key_set` "
         "runs; `link-peer` gates `LINK_PEER_CARRIED`, whether the engine's messages name the "
         "node at the far end of their link, which the pico ABI's link-peer doors read and "
-        "`tests::link_peer` asserts",
+        "`tests::link_peer` asserts; `node-clock` gates `NodeClockAsk`, `CoopEngine::node_clock` and "
+        "`OpenError::ClockRefused`, the session's node clock the open builds from the config's ask "
+        "and keeps in the engine's place, which the pico ABI's stampers borrow through the engine "
+        "and the crate's own `the_open_builds_the_node_clock_its_config_asks_for_over_the_sessions_zid` "
+        "and `an_open_whose_clock_bound_is_refused_opens_nothing` run",
         frozenset(
             {
                 "advanced-cache",
@@ -493,6 +497,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "key-set-closed",
                 "link-peer",
                 "listen",
+                "node-clock",
                 "query",
                 "queryable",
                 "raweth",
@@ -803,6 +808,16 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # (`zext_liveliness_token_get_state`); and `testing-doors` `pub mod transmit_hold`
         # (`zext_session_hold_transmit`), a test door of `zext_testing.h` which no release has,
         # where `transmit-hold` is the engine's hold behind it and gates no item of this crate.
+        # `transfer-receiver` gates `pub mod transfer_receiver`, whose public items are wz's own
+        # doors `zext_transfer_receiver_storage_size`, `_options_default`, `_new_in`, `_receive`,
+        # `_poll`, `_reset`, `_get_phase`, `_get_counts`, `_loan`, `_loan_mut`, `_move`, `_drop`
+        # and the two `zext_internal_transfer_receiver_*` doors, the `transfer` closure's doors,
+        # and the types and constants they take, declared in `zext.h`; off by default, as
+        # upstream has no such doors. `transfer-sender` gates `pub mod transfer_sender`, whose
+        # public items are wz's own doors `zext_transfer_sender_options_default`, `_new`, `_put`,
+        # `_split`, `_get_frame_size`, `_get_next`, `_set_next`, `_loan`, `_loan_mut`, `_move`,
+        # `_drop` and the two `zext_internal_transfer_sender_*` doors, and the types and constants
+        # they take, declared in `zext.h`; off by default for the same reason.
         frozenset(
             {
                 "admin-space",
@@ -852,6 +867,8 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "tls-mbedtls",
                 "testing-doors",
                 "token-state",
+                "transfer-receiver",
+                "transfer-sender",
             }
         ),
     ),
@@ -859,9 +876,12 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
     # additional capabilities compiled again, by `#[path]`, from `wz-capi-pico`'s own door files
     # into a library of their own over the core library. Each feature here is `wz-capi-pico`'s of
     # that name: `e2e-sender`, `e2e-receiver`, `e2e-supervision`, `instance-key`,
-    # `message-catalog`, `message-payload` and `replay-cache` gate the `pub mod` of their door
-    # files, and each of them but `message-payload` gates `pub mod additional` too; `proto-text`
-    # gates the two doors that read a schema from text inside those files and `pub mod proto_file`;
+    # `message-catalog`, `message-payload`, `replay-cache` and `transfer-receiver` gate the
+    # `pub mod` of their door files, and each of them but `message-payload` and
+    # `transfer-receiver` (whose `e2e-receiver` does) gates `pub mod additional` too;
+    # `transfer-receiver` gates the transfer closure's view as well; `transfer-sender` gates
+    # `pub mod transfer_sender` and, with `replay-cache`, the publisher's view it puts on;
+    # `proto-text` gates the two doors that read a schema from text inside those files and `pub mod proto_file`;
     # `event-ring`, `replay-cache` and `time-base` gate the modules of `src/core_view.rs`, the
     # core's C ABI as the doors import it, and their re-exports at the crate root, where the door
     # files name them; `time-base` gates too the two interface calls through which the doors hold
@@ -884,6 +904,8 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "proto-text",
                 "replay-cache",
                 "time-base",
+                "transfer-receiver",
+                "transfer-sender",
             }
         ),
     ),

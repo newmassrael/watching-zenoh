@@ -117,6 +117,10 @@ pub struct QuerierCriterion {
     /// half is shared, as the publisher's criterion keeps it.
     #[cfg(feature = "shared-application-half")]
     pub local_any_origin: bool,
+    /// Whether the session's own queryables count at all: the session's `local-queryable`
+    /// policy, under which its own get reaches them. Off, as in zenoh-pico's default build, the
+    /// verdict is its peers' alone, whatever the querier's destination admits.
+    pub counts_own: bool,
 }
 
 #[cfg(feature = "storage-profile")]
@@ -140,7 +144,14 @@ impl QuerierCriterion {
             remote_includes: false,
             #[cfg(feature = "shared-application-half")]
             local_any_origin: false,
+            counts_own: true,
         })
+    }
+
+    /// This criterion with [`Self::counts_own`] set as `counts` says.
+    pub fn counting_own(mut self, counts: bool) -> Self {
+        self.counts_own = counts;
+        self
     }
 
     /// This criterion with [`Self::local_any_origin`] set as `any_origin` says.
@@ -150,12 +161,12 @@ impl QuerierCriterion {
         self
     }
 
-    /// The local half of the verdict: whether the querier admits a local destination and one of
-    /// the session's own queryables in `tables` answers it under its target, counted by the rule
-    /// the criterion names.
+    /// The local half of the verdict: whether the session counts its own queryables, the querier
+    /// admits a local destination and one of the session's own queryables in `tables` answers it
+    /// under its target, counted by the rule the criterion names.
     #[inline]
     pub fn matches_local<T: crate::query::LocalQueryables>(&self, tables: &T) -> bool {
-        if !self.locality.allows_local() {
+        if !self.counts_own || !self.locality.allows_local() {
             return false;
         }
         #[cfg(feature = "shared-application-half")]

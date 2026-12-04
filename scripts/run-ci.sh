@@ -1293,7 +1293,8 @@ _runci_guarded_test() {
 # The PASS/FAIL line itself is echoed here (label + " PASS"/" FAIL (why)"), so
 # callers only branch on the return code. Args: 1=label 2=cpu 3=machine 4=elf,
 # an optional 5=`stack` for a binary that measures its stack, and an optional
-# 6=icount shift for an interrupt-scheduling regression probe.
+# 6=icount shift for an interrupt-scheduling regression probe. QEMU starts through
+# scripts/qemu-arm.sh, which decides the guest's clock (6 replaces its derived shift).
 #
 # R2776 — the `stack` argument (open-debt item 805). The three deploys that
 # boot on the microbit paint their stack region and print
@@ -1310,8 +1311,8 @@ _runci_guarded_test() {
 # was witnessed and not only that the exit code was 0.
 run_qemu_case() {
     local label="$1" cpu="$2" machine="$3" kernel="$4" expect="${5:-}"
-    local icount_args=()
-    [[ -n "${6:-}" ]] && icount_args=(-icount "shift=$6,align=off,sleep=off")
+    local shift_args=()
+    [[ -n "${6:-}" ]] && shift_args=(--icount-shift "$6")
     local qlog rc
     qlog="$(mktemp)"
     # Wall-clock bound on the qemu run — a backstop against a GENUINE
@@ -1332,10 +1333,10 @@ run_qemu_case() {
     # `else rc=$?` (not a post-`fi` capture): after a false `if cond; then …;
     # fi` bash resets $? to 0, so the timeout exit code is only readable inside
     # the else branch.
-    if timeout "$timeout_s" qemu-system-arm \
+    if timeout "$timeout_s" scripts/qemu-arm.sh ${shift_args[@]+"${shift_args[@]}"} \
         -cpu "$cpu" -machine "$machine" \
         -nographic -semihosting-config enable=on,target=native \
-        -kernel "$kernel" "${icount_args[@]}" >"$qlog" 2>&1; then
+        -kernel "$kernel" >"$qlog" 2>&1; then
         local stack_line
         stack_line="$(grep -m1 '^stack: peak ' "$qlog" || true)"
         if [[ "$expect" == "stack" && -z "$stack_line" ]]; then
@@ -2465,6 +2466,11 @@ layer_c0_test_discipline() {
     # moved to the simulated world is stale.
     _runci_leg deterministic_test_layer_gate.selftest -- python3 scripts/lib/deterministic_test_layer_gate.py --selftest
     _runci_leg deterministic_test_layer_gate --after deterministic_test_layer_gate.selftest -- python3 scripts/lib/deterministic_test_layer_gate.py --check
+    # The emulator's clock (docs/deterministic-tests.md section 12): QEMU starts only through
+    # scripts/qemu-arm.sh, which runs a guest with no host peer on a clock that counts its
+    # instructions and keeps a guest with one from running ahead of the host's clock.
+    _runci_leg qemu_guest_clock_gate.selftest -- python3 scripts/lib/qemu_guest_clock_gate.py --selftest
+    _runci_leg qemu_guest_clock_gate --after qemu_guest_clock_gate.selftest -- python3 scripts/lib/qemu_guest_clock_gate.py --check
     # The same rule for the Python selftests (docs/deterministic-tests.md section 10): a selftest
     # reaches no wall clock, process, socket, thread of its own or unseeded randomness, through
     # its own functions or the scripts/lib modules it imports, unless its row of
@@ -3743,6 +3749,9 @@ layer_c0_test_discipline() {
     # range of the repeats, a run that carries no value and one that recorded an error, held here
     # by its selftest over an inline fixture. The measurement itself is a build host's, through bx.
     _runci_leg link_policy_table.selftest -- python3 scripts/lib/link_policy_table.py --selftest
+    # Lane D8's census of a C library's Rust-only residue (docs/design/d8-rust-residue.md): its
+    # classes and verdict on an inline disassembly. The reading of an image is the coordinator's.
+    _runci_leg rust_residue_census.selftest -- python3 scripts/lib/rust_residue_census.py --selftest
     _runci_leg pico_windows_package.selftest -- python3 scripts/lib/pico_windows_package.py --selftest
     # A shipped C library holds no path of its build and no internal name (scripts/lib/shipped_names.py,
     # over the ship rule of build_normalization.py), and a repository that pins wz builds the library
@@ -12708,15 +12717,16 @@ layer_c1g_cargo_test_observer() {
     # the three tests of the pull that hands the walk's records over one at a time, 7 until
     # de02b4e718 added the one that judges an Interest's node id in its own space), and each
     # registry that consumes one fed the owned and the lent form and held to the same
-    # answer. 41 = what that PRINTED: the filter is a substring, so it takes three
-    # modules: declare::lent_tests (9, the registries; 8 until 72a366964),
-    # peer_tables::lent_tests (13, since 60d0d8e31) and slot_observer::lent_tests (19,
-    # since bf3d317d6), all of which need this registry set. Both need the whole set of
+    # answer. 22 = what that PRINTED: the filter is a substring, so it takes two
+    # modules: declare::lent_tests (9, the registries; 8 until 72a366964) and
+    # peer_tables::lent_tests (13, since 60d0d8e31), both of which need this registry set.
+    # slot_observer::lent_tests (since bf3d317d6) went with the lent constructors only it
+    # called (fcb7eeed5), which took 42 to 22. Both legs need the whole set of
     # registries the slot profile carries, which is why they are not part of the leg above.
     _runci_guarded_test C1g 8 \
         cargo test -p wz-session-core --lib --no-default-features --features alloc,no_std,session-unicast,session-unicast-open,session-unicast-accept,codec-init-body,codec-open-body,codec-close,codec-frame,codec-keep-alive,transport-keepalive,codec-push,pubsub-put,keyexpr-wildcard-single,keyexpr-wildcard-double,keyexpr-includes,codec-declare,declare-final,codec-response-final,session-slot --quiet -- record_walk_tests::control || return 1
     # 41 -> 42 (2026-11-26, printed by guarded_count_gate.py --range 913bfef90..3fccf599e): the cases this filter selects grew while the hosted lane stopped at an earlier red.
-    _runci_guarded_test C1g 42 \
+    _runci_guarded_test C1g 22 \
         cargo test -p wz-session-core --lib --no-default-features --features alloc,no_std,session-unicast,session-unicast-open,session-unicast-accept,codec-init-body,codec-open-body,codec-close,codec-frame,codec-keep-alive,transport-keepalive,codec-push,pubsub-put,keyexpr-wildcard-single,keyexpr-wildcard-double,keyexpr-includes,codec-declare,codec-request,codec-response,codec-response-final,declare-subscriber,declare-queryable,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,session-slot --quiet -- lent_tests || return 1
     # S9d -- the control messages WRITTEN from the caller's own text
     # (`lent_control`): every writer byte-equal to the owned builder it mirrors across
@@ -12729,7 +12739,11 @@ layer_c1g_cargo_test_observer() {
     # 12 -> 15, printed on 20ee0c0a1: the merged lanes' writers added three cases to this filter.
     # 15 -> 19, printed on 8a8f6cd664: the writer refactors from b106f42e6a to 3bb42ddc5d
     # (2026-11-27..30) added four cases; the hosted lane stopped at an earlier guard.
-    _runci_guarded_test C1g 19 \
+    # 19 -> 13, printed on 68483af59d: c88bec1f0c (2026-12-02) gated the one writer's
+    # declaration-kind cases on the kinds it lays out (session-multicast, or tx-lend-only with
+    # the declare kinds), which these three features do not carry; the --all-features leg
+    # below runs them.
+    _runci_guarded_test C1g 13 \
         cargo test -p wz-session-core --lib --features codec-declare,declare-final,codec-response-final --quiet -- lent_control:: || return 1
     wz_test_args wz-session-core lent_control_alloc
     _runci_guarded_test C1g 1 \
@@ -19367,8 +19381,13 @@ layer_c4b_facade_subset_matrix() {
 # (the facade selects a runtime; this crate IS one) and the facade-only
 # forwarding markers keyexpr-literal / transport-keepalive — the plane
 # extras are identical because they come from the shared map.
+#
+# The base also names the four features that put zenoh's own value in a behaviour policy's domain
+# (`local-subscriber`, `local-queryable`, `interest-future`, `interest-answer`), as the facade's
+# `runtime-tokio` does: they compile no code, and without them a session the tests open as zenoh's
+# would run as zenoh-pico's default build, which no subset here is about.
 _wz_runtime_tokio_coherent_subsets() {
-    local base="transport-unicast,transport-link-tcp,session-unicast-open,session-unicast-accept,codec-frame,codec-keep-alive,codec-init-body,codec-open-body,codec-close,keyexpr-canon"
+    local base="transport-unicast,transport-link-tcp,session-unicast-open,session-unicast-accept,codec-frame,codec-keep-alive,codec-init-body,codec-open-body,codec-close,keyexpr-canon,local-subscriber,local-queryable,interest-future,interest-answer"
     local name extra
     while IFS=$'\t' read -r name extra; do
         printf '%s\t%s\n' "$name" "$base${extra:+,$extra}"
@@ -21535,7 +21554,7 @@ layer_g_cross_compile_cortex_m() {
 #                   SKIPs if the target is absent so a dev host with
 #                   only thumbv7m installed still gets the an385
 #                   sub-lane.
-#   Q.2.<m> run     qemu-system-arm -machine <m> -cpu <cpu> boots
+#   Q.2.<m> run     scripts/qemu-arm.sh -machine <m> -cpu <cpu> boots
 #                   the built ELF and asserts on the semihost
 #                   SYS_EXIT exit code. PASS=0 / FAIL=1; the run_qemu_case
 #                   wall-clock timeout (30s, R311y14) bounds a runaway loop.
@@ -24402,7 +24421,7 @@ layer_z_zenohd_interop() {
             "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 || return 1
     else
         _z_unavailable "stats zenohd absent ($zenohd_stats; build it with \
-ZENOHD_STATS=1 ZENOHD_ALLOW_CLONE=1 scripts/build-zenohd.sh)" || return 1
+ZENOHD_STATS=1 scripts/build-zenohd.sh)" || return 1
     fi
     # Restore the lane's OWN demo build: the `session-extshm` build above wrote over
     # the same `--bin` path (R311y269 — cargo uplifts every feature variant of one
@@ -25839,7 +25858,7 @@ ZENOHD_STATS=1 ZENOHD_ALLOW_CLONE=1 scripts/build-zenohd.sh)" || return 1
             "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 || return 1
     elif [[ -n "${WZ_Z_REQUIRE:-}" ]]; then
         echo "  Layer Z FAIL — required (WZ_Z_REQUIRE set) but unixpipe zenohd absent" >&2
-        echo "  ($zenohd_uxp; run: ZENOHD_UNIXPIPE=1 ZENOHD_ALLOW_CLONE=1 scripts/build-zenohd.sh)" >&2
+        echo "  ($zenohd_uxp; run: ZENOHD_UNIXPIPE=1 scripts/build-zenohd.sh)" >&2
         return 1
     fi
     # R311y400 — wz VSOCK ACCEPTOR cross-impl (transport-link-vsock zenohd->wz): the
@@ -25859,7 +25878,7 @@ ZENOHD_STATS=1 ZENOHD_ALLOW_CLONE=1 scripts/build-zenohd.sh)" || return 1
     # vsock oracle is absent — even under WZ_Z_REQUIRE (this is the same kernel-gated
     # host-only treatment as vsock_e2e / the C1ab lane; the demo still COMPILES with
     # vsock on every CI run above). A vsock-capable host builds the oracle with
-    # `ZENOHD_VSOCK=1 ZENOHD_ALLOW_CLONE=1 scripts/build-zenohd.sh` to run it.
+    # `ZENOHD_VSOCK=1 scripts/build-zenohd.sh` to run it.
     # Count-guarded (`1 passed`) so a dropped `#[ignore]` (0 selected -> exit 0)
     # reddens instead of silently passing. Same --test-threads=1 per-zenohd isolation.
     # MUST precede the storage-replication leg below (whose plugin-absent skip returns
@@ -25881,7 +25900,7 @@ ZENOHD_STATS=1 ZENOHD_ALLOW_CLONE=1 scripts/build-zenohd.sh)" || return 1
         # regression — the same rule every other leg here follows, and the reason
         # transport-link-vsock could sit in `proven` with no hosted witness at all.
         _z_unavailable "vsock zenohd absent ($zenohd_vsock; build it with \
-ZENOHD_VSOCK=1 ZENOHD_ALLOW_CLONE=1 scripts/build-zenohd.sh)" || return 1
+ZENOHD_VSOCK=1 scripts/build-zenohd.sh)" || return 1
     fi
     # R311y501 (§5.26) — wz's REST bridge vs the REAL zenoh-plugin-rest. Needs
     # the REST plugin cdylib, which only a SOURCE build produces (as for the
@@ -29834,7 +29853,7 @@ layer_qa_mcu_admin_node_vs_zenohd() {
     fw="$(_qa_firmware_path "${ids[0]}")" || return 1
     node="$(_qa_firmware_field "${ids[0]}" node_id)" || return 1
     _qa_scenario Qa "$node" - \
-        qemu-system-arm -M mps2-an385 -cpu cortex-m3 -nographic -monitor none -serial none \
+        scripts/qemu-arm.sh -M mps2-an385 -cpu cortex-m3 -nographic -monitor none -serial none \
         -semihosting-config enable=on,target=native \
         -nic "user,model=lan9118,hostfwd=udp:127.0.0.1:$_QA_FWD_PORT-10.0.2.15:7447" \
         -kernel "$fw" || return 1
@@ -29847,7 +29866,7 @@ layer_qa_mcu_admin_node_vs_zenohd() {
     fw="$(_qa_firmware_path "${ids[1]}")" || return 1
     node="$(_qa_firmware_field "${ids[1]}" node_id)" || return 1
     _qa_scenario Qa.fixed "$node" - \
-        qemu-system-arm -M mps2-an385 -cpu cortex-m3 -nographic -monitor none -serial none \
+        scripts/qemu-arm.sh -M mps2-an385 -cpu cortex-m3 -nographic -monitor none -serial none \
         -semihosting-config enable=on,target=native \
         -nic "user,model=lan9118,hostfwd=udp:127.0.0.1:$_QA_FWD_PORT-10.0.2.15:7447" \
         -kernel "$fw" || return 1
@@ -29862,7 +29881,7 @@ layer_qa_mcu_admin_node_vs_zenohd() {
     fw="$(_qa_firmware_path "${ids[2]}")" || return 1
     node="$(_qa_firmware_field "${ids[2]}" node_id)" || return 1
     _QA_TRANSPORT=tcp _QA_STREAM_STEPS=1 _qa_scenario Qa.tcp "$node" - \
-        qemu-system-arm -M mps2-an385 -cpu cortex-m3 -nographic -monitor none -serial none \
+        scripts/qemu-arm.sh -M mps2-an385 -cpu cortex-m3 -nographic -monitor none -serial none \
         -semihosting-config enable=on,target=native \
         -nic "user,model=lan9118,hostfwd=tcp:127.0.0.1:$_QA_FWD_PORT-10.0.2.15:7447" \
         -kernel "$fw"
@@ -30006,8 +30025,9 @@ layer_qz_zephyr_boot() {
         return 1
     fi
 
-    # Boot + console-sentinel verdict. The -icount/-rtc flags mirror west's own
-    # run invocation; kill qemu as soon as the verdict line appears (the image
+    # Boot + console-sentinel verdict. scripts/qemu-arm.sh gives the closed guest a
+    # clock that counts instructions (-icount, sleep=off), so its timeline is the
+    # same on every run; kill qemu as soon as the verdict line appears (the image
     # idles after, no semihosting exit) with a 40s wall-clock backstop.
     #
     # The early-break pattern `^ZEPHYR-WZ ` is a deliberate line-anchored PREFIX
@@ -30023,7 +30043,7 @@ layer_qz_zephyr_boot() {
     # qemu backstop; the loopback round trip completes in well under a second of
     # guest time, so the margin is large even on a slow/loaded runner.
     qlog="$(mktemp)"
-    timeout 40 qemu-system-arm -cpu cortex-m3 -machine mps2-an385 -nographic \
+    timeout 40 scripts/qemu-arm.sh -cpu cortex-m3 -machine mps2-an385 -nographic \
         -net none -kernel "$elf" >"$qlog" 2>&1 &
     qpid=$!
     for _ in $(seq 1 350); do
@@ -30060,7 +30080,7 @@ layer_qz_zephyr_boot() {
         return 1
     fi
     tls_log="$(mktemp)"
-    timeout 120 qemu-system-arm -cpu cortex-m3 -machine mps2-an385 -nographic \
+    timeout 120 scripts/qemu-arm.sh -cpu cortex-m3 -machine mps2-an385 -nographic \
         -net none -kernel "$tls_elf" >"$tls_log" 2>&1 &
     tls_pid=$!
     for _ in $(seq 1 1100); do
@@ -30094,7 +30114,7 @@ layer_qz_zephyr_boot() {
         return 1
     fi
     adm_log="$(mktemp)"
-    timeout 300 qemu-system-arm -cpu cortex-m3 -machine mps2-an385 -nographic \
+    timeout 300 scripts/qemu-arm.sh -cpu cortex-m3 -machine mps2-an385 -nographic \
         -net none -kernel "$adm_elf" >"$adm_log" 2>&1 &
     adm_pid=$!
     for _ in $(seq 1 2900); do
@@ -30131,7 +30151,7 @@ layer_qz_zephyr_boot() {
         return 1
     fi
     prod_log="$(mktemp)"
-    timeout 400 qemu-system-arm -cpu cortex-m3 -machine mps2-an385 -nographic -monitor none -serial stdio \
+    timeout 400 scripts/qemu-arm.sh -cpu cortex-m3 -machine mps2-an385 -nographic -monitor none -serial stdio \
         -nic "user,model=lan9118,mac=52:54:00:aa:bb:cc,hostfwd=tcp:127.0.0.1:${prod_port}-10.0.2.15:7448" \
         -kernel "$prod_elf" >"$prod_log" 2>&1 &
     prod_pid=$!
@@ -30197,7 +30217,7 @@ layer_qza_zephyr_admin_node_vs_zenohd() {
     # This firmware measures its own stack; the scenario holds it to a margin.
     _QA_STACK_VERDICT=1 _qa_scenario Qza "$zid" \
         "^ZEPHYR-WZ-ADMIN READY $zid udp/10\\.0\\.2\\.15:7447[[:space:]]*\$" \
-        qemu-system-arm -cpu cortex-m3 -machine mps2-an385 -nographic -monitor none \
+        scripts/qemu-arm.sh -cpu cortex-m3 -machine mps2-an385 -nographic -monitor none \
         -nic "user,model=lan9118,mac=$mac,hostfwd=udp:127.0.0.1:$_QA_FWD_PORT-10.0.2.15:7447" \
         -kernel "$elf" || fail=1
     rm -rf "$(dirname "$build_dir")"
@@ -30297,7 +30317,7 @@ layer_qzp_pico_abi_mcu_image() {
     # size, the window, the warm-up and the unused timeout), over the matrix's guest MAC. The image
     # opens its session up to thirty times a second apart, so the backstop leaves room for all of them.
     # Both console patterns end in `[[:space:]]*$` because QEMU's serial console writes CRLF.
-    timeout 300 qemu-system-arm -machine mps2-an385 -cpu cortex-m3 -nographic -monitor none \
+    timeout 300 scripts/qemu-arm.sh -machine mps2-an385 -cpu cortex-m3 -nographic -monitor none \
         -serial stdio -nic "user,model=lan9118,mac=52:54:00:12:34:56" \
         -semihosting-config "enable=on,target=native,arg=mcu-speed,arg=udp/10.0.2.2:$udp,arg=sub,arg=8,arg=1000,arg=0,arg=0" \
         -kernel "$images/W-st.elf" >"$qlog" 2>&1 &

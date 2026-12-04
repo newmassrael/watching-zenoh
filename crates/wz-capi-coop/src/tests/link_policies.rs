@@ -132,9 +132,9 @@ fn told_under(policy: SessionPolicy) -> Heard {
 
 /// A session tells its links, once and before it dials, the `dial-in-flight` policy it opened
 /// with: on, a stream dial is left under way and asked at each step; off, the default, it
-/// connects and waits in the call that begins it. A value outside the build's domain has nothing
-/// to select. Turned red by an open that tells its links nothing (the links leave every dial under
-/// way whatever the policy), or tells them anything but the policy.
+/// connects and waits in the call that begins it. The build carries the capability, so both
+/// values are selected. Turned red by an open that tells its links nothing (the links leave every
+/// dial under way whatever the policy), or tells them anything but the policy.
 #[cfg(feature = "dial-in-flight")]
 #[test]
 fn a_session_tells_its_links_to_leave_their_dials_under_way_only_under_its_policy() {
@@ -145,18 +145,18 @@ fn a_session_tells_its_links_to_leave_their_dials_under_way_only_under_its_polic
     );
     for (value, in_flight) in [(DialInFlight::On, true), (DialInFlight::Off, false)] {
         let mut policy = SessionPolicy::defaults();
-        if policy.select_dial_in_flight(value).is_err() {
-            continue;
-        }
+        policy
+            .select_dial_in_flight(value)
+            .expect("a build carrying dial-in-flight admits both values");
         assert_eq!(told_under(policy).dials_in_flight, [in_flight], "{value:?}");
     }
 }
 
 /// A session tells its links, once and before it dials, the `dial-address-reader` policy it
 /// opened with: on, a dial reads the address its endpoint writes with wz's reader; off, the
-/// default, it hands the resolver every host. A value outside the build's domain has nothing to
-/// select. Turned red by an open that tells its links nothing (the links read with wz's reader
-/// whatever the policy), or tells them anything but the policy.
+/// default, it hands the resolver every host. The build carries the capability, so both values
+/// are selected. Turned red by an open that tells its links nothing (the links read with wz's
+/// reader whatever the policy), or tells them anything but the policy.
 #[cfg(feature = "dial-address-reader")]
 #[test]
 fn a_session_tells_its_links_to_read_dial_addresses_only_under_its_policy() {
@@ -170,9 +170,9 @@ fn a_session_tells_its_links_to_read_dial_addresses_only_under_its_policy() {
         (DialAddressReader::Off, false),
     ] {
         let mut policy = SessionPolicy::defaults();
-        if policy.select_dial_address_reader(value).is_err() {
-            continue;
-        }
+        policy
+            .select_dial_address_reader(value)
+            .expect("a build carrying dial-address-reader admits both values");
         assert_eq!(
             told_under(policy).reads_dial_addresses,
             [reads],

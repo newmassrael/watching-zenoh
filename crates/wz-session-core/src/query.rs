@@ -1604,6 +1604,20 @@ impl<'a> QueryResponder<'a> {
         )
     }
 
+    /// [`Self::borrowing`] over facts of `keyexpr` its caller found already
+    /// ([`crate::keyexpr_match::KeyFacts::of`]): what an engine builds for each reply a
+    /// callback makes, the facts found once for the call.
+    pub fn of_facts(
+        rid: crate::wire_id::RequestId,
+        keyexpr: &'a str,
+        keyexpr_facts: crate::keyexpr_match::KeyFacts,
+        accept: ReplyKeyExpr,
+        qos: QosLevel,
+        replies: &'a mut dyn StagesReplies,
+    ) -> Self {
+        Self::over(rid, keyexpr, keyexpr_facts, accept, qos, replies)
+    }
+
     /// [`Self::new`] over a keyexpr borrowed for as long as the responder is:
     /// what the registry's own fan-out builds, once per matched queryable.
     fn over(
@@ -8228,6 +8242,29 @@ mod local_matching_tests {
         );
     }
 
+    /// A criterion of a session that counts none of its own queryables (its `local-queryable`
+    /// policy off) sees none of them, whatever the querier's destination admits, and one that
+    /// counts them, as a criterion does unless told otherwise, sees the queryable that answers
+    /// the session. Red on `QuerierCriterion::matches_local` not reading `counts_own`.
+    #[cfg(feature = "storage-profile")]
+    #[test]
+    fn a_criterion_that_counts_no_own_queryable_sees_none() {
+        use crate::declare::queryable::QuerierCriterion;
+        let mut reg = QueryableRegistry::new();
+        reg.register_with_locality("home/temp", Locality::Any, |_q, _r| {})
+            .expect("no quota is stated on this table");
+        for destination in [Locality::Any, Locality::SessionLocal] {
+            let criterion =
+                QuerierCriterion::new("home/temp", destination, false).expect("a short key");
+            assert!(criterion.counts_own, "{destination:?}");
+            assert!(criterion.matches_local(&reg), "{destination:?}");
+            assert!(
+                !criterion.counting_own(false).matches_local(&reg),
+                "{destination:?}: a session that counts none of its own sees none"
+            );
+        }
+    }
+
     #[test]
     fn has_local_matching_ignores_a_remote_only_queryable() {
         let mut reg = QueryableRegistry::new();
@@ -8434,9 +8471,9 @@ mod shm_value_tests {
         registry
             .register("demo/example/**", move |event, _responder| {
                 sink.lock().expect("seen").push((
-                    event.payload().map(<[u8]>::to_vec),
-                    event.encoding().map(|e| e.packed_id),
-                    event.attachment().map(<[u8]>::to_vec),
+                    event.payload.map(<[u8]>::to_vec),
+                    event.encoding.map(|(packed_id, _)| packed_id),
+                    event.attachment.map(<[u8]>::to_vec),
                 ));
             })
             .expect("no quota is stated on this table");
@@ -8568,9 +8605,9 @@ mod shm_value_tests {
         registry
             .register("demo/example/**", move |event, _responder| {
                 sink.lock().expect("seen").push((
-                    event.payload().map(|p| p.as_ptr() as usize),
+                    event.payload.map(|p| p.as_ptr() as usize),
                     event
-                        .payload_shared()
+                        .payload_shared
                         .map(|shared| shared.as_slice().as_ptr() as usize),
                 ));
             })
@@ -8611,7 +8648,7 @@ mod shm_value_tests {
             .register("demo/example/**", move |event, _responder| {
                 sink.lock().expect("seen").push(
                     event
-                        .payload_shared()
+                        .payload_shared
                         .map(|shared| shared.as_slice().to_vec()),
                 );
             })

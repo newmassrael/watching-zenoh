@@ -551,6 +551,7 @@ mod tests {
         );
         carried!(ScoutGroupSocket, "carries-scout-group-socket");
         carried!(ScoutRxVerdicts, "carries-scout-rx-verdicts");
+        carried!(ScoutWildcardAsk, "carries-scout-wildcard-ask");
         carried!(ScoutingExtReadPast, "carries-scouting-ext-read-past");
         carried!(TxFragmentCredit, "carries-tx-fragment-credit");
         carried!(TxHeldWait, "carries-tx-held-wait");
@@ -598,5 +599,54 @@ mod tests {
         fixed!(DialInFlight, On, Off);
         fixed!(DialAddressReader, On, Off);
         fixed!(QueryRepliesWithFinal, Off, On);
+    }
+
+    /// An ABI that stands in for an original opens its sessions at that original's own value of a
+    /// policy (its `original_default` in deploy/wz-config.toml) where the build's environment states
+    /// none and the build's domain holds it, and at the build default otherwise; every other policy
+    /// is the build's. zenoh-pico's acceptor keeps what it negotiated (`fixed`), zenoh's and
+    /// zenoh-c's seal it into the cookie (`stateless`). The leg with `policy-selection` holds both
+    /// values, so the pico value is read there; the default build keeps the default alone. Turned
+    /// red by an `of_original` that ignores its original, or opens at a value outside the domain.
+    #[test]
+    fn a_session_of_an_original_opens_at_that_originals_own_values() {
+        assert_eq!(
+            original_default("handshake-cookie", Original::ZenohPico),
+            Some("fixed")
+        );
+        assert_eq!(original_default("handshake-cookie", Original::Zenoh), None);
+        assert_eq!(original_default("handshake-cookie", Original::ZenohC), None);
+        assert_eq!(
+            original_default("no-such-policy", Original::ZenohPico),
+            None
+        );
+        let holds = HandshakeCookie::DOMAIN.contains(HandshakeCookie::Fixed);
+        let unstated = !HandshakeCookie::STATED;
+        if cfg!(feature = "policy-selection") {
+            assert!(holds, "CONTROL: a build that selects holds both values");
+        }
+        for (original, own) in [
+            (Original::Zenoh, HandshakeCookie::Stateless),
+            (Original::ZenohC, HandshakeCookie::Stateless),
+            (Original::ZenohPico, HandshakeCookie::Fixed),
+        ] {
+            let opened = SessionPolicy::of_original(original);
+            let value = if unstated && HandshakeCookie::DOMAIN.contains(own) {
+                own
+            } else {
+                HandshakeCookie::DEFAULT
+            };
+            assert_eq!(opened.handshake_cookie(), value, "{}", original.id());
+            let mut build = SessionPolicy::defaults();
+            build
+                .select_handshake_cookie(value)
+                .expect("inside the domain");
+            assert_eq!(
+                opened,
+                build,
+                "{}: every other policy is the build's",
+                original.id()
+            );
+        }
     }
 }

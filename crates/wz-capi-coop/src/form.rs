@@ -13,7 +13,6 @@
 //! half) is the form's lock and not a choice of its own; both forms are compiled in every build
 //! and only [`CoopForm`] names the one in force.
 
-#[cfg(any(not(wz_round), all(test, feature = "std", debug_assertions)))]
 use core::ops::Deref;
 use core::ops::DerefMut;
 use core::ptr::NonNull;
@@ -61,7 +60,6 @@ pub(crate) trait LockForm: ThreadForm {
     /// there (`drop_in_place`).
     // Its callers are the faces of the read that steps each face itself (`engine::direct`, a
     // build without the round) and the form's own tests; every other lock is made in two steps.
-    #[cfg(any(not(wz_round), all(test, feature = "std")))]
     #[inline]
     unsafe fn init_at<T>(
         place: NonNull<Self::Lock<T>>,
@@ -92,12 +90,10 @@ pub(crate) trait LockForm: ThreadForm {
     // Its callers are the session's lock where every call runs on one thread, the faces of the
     // read that steps each face itself (`engine::direct`, a build without the round) and the
     // form's own tests: the round takes the session through its turns and no face's slot.
-    #[cfg(any(not(wz_round), all(test, feature = "std")))]
     fn lock<'a, T: 'a>(lock: &'a Self::Lock<T>) -> Self::Guard<'a, T>;
 
     /// The value, held until the guard drops; `None`, without waiting, while it is held.
     // Its callers are those of `Self::lock`.
-    #[cfg(any(not(wz_round), all(test, feature = "std")))]
     fn try_lock<'a, T: 'a>(lock: &'a Self::Lock<T>) -> Option<Self::Guard<'a, T>>;
 
     /// The value, through the only reference there is.
@@ -115,18 +111,18 @@ impl LockForm for Threads {
     // under one of the face's locks (`UnderFaceLocks`), what the faces share is counted across
     // threads, and a link's own handles are counted for one task and move between threads with
     // their face whole. A host's lock is what makes the face's locks: a target with none, or a
-    // build that keeps the round (`wz_round`, the build script's), keeps every value under the
-    // session's one lock. The terms are the runtime's (`HeldByThreads`), so a form that says the
+    // build whose environment withholds them (`wz_one_lock`, the build script's), keeps every
+    // value under the session's one lock. The terms are the runtime's (`HeldByThreads`), so a form that says the
     // face's locks where the runtime builds none does not compile.
     #[cfg(all(
-        not(wz_round),
+        not(wz_one_lock),
         any(unix, windows),
         target_has_atomic = "8",
         target_has_atomic = "64"
     ))]
     type SessionLock = Confined<UnderFaceLocks>;
     #[cfg(not(all(
-        not(wz_round),
+        not(wz_one_lock),
         any(unix, windows),
         target_has_atomic = "8",
         target_has_atomic = "64"
@@ -139,13 +135,11 @@ impl LockForm for Threads {
         unsafe { wz_platform::os::mutex_place_in(place) }
     }
 
-    #[cfg(any(not(wz_round), all(test, feature = "std")))]
     #[inline]
     fn lock<'a, T: 'a>(lock: &'a Mutex<T>) -> MutexGuard<'a, T> {
         lock.lock()
     }
 
-    #[cfg(any(not(wz_round), all(test, feature = "std")))]
     #[inline]
     fn try_lock<'a, T: 'a>(lock: &'a Mutex<T>) -> Option<MutexGuard<'a, T>> {
         lock.try_lock()
@@ -169,13 +163,11 @@ impl LockForm for OneThread {
         unsafe { in_place::Mutex::init_lock_at(place) }
     }
 
-    #[cfg(any(not(wz_round), all(test, feature = "std")))]
     #[inline]
     fn lock<'a, T: 'a>(lock: &'a in_place::Mutex<T, Flag>) -> in_place::MutexGuard<'a, T, Flag> {
         lock.lock()
     }
 
-    #[cfg(any(not(wz_round), all(test, feature = "std")))]
     #[inline]
     fn try_lock<'a, T: 'a>(
         lock: &'a in_place::Mutex<T, Flag>,
@@ -223,14 +215,12 @@ pub(crate) fn rank_tried(rank: HoldRank) -> RankHeld {
 /// lock of an earlier rank fails a debug build at once.
 // Its callers are the faces of the read that steps each face itself (`engine::direct`, a build
 // without the round) and the form's own tests.
-#[cfg(any(not(wz_round), all(test, feature = "std", debug_assertions)))]
 pub(crate) struct RankedGuard<'a, T: 'a> {
     guard: StateGuard<'a, T>,
     /// Dropped after the guard, once the lock is let go of.
     _rank: RankHeld,
 }
 
-#[cfg(any(not(wz_round), all(test, feature = "std", debug_assertions)))]
 impl<'a, T: 'a> Deref for RankedGuard<'a, T> {
     type Target = T;
 
@@ -240,7 +230,6 @@ impl<'a, T: 'a> Deref for RankedGuard<'a, T> {
     }
 }
 
-#[cfg(any(not(wz_round), all(test, feature = "std", debug_assertions)))]
 impl<'a, T: 'a> DerefMut for RankedGuard<'a, T> {
     #[inline]
     fn deref_mut(&mut self) -> &mut T {
@@ -251,7 +240,6 @@ impl<'a, T: 'a> DerefMut for RankedGuard<'a, T> {
 /// The value of `lock`, a lock of `rank`, held until the guard drops, waiting while another
 /// holds it: a debug build fails before the wait where the calling thread holds a lock of a later
 /// rank ([`rank_waited`]).
-#[cfg(any(not(wz_round), all(test, feature = "std", debug_assertions)))]
 #[inline]
 pub(crate) fn lock_ranked<'a, T: 'a>(lock: &'a StateLock<T>, rank: HoldRank) -> RankedGuard<'a, T> {
     let rank = rank_waited(rank).naming(lock);
@@ -263,7 +251,6 @@ pub(crate) fn lock_ranked<'a, T: 'a>(lock: &'a StateLock<T>, rank: HoldRank) -> 
 
 /// The value of `lock`, a lock of `rank`, held until the guard drops; `None`, without waiting,
 /// while another holds it.
-#[cfg(any(not(wz_round), all(test, feature = "std", debug_assertions)))]
 #[inline]
 pub(crate) fn try_lock_ranked<'a, T: 'a>(
     lock: &'a StateLock<T>,
@@ -324,13 +311,12 @@ pub(crate) enum UnderCoreLock {}
 // SAFETY: the values a runtime of `Confined<UnderCoreLock>` lends are the state of the session's
 // links (their actions, link states and kernels), all owned by the `Core` inside a `Confined` and
 // reached by one thread at a time on the ground the engine's `Send` of `Confined` states: every
-// path to them holds the session's `CoreLock` (the links' tasks run in `Core::run_tasks`, under
-// `&mut Core`), the engine's drop reaches them with the lock's value owned (`CoreLock::dropping`),
-// and no handle of them is handed out of the lock. The session's runtime is reached under the lock
-// the same way (the runtime's `single-context`, which a host build selects): it and its local set
-// are the `Core`'s, its tasks are
-// spawned and run and their handles held by the `Core` alone, and the group's pace holds the set
-// in an `Rc`.
+// path to them holds the session's `CoreLock` (the read steps each link under it, in one thread
+// and in the one-lock form, `wz_one_lock`, and lets it go only while a record is handed out, with
+// no link's value reached), the engine's drop reaches them with the lock's value owned
+// (`CoreLock::dropping`), and no handle of them is handed out of the lock. The session's runtime
+// is reached under the lock the same way (the runtime's `single-context`, which a host build
+// selects): it and its local set are the `Core`'s.
 unsafe impl ConfinedOwner for UnderCoreLock {
     // Every place of such a runtime is reached under the session's lock too, so its lock is the
     // flag of one holder at a time.
@@ -343,7 +329,7 @@ unsafe impl ConfinedOwner for UnderCoreLock {
 /// or the session's (the reader's seat, the face's send place, the session's lock), the same one
 /// at every take, so it takes no lock of its own.
 #[cfg(all(
-    not(wz_round),
+    not(wz_one_lock),
     any(unix, windows),
     target_has_atomic = "8",
     target_has_atomic = "64"
@@ -355,7 +341,7 @@ pub(crate) enum UnderFaceLocks {}
 // fails the take of a value made by a second thread under no lock every take of it held
 // (`wz_runtime_coop::sync::OwnerHeld`), over every suite of this crate.
 #[cfg(all(
-    not(wz_round),
+    not(wz_one_lock),
     any(unix, windows),
     target_has_atomic = "8",
     target_has_atomic = "64"
@@ -558,9 +544,10 @@ mod tests {
     /// The one-thread form lends a link's session its values under the session's one lock, with no
     /// lock of their own; the form of several threads lends them under the face's locks, with no
     /// lock of their own either, counts what the faces share across threads and a link's own
-    /// handles for one task, where the target gives the face's locks and the build keeps no round,
-    /// and keeps them under the session's lock as the one-thread form does where it does not. Turned red, at
-    /// build, by a form whose `SessionLock` is another kind, whose holders are one task's where
+    /// handles for one task, where the target gives the face's locks and the environment does not
+    /// withhold them, and keeps them under the session's lock as the one-thread form does in the
+    /// one-lock form (`wz_one_lock`). Turned red, at build, by a form whose `SessionLock` is
+    /// another kind, whose holders are one task's where
     /// threads drive the faces, or whose transmit conduit (`LockKind::OwnLock`) keeps a lock in a
     /// form where one lock keeps every value, or none where threads drive the faces.
     #[test]
@@ -570,7 +557,7 @@ mod tests {
         // lock, a transmit conduit the host's lock of its own, the faces' shares counted across
         // threads and a link's own handles for one task.
         #[cfg(all(
-            not(wz_round),
+            not(wz_one_lock),
             any(unix, windows),
             target_has_atomic = "8",
             target_has_atomic = "64"
@@ -601,7 +588,7 @@ mod tests {
         // Where one lock keeps every value: a transmit conduit is held as every other value, with
         // no lock, no flag and no steps of its own.
         #[cfg(not(all(
-            not(wz_round),
+            not(wz_one_lock),
             any(unix, windows),
             target_has_atomic = "8",
             target_has_atomic = "64"
@@ -612,6 +599,16 @@ mod tests {
             same(
                 PhantomData::<<Kind as LockKind>::OwnLock<u32>>,
                 PhantomData::<wz_runtime_coop::sync::OwnerHeld<u32, UnderCoreLock>>,
+            );
+            // A face's place is the flag the session's lock keeps, and a link's handles are
+            // counted for one task, as no other thread reaches them but under that lock.
+            same(
+                PhantomData::<<Kind as LockKind>::PlaceLock>,
+                PhantomData::<wz_host_sync::Flag>,
+            );
+            same(
+                PhantomData::<<Kind as LockKind>::LinkCount>,
+                PhantomData::<wz_runtime_coop::link_cells::OneTask>,
             );
         }
         same(

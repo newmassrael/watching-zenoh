@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! A platform's socket with its type kept at the edge: the socket held by value in a few words
+//! A platform's socket with its type kept at the edge: the socket held by value in a place
 //! beside the table of its calls ([`SocketOps`]), made once per socket type from its trait
 //! (`DatagramSocket` or `StreamSocket`). A link written over [`ErasedSocket`] is one body for
 //! every socket of every platform, and each of its system calls is one indirect call through the
@@ -9,9 +9,20 @@
 //! (`vendor/zenoh-pico/include/zenoh-pico/link/link.h` @ `typedef struct _z_link_t {`), with no
 //! box.
 //!
-//! The unsafe code of the erasure is this module's alone: the socket is written into the words
+//! The unsafe code of the erasure is this module's alone: the socket is written into its place
 //! once, read as its own type only by the table made for that type, and dropped once, by that
-//! table. A socket larger than the words, or aligned past them, does not compile.
+//! table. A socket larger than the place, or aligned past it, does not compile.
+//!
+//! The place is a type, `P`, of which no value is ever made: its size and alignment are the room
+//! the socket is held in. It is the composer's to state, from the sockets it composes, because only
+//! the composer names them: a stack of a platform's links holds a datagram socket, the streams its
+//! dial opens and the secure channels its `tls/` dial opens, and no crate below it can name the
+//! last. A composer states its place as the union of the sockets it composes ([`OneOf`]), so the
+//! place is exactly as long as the longest of them and as aligned as the most aligned, on every
+//! target and in every build: a build without a secure channel reserves no room for one, and a
+//! socket added to the composition widens the place by construction. A link and every type that
+//! holds one name the place they were composed with, so links that share one body of their
+//! drivers (a build's host stacks and its program's transport) state one place for all of them.
 
 use core::cell::{Cell, UnsafeCell};
 use core::ffi::c_int;
@@ -21,19 +32,29 @@ use core::net::SocketAddr;
 #[cfg(target_has_atomic = "8")]
 use core::sync::atomic::AtomicBool;
 
-use wz_session_core::byte_cells::{ByteBuf, CellFlag};
+use wz_session_core::byte_cells::CellFlag;
 use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
 use wz_session_core::link::LostCause;
 
+#[cfg(feature = "serial")]
+use crate::serial_link::SerialDevice;
 use crate::session_drive::PostedRead;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::session_drive::WaitOn;
 use crate::stream_link::{StreamEnds, StreamSocket};
 use crate::udp_link::{DatagramSocket, Received};
 
-/// The memory an [`ErasedSocket`] holds its socket in, as its table's calls name it: words of no
-/// stated length, written through a shared reference as a socket's own cells are.
-pub type SocketPlace = UnsafeCell<[MaybeUninit<usize>]>;
+/// The memory an [`ErasedSocket`] holds its socket in, as its table's calls name it: the bytes of
+/// its place, of no stated length, written through a shared reference as a socket's own cells are.
+pub type SocketPlace = UnsafeCell<[MaybeUninit<u8>]>;
+
+/// The place of a socket of either type: as long as the longer and as aligned as the more aligned,
+/// which a composer nests to state the place of every socket it composes
+/// (`OneOf<A, OneOf<B, C>>`). Never made: [`ErasedSocket`] reads only its layout.
+pub union OneOf<A, B> {
+    _a: core::mem::ManuallyDrop<A>,
+    _b: core::mem::ManuallyDrop<B>,
+}
 
 /// How a socket carries its bytes, which the link over it reads off its table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,6 +63,10 @@ pub enum Flow {
     Datagram,
     /// An ordered stream of bytes over a connection.
     Stream,
+    /// An ordered stream of bytes over a serial line, which has no ends a locator names and no
+    /// connection to make or end: what is written is read at the other end of the line.
+    #[cfg(feature = "serial")]
+    Line,
 }
 
 /// Why a socket's call failed, as the link over it acts on it: the loss of the link and its
@@ -71,9 +96,10 @@ impl SocketFault {
     }
 }
 
-/// The calls of one socket type, made once for it ([`Self::datagram`], [`Self::stream`]): each a
-/// forward to the socket's trait over the words its [`ErasedSocket`] holds it in. A call of the
-/// other flow's is a shared body that answers it refused.
+/// The calls of one socket type, made once for it ([`Self::datagram`], [`Self::stream`], and a
+/// serial line's `line`): each a forward to the socket's trait over the place its
+/// [`ErasedSocket`] holds it in. A call of another flow's is a shared body that answers it
+/// refused.
 pub struct SocketOps {
     flow: Flow,
     /// The socket's type, which a test asks before it reads the socket as its own.
@@ -107,7 +133,16 @@ pub struct SocketOps {
     recv_posted: unsafe fn(&SocketPlace, &mut [u8]) -> Result<Option<Received>, SocketFault>,
     holds_datagram: unsafe fn(&SocketPlace) -> bool,
     can_set_receive_timeout: bool,
+    /// The longest datagram the socket lends where it queued it, `0` for a socket that does not
+    /// lend (`DatagramSocket::LENT_CAPACITY`).
+    lent_capacity: usize,
+    lend_recv: LendRecv,
 }
+
+/// A datagram socket's lend of the datagram at the head of its queue to a reader, where the socket
+/// queued it (`DatagramSocket::lend_recv`): whether one was lent, the reader's answer passed on.
+type LendRecv =
+    unsafe fn(&SocketPlace, &mut dyn FnMut(&[u8], SocketAddr) -> bool) -> Result<bool, SocketFault>;
 
 /// The socket of type `S` in `place`.
 ///
@@ -115,9 +150,9 @@ pub struct SocketOps {
 ///
 /// `place` holds a live `S`, written there by [`ErasedSocket`] for the table of `S`.
 unsafe fn socket<S>(place: &SocketPlace) -> &S {
-    // SAFETY: the caller's contract: an `S` lies at the start of the words, aligned for it, and
+    // SAFETY: the caller's contract: an `S` lies at the start of the place, aligned for it, and
     // stays there while `place` is borrowed; its own cells are written through it as through any
-    // shared reference to it, which the words' `UnsafeCell` allows.
+    // shared reference to it, which the place's `UnsafeCell` allows.
     unsafe { &*place.get().cast::<S>() }
 }
 
@@ -165,6 +200,8 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
         recv_posted: no_recv,
         holds_datagram: no_answer,
         can_set_receive_timeout: false,
+        lent_capacity: 0,
+        lend_recv: no_lend,
     };
 }
 
@@ -202,6 +239,53 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
         recv_posted: datagram_recv_posted::<S>,
         holds_datagram: datagram_holds_datagram::<S>,
         can_set_receive_timeout: S::CAN_SET_RECEIVE_TIMEOUT,
+        lent_capacity: match S::LENT_CAPACITY {
+            Some(len) => len,
+            None => 0,
+        },
+        lend_recv: datagram_lend_recv::<S>,
+    };
+}
+
+/// The table of the serial line `S`: a stream's reads and writes, and nothing of a connection.
+#[cfg(feature = "serial")]
+struct LineTable<S>(PhantomData<fn() -> S>);
+
+#[cfg(feature = "serial")]
+impl<S: SerialDevice + 'static> LineTable<S> {
+    const OPS: SocketOps = SocketOps {
+        flow: Flow::Line,
+        #[cfg(test)]
+        type_id: core::any::TypeId::of::<S>,
+        drop: drop_socket::<S>,
+        wait_readable: line_wait_readable::<S>,
+        posted_read: no_posted_read,
+        completes_into_buffer: false,
+        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+        input_wait: line_input_wait::<S>,
+        write: line_write::<S>,
+        wait_writable: line_wait_writable::<S>,
+        try_read: line_try_read::<S>,
+        read_posted: line_try_read::<S>,
+        connected: no_connection,
+        shutdown: no_shutdown,
+        ends: no_ends,
+        peer_credential_zid: no_credential,
+        // A line's write takes what it has room for and returns (`SerialDevice::write`).
+        writes_now: true,
+        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+        room_wait: line_room_wait::<S>,
+        local: no_local,
+        send_to: no_send_to,
+        times_out: no_answer,
+        set_receive_timeout: no_receive_timeout,
+        recv_waiting: no_recv,
+        try_recv: no_recv,
+        recv_posted: no_recv,
+        holds_datagram: no_answer,
+        can_set_receive_timeout: false,
+        lent_capacity: 0,
+        lend_recv: no_lend,
     };
 }
 
@@ -214,6 +298,12 @@ impl SocketOps {
     /// The table of the datagram socket `S`, made once for the type.
     pub const fn datagram<S: DatagramSocket + 'static>() -> &'static Self {
         &DatagramTable::<S>::OPS
+    }
+
+    /// The table of the serial line `S`, made once for the type.
+    #[cfg(feature = "serial")]
+    pub const fn line<S: SerialDevice + 'static>() -> &'static Self {
+        &LineTable::<S>::OPS
     }
 
     /// How the sockets of this table carry their bytes.
@@ -232,50 +322,12 @@ impl<S> HoldsSocket<S> for Cell<bool> {}
 #[cfg(target_has_atomic = "8")]
 impl<S: Send + Sync> HoldsSocket<S> for AtomicBool {}
 
-/// The room a platform's own socket is held to, whatever the width of a word: a TCP socket and the
-/// two ends of its connection, a UDP socket and its own end, with what their waits keep.
-const PLATFORM_SOCKET_BYTES: usize = 128;
-
-/// The largest socket a link holds, by its parts: a platform's stream socket (its handle, the two
-/// ends of its connection, two words of what its waits keep) under the secure channel of a `tls/`
-/// link: its session's lock (two 32-bit words and the flag a lock whose holder panicked keeps)
-/// over the session and the claim of the cell its records pass through, the zid of the key its
-/// peer proved, and three flags of where it stands. The lock and what it guards are one value, as
-/// the channel holds them, so their padding is counted as the channel's is. Most of the parts are
-/// words, so it outgrows [`PLATFORM_SOCKET_BYTES`] on a target of 64-bit words and not on one of
-/// 32.
-type LayeredStream = (
-    (usize, [SocketAddr; 2], [usize; 2]),
-    (
-        ((u32, u32, bool), (*const (), ByteBuf)),
-        Option<[u8; CREDENTIAL_ZID_BYTES]>,
-        [bool; 3],
-    ),
-);
-
-/// The words a link holds its socket in: the larger of a platform's socket and a stream layered
-/// over one, on the target's width of a word. A socket larger than this does not compile where a
-/// link is made of it (`ErasedSocket::fits`).
-pub const SOCKET_WORDS: usize = {
-    let platform = PLATFORM_SOCKET_BYTES;
-    let layered = core::mem::size_of::<LayeredStream>();
-    let bytes = if layered > platform {
-        layered
-    } else {
-        platform
-    };
-    bytes.div_ceil(core::mem::size_of::<usize>())
-};
-
-/// The words a socket is held in, aligned for any socket the platform has.
-#[repr(C, align(8))]
-struct Words<const W: usize>(UnsafeCell<[MaybeUninit<usize>; W]>);
-
-/// A platform socket held by value in `W` words beside the table of its type: the link's one
-/// form of a socket. `F` is the form of the flags of the link's regions, which says whether the
-/// link may move to another thread ([`HoldsSocket`]).
-pub struct ErasedSocket<const W: usize, F: CellFlag = Cell<bool>> {
-    words: Words<W>,
+/// A platform socket held by value in its place `P` beside the table of its type: the link's one
+/// form of a socket. `P` is the place its composer states (the module's docs); `F` is the form of
+/// the flags of the link's regions, which says whether the link may move to another thread
+/// ([`HoldsSocket`]).
+pub struct ErasedSocket<P, F: CellFlag = Cell<bool>> {
+    place: UnsafeCell<MaybeUninit<P>>,
     ops: &'static SocketOps,
     /// Neither moved nor shared between threads, save where the flags' form says so (below).
     held: PhantomData<(F, *const ())>,
@@ -283,22 +335,23 @@ pub struct ErasedSocket<const W: usize, F: CellFlag = Cell<bool>> {
 
 // SAFETY: a socket held with atomic flags is one that moves and is shared between threads
 // (`HoldsSocket<S> for AtomicBool` asks `S: Send + Sync`, and no other constructor writes the
-// words), and the table is plain function pointers.
+// place, whose type is its layout alone: no value of it is made), and the table is plain function
+// pointers.
 #[cfg(target_has_atomic = "8")]
-unsafe impl<const W: usize> Send for ErasedSocket<W, AtomicBool> {}
+unsafe impl<P> Send for ErasedSocket<P, AtomicBool> {}
 // SAFETY: as above.
 #[cfg(target_has_atomic = "8")]
-unsafe impl<const W: usize> Sync for ErasedSocket<W, AtomicBool> {}
+unsafe impl<P> Sync for ErasedSocket<P, AtomicBool> {}
 
-impl<const W: usize, F: CellFlag> ErasedSocket<W, F> {
-    /// Whether a socket `S` fits the words: as long and as aligned as they are at most. A socket
-    /// that does not is refused where it is held, at compile time.
+impl<P, F: CellFlag> ErasedSocket<P, F> {
+    /// Whether a socket `S` fits the place: as long and as aligned as it is at most. A socket that
+    /// does not is refused where it is held, at compile time.
     pub const fn fits<S>() -> bool {
-        core::mem::size_of::<S>() <= core::mem::size_of::<Words<W>>()
-            && core::mem::align_of::<S>() <= core::mem::align_of::<Words<W>>()
+        core::mem::size_of::<S>() <= core::mem::size_of::<P>()
+            && core::mem::align_of::<S>() <= core::mem::align_of::<P>()
     }
 
-    /// `socket`, a stream, held in the words.
+    /// `socket`, a stream, held in the place.
     pub fn stream<S: StreamSocket + 'static>(socket: S) -> Self
     where
         F: HoldsSocket<S>,
@@ -306,7 +359,7 @@ impl<const W: usize, F: CellFlag> ErasedSocket<W, F> {
         Self::hold(socket, SocketOps::stream::<S>())
     }
 
-    /// `socket`, a datagram socket, held in the words.
+    /// `socket`, a datagram socket, held in the place.
     pub fn datagram<S: DatagramSocket + 'static>(socket: S) -> Self
     where
         F: HoldsSocket<S>,
@@ -314,31 +367,52 @@ impl<const W: usize, F: CellFlag> ErasedSocket<W, F> {
         Self::hold(socket, SocketOps::datagram::<S>())
     }
 
-    /// `socket` written into the words, read from here on by `ops` alone, the table of its type.
+    /// `line`, a serial line, held in the place.
+    #[cfg(feature = "serial")]
+    pub fn line<S: SerialDevice + 'static>(line: S) -> Self
+    where
+        F: HoldsSocket<S>,
+    {
+        Self::hold(line, SocketOps::line::<S>())
+    }
+
+    /// `socket` written into the place, read from here on by `ops` alone, the table of its type.
     fn hold<S>(socket: S, ops: &'static SocketOps) -> Self {
         const {
             assert!(
                 Self::fits::<S>(),
-                "the socket does not fit the words of its place"
+                "the socket does not fit the place its composer stated"
             );
         }
-        let words = Words(UnsafeCell::new([MaybeUninit::uninit(); W]));
-        // SAFETY: the words are at least as long as `S` and aligned for it (checked above), and
-        // nothing lies in them yet; the socket is moved in whole and dropped only by `ops`'s drop.
-        unsafe { words.0.get().cast::<S>().write(socket) };
+        let place = UnsafeCell::new(MaybeUninit::<P>::uninit());
+        // SAFETY: the place is at least as long as `S` and aligned for it (checked above), and
+        // nothing lies in it yet; the socket is moved in whole and dropped only by `ops`'s drop.
+        unsafe { place.get().cast::<S>().write(socket) };
         Self {
-            words,
+            place,
             ops,
             held: PhantomData,
         }
     }
 
     fn place(&self) -> &SocketPlace {
-        &self.words.0
+        let bytes = core::ptr::slice_from_raw_parts(
+            self.place.get().cast::<MaybeUninit<u8>>().cast_const(),
+            core::mem::size_of::<P>(),
+        );
+        // SAFETY: the bytes are the place's, borrowed as long as the place is; `UnsafeCell` is
+        // `repr(transparent)`, so a cell of those bytes is laid out as they are, and a write through
+        // it is one the place's own cell allows.
+        unsafe { &*(bytes as *const SocketPlace) }
     }
 
     fn place_mut(&mut self) -> &mut SocketPlace {
-        &mut self.words.0
+        let bytes = core::ptr::slice_from_raw_parts_mut(
+            self.place.get_mut().as_mut_ptr().cast::<MaybeUninit<u8>>(),
+            core::mem::size_of::<P>(),
+        );
+        // SAFETY: as in `Self::place`, and the place is borrowed alone.
+        unsafe { &mut *(bytes as *mut SocketPlace) }
     }
 
     /// How the socket carries its bytes.
@@ -358,14 +432,14 @@ impl<const W: usize, F: CellFlag> ErasedSocket<W, F> {
             (self.ops.type_id)() == core::any::TypeId::of::<S>(),
             "the socket is read as the type it was placed as"
         );
-        // SAFETY: the words hold the socket of the table's type (`hold`), which is `S`.
+        // SAFETY: the place holds the socket of the table's type (`hold`), which is `S`.
         unsafe { socket::<S>(self.place()) }
     }
 
     /// Wait up to `timeout_ms` for input (`StreamSocket::wait_readable`,
     /// `DatagramSocket::wait_readable`).
     pub fn wait_readable(&self, timeout_ms: c_int) {
-        // SAFETY: the words hold the socket of the table's type (`hold`).
+        // SAFETY: the place holds the socket of the table's type (`hold`).
         unsafe { (self.ops.wait_readable)(self.place(), timeout_ms) }
     }
 
@@ -513,13 +587,29 @@ impl<const W: usize, F: CellFlag> ErasedSocket<W, F> {
         // SAFETY: as in `Self::wait_readable`.
         unsafe { (self.ops.holds_datagram)(self.place()) }
     }
+
+    /// Whether the socket lends each datagram where it queued it
+    /// (`DatagramSocket::LENT_CAPACITY`).
+    pub fn lends_in_place(&self) -> bool {
+        self.ops.lent_capacity != 0
+    }
+
+    /// Lend the oldest queued datagram to `f` where the socket holds it
+    /// (`DatagramSocket::lend_recv`).
+    pub fn lend_recv(
+        &self,
+        f: &mut dyn FnMut(&[u8], SocketAddr) -> bool,
+    ) -> Result<bool, SocketFault> {
+        // SAFETY: as in `Self::wait_readable`.
+        unsafe { (self.ops.lend_recv)(self.place(), f) }
+    }
 }
 
-impl<const W: usize, F: CellFlag> Drop for ErasedSocket<W, F> {
+impl<P, F: CellFlag> Drop for ErasedSocket<P, F> {
     fn drop(&mut self) {
         let drop = self.ops.drop;
-        // SAFETY: the words hold the socket of the table's type, dropped here once: nothing reads
-        // them after.
+        // SAFETY: the place holds the socket of the table's type, dropped here once: nothing reads
+        // it after.
         unsafe { drop(self.place_mut()) }
     }
 }
@@ -636,6 +726,64 @@ unsafe fn stream_peer_credential_zid<S: StreamSocket>(
     unsafe { socket::<S>(place) }.peer_credential_zid()
 }
 
+/// A serial line's failure as the link acts on it: its link ends, for a failure the line names no
+/// number for.
+#[cfg(feature = "serial")]
+fn line_fault<S: SerialDevice>(_error: S::Error) -> SocketFault {
+    SocketFault {
+        lost: Some(LostCause::OsError(0)),
+        no_room: false,
+    }
+}
+
+// The serial line's calls. Each: the caller's contract is that `place` holds a live `S`.
+
+#[cfg(feature = "serial")]
+unsafe fn line_wait_readable<S: SerialDevice>(place: &SocketPlace, timeout_ms: c_int) {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.wait_readable(timeout_ms);
+}
+
+#[cfg(all(feature = "serial", feature = "alloc", not(feature = "session-slot")))]
+unsafe fn line_input_wait<S: SerialDevice>(place: &SocketPlace) -> Option<WaitOn> {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.input_wait()
+}
+
+#[cfg(all(feature = "serial", feature = "alloc", not(feature = "session-slot")))]
+unsafe fn line_room_wait<S: SerialDevice>(place: &SocketPlace) -> Option<WaitOn> {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.room_wait()
+}
+
+#[cfg(feature = "serial")]
+unsafe fn line_write<S: SerialDevice>(
+    place: &SocketPlace,
+    bytes: &[u8],
+) -> Result<usize, SocketFault> {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }
+        .write(bytes)
+        .map_err(line_fault::<S>)
+}
+
+#[cfg(feature = "serial")]
+unsafe fn line_wait_writable<S: SerialDevice>(place: &SocketPlace, timeout_us: u64) -> (bool, u64) {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.wait_writable(timeout_us)
+}
+
+#[cfg(feature = "serial")]
+unsafe fn line_try_read<S: SerialDevice>(
+    place: &SocketPlace,
+    buf: &mut [u8],
+) -> Result<Option<usize>, SocketFault> {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }
+        .try_read(buf)
+        .map_err(line_fault::<S>)
+}
+
 // The datagram socket's calls. Each: the caller's contract is that `place` holds a live `S`.
 
 unsafe fn datagram_wait_readable<S: DatagramSocket>(place: &SocketPlace, timeout_ms: c_int) {
@@ -714,7 +862,17 @@ unsafe fn datagram_holds_datagram<S: DatagramSocket>(place: &SocketPlace) -> boo
     unsafe { socket::<S>(place) }.holds_datagram()
 }
 
-// The other flow's calls, one body each for every table: none reads the words.
+unsafe fn datagram_lend_recv<S: DatagramSocket>(
+    place: &SocketPlace,
+    f: &mut dyn FnMut(&[u8], SocketAddr) -> bool,
+) -> Result<bool, SocketFault> {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }
+        .lend_recv(f)
+        .map_err(datagram_fault::<S>)
+}
+
+// The other flow's calls, one body each for every table: none reads the place.
 
 unsafe fn no_write(_: &SocketPlace, _: &[u8]) -> Result<usize, SocketFault> {
     Err(SocketFault::WRONG_FLOW)
@@ -726,6 +884,11 @@ unsafe fn no_room(_: &SocketPlace, _: u64) -> (bool, u64) {
 
 unsafe fn no_read(_: &SocketPlace, _: &mut [u8]) -> Result<Option<usize>, SocketFault> {
     Err(SocketFault::WRONG_FLOW)
+}
+
+#[cfg(feature = "serial")]
+unsafe fn no_posted_read(_: &SocketPlace) -> PostedRead {
+    PostedRead::None
 }
 
 unsafe fn no_connection(_: &mut SocketPlace) -> Result<bool, SocketFault> {
@@ -764,6 +927,13 @@ unsafe fn no_receive_timeout(_: &SocketPlace, _: c_int) -> bool {
 }
 
 unsafe fn no_recv(_: &SocketPlace, _: &mut [u8]) -> Result<Option<Received>, SocketFault> {
+    Err(SocketFault::WRONG_FLOW)
+}
+
+unsafe fn no_lend(
+    _: &SocketPlace,
+    _: &mut dyn FnMut(&[u8], SocketAddr) -> bool,
+) -> Result<bool, SocketFault> {
     Err(SocketFault::WRONG_FLOW)
 }
 
