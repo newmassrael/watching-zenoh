@@ -21,11 +21,9 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 // The cooperative engine is its own type, so its periodic jobs are the trait's methods in scope;
 // the tokio engine is a trait object, whose methods need no import.
-#[cfg(feature = "engine-tokio")]
-use wz_capi_port::QueryHolder;
 #[cfg(not(feature = "engine-tokio"))]
 use wz_capi_port::Tickers as _;
-use wz_capi_port::{EntityRow, QueryableSink, Tick, TickerId};
+use wz_capi_port::{EntityRow, QueryRow, QueryableSink, Tick, TickerId};
 #[cfg(not(feature = "engine-tokio"))]
 use wz_ext_pubsub::advanced_cache::CacheRows;
 #[cfg(feature = "engine-tokio")]
@@ -38,7 +36,9 @@ use wz_ext_pubsub::advanced_publisher::{
 };
 use wz_session_core::link_restriction::LinkRestriction;
 use wz_session_core::publish_options::{PublishError, PublishOptions};
-use wz_session_core::query_sink::{QueryRef, ReplyOut};
+use wz_session_core::query_sink::QueryRef;
+#[cfg(feature = "engine-tokio")]
+use wz_session_core::query_sink::ReplyOut;
 use wz_session_core::reliability::Reliability;
 use wz_session_core::sample::{EncodingRef, SampleKind, SourceInfo, TimestampHint};
 
@@ -683,41 +683,54 @@ unsafe fn declare_cache_queryable(
     options: &BlockOptions<'_>,
 ) -> Result<PlainQueryable, ZResult> {
     let _ = place;
+    // Weak: the queryable lives in the session, which a strong hold would keep standing through
+    // its own declaration.
+    let engine = crate::session::EngineHold::downgrade(session.engine);
     let now = wz_node_time::timestamp_source::wall_clock_ntp64;
     #[cfg(feature = "advanced-time-grammar")]
-    let sink =
-        if options.time_grammar {
-            cache_sink(cache.query_handler_filtering(
+    let sink = if options.time_grammar {
+        cache_sink(
+            engine,
+            cache.query_handler_filtering(
                 now,
                 wz_ext_pubsub::advanced_cache::TimeGrammar(time_number),
-            ))
-        } else {
-            cache_sink(cache.query_handler_filtering(
+            ),
+        )
+    } else {
+        cache_sink(
+            engine,
+            cache.query_handler_filtering(
                 now,
                 wz_ext_pubsub::advanced_cache::PicoTimeReader(time_head),
-            ))
-        };
+            ),
+        )
+    };
     // A build without the grammar is never asked for it (`reads_time_grammar`).
     #[cfg(not(feature = "advanced-time-grammar"))]
     debug_assert!(!options.time_grammar);
     #[cfg(not(feature = "advanced-time-grammar"))]
-    let sink = cache_sink(cache.query_handler_filtering(
-        now,
-        wz_ext_pubsub::advanced_cache::PicoTimeReader(time_head),
-    ));
+    let sink = cache_sink(
+        engine,
+        cache.query_handler_filtering(
+            now,
+            wz_ext_pubsub::advanced_cache::PicoTimeReader(time_head),
+        ),
+    );
     PlainQueryable::declare_cache(session, keyexpr, sink, options.links).map_err(|_| Z_ERR_GENERIC)
 }
 
-/// The sink of a cache's queryable over the heap, answering each query by `answer`.
+/// The sink of a cache's queryable over the heap, answering each query by `answer` through the
+/// row its call is handed, on the session `engine` names; a session that is gone answers nothing.
 #[cfg(feature = "engine-tokio")]
 fn cache_sink(
+    engine: crate::session::EngineHandle,
     answer: impl Fn(&QueryRef<'_>, &mut dyn ReplyOut) + Send + Sync + 'static,
 ) -> QueryableSink {
-    QueryableSink::shared(
-        move |query: &QueryRef<'_>, out: &mut dyn ReplyOut, _face: &dyn QueryHolder| {
-            answer(query, out)
-        },
-    )
+    QueryableSink::shared(move |query: &QueryRef<'_>, row: QueryRow| {
+        if let Some(engine) = engine.upgrade() {
+            let _ = engine.answer_query(row, query.keyexpr, &mut |out| answer(query, out));
+        }
+    })
 }
 
 /// One query of an advanced publisher's cache, answered out of the cache's rows in the session's
@@ -728,12 +741,7 @@ fn cache_sink(
 /// `context` is the object of an advanced publisher's place a keep of which the queryable holds
 /// (`declare_cache_queryable`): the place, its kept part and its lender stand.
 #[cfg(not(feature = "engine-tokio"))]
-unsafe fn answer_cache(
-    context: *mut c_void,
-    view: &QueryRef<'_>,
-    out: &mut dyn ReplyOut,
-    _holder: &dyn wz_capi_port::QueryHolder,
-) {
+unsafe fn answer_cache(context: *mut c_void, view: &QueryRef<'_>, row: QueryRow) {
     let place = context.cast::<AdvPubState>();
     // SAFETY: the caller's: the kept part is read through a shared borrow.
     let grammar =
@@ -742,14 +750,14 @@ unsafe fn answer_cache(
     if grammar {
         let filter = wz_ext_pubsub::advanced_cache::TimeGrammar(time_number);
         // SAFETY: the caller's.
-        unsafe { answer_cache_with(place, view, out, &filter) };
+        unsafe { answer_cache_with(place, view, row, &filter) };
         return;
     }
     // A build without the grammar never asks for it (`reads_time_grammar`).
     debug_assert!(!grammar);
     let filter = wz_ext_pubsub::advanced_cache::PicoTimeReader(time_head);
     // SAFETY: the caller's.
-    unsafe { answer_cache_with(place, view, out, &filter) };
+    unsafe { answer_cache_with(place, view, row, &filter) };
 }
 
 /// [`answer_cache`] with the cache's `_time` reading, `filter`.
@@ -760,7 +768,7 @@ unsafe fn answer_cache(
 unsafe fn answer_cache_with<F: wz_ext_pubsub::advanced_cache::TimeFilter>(
     place: *mut AdvPubState,
     view: &QueryRef<'_>,
-    out: &mut dyn ReplyOut,
+    row: QueryRow,
     filter: &F,
 ) {
     // SAFETY: the caller's: the kept part is read through a shared borrow, and the engine is the
@@ -775,7 +783,10 @@ unsafe fn answer_cache_with<F: wz_ext_pubsub::advanced_cache::TimeFilter>(
     };
     let now = wz_node_time::timestamp_source::wall_clock_ntp64();
     if let Some(lent) = lent {
-        lent.answer(view, &mut *out, now, filter);
+        let _ =
+            wz_capi_port::SessionEngine::answer_query(&**engine, row, view.keyexpr, &mut |out| {
+                lent.answer(view, &mut *out, now, filter);
+            });
         return;
     }
     let Some(cache) = cache else {
@@ -784,7 +795,9 @@ unsafe fn answer_cache_with<F: wz_ext_pubsub::advanced_cache::TimeFilter>(
     let Some(ring) = wz_capi_port::SessionEngine::cache_bytes(&**engine) else {
         return;
     };
-    ring.with_cache_bytes(&mut |span| cache.answer(span, view, &mut *out, now, filter));
+    let _ = wz_capi_port::SessionEngine::answer_query(&**engine, row, view.keyexpr, &mut |out| {
+        ring.with_cache_bytes(&mut |span| cache.answer(span, view, &mut *out, now, filter));
+    });
 }
 
 /// Whether the cache of the advanced publisher at `place` reads a query's `_time` with zenoh's

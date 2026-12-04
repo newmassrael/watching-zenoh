@@ -233,7 +233,7 @@ use wz_session_core::wire_id::{EntityId, ExprId};
 use wz_session_core::WhatAmI;
 #[cfg(feature = "queryable")]
 use {
-    query::{CoopHolder, Onward, QueryPlane, QueryableRow},
+    query::{QueryPlane, QueryableRow},
     wz_capi_port::QueryableSink,
     wz_session_core::query::QueryResponder,
     wz_session_core::query_sink::QueryRef,
@@ -11246,7 +11246,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// Whether the program keeps the query `held` names, and how many queries hold a row of the
     /// Finals: read under their lock, which a test may take.
     #[cfg(all(test, feature = "std", feature = "queryable"))]
-    pub(crate) fn held_query(&self, held: wz_capi_port::HeldQueryId) -> (bool, usize) {
+    pub(crate) fn held_query(&self, held: wz_capi_port::QueryRow) -> (bool, usize) {
         self.plane.with_holds(|holds| {
             (
                 holds.kept_answer(held.generation, held.rid).is_some(),
@@ -12170,31 +12170,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// caller ends the call.
     #[cfg(feature = "queryable")]
     fn run_queryable(&self, call: &QueryableCall, query: &QueryRef<'_>, generation: u64) {
-        let mut onward = Onward::to(self, generation);
-        if !call.retired() {
-            let answer = query::answering::Answer {
-                engine: self as *const Self as usize,
+        // The record of the answer lies in this frame for the call, so every reply the callback
+        // makes by its row is built from it and joins one turn.
+        let raised = !call.retired() && {
+            let answer = self.answer_of(query, generation);
+            let row = wz_capi_port::QueryRow {
                 generation,
-                rid: query.rid,
+                rid: answer.rid,
             };
-            query::answering::HEADS.answering(answer, || {
-                let mut responder = query::responder_for(
-                    query.rid,
-                    query.keyexpr,
-                    query.parameters,
-                    query.qos,
-                    self.reply_keys,
-                    &mut onward,
-                );
-                // The queries the callback keeps are held through the session, as the face's
-                // holder.
-                let holder = CoopHolder::<L, C> {
-                    engine: EngineHandle::reaching(self.reach),
-                };
-                call.ask(query, &mut responder, &holder);
-            });
-        }
-        self.answer(generation, query.rid, query::Release::Hold, onward.raised());
+            query::answering::HEADS.answering(&answer, || call.ask(query, row));
+            answer.raised.get()
+        };
+        self.answer(generation, query.rid, query::Release::Hold, raised);
     }
 
     /// One put of the session, the body every put goes through: a publish with options
@@ -15311,7 +15298,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         &self,
         generation: u64,
         parts: ReplyParts<'_>,
-        raised: &mut bool,
+        raised: &core::cell::Cell<bool>,
     ) -> Result<(), ReplyError> {
         let fits = |core: &Core<L, C>| {
             let (payload, attachment) = parts.bounded_lengths();
@@ -15358,7 +15345,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // leaves in one send. A hold another turn raised is that turn's to let go of. The reply
         // is the operation's own message: its parts are the caller's, written to the query's
         // face as they lie.
-        let hold = !*raised;
+        let hold = !raised.get();
         let held = core::cell::Cell::new(false);
         let reply = |actions: &LinkActions<C, SinkOf<L>>| {
             held.set(hold && actions.hold_replies());
@@ -15378,8 +15365,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 let mut answer = Some(parts);
                 through_group::<L, C>(group, legs.tx(), |push| {
                     push.answer(&mut |sink| {
-                        if !*raised {
-                            *raised = sink.hold_replies();
+                        if !raised.get() {
+                            raised.set(sink.hold_replies());
                         }
                         if let Some(parts) = answer.take() {
                             sink.send_reply_parts(parts);
@@ -15396,7 +15383,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             Ok(())
         });
         if held.get() {
-            *raised = true;
+            raised.set(true);
         }
         sent.unwrap_or(Ok(()))
     }
@@ -17497,18 +17484,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
     }
 
     #[cfg(feature = "queryable")]
-    fn reply_held(
+    fn answer_query(
         &self,
-        id: wz_capi_port::HeldQueryId,
-        key: &str,
-        answer: &mut dyn FnMut(&mut dyn wz_session_core::query_sink::ReplyOut),
-    ) {
-        self.reply_kept(id, key, answer);
+        row: wz_capi_port::QueryRow,
+        query_key: &str,
+        write: &mut dyn FnMut(&mut dyn wz_session_core::query_sink::ReplyOut),
+    ) -> Result<(), ReplyError> {
+        match self.reply_row(row, query_key, write) {
+            // A closed session answers nothing and refuses nothing.
+            Ok(()) | Err(None) => Ok(()),
+            Err(Some(refused)) => Err(refused),
+        }
     }
 
     #[cfg(feature = "queryable")]
-    fn release_held(&self, id: wz_capi_port::HeldQueryId) {
-        self.answer(id.generation, id.rid, query::Release::Kept, false);
+    fn keep_query(
+        &self,
+        row: wz_capi_port::QueryRow,
+    ) -> Result<Option<wz_capi_port::QueryRow>, wz_capi_port::Refusal> {
+        self.keep_row(row)
+    }
+
+    #[cfg(feature = "queryable")]
+    fn release_query(&self, row: wz_capi_port::QueryRow) {
+        self.answer(row.generation, row.rid, query::Release::Kept, false);
     }
 }
 
