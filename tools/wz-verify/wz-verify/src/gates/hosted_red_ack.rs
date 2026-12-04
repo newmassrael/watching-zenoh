@@ -445,13 +445,14 @@ mod tests {
 
     #[test]
     fn hosted_red_ack_words_a_git_failure_as_python_does() {
-        let dir = wz_corpus::scratch::TempDir::new("wz-ack-").expect("a directory");
-        let repo = dir.path.to_string_lossy().into_owned();
-        let err = added_rows(&repo, "a..b").expect_err("no repository");
+        let fixture = wz_corpus::scratch::Fixture::new();
+        fixture.commit(&[(ACK_FILE, Some(HEADER))], &[]);
+        let repo = fixture.root().to_string_lossy().into_owned();
+        let err = added_rows(&repo, "nope..nada").expect_err("an unknown range");
         assert_eq!(
             err,
             format!(
-                "Command '['git', '-C', {}, 'diff', '-U0', '--no-color', 'a..b', '--', \
+                "Command '['git', '-C', {}, 'diff', '-U0', '--no-color', 'nope..nada', '--', \
                  'docs/hosted-red-acks.md']' returned non-zero exit status 128.",
                 crate::text::py_str(&repo)
             )
