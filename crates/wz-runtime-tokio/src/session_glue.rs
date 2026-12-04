@@ -7958,7 +7958,7 @@ mod reconnect_tx_tests {
 
     /// F3 — the peer's `DeclFinal` terminating a liveliness get prunes
     /// exactly that get's cached Interest through the observer's
-    /// `flush_pending` drain: a finished one-shot snapshot must not
+    /// `dispatch` prune: a finished one-shot snapshot must not
     /// replay on reconnect (the requester never emits an interest-FINAL
     /// for a get, so this drain is the entry's only prune; zenoh-pico
     /// keeps the stale entry). A live subscriber Interest sharing the

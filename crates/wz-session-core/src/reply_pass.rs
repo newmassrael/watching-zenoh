@@ -20,7 +20,10 @@
 
 use crate::bounded::Profile;
 use crate::query_sink::ReplyError;
-use crate::reply_stage::{ReplyBounds, ReplyParts, ReplyRefusals, StagesReplies};
+use crate::reply_stage::{ReplyBounds, ReplyParts, ReplyRefusals, RequestFinals, StagesReplies};
+use crate::response_sink::ResponseSink;
+use crate::sample::QosLevel;
+use crate::wire_id::RequestId;
 
 /// Where a responder's replies go when each is to leave as it is made: `pass` is handed every
 /// reply the bounds admit, borrowed, at the call that made it, and keeps nothing of it past the
@@ -63,6 +66,57 @@ impl<F: FnMut(ReplyParts<'_>)> StagesReplies for ReplyPass<F> {
     }
 }
 
+/// The keeper of the `Final`s of a dispatch whose queryables answer where they are called, each
+/// reply written through a [`ReplyPass`] into `sink` as it is made: each query's `Final` is
+/// written into `sink` when its dispatch owes it, after every reply its queryables wrote, as
+/// zenoh-pico's queryable sends its `Final` once its callbacks returned. The first query of the
+/// dispatch opens the burst its replies and `Final`s leave in ([`ResponseSink::begin_burst`]),
+/// closed when this is dropped, so a dispatch that takes no query opens none. Nothing is held, so
+/// no query is refused for want of a row.
+pub struct FinalsAtOnce<'s, S: ResponseSink + ?Sized> {
+    sink: &'s S,
+    /// What [`ResponseSink::begin_burst`] answered, once the first query arrived.
+    burst: Option<bool>,
+}
+
+impl<'s, S: ResponseSink + ?Sized> FinalsAtOnce<'s, S> {
+    /// A keeper that writes each `Final` into `sink`.
+    pub fn new(sink: &'s S) -> Self {
+        Self { sink, burst: None }
+    }
+}
+
+impl<S: ResponseSink + ?Sized> RequestFinals for FinalsAtOnce<'_, S> {
+    fn arrive(&mut self, _rid: RequestId) -> bool {
+        if self.burst.is_none() {
+            self.burst = Some(self.sink.begin_burst());
+        }
+        true
+    }
+
+    fn owe_final(&mut self, rid: RequestId, qos: QosLevel) {
+        #[cfg(feature = "codec-response-final")]
+        self.sink.send_response_final(rid, qos);
+        // A build that writes no `Final` ends no query on the wire.
+        #[cfg(not(feature = "codec-response-final"))]
+        let _ = (rid, qos);
+    }
+
+    fn close(&mut self, _rid: RequestId) {}
+
+    fn forget(&mut self, rid: RequestId) {
+        self.owe_final(rid, QosLevel::DEFAULT);
+    }
+}
+
+impl<S: ResponseSink + ?Sized> Drop for FinalsAtOnce<'_, S> {
+    fn drop(&mut self) {
+        if let Some(opened) = self.burst {
+            self.sink.end_burst(opened);
+        }
+    }
+}
+
 /// Where a reply made under a lock of the session goes when nothing may leave from under it:
 /// nowhere. A host whose every queryable answers from a job it runs once the lock is let go, each
 /// reply written through a [`ReplyPass`] as it is made, lends this to the dispatch it makes under
@@ -86,8 +140,6 @@ mod tests {
     use crate::limit_binding::{LimitSpec, Quota};
     use crate::limits::{MaxPendingReplies, MaxReplyPayloadBytes, SessionLimits};
     use crate::reply_stage::{PartsBody, PartsKind, ReplyStage, ReplyStaging};
-    use crate::sample::QosLevel;
-    use crate::wire_id::RequestId;
 
     /// A Put of `payload` on `"a/b"` answering `rid`.
     fn put(rid: RequestId, payload: &[u8]) -> ReplyParts<'_> {

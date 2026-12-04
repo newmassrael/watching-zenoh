@@ -270,9 +270,49 @@ impl DeclareReplySink for Recorder {
 }
 
 /// The writer of a dispatch that answers nobody: what is written into it is dropped. A dispatch
-/// with no link to answer on (one a test drives, or one whose host answers no Interest) is lent it.
+/// with no link to answer on (one a test drives, or one whose host answers no Interest or no
+/// query) is lent it: the declarations that answer an Interest, and the replies and `Final`s that
+/// answer a query (`crate::response_sink::ResponseSink`).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Unanswered;
+
+#[cfg(feature = "storage-profile")]
+impl crate::response_sink::ResponseSink for Unanswered {
+    #[cfg(feature = "codec-response")]
+    fn send_reply_parts(&self, parts: crate::reply_stage::ReplyParts<'_>) {
+        let _ = parts;
+    }
+    #[cfg(feature = "codec-response-final")]
+    fn send_response_final(
+        &self,
+        request_id: crate::wire_id::RequestId,
+        qos: crate::sample::QosLevel,
+    ) {
+        let _ = (request_id, qos);
+    }
+}
+
+/// A query is answered into the recorder as well: `reply <rid>` for each reply and
+/// `response-final <rid>` for the `Final` that ends them.
+#[cfg(all(test, feature = "storage-profile"))]
+impl crate::response_sink::ResponseSink for Recorder {
+    #[cfg(feature = "codec-response")]
+    fn send_reply_parts(&self, parts: crate::reply_stage::ReplyParts<'_>) {
+        self.0
+            .borrow_mut()
+            .push(alloc::format!("reply {}", parts.rid));
+    }
+    #[cfg(feature = "codec-response-final")]
+    fn send_response_final(
+        &self,
+        request_id: crate::wire_id::RequestId,
+        _qos: crate::sample::QosLevel,
+    ) {
+        self.0
+            .borrow_mut()
+            .push(alloc::format!("response-final {request_id}"));
+    }
+}
 
 impl DeclareReplySink for Unanswered {
     #[cfg(feature = "liveliness-token")]

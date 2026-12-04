@@ -2154,8 +2154,8 @@ pub mod group_view;
 // shape.
 pub mod reply;
 
-// R311dz-pre — `ResponseSink` IoC trait: the outbound-reply drain
-// abstraction the application-layer observer's `flush_pending` /
+// R311dz-pre — `ResponseSink` IoC trait: the outbound-reply writer
+// abstraction the application-layer observer's `dispatch_event_replying` /
 // `dispatch` depend on, inverting their dependency on the concrete
 // tokio `SessionLinkActions<R, T>` so the observer can migrate here
 // without the tokio actions layer. `SessionLinkActions` impls it in

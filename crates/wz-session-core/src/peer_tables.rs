@@ -54,7 +54,7 @@ use crate::key_arena::{KeySpace, LentKeys};
 use crate::pubsub::SubscriberPeer;
 use crate::query::QueryPeer;
 use crate::query_rows::FinalHolds;
-use crate::reply_stage::ReplyStage;
+use crate::reply_stage::{ReplyBounds, ReplyRefusals, ReplyStage};
 #[cfg(feature = "peer-row-pools")]
 use crate::row_pool::{Keyed, RowPool, RowSpace, SlotSpace};
 use crate::session_tables::Presence;
@@ -90,6 +90,11 @@ pub struct PeerTables<P: Storage = Profile> {
     /// What the peer's queries are judged by: who its link proved it to be, the session's answer
     /// to a key it cannot resolve, the bounds of its queries and the shared memory of their values.
     pub queries: QueryPeer,
+    /// The bound a reply to the peer's queries is held to as its queryable makes it
+    /// (`MAX_REPLY_PAYLOAD_BYTES`), as the creator of the session stated it ([`Self::limit_to`]).
+    reply_bounds: ReplyBounds,
+    /// What the replies to the peer's queries were refused since the tables were made, by why.
+    reply_refusals: ReplyRefusals,
     /// The answers to the peer's liveliness interests, written where each Interest is read.
     #[cfg(feature = "liveliness-token")]
     pub token_answers: TokenAnswers,
@@ -182,6 +187,8 @@ impl<P: Storage> PeerTables<P> {
                 replies: _,
                 finals: _,
                 queries: _,
+                reply_bounds: _,
+                reply_refusals: _,
                 #[cfg(feature = "liveliness-token")]
                     token_answers: _,
                 keys: _,
@@ -212,6 +219,8 @@ impl<P: Storage> PeerTables<P> {
                 <P::PeerStages as Presence>::empty::<FinalHolds<P>>(),
             );
             ptr::write(addr_of_mut!((*at).queries), QueryPeer::new());
+            ptr::write(addr_of_mut!((*at).reply_bounds), ReplyBounds::BUILD);
+            ptr::write(addr_of_mut!((*at).reply_refusals), ReplyRefusals::default());
             #[cfg(feature = "liveliness-token")]
             ptr::write(addr_of_mut!((*at).token_answers), TokenAnswers::default());
             ptr::write(addr_of_mut!((*at).keys), P::Keys::default());
@@ -322,6 +331,28 @@ impl<P: Storage> PeerTables<P> {
         TableViewMut::new(&mut self.tokens, &self.keys)
     }
 
+    /// The bound a reply to the peer's queries is held to as its queryable makes it, as the
+    /// creator of the session stated it ([`Self::limit_to`]); the build's until then.
+    pub fn reply_bounds(&self) -> ReplyBounds {
+        self.reply_bounds
+    }
+
+    /// What the replies to the peer's queries were refused since the tables were made: a reply
+    /// past the payload bound ([`Self::reply_bounds`]), refused to the queryable that made it.
+    pub fn reply_refusals(&self) -> ReplyRefusals {
+        self.reply_refusals
+    }
+
+    /// Count what a writer of the replies to the peer's queries refused.
+    #[cfg(all(wz_lent_records, feature = "query-queryable"))]
+    pub(crate) fn count_reply_refusals(&mut self, refused: ReplyRefusals) {
+        let counted = &mut self.reply_refusals;
+        counted.staging_full = counted.staging_full.saturating_add(refused.staging_full);
+        counted.payload_too_large = counted
+            .payload_too_large
+            .saturating_add(refused.payload_too_large);
+    }
+
     /// The set's one key handle, to read what it holds: no table is lent it from here.
     pub fn keys(&self) -> &P::Keys {
         &self.keys
@@ -385,6 +416,7 @@ impl PeerTables<Static> {
             ReplyStage::new_static(),
             FinalHolds::new_static(),
             QueryPeer::new(),
+            ReplyBounds::BUILD,
         )
     }
 
@@ -396,15 +428,17 @@ impl PeerTables<Static> {
             ReplyStage::unstated_static(),
             FinalHolds::unstated_static(),
             QueryPeer::unstated(),
+            ReplyBounds::UNSTATED,
         )
     }
 
     /// Empty tables of the static policy, whose stages and query side are `replies`, `finals`
-    /// and `queries`.
+    /// and `queries`, a reply to the peer's queries held to `reply_bounds`.
     const fn static_with(
         replies: ReplyStage<Static>,
         finals: FinalHolds<Static>,
         queries: QueryPeer,
+        reply_bounds: ReplyBounds,
     ) -> Self {
         Self {
             subscribers: SubscriberPeer::new_static(),
@@ -414,6 +448,11 @@ impl PeerTables<Static> {
             replies,
             finals,
             queries,
+            reply_bounds,
+            reply_refusals: ReplyRefusals {
+                staging_full: 0,
+                payload_too_large: 0,
+            },
             #[cfg(feature = "liveliness-token")]
             token_answers: TokenAnswers::new(),
             keys: crate::bounded::InlineKeys,
@@ -944,6 +983,7 @@ impl<P: Storage> PeerTables<P> {
     /// [`Self::forget_peer`] keeps the quotas; a session opened in the slot next states its own
     /// here.
     pub fn limit_to(&mut self, limits: &crate::limits::SessionLimits) {
+        self.reply_bounds = ReplyBounds::of(limits);
         if let Some(replies) = <P::PeerStages as Presence>::get_mut(&mut self.replies) {
             replies.limit_to(crate::reply_stage::ReplyBounds::of(limits));
         }

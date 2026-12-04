@@ -70,12 +70,10 @@ use crate::query::{LocalQueryables, QueryDelivered, QueryableRegistry};
 use crate::query_sink::QuerySink;
 use crate::reply::ReplyRegistry;
 use crate::reply_sink::ReplySink;
-#[cfg(feature = "query-queryable")]
-use crate::reply_stage::ReplyStaging;
 use crate::response_sink::{DeclareReplySink, LivelinessGetPrune, ResponseSink};
 #[cfg(feature = "alloc")]
 use crate::session_tables::TableRows;
-use crate::session_tables::{Presence, RowCallbacks, SessionTables};
+use crate::session_tables::{RowCallbacks, SessionTables};
 use crate::sink::{SampleDelivery, SampleSink};
 #[cfg(all(feature = "alloc", feature = "switchboard"))]
 use crate::switchboard::{EventInjector, SwitchboardRegistry};
@@ -1807,9 +1805,10 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
     /// session's `peers`. The subscriber side runs first so its alias absorb
     /// binds a `DeclKexpr` BEFORE the planes that resolve keyexprs through it.
     ///
-    /// What a queryable stages goes to `peers.replies` / `peers.finals`, and a
-    /// `Request` whose `Final` the table cannot hold never reaches one
-    /// ([`crate::reply_stage`]). `requesters` is the session's own.
+    /// What a queryable answers a peer's query is written into `replies` as the queryable makes
+    /// it, held to the peer's payload bound ([`PeerTables::reply_bounds`]), and the query's
+    /// `Final` after the last of them ([`crate::reply_pass::FinalsAtOnce`]). `requesters` is the
+    /// session's own.
     ///
     /// An Interest of the peer is answered into `answers` as it is read: the declarations that
     /// answer it and its `Final`, written where they are made, so nothing of an answer waits for
@@ -1828,6 +1827,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         requesters: &mut Q,
         event: IterationEvent<'_, '_>,
         answers: &dyn DeclareReplySink,
+        replies: &dyn ResponseSink,
     ) -> usize
     where
         K::Delivery: SampleDelivery<K::Subscriber, K::SubscriberId>,
@@ -1840,6 +1840,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
             &NoOtherPeers,
             TakenAhead::default(),
             answers,
+            replies,
         )
     }
 
@@ -1863,6 +1864,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         others: &O,
         taken: TakenAhead,
         answers: &dyn DeclareReplySink,
+        replies: &dyn ResponseSink,
     ) -> usize
     where
         K::Delivery: SampleDelivery<K::Subscriber, K::SubscriberId>,
@@ -1871,12 +1873,13 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         // record is no plane's, and a build that lends no record holds nothing in one.
         if let IterationEvent::InPlace(record) = event {
             #[cfg(wz_lent_records)]
-            return self
-                .dispatch_record_among(cx, peers, requesters, &record, others, taken, answers);
+            return self.dispatch_record_among(
+                cx, peers, requesters, &record, others, taken, answers, replies,
+            );
             #[cfg(not(wz_lent_records))]
             let _ = record;
         }
-        let _ = (cx, peers, requesters, others, taken, answers);
+        let _ = (cx, peers, requesters, others, taken, answers, replies);
         0
     }
 
@@ -1897,6 +1900,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         others: &O,
         taken: TakenAhead,
         answers: &dyn DeclareReplySink,
+        replies: &dyn ResponseSink,
     ) -> usize
     where
         K::Delivery: SampleDelivery<K::Subscriber, K::SubscriberId>,
@@ -1913,7 +1917,9 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
             replies: false,
             ahead: taken,
         };
-        self.planes_of_record(cx, peers, requesters, record, others, taken, answers);
+        self.planes_of_record(
+            cx, peers, requesters, record, others, taken, answers, replies,
+        );
         untaken
     }
 
@@ -1994,6 +2000,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         others: &O,
         taken: TakenAhead,
         answers: &dyn DeclareReplySink,
+        replies: &dyn ResponseSink,
     ) {
         // A record is taken by its kind, as in `Self::dispatch_event_among`; an event that carries
         // no record is no plane's.
@@ -2010,12 +2017,13 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
                     ahead: taken,
                 },
                 answers,
+                replies,
             );
             #[cfg(not(wz_lent_records))]
             let _ = record;
         }
         #[cfg(not(wz_lent_records))]
-        let _ = (cx, peers, requesters, others, taken, answers);
+        let _ = (cx, peers, requesters, others, taken, answers, replies);
     }
 
     /// A Response or a ResponseFinal of one session lent where its frame lies, handed to the
@@ -2136,8 +2144,8 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
     /// (`vendor/zenoh-pico/src/session/rx.c` @ `switch (msg->_tag) {`): a Request to the
     /// queryables, a Declare to the peer's tokens, the declaration planes and the pending
     /// snapshots, an Interest to the answers of the session's tokens and queryables, written into
-    /// `answers`, a reply to the pending gets,
-    /// and what the caller took itself (`taken`) to none. A Push is the subscribers' alone.
+    /// `answers`, a reply to the pending gets, and what the queryables answer a Request into
+    /// `replies`, and what the caller took itself (`taken`) to none. A Push is the subscribers' alone.
     /// Inlined into each of its calls, so each keeps the one frame the planes' calls are made from.
     #[inline(always)]
     #[cfg(wz_lent_records)]
@@ -2151,13 +2159,14 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         others: &O,
         taken: Taken,
         answers: &dyn DeclareReplySink,
+        replies: &dyn ResponseSink,
     ) {
         use crate::driver_loop::RecordKind;
         match record.kind() {
             RecordKind::Push => {}
             RecordKind::Request => {
                 #[cfg(feature = "query-queryable")]
-                self.queries_of_record(cx, peers, record, taken);
+                self.queries_of_record(cx, peers, record, taken, replies);
             }
             RecordKind::Declare => {
                 #[cfg(feature = "codec-declare")]
@@ -2176,7 +2185,15 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
             RecordKind::Oam => {}
         }
         // Read by the planes the build has, which a build with none of them lacks.
-        let _ = (&cx, &peers, &requesters, others, taken.replies, taken.ahead);
+        let _ = (
+            &cx,
+            &peers,
+            &requesters,
+            others,
+            taken.replies,
+            taken.ahead,
+            replies,
+        );
     }
 
     /// The planes of an Interest lent where its frame lies after the subscribers' side: the
@@ -2226,7 +2243,8 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
 
     /// The queryables' plane of a Request lent where its frame lies, unless the caller took it
     /// (`TakenAhead::queries`): resolved through both id spaces while the queryables are asked,
-    /// so the tables lend the two apart.
+    /// so the tables lend the two apart. Each reply is written into `replies` as its queryable
+    /// makes it, held to the peer's payload bound, and the query's `Final` after them.
     #[inline(always)]
     #[cfg(all(wz_lent_records, feature = "query-queryable"))]
     fn queries_of_record<T: Storage>(
@@ -2235,39 +2253,26 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         peers: &mut PeerTables<T>,
         record: &crate::driver_loop::InPlaceRecord<'_, '_>,
         taken: Taken,
+        replies: &dyn ResponseSink,
     ) {
         if taken.ahead.queries {
             return;
         }
+        let bounds = peers.reply_bounds();
         // Tables that keep no queryable hand queryables none of which is reached, so a peer's query
         // is ended as one no queryable answers (`QueryTables::queries_mut`).
         let (own, mut queryables) = self.tables.queries_mut();
         let spaces = peers.subscribers.mapping_spaces_over(&peers.keys, own);
-        // Tables that keep no stage (`Storage::PeerStages`) hand the plane stages of no rows,
-        // which refuse what they are handed.
-        let (mut no_replies, mut no_finals);
-        let replies = match <T::PeerStages as Presence>::get_mut(&mut peers.replies) {
-            Some(replies) => replies,
-            None => {
-                no_replies = crate::reply_stage::ReplyStage::<T>::default();
-                &mut no_replies
-            }
-        };
-        let finals = match <T::PeerStages as Presence>::get_mut(&mut peers.finals) {
-            Some(finals) => finals,
-            None => {
-                no_finals = crate::query_rows::FinalHolds::<T>::default();
-                &mut no_finals
-            }
-        };
-        peers.queries.dispatch_record(
-            &mut queryables,
-            cx,
-            record,
-            spaces,
-            replies,
-            &mut finals.of_link(crate::peer_tables::PEER_LINK, 0),
+        let mut finals = crate::reply_pass::FinalsAtOnce::new(replies);
+        let mut pass = crate::reply_pass::ReplyPass::new(
+            bounds,
+            |parts: crate::reply_stage::ReplyParts<'_>| replies.send_reply_parts(parts),
         );
+        peers
+            .queries
+            .dispatch_record(&mut queryables, cx, record, spaces, &mut pass, &mut finals);
+        let refused = pass.refusals();
+        peers.count_reply_refusals(refused);
     }
 
     /// The queryables' plane of a Request lent where its frame lies, for a caller that takes every
@@ -2446,58 +2451,10 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         }
     }
 
-    /// Drain what the last [`Self::dispatch_event`] staged for this session
-    /// through its send path: the replies, the terminated-get prunes, and last
-    /// the `Final`s, so every Reply for a request precedes the `Final` that ends
-    /// it. The answers to the peer's Interests were written as they were read.
-    pub fn flush_pending<S, Q: RequesterTables, T: Storage>(
-        &mut self,
-        peers: &mut PeerTables<T>,
-        requesters: &mut Q,
-        actions: &S,
-    ) where
-        S: ResponseSink + LivelinessGetPrune,
-    {
-        let owes_finals = <T::PeerStages as Presence>::get(&peers.finals)
-            .is_some_and(|finals| !finals.is_empty());
-        if !owes_finals && !stages_replies(peers, requesters) {
-            return;
-        }
-        // One burst: the replies and the `Final` that ends them leave as one frame, where each
-        // would be a datagram of its own (see `ResponseSink::begin_burst`).
-        let burst = actions.begin_burst();
-        self.drain_query_replies(peers, actions);
-        self.drain_get_prunes(requesters, actions);
-        self.drain_query_finals(peers, actions);
-        actions.end_burst(burst);
-    }
-
-    /// [`Self::flush_pending`] without the `Final`s: the replies and the
-    /// terminated-get prunes leave through `actions`, and
-    /// what is owed in `peers.finals` stays held. For a host that keeps each query's `Final`
-    /// in rows of its own, behind the queries a callback may still answer, and sends each
-    /// once its last hold lets go, so no `Final` overtakes a reply. The replies it drains
-    /// are one burst, as `flush_pending`'s are.
-    pub fn flush_pending_replies<S, Q: RequesterTables, T: Storage>(
-        &mut self,
-        peers: &mut PeerTables<T>,
-        requesters: &mut Q,
-        actions: &S,
-    ) where
-        S: ResponseSink + LivelinessGetPrune,
-    {
-        if !stages_replies(peers, requesters) {
-            return;
-        }
-        let burst = actions.begin_burst();
-        self.drain_query_replies(peers, actions);
-        self.drain_get_prunes(requesters, actions);
-        actions.end_burst(burst);
-    }
-
-    /// Fan and drain in one call: [`Self::dispatch_event`], the answers to the peer's Interests
-    /// written into `actions`, then [`Self::flush_pending`], the shape a session's `on_event`
-    /// takes.
+    /// Fan an event and answer it in one call: [`Self::dispatch_event`], the answers to the peer's
+    /// Interests and the replies and `Final`s of its queries written into `actions` where they
+    /// are made, then the liveliness gets that ended pruned through it, which sends nothing: the
+    /// shape a session's `on_event` takes.
     pub fn dispatch<S, Q: RequesterTables, T: Storage>(
         &mut self,
         cx: &mut K::Delivery,
@@ -2509,8 +2466,8 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         S: ResponseSink + DeclareReplySink + LivelinessGetPrune,
         K::Delivery: SampleDelivery<K::Subscriber, K::SubscriberId>,
     {
-        self.dispatch_event(cx, peers, requesters, event, actions);
-        self.flush_pending(peers, requesters, actions);
+        self.dispatch_event(cx, peers, requesters, event, actions, actions);
+        self.drain_get_prunes(requesters, actions);
     }
 
     /// Fan an event into the statechart switchboard against the session's alias
@@ -2683,46 +2640,6 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         dropped
     }
 
-    /// The staged replies, through `send_reply_parts`: each is read where it lies in
-    /// the stage and handed to the sink as borrowed parts, so a sink with no allocator
-    /// writes the `Response` from the row and builds no record, and a sink with a heap
-    /// builds the owned one it always did. A reply whose bounded field overflows cannot
-    /// be wire-encoded and is skipped, as on the AP.
-    #[inline(never)]
-    pub(crate) fn drain_query_replies<S: ResponseSink, T: Storage>(
-        &mut self,
-        peers: &mut PeerTables<T>,
-        sink: &S,
-    ) {
-        #[cfg(feature = "query-queryable")]
-        if let Some(replies) = <T::PeerStages as Presence>::get_mut(&mut peers.replies) {
-            replies.drain_parts(|parts| sink.send_reply_parts(parts));
-        }
-        #[cfg(not(feature = "query-queryable"))]
-        let _ = (peers, sink);
-    }
-
-    /// The `Final`s owed, through `send_response_final`.
-    #[inline(never)]
-    pub(crate) fn drain_query_finals<S: ResponseSink, T: Storage>(
-        &mut self,
-        peers: &mut PeerTables<T>,
-        sink: &S,
-    ) {
-        #[cfg(all(feature = "query-queryable", feature = "codec-response-final"))]
-        if let Some(finals) = <T::PeerStages as Presence>::get_mut(&mut peers.finals) {
-            finals.end_owed(crate::peer_tables::PEER_LINK, |rid, qos| {
-                sink.send_response_final(rid, qos)
-            });
-        }
-        #[cfg(all(feature = "query-queryable", not(feature = "codec-response-final")))]
-        if let Some(finals) = <T::PeerStages as Presence>::get_mut(&mut peers.finals) {
-            finals.end_owed(crate::peer_tables::PEER_LINK, |_, _| ());
-        }
-        #[cfg(not(all(feature = "query-queryable", feature = "codec-response-final")))]
-        let _ = (peers, sink);
-    }
-
     /// The liveliness gets that terminated, through `prune_liveliness_get_interest`.
     #[inline(never)]
     pub(crate) fn drain_get_prunes<S: LivelinessGetPrune, Q: RequesterTables>(
@@ -2735,27 +2652,6 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         #[cfg(not(feature = "liveliness-get"))]
         let _ = (requesters, sink);
     }
-}
-
-/// Whether a drain of what the dispatches staged has anything to send
-/// ([`SlotObserverOf::flush_pending_replies`]): a reply a queryable staged or a terminated get's
-/// prune. Asked first, so a drain with nothing to send
-/// opens no burst: closing one takes the lock of every conduit to send what it gathered, which
-/// every received Push, drained after as every record is, would pay each time.
-fn stages_replies<Q: RequesterTables, T: Storage>(peers: &PeerTables<T>, requesters: &Q) -> bool {
-    #[allow(unused_mut)]
-    let mut staged = false;
-    #[cfg(feature = "query-queryable")]
-    {
-        staged |= <T::PeerStages as Presence>::get(&peers.replies)
-            .is_some_and(|replies| !replies.is_empty());
-    }
-    #[cfg(feature = "liveliness-get")]
-    {
-        staged |= requesters.has_finalized();
-    }
-    let _ = (peers, requesters);
-    staged
 }
 
 #[cfg(all(
@@ -2853,6 +2749,7 @@ mod tests {
                 &mut requesters,
                 event,
                 &crate::declare_reply_sink::Unanswered,
+                &crate::declare_reply_sink::Unanswered,
             );
         });
 
@@ -2911,6 +2808,7 @@ mod tests {
                     &mut *peers,
                     &mut *requesters,
                     event,
+                    &crate::declare_reply_sink::Unanswered,
                     &crate::declare_reply_sink::Unanswered,
                 );
             });
@@ -3006,6 +2904,7 @@ mod tests {
                 &mut requesters,
                 event,
                 &crate::declare_reply_sink::Unanswered,
+                &crate::declare_reply_sink::Unanswered,
             );
         });
         assert_eq!(*seen.lock().unwrap(), vec!["topic/a".to_string()]);
@@ -3060,6 +2959,7 @@ mod tests {
                 &mut requesters,
                 event,
                 &crate::declare_reply_sink::Unanswered,
+                &crate::declare_reply_sink::Unanswered,
             );
         });
         assert_eq!(*seen.lock().unwrap(), vec!["topic/a".to_string()]);
@@ -3071,6 +2971,7 @@ mod tests {
                 &mut peers,
                 &mut requesters,
                 event,
+                &crate::declare_reply_sink::Unanswered,
                 &crate::declare_reply_sink::Unanswered,
             );
         });
@@ -3111,10 +3012,10 @@ mod tests {
                 &mut requesters,
                 event,
                 &crate::declare_reply_sink::Unanswered,
+                &crate::declare_reply_sink::Unanswered,
             );
         });
         assert_eq!(*seen.lock().unwrap(), vec!["topic/a".to_string()]);
-        assert!(!stages_replies(&peers, &requesters));
     }
 
     /// A delivery context that records the handle of each row it is handed and calls no row.
@@ -3214,6 +3115,7 @@ mod tests {
                 &mut requesters,
                 event,
                 &crate::declare_reply_sink::Unanswered,
+                &crate::declare_reply_sink::Unanswered,
             );
         });
         assert_eq!(log.0, vec![reached.handle]);
@@ -3252,6 +3154,7 @@ mod tests {
             &record,
             &NoOtherPeers,
             TakenAhead::default(),
+            &crate::declare_reply_sink::Unanswered,
             &crate::declare_reply_sink::Unanswered,
         );
         assert_eq!(
@@ -3325,6 +3228,7 @@ mod tests {
             &NoOtherPeers,
             TakenAhead::default(),
             &crate::declare_reply_sink::Unanswered,
+            &crate::declare_reply_sink::Unanswered,
         );
         assert_eq!(
             f.peers.remote_subscribers.refusals(&f.peers.keys),
@@ -3342,6 +3246,7 @@ mod tests {
             &record(false),
             &NoOtherPeers,
             TakenAhead::default(),
+            &crate::declare_reply_sink::Unanswered,
             &crate::declare_reply_sink::Unanswered,
         );
         assert_eq!(
@@ -3435,6 +3340,7 @@ mod tests {
                 &mut peers,
                 &mut requesters,
                 event,
+                &crate::declare_reply_sink::Unanswered,
                 &crate::declare_reply_sink::Unanswered,
             );
         });
@@ -3598,6 +3504,19 @@ mod tests {
         type Undeclared = NoSink;
     }
 
+    /// Whether a build writes a query's `Final`: one that writes none ends no query on the wire.
+    #[cfg(all(feature = "query-queryable", feature = "alloc"))]
+    const WRITES_FINALS: bool = cfg!(feature = "codec-response-final");
+
+    /// Whether the `Final` of the query of [`query_frame`] was written into `written`.
+    #[cfg(all(feature = "query-queryable", feature = "alloc"))]
+    fn final_written(written: &crate::declare_reply_sink::Recorder) -> bool {
+        written
+            .take()
+            .iter()
+            .any(|line| line.as_str() == "response-final 1")
+    }
+
     /// A frame of one peer query on `q/a`.
     #[cfg(all(feature = "query-queryable", feature = "alloc"))]
     fn query_frame() -> DriverLoopOutcome {
@@ -3634,6 +3553,7 @@ mod tests {
             )
             .expect("a table of the build's bound has room");
         let mut log = QueryLog::default();
+        let written = crate::declare_reply_sink::Recorder::default();
         crate::driver_loop::deliver_frame(&query_frame(), |event| {
             observer.dispatch_event(
                 &mut log,
@@ -3641,12 +3561,14 @@ mod tests {
                 &mut requesters,
                 event,
                 &crate::declare_reply_sink::Unanswered,
+                &written,
             );
         });
         assert_eq!(log.0, vec![asked.handle]);
-        assert!(
-            !peers.finals.is_empty(),
-            "the routed query is owed its Final"
+        assert_eq!(
+            final_written(&written),
+            WRITES_FINALS,
+            "the routed query is written its Final"
         );
     }
 
@@ -3668,6 +3590,7 @@ mod tests {
                 .declare_queryable("q/a", Locality::Any, false, KeyForm::default(), AskedRow)
                 .expect("a table of the build's bound has room");
             let mut log = QueryLog::default();
+            let written = crate::declare_reply_sink::Recorder::default();
             crate::driver_loop::deliver_frame(&query_frame(), |event| {
                 observer.dispatch_event_beside_subscribers(
                     &mut log,
@@ -3681,6 +3604,7 @@ mod tests {
                         declares: false,
                     },
                     &crate::declare_reply_sink::Unanswered,
+                    &written,
                 )
             });
             if taken {
@@ -3688,16 +3612,17 @@ mod tests {
                     log.0.is_empty(),
                     "a query the caller took is asked of no row"
                 );
-                assert!(peers.finals.is_empty(), "its Final is the caller's to owe");
+                assert!(!final_written(&written), "its Final is the caller's to owe");
             } else {
                 assert_eq!(
                     log.0,
                     vec![asked.handle],
                     "a query no caller took is dispatched"
                 );
-                assert!(
-                    !peers.finals.is_empty(),
-                    "the routed query is owed its Final"
+                assert_eq!(
+                    final_written(&written),
+                    WRITES_FINALS,
+                    "the routed query is written its Final"
                 );
             }
         }
@@ -3720,6 +3645,7 @@ mod tests {
                 .declare_queryable("q/a", Locality::Any, false, KeyForm::default(), AskedRow)
                 .expect("a table of the build's bound has room");
             let mut log = QueryLog::default();
+            let written = crate::declare_reply_sink::Recorder::default();
             crate::driver_loop::deliver_frame(&query_frame(), |event| {
                 observer.dispatch_event_among(
                     &mut log,
@@ -3733,6 +3659,7 @@ mod tests {
                         declares: false,
                     },
                     &crate::declare_reply_sink::Unanswered,
+                    &written,
                 );
             });
             if taken {
@@ -3740,14 +3667,18 @@ mod tests {
                     log.0.is_empty(),
                     "a query the caller took is asked of no row"
                 );
-                assert!(peers.finals.is_empty(), "its Final is the caller's to owe");
+                assert!(!final_written(&written), "its Final is the caller's to owe");
             } else {
                 assert_eq!(
                     log.0,
                     vec![asked.handle],
                     "CONTROL: the query is dispatched"
                 );
-                assert!(!peers.finals.is_empty(), "CONTROL: its Final is owed");
+                assert_eq!(
+                    final_written(&written),
+                    WRITES_FINALS,
+                    "CONTROL: its Final is written"
+                );
             }
         }
     }
@@ -3766,6 +3697,7 @@ mod tests {
             .declare_queryable("q/a", Locality::Any, false, KeyForm::default(), ())
             .expect("a table of the build's bound has room");
         let mut log = QueryLog::default();
+        let written = crate::declare_reply_sink::Recorder::default();
         crate::driver_loop::deliver_frame(&query_frame(), |event| {
             observer.dispatch_event(
                 &mut log,
@@ -3773,12 +3705,14 @@ mod tests {
                 &mut requesters,
                 event,
                 &crate::declare_reply_sink::Unanswered,
+                &written,
             );
         });
         assert!(log.0.is_empty(), "no row of no queryable is recorded");
-        assert!(
-            !peers.finals.is_empty(),
-            "the routed query is owed its Final"
+        assert_eq!(
+            final_written(&written),
+            WRITES_FINALS,
+            "the routed query is written its Final"
         );
     }
 
@@ -3906,6 +3840,7 @@ mod tests {
                 &mut requesters,
                 event,
                 &crate::declare_reply_sink::Unanswered,
+                &crate::declare_reply_sink::Unanswered,
             );
         });
         assert_eq!(log.0, vec![(told.handle, LivelinessSampleKind::Put)]);
@@ -3956,6 +3891,7 @@ mod tests {
                 &mut requesters,
                 event,
                 &crate::declare_reply_sink::Unanswered,
+                &crate::declare_reply_sink::Unanswered,
             );
         });
         crate::driver_loop::deliver_frame(&token(5, "t/b"), |event| {
@@ -3964,6 +3900,7 @@ mod tests {
                 &mut second,
                 &mut requesters,
                 event,
+                &crate::declare_reply_sink::Unanswered,
                 &crate::declare_reply_sink::Unanswered,
             );
         });
@@ -4021,6 +3958,7 @@ mod tests {
                 &mut requesters,
                 event,
                 &crate::declare_reply_sink::Unanswered,
+                &crate::declare_reply_sink::Unanswered,
             );
         });
         crate::driver_loop::deliver_frame(&token(9), |event| {
@@ -4029,6 +3967,7 @@ mod tests {
                 &mut second,
                 &mut requesters,
                 event,
+                &crate::declare_reply_sink::Unanswered,
                 &crate::declare_reply_sink::Unanswered,
             );
         });
@@ -4097,6 +4036,7 @@ mod tests {
                     &mut requesters,
                     event,
                     &crate::declare_reply_sink::Unanswered,
+                    &crate::declare_reply_sink::Unanswered,
                 );
             });
         };
@@ -4145,6 +4085,7 @@ mod tests {
                 &mut requesters,
                 event,
                 &crate::declare_reply_sink::Unanswered,
+                &crate::declare_reply_sink::Unanswered,
             );
         });
         crate::driver_loop::deliver_frame(&token(9), |event| {
@@ -4153,6 +4094,7 @@ mod tests {
                 &mut second,
                 &mut requesters,
                 event,
+                &crate::declare_reply_sink::Unanswered,
                 &crate::declare_reply_sink::Unanswered,
             );
         });
@@ -4316,6 +4258,7 @@ mod tests {
                     &mut requesters,
                     event,
                     &crate::declare_reply_sink::Unanswered,
+                    &crate::declare_reply_sink::Unanswered,
                 );
             });
         }
@@ -4390,6 +4333,7 @@ mod tests {
                         declares: false,
                     },
                     &crate::declare_reply_sink::Unanswered,
+                    &crate::declare_reply_sink::Unanswered,
                 );
             });
             let ended = observer
@@ -4438,6 +4382,7 @@ mod tests {
                 &mut f.requesters,
                 event,
                 &crate::declare_reply_sink::Unanswered,
+                &crate::declare_reply_sink::Unanswered,
             );
         });
         assert_eq!(
@@ -4478,6 +4423,7 @@ mod tests {
                         declares: taken,
                         ..TakenAhead::default()
                     },
+                    &crate::declare_reply_sink::Unanswered,
                     &crate::declare_reply_sink::Unanswered,
                 )
             });
@@ -4560,6 +4506,7 @@ mod tests {
                 &mut f.peers,
                 &mut f.requesters,
                 event,
+                &crate::declare_reply_sink::Unanswered,
                 &crate::declare_reply_sink::Unanswered,
             );
         });
@@ -4645,7 +4592,8 @@ mod tests {
     }
 
     /// The peer's CURRENT subscribers Interest `9` on `ours/x`, which the fixture's own
-    /// subscription answers, dispatched through `f` and answered into `answers`.
+    /// subscription answers, dispatched through `f` and answered into `answers`, which any query
+    /// would be answered into as well.
     #[cfg(feature = "interest-answer")]
     fn ask_ours(f: &mut Fixture, answers: &Bursts) {
         let interest = crate::interest_build::build_interest_kinds_with_aggregate(
@@ -4660,80 +4608,37 @@ mod tests {
         .expect("a literal key builds");
         let outcome = frame(vec![NetworkMessage::Interest(interest)]);
         crate::driver_loop::deliver_frame(&outcome, |event| {
-            f.observer
-                .dispatch_event(&mut (), &mut f.peers, &mut f.requesters, event, answers);
+            f.observer.dispatch_event(
+                &mut (),
+                &mut f.peers,
+                &mut f.requesters,
+                event,
+                answers,
+                answers,
+            );
         });
     }
 
-    /// A drain with nothing staged opens no burst, whose close takes the lock of every conduit to
-    /// send what it gathered: what follows every received Push, eight here, each burst-free. An
-    /// Interest answered as it is read leaves the drain nothing either: its chain was written in
-    /// the answer's own window. Turned red by an answer staged for a drain (a burst opened after
-    /// the Interest), or by a chain written outside a window.
+    /// A dispatch that answers no query opens no burst, whose close takes the lock of every conduit
+    /// to send what it gathered: an Interest answered as it is read is written in the answer's own
+    /// window, and no burst. Turned red by a burst opened for an event that carries no query, or by
+    /// a chain written outside a window.
     #[cfg(feature = "interest-answer")]
     #[test]
-    fn a_drain_with_nothing_staged_opens_no_burst() {
+    fn a_dispatch_that_answers_no_query_opens_no_burst() {
         let mut f = fixture(false);
         let bursts = Bursts::default();
-        for _ in 0..8 {
-            f.observer
-                .flush_pending_replies(&mut f.peers, &mut f.requesters, &bursts);
-            f.observer
-                .flush_pending(&mut f.peers, &mut f.requesters, &bursts);
-        }
-        assert_eq!(
-            bursts.bursts.get(),
-            0,
-            "sixteen drains of nothing, no burst"
-        );
         ask_ours(&mut f, &bursts);
         assert_eq!(
             (bursts.windows.get(), bursts.interest_finals.get()),
             (1, 1),
             "the Interest's chain, ended by its Final, written in one window as it was read"
         );
-        f.observer
-            .flush_pending_replies(&mut f.peers, &mut f.requesters, &bursts);
+        assert_eq!(bursts.bursts.get(), 0, "and no burst was opened");
         assert_eq!(
-            bursts.bursts.get(),
+            bursts.query_finals.get(),
             0,
-            "and nothing of it was left to drain"
-        );
-    }
-
-    /// An Interest is answered where it is read and leaves what a query owes where it is: a host
-    /// that sends each query's `Final` itself is handed no query's `Final` by the answer. The
-    /// CONTROL is `flush_pending`, which sends the owed `Final`.
-    #[cfg(all(
-        feature = "interest-answer",
-        feature = "query-queryable",
-        feature = "codec-response-final"
-    ))]
-    #[test]
-    fn an_interests_answer_leaves_a_querys_final_owed() {
-        let mut f = fixture(false);
-        let sink = Bursts::default();
-        f.peers.limit_to(&crate::limits::SessionLimits::BUILD);
-        assert!(f.peers.finals.arrive(crate::peer_tables::PEER_LINK, 4, 0));
-        f.peers.finals.owe(
-            crate::peer_tables::PEER_LINK,
-            4,
-            crate::sample::QosLevel::DEFAULT,
-        );
-        ask_ours(&mut f, &sink);
-        assert_eq!(
-            sink.interest_finals.get(),
-            1,
-            "the Interest's chain ends with its Final"
-        );
-        assert_eq!(sink.query_finals.get(), 0, "no query's Final is sent");
-        assert_eq!(f.peers.finals.len(), 1, "the query's Final stays owed");
-        f.observer
-            .flush_pending(&mut f.peers, &mut f.requesters, &sink);
-        assert_eq!(
-            sink.query_finals.get(),
-            1,
-            "CONTROL: the full drain sends the owed Final"
+            "nor any query's Final written"
         );
     }
 }
@@ -4999,6 +4904,7 @@ mod placed_tests {
             &mut peers,
             &mut requesters,
             IterationEvent::AppWake,
+            &crate::declare_reply_sink::Unanswered,
             &crate::declare_reply_sink::Unanswered,
         );
         assert_eq!(observer.flush_declarations_on_link_loss(&mut peers), 0);

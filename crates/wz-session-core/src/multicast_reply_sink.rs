@@ -230,12 +230,12 @@ impl<Q: MulticastReplyEnqueue> MulticastReplySink<Q> {
     }
 }
 
-// The queryable-reply drain (R311lq): the observer hands the sink each staged reply as
-// its parts and the terminal rid; the sink hands the backing the reply as its parts
-// (`MulticastReply::Parts`) and the terminal rid as its two numbers
-// (`MulticastReply::ResponseFinal`). Every method is gated by its own codec, so a build with neither
-// reply codec has a sink with nothing to send: a host that drains a group's whole
-// observer through one sink (`SlotObserver::flush_pending`) names it in every build.
+// The queryable replies: the observer hands the sink each reply as its parts where its
+// queryable makes it, and the terminal rid after them; the sink hands the backing the reply as
+// its parts (`MulticastReply::Parts`) and the terminal rid as its two numbers
+// (`MulticastReply::ResponseFinal`). Every method is gated by its own codec, so a build with
+// neither reply codec has a sink with nothing to send: a host that answers a group's whole
+// observer through one sink (`SlotObserver::dispatch`) names it in every build.
 impl<Q: MulticastReplyEnqueue> crate::response_sink::ResponseSink for MulticastReplySink<Q> {
     // A staged reply goes to the backing as its parts, so that a backing that writes its replies
     // where they wait builds no owned record of it.
@@ -342,7 +342,7 @@ impl<Q: MulticastReplyEnqueue> crate::response_sink::DeclareReplySink for Multic
 // A group keeps no cache of the interests a session asks again after it reconnects: a group has
 // no reconnect (a member that joins again is a new member), so a liveliness get that ended has
 // nothing to prune here, which is the trait's own body where no cache exists. With it a host that
-// drains its observer through one sink, the shape `SlotObserver::flush_pending` takes, drains a
+// answers its observer through one sink, the shape `SlotObserver::dispatch` takes, answers a
 // group's through this one.
 impl<Q> crate::response_sink::LivelinessGetPrune for MulticastReplySink<Q> {
     #[cfg(feature = "liveliness-get")]

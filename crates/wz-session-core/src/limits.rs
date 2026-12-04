@@ -203,13 +203,6 @@ mod enforcement {
         }
     }
 
-    /// Whether the build holds a table bounded by `L` to its count with nothing stated, so the
-    /// entry past the count is refused.
-    #[cfg(feature = "query-queryable")]
-    fn refuses_past_the_build<L: LimitSpec>() -> bool {
-        L::CAPACITY.is_some()
-    }
-
     /// With nothing stated the table bounded by `L` takes one past the build's count on the heap
     /// and the count where the build holds it there, as it did when it read the build's constant.
     fn admits_what_the_build_admitted<L: LimitSpec>(build: usize, admit: Admit, held: Held) {
@@ -989,12 +982,43 @@ mod enforcement {
         }
     }
 
-    /// `MAX_PENDING_REPLIES` with nothing stated: a queryable answers one query once past the
-    /// build's count, and the heap stages every answer, as it did, while a stage the build holds
-    /// to its count refuses the last.
+    /// What `observer` wrote to the peer while it answered `frame`, each reply where its
+    /// queryable made it: the replies and the `Final`s, none of the latter in a build that writes
+    /// no `Final`.
+    #[cfg(feature = "query-queryable")]
+    fn answered(
+        observer: &mut ApplicationLayerObserver,
+        frame: &crate::driver_loop::DriverLoopOutcome,
+    ) -> (usize, usize) {
+        let written = crate::declare_reply_sink::Recorder::default();
+        crate::driver_loop::deliver_frame(frame, |event| {
+            observer.dispatch_event_replying(
+                event,
+                &crate::declare_reply_sink::Unanswered,
+                &written,
+            )
+        });
+        let lines = written.take();
+        let of = |kind: &str| lines.iter().filter(|line| line.starts_with(kind)).count();
+        (of("reply "), of("response-final "))
+    }
+
+    /// The `Final`s a build writes for `queries` answered: one each, none where it writes none.
+    #[cfg(feature = "query-queryable")]
+    fn finals_of(queries: usize) -> usize {
+        if cfg!(feature = "codec-response-final") {
+            queries
+        } else {
+            0
+        }
+    }
+
+    /// `MAX_PENDING_REPLIES` with nothing stated bounds the replies a consolidating get holds, not
+    /// what a queryable answers: one past the build's count, each written where it is made, none
+    /// refused, the query's `Final` after them.
     #[cfg(feature = "query-queryable")]
     #[test]
-    fn max_pending_replies_with_nothing_stated_admits_what_the_build_admitted() {
+    fn max_pending_replies_bounds_no_reply_a_queryable_writes() {
         let mut observer = ApplicationLayerObserver::with_limits(&SessionLimits::defaults());
         observer.with_app(|app_half| {
             app_half
@@ -1006,40 +1030,25 @@ mod enforcement {
                 })
                 .expect("no quota is stated on the queryables")
         });
-        crate::driver_loop::deliver_frame(&queries(0..1), |event| {
-            observer.dispatch_event(event, &crate::declare_reply_sink::Unanswered)
-        });
-        let held = refuses_past_the_build::<MaxPendingReplies>();
         assert_eq!(
-            observer.pending_reply_count(),
-            caps::MAX_PENDING_REPLIES + 1 - usize::from(held)
+            answered(&mut observer, &queries(0..1)),
+            (caps::MAX_PENDING_REPLIES + 1, finals_of(1))
         );
-        assert_eq!(observer.reply_refusals().staging_full, u32::from(held));
+        assert_eq!(
+            observer.reply_refusals(),
+            crate::reply_stage::ReplyRefusals::default()
+        );
     }
 
-    /// `MAX_PENDING_REPLIES` stated as two: the third reply is refused to the handler as a full
-    /// stage and counted, the two staged and the query's `Final` are kept, and the stage keeps
-    /// its quota when its replies are sent. A peer's tables, where a slot observer
-    /// stages, are held the same, and keep the quota when the peer is forgotten.
+    /// `MAX_PENDING_REPLIES` stated as two: a queryable's three replies to one query are each
+    /// written where they are made and none is refused, the count bounding no queryable. A
+    /// peer's stage is held to it, and keeps the quota when the peer is forgotten.
     #[cfg(feature = "query-queryable")]
     #[test]
     fn max_pending_replies_stated_refuses_the_next() {
         use crate::query_sink::ReplyError;
         use crate::reply_stage::ReplyStaging;
         use std::sync::{Arc, Mutex};
-        /// A link that takes every reply sent to it.
-        struct Taken;
-        impl crate::response_sink::ResponseSink for Taken {
-            #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
-            fn send_reply_parts(&self, _parts: crate::reply_stage::ReplyParts<'_>) {}
-            #[cfg(feature = "codec-response-final")]
-            fn send_response_final(
-                &self,
-                _request_id: crate::wire_id::RequestId,
-                _qos: crate::sample::QosLevel,
-            ) {
-            }
-        }
         held_to_two(
             SessionLimits::select_max_pending_replies,
             MaxPendingReplies::DOMAIN.is_singleton(),
@@ -1058,32 +1067,12 @@ mod enforcement {
                         })
                         .expect("no quota is stated on the queryables")
                 });
-                crate::driver_loop::deliver_frame(&queries(0..1), |event| {
-                    observer.dispatch_event(event, &crate::declare_reply_sink::Unanswered)
-                });
+                assert_eq!(answered(&mut observer, &queries(0..1)), (3, finals_of(1)));
                 assert_eq!(
                     *answers.lock().expect("not poisoned"),
-                    [Ok(()), Ok(()), Err(ReplyError::StagingFull)]
+                    [Ok(()), Ok(()), Ok(())]
                 );
-                assert_eq!(observer.pending_reply_count(), 2);
-                assert_eq!(observer.reply_refusals().staging_full, 1);
-                assert_eq!(
-                    observer.pending_final_count(),
-                    1,
-                    "the query still owes its Final"
-                );
-
-                observer.flush_query_reply_bodies(&Taken);
-                assert_eq!(observer.pending_reply_count(), 0);
-                crate::driver_loop::deliver_frame(&queries(1..2), |event| {
-                    observer.dispatch_event(event, &crate::declare_reply_sink::Unanswered)
-                });
-                assert_eq!(
-                    observer.pending_reply_count(),
-                    2,
-                    "the quota stayed with the stage"
-                );
-                assert_eq!(observer.reply_refusals().staging_full, 2);
+                assert_eq!(observer.reply_refusals().staging_full, 0);
 
                 let mut peers = crate::peer_tables::PeerTables::new();
                 peers.limit_to(limits);
@@ -1446,12 +1435,13 @@ mod enforcement {
         );
     }
 
-    /// `MAX_PENDING_FINALS` with nothing stated: one query past the build's count in one frame
-    /// owes every `Final` on the heap, as it did, while a table the build holds to its count
-    /// refuses the last request.
+    /// `MAX_PENDING_FINALS` with nothing stated bounds the queries a session keeps the Finals of
+    /// itself, not those it answers where its queryables are called: one query past the build's
+    /// count in one frame has its `Final` written each, and the session's own rows are held to
+    /// the build's count.
     #[cfg(feature = "query-queryable")]
     #[test]
-    fn max_pending_finals_with_nothing_stated_admits_what_the_build_admitted() {
+    fn max_pending_finals_bounds_no_query_answered_where_it_is_called() {
         let mut observer = ApplicationLayerObserver::with_limits(&SessionLimits::defaults());
         observer.with_app(|app_half| {
             app_half
@@ -1459,22 +1449,21 @@ mod enforcement {
                 .register("bound/reply", |_, _| {})
                 .expect("no quota is stated on the queryables")
         });
-        let past = u32::try_from(caps::MAX_PENDING_FINALS + 1).expect("a test count");
-        crate::driver_loop::deliver_frame(&queries(0..past), |event| {
-            observer.dispatch_event(event, &crate::declare_reply_sink::Unanswered)
-        });
-        let held = refuses_past_the_build::<MaxPendingFinals>();
+        let past = caps::MAX_PENDING_FINALS + 1;
+        let rids = 0..u32::try_from(past).expect("a test count");
         assert_eq!(
-            observer.pending_final_count(),
-            caps::MAX_PENDING_FINALS + 1 - usize::from(held)
+            answered(&mut observer, &queries(rids)),
+            (0, finals_of(past))
         );
-        assert_eq!(observer.request_refusals(), u32::from(held));
+        assert_eq!(
+            observer.max_pending_finals(),
+            SessionLimits::defaults().max_pending_finals()
+        );
     }
 
-    /// `MAX_PENDING_FINALS` stated as two: the third request is refused before its queryable
-    /// runs, so it stages no reply and owes no `Final`, and is counted; the table keeps its
-    /// quota and its count when the owed `Final`s are taken to be sent. A peer's tables are
-    /// held the same.
+    /// `MAX_PENDING_FINALS` stated as two: three queries answered where their queryables are
+    /// called each reach the queryable and have their reply and `Final` written, and the session's
+    /// own rows are told the stated two. A peer's tables are held to it.
     #[cfg(feature = "query-queryable")]
     #[test]
     fn max_pending_finals_stated_refuses_the_next() {
@@ -1497,30 +1486,13 @@ mod enforcement {
                         })
                         .expect("no quota is stated on the queryables")
                 });
-                crate::driver_loop::deliver_frame(&queries(0..3), |event| {
-                    observer.dispatch_event(event, &crate::declare_reply_sink::Unanswered)
-                });
+                assert_eq!(answered(&mut observer, &queries(0..3)), (3, finals_of(3)));
                 assert_eq!(
                     ran.load(Ordering::Relaxed),
-                    2,
-                    "the third request reached no queryable"
+                    3,
+                    "every request reached the queryable"
                 );
-                assert_eq!(observer.pending_reply_count(), 2);
-                assert_eq!(observer.pending_final_count(), 2);
-                assert_eq!(observer.request_refusals(), 1);
-
-                assert_eq!(observer.let_go_of_owed_finals(), 2);
-                assert_eq!(observer.pending_final_count(), 0);
-                crate::driver_loop::deliver_frame(&queries(3..6), |event| {
-                    observer.dispatch_event(event, &crate::declare_reply_sink::Unanswered)
-                });
-                assert_eq!(ran.load(Ordering::Relaxed), 4);
-                assert_eq!(
-                    observer.pending_final_count(),
-                    2,
-                    "the quota stayed with the table"
-                );
-                assert_eq!(observer.request_refusals(), 2, "and so did the count");
+                assert_eq!(observer.max_pending_finals(), limits.max_pending_finals());
 
                 let mut peers = crate::peer_tables::PeerTables::new();
                 peers.limit_to(limits);
@@ -1583,17 +1555,17 @@ mod enforcement {
                 })
                 .expect("no quota is stated on the queryables")
         });
-        crate::driver_loop::deliver_frame(&queries(0..1), |event| {
-            observer.dispatch_event(event, &crate::declare_reply_sink::Unanswered)
-        });
         let fixed = crate::bounded::ENFORCES_CAPACITY;
+        assert_eq!(
+            answered(&mut observer, &queries(0..1)),
+            (usize::from(!fixed), finals_of(1))
+        );
         let answer = if fixed {
             Err(ReplyError::PayloadTooLarge)
         } else {
             Ok(())
         };
         assert_eq!(*answers.lock().expect("not poisoned"), [answer]);
-        assert_eq!(observer.pending_reply_count(), usize::from(!fixed));
         assert_eq!(
             observer.reply_refusals().payload_too_large,
             u32::from(fixed)
@@ -1628,17 +1600,14 @@ mod enforcement {
                         })
                         .expect("no quota is stated on the queryables")
                 });
-                crate::driver_loop::deliver_frame(&queries(0..1), |event| {
-                    observer.dispatch_event(event, &crate::declare_reply_sink::Unanswered)
-                });
+                assert_eq!(
+                    answered(&mut observer, &queries(0..1)),
+                    (1, finals_of(1)),
+                    "the refusal wrote nothing"
+                );
                 assert_eq!(
                     *answers.lock().expect("not poisoned"),
                     [Err(ReplyError::PayloadTooLarge), Ok(())]
-                );
-                assert_eq!(
-                    observer.pending_reply_count(),
-                    1,
-                    "the refusal staged nothing"
                 );
                 assert_eq!(observer.reply_refusals().payload_too_large, 1);
                 assert_eq!(observer.reply_refusals().staging_full, 0);
@@ -1774,18 +1743,16 @@ mod enforcement {
         let (mut observer, ran) = counting_queryable(&SessionLimits::defaults());
         let (length, refused) = past_the_build(caps::QUERY_PARAMETERS_MAX_BYTES);
         let long = std::vec![b'x'; length];
-        crate::driver_loop::deliver_frame(&sized_queries(&[(0, Some(&long[..]), None)]), |event| {
-            observer.dispatch_event(event, &crate::declare_reply_sink::Unanswered)
-        });
+        let frame = sized_queries(&[(0, Some(&long[..]), None)]);
+        assert_eq!(
+            answered(&mut observer, &frame),
+            (0, finals_of(1)),
+            "the query is owed its final"
+        );
         assert_eq!(ran.load(Ordering::Relaxed), usize::from(!refused));
         assert_eq!(
             observer.face_ref().queries.oversize_refusals(),
             u32::from(refused)
-        );
-        assert_eq!(
-            observer.pending_final_count(),
-            1,
-            "the query is owed its final"
         );
     }
 
@@ -1801,9 +1768,12 @@ mod enforcement {
             QueryParametersMaxBytes::DOMAIN.is_singleton(),
             |limits| {
                 let (mut observer, ran) = counting_queryable(limits);
-                crate::driver_loop::deliver_frame(
-                    &sized_queries(&[(0, Some(&b"abc"[..]), None), (1, Some(&b"ab"[..]), None)]),
-                    |event| observer.dispatch_event(event, &crate::declare_reply_sink::Unanswered),
+                let frame =
+                    sized_queries(&[(0, Some(&b"abc"[..]), None), (1, Some(&b"ab"[..]), None)]);
+                assert_eq!(
+                    answered(&mut observer, &frame),
+                    (0, finals_of(2)),
+                    "both are owed their final, and a refusal writes no reply"
                 );
                 assert_eq!(
                     ran.load(Ordering::Relaxed),
@@ -1811,12 +1781,6 @@ mod enforcement {
                     "the longer query ran nowhere"
                 );
                 assert_eq!(observer.face_ref().queries.oversize_refusals(), 1);
-                assert_eq!(
-                    observer.pending_final_count(),
-                    2,
-                    "both are owed their final"
-                );
-                assert_eq!(observer.pending_reply_count(), 0);
             },
         );
     }
@@ -1831,18 +1795,16 @@ mod enforcement {
         let (mut observer, ran) = counting_queryable(&SessionLimits::defaults());
         let (length, refused) = past_the_build(caps::QUERY_ATTACHMENT_MAX_BYTES);
         let long = std::vec![b'x'; length];
-        crate::driver_loop::deliver_frame(&sized_queries(&[(0, None, Some(&long[..]))]), |event| {
-            observer.dispatch_event(event, &crate::declare_reply_sink::Unanswered)
-        });
+        let frame = sized_queries(&[(0, None, Some(&long[..]))]);
+        assert_eq!(
+            answered(&mut observer, &frame),
+            (0, finals_of(1)),
+            "the query is owed its final"
+        );
         assert_eq!(ran.load(Ordering::Relaxed), usize::from(!refused));
         assert_eq!(
             observer.face_ref().queries.oversize_refusals(),
             u32::from(refused)
-        );
-        assert_eq!(
-            observer.pending_final_count(),
-            1,
-            "the query is owed its final"
         );
     }
 
@@ -1858,9 +1820,12 @@ mod enforcement {
             QueryAttachmentMaxBytes::DOMAIN.is_singleton(),
             |limits| {
                 let (mut observer, ran) = counting_queryable(limits);
-                crate::driver_loop::deliver_frame(
-                    &sized_queries(&[(0, None, Some(&b"abc"[..])), (1, None, Some(&b"ab"[..]))]),
-                    |event| observer.dispatch_event(event, &crate::declare_reply_sink::Unanswered),
+                let frame =
+                    sized_queries(&[(0, None, Some(&b"abc"[..])), (1, None, Some(&b"ab"[..]))]);
+                assert_eq!(
+                    answered(&mut observer, &frame),
+                    (0, finals_of(2)),
+                    "both are owed their final"
                 );
                 assert_eq!(
                     ran.load(Ordering::Relaxed),
@@ -1868,11 +1833,6 @@ mod enforcement {
                     "the longer query ran nowhere"
                 );
                 assert_eq!(observer.face_ref().queries.oversize_refusals(), 1);
-                assert_eq!(
-                    observer.pending_final_count(),
-                    2,
-                    "both are owed their final"
-                );
             },
         );
     }

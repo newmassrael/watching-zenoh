@@ -100,6 +100,7 @@ fn dispatch(
                 requesters,
                 event,
                 &wz_session_core::declare_reply_sink::Unanswered,
+                &wz_session_core::declare_reply_sink::Unanswered,
             );
         },
     )

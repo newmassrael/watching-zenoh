@@ -128,7 +128,7 @@ impl NodeStamp {
 /// the `crate::query` module are all type-ungated. The only remaining
 /// feature gates are the BODY of the two declare entry points, the
 /// dispatch fan-out in `ApplicationLayerObserver`, and the wire-emit
-/// drain in `flush_pending` (where `QueryReply::into_response` lives).
+/// writer the replying dispatch hands each reply to.
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
 pub struct QueryableOptions {

@@ -3227,12 +3227,12 @@ pub fn default_init_patch_ext_entry() -> ExtEntryOwned {
     crate::extpatch::encode_patch_ext()
 }
 
-// R311dz-pre — bridge the observer's generic reply drain to the action
+// R311dz-pre — bridge the observer's generic reply writer to the action
 // bundle. The inherent `send_response_final` method (below, in the
 // `impl<R: SessionRuntime, T: TimeSource>` block) carries the real encode +
-// enqueue; the trait method delegates to it so the observer's reply drain
-// (`flush_query_replies<S: ResponseSink>` and the composing `flush_pending`)
-// can drive any runtime's actions handle. The delegating call resolves to the
+// enqueue; the trait method delegates to it so the observer's replying
+// dispatch (`dispatch_event_replying<S: ResponseSink>` and the composing
+// `dispatch`) can drive any runtime's actions handle. The delegating call resolves to the
 // inherent method (inherent shadows trait in method-call resolution), so there
 // is no recursion. The owned `send_response` is inherent only: a holder of the
 // bundle as a `ResponseSink` links no encoder of the owned record. The method
@@ -16468,7 +16468,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Interest must never be collateral). The requester emits no
     /// interest-FINAL for a one-shot get, so this drain — fed by the
     /// registry's staged DeclFinal / timeout terminations through the
-    /// observer's `flush_pending` and the sweep tickers — is the
+    /// observer's `dispatch` / `prune_ended_gets` and the sweep tickers — is the
     /// entry's ONLY prune (zenoh-pico keeps the stale entry and replays
     /// it on reconnect; wz closes the leak). The `ResponseSink` trait
     /// method delegates here (inherent-twin shape). No-op without

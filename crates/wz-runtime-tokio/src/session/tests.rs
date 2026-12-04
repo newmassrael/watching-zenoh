@@ -17562,9 +17562,10 @@ fn local_query_against_deferred_queryable_delivers_before_return() {
     );
 }
 
-/// R311li — a query staged before `undeclare` but drained after it is
-/// suppressed (kill-first), while the registry-staged ResponseFinal is
-/// still owed — the requester is never starved by a racing undeclare.
+/// A query dispatched before `undeclare` whose handler job runs after it is
+/// suppressed (kill-first), while the query's Final, held in the session's
+/// rows behind that job, is still sent once the job lets go of it: the
+/// requester is never starved by a racing undeclare.
 #[cfg(all(feature = "query-queryable", feature = "codec-response-final"))]
 #[test]
 fn queryable_staged_before_undeclare_suppressed_but_final_still_sent() {
@@ -17583,13 +17584,30 @@ fn queryable_staged_before_undeclare_suppressed_but_final_still_sent() {
         )
         .expect("query-queryable on in this lane");
 
-    // Stage through the raw observer (no drain yet), mirroring the
-    // drive loop's fan with a window before the drain.
+    // Dispatch as the session's drive loop does, the Finals kept in the session's rows,
+    // and stop before its drain of the handler jobs.
     let outcome = query_frame_outcome(make_request_query(13, "home/temp"));
     {
         let mut obs = session.observer().lock().unwrap();
+        let actions = session.actions().clone();
+        let mut arriving = super::ArrivingQueries {
+            holds: &session.final_holds,
+            fires: &session.fires,
+            send: move |rid, qos| {
+                wz_session_core::response_sink::ResponseSink::send_response_final(
+                    actions.as_ref(),
+                    rid,
+                    qos,
+                )
+            },
+        };
         crate::session_glue::deliver_frame_for_test(&outcome, |event| {
-            obs.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered);
+            obs.dispatch_event_with_finals(
+                event,
+                &mut arriving,
+                &wz_session_core::declare_reply_sink::Unanswered,
+                &mut wz_session_core::reply_pass::NoReplyUnderLock,
+            );
         });
     }
     assert!(q.undeclare(), "undeclare removes the registration");
@@ -17600,14 +17618,6 @@ fn queryable_staged_before_undeclare_suppressed_but_final_still_sent() {
     // `routed_queryable_drop_emits_undecl_queryable`.
     let base = driver.frame_count();
     session.drain_deferred_fires();
-    // The raw-dispatch site still owes the staged Final through the
-    // combined flush (the SSOT path stages it as a job instead).
-    // R311nf — `actions()` is infallible on `TokioSession`; `.as_ref()` coerces
-    // `&Arc<SessionLinkActions>` → `&SessionLinkActions` for `flush_pending`.
-    {
-        let mut obs = session.observer().lock().unwrap();
-        obs.flush_pending(session.actions().as_ref());
-    }
     assert_eq!(fired.load(Ordering::SeqCst), 0, "handler suppressed");
     assert_eq!(
         driver.frame_count() - base,
