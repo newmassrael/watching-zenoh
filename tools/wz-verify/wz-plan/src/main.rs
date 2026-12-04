@@ -251,7 +251,19 @@ fn ledger_command(root: &Path, cmd: &str, given: &Given) -> Result<i32, Error> {
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(ledger::now);
             let results = PathBuf::from(get(given, "--results").unwrap_or_default());
-            ledger::record(
+            let kept = match get(given, "--log").filter(|l| !l.is_empty()) {
+                None => None,
+                Some(path) => {
+                    let kept = ledger::keep_log(root, Path::new(&path))?;
+                    if kept.is_none() {
+                        err(&format!(
+                            "gate-ledger: no log at {path}; the receipts name none"
+                        ));
+                    }
+                    kept
+                }
+            };
+            ledger::record_on(
                 root,
                 p,
                 &get(given, "--mode").unwrap_or_default(),
@@ -260,6 +272,8 @@ fn ledger_command(root: &Path, cmd: &str, given: &Given) -> Result<i32, Error> {
                 &ids_of(&get(given, "--ids").unwrap_or_default()),
                 get(given, "--reason").as_deref(),
                 &started,
+                None,
+                kept.as_ref(),
                 &mut |l| out(l),
                 &mut |l| err(l),
             )
@@ -307,6 +321,7 @@ const LEDGER_RECORD: &[Opt] = &[
     needed("--ids"),
     value("--reason"),
     value("--started"),
+    value("--log"),
 ];
 const LEDGER_SUMMARY: &[Opt] = &[value("--base"), value("--head")];
 const DIGEST_OPTS: &[Opt] = &[
