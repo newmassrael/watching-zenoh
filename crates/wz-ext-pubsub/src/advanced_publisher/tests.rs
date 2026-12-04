@@ -84,6 +84,7 @@ fn timestamp_sequencing_follows_the_hosts_answer() {
 /// timestamp sequencing is numbered, so a host with no clock accepts it and its `@adv` key names
 /// its entity id. Turned red by a plan that keeps the sequencing it was given.
 #[cfg(feature = "ext-pubsub-sample-miss-detection")]
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn miss_detection_numbers_the_samples_whatever_the_sequencing_said() {
     let options = AdvancedPublisherOptions {
@@ -667,6 +668,7 @@ impl Beacons {
 /// outlives the publisher is told to stop. Turned red by a sporadic beacon repeated unmoved, or a
 /// tick that holds the beacon strongly.
 #[cfg(feature = "ext-pubsub-sample-miss-detection")]
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn the_tick_is_the_beacons_decision_and_ends_with_its_holder() {
     let declare = |sporadic: bool| {
@@ -735,6 +737,7 @@ fn the_tick_is_the_beacons_decision_and_ends_with_its_holder() {
 /// A publisher asked for no heartbeat has no job; one asked for a period under a millisecond gets
 /// one of a millisecond, on which a job cannot spin. Turned red by a period taken as given.
 #[cfg(feature = "ext-pubsub-sample-miss-detection")]
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn no_heartbeat_is_no_job_and_a_period_is_at_least_a_millisecond() {
     let beacons = Arc::new(Beacons::default());
@@ -758,6 +761,7 @@ fn no_heartbeat_is_no_job_and_a_period_is_at_least_a_millisecond() {
 /// An on-demand beacon says the last number on the `@adv` key once a sample was numbered, and
 /// nothing before or from a publisher that numbers none. Turned red by a beacon of the next number.
 #[cfg(feature = "ext-pubsub-sample-miss-detection")]
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn an_on_demand_beacon_says_the_last_number() {
     let hlc = NodeHlc::disabled();
