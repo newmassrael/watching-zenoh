@@ -2361,7 +2361,7 @@ fn a_unicast_session_holds_the_snapshot_of_its_params() {
 #[cfg(all(feature = "transport-multicast", feature = "codec-push"))]
 #[test]
 fn a_multicast_session_holds_the_snapshot_it_is_given() {
-    use wz_session_core::policy::{SessionPolicy, SubscriberOverload};
+    use wz_session_core::policy::SubscriberOverload;
     for value in [
         SubscriberOverload::Block,
         SubscriberOverload::Reject,
