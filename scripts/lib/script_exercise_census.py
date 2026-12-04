@@ -231,6 +231,11 @@ DECLARED: dict[str, tuple[str, str]] = {
         "reaps the build artefacts no gate touches from a checkout's target directory",
         "run by hand, and by scripts/round-runner.sh between rounds",
     ),
+    "scripts/preflight-shapes.sh": (
+        "runs the build shapes of the lanes as units of bx --checks preflight, which no lane may "
+        "call; its reader preflight_shapes.py is selftested in Layer C0",
+        "run by hand by an author before scripts/verify-once.sh, or by it with --preflight",
+    ),
     "scripts/verify-once.sh": (
         "runs the lanes a change moved as units of bx --checks ci, which no lane may call; "
         "its planner and receipt store gate_ledger.py is selftested in Layer C0",
