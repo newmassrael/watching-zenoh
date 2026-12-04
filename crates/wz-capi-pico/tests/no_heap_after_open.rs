@@ -4687,6 +4687,16 @@ impl TimeBasePair {
 ))]
 const LEASE_PASSED_NS: u64 = 3_600_000_000_000;
 
+/// How far the program's time moves at each look while a round of the `lease-expiry-close`
+/// family waits for the link to end: the window a session in Closing waits for its peer to close
+/// before it lets the link go itself (`SessionTimeouts`, `closing.timeout`, 100 ms by default).
+#[cfg(all(
+    feature = "lease-expiry-close",
+    feature = "time-base",
+    feature = "link-facts"
+))]
+const CLOSING_STEP_NS: u64 = 100_000_000;
+
 /// How far the program's time moves for the dialler to dial its lost link again: past the 1000 ms
 /// after which a session whose dial found no answer dials again, as zenoh-pico's client reopens
 /// its session.
@@ -4713,8 +4723,9 @@ const EXPIRY_TAIL: Duration = Duration::from_millis(10);
 ))]
 impl TimeBasePair {
     /// One round of the `lease-expiry-close` family: the pipe carries nothing and the program's
-    /// time moves past the lease, so each session finds its peer's lease expired, writes the peer a
-    /// Close and lets the link go; the round ends once neither session holds a link. Carried, a
+    /// time moves past the lease, so each session finds its peer's lease expired and writes the
+    /// peer a Close, then on past the closing window, so each lets the link go; the round ends once
+    /// neither session holds a link. Carried, a
     /// side's keepalive could reach the other before its lease is read, and neither would expire.
     /// The dial the dialler makes at once is refused, so the round holds the end of the link
     /// alone. Standing the link up again for the next round is not counted: the pipe carries and
@@ -4725,7 +4736,15 @@ impl TimeBasePair {
         pipe.mute(true);
         pipe.refuse_dials(true);
         self.advance_by(LEASE_PASSED_NS);
-        let ended = wait_for(WAIT_BOUND, || !pipe.paired() && self.links_up() == (0, 0));
+        // A session that wrote its Close lets the link go once its closing window has passed on
+        // the same clock, which the program moves on until both have.
+        let ended = wait_for(WAIT_BOUND, || {
+            let ended = !pipe.paired() && self.links_up() == (0, 0);
+            if !ended {
+                self.advance_by(CLOSING_STEP_NS);
+            }
+            ended
+        });
         assert!(
             ended,
             "the expired link did not end within {WAIT_BOUND:?}: paired {}, links up {:?}, \
