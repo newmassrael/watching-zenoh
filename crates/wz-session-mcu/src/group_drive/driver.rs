@@ -53,8 +53,6 @@ use wz_runtime_coop::sync::LockKind;
 use wz_session_core::byte_cells::zeroed_bytes;
 #[cfg(feature = "multicast-send-hold")]
 use wz_session_core::inbound::{frame_lane, FrameLane};
-#[cfg(feature = "alloc")]
-use wz_session_core::link::RxFrame;
 use wz_session_core::link::{
     BoxedLinkDriver, LinkDropCause, LinkSendOutcome, TxSlot, TxSlotGrant, SESSION_TX_SLOTS,
 };
@@ -748,13 +746,6 @@ impl<L: GroupPort, P: GroupTxPace, B: AsRef<[UnsafeCell<u8>]>> SessionDatagramLi
 {
     fn service(&self) {}
 
-    // The copying receive is the heap profile's; a build with no allocator answers the lending
-    // receive alone.
-    #[cfg(feature = "alloc")]
-    fn try_recv(&self) -> Option<RxFrame> {
-        None
-    }
-
     fn recv_with(&self, _f: &mut dyn FnMut(&[u8])) -> bool {
         false
     }
@@ -912,7 +903,6 @@ mod tests {
 
         let (driver, wire) = driver(1, true);
         driver.service();
-        assert!(driver.try_recv().is_none());
         assert!(!driver.recv_with(&mut |_| panic!("the driver lent a datagram")));
         assert!(!driver.holds_input());
         assert!(wire.borrow().seen.is_empty(), "a service sends nothing");

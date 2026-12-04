@@ -21,7 +21,7 @@
 use core::mem::MaybeUninit;
 use core::ptr::NonNull;
 
-use wz_session_core::link::{BoxedLinkDriver, LostCause, RxFrame};
+use wz_session_core::link::{BoxedLinkDriver, LostCause};
 
 use crate::ip_stack::{heap_link, LinkCell};
 pub use crate::link_body::NoLink;
@@ -369,20 +369,12 @@ impl<E: ?Sized + SessionDatagramLink + 'static, N: CountKind> SessionDatagramLin
         self.0.uses_wake_budget()
     }
 
-    fn try_recv(&self) -> Option<RxFrame> {
-        self.0.try_recv()
-    }
-
     fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool {
         self.0.recv_with(f)
     }
 
     fn lost(&self) -> Option<LostCause> {
         self.0.lost()
-    }
-
-    fn take_rx_dropped(&self) -> usize {
-        self.0.take_rx_dropped()
     }
 
     fn holds_input(&self) -> bool {

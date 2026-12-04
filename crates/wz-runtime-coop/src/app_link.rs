@@ -4126,7 +4126,7 @@ mod tests {
                 ),
                 "the pump reads the link its sink owns"
             );
-            assert!(opened.pump().try_recv().is_none());
+            assert!(!opened.pump().recv_with(&mut |_| {}));
         }
     }
 

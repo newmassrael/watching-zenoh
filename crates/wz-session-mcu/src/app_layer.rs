@@ -680,9 +680,9 @@ mod tests {
         // Whether any datagram the peer received carries the reply payload.
         let peer_saw_pong = || {
             let mut seen = false;
-            while let Some(frame) = peer.try_recv() {
-                seen |= frame.bytes.windows(4).any(|w| w == b"pong");
-            }
+            while peer.recv_with(&mut |bytes| {
+                seen |= bytes.windows(4).any(|w| w == b"pong");
+            }) {}
             seen
         };
 

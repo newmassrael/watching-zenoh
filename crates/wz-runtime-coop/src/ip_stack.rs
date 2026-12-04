@@ -1818,7 +1818,7 @@ mod tests {
     #[cfg(any(feature = "alloc", feature = "session-slot"))]
     use wz_session_core::link::{BoxedLinkDriver, LinkEndsText};
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    use wz_session_core::link::{LinkSendOutcome, RxFrame, TxSlot, TxSlotGrant};
+    use wz_session_core::link::{LinkSendOutcome, TxSlot, TxSlotGrant};
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     use wz_session_core::qos::Priority;
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -2581,7 +2581,7 @@ mod tests {
             Some("udp/10.0.0.1:7447")
         );
         assert!(
-            udp.pump().try_recv().is_none(),
+            !udp.pump().recv_with(&mut |_| {}),
             "the pump reads the link its sink owns"
         );
         let tcp = links
@@ -3598,8 +3598,8 @@ mod tests {
         impl SessionDatagramLink for Added {
             fn service(&self) {}
 
-            fn try_recv(&self) -> Option<RxFrame> {
-                None
+            fn recv_with(&self, _f: &mut dyn FnMut(&[u8])) -> bool {
+                false
             }
         }
 

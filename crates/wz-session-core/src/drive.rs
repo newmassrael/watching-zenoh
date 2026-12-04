@@ -105,23 +105,6 @@ pub fn dispatch_link_ready<R: SessionRuntime, T: TimeSource>(
     DriverLoopOutcome::AdvancedFsm
 }
 
-/// Charge `datagrams` the link under a session let go of before the session read them (a
-/// copying receive that found no heap room for the copy) to the session's receive drops. The
-/// session never saw them, so nothing else of it moves; a build without `transport-stats` has
-/// no counter to charge.
-pub fn note_rx_dropped<R: SessionRuntime, T: TimeSource>(
-    actions: &SessionLinkActions<R, T>,
-    datagrams: usize,
-) {
-    #[cfg(feature = "transport-stats")]
-    actions
-        .tx
-        .stats
-        .inc_rx_drop(crate::stats::StatDrop::Transport, datagrams, 0);
-    #[cfg(not(feature = "transport-stats"))]
-    let _ = (actions, datagrams);
-}
-
 /// The checks a transport message that maps to an event of the session's machine passes before
 /// the engine takes it: a handshake message out of its step, the admission of an accepted
 /// handshake, the merges and refusals of its extensions, the node's say on the link, judged for

@@ -52,8 +52,6 @@ use core::net::SocketAddr;
 use alloc::vec;
 
 use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
-#[cfg(feature = "alloc")]
-use wz_session_core::link::RxFrame;
 use wz_session_core::link::{
     BoxedLinkDriver, LinkDropCause, LinkEnds, LinkRoom, LinkSendOutcome, LostCause, RoomAnswer,
     RoomWait, TxSlot, TxSlotGrant, DEFAULT_LINK_MTU, SESSION_TX_SLOTS, STREAM_BATCH_LENGTH_BYTES,
@@ -922,9 +920,6 @@ struct RxHalf<C: CellFlag> {
     /// Whether the session asked, while a batch is lent, to keep it
     /// ([`SessionDatagramLink::keep`]): it then stays at the front, lent again by the next receive.
     keeping: Cell<bool>,
-    /// The batches the copying receive let go of for want of heap room, until the loop takes them.
-    #[cfg(feature = "alloc")]
-    drops: crate::link_storage::RxDrops,
 }
 
 /// What a receive found behind the bytes it spent, for the next receive, as zenoh-pico's peer
@@ -1308,8 +1303,6 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
                 #[cfg(test)]
                 switches: Cell::new(0),
                 keeping: Cell::new(false),
-                #[cfg(feature = "alloc")]
-                drops: crate::link_storage::RxDrops::new(),
             });
             core::ptr::addr_of_mut!((*at).tx).write(TxHalf::new(tx));
             core::ptr::addr_of_mut!((*at).lost).write(Lost::standing());
@@ -2191,17 +2184,6 @@ impl<P, C: CellFlag> SessionDatagramLink for StreamFlow<P, C> {
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     fn room_wait(&self) -> Option<WaitOn> {
         self.socket.room_wait()
-    }
-
-    // The batch the lending receive hands over, copied out.
-    #[cfg(feature = "alloc")]
-    fn try_recv(&self) -> Option<RxFrame> {
-        crate::link_storage::copied_receive(self, &self.rx.drops)
-    }
-
-    #[cfg(feature = "alloc")]
-    fn take_rx_dropped(&self) -> usize {
-        self.rx.drops.take()
     }
 
     fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool {
@@ -3605,25 +3587,22 @@ mod tests {
         );
     }
 
-    /// The copying receive hands over the batch the lending one would, past an empty batch, and
-    /// nothing while only part of the next is held. Turned red by a copy that takes the length
-    /// with the batch, or hands a batch over twice.
-    #[cfg(feature = "alloc")]
+    /// The receive lends each whole batch once, past an empty batch, and nothing while only part
+    /// of the next is held. Turned red by a receive that takes the length with the batch, or
+    /// lends a batch twice.
     #[test]
-    fn the_copying_receive_hands_over_what_the_lending_one_would() {
+    fn a_receive_lends_each_whole_batch_once() {
         let link = link();
         let mut wire = batch(b"");
         wire.extend(batch(b"one"));
         wire.extend(batch(b"two"));
         wire.extend(&batch(b"three")[..3]);
         queue(&link, &wire);
-        let one = link.try_recv().expect("the first batch");
-        assert_eq!(&one.bytes[..], b"one");
+        assert_eq!(received(&link).as_deref(), Some(&b"one"[..]));
         assert_eq!(received(&link).as_deref(), Some(&b"two"[..]));
-        assert!(link.try_recv().is_none(), "part of a batch is not one");
+        assert_eq!(received(&link), None, "part of a batch is not one");
         queue(&link, &batch(b"three")[3..]);
-        let three = link.try_recv().expect("the rest of the batch");
-        assert_eq!(&three.bytes[..], b"three");
+        assert_eq!(received(&link).as_deref(), Some(&b"three"[..]));
     }
 
     #[test]

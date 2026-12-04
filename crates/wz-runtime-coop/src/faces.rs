@@ -324,7 +324,7 @@ impl LinkEnd for TaskEnd {
 /// its input and its room, read off the link when it is made. It reads as the session's half
 /// (`Deref`): what the session sends over the link is that half's. The link is kept behind the
 /// table of its facts alone: a face never steps it, so the entries only a step reaches (the
-/// copying receive among them) are not kept alive by the face. The link is read through a reference
+/// receive among them) are not kept alive by the face. The link is read through a reference
 /// that counts nothing, while its owner lives.
 pub struct Wire<S, E = TaskEnd, N: CountKind = OneTask> {
     session: S,
@@ -4034,7 +4034,6 @@ mod tests {
     use alloc::vec;
     use core::cell::Cell;
     use core::sync::atomic::Ordering;
-    use wz_session_core::link::RxFrame;
 
     use crate::ip_stack::OwnedHeapLink;
     use crate::link_cells::{CellOwner, CellRc, CellRef};
@@ -4513,8 +4512,8 @@ mod tests {
     impl SessionDatagramLink for Quiet {
         fn service(&self) {}
 
-        fn try_recv(&self) -> Option<RxFrame> {
-            None
+        fn recv_with(&self, _f: &mut dyn FnMut(&[u8])) -> bool {
+            false
         }
 
         fn holds_input(&self) -> bool {
@@ -5134,8 +5133,8 @@ mod tests {
     impl SessionDatagramLink for Waited {
         fn service(&self) {}
 
-        fn try_recv(&self) -> Option<RxFrame> {
-            None
+        fn recv_with(&self, _f: &mut dyn FnMut(&[u8])) -> bool {
+            false
         }
 
         fn owes_write(&self) -> bool {
@@ -6221,8 +6220,8 @@ mod tests {
     impl SessionDatagramLink for Sending {
         fn service(&self) {}
 
-        fn try_recv(&self) -> Option<RxFrame> {
-            None
+        fn recv_with(&self, _f: &mut dyn FnMut(&[u8])) -> bool {
+            false
         }
 
         fn owes_write(&self) -> bool {

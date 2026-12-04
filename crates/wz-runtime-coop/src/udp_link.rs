@@ -45,8 +45,6 @@ use wz_session_core::byte_cells::LentByteCells;
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
 use wz_session_core::datagram_peer::is_init_syn;
 use wz_session_core::datagram_peer::{ForeignCounts, PeerBinding};
-#[cfg(feature = "alloc")]
-use wz_session_core::link::RxFrame;
 use wz_session_core::link::{
     BoxedLinkDriver, LinkDropCause, LinkEnds, LinkSendOutcome, LostCause, TxSlot, TxSlotGrant,
     DEFAULT_LINK_MTU, SESSION_TX_SLOTS,
@@ -546,9 +544,6 @@ pub struct DatagramFlow<P, C: CellFlag = Cell<bool>> {
     ahead: Cell<Option<usize>>,
     /// Whether the session asked, while a datagram is lent, to keep it.
     keeping: Cell<bool>,
-    /// The datagrams the copying receive let go of for want of heap room, until the loop takes them.
-    #[cfg(feature = "alloc")]
-    rx_drops: crate::link_storage::RxDrops,
     /// The last receive failure, kept for the deploy to report: the loop's
     /// seam returns a frame or nothing, and a socket that fails must not
     /// read as a quiet one.
@@ -722,8 +717,6 @@ impl<P, C: CellFlag> DatagramFlow<P, C> {
                 tx: _,
                 ahead: _,
                 keeping: _,
-                #[cfg(feature = "alloc")]
-                    rx_drops: _,
                 rx_error: _,
                 idle_wait_ms: _,
                 armed_wait_ms: _,
@@ -754,8 +747,6 @@ impl<P, C: CellFlag> DatagramFlow<P, C> {
             core::ptr::addr_of_mut!((*at).tx).write(tx);
             core::ptr::addr_of_mut!((*at).ahead).write(Cell::new(None));
             core::ptr::addr_of_mut!((*at).keeping).write(Cell::new(false));
-            #[cfg(feature = "alloc")]
-            core::ptr::addr_of_mut!((*at).rx_drops).write(crate::link_storage::RxDrops::new());
             core::ptr::addr_of_mut!((*at).rx_error).write(Cell::new(None));
             core::ptr::addr_of_mut!((*at).idle_wait_ms).write(SERVICE_WAIT_MS as u32);
             core::ptr::addr_of_mut!((*at).armed_wait_ms).write(Cell::new(SERVICE_WAIT_MS));
@@ -873,8 +864,8 @@ impl<P, C: CellFlag> DatagramFlow<P, C> {
     /// ([`DatagramSocket::lend_recv`]): the head of the queue is lent to `f` there when the
     /// binding admits it, passed over and taken off the queue when it does not, and left at the
     /// head when the session keeps it, to be lent again whole, unjudged, by the next receive.
-    // Out of line: the closure's body is the receive's whole, and the copying receive reaches it
-    // through `recv_with` too.
+    // Out of line: the closure's body is the receive's whole, and `recv_with` stays a branch to it
+    // beside the buffer's receive.
     #[inline(never)]
     fn recv_lent(&self, f: &mut dyn FnMut(&[u8])) -> bool {
         // The receive memory the link does not hold still marks a receive under way: a receive
@@ -1185,18 +1176,6 @@ impl<P, C: CellFlag> SessionDatagramLink for DatagramFlow<P, C> {
         self.service();
     }
 
-    // The datagram the lending receive hands over, copied out: one body reads the socket and the
-    // binding for both receives, and the buffer is idle after it as after any datagram let go of.
-    #[cfg(feature = "alloc")]
-    fn try_recv(&self) -> Option<RxFrame> {
-        crate::link_storage::copied_receive(self, &self.rx_drops)
-    }
-
-    #[cfg(feature = "alloc")]
-    fn take_rx_dropped(&self) -> usize {
-        self.rx_drops.take()
-    }
-
     fn holds_input(&self) -> bool {
         self.ahead.get().is_some()
             || self.socket.holds_datagram()
@@ -1219,7 +1198,7 @@ impl<P, C: CellFlag> SessionDatagramLink for DatagramFlow<P, C> {
         self.keeping.set(true);
     }
 
-    // The receive buffer is written by a receive (`recv_with`, `try_recv`) and by the wait of a
+    // The receive buffer is written by a receive (`recv_with`) and by the wait of a
     // service (`wait_for_datagram`) alone, so what a receive lent lies there until the link is next
     // asked for either.
     fn lends_until_next_receive(&self) -> bool {
@@ -3515,28 +3494,6 @@ mod tests {
         assert_eq!(link.foreign().strays, 1);
     }
 
-    /// The copying receive hands over what the lending one would, a datagram the last lend kept
-    /// first, and holds nothing once it has read the queue out. Turned red by a copying receive
-    /// that passes over a kept datagram or leaves it kept.
-    #[cfg(feature = "alloc")]
-    #[test]
-    fn the_copying_receive_reads_what_the_lending_one_would() {
-        let link = driver(Loop::default());
-        queued(link.looped(), b"first");
-        queued(link.looped(), b"second");
-        assert!(link.recv_with(&mut |datagram| {
-            assert_eq!(datagram, b"first");
-            link.keep();
-        }));
-        assert!(link.holds_input(), "the lent datagram is kept");
-        let kept = link.try_recv().expect("the kept datagram");
-        assert_eq!(&kept.bytes[..], b"first");
-        let next = link.try_recv().expect("the next datagram");
-        assert_eq!(&next.bytes[..], b"second");
-        assert!(link.try_recv().is_none(), "nothing is left to read");
-        assert!(!link.holds_input(), "nothing is kept after the copy");
-    }
-
     /// A receive asked from inside the lend finds the buffer lent and reads nothing, and the next
     /// datagram waits for the next receive. Turned red by a receive that borrows its buffer with
     /// `borrow_mut`, which panics there.
@@ -3574,11 +3531,6 @@ mod tests {
                 Some(&b"peer"[..]),
                 "what the stranger sent is passed over, not handed to the session"
             );
-            #[cfg(feature = "alloc")]
-            {
-                queued_from(link.looped(), b"stray", Sender::Stranger);
-                assert!(link.try_recv().is_none(), "the copying receive too");
-            }
             assert_eq!(link.peer(), Some(PEER));
             assert_eq!(
                 link.send_blocking(b"keep-alive", Reliability::Reliable),
@@ -3589,10 +3541,12 @@ mod tests {
                 Some(PEER),
                 "the reply goes to the peer, accepted={accepted}"
             );
-            let strays = if cfg!(feature = "alloc") { 2 } else { 1 };
             assert_eq!(
                 link.foreign(),
-                ForeignCounts { strays, refused: 1 },
+                ForeignCounts {
+                    strays: 1,
+                    refused: 1
+                },
                 "accepted={accepted}"
             );
         }

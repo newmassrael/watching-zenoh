@@ -14,12 +14,12 @@ use core::mem::MaybeUninit;
 
 use wz_session_core::byte_cells::CellFlag;
 use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
+#[cfg(feature = "alloc")]
+use wz_session_core::link::LinkSubject;
 use wz_session_core::link::{
     BoxedLinkDriver, LinkEnds, LinkSendOutcome, LostCause, RoomAnswer, RoomWait, TxSlot,
     TxSlotGrant,
 };
-#[cfg(feature = "alloc")]
-use wz_session_core::link::{LinkSubject, RxFrame};
 use wz_session_core::qos::Priority;
 use wz_session_core::reliability::Reliability;
 
@@ -100,12 +100,6 @@ impl SessionDatagramLink for NoLink {
         match *self {}
     }
 
-    #[cfg(feature = "alloc")]
-    fn try_recv(&self) -> Option<RxFrame> {
-        match *self {}
-    }
-
-    #[cfg(not(feature = "alloc"))]
     fn recv_with(&self, _f: &mut dyn FnMut(&[u8])) -> bool {
         match *self {}
     }
@@ -339,21 +333,12 @@ impl<P, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static> Session
         on_flow!(self, flow => flow.uses_wake_budget())
     }
 
-    #[cfg(feature = "alloc")]
-    fn try_recv(&self) -> Option<RxFrame> {
-        on_flow!(self, flow => flow.try_recv())
-    }
-
     fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool {
         on_flow!(self, flow => flow.recv_with(f))
     }
 
     fn lost(&self) -> Option<LostCause> {
         on_flow!(self, flow => flow.lost())
-    }
-
-    fn take_rx_dropped(&self) -> usize {
-        on_flow!(self, flow => flow.take_rx_dropped())
     }
 
     // Out of line, this entry and `waits_for_buffer`: the turn asks each and so do the readiness

@@ -58,7 +58,7 @@ use wz_capi_port::{SessionDrive, SessionEngine, StepRefused, SubscriberSink, Wir
 use wz_runtime_coop::group_transport::NoGroups;
 use wz_runtime_coop::ip_stack::IpLinks;
 use wz_runtime_coop::link_cells::{CellRc, CountKind, OneTask};
-use wz_runtime_coop::link_storage::{copied_receive, RxDrops, TxRegion};
+use wz_runtime_coop::link_storage::TxRegion;
 use wz_runtime_coop::session_drive::{
     Dialled, LinkListener, LinkOpenError, LinkProto, LinkWait, LinkWaits, Locator, OpenedLink,
     PendingDial, SessionDatagramLink, SessionLinks, SessionRole, StackWake, WaitOn,
@@ -70,7 +70,7 @@ use wz_session_core::datagram_peer::PeerBinding;
 use wz_session_core::entropy::{EntropySource, EntropyUnavailable};
 use wz_session_core::link::{
     BoxedLinkDriver, LinkDropCause, LinkEnds, LinkRoom, LinkSendOutcome, LinkSubject, RoomAnswer,
-    RoomWait, RxFrame, TxSlot, TxSlotGrant, DEFAULT_LINK_MTU, SESSION_TX_SLOTS,
+    RoomWait, TxSlot, TxSlotGrant, DEFAULT_LINK_MTU, SESSION_TX_SLOTS,
 };
 use wz_session_core::locality::Locality;
 use wz_session_core::qos::Priority;
@@ -604,7 +604,6 @@ impl Net {
             rx: RefCell::new(Vec::new()),
             kept: Cell::new(false),
             keeping: Cell::new(false),
-            rx_drops: RxDrops::new(),
         };
         CellRc::<SimEnd, N>::try_on_heap(end).ok_or(LinkOpenError::Exhausted)
     }
@@ -749,8 +748,6 @@ pub(super) struct SimEnd {
     kept: Cell<bool>,
     /// Whether the receive under way was asked to keep its datagram.
     keeping: Cell<bool>,
-    /// The datagrams the copying receive found no heap room to copy.
-    rx_drops: RxDrops,
 }
 
 impl SimEnd {
@@ -840,11 +837,6 @@ impl BoxedLinkDriver for SimEnd {
 impl SessionDatagramLink for SimEnd {
     fn service(&self) {}
 
-    // The datagram the lending receive hands over, copied out, as the host's link copies it.
-    fn try_recv(&self) -> Option<RxFrame> {
-        copied_receive(self, &self.rx_drops)
-    }
-
     fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool {
         // A receive from inside `f` finds the buffer lent and reads nothing.
         let Ok(mut rx) = self.rx.try_borrow_mut() else {
@@ -860,10 +852,6 @@ impl SessionDatagramLink for SimEnd {
         f(rx.as_slice());
         self.kept.set(self.keeping.replace(false));
         true
-    }
-
-    fn take_rx_dropped(&self) -> usize {
-        self.rx_drops.take()
     }
 
     // A kept datagram is input the end took from the network already: no wait finds it, and the
@@ -2825,8 +2813,8 @@ impl StandInInner {
 /// An end lends what it received from where it lies until its next receive, and lends a datagram
 /// it was told to keep again from the same place, holding it as input meanwhile, as the host's
 /// datagram link does: the round's form reads a record's parts only where its link lent them. A
-/// datagram from anyone but the end's peer is let go of. The CONTROL is the copying receive, which
-/// hands the next datagram's bytes. Turned red by an end that hands out a copy it lets go of (what
+/// datagram from anyone but the end's peer is let go of. The CONTROL is the receive after, which
+/// lends the next datagram's bytes. Turned red by an end that hands out a copy it lets go of (what
 /// it lends said not to stay, a kept datagram not lent again), and by a kept datagram not held as
 /// input, which a read's wait would pass over.
 #[test]
@@ -2879,10 +2867,12 @@ fn an_end_lends_what_it_received_where_it_lies_until_its_next_receive() {
     let mut next = Vec::new();
     assert!(end.recv_with(&mut |datagram: &[u8]| next = datagram.to_vec()));
     assert_eq!(next, b"second", "the stranger's datagram is let go of");
-    let copied = end
-        .try_recv()
-        .expect("CONTROL: the copying receive takes the next datagram");
-    assert_eq!(copied.bytes, b"third");
+    next.clear();
+    assert!(end.recv_with(&mut |datagram: &[u8]| next = datagram.to_vec()));
+    assert_eq!(
+        next, b"third",
+        "CONTROL: the next receive lends the next datagram"
+    );
     assert!(
         !end.recv_with(&mut |_: &[u8]| {}),
         "nothing is lent once no datagram waits"
