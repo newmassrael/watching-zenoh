@@ -77,10 +77,11 @@ function(wz_rust_target_for_board out)
 endfunction()
 
 # The board hooks (wz_board_hooks.c) a Rust side that opens Zephyr's sockets references, for an
-# application's UNDEFINED list: the receive timeout and its expiry (a datagram socket), and the
-# refusal of a family the stack lacks (every socket). Defined under CONFIG_NET_SOCKETS, whatever
-# the family.
-set(WZ_SOCKET_HOOKS wz_net_set_rcvtimeo_ms wz_net_recv_timed_out wz_net_socket_family_refused)
+# application's UNDEFINED list: the receive timeout and its expiry and the errno of a refused send
+# (a datagram socket), and the refusal of a family the stack lacks (every socket). Defined under
+# CONFIG_NET_SOCKETS, whatever the family.
+set(WZ_SOCKET_HOOKS
+  wz_net_set_rcvtimeo_ms wz_net_recv_timed_out wz_net_socket_family_refused wz_net_errno)
 
 # wz_node_address_hooks(<out>): the board hook a Rust side that reads the node's own address
 # (`wz_runtime_zephyr::net::board_ip`) references, of the family the image chose for it

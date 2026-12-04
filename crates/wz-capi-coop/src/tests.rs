@@ -3609,6 +3609,12 @@ impl DatagramSocket for WatchedUdp {
         <PosixUdpSocket as DatagramSocket>::try_recv(&self.0, buf)
     }
 
+    fn lost_datagram(
+        error: &PosixNetError,
+    ) -> Option<wz_runtime_coop::datagram_loss::DatagramLoss> {
+        <PosixUdpSocket as DatagramSocket>::lost_datagram(error)
+    }
+
     fn refuses_address(error: &PosixNetError) -> bool {
         <PosixUdpSocket as DatagramSocket>::refuses_address(error)
     }

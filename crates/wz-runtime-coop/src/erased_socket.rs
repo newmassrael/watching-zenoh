@@ -36,6 +36,7 @@ use wz_session_core::byte_cells::CellFlag;
 use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
 use wz_session_core::link::LostCause;
 
+use crate::datagram_loss::DatagramLoss;
 #[cfg(feature = "serial")]
 use crate::serial_link::SerialDevice;
 use crate::session_drive::PostedRead;
@@ -77,16 +78,17 @@ pub enum Flow {
 pub struct SocketFault {
     /// The cause of the link's loss, when the failure ends it.
     pub lost: Option<LostCause>,
-    /// A datagram socket's send that lost that datagram alone, for want of room the socket has
-    /// again later (`DatagramSocket::lost_datagram`); a stream's failure never is.
-    pub no_room: bool,
+    /// A datagram socket's send that lost that datagram alone, and why
+    /// (`DatagramSocket::lost_datagram`); `None` for a send after which the socket sends no
+    /// more, and for every stream's failure.
+    pub lost_datagram: Option<DatagramLoss>,
 }
 
 impl SocketFault {
     /// A call of the other flow's, which no socket of this one answers: the link ends.
     pub const WRONG_FLOW: Self = Self {
         lost: Some(LostCause::OsError(0)),
-        no_room: false,
+        lost_datagram: None,
     };
 
     /// What a link that ends for this failure lost its link for: the cause the socket named, or
@@ -628,7 +630,7 @@ unsafe fn drop_socket<S>(place: &mut SocketPlace) {
 fn stream_fault<S: StreamSocket>(error: S::Error) -> SocketFault {
     SocketFault {
         lost: Some(S::lost_cause_of(&error)),
-        no_room: false,
+        lost_datagram: None,
     }
 }
 
@@ -637,7 +639,7 @@ fn stream_fault<S: StreamSocket>(error: S::Error) -> SocketFault {
 fn datagram_fault<S: DatagramSocket>(error: S::Error) -> SocketFault {
     SocketFault {
         lost: S::lost_cause_of(&error),
-        no_room: S::lost_datagram(&error),
+        lost_datagram: S::lost_datagram(&error),
     }
 }
 
@@ -732,7 +734,7 @@ unsafe fn stream_peer_credential_zid<S: StreamSocket>(
 fn line_fault<S: SerialDevice>(_error: S::Error) -> SocketFault {
     SocketFault {
         lost: Some(LostCause::OsError(0)),
-        no_room: false,
+        lost_datagram: None,
     }
 }
 

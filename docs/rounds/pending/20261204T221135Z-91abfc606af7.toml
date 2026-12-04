@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/what-it-does"]
+decision = '''
+A UDP link holds its frames to UDP's link MTU, 1450 bytes, as zenoh-pico's UDP link does, so a batch never leaves as a datagram the path fragments or drops. A send refused because the datagram is too long alone loses that datagram and not the link's writer: one table per stack (POSIX, Windows, Zephyr, lwIP, cooperative) reads every refused send as no room or oversize. The lwIP link refuses a datagram past its socket or slot whole on send, and drops and counts it on receive, instead of cutting it: a cut datagram is a frame the peer cannot read.
+'''
+changes = '''
+- wz-session-core and runtimes: UDP_LINK_MTU 1450 holds a UDP link's frames; DatagramLoss NoRoom and Oversize from one table per stack
+- wz-runtime-coop and posix: an oversize datagram is lost alone and the link writer stays; Zephyr reads errno through a board hook
+- wz-link-lwip: LinkError::TooLong; a datagram past the socket or slot is refused on send and dropped and counted on receive
+'''
+verification = '''
+- clippy -D warnings --all-targets rc 0: wz-link-lwip (default, rx-hold, static-link-storage), wz-session-lwip, wz-runtime-coop, wz-capi-coop, wz-capi-pico, wz-runtime-posix, wz-runtime-tokio, wz-session-core, wz-runtime-zephyr, zephyr-sys
+- tests: wz-link-lwip lib 54 in each of three forms, wz-session-lwip 4, wz-runtime-coop 440, wz-capi-coop 437, wz-runtime-zephyr lib pass
+- each new lwIP test turned red with its fix taken out, on a throwaway branch
+'''
+carry = '''
+- The Zephyr board hook that reads errno is built only in a Zephyr image; its Qzk lanes judge it on the hosted run
+- A slim receive profile (slot 256) now drops a datagram over 256 bytes and counts it, where it used to cut it
+'''

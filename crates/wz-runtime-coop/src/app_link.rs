@@ -80,6 +80,7 @@ use wz_session_core::byte_cells::{ByteBuf, CellFlag};
 use wz_session_core::group_locator::{GroupLocator, UdpGroup};
 use wz_session_core::link::LostCause;
 
+use crate::datagram_loss::DatagramLoss;
 use crate::erased_socket::{ErasedSocket, HoldsSocket, OneOf};
 use crate::group_transport::{
     GroupBuffer, GroupOpen, GroupReceive, GroupRx, GroupSend, GroupSource, GroupTransport,
@@ -1288,8 +1289,8 @@ impl DatagramSocket for AppDatagramSocket {
     /// A datagram the program does not take now is lost, as one a full socket buffer drops is,
     /// and the link takes the next once the program has room (`send_to` below); a closed or
     /// failed link is the writer's end.
-    fn lost_datagram(error: &AppLinkError) -> bool {
-        matches!(error, AppLinkError::WouldBlock)
+    fn lost_datagram(error: &AppLinkError) -> Option<DatagramLoss> {
+        matches!(error, AppLinkError::WouldBlock).then_some(DatagramLoss::NoRoom)
     }
 
     // Its links are a stack of [`AppLinks`], whose waits are the transport's ([`AppWaits`]), made
@@ -2623,14 +2624,22 @@ mod tests {
         let blocked = socket
             .send_to(PEER, b"later")
             .expect_err("the program would block");
-        assert!(AppDatagramSocket::lost_datagram(&blocked), "{blocked:?}");
+        assert_eq!(
+            AppDatagramSocket::lost_datagram(&blocked),
+            Some(DatagramLoss::NoRoom),
+            "{blocked:?}"
+        );
         transport
             .event(socket.held.handle, ProgramEvent::Closed)
             .unwrap();
         let closed = socket
             .send_to(PEER, b"gone")
             .expect_err("the program closed the link");
-        assert!(!AppDatagramSocket::lost_datagram(&closed), "{closed:?}");
+        assert_eq!(
+            AppDatagramSocket::lost_datagram(&closed),
+            None,
+            "{closed:?}"
+        );
     }
 
     /// A datagram link the program ends reads what it queued, then ends: with the cause the
