@@ -536,15 +536,14 @@ pub struct DatagramFlow<P, C: CellFlag = Cell<bool>> {
     rx_len: usize,
     /// The memory the session encodes its frames into, and which of it is out.
     tx: TxLender<TxRegion<C>>,
-    /// The length of a datagram [`SessionDatagramLink::service`] already read into `rx_buf` while
-    /// it waited and the binding admitted, for the next receive to hand out without another call
-    /// into the stack. Judged when it is read, so only its length is held and not its source: a
-    /// datagram the binding does not admit is discarded there and holds nothing.
-    stash: Cell<Option<usize>>,
-    /// The length of the datagram at the front of `rx_buf` that its session asked the link to keep
-    /// ([`SessionDatagramLink::keep`]), lent again whole by the next receive before any other; on
-    /// a socket that lends in place, the datagram left at the head of its queue.
-    kept: Cell<Option<usize>>,
+    /// The length of a datagram the binding admitted already that the next receive lends before
+    /// any other, with no call into the stack and unjudged: one [`SessionDatagramLink::service`]
+    /// read into `rx_buf` while it waited, or one its session asked the link to keep
+    /// ([`SessionDatagramLink::keep`]), at the front of `rx_buf` either way, or on a socket that
+    /// lends in place at the head of its queue. A link holds one datagram ahead at most: a wait
+    /// reads none while one is, and a datagram is kept only as it is lent. Only its length is held:
+    /// one the binding does not admit is discarded where it is read and holds nothing.
+    ahead: Cell<Option<usize>>,
     /// Whether the session asked, while a datagram is lent, to keep it.
     keeping: Cell<bool>,
     /// The datagrams the copying receive let go of for want of heap room, until the loop takes them.
@@ -721,8 +720,7 @@ impl<P, C: CellFlag> DatagramFlow<P, C> {
                 rx_buf: _,
                 rx_len: _,
                 tx: _,
-                stash: _,
-                kept: _,
+                ahead: _,
                 keeping: _,
                 #[cfg(feature = "alloc")]
                     rx_drops: _,
@@ -754,8 +752,7 @@ impl<P, C: CellFlag> DatagramFlow<P, C> {
             core::ptr::addr_of_mut!((*at).rx_buf).write(RefCell::new(rx_buf));
             core::ptr::addr_of_mut!((*at).rx_len).write(rx_len);
             core::ptr::addr_of_mut!((*at).tx).write(TxLender::new(tx));
-            core::ptr::addr_of_mut!((*at).stash).write(Cell::new(None));
-            core::ptr::addr_of_mut!((*at).kept).write(Cell::new(None));
+            core::ptr::addr_of_mut!((*at).ahead).write(Cell::new(None));
             core::ptr::addr_of_mut!((*at).keeping).write(Cell::new(false));
             #[cfg(feature = "alloc")]
             core::ptr::addr_of_mut!((*at).rx_drops).write(crate::link_storage::RxDrops::new());
@@ -833,13 +830,9 @@ impl<P, C: CellFlag> DatagramFlow<P, C> {
         self.binding.admit(from, datagram).is_taken()
     }
 
-    /// The next datagram the session reads, in `buf`: the one `service` already read and admitted,
-    /// if it did, else the next one the stack has queued that the binding admits. Its length, or
+    /// The next datagram the stack has queued that the binding admits, in `buf`: its length, or
     /// `Ok(None)` when nothing the session reads is queued.
     fn next_admitted(&self, buf: &mut [u8]) -> Result<Option<usize>, SocketFault> {
-        if let Some(len) = self.stash.take() {
-            return Ok(Some(len));
-        }
         loop {
             let Some((len, from)) = self.recv_room(buf)? else {
                 return Ok(None);
@@ -892,7 +885,7 @@ impl<P, C: CellFlag> DatagramFlow<P, C> {
         loop {
             let mut lent = false;
             let read = self.socket.lend_recv(&mut |datagram, from| {
-                if self.kept.take().is_none() && !self.admit(from, datagram) {
+                if self.ahead.take().is_none() && !self.admit(from, datagram) {
                     return true;
                 }
                 lent = true;
@@ -900,7 +893,7 @@ impl<P, C: CellFlag> DatagramFlow<P, C> {
                 f(datagram);
                 let keep = self.keeping.replace(false);
                 if keep {
-                    self.kept.set(Some(datagram.len()));
+                    self.ahead.set(Some(datagram.len()));
                 }
                 !keep
             });
@@ -958,7 +951,8 @@ impl<P, C: CellFlag> DatagramFlow<P, C> {
             self.socket.wait_readable(SERVICE_WAIT_MS);
             return;
         }
-        if self.stash.get().is_some() {
+        // A datagram ahead lies where a read would be written.
+        if self.ahead.get().is_some() {
             return;
         }
         // The buffer is lent out while a receive callback runs; a wait asked for from inside one
@@ -975,14 +969,14 @@ impl<P, C: CellFlag> DatagramFlow<P, C> {
         match self.socket.recv_waiting(bytes) {
             Ok(Some((len, from))) => {
                 if self.admit(from, datagram_of(bytes, len)) {
-                    self.stash.set(Some(len));
+                    self.ahead.set(Some(len));
                 }
             }
             Ok(None) => {}
             Err(e) => self.rx_error.set(Some(e)),
         }
         // A wait that left no datagram for the next receive leaves the buffer to its pool.
-        if buf.pooled() && self.stash.get().is_none() && self.kept.get().is_none() {
+        if buf.pooled() && self.ahead.get().is_none() {
             buf.idle();
         }
     }
@@ -1204,8 +1198,7 @@ impl<P, C: CellFlag> SessionDatagramLink for DatagramFlow<P, C> {
     }
 
     fn holds_input(&self) -> bool {
-        self.stash.get().is_some()
-            || self.kept.get().is_some()
+        self.ahead.get().is_some()
             || self.socket.holds_datagram()
             || (self.socket.completes_into_buffer()
                 && self.socket.posted_read() == PostedRead::Done)
@@ -1258,7 +1251,7 @@ impl<P, C: CellFlag> SessionDatagramLink for DatagramFlow<P, C> {
         let Some(bytes) = buf.bytes() else {
             return false;
         };
-        let len = match self.kept.take() {
+        let len = match self.ahead.take() {
             Some(len) => len,
             None => match self.next_admitted(bytes) {
                 Ok(Some(len)) => len,
@@ -1281,7 +1274,7 @@ impl<P, C: CellFlag> SessionDatagramLink for DatagramFlow<P, C> {
         self.keeping.set(false);
         f(datagram_of(bytes, len));
         if self.keeping.replace(false) {
-            self.kept.set(Some(len));
+            self.ahead.set(Some(len));
         } else {
             // A datagram is whole: once lent and not kept, nothing of the link's own is left.
             buf.idle();
@@ -3772,6 +3765,39 @@ mod tests {
         link.service();
         link.service();
         assert_eq!(link.looped().waiting_reads.get(), 2);
+    }
+
+    /// A datagram the session keeps lies where a wait would read the next one: the wait reads
+    /// none while it is held, the next receive lends it again, and the one behind it follows.
+    /// Turned red by a wait that reads into the buffer over a kept datagram, which then lends the
+    /// later datagram's bytes as the kept one.
+    #[test]
+    fn a_wait_reads_nothing_over_a_datagram_the_session_kept() {
+        let socket = Loop::from(LoopState {
+            timeouts: true,
+            ..LoopState::default()
+        });
+        let link = driver(socket);
+        queued(link.looped(), b"one");
+        assert!(link.recv_with(&mut |bytes| {
+            assert_eq!(bytes, b"one");
+            link.keep();
+        }));
+        assert!(link.holds_input(), "the kept datagram is input");
+        queued(link.looped(), b"two");
+        link.service();
+        assert_eq!(
+            link.looped().waiting_reads.get(),
+            0,
+            "no wait reads while a datagram is kept"
+        );
+        let mut got = Vec::new();
+        assert!(link.recv_with(&mut |bytes| got.extend_from_slice(bytes)));
+        assert_eq!(got, b"one", "lent again as it was kept");
+        got.clear();
+        assert!(link.recv_with(&mut |bytes| got.extend_from_slice(bytes)));
+        assert_eq!(got, b"two");
+        assert!(!link.holds_input());
     }
 
     #[test]
