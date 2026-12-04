@@ -2160,6 +2160,11 @@ pub trait VecColumn<T> {
     /// The rows that hold a value.
     fn len(&self) -> usize;
 
+    /// Whether no row holds a value.
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
     /// The column as its sequence for one operation, the set lending `lend`.
     fn lent(&mut self, lend: Self::Lend) -> Self::Lent<'_>;
 
