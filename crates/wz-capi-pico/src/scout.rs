@@ -117,7 +117,7 @@ mod window {
     use wz_session_core::limits::SessionLimits;
     use wz_session_core::policy::SessionPolicy;
     #[cfg(not(feature = "engine-tokio"))]
-    use wz_session_core::scouting_host::hello_table::TableHello;
+    use wz_session_core::scouting_host::hello_table::{HelloTable, TableHello};
     #[cfg(feature = "engine-tokio")]
     use wz_session_core::scouting_host::ScoutedHello;
 
@@ -351,48 +351,70 @@ mod window {
         ))
     }
 
-    // The cooperative engine on a host with `scout`: a socket for each interface.
+    /// One window of the host's: over a socket for each interface with `scout`, over one datagram
+    /// socket of the stack the links run on with `scout-mcu` alone, as zenoh-pico scouts where it
+    /// has no interface iterator.
     #[cfg(all(not(feature = "engine-tokio"), feature = "scout"))]
-    pub(super) fn run(
+    fn host_window(
         clock: &Clock,
         ask: ScoutAsk,
-        _policy: &SessionPolicy,
-        limits: &SessionLimits,
-        on_hello: impl FnMut(TableHello<'_>),
-    ) -> Result<usize, ZResult> {
-        let Some((mut claim, budget_ms)) = hold_table(clock, ask.budget_ms)? else {
-            return Ok(0);
-        };
-        let ask = ScoutAsk { budget_ms, ..ask };
-        let (table, buffer) = claim.parts(limits);
-        let delivered = wz_capi_coop::scout::run_scout::<crate::coop_host::Multicast, _>(
-            clock, ask, table, buffer, on_hello,
+        exit_on_first: bool,
+        table: &mut HelloTable,
+        buffer: &mut [u8],
+    ) {
+        wz_capi_coop::scout::scout_window::<crate::coop_host::Multicast, _>(
+            clock,
+            ask,
+            exit_on_first,
+            table,
+            buffer,
         );
-        Ok(delivered)
     }
 
-    #[cfg(all(not(feature = "engine-tokio"), feature = "scout"))]
-    pub(super) fn first(
+    /// See the host's window with `scout`.
+    #[cfg(all(not(feature = "engine-tokio"), not(feature = "scout")))]
+    fn host_window(
         clock: &Clock,
         ask: ScoutAsk,
-        _policy: &SessionPolicy,
+        exit_on_first: bool,
+        table: &mut HelloTable,
+        buffer: &mut [u8],
+    ) {
+        crate::coop_host::scout_window(clock, ask, exit_on_first, table, buffer);
+    }
+
+    /// One window of `ask` on `clock`, run on the table once it is held and for what is left of
+    /// the budget then, ending at the first Hello when `exit_on_first`: the table holding what the
+    /// window recorded, or `None` when another thread's window held it for the whole budget. The
+    /// one body a scout and an open's lookup both run, as zenoh-pico's `z_scout` and its open's
+    /// lookup both run `_z_scout_inner` (`vendor/zenoh-pico/src/net/session.c` @
+    /// `_z_hello_slist_t *hellos = _z_scout_inner(what, *zid, &mcast_locator, timeout, true);`).
+    /// Out of line, so each of them holds a call and not a copy of it.
+    #[cfg(not(feature = "engine-tokio"))]
+    #[inline(never)]
+    fn held_window(
+        clock: &Clock,
+        ask: ScoutAsk,
         limits: &SessionLimits,
-    ) -> Result<Option<super::FirstHello>, ZResult> {
+        exit_on_first: bool,
+    ) -> Result<Option<table::Claim>, ZResult> {
         let Some((mut claim, budget_ms)) = hold_table(clock, ask.budget_ms)? else {
             return Ok(None);
         };
-        let ask = ScoutAsk { budget_ms, ..ask };
         let (table, buffer) = claim.parts(limits);
-        let found = wz_capi_coop::scout::scout_first::<crate::coop_host::Multicast, _>(
-            clock, ask, table, buffer,
-        )
-        .is_some();
-        Ok(found.then_some(super::FirstHello { claim }))
+        host_window(
+            clock,
+            ScoutAsk { budget_ms, ..ask },
+            exit_on_first,
+            table,
+            buffer,
+        );
+        Ok(Some(claim))
     }
 
-    // The cooperative engine with `scout-mcu` alone: one datagram socket of the stack its links
-    // run on (`crate::coop_host`), as zenoh-pico scouts where it has no interface iterator.
-    #[cfg(all(not(feature = "engine-tokio"), not(feature = "scout")))]
+    /// Scout for the whole budget and hand each peer that answered to `on_hello` after the window,
+    /// last responder first; the number delivered.
+    #[cfg(not(feature = "engine-tokio"))]
     pub(super) fn run(
         clock: &Clock,
         ask: ScoutAsk,
@@ -400,30 +422,22 @@ mod window {
         limits: &SessionLimits,
         on_hello: impl FnMut(TableHello<'_>),
     ) -> Result<usize, ZResult> {
-        let Some((mut claim, budget_ms)) = hold_table(clock, ask.budget_ms)? else {
-            return Ok(0);
-        };
-        let ask = ScoutAsk { budget_ms, ..ask };
-        let (table, buffer) = claim.parts(limits);
-        Ok(crate::coop_host::run_scout(
-            clock, ask, table, buffer, on_hello,
-        ))
+        Ok(held_window(clock, ask, limits, false)?
+            .map_or(0, |claim| claim.table().deliver_in_upstream_order(on_hello)))
     }
 
-    #[cfg(all(not(feature = "engine-tokio"), not(feature = "scout")))]
+    /// Scout until the first node answers, which the table holds while the open reads it; `None`
+    /// when none does in the window.
+    #[cfg(not(feature = "engine-tokio"))]
     pub(super) fn first(
         clock: &Clock,
         ask: ScoutAsk,
         _policy: &SessionPolicy,
         limits: &SessionLimits,
     ) -> Result<Option<super::FirstHello>, ZResult> {
-        let Some((mut claim, budget_ms)) = hold_table(clock, ask.budget_ms)? else {
-            return Ok(None);
-        };
-        let ask = ScoutAsk { budget_ms, ..ask };
-        let (table, buffer) = claim.parts(limits);
-        let found = crate::coop_host::scout_first(clock, ask, table, buffer).is_some();
-        Ok(found.then_some(super::FirstHello { claim }))
+        Ok(held_window(clock, ask, limits, true)?
+            .filter(|claim| claim.table().first().is_some())
+            .map(|claim| super::FirstHello { claim }))
     }
 }
 
@@ -2054,6 +2068,30 @@ mod tests {
             .expect("the table is given back");
         assert!(left < 5_000, "the wait is taken from the budget");
         assert!(left > 3_000, "the waiter was woken, not timed out");
+    }
+
+    /// An open's lookup that nobody answers finds no node and gives the table back as it returns:
+    /// the thread that asked holds it again at once, where a kept claim would refuse it as a scout
+    /// re-entered. Over the host's sockets, on a group nobody answers. Turned red by a lookup that
+    /// answers a node it did not find, or keeps the table when it found none.
+    #[cfg(all(feature = "os-host", not(feature = "engine-tokio")))]
+    #[test]
+    fn a_lookup_nobody_answers_finds_no_node_and_gives_the_table_back() {
+        let (policy, limits) =
+            crate::session::resolve_snapshots(&PolicyStatements::none()).expect("pico's defaults");
+        let clock = window::clock_of(None);
+        let at = (core::net::IpAddr::from([239, 255, 91, 81]), 47_481);
+        let found = window::first(
+            &clock,
+            scout_ask(at, 3, None, 100, &policy),
+            &policy,
+            &limits,
+        )
+        .expect("a window that ran");
+        assert!(found.is_none(), "nobody answered");
+        let epoch = std::time::Instant::now();
+        let again = window::table::Claim::within(5_000, move || epoch.elapsed().as_millis() as u64);
+        assert!(again.is_ok(), "the table was given back");
     }
 
     /// Two threads that scout at once both complete: the second waits for the table the first
