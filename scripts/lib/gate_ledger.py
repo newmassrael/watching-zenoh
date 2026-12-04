@@ -586,6 +586,10 @@ def record(root: Path, provider, mode: str, head: str, results: Path, ids: list[
             "ran": None,
             "log_sha256": log["sha256"] if log else None,
             "log_ref": log["ref"] if log else None,
+            # The machine bx ran it on, and how many machines returned no verdict of it first
+            # (`retried`, bx RFC 0004): a second run on the same machine classifies nothing.
+            "host": row.get("host") if isinstance(row.get("host"), str) else None,
+            "retried": row.get("retried") if is_exit(row.get("retried")) else None,
             "executor": executor,
             "tools": lane.get("tools"),
             "started": started,
