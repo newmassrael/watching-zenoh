@@ -44,7 +44,8 @@ pub const SCOUT_RX_SLOTS: usize = crate::scout_rx_pool_mcu::SLOT_COUNT;
 
 /// Scout-rx per-datagram payload cap (`N`) — from the same SSOT. Sized to
 /// `udp_scout.expected_p99_bytes`; a scout datagram above this is
-/// truncated by the receive copy (best-effort scouting retries).
+/// dropped whole and counted by the receive callback, as a cut one could not be
+/// read (best-effort scouting retries).
 pub const SCOUT_RX_SLOT_SIZE: usize = crate::scout_rx_pool_mcu::SLOT_SIZE;
 
 /// The scouting-link receive socket, pool-sized from `scout_rx_pool_mcu`.

@@ -30,6 +30,7 @@ use core::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 wz_runtime_coop::with_heap_link_seams! {
     use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, SessionWake, WaitOn};
 }
+use wz_runtime_coop::datagram_loss::DatagramLoss;
 use wz_runtime_coop::locator_text::NamedHost;
 use wz_runtime_coop::udp_link::{DatagramSocket, Received, SERVICE_WAIT_MS};
 
@@ -962,6 +963,13 @@ impl DatagramSocket for PosixUdpSocket {
 
     fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, PosixNetError> {
         self.receive(buf, libc::MSG_DONTWAIT)
+    }
+
+    fn lost_datagram(error: &PosixNetError) -> Option<DatagramLoss> {
+        match *error {
+            PosixNetError::Send(_, code) => crate::datagram_loss::lost_datagram(code),
+            _ => None,
+        }
     }
 
     fn refuses_address(error: &PosixNetError) -> bool {

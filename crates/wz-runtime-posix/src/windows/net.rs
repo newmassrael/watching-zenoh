@@ -27,6 +27,7 @@ use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 use windows_sys::Win32::Networking::WinSock as ws;
+use wz_runtime_coop::datagram_loss::DatagramLoss;
 use wz_runtime_coop::group_transport::GroupInterface;
 use wz_runtime_coop::udp_link::{DatagramSocket, Received, SERVICE_WAIT_MS};
 
@@ -496,6 +497,13 @@ impl DatagramSocket for WindowsUdpSocket {
             return Ok(None);
         }
         self.receive(buf)
+    }
+
+    fn lost_datagram(error: &WindowsNetError) -> Option<DatagramLoss> {
+        match *error {
+            WindowsNetError::Send(_, code) => crate::datagram_loss::lost_datagram(code),
+            _ => None,
+        }
     }
 
     fn refuses_address(error: &WindowsNetError) -> bool {

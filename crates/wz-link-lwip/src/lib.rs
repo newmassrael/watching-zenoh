@@ -77,10 +77,10 @@ use heapless::spsc::Queue;
 use heapless::Vec;
 
 use lwip_sys::{
-    err_enum_t_ERR_OK, igmp_joingroup, igmp_leavegroup, ip4_addr_t, ip_addr_t, lwip_init,
-    netif_poll_all, pbuf, pbuf_alloc, pbuf_copy_partial, pbuf_free, pbuf_layer_PBUF_TRANSPORT,
-    pbuf_take, pbuf_type_PBUF_RAM, sys_check_timeouts, u16_t, udp_bind, udp_new, udp_pcb, udp_recv,
-    udp_remove, udp_sendto,
+    err_enum_t_ERR_BUF, err_enum_t_ERR_MEM, err_enum_t_ERR_OK, igmp_joingroup, igmp_leavegroup,
+    ip4_addr_t, ip_addr_t, lwip_init, netif_poll_all, pbuf, pbuf_alloc, pbuf_copy_partial,
+    pbuf_free, pbuf_layer_PBUF_TRANSPORT, pbuf_take, pbuf_type_PBUF_RAM, sys_check_timeouts, u16_t,
+    udp_bind, udp_new, udp_pcb, udp_recv, udp_remove, udp_sendto,
 };
 
 // ── R311ip — MCU rx buffer-pool SSOT consumers ──────────────────────
@@ -539,6 +539,10 @@ pub enum LinkError {
     SendFailed(i8),
     /// pbuf allocation failure on the TX path.
     PbufAlloc,
+    /// A datagram longer than the socket sends (its `N`, or the 65,535 bytes a pbuf's length
+    /// holds) was refused whole: cut short, it would reach its peer as a frame the peer cannot
+    /// read. The socket's own refusal by length, not an lwIP `err_t`.
+    TooLong,
     /// `igmp_joingroup` / `igmp_leavegroup` returned a non-OK lwIP
     /// err_t — no `NETIF_FLAG_IGMP` netif is up, or the IGMP group pool
     /// (`MEMP_NUM_IGMP_GROUP`) is exhausted.
@@ -554,6 +558,16 @@ pub enum LinkError {
     /// routing is compiled out). A typed no-op result — never a silent success —
     /// per the feature-toggle-independent-signature rule.
     FeatureDisabled,
+}
+
+impl LinkError {
+    /// `udp_sendto`'s refusal for no memory (`ERR_MEM`): no pbuf to put UDP's header in, or a
+    /// datagram too long to take it (`vendor/lwip/src/core/udp.c` @ `packet too large to add a
+    /// UDP header`).
+    pub const SEND_NO_MEMORY: Self = Self::SendFailed(err_enum_t_ERR_MEM as i8);
+    /// IP's output refusal for a pbuf with no room in front for IP's header (`ERR_BUF`,
+    /// `vendor/lwip/src/core/ipv4/ip4.c` @ `not enough room for IP header in pbuf`).
+    pub const SEND_NO_HEADER_ROOM: Self = Self::SendFailed(err_enum_t_ERR_BUF as i8);
 }
 
 /// Top-level link handle. Owns the `lwip_init` + netif state for the
@@ -1060,19 +1074,28 @@ unsafe extern "C" fn recv_thunk<const N: usize, const Q: usize>(
     // tot_len is the total chained payload length in bytes.
     let len = unsafe { (*p).tot_len as usize };
 
+    // A datagram longer than the socket takes is dropped whole and counted: cut to `N`, it would
+    // reach the reader as a frame the reader cannot read.
+    if len > N {
+        inner.rx_drops = inner.rx_drops.saturating_add(1);
+        // SAFETY: caller-owned pbuf, freed exactly once on this path.
+        unsafe { pbuf_free(p) };
+        return;
+    }
+
     // ARCHITECTURE section 9.2 (`rx-hold`) -- a frame a MAC lent in place, whose
     // datagram lies in one piece of it, is kept as it is: the queue takes the
     // callback's reference to the pbuf, and the bytes stay where the controller
     // wrote them until a reader has read them there. Everything else (a datagram
-    // lwIP reassembled from fragments into a chain, a frame lwIP copied in, one
-    // longer than this socket takes) is copied below, as without it.
+    // lwIP reassembled from fragments into a chain, a frame lwIP copied in) is
+    // copied below, as without it.
     #[cfg(feature = "rx-hold")]
     if inner.hold_lent {
         // SAFETY: `p` is live and the callback's; the shim only compares its
         // custom free function with its own.
         let one_lent_piece =
             unsafe { usize::from((*p).len) == len && lwip_sys::wz_ethif_rx_is_lent(p) != 0 };
-        if one_lent_piece && len <= N {
+        if one_lent_piece {
             let held = Queued::Held(HeldDatagram {
                 // SAFETY: checked non-null at the top.
                 p: unsafe { NonNull::new_unchecked(p) },
@@ -1090,13 +1113,12 @@ unsafe extern "C" fn recv_thunk<const N: usize, const Q: usize>(
         rx_hold::copied();
     }
 
-    let copy_len = core::cmp::min(len, N);
     let mut data: Vec<u8, N> = Vec::new();
-    if data.resize_default(copy_len).is_ok() {
-        // SAFETY: data has `copy_len` initialised bytes;
+    if data.resize_default(len).is_ok() {
+        // SAFETY: data has `len` initialised bytes;
         // pbuf_copy_partial writes exactly that many.
         unsafe {
-            pbuf_copy_partial(p, data.as_mut_ptr() as *mut c_void, copy_len as u16, 0);
+            pbuf_copy_partial(p, data.as_mut_ptr() as *mut c_void, len as u16, 0);
         }
     }
     // SAFETY: caller-owned pbuf; we always free exactly once.
@@ -1248,8 +1270,14 @@ impl<const N: usize, const Q: usize> LwipUdpSocket<N, Q> {
     /// bytes it encoded into its link's own outbound slot, and costs the one copy
     /// here and no second one into the MAC's ring. A datagram past a slot, or a
     /// dry pool, or none, takes a pbuf of lwIP's heap.
+    ///
+    /// A datagram longer than `N` is refused whole ([`LinkError::TooLong`]) and never cut: a
+    /// socket of the same shape drops it whole on receipt, and a cut one would reach the peer
+    /// as a frame the peer cannot read.
     pub fn send_to(&self, dst_addr: u32, dst_port: u16, payload: &[u8]) -> Result<(), LinkError> {
-        let payload = &payload[..payload.len().min(N)];
+        if payload.len() > N {
+            return Err(LinkError::TooLong);
+        }
         #[cfg(feature = "tx-pool")]
         if let Some(slot) = u16::try_from(payload.len())
             .ok()
@@ -1391,8 +1419,9 @@ impl<const N: usize, const Q: usize> LwipUdpSocket<N, Q> {
         }
     }
 
-    /// Number of datagrams dropped because the receive queue was full
-    /// when the callback fired. R311az-pre D4 overflow accounting.
+    /// Number of datagrams dropped when the callback fired: the receive queue was full, or
+    /// the datagram was longer than the socket takes (`N`). R311az-pre D4 overflow
+    /// accounting.
     pub fn rx_drop_count(&self) -> u32 {
         self.inner.rx_drops
     }
@@ -1416,7 +1445,7 @@ pub(crate) unsafe fn send_datagram(
     dst_port: u16,
     payload: &[u8],
 ) -> Result<(), LinkError> {
-    let len = u16::try_from(payload.len()).map_err(|_| LinkError::PbufAlloc)?;
+    let len = u16::try_from(payload.len()).map_err(|_| LinkError::TooLong)?;
     // SAFETY: pbuf_alloc returns an owned pbuf chain or null.
     let p = unsafe { pbuf_alloc(pbuf_layer_PBUF_TRANSPORT, len, pbuf_type_PBUF_RAM) };
     if p.is_null() {
@@ -1594,5 +1623,45 @@ mod smoke {
         std::assert_eq!(dg.src_port, port);
         std::assert_eq!(dg.src_addr, ipv4_addr_loopback());
         std::assert_eq!(sock.rx_drop_count(), 0);
+    }
+
+    /// A datagram longer than the socket takes is refused whole on the way out, and dropped
+    /// whole and counted on the way in, never cut; one of exactly the socket's length leaves and
+    /// arrives whole (the CONTROL). Turned red by a send that cuts the datagram to `N`, or a
+    /// receive copy that queues the first `N` bytes of a longer one.
+    #[test]
+    fn a_datagram_past_the_socket_is_refused_and_dropped_whole_never_cut() {
+        let (_serial, link) = crate::lwip_test_link();
+        let (small_port, wide_port): (u16, u16) = (47_611, 47_612);
+        let mut small: LwipUdpSocket<16, 4> =
+            crate::test_bind::bind(&link, small_port).expect("bind the small socket");
+        let mut wide: LwipUdpSocket<64, 4> =
+            crate::test_bind::bind(&link, wide_port).expect("bind the wide socket");
+        let to = ipv4_addr_loopback();
+
+        std::assert_eq!(
+            small.send_to(to, wide_port, &[7; 17]),
+            Err(LinkError::TooLong)
+        );
+        wide.send_to(to, small_port, &[1; 17])
+            .expect("17 bytes leave a socket of 64");
+        link.poll_loopback();
+        link.check_timeouts();
+        std::assert!(small.try_recv().is_none(), "a cut datagram was queued");
+        std::assert_eq!(small.rx_drop_count(), 1);
+        std::assert!(wide.try_recv().is_none(), "the refused send left");
+
+        small
+            .send_to(to, wide_port, &[3; 16])
+            .expect("CONTROL: exactly N leaves");
+        wide.send_to(to, small_port, &[2; 16])
+            .expect("CONTROL: 16 bytes leave a socket of 64");
+        link.poll_loopback();
+        link.check_timeouts();
+        let got = small.try_recv().expect("CONTROL: exactly N arrives");
+        std::assert_eq!(&got.data[..], &[2; 16]);
+        std::assert_eq!(small.rx_drop_count(), 1);
+        let got = wide.try_recv().expect("CONTROL: the 16 bytes sent arrive");
+        std::assert_eq!(&got.data[..], &[3; 16]);
     }
 }
